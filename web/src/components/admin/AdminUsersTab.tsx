@@ -1,14 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Info, Search, Trash2 } from 'lucide-react';
 import {
-    ActionMenu, Badge, BreadcrumbBack, Input, ListToolbar, SettingsRow, useSettingsSearch,
+    ActionMenu, Badge, BreadcrumbBack, Input, ListToolbar, PersonList, PersonRow, SettingsRow, useSettingsSearch,
     Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
     type ActionMenuItem, type BadgeProps,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
-import { displayName } from '../../utils/personName';
+import { displayName, initialsOf } from '../../utils/personName';
 import { roleLabel } from '../../utils/roleLabel';
-import { PersonList, PersonRow } from '../people/PersonList';
 import { Choice } from '../form/Choice';
 import { COMPACT_INPUT } from '../form/SettingsFieldRow';
 import { ListPagination } from '../ui/ListPagination';
@@ -153,7 +152,7 @@ export default function AdminUsersTab({ usersList, currentUser, handleRoleChange
             ) : (
                 <PersonList>
                     {rows.map(u => (
-                        <PersonRow key={u.id} data-testid={`user-row-${u.id}`} firstName={u.firstName} lastName={u.lastName} username={u.username}>
+                        <PersonRow key={u.id} data-testid={`user-row-${u.id}`} name={displayName(u.firstName, u.lastName, u.username)} initials={initialsOf(u.firstName, u.lastName, u.username)} username={u.username}>
                             {canEdit(u) ? (
                                 <Choice
                                     label={`${t('selectRole')}: @${u.username}`}
