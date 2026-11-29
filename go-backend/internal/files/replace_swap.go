@@ -75,6 +75,13 @@ func (s *SwapFinalizer) FinalizeReplace(ctx context.Context, fileID string) erro
 		if err != nil {
 			return fmt.Errorf("lock new copy: %w", err)
 		}
+		// The old copy was gone already (another run finished this swap, or
+		// it was removed by hand): nothing to record, and the mark is not
+		// this run's to clear — it may belong to a newer swap by now (the
+		// foreign key cleared this one's when the old copy went).
+		if len(deleted) == 0 {
+			return errSwapSettled
+		}
 		for _, f := range deleted {
 			if err := recordReplacement(ctx, tx, f, fileID); err != nil {
 				return err
@@ -107,7 +114,7 @@ func (s *SwapFinalizer) FinalizeReplace(ctx context.Context, fileID string) erro
 }
 
 // errSwapSettled rolls a finalizer's transaction back when the swap was
-// abandoned meanwhile (its new copy removed).
+// settled meanwhile: its new copy removed, or its old copy already gone.
 var errSwapSettled = errors.New("swap settled meanwhile")
 
 // recordReplacement writes the file_replacements row of old copy f, which
@@ -195,9 +202,11 @@ func (s *PGStore) ResolveReplaced(ctx context.Context, id string) (*Replacement,
 
 // MarkPendingReplace records that copy newCopy takes the place of oldCopy,
 // with the swap's delete intent — only when newCopy has no swap pending
-// already (another replace targeting the same copy) and no other copy is
-// pending to take oldCopy's place (two replaces of one file at once): one
-// successor per copy, so an old citation has one current copy. A
+// already (another replace targeting the same copy), no other copy is
+// pending to take oldCopy's place (two replaces of one file at once: one
+// successor per copy, so an old citation has one current copy), and
+// oldCopy is not itself still taking another copy's place (that swap would
+// be stranded). A
 // transaction-scoped advisory lock on oldCopy serialises the check with
 // the write. Reports whether it marked; false also when newCopy is gone.
 func (s *PGStore) MarkPendingReplace(ctx context.Context, newCopy, oldCopy string, deleteOld bool) (bool, error) {
@@ -208,7 +217,8 @@ func (s *PGStore) MarkPendingReplace(ctx context.Context, newCopy, oldCopy strin
 		}
 		tag, err := tx.Exec(ctx, `UPDATE files SET pending_replace_of = $2::uuid, replace_delete_old = $3
 			WHERE id = $1::uuid AND (pending_replace_of IS NULL OR pending_replace_of = $2::uuid)
-			  AND NOT EXISTS (SELECT 1 FROM files o WHERE o.pending_replace_of = $2::uuid AND o.id <> $1::uuid)`,
+			  AND NOT EXISTS (SELECT 1 FROM files o WHERE o.pending_replace_of = $2::uuid AND o.id <> $1::uuid)
+			  AND NOT EXISTS (SELECT 1 FROM files b WHERE b.id = $2::uuid AND b.pending_replace_of IS NOT NULL)`,
 			newCopy, oldCopy, deleteOld)
 		if err != nil {
 			return err
@@ -222,12 +232,20 @@ func (s *PGStore) MarkPendingReplace(ctx context.Context, newCopy, oldCopy strin
 	return marked, nil
 }
 
-// HasPendingReplace reports whether a copy is pending to take oldCopy's
-// place (files_pending_replace_of_idx).
-func (s *PGStore) HasPendingReplace(ctx context.Context, oldCopy string) (bool, error) {
-	var pending bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM files WHERE pending_replace_of = $1::uuid)`, oldCopy).Scan(&pending); err != nil {
-		return false, fmt.Errorf("HasPendingReplace: %w", err)
+// PendingReplace reports the copy pending to take oldCopy's place ("" for
+// none; files_pending_replace_of_idx) and whether oldCopy is itself still
+// pending to take another copy's place.
+func (s *PGStore) PendingReplace(ctx context.Context, oldCopy string) (string, bool, error) {
+	var successor *string
+	var replacing bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT (SELECT id::text FROM files WHERE pending_replace_of = $1::uuid LIMIT 1),
+		       EXISTS (SELECT 1 FROM files WHERE id = $1::uuid AND pending_replace_of IS NOT NULL)`, oldCopy).Scan(&successor, &replacing)
+	if err != nil {
+		return "", false, fmt.Errorf("PendingReplace: %w", err)
 	}
-	return pending, nil
+	if successor == nil {
+		return "", replacing, nil
+	}
+	return *successor, replacing, nil
 }

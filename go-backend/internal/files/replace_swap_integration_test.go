@@ -87,6 +87,10 @@ func TestSwapFinalizer(t *testing.T) {
 	if ok, err := store.MarkPendingReplace(ctx, rival, oldCopy, false); err != nil || ok {
 		t.Fatalf("second successor marked: %v %v", ok, err)
 	}
+	// A copy still taking another's place cannot be replaced itself yet.
+	if ok, err := store.MarkPendingReplace(ctx, rival, newCopy, false); err != nil || ok {
+		t.Fatalf("replacing copy claimed: %v %v", ok, err)
+	}
 	del := &fakeSwapDeleter{pool: pool}
 	fin := files.NewSwapFinalizer(pool, del)
 
@@ -200,8 +204,11 @@ func TestSwapFinalizer_OldCopyRemovedFirst(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE files SET status = 'completed' WHERE id = $1::uuid`, newCopy); err != nil {
 		t.Fatal(err)
 	}
-	if pending, err := store.HasPendingReplace(ctx, oldCopy); err != nil || !pending {
-		t.Fatalf("pending: %v %v", pending, err)
+	if successor, replacing, err := store.PendingReplace(ctx, oldCopy); err != nil || successor != newCopy || replacing {
+		t.Fatalf("pending: %q %v %v", successor, replacing, err)
+	}
+	if _, replacing, err := store.PendingReplace(ctx, newCopy); err != nil || !replacing {
+		t.Fatalf("new copy not reported as replacing: %v %v", replacing, err)
 	}
 	if err := store.DeleteFileRecord(ctx, oldCopy); err != nil {
 		t.Fatal(err)
