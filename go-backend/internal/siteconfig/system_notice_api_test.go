@@ -189,3 +189,42 @@ func TestSystemNoticeAPI_BlankStoredPlacementReadsAsUnset(t *testing.T) {
 		t.Fatalf("%d %+v", rec.Code, state)
 	}
 }
+
+// Oracle: the hook sees the notice as stored after a successful save (on
+// both notice routes), and nothing after a refused one.
+func TestNoticeSavedHook(t *testing.T) {
+	store := &memStore{values: map[string]*string{}}
+	var seen []siteconfig.SystemNoticeState
+	h := siteconfig.NewHandler(store, siteconfig.WithNoticeSaved(func(_ context.Context, n siteconfig.SystemNoticeState) {
+		seen = append(seen, n)
+	}))
+
+	rec := httptest.NewRecorder()
+	h.UpdateSystemNoticeAPI(rec, httptest.NewRequest(http.MethodPut, "/api/v1/system-notice",
+		strings.NewReader(`{"enabled":true,"text":"Wartung am Montag","tone":"info"}`)))
+	if rec.Code != http.StatusOK || len(seen) != 1 || !seen[0].Enabled || seen[0].Text != "Wartung am Montag" {
+		t.Fatalf("api save: code %d, seen %+v", rec.Code, seen)
+	}
+
+	rec = httptest.NewRecorder()
+	h.UpdateSystemNoticeAPI(rec, httptest.NewRequest(http.MethodPut, "/api/v1/system-notice",
+		strings.NewReader(`{"enabled":true,"text":""}`)))
+	if rec.Code != http.StatusBadRequest || len(seen) != 1 {
+		t.Fatalf("refused save reached the hook: code %d, seen %d", rec.Code, len(seen))
+	}
+
+	rec = httptest.NewRecorder()
+	h.UpdateSystemNotice(rec, httptest.NewRequest(http.MethodPut, "/api/admin/system-notice",
+		strings.NewReader(`{"configs":{"system_notice_text":"Neu"}}`)))
+	if rec.Code != http.StatusOK || len(seen) != 2 || seen[1].Text != "Neu" {
+		t.Fatalf("admin save: code %d, seen %+v", rec.Code, seen)
+	}
+
+	// Placement or templates only: no new notice, no hook.
+	rec = httptest.NewRecorder()
+	h.UpdateSystemNotice(rec, httptest.NewRequest(http.MethodPut, "/api/admin/system-notice",
+		strings.NewReader(`{"configs":{"system_notice_placement":"toast"}}`)))
+	if rec.Code != http.StatusOK || len(seen) != 2 {
+		t.Fatalf("placement-only save reached the hook: code %d, seen %d", rec.Code, len(seen))
+	}
+}

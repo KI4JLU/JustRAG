@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/logctx"
 )
 
 // The system notice is one admin-set message that every user sees on every
@@ -273,5 +274,44 @@ func (h *Handler) UpdateSystemNotice(w http.ResponseWriter, r *http.Request) {
 			result[row.Key] = *row.Value
 		}
 	}
+	if touchesNoticeContent(kvs) {
+		h.afterNoticeSave(r)
+	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, result)
+}
+
+// noticeContentKeys are the keys whose change can make a different notice
+// (or switch it on). Placement, dismissibility and saved templates change
+// nothing a reader of the feed would see.
+var noticeContentKeys = map[string]bool{
+	"system_notice_enabled":    true,
+	"system_notice_title":      true,
+	"system_notice_text":       true,
+	"system_notice_tone":       true,
+	"system_notice_link_url":   true,
+	"system_notice_link_label": true,
+}
+
+// touchesNoticeContent reports whether a saved batch wrote a content key.
+func touchesNoticeContent(kvs []KeyValue) bool {
+	for _, kv := range kvs {
+		if noticeContentKeys[kv.Key] {
+			return true
+		}
+	}
+	return false
+}
+
+// afterNoticeSave hands the stored notice to the noticeSaved hook. A read
+// failure is logged only: the save itself succeeded.
+func (h *Handler) afterNoticeSave(r *http.Request) {
+	if h.noticeSaved == nil {
+		return
+	}
+	state, err := h.readSystemNotice(r)
+	if err != nil {
+		logctx.From(r.Context()).Warn("siteconfig.notice_hook_read_failed", "error", err)
+		return
+	}
+	h.noticeSaved(r.Context(), state)
 }

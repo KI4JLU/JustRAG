@@ -579,3 +579,53 @@ func TestBulkInvite_RejectsOwnerRole(t *testing.T) {
 		t.Errorf("SetRole should not have been called")
 	}
 }
+
+// recordingNotifier records KBShared calls.
+type recordingNotifier struct{ calls []string }
+
+func (r *recordingNotifier) KBShared(_ context.Context, kbID, userID, actorID, role string) {
+	r.calls = append(r.calls, kbID+"/"+userID+"/"+actorID+"/"+role)
+}
+
+// Oracle: only a new membership is "shared with you" — a role change of an
+// existing member, a refused write and a pending invite report nothing.
+func TestShareNotifications(t *testing.T) {
+	put := func(store *mockStore, n *recordingNotifier, role string) int {
+		h := kbmembers.NewHandler(store, &mockPending{})
+		h.SetNotifier(n)
+		req := httptest.NewRequest(http.MethodPut, "/api/kb/kb-1/members/user-2", bytes.NewBufferString(`{"role":"`+role+`"}`))
+		req.SetPathValue("id", "kb-1")
+		req.SetPathValue("userId", "user-2")
+		req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleAdmin, "admin-1"))
+		rr := httptest.NewRecorder()
+		h.SetMemberRole(rr, req)
+		return rr.Code
+	}
+	n := &recordingNotifier{}
+	if code := put(&mockStore{roleErr: kbmembers.ErrNotFound}, n, "edit"); code != http.StatusNoContent {
+		t.Fatalf("new member: %d", code)
+	}
+	if len(n.calls) != 1 || n.calls[0] != "kb-1/user-2/admin-1/edit" {
+		t.Fatalf("new member calls = %v", n.calls)
+	}
+	n = &recordingNotifier{}
+	put(&mockStore{role: kbaccess.RoleView}, n, "edit")
+	put(&mockStore{roleErr: kbmembers.ErrNotFound, setRoleErr: kbmembers.ErrOwnerImmutable}, n, "edit")
+	if len(n.calls) != 0 {
+		t.Fatalf("role change / refused write reported: %v", n.calls)
+	}
+
+	store := &mockStore{roles: map[string]string{"user-bob": kbaccess.RoleView}}
+	pending := &mockPending{knownUsers: map[string]string{"alice": "user-alice", "bob": "user-bob"}}
+	h := kbmembers.NewHandler(store, pending)
+	n = &recordingNotifier{}
+	h.SetNotifier(n)
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/members/bulk",
+		bytes.NewBufferString(`{"usernames":["alice","bob","carol"],"role":"view"}`))
+	req.SetPathValue("id", "kb-1")
+	req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleOwner, "owner-1"))
+	h.BulkInvite(httptest.NewRecorder(), req)
+	if len(n.calls) != 1 || n.calls[0] != "kb-1/user-alice/owner-1/view" {
+		t.Fatalf("bulk invite calls = %v, want only alice", n.calls)
+	}
+}
