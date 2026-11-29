@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { SettingsRow, Skeleton } from '@ki4jlu/design-system';
+import { Button, SettingsRow, Skeleton } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Choice } from '../form/Choice';
 import {
-  NOTIFICATION_TYPES, fetchNotificationPreferences, saveNotificationPreferences,
+  NOTIFICATION_TYPES, fetchNotificationPreferences, requestEmailVerification, saveNotificationPreferences,
   type NotificationDelivery, type NotificationPreferences, type NotificationType,
 } from '../../notifications/api';
 import { TYPE_PREF_LABEL_KEYS } from '../../notifications/notificationCopy';
+import { userErrorMessage } from '../../utils/userErrors';
 
 /**
  * User settings → „Benachrichtigungen": per notification type In-App,
@@ -22,6 +23,7 @@ export function NotificationPreferencesSection() {
   const toast = useToast();
   const [prefs, setPrefs] = useState<NotificationPreferences | null>(null);
   const [failed, setFailed] = useState(false);
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -51,6 +53,17 @@ export function NotificationPreferencesSection() {
     });
   };
 
+  // Double opt-in: a type set to E-Mail sends nothing until the address is confirmed.
+  const needsVerification = !!prefs?.emailAvailable && !prefs.emailVerified
+    && prefs.preferences.some((p) => p.delivery === 'email');
+  const sendVerification = () => {
+    setSending(true);
+    requestEmailVerification().then(
+      () => toast.success(t('notifEmailVerifySent')),
+      (err) => toast.error(userErrorMessage(err, t, { fallbackKey: 'notifEmailVerifySendFailed' })),
+    ).finally(() => setSending(false));
+  };
+
   const options: (readonly [NotificationDelivery, string])[] = [
     ['in_app', t('notifDeliveryInApp')],
     ...(prefs?.emailAvailable ? [['email', t('notifDeliveryEmail')] as const] : []),
@@ -62,6 +75,19 @@ export function NotificationPreferencesSection() {
       <p className="m-0 text-sm text-on-surface-variant">{t('notifPrefsIntro')}</p>
       {prefs && !prefs.emailAvailable && (
         <p className="m-0 text-sm text-on-surface-variant">{t('notifPrefsEmailUnavailable')}</p>
+      )}
+      {needsVerification && (
+        <SettingsRow
+          label={t('notifEmailVerifyLabel')}
+          description={prefs?.email
+            ? t('notifEmailVerifyHint').replace('{email}', prefs.email)
+            : t('notifEmailVerifyHintNoAddress')}
+          control={(
+            <Button variant="outline" size="sm" disabled={sending} onClick={sendVerification}>
+              {t('notifEmailVerifySend')}
+            </Button>
+          )}
+        />
       )}
       {NOTIFICATION_TYPES.map((type) => {
         const labelId = `settings-notif-${type}`;

@@ -62,3 +62,23 @@ describe('backoffDelay', () => {
     expect(backoffDelay(20, () => 1)).toBe(BACKOFF_MAX_MS);
   });
 });
+
+describe('runNotificationStream', () => {
+  it('reconnects after a normal end and refetches on every open', async () => {
+    vi.useFakeTimers();
+    try {
+      const { runNotificationStream } = await import('./stream');
+      authFetch.mockImplementation(() => Promise.resolve(sseResponse(['event: unread\ndata: {"count":0,"announcements":0}\n\n'])));
+      const onOpen = vi.fn();
+      const ctrl = new AbortController();
+      const done = runNotificationStream({ onOpen, onUnread: vi.fn(), onNotification: vi.fn() }, ctrl.signal, { current: null });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onOpen.mock.calls.length).toBeGreaterThanOrEqual(2);
+      ctrl.abort();
+      await vi.advanceTimersByTimeAsync(BACKOFF_MAX_MS);
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

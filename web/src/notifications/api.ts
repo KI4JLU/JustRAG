@@ -54,6 +54,10 @@ export interface NotificationPreference {
 
 export interface NotificationPreferences {
   emailAvailable: boolean;
+  /** The user's address, only while `emailAvailable`. */
+  email?: string;
+  /** The address was confirmed (double opt-in); mail goes out only then. */
+  emailVerified: boolean;
   preferences: NotificationPreference[];
 }
 
@@ -87,7 +91,8 @@ export async function markNotificationUnread(id: string): Promise<UnreadState> {
 }
 
 export async function markAllNotificationsRead(category?: NotificationCategory): Promise<UnreadState> {
-  const { data } = await axios.post<UnreadState>(`${BASE}/read-all`, category ? { category } : {});
+  // No body, or exactly `{ category }`: the server refuses anything else.
+  const { data } = await axios.post<UnreadState>(`${BASE}/read-all`, category ? { category } : undefined);
   return data;
 }
 
@@ -102,6 +107,17 @@ export async function fetchNotificationPreferences(): Promise<NotificationPrefer
 
 export async function saveNotificationPreferences(preferences: NotificationPreference[]): Promise<NotificationPreferences> {
   const { data } = await axios.put<NotificationPreferences>(`${BASE}/preferences`, { preferences });
+  return data;
+}
+
+/** Mails a confirmation link to the caller's address (204). */
+export async function requestEmailVerification(): Promise<void> {
+  await axios.post(`${BASE}/email-verification`);
+}
+
+/** Confirms the address with the token of the mailed link; answers the preferences. */
+export async function confirmEmailVerification(token: string): Promise<NotificationPreferences> {
+  const { data } = await axios.post<NotificationPreferences>(`${BASE}/email-verification/confirm`, { token });
   return data;
 }
 

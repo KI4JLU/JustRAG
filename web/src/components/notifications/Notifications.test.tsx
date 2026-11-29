@@ -10,6 +10,20 @@ import type { StreamHandlers } from '../../notifications/stream';
 import { NotificationBell } from './NotificationBell';
 import { NotificationsView } from '../../pages/NotificationsView';
 import { NotificationPreferencesSection } from '../settings/NotificationPreferencesSection';
+import { EmailVerificationConfirm } from './EmailVerificationConfirm';
+import { withRouter } from '../../test/withRouter';
+import { AxiosError, AxiosHeaders } from 'axios';
+import { useRouterState } from '@tanstack/react-router';
+
+/** The router's current query string, for assertions. */
+function SearchProbe() {
+  return <span data-testid="search">{useRouterState({ select: (s) => s.location.searchStr })}</span>;
+}
+
+/** An axios error as the server sends it: status and `{ code }`. */
+const refused = (status: number, code: string) => new AxiosError('refused', String(status), undefined, undefined, {
+  status, statusText: '', headers: {}, config: { headers: new AxiosHeaders() }, data: { code, error: 'english text' },
+});
 
 /* The bell, its popover, the page and the preferences against a mocked API.
  * Oracles: Atlas#214's badge rules (0 → none, 1–99 → number, ≥100 → „99+",
@@ -20,7 +34,7 @@ import { NotificationPreferencesSection } from '../settings/NotificationPreferen
 const DE = Object.fromEntries(Object.entries(translations).map(([k, v]) => [k, (v as { de: string }).de]));
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string) => DE[k] ?? k, language: 'de' }) }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ siteConfigs: { system_name: 'Atlas' }, user: { id: 'u1' } }) }));
-const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
+const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), info: vi.fn() }));
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toast }));
 vi.mock('../shell/AppChrome', () => ({ AppChrome: ({ children }: { children: ReactNode }) => <>{children}</> }));
 const openSettings = vi.hoisted(() => vi.fn());
@@ -40,6 +54,8 @@ const api = vi.hoisted(() => ({
   deleteNotification: vi.fn(),
   fetchNotificationPreferences: vi.fn(),
   saveNotificationPreferences: vi.fn(),
+  requestEmailVerification: vi.fn(),
+  confirmEmailVerification: vi.fn(),
 }));
 vi.mock('../../notifications/api', async (orig) => ({ ...(await orig<object>()), ...api }));
 
@@ -193,6 +209,17 @@ describe('NotificationsView', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifActionFailed));
   });
 
+  it('keeps a superseded entry read and shows a short hint (409 notification_superseded)', async () => {
+    const readAt = new Date().toISOString();
+    api.fetchNotifications.mockResolvedValue(page([item('a', { readAt })]));
+    api.markNotificationUnread.mockRejectedValue(refused(409, 'notification_superseded'));
+    setup({ count: 0, announcements: 0 }, <NotificationsView />);
+    fireEvent.click(await screen.findByRole('button', { name: DE.notifMarkUnread }));
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith(DE.notifSupersededHint));
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(await screen.findByRole('button', { name: DE.notifMarkUnread })).toBeInTheDocument();
+  });
+
   it('refetches the list when the stream (re)opens', async () => {
     setup({ count: 0, announcements: 0 }, <NotificationsView />);
     await screen.findByRole('heading', { name: DE.notifEmptyTitle });
@@ -202,9 +229,27 @@ describe('NotificationsView', () => {
   });
 });
 
+describe('EmailVerificationConfirm', () => {
+  it('confirms the token, toasts, and drops the parameter from the URL', async () => {
+    api.confirmEmailVerification.mockResolvedValue({ emailAvailable: true, emailVerified: true, preferences: [] });
+    render(withRouter(<><EmailVerificationConfirm token="tok1" /><SearchProbe /></>, '/notifications?verifyEmail=tok1&x=1'));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.notifEmailVerified));
+    expect(api.confirmEmailVerification).toHaveBeenCalledWith('tok1');
+    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent(/^\?x=1$/));
+  });
+
+  it('says so for an invalid or used link (400 verification_invalid)', async () => {
+    api.confirmEmailVerification.mockRejectedValue(refused(400, 'verification_invalid'));
+    render(withRouter(<EmailVerificationConfirm token="tok2" />, '/notifications?verifyEmail=tok2'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifVerificationInvalid));
+  });
+});
+
 describe('NotificationPreferencesSection', () => {
-  const prefs = (emailAvailable: boolean) => ({
+  const prefs = (emailAvailable: boolean, emailVerified = true) => ({
     emailAvailable,
+    emailVerified,
+    email: emailAvailable ? 'grace@example.org' : undefined,
     preferences: [{ type: 'kb_shared', delivery: 'email' }, { type: 'kb_updated', delivery: 'off' }],
   });
 
@@ -229,5 +274,25 @@ describe('NotificationPreferencesSection', () => {
     await user.keyboard('{Enter}');
     await user.click(await screen.findByRole('option', { name: DE.notifDeliveryOff }));
     expect(api.saveNotificationPreferences).toHaveBeenCalledWith([{ type: 'kb_shared', delivery: 'off' }]);
+  });
+
+  it('asks to confirm the address while a type is on E-Mail and it is unconfirmed; maps send errors', async () => {
+    api.fetchNotificationPreferences.mockResolvedValue(prefs(true, false));
+    api.requestEmailVerification.mockResolvedValueOnce(undefined).mockRejectedValueOnce(refused(429, 'verification_too_soon'));
+    render(<NotificationPreferencesSection />);
+    expect(await screen.findByText(/grace@example\.org/)).toBeInTheDocument();
+    const send = screen.getByRole('button', { name: DE.notifEmailVerifySend });
+    fireEvent.click(send);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.notifEmailVerifySent));
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifVerificationTooSoon));
+  });
+
+  it('shows no confirmation row once the address is confirmed', async () => {
+    api.fetchNotificationPreferences.mockResolvedValue(prefs(true, true));
+    render(<NotificationPreferencesSection />);
+    await screen.findByRole('combobox', { name: DE.notifPrefKbShared });
+    expect(screen.queryByRole('button', { name: DE.notifEmailVerifySend })).toBeNull();
   });
 });

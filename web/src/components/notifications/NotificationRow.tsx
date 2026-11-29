@@ -9,6 +9,7 @@ import { notificationCopy, pageTime, popoverTime } from '../../notifications/not
 import { appNameFrom } from '../../utils/appName';
 import { notificationVisual } from './notificationVisuals';
 import { useNotificationAction } from './useNotificationAction';
+import { notificationFailure } from './notificationFailure';
 
 /** The unread mark: a primary dot, named for a screen reader. */
 function UnreadDot({ label }: { label: string }) {
@@ -29,7 +30,7 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
   const copy = notificationCopy(n, t, appNameFrom(siteConfigs).product);
   const visual = notificationVisual(n.type);
   const unread = !n.readAt;
-  const fail = () => toast.error(t('notifActionFailed'));
+  const fail = notificationFailure(toast, t);
 
   return (
     <li

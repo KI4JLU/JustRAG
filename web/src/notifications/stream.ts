@@ -110,10 +110,16 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** A stream that lived at least this long resets the backoff when it ends. */
+export const STABLE_MS = 10_000;
+
 /**
- * Keeps one stream open until `signal` aborts: reconnects when the server ends
- * it (after a short pause) and after any error (with backoff). `wake` lets the
- * caller cut a backoff short (the tab became visible again).
+ * Keeps one stream open until `signal` aborts. Every end is treated alike —
+ * the server's 30-minute cut, an expired token, a shutdown, a stream that
+ * fell behind, a network error: wait, reconnect (a fresh token, `onOpen`
+ * refetches). The wait backs off unless the last stream lived STABLE_MS, so
+ * a server that keeps closing at once is not hammered. `wake` lets the caller
+ * cut a wait short (the tab became visible again).
  */
 export async function runNotificationStream(
   handlers: StreamHandlers,
@@ -122,11 +128,13 @@ export async function runNotificationStream(
 ): Promise<void> {
   let attempt = 0;
   while (!signal.aborted) {
+    let openedAt = 0;
     try {
-      await readNotificationStream(handlers, signal, () => { attempt = 0; });
+      await readNotificationStream(handlers, signal, () => { openedAt = Date.now(); });
     } catch {
-      // Network error, HTTP error or idle watchdog: wait and try again.
+      // Network error, HTTP error or idle watchdog: like a normal end, wait and try again.
     }
+    if (openedAt && Date.now() - openedAt >= STABLE_MS) attempt = 0;
     if (signal.aborted) return;
     const pause = new AbortController();
     const stop = () => pause.abort();

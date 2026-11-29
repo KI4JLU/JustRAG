@@ -11,6 +11,7 @@ import { useOptionalNotifications } from '../../notifications/notificationsConte
 import { useNotificationList } from '../../notifications/useNotificationList';
 import type { NotificationFilter } from '../../notifications/api';
 import { NotificationPopoverRow } from './NotificationRow';
+import { notificationFailure } from './notificationFailure';
 import { bellLabel } from '../../notifications/notificationCopy';
 
 /** How many entries the popover shows. */
@@ -84,7 +85,7 @@ function NotificationPopoverBody({ onClose }: { onClose: () => void }) {
           aria-label={t('notifMarkAllRead')}
           title={t('notifMarkAllRead')}
           disabled={unreadCount === 0}
-          onClick={() => { notifications.markAllRead().catch(() => toast.error(t('notifActionFailed'))); }}
+          onClick={() => { notifications.markAllRead().catch(notificationFailure(toast, t)); }}
         >
           <CheckCheck aria-hidden="true" />
         </Button>

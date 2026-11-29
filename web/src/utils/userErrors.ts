@@ -34,6 +34,12 @@ const CODE_KEYS: Record<string, string> = {
   already_in_kb: 'errorAlreadyInKb',
   too_large_for_context: 'errorTooLongForContext',
   invalid_upload: 'errorUploadFailed',
+  // Notifications (docs/api-contracts/notifications.md)
+  notification_superseded: 'notifSupersededHint',
+  email_unavailable: 'notifEmailUnavailableError',
+  verification_too_soon: 'notifVerificationTooSoon',
+  email_send_failed: 'notifEmailSendFailed',
+  verification_invalid: 'notifVerificationInvalid',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */

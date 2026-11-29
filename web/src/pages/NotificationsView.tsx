@@ -6,6 +6,9 @@ import { useToast } from '../contexts/ToastContext';
 import { AppChrome } from '../components/shell/AppChrome';
 import { NotificationPageRow } from '../components/notifications/NotificationRow';
 import { CATEGORY_COLORS } from '../components/notifications/notificationVisuals';
+import { notificationFailure } from '../components/notifications/notificationFailure';
+import { EmailVerificationConfirm } from '../components/notifications/EmailVerificationConfirm';
+import { verifyEmailToken } from '../notifications/verifyEmail';
 import { openSettingsDialog } from '../hooks/settingsDialog';
 import { useNotifications } from '../notifications/notificationsContextValue';
 import { useNotificationList } from '../notifications/useNotificationList';
@@ -44,9 +47,12 @@ export function NotificationsView() {
   );
   const unreadTotal = (unread?.count ?? 0) + (unread?.announcements ?? 0);
   const filtered = filter !== 'all' || category !== ALL_TYPES;
+  // Arrived from the confirmation mail's link (`?verifyEmail=`): confirm, then drop the parameter.
+  const verifyToken = verifyEmailToken();
 
   return (
     <AppChrome active="notifications" contentId={CONTENT_ID}>
+      {verifyToken && <EmailVerificationConfirm token={verifyToken} />}
       <section id={CONTENT_ID} aria-label={t('notifications')} className="flex flex-col">
         <Container className="flex flex-col gap-stack-lg py-gutter md:py-margin-page">
           <PageHeader
@@ -59,7 +65,7 @@ export function NotificationsView() {
                   disabled={unreadTotal === 0}
                   onClick={() => {
                     markAllRead(category === ALL_TYPES ? undefined : category)
-                      .catch(() => toast.error(t('notifActionFailed')));
+                      .catch(notificationFailure(toast, t));
                   }}
                 >
                   <CheckCheck aria-hidden="true" />

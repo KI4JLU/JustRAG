@@ -6,6 +6,7 @@ import { useNotifications } from '../../notifications/notificationsContextValue'
 import type { AppNotification } from '../../notifications/api';
 import type { NotificationAction } from '../../notifications/notificationCopy';
 import { openExternal } from '../../utils/openExternal';
+import { notificationFailure } from './notificationFailure';
 
 /**
  * Runs a notification's action (open its topic, its file, its chat, its link)
@@ -19,7 +20,7 @@ export function useNotificationAction() {
   const { t } = useTheme();
 
   const read = useCallback((n: AppNotification) => {
-    if (!n.readAt) markRead(n.id).catch(() => toast.error(t('notifActionFailed')));
+    if (!n.readAt) markRead(n.id).catch(notificationFailure(toast, t));
   }, [markRead, toast, t]);
 
   const run = useCallback((n: AppNotification, target: NotificationAction) => {
