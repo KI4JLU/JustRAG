@@ -22,6 +22,11 @@ import { GitRepoModal } from '../sidebar/GitRepoModal';
 import { useKbSourceRights } from '../../hooks/useKbSourceRights';
 import { deleteTargets, filterKeepsFiles, filterKeys, filterUpdate, liveSelection, selectableKeys, type SourceKey } from '../sidebar/sourceSelection';
 import './SourcesPanel.css';
+import { useToast } from '../../contexts/ToastContext';
+import { addLibraryFilesToKb } from '../../hooks/useLibraryFiles';
+import { FILE_AND_LIBRARY_DRAG_TYPES, LIBRARY_DRAG_TYPE, parseLibraryDrag } from '../files/libraryDrag';
+import { fillTemplate } from '../../utils/sourceDisplay';
+import { userErrorMessage } from '../../utils/userErrors';
 
 const SourcesPanelComp: React.FC = () => {
     const { t } = useTheme();
@@ -66,9 +71,25 @@ const SourcesPanelComp: React.FC = () => {
     //  - previewSources: the preview on click and on hover.
     //  - downloadSources: download.
     const { addSources: canAdd, manageSources: canManage, previewSources: canPreview, downloadSources: canDownload } = useKbSourceRights();
-    // Files dragged anywhere over the topic view turn the source list into a
-    // dropzone.
-    const fileDragActive = useWindowFileDrag(canAdd);
+    // Files dragged anywhere over the topic view — from the OS, or a library
+    // file from the Dateien side panel — turn the source list into a dropzone.
+    const fileDragActive = useWindowFileDrag(canAdd, FILE_AND_LIBRARY_DRAG_TYPES);
+    const toast = useToast();
+    // A library file dropped here becomes a source without a re-upload; one
+    // that already is a source adds nothing.
+    const addLibraryFile = useCallback(async (data: string) => {
+        const file = parseLibraryDrag(data);
+        if (!file || !currentKb) return;
+        try {
+            const res = await addLibraryFilesToKb(currentKb.id, [file.id]);
+            if (res.added.length) toast.success(fillTemplate(t('filesAddedAsSource'), { name: file.name }));
+            else if (res.skipped.some(sk => sk.reason === 'already_in_kb')) toast.info(fillTemplate(t('filesAlreadySource'), { name: file.name }));
+            else toast.error(t('filesTopicFull'));
+            void fileMgmt.fetchFiles(currentKb.id);
+        } catch (err) {
+            toast.error(userErrorMessage(err, t));
+        }
+    }, [currentKb, fileMgmt, t, toast]);
     // A KB with no sources at all keeps the dropzone as its list (the empty
     // topic view placeholder); it opens the file picker on click / Enter too.
     const noSourcesYet = canAdd && filesLoaded && files.length === 0 && uploads.length === 0
@@ -293,6 +314,9 @@ const SourcesPanelComp: React.FC = () => {
                         title={fileDragActive ? t('dropFilesHere') : t('dropzoneTitle')}
                         hint={t('dropzoneTypes')}
                         onFiles={uploadFiles}
+                        dataType={LIBRARY_DRAG_TYPE}
+                        onData={(data) => { void addLibraryFile(data); }}
+                        overTitle={t('filesDropToAdd')}
                         onBrowse={() => fileInputRef.current?.click()}
                         aria-label={t('uploadFile')}
                     />
