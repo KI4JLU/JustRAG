@@ -144,6 +144,12 @@ Both arrays are always present (possibly empty). `reason`:
 
 Errors: 400 `{"error":"userFileIds must contain 1-100 ids"}`, 401, 403 (no `edit` role on the KB), 404 (unknown KB), 500 (`"failed to queue file for processing"`, `"Failed to create file record"`, `"Failed to check KB limits"`).
 
+### POST /api/kb/{id}/chat/attachments with `{"userFileId"}` (attach by id)
+
+Attaches one of the caller's library files to the composer without a re-upload (drag from Dateien into the prompt input). Body `{"userFileId": string}`, `Content-Type: application/json`. Owner-only like the library routes. Nothing is indexed and no KB copy is made, so it is **not** gated by `addSources`; it works wherever chat attachments are on. `{id}` only decides the token budget (the KB answer model's).
+
+200: `{"id","name","mime","size","tokens"}` — the same body as the multipart upload; send `id` in `attachmentIds` of `POST /api/kb/{id}/chat`. Errors: `400 {"error":"invalid request body"}`; `404 {"error":"file not found"}` for a malformed, missing or foreign id; `415 unsupported_file_type`, `422 file_unreadable` / `no_text` / `parse_timeout` / `too_large_for_context` (with `tokens`, `limit`), `503` when chat attachments are not wired — as for an upload (API.md, "Chat attachments as context").
+
 ### Deleting a KB copy
 
 `DELETE /api/files/{fileId}` (existing) removes only the KB copy; the library file stays. The KB file's `userFileId` links back to it: `GET /api/kb/{id}/files` rows carry `"userFileId": "<uuid>"` for library-backed copies (key omitted otherwise), visible to every role that can list files.
