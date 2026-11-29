@@ -907,6 +907,7 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | GET | `/library/files/{id}/usage` | authenticated (owner) |
 | GET | `/library/quota` | authenticated |
 | POST | `/library/files/move` | authenticated (owner) |
+| POST | `/library/files/{id}/replace` | authenticated (owner; per topic `addSources` + `manageSources`) |
 | GET | `/library/folders` | authenticated (own folders) |
 | POST | `/library/folders` | authenticated |
 | PATCH | `/library/folders/{id}` | authenticated (owner) |
@@ -916,6 +917,7 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | GET | `/library/chats/{id}` | authenticated (owner) |
 
 - `DELETE /library/files/{id}` removes the file from every KB that uses it. `GET …/usage` lists those KBs.
+- Versions: library files are immutable, and two versions are two files (hash dedup stays). `POST /library/files/{id}/replace` `{"withId", "deleteOld"?}` relinks every topic that uses `{id}` to `withId` — adds `withId` there (ingested, or its index copied where the fingerprint matches) and removes `{id}`'s copy — and records `replacesId` on the newer file. A topic where the caller lacks `addSources` or `manageSources`, or that is full, is skipped and keeps the old file. `deleteOld` deletes the old file everywhere, but only when no topic was skipped. `200 {"relinked": [kbId], "skipped": [{kbId, reason: forbidden|kb_full|not_found}], "oldDeleted"}`; `400` for `withId` = `{id}`; `404` when either file is not the caller's. A new upload (`POST /library/files`, `POST /kb/{id}/files`) whose name looks like an existing file's — same extension, same name after removing case, separators, `v2`, `(1)`, `final`/`neu`/`Kopie`, dates and years — carries `versionCandidates: [{id, name, createdAt}]` (newest first, at most 5); identical bytes are a dedup hit and get none.
 - Folders organise the library only (KB copies, quota and dedup ignore them): a file carries `folderId` when it sits in one. `POST /library/folders` `{"name", "parentId"?}` creates one, `PATCH /library/folders/{id}` `{"name"?, "parentId"?}` renames or moves it (`parentId: null` = top level), `DELETE` removes it and moves its files and subfolders up to its parent. `POST /library/files/move` `{"ids": [1..500], "folderId": string|null}` moves files. A name is one line of 1–255 characters, unique per level (case-insensitive, `409 folder_name_taken`); a move into the folder itself or below it is `400`; another owner's folder is `404`.
 - `POST /library/chat[?stream=true]` answers from 1–20 of the caller's library files without a KB; it uses the `chat` rate limit. Messages and deletion reuse `GET /chats/{id}/messages` and `DELETE /chats/{id}`.
 
