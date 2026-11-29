@@ -36,9 +36,9 @@ describe('applyEvent', () => {
 });
 
 describe('adjustCounts', () => {
-  it('counts a new entry once, not a coalesced update', () => {
-    expect(adjustCounts(counts(), [n('a')], { kind: 'added', notification: n('c') }, 'all')).toMatchObject({ all: 3, topics: 2 });
-    expect(adjustCounts(counts(), [n('a')], { kind: 'added', notification: n('a') }, 'all')).toMatchObject({ all: 2, topics: 1 });
+  it('leaves the counts to the server on an added entry: rows cannot tell a new one from a coalesced update', () => {
+    expect(adjustCounts(counts(), [n('a')], { kind: 'added', notification: n('c') }, 'all')).toEqual(counts());
+    expect(adjustCounts(counts(), [n('a')], { kind: 'added', notification: n('a') }, 'all')).toEqual(counts());
   });
 
   it('under „Ungelesen" a read entry leaves the counts, under „Alle" it stays', () => {

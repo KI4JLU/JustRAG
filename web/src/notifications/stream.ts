@@ -50,6 +50,7 @@ export async function readNotificationStream(
   handlers: StreamHandlers,
   signal: AbortSignal,
   opened: () => void = () => {},
+  token?: string,
 ): Promise<void> {
   const local = new AbortController();
   const abort = () => local.abort();
@@ -62,7 +63,9 @@ export async function readNotificationStream(
   try {
     armIdle();
     const res = await authFetch(NOTIFICATION_STREAM_URL, {
-      headers: { Accept: 'text/event-stream' },
+      // The caller's session token, explicitly: `authFetch` alone would read
+      // the shared storage, which another tab may have switched to another account.
+      headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       cache: 'no-store',
       signal: local.signal,
     });
@@ -125,12 +128,13 @@ export async function runNotificationStream(
   handlers: StreamHandlers,
   signal: AbortSignal,
   wake: { current: (() => void) | null },
+  token?: string,
 ): Promise<void> {
   let attempt = 0;
   while (!signal.aborted) {
     let openedAt = 0;
     try {
-      await readNotificationStream(handlers, signal, () => { openedAt = Date.now(); });
+      await readNotificationStream(handlers, signal, () => { openedAt = Date.now(); }, token);
     } catch {
       // Network error, HTTP error or idle watchdog: like a normal end, wait and try again.
     }

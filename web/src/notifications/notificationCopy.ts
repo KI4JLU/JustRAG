@@ -1,4 +1,5 @@
 import type { AppNotification, NotificationCategory, NotificationType } from './api';
+import { isSafeNoticeHref } from '../utils/systemNotice';
 
 /*
  * A notification's copy, rendered client-side from `type` + `data` (the
@@ -29,16 +30,9 @@ const fill = (text: string, values: Record<string, string | number>) =>
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined);
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
-/** Only http(s) or same-origin paths become links: `data.linkUrl` is admin text. */
+/** `data.linkUrl` is admin text: the system notice's rule (http(s), mailto:, an app path) decides. */
 export function safeLink(url: string | undefined): string | undefined {
-  if (!url) return undefined;
-  if (url.startsWith('/') && !url.startsWith('//')) return url;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
-  } catch {
-    return undefined;
-  }
+  return url && isSafeNoticeHref(url) ? url : undefined;
 }
 
 const SOURCE_KEYS: Record<string, string> = {
@@ -174,7 +168,8 @@ type Lang = 'de' | 'en';
 const locale = (lang: Lang) => (lang === 'en' ? 'en-GB' : 'de-DE');
 
 function dayIndex(d: Date): number {
-  return Math.floor(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 86_400_000);
+  // From the local calendar date via UTC: a local midnight is not 24 h after the last across DST.
+  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000);
 }
 
 /** 0 today, 1 yesterday, … (local calendar days). */

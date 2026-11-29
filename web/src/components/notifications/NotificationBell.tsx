@@ -26,7 +26,11 @@ const POPOVER_LIMIT = 5;
  *
  * Renders nothing outside a `NotificationsProvider` (shell stories and tests).
  */
-export function NotificationBell({ onPage }: { onPage: boolean }) {
+export function NotificationBell({ onPage, onNavigate }: {
+  onPage: boolean;
+  /** After a jump to a view: on a phone the shell switches from the navigation to the content. */
+  onNavigate?: () => void;
+}) {
   const notifications = useOptionalNotifications();
   const { t } = useTheme();
   const collapsed = useSidebarCollapsed();
@@ -59,13 +63,13 @@ export function NotificationBell({ onPage }: { onPage: boolean }) {
         aria-label={t('notifications')}
         className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-0 p-0"
       >
-        {open && <NotificationPopoverBody onClose={() => setOpen(false)} />}
+        {open && <NotificationPopoverBody onClose={() => setOpen(false)} onNavigate={onNavigate} />}
       </PopoverContent>
     </Popover>
   );
 }
 
-function NotificationPopoverBody({ onClose }: { onClose: () => void }) {
+function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void; onNavigate?: () => void }) {
   const { t } = useTheme();
   const toast = useToast();
   const { onViewNotifications } = useAppNav();
@@ -73,7 +77,7 @@ function NotificationPopoverBody({ onClose }: { onClose: () => void }) {
   const [filter, setFilter] = useState<NotificationFilter>('all');
   const list = useNotificationList({ filter, limit: POPOVER_LIMIT });
   const unreadCount = (notifications.unread?.count ?? 0) + (notifications.unread?.announcements ?? 0);
-  const openPage = () => { onViewNotifications?.(); onClose(); };
+  const openPage = () => { onViewNotifications?.(); onClose(); onNavigate?.(); };
 
   return (
     <>
@@ -144,7 +148,7 @@ function NotificationPopoverBody({ onClose }: { onClose: () => void }) {
         ) : (
           <ul className="m-0 flex list-none flex-col p-0">
             {list.items.slice(0, POPOVER_LIMIT).map((n) => (
-              <NotificationPopoverRow key={n.id} notification={n} onDone={onClose} onOpenPage={openPage} />
+              <NotificationPopoverRow key={n.id} notification={n} onDone={() => { onClose(); onNavigate?.(); }} onOpenPage={openPage} />
             ))}
           </ul>
         )}

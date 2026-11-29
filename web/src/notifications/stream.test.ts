@@ -38,6 +38,12 @@ describe('readNotificationStream', () => {
     expect(authFetch.mock.calls[0][0]).toBe('/api/notifications/stream');
   });
 
+  it("sends the caller's session token, not the shared storage's", async () => {
+    authFetch.mockResolvedValue(sseResponse([]));
+    await readNotificationStream({ onOpen: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn() }, new AbortController().signal, () => {}, 'tab-token');
+    expect(authFetch.mock.calls[0][1].headers.Authorization).toBe('Bearer tab-token');
+  });
+
   it('rejects on an HTTP error, without opening', async () => {
     authFetch.mockResolvedValue(new Response('no', { status: 503 }));
     const onOpen = vi.fn();

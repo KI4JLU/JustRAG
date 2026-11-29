@@ -69,7 +69,8 @@ export function adjustCounts(
   const row = 'id' in e ? before.find((n) => n.id === e.id) : undefined;
   switch (e.kind) {
     case 'added':
-      if (!before.some((n) => n.id === e.notification.id)) bump(e.notification.category, 1);
+      // Not decidable from the loaded rows: an entry not loaded may be a
+      // coalesced update (same row) or a new one. The hook refetches the counts.
       break;
     case 'read':
       if (filter === 'unread' && row && !row.readAt) bump(row.category, -1);
@@ -102,47 +103,75 @@ export function useNotificationList(opts: ListOptions): NotificationListState {
   const [retryKey, setRetryKey] = useState(0);
   const queryKey = `${filter}|${category ?? ''}|${limit}`;
   const shownKey = useRef<string | null>(null);
+  // Bumped by every first-page request: an older page answer of an earlier
+  // query or snapshot is dropped instead of appended.
+  const generation = useRef(0);
+  // Events that arrived while a first-page request was in flight, replayed
+  // onto its answer so a snapshot taken before them does not erase them.
+  const inFlight = useRef<NotificationEvent[] | null>(null);
   const optsRef = useRef<ListOptions>(opts);
+  const itemsRef = useRef<AppNotification[]>([]);
   useEffect(() => { optsRef.current = { filter, category, limit }; }, [filter, category, limit]);
 
   // First page. A new query shows the skeleton; a refetch of the same query keeps the rows.
   useEffect(() => {
     const ctrl = new AbortController();
+    generation.current += 1;
+    setLoadingMore(false);
     if (shownKey.current !== queryKey) setStatus('loading');
-    fetchNotifications({ filter, category, limit }, ctrl.signal).then((page) => {
+    const opts = { filter, category, limit };
+    const events: NotificationEvent[] = [];
+    inFlight.current = events;
+    fetchNotifications(opts, ctrl.signal).then((page) => {
+      if (inFlight.current === events) inFlight.current = null;
       shownKey.current = queryKey;
-      setItems(page.items);
+      const items = events.reduce((acc, e) => applyEvent(acc, e, opts), page.items);
+      itemsRef.current = items;
+      setItems(items);
       setCounts(page.counts);
       setCursor(page.nextCursor);
       setStatus('ready');
     }, () => {
+      if (inFlight.current === events) inFlight.current = null;
       if (ctrl.signal.aborted) return;
       if (shownKey.current !== queryKey) setStatus('error');
     });
     return () => ctrl.abort();
   }, [queryKey, filter, category, limit, syncKey, retryKey]);
 
-  const itemsRef = useRef(items);
-  useEffect(() => { itemsRef.current = items; }, [items]);
+  // The counts alone, from the server: after an entry the loaded rows cannot place.
+  const refreshCounts = useCallback(() => {
+    const gen = generation.current;
+    const { filter: f } = optsRef.current;
+    fetchNotifications({ filter: f, limit: 1 }).then((page) => {
+      if (generation.current === gen) setCounts(page.counts);
+    }, () => {});
+  }, []);
 
   useEffect(() => subscribe((e) => {
+    inFlight.current?.push(e);
     const before = itemsRef.current;
     const next = applyEvent(before, e, optsRef.current);
     itemsRef.current = next;
     setItems(next);
     setCounts((c) => (c ? adjustCounts(c, before, e, optsRef.current.filter) : c));
-  }), [subscribe]);
+    if (e.kind === 'added' && !before.some((n) => n.id === e.notification.id)) refreshCounts();
+  }), [subscribe, refreshCounts]);
 
   const loadMore = useCallback(() => {
     if (!cursor || loadingMore) return;
+    const gen = generation.current;
     setLoadingMore(true);
     fetchNotifications({ filter, category, limit, before: cursor }).then((page) => {
-      setItems((prev) => {
-        const seen = new Set(prev.map((n) => n.id));
-        return [...prev, ...page.items.filter((n) => !seen.has(n.id))];
-      });
+      if (generation.current !== gen) return;
+      const seen = new Set(itemsRef.current.map((n) => n.id));
+      const next = [...itemsRef.current, ...page.items.filter((n) => !seen.has(n.id))];
+      itemsRef.current = next;
+      setItems(next);
       setCursor(page.nextCursor);
-    }, () => {}).finally(() => setLoadingMore(false));
+    }, () => {}).finally(() => {
+      if (generation.current === gen) setLoadingMore(false);
+    });
   }, [cursor, loadingMore, filter, category, limit]);
 
   const retry = useCallback(() => setRetryKey((k) => k + 1), []);

@@ -25,18 +25,28 @@ import { notificationCopy } from './notificationCopy';
 
 
 
-/** A `notification` event is followed by the `unread` event it causes; that one needs no refetch. */
-const FOLLOW_UP_MS = 2_000;
+/**
+ * An `unread` event we expect as the echo of something this tab already
+ * applied (a `notification` event, or our own action) needs no refetch; one
+ * not expected came from elsewhere (another tab or device) and makes the
+ * shown lists refetch — even when the totals did not change (a read entry
+ * removed elsewhere). An expected echo that never came stops counting after
+ * ECHO_MS.
+ */
+const ECHO_MS = 5_000;
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
   const { t } = useTheme();
-  const { siteConfigs } = useAuth();
+  const { siteConfigs, token } = useAuth();
   const [unread, setUnread] = useState<UnreadState | null>(null);
   const [syncKey, setSyncKey] = useState(0);
-  const [announcement, setAnnouncement] = useState('');
+  const [announcement, setAnnouncement] = useState({ text: '', n: 0 });
   const listeners = useRef(new Set<(e: NotificationEvent) => void>());
-  const unreadRef = useRef<UnreadState | null>(null);
-  const lastAddedAt = useRef(0);
+  const echoes = useRef<number[]>([]);
+  const expectEcho = useCallback(() => { echoes.current.push(Date.now()); }, []);
+  // Bumped by every stream `unread` event: an HTTP answer that started before
+  // one is older than what is shown and must not roll it back.
+  const streamVersion = useRef(0);
   const appName = appNameFrom(siteConfigs).product;
   const tRef = useRef(t);
   const appNameRef = useRef(appName);
@@ -49,47 +59,54 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     listeners.current.forEach((l) => l(e));
   }, []);
 
-  const applyUnread = useCallback((next: UnreadState) => {
-    unreadRef.current = next;
-    setUnread(next);
-  }, []);
+  const applyUnread = useCallback((next: UnreadState) => setUnread(next), []);
+
+  /** Applies an HTTP answer unless the stream reported a newer state since `since`. */
+  const applySnapshot = useCallback((since: number, next: UnreadState) => {
+    if (streamVersion.current === since) applyUnread(next);
+  }, [applyUnread]);
 
   const refreshUnread = useCallback(async () => {
+    const since = streamVersion.current;
     try {
-      applyUnread(await fetchUnreadCount());
+      applySnapshot(since, await fetchUnreadCount());
     } catch {
       // Keep the last state; the stream's `unread` event or the next sync corrects it.
     }
-  }, [applyUnread]);
+  }, [applySnapshot]);
 
   const sync = useCallback(() => {
     void refreshUnread();
     setSyncKey((k) => k + 1);
   }, [refreshUnread]);
 
-  // The stream: one per mount (= per tab while signed in).
+  // The stream: one per tab and session. It carries THIS session's token
+  // (not whatever another tab last stored), and a new token restarts it.
   const wake = useRef<(() => void) | null>(null);
   useEffect(() => {
+    if (!token) return undefined;
     const ctrl = new AbortController();
     void refreshUnread();
     void runNotificationStream({
       onOpen: () => setSyncKey((k) => k + 1),
       onUnread: (state) => {
-        const prev = unreadRef.current;
+        streamVersion.current += 1;
         applyUnread(state);
-        const changed = !prev || prev.count !== state.count || prev.announcements !== state.announcements;
-        // A change we did not cause (another tab, another device): the shown lists are stale.
-        if (changed && Date.now() - lastAddedAt.current > FOLLOW_UP_MS) setSyncKey((k) => k + 1);
+        const now = Date.now();
+        echoes.current = echoes.current.filter((at) => now - at < ECHO_MS);
+        if (echoes.current.length > 0) echoes.current.shift();
+        else setSyncKey((k) => k + 1);
       },
       onNotification: (n) => {
-        lastAddedAt.current = Date.now();
+        expectEcho();
         emit({ kind: 'added', notification: n });
         const { title } = notificationCopy(n, tRef.current, appNameRef.current);
-        setAnnouncement(tRef.current('notifNewAnnounce').replace('{title}', title));
+        // A new `n` remounts the text, so the same title twice is announced twice.
+        setAnnouncement((a) => ({ text: tRef.current('notifNewAnnounce').replace('{title}', title), n: a.n + 1 }));
       },
-    }, ctrl.signal, wake);
+    }, ctrl.signal, wake, token);
     return () => ctrl.abort();
-  }, [applyUnread, emit, refreshUnread]);
+  }, [applyUnread, emit, expectEcho, refreshUnread, token]);
 
   // Back to a visible tab: refetch, and cut a running reconnect backoff short.
   useEffect(() => {
@@ -119,26 +136,34 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     }
   }, [sync]);
 
+  // Each action expects its own `unread` echo on the stream.
   const markRead = useCallback((id: string) => guarded(async () => {
     emit({ kind: 'read', id, readAt: new Date().toISOString() });
-    applyUnread(await markNotificationRead(id));
-  }), [applyUnread, emit, guarded]);
+    const since = streamVersion.current;
+    expectEcho();
+    applySnapshot(since, await markNotificationRead(id));
+  }), [applySnapshot, emit, expectEcho, guarded]);
 
   const markUnread = useCallback((id: string) => guarded(async () => {
     emit({ kind: 'unread', id });
-    applyUnread(await markNotificationUnread(id));
-  }), [applyUnread, emit, guarded]);
+    const since = streamVersion.current;
+    expectEcho();
+    applySnapshot(since, await markNotificationUnread(id));
+  }), [applySnapshot, emit, expectEcho, guarded]);
 
   const markAllRead = useCallback((category?: NotificationCategory) => guarded(async () => {
     emit({ kind: 'read-all', category, readAt: new Date().toISOString() });
-    applyUnread(await markAllNotificationsRead(category));
-  }), [applyUnread, emit, guarded]);
+    const since = streamVersion.current;
+    expectEcho();
+    applySnapshot(since, await markAllNotificationsRead(category));
+  }), [applySnapshot, emit, expectEcho, guarded]);
 
   const remove = useCallback((id: string) => guarded(async () => {
+    expectEcho();
     await deleteNotification(id);
     emit({ kind: 'removed', id });
     void refreshUnread();
-  }), [emit, guarded, refreshUnread]);
+  }), [emit, expectEcho, guarded, refreshUnread]);
 
   const subscribe = useCallback((listener: (e: NotificationEvent) => void) => {
     listeners.current.add(listener);
@@ -154,7 +179,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       {children}
       {/* New entries, announced politely; the region exists before its first message. */}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="notifications-live">
-        {announcement}
+        <span key={announcement.n}>{announcement.text}</span>
       </div>
     </NotificationsContext.Provider>
   );

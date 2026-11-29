@@ -33,7 +33,7 @@ const refused = (status: number, code: string) => new AxiosError('refused', Stri
 
 const DE = Object.fromEntries(Object.entries(translations).map(([k, v]) => [k, (v as { de: string }).de]));
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string) => DE[k] ?? k, language: 'de' }) }));
-vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ siteConfigs: { system_name: 'Atlas' }, user: { id: 'u1' } }) }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ siteConfigs: { system_name: 'Atlas' }, user: { id: 'u1' }, token: 'tok' }) }));
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), info: vi.fn() }));
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toast }));
 vi.mock('../shell/AppChrome', () => ({ AppChrome: ({ children }: { children: ReactNode }) => <>{children}</> }));
@@ -218,6 +218,40 @@ describe('NotificationsView', () => {
     await waitFor(() => expect(toast.info).toHaveBeenCalledWith(DE.notifSupersededHint));
     expect(toast.error).not.toHaveBeenCalled();
     expect(await screen.findByRole('button', { name: DE.notifMarkUnread })).toBeInTheDocument();
+  });
+
+  it('refetches on an unread event nobody here caused, even with the same totals, but not on an echo', async () => {
+    setup({ count: 0, announcements: 0 }, <NotificationsView />);
+    await screen.findByRole('heading', { name: DE.notifEmptyTitle });
+    let calls = api.fetchNotifications.mock.calls.length;
+    // A read entry removed in another tab: same totals, the list is stale.
+    act(() => stream.handlers!.onUnread({ count: 0, announcements: 0 }));
+    await waitFor(() => expect(api.fetchNotifications.mock.calls.length).toBeGreaterThan(calls));
+    // A new entry and its echo: applied in place, no first-page refetch.
+    await waitFor(() => expect(screen.queryByRole('heading', { name: DE.notifToday })).toBeNull());
+    calls = api.fetchNotifications.mock.calls.length;
+    act(() => {
+      stream.handlers!.onNotification(item('live'));
+      stream.handlers!.onUnread({ count: 1, announcements: 0 });
+    });
+    expect(await screen.findByRole('heading', { name: DE.notifToday })).toBeInTheDocument();
+    // Only the counts are refetched (limit 1), not the list.
+    await waitFor(() => expect(api.fetchNotifications).toHaveBeenLastCalledWith({ filter: 'all', limit: 1 }));
+    expect(api.fetchNotifications.mock.calls.slice(calls).every((c) => c[0].limit === 1)).toBe(true);
+  });
+
+  it('keeps a live entry that arrives while a first-page request is in flight', async () => {
+    let answer: (p: NotificationPage) => void = () => {};
+    api.fetchNotifications.mockImplementation((params: { limit: number }) => (params.limit === 1
+      ? Promise.resolve(page([]))
+      : new Promise((r) => { answer = r; })));
+    setup({ count: 0, announcements: 0 }, <NotificationsView />);
+    await waitFor(() => expect(api.fetchNotifications).toHaveBeenCalled());
+    act(() => stream.handlers!.onNotification(item('live')));
+    await act(async () => answer(page([item('old')])));
+    const rows = await screen.findAllByRole('listitem');
+    expect(rows[0]).toHaveTextContent('„Thema live" wurde aktualisiert');
+    expect(rows).toHaveLength(2);
   });
 
   it('refetches the list when the stream (re)opens', async () => {

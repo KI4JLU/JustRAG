@@ -108,6 +108,8 @@ describe('safeLink', () => {
   it('keeps http(s) and same-origin paths, drops the rest', () => {
     expect(safeLink('https://a.de/x')).toBe('https://a.de/x');
     expect(safeLink('/notes')).toBe('/notes');
+    expect(safeLink('mailto:ki@uni-giessen.de')).toBe('mailto:ki@uni-giessen.de');
+    expect(safeLink('/\\evil.org')).toBeUndefined();
     expect(safeLink('//evil.org')).toBeUndefined();
     expect(safeLink('data:text/html,x')).toBeUndefined();
   });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, SettingsRow, Skeleton } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -24,6 +24,7 @@ export function NotificationPreferencesSection() {
   const [prefs, setPrefs] = useState<NotificationPreferences | null>(null);
   const [failed, setFailed] = useState(false);
   const [sending, setSending] = useState(false);
+  const latest = useRef(new Map<NotificationType, number>());
 
   useEffect(() => {
     let alive = true;
@@ -41,14 +42,27 @@ export function NotificationPreferencesSection() {
     return stored === 'email' && !prefs?.emailAvailable ? 'in_app' : stored;
   };
 
+  // One type per save, reconciled per type: an answer (or a failure) of an
+  // earlier save must not overwrite a type the user changed since.
+  const withDelivery = (p: NotificationPreferences, type: NotificationType, delivery: NotificationDelivery) => ({
+    ...p,
+    preferences: p.preferences.some((x) => x.type === type)
+      ? p.preferences.map((x) => (x.type === type ? { ...x, delivery } : x))
+      : [...p.preferences, { type, delivery }],
+  });
   const change = (type: NotificationType, delivery: NotificationDelivery) => {
     if (!prefs) return;
-    const before = prefs;
-    setPrefs({ ...prefs, preferences: prefs.preferences.some((p) => p.type === type)
-      ? prefs.preferences.map((p) => (p.type === type ? { ...p, delivery } : p))
-      : [...prefs.preferences, { type, delivery }] });
-    saveNotificationPreferences([{ type, delivery }]).then(setPrefs, () => {
-      setPrefs(before);
+    const previous = prefs.preferences.find((p) => p.type === type)?.delivery ?? 'in_app';
+    const seq = (latest.current.get(type) ?? 0) + 1;
+    latest.current.set(type, seq);
+    setPrefs((p) => (p ? withDelivery(p, type, delivery) : p));
+    saveNotificationPreferences([{ type, delivery }]).then((saved) => {
+      if (latest.current.get(type) !== seq) return;
+      const stored = saved.preferences.find((p) => p.type === type)?.delivery ?? delivery;
+      setPrefs((p) => (p ? withDelivery({ ...p, emailAvailable: saved.emailAvailable, email: saved.email, emailVerified: saved.emailVerified }, type, stored) : p));
+    }, () => {
+      if (latest.current.get(type) !== seq) return;
+      setPrefs((p) => (p ? withDelivery(p, type, previous) : p));
       toast.error(t('notifPrefsSaveFailed'));
     });
   };

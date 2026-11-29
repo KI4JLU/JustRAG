@@ -6,6 +6,7 @@ import { useNotifications } from '../../notifications/notificationsContextValue'
 import type { AppNotification } from '../../notifications/api';
 import type { NotificationAction } from '../../notifications/notificationCopy';
 import { openExternal } from '../../utils/openExternal';
+import { isExternalNoticeHref } from '../../utils/systemNotice';
 import { notificationFailure } from './notificationFailure';
 
 /**
@@ -14,7 +15,7 @@ import { notificationFailure } from './notificationFailure';
  * navigation happens regardless.
  */
 export function useNotificationAction() {
-  const { onOpenTopic, onOpenSource, onOpenChatById } = useAppNav();
+  const { onOpenTopic, onOpenChatById } = useAppNav();
   const { markRead } = useNotifications();
   const toast = useToast();
   const { t } = useTheme();
@@ -27,11 +28,15 @@ export function useNotificationAction() {
     read(n);
     switch (target.kind) {
       case 'open-topic': onOpenTopic(target.kbId); return;
-      case 'replace-file': onOpenSource({ id: target.fileId, kbId: target.kbId, name: target.fileName }); return;
+      // The failed file is replaced in its topic's sources; its preview would show the broken file.
+      case 'replace-file': onOpenTopic(target.kbId); return;
       case 'open-chat': onOpenChatById?.(target.chatId); return;
-      case 'link': if (!openExternal(target.href)) window.location.assign(target.href); return;
+      case 'link':
+        if (isExternalNoticeHref(target.href)) openExternal(target.href);
+        else window.location.assign(target.href);
+        return;
     }
-  }, [read, onOpenTopic, onOpenSource, onOpenChatById]);
+  }, [read, onOpenTopic, onOpenChatById]);
 
   return { run, read };
 }
