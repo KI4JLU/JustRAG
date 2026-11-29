@@ -47,7 +47,7 @@ export function NotificationsView() {
   );
   const unreadTotal = (unread?.count ?? 0) + (unread?.announcements ?? 0);
   const filtered = filter !== 'all' || category !== ALL_TYPES;
-  // Arrived from the confirmation mail's link (`?verifyEmail=`): confirm, then drop the parameter.
+  // Arrived from the confirmation mail's link (`#verifyEmail=`): confirm, then clear the fragment.
   const verifyToken = verifyEmailToken();
 
   return (

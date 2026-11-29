@@ -206,7 +206,7 @@ text, Markdown, image, audio or video; Word files and spreadsheets do not.
 | `chat` | Prompt suggestions, follow-up questions, auto-scroll, chat width |
 | `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice |
 | `connectors` | API keys (roles `api-user`, `admin`, `superadmin`), Confluence token (site flag `confluence_enabled`); an unavailable connector shows disabled |
-| `notifications` | Per notification type: In-App, E-Mail or Aus, saved on change. E-Mail is hidden when the server reports `emailAvailable: false`. While a type is on E-Mail and the address is unconfirmed: the address and „Bestätigungslink senden“ (double opt-in); the mailed link opens `/notifications?verifyEmail=<token>`, which confirms it, toasts the result and drops the parameter |
+| `notifications` | Per notification type: In-App, E-Mail or Aus, saved on change. E-Mail is hidden when the server reports `emailAvailable: false`. While a type is on E-Mail and the address is unconfirmed: the address and „Bestätigungslink senden“ (double opt-in); the mailed link opens `/notifications#verifyEmail=<token>`, which confirms it, toasts the result and clears the fragment |
 
 ### `?topic=` — topic settings
 

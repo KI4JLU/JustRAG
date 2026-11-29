@@ -17,7 +17,7 @@ import { useRouterState } from '@tanstack/react-router';
 
 /** The router's current query string, for assertions. */
 function SearchProbe() {
-  return <span data-testid="search">{useRouterState({ select: (s) => s.location.searchStr })}</span>;
+  return <span data-testid="search">{useRouterState({ select: (s) => `${s.location.searchStr}#${s.location.hash}` })}</span>;
 }
 
 /** An axios error as the server sends it: status and `{ code }`. */
@@ -266,15 +266,15 @@ describe('NotificationsView', () => {
 describe('EmailVerificationConfirm', () => {
   it('confirms the token, toasts, and drops the parameter from the URL', async () => {
     api.confirmEmailVerification.mockResolvedValue({ emailAvailable: true, emailVerified: true, preferences: [] });
-    render(withRouter(<><EmailVerificationConfirm token="tok1" /><SearchProbe /></>, '/notifications?verifyEmail=tok1&x=1'));
+    render(withRouter(<><EmailVerificationConfirm token="tok1" /><SearchProbe /></>, '/notifications?x=1#verifyEmail=tok1'));
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.notifEmailVerified));
     expect(api.confirmEmailVerification).toHaveBeenCalledWith('tok1');
-    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent(/^\?x=1$/));
+    await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent(/^\?x=1#$/));
   });
 
   it('says so for an invalid or used link (400 verification_invalid)', async () => {
     api.confirmEmailVerification.mockRejectedValue(refused(400, 'verification_invalid'));
-    render(withRouter(<EmailVerificationConfirm token="tok2" />, '/notifications?verifyEmail=tok2'));
+    render(withRouter(<EmailVerificationConfirm token="tok2" />, '/notifications#verifyEmail=tok2'));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifVerificationInvalid));
   });
 });
