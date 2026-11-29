@@ -969,7 +969,8 @@ budget (the KB's answer model); nothing about the KB is stored with the file.
 **Attach a file the user already has.** The same route with a JSON body `{"userFileId"}` instead
 of the multipart upload attaches one of the caller's own files (a library file, or an earlier
 attachment) by id — the web UI sends it when a file is dragged from Dateien into the composer.
-Nothing is stored, indexed or copied into the KB, so it needs no `addSources`; it is available
+No file record and no KB copy are created and nothing is indexed (a first read may fill the
+file's parsed-text cache), so it needs no `addSources`; it is available
 wherever chat attachments are. It runs the upload's text and budget checks and answers `200` with
 the same body as the upload; `id` goes into `attachmentIds`. `400` for a malformed body, `404` when
 the id is malformed or not the caller's file; `415` / `422` / `503` as above.

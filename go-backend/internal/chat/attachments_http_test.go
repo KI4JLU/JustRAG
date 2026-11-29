@@ -93,6 +93,8 @@ func TestUploadChatAttachment_ByID(t *testing.T) {
 		code       string
 	}{
 		{"malformed body", `{`, 400, ""},
+		{"trailing value", `{"userFileId":"` + own + `"} {}`, 400, ""},
+		{"over the cap", `{"userFileId":"` + own + `"}` + strings.Repeat(" ", 5<<10), 400, ""},
 		{"malformed id", `{"userFileId":"x"}`, 404, ""},
 		{"foreign id", `{"userFileId":"22222222-2222-2222-2222-222222222222"}`, 404, ""},
 		{"own unreadable file", `{"userFileId":"` + own + `"}`, 422, uploadcheck.CodeFileUnreadable},

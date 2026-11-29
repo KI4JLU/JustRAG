@@ -184,12 +184,15 @@ func isJSONRequest(r *http.Request) bool {
 
 // attachLibraryFile attaches a file the caller already owns (a library file,
 // or an earlier attachment) by id: the same text and budget checks as an
-// upload, with nothing stored. Nothing is indexed and no KB copy is made, so
+// upload. No file record and no KB copy are created (a cache miss may fill
+// the file's parsed-text cache, as any read does). Nothing is indexed and no KB copy is made, so
 // it needs no addSources; another user's id is 404 like a missing one.
 func (h *Handler) attachLibraryFile(ctx context.Context, w http.ResponseWriter, r *http.Request, userID, kbID string) {
+	// The whole body must be one JSON object within the cap: no trailing
+	// value, no padding past it.
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, attachLibraryRequestMaxBytes))
 	var body attachLibraryRequest
-	dec := json.NewDecoder(io.LimitReader(r.Body, attachLibraryRequestMaxBytes))
-	if err := dec.Decode(&body); err != nil {
+	if err != nil || json.Unmarshal(raw, &body) != nil {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "invalid request body")
 		return
 	}
