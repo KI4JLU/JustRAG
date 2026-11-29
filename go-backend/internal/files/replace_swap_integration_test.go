@@ -4,6 +4,7 @@ package files_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/justrag/go-backend/internal/files"
@@ -15,9 +16,14 @@ type fakeSwapDeleter struct {
 	store   *files.PGStore
 	unused  []string
 	deleted []string
+	fail    error // returned by DeleteFiles once, then cleared
 }
 
 func (d *fakeSwapDeleter) DeleteFiles(ctx context.Context, ids []string) error {
+	if err := d.fail; err != nil {
+		d.fail = nil
+		return err
+	}
 	for _, id := range ids {
 		if err := d.store.DeleteFileRecord(ctx, id); err != nil {
 			return err
@@ -55,6 +61,15 @@ func TestSwapFinalizer(t *testing.T) {
 	if ok, err := store.MarkPendingReplace(ctx, newCopy, newCopy, false); err != nil || ok {
 		t.Fatalf("busy target marked: %v %v", ok, err)
 	}
+	// One successor per copy: a second replace of the same old copy is busy.
+	_, rivalUF, _ := seedLibraryKBs(t, pool, 0)
+	if _, err := pool.Exec(ctx, `UPDATE user_files SET owner_user_id = $1::uuid WHERE id = $2::uuid`, userID, rivalUF); err != nil {
+		t.Fatal(err)
+	}
+	rival := seedCopy(t, store, kbs[0], userID, rivalUF)
+	if ok, err := store.MarkPendingReplace(ctx, rival, oldCopy, false); err != nil || ok {
+		t.Fatalf("second successor marked: %v %v", ok, err)
+	}
 	del := &fakeSwapDeleter{store: store}
 	fin := files.NewSwapFinalizer(pool, del)
 
@@ -72,6 +87,17 @@ func TestSwapFinalizer(t *testing.T) {
 	// Indexed: the old copy goes, the mark clears, the old file is offered for deletion.
 	if _, err := pool.Exec(ctx, `UPDATE files SET status = 'completed' WHERE id = $1::uuid`, newCopy); err != nil {
 		t.Fatal(err)
+	}
+	// The delete fails: nothing is recorded, so the old copy's id never
+	// resolves while the copy is still there (and after a later ordinary
+	// removal it reads as deleted, not as the library file).
+	del.fail = errors.New("boom")
+	if err := fin.FinalizeReplace(ctx, newCopy); err == nil {
+		t.Fatal("finalize with a failing delete: want an error")
+	}
+	var recorded int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM file_replacements WHERE old_file_id = $1::uuid`, oldCopy).Scan(&recorded); err != nil || recorded != 0 {
+		t.Fatalf("recorded before the delete: %d %v", recorded, err)
 	}
 	if err := fin.FinalizeReplace(ctx, newCopy); err != nil {
 		t.Fatal(err)

@@ -32,9 +32,10 @@ const (
 // sourceVersionResponse is the body of GET /api/files/{id}/version.
 type sourceVersionResponse struct {
 	State string `json:"state"`
-	// OldVersion: a replaced copy still reads as the cited version (the
-	// older library file exists); the file routes serve it under its id.
-	OldVersion bool `json:"oldVersion,omitempty"`
+	// OldVersion (replaced state only, always set there): the copy still
+	// reads as the cited version (the older library file exists); the file
+	// routes serve it under its id.
+	OldVersion *bool `json:"oldVersion,omitempty"`
 	// ReplacedBy: the copy that holds the replaced one's place now.
 	ReplacedBy string `json:"replacedBy,omitempty"`
 }
@@ -43,9 +44,9 @@ type sourceVersionResponse struct {
 // the topic's current copy or one a replace removed (migration 0111), and
 // then whether its old version still opens and which copy took its place.
 // The source panel asks before it offers the full view and the download.
-// Gate: view on the copy's topic, read as a preview role like the other
-// file routes; it reveals no content, only the state and an id in that
-// topic. 404 for an id that is neither.
+// Gate: view on the copy's topic plus seeSources or seeCitations, read as a
+// preview role like the other file routes; it reveals no content, only the
+// state and an id in that topic. 404 for an id that is neither.
 func (h *Handler) Version(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)
@@ -82,7 +83,8 @@ func (h *Handler) Version(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		kbID = rep.KbID
-		res = sourceVersionResponse{State: sourceStateReplaced, OldVersion: rep.Old != nil, ReplacedBy: rep.CurrentID}
+		old := rep.Old != nil
+		res = sourceVersionResponse{State: sourceStateReplaced, OldVersion: &old, ReplacedBy: rep.CurrentID}
 	}
 	kb, err := h.store.GetKBByID(ctx, kbID)
 	if err != nil {
@@ -93,12 +95,14 @@ func (h *Handler) Version(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "Knowledge base not found")
 		return
 	}
-	role, _, err := h.sourceAccess(ctx, kb, user, preview)
+	role, caps, err := h.sourceAccess(ctx, kb, user, preview)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	if !kbaccess.AtLeast(role, kbaccess.RoleView) {
+	// The state is about a cited source: it is for whoever may see the
+	// sources or the citations, not for a viewer the topic hides both from.
+	if !kbaccess.AtLeast(role, kbaccess.RoleView) || !(caps.SeeSources || caps.SeeCitations) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Access denied")
 		return
 	}

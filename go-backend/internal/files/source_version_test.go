@@ -28,6 +28,12 @@ func replacedStore(rep *files.Replacement, role string) *mockStore {
 	}
 }
 
+// hiddenSources turns every viewer flag off (the zero value fails closed).
+func hiddenSources(m *mockStore) *mockStore {
+	m.kb.Sources = kbaccess.SourcePermissions{}
+	return m
+}
+
 func oldVersion() *files.FileInfo {
 	return &files.FileInfo{ID: replacedCopyID, KbID: "kb-1", Name: "Ordnung-2024.pdf", Type: "application/pdf", StoragePath: strPtr("library/u/old")}
 }
@@ -113,9 +119,16 @@ func TestVersion(t *testing.T) {
 		{"replaced, old version kept", replacedStore(&files.Replacement{KbID: "kb-1", CurrentID: currentCopyID, Old: oldVersion()}, kbaccess.RoleView),
 			http.StatusOK, `{"state":"replaced","oldVersion":true,"replacedBy":"` + currentCopyID + `"}`},
 		{"replaced, nothing left", replacedStore(&files.Replacement{KbID: "kb-1"}, kbaccess.RoleView),
-			http.StatusOK, `{"state":"replaced"}`},
+			http.StatusOK, `{"state":"replaced","oldVersion":false}`},
 		{"unknown id", replacedStore(nil, kbaccess.RoleView), http.StatusNotFound, ""},
 		{"no access to the topic", replacedStore(&files.Replacement{KbID: "kb-1", CurrentID: currentCopyID}, ""), http.StatusForbidden, ""},
+		{"viewer without sources or citations", hiddenSources(replacedStore(&files.Replacement{KbID: "kb-1", CurrentID: currentCopyID}, kbaccess.RoleView)),
+			http.StatusForbidden, ""},
+	}
+	for _, tc := range cases {
+		if tc.store.kb != nil && tc.store.role == kbaccess.RoleView && tc.name != "viewer without sources or citations" {
+			tc.store.kb.Sources = kbaccess.SourcePermissions{ViewerSeeCitations: true}
+		}
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
