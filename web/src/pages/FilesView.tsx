@@ -25,6 +25,7 @@ import { API_BASE_URL } from '../api';
 import axios from 'axios';
 import { userErrorMessage } from '../utils/userErrors';
 import { fillTemplate } from '../utils/sourceDisplay';
+import { offerVersion, openReplace } from '../components/files/versionStore';
 import type { KnowledgeBase } from '../types';
 
 /* ---------------------------------------------------------------------------
@@ -128,6 +129,8 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     // removed some). Every count, confirm and request uses this set.
     const selectedFiles = selected.map(id => byId.get(id)).filter((f): f is LibraryFile => !!f);
     const selectedIds = selectedFiles.map(f => f.id);
+    // Files a newer version replaces (some file's replacesId points at them).
+    const replacedIds = useMemo(() => new Set(files.flatMap(f => (f.replacesId ? [f.replacesId] : []))), [files]);
     const addTargets = useMemo(() => [...index.values()].filter(x => x.canAdd), [index]);
 
     const fail = (err: unknown) => { toast.error(userErrorMessage(err, t)); };
@@ -207,7 +210,11 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         setBusy(true);
         const added: string[] = [];
         for (const f of Array.from(list)) {
-            try { added.push((await uploadLibraryFile(f)).id); } catch (err) { fail(err); }
+            try {
+                const created = await uploadLibraryFile(f);
+                added.push(created.id);
+                if (created.versionCandidates?.length) offerVersion({ newFile: { id: created.id, name: created.name }, candidates: created.versionCandidates });
+            } catch (err) { fail(err); }
         }
         // Into the folder open in the Raster. A deduplicated upload is an
         // existing file and moves there too.
@@ -365,6 +372,8 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             onUnlink={(f, topic, kbFileId) => { void unlink(f, topic, kbFileId); }}
                             onDownload={(f) => { void download(f); }}
                             onDelete={(f) => { void remove([f]); }}
+                            onReplace={(f) => openReplace({ oldFile: { id: f.id, name: f.name } })}
+                            replacedIds={replacedIds}
                             onRenameFolder={(f) => { void renameFolder(f); }}
                             onDeleteFolder={(f) => { void removeFolder(f); }}
                         />

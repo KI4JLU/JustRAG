@@ -91,6 +91,15 @@ const SourcesPanelComp: React.FC = () => {
             toast.error(userErrorMessage(err, t));
         }
     }, [currentKb, fileMgmt, t, toast]);
+    // A replace elsewhere (Dateien, a source's menu) adds and removes copies here.
+    const { fetchFiles } = fileMgmt;
+    const kbIdForRefresh = currentKb?.id;
+    useEffect(() => {
+        if (!kbIdForRefresh) return;
+        const onChange = () => { void fetchFiles(kbIdForRefresh); };
+        window.addEventListener('jlu:library-changed', onChange);
+        return () => window.removeEventListener('jlu:library-changed', onChange);
+    }, [fetchFiles, kbIdForRefresh]);
     // A KB with no sources at all keeps the dropzone as its list (the empty
     // topic view placeholder); it opens the file picker on click / Enter too.
     const noSourcesYet = canAdd && filesLoaded && files.length === 0 && uploads.length === 0

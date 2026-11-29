@@ -1,5 +1,7 @@
 import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import axios from 'axios';
+import { offerVersion } from '../components/files/versionStore';
+import type { VersionCandidate } from './useLibraryFiles';
 import type { KnowledgeBase, FileEntry } from '../types';
 import { API_BASE_URL } from '../api';
 import { MAX_FILES_PER_KB, MAX_FILES_PER_GLOBAL_KB } from '../constants';
@@ -158,8 +160,13 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
           const formData = new FormData();
           formData.append('file', file);
           try {
-            const res = await axios.post<FileEntry>(`${API_BASE_URL}/api/kb/${kbId}/files`, formData);
+            const res = await axios.post<FileEntry & { versionCandidates?: VersionCandidate[] }>(`${API_BASE_URL}/api/kb/${kbId}/files`, formData);
             const created = res.data;
+            // A new library file whose name looks like an existing one's: ask
+            // whether it replaces it (Atlas#242). Default: keep both.
+            if (created.userFileId && created.versionCandidates?.length) {
+              offerVersion({ newFile: { id: created.userFileId, name: created.name }, candidates: created.versionCandidates });
+            }
             if (openKbId.current === kbId && listKbId.current === kbId && !deletedIds.current.has(created.id)) {
               listEpoch.current++;
               // Counted now, before its pending row goes: a batch starting

@@ -1,7 +1,7 @@
 import React, { createElement, memo } from 'react';
 import {
     Download, Trash2, ListChecks,
-    RefreshCw, Pause, Play, Info, ShieldAlert, CalendarClock,
+    RefreshCw, Pause, Play, Info, ShieldAlert, CalendarClock, Replace,
 } from 'lucide-react';
 import { Button, HoverPreviewGroup, SidebarCard, SidebarCardList, type ActionMenuItem } from '@ki4jlu/design-system';
 import type { FileEntry, RssFeed, ConfluenceSource, GitRepoSource, SyncSchedule } from '../../types';
@@ -14,6 +14,7 @@ import { SOURCE_SYNC_ERROR_KEY, SOURCE_TYPE_CHIP, sourceDetailsTitle, type Sourc
 import { INGEST_STAGE_LABEL_KEYS } from '../../utils/ingestStages';
 import type { PendingUpload } from '../../hooks/useFileManagement';
 import { fillTemplate } from '../../utils/sourceDisplay';
+import { openReplace } from '../files/versionStore';
 
 interface SourcesSectionProps {
     files: FileEntry[];
@@ -235,6 +236,12 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                                 { label: t('selectSources'), icon: <ListChecks size={16} aria-hidden="true" />, onSelect: onStartSelection },
                                 ...(canDownload ? [
                                     { label: t('download'), icon: <Download size={16} aria-hidden="true" />, onSelect: () => onDownloadFile(file.id) },
+                                ] : []),
+                                // A library-backed source can be replaced by a newer
+                                // version of the library file (Atlas#242).
+                                ...(canManage && file.userFileId ? [
+                                    { label: t('versionReplaceMenu'), icon: <Replace size={16} aria-hidden="true" />,
+                                      onSelect: () => openReplace({ oldFile: { id: file.userFileId!, name: file.name } }) },
                                 ] : []),
                                 ...(canManage ? [
                                     { label: t('removeSource'), icon: <Trash2 size={16} aria-hidden="true" />, destructive: true, separatorBefore: true,
