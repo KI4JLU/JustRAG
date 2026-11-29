@@ -6,6 +6,7 @@
 export const filesTranslations = {
     filesNav: { de: 'Dateien', en: 'Files' },
     filesPreview: { de: 'Vorschau', en: 'Preview' },
+    filesRowActions: { de: 'Aktionen für {name}', en: 'Actions for {name}' },
     filesSheetPreviewNeedsTopic: {
         de: 'Eine Tabelle lässt sich ansehen, sobald sie in einem Thema eingebettet ist. Bis dahin kannst du sie herunterladen.',
         en: 'A spreadsheet can be viewed once a topic has embedded it. Until then you can download it.',

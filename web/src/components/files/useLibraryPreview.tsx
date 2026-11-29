@@ -25,7 +25,7 @@ export interface LibraryPreviewOptions {
     preferKb?: string;
 }
 
-export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOptions = {}): { openPreview: (file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>) => void; previewHost: ReactNode } {
+export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOptions = {}): { openPreview: (file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>, returnFocus?: HTMLElement | null) => void; previewHost: ReactNode } {
     const { t } = useTheme();
     const toast = useToast();
     const [open, setOpen] = useState<LibraryPreviewTarget | null>(null);
@@ -43,12 +43,14 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
     }, []);
     useEffect(() => () => { generation.current += 1; }, []);
 
-    const openPreview = useCallback((file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>) => {
+    // `returnFocus` names the control to focus on close when the focused one
+    // goes away on open, such as a menu item.
+    const openPreview = useCallback((file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>, returnFocus?: HTMLElement | null) => {
         const { id, name } = file;
         const download = `/api/library/files/${id}/download`;
         const run = ++generation.current;
         const current = () => run === generation.current;
-        opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        opener.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
         const kind = previewKindOf({ name, type: file.mime });
         switch (kind) {
             case 'pdf':

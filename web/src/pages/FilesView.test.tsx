@@ -121,12 +121,31 @@ describe('FilesView', () => {
     // that loses the file before the library DELETE runs.
     it('deletes a file everywhere only after a confirm that lists its topics', async () => {
         renderView();
-        await userEvent.click(await screen.findByRole('button', { name: 'Delete: Bericht.pdf' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Bericht.pdf' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
         const dialog = await screen.findByRole('dialog');
         expect(dialog).toHaveTextContent('removed from these topics: Verwaltung');
         expect(mockedAxios.delete).not.toHaveBeenCalled();
         await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
         await waitFor(() => expect(mockedAxios.delete).toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/files\/f1$/)));
+    });
+
+    // The menu item that opened the preview is gone once it closes: focus
+    // returns to the row's actions button instead of the page.
+    it('returns focus to the actions button after a preview from the menu', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+            url.endsWith('/api/library/files/f2/download') ? { data: 'Hallo' } : base(url, ...rest as [])
+        ));
+        renderView();
+        const trigger = await screen.findByRole('button', { name: 'Actions for Notizen.txt' });
+        trigger.focus();
+        await userEvent.keyboard('{Enter}');
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }));
+        await screen.findByRole('dialog');
+        await userEvent.keyboard('{Escape}');
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        await waitFor(() => expect(trigger).toHaveFocus());
     });
 
     it('filters to files without a topic', async () => {
