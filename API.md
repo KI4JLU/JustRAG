@@ -136,6 +136,22 @@ The caller's acceptance of the usage policy (AI-use notice, terms, privacy). The
 | GET | `/user/policy-acceptance` | authenticated — `{version, required, acceptedAt?}`; `version` is `""` and `required` false while the notice is off |
 | POST | `/user/policy-acceptance` | authenticated — body `{version}`; stores the acceptance (a repeat keeps the first time) and answers like GET; `409 policy_version_changed` when `version` is not the current one or the notice is off, `400` without a version |
 
+### Notifications
+
+The caller's own notification feed (bell, popover, `/notifications` page) and per-type delivery preferences. Every route reads or writes only the caller's rows; another user's id is a `404` like an unknown one. Entries older than 90 days are deleted by the worker. Full contract: `docs/api-contracts/notifications.md`.
+
+| Method | Path | Access |
+|---|---|---|
+| GET | `/notifications` | authenticated — `?filter=all\|unread&category=topics\|shares\|processing\|announcements&limit=&before=`; `{items, nextCursor?, counts}`, newest first |
+| GET | `/notifications/unread-count` | authenticated — `{count, announcements}`; `count` excludes announcements (the badge), `announcements` drives the dot |
+| GET | `/notifications/stream` | authenticated — Server-Sent Events: `unread` on open and after every change, `notification` per new or coalesced entry; ends after 30 minutes |
+| POST | `/notifications/read-all` | authenticated — optional body `{category}`; answers `{count, announcements}` |
+| POST | `/notifications/{id}/read` | authenticated — answers `{count, announcements}` |
+| POST | `/notifications/{id}/unread` | authenticated — answers `{count, announcements}` |
+| DELETE | `/notifications/{id}` | authenticated — `204` |
+| GET | `/notifications/preferences` | authenticated — `{emailAvailable, preferences: [{type, delivery}]}`, every type, default `in_app` |
+| PUT | `/notifications/preferences` | authenticated — body `{preferences: [{type, delivery}]}` (any subset; `in_app`\|`email`\|`off`); answers like GET; `400` on an unknown type or delivery |
+
 ### Knowledge bases
 
 | Method | Path |
