@@ -30,16 +30,19 @@ export interface LibrarySidePanelProps {
     onAttach: (file: LibraryFile) => void;
     /** The composer can take a file now (not while a role or task must be chosen first). */
     canAttach?: boolean;
+    /** Whether the caller may preview sources in a topic (`previewSources`); unknown topics are tried. */
+    canPreviewIn?: (kbId: string) => boolean;
 }
 
-export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, canAttach = true }: LibrarySidePanelProps) {
+export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, canAttach = true, canPreviewIn: canPreviewHere }: LibrarySidePanelProps) {
     const { t } = useTheme();
     const toast = useToast();
     const { files, folders, status, reload } = useLibraryFiles();
     const [query, setQuery] = useState('');
     const [open, setOpen] = useState<Set<string>>(new Set());
     const [busy, setBusy] = useState<string | null>(null);
-    const { openPreview, previewHost } = useLibraryPreview();
+    // Spreadsheet tables: this topic's first, where the caller may preview them.
+    const { openPreview, previewHost } = useLibraryPreview({ preferKb: kbId, canPreviewIn: canPreviewHere });
 
     const q = query.trim().toLocaleLowerCase();
     const rows = useMemo(() => {

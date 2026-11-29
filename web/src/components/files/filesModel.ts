@@ -12,6 +12,8 @@ export interface TopicInfo {
     canRemove: boolean;
     /** The caller may add sources there (`addSources`). */
     canAdd: boolean;
+    /** The caller may open sources there in the preview (`previewSources`). */
+    canPreview?: boolean;
 }
 
 /** A neutral dot for a topic without a category, or one the caller no longer sees. */
@@ -28,6 +30,7 @@ export function topicIndex(kbs: KnowledgeBase[], role?: string, userId?: string)
             color: kb.category ? categoryDotColor(kb.category) : NEUTRAL,
             canRemove: rights.manageSources,
             canAdd: rights.addSources,
+            canPreview: rights.previewSources,
         });
     }
     return map;
