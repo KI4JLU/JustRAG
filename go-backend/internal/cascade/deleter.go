@@ -644,6 +644,7 @@ func (d *Deleter) deleteKBTransaction(ctx context.Context, kbID string) error {
 func kbDeleteSteps(kbID string) []txStep {
 	return []txStep{
 		{`DELETE FROM files WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM file_replacements WHERE kb_id = $1`, []any{kbID}},
 		// Agent chat (app 'agentchat'): its ADK session id and its runs'
 		// thread_id are the chat id; adk_events cascade from adk_sessions.
 		// Neither has a chats FK, so they go before the chats.
@@ -677,6 +678,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 	if len(kbIDs) > 0 {
 		steps = append(steps,
 			txStep{`DELETE FROM files WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM file_replacements WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{adkSessionsOfKBsChats, []any{kbIDs}},
 			txStep{agentRunsOfKBsChats, []any{kbIDs}},
 			txStep{attachmentsOfKBsChats, []any{kbIDs}},
@@ -746,6 +748,7 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM files WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM file_replacements WHERE kb_id = $1`, []any{kbID}},
 		// Agent chat (app 'agentchat'): its ADK session id and its runs'
 		// thread_id are the chat id; adk_events cascade from adk_sessions.
 		// Neither has a chats FK, so they go before the chats.
