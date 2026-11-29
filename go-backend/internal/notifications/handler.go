@@ -21,19 +21,29 @@ import (
 // authenticate middleware is the whole gate: every query is scoped to the
 // caller's user id, so another user's id is a 404 like an unknown one.
 type Handler struct {
-	store        *PGStore
-	pub          *Publisher
-	hub          *Hub
-	emailEnabled bool
-	// streamLifetime ends a stream so a revoked or expired token cannot keep
-	// one open; the client reconnects with a fresh token.
+	store *PGStore
+	pub   *Publisher
+	hub   *Hub
+	email EmailOptions
+	// streamLifetime ends a stream so a revoked token cannot keep one open;
+	// the client reconnects with a fresh token. A token that expires sooner
+	// ends it at its expiry.
 	streamLifetime time.Duration
+}
+
+// EmailOptions configures notification e-mail on the handler side: the
+// confirmation mail of the double opt-in, and whether "E-Mail" is offered.
+// A nil Mailer means e-mail is off.
+type EmailOptions struct {
+	Mailer    Mailer
+	PublicURL string
+	AppName   string
 }
 
 // NewHandler creates a Handler. hub may be nil (no live updates: the stream
 // sends the initial state and pings until its lifetime ends).
-func NewHandler(store *PGStore, pub *Publisher, hub *Hub, emailEnabled bool) *Handler {
-	return &Handler{store: store, pub: pub, hub: hub, emailEnabled: emailEnabled, streamLifetime: 30 * time.Minute}
+func NewHandler(store *PGStore, pub *Publisher, hub *Hub, email EmailOptions) *Handler {
+	return &Handler{store: store, pub: pub, hub: hub, email: email, streamLifetime: 30 * time.Minute}
 }
 
 const (
@@ -155,11 +165,15 @@ func (h *Handler) setRead(w http.ResponseWriter, r *http.Request, read bool) {
 		return
 	}
 	if err := h.store.SetRead(ctx, userID, id, read); err != nil {
-		if errors.Is(err, ErrNotFound) {
+		switch {
+		case errors.Is(err, ErrNotFound):
 			httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "Notification not found")
-			return
+		case errors.Is(err, ErrSuperseded):
+			httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "notification_superseded",
+				"a newer unread notification for the same topic already carries these updates")
+		default:
+			httputil.WriteInternalErrorCtx(ctx, w, err)
 		}
-		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
 	h.pub.Changed(ctx, userID)
@@ -174,10 +188,19 @@ func (h *Handler) ReadAll(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// An empty body means "everything". A body must be exactly one object
+	// with known fields: a typo ("categories") must not widen the write to
+	// every category.
 	var body struct {
 		Category Category `json:"category"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
@@ -220,8 +243,14 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 type preferencesResponse struct {
-	EmailAvailable bool         `json:"emailAvailable"`
-	Preferences    []Preference `json:"preferences"`
+	// EmailAvailable: the server can send mail and the user has an address.
+	EmailAvailable bool `json:"emailAvailable"`
+	// Email is the user's address (only when EmailAvailable).
+	Email string `json:"email,omitempty"`
+	// EmailVerified: that address was confirmed through the link sent to it;
+	// mail goes out only then.
+	EmailVerified bool         `json:"emailVerified"`
+	Preferences   []Preference `json:"preferences"`
 }
 
 // GetPreferences handles GET /api/notifications/preferences.
@@ -240,14 +269,18 @@ func (h *Handler) writePreferences(w http.ResponseWriter, r *http.Request, userI
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	available := false
-	if h.emailEnabled {
-		if available, err = h.store.HasEmail(ctx, userID); err != nil {
+	resp := preferencesResponse{Preferences: prefs}
+	if h.email.Mailer != nil {
+		st, err := h.store.EmailState(ctx, userID)
+		if err != nil {
 			httputil.WriteInternalErrorCtx(ctx, w, err)
 			return
 		}
+		if st.Email != "" {
+			resp.EmailAvailable, resp.Email, resp.EmailVerified = true, st.Email, st.Verified
+		}
 	}
-	httputil.WriteJSONCtx(ctx, w, http.StatusOK, preferencesResponse{EmailAvailable: available, Preferences: prefs})
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, resp)
 }
 
 // PutPreferences handles PUT /api/notifications/preferences with
@@ -296,21 +329,36 @@ func validatePreferences(prefs []Preference) error {
 }
 
 // Stream handles GET /api/notifications/stream (Server-Sent Events). It
-// sends the unread state at once, then an `notification` event for each new
-// or updated entry and an `unread` event after every change, until the
-// client leaves or the stream's lifetime ends.
+// sends the unread state at once, then a `notification` event for each new
+// or updated entry and an `unread` event after every change. It ends when
+// the client leaves, the stream's lifetime or the caller's token expires,
+// the server shuts down (Hub.Drain), or the stream fell too far behind;
+// the client then reconnects and refetches.
 func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
 	userID, ok := callerID(w, r)
 	if !ok {
 		return
 	}
+	deadline := time.Now().Add(h.streamLifetime)
+	if c := auth.UserFromContext(r.Context()); c != nil && c.ExpiresAt > 0 {
+		if exp := time.Unix(c.ExpiresAt, 0); exp.Before(deadline) {
+			deadline = exp
+		}
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	defer cancel()
+
 	// Subscribe before reading the first state, so a change between the two
 	// is not lost (at worst it is sent twice).
-	var sub *Subscription
+	var (
+		msgs     <-chan message
+		dirty    <-chan struct{}
+		draining <-chan struct{}
+	)
 	if h.hub != nil {
-		sub = h.hub.Subscribe(userID)
+		sub := h.hub.Subscribe(userID)
 		defer h.hub.Unsubscribe(sub)
+		msgs, dirty, draining = sub.msgs, sub.dirty, h.hub.Draining()
 	}
 	sw := httputil.StartSSE(ctx, w)
 	defer sw.Stop()
@@ -329,24 +377,16 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	if !sendUnread() {
 		return
 	}
-	lifetime := time.NewTimer(h.streamLifetime)
-	defer lifetime.Stop()
-
-	var msgs <-chan message
-	var dirty <-chan struct{}
-	if sub != nil {
-		msgs, dirty = sub.msgs, sub.dirty
-	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-lifetime.C:
+		case <-draining:
 			return
 		case <-dirty:
-			if !sendUnread() {
-				return
-			}
+			// Messages were dropped: end, so the client's reconnect
+			// refetches the list as well as the badge.
+			return
 		case m := <-msgs:
 			if item := h.itemFor(ctx, userID, m); item != nil {
 				if writeEvent(sw, "notification", item) != nil {
@@ -360,19 +400,24 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// itemFor returns the entry a message carries for this user, loading the
-// user's row of a broadcast; nil when there is none.
+// itemFor loads the entry a message names, scoped to this user (an id of
+// another user or deployment finds nothing); nil when there is none.
 func (h *Handler) itemFor(ctx context.Context, userID string, m message) *Notification {
-	if m.Item != nil {
-		return m.Item
-	}
-	if m.BroadcastID == "" {
+	var (
+		n   Notification
+		err error
+	)
+	switch {
+	case m.ID != "":
+		n, err = h.store.Get(ctx, userID, m.ID)
+	case m.BroadcastID != "":
+		n, err = h.store.GetByBroadcast(ctx, userID, m.BroadcastID)
+	default:
 		return nil
 	}
-	n, err := h.store.GetByBroadcast(ctx, userID, m.BroadcastID)
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) && ctx.Err() == nil {
-			logctx.From(ctx).Warn("notifications.stream_broadcast_load_failed", "error", err)
+			logctx.From(ctx).Warn("notifications.stream_load_failed", "error", err)
 		}
 		return nil
 	}

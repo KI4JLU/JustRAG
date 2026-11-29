@@ -27,8 +27,15 @@ func registerNotificationRoutes(ctx context.Context, rc *routeCtx) (*notificatio
 		hub.Run(hubCtx)
 	})
 
+	// Idle streams end as soon as the server starts shutting down.
+	rc.infra.onShutdown = append(rc.infra.onShutdown, hub.Drain)
+
 	emailEnabled := rc.cfg.SMTP.Enabled()
-	h := notifications.NewHandler(store, pub, hub, emailEnabled)
+	opts := notifications.EmailOptions{PublicURL: rc.cfg.SMTP.PublicURL, AppName: rc.cfg.AppName()}
+	if m := notifications.NewSMTPMailer(rc.cfg.SMTP); m != nil {
+		opts.Mailer = m
+	}
+	h := notifications.NewHandler(store, pub, hub, opts)
 	authed := func(fn http.HandlerFunc) http.Handler { return rc.authMw.Authenticate(fn) }
 	rc.mux.Handle("GET /api/notifications", authed(h.List))
 	rc.mux.Handle("GET /api/notifications/unread-count", authed(h.UnreadCount))
@@ -39,6 +46,8 @@ func registerNotificationRoutes(ctx context.Context, rc *routeCtx) (*notificatio
 	rc.mux.Handle("DELETE /api/notifications/{id}", authed(h.Delete))
 	rc.mux.Handle("GET /api/notifications/preferences", authed(h.GetPreferences))
 	rc.mux.Handle("PUT /api/notifications/preferences", authed(h.PutPreferences))
+	rc.mux.Handle("POST /api/notifications/email-verification", authed(h.SendVerification))
+	rc.mux.Handle("POST /api/notifications/email-verification/confirm", authed(h.ConfirmVerification))
 
 	svc := notifications.NewService(store, pub, rc.infra.asynqClient, emailEnabled)
 	return svc, func() {

@@ -116,12 +116,19 @@ func NewEmailHandler(store *PGStore, mailer Mailer, publicURL, appName string) *
 	return &EmailHandler{store: store, mailer: mailer, publicURL: publicURL, appName: appName}
 }
 
-// ProcessTask implements asynq.Handler. It sends nothing when the entry is
-// gone, already read, the user switched the type away from e-mail, or has
-// no address — all of these are final, so they return nil (no retry).
+// errNoMailer is returned by a worker without SMTP for a queued e-mail, so
+// asynq retries it (another worker, or this one after a fixed config, may
+// send it) instead of acknowledging it unsent.
+var errNoMailer = errors.New("notification email: SMTP is not configured on this worker")
+
+// ProcessTask implements asynq.Handler. It sends nothing — and returns nil,
+// as these are final — when the entry is gone, the user switched the type
+// away from e-mail, has no confirmed address, or already read the entry
+// in the app before the job ran (the mail would tell them what they have
+// already seen).
 func (h *EmailHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	if h.mailer == nil {
-		return nil
+		return errNoMailer
 	}
 	var p emailPayload
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {

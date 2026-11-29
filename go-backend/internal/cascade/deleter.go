@@ -719,6 +719,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		txStep{`DELETE FROM notifications WHERE user_id = $1`, []any{userID}},
 		txStep{`UPDATE notifications SET actor_id = NULL WHERE actor_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notification_preferences WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM notification_email_verifications WHERE user_id = $1`, []any{userID}},
 		// The user's sections of the chat history (migration 0105). Their
 		// chats go with the user elsewhere in this transaction; a chat's
 		// section_id is ON DELETE SET NULL either way.

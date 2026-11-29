@@ -20,6 +20,10 @@ import (
 // ErrNotFound is returned for an unknown id or one of another user.
 var ErrNotFound = errors.New("notifications: not found")
 
+// ErrSuperseded is returned when an entry cannot be marked unread because a
+// newer unread entry for the same topic already carries its updates.
+var ErrSuperseded = errors.New("notifications: superseded by a newer unread entry")
+
 // ListQuery selects a page of a user's entries.
 type ListQuery struct {
 	UnreadOnly bool
@@ -262,10 +266,9 @@ func (s *PGStore) Unread(ctx context.Context, userID string) (Unread, error) {
 	return u, nil
 }
 
-// SetRead marks one entry read (read=true) or unread. Marking an entry
-// unread that has a coalescing key fails silently into "stays read" when
-// another unread entry already holds the key (the unique index): the newer
-// entry carries the merged count.
+// SetRead marks one entry read (read=true) or unread. A coalesced entry
+// cannot be marked unread while a newer unread entry holds its key (at most
+// one unread entry per key): that returns ErrSuperseded.
 func (s *PGStore) SetRead(ctx context.Context, userID, id string, read bool) error {
 	var (
 		tag pgconn.CommandTag
@@ -285,9 +288,8 @@ func (s *PGStore) SetRead(ctx context.Context, userID, id string, read bool) err
 			userID, id)
 	}
 	if err != nil && !read && pgxutil.IsUniqueViolation(err) {
-		// A concurrent request made another entry with this key unread
-		// first; this one stays read, as the guard above would have decided.
-		return nil
+		// A concurrent request made another entry with this key unread first.
+		return ErrSuperseded
 	}
 	if err != nil {
 		return fmt.Errorf("notifications set read: %w", err)
@@ -303,6 +305,7 @@ func (s *PGStore) SetRead(ctx context.Context, userID, id string, read bool) err
 		if !exists {
 			return ErrNotFound
 		}
+		return ErrSuperseded
 	}
 	return nil
 }
@@ -347,9 +350,10 @@ func (s *PGStore) Create(ctx context.Context, ev Event, recipients []string) ([]
 	if len(recipients) == 0 {
 		return nil, nil
 	}
-	data := ev.Data
-	if data == nil {
-		data = map[string]any{}
+	// A copy: the caller's map is never written (it may be shared).
+	data := make(map[string]any, len(ev.Data)+1)
+	for k, v := range ev.Data {
+		data[k] = v
 	}
 	if ev.CoalesceKey != "" {
 		if _, ok := data["count"]; !ok {
@@ -568,8 +572,9 @@ type EmailJob struct {
 	Delivery Delivery
 }
 
-// LoadEmailJob returns the entry with its recipient's address and current
-// delivery for the type ("" address when the user has none).
+// LoadEmailJob returns the entry with its recipient's confirmed address and
+// current delivery for the type. The address is "" when the user has none or
+// has not confirmed the current one (double opt-in, see EmailState).
 func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error) {
 	var (
 		j        EmailJob
@@ -577,11 +582,15 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 		delivery string
 	)
 	row := s.pool.QueryRow(ctx, `
-		SELECT `+selectCols+`, COALESCE(u.email, ''), COALESCE(p.delivery, $2)
+		SELECT `+selectCols+`,
+		       CASE WHEN v.verified_at IS NOT NULL AND lower(v.email) = lower(btrim(u.email))
+		            THEN btrim(u.email) ELSE '' END,
+		       COALESCE(p.delivery, $2)
 		FROM notifications n
 		JOIN users u ON u.id = n.user_id
 		LEFT JOIN users a ON a.id = n.actor_id
 		LEFT JOIN notification_preferences p ON p.user_id = n.user_id AND p.type = n.type
+		LEFT JOIN notification_email_verifications v ON v.user_id = n.user_id
 		WHERE n.id = $1::uuid`, id, string(DefaultDelivery))
 	var (
 		typ       string
@@ -611,17 +620,81 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 	return j, nil
 }
 
-// HasEmail reports whether userID has an e-mail address.
-func (s *PGStore) HasEmail(ctx context.Context, userID string) (bool, error) {
-	var ok bool
-	if err := s.pool.QueryRow(ctx, `
-		SELECT COALESCE(btrim(email), '') <> '' FROM users WHERE id = $1::uuid`, userID).Scan(&ok); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		return false, fmt.Errorf("notifications has email: %w", err)
+// EmailState is a user's notification address: Email is users.email
+// (trimmed, "" when none) and Verified whether that exact address was
+// confirmed through the link sent to it.
+type EmailState struct {
+	Email    string
+	Verified bool
+}
+
+// EmailState returns userID's notification address state.
+func (s *PGStore) EmailState(ctx context.Context, userID string) (EmailState, error) {
+	var st EmailState
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(btrim(u.email), ''),
+		       COALESCE(v.verified_at IS NOT NULL AND lower(v.email) = lower(btrim(u.email)), false)
+		FROM users u
+		LEFT JOIN notification_email_verifications v ON v.user_id = u.id
+		WHERE u.id = $1::uuid`, userID).Scan(&st.Email, &st.Verified)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return EmailState{}, nil
 	}
-	return ok, nil
+	if err != nil {
+		return EmailState{}, fmt.Errorf("notifications email state: %w", err)
+	}
+	if st.Email == "" {
+		st.Verified = false
+	}
+	return st, nil
+}
+
+// ErrTooSoon is returned by StartVerification within the resend cooldown.
+var ErrTooSoon = errors.New("notifications: verification mail sent too recently")
+
+// verificationCooldown is the minimum gap between two confirmation mails.
+const verificationCooldown = time.Minute
+
+// verificationTTL is how long a confirmation link is valid.
+const verificationTTL = 24 * time.Hour
+
+// StartVerification records a new confirmation token (its hash) for the
+// address it is sent to, replacing any earlier one and its confirmation.
+// Within the cooldown it returns ErrTooSoon and changes nothing.
+func (s *PGStore) StartVerification(ctx context.Context, userID, email, tokenHash string) error {
+	tag, err := s.pool.Exec(ctx, `
+		INSERT INTO notification_email_verifications (user_id, email, token_hash, sent_at, verified_at)
+		VALUES ($1::uuid, $2, $3, now(), NULL)
+		ON CONFLICT (user_id) DO UPDATE
+		SET email = EXCLUDED.email, token_hash = EXCLUDED.token_hash, sent_at = now(), verified_at = NULL
+		WHERE notification_email_verifications.sent_at < now() - $4::interval`,
+		userID, email, tokenHash, fmt.Sprintf("%d seconds", int(verificationCooldown.Seconds())))
+	if err != nil {
+		return fmt.Errorf("notifications start verification: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrTooSoon
+	}
+	return nil
+}
+
+// ConfirmVerification confirms userID's address when tokenHash matches the
+// latest token, the link is younger than its TTL and the address it was
+// sent to is still the user's address. It reports whether it confirmed.
+func (s *PGStore) ConfirmVerification(ctx context.Context, userID, tokenHash string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE notification_email_verifications v
+		SET verified_at = now(), token_hash = NULL
+		FROM users u
+		WHERE v.user_id = $1::uuid AND u.id = v.user_id
+		  AND v.token_hash = $2
+		  AND v.sent_at > now() - $3::interval
+		  AND lower(v.email) = lower(btrim(u.email))`,
+		userID, tokenHash, fmt.Sprintf("%d seconds", int(verificationTTL.Seconds())))
+	if err != nil {
+		return false, fmt.Errorf("notifications confirm verification: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // pruneBatch bounds one retention delete so it never holds locks on a large
@@ -629,13 +702,15 @@ func (s *PGStore) HasEmail(ctx context.Context, userID string) (bool, error) {
 const pruneBatch = 5000
 
 // Prune deletes entries older than olderThan in batches and returns how
-// many went. Broadcast records stay: they are tiny, and deleting one would let
+// many went. The outer created_at test is rechecked on the current row
+// version, so an entry a concurrent coalescing update just moved to "now"
+// survives even when the subquery picked it. Broadcast records stay: they are tiny, and deleting one would let
 // the same key (a release still deployed after 90 days) broadcast again.
 func (s *PGStore) Prune(ctx context.Context, olderThan time.Time) (int64, error) {
 	var total int64
 	for {
 		tag, err := s.pool.Exec(ctx, `
-			DELETE FROM notifications WHERE id IN (
+			DELETE FROM notifications WHERE created_at < $1 AND id IN (
 				SELECT id FROM notifications WHERE created_at < $1 LIMIT $2)`, olderThan, pruneBatch)
 		if err != nil {
 			return total, fmt.Errorf("notifications prune: %w", err)

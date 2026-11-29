@@ -15,15 +15,17 @@ import (
 // process hold a single subscription, however many streams it serves.
 const Channel = "notifications"
 
-// message is one published change. UserID addresses one user; All addresses
-// everyone (a broadcast). Item is the new or updated entry, when there is one
-// for exactly that user; BroadcastID lets a stream load its user's entry of a
-// broadcast.
+// message is one published change. It carries ids only, never content:
+// the stream loads the entry itself, scoped to its own user, so a message
+// from anywhere else on the same Redis (another deployment sharing the
+// server) can leak nothing. UserID addresses one user, All everyone (a
+// broadcast); ID is the new or updated entry, BroadcastID a broadcast whose
+// row each stream looks up for its user.
 type message struct {
-	UserID      string        `json:"u,omitempty"`
-	All         bool          `json:"all,omitempty"`
-	Item        *Notification `json:"n,omitempty"`
-	BroadcastID string        `json:"b,omitempty"`
+	UserID      string `json:"u,omitempty"`
+	All         bool   `json:"all,omitempty"`
+	ID          string `json:"n,omitempty"`
+	BroadcastID string `json:"b,omitempty"`
 }
 
 // Publisher publishes changes. A nil Publisher, or one with a nil client, is
@@ -57,8 +59,8 @@ func (p *Publisher) Changed(ctx context.Context, userID string) {
 }
 
 // Created tells userID's streams about a new or updated entry.
-func (p *Publisher) Created(ctx context.Context, userID string, n Notification) {
-	p.publish(ctx, message{UserID: userID, Item: &n})
+func (p *Publisher) Created(ctx context.Context, userID, notificationID string) {
+	p.publish(ctx, message{UserID: userID, ID: notificationID})
 }
 
 // BroadcastCreated tells every stream about a broadcast.
@@ -67,8 +69,8 @@ func (p *Publisher) BroadcastCreated(ctx context.Context, broadcastID string) {
 }
 
 // subBuffer bounds how many messages wait for one slow stream. Overflow
-// drops the message but marks the subscription dirty, so the stream still
-// sends a fresh unread count.
+// marks the subscription dirty; the stream then ends, and the client's
+// reconnect refetches both the list and the badge.
 const subBuffer = 16
 
 // Subscription is one stream's view of the hub.
@@ -81,15 +83,25 @@ type Subscription struct {
 // Hub fans the channel out to the streams of this process. One goroutine
 // holds one Redis subscription; go-redis reconnects it on its own.
 type Hub struct {
-	rdb  *redis.Client
-	mu   sync.Mutex
-	subs map[string]map[*Subscription]struct{}
+	rdb       *redis.Client
+	mu        sync.Mutex
+	subs      map[string]map[*Subscription]struct{}
+	draining  chan struct{}
+	drainOnce sync.Once
 }
 
 // NewHub creates a Hub; Run starts it.
 func NewHub(rdb *redis.Client) *Hub {
-	return &Hub{rdb: rdb, subs: map[string]map[*Subscription]struct{}{}}
+	return &Hub{rdb: rdb, subs: map[string]map[*Subscription]struct{}{}, draining: make(chan struct{})}
 }
+
+// Drain tells every open stream to end now, so a server shutdown does not
+// wait for idle streams; clients reconnect to another instance. Register it
+// with http.Server.RegisterOnShutdown. Idempotent.
+func (h *Hub) Drain() { h.drainOnce.Do(func() { close(h.draining) }) }
+
+// Draining is closed once Drain was called.
+func (h *Hub) Draining() <-chan struct{} { return h.draining }
 
 // Run subscribes and dispatches until ctx ends. It blocks; start it in its
 // own goroutine.

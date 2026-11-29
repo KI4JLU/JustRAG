@@ -62,7 +62,22 @@ CREATE TABLE IF NOT EXISTS notification_preferences (
     PRIMARY KEY (user_id, type)
 );
 
+-- Double opt-in for notification e-mail: a user's address receives
+-- notification mail only after they opened a confirmation link sent to it.
+-- The confirmation is bound to the address it was sent to: when users.email
+-- changes, `email` no longer matches and the address counts as unconfirmed
+-- until it is confirmed again. token_hash is the SHA-256 of the link's token
+-- (the token itself is never stored); it is cleared once used.
+CREATE TABLE IF NOT EXISTS notification_email_verifications (
+    user_id     uuid        PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    email       text        NOT NULL CHECK (email <> ''),
+    token_hash  text,
+    sent_at     timestamptz NOT NULL DEFAULT now(),
+    verified_at timestamptz
+);
+
 -- +goose Down
+DROP TABLE IF EXISTS notification_email_verifications;
 DROP TABLE IF EXISTS notification_preferences;
 DROP TABLE IF EXISTS notifications;
 DROP TABLE IF EXISTS notification_broadcasts;

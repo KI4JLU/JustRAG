@@ -159,9 +159,9 @@ func TestHubDispatch(t *testing.T) {
 	ctx := context.Background()
 	a1, a2, b := hub.Subscribe("a"), hub.Subscribe("a"), hub.Subscribe("b")
 
-	pub.Created(ctx, "a", Notification{ID: "n1", Type: TypeKBShared})
+	pub.Created(ctx, "a", "n1")
 	for _, s := range []*Subscription{a1, a2} {
-		if m := recv(t, s); m.Item == nil || m.Item.ID != "n1" {
+		if m := recv(t, s); m.ID != "n1" {
 			t.Fatalf("a: got %+v", m)
 		}
 	}
@@ -204,7 +204,7 @@ func TestSubscriptionOverflowMarksDirty(t *testing.T) {
 // Oracle: the contract's 400/404 cases are refused before any store access
 // (the handler has no store here, so reaching it would panic).
 func TestHandlerRejectsBadInput(t *testing.T) {
-	h := NewHandler(nil, nil, nil, false)
+	h := NewHandler(nil, nil, nil, EmailOptions{})
 	withUser := func(r *http.Request) *http.Request {
 		return r.WithContext(auth.WithUser(r.Context(), &auth.Claims{ID: "6f1c2a1e-4b7d-4f7e-9a5e-0d1f2a3b4c5d"}))
 	}
@@ -221,6 +221,10 @@ func TestHandlerRejectsBadInput(t *testing.T) {
 		{"bad cursor", h.List, withUser(httptest.NewRequest("GET", "/api/notifications?before=!!", nil)), 400},
 		{"bad id read", h.MarkRead, withUser(httptest.NewRequest("POST", "/api/notifications/x/read", nil)), 404},
 		{"bad id delete", h.Delete, withUser(httptest.NewRequest("DELETE", "/api/notifications/x", nil)), 404},
+		{"read-all unknown field", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"categories":"shares"}`))), 400},
+		{"read-all two values", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":"shares"}{}`))), 400},
+		{"verify confirm empty token", h.ConfirmVerification, withUser(httptest.NewRequest("POST", "/api/notifications/email-verification/confirm", strings.NewReader(`{"token":""}`))), 400},
+		{"verify send without mailer", h.SendVerification, withUser(httptest.NewRequest("POST", "/api/notifications/email-verification", nil)), 409},
 		{"read-all bad category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":"x"}`))), 400},
 		{"prefs bad json", h.PutPreferences, withUser(httptest.NewRequest("PUT", "/api/notifications/preferences", strings.NewReader(`{`))), 400},
 		{"prefs bad type", h.PutPreferences, withUser(httptest.NewRequest("PUT", "/api/notifications/preferences", strings.NewReader(`{"preferences":[{"type":"x","delivery":"off"}]}`))), 400},
@@ -232,5 +236,30 @@ func TestHandlerRejectsBadInput(t *testing.T) {
 		if rec.Code != c.status {
 			t.Errorf("%s: status %d, want %d (%s)", c.name, rec.Code, c.status, rec.Body.String())
 		}
+	}
+}
+
+// Oracle: Drain ends every stream's wait at once and is idempotent.
+func TestHubDrain(t *testing.T) {
+	h := NewHub(nil)
+	select {
+	case <-h.Draining():
+		t.Fatal("draining before Drain")
+	default:
+	}
+	h.Drain()
+	h.Drain()
+	select {
+	case <-h.Draining():
+	default:
+		t.Fatal("Drain did not close the channel")
+	}
+}
+
+// Oracle: sha256("abc") from FIPS 180-2's test vector.
+func TestHashToken(t *testing.T) {
+	const want = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	if got := hashToken("abc"); got != want {
+		t.Fatalf("hashToken(abc) = %s", got)
 	}
 }

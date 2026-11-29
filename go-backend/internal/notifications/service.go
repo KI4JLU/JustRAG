@@ -33,7 +33,8 @@ func NewService(store *PGStore, pub *Publisher, enq Enqueuer, emailEnabled bool)
 // publishes each new or updated entry to its user's streams and enqueues an
 // e-mail for each new entry whose recipient chose e-mail. Failures are
 // logged, never returned: a notification must not fail the action that
-// caused it.
+// caused it. The e-mail is best effort: it is enqueued after the entry is
+// committed, so a crash in between loses the mail, never the entry.
 func (s *Service) Notify(ctx context.Context, ev Event, recipients ...string) {
 	if s == nil || s.store == nil {
 		return
@@ -53,7 +54,7 @@ func (s *Service) Notify(ctx context.Context, ev Event, recipients ...string) {
 		return
 	}
 	for _, c := range created {
-		s.pub.Created(ctx, c.UserID, c.Notification)
+		s.pub.Created(ctx, c.UserID, c.ID)
 		if c.Inserted && c.Delivery == DeliveryEmail {
 			s.enqueueEmail(ctx, c.ID)
 		}
