@@ -127,11 +127,18 @@ func (h *Handler) MoveFiles(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body struct {
-		IDs      []string `json:"ids"`
-		FolderID *string  `json:"folderId"`
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, moveBodyMaxBytes)).Decode(&raw); err != nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid request body")
+		return
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, moveBodyMaxBytes)).Decode(&body); err != nil {
+	var body struct {
+		IDs      []string
+		FolderID *string
+	}
+	// folderId is required: null (the top level) must be said, not implied.
+	dest, hasDest := raw["folderId"]
+	if !hasDest || json.Unmarshal(raw["ids"], &body.IDs) != nil || json.Unmarshal(dest, &body.FolderID) != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid request body")
 		return
 	}

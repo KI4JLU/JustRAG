@@ -39,6 +39,24 @@ func TestFolders(t *testing.T) {
 	if _, err := st.CreateFolder(ctx, a, "  ", nil); !errors.Is(err, userfiles.ErrInvalidName) {
 		t.Fatalf("blank name: %v", err)
 	}
+	if _, err := st.CreateFolder(ctx, a, "a\x00b", nil); !errors.Is(err, userfiles.ErrInvalidName) {
+		t.Fatalf("NUL in name: %v", err)
+	}
+	urn := "urn:uuid:" + top.ID
+	if f, err := st.CreateFolder(ctx, a, "urn-child", &urn); err != nil || f.ParentID == nil || *f.ParentID != top.ID {
+		t.Fatalf("urn parent: %+v %v", f, err)
+	} else if err := st.DeleteFolder(ctx, a, "urn:uuid:"+f.ID); err != nil {
+		t.Fatalf("urn delete: %v", err)
+	}
+
+	// A subfolder named like its parent moves up when the parent goes.
+	same, _ := st.CreateFolder(ctx, a, "Gleich", nil)
+	if _, err := st.CreateFolder(ctx, a, "gleich", &same.ID); err != nil {
+		t.Fatalf("same-name child: %v", err)
+	}
+	if err := st.DeleteFolder(ctx, a, same.ID); err != nil {
+		t.Fatalf("delete parent of a same-name child: %v", err)
+	}
 
 	// Cycles.
 	if _, err := st.UpdateFolder(ctx, a, top.ID, userfiles.FolderUpdate{MoveParent: true, Parent: &sub.ID}); !errors.Is(err, userfiles.ErrFolderCycle) {
@@ -81,7 +99,8 @@ func TestFolders(t *testing.T) {
 	if got, _ := st.Get(ctx, a, f.ID); got.FolderID != nil {
 		t.Fatalf("file not at top level: %v", *got.FolderID)
 	}
-	if list, _ := st.ListFolders(ctx, a); len(list) != 0 {
+	// Only the same-name child, moved up to the top level, is left.
+	if list, _ := st.ListFolders(ctx, a); len(list) != 1 || list[0].Name != "gleich" || list[0].ParentID != nil {
 		t.Fatalf("folders left: %+v", list)
 	}
 }

@@ -95,8 +95,11 @@ func TestUpdateFolder_Errors(t *testing.T) {
 func TestMoveFiles_Validation(t *testing.T) {
 	spy := &folderSpy{}
 	h := folderHarness(spy)
-	if rec := h.do(userA(), httptest.NewRequest(http.MethodPost, "/api/library/files/move", strings.NewReader(`{"ids":[]}`))); rec.Code != 400 {
+	if rec := h.do(userA(), httptest.NewRequest(http.MethodPost, "/api/library/files/move", strings.NewReader(`{"ids":[],"folderId":null}`))); rec.Code != 400 {
 		t.Fatalf("empty ids: %d", rec.Code)
+	}
+	if rec := h.do(userA(), httptest.NewRequest(http.MethodPost, "/api/library/files/move", strings.NewReader(`{"ids":["a"]}`))); rec.Code != 400 || spy.moveIDs != nil {
+		t.Fatalf("missing folderId must not move to the top level: %d", rec.Code)
 	}
 	if rec := h.do("", httptest.NewRequest(http.MethodPost, "/api/library/files/move", strings.NewReader(`{"ids":["a"]}`))); rec.Code != 401 {
 		t.Fatalf("anonymous: %d", rec.Code)

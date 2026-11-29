@@ -117,7 +117,7 @@ Folders only organise the library: KB copies, quota and dedup ignore them. A fol
 - `POST /api/library/folders` `{"name", "parentId"?}` → 201 `Folder`. 400 `{"error":"invalid name"}`, 404 (parent), 409 `{"error":"…","code":"folder_name_taken"}`.
 - `PATCH /api/library/folders/{id}` `{"name"?, "parentId"?}` → 200 `Folder`. A present `parentId` moves the folder (`null` = top level); absent leaves it. 400 for an empty patch, an invalid name, or a move into the folder itself or one of its subfolders; 404; 409 `folder_name_taken`.
 - `DELETE /api/library/folders/{id}` → 204. Its files and subfolders move up to its parent; nothing is deleted. 409 `folder_name_taken` when a subfolder's name already exists one level up (nothing changes).
-- `POST /api/library/files/move` `{"ids": string[1..500], "folderId": string|null}` → 200 `{"moved": n}`. Ids that are not the caller's library files are skipped; `folderId: null` moves to the top level. 400 for 0 or more than 500 ids, 404 for a folder that is not the caller's.
+- `POST /api/library/files/move` `{"ids": string[1..500], "folderId": string|null}` → 200 `{"moved": n}`. Ids that are not the caller's library files are skipped; `folderId: null` moves to the top level. 400 for 0 or more than 500 ids or a missing `folderId` (send `null` for the top level), 404 for a folder that is not the caller's.
 
 ## KB endpoints
 

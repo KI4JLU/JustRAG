@@ -8,7 +8,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
@@ -46,16 +48,55 @@ type FolderUpdate struct {
 	Parent     *string
 }
 
-// cleanFolderName trims name and checks it: 1..255 runes, one line.
+// cleanFolderName trims name and checks it: 1..255 runes, one line, no NUL.
 func cleanFolderName(name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || utf8.RuneCountInString(name) > maxFolderNameRunes || strings.ContainsAny(name, "\r\n") {
+	if name == "" || utf8.RuneCountInString(name) > maxFolderNameRunes || strings.ContainsAny(name, "\r\n\x00") {
 		return "", ErrInvalidName
 	}
 	return name, nil
 }
 
 const folderCols = `id::text, name, parent_id::text, created_at`
+
+// canonID parses s as a uuid and returns its canonical form, so a
+// `urn:uuid:` or braced spelling never reaches SQL as written.
+func canonID(s string) (string, bool) {
+	u, err := uuid.Parse(s)
+	if err != nil {
+		return "", false
+	}
+	return u.String(), true
+}
+
+// canonOptID is canonID for an optional id; ok is false only for a malformed one.
+func canonOptID(s *string) (*string, bool) {
+	if s == nil {
+		return nil, true
+	}
+	c, ok := canonID(*s)
+	if !ok {
+		return nil, false
+	}
+	return &c, true
+}
+
+// lockOwnerFolders serialises every folder change and file move of one owner
+// for the rest of tx: a delete cannot interleave with a create or move into
+// the folder it removes, two deletes cannot deadlock on each other's rows,
+// and two moves cannot each pass the cycle check.
+func lockOwnerFolders(ctx context.Context, tx pgx.Tx, ownerID string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('user_file_folders:' || $1, 0))`, ownerID); err != nil {
+		return fmt.Errorf("lock owner folders: %w", err)
+	}
+	return nil
+}
+
+// isForeignKeyViolation reports a 23503: a destination folder deleted under us.
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
 
 func scanFolder(row pgx.Row) (*Folder, error) {
 	var f Folder
@@ -99,19 +140,26 @@ func (s *PGStore) CreateFolder(ctx context.Context, ownerID, name string, parent
 	if err != nil {
 		return nil, err
 	}
-	if parentID != nil && !validID(*parentID) {
+	parentID, ok := canonOptID(parentID)
+	if !ok {
 		return nil, ErrFolderNotFound
 	}
-	// The parent check is in the INSERT itself, so a parent deleted meanwhile
-	// inserts nothing.
-	f, err := scanFolder(s.pool.QueryRow(ctx, `
-		INSERT INTO user_file_folders (owner_user_id, parent_id, name)
-		SELECT $1::uuid, $2::uuid, $3
-		 WHERE $2::uuid IS NULL
-		    OR EXISTS (SELECT 1 FROM user_file_folders WHERE id = $2::uuid AND owner_user_id = $1::uuid)
-		RETURNING `+folderCols, ownerID, parentID, name))
+	var f *Folder
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockOwnerFolders(ctx, tx, ownerID); err != nil {
+			return err
+		}
+		row, err := scanFolder(tx.QueryRow(ctx, `
+			INSERT INTO user_file_folders (owner_user_id, parent_id, name)
+			SELECT $1::uuid, $2::uuid, $3
+			 WHERE $2::uuid IS NULL
+			    OR EXISTS (SELECT 1 FROM user_file_folders WHERE id = $2::uuid AND owner_user_id = $1::uuid)
+			RETURNING `+folderCols, ownerID, parentID, name))
+		f = row
+		return err
+	})
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, pgx.ErrNoRows), isForeignKeyViolation(err):
 		return nil, ErrFolderNotFound
 	case pgxutil.IsUniqueViolation(err):
 		return nil, ErrFolderNameTaken
@@ -122,7 +170,8 @@ func (s *PGStore) CreateFolder(ctx context.Context, ownerID, name string, parent
 }
 
 func (s *PGStore) UpdateFolder(ctx context.Context, ownerID, id string, upd FolderUpdate) (*Folder, error) {
-	if !validID(id) {
+	id, ok := canonID(id)
+	if !ok {
 		return nil, ErrFolderNotFound
 	}
 	var name *string
@@ -133,15 +182,17 @@ func (s *PGStore) UpdateFolder(ctx context.Context, ownerID, id string, upd Fold
 		}
 		name = &n
 	}
-	if upd.MoveParent && upd.Parent != nil && !validID(*upd.Parent) {
-		return nil, ErrFolderNotFound
+	if upd.MoveParent {
+		p, ok := canonOptID(upd.Parent)
+		if !ok {
+			return nil, ErrFolderNotFound
+		}
+		upd.Parent = p
 	}
 	var out *Folder
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// The owner's folders are locked for the move check, so two moves
-		// cannot each pass it and close a cycle together.
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM user_file_folders WHERE owner_user_id = $1::uuid FOR UPDATE`, ownerID); err != nil {
-			return fmt.Errorf("lock folders: %w", err)
+		if err := lockOwnerFolders(ctx, tx, ownerID); err != nil {
+			return err
 		}
 		if ok, err := ownedFolder(ctx, tx, ownerID, id); err != nil {
 			return fmt.Errorf("check folder: %w", err)
@@ -186,6 +237,8 @@ func (s *PGStore) UpdateFolder(ctx context.Context, ownerID, id string, upd Fold
 	switch {
 	case errors.Is(err, ErrFolderNotFound), errors.Is(err, ErrFolderCycle):
 		return nil, err
+	case isForeignKeyViolation(err):
+		return nil, ErrFolderNotFound
 	case pgxutil.IsUniqueViolation(err):
 		return nil, ErrFolderNameTaken
 	case err != nil:
@@ -197,10 +250,14 @@ func (s *PGStore) UpdateFolder(ctx context.Context, ownerID, id string, upd Fold
 // DeleteFolder removes a folder; its files and subfolders move up to its
 // parent (the top level for a top-level folder). Nothing in it is deleted.
 func (s *PGStore) DeleteFolder(ctx context.Context, ownerID, id string) error {
-	if !validID(id) {
+	id, ok := canonID(id)
+	if !ok {
 		return ErrFolderNotFound
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockOwnerFolders(ctx, tx, ownerID); err != nil {
+			return err
+		}
 		var parent *string
 		err := tx.QueryRow(ctx, `SELECT parent_id::text FROM user_file_folders
 			WHERE id = $1::uuid AND owner_user_id = $2::uuid FOR UPDATE`, id, ownerID).Scan(&parent)
@@ -209,6 +266,11 @@ func (s *PGStore) DeleteFolder(ctx context.Context, ownerID, id string) error {
 		}
 		if err != nil {
 			return fmt.Errorf("lock folder: %w", err)
+		}
+		// Free the folder's name first: a subfolder of the same name moves up
+		// to its level, and only the final tree must have unique names.
+		if _, err := tx.Exec(ctx, `UPDATE user_file_folders SET name = id::text WHERE id = $1::uuid`, id); err != nil {
+			return fmt.Errorf("free folder name: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE user_files SET folder_id = $2::uuid
 			WHERE folder_id = $1::uuid AND owner_user_id = $3::uuid`, id, parent, ownerID); err != nil {
@@ -240,31 +302,43 @@ func (s *PGStore) DeleteFolder(ctx context.Context, ownerID, id string) error {
 func (s *PGStore) MoveFiles(ctx context.Context, ownerID string, ids []string, folderID *string) (int, error) {
 	valid := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if validID(id) {
-			valid = append(valid, id)
+		if c, ok := canonID(id); ok {
+			valid = append(valid, c)
 		}
 	}
-	if folderID != nil && !validID(*folderID) {
+	folderID, ok := canonOptID(folderID)
+	if !ok {
 		return 0, ErrFolderNotFound
 	}
-	// The folder check is in the UPDATE, so a folder deleted meanwhile moves nothing.
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE user_files SET folder_id = $3::uuid
-		 WHERE owner_user_id = $1::uuid AND id = ANY($2::uuid[]) AND scope = 'library'
-		   AND ($3::uuid IS NULL
-		        OR EXISTS (SELECT 1 FROM user_file_folders WHERE id = $3::uuid AND owner_user_id = $1::uuid))`,
-		ownerID, valid, folderID)
-	if err != nil {
+	var moved int
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockOwnerFolders(ctx, tx, ownerID); err != nil {
+			return err
+		}
+		if folderID != nil {
+			ok, err := ownedFolder(ctx, tx, ownerID, *folderID)
+			if err != nil {
+				return fmt.Errorf("check folder: %w", err)
+			}
+			if !ok {
+				return ErrFolderNotFound
+			}
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE user_files SET folder_id = $3::uuid
+			 WHERE owner_user_id = $1::uuid AND id = ANY($2::uuid[]) AND scope = 'library'`,
+			ownerID, valid, folderID)
+		if err != nil {
+			return err
+		}
+		moved = int(tag.RowsAffected())
+		return nil
+	})
+	switch {
+	case errors.Is(err, ErrFolderNotFound), isForeignKeyViolation(err):
+		return 0, ErrFolderNotFound
+	case err != nil:
 		return 0, fmt.Errorf("MoveFiles: %w", err)
 	}
-	if tag.RowsAffected() == 0 && folderID != nil {
-		ok, err := ownedFolder(ctx, s.pool, ownerID, *folderID)
-		if err != nil {
-			return 0, fmt.Errorf("MoveFiles check folder: %w", err)
-		}
-		if !ok {
-			return 0, ErrFolderNotFound
-		}
-	}
-	return int(tag.RowsAffected()), nil
+	return moved, nil
 }
