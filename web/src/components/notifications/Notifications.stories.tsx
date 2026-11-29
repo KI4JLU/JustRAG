@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, screen, waitFor, within } from 'storybook/test';
 import axios from 'axios';
@@ -65,9 +65,14 @@ function pageOf(items: AppNotification[], filter: string | undefined, category: 
   };
 }
 
-/** The REST half of the notifications API and the stream, for one story. */
-function useNotificationsApi(items: AppNotification[], unread: UnreadState) {
-  useEffect(() => {
+/**
+ * The REST half of the notifications API and the stream, for one story.
+ * Installed in `beforeEach`, before the story renders: an effect in the
+ * harness would run after its children's effects, i.e. after the first
+ * requests went out.
+ */
+function installNotificationsApi(items: AppNotification[], unread: UnreadState): () => void {
+  {
     const mock = new MockAdapter(axios, { onNoMatch: 'passthrough' });
     mock.onGet(/\/api\/notifications\/unread-count$/).reply(200, unread);
     mock.onGet(/\/api\/notifications\/preferences$/).reply(200, { emailAvailable: true, preferences: [] });
@@ -95,7 +100,7 @@ function useNotificationsApi(items: AppNotification[], unread: UnreadState) {
       mock.restore();
       window.fetch = realFetch;
     };
-  }, [items, unread]);
+  }
 }
 
 function StoryKbSearchProvider({ children }: { children: ReactNode }) {
@@ -103,8 +108,7 @@ function StoryKbSearchProvider({ children }: { children: ReactNode }) {
   return <KbSearchProvider value={kbSearch}>{children}</KbSearchProvider>;
 }
 
-function Harness({ items, unread, onOpenTopic }: StoryArgs) {
-  useNotificationsApi(items, unread);
+function Harness({ onOpenTopic }: StoryArgs) {
   return (
     <AuthProvider user={USER} token="story-token" logout={idle()} siteConfigs={{}}>
       <ModalProvider>
@@ -130,9 +134,10 @@ const meta = {
   title: 'Views/NotificationsView',
   component: Harness,
   parameters: { layout: 'fullscreen' },
-  beforeEach: async () => {
+  beforeEach: async ({ args }) => {
     localStorage.removeItem(SIDEBAR_COLLAPSED_KEY);
     localStorage.setItem('language', 'de');
+    return installNotificationsApi(args.items, args.unread);
   },
   args: {
     items: ITEMS,
