@@ -1045,6 +1045,7 @@ const ChatViewComp = () => {
                           canAdd={sourceRights.addSources}
                           onSourcesChanged={() => { void fileMgmt.fetchFiles(currentKb.id); }}
                           canAttach={canAttachLibrary}
+                          canPreviewIn={(id) => id !== currentKb.id || sourceRights.previewSources}
                           onAttach={(f) => {
                             if (uploadStart) autoSendRef.current = uploadStart.message;
                             composerAddRef.current?.([libraryRefFile(f)]);

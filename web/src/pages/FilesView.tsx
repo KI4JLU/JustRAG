@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { FolderInput, FolderPlus, LayoutGrid, List, Plus, Trash2, Upload } from 'lucide-react';
 import {
     Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
@@ -78,7 +78,6 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const toast = useToast();
     const { showConfirm, showPrompt } = useModalContext();
     const { files, folders, status, reload } = useLibraryFiles();
-    const { openPreview, previewHost } = useLibraryPreview();
     const [filter, setFilter] = useState<Filter>('all');
     const [raster, setRaster] = useStoredFlag('files.viewRaster', false);
     const [selected, setSelected] = useState<string[]>([]);
@@ -91,6 +90,8 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const focusBackRef = useRef<HTMLButtonElement>(null);
 
     const index = useMemo(() => topicIndex(kbs, user?.role, user?.id), [kbs, user?.role, user?.id]);
+    const canPreviewIn = useCallback((kbId: string) => index.get(kbId)?.canPreview === true, [index]);
+    const { openPreview, previewHost } = useLibraryPreview({ canPreviewIn });
     const noTopicCount = files.filter(f => f.kbs.length === 0).length;
     const empty = files.length === 0 && folders.length === 0;
     const visible = useMemo(() => files.filter(f => (
