@@ -20,15 +20,28 @@ type LibraryVersions interface {
 	SetReplaces(ctx context.Context, ownerID, id, replacesID string) error
 }
 
-// UserFileDeleter deletes a library file everywhere (implemented by
-// *cascade.Deleter; the only path that may delete a library blob).
-type UserFileDeleter interface {
-	DeleteUserFile(ctx context.Context, ownerID, userFileID string) error
+// UnusedUserFileDeleter deletes a library file only while no topic holds it
+// (implemented by *cascade.Deleter).
+type UnusedUserFileDeleter interface {
+	DeleteUserFileIfUnused(ctx context.Context, ownerID, userFileID string) (bool, error)
+}
+
+// ReplaceStore is the files-side state of a replace (implemented by *PGStore).
+type ReplaceStore interface {
+	MarkPendingReplace(ctx context.Context, newCopy, oldCopy string) error
+	MarkDeleteAfterReplace(ctx context.Context, ownerID, userFileID string) error
+	LockLibraryReplace(ctx context.Context, ownerID string) (unlock func(), err error)
+}
+
+// ReplaceFinalizer finishes a pending replace once the new copy is indexed
+// (implemented by *SwapFinalizer; the worker calls it too).
+type ReplaceFinalizer interface {
+	FinalizeReplace(ctx context.Context, fileID string) error
 }
 
 // SetLibraryReplace wires POST /api/library/files/{id}/replace.
-func (h *Handler) SetLibraryReplace(v LibraryVersions, del UserFileDeleter, kbs kbaccess.KBStore) {
-	h.libraryVersions, h.userFileDeleter, h.kbAccess = v, del, kbs
+func (h *Handler) SetLibraryReplace(v LibraryVersions, rs ReplaceStore, fin ReplaceFinalizer, del UnusedUserFileDeleter) {
+	h.libraryVersions, h.replaceStore, h.replaceFinalizer, h.userFileDeleter = v, rs, fin, del
 }
 
 type replaceRequest struct {
@@ -36,28 +49,38 @@ type replaceRequest struct {
 	DeleteOld bool   `json:"deleteOld"`
 }
 
+type replaceOutcome struct {
+	KBID string `json:"kbId"`
+	// Done: the old copy is gone already. Pending: it goes once the new
+	// copy is indexed.
+	Done bool `json:"done"`
+}
+
 type replaceSkipped struct {
 	KBID   string `json:"kbId"`
 	Reason string `json:"reason"`
 }
 
-// Skip reasons of a replace, per topic.
+// Skip reasons of a replace, per topic (besides kb_full).
 const (
 	replaceSkipForbidden = "forbidden" // the caller may not add and remove sources there
 	replaceSkipNotFound  = "not_found" // the topic is gone
+	replaceSkipError     = "error"     // this topic failed; the others went ahead
 )
 
 // ReplaceLibraryFile handles POST /api/library/files/{id}/replace
 // {"withId", "deleteOld"}: every topic that uses library file A ({id}) as a
-// source gets B instead — B is added there (ingested, or its index copied
-// where the fingerprint matches) and A's copy is removed — and B is recorded
-// as replacing A. Library files are immutable, so this relinks rather than
-// overwriting: citations of A keep resolving while A exists.
+// source gets B instead. B is added there (ingested, or its index copied
+// where the fingerprint matches); A's copy stays searchable until B's is
+// indexed, then the worker removes it (SwapFinalizer). B records that it
+// replaces A. Library files are immutable, so this relinks rather than
+// overwriting.
 //
 // A topic where the caller may not both add and remove sources (`addSources`
-// and `manageSources`, the same ladder the routes use) is skipped and keeps
-// A, as is a full topic. `deleteOld` then deletes A everywhere — but only
-// when no topic was skipped, so no topic loses A without getting B.
+// and `manageSources`, the ladder the routes use) is skipped and keeps A, as
+// is a full topic. `deleteOld` deletes A once no topic uses it any more —
+// never while a skipped topic still holds it. Replaces of one owner run one
+// at a time. Not available in a role preview.
 func (h *Handler) ReplaceLibraryFile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)
@@ -65,7 +88,10 @@ func (h *Handler) ReplaceLibraryFile(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusUnauthorized, "Authentication required")
 		return
 	}
-	if h.library == nil || h.libraryVersions == nil || h.kbAccess == nil {
+	if refusePreviewWrite(w, r) {
+		return
+	}
+	if h.library == nil || h.libraryVersions == nil || h.replaceStore == nil || h.replaceFinalizer == nil {
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "Not found")
 		return
 	}
@@ -84,9 +110,24 @@ func (h *Handler) ReplaceLibraryFile(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "a file cannot replace itself")
 		return
 	}
+
+	unlock, err := h.replaceStore.LockLibraryReplace(ctx, user.ID)
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
+	defer unlock()
+
+	// Both must be library files of the caller (a chat attachment is not).
 	older, err := h.library.Get(ctx, user.ID, oldID)
+	if err == nil && !older.IsLibrary() {
+		err = userfiles.ErrNotFound
+	}
 	if err == nil {
-		_, err = h.library.Get(ctx, user.ID, newID)
+		var newer *userfiles.UserFile
+		if newer, err = h.library.Get(ctx, user.ID, newID); err == nil && !newer.IsLibrary() {
+			err = userfiles.ErrNotFound
+		}
 	}
 	if errors.Is(err, userfiles.ErrNotFound) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "File not found")
@@ -96,74 +137,95 @@ func (h *Handler) ReplaceLibraryFile(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-
-	relinked := []string{}
-	skipped := []replaceSkipped{}
-	for _, link := range older.KBs {
-		reason, err := h.relinkOne(ctx, user, link, newID)
-		if err != nil {
-			logctx.From(ctx).Error("replace: relink failed", "kbId", link.KBID, "error", err)
-			httputil.WriteInternalErrorCtx(ctx, w, err)
-			return
-		}
-		if reason != "" {
-			skipped = append(skipped, replaceSkipped{KBID: link.KBID, Reason: reason})
-			continue
-		}
-		relinked = append(relinked, link.KBID)
-	}
+	// The lineage first: it holds whatever happens to the topics below.
 	if err := h.libraryVersions.SetReplaces(ctx, user.ID, newID, oldID); err != nil {
-		logctx.From(ctx).Error("replace: record relation failed", "error", err)
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
 
-	oldDeleted := false
-	if req.DeleteOld && len(skipped) == 0 && h.userFileDeleter != nil {
-		if err := h.userFileDeleter.DeleteUserFile(ctx, user.ID, oldID); err != nil {
-			// The relink stands; the old file stays and can be deleted again.
-			logctx.From(ctx).Error("replace: delete old file failed", "userFileId", oldID, "error", err)
+	relinked := []replaceOutcome{}
+	skipped := []replaceSkipped{}
+	for _, link := range older.KBs {
+		done, reason := h.relinkOne(ctx, user, link, oldID, newID)
+		if reason != "" {
+			skipped = append(skipped, replaceSkipped{KBID: link.KBID, Reason: reason})
+			continue
+		}
+		relinked = append(relinked, replaceOutcome{KBID: link.KBID, Done: done})
+	}
+
+	deleteScheduled := false
+	if req.DeleteOld && len(skipped) == 0 {
+		if err := h.replaceStore.MarkDeleteAfterReplace(ctx, user.ID, oldID); err != nil {
+			logctx.From(ctx).Error("replace: schedule old file delete", "userFileId", oldID, "error", err)
 		} else {
-			oldDeleted = true
+			deleteScheduled = true
+			// A file no topic uses any more (or none ever did) goes now.
+			if h.userFileDeleter != nil {
+				if _, err := h.userFileDeleter.DeleteUserFileIfUnused(ctx, user.ID, oldID); err != nil {
+					logctx.From(ctx).Warn("replace: delete unused old file", "userFileId", oldID, "error", err)
+				}
+			}
 		}
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{
-		"relinked": relinked, "skipped": skipped, "oldDeleted": oldDeleted,
+		"relinked": relinked, "skipped": skipped, "deleteOldScheduled": deleteScheduled,
 	})
 }
 
-// relinkOne moves one topic from the old file's copy to newID. It returns a
-// skip reason ("" = relinked) or an infrastructure error.
-func (h *Handler) relinkOne(ctx context.Context, user *auth.Claims, link userfiles.KBLink, newID string) (string, error) {
-	kb, err := h.kbAccess.GetKBByID(ctx, link.KBID)
+// relinkOne moves one topic from the old file's copy to newID: B's copy is
+// added (or found) and marked as taking the old copy's place; the finalizer
+// removes the old copy at once if B's copy is indexed already. done reports
+// that; reason is a skip reason ("" = relinked). A failure in this topic is
+// logged and reported as "error" so the other topics still go ahead.
+func (h *Handler) relinkOne(ctx context.Context, user *auth.Claims, link userfiles.KBLink, oldID, newID string) (done bool, reason string) {
+	log := logctx.From(ctx).With("kbId", link.KBID)
+	kb, err := h.store.GetKBByID(ctx, link.KBID)
 	if err != nil {
-		return "", err
+		log.Error("replace: load topic", "error", err)
+		return false, replaceSkipError
 	}
 	if kb == nil {
-		return replaceSkipNotFound, nil
+		return false, replaceSkipNotFound
 	}
-	member, err := h.kbAccess.GetKBRole(ctx, link.KBID, user.ID)
+	member, err := h.store.GetKBRole(ctx, link.KBID, user.ID)
 	if err != nil {
-		return "", err
+		log.Error("replace: load role", "error", err)
+		return false, replaceSkipError
 	}
 	caps := kbaccess.CapabilitiesFor(kb, kbaccess.EffectiveRole(kb, user.Role, member))
 	if !caps.AddSources || !caps.ManageSources {
-		return replaceSkipForbidden, nil
+		return false, replaceSkipForbidden
 	}
 	res, err := h.AddLibraryFiles(ctx, user.ID, link.KBID, kb.IsGlobal, []string{newID})
 	if err != nil {
-		return "", err
+		log.Error("replace: add new copy", "error", err)
+		return false, replaceSkipError
 	}
 	if len(res) != 1 || (res[0].Status != AddStatusAdded && res[0].Status != AddStatusDuplicate) {
 		if len(res) == 1 && res[0].Error != "" {
-			return res[0].Error, nil
+			return false, res[0].Error
 		}
-		return skipKBFull, nil
+		return false, skipKBFull
 	}
-	// The topic holds the new file now; its copy of the old one goes. Only
-	// the KB row and its index: the old file's blob belongs to the library.
-	h.removeLibraryBackedRow(ctx, link.FileID)
-	return "", nil
+	newCopy := res[0].FileID
+	if newCopy == "" {
+		if newCopy, err = h.store.GetKBCopy(ctx, link.KBID, newID); err != nil || newCopy == "" {
+			log.Error("replace: find new copy", "error", err)
+			return false, replaceSkipError
+		}
+	}
+	if err := h.replaceStore.MarkPendingReplace(ctx, newCopy, link.FileID); err != nil {
+		log.Error("replace: mark pending", "error", err)
+		return false, replaceSkipError
+	}
+	// B already indexed in this topic (it was there before): swap now.
+	if err := h.replaceFinalizer.FinalizeReplace(ctx, newCopy); err != nil {
+		log.Warn("replace: finalize now failed; the worker retries on the next ingest", "error", err)
+		return false, ""
+	}
+	left, err := h.store.GetKBCopy(ctx, link.KBID, oldID)
+	return err == nil && left == "", ""
 }
 
 // canonUUID parses s and returns its canonical form.

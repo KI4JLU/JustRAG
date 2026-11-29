@@ -145,12 +145,13 @@ type Handler struct {
 	tableDropper TableDropper
 	fileDeleter  FileDeleter
 	// Library replace (library_replace.go).
-	libraryVersions LibraryVersions
-	userFileDeleter UserFileDeleter
-	kbAccess        kbaccess.KBStore
-	uploadLimits    UploadLimits
-	library         Library
-	adopter         FileAdopter
+	libraryVersions  LibraryVersions
+	replaceStore     ReplaceStore
+	replaceFinalizer ReplaceFinalizer
+	userFileDeleter  UnusedUserFileDeleter
+	uploadLimits     UploadLimits
+	library          Library
+	adopter          FileAdopter
 }
 
 // Library is the userfiles surface the files handler needs.

@@ -302,6 +302,7 @@ func RunWorker(cfg *config.Config) error {
 			Index:  chunkService,
 			Reader: chatStore,
 		},
+		Replace: files.NewSwapFinalizer(db.Main, cascade.New(db.Main, db.Vector, stor)),
 	})
 	fileHandler = worker.MarkErrorOnExhaustion(fileHandler, filesStore)
 	mux.HandleFunc(jobs.TypeFileProcessing, worker.Instrument(func(ctx context.Context, task *asynq.Task) error {

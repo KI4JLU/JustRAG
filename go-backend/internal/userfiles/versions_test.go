@@ -18,6 +18,12 @@ func TestNormalizedVersionName(t *testing.T) {
 			t.Errorf("%q vs %q: %q != %q", p[0], p[1], a, b)
 		}
 	}
+	if NormalizedVersionName("123456789.pdf") == NormalizedVersionName("876543219.pdf") {
+		t.Error("digit runs are not dates")
+	}
+	if NormalizedVersionName("Plan 2026_11_28.pdf") != "plan" {
+		t.Errorf("underscore date: %q", NormalizedVersionName("Plan 2026_11_28.pdf"))
+	}
 	if NormalizedVersionName("Bericht.pdf") == NormalizedVersionName("Berichtsheft.pdf") {
 		t.Error("different names must differ")
 	}

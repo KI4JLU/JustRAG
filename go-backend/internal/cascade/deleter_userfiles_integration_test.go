@@ -108,3 +108,27 @@ func TestDeleteUser_RemovesLibraryAndLeavesOtherOwnersKB(t *testing.T) {
 		t.Error("blob still exists")
 	}
 }
+
+// Oracle: DeleteUserFileIfUnused's contract — a file a topic still holds is
+// kept; one no topic holds is deleted, blob included.
+func TestDeleteUserFileIfUnused(t *testing.T) {
+	mp, vp := openTestPools(t)
+	f := seedCrossUser(t, mp, vp)
+	d := cascade.New(mp, vp, f.stor)
+	ctx := context.Background()
+	if deleted, err := d.DeleteUserFileIfUnused(ctx, f.userA, f.ufID); err != nil || deleted {
+		t.Fatalf("used file: deleted=%v err=%v", deleted, err)
+	}
+	if err := d.DeleteFiles(ctx, []string{f.fileA, f.fileB}); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := d.DeleteUserFileIfUnused(ctx, f.userB, f.ufID); err != nil || deleted {
+		t.Fatalf("foreign owner: deleted=%v err=%v", deleted, err)
+	}
+	if deleted, err := d.DeleteUserFileIfUnused(ctx, f.userA, f.ufID); err != nil || !deleted {
+		t.Fatalf("unused file: deleted=%v err=%v", deleted, err)
+	}
+	if ok, _ := f.stor.FileExists(ctx, f.blob); ok {
+		t.Fatal("blob of the deleted library file kept")
+	}
+}
