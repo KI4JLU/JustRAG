@@ -25,11 +25,13 @@ export interface LibrarySidePanelProps {
     canAdd: boolean;
     /** Re-read the topic's source list after an add. */
     onSourcesChanged: () => void;
-    /** Attaches the file to the composer. */
+    /** Attaches the file to the composer; its chip then shows the upload and any refusal. */
     onAttach: (file: LibraryFile) => void;
+    /** The composer can take a file now (not while a role or task must be chosen first). */
+    canAttach?: boolean;
 }
 
-export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach }: LibrarySidePanelProps) {
+export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, canAttach = true }: LibrarySidePanelProps) {
     const { t } = useTheme();
     const toast = useToast();
     const { files, folders, status, reload } = useLibraryFiles();
@@ -73,7 +75,7 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach }: L
                     <span className="flex items-center">
                         {/* SidebarCard shows no indicator beside extras, so the mark sits here. */}
                         {linked && <Check role="img" aria-label={t('filesIsSource')} className="mx-1.5 size-4 text-primary" />}
-                        <Button
+                        {canAttach && <Button
                             type="button"
                             variant="ghost"
                             size="icon"
@@ -83,7 +85,7 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach }: L
                             onClick={() => onAttach(row.file)}
                         >
                             <Paperclip className="size-4" aria-hidden="true" />
-                        </Button>
+                        </Button>}
                         {canAdd && !linked && (
                             <Button
                                 type="button"

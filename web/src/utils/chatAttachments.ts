@@ -48,12 +48,17 @@ export function chatAttachmentErrorMessage(err: unknown, name: string, t: Transl
  * before the content hash). The upload step sees the reference and attaches
  * the library file by id (`{"userFileId"}` on the same route) instead.
  */
-const LIBRARY_REF_PREFIX = 'JLU-LIBRARY-REF\n';
-const LIBRARY_REF_MAX_BYTES = 128;
+// A per-page-load secret in the reference: a real file the user picks can
+// never be mistaken for one, whatever it contains.
+const LIBRARY_REF_PREFIX = `JLU-LIBRARY-REF ${crypto.randomUUID()}\n`;
+const LIBRARY_REF_MAX_BYTES = 160;
+// The chip's type: a generic file, so the composer previews no picture or
+// PDF from the reference bytes (the sent message shows the real type).
+const LIBRARY_REF_TYPE = 'application/octet-stream';
 
 /** A File that stands for the caller's library file `id` in the composer. */
-export function libraryRefFile(file: { id: string; name: string; mime: string }): File {
-    return new File([LIBRARY_REF_PREFIX + file.id], file.name, { type: file.mime || 'application/octet-stream' });
+export function libraryRefFile(file: { id: string; name: string }): File {
+    return new File([LIBRARY_REF_PREFIX + file.id], file.name, { type: LIBRARY_REF_TYPE });
 }
 
 /** The library file id a composer chip stands for, or null for a real file. */

@@ -23,7 +23,7 @@ import { useKbSourceRights } from '../../hooks/useKbSourceRights';
 import { deleteTargets, filterKeepsFiles, filterKeys, filterUpdate, liveSelection, selectableKeys, type SourceKey } from '../sidebar/sourceSelection';
 import './SourcesPanel.css';
 import { useToast } from '../../contexts/ToastContext';
-import { addLibraryFilesToKb } from '../../hooks/useLibraryFiles';
+import { addLibraryFilesToKb, notifyLibraryChanged } from '../../hooks/useLibraryFiles';
 import { FILE_AND_LIBRARY_DRAG_TYPES, LIBRARY_DRAG_TYPE, parseLibraryDrag } from '../files/libraryDrag';
 import { fillTemplate } from '../../utils/sourceDisplay';
 import { userErrorMessage } from '../../utils/userErrors';
@@ -86,6 +86,7 @@ const SourcesPanelComp: React.FC = () => {
             else if (res.skipped.some(sk => sk.reason === 'already_in_kb')) toast.info(fillTemplate(t('filesAlreadySource'), { name: file.name }));
             else toast.error(t('filesTopicFull'));
             void fileMgmt.fetchFiles(currentKb.id);
+            notifyLibraryChanged();
         } catch (err) {
             toast.error(userErrorMessage(err, t));
         }
@@ -316,7 +317,6 @@ const SourcesPanelComp: React.FC = () => {
                         onFiles={uploadFiles}
                         dataType={LIBRARY_DRAG_TYPE}
                         onData={(data) => { void addLibraryFile(data); }}
-                        overTitle={t('filesDropToAdd')}
                         onBrowse={() => fileInputRef.current?.click()}
                         aria-label={t('uploadFile')}
                     />
