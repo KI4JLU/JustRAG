@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -159,7 +160,7 @@ func (a *Adopter) adoptOne(ctx context.Context, kbID, callerID, fileID string) (
 	switch {
 	case lf == nil:
 		return "", AdoptSkipNotFound, nil
-	case lf.Origin != "upload":
+	case lf.Origin != "upload" && lf.Origin != "text":
 		return "", AdoptSkipNotUpload, nil
 	case lf.UserFileID != "":
 		return "", AdoptSkipAlreadyLibrary, nil
@@ -301,6 +302,10 @@ func (a *Adopter) copyIntoLibrary(ctx context.Context, lf *LegacyFile, owner, su
 	// files.name column was never constrained, so strip any directory part
 	// that a pre-library upload path may have left in it.
 	name := filepath.Base(lf.Name)
+	if lf.Origin == "text" {
+		// A text source's name is its title: separators are text, not a path.
+		name = TextLibraryName(strings.ReplaceAll(strings.TrimSpace(lf.Name), "/", "-"))
+	}
 	if name == "." || name == "/" || name == "" {
 		name = "file" // an empty or separator-only legacy name
 	}
@@ -357,4 +362,15 @@ func (a *Adopter) delBlob(ctx context.Context, path string) {
 	if err := a.stor.DeleteFile(ctx, path); err != nil {
 		logctx.From(ctx).Warn("userfiles: adopt: delete blob", "path", path, "error", err)
 	}
+}
+
+// TextLibraryName is a text source's name in the library: its title, with
+// ".txt" added unless it already ends in a text extension. The library keys
+// the parser on the extension, and a library rename keeps it.
+func TextLibraryName(title string) string {
+	switch strings.ToLower(filepath.Ext(title)) {
+	case ".txt", ".md", ".markdown":
+		return title
+	}
+	return title + ".txt"
 }

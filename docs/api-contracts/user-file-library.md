@@ -121,6 +121,10 @@ Folders only organise the library: KB copies, quota and dedup ignore them. A fol
 
 ## KB endpoints
 
+### POST /api/kb/{id}/text (changed)
+
+A text source is a library file of its author (`<title>.txt`, deduplicated by content, quota-charged) and the KB row is its copy (`origin: "text"`, `userFileId` set, `name` = the title). Same refusals as before, plus `409 {"error":"already_in_kb","code":"already_in_kb","fileId"}` for the same text twice in one KB and `413 quota_exceeded`.
+
 ### POST /api/kb/{id}/files (changed)
 
 Auth: KB role `edit` or higher (unchanged). Multipart `file`. Validation, status codes, messages and the 201 `FileRecord` shape are unchanged, with these differences:
@@ -170,7 +174,7 @@ The 200 response of a deduplicated `POST /api/library/files` (bytes already in t
 
 ### Adopting legacy uploads
 
-`POST /api/kb/{id}/files/adopt` moves uploads made before the library existed (`origin = "upload"`, no `userFileId`) into their uploader's library. The KB copy keeps its `files.id`, its chunks, graph and tabular data: the **index is untouched**; only the file's blob moves to `users/<uid>/<userFileId>` and the row gains `userFileId`.
+`POST /api/kb/{id}/files/adopt` moves uploads and text sources made before the library existed (`origin` `upload` or `text`, no `userFileId`) into their uploader's library. A text source's library name is its title with `.txt` added (unless it ends in `.txt`/`.md`), `/` replaced by `-`. The KB copy keeps its `files.id`, its chunks, graph and tabular data: the **index is untouched**; only the file's blob moves to `users/<uid>/<userFileId>` and the row gains `userFileId`.
 
 Authorization (stricter than the route's KB-admin gate):
 
@@ -194,7 +198,7 @@ Both arrays are always present (possibly empty). Per-file problems never fail th
 | `reason` | Meaning |
 |---|---|
 | `not_found` | no such file in this KB (also: malformed id, file of another KB) |
-| `not_upload` | `origin` is not `upload` (RSS, Confluence, repository, crawl, text, URL, academic) |
+| `not_upload` | `origin` is neither `upload` nor `text` (RSS, Confluence, repository, crawl, URL) |
 | `already_library` | already library-backed, or a concurrent adoption / an existing copy of the same library file in this KB won |
 | `quota_exceeded` | the target user would exceed their quota (nothing is written) |
 | `blob_missing` | the stored object is gone, or the row has no storage path |
