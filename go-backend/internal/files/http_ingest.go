@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -530,6 +531,22 @@ func (h *Handler) FetchURL(w http.ResponseWriter, r *http.Request) {
 	filename := fmt.Sprintf("%s_%s%s", base, suffix, ext)
 	storagePath := storage.GetStoragePath(user.Username, kbID, filename)
 
+	// With the library wired, the snapshot is a library file of the topic's
+	// owner (Atlas#241); fetching the same page again with the same content
+	// is a dedup hit (409 already_in_kb in this topic).
+	if h.library != nil {
+		rec, err := h.addLibrarySource(r.Context(), librarySource{
+			OwnerID: webSourceOwner(r.Context(), user), UploaderID: user.ID, KBID: kbID,
+			LibName: filename, KBName: filename, Mime: fetched.MimeType, Origin: "url", Content: fetched.Body,
+		})
+		if err != nil {
+			writeLibrarySourceError(r.Context(), w, err, "Failed to store fetched content")
+			return
+		}
+		httputil.WriteJSONCtx(r.Context(), w, http.StatusCreated, rec)
+		return
+	}
+
 	if err := h.storage.StoreFile(r.Context(), storagePath, fetched.Body, fetched.MimeType); err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Failed to store fetched content")
 		return
@@ -591,6 +608,14 @@ func (h *Handler) FetchURL(w http.ResponseWriter, r *http.Request) {
 type addSourcesResponse struct {
 	Message string        `json:"message"`
 	Files   []*FileRecord `json:"files"`
+	// Skipped lists pages the topic already holds (library-backed only);
+	// omitted when none.
+	Skipped []addSourcesSkipped `json:"skipped,omitempty"`
+}
+
+type addSourcesSkipped struct {
+	Title  string `json:"title"`
+	Reason string `json:"reason"`
 }
 
 // AddSources handles POST /api/kb/{id}/add-sources.
@@ -634,6 +659,7 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 
 	username := user.Username
 	var created []*FileRecord
+	skipped := []addSourcesSkipped{}
 
 	// 3. For each page: build markdown content, store, create record, enqueue job.
 	for i, page := range req.Pages {
@@ -670,6 +696,27 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 		suffix := hex.EncodeToString(sum[:4])
 		filename := fmt.Sprintf("%s_%s.md", safeBase, suffix)
 		storagePath := storage.GetStoragePath(username, kbID, filename)
+
+		// With the library wired, each page is a library file of the topic's
+		// owner (Atlas#241). A page this topic already holds (same content)
+		// is skipped; a full quota stops the batch.
+		if h.library != nil {
+			rec, err := h.addLibrarySource(r.Context(), librarySource{
+				OwnerID: webSourceOwner(r.Context(), user), UploaderID: user.ID, KBID: kbID,
+				LibName: filename, KBName: filename, Mime: "text/markdown", Origin: "crawl", Content: content,
+			})
+			var dup *alreadyInKBError
+			if errors.As(err, &dup) {
+				skipped = append(skipped, addSourcesSkipped{Title: title, Reason: skipAlreadyInKB})
+				continue
+			}
+			if err != nil {
+				writeLibrarySourceError(r.Context(), w, err, fmt.Sprintf("Failed to store page %q", title))
+				return
+			}
+			created = append(created, rec)
+			continue
+		}
 
 		// Store file.
 		if err := h.storage.StoreFile(r.Context(), storagePath, content, "text/markdown"); err != nil {
@@ -734,5 +781,6 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusCreated, addSourcesResponse{
 		Message: fmt.Sprintf("%d sources added", len(created)),
 		Files:   created,
+		Skipped: skipped,
 	})
 }
