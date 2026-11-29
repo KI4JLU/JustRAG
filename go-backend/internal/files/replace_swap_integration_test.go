@@ -137,7 +137,7 @@ func TestSwapFinalizer(t *testing.T) {
 	if err != nil || rep == nil {
 		t.Fatalf("resolve: %v %v", rep, err)
 	}
-	if rep.KbID != kbs[0] || rep.CurrentID != newCopy || rep.Old == nil ||
+	if rep.KbID != kbs[0] || rep.CurrentID != newCopy || rep.CurrentName != "a.pdf" || rep.CurrentMime != "application/pdf" || rep.Old == nil ||
 		rep.Old.ID != oldCopy || rep.Old.Name != "a.pdf" || *rep.Old.StoragePath != "users/"+userID+"/"+oldUF {
 		t.Fatalf("resolve = %+v (old %+v), want kb %s, current %s, the old blob", rep, rep.Old, kbs[0], newCopy)
 	}

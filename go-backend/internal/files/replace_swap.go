@@ -150,6 +150,9 @@ type Replacement struct {
 	// CurrentID is the copy that holds its place now, following later
 	// replaces; "" when none of them is left in the topic.
 	CurrentID string
+	// CurrentName and CurrentMime are that copy's name and type: a replace
+	// may change the format (a PDF replaced by a Word file).
+	CurrentName, CurrentMime string
 	// Old is the cited version itself, served from the older library
 	// file's blob; nil once that library file is deleted.
 	Old *FileInfo
@@ -161,13 +164,13 @@ type Replacement struct {
 // it counts only while it is still in the same topic.
 func (s *PGStore) ResolveReplaced(ctx context.Context, id string) (*Replacement, error) {
 	var kbID, name, mimeType string
-	var path, current *string
+	var path, current, currentName, currentMime *string
 	err := s.pool.QueryRow(ctx, `
-		SELECT r.kb_id::text, r.old_name, r.old_mime, NULLIF(uf.storage_path, ''), f.id::text
+		SELECT r.kb_id::text, r.old_name, r.old_mime, NULLIF(uf.storage_path, ''), f.id::text, f.name, COALESCE(f.type, '')
 		  FROM file_replacements r
 		  LEFT JOIN user_files uf ON uf.id = r.old_user_file_id
 		  LEFT JOIN files f ON f.id = r.new_file_id AND f.kb_id = r.kb_id
-		 WHERE r.old_file_id = $1::uuid`, id).Scan(&kbID, &name, &mimeType, &path, &current)
+		 WHERE r.old_file_id = $1::uuid`, id).Scan(&kbID, &name, &mimeType, &path, &current, &currentName, &currentMime)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -177,6 +180,12 @@ func (s *PGStore) ResolveReplaced(ctx context.Context, id string) (*Replacement,
 	rep := &Replacement{KbID: kbID}
 	if current != nil {
 		rep.CurrentID = *current
+		if currentName != nil {
+			rep.CurrentName = *currentName
+		}
+		if currentMime != nil {
+			rep.CurrentMime = *currentMime
+		}
 	}
 	if path != nil {
 		rep.Old = &FileInfo{ID: id, KbID: kbID, Name: name, Type: mimeType, StoragePath: path}
