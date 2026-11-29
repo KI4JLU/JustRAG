@@ -905,11 +905,17 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | GET | `/library/files/{id}/download` | authenticated (owner) |
 | GET | `/library/files/{id}/usage` | authenticated (owner) |
 | GET | `/library/quota` | authenticated |
+| POST | `/library/files/move` | authenticated (owner) |
+| GET | `/library/folders` | authenticated (own folders) |
+| POST | `/library/folders` | authenticated |
+| PATCH | `/library/folders/{id}` | authenticated (owner) |
+| DELETE | `/library/folders/{id}` | authenticated (owner) |
 | POST | `/library/chat` | authenticated (owner of the files) |
 | GET | `/library/chats` | authenticated |
 | GET | `/library/chats/{id}` | authenticated (owner) |
 
 - `DELETE /library/files/{id}` removes the file from every KB that uses it. `GET …/usage` lists those KBs.
+- Folders organise the library only (KB copies, quota and dedup ignore them): a file carries `folderId` when it sits in one. `POST /library/folders` `{"name", "parentId"?}` creates one, `PATCH /library/folders/{id}` `{"name"?, "parentId"?}` renames or moves it (`parentId: null` = top level), `DELETE` removes it and moves its files and subfolders up to its parent. `POST /library/files/move` `{"ids": [1..500], "folderId": string|null}` moves files. A name is one line of 1–255 characters, unique per level (case-insensitive, `409 folder_name_taken`); a move into the folder itself or below it is `400`; another owner's folder is `404`.
 - `POST /library/chat[?stream=true]` answers from 1–20 of the caller's library files without a KB; it uses the `chat` rate limit. Messages and deletion reuse `GET /chats/{id}/messages` and `DELETE /chats/{id}`.
 
 ### Chat

@@ -721,6 +721,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// adk_app_states is app-wide and untouched.
 		txStep{`DELETE FROM adk_sessions WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM adk_user_states WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM user_file_folders WHERE owner_user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM users WHERE id = $1`, []any{userID}},
 	)
 	return steps

@@ -854,6 +854,11 @@ func registerLibraryRoutes(rc *routeCtx) {
 	rc.mux.Handle("GET /api/library/files/{id}/download", wrap(h.Download))
 	rc.mux.Handle("GET /api/library/files/{id}/usage", wrap(h.Usage))
 	rc.mux.Handle("GET /api/library/quota", wrap(h.Quota))
+	rc.mux.Handle("POST /api/library/files/move", wrap(h.MoveFiles))
+	rc.mux.Handle("GET /api/library/folders", wrap(h.ListFolders))
+	rc.mux.Handle("POST /api/library/folders", wrap(h.CreateFolder))
+	rc.mux.Handle("PATCH /api/library/folders/{id}", wrap(h.UpdateFolder))
+	rc.mux.Handle("DELETE /api/library/folders/{id}", wrap(h.DeleteFolder))
 }
 
 // libraryAdapter combines the userfiles ingester and store into the
