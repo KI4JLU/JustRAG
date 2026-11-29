@@ -1,4 +1,4 @@
-import { MessageSquare, Plug, Settings, User } from 'lucide-react';
+import { Bell, MessageSquare, Plug, Settings, User } from 'lucide-react';
 import type { ReactNode } from 'react';
 import {
     ACCENT_COLORS, AccentSwatch,
@@ -11,12 +11,13 @@ import { useAuth } from '../../contexts/AuthContext';
 import ApiKeyManager from '../apiKeys/ApiKeyManager';
 import { Choice } from '../form/Choice';
 import ConfluenceTokenManager from './ConfluenceTokenManager';
+import { NotificationPreferencesSection } from './NotificationPreferencesSection';
 import { userSettingsKeywords } from './userSettingsSearchKeywords';
 import type { Language } from '../../i18n/translations';
 import { roleLabel } from '../../utils/roleLabel';
 import { useAutoScrollEnabled, useChatWidth, useFollowUpsEnabled, usePromptSuggestionsEnabled, type ChatWidth } from '../../hooks/useChatSuggestionPrefs';
 
-export type SettingsTab = 'general' | 'chat' | 'profile' | 'connectors';
+export type SettingsTab = 'general' | 'chat' | 'profile' | 'connectors' | 'notifications';
 
 interface UserSettingsModalProps {
     open: boolean;
@@ -174,6 +175,13 @@ export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: User
                             />
                         </>
                     ),
+                },
+                {
+                    value: 'notifications',
+                    label: t('settingsNotifications'),
+                    icon: <Bell aria-hidden="true" />,
+                    keywords: userSettingsKeywords('notifications', t),
+                    content: <NotificationPreferencesSection />,
                 },
                 {
                     value: 'profile',

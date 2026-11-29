@@ -1,0 +1,233 @@
+import type { AppNotification, NotificationCategory, NotificationType } from './api';
+
+/*
+ * A notification's copy, rendered client-side from `type` + `data` (the
+ * server stores no display text). Pure: `t` is the session's translator.
+ * Unknown types and missing data keys fall back to neutral text rather than
+ * breaking the row.
+ */
+
+type T = (key: string) => string;
+
+export type NotificationAction =
+  | { kind: 'open-topic'; kbId: string }
+  | { kind: 'replace-file'; kbId: string; fileId: string; fileName: string }
+  | { kind: 'open-chat'; chatId: string }
+  | { kind: 'link'; href: string; label: string };
+
+export interface NotificationCopy {
+  title: string;
+  body?: string;
+  /** The topic or source the entry is about, shown as a chip. */
+  chip?: string;
+  action?: { label: string; target: NotificationAction };
+}
+
+const fill = (text: string, values: Record<string, string | number>) =>
+  text.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined);
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+
+/** Only http(s) or same-origin paths become links: `data.linkUrl` is admin text. */
+export function safeLink(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  if (url.startsWith('/') && !url.startsWith('//')) return url;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const SOURCE_KEYS: Record<string, string> = {
+  rss: 'notifSourceRss', crawl: 'notifSourceCrawl', confluence: 'notifSourceConfluence', git: 'notifSourceGit',
+};
+
+export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): NotificationCopy {
+  const d = n.data ?? {};
+  const kb = str(d.kbTitle);
+  const count = num(d.count) ?? 1;
+  const actor = n.actor?.name;
+  const openTopic = n.kbId ? { label: t('notifActionOpenTopic'), target: { kind: 'open-topic', kbId: n.kbId } as const } : undefined;
+
+  switch (n.type as NotificationType) {
+    case 'kb_updated':
+      return {
+        title: fill(t('notifKbUpdatedTitle'), { kb: kb ?? '' }),
+        body: count === 1 ? t('notifKbUpdatedBodyOne') : fill(t('notifKbUpdatedBodyMany'), { n: count }),
+        chip: kb,
+        action: openTopic,
+      };
+    case 'source_updated': {
+      const source = t(SOURCE_KEYS[str(d.sourceType) ?? ''] ?? 'notifSourceOther');
+      const name = str(d.sourceName) ?? '';
+      return {
+        title: fill(t(count === 1 ? 'notifSourceUpdatedTitleOne' : 'notifSourceUpdatedTitleMany'), { source, name, n: count }),
+        body: kb ? fill(t('notifSourceUpdatedBody'), { kb }) : undefined,
+        chip: kb,
+        action: openTopic,
+      };
+    }
+    case 'kb_shared': {
+      const role = str(d.role);
+      const bodyKey = role === 'admin' ? 'notifKbSharedAdmin' : role === 'edit' ? 'notifKbSharedEdit' : 'notifKbSharedView';
+      return {
+        title: actor
+          ? fill(t('notifKbSharedTitle'), { actor, kb: kb ?? '' })
+          : fill(t('notifKbSharedTitleNoActor'), { kb: kb ?? '' }),
+        body: t(bodyKey),
+        chip: kb,
+        action: openTopic,
+      };
+    }
+    case 'chat_shared': {
+      const chatTitle = str(d.chatTitle);
+      return {
+        title: actor ? fill(t('notifChatSharedTitle'), { actor }) : t('notifChatSharedTitleNoActor'),
+        body: chatTitle ? `„${chatTitle}"` : undefined,
+        chip: kb ?? t('notifChat'),
+        action: n.chatId ? { label: t('notifActionOpenChat'), target: { kind: 'open-chat', chatId: n.chatId } } : undefined,
+      };
+    }
+    case 'ingest_completed': {
+      const file = str(d.fileName);
+      const one = count === 1;
+      return {
+        title: one && file ? fill(t('notifIngestDoneTitleFile'), { file }) : fill(t('notifIngestDoneTitleMany'), { n: count }),
+        body: t(one ? 'notifIngestDoneBodyOne' : 'notifIngestDoneBodyMany'),
+        chip: kb,
+        action: openTopic,
+      };
+    }
+    case 'ingest_failed': {
+      const file = str(d.fileName);
+      const reason = str(d.reason);
+      return {
+        title: fill(t('notifIngestFailedTitle'), { file: file ?? t('notifUnknownFile') }),
+        body: reason ? `${fill(t('notifIngestFailedReason'), { reason })} ${t('notifIngestFailedBody')}` : t('notifIngestFailedBody'),
+        chip: kb,
+        action: n.kbId && n.fileId
+          ? { label: t('notifActionReplaceFile'), target: { kind: 'replace-file', kbId: n.kbId, fileId: n.fileId, fileName: file ?? '' } }
+          : openTopic,
+      };
+    }
+    case 'announcement': {
+      const text = str(d.text);
+      const href = safeLink(str(d.linkUrl));
+      return {
+        title: str(d.title) ?? text ?? t('notifAnnouncementTitle'),
+        body: str(d.title) ? text : undefined,
+        chip: t('notifAnnouncementSource'),
+        action: href ? { label: str(d.linkLabel) ?? href, target: { kind: 'link', href, label: str(d.linkLabel) ?? href } } : undefined,
+      };
+    }
+    case 'release':
+      return {
+        title: fill(t('notifReleaseTitle'), { app: appName, version: str(d.version) ?? '' }),
+        body: t('notifReleaseBody'),
+        chip: t('notifAnnouncementSource'),
+      };
+    default:
+      return { title: t('notifUnknownTitle'), chip: kb };
+  }
+}
+
+/** Translation key of a category's label. */
+export const CATEGORY_LABEL_KEYS: Record<NotificationCategory, string> = {
+  topics: 'notifCategoryTopics',
+  shares: 'notifCategoryShares',
+  processing: 'notifCategoryProcessing',
+  announcements: 'notifCategoryAnnouncements',
+};
+
+/** Translation key of a type's label in the preferences. */
+export const TYPE_PREF_LABEL_KEYS: Record<NotificationType, string> = {
+  kb_updated: 'notifPrefKbUpdated',
+  source_updated: 'notifPrefSourceUpdated',
+  kb_shared: 'notifPrefKbShared',
+  chat_shared: 'notifPrefChatShared',
+  ingest_completed: 'notifPrefIngestCompleted',
+  ingest_failed: 'notifPrefIngestFailed',
+  announcement: 'notifPrefAnnouncement',
+  release: 'notifPrefRelease',
+};
+
+/* Dates: the page groups by day („Heute", „Gestern", a date) and shows a
+   relative time today, the clock time before; the popover has no groups and
+   shows „gestern" or a short date instead. */
+
+type Lang = 'de' | 'en';
+const locale = (lang: Lang) => (lang === 'en' ? 'en-GB' : 'de-DE');
+
+function dayIndex(d: Date): number {
+  return Math.floor(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 86_400_000);
+}
+
+/** 0 today, 1 yesterday, … (local calendar days). */
+export function daysAgo(iso: string, now: Date = new Date()): number {
+  return dayIndex(now) - dayIndex(new Date(iso));
+}
+
+/** The day group's heading. */
+export function dayGroupLabel(iso: string, t: T, lang: Lang, now: Date = new Date()): string {
+  const ago = daysAgo(iso, now);
+  if (ago <= 0) return t('notifToday');
+  if (ago === 1) return t('notifYesterday');
+  return new Date(iso).toLocaleDateString(locale(lang), { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+/** „vor 12 Min." / "12 min. ago". */
+export function relativeShort(iso: string, lang: Lang, now: Date = new Date()): string {
+  const diff = new Date(iso).getTime() - now.getTime();
+  const rtf = new Intl.RelativeTimeFormat(lang, { numeric: 'auto', style: 'short' });
+  const min = Math.round(diff / 60_000);
+  if (Math.abs(min) < 1) return rtf.format(0, 'minute');
+  if (Math.abs(min) < 60) return rtf.format(min, 'minute');
+  return rtf.format(Math.round(diff / 3_600_000), 'hour');
+}
+
+const clock = (iso: string, lang: Lang) =>
+  new Date(iso).toLocaleTimeString(locale(lang), { hour: '2-digit', minute: '2-digit', hour12: false });
+
+/** A row's time on the page: relative today, the clock time in older groups. */
+export function pageTime(iso: string, lang: Lang, now: Date = new Date()): string {
+  return daysAgo(iso, now) <= 0 ? relativeShort(iso, lang, now) : clock(iso, lang);
+}
+
+/** A row's time in the popover: relative today, „gestern", else a short date. */
+export function popoverTime(iso: string, t: T, lang: Lang, now: Date = new Date()): string {
+  const ago = daysAgo(iso, now);
+  if (ago <= 0) return relativeShort(iso, lang, now);
+  if (ago === 1) return t('notifYesterdayShort');
+  return new Date(iso).toLocaleDateString(locale(lang), { day: 'numeric', month: 'short' });
+}
+
+/** The bell's accessible name: with the count, or the announcements hint. */
+export function bellLabel(t: (k: string) => string, count: number, announcements: number): string {
+  if (count > 0) return t('notifBellUnread').replace('{n}', count > 99 ? '99+' : String(count));
+  if (announcements > 0) return t('notifBellAnnouncements');
+  return t('notifications');
+}
+
+/** Entries grouped by local day, today first (the page's sections). */
+export interface DayGroup {
+  key: number;
+  label: string;
+  items: AppNotification[];
+}
+
+export function groupByDay(items: AppNotification[], label: (iso: string) => string, now: Date = new Date()): DayGroup[] {
+  const groups: DayGroup[] = [];
+  for (const n of items) {
+    const key = daysAgo(n.createdAt, now);
+    let group = groups.find((g) => g.key === key);
+    if (!group) {
+      group = { key, label: label(n.createdAt), items: [] };
+      groups.push(group);
+    }
+    group.items.push(n);
+  }
+  return groups.sort((a, b) => a.key - b.key);
+}

@@ -20,6 +20,7 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/` | `my-topics` | `pages/MyTopicsView.tsx` | `AppFrame` |
 | `/shared` | `shared-topics` | `pages/SharedTopicsView.tsx` | `AppFrame` |
 | `/discover` | `discover` | `pages/DiscoverView.tsx` | `AppFrame` |
+| `/notifications` | `notifications` | `pages/NotificationsView.tsx` | `AppFrame` |
 | `/kb/<id>` | `kb` | `components/chat/ChatView.tsx` on a new chat | `AppFrame` with a topic |
 | `/c/<id>` | `chat` | `components/chat/ChatView.tsx` on that chat; the chat names its topic | `AppFrame` with a topic |
 | `/kb/<id>/admin` | `global-kb-settings` | `pages/GlobalKbSettings.tsx` | Full page |
@@ -62,6 +63,7 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 | Part | Content |
 |---|---|
 | Logo | The configured app name. Inside a topic it is a button to `/`. |
+| Bell | `components/notifications/NotificationBell.tsx`, between the logo and the collapse button (DS `sidebarHeaderActions`); in the collapsed rail directly under the expand button. See „Notifications" below |
 | Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`) |
 | Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename |
 | Footer | The user menu (`components/shell/AppUserMenu.tsx`); it also hosts the `?settings=` and `?admin=` dialogs |
@@ -93,6 +95,19 @@ The palette has loading, empty, error, rate-limited and unavailable states.
 | Topic | `history` (sidebar), `chat`, `files` (sources; only with `seeSources`) |
 
 Inside a topic a swipe moves between the tabs (`hooks/useViewState.ts`).
+
+**Notifications** (`notifications/`, `components/notifications/`; API `docs/api-contracts/notifications.md`)
+
+| Part | Content |
+|---|---|
+| Bell | DS `CountBadge` in error red: nothing at 0, the unread count from 1, „99+" from 100. Announcements and release entries never count: alone they show a dot. Name „Benachrichtigungen, n ungelesen". Active (popover open or on `/notifications`): the nav row's active tint |
+| Popover | A dialog (DS `Popover`): title, „Alle als gelesen markieren", settings (user settings, tab `notifications`), „Alle \| Ungelesen (n)", the five newest entries (a row runs its action — open the topic, the file, the chat or the link — and marks it read; without an action it opens the page), footer „Alle Benachrichtigungen anzeigen". Skeleton while loading; empty and error states |
+| Page | `pages/NotificationsView.tsx` on `/notifications`, laid out like „Entdecken": title, description, „Alle als gelesen markieren", settings; „Alle \| Ungelesen", type chips with counts (Alle Typen, Themen, Freigaben, Verarbeitung, Ankündigungen); entries grouped by day (Heute, Gestern, a date), each with its type's icon tile, title, body, topic chip, optional action (Thema öffnen, Datei ersetzen, Chat öffnen, an announcement's link), time, unread dot, mark read/unread and „more" (Entfernen); „Ältere laden" pages by cursor; empty state „Du bist auf dem neuesten Stand"; the 90-day retention note |
+| Live | One stream per tab (`NotificationsProvider` over the authenticated app): `fetch` + `eventsource-parser` on `GET /api/notifications/stream`, reconnecting with backoff and a fresh token; lists refetch after every (re)connect and when the tab becomes visible. New entries are announced in a polite live region |
+| Outside the app | „(n) " before the window title, a dot on the favicon, `navigator.setAppBadge(n)` (no number for announcements alone); all cleared at 0 and on sign-out |
+
+The copy of every entry is rendered client-side from its `type` and `data`
+(`notifications/notificationCopy.ts`, strings in `i18n/translations.notifications.ts`).
 
 ## Overview pages
 
@@ -191,6 +206,7 @@ text, Markdown, image, audio or video; Word files and spreadsheets do not.
 | `chat` | Prompt suggestions, follow-up questions, auto-scroll, chat width |
 | `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice |
 | `connectors` | API keys (roles `api-user`, `admin`, `superadmin`), Confluence token (site flag `confluence_enabled`); an unavailable connector shows disabled |
+| `notifications` | Per notification type: In-App, E-Mail or Aus, saved on change. E-Mail is hidden when the server reports `emailAvailable: false` |
 
 ### `?topic=` — topic settings
 

@@ -1,0 +1,64 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { backoffDelay, readNotificationStream, BACKOFF_MAX_MS } from './stream';
+
+/* Oracle: the SSE format (WHATWG HTML § server-sent events: `event:` /
+ * `data:` lines, a blank line ends an event, `:` lines are comments) and the
+ * contract's event names `unread` and `notification`. */
+
+const authFetch = vi.hoisted(() => vi.fn());
+vi.mock('../api', () => ({ API_BASE_URL: '', authFetch }));
+
+function sseResponse(chunks: string[]): Response {
+  const enc = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of chunks) controller.enqueue(enc.encode(c));
+      controller.close();
+    },
+  });
+  return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+afterEach(() => authFetch.mockReset());
+
+describe('readNotificationStream', () => {
+  it('parses unread and notification events across chunk boundaries, ignoring pings', async () => {
+    authFetch.mockResolvedValue(sseResponse([
+      'event: unread\ndata: {"count":2,"announcements":1}\n\n: ping\n\n',
+      'event: notification\ndata: {"id":"n1","type":"kb_updated","category":"top',
+      'ics","createdAt":"2026-11-29T10:00:00Z","data":{}}\n\n',
+    ]));
+    const onOpen = vi.fn();
+    const onUnread = vi.fn();
+    const onNotification = vi.fn();
+    await readNotificationStream({ onOpen, onUnread, onNotification }, new AbortController().signal);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onUnread).toHaveBeenCalledWith({ count: 2, announcements: 1 });
+    expect(onNotification).toHaveBeenCalledWith(expect.objectContaining({ id: 'n1', category: 'topics' }));
+    expect(authFetch.mock.calls[0][0]).toBe('/api/notifications/stream');
+  });
+
+  it('rejects on an HTTP error, without opening', async () => {
+    authFetch.mockResolvedValue(new Response('no', { status: 503 }));
+    const onOpen = vi.fn();
+    await expect(readNotificationStream({ onOpen, onUnread: vi.fn(), onNotification: vi.fn() }, new AbortController().signal))
+      .rejects.toThrow('503');
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('skips malformed data instead of failing the stream', async () => {
+    authFetch.mockResolvedValue(sseResponse(['event: unread\ndata: {nope\n\nevent: unread\ndata: {"count":1,"announcements":0}\n\n']));
+    const onUnread = vi.fn();
+    await readNotificationStream({ onOpen: vi.fn(), onUnread, onNotification: vi.fn() }, new AbortController().signal);
+    expect(onUnread).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('backoffDelay', () => {
+  it('doubles from 1 s, with jitter, capped', () => {
+    expect(backoffDelay(0, () => 1)).toBe(1000);
+    expect(backoffDelay(3, () => 1)).toBe(8000);
+    expect(backoffDelay(3, () => 0)).toBe(5600);
+    expect(backoffDelay(20, () => 1)).toBe(BACKOFF_MAX_MS);
+  });
+});

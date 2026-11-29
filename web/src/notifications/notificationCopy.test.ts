@@ -1,0 +1,129 @@
+import { describe, expect, it } from 'vitest';
+import { translations } from '../i18n/translations';
+import type { AppNotification } from './api';
+import {
+  bellLabel, dayGroupLabel, groupByDay, notificationCopy, pageTime, popoverTime, safeLink,
+} from './notificationCopy';
+
+/* Oracle: the API contract's table of types and data keys
+ * (docs/api-contracts/notifications.md) and the German strings in
+ * translations.notifications.ts, filled in by hand below. */
+
+const DE = Object.fromEntries(Object.entries(translations).map(([k, v]) => [k, (v as { de: string }).de]));
+const t = (k: string) => DE[k] ?? k;
+
+const n = (over: Partial<AppNotification>): AppNotification => ({
+  id: 'n1', type: 'kb_updated', category: 'topics', createdAt: '2026-11-29T10:00:00Z', data: {}, ...over,
+});
+
+describe('notificationCopy', () => {
+  it('kb_updated: title, plural body, topic chip, „Thema öffnen"', () => {
+    const c = notificationCopy(n({ kbId: 'kb1', data: { kbTitle: 'Discovery Test', count: 2 } }), t);
+    expect(c.title).toBe('„Discovery Test" wurde aktualisiert');
+    expect(c.body).toBe('2 neue oder geänderte Dokumente im abonnierten Thema.');
+    expect(c.chip).toBe('Discovery Test');
+    expect(c.action).toEqual({ label: 'Thema öffnen', target: { kind: 'open-topic', kbId: 'kb1' } });
+  });
+
+  it('source_updated names the source kind and the count', () => {
+    const c = notificationCopy(n({
+      type: 'source_updated', data: { kbTitle: 'HRZ', sourceName: 'HRZ-News', sourceType: 'rss', count: 4 },
+    }), t);
+    expect(c.title).toBe('RSS-Feed „HRZ-News": 4 neue Einträge');
+    expect(c.body).toBe('Neu in der Quelle des Themas „HRZ".');
+  });
+
+  it('kb_shared with and without an actor, body by role', () => {
+    const withActor = notificationCopy(n({
+      type: 'kb_shared', category: 'shares', actor: { id: 'u', name: 'M. Becker' }, data: { kbTitle: 'Zeiterfassung HRZ', role: 'view' },
+    }), t);
+    expect(withActor.title).toBe('M. Becker hat das Thema „Zeiterfassung HRZ" mit dir geteilt');
+    expect(withActor.body).toBe(DE.notifKbSharedView);
+    const system = notificationCopy(n({ type: 'kb_shared', category: 'shares', data: { kbTitle: 'X', role: 'admin' } }), t);
+    expect(system.title).toBe('Das Thema „X" wurde mit dir geteilt');
+    expect(system.body).toBe(DE.notifKbSharedAdmin);
+  });
+
+  it('chat_shared renders although it has no producer yet, with „Chat öffnen"', () => {
+    const c = notificationCopy(n({
+      type: 'chat_shared', category: 'shares', chatId: 'c1', actor: { id: 'u', name: 'J. Sommer' }, data: { chatTitle: 'Seriennummer' },
+    }), t);
+    expect(c.title).toBe('J. Sommer hat einen Chat mit dir geteilt');
+    expect(c.body).toBe('„Seriennummer"');
+    expect(c.action).toEqual({ label: 'Chat öffnen', target: { kind: 'open-chat', chatId: 'c1' } });
+  });
+
+  it('ingest_completed names the file only while count is 1', () => {
+    expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { count: 1, fileName: 'a.pdf' } }), t).title)
+      .toBe('„a.pdf" verarbeitet');
+    expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { count: 12 } }), t).title)
+      .toBe('12 Dokumente verarbeitet');
+  });
+
+  it('ingest_failed: reason when given, „Datei ersetzen" with topic and file', () => {
+    const c = notificationCopy(n({
+      type: 'ingest_failed', category: 'processing', kbId: 'kb1', fileId: 'f1', data: { kbTitle: 'S', fileName: 'TV-H.pdf', reason: 'encrypted' },
+    }), t);
+    expect(c.title).toBe('TV-H.pdf konnte nicht verarbeitet werden');
+    expect(c.body).toBe(`Grund: encrypted ${DE.notifIngestFailedBody}`);
+    expect(c.action).toEqual({ label: 'Datei ersetzen', target: { kind: 'replace-file', kbId: 'kb1', fileId: 'f1', fileName: 'TV-H.pdf' } });
+    expect(notificationCopy(n({ type: 'ingest_failed', category: 'processing', data: {} }), t).body).toBe(DE.notifIngestFailedBody);
+  });
+
+  it('announcement: title or text, a safe link only', () => {
+    const c = notificationCopy(n({
+      type: 'announcement', category: 'announcements',
+      data: { title: 'Wartung', text: 'Am 24.11.', tone: 'info', linkUrl: 'https://example.org/x', linkLabel: 'Mehr' },
+    }), t);
+    expect(c).toMatchObject({ title: 'Wartung', body: 'Am 24.11.', action: { label: 'Mehr' } });
+    const unsafe = notificationCopy(n({ type: 'announcement', category: 'announcements', data: { text: 'Hi', linkUrl: 'javascript:alert(1)' } }), t);
+    expect(unsafe.title).toBe('Hi');
+    expect(unsafe.action).toBeUndefined();
+  });
+
+  it('release names the app and the version', () => {
+    expect(notificationCopy(n({ type: 'release', category: 'announcements', data: { version: 'v26.12.1' } }), t, 'Atlas').title)
+      .toBe('Neu in Atlas: Version v26.12.1');
+  });
+
+  it('an unknown type falls back to a neutral title', () => {
+    expect(notificationCopy(n({ type: 'future_type' }), t).title).toBe(DE.notifUnknownTitle);
+  });
+});
+
+describe('safeLink', () => {
+  it('keeps http(s) and same-origin paths, drops the rest', () => {
+    expect(safeLink('https://a.de/x')).toBe('https://a.de/x');
+    expect(safeLink('/notes')).toBe('/notes');
+    expect(safeLink('//evil.org')).toBeUndefined();
+    expect(safeLink('data:text/html,x')).toBeUndefined();
+  });
+});
+
+describe('bellLabel', () => {
+  it('names the count, the announcements, or neither', () => {
+    expect(bellLabel(t, 3, 0)).toBe('Benachrichtigungen, 3 ungelesen');
+    expect(bellLabel(t, 120, 0)).toBe('Benachrichtigungen, 99+ ungelesen');
+    expect(bellLabel(t, 0, 2)).toBe(DE.notifBellAnnouncements);
+    expect(bellLabel(t, 0, 0)).toBe('Benachrichtigungen');
+  });
+});
+
+describe('dates', () => {
+  const now = new Date(2026, 10, 29, 12, 0);
+  const iso = (d: number, h: number, m = 0) => new Date(2026, 10, d, h, m).toISOString();
+
+  it('groups by local day, today first: Heute, Gestern, a date', () => {
+    const items = [n({ id: 'a', createdAt: iso(29, 11) }), n({ id: 'b', createdAt: iso(28, 16) }), n({ id: 'c', createdAt: iso(17, 8) })];
+    const groups = groupByDay(items, (i) => dayGroupLabel(i, t, 'de', now), now);
+    expect(groups.map((g) => g.label)).toEqual(['Heute', 'Gestern', '17. November 2026']);
+    expect(groups.map((g) => g.items.map((x) => x.id))).toEqual([['a'], ['b'], ['c']]);
+  });
+
+  it('page: relative today, the clock before; popover: relative, gestern, a short date', () => {
+    expect(pageTime(iso(29, 11, 48), 'de', now)).toBe('vor 12 Min.');
+    expect(pageTime(iso(28, 16, 42), 'de', now)).toBe('16:42');
+    expect(popoverTime(iso(28, 16), t, 'de', now)).toBe('gestern');
+    expect(popoverTime(iso(17, 8), t, 'de', now)).toBe('17. Nov.');
+  });
+});
