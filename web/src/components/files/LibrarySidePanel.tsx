@@ -1,5 +1,5 @@
 import { createElement, useMemo, useState } from 'react';
-import { Check, ChevronRight, Folder, Paperclip, Plus } from 'lucide-react';
+import { Check, ChevronRight, Eye, Folder, Paperclip, Plus } from 'lucide-react';
 import { Button, Input, SidebarCard, SidebarCardList, cn } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -10,6 +10,7 @@ import { userErrorMessage } from '../../utils/userErrors';
 import { fileBadge } from './fileKinds';
 import { startLibraryDrag } from './libraryDrag';
 import { buildRows, buildTree, type FileRow } from './filesModel';
+import { useLibraryPreview } from './useLibraryPreview';
 
 /**
  * „Dateien" in the chat's side panel (KI4JLU/Atlas#219): the user's library
@@ -17,7 +18,7 @@ import { buildRows, buildTree, type FileRow } from './filesModel';
  * or into the prompt input. A file already a source of this topic shows a
  * check mark. Dragging is pointer-only, so every row also has buttons: „+"
  * adds it as a source (with `addSources`), the paperclip attaches it to the
- * next message. Both announce the result (a toast, a live region).
+ * next message, the eye opens its preview. Both announce the result (a toast, a live region).
  */
 export interface LibrarySidePanelProps {
     kbId: string;
@@ -38,6 +39,7 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
     const [query, setQuery] = useState('');
     const [open, setOpen] = useState<Set<string>>(new Set());
     const [busy, setBusy] = useState<string | null>(null);
+    const { openPreview, previewHost } = useLibraryPreview();
 
     const q = query.trim().toLocaleLowerCase();
     const rows = useMemo(() => {
@@ -75,6 +77,17 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
                     <span className="flex items-center">
                         {/* SidebarCard shows no indicator beside extras, so the mark sits here. */}
                         {linked && <Check role="img" aria-label={t('filesIsSource')} className="mx-1.5 size-4 text-primary" />}
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="size-7"
+                            aria-label={`${t('filesPreview')}: ${row.file.name}`}
+                            title={t('filesPreview')}
+                            onClick={() => openPreview(row.file)}
+                        >
+                            <Eye className="size-4" aria-hidden="true" />
+                        </Button>
                         {canAttach && <Button
                             type="button"
                             variant="ghost"
@@ -155,6 +168,7 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
                     <SidebarCardList iconSlot="badge">{level(rows, 0)}</SidebarCardList>
                 )}
             </div>
+            {previewHost}
         </div>
     );
 }

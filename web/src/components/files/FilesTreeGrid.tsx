@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { ChevronDown, Download, Folder, Pencil, Replace, Trash2 } from 'lucide-react';
+import { ChevronDown, Download, Eye, Folder, Pencil, Replace, Trash2 } from 'lucide-react';
 import {
     TreeGrid, TreeGridCell, TreeGridCellButton, TreeGridCollection, TreeGridHeaderCell, TreeGridHeaderRow,
     TreeGridIndent, TreeGridRow, TreeGridRowCheckbox, TreeGridRowCheckboxSpacer, TreeGridRowExpansionSpacer, TreeGridRowExpansionTrigger,
@@ -32,6 +32,8 @@ export interface FilesTreeGridProps {
     onOpenTopic: (kbId: string) => void;
     onUnlink: (file: LibraryFile, topic: TopicInfo, kbFileId: string) => void;
     onDownload: (file: LibraryFile) => void;
+    /** Opens the file's preview (the sources list's dialogs, read from the library). */
+    onPreview: (file: LibraryFile) => void;
     onDelete: (file: LibraryFile) => void;
     /** Opens „Durch neuere Version ersetzen" for a file. */
     onReplace: (file: LibraryFile) => void;
@@ -41,7 +43,7 @@ export interface FilesTreeGridProps {
     onDeleteFolder: (folder: FolderRow) => void;
 }
 
-export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, onUnlink, onDownload, onDelete, onReplace, replacedIds, onRenameFolder, onDeleteFolder }: FilesTreeGridProps) {
+export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, onUnlink, onDownload, onDelete, onReplace, onPreview, replacedIds, onRenameFolder, onDeleteFolder }: FilesTreeGridProps) {
     const { t, language } = useTheme();
     const items = useMemo(() => createTreeGridItems(rows, {
         getId: (r: FileRow) => r.id,
@@ -181,6 +183,9 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
                             <TreeGridCell muted>{formatRelative(row.file.createdAt, language)}</TreeGridCell>
                             <TreeGridCell muted align="end">{formatSize(row.file.size, language)}</TreeGridCell>
                             <TreeGridCell align="end" className="gap-1">
+                                <TreeGridCellButton variant="icon" aria-label={`${t('filesPreview')}: ${row.file.name}`} onClick={() => onPreview(row.file)}>
+                                    <Eye />
+                                </TreeGridCellButton>
                                 <TreeGridCellButton variant="icon" aria-label={`${t('versionReplaceMenu')}: ${row.file.name}`} onClick={() => onReplace(row.file)}>
                                     <Replace />
                                 </TreeGridCellButton>

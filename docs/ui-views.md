@@ -116,6 +116,10 @@ Categories are the platform's; each user chooses which chips show.
   `SelectionActionBar` with „Zu Thema hinzufügen" (topics with `addSources`), „Verschieben" and
   „Löschen". Deleting a file confirms with the topics that lose it; „Entfernen" on a topic row
   deletes only that topic's copy (`manageSources` there). Deleting a folder moves its contents up.
+  „Vorschau" (the eye on a row, a click on a Raster tile, the eye in the side panel's „Dateien")
+  opens the sources list's preview dialogs on the library routes; a spreadsheet shows the tables of a
+  topic copy that finished embedding, else a hint. Dropping a file that already is a source on the
+  sources list marks its row for a moment instead of adding it again.
 - Access rules: `docs/kb-access.md`.
 
 ## Topic view

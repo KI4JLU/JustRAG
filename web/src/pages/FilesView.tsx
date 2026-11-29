@@ -26,6 +26,7 @@ import axios from 'axios';
 import { userErrorMessage } from '../utils/userErrors';
 import { fillTemplate } from '../utils/sourceDisplay';
 import { offerVersion, openReplace } from '../components/files/versionStore';
+import { useLibraryPreview } from '../components/files/useLibraryPreview';
 import type { KnowledgeBase } from '../types';
 
 /* ---------------------------------------------------------------------------
@@ -77,6 +78,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const toast = useToast();
     const { showConfirm, showPrompt } = useModalContext();
     const { files, folders, status, reload } = useLibraryFiles();
+    const { openPreview, previewHost } = useLibraryPreview();
     const [filter, setFilter] = useState<Filter>('all');
     const [raster, setRaster] = useStoredFlag('files.viewRaster', false);
     const [selected, setSelected] = useState<string[]>([]);
@@ -361,7 +363,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                                 </Breadcrumb>
                             )}
                             {rows.length === 0 && <p className="text-on-surface-variant">{t('filesFolderEmpty')}</p>}
-                            <FilesRaster rows={rows} selected={selectedIds} onSelectedChange={setSelected} onOpenFolder={(id) => { setRasterFolder(id); setSelected([]); }} />
+                            <FilesRaster rows={rows} selected={selectedIds} onSelectedChange={setSelected} onOpenFolder={(id) => { setRasterFolder(id); setSelected([]); }} onPreview={openPreview} />
                         </>
                     ) : (
                         <FilesTreeGrid
@@ -371,6 +373,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             onOpenTopic={onOpenKbById}
                             onUnlink={(f, topic, kbFileId) => { void unlink(f, topic, kbFileId); }}
                             onDownload={(f) => { void download(f); }}
+                            onPreview={openPreview}
                             onDelete={(f) => { void remove([f]); }}
                             onReplace={(f) => openReplace({ oldFile: { id: f.id, name: f.name } })}
                             replacedIds={replacedIds}
@@ -450,6 +453,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                     </Command>
                 </DialogContent>
             </Dialog>
+            {previewHost}
         </AppChrome>
     );
 }
