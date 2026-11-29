@@ -33,7 +33,7 @@ var (
 	// Version marks a name carries besides its "real" name: v2, v1.3,
 	// (1), _final, -neu, Kopie, and dates (2026-11-28, 20261128, 28.11.2026,
 	// a bare year 2026).
-	versionMarks = regexp.MustCompile(`(?i)(\bv\d+(\.\d+)*\b|\(\d+\)|\b(final|endg(ü|ue)ltig|neu|new|copy|kopie|entwurf|draft)\b|\d{4}[-_.]?\d{2}[-_.]?\d{2}|\d{1,2}\.\d{1,2}\.\d{2,4}|\b(19|20)\d{2}\b)`)
+	versionMarks = regexp.MustCompile(`(?i)(\bv\d+(\.\d+)*\b|\(\d+\)|\b(final|endg(ü|ue)ltig|neu|new|copy|kopie|entwurf|draft)\b|\b\d{4}[-. ]\d{2}[-. ]\d{2}\b|\b(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b|\b\d{1,2}\.\d{1,2}\.\d{2,4}\b|\b(19|20)\d{2}\b)`)
 )
 
 // NormalizedVersionName is a file name reduced to what stays the same across

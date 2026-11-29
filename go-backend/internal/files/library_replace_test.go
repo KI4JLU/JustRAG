@@ -13,19 +13,6 @@ import (
 	"github.com/justrag/go-backend/internal/userfiles"
 )
 
-type replaceKBs struct {
-	kbs   map[string]*kbaccess.KnowledgeBase
-	roles map[string]string
-}
-
-func (r replaceKBs) GetKBByID(_ context.Context, id string) (*kbaccess.KnowledgeBase, error) {
-	return r.kbs[id], nil
-}
-
-func (r replaceKBs) GetKBRole(_ context.Context, kbID, _ string) (string, error) {
-	return r.roles[kbID], nil
-}
-
 type spyVersions struct{ calls [][3]string }
 
 func (s *spyVersions) SetReplaces(_ context.Context, owner, id, older string) error {
@@ -33,11 +20,36 @@ func (s *spyVersions) SetReplaces(_ context.Context, owner, id, older string) er
 	return nil
 }
 
-type spyUFDeleter struct{ deleted []string }
+// spyReplaceStore records the pending marks; the lock is a no-op.
+type spyReplaceStore struct {
+	pending     map[string]string // new copy -> old copy
+	deleteAfter []string
+}
 
-func (s *spyUFDeleter) DeleteUserFile(_ context.Context, _, id string) error {
-	s.deleted = append(s.deleted, id)
+func (s *spyReplaceStore) MarkPendingReplace(_ context.Context, newCopy, oldCopy string) error {
+	s.pending[newCopy] = oldCopy
 	return nil
+}
+func (s *spyReplaceStore) MarkDeleteAfterReplace(_ context.Context, _, id string) error {
+	s.deleteAfter = append(s.deleteAfter, id)
+	return nil
+}
+func (s *spyReplaceStore) LockLibraryReplace(context.Context, string) (func(), error) {
+	return func() {}, nil
+}
+
+type spyFinalizer struct{ calls []string }
+
+func (s *spyFinalizer) FinalizeReplace(_ context.Context, id string) error {
+	s.calls = append(s.calls, id)
+	return nil
+}
+
+type spyUnused struct{ calls []string }
+
+func (s *spyUnused) DeleteUserFileIfUnused(_ context.Context, _, id string) (bool, error) {
+	s.calls = append(s.calls, id)
+	return false, nil
 }
 
 const (
@@ -45,23 +57,29 @@ const (
 	ufNew = "22222222-2222-2222-2222-222222222222"
 )
 
-func replaceHarness(oldKBs []userfiles.KBLink) (*files.Handler, *mockStore, *spyVersions, *spyUFDeleter) {
-	store := &mockStore{}
+type replaceEnv struct {
+	h     *files.Handler
+	store *mockStore
+	v     *spyVersions
+	rs    *spyReplaceStore
+	fin   *spyFinalizer
+	del   *spyUnused
+}
+
+// replaceHarness: user-1 owns kb-own (add + manage) and only views kb-view.
+func replaceHarness(oldKBs []userfiles.KBLink) replaceEnv {
+	owner := "user-1"
+	store := &mockStore{kbByID: map[string]*kbaccess.KnowledgeBase{
+		"kb-own":  {ID: "kb-own", UserID: &owner},
+		"kb-view": {ID: "kb-view"},
+	}, roleByKB: map[string]string{"kb-own": "owner", "kb-view": "view"}}
 	h := files.NewHandlerWithEnqueuer(store, &mockStorage{}, noopChunks(), &optEnqueuer{})
 	old := libFile(ufOld)
 	old.KBs = oldKBs
 	h.SetLibrary(&fakeLibrary{known: map[string]*userfiles.UserFile{ufOld: old, ufNew: libFile(ufNew)}})
-	owner := "user-1"
-	kbs := replaceKBs{
-		kbs: map[string]*kbaccess.KnowledgeBase{
-			"kb-own":  {ID: "kb-own", UserID: &owner},
-			"kb-view": {ID: "kb-view"},
-		},
-		roles: map[string]string{"kb-own": "owner", "kb-view": "view"},
-	}
-	v, d := &spyVersions{}, &spyUFDeleter{}
-	h.SetLibraryReplace(v, d, kbs)
-	return h, store, v, d
+	e := replaceEnv{h: h, store: store, v: &spyVersions{}, rs: &spyReplaceStore{pending: map[string]string{}}, fin: &spyFinalizer{}, del: &spyUnused{}}
+	h.SetLibraryReplace(e.v, e.rs, e.fin, e.del)
+	return e
 }
 
 func replaceReq(id, body string) *http.Request {
@@ -71,64 +89,76 @@ func replaceReq(id, body string) *http.Request {
 }
 
 type replaceResp struct {
-	Relinked []string `json:"relinked"`
-	Skipped  []struct {
+	Relinked []struct {
+		KBID string `json:"kbId"`
+		Done bool   `json:"done"`
+	} `json:"relinked"`
+	Skipped []struct {
 		KBID   string `json:"kbId"`
 		Reason string `json:"reason"`
 	} `json:"skipped"`
-	OldDeleted bool `json:"oldDeleted"`
+	DeleteOldScheduled bool `json:"deleteOldScheduled"`
 }
 
-// Oracle: the #242 decision — replace = relink: every topic using A gets B
-// and loses A's copy; B records that it replaces A; deleteOld deletes A only
-// when no topic was left on it.
-func TestReplaceLibraryFile_RelinksAndRecords(t *testing.T) {
-	h, store, v, d := replaceHarness([]userfiles.KBLink{{KBID: "kb-own", FileID: "copy-a"}})
+// Oracle: the #242 decision plus the review — replace = relink: each topic
+// gets B, marked as taking the place of A's copy, which stays until B's copy
+// is indexed (the finalizer); the lineage is recorded first; deleteOld only
+// schedules the delete for when no topic uses A.
+func TestReplaceLibraryFile_DefersTheSwap(t *testing.T) {
+	e := replaceHarness([]userfiles.KBLink{{KBID: "kb-own", FileID: "copy-a"}})
 	rr := httptest.NewRecorder()
-	h.ReplaceLibraryFile(rr, replaceReq(ufOld, `{"withId":"`+ufNew+`","deleteOld":true}`))
+	e.h.ReplaceLibraryFile(rr, replaceReq(ufOld, `{"withId":"`+ufNew+`","deleteOld":true}`))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
 	}
 	var resp replaceResp
 	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
-	if len(resp.Relinked) != 1 || resp.Relinked[0] != "kb-own" || len(resp.Skipped) != 0 || !resp.OldDeleted {
+	if len(resp.Relinked) != 1 || resp.Relinked[0].KBID != "kb-own" || len(resp.Skipped) != 0 || !resp.DeleteOldScheduled {
 		t.Fatalf("resp = %+v", resp)
 	}
-	if len(store.created) != 1 || store.created[0].UserFileID != ufNew || store.created[0].KbID != "kb-own" {
-		t.Fatalf("created = %+v", store.created)
+	if len(e.store.created) != 1 || e.store.created[0].UserFileID != ufNew || e.store.created[0].KbID != "kb-own" {
+		t.Fatalf("created = %+v", e.store.created)
 	}
-	if len(store.deletedIDs) != 1 || store.deletedIDs[0] != "copy-a" {
-		t.Fatalf("old copy not removed: %+v", store.deletedIDs)
+	if len(e.store.deletedIDs) != 0 {
+		t.Fatalf("the old copy must stay until the new one is indexed: %+v", e.store.deletedIDs)
 	}
-	if len(v.calls) != 1 || v.calls[0] != [3]string{"user-1", ufNew, ufOld} {
-		t.Fatalf("SetReplaces = %+v", v.calls)
+	if len(e.rs.pending) != 1 {
+		t.Fatalf("pending = %+v", e.rs.pending)
 	}
-	if len(d.deleted) != 1 || d.deleted[0] != ufOld {
-		t.Fatalf("old file not deleted: %+v", d.deleted)
+	for _, old := range e.rs.pending {
+		if old != "copy-a" {
+			t.Fatalf("pending old copy = %q", old)
+		}
+	}
+	if len(e.v.calls) != 1 || e.v.calls[0] != [3]string{"user-1", ufNew, ufOld} {
+		t.Fatalf("SetReplaces = %+v", e.v.calls)
+	}
+	if len(e.rs.deleteAfter) != 1 || e.rs.deleteAfter[0] != ufOld || len(e.del.calls) != 1 {
+		t.Fatalf("delete scheduling = %+v %+v", e.rs.deleteAfter, e.del.calls)
 	}
 }
 
 func TestReplaceLibraryFile_SkipsTopicsWithoutRights(t *testing.T) {
-	h, store, _, d := replaceHarness([]userfiles.KBLink{{KBID: "kb-own", FileID: "copy-a"}, {KBID: "kb-view", FileID: "copy-b"}})
+	e := replaceHarness([]userfiles.KBLink{{KBID: "kb-own", FileID: "copy-a"}, {KBID: "kb-view", FileID: "copy-b"}})
 	rr := httptest.NewRecorder()
-	h.ReplaceLibraryFile(rr, replaceReq(ufOld, `{"withId":"`+ufNew+`","deleteOld":true}`))
+	e.h.ReplaceLibraryFile(rr, replaceReq(ufOld, `{"withId":"`+ufNew+`","deleteOld":true}`))
 	var resp replaceResp
 	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 	if rr.Code != 200 || len(resp.Skipped) != 1 || resp.Skipped[0].KBID != "kb-view" || resp.Skipped[0].Reason != "forbidden" {
 		t.Fatalf("resp = %d %+v", rr.Code, resp)
 	}
-	for _, id := range store.deletedIDs {
-		if id == "copy-b" {
-			t.Fatal("a topic without rights lost the old copy")
+	for _, old := range e.rs.pending {
+		if old == "copy-b" {
+			t.Fatal("a topic without rights was relinked")
 		}
 	}
-	if resp.OldDeleted || len(d.deleted) != 0 {
-		t.Fatal("deleteOld must not delete A while a topic still uses it")
+	if resp.DeleteOldScheduled || len(e.rs.deleteAfter) != 0 {
+		t.Fatal("deleteOld must not be scheduled while a topic keeps A")
 	}
 }
 
 func TestReplaceLibraryFile_Refusals(t *testing.T) {
-	h, _, _, _ := replaceHarness(nil)
+	e := replaceHarness(nil)
 	for name, c := range map[string]struct {
 		id, body string
 		status   int
@@ -139,9 +169,16 @@ func TestReplaceLibraryFile_Refusals(t *testing.T) {
 		"bad body":  {ufOld, `{`, 400},
 	} {
 		rr := httptest.NewRecorder()
-		h.ReplaceLibraryFile(rr, replaceReq(c.id, c.body))
+		e.h.ReplaceLibraryFile(rr, replaceReq(c.id, c.body))
 		if rr.Code != c.status {
 			t.Errorf("%s: %d, want %d", name, rr.Code, c.status)
 		}
+	}
+	rr := httptest.NewRecorder()
+	req := replaceReq(ufOld, `{"withId":"`+ufNew+`"}`)
+	req.Header.Set("X-KB-Preview-Role", "view")
+	e.h.ReplaceLibraryFile(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Errorf("preview write: %d, want 403", rr.Code)
 	}
 }

@@ -757,3 +757,51 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM knowledge_bases WHERE id = $1 AND visibility = 'public'`, []any{kbID}},
 	}
 }
+
+// DeleteUserFileIfUnused deletes a library file only when no topic holds a
+// copy of it, checked and deleted in one transaction: the row lock blocks a
+// concurrent add of a copy (its foreign key needs a share lock on the row),
+// so a topic that attaches the file meanwhile keeps it. Returns whether the
+// file was deleted; a missing file is not an error (false).
+func (d *Deleter) DeleteUserFileIfUnused(ctx context.Context, ownerID, userFileID string) (bool, error) {
+	if _, err := uuid.Parse(userFileID); err != nil {
+		return false, nil
+	}
+	if _, err := uuid.Parse(ownerID); err != nil {
+		return false, nil
+	}
+	var storagePath string
+	deleted := false
+	err := pgx.BeginFunc(ctx, d.mainDB, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT storage_path FROM user_files
+			WHERE id = $1::uuid AND owner_user_id = $2::uuid FOR UPDATE`, userFileID, ownerID).Scan(&storagePath)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		var used bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM files WHERE user_file_id = $1::uuid)`, userFileID).Scan(&used); err != nil {
+			return fmt.Errorf("check copies: %w", err)
+		}
+		if used {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM message_attachments WHERE user_file_id = $1::uuid`, userFileID); err != nil {
+			return fmt.Errorf("delete message links: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM user_files WHERE id = $1::uuid`, userFileID); err != nil {
+			return fmt.Errorf("delete row: %w", err)
+		}
+		deleted = true
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("cascade DeleteUserFileIfUnused: %w", err)
+	}
+	if deleted {
+		d.deleteUserFileObjects(ctx, ownerID, userFileID, storagePath)
+	}
+	return deleted, nil
+}
