@@ -302,6 +302,23 @@ func touchesNoticeContent(kvs []KeyValue) bool {
 	return false
 }
 
+// changesNoticeContent reports whether a batch changes a content key's
+// stored value (absent and empty count as the same).
+func changesNoticeContent(existing map[string]*string, kvs []KeyValue) bool {
+	val := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	for _, kv := range kvs {
+		if noticeContentKeys[kv.Key] && val(kv.Value) != val(existing[kv.Key]) {
+			return true
+		}
+	}
+	return false
+}
+
 // afterNoticeSave hands the stored notice to the noticeSaved hook. A read
 // failure is logged only: the save itself succeeded.
 func (h *Handler) afterNoticeSave(r *http.Request) {
