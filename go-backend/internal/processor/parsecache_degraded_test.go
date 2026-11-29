@@ -61,7 +61,7 @@ func TestProcessFile_DegradedParseNotCached(t *testing.T) {
 				FileID: "f-d", FilePath: writeTempText(t, "builtin text"), FileName: "doc.txt",
 				MimeType: "text/plain", KBID: "kb-1", UserFileID: "uf-d", OwnerUserID: "owner-1",
 			})
-			key := ParseCacheKey("owner-1", "uf-d", ParseConfigHash(ctx, p.siteConfigReader, cache.Identity()))
+			key := ParseCacheKey("owner-1", "uf-d", formatScopedHash(ParseConfigHash(ctx, p.siteConfigReader, cache.Identity()), FileFormat("text/plain", "doc.txt")))
 			_, ok, err := cache.Get(ctx, key)
 			if err != nil {
 				t.Fatal(err)

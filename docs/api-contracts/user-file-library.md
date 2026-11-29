@@ -123,7 +123,7 @@ Folders only organise the library: KB copies, quota and dedup ignore them. A fol
 
 ### POST /api/kb/{id}/text (changed)
 
-A text source is a library file of its author (`<title>.txt`, deduplicated by content, quota-charged) and the KB row is its copy (`origin: "text"`, `userFileId` set, `name` = the title). Same refusals as before, plus `409 {"error":"already_in_kb","code":"already_in_kb","fileId"}` for the same text twice in one KB and `413 quota_exceeded`.
+A text source is a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown` — the same rule for adoption; deduplicated by content per author, a dedup hit keeping the existing name; quota-charged before hashing) and the KB row is its copy (`origin: "text"`, `userFileId` set, `name` = the title). Same refusals as before, plus `409 {"error":"already_in_kb","code":"already_in_kb","fileId"}` for the same text twice in one KB and `413 quota_exceeded`.
 
 ### POST /api/kb/{id}/files (changed)
 
@@ -174,7 +174,7 @@ The 200 response of a deduplicated `POST /api/library/files` (bytes already in t
 
 ### Adopting legacy uploads
 
-`POST /api/kb/{id}/files/adopt` moves uploads and text sources made before the library existed (`origin` `upload` or `text`, no `userFileId`) into their uploader's library. A text source's library name is its title with `.txt` added (unless it ends in `.txt`/`.md`), `/` replaced by `-`. The KB copy keeps its `files.id`, its chunks, graph and tabular data: the **index is untouched**; only the file's blob moves to `users/<uid>/<userFileId>` and the row gains `userFileId`.
+`POST /api/kb/{id}/files/adopt` moves uploads and text sources made before the library existed (`origin` `upload` or `text`, no `userFileId`) into their uploader's library. A text source's library name follows the rule under `POST /api/kb/{id}/text`. The KB copy keeps its `files.id`, its chunks, graph and tabular data: the **index is untouched**; only the file's blob moves to `users/<uid>/<userFileId>` and the row gains `userFileId`.
 
 Authorization (stricter than the route's KB-admin gate):
 

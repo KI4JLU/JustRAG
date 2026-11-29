@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -303,8 +304,7 @@ func (a *Adopter) copyIntoLibrary(ctx context.Context, lf *LegacyFile, owner, su
 	// that a pre-library upload path may have left in it.
 	name := filepath.Base(lf.Name)
 	if lf.Origin == "text" {
-		// A text source's name is its title: separators are text, not a path.
-		name = TextLibraryName(strings.ReplaceAll(strings.TrimSpace(lf.Name), "/", "-"))
+		name = TextLibraryName(lf.Name)
 	}
 	if name == "." || name == "/" || name == "" {
 		name = "file" // an empty or separator-only legacy name
@@ -364,13 +364,30 @@ func (a *Adopter) delBlob(ctx context.Context, path string) {
 	}
 }
 
-// TextLibraryName is a text source's name in the library: its title, with
-// ".txt" added unless it already ends in a text extension. The library keys
-// the parser on the extension, and a library rename keeps it.
+// TextLibraryName is a text source's name in the library, the same for a
+// new text source and an adopted one: its title, trimmed, with path
+// separators turned into "-" (a title is text, not a path), cut on a UTF-8
+// boundary to fit maxNameBytes, and ".txt" added unless it already ends in
+// ".txt", ".md" or ".markdown". The library keys the parser on the
+// extension, and a library rename keeps it.
 func TextLibraryName(title string) string {
-	switch strings.ToLower(filepath.Ext(title)) {
+	name := strings.NewReplacer("/", "-", "\\", "-").Replace(strings.TrimSpace(title))
+	ext := ""
+	switch strings.ToLower(filepath.Ext(name)) {
 	case ".txt", ".md", ".markdown":
-		return title
+	default:
+		ext = ".txt"
 	}
-	return title + ".txt"
+	limit := maxNameBytes - len(ext)
+	if len(name) > limit {
+		cut := limit
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = name[:cut]
+	}
+	if name == "" {
+		name = "text"
+	}
+	return name + ext
 }

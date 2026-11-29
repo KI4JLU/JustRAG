@@ -58,7 +58,12 @@ func TestAddTextSource_ViaLibrary(t *testing.T) {
 }
 
 func TestTextLibraryName(t *testing.T) {
-	for in, want := range map[string]string{"Ablauf": "Ablauf.txt", "notes.md": "notes.md", "a.TXT": "a.TXT", "v1.2": "v1.2.txt"} {
+	long := strings.Repeat("ä", 140) // 280 bytes
+	for in, want := range map[string]string{
+		"Ablauf": "Ablauf.txt", "notes.md": "notes.md", "a.TXT": "a.TXT", "v1.2": "v1.2.txt",
+		"Reise/Antrag": "Reise-Antrag.txt", " a\\b ": "a-b.txt", "x.markdown": "x.markdown",
+		long: strings.Repeat("ä", 125) + ".txt", // 250 bytes + .txt, cut on a rune boundary
+	} {
 		if got := userfiles.TextLibraryName(in); got != want {
 			t.Errorf("TextLibraryName(%q) = %q, want %q", in, got, want)
 		}

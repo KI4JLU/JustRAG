@@ -22,7 +22,7 @@ func TestCachedParseText_HitMissAndGates(t *testing.T) {
 		t.Fatal("empty cache: want a miss")
 	}
 
-	key := ParseCacheKey("owner-1", "uf-1", ParseConfigHash(ctx, p.siteConfigReader, "builtin"))
+	key := ParseCacheKey("owner-1", "uf-1", formatScopedHash(ParseConfigHash(ctx, p.siteConfigReader, "builtin"), FileFormat("text/plain", "doc.txt")))
 	if err := cache.Put(ctx, key, &parser.ParseResult{Text: "parsed body"}); err != nil {
 		t.Fatal(err)
 	}
@@ -92,5 +92,24 @@ func TestTextSearchConfig_FallbackWithoutDB(t *testing.T) {
 	p := &Processor{}
 	if got := p.TextSearchConfig(context.Background(), "kb-1"); got != "simple" {
 		t.Errorf("TextSearchConfig = %q, want simple", got)
+	}
+}
+
+// Oracle: KI4JLU/Atlas#241 review — one library file added as two formats
+// (notes.tex and a pasted text source) must not share a parse.
+func TestCachedParseText_FormatScoped(t *testing.T) {
+	ctx := context.Background()
+	cache := NewParseCache(newTestStorage(t), "builtin")
+	p := newScreeningProcessor(&mockStore{}, nil)
+	p.SetParseCache(cache)
+	key := ParseCacheKey("owner-1", "uf-1", formatScopedHash(ParseConfigHash(ctx, p.siteConfigReader, "builtin"), FileFormat("application/x-tex", "notes.tex")))
+	if err := cache.Put(ctx, key, &parser.ParseResult{Text: "latex parse"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.CachedParseText(ctx, "kb-1", "owner-1", "uf-1", "text/plain", "Notes"); ok {
+		t.Fatal("a text copy must not read the LaTeX copy's parse")
+	}
+	if got, ok := p.CachedParseText(ctx, "kb-1", "owner-1", "uf-1", "application/x-tex", "notes.tex"); !ok || got != "latex parse" {
+		t.Fatalf("same format: %q %v", got, ok)
 	}
 }
