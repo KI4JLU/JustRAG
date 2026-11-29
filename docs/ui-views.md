@@ -20,6 +20,7 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/` | `my-topics` | `pages/MyTopicsView.tsx` | `AppFrame` |
 | `/shared` | `shared-topics` | `pages/SharedTopicsView.tsx` | `AppFrame` |
 | `/discover` | `discover` | `pages/DiscoverView.tsx` | `AppFrame` |
+| `/files` | `files` | `pages/FilesView.tsx` | `AppFrame` |
 | `/kb/<id>` | `kb` | `components/chat/ChatView.tsx` on a new chat | `AppFrame` with a topic |
 | `/c/<id>` | `chat` | `components/chat/ChatView.tsx` on that chat; the chat names its topic | `AppFrame` with a topic |
 | `/kb/<id>/admin` | `global-kb-settings` | `pages/GlobalKbSettings.tsx` | Full page |
@@ -62,7 +63,7 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 | Part | Content |
 |---|---|
 | Logo | The configured app name. Inside a topic it is a button to `/`. |
-| Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`) |
+| Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`), „Dateien" (`/files`) |
 | Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename |
 | Footer | The user menu (`components/shell/AppUserMenu.tsx`); it also hosts the `?settings=` and `?admin=` dialogs |
 
@@ -101,6 +102,7 @@ Inside a topic a swipe moves between the tabs (`hooks/useViewState.ts`).
 | `MyTopicsView` | Topics the user owns | `PrivateKbCard` (`KbCard.tsx`); card or list layout | „Alle", „Favoriten", „Privat", „Geteilt", categories, „+" |
 | `SharedTopicsView` | Private shares plus the public topics in the user's overview | `PrivateKbCard`; card or list layout | „Alle", „Favoriten", categories, „+" |
 | `DiscoverView` | The catalog (`KbCatalogPanel`): published public topics, plus staged ones the user is a member of | Catalog cards and rows | „Alle", categories, „+" |
+| `FilesView` | The user's file library (`/api/library`) with folders and the topics each file is a source in | DS `TreeGrid` list (folders → files → linked topics from the Themen chip) or „Raster" of `FileTile`s with previews, one folder level at a time | „Alle", „Dokumente", „Web", „Präsentationen", „Tabellen", „Bilder", „Ohne Thema · n" |
 
 Categories are the platform's; each user chooses which chips show.
 
@@ -110,6 +112,10 @@ Categories are the platform's; each user chooses which chips show.
 - Card actions, for users with topic-settings rights: „Einstellungen" opens the topic's settings
   on `start`, „Teilen" on `members`.
 - Creating and renaming a topic use a text-entry dialog.
+- „Dateien": upload and „Neuer Ordner" in the header; a selection (checkbox) brings the
+  `SelectionActionBar` with „Zu Thema hinzufügen" (topics with `addSources`), „Verschieben" and
+  „Löschen". Deleting a file confirms with the topics that lose it; „Entfernen" on a topic row
+  deletes only that topic's copy (`manageSources` there). Deleting a folder moves its contents up.
 - Access rules: `docs/kb-access.md`.
 
 ## Topic view

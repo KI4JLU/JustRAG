@@ -2,6 +2,7 @@ import { assistantTranslations } from './translations.assistant';
 import { adminTranslations } from './translations.admin';
 import { agentStepsTranslations } from './translations.agentSteps';
 import { workflowTranslations } from './translations.workflow';
+import { filesTranslations } from './translations.files';
 
 export type Language = 'en' | 'de';
 
@@ -3164,6 +3165,7 @@ export const translations = {
 
     // Topic settings workflow view (translations.workflow.ts)
     ...workflowTranslations,
+    ...filesTranslations,
     // Admin console strings that were hardcoded in the components (translations.admin.ts)
     ...adminTranslations,
 };

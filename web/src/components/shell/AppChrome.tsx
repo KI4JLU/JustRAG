@@ -18,7 +18,7 @@ import {
 import { HistoryControls } from './HistoryControls';
 import {
   Home, Users,
-  LayoutGrid, Menu, Compass, FolderOpen, History, Lock, MessageSquare,
+  LayoutGrid, Menu, Compass, Files, FolderOpen, History, Lock, MessageSquare,
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -83,13 +83,14 @@ import '../topics/HomeView.css';
  * ------------------------------------------------------------------------- */
 
 /** Which top-level view is currently on screen. One row, one `aria-current`. */
-export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover';
+export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'files';
 
 /** The skip link's target per overview page; each page puts the id on its content landmark. */
 const CONTENT_IDS: Record<AppChromeView, string> = {
   'my-topics': 'my-topics-content',
   'shared-topics': 'shared-topics-content',
   discover: 'discover-content',
+  files: 'files-content',
 };
 
 /** What the frame needs to show a topic: the four topic contexts and the narrow-screen area. */
@@ -159,7 +160,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
   const { t } = useTheme();
   const { user, siteConfigs } = useAuth();
   const {
-    onViewMyTopics, onViewSharedTopics, onViewDiscover,
+    onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewFiles,
     onOpenTopic, onOpenSource, onOpenChat,
   } = useAppNav();
   const accountSearchGroup = useAccountSearchGroup();
@@ -317,6 +318,15 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         <Compass size={20} aria-hidden="true" />
         <span>{t('discoverTopics')}</span>
       </NavItem>
+      <NavItem
+        type="button"
+        label={t('filesNav')}
+        active={active === 'files'}
+        onClick={go(onViewFiles)}
+      >
+        <Files size={20} aria-hidden="true" />
+        <span>{t('filesNav')}</span>
+      </NavItem>
     </>
   );
 
@@ -330,6 +340,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         { id: 'my-topics', label: t('myTopics'), icon: <Home aria-hidden="true" />, onSelect: onViewMyTopics },
         { id: 'shared-topics', label: t('sharedTopics'), icon: <Users aria-hidden="true" />, onSelect: onViewSharedTopics },
         { id: 'discover', label: t('discoverTopics'), icon: <Compass aria-hidden="true" />, onSelect: onViewDiscover },
+        { id: 'files', label: t('filesNav'), icon: <Files aria-hidden="true" />, onSelect: onViewFiles },
       ].filter((item) => item.id !== active),
     },
     accountSearchGroup,
