@@ -1,6 +1,7 @@
 package notifications
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -188,15 +189,16 @@ func (h *Handler) ReadAll(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// An empty body means "everything". A body must be exactly one object
-	// with known fields: a typo ("categories") must not widen the write to
+	// An empty body or {} means "everything". A body must be exactly one
+	// object with known fields, and a category, when given, must be a known
+	// one: a typo ("categories"), null or "" must not widen the write to
 	// every category.
 	var body struct {
-		Category Category `json:"category"`
+		Category *Category `json:"category"`
 	}
+	var raw json.RawMessage
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+	if err := dec.Decode(&raw); err != nil && !errors.Is(err, io.EOF) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
@@ -204,11 +206,35 @@ func (h *Handler) ReadAll(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
-	if body.Category != "" && !body.Category.Valid() {
-		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "unknown category")
-		return
+	if len(raw) > 0 {
+		if raw[0] != '{' {
+			httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid JSON body")
+			return
+		}
+		strict := json.NewDecoder(bytes.NewReader(raw))
+		strict.DisallowUnknownFields()
+		if err := strict.Decode(&body); err != nil {
+			httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid JSON body")
+			return
+		}
+		// {"category": null} decodes like {}: tell them apart.
+		var keys map[string]json.RawMessage
+		if json.Unmarshal(raw, &keys) == nil {
+			if _, present := keys["category"]; present && body.Category == nil {
+				httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "unknown category")
+				return
+			}
+		}
 	}
-	n, err := h.store.ReadAll(ctx, userID, body.Category)
+	var category Category
+	if body.Category != nil {
+		category = *body.Category
+		if !category.Valid() {
+			httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "unknown category")
+			return
+		}
+	}
+	n, err := h.store.ReadAll(ctx, userID, category)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
@@ -359,6 +385,15 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		sub := h.hub.Subscribe(userID)
 		defer h.hub.Unsubscribe(sub)
 		msgs, dirty, draining = sub.msgs, sub.dirty, h.hub.Draining()
+		// A drain must also interrupt a query or write in progress, not only
+		// the wait between events, or shutdown waits for it.
+		go func() {
+			select {
+			case <-draining:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
 	}
 	sw := httputil.StartSSE(ctx, w)
 	defer sw.Stop()
@@ -388,7 +423,12 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 			// refetches the list as well as the badge.
 			return
 		case m := <-msgs:
-			if item := h.itemFor(ctx, userID, m); item != nil {
+			item, err := h.itemFor(ctx, userID, m)
+			if err != nil {
+				// The list would miss the entry: end, the client refetches.
+				return
+			}
+			if item != nil {
 				if writeEvent(sw, "notification", item) != nil {
 					return
 				}
@@ -401,8 +441,9 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 }
 
 // itemFor loads the entry a message names, scoped to this user (an id of
-// another user or deployment finds nothing); nil when there is none.
-func (h *Handler) itemFor(ctx context.Context, userID string, m message) *Notification {
+// another user or deployment finds nothing): nil without error when there
+// is none, an error when the lookup failed.
+func (h *Handler) itemFor(ctx context.Context, userID string, m message) (*Notification, error) {
 	var (
 		n   Notification
 		err error
@@ -413,15 +454,18 @@ func (h *Handler) itemFor(ctx context.Context, userID string, m message) *Notifi
 	case m.BroadcastID != "":
 		n, err = h.store.GetByBroadcast(ctx, userID, m.BroadcastID)
 	default:
-		return nil
+		return nil, nil
+	}
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
 	}
 	if err != nil {
-		if !errors.Is(err, ErrNotFound) && ctx.Err() == nil {
+		if ctx.Err() == nil {
 			logctx.From(ctx).Warn("notifications.stream_load_failed", "error", err)
 		}
-		return nil
+		return nil, err
 	}
-	return &n
+	return &n, nil
 }
 
 // writeEvent writes one SSE frame and flushes it.

@@ -143,14 +143,14 @@ value. 200: the same body as GET. 400 on an unknown type or delivery.
 
 ### POST /api/notifications/email-verification
 
-Mails a confirmation link to the caller's address: `<app>/notifications?verifyEmail=<token>`,
+Mails a confirmation link to the caller's address: `<app>/notifications#verifyEmail=<token>`,
 valid 24 hours. 204. `409 email_unavailable` (no SMTP or no address), `429
 verification_too_soon` (within a minute of the last one), `502 email_send_failed`.
 A new link replaces the previous one and resets the confirmation.
 
 ### POST /api/notifications/email-verification/confirm
 
-Body `{ token }`. The web app calls it when `/notifications` opens with `?verifyEmail=`, then
+Body `{ token }`. The web app calls it when `/notifications` opens with `#verifyEmail=`, then
 removes the parameter from the URL. 200: the preferences body. `400 verification_invalid` for an
 unknown, used or expired token, or one sent to an address the account no longer has.
 Changing the account's e-mail address voids the confirmation.

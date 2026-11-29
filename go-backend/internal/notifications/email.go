@@ -188,8 +188,13 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 		subject = fmt.Sprintf("Neue Dokumente in „%s“", kb)
 		line = fmt.Sprintf("Im abonnierten Thema „%s“ gibt es %d neue oder geänderte Dokumente.", kb, max(dataInt(d, "count"), 1))
 	case TypeSourceUpdated:
-		subject = fmt.Sprintf("Quelle aktualisiert: %s", dataString(d, "sourceName"))
-		line = fmt.Sprintf("Die Quelle „%s“ hat %d neue Dokumente in „%s“ hinzugefügt.", dataString(d, "sourceName"), max(dataInt(d, "count"), 1), kb)
+		if src := dataString(d, "sourceName"); src != "" {
+			subject = fmt.Sprintf("Quelle aktualisiert: %s", src)
+			line = fmt.Sprintf("Die Quelle „%s“ hat %d neue Dokumente in „%s“ hinzugefügt.", src, max(dataInt(d, "count"), 1), kb)
+		} else {
+			subject = fmt.Sprintf("Quellen aktualisiert in „%s“", kb)
+			line = fmt.Sprintf("Eine Quelle hat %d neue Dokumente in „%s“ hinzugefügt.", max(dataInt(d, "count"), 1), kb)
+		}
 	case TypeKBShared:
 		subject = fmt.Sprintf("Thema „%s“ wurde mit dir geteilt", kb)
 		line = fmt.Sprintf("%s hat das Thema „%s“ mit dir geteilt.", nonEmpty(actor, "Jemand"), kb)
@@ -204,8 +209,13 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 			line = fmt.Sprintf("%d Dateien wurden verarbeitet und sind jetzt in „%s“ durchsuchbar.", max(dataInt(d, "count"), 1), kb)
 		}
 	case TypeIngestFailed:
-		subject = fmt.Sprintf("Verarbeitung fehlgeschlagen: %s", dataString(d, "fileName"))
-		line = fmt.Sprintf("„%s“ konnte in „%s“ nicht verarbeitet werden.", dataString(d, "fileName"), kb)
+		if name := dataString(d, "fileName"); name != "" {
+			subject = fmt.Sprintf("Verarbeitung fehlgeschlagen: %s", name)
+			line = fmt.Sprintf("„%s“ konnte in „%s“ nicht verarbeitet werden.", name, kb)
+		} else {
+			subject = fmt.Sprintf("Verarbeitung fehlgeschlagen in „%s“", kb)
+			line = fmt.Sprintf("Eine Datei konnte in „%s“ nicht verarbeitet werden.", kb)
+		}
 		if reason := dataString(d, "reason"); reason != "" {
 			line += "\nGrund: " + reason
 		}
