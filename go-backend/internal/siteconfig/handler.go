@@ -79,6 +79,9 @@ type Handler struct {
 	store          Store
 	appNamePrefix  string
 	appNameProduct string
+	// noticeSaved is told the stored system notice after every successful
+	// save through the notice routes (the notification feed mirrors it).
+	noticeSaved func(ctx context.Context, n SystemNoticeState)
 }
 
 // Option configures a Handler.
@@ -91,6 +94,13 @@ func WithAppName(prefix, product string) Option {
 		h.appNamePrefix = prefix
 		h.appNameProduct = product
 	}
+}
+
+// WithNoticeSaved sets a hook told the stored system notice after every
+// successful save through PUT /api/admin/system-notice or
+// PUT /api/v1/system-notice.
+func WithNoticeSaved(fn func(ctx context.Context, n SystemNoticeState)) Option {
+	return func(h *Handler) { h.noticeSaved = fn }
 }
 
 func NewHandler(store Store, opts ...Option) *Handler {

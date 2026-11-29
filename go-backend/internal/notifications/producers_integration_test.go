@@ -1,0 +1,196 @@
+//go:build integration
+
+// Integration tests for the producers: who is told what when an ingest
+// ends, a topic is shared, the system notice is saved or a release ships.
+//
+// Oracle: the routing rules in Producers.FileFinished's doc, checked on the
+// rows each user ends up with; visibility through the real
+// kbaccess.EffectiveRole (a subscriber of a topic that went private, or was
+// never published, hears nothing). Requires a live main Postgres.
+
+package notifications_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/justrag/go-backend/internal/notifications"
+)
+
+func makeKB(t *testing.T, pool *pgxpool.Pool, owner, visibility string, published bool) string {
+	t.Helper()
+	ctx := context.Background()
+	id := uuid.NewString()
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO knowledge_bases (id, name, visibility, is_published) VALUES ($1, $2, $3, $4)`,
+		id, "Thema "+id[:6], visibility, published); err != nil {
+		t.Fatalf("insert kb: %v", err)
+	}
+	t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM knowledge_bases WHERE id = $1`, id) }) //nolint:errcheck
+	if owner != "" {
+		addMember(t, pool, id, owner, "owner")
+	}
+	return id
+}
+
+func addMember(t *testing.T, pool *pgxpool.Pool, kbID, userID, role string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, $3)`, kbID, userID, role); err != nil {
+		t.Fatalf("insert member: %v", err)
+	}
+}
+
+func subscribe(t *testing.T, pool *pgxpool.Pool, kbID, userID string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1, $2, 'subscribed')`, kbID, userID); err != nil {
+		t.Fatalf("insert subscription: %v", err)
+	}
+}
+
+func makeFile(t *testing.T, pool *pgxpool.Pool, kbID, uploader, status, origin string) string {
+	t.Helper()
+	id := uuid.NewString()
+	if _, err := pool.Exec(context.Background(), `
+		INSERT INTO files (id, kb_id, name, type, status, origin, uploaded_by, error_message)
+		VALUES ($1, $2, 'bericht.pdf', 'pdf', $3::text, $4, NULLIF($5, '')::uuid,
+		        CASE WHEN $3::text = 'error' THEN 'Embedding service unavailable' END)`,
+		id, kbID, status, origin, uploader); err != nil {
+		t.Fatalf("insert file: %v", err)
+	}
+	return id
+}
+
+// typesOf returns user's entry types (with counts) as "type:count" strings.
+func entries(t *testing.T, pool *pgxpool.Pool, userID string) map[string]int {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `
+		SELECT type, COALESCE((data->>'count')::int, 1) FROM notifications WHERE user_id = $1`, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var typ string
+		var n int
+		if err := rows.Scan(&typ, &n); err != nil {
+			t.Fatal(err)
+		}
+		out[typ] += n
+	}
+	return out
+}
+
+func newProducers(pool *pgxpool.Pool) *notifications.Producers {
+	return notifications.NewProducers(pool, notifications.NewService(notifications.NewStore(pool), nil, nil, false))
+}
+
+func TestFileFinishedRouting(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	p := newProducers(pool)
+
+	owner := makeUser(t, pool, "")
+	uploader := makeUser(t, pool, "")
+	subscriber := makeUser(t, pool, "")
+	kb := makeKB(t, pool, owner, "public", true)
+	addMember(t, pool, kb, uploader, "edit")
+	subscribe(t, pool, kb, subscriber)
+	subscribe(t, pool, kb, uploader) // told as uploader, not twice
+
+	// Two uploads: one coalesced ingest_completed for the uploader, one
+	// coalesced kb_updated for the subscriber.
+	p.FileFinished(ctx, makeFile(t, pool, kb, uploader, "completed", "upload"))
+	p.FileFinished(ctx, makeFile(t, pool, kb, uploader, "partial", "upload"))
+	if got := entries(t, pool, uploader); got["ingest_completed"] != 2 || len(got) != 1 {
+		t.Fatalf("uploader: %v", got)
+	}
+	if got := entries(t, pool, subscriber); got["kb_updated"] != 2 || len(got) != 1 {
+		t.Fatalf("subscriber: %v", got)
+	}
+	if got := entries(t, pool, owner); len(got) != 0 {
+		t.Fatalf("owner told about an upload: %v", got)
+	}
+
+	// A failed upload: only the uploader, with the reason; subscribers hear nothing.
+	p.FileFinished(ctx, makeFile(t, pool, kb, uploader, "error", "upload"))
+	if got := entries(t, pool, uploader); got["ingest_failed"] != 1 {
+		t.Fatalf("uploader after failure: %v", got)
+	}
+	var reason string
+	if err := pool.QueryRow(ctx, `SELECT data->>'reason' FROM notifications WHERE user_id = $1 AND type = 'ingest_failed'`, uploader).Scan(&reason); err != nil || reason == "" {
+		t.Fatalf("failure reason: %q %v", reason, err)
+	}
+	if got := entries(t, pool, subscriber); got["kb_updated"] != 2 {
+		t.Fatalf("subscriber after failure: %v", got)
+	}
+
+	// A crawl page without an uploader: the topic's owner gets source_updated.
+	p.FileFinished(ctx, makeFile(t, pool, kb, "", "completed", "crawl"))
+	if got := entries(t, pool, owner); got["source_updated"] != 1 {
+		t.Fatalf("owner after sync: %v", got)
+	}
+
+	// Still processing: nothing.
+	before := entries(t, pool, subscriber)["kb_updated"]
+	p.FileFinished(ctx, makeFile(t, pool, kb, uploader, "processing", "upload"))
+	if entries(t, pool, subscriber)["kb_updated"] != before {
+		t.Fatal("a file still processing was reported")
+	}
+}
+
+func TestFileFinishedSkipsSubscribersWhoCannotSee(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	p := newProducers(pool)
+	owner := makeUser(t, pool, "")
+	sub := makeUser(t, pool, "")
+	kb := makeKB(t, pool, owner, "public", false) // staged, not published
+	subscribe(t, pool, kb, sub)
+	p.FileFinished(ctx, makeFile(t, pool, kb, owner, "completed", "upload"))
+	if got := entries(t, pool, sub); len(got) != 0 {
+		t.Fatalf("subscriber of an unpublished topic told: %v", got)
+	}
+}
+
+func TestKBSharedAndBroadcasts(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	p := newProducers(pool)
+	owner := makeUser(t, pool, "")
+	invitee := makeUser(t, pool, "")
+	kb := makeKB(t, pool, owner, "private", false)
+
+	p.KBShared(ctx, kb, invitee, owner, "view")
+	p.KBShared(ctx, kb, owner, owner, "view") // to yourself: nothing
+	if got := entries(t, pool, invitee); got["kb_shared"] != 1 {
+		t.Fatalf("invitee: %v", got)
+	}
+	if got := entries(t, pool, owner); len(got) != 0 {
+		t.Fatalf("self-share reported: %v", got)
+	}
+	var actor string
+	if err := pool.QueryRow(ctx, `SELECT actor_id::text FROM notifications WHERE user_id = $1`, invitee).Scan(&actor); err != nil || actor != owner {
+		t.Fatalf("actor = %q %v", actor, err)
+	}
+
+	text := "Wartung " + uuid.NewString()
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM notifications WHERE type IN ('announcement', 'release') AND data->>'text' = $1`, text) //nolint:errcheck
+	})
+	p.Announce(ctx, notifications.Announcement{Text: text, Tone: "info"})
+	p.Announce(ctx, notifications.Announcement{Text: text, Tone: "info"}) // same content: once
+	if got := entries(t, pool, invitee); got["announcement"] != 1 {
+		t.Fatalf("announcement: %v", got)
+	}
+	p.AnnounceRelease(ctx, "development") // not a release tag
+	p.AnnounceRelease(ctx, "v26.12.1-rc.1")
+	if got := entries(t, pool, invitee); got["release"] != 0 {
+		t.Fatalf("non-release announced: %v", got)
+	}
+}

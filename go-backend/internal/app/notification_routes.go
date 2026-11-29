@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/safego"
+	"github.com/justrag/go-backend/internal/siteconfig"
 )
 
 // registerNotificationRoutes wires the notification feed: the caller's own
@@ -54,4 +56,27 @@ func registerNotificationRoutes(ctx context.Context, rc *routeCtx) (*notificatio
 		hubCancel()
 		hubWg.Wait()
 	}
+}
+
+// mirrorNotice copies a saved, enabled system notice into everyone's feed
+// (once per content; see Producers.Announce). Turning the notice off adds
+// nothing, and existing entries stay.
+func (rc *routeCtx) mirrorNotice(ctx context.Context, n siteconfig.SystemNoticeState) {
+	if !n.Enabled {
+		return
+	}
+	rc.notify.Announce(ctx, notifications.Announcement{
+		Title: n.Title, Text: n.Text, Tone: n.Tone, LinkURL: n.LinkURL, LinkLabel: n.LinkLabel,
+	})
+}
+
+// announceRelease puts the "Neu in …" entry for this build's version into
+// the feed, in the background so a slow fan-out never delays startup. Every
+// replica calls it; the broadcast key makes it happen once per version.
+func announceRelease(ctx context.Context, p *notifications.Producers, version string) {
+	safego.Go(func() {
+		actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		p.AnnounceRelease(actx, version)
+	})
 }

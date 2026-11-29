@@ -72,6 +72,24 @@ type PendingInviteStore interface {
 type Handler struct {
 	store   Store
 	pending PendingInviteStore
+	notify  ShareNotifier
+}
+
+// ShareNotifier is told about a new membership someone else granted
+// (notifications.Producers).
+type ShareNotifier interface {
+	KBShared(ctx context.Context, kbID, userID, actorID, role string)
+}
+
+// SetNotifier makes the handler report new memberships. Without one it
+// reports nothing.
+func (h *Handler) SetNotifier(n ShareNotifier) { h.notify = n }
+
+// shared reports a new membership when a notifier is set.
+func (h *Handler) shared(ctx context.Context, kbID, userID, actorID, role string) {
+	if h.notify != nil {
+		h.notify.KBShared(ctx, kbID, userID, actorID, role)
+	}
 }
 
 // NewHandler creates a Handler backed by store for member rows and pending
@@ -134,13 +152,21 @@ func (h *Handler) SetMemberRole(w http.ResponseWriter, r *http.Request) {
 		grantedBy = u.ID
 	}
 
-	err := h.store.SetRole(ctx, r.PathValue("id"), r.PathValue("userId"), body.Role, grantedBy)
+	kbID, userID := r.PathValue("id"), r.PathValue("userId")
+	// Read before the write so a new membership (reported as "shared with
+	// you") is told apart from a role change (not reported). A concurrent
+	// grant can at worst skip or repeat that one notification.
+	_, prevErr := h.store.GetRole(ctx, kbID, userID)
+	err := h.store.SetRole(ctx, kbID, userID, body.Role, grantedBy)
 	switch {
 	case errors.Is(err, ErrOwnerImmutable):
 		httputil.WriteErrorCtx(ctx, w, http.StatusConflict, "the owner's role cannot be changed")
 	case err != nil:
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to set role: %w", err))
 	default:
+		if errors.Is(prevErr, ErrNotFound) {
+			h.shared(ctx, kbID, userID, grantedBy, body.Role)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -440,6 +466,7 @@ func (h *Handler) BulkInvite(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to add member: %w", err))
 			return
 		}
+		h.shared(ctx, kbID, userID, inviterID, body.Role)
 		result.Shared = append(result.Shared, username)
 	}
 

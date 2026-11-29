@@ -75,6 +75,7 @@ import (
 	memorypkg "github.com/justrag/go-backend/internal/memory"
 	"github.com/justrag/go-backend/internal/middleware"
 	"github.com/justrag/go-backend/internal/misc"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/openaicompat"
 	"github.com/justrag/go-backend/internal/owuicompat"
 	"github.com/justrag/go-backend/internal/parser"
@@ -104,6 +105,9 @@ import (
 
 // routeCtx holds shared dependencies used across route registration functions.
 type routeCtx struct {
+	// notify turns domain events (shares, the system notice) into
+	// notifications; set before the route groups register.
+	notify          *notifications.Producers
 	mux             *http.ServeMux
 	infra           *serverInfra
 	cfg             *config.Config
@@ -446,6 +450,11 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	})
 	searchRL := newSearchRateLimiter(infra.rdb.Client)
 
+	// First: the other route groups report events through rc.notify.
+	notifySvc, stopNotifications := registerNotificationRoutes(ctx, rc)
+	rc.notify = notifications.NewProducers(infra.db.Main, notifySvc)
+	announceRelease(ctx, rc.notify, buildVersion)
+
 	registerHealthRoutes(rc, buildVersion)
 	loginLimiter := registerAuthRoutes(ctx, rc, loginRL)
 	registerAdminRoutes(rc)
@@ -461,7 +470,6 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	registerPublicAPIRoutes(rc, apiRL)
 	registerOWUICompatRoutes(rc)
 	registerMiscRoutes(rc)
-	_, stopNotifications := registerNotificationRoutes(ctx, rc)
 
 	// Only the in-memory loginLimiter (returned from registerAuthRoutes) owns
 	// a background goroutine and needs an explicit Shutdown. The Redis-backed
@@ -527,7 +535,8 @@ func registerAuthRoutes(ctx context.Context, rc *routeCtx, redisRL *middleware.R
 
 	// Site config — optional auth (parses token if present so admin sees all keys)
 	siteConfigHandler := siteconfig.NewHandler(siteconfig.NewStore(rc.infra.db.Main),
-		siteconfig.WithAppName(rc.cfg.AppNamePrefix, rc.cfg.AppNameProduct))
+		siteconfig.WithAppName(rc.cfg.AppNamePrefix, rc.cfg.AppNameProduct),
+		siteconfig.WithNoticeSaved(rc.mirrorNotice))
 	rc.mux.Handle("GET /api/site-config", rc.authMw.OptionalAuth(http.HandlerFunc(siteConfigHandler.GetSiteConfig)))
 	rc.mux.Handle("POST /api/site-config", rc.superadminChain(siteConfigHandler.UpdateSiteConfig))
 	// The system notice (system_notice_* keys only) is editable by plain admins too.
@@ -887,6 +896,7 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// grant path.
 	kbMembersStore := kbmembers.NewStore(rc.infra.db.Main)
 	kbMembersHandler := kbmembers.NewHandler(kbMembersStore, pendingInviteAdapter{rc.kbStore})
+	kbMembersHandler.SetNotifier(rc.notify)
 
 	// Invite links. The audit logger is adminkboverview's store, which is the
 	// same LogAuditAction implementation internal/kbvisibility uses.
@@ -1770,7 +1780,8 @@ func registerPublicAPIRoutes(rc *routeCtx, apiRL *middleware.RedisRateLimiter) {
 	// The system notice banner, for automation (a monitoring job switching it
 	// on during an outage). The API key's owner must be an admin or a
 	// superadmin — the same people who edit it in the admin dialog.
-	noticeHandler := siteconfig.NewHandler(siteconfig.NewStore(rc.infra.db.Main))
+	noticeHandler := siteconfig.NewHandler(siteconfig.NewStore(rc.infra.db.Main),
+		siteconfig.WithNoticeSaved(rc.mirrorNotice))
 	adminKey := func(h http.HandlerFunc) http.Handler {
 		return apiRL.Middleware(apiKeyAuth.Authenticate(rc.authMw.RequireRole(auth.RoleAdmin)(h)))
 	}
