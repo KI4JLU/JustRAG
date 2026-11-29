@@ -28,9 +28,7 @@ type UnusedUserFileDeleter interface {
 
 // ReplaceStore is the files-side state of a replace (implemented by *PGStore).
 type ReplaceStore interface {
-	MarkPendingReplace(ctx context.Context, newCopy, oldCopy string) error
-	MarkDeleteAfterReplace(ctx context.Context, ownerID, userFileID string) error
-	LockLibraryReplace(ctx context.Context, ownerID string) (unlock func(), err error)
+	MarkPendingReplace(ctx context.Context, newCopy, oldCopy string, deleteOld bool) (bool, error)
 }
 
 // ReplaceFinalizer finishes a pending replace once the new copy is indexed
@@ -66,6 +64,7 @@ const (
 	replaceSkipForbidden = "forbidden" // the caller may not add and remove sources there
 	replaceSkipNotFound  = "not_found" // the topic is gone
 	replaceSkipError     = "error"     // this topic failed; the others went ahead
+	replaceSkipBusy      = "busy"      // the new copy there is the target of another pending replace
 )
 
 // ReplaceLibraryFile handles POST /api/library/files/{id}/replace
@@ -78,9 +77,10 @@ const (
 //
 // A topic where the caller may not both add and remove sources (`addSources`
 // and `manageSources`, the ladder the routes use) is skipped and keeps A, as
-// is a full topic. `deleteOld` deletes A once no topic uses it any more —
-// never while a skipped topic still holds it. Replaces of one owner run one
-// at a time. Not available in a role preview.
+// is a full topic, or one whose copy of B already takes another file's place
+// (busy). `deleteOld` deletes A once no topic holds it any more — the last
+// swap checks — so never while a skipped topic still holds it. Not available
+// in a role preview.
 func (h *Handler) ReplaceLibraryFile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)
@@ -111,13 +111,6 @@ func (h *Handler) ReplaceLibraryFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	unlock, err := h.replaceStore.LockLibraryReplace(ctx, user.ID)
-	if err != nil {
-		httputil.WriteInternalErrorCtx(ctx, w, err)
-		return
-	}
-	defer unlock()
-
 	// Both must be library files of the caller (a chat attachment is not).
 	older, err := h.library.Get(ctx, user.ID, oldID)
 	if err == nil && !older.IsLibrary() {
@@ -146,7 +139,7 @@ func (h *Handler) ReplaceLibraryFile(w http.ResponseWriter, r *http.Request) {
 	relinked := []replaceOutcome{}
 	skipped := []replaceSkipped{}
 	for _, link := range older.KBs {
-		done, reason := h.relinkOne(ctx, user, link, oldID, newID)
+		done, reason := h.relinkOne(ctx, user, link, oldID, newID, req.DeleteOld)
 		if reason != "" {
 			skipped = append(skipped, replaceSkipped{KBID: link.KBID, Reason: reason})
 			continue
@@ -154,19 +147,19 @@ func (h *Handler) ReplaceLibraryFile(w http.ResponseWriter, r *http.Request) {
 		relinked = append(relinked, replaceOutcome{KBID: link.KBID, Done: done})
 	}
 
-	deleteScheduled := false
-	if req.DeleteOld && len(skipped) == 0 {
-		if err := h.replaceStore.MarkDeleteAfterReplace(ctx, user.ID, oldID); err != nil {
-			logctx.From(ctx).Error("replace: schedule old file delete", "userFileId", oldID, "error", err)
-		} else {
+	// A file no topic holds (none ever did, or every swap is done already)
+	// goes now; otherwise the last swap deletes it (FinalizeReplace).
+	deleteScheduled := req.DeleteOld && len(relinked) > 0
+	if req.DeleteOld && h.userFileDeleter != nil {
+		if gone, err := h.userFileDeleter.DeleteUserFileIfUnused(ctx, user.ID, oldID); err != nil {
+			logctx.From(ctx).Warn("replace: delete unused old file", "userFileId", oldID, "error", err)
+		} else if gone {
 			deleteScheduled = true
-			// A file no topic uses any more (or none ever did) goes now.
-			if h.userFileDeleter != nil {
-				if _, err := h.userFileDeleter.DeleteUserFileIfUnused(ctx, user.ID, oldID); err != nil {
-					logctx.From(ctx).Warn("replace: delete unused old file", "userFileId", oldID, "error", err)
-				}
-			}
 		}
+	}
+	if len(skipped) > 0 {
+		// A skipped topic keeps A, so it is never deleted by this replace.
+		deleteScheduled = false
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{
 		"relinked": relinked, "skipped": skipped, "deleteOldScheduled": deleteScheduled,
@@ -178,7 +171,7 @@ func (h *Handler) ReplaceLibraryFile(w http.ResponseWriter, r *http.Request) {
 // removes the old copy at once if B's copy is indexed already. done reports
 // that; reason is a skip reason ("" = relinked). A failure in this topic is
 // logged and reported as "error" so the other topics still go ahead.
-func (h *Handler) relinkOne(ctx context.Context, user *auth.Claims, link userfiles.KBLink, oldID, newID string) (done bool, reason string) {
+func (h *Handler) relinkOne(ctx context.Context, user *auth.Claims, link userfiles.KBLink, oldID, newID string, deleteOld bool) (done bool, reason string) {
 	log := logctx.From(ctx).With("kbId", link.KBID)
 	kb, err := h.store.GetKBByID(ctx, link.KBID)
 	if err != nil {
@@ -215,9 +208,13 @@ func (h *Handler) relinkOne(ctx context.Context, user *auth.Claims, link userfil
 			return false, replaceSkipError
 		}
 	}
-	if err := h.replaceStore.MarkPendingReplace(ctx, newCopy, link.FileID); err != nil {
+	marked, err := h.replaceStore.MarkPendingReplace(ctx, newCopy, link.FileID, deleteOld)
+	if err != nil {
 		log.Error("replace: mark pending", "error", err)
 		return false, replaceSkipError
+	}
+	if !marked {
+		return false, replaceSkipBusy
 	}
 	// B already indexed in this topic (it was there before): swap now.
 	if err := h.replaceFinalizer.FinalizeReplace(ctx, newCopy); err != nil {

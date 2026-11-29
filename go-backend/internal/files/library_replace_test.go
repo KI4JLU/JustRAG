@@ -20,22 +20,20 @@ func (s *spyVersions) SetReplaces(_ context.Context, owner, id, older string) er
 	return nil
 }
 
-// spyReplaceStore records the pending marks; the lock is a no-op.
+// spyReplaceStore records the pending marks; busy copies refuse a mark.
 type spyReplaceStore struct {
-	pending     map[string]string // new copy -> old copy
-	deleteAfter []string
+	pending   map[string]string // new copy -> old copy
+	deleteOld map[string]bool
+	busy      bool
 }
 
-func (s *spyReplaceStore) MarkPendingReplace(_ context.Context, newCopy, oldCopy string) error {
+func (s *spyReplaceStore) MarkPendingReplace(_ context.Context, newCopy, oldCopy string, deleteOld bool) (bool, error) {
+	if s.busy {
+		return false, nil
+	}
 	s.pending[newCopy] = oldCopy
-	return nil
-}
-func (s *spyReplaceStore) MarkDeleteAfterReplace(_ context.Context, _, id string) error {
-	s.deleteAfter = append(s.deleteAfter, id)
-	return nil
-}
-func (s *spyReplaceStore) LockLibraryReplace(context.Context, string) (func(), error) {
-	return func() {}, nil
+	s.deleteOld[newCopy] = deleteOld
+	return true, nil
 }
 
 type spyFinalizer struct{ calls []string }
@@ -77,7 +75,7 @@ func replaceHarness(oldKBs []userfiles.KBLink) replaceEnv {
 	old := libFile(ufOld)
 	old.KBs = oldKBs
 	h.SetLibrary(&fakeLibrary{known: map[string]*userfiles.UserFile{ufOld: old, ufNew: libFile(ufNew)}})
-	e := replaceEnv{h: h, store: store, v: &spyVersions{}, rs: &spyReplaceStore{pending: map[string]string{}}, fin: &spyFinalizer{}, del: &spyUnused{}}
+	e := replaceEnv{h: h, store: store, v: &spyVersions{}, rs: &spyReplaceStore{pending: map[string]string{}, deleteOld: map[string]bool{}}, fin: &spyFinalizer{}, del: &spyUnused{}}
 	h.SetLibraryReplace(e.v, e.rs, e.fin, e.del)
 	return e
 }
@@ -133,8 +131,13 @@ func TestReplaceLibraryFile_DefersTheSwap(t *testing.T) {
 	if len(e.v.calls) != 1 || e.v.calls[0] != [3]string{"user-1", ufNew, ufOld} {
 		t.Fatalf("SetReplaces = %+v", e.v.calls)
 	}
-	if len(e.rs.deleteAfter) != 1 || e.rs.deleteAfter[0] != ufOld || len(e.del.calls) != 1 {
-		t.Fatalf("delete scheduling = %+v %+v", e.rs.deleteAfter, e.del.calls)
+	for newCopy, del := range e.rs.deleteOld {
+		if !del {
+			t.Fatalf("swap %s lost the delete intent", newCopy)
+		}
+	}
+	if len(e.del.calls) != 1 || e.del.calls[0] != ufOld {
+		t.Fatalf("immediate unused check = %+v", e.del.calls)
 	}
 }
 
@@ -152,8 +155,22 @@ func TestReplaceLibraryFile_SkipsTopicsWithoutRights(t *testing.T) {
 			t.Fatal("a topic without rights was relinked")
 		}
 	}
-	if resp.DeleteOldScheduled || len(e.rs.deleteAfter) != 0 {
-		t.Fatal("deleteOld must not be scheduled while a topic keeps A")
+	if resp.DeleteOldScheduled {
+		t.Fatal("deleteOld must not be reported as scheduled while a topic keeps A")
+	}
+}
+
+// Oracle: the review — a copy already targeted by another pending replace is
+// not overwritten; the topic is reported busy.
+func TestReplaceLibraryFile_BusyTarget(t *testing.T) {
+	e := replaceHarness([]userfiles.KBLink{{KBID: "kb-own", FileID: "copy-a"}})
+	e.rs.busy = true
+	rr := httptest.NewRecorder()
+	e.h.ReplaceLibraryFile(rr, replaceReq(ufOld, `{"withId":"`+ufNew+`"}`))
+	var resp replaceResp
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	if rr.Code != 200 || len(resp.Skipped) != 1 || resp.Skipped[0].Reason != "busy" || len(resp.Relinked) != 0 {
+		t.Fatalf("resp = %d %+v", rr.Code, resp)
 	}
 }
 
