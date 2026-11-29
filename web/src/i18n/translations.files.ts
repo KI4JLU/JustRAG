@@ -63,6 +63,10 @@ export const filesTranslations = {
         de: '{what} wird endgültig gelöscht und aus diesen Themen entfernt: {topics}. Wer diese Themen nutzt, findet die Datei dort nicht mehr.',
         en: '{what} will be deleted permanently and removed from these topics: {topics}. People using these topics will no longer find the file there.',
     },
+    filesDeleteConfirmCited: {
+        de: 'Frühere Antworten in {topics} zitieren diese Fassung; sie öffnen danach die neuere.',
+        en: 'Earlier answers in {topics} cite this version; they will open the newer one instead.',
+    },
     filesAddToTopic: { de: 'Zu Thema hinzufügen', en: 'Add to topic' },
     filesPickTopic: { de: 'Thema suchen', en: 'Search topics' },
     filesPickTopicFor: { de: '{n} Dateien als Quellen hinzufügen. Sie werden dort neu eingebettet.', en: 'Add {n} files as sources. They are embedded there.' },
@@ -122,6 +126,14 @@ export const filesTranslations = {
     versionReplaceThis: { de: 'Ersetzt diese Datei', en: 'Replaces this file' },
     versionKeepBoth: { de: 'Als eigene Datei behalten', en: 'Keep as a separate file' },
     versionDeleteOld: { de: '„{name}" danach löschen', en: 'Delete "{name}" afterwards' },
+    versionKeepOldCitations: {
+        de: 'Frühere Antworten öffnen weiter die Fassung, die sie zitieren.',
+        en: 'Earlier answers keep opening the version they cite.',
+    },
+    versionDeleteOldCitations: {
+        de: 'Frühere Antworten öffnen dann die neue Fassung.',
+        en: 'Earlier answers then open the new version.',
+    },
     versionReplaceTitle: { de: 'Durch neuere Version ersetzen', en: 'Replace with a newer version' },
     versionReplaceBody: {
         de: 'Wähle die neuere Version von „{name}". Jedes Thema, das „{name}" nutzt, bekommt sie stattdessen. Frühere Antworten behalten ihre zitierten Stellen; die alte Quelle lässt sich daraus aber nicht mehr öffnen.',

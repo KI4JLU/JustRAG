@@ -11,6 +11,7 @@ import { SourceExcerpt } from './SourceExcerpt';
 import { SourceNumber } from './SourcePreview';
 import { previewKindOf } from '../../utils/previewKind';
 import { passageMarkTexts, type PdfFocus } from '../../utils/passageMarks';
+import { useSourceVersion } from '../../hooks/useSourceVersion';
 
 interface SourcePanelProps {
     target: SourcePanelTarget;
@@ -118,10 +119,28 @@ export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin
     // ⤢ opens the full preview when the file has one (the shared decision,
     // utils/previewKind); a file without one keeps the panel as its view.
     const previewKind = previewKindOf({ name: source.fileName, type: fileType });
-    const canFullView = !!source.fileId && previewKind !== null
+    // A replace may have removed the cited copy since the answer (Atlas#242):
+    // its old id still reads as the cited version while the older library
+    // file exists — except a spreadsheet's tables, which went with the copy.
+    // Otherwise the panel opens the copy that took its place, without the
+    // marks (its pages may differ), or nothing when no copy is left.
+    const version = useSourceVersion(source.fileId);
+    const replaced = version?.state === 'replaced' ? version : null;
+    const readsOld = !!replaced?.oldVersion && previewKind !== 'spreadsheet';
+    const openId = replaced && !readsOld ? replaced.replacedBy : version?.state === 'gone' ? undefined : source.fileId;
+    const redirected = !!openId && openId !== source.fileId;
+    const versionNotice = version?.state === 'gone' || (replaced && !openId)
+        ? t('sourceVersionGone')
+        : replaced ? t(readsOld ? 'sourceVersionOld' : 'sourceVersionReplaced') : null;
+    const canFullView = !!openId && previewKind !== null
         && (previewKind === 'pdf' ? !!onPdfOpen : !!onPreviewSource);
     const openFullView = () => {
-        if (!source.fileId) return;
+        if (!openId) return;
+        if (redirected) {
+            if (previewKind === 'pdf') onPdfOpen?.(openId, source.fileName, 1);
+            else onPreviewSource?.(openId, source.fileName);
+            return;
+        }
         if (previewKind === 'pdf') {
             // The full view shows only the passage's own pages (Sten, 2026-11-24)
             // and marks on them what the panel marks.
@@ -131,11 +150,11 @@ export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin
             const highlights = pages
                 ? pages.flatMap(page => texts.map(text => ({ text, page })))
                 : texts.map(text => ({ text }));
-            onPdfOpen?.(source.fileId, source.fileName, pages?.[0] || 1, { highlights, pages });
+            onPdfOpen?.(openId, source.fileName, pages?.[0] || 1, { highlights, pages });
         }
-        else onPreviewSource?.(source.fileId, source.fileName);
+        else onPreviewSource?.(openId, source.fileName);
     };
-    const canDownloadFile = canDownload && !!source.fileId;
+    const canDownloadFile = canDownload && !!openId;
     const meta = `${t(SOURCE_KIND_LABEL_KEY[source.kind])} · ${t('sourcePanelReadOnly')}`;
 
     const headerActions = (
@@ -179,6 +198,16 @@ export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin
                     </>
                 )}
             </div>
+            {versionNotice && (
+                <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-outline-variant bg-surface-container px-4 py-2 text-sm text-on-surface">
+                    <span className="min-w-0 flex-1">{versionNotice}</span>
+                    {readsOld && replaced?.replacedBy && onPreviewSource && (
+                        <Button type="button" variant="outline" size="sm" onClick={() => onPreviewSource(replaced.replacedBy!, source.fileName)}>
+                            {t('sourceVersionOpenNew')}
+                        </Button>
+                    )}
+                </div>
+            )}
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
                 <ol className="m-0 flex list-none flex-col gap-2 p-0">
                     {order.map((pi) => {
@@ -220,7 +249,7 @@ export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin
                         {fileOrigin === 'confluence' ? t('openInConfluence') : t('openOriginal')}
                     </a>
                 ) : canDownloadFile && (
-                    <Button type="button" size="sm" onClick={() => { void downloadFile(source.fileId!, source.fileName).catch(() => {}); }}>
+                    <Button type="button" size="sm" onClick={() => { if (openId) void downloadFile(openId, source.fileName).catch(() => {}); }}>
                         {t('sourcePanelDownload')}
                     </Button>
                 )}

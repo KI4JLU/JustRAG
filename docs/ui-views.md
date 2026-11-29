@@ -156,7 +156,7 @@ action needs the site flag `chat_web_search_enabled`.
 | Overlay | Opened from |
 |---|---|
 | Citation popover (pointer) or bottom sheet (touch) | A citation chip (`sources/CitationChip.tsx`); needs `seeCitations` |
-| Citations and source side panel | The citations launcher opens the `citations` list; a chip's source action, an answer's source list or a list entry opens the `citation` tab |
+| Citations and source side panel | The citations launcher opens the `citations` list; a chip's source action, an answer's source list or a list entry opens the `citation` tab. A source a replace removed since the answer (`GET /api/files/{id}/version`) shows a notice in the tab: it still opens as the cited version while the older library file exists (with „Neue Fassung öffnen“), else the full view and download open the copy that took its place, without marks; with no copy left there is neither |
 | Table preview (`LocalTablePreviewDialog`) | „Maximize" on a Markdown table |
 | Feedback comment popover | Rating an answer |
 | Upload storage notice (`UploadStorageNoticeDialog`) | The first source upload and the first chat upload, each until accepted (stored per user and browser) |
