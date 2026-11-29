@@ -344,7 +344,8 @@ func (s *PGStore) Delete(ctx context.Context, userID, id string) error {
 // off, in one statement. Unknown or deleted users are skipped. With a
 // coalescing key, a recipient's unread entry with that key absorbs the event:
 // its count grows by the event's count (default 1), the other data keys take
-// the event's values, "fileName" is dropped (it names one file only), and
+// the event's values (source fields are replaced, never carried over from an
+// earlier source), "fileName" is dropped (it names one file only), and
 // created_at moves to now so the entry rises to the top.
 func (s *PGStore) Create(ctx context.Context, ev Event, recipients []string) ([]Created, error) {
 	if len(recipients) == 0 {
@@ -377,7 +378,7 @@ func (s *PGStore) Create(ctx context.Context, ev Event, recipients []string) ([]
 			FROM r
 			ON CONFLICT (user_id, coalesce_key) WHERE coalesce_key IS NOT NULL AND read_at IS NULL
 			DO UPDATE SET
-				data = ((n.data || EXCLUDED.data) - 'fileName') || jsonb_build_object('count',
+				data = (((n.data - 'sourceName' - 'sourceType') || EXCLUDED.data) - 'fileName') || jsonb_build_object('count',
 					COALESCE((n.data->>'count')::int, 1) + COALESCE((EXCLUDED.data->>'count')::int, 1)),
 				file_id = NULL,
 				actor_id = EXCLUDED.actor_id,
@@ -583,7 +584,7 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 	)
 	row := s.pool.QueryRow(ctx, `
 		SELECT `+selectCols+`,
-		       CASE WHEN v.verified_at IS NOT NULL AND lower(v.email) = lower(btrim(u.email))
+		       CASE WHEN v.verified_at IS NOT NULL AND v.email = btrim(u.email)
 		            THEN btrim(u.email) ELSE '' END,
 		       COALESCE(p.delivery, $2)
 		FROM notifications n
@@ -621,8 +622,9 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 }
 
 // EmailState is a user's notification address: Email is users.email
-// (trimmed, "" when none) and Verified whether that exact address was
-// confirmed through the link sent to it.
+// (trimmed, "" when none) and Verified whether that exact address — compared
+// as written, since the local part of an address may be case-sensitive —
+// was confirmed through the link sent to it.
 type EmailState struct {
 	Email    string
 	Verified bool
@@ -633,7 +635,7 @@ func (s *PGStore) EmailState(ctx context.Context, userID string) (EmailState, er
 	var st EmailState
 	err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(btrim(u.email), ''),
-		       COALESCE(v.verified_at IS NOT NULL AND lower(v.email) = lower(btrim(u.email)), false)
+		       COALESCE(v.verified_at IS NOT NULL AND v.email = btrim(u.email), false)
 		FROM users u
 		LEFT JOIN notification_email_verifications v ON v.user_id = u.id
 		WHERE u.id = $1::uuid`, userID).Scan(&st.Email, &st.Verified)
@@ -689,7 +691,7 @@ func (s *PGStore) ConfirmVerification(ctx context.Context, userID, tokenHash str
 		WHERE v.user_id = $1::uuid AND u.id = v.user_id
 		  AND v.token_hash = $2
 		  AND v.sent_at > now() - $3::interval
-		  AND lower(v.email) = lower(btrim(u.email))`,
+		  AND v.email = btrim(u.email)`,
 		userID, tokenHash, fmt.Sprintf("%d seconds", int(verificationTTL.Seconds())))
 	if err != nil {
 		return false, fmt.Errorf("notifications confirm verification: %w", err)

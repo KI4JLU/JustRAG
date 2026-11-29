@@ -250,7 +250,10 @@ func (h *Handler) UpdateSiteConfig(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Failed to update site config")
 		return
 	}
-	if touchesNoticeContent(kvs) {
+	// The admin UI posts the whole settings map here, so a notice key being
+	// present says nothing: mirror only when a notice value really changed.
+	// Without the stored values to compare against, nothing is mirrored.
+	if existingErr == nil && changesNoticeContent(existingMap, kvs) {
 		h.afterNoticeSave(r)
 	}
 

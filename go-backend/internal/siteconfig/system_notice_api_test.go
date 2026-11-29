@@ -228,3 +228,23 @@ func TestNoticeSavedHook(t *testing.T) {
 		t.Fatalf("placement-only save reached the hook: code %d, seen %d", rec.Code, len(seen))
 	}
 }
+
+// Oracle: the superadmin save posts the whole settings map, so only a changed
+// notice value may reach the hook; an unchanged notice in the map must not.
+func TestNoticeSavedHookOnSiteConfigSave(t *testing.T) {
+	text, on := "Wartung", "true"
+	store := &memStore{values: map[string]*string{"system_notice_text": &text, "system_notice_enabled": &on}}
+	var seen int
+	h := siteconfig.NewHandler(store, siteconfig.WithNoticeSaved(func(context.Context, siteconfig.SystemNoticeState) { seen++ }))
+	post := func(body string) int {
+		rec := httptest.NewRecorder()
+		h.UpdateSiteConfig(rec, httptest.NewRequest(http.MethodPost, "/api/site-config", strings.NewReader(body)))
+		return rec.Code
+	}
+	if code := post(`{"configs":{"system_notice_text":"Wartung","system_notice_enabled":true,"assistant_name":"Atlas"}}`); code != http.StatusOK || seen != 0 {
+		t.Fatalf("unchanged notice: code %d, hook calls %d", code, seen)
+	}
+	if code := post(`{"configs":{"system_notice_text":"Wartung heute","system_notice_enabled":true}}`); code != http.StatusOK || seen != 1 {
+		t.Fatalf("changed notice: code %d, hook calls %d", code, seen)
+	}
+}

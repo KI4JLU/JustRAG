@@ -151,7 +151,7 @@ The caller's own notification feed (bell, popover, `/notifications` page) and pe
 | DELETE | `/notifications/{id}` | authenticated — `204` |
 | GET | `/notifications/preferences` | authenticated — `{emailAvailable, email?, emailVerified, preferences: [{type, delivery}]}`, every type, default `in_app`; mail goes out only to a confirmed address |
 | PUT | `/notifications/preferences` | authenticated — body `{preferences: [{type, delivery}]}` (any subset; `in_app`\|`email`\|`off`); answers like GET; `400` on an unknown type or delivery |
-| POST | `/notifications/email-verification` | authenticated — mails a confirmation link (`/notifications?verifyEmail=<token>`, valid 24 h) to the caller's address; `204`; `409 email_unavailable` without SMTP or address, `429 verification_too_soon` within a minute, `502 email_send_failed` |
+| POST | `/notifications/email-verification` | authenticated — mails a confirmation link (`/notifications#verifyEmail=<token>`, valid 24 h) to the caller's address; `204`; `409 email_unavailable` without SMTP or address, `429 verification_too_soon` within a minute, `502 email_send_failed` |
 | POST | `/notifications/email-verification/confirm` | authenticated — body `{token}`; confirms the address the link was sent to (still the account's address); answers like GET preferences; `400 verification_invalid` |
 
 ### Knowledge bases

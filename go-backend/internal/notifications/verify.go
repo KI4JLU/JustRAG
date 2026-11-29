@@ -19,7 +19,7 @@ import (
 // Double opt-in for notification e-mail. Mail goes to an address only after
 // its owner opened a confirmation link sent to it, so a mistyped address
 // never receives topic titles, file names or error details. The link points
-// at the web app (/notifications?verifyEmail=<token>); the app posts the
+// at the web app (/notifications#verifyEmail=<token>); the app posts the
 // token back while the user is signed in, so a confirmation always belongs
 // to the account that asked for it.
 
@@ -69,7 +69,9 @@ func (h *Handler) SendVerification(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	link := h.email.PublicURL + "/notifications?verifyEmail=" + url.QueryEscape(token)
+	// In the fragment, not the query: a fragment never reaches the server or a
+	// proxy access log; the web app reads it and posts it back.
+	link := h.email.PublicURL + "/notifications#verifyEmail=" + url.QueryEscape(token)
 	subject := fmt.Sprintf("[%s] E-Mail-Adresse für Benachrichtigungen bestätigen", h.email.AppName)
 	var b strings.Builder
 	b.WriteString("Bitte bestätige, dass Benachrichtigungen von ")
