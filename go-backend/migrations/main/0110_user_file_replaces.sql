@@ -13,19 +13,21 @@
 -- worker then deletes it and clears this (internal/files SwapFinalizer). A
 -- new copy whose ingest fails keeps the old one.
 --
--- user_files.delete_after_replace: the user asked to delete the older file
--- once no topic uses it any more; the finalizer deletes it then.
+-- files.replace_delete_old: this swap was asked to delete the older library
+-- file once no topic holds it any more. It lives on the swap, not on the
+-- file: a swap that is abandoned (the new copy deleted) takes the intent
+-- with it, and a later replace of the same file starts from no intent.
 --
 -- All three are catalog-only: nullable without a default, or a constant
 -- default (no table rewrite, also not on files).
 ALTER TABLE user_files
     ADD COLUMN IF NOT EXISTS replaces_id uuid REFERENCES user_files(id) ON DELETE SET NULL;
-ALTER TABLE user_files
-    ADD COLUMN IF NOT EXISTS delete_after_replace boolean NOT NULL DEFAULT false;
 ALTER TABLE files
     ADD COLUMN IF NOT EXISTS pending_replace_of uuid REFERENCES files(id) ON DELETE SET NULL;
+ALTER TABLE files
+    ADD COLUMN IF NOT EXISTS replace_delete_old boolean NOT NULL DEFAULT false;
 
 -- +goose Down
+ALTER TABLE files DROP COLUMN IF EXISTS replace_delete_old;
 ALTER TABLE files DROP COLUMN IF EXISTS pending_replace_of;
-ALTER TABLE user_files DROP COLUMN IF EXISTS delete_after_replace;
 ALTER TABLE user_files DROP COLUMN IF EXISTS replaces_id;

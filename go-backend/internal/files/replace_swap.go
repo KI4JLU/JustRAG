@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/fnv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -37,11 +36,15 @@ func NewSwapFinalizer(pool *pgxpool.Pool, del SwapDeleter) *SwapFinalizer {
 
 // FinalizeReplace finishes the replace pending on copy fileID, if any and if
 // that copy is indexed (completed or partial). Idempotent; safe to call for
-// any file.
+// any file. The old library file is deleted when this swap asked for it and
+// no topic holds it any more — checked after this swap's unlink, so the last
+// topic to swap deletes it.
 func (s *SwapFinalizer) FinalizeReplace(ctx context.Context, fileID string) error {
 	var oldCopy *string
 	var status string
-	err := s.pool.QueryRow(ctx, `SELECT pending_replace_of::text, status::text FROM files WHERE id = $1::uuid`, fileID).Scan(&oldCopy, &status)
+	var deleteOld bool
+	err := s.pool.QueryRow(ctx, `SELECT pending_replace_of::text, status::text, replace_delete_old
+		FROM files WHERE id = $1::uuid`, fileID).Scan(&oldCopy, &status, &deleteOld)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && oldCopy == nil) {
 		return nil
 	}
@@ -52,11 +55,10 @@ func (s *SwapFinalizer) FinalizeReplace(ctx context.Context, fileID string) erro
 		return nil
 	}
 	var oldUF, owner *string
-	var deleteAfter bool
 	err = s.pool.QueryRow(ctx, `
-		SELECT f.user_file_id::text, uf.owner_user_id::text, COALESCE(uf.delete_after_replace, false)
+		SELECT f.user_file_id::text, uf.owner_user_id::text
 		  FROM files f LEFT JOIN user_files uf ON uf.id = f.user_file_id
-		 WHERE f.id = $1::uuid`, *oldCopy).Scan(&oldUF, &owner, &deleteAfter)
+		 WHERE f.id = $1::uuid`, *oldCopy).Scan(&oldUF, &owner)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("finalize replace: load old copy: %w", err)
 	}
@@ -65,10 +67,11 @@ func (s *SwapFinalizer) FinalizeReplace(ctx context.Context, fileID string) erro
 			return fmt.Errorf("finalize replace: delete old copy: %w", err)
 		}
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE files SET pending_replace_of = NULL WHERE id = $1::uuid`, fileID); err != nil {
+	if _, err := s.pool.Exec(ctx, `UPDATE files SET pending_replace_of = NULL, replace_delete_old = false
+		WHERE id = $1::uuid`, fileID); err != nil {
 		return fmt.Errorf("finalize replace: clear: %w", err)
 	}
-	if deleteAfter && oldUF != nil && owner != nil {
+	if deleteOld && oldUF != nil && owner != nil {
 		if _, err := s.del.DeleteUserFileIfUnused(ctx, *owner, *oldUF); err != nil {
 			logctx.From(ctx).Warn("finalize replace: delete old library file", "userFileId", *oldUF, "error", err)
 		}
@@ -76,41 +79,15 @@ func (s *SwapFinalizer) FinalizeReplace(ctx context.Context, fileID string) erro
 	return nil
 }
 
-// MarkPendingReplace records that copy newCopy takes the place of oldCopy.
-func (s *PGStore) MarkPendingReplace(ctx context.Context, newCopy, oldCopy string) error {
-	if _, err := s.pool.Exec(ctx, `UPDATE files SET pending_replace_of = $2::uuid WHERE id = $1::uuid`, newCopy, oldCopy); err != nil {
-		return fmt.Errorf("MarkPendingReplace: %w", err)
-	}
-	return nil
-}
-
-// MarkDeleteAfterReplace asks the finalizer to delete the owner's library
-// file once no topic uses it.
-func (s *PGStore) MarkDeleteAfterReplace(ctx context.Context, ownerID, userFileID string) error {
-	if _, err := s.pool.Exec(ctx, `UPDATE user_files SET delete_after_replace = true
-		WHERE id = $1::uuid AND owner_user_id = $2::uuid`, userFileID, ownerID); err != nil {
-		return fmt.Errorf("MarkDeleteAfterReplace: %w", err)
-	}
-	return nil
-}
-
-// LockLibraryReplace serialises the replaces of one owner (session-level
-// advisory lock on a dedicated connection): two replaces of the same file
-// must not each act on the same stale list of topics. unlock releases it.
-func (s *PGStore) LockLibraryReplace(ctx context.Context, ownerID string) (unlock func(), err error) {
-	conn, err := s.pool.Acquire(ctx)
+// MarkPendingReplace records that copy newCopy takes the place of oldCopy,
+// with the swap's delete intent — only when newCopy has no swap pending
+// already (another replace targeting the same copy). Reports whether it
+// marked; false also when newCopy is gone.
+func (s *PGStore) MarkPendingReplace(ctx context.Context, newCopy, oldCopy string, deleteOld bool) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE files SET pending_replace_of = $2::uuid, replace_delete_old = $3
+		WHERE id = $1::uuid AND (pending_replace_of IS NULL OR pending_replace_of = $2::uuid)`, newCopy, oldCopy, deleteOld)
 	if err != nil {
-		return nil, fmt.Errorf("LockLibraryReplace: acquire: %w", err)
+		return false, fmt.Errorf("MarkPendingReplace: %w", err)
 	}
-	h := fnv.New64a()
-	_, _ = h.Write([]byte("library-replace:" + ownerID))
-	key := int64(h.Sum64())
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, key); err != nil {
-		conn.Release()
-		return nil, fmt.Errorf("LockLibraryReplace: lock: %w", err)
-	}
-	return func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock($1)`, key)
-		conn.Release()
-	}, nil
+	return tag.RowsAffected() == 1, nil
 }

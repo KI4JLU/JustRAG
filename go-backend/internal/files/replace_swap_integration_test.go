@@ -34,7 +34,7 @@ func (d *fakeSwapDeleter) DeleteUserFileIfUnused(_ context.Context, _, id string
 
 // Oracle: migration 0110's comment — the old copy stays until the new copy
 // is indexed (completed/partial); a failed new copy keeps it; the finalizer
-// clears the mark and is idempotent; delete_after_replace triggers the
+// clears the mark and is idempotent; the swap's delete intent triggers the
 // unused-file delete of the old library file.
 func TestSwapFinalizer(t *testing.T) {
 	ctx := context.Background()
@@ -48,11 +48,12 @@ func TestSwapFinalizer(t *testing.T) {
 	}
 	oldCopy := seedCopy(t, store, kbs[0], userID, oldUF)
 	newCopy := seedCopy(t, store, kbs[0], userID, newUF)
-	if err := store.MarkPendingReplace(ctx, newCopy, oldCopy); err != nil {
-		t.Fatal(err)
+	if ok, err := store.MarkPendingReplace(ctx, newCopy, oldCopy, true); err != nil || !ok {
+		t.Fatalf("mark: %v %v", ok, err)
 	}
-	if err := store.MarkDeleteAfterReplace(ctx, userID, oldUF); err != nil {
-		t.Fatal(err)
+	// A second replace may not take over the same target.
+	if ok, err := store.MarkPendingReplace(ctx, newCopy, newCopy, false); err != nil || ok {
+		t.Fatalf("busy target marked: %v %v", ok, err)
 	}
 	del := &fakeSwapDeleter{store: store}
 	fin := files.NewSwapFinalizer(pool, del)
