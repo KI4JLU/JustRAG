@@ -149,7 +149,8 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
             const byKb = new Map(lists.filter(k => !k.citedOnly).map(k => [k.id, k.name]));
             usage = [...byKb.values()];
             // Topics whose earlier answers open one of these files as the version they cite.
-            cited = [...new Map(lists.filter(k => k.citedOnly && !byKb.has(k.id)).map(k => [k.id, k.name])).values()];
+            // Kept even where the topic also holds another selected file: deleting both can leave the citation nothing to open.
+            cited = [...new Map(lists.filter(k => k.citedOnly).map(k => [k.id, k.name])).values()];
         } catch (err) { fail(err); return; }
         const what = targets.length === 1 ? `„${targets[0].name}"` : fillTemplate(t('filesCount'), { n: targets.length });
         const message = [

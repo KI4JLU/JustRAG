@@ -17,20 +17,21 @@ describe('useSourceVersion', () => {
     it('returns the server state and asks once per id', async () => {
         vi.mocked(axios.get).mockResolvedValue({ data: { state: 'replaced', oldVersion: true, replacedBy: 'n' } });
         const a = renderHook(() => useSourceVersion('f1'));
-        await waitFor(() => expect(a.result.current).toEqual({ state: 'replaced', oldVersion: true, replacedBy: 'n' }));
+        expect(a.result.current.loading).toBe(true);
+        await waitFor(() => expect(a.result.current).toEqual({ version: { state: 'replaced', oldVersion: true, replacedBy: 'n' }, loading: false }));
         const b = renderHook(() => useSourceVersion('f1'));
-        await waitFor(() => expect(b.result.current?.state).toBe('replaced'));
+        await waitFor(() => expect(b.result.current.version?.state).toBe('replaced'));
         expect(axios.get).toHaveBeenCalledTimes(1);
     });
 
     it('reads a 404 as gone, and any other failure as unknown (asked again)', async () => {
         vi.mocked(axios.get).mockRejectedValueOnce(status(404)).mockRejectedValueOnce(status(500)).mockResolvedValueOnce({ data: { state: 'current' } });
         const gone = renderHook(() => useSourceVersion('f404'));
-        await waitFor(() => expect(gone.result.current).toEqual({ state: 'gone' }));
+        await waitFor(() => expect(gone.result.current.version).toEqual({ state: 'gone' }));
         const unknown = renderHook(() => useSourceVersion('f500'));
         await waitFor(() => expect(axios.get).toHaveBeenCalledTimes(2));
-        expect(unknown.result.current).toBeNull();
+        await waitFor(() => expect(unknown.result.current).toEqual({ version: null, loading: false }));
         const again = renderHook(() => useSourceVersion('f500'));
-        await waitFor(() => expect(again.result.current).toEqual({ state: 'current' }));
+        await waitFor(() => expect(again.result.current.version).toEqual({ state: 'current' }));
     });
 });

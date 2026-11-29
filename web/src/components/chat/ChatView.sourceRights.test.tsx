@@ -1,9 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { stubViewport } from '../../test/viewport';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { AppShellLayout } from '@ki4jlu/design-system';
 import { ChatView } from './ChatView';
 import type { Message, KnowledgeBase, KbCapabilities } from '../../types';
+
+// The cited file is the topic's current copy (no replace in between).
+vi.mock('../../hooks/useSourceVersion', () => ({
+  useSourceVersion: () => ({ version: { state: 'current' }, loading: false }),
+  refreshSourceVersion: () => Promise.resolve({ state: 'current' }),
+}));
 
 // The real ChatView with the real MessageBubble, mocked to the minimum —
 // the same harness as ChatView.conflicts.test.tsx. What is under test is the
@@ -190,7 +196,7 @@ describe('ChatView — the source panel follows previewSources and downloadSourc
     </AppShellLayout>,
   );
 
-  it('opens the cited source beside the answer, with the full view and download', () => {
+  it('opens the cited source beside the answer, with the full view and download', async () => {
     capabilities = caps({ downloadSources: true });
     const { container } = renderInShell();
     fireEvent.click(container.querySelector('button.citation-chip') as HTMLElement);
@@ -200,10 +206,10 @@ describe('ChatView — the source panel follows previewSources and downloadSourc
     expect(screen.getByRole('button', { name: 'sourcePanelDownload' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'sourcePanelFullView' }));
     // The full view shows only the cited page, the passage the panel marks marked on it.
-    expect(handlePdfSourceOpen).toHaveBeenCalledWith('f1', 'satzung.pdf', 2, undefined, { highlights: [{ text: 'Beitrag 50 EUR', page: 2 }], pages: [2] });
+    await waitFor(() => expect(handlePdfSourceOpen).toHaveBeenCalledWith('f1', 'satzung.pdf', 2, undefined, { highlights: [{ text: 'Beitrag 50 EUR', page: 2 }], pages: [2] }));
   });
 
-  it('offers the full view but no download with previewSources alone', () => {
+  it('offers the full view but no download with previewSources alone', async () => {
     capabilities = caps({ previewSources: true, downloadSources: false });
     const { container } = renderInShell();
     fireEvent.click(container.querySelector('button.citation-chip') as HTMLElement);
@@ -211,7 +217,7 @@ describe('ChatView — the source panel follows previewSources and downloadSourc
     expect(screen.queryByRole('button', { name: 'sourcePanelDownload' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'sourcePanelFullView' }));
     // The full view shows only the cited page, the passage the panel marks marked on it.
-    expect(handlePdfSourceOpen).toHaveBeenCalledWith('f1', 'satzung.pdf', 2, undefined, { highlights: [{ text: 'Beitrag 50 EUR', page: 2 }], pages: [2] });
+    await waitFor(() => expect(handlePdfSourceOpen).toHaveBeenCalledWith('f1', 'satzung.pdf', 2, undefined, { highlights: [{ text: 'Beitrag 50 EUR', page: 2 }], pages: [2] }));
   });
 
   it('opens the panel without either, but offers neither the full view nor the download', () => {

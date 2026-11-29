@@ -10,7 +10,7 @@ import { API_BASE_URL } from '../api';
  */
 export type SourceVersion =
     | { state: 'current' }
-    | { state: 'replaced'; oldVersion: boolean; replacedBy?: string }
+    | { state: 'replaced'; oldVersion: boolean; replacedBy?: string; replacedByName?: string; replacedByMime?: string }
     | { state: 'gone' };
 
 /** Answers stay valid this long: a replace finishes in the background. */
@@ -18,9 +18,9 @@ const TTL_MS = 60_000;
 const MAX_ENTRIES = 200;
 const cache = new Map<string, { at: number; value: Promise<SourceVersion | null> }>();
 
-function load(fileId: string): Promise<SourceVersion | null> {
+function load(fileId: string, fresh = false): Promise<SourceVersion | null> {
     const hit = cache.get(fileId);
-    if (hit && Date.now() - hit.at < TTL_MS) return hit.value;
+    if (!fresh && hit && Date.now() - hit.at < TTL_MS) return hit.value;
     const value = axios.get<SourceVersion>(`${API_BASE_URL}/api/files/${fileId}/version`)
         .then(res => res.data)
         .catch((err: unknown) => {
@@ -36,8 +36,19 @@ function load(fileId: string): Promise<SourceVersion | null> {
     return value;
 }
 
-/** The cited file's version; null while it loads, when unknown, or without a file id. */
-export function useSourceVersion(fileId: string | undefined): SourceVersion | null {
+/**
+ * Asks again, past the cache: what an action (open, download) acts on, as a
+ * replace may have finished while the panel was open.
+ */
+export function refreshSourceVersion(fileId: string): Promise<SourceVersion | null> {
+    return load(fileId, true);
+}
+
+/**
+ * The cited file's version: `loading` until the first answer for this id,
+ * then `version` — null when unknown (a failed lookup) or without a file id.
+ */
+export function useSourceVersion(fileId: string | undefined): { version: SourceVersion | null; loading: boolean } {
     const [result, setResult] = useState<{ fileId: string; version: SourceVersion | null } | null>(null);
     useEffect(() => {
         if (!fileId) return;
@@ -45,7 +56,8 @@ export function useSourceVersion(fileId: string | undefined): SourceVersion | nu
         void load(fileId).then(version => { if (!cancelled) setResult({ fileId, version }); });
         return () => { cancelled = true; };
     }, [fileId]);
-    return fileId && result?.fileId === fileId ? result.version : null;
+    if (!fileId) return { version: null, loading: false };
+    return result?.fileId === fileId ? { version: result.version, loading: false } : { version: null, loading: true };
 }
 
 /** Test seam: forget every cached answer. */

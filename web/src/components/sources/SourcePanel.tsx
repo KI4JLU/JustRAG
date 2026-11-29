@@ -11,7 +11,8 @@ import { SourceExcerpt } from './SourceExcerpt';
 import { SourceNumber } from './SourcePreview';
 import { previewKindOf } from '../../utils/previewKind';
 import { passageMarkTexts, type PdfFocus } from '../../utils/passageMarks';
-import { useSourceVersion } from '../../hooks/useSourceVersion';
+import { refreshSourceVersion, useSourceVersion } from '../../hooks/useSourceVersion';
+import { sourceVersionTargets, type SourceTarget } from '../../utils/sourceVersionTargets';
 
 interface SourcePanelProps {
     target: SourcePanelTarget;
@@ -118,30 +119,25 @@ export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin
     const activePages = source.passages[passage]?.pages;
     // ⤢ opens the full preview when the file has one (the shared decision,
     // utils/previewKind); a file without one keeps the panel as its view.
-    const previewKind = previewKindOf({ name: source.fileName, type: fileType });
     // A replace may have removed the cited copy since the answer (Atlas#242):
-    // its old id still reads as the cited version while the older library
-    // file exists — except a spreadsheet's tables, which went with the copy.
-    // Otherwise the panel opens the copy that took its place, without the
-    // marks (its pages may differ), or nothing when no copy is left.
-    const version = useSourceVersion(source.fileId);
-    const replaced = version?.state === 'replaced' ? version : null;
-    const readsOld = !!replaced?.oldVersion && previewKind !== 'spreadsheet';
-    const openId = replaced && !readsOld ? replaced.replacedBy : version?.state === 'gone' ? undefined : source.fileId;
-    const redirected = !!openId && openId !== source.fileId;
-    const versionNotice = version?.state === 'gone' || (replaced && !openId)
-        ? t('sourceVersionGone')
-        : replaced ? t(readsOld ? 'sourceVersionOld' : 'sourceVersionReplaced') : null;
-    const canFullView = !!openId && previewKind !== null
-        && (previewKind === 'pdf' ? !!onPdfOpen : !!onPreviewSource);
-    const openFullView = () => {
-        if (!openId) return;
-        if (redirected) {
-            if (previewKind === 'pdf') onPdfOpen?.(openId, source.fileName, 1);
-            else onPreviewSource?.(openId, source.fileName);
-            return;
-        }
-        if (previewKind === 'pdf') {
+    // what opens and downloads is decided by sourceVersionTargets, and asked
+    // again on each action, as a replace may finish while the panel is open.
+    const { version, loading: versionLoading } = useSourceVersion(source.fileId);
+    const targets = sourceVersionTargets(version, source.fileId, source.fileName, fileType);
+    const versionNotice = targets.notice ? t(targets.notice) : '';
+    const fresh = async () => (source.fileId
+        ? sourceVersionTargets(await refreshSourceVersion(source.fileId), source.fileId, source.fileName, fileType)
+        : targets);
+    const viewerFor = (target: SourceTarget) => {
+        const kind = previewKindOf({ name: target.name, type: target.type });
+        return kind !== null && (kind === 'pdf' ? !!onPdfOpen : !!onPreviewSource) ? kind : null;
+    };
+    const canFullView = !!targets.preview && viewerFor(targets.preview) !== null;
+    const openFullView = async () => {
+        const target = (await fresh()).preview;
+        if (!target) return;
+        const kind = viewerFor(target);
+        if (kind === 'pdf' && !target.redirected) {
             // The full view shows only the passage's own pages (Sten, 2026-11-24)
             // and marks on them what the panel marks.
             const raw = source.rawNumbers[passage];
@@ -150,17 +146,22 @@ export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin
             const highlights = pages
                 ? pages.flatMap(page => texts.map(text => ({ text, page })))
                 : texts.map(text => ({ text }));
-            onPdfOpen?.(openId, source.fileName, pages?.[0] || 1, { highlights, pages });
+            onPdfOpen?.(target.id, target.name, pages?.[0] || 1, { highlights, pages });
         }
-        else onPreviewSource?.(openId, source.fileName);
+        else if (kind === 'pdf') onPdfOpen?.(target.id, target.name, 1);
+        else if (kind) onPreviewSource?.(target.id, target.name);
     };
-    const canDownloadFile = canDownload && !!openId;
+    const canDownloadFile = canDownload && !!targets.download;
+    const download = async () => {
+        const target = (await fresh()).download;
+        if (target) await downloadFile(target.id, target.name).catch(() => {});
+    };
     const meta = `${t(SOURCE_KIND_LABEL_KEY[source.kind])} · ${t('sourcePanelReadOnly')}`;
 
     const headerActions = (
         <>
             {canFullView && (
-                <Button type="button" variant="ghost" size="icon" aria-label={t('sourcePanelFullView')} title={t('sourcePanelFullView')} onClick={openFullView}>
+                <Button type="button" variant="ghost" size="icon" aria-label={t('sourcePanelFullView')} title={t('sourcePanelFullView')} disabled={versionLoading} onClick={() => { void openFullView(); }}>
                     <SquareArrowOutUpRight className="size-4" aria-hidden="true" />
                 </Button>
             )}
@@ -198,16 +199,15 @@ export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin
                     </>
                 )}
             </div>
-            {versionNotice && (
-                <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-outline-variant bg-surface-container px-4 py-2 text-sm text-on-surface">
-                    <span className="min-w-0 flex-1">{versionNotice}</span>
-                    {readsOld && replaced?.replacedBy && onPreviewSource && (
-                        <Button type="button" variant="outline" size="sm" onClick={() => onPreviewSource(replaced.replacedBy!, source.fileName)}>
-                            {t('sourceVersionOpenNew')}
-                        </Button>
-                    )}
-                </div>
-            )}
+            {/* Mounted while empty, so the notice is announced when it arrives. */}
+            <div className={cn('flex shrink-0 flex-wrap items-center gap-2 border-b border-outline-variant bg-surface-container px-4 py-2 text-sm text-on-surface', !versionNotice && 'sr-only')}>
+                <span role="status" className="min-w-0 flex-1">{versionNotice}</span>
+                {targets.newer && onPreviewSource && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => onPreviewSource(targets.newer!.id, targets.newer!.name)}>
+                        {t('sourceVersionOpenNew')}
+                    </Button>
+                )}
+            </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
                 <ol className="m-0 flex list-none flex-col gap-2 p-0">
                     {order.map((pi) => {
@@ -249,7 +249,7 @@ export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin
                         {fileOrigin === 'confluence' ? t('openInConfluence') : t('openOriginal')}
                     </a>
                 ) : canDownloadFile && (
-                    <Button type="button" size="sm" onClick={() => { if (openId) void downloadFile(openId, source.fileName).catch(() => {}); }}>
+                    <Button type="button" size="sm" disabled={versionLoading} onClick={() => { void download(); }}>
                         {t('sourcePanelDownload')}
                     </Button>
                 )}
