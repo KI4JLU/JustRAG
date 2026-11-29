@@ -1,0 +1,259 @@
+package notifications
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/hibiken/asynq"
+	mail "github.com/wneessen/go-mail"
+
+	"github.com/justrag/go-backend/internal/config"
+	"github.com/justrag/go-backend/internal/jobs"
+	"github.com/justrag/go-backend/internal/logctx"
+)
+
+// emailPayload is the TypeNotificationEmail task payload. Only the id: the
+// job reads the entry, the address and the delivery when it runs, so a
+// changed preference or address applies to jobs still in the queue.
+type emailPayload struct {
+	NotificationID string `json:"notificationId"`
+}
+
+// emailMaxRetry bounds retries of one e-mail; an SMTP outage longer than the
+// backoff loses the mail, never the in-app entry.
+const emailMaxRetry = 5
+
+// newEmailTask builds the task for one entry.
+func newEmailTask(notificationID string) (*asynq.Task, error) {
+	b, err := json.Marshal(emailPayload{NotificationID: notificationID})
+	if err != nil {
+		return nil, fmt.Errorf("encode email payload: %w", err)
+	}
+	return asynq.NewTask(jobs.TypeNotificationEmail, b,
+		asynq.Queue(jobs.QueueQuick),
+		asynq.MaxRetry(emailMaxRetry),
+		asynq.Timeout(jobs.TimeoutFor(jobs.TypeNotificationEmail)),
+	), nil
+}
+
+// Mailer sends one plain-text message.
+type Mailer interface {
+	Send(ctx context.Context, to, subject, body string) error
+}
+
+// SMTPMailer sends through the configured SMTP server.
+type SMTPMailer struct {
+	cfg config.SMTPConfig
+}
+
+// NewSMTPMailer returns a mailer for cfg, or nil when e-mail is off.
+func NewSMTPMailer(cfg config.SMTPConfig) *SMTPMailer {
+	if !cfg.Enabled() {
+		return nil
+	}
+	return &SMTPMailer{cfg: cfg}
+}
+
+// smtpTimeout bounds dial and every SMTP command.
+const smtpTimeout = 30 * time.Second
+
+// Send implements Mailer.
+func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
+	msg := mail.NewMsg()
+	if err := msg.From(m.cfg.From); err != nil {
+		return fmt.Errorf("smtp from: %w", err)
+	}
+	if err := msg.To(to); err != nil {
+		return fmt.Errorf("smtp to: %w", err)
+	}
+	msg.Subject(subject)
+	msg.SetDate()
+	msg.SetMessageID()
+	msg.SetBodyString(mail.TypeTextPlain, body)
+
+	opts := []mail.Option{mail.WithPort(m.cfg.Port), mail.WithTimeout(smtpTimeout)}
+	switch m.cfg.TLS {
+	case "tls":
+		opts = append(opts, mail.WithSSL())
+	case "none":
+		opts = append(opts, mail.WithTLSPolicy(mail.NoTLS))
+	default:
+		opts = append(opts, mail.WithTLSPolicy(mail.TLSMandatory))
+	}
+	if m.cfg.Username != "" {
+		opts = append(opts, mail.WithSMTPAuth(mail.SMTPAuthPlain),
+			mail.WithUsername(m.cfg.Username), mail.WithPassword(m.cfg.Password))
+	}
+	c, err := mail.NewClient(m.cfg.Host, opts...)
+	if err != nil {
+		return fmt.Errorf("smtp client: %w", err)
+	}
+	if err := c.DialAndSendWithContext(ctx, msg); err != nil {
+		return fmt.Errorf("smtp send: %w", err)
+	}
+	return nil
+}
+
+// emailStore is what the e-mail job reads.
+type emailStore interface {
+	LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
+}
+
+// EmailHandler is the worker's TypeNotificationEmail handler.
+type EmailHandler struct {
+	store     emailStore
+	mailer    Mailer
+	publicURL string
+	appName   string
+}
+
+// NewEmailHandler creates the handler. A nil mailer makes every job a no-op.
+func NewEmailHandler(store *PGStore, mailer Mailer, publicURL, appName string) *EmailHandler {
+	return &EmailHandler{store: store, mailer: mailer, publicURL: publicURL, appName: appName}
+}
+
+// errNoMailer is returned by a worker without SMTP for a queued e-mail, so
+// asynq retries it (another worker, or this one after a fixed config, may
+// send it) instead of acknowledging it unsent.
+var errNoMailer = errors.New("notification email: SMTP is not configured on this worker")
+
+// ProcessTask implements asynq.Handler. It sends nothing — and returns nil,
+// as these are final — when the entry is gone, the user switched the type
+// away from e-mail, has no confirmed address, or already read the entry
+// in the app before the job ran (the mail would tell them what they have
+// already seen).
+func (h *EmailHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
+	if h.mailer == nil {
+		return errNoMailer
+	}
+	var p emailPayload
+	if err := json.Unmarshal(t.Payload(), &p); err != nil {
+		return fmt.Errorf("notification email: decode payload: %w: %w", err, asynq.SkipRetry)
+	}
+	j, err := h.store.LoadEmailJob(ctx, p.NotificationID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if j.ReadAt != nil || j.Delivery != DeliveryEmail || j.Email == "" {
+		return nil
+	}
+	subject, body := RenderEmail(j.Notification, h.appName, h.publicURL)
+	if err := h.mailer.Send(ctx, j.Email, subject, body); err != nil {
+		logctx.From(ctx).Warn("notifications.email_failed", "notification_id", j.ID, "error", err)
+		return err
+	}
+	return nil
+}
+
+// dataString reads a string field of an entry's data.
+func dataString(d map[string]any, key string) string {
+	if v, ok := d[key].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+// dataInt reads a numeric field (JSON numbers decode as float64).
+func dataInt(d map[string]any, key string) int {
+	switch v := d[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	}
+	return 0
+}
+
+// RenderEmail returns the German subject and plain-text body of an entry.
+// The web app is German-first and the user's language choice lives only in
+// the browser, so the mail is German. Every value from data is inserted as
+// plain text (the body is text/plain).
+func RenderEmail(n Notification, appName, publicURL string) (subject, body string) {
+	d := n.Data
+	kb := dataString(d, "kbTitle")
+	actor := ""
+	if n.Actor != nil {
+		actor = n.Actor.Name
+	}
+	var line string
+	switch n.Type {
+	case TypeKBUpdated:
+		subject = fmt.Sprintf("Neue Dokumente in „%s“", kb)
+		line = fmt.Sprintf("Im abonnierten Thema „%s“ gibt es %d neue oder geänderte Dokumente.", kb, max(dataInt(d, "count"), 1))
+	case TypeSourceUpdated:
+		subject = fmt.Sprintf("Quelle aktualisiert: %s", dataString(d, "sourceName"))
+		line = fmt.Sprintf("Die Quelle „%s“ hat %d neue Dokumente in „%s“ hinzugefügt.", dataString(d, "sourceName"), max(dataInt(d, "count"), 1), kb)
+	case TypeKBShared:
+		subject = fmt.Sprintf("Thema „%s“ wurde mit dir geteilt", kb)
+		line = fmt.Sprintf("%s hat das Thema „%s“ mit dir geteilt.", nonEmpty(actor, "Jemand"), kb)
+	case TypeChatShared:
+		subject = "Ein Chat wurde mit dir geteilt"
+		line = fmt.Sprintf("%s hat den Chat „%s“ mit dir geteilt.", nonEmpty(actor, "Jemand"), dataString(d, "chatTitle"))
+	case TypeIngestCompleted:
+		subject = fmt.Sprintf("Verarbeitung abgeschlossen in „%s“", kb)
+		if name := dataString(d, "fileName"); name != "" && dataInt(d, "count") <= 1 {
+			line = fmt.Sprintf("„%s“ wurde verarbeitet und ist jetzt in „%s“ durchsuchbar.", name, kb)
+		} else {
+			line = fmt.Sprintf("%d Dateien wurden verarbeitet und sind jetzt in „%s“ durchsuchbar.", max(dataInt(d, "count"), 1), kb)
+		}
+	case TypeIngestFailed:
+		subject = fmt.Sprintf("Verarbeitung fehlgeschlagen: %s", dataString(d, "fileName"))
+		line = fmt.Sprintf("„%s“ konnte in „%s“ nicht verarbeitet werden.", dataString(d, "fileName"), kb)
+		if reason := dataString(d, "reason"); reason != "" {
+			line += "\nGrund: " + reason
+		}
+	case TypeAnnouncement:
+		subject = nonEmpty(dataString(d, "title"), "Ankündigung")
+		line = dataString(d, "text")
+		if u := dataString(d, "linkUrl"); u != "" {
+			line += "\n" + nonEmpty(dataString(d, "linkLabel"), "Mehr") + ": " + absoluteURL(publicURL, u)
+		}
+	case TypeRelease:
+		subject = fmt.Sprintf("Neu in %s: %s", appName, dataString(d, "version"))
+		line = fmt.Sprintf("%s wurde auf Version %s aktualisiert.", appName, dataString(d, "version"))
+	default:
+		subject = "Neue Benachrichtigung"
+		line = "Es gibt eine neue Benachrichtigung."
+	}
+	subject = fmt.Sprintf("[%s] %s", appName, oneLine(subject))
+	var b strings.Builder
+	b.WriteString(line)
+	b.WriteString("\n\n")
+	if publicURL != "" {
+		b.WriteString("Alle Benachrichtigungen: ")
+		b.WriteString(publicURL)
+		b.WriteString("/notifications\n\n")
+	}
+	b.WriteString("Du erhältst diese E-Mail, weil du für diese Art von Benachrichtigung E-Mail gewählt hast. ")
+	b.WriteString("Ändern kannst du das in den Einstellungen unter „Benachrichtigungen“.\n")
+	return subject, b.String()
+}
+
+func nonEmpty(s, fallback string) string {
+	if s == "" {
+		return fallback
+	}
+	return s
+}
+
+// oneLine strips line breaks so a value cannot add mail headers through the
+// subject (go-mail encodes the subject, this keeps it readable too).
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// absoluteURL turns a root-relative link of an announcement into an
+// absolute one for the mail.
+func absoluteURL(base, u string) string {
+	if strings.HasPrefix(u, "/") && !strings.HasPrefix(u, "//") && base != "" {
+		return base + u
+	}
+	return u
+}

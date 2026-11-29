@@ -86,11 +86,15 @@ Newest first.
 
 Marks one entry read or unread. 200: `{ count, announcements }` (the new unread state).
 Idempotent. 404 for an unknown or foreign id.
+`409 {"code":"notification_superseded"}` on `unread` for a coalesced entry when a newer unread
+entry of the same topic already exists (it carries the updates); the entry stays read — show a
+short hint and leave it.
 
 ### POST /api/notifications/read-all
 
 Body (optional): `{ category?: Category }`. Marks every unread entry (of that category) read.
-200: `{ count, announcements }`.
+200: `{ count, announcements }`. A body with an unknown field or more than one JSON value is a
+400 (nothing is marked).
 
 ### DELETE /api/notifications/{id}
 
@@ -108,8 +112,9 @@ with `fetch` (not `EventSource`). Events:
   `unread` event it causes. Used to prepend the entry and announce it politely.
 - `: ping` comments keep the connection alive (about every 15 s).
 
-The server ends a stream after **30 minutes**; the client reconnects (with a fresh token) and
-also after any error, with backoff. After every (re)connect and when the tab becomes visible
+The server ends a stream after **30 minutes** or when the caller's token expires, when the server
+shuts down, and when the stream fell behind (too many changes at once); the client reconnects
+(with a fresh token) whenever the stream ends, and after any error, with backoff. After every (re)connect and when the tab becomes visible
 again, the client refetches the list it shows: the stream carries no replay, the database is the
 only record.
 
@@ -121,10 +126,13 @@ only record.
   emailAvailable: boolean,    // false when the server has no SMTP configured or the user has no
                               // e-mail address; the client then hides the "E-Mail" option and
                               // shows a stored "email" as "in_app"
+  email?: string,             // the user's address, only when emailAvailable
+  emailVerified: boolean,     // that address was confirmed (double opt-in); mail goes out only then
   preferences: { type: NotificationType, delivery: Delivery }[]   // every type, defaults filled in
 }
 ```
-Default delivery is `in_app` for every type.
+Default delivery is `in_app` for every type. When any type is set to `email` and
+`emailVerified` is false, the settings show the address with a "Bestätigungslink senden" action.
 
 ### PUT /api/notifications/preferences
 
@@ -133,10 +141,26 @@ value. 200: the same body as GET. 400 on an unknown type or delivery.
 
 `off` stops new entries of that type for the user (in-app and e-mail). Existing entries stay.
 
+### POST /api/notifications/email-verification
+
+Mails a confirmation link to the caller's address: `<app>/notifications?verifyEmail=<token>`,
+valid 24 hours. 204. `409 email_unavailable` (no SMTP or no address), `429
+verification_too_soon` (within a minute of the last one), `502 email_send_failed`.
+A new link replaces the previous one and resets the confirmation.
+
+### POST /api/notifications/email-verification/confirm
+
+Body `{ token }`. The web app calls it when `/notifications` opens with `?verifyEmail=`, then
+removes the parameter from the URL. 200: the preferences body. `400 verification_invalid` for an
+unknown, used or expired token, or one sent to an address the account no longer has.
+Changing the account's e-mail address voids the confirmation.
+
 ## E-mail
 
-With `delivery = "email"` and SMTP configured, a new (not coalesced) entry also sends one plain
-text e-mail with a link to `/notifications`. Coalesced updates send no further mail.
+With `delivery = "email"`, SMTP configured and a confirmed address, a new (not coalesced) entry
+also sends one plain text (German) e-mail with a link to `/notifications`. Coalesced updates send
+no further mail, and an entry already read in the app before the mail job runs sends none. Mail is
+best effort (sent after the entry is stored; a crash in between loses the mail, not the entry).
 Server env: `SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`, `SMTP_PASSWORD`,
 `SMTP_FROM`, `SMTP_TLS` (`starttls` default | `tls` | `none`), `APP_PUBLIC_URL` (base of the link;
 falls back to the first `ALLOWED_ORIGINS` entry). No `SMTP_HOST` = e-mail off.
