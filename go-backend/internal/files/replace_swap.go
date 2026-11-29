@@ -63,6 +63,11 @@ func (s *SwapFinalizer) FinalizeReplace(ctx context.Context, fileID string) erro
 		return fmt.Errorf("finalize replace: load old copy: %w", err)
 	}
 	if err == nil {
+		// Remember the swap before the old copy goes, so answers that cite
+		// it still open (migration 0111, ResolveReplaced).
+		if _, err := s.pool.Exec(ctx, recordReplacementSQL, *oldCopy, fileID); err != nil {
+			return fmt.Errorf("finalize replace: record replacement: %w", err)
+		}
 		if err := s.del.DeleteFiles(ctx, []string{*oldCopy}); err != nil {
 			return fmt.Errorf("finalize replace: delete old copy: %w", err)
 		}
@@ -77,6 +82,72 @@ func (s *SwapFinalizer) FinalizeReplace(ctx context.Context, fileID string) erro
 		}
 	}
 	return nil
+}
+
+// recordReplacementSQL writes old copy $1's file_replacements row: the copy
+// $2 that takes its place, and the library file whose blob the old copy
+// shares, which keeps the old version openable while it exists.
+const recordReplacementSQL = `
+	INSERT INTO file_replacements (old_file_id, kb_id, new_file_id, old_user_file_id, old_name, old_mime)
+	SELECT id, kb_id, $2::uuid, user_file_id, name, COALESCE(type, '')
+	  FROM files WHERE id = $1::uuid
+	ON CONFLICT (old_file_id) DO UPDATE SET
+	    new_file_id = EXCLUDED.new_file_id,
+	    old_user_file_id = EXCLUDED.old_user_file_id,
+	    old_name = EXCLUDED.old_name,
+	    old_mime = EXCLUDED.old_mime,
+	    replaced_at = now()`
+
+// Replacement is what a removed copy's file_replacements row resolves to
+// (ResolveReplaced).
+type Replacement struct {
+	// KbID is the topic the removed copy was in: access is checked there.
+	KbID string
+	// CurrentID is the copy that holds its place now, following later
+	// replaces; "" when none of them is left in the topic.
+	CurrentID string
+	// Old is the cited version itself, served from the older library
+	// file's blob; nil once that library file is deleted.
+	Old *FileInfo
+}
+
+// replacementChainDepth bounds how many later replaces ResolveReplaced
+// follows; a chain that long is replaced weekly for months.
+const replacementChainDepth = 32
+
+// ResolveReplaced looks up the removed copy id in file_replacements; nil
+// when it was never replaced (a deleted file, a wrong id).
+func (s *PGStore) ResolveReplaced(ctx context.Context, id string) (*Replacement, error) {
+	var kbID, name, mimeType string
+	var path, current *string
+	err := s.pool.QueryRow(ctx, `
+		WITH RECURSIVE chain AS (
+		    SELECT new_file_id, 1 AS depth FROM file_replacements WHERE old_file_id = $1::uuid
+		    UNION ALL
+		    SELECT r.new_file_id, c.depth + 1
+		      FROM file_replacements r JOIN chain c ON r.old_file_id = c.new_file_id
+		     WHERE c.depth < $2
+		)
+		SELECT r.kb_id::text, r.old_name, r.old_mime, NULLIF(uf.storage_path, ''),
+		       (SELECT f.id::text FROM chain c JOIN files f ON f.id = c.new_file_id AND f.kb_id = r.kb_id
+		         ORDER BY c.depth LIMIT 1)
+		  FROM file_replacements r
+		  LEFT JOIN user_files uf ON uf.id = r.old_user_file_id
+		 WHERE r.old_file_id = $1::uuid`, id, replacementChainDepth).Scan(&kbID, &name, &mimeType, &path, &current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ResolveReplaced: %w", err)
+	}
+	rep := &Replacement{KbID: kbID}
+	if current != nil {
+		rep.CurrentID = *current
+	}
+	if path != nil {
+		rep.Old = &FileInfo{ID: id, KbID: kbID, Name: name, Type: mimeType, StoragePath: path}
+	}
+	return rep, nil
 }
 
 // MarkPendingReplace records that copy newCopy takes the place of oldCopy,

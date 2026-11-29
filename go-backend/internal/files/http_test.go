@@ -50,6 +50,8 @@ type mockStore struct {
 	resetErr        error
 	errorFiles      []*files.FileInfo
 	markedStage     string
+	replaced        *files.Replacement // what ResolveReplaced returns
+	replacedErr     error
 	markedMsg       string
 	copies          map[string]string                  // userFileID -> existing files row id (GetKBCopy)
 	kbByID          map[string]*kbaccess.KnowledgeBase // per-KB lookups, when set (replace tests)
@@ -79,6 +81,10 @@ func (m *mockStore) MarkFileError(_ context.Context, _ string, stage, message st
 
 func (m *mockStore) GetFileByID(_ context.Context, _ string) (*files.FileInfo, error) {
 	return m.file, m.fileErr
+}
+
+func (m *mockStore) ResolveReplaced(_ context.Context, _ string) (*files.Replacement, error) {
+	return m.replaced, m.replacedErr
 }
 
 func (m *mockStore) DeleteFileRecord(_ context.Context, id string) error {

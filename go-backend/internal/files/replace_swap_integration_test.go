@@ -87,4 +87,52 @@ func TestSwapFinalizer(t *testing.T) {
 	if err := fin.FinalizeReplace(ctx, newCopy); err != nil || len(del.deleted) != 1 {
 		t.Fatalf("second run: %v %v", err, del.deleted)
 	}
+
+	// Migration 0111: the removed copy resolves to the old version (its
+	// library file still exists) and to the copy that took its place.
+	rep, err := store.ResolveReplaced(ctx, oldCopy)
+	if err != nil || rep == nil {
+		t.Fatalf("resolve: %v %v", rep, err)
+	}
+	if rep.KbID != kbs[0] || rep.CurrentID != newCopy || rep.Old == nil ||
+		rep.Old.ID != oldCopy || rep.Old.Name != "a.pdf" || *rep.Old.StoragePath != "users/"+userID+"/"+oldUF {
+		t.Fatalf("resolve = %+v (old %+v), want kb %s, current %s, the old blob", rep, rep.Old, kbs[0], newCopy)
+	}
+	if rep, err := store.ResolveReplaced(ctx, newCopy); err != nil || rep != nil {
+		t.Fatalf("a current copy resolved as replaced: %+v %v", rep, err)
+	}
+
+	// A later replace of the new copy: the chain leads to the third copy.
+	_, thirdUF, _ := seedLibraryKBs(t, pool, 0)
+	if _, err := pool.Exec(ctx, `UPDATE user_files SET owner_user_id = $1::uuid WHERE id = $2::uuid`, userID, thirdUF); err != nil {
+		t.Fatal(err)
+	}
+	third := seedCopy(t, store, kbs[0], userID, thirdUF)
+	if ok, err := store.MarkPendingReplace(ctx, third, newCopy, false); err != nil || !ok {
+		t.Fatalf("mark third: %v %v", ok, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE files SET status = 'completed' WHERE id = $1::uuid`, third); err != nil {
+		t.Fatal(err)
+	}
+	if err := fin.FinalizeReplace(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := store.ResolveReplaced(ctx, oldCopy); err != nil || rep == nil || rep.CurrentID != third {
+		t.Fatalf("chain: %+v %v, want current %s", rep, err, third)
+	}
+
+	// The older library file deleted: the old version is gone, the
+	// current copy still resolves. Every copy deleted: nothing is current.
+	if _, err := pool.Exec(ctx, `DELETE FROM user_files WHERE id = $1::uuid`, oldUF); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := store.ResolveReplaced(ctx, oldCopy); err != nil || rep == nil || rep.Old != nil || rep.CurrentID != third {
+		t.Fatalf("old file deleted: %+v %v", rep, err)
+	}
+	if err := store.DeleteFileRecord(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := store.ResolveReplaced(ctx, oldCopy); err != nil || rep == nil || rep.CurrentID != "" {
+		t.Fatalf("all copies gone: %+v %v", rep, err)
+	}
 }
