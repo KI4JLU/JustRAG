@@ -33,19 +33,14 @@ CREATE INDEX IF NOT EXISTS file_replacements_kb_id_idx ON file_replacements (kb_
 CREATE INDEX IF NOT EXISTS file_replacements_old_user_file_idx ON file_replacements (old_user_file_id)
     WHERE old_user_file_id IS NOT NULL;
 
--- files.pending_replace_of (migration 0110) gets its index here: marking a
--- swap checks that no other copy is pending to take the same copy's place
--- (one successor per copy), and deleting a file sets the column NULL in
--- copies pointing at it (its ON DELETE SET NULL); without the index both
--- scan files. Partial, as almost no copy has a swap pending. Built in the
--- migration's transaction, not CONCURRENTLY: the column is new and NULL in
--- nearly every row, so the build is one pass over files under a SHARE lock
--- (writes to files wait for it), as for chats_section_id_idx (0105). The two
--- foreign keys above briefly lock knowledge_bases and user_files the same
--- way (SHARE ROW EXCLUSIVE) while they are created.
-CREATE INDEX IF NOT EXISTS files_pending_replace_of_idx ON files (pending_replace_of)
-    WHERE pending_replace_of IS NOT NULL;
+-- Forwarding a record when its new copy is replaced in turn updates by
+-- new_file_id (internal/files recordReplacement).
+CREATE INDEX IF NOT EXISTS file_replacements_new_file_idx ON file_replacements (new_file_id);
+
+-- The two foreign keys briefly take SHARE ROW EXCLUSIVE locks on
+-- knowledge_bases and user_files while they are created; the indexes are
+-- built on the new, empty table. files_pending_replace_of_idx is in 0112
+-- (CONCURRENTLY: files is large).
 
 -- +goose Down
-DROP INDEX IF EXISTS files_pending_replace_of_idx;
 DROP TABLE IF EXISTS file_replacements;

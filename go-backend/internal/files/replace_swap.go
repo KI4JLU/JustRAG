@@ -8,13 +8,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/cascade"
 	"github.com/justrag/go-backend/internal/logctx"
 )
 
 // SwapDeleter is what finishing a replace deletes with (*cascade.Deleter):
-// KB copies blob-safely, and a library file only while nothing uses it.
+// the old copy blob-safely, in a transaction the swap writes its record in,
+// and a library file only while nothing uses it.
 type SwapDeleter interface {
-	DeleteFiles(ctx context.Context, fileIDs []string) error
+	DeleteFilesWith(ctx context.Context, fileIDs []string, inTx func(ctx context.Context, tx pgx.Tx, deleted []cascade.DeletedFile) error) error
 	DeleteUserFileIfUnused(ctx context.Context, ownerID, userFileID string) (bool, error)
 }
 
@@ -54,31 +56,47 @@ func (s *SwapFinalizer) FinalizeReplace(ctx context.Context, fileID string) erro
 	if status != "completed" && status != "partial" {
 		return nil
 	}
+	// The old copy's row goes in one transaction with the swap's record and
+	// the cleared mark, so a record exists exactly for a copy this swap
+	// removed: a copy an ordinary removal took first is not recorded (its id
+	// stays a deleted source), and a failure leaves everything as it was.
 	var oldUF, owner *string
-	var oldKB, oldName, oldMime string
-	err = s.pool.QueryRow(ctx, `
-		SELECT f.user_file_id::text, uf.owner_user_id::text, f.kb_id::text, f.name, COALESCE(f.type, '')
-		  FROM files f LEFT JOIN user_files uf ON uf.id = f.user_file_id
-		 WHERE f.id = $1::uuid`, *oldCopy).Scan(&oldUF, &owner, &oldKB, &oldName, &oldMime)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("finalize replace: load old copy: %w", err)
-	}
-	if err == nil {
-		if err := s.del.DeleteFiles(ctx, []string{*oldCopy}); err != nil {
-			return fmt.Errorf("finalize replace: delete old copy: %w", err)
+	err = s.del.DeleteFilesWith(ctx, []string{*oldCopy}, func(ctx context.Context, tx pgx.Tx, deleted []cascade.DeletedFile) error {
+		// The new copy must still be there: removed meanwhile, the swap is
+		// abandoned and the old copy stays. (Its mark cannot be checked
+		// here: deleting the old copy just set it NULL, the 0110 foreign
+		// key. Nor need it be: the mark is cleared only when the old copy
+		// goes, and then this delete removed nothing.)
+		var one int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM files WHERE id = $1::uuid FOR UPDATE`, fileID).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errSwapSettled
 		}
-		// Recorded only once the old copy is gone, so a record never
-		// outlives a copy that is still there (a failed delete, then an
-		// ordinary removal, must not leave its id readable). The price: a
-		// failure between the two loses the record, and that citation
-		// reads as a deleted source — as before migration 0111.
-		if _, err := s.pool.Exec(ctx, recordReplacementSQL, *oldCopy, oldKB, fileID, oldUF, oldName, oldMime); err != nil {
-			return fmt.Errorf("finalize replace: record replacement: %w", err)
+		if err != nil {
+			return fmt.Errorf("lock new copy: %w", err)
 		}
+		for _, f := range deleted {
+			if err := recordReplacement(ctx, tx, f, fileID); err != nil {
+				return err
+			}
+			oldUF = f.UserFileID
+		}
+		if oldUF != nil {
+			if err := tx.QueryRow(ctx, `SELECT owner_user_id::text FROM user_files WHERE id = $1::uuid`, *oldUF).Scan(&owner); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("load old file owner: %w", err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE files SET pending_replace_of = NULL, replace_delete_old = false
+			WHERE id = $1::uuid`, fileID); err != nil {
+			return fmt.Errorf("clear: %w", err)
+		}
+		return nil
+	})
+	if errors.Is(err, errSwapSettled) {
+		return nil
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE files SET pending_replace_of = NULL, replace_delete_old = false
-		WHERE id = $1::uuid`, fileID); err != nil {
-		return fmt.Errorf("finalize replace: clear: %w", err)
+	if err != nil {
+		return fmt.Errorf("finalize replace: %w", err)
 	}
 	if deleteOld && oldUF != nil && owner != nil {
 		if _, err := s.del.DeleteUserFileIfUnused(ctx, *owner, *oldUF); err != nil {
@@ -88,23 +106,41 @@ func (s *SwapFinalizer) FinalizeReplace(ctx context.Context, fileID string) erro
 	return nil
 }
 
-// recordReplacementSQL writes removed copy $1's file_replacements row (its
-// topic $2, the copy $3 that takes its place, the library file $4 whose
-// blob it shared, its name $5 and type $6) and points every earlier record
-// that led to $1 at $3, so each record names the current copy directly
-// (ResolveReplaced reads one row, however many replaces followed).
-const recordReplacementSQL = `
-	WITH forward AS (
-	    UPDATE file_replacements SET new_file_id = $3::uuid WHERE new_file_id = $1::uuid
-	)
-	INSERT INTO file_replacements (old_file_id, kb_id, new_file_id, old_user_file_id, old_name, old_mime)
-	VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6)
-	ON CONFLICT (old_file_id) DO UPDATE SET
-	    new_file_id = EXCLUDED.new_file_id,
-	    old_user_file_id = EXCLUDED.old_user_file_id,
-	    old_name = EXCLUDED.old_name,
-	    old_mime = EXCLUDED.old_mime,
-	    replaced_at = now()`
+// errSwapSettled rolls a finalizer's transaction back when the swap was
+// abandoned meanwhile (its new copy removed).
+var errSwapSettled = errors.New("swap settled meanwhile")
+
+// recordReplacement writes the file_replacements row of old copy f, which
+// this transaction deleted, taken over by newCopy. Records of one topic are
+// written one at a time (an advisory lock on the topic), and each names the
+// latest copy directly: f's own successor if newCopy was itself replaced
+// already, and every earlier record that led to f is forwarded to it, so
+// ResolveReplaced reads one row however many replaces followed.
+func recordReplacement(ctx context.Context, tx pgx.Tx, f cascade.DeletedFile, newCopy string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('files.replace.kb:' || $1, 0))`, f.KbID); err != nil {
+		return fmt.Errorf("record replacement: lock: %w", err)
+	}
+	target := newCopy
+	var later string
+	err := tx.QueryRow(ctx, `SELECT new_file_id::text FROM file_replacements WHERE old_file_id = $1::uuid`, newCopy).Scan(&later)
+	if err == nil {
+		target = later
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("record replacement: successor: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE file_replacements SET new_file_id = $2::uuid WHERE new_file_id = $1::uuid`, f.ID, target); err != nil {
+		return fmt.Errorf("record replacement: forward: %w", err)
+	}
+	// The row was deleted in this transaction, so no other record of it
+	// can exist; DO NOTHING only guards a replayed id.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO file_replacements (old_file_id, kb_id, new_file_id, old_user_file_id, old_name, old_mime)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5, $6)
+		ON CONFLICT (old_file_id) DO NOTHING`, f.ID, f.KbID, target, f.UserFileID, f.Name, f.Mime); err != nil {
+		return fmt.Errorf("record replacement: insert: %w", err)
+	}
+	return nil
+}
 
 // Replacement is what a removed copy's file_replacements row resolves to
 // (ResolveReplaced).
@@ -175,4 +211,14 @@ func (s *PGStore) MarkPendingReplace(ctx context.Context, newCopy, oldCopy strin
 		return false, fmt.Errorf("MarkPendingReplace: %w", err)
 	}
 	return marked, nil
+}
+
+// HasPendingReplace reports whether a copy is pending to take oldCopy's
+// place (files_pending_replace_of_idx).
+func (s *PGStore) HasPendingReplace(ctx context.Context, oldCopy string) (bool, error) {
+	var pending bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM files WHERE pending_replace_of = $1::uuid)`, oldCopy).Scan(&pending); err != nil {
+		return false, fmt.Errorf("HasPendingReplace: %w", err)
+	}
+	return pending, nil
 }

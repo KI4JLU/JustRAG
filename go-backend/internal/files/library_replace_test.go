@@ -24,7 +24,12 @@ func (s *spyVersions) SetReplaces(_ context.Context, owner, id, older string) er
 type spyReplaceStore struct {
 	pending   map[string]string // new copy -> old copy
 	deleteOld map[string]bool
-	busy      bool
+	busy      bool // MarkPendingReplace refuses (a race lost after the add)
+	taken     bool // HasPendingReplace: another replace is under way already
+}
+
+func (s *spyReplaceStore) HasPendingReplace(context.Context, string) (bool, error) {
+	return s.taken, nil
 }
 
 func (s *spyReplaceStore) MarkPendingReplace(_ context.Context, newCopy, oldCopy string, deleteOld bool) (bool, error) {
@@ -165,12 +170,35 @@ func TestReplaceLibraryFile_SkipsTopicsWithoutRights(t *testing.T) {
 func TestReplaceLibraryFile_BusyTarget(t *testing.T) {
 	e := replaceHarness([]userfiles.KBLink{{KBID: "kb-own", FileID: "copy-a"}})
 	e.rs.busy = true
+	fd := &fakeFileDeleter{}
+	e.h.SetFileDeleter(fd)
 	rr := httptest.NewRecorder()
 	e.h.ReplaceLibraryFile(rr, replaceReq(ufOld, `{"withId":"`+ufNew+`"}`))
 	var resp replaceResp
 	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 	if rr.Code != 200 || len(resp.Skipped) != 1 || resp.Skipped[0].Reason != "busy" || len(resp.Relinked) != 0 {
 		t.Fatalf("resp = %d %+v", rr.Code, resp)
+	}
+	// The copy this replace added for the lost race goes again.
+	if len(e.store.created) != 1 || len(fd.got) != 1 || len(fd.got[0]) != 1 {
+		t.Fatalf("created %+v, deleted %v: want the added copy removed", e.store.created, fd.got)
+	}
+}
+
+// Oracle: a replace that finds the copy taken by another one is busy
+// before it adds anything, so the topic is left as it was.
+func TestReplaceLibraryFile_TakenAddsNothing(t *testing.T) {
+	e := replaceHarness([]userfiles.KBLink{{KBID: "kb-own", FileID: "copy-a"}})
+	e.rs.taken = true
+	rr := httptest.NewRecorder()
+	e.h.ReplaceLibraryFile(rr, replaceReq(ufOld, `{"withId":"`+ufNew+`"}`))
+	var resp replaceResp
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	if rr.Code != 200 || len(resp.Skipped) != 1 || resp.Skipped[0].Reason != "busy" {
+		t.Fatalf("resp = %d %+v", rr.Code, resp)
+	}
+	if len(e.store.created) != 0 {
+		t.Fatalf("a busy topic got a copy: %+v", e.store.created)
 	}
 }
 

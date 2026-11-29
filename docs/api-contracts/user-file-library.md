@@ -104,7 +104,7 @@ The text the preview shows for a Word, PowerPoint, ODT, EPUB or TeX file: the tw
 
 ### GET /api/library/files/{id}/usage
 
-KBs currently holding a copy (impact preview for the delete dialog), then KBs that hold none but whose answers cite a copy a replace removed and open this file as that old version (`citedOnly: true`; deleting the file makes those citations open the newer copy). `memberCount` is the number of members of that KB.
+KBs currently holding a copy (impact preview for the delete dialog), then KBs that hold none but whose answers cite a copy a replace removed and open this file as that old version (`citedOnly: true`; deleting the file makes those citations open the copy that took their place, while it is still in the topic). `memberCount` is the number of members of that KB.
 
 200:
 ```json

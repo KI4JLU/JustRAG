@@ -7,30 +7,47 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/justrag/go-backend/internal/cascade"
 	"github.com/justrag/go-backend/internal/files"
 )
 
-// fakeSwapDeleter deletes KB rows directly (the real cascade also cleans the
-// index, which this test does not seed) and reports the unused-file check.
+// fakeSwapDeleter deletes KB rows directly, in a transaction with the
+// finalizer's writes like cascade.DeleteFilesWith (the real cascade also
+// cleans the index, which this test does not seed), and reports the
+// unused-file check.
 type fakeSwapDeleter struct {
-	store   *files.PGStore
+	pool    *pgxpool.Pool
 	unused  []string
 	deleted []string
-	fail    error // returned by DeleteFiles once, then cleared
+	fail    error // returned once before anything is deleted, then cleared
 }
 
-func (d *fakeSwapDeleter) DeleteFiles(ctx context.Context, ids []string) error {
+func (d *fakeSwapDeleter) DeleteFilesWith(ctx context.Context, ids []string, inTx func(context.Context, pgx.Tx, []cascade.DeletedFile) error) error {
 	if err := d.fail; err != nil {
 		d.fail = nil
 		return err
 	}
-	for _, id := range ids {
-		if err := d.store.DeleteFileRecord(ctx, id); err != nil {
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `DELETE FROM files WHERE id = ANY($1::uuid[])
+			RETURNING id::text, kb_id::text, name, COALESCE(type, ''), user_file_id::text`, ids)
+		if err != nil {
 			return err
 		}
-		d.deleted = append(d.deleted, id)
-	}
-	return nil
+		removed, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (cascade.DeletedFile, error) {
+			var f cascade.DeletedFile
+			return f, r.Scan(&f.ID, &f.KbID, &f.Name, &f.Mime, &f.UserFileID)
+		})
+		if err != nil {
+			return err
+		}
+		for _, f := range removed {
+			d.deleted = append(d.deleted, f.ID)
+		}
+		return inTx(ctx, tx, removed)
+	})
 }
 
 func (d *fakeSwapDeleter) DeleteUserFileIfUnused(_ context.Context, _, id string) (bool, error) {
@@ -70,7 +87,7 @@ func TestSwapFinalizer(t *testing.T) {
 	if ok, err := store.MarkPendingReplace(ctx, rival, oldCopy, false); err != nil || ok {
 		t.Fatalf("second successor marked: %v %v", ok, err)
 	}
-	del := &fakeSwapDeleter{store: store}
+	del := &fakeSwapDeleter{pool: pool}
 	fin := files.NewSwapFinalizer(pool, del)
 
 	// Still pending ingest: nothing happens.
@@ -160,5 +177,39 @@ func TestSwapFinalizer(t *testing.T) {
 	}
 	if rep, err := store.ResolveReplaced(ctx, oldCopy); err != nil || rep == nil || rep.CurrentID != "" {
 		t.Fatalf("all copies gone: %+v %v", rep, err)
+	}
+}
+
+// Oracle: migration 0111 — a record exists only for a copy the swap itself
+// deleted. An old copy an ordinary removal took first stays a deleted
+// source (its id never reads as the library file), and the mark clears.
+func TestSwapFinalizer_OldCopyRemovedFirst(t *testing.T) {
+	ctx := context.Background()
+	pool := openMainPool(t)
+	store := files.NewStore(pool)
+	userID, oldUF, kbs := seedLibraryKBs(t, pool, 1)
+	_, newUF, _ := seedLibraryKBs(t, pool, 0)
+	if _, err := pool.Exec(ctx, `UPDATE user_files SET owner_user_id = $1::uuid WHERE id = $2::uuid`, userID, newUF); err != nil {
+		t.Fatal(err)
+	}
+	oldCopy := seedCopy(t, store, kbs[0], userID, oldUF)
+	newCopy := seedCopy(t, store, kbs[0], userID, newUF)
+	if ok, err := store.MarkPendingReplace(ctx, newCopy, oldCopy, false); err != nil || !ok {
+		t.Fatalf("mark: %v %v", ok, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE files SET status = 'completed' WHERE id = $1::uuid`, newCopy); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := store.HasPendingReplace(ctx, oldCopy); err != nil || !pending {
+		t.Fatalf("pending: %v %v", pending, err)
+	}
+	if err := store.DeleteFileRecord(ctx, oldCopy); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.NewSwapFinalizer(pool, &fakeSwapDeleter{pool: pool}).FinalizeReplace(ctx, newCopy); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := store.ResolveReplaced(ctx, oldCopy); err != nil || rep != nil {
+		t.Fatalf("a copy removed by hand resolved as replaced: %+v %v", rep, err)
 	}
 }
