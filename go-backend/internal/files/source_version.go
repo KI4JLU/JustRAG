@@ -36,8 +36,11 @@ type sourceVersionResponse struct {
 	// reads as the cited version (the older library file exists); the file
 	// routes serve it under its id.
 	OldVersion *bool `json:"oldVersion,omitempty"`
-	// ReplacedBy: the copy that holds the replaced one's place now.
-	ReplacedBy string `json:"replacedBy,omitempty"`
+	// ReplacedBy: the copy that holds the replaced one's place now, with
+	// its name and type (a replace may change the format).
+	ReplacedBy     string `json:"replacedBy,omitempty"`
+	ReplacedByName string `json:"replacedByName,omitempty"`
+	ReplacedByMime string `json:"replacedByMime,omitempty"`
 }
 
 // Version handles GET /api/files/{id}/version: whether a cited source is
@@ -84,7 +87,8 @@ func (h *Handler) Version(w http.ResponseWriter, r *http.Request) {
 		}
 		kbID = rep.KbID
 		old := rep.Old != nil
-		res = sourceVersionResponse{State: sourceStateReplaced, OldVersion: &old, ReplacedBy: rep.CurrentID}
+		res = sourceVersionResponse{State: sourceStateReplaced, OldVersion: &old,
+			ReplacedBy: rep.CurrentID, ReplacedByName: rep.CurrentName, ReplacedByMime: rep.CurrentMime}
 	}
 	kb, err := h.store.GetKBByID(ctx, kbID)
 	if err != nil {

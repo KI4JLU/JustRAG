@@ -214,6 +214,22 @@ func (d *Deleter) DeleteGlobalKB(ctx context.Context, kbID string) error {
 // record load or the row delete fails. Unknown ids are skipped silently.
 // ---------------------------------------------------------------------------
 func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
+	return d.DeleteFilesWith(ctx, fileIDs, nil)
+}
+
+// DeletedFile is a files row DeleteFilesWith removed.
+type DeletedFile struct {
+	ID, KbID, Name, Mime string
+	UserFileID           *string
+}
+
+// DeleteFilesWith is DeleteFiles with inTx run in the transaction that
+// deletes the rows: it sees exactly the rows this call removed (one an
+// ordinary removal took meanwhile is not among them, and an empty list is
+// passed too) and can write alongside them; its error rolls the row delete
+// back and is returned. The best-effort index and blob cleanup runs before,
+// as in DeleteFiles. A nil inTx is DeleteFiles.
+func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx func(ctx context.Context, tx pgx.Tx, deleted []DeletedFile) error) error {
 	if len(fileIDs) == 0 {
 		return nil
 	}
@@ -221,7 +237,7 @@ func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
 	if err != nil {
 		return fmt.Errorf("cascade DeleteFiles: load files: %w", err)
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && inTx == nil {
 		return nil
 	}
 
@@ -234,12 +250,32 @@ func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
 	for i, f := range files {
 		ids[i] = f.ID
 	}
-	if _, err := d.mainDB.Exec(ctx, `DELETE FROM files WHERE id = ANY($1::uuid[])`, ids); err != nil {
-		return fmt.Errorf("cascade DeleteFiles: delete rows: %w", err)
+	var removed []DeletedFile
+	err = pgx.BeginFunc(ctx, d.mainDB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `DELETE FROM files WHERE id = ANY($1::uuid[])
+			RETURNING id::text, kb_id::text, name, COALESCE(type, ''), user_file_id::text`, ids)
+		if err != nil {
+			return fmt.Errorf("delete rows: %w", err)
+		}
+		removed, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (DeletedFile, error) {
+			var f DeletedFile
+			err := row.Scan(&f.ID, &f.KbID, &f.Name, &f.Mime, &f.UserFileID)
+			return f, err
+		})
+		if err != nil {
+			return fmt.Errorf("delete rows: %w", err)
+		}
+		if inTx != nil {
+			return inTx(ctx, tx, removed)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("cascade DeleteFiles: %w", err)
 	}
 
 	seen := make(map[string]struct{}, 1)
-	for _, f := range files {
+	for _, f := range removed {
 		if d.kgHook != nil {
 			d.kgHook.OnFileDeleted(ctx, f.KbID, f.ID)
 		}

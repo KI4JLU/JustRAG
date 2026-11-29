@@ -29,6 +29,9 @@ type UnusedUserFileDeleter interface {
 // ReplaceStore is the files-side state of a replace (implemented by *PGStore).
 type ReplaceStore interface {
 	MarkPendingReplace(ctx context.Context, newCopy, oldCopy string, deleteOld bool) (bool, error)
+	// HasPendingReplace reports whether some copy is pending to take
+	// oldCopy's place already (another replace of the same file).
+	HasPendingReplace(ctx context.Context, oldCopy string) (bool, error)
 }
 
 // ReplaceFinalizer finishes a pending replace once the new copy is indexed
@@ -190,6 +193,14 @@ func (h *Handler) relinkOne(ctx context.Context, user *auth.Claims, link userfil
 	if !caps.AddSources || !caps.ManageSources {
 		return false, replaceSkipForbidden
 	}
+	// Another replace of the same copy is under way: busy before the new
+	// file is added here, so a losing replace leaves the topic as it was.
+	if pending, err := h.replaceStore.HasPendingReplace(ctx, link.FileID); err != nil {
+		log.Error("replace: check pending", "error", err)
+		return false, replaceSkipError
+	} else if pending {
+		return false, replaceSkipBusy
+	}
 	res, err := h.AddLibraryFiles(ctx, user.ID, link.KBID, kb.IsGlobal, []string{newID})
 	if err != nil {
 		log.Error("replace: add new copy", "error", err)
@@ -214,6 +225,13 @@ func (h *Handler) relinkOne(ctx context.Context, user *auth.Claims, link userfil
 		return false, replaceSkipError
 	}
 	if !marked {
+		// Lost a race with another replace after all: a copy this call
+		// added goes again (one the topic had before stays).
+		if res[0].Status == AddStatusAdded && h.fileDeleter != nil {
+			if err := h.fileDeleter.DeleteFiles(ctx, []string{newCopy}); err != nil {
+				log.Warn("replace: remove the losing copy", "fileId", newCopy, "error", err)
+			}
+		}
 		return false, replaceSkipBusy
 	}
 	// B already indexed in this topic (it was there before): swap now.
