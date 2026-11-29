@@ -6,6 +6,7 @@ import {
     Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
+import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
     fetchAllLibraryFiles, notifyLibraryChanged, replaceLibraryFile, uploadLibraryFile,
@@ -14,7 +15,7 @@ import {
 import { fillTemplate } from '../../utils/sourceDisplay';
 import { userErrorMessage } from '../../utils/userErrors';
 import { formatRelative } from '../../utils/dates';
-import { closeReplace, dismissOffer, useVersionDialogs } from './versionStore';
+import { closeReplace, dismissOffer, resetVersionDialogs, useVersionDialogs, type VersionOffer } from './versionStore';
 
 /**
  * The hosts of the two version dialogs (KI4JLU/Atlas#242), mounted once in
@@ -24,12 +25,14 @@ import { closeReplace, dismissOffer, useVersionDialogs } from './versionStore';
  */
 export function VersionDialogs() {
     const { offers, replace } = useVersionDialogs();
-    return (
-        <>
-            {offers[0] && <UploadSuggestion key={offers[0].newFile.id} />}
-            {replace && <ReplaceDialog key={replace.oldFile.id} />}
-        </>
-    );
+    const { user } = useAuth();
+    const userId = user?.id ?? '';
+    // Another user (or none): nothing of the previous one may show.
+    useEffect(() => { resetVersionDialogs(); }, [userId]);
+    const offer = offers.find(o => o.ownerId === userId);
+    // One dialog at a time: a manual replace first, upload suggestions wait.
+    if (replace) return <ReplaceDialog key={replace.oldFile.id} />;
+    return offer ? <UploadSuggestion key={offer.newFile.id} offer={offer} /> : null;
 }
 
 function useReplaceRunner() {
@@ -43,8 +46,11 @@ function useReplaceRunner() {
             toast.error(userErrorMessage(err, t));
             return false;
         }
-        if (res.relinked.length) toast.success(fillTemplate(t('versionReplaced'), { n: res.relinked.length }));
-        else toast.info(t('versionReplacedNoTopics'));
+        const done = res.relinked.filter(x => x.done).length;
+        const queued = res.relinked.length - done;
+        if (done) toast.success(fillTemplate(t('versionReplaced'), { n: done }));
+        if (queued) toast.info(fillTemplate(t('versionReplacing'), { n: queued }));
+        if (!res.relinked.length) toast.info(t('versionReplacedNoTopics'));
         if (res.skipped.length) toast.warning(fillTemplate(t('versionSkipped'), { n: res.skipped.length }));
         if (deleteOld && !res.deleteOldScheduled) toast.info(t('versionOldKept'));
         notifyLibraryChanged();
@@ -53,10 +59,8 @@ function useReplaceRunner() {
 }
 
 /** „Neue Version?" after an upload whose name matches an existing file's. Default: keep both. */
-function UploadSuggestion() {
+function UploadSuggestion({ offer }: { offer: VersionOffer }) {
     const { t, language } = useTheme();
-    const { offers } = useVersionDialogs();
-    const offer = offers[0];
     const run = useReplaceRunner();
     const [chosen, setChosen] = useState(offer.candidates[0].id);
     const [deleteOld, setDeleteOld] = useState(false);
@@ -67,11 +71,12 @@ function UploadSuggestion() {
         setBusy(true);
         const ok = await run(older.id, offer.newFile.id, deleteOld);
         setBusy(false);
-        if (ok) dismissOffer();
+        if (ok) dismissOffer(offer);
     };
 
     return (
-        <Dialog open onOpenChange={(open) => { if (!open) dismissOffer(); }}>
+        // Not closable while the replace runs: its result belongs to this offer.
+        <Dialog open onOpenChange={(open) => { if (!open && !busy) dismissOffer(offer); }}>
             <DialogContent>
                 <DialogHeader>
                     <DialogTitle>{t('versionOfferTitle')}</DialogTitle>
@@ -100,7 +105,7 @@ function UploadSuggestion() {
                     <Button type="button" variant="outline" disabled={busy} onClick={() => { void doReplace(); }}>
                         {t('versionReplaceThis')}
                     </Button>
-                    <Button type="button" disabled={busy} onClick={dismissOffer}>{t('versionKeepBoth')}</Button>
+                    <Button type="button" disabled={busy} onClick={() => dismissOffer(offer)}>{t('versionKeepBoth')}</Button>
                 </DialogFooter>
             </DialogContent>
         </Dialog>
@@ -122,7 +127,12 @@ function ReplaceDialog() {
 
     useEffect(() => {
         let live = true;
-        fetchAllLibraryFiles().then(list => { if (live) setFiles(list); }, () => { if (live) setFiles([]); });
+        // Merged with what is already here: a file uploaded in the dialog
+        // before this (older) list arrives stays listed and chosen.
+        fetchAllLibraryFiles().then(
+            list => { if (live) setFiles(prev => [...(prev ?? []).filter(p => !list.some(l => l.id === p.id)), ...list]); },
+            () => { if (live) setFiles(prev => prev ?? []); },
+        );
         return () => { live = false; };
     }, []);
 
@@ -133,6 +143,8 @@ function ReplaceDialog() {
         return (files ?? []).filter(f => f.id !== old.id)
             .sort((a, b) => Number(ext(b.name) === mine) - Number(ext(a.name) === mine) || b.createdAt.localeCompare(a.createdAt));
     }, [files, old]);
+
+    const chosenFile = (files ?? []).find(f => f.id === chosen);
 
     const upload = async (list: FileList | null) => {
         const file = list?.[0];
@@ -157,7 +169,7 @@ function ReplaceDialog() {
     };
 
     return (
-        <Dialog open onOpenChange={(open) => { if (!open) closeReplace(); }}>
+        <Dialog open onOpenChange={(open) => { if (!open && !busy) closeReplace(); }}>
             <DialogContent>
                 <DialogHeader>
                     <DialogTitle>{t('versionReplaceTitle')}</DialogTitle>
@@ -173,8 +185,6 @@ function ReplaceDialog() {
                                 value={f.id}
                                 keywords={[f.name]}
                                 onSelect={() => setChosen(f.id)}
-                                aria-selected={chosen === f.id}
-                                data-checked={chosen === f.id || undefined}
                             >
                                 <span className="truncate">{f.name}</span>
                                 <span className="ms-auto shrink-0 text-xs text-on-surface-variant">{formatRelative(f.createdAt, language)}</span>
@@ -192,6 +202,10 @@ function ReplaceDialog() {
                     <Checkbox id="version-replace-delete" checked={deleteOld} onCheckedChange={(v) => setDeleteOld(v === true)} />
                     <Label htmlFor="version-replace-delete">{fillTemplate(t('versionDeleteOld'), { name: old.name })}</Label>
                 </div>
+                {/* The committed choice, spelled out: the list's highlight follows the keyboard. */}
+                <p className="m-0 text-sm text-on-surface-variant" aria-live="polite">
+                    {chosenFile ? fillTemplate(t('versionChosen'), { name: chosenFile.name }) : t('versionChooseHint')}
+                </p>
                 <DialogFooter>
                     <Button type="button" variant="outline" disabled={busy} onClick={closeReplace}>{t('cancel')}</Button>
                     <Button type="button" disabled={busy || !chosen} onClick={() => { void doReplace(); }}>{t('versionReplaceAction')}</Button>

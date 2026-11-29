@@ -213,7 +213,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
             try {
                 const created = await uploadLibraryFile(f);
                 added.push(created.id);
-                if (created.versionCandidates?.length) offerVersion({ newFile: { id: created.id, name: created.name }, candidates: created.versionCandidates });
+                if (created.versionCandidates?.length && user) offerVersion({ ownerId: user.id, newFile: { id: created.id, name: created.name }, candidates: created.versionCandidates });
             } catch (err) { fail(err); }
         }
         // Into the folder open in the Raster. A deduplicated upload is an

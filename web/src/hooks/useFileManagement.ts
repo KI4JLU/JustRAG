@@ -17,6 +17,8 @@ interface UseFileManagementParams {
   currentKb: KnowledgeBase | null;
   /** Asked before a batch goes out (the storage notice); false drops the files. */
   confirmUpload?: () => Promise<boolean>;
+  /** The signed-in user: an upload's version suggestion is offered to them only. */
+  userId?: string;
 }
 
 /** A file whose upload is still running: listed from the drop on, until its
@@ -29,7 +31,7 @@ export interface PendingUpload {
   origin: 'upload';
 }
 
-export function useFileManagement({ currentKb, confirmUpload }: UseFileManagementParams) {
+export function useFileManagement({ currentKb, confirmUpload, userId }: UseFileManagementParams) {
   const { t, language } = useTheme();
   const { showConfirm } = useModalContext();
   const toast = useToast();
@@ -121,7 +123,13 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
       const interval = setInterval(() => {
         fetchFiles(currentKbId);
       }, 2000);
-      return () => clearInterval(interval);
+      return () => {
+        clearInterval(interval);
+        // Once processing settles, read once more: a finished library replace
+        // removes the old copy right after the new one completes (Atlas#242).
+        const id = currentKbId;
+        setTimeout(() => { if (openKbId.current === id) void fetchFiles(id); }, 2500);
+      };
     }
   }, [hasProcessingFiles, currentKbId, fetchFiles]);
 
@@ -150,6 +158,8 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
     setPendingUploads(prev => [...batch.map(b => b.row), ...prev]);
 
     setUploading(true);
+    // Who uploads: a late response of this batch is offered to them only.
+    const batchOwner = userId;
     try {
       const UPLOAD_CONCURRENCY = 3;
       let nextIndex = 0;
@@ -164,8 +174,8 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
             const created = res.data;
             // A new library file whose name looks like an existing one's: ask
             // whether it replaces it (Atlas#242). Default: keep both.
-            if (created.userFileId && created.versionCandidates?.length) {
-              offerVersion({ newFile: { id: created.userFileId, name: created.name }, candidates: created.versionCandidates });
+            if (created.userFileId && created.versionCandidates?.length && batchOwner) {
+              offerVersion({ ownerId: batchOwner, newFile: { id: created.userFileId, name: created.name }, candidates: created.versionCandidates });
             }
             if (openKbId.current === kbId && listKbId.current === kbId && !deletedIds.current.has(created.id)) {
               listEpoch.current++;
@@ -192,7 +202,7 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
     } finally {
       setUploading(false);
     }
-  }, [currentKb, setPendingUploads, fetchFiles, t, language, toast, confirmUpload]);
+  }, [currentKb, setPendingUploads, fetchFiles, t, language, toast, confirmUpload, userId]);
 
   const uploads = useMemo(
     () => pendingUploads.filter(u => u.kbId === currentKb?.id),

@@ -38,6 +38,8 @@ interface SourcesSectionProps {
      *  each of them with a 403. Required, so a new call site cannot forget it
      *  and show a viewer dead controls. */
     canManage: boolean;
+    /** addSources: with canManage, a library-backed source offers „Durch neuere Version ersetzen". */
+    canAdd?: boolean;
     /** Whether the caller may open the KB's sources in the in-app preview
      *  (capabilities.previewSources). false drops the hover preview (it is
      *  built from the file) and the preview on click — the card is then
@@ -86,7 +88,7 @@ const ERROR_STAGE_KEYS: Record<string, string> = {
 // "Tabellen" file-detail button only makes sense for these.
 const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
     files, uploads, onPreviewSource, selection, selectionTone, onStartSelection, onStartRemoval, onToggleSelected,
-    onDownloadFile, canManage, canPreview, canDownload,
+    onDownloadFile, canManage, canAdd = false, canPreview, canDownload,
     rssFeeds, pollingFeedIds, onUpdateRssFeed, onPollFeedNow, onViewSource,
     confluenceSources, onUpdateConfluenceSource, onSyncConfluenceNow,
     gitRepoSources, onUpdateGitRepoSource, onSyncGitRepoNow,
@@ -239,7 +241,10 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                                 ] : []),
                                 // A library-backed source can be replaced by a newer
                                 // version of the library file (Atlas#242).
-                                ...(canManage && file.userFileId ? [
+                                // Both rights: the replace adds the new file and
+                                // removes the old copy. Only the library file's owner
+                                // can replace it (the server answers 404 otherwise).
+                                ...(canManage && canAdd && file.userFileId ? [
                                     { label: t('versionReplaceMenu'), icon: <Replace size={16} aria-hidden="true" />,
                                       onSelect: () => openReplace({ oldFile: { id: file.userFileId!, name: file.name } }) },
                                 ] : []),

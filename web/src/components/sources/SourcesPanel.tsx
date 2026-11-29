@@ -341,6 +341,7 @@ const SourcesPanelComp: React.FC = () => {
                     onToggleSelected={toggleSelected}
                     onDownloadFile={handleDownloadFile}
                     canManage={canManage}
+                    canAdd={canAdd}
                     canPreview={canPreview}
                     canDownload={canDownload}
                     rssFeeds={rssFeeds}

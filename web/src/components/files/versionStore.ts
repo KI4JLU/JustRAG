@@ -12,6 +12,8 @@ import type { VersionCandidate } from '../../hooks/useLibraryFiles';
  *  - a replace: pick the newer version for one library file.
  */
 export interface VersionOffer {
+    /** The signed-in user the upload belongs to; offers of another user are never shown. */
+    ownerId: string;
     /** The new upload (a library file id). */
     newFile: { id: string; name: string };
     candidates: VersionCandidate[];
@@ -37,8 +39,9 @@ export function offerVersion(offer: VersionOffer) {
     set({ ...state, offers: [...state.offers, offer] });
 }
 
-export function dismissOffer() {
-    set({ ...state, offers: state.offers.slice(1) });
+/** Removes that offer (not whichever is first: a late result must not drop the next one). */
+export function dismissOffer(offer?: VersionOffer) {
+    set({ ...state, offers: offer ? state.offers.filter(o => o !== offer) : state.offers.slice(1) });
 }
 
 export function openReplace(req: ReplaceRequest) {
@@ -47,6 +50,11 @@ export function openReplace(req: ReplaceRequest) {
 
 export function closeReplace() {
     set({ ...state, replace: null });
+}
+
+/** Drops everything (sign-out, another user signed in). */
+export function resetVersionDialogs() {
+    set({ offers: [], replace: null });
 }
 
 export function useVersionDialogs(): State {
