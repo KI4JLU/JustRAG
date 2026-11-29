@@ -21,7 +21,8 @@ UserFile = {
   size: number,          // bytes
   createdAt: string,     // RFC 3339
   kbs: KBLink[],         // always present, [] when in no KB
-  folderId?: string      // the library folder it sits in; omitted at the top level
+  folderId?: string,     // the library folder it sits in; omitted at the top level
+  replacesId?: string    // the older library file this one replaces (POST …/replace)
 }
 KBLink  = { kbId: string, fileId: string, status: string }
 Folder  = { id: string, name: string, parentId?: string, createdAt: string }
@@ -109,6 +110,13 @@ KBs currently holding a copy (impact preview for the delete dialog). `memberCoun
 
 200: `{"usedBytes":1048576,"quotaBytes":0,"chatAttachmentBytes":0}`. `quotaBytes: 0` means **unlimited**. `usedBytes` sums the user's files' sizes; a file added to N KBs counts once. Chat attachments count too, but the library list does not show them: `chatAttachmentBytes` is their part of `usedBytes`, and it is freed by deleting the chats they were sent in. The `413 quota_exceeded` body carries the same `chatAttachmentBytes`.
 
+### Versions
+
+Library files are immutable: two versions are two files, so a diff between them stays possible and old citations keep their bytes.
+
+- `POST /api/library/files/{id}/replace` `{"withId": string, "deleteOld"?: boolean}` → 200 `{"relinked": string[], "skipped": [{"kbId", "reason"}], "oldDeleted": boolean}`. Every topic that holds `{id}` gets `withId` instead (`from-library` semantics: ingested, or the index copied where the fingerprint matches) and loses `{id}`'s copy; `withId` records `replacesId = {id}`. `reason`: `forbidden` (the caller lacks `addSources` or `manageSources` there — the topic keeps the old file), `kb_full`, `not_found`. `deleteOld` deletes `{id}` with the usual cascade, only when nothing was skipped. 400 `withId` = `{id}`; 404 either file not the caller's.
+- Upload suggestion: a 201 of `POST /api/library/files` or `POST /api/kb/{id}/files` may carry `versionCandidates: [{"id","name","createdAt"}]` — the caller's library files of the same extension whose name matches after normalising (case, separators, `v2`, `(1)`, `final`, `neu`, `Kopie`, `Entwurf`, dates, years); newest first, at most 5. Ask: "Ersetzt diese Datei" (→ replace) / "Als eigene Datei behalten" (default). A dedup hit never carries it.
+
 ### Folders
 
 Folders only organise the library: KB copies, quota and dedup ignore them. A folder belongs to its user and may sit in another of theirs. Names: one line, 1..255 characters after trimming, unique per level case-insensitively. Another owner's folder and a malformed id are `404 {"error":"Folder not found"}`.
@@ -120,6 +128,10 @@ Folders only organise the library: KB copies, quota and dedup ignore them. A fol
 - `POST /api/library/files/move` `{"ids": string[1..500], "folderId": string|null}` → 200 `{"moved": n}`. Ids that are not the caller's library files are skipped; `folderId: null` moves to the top level. 400 for 0 or more than 500 ids or a missing `folderId` (send `null` for the top level), 404 for a folder that is not the caller's.
 
 ## KB endpoints
+
+### POST /api/kb/{id}/text (changed)
+
+A text source is a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown` — the same rule for adoption; deduplicated by content per author, a dedup hit keeping the existing name; quota-charged before hashing) and the KB row is its copy (`origin: "text"`, `userFileId` set, `name` = the title). Same refusals as before, plus `409 {"error":"already_in_kb","code":"already_in_kb","fileId"}` for the same text twice in one KB and `413 quota_exceeded`.
 
 ### POST /api/kb/{id}/files (changed)
 
@@ -170,7 +182,7 @@ The 200 response of a deduplicated `POST /api/library/files` (bytes already in t
 
 ### Adopting legacy uploads
 
-`POST /api/kb/{id}/files/adopt` moves uploads made before the library existed (`origin = "upload"`, no `userFileId`) into their uploader's library. The KB copy keeps its `files.id`, its chunks, graph and tabular data: the **index is untouched**; only the file's blob moves to `users/<uid>/<userFileId>` and the row gains `userFileId`.
+`POST /api/kb/{id}/files/adopt` moves uploads and text sources made before the library existed (`origin` `upload` or `text`, no `userFileId`) into their uploader's library. A text source's library name follows the rule under `POST /api/kb/{id}/text`. The KB copy keeps its `files.id`, its chunks, graph and tabular data: the **index is untouched**; only the file's blob moves to `users/<uid>/<userFileId>` and the row gains `userFileId`.
 
 Authorization (stricter than the route's KB-admin gate):
 
@@ -194,7 +206,7 @@ Both arrays are always present (possibly empty). Per-file problems never fail th
 | `reason` | Meaning |
 |---|---|
 | `not_found` | no such file in this KB (also: malformed id, file of another KB) |
-| `not_upload` | `origin` is not `upload` (RSS, Confluence, repository, crawl, text, URL, academic) |
+| `not_upload` | `origin` is neither `upload` nor `text` (RSS, Confluence, repository, crawl, URL) |
 | `already_library` | already library-backed, or a concurrent adoption / an existing copy of the same library file in this KB won |
 | `quota_exceeded` | the target user would exceed their quota (nothing is written) |
 | `blob_missing` | the stored object is gone, or the row has no storage path |

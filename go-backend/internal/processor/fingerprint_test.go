@@ -60,7 +60,7 @@ func fpBase() fpConfigStore { return fpConfigStore{providerID: "prov-1", model: 
 
 func fingerprintOf(t *testing.T, cs fpConfigStore, cfg map[string]string, size, overlap int) string {
 	t.Helper()
-	fp, err := fpProcessor(cs, cfg, &mockStore{}).IndexFingerprint(context.Background(), "kb-1", size, overlap)
+	fp, err := fpProcessor(cs, cfg, &mockStore{}).IndexFingerprint(context.Background(), "kb-1", size, overlap, "|")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestIndexFingerprint_DriftGuard(t *testing.T) {
 		"late_chunking_enabled": "true", "hype_enabled": "true",
 		"raptor_enabled": "true", "kg_extraction_enabled": "true",
 	}
-	in, err := fpProcessor(fpBase(), allOn, &mockStore{}).IndexFingerprintInputs(context.Background(), "kb-1", 512, 100)
+	in, err := fpProcessor(fpBase(), allOn, &mockStore{}).IndexFingerprintInputs(context.Background(), "kb-1", 512, 100, "|")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,5 +293,25 @@ func TestProcessFile_FingerprintOnlyOnCompleted(t *testing.T) {
 				t.Errorf("fingerprint written = %v, want %v (statuses %v)", got, tc.want, st.statuses)
 			}
 		})
+	}
+}
+
+// Oracle: KI4JLU/Atlas#241 review — the same bytes added as LaTeX and as
+// plain text are indexed differently, so their fingerprints differ.
+func TestIndexFingerprint_FileFormat(t *testing.T) {
+	p := fpProcessor(fpBase(), map[string]string{}, &mockStore{})
+	tex, err := p.IndexFingerprint(context.Background(), "kb-1", 512, 100, FileFormat("application/x-tex", "notes.tex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt, err := p.IndexFingerprint(context.Background(), "kb-1", 512, 100, FileFormat("text/plain; charset=utf-8", "Notes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tex == txt {
+		t.Fatal("formats must not share a fingerprint")
+	}
+	if FileFormat("TEXT/PLAIN; charset=utf-8", "A.TXT") != ".txt|text/plain" {
+		t.Fatalf("FileFormat normalisation: %q", FileFormat("TEXT/PLAIN; charset=utf-8", "A.TXT"))
 	}
 }

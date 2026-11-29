@@ -855,6 +855,9 @@ func registerLibraryRoutes(rc *routeCtx) {
 	rc.mux.Handle("GET /api/library/files/{id}/usage", wrap(h.Usage))
 	rc.mux.Handle("GET /api/library/quota", wrap(h.Quota))
 	rc.mux.Handle("POST /api/library/files/move", wrap(h.MoveFiles))
+	// Replace = relink every topic from one library file to another (Atlas#242).
+	rc.filesHandler.SetLibraryReplace(store, rc.cascadeDeleter, rc.kbAccessStore)
+	rc.mux.Handle("POST /api/library/files/{id}/replace", wrap(rc.filesHandler.ReplaceLibraryFile))
 	rc.mux.Handle("GET /api/library/folders", wrap(h.ListFolders))
 	rc.mux.Handle("POST /api/library/folders", wrap(h.CreateFolder))
 	rc.mux.Handle("PATCH /api/library/folders/{id}", wrap(h.UpdateFolder))
@@ -870,6 +873,10 @@ type libraryAdapter struct {
 
 func (a libraryAdapter) Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error) {
 	return a.store.Get(ctx, ownerID, id)
+}
+
+func (a libraryAdapter) VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error) {
+	return a.store.VersionCandidates(ctx, ownerID, id)
 }
 
 func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {

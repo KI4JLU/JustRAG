@@ -277,6 +277,12 @@ func (h *Handler) AddTextSource(w http.ResponseWriter, r *http.Request) {
 		kbID = access.KB.ID
 	}
 
+	// With the library wired, the text is a library file of its author.
+	if h.library != nil {
+		h.textViaLibrary(w, r, user, kbID, req.Title, []byte(req.Content))
+		return
+	}
+
 	// 3. Build storage path.
 	username := user.Username
 	safeFilename := sanitizeTitle(req.Title)
