@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -40,14 +41,18 @@ type fileInfo struct {
 // FileFinished reports a file whose ingest task ended for good (see
 // worker.NotifyOnFinish):
 //
-//   - an upload (uploaded_by set): the uploader gets ingest_completed,
-//     coalesced per topic, or ingest_failed with the file and the reason;
-//   - a file a sync source added (RSS, Confluence, git, crawl) without an
-//     uploader: the topic's owners and admins get source_updated, coalesced
-//     per topic; a failed sync file reports nothing (the source's own status
-//     shows it);
-//   - any completed file: the topic's subscribers who can still open it get
-//     kb_updated, coalesced per topic — except the users already told above.
+//   - the uploader (uploaded_by set), while they can still open the topic:
+//     ingest_completed, coalesced per topic, or ingest_failed with the
+//     reason. File name and reason are left out when their current role may
+//     not see the topic's sources;
+//   - a file a sync source added (RSS, Confluence, git, crawl): the topic's
+//     owners and admins other than the uploader get source_updated,
+//     coalesced per topic; a failed sync file reports nothing (the source's
+//     own status shows it);
+//   - any completed file: the topic's explicit subscribers who can still
+//     open it get kb_updated, coalesced per topic — except users who just got
+//     one of the entries above. Auto-subscribed users are not included: on
+//     an auto-subscribe topic that is everyone, once per file.
 //
 // Status "partial" counts as completed (searchable); any status other than
 // completed, partial or error reports nothing.
@@ -69,43 +74,66 @@ func (p *Producers) FileFinished(ctx context.Context, fileID string) {
 	if !completed && !failed {
 		return
 	}
-	told := map[string]bool{}
-	switch {
-	case f.uploadedBy != "" && completed:
-		p.svc.Notify(ctx, Event{
-			Type: TypeIngestCompleted, KBID: f.kbID, FileID: fileID,
-			CoalesceKey: "ingest:" + f.kbID,
-			Data:        map[string]any{"kbTitle": f.kbTitle, "fileName": f.name},
-		}, f.uploadedBy)
-		told[f.uploadedBy] = true
-	case f.uploadedBy != "" && failed:
-		data := map[string]any{"kbTitle": f.kbTitle, "fileName": f.name}
-		if f.errMsg != "" {
-			data["reason"] = f.errMsg
-		}
-		p.svc.Notify(ctx, Event{Type: TypeIngestFailed, KBID: f.kbID, FileID: fileID, Data: data}, f.uploadedBy)
-		return
-	case f.sourceType != "" && completed:
-		admins, err := p.topicAdmins(ctx, f.kbID)
+	kb, err := p.kbs.GetKBByID(ctx, f.kbID)
+	if err != nil || kb == nil {
 		if err != nil {
-			log.Warn("notifications.topic_admins_failed", "kb_id", f.kbID, "error", err)
+			log.Warn("notifications.file_finished_kb_failed", "kb_id", f.kbID, "error", err)
 		}
-		data := map[string]any{"kbTitle": f.kbTitle, "sourceType": f.sourceType}
-		if f.sourceName != "" {
-			data["sourceName"] = f.sourceName
+		return
+	}
+	told := map[string]bool{}
+	if f.uploadedBy != "" {
+		role, err := p.roleOf(ctx, kb, f.uploadedBy)
+		if err != nil {
+			log.Warn("notifications.uploader_role_failed", "file_id", fileID, "error", err)
 		}
-		p.svc.Notify(ctx, Event{
-			Type: TypeSourceUpdated, KBID: f.kbID,
-			CoalesceKey: "source:" + f.kbID, Data: data,
-		}, admins...)
-		for _, id := range admins {
-			told[id] = true
+		if role != "" {
+			data := map[string]any{"kbTitle": f.kbTitle}
+			details := kbaccess.CapabilitiesFor(kb, role).SeeSources
+			if details {
+				data["fileName"] = f.name
+			}
+			ev := Event{Type: TypeIngestCompleted, KBID: f.kbID, CoalesceKey: "ingest:" + f.kbID, Data: data}
+			if failed {
+				if details && f.errMsg != "" {
+					data["reason"] = f.errMsg
+				}
+				ev = Event{Type: TypeIngestFailed, KBID: f.kbID, Data: data}
+			}
+			if details {
+				ev.FileID = fileID
+			}
+			for _, id := range p.svc.Notify(ctx, ev, f.uploadedBy) {
+				told[id] = true
+			}
 		}
 	}
 	if !completed {
 		return
 	}
-	subs, err := p.visibleSubscribers(ctx, f.kbID)
+	if f.sourceType != "" {
+		admins, err := p.filterVisible(ctx, kb, topicAdminsSQL, kbaccess.RoleAdmin)
+		if err != nil {
+			log.Warn("notifications.topic_admins_failed", "kb_id", f.kbID, "error", err)
+		}
+		others := admins[:0]
+		for _, id := range admins {
+			if id != f.uploadedBy {
+				others = append(others, id)
+			}
+		}
+		data := map[string]any{"kbTitle": f.kbTitle, "sourceType": f.sourceType}
+		if f.sourceName != "" {
+			data["sourceName"] = f.sourceName
+		}
+		for _, id := range p.svc.Notify(ctx, Event{
+			Type: TypeSourceUpdated, KBID: f.kbID,
+			CoalesceKey: "source:" + f.kbID, Data: data,
+		}, others...) {
+			told[id] = true
+		}
+	}
+	subs, err := p.filterVisible(ctx, kb, subscribersSQL, kbaccess.RoleView)
 	if err != nil {
 		log.Warn("notifications.subscribers_failed", "kb_id", f.kbID, "error", err)
 		return
@@ -127,11 +155,13 @@ func (p *Producers) loadFile(ctx context.Context, fileID string) (fileInfo, erro
 	var (
 		f                     fileInfo
 		rss, confluence, repo *string
+		feedURL               string
 	)
 	err := p.pool.QueryRow(ctx, `
 		SELECT f.kb_id::text, kb.name, f.name, f.status, COALESCE(f.error_message, ''),
 		       COALESCE(f.uploaded_by::text, ''), COALESCE(f.origin, ''),
-		       CASE WHEN f.rss_feed_id IS NOT NULL THEN COALESCE(NULLIF(rf.title, ''), rf.url, '') END,
+		       CASE WHEN f.rss_feed_id IS NOT NULL THEN COALESCE(NULLIF(rf.title, ''), '') END,
+		       COALESCE(rf.url, ''),
 		       CASE WHEN f.confluence_source_id IS NOT NULL THEN COALESCE(cs.root_page_title, '') END,
 		       CASE WHEN f.git_repo_source_id IS NOT NULL THEN COALESCE(gr.repo_url, '') END
 		FROM files f
@@ -140,17 +170,28 @@ func (p *Producers) loadFile(ctx context.Context, fileID string) (fileInfo, erro
 		LEFT JOIN confluence_sources cs ON cs.id = f.confluence_source_id
 		LEFT JOIN git_repo_sources gr ON gr.id = f.git_repo_source_id
 		WHERE f.id = $1::uuid`, fileID).Scan(&f.kbID, &f.kbTitle, &f.name, &f.status, &f.errMsg,
-		&f.uploadedBy, &f.origin, &rss, &confluence, &repo)
+		&f.uploadedBy, &f.origin, &rss, &feedURL, &confluence, &repo)
 	if err != nil {
 		return fileInfo{}, err
 	}
 	switch {
 	case rss != nil:
+		// An untitled feed shows its host only: the full URL of a private
+		// feed can carry an access token, and the name reaches e-mail.
 		f.sourceType, f.sourceName = "rss", *rss
+		if f.sourceName == "" {
+			if u, err := url.Parse(feedURL); err == nil {
+				f.sourceName = u.Hostname()
+			}
+		}
 	case confluence != nil:
 		f.sourceType, f.sourceName = "confluence", *confluence
 	case repo != nil:
-		f.sourceType, f.sourceName = "git", *repo
+		// The repository's host and path only, without credentials or query.
+		f.sourceType = "git"
+		if u, err := url.Parse(*repo); err == nil && u.Host != "" {
+			f.sourceName = u.Host + u.Path
+		}
 	case f.origin == "crawl":
 		f.sourceType = "crawl"
 	}
@@ -162,40 +203,46 @@ type candidate struct {
 	id, sysRole, memberRole string
 }
 
-// visibleSubscribers returns the topic's subscribers whose effective role
-// (kbaccess.EffectiveRole, the one ladder) still lets them open it. The
-// query only loads the ladder's inputs; the decision is made in Go.
-func (p *Producers) visibleSubscribers(ctx context.Context, kbID string) ([]string, error) {
-	return p.filterVisible(ctx, kbID, `
-		SELECT u.id::text, u.role, COALESCE(m.role, '')
-		FROM kb_subscriptions s
-		JOIN users u ON u.id = s.user_id
-		LEFT JOIN kb_members m ON m.kb_id = s.kb_id AND m.user_id = s.user_id
-		WHERE s.kb_id = $1::uuid AND s.state = 'subscribed'`, kbaccess.RoleView)
-}
+// subscribersSQL loads the explicit subscribers of topic $1 with the access
+// ladder's inputs (user id, system role, member role).
+const subscribersSQL = `
+	SELECT u.id::text, u.role, COALESCE(m.role, '')
+	FROM kb_subscriptions s
+	JOIN users u ON u.id = s.user_id
+	LEFT JOIN kb_members m ON m.kb_id = s.kb_id AND m.user_id = s.user_id
+	WHERE s.kb_id = $1::uuid AND s.state = 'subscribed'`
 
-// topicAdmins returns the topic's members with role admin or owner.
-func (p *Producers) topicAdmins(ctx context.Context, kbID string) ([]string, error) {
-	return p.filterVisible(ctx, kbID, `
-		SELECT u.id::text, u.role, m.role
-		FROM kb_members m
-		JOIN users u ON u.id = m.user_id
-		WHERE m.kb_id = $1::uuid AND m.role IN ('`+kbaccess.RoleAdmin+`', '`+kbaccess.RoleOwner+`')`,
-		kbaccess.RoleAdmin)
+// topicAdminsSQL loads the members of topic $1 with role admin or owner.
+const topicAdminsSQL = `
+	SELECT u.id::text, u.role, m.role
+	FROM kb_members m
+	JOIN users u ON u.id = m.user_id
+	WHERE m.kb_id = $1::uuid AND m.role IN ('` + kbaccess.RoleAdmin + `', '` + kbaccess.RoleOwner + `')`
+
+// roleOf returns userID's effective role on kb ("" for none), through
+// kbaccess.EffectiveRole.
+func (p *Producers) roleOf(ctx context.Context, kb *kbaccess.KnowledgeBase, userID string) (string, error) {
+	var sysRole, memberRole string
+	err := p.pool.QueryRow(ctx, `
+		SELECT u.role, COALESCE(m.role, '')
+		FROM users u
+		LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id
+		WHERE u.id = $2::uuid`, kb.ID, userID).Scan(&sysRole, &memberRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load uploader role: %w", err)
+	}
+	return kbaccess.EffectiveRole(kb, sysRole, memberRole), nil
 }
 
 // filterVisible runs a candidate query ($1 = kb id; columns: user id,
-// system role, member role) and keeps the users whose effective role is at
-// least minRole.
-func (p *Producers) filterVisible(ctx context.Context, kbID, query, minRole string) ([]string, error) {
-	kb, err := p.kbs.GetKBByID(ctx, kbID)
-	if err != nil {
-		return nil, fmt.Errorf("load topic: %w", err)
-	}
-	if kb == nil {
-		return nil, nil
-	}
-	rows, err := p.pool.Query(ctx, query, kbID)
+// system role, member role) and keeps the users whose effective role
+// (kbaccess.EffectiveRole, the one ladder) is at least minRole. The query
+// only loads the ladder's inputs; the decision is made in Go.
+func (p *Producers) filterVisible(ctx context.Context, kb *kbaccess.KnowledgeBase, query, minRole string) ([]string, error) {
+	rows, err := p.pool.Query(ctx, query, kb.ID)
 	if err != nil {
 		return nil, fmt.Errorf("load candidates: %w", err)
 	}
@@ -276,17 +323,25 @@ func (p *Producers) Announce(ctx context.Context, a Announcement) {
 	p.svc.Broadcast(ctx, "announcement:"+hex.EncodeToString(sum[:]), TypeAnnouncement, data)
 }
 
-// releaseVersion matches a released CalVer tag (vYY.M.N). Release
-// candidates, branch builds ("development", a commit hash) and "dev" are
-// not announced.
-var releaseVersion = regexp.MustCompile(`^v\d{2}\.\d{1,2}\.\d+$`)
+// releaseVersion matches a CalVer tag (vYY.M.N) with an optional release
+// candidate suffix. Production runs the image built for the last release
+// candidate, retagged on promotion, so the binary reports "v26.11.0-rc.2"
+// while serving v26.11.0: the entry and its key use the version without the
+// suffix, so staging (on the candidate) and production each announce it once
+// in their own database. Branch builds ("development", a commit hash) and
+// "dev" match nothing.
+var releaseVersion = regexp.MustCompile(`^(v\d{2}\.\d{1,2}\.\d+)(?:-rc\.\d+)?$`)
 
 // AnnounceRelease puts a "Neu in …" entry for version into everyone's feed,
-// once per version across all replicas and restarts. Not a released tag:
+// once per release across all replicas and restarts. Not a release build:
 // nothing.
 func (p *Producers) AnnounceRelease(ctx context.Context, version string) {
-	if p == nil || p.svc == nil || !releaseVersion.MatchString(version) {
+	if p == nil || p.svc == nil {
 		return
 	}
-	p.svc.Broadcast(ctx, "release:"+version, TypeRelease, map[string]any{"version": version})
+	m := releaseVersion.FindStringSubmatch(version)
+	if m == nil {
+		return
+	}
+	p.svc.Broadcast(ctx, "release:"+m[1], TypeRelease, map[string]any{"version": m[1]})
 }

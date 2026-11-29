@@ -274,8 +274,32 @@ func (h *Handler) UpdateSystemNotice(w http.ResponseWriter, r *http.Request) {
 			result[row.Key] = *row.Value
 		}
 	}
-	h.afterNoticeSave(r)
+	if touchesNoticeContent(kvs) {
+		h.afterNoticeSave(r)
+	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, result)
+}
+
+// noticeContentKeys are the keys whose change can make a different notice
+// (or switch it on). Placement, dismissibility and saved templates change
+// nothing a reader of the feed would see.
+var noticeContentKeys = map[string]bool{
+	"system_notice_enabled":    true,
+	"system_notice_title":      true,
+	"system_notice_text":       true,
+	"system_notice_tone":       true,
+	"system_notice_link_url":   true,
+	"system_notice_link_label": true,
+}
+
+// touchesNoticeContent reports whether a saved batch wrote a content key.
+func touchesNoticeContent(kvs []KeyValue) bool {
+	for _, kv := range kvs {
+		if noticeContentKeys[kv.Key] {
+			return true
+		}
+	}
+	return false
 }
 
 // afterNoticeSave hands the stored notice to the noticeSaved hook. A read

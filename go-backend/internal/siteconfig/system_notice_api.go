@@ -161,7 +161,7 @@ func (h *Handler) UpdateSystemNoticeAPI(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "Failed to read system notice")
 		return
 	}
-	if h.noticeSaved != nil {
+	if h.noticeSaved != nil && touchesNoticeContent(kvs) {
 		h.noticeSaved(ctx, state)
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, state)

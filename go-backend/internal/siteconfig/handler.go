@@ -97,8 +97,9 @@ func WithAppName(prefix, product string) Option {
 }
 
 // WithNoticeSaved sets a hook told the stored system notice after every
-// successful save through PUT /api/admin/system-notice or
-// PUT /api/v1/system-notice.
+// successful save that wrote one of its content keys (noticeContentKeys),
+// through PUT /api/admin/system-notice, PUT /api/v1/system-notice or the
+// superadmin's POST /api/site-config.
 func WithNoticeSaved(fn func(ctx context.Context, n SystemNoticeState)) Option {
 	return func(h *Handler) { h.noticeSaved = fn }
 }
@@ -248,6 +249,9 @@ func (h *Handler) UpdateSiteConfig(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Failed to update site config")
 		return
+	}
+	if touchesNoticeContent(kvs) {
+		h.afterNoticeSave(r)
 	}
 
 	result := make(map[string]string, len(rows))

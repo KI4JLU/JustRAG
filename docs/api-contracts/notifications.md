@@ -40,11 +40,15 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 | type | category | data | coalesced |
 |---|---|---|---|
 | `kb_updated` | topics | `kbTitle`, `count` (new or changed documents) | yes, one unread entry per topic |
-| `source_updated` | topics | `kbTitle`, `sourceName`, `sourceType` (`rss` \| `crawl` \| `confluence` \| `git`), `count` | yes, one unread entry per topic |
+| `source_updated` | topics | `kbTitle`, `sourceName?` (feed title or host, Confluence page, repository host/path), `sourceType` (`rss` \| `crawl` \| `confluence` \| `git`), `count` | yes, one unread entry per topic |
 | `kb_shared` | shares | `kbTitle`, `role` (`view` \| `edit` \| `admin`) | no |
 | `chat_shared` | shares | `chatTitle` | no (no producer yet: chat sharing ships later) |
-| `ingest_completed` | processing | `kbTitle`, `count`, `fileName` (only while `count` = 1) | yes, one unread entry per topic |
-| `ingest_failed` | processing | `kbTitle`, `fileName`, `reason` (server error text, may be absent) | no |
+| `ingest_completed` | processing | `kbTitle`, `count`, `fileName?` (only while `count` = 1) | yes, one unread entry per topic |
+| `ingest_failed` | processing | `kbTitle`, `fileName?`, `reason?` (server error text) | no |
+
+`fileName`, `reason` and `fileId` are left out when the uploader's current role may not see the
+topic's sources; render a generic text then ("Eine Datei …"). An uploader who lost access to the
+topic gets no entry at all.
 | `announcement` | announcements | `title?`, `text`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
 | `release` | announcements | `version` (e.g. `v26.12.1`) | no |
 

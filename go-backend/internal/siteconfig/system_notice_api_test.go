@@ -219,4 +219,12 @@ func TestNoticeSavedHook(t *testing.T) {
 	if rec.Code != http.StatusOK || len(seen) != 2 || seen[1].Text != "Neu" {
 		t.Fatalf("admin save: code %d, seen %+v", rec.Code, seen)
 	}
+
+	// Placement or templates only: no new notice, no hook.
+	rec = httptest.NewRecorder()
+	h.UpdateSystemNotice(rec, httptest.NewRequest(http.MethodPut, "/api/admin/system-notice",
+		strings.NewReader(`{"configs":{"system_notice_placement":"toast"}}`)))
+	if rec.Code != http.StatusOK || len(seen) != 2 {
+		t.Fatalf("placement-only save reached the hook: code %d, seen %d", rec.Code, len(seen))
+	}
 }

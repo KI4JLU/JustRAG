@@ -188,9 +188,78 @@ func TestKBSharedAndBroadcasts(t *testing.T) {
 	if got := entries(t, pool, invitee); got["announcement"] != 1 {
 		t.Fatalf("announcement: %v", got)
 	}
-	p.AnnounceRelease(ctx, "development") // not a release tag
-	p.AnnounceRelease(ctx, "v26.12.1-rc.1")
+	p.AnnounceRelease(ctx, "development") // branch builds are no release
+	p.AnnounceRelease(ctx, "3f2a9c1")
 	if got := entries(t, pool, invitee); got["release"] != 0 {
 		t.Fatalf("non-release announced: %v", got)
+	}
+}
+
+func TestFileFinishedReviewCases(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	p := newProducers(pool)
+	s := notifications.NewStore(pool)
+
+	owner := makeUser(t, pool, "")
+	admin := makeUser(t, pool, "")
+	crawler := makeUser(t, pool, "")
+	gone := makeUser(t, pool, "")
+	kb := makeKB(t, pool, owner, "private", false)
+	addMember(t, pool, kb, admin, "admin")
+	addMember(t, pool, kb, crawler, "admin")
+
+	// A crawl the admin "crawler" started: they get ingest_completed, the
+	// other responsible admins (owner, admin) get source_updated, nobody twice.
+	p.FileFinished(ctx, makeFile(t, pool, kb, crawler, "completed", "crawl"))
+	if got := entries(t, pool, crawler); got["ingest_completed"] != 1 || len(got) != 1 {
+		t.Fatalf("crawler: %v", got)
+	}
+	for _, u := range []string{owner, admin} {
+		if got := entries(t, pool, u); got["source_updated"] != 1 || len(got) != 1 {
+			t.Fatalf("admin %s: %v", u, got)
+		}
+	}
+
+	// An uploader who lost access before the ingest ended hears nothing.
+	p.FileFinished(ctx, makeFile(t, pool, kb, gone, "error", "upload"))
+	if got := entries(t, pool, gone); len(got) != 0 {
+		t.Fatalf("revoked uploader told: %v", got)
+	}
+
+	// ingest_completed off must not swallow kb_updated for a subscribed uploader.
+	pub := makeKB(t, pool, owner, "public", true)
+	up := makeUser(t, pool, "")
+	addMember(t, pool, pub, up, "edit")
+	subscribe(t, pool, pub, up)
+	if err := s.SetPreferences(ctx, up, []notifications.Preference{{Type: notifications.TypeIngestCompleted, Delivery: notifications.DeliveryOff}}); err != nil {
+		t.Fatal(err)
+	}
+	p.FileFinished(ctx, makeFile(t, pool, pub, up, "completed", "upload"))
+	if got := entries(t, pool, up); got["kb_updated"] != 1 || got["ingest_completed"] != 0 {
+		t.Fatalf("subscribed uploader with ingest off: %v", got)
+	}
+}
+
+func TestAnnounceReleaseUsesTheReleaseVersion(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	p := newProducers(pool)
+	u := makeUser(t, pool, "")
+	v := "v99.1.4242"
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM notifications WHERE type = 'release' AND data->>'version' = $1`, v) //nolint:errcheck
+		pool.Exec(ctx, `DELETE FROM notification_broadcasts WHERE key = $1`, "release:"+v)              //nolint:errcheck
+	})
+	p.AnnounceRelease(ctx, v+"-rc.1") // the promoted image reports its candidate
+	p.AnnounceRelease(ctx, v+"-rc.2")
+	p.AnnounceRelease(ctx, v)
+	var n int
+	var got string
+	if err := pool.QueryRow(ctx, `SELECT count(*), max(data->>'version') FROM notifications WHERE user_id = $1 AND type = 'release'`, u).Scan(&n, &got); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || got != v {
+		t.Fatalf("release entries = %d (%q), want one for %s", n, got, v)
 	}
 }
