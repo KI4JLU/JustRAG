@@ -136,7 +136,7 @@ A text source is a library file of its author (named after the title: `/` and `\
 
 ### POST /api/kb/{id}/fetch-url, POST /api/kb/{id}/add-sources (changed)
 
-Each fetched, crawled or searched page is a library file of the topic's owner (on a public topic, which has no owner, of the importer), quota-charged to that owner; the KB row is its copy (`origin` `url` / `crawl`, `uploadedBy` = importer, `userFileId`). Every import is a snapshot: changed content makes a new library file, unchanged content is a dedup hit — `fetch-url` answers `409 already_in_kb`, `add-sources` reports the page under `skipped: [{"title","reason":"already_in_kb"}]` and adds the others. `413 quota_exceeded` stops the request.
+Each fetched, crawled or searched page is a library file of the topic's owner (on a public topic, which has no owner, of the importer), quota-charged to that owner; the KB row is its copy (`origin` `url` / `crawl`, `uploadedBy` = importer, `userFileId`). Every import is a snapshot: changed content makes a new library file, unchanged content is a dedup hit — `fetch-url` answers `409 already_in_kb`, `add-sources` reports the page under `skipped: [{"title","reason":"already_in_kb"}]` and adds the others. `413 quota_exceeded` stops the request (usage numbers only when the caller is the owner; pages before it stay added — re-read the list). A library file created by a failed import is removed again.
 
 ### POST /api/kb/{id}/files (changed)
 

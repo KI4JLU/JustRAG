@@ -535,12 +535,13 @@ func (h *Handler) FetchURL(w http.ResponseWriter, r *http.Request) {
 	// owner (Atlas#241); fetching the same page again with the same content
 	// is a dedup hit (409 already_in_kb in this topic).
 	if h.library != nil {
+		owner := webSourceOwner(r.Context(), user)
 		rec, err := h.addLibrarySource(r.Context(), librarySource{
-			OwnerID: webSourceOwner(r.Context(), user), UploaderID: user.ID, KBID: kbID,
+			OwnerID: owner, UploaderID: user.ID, KBID: kbID,
 			LibName: filename, KBName: filename, Mime: fetched.MimeType, Origin: "url", Content: fetched.Body,
 		})
 		if err != nil {
-			writeLibrarySourceError(r.Context(), w, err, "Failed to store fetched content")
+			writeLibrarySourceError(r.Context(), w, err, "Failed to store fetched content", owner == user.ID)
 			return
 		}
 		httputil.WriteJSONCtx(r.Context(), w, http.StatusCreated, rec)
@@ -658,7 +659,7 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 	}
 
 	username := user.Username
-	var created []*FileRecord
+	created := []*FileRecord{}
 	skipped := []addSourcesSkipped{}
 
 	// 3. For each page: build markdown content, store, create record, enqueue job.
@@ -701,8 +702,9 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 		// owner (Atlas#241). A page this topic already holds (same content)
 		// is skipped; a full quota stops the batch.
 		if h.library != nil {
+			owner := webSourceOwner(r.Context(), user)
 			rec, err := h.addLibrarySource(r.Context(), librarySource{
-				OwnerID: webSourceOwner(r.Context(), user), UploaderID: user.ID, KBID: kbID,
+				OwnerID: owner, UploaderID: user.ID, KBID: kbID,
 				LibName: filename, KBName: filename, Mime: "text/markdown", Origin: "crawl", Content: content,
 			})
 			var dup *alreadyInKBError
@@ -711,7 +713,12 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if err != nil {
-				writeLibrarySourceError(r.Context(), w, err, fmt.Sprintf("Failed to store page %q", title))
+				// The pages before this one stay added (API.md: the client
+				// re-reads the list after a failed batch).
+				if len(created) > 0 {
+					logctx.From(r.Context()).Warn("add-sources: stopped after a partial batch", "added", len(created), "error", err)
+				}
+				writeLibrarySourceError(r.Context(), w, err, fmt.Sprintf("Failed to store page %q", title), owner == user.ID)
 				return
 			}
 			created = append(created, rec)

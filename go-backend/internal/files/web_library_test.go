@@ -75,3 +75,20 @@ func TestAddSources_ViaLibrary_PublicTopicFallsBackToImporter(t *testing.T) {
 		t.Fatalf("public topic: %d owners=%v", rr.Code, lib.ingestOwners)
 	}
 }
+
+// Oracle: the review — an editor hitting the topic owner's quota learns the
+// code, not the owner's usage numbers.
+func TestAddSources_ViaLibrary_QuotaIsGenericForEditors(t *testing.T) {
+	owner := "kb-owner-1"
+	kb := &kbaccess.KnowledgeBase{ID: "kb-1", UserID: &owner}
+	h := files.NewHandlerWithEnqueuer(&mockStore{kb: kb}, &mockStorage{}, noopChunks(), &optEnqueuer{})
+	h.SetLibrary(&fakeLibrary{ingestErr: &userfiles.QuotaError{UsedBytes: 900, QuotaBytes: 1000}})
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/add-sources",
+		strings.NewReader(`{"pages":[{"title":"A","url":"https://example.com/a","content":"one"}]}`))
+	req.SetPathValue("id", "kb-1")
+	rr := httptest.NewRecorder()
+	h.AddSources(rr, withKBAccess(withUser(req, ingestUser()), kb))
+	if rr.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rr.Body.String(), `"code":"quota_exceeded"`) || strings.Contains(rr.Body.String(), "usedBytes") {
+		t.Fatalf("editor quota: %d %s", rr.Code, rr.Body.String())
+	}
+}

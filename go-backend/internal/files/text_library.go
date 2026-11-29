@@ -10,6 +10,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/jobs"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/pgxutil"
@@ -50,12 +51,22 @@ func (h *Handler) addLibrarySource(ctx context.Context, s librarySource) (*FileR
 		Header:   &multipart.FileHeader{Filename: s.LibName, Size: int64(len(s.Content))},
 		MimeType: s.Mime,
 	}
-	uf, _, err := h.library.Ingest(ctx, s.OwnerID, up)
+	uf, created, err := h.library.Ingest(ctx, s.OwnerID, up)
 	if err != nil {
 		return nil, err
 	}
+	// A library file this call created goes again if the topic copy fails,
+	// so a failed import charges nobody's quota (only while unused).
+	cleanup := func() {
+		if created && h.userFileDeleter != nil {
+			if _, err := h.userFileDeleter.DeleteUserFileIfUnused(context.WithoutCancel(ctx), s.OwnerID, uf.ID); err != nil {
+				logctx.From(ctx).Warn("library source: remove unused new file", "userFileId", uf.ID, "error", err)
+			}
+		}
+	}
 	existing, err := h.store.GetKBCopy(ctx, s.KBID, uf.ID)
 	if err != nil {
+		cleanup()
 		return nil, fmt.Errorf("get KB copy: %w", err)
 	}
 	if existing != "" {
@@ -75,18 +86,26 @@ func (h *Handler) addLibrarySource(ctx context.Context, s librarySource) (*FileR
 		if pgxutil.IsUniqueViolation(err) {
 			return nil, &alreadyInKBError{}
 		}
+		cleanup()
 		return nil, fmt.Errorf("create file record: %w", err)
 	}
-	if err := h.enqueueFileProcessing(rec, s.KBID, uf.StoragePath, s.KBName, s.Mime, uf.ID); err != nil {
+	queue, timeout := jobs.QueueQuick, jobs.TimeoutFor(jobs.TypeFileProcessing)
+	if s.Origin == "url" {
+		queue, timeout = jobs.QueueHeavy, jobs.TimeoutFor(jobs.TypeURLProcessing)
+	}
+	if err := h.enqueueFileProcessingOn(queue, timeout, rec, s.KBID, uf.StoragePath, s.KBName, s.Mime, uf.ID); err != nil {
 		h.removeLibraryBackedRow(ctx, rec.ID)
+		cleanup()
 		return nil, fmt.Errorf("enqueue processing: %w", err)
 	}
 	return rec, nil
 }
 
 // writeLibrarySourceError answers an addLibrarySource failure: 409
-// already_in_kb, 413 quota_exceeded, else 500 with msg.
-func writeLibrarySourceError(ctx context.Context, w http.ResponseWriter, err error, msg string) {
+// already_in_kb, 413 quota_exceeded, else 500 with msg. The quota body names
+// the library owner's usage, so it goes only to the owner; an editor
+// importing into someone else's topic gets the bare code.
+func writeLibrarySourceError(ctx context.Context, w http.ResponseWriter, err error, msg string, callerIsOwner bool) {
 	var dup *alreadyInKBError
 	var qe *userfiles.QuotaError
 	switch {
@@ -96,8 +115,10 @@ func writeLibrarySourceError(ctx context.Context, w http.ResponseWriter, err err
 			body["fileId"] = dup.FileID
 		}
 		httputil.WriteJSONCtx(ctx, w, http.StatusConflict, body)
-	case errors.As(err, &qe):
+	case errors.As(err, &qe) && callerIsOwner:
 		userfiles.WriteQuotaExceeded(ctx, w, qe)
+	case errors.As(err, &qe):
+		httputil.WriteJSONCtx(ctx, w, http.StatusRequestEntityTooLarge, map[string]any{"error": "quota_exceeded", "code": "quota_exceeded"})
 	default:
 		logctx.From(ctx).Error("library source failed", "error", err)
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, msg)
@@ -126,7 +147,7 @@ func (h *Handler) textViaLibrary(w http.ResponseWriter, r *http.Request, user *a
 		Mime: "text/plain", Origin: "text", Content: content,
 	})
 	if err != nil {
-		writeLibrarySourceError(ctx, w, err, "Failed to store text content")
+		writeLibrarySourceError(ctx, w, err, "Failed to store text content", true)
 		return
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusCreated, rec)
