@@ -97,17 +97,25 @@ export function useLibraryFiles() {
     const [status, setStatus] = useState<LibraryStatus>('loading');
     const seq = useRef(0);
 
+    // The newest response that was applied, and whether any was: an older
+    // response still applies when nothing newer has (a newer refresh may fail).
+    const applied = useRef(0);
+    const loaded = useRef(false);
+
     /** Reads the list; `silent` keeps the current list on screen meanwhile and on failure. */
     const load = useCallback(async (silent: boolean) => {
         const mine = ++seq.current;
         try {
             const [next, dirs] = await Promise.all([fetchAllLibraryFiles(), fetchLibraryFolders()]);
-            if (mine !== seq.current) return;
+            if (mine < applied.current) return;
+            applied.current = mine;
+            loaded.current = true;
             setFiles(next);
             setFolders(dirs);
             setStatus('ready');
         } catch {
-            if (mine === seq.current && !silent) setStatus('failed');
+            // Without any list yet, a failed refresh shows the retry state too.
+            if (mine === seq.current && (!silent || !loaded.current)) setStatus('failed');
         }
     }, []);
 

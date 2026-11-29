@@ -7,6 +7,7 @@ import {
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { formatRelative } from '../../utils/dates';
+import { fillTemplate } from '../../utils/sourceDisplay';
 import { fileBadge } from './fileKinds';
 import { formatSize, type FileRow, type FolderRow, type TopicInfo } from './filesModel';
 import { TopicDots } from './TopicDots';
@@ -63,6 +64,7 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
     };
 
     return (
+        <div className="overflow-x-auto">
         <TreeGrid
             items={items}
             multiple
@@ -72,7 +74,8 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
             <TreeGridTable
                 aria-label={t('filesNav')}
                 aria-description={t('filesGridDescription')}
-                columns="minmax(0,1fr) 12rem 8.5rem 5.5rem 7.5rem"
+                // The name keeps at least 12rem; a narrow screen scrolls the table sideways.
+                columns="minmax(12rem,1fr) 12rem 8.5rem 5.5rem 7.5rem"
             >
                 <TreeGridHeaderRow>
                     <TreeGridHeaderCell className="ps-[96px]">{t('filesColName')}</TreeGridHeaderCell>
@@ -130,14 +133,14 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
                             <TreeGridCell align="end" className="gap-1 self-stretch rounded-none bg-primary/5 pe-1">
                                 <TreeGridCellButton
                                     variant="primary"
-                                    aria-label={t('filesOpenTopicAria').replace('{name}', row.topic.name)}
+                                    aria-label={fillTemplate(t('filesOpenTopicAria'), { name: row.topic.name })}
                                     onClick={() => onOpenTopic(row.topic.id)}
                                 >
                                     {t('filesOpenTopic')}
                                 </TreeGridCellButton>
                                 {row.topic.canRemove && (
                                     <TreeGridCellButton
-                                        aria-label={t('filesUnlinkAria').replace('{name}', row.topic.name)}
+                                        aria-label={fillTemplate(t('filesUnlinkAria'), { name: row.topic.name })}
                                         onClick={() => {
                                             const file = fileById.get(row.id.split(':')[0]);
                                             if (file) onUnlink(file, row.topic, row.kbFileId);
@@ -182,6 +185,7 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
             </TreeGridTable>
             <TreeGridStatus>{status}</TreeGridStatus>
         </TreeGrid>
+        </div>
     );
 }
 

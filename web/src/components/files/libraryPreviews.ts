@@ -10,8 +10,10 @@ import type { LibraryFile } from '../../hooks/useLibraryFiles';
  * the sources list's hover preview (hooks/sourcePreviews.ts) — a PDF's first
  * page, the image itself, the first lines of a text or Markdown file — but
  * read from the owner-only library route, built only once a tile scrolls
- * into view, two at a time, and kept per file for the session. A library
- * file is immutable (one set of bytes), so the id is the cache key.
+ * into view, two at a time, and kept per file — at most `CACHE_MAX`
+ * thumbnails, the oldest dropped (and its object URL revoked) first. An
+ * image is scaled down to the tile's size; the download itself is not kept.
+ * A library file is immutable (one set of bytes), so the id is the cache key.
  *
  * Word, slides and other documents have no library text route, so they keep
  * the large type badge.
@@ -25,6 +27,7 @@ const PREVIEW_W = 160;
 const PREVIEW_H = 192;
 const SNIPPET_CHARS = 1200;
 const CONCURRENCY = 2;
+const CACHE_MAX = 300;
 /** Larger files are not downloaded for a thumbnail. */
 const MAX_BYTES = 20 * 1024 * 1024;
 
@@ -36,7 +39,38 @@ export function thumbKindOf(file: Pick<LibraryFile, 'name' | 'mime' | 'size'>): 
     return kind === 'pdf' || kind === 'image' || kind === 'text' || kind === 'markdown' ? kind : null;
 }
 
+// Insertion order is age: the first key is the oldest.
 const resolved = new Map<string, LibraryThumb | null>();
+
+function remember(id: string, thumb: LibraryThumb | null) {
+    resolved.set(id, thumb);
+    while (resolved.size > CACHE_MAX) {
+        const [oldest, old] = resolved.entries().next().value as [string, LibraryThumb | null];
+        resolved.delete(oldest);
+        if (old?.url?.startsWith('blob:')) URL.revokeObjectURL(old.url);
+        notify(oldest);
+    }
+}
+
+/** An image scaled to cover the 2× tile box, as a small object URL; the original is not kept. */
+async function scaledImage(blob: Blob): Promise<string> {
+    if (typeof createImageBitmap !== 'function') return URL.createObjectURL(blob);
+    const bitmap = await createImageBitmap(blob);
+    const w = PREVIEW_W * 2;
+    const h = PREVIEW_H * 2;
+    const scale = Math.max(w / bitmap.width, h / bitmap.height, 0);
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) { bitmap.close(); return URL.createObjectURL(blob); }
+    const dw = bitmap.width * scale;
+    const dh = bitmap.height * scale;
+    ctx.drawImage(bitmap, (w - dw) / 2, 0, dw, dh);
+    bitmap.close();
+    const out = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/webp', 0.8));
+    return URL.createObjectURL(out ?? blob);
+}
 const queued = new Set<string>();
 const listeners = new Map<string, Set<() => void>>();
 const queue: (() => Promise<void>)[] = [];
@@ -70,7 +104,7 @@ async function build(file: LibraryFile, kind: Kind): Promise<LibraryThumb | null
             URL.revokeObjectURL(blobUrl);
         }
     }
-    return { url: URL.createObjectURL(blob) };
+    return { url: await scaledImage(blob) };
 }
 
 /** Queues the thumbnail of one file; idempotent. */
@@ -80,7 +114,7 @@ export function requestLibraryThumb(file: LibraryFile): void {
     queued.add(file.id);
     queue.push(async () => {
         const thumb = await build(file, kind).catch(() => null);
-        resolved.set(file.id, thumb);
+        remember(file.id, thumb);
         queued.delete(file.id);
         notify(file.id);
     });

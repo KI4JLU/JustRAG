@@ -91,5 +91,6 @@ export const filesTranslations = {
     filesNoFolderMatch: { de: 'Kein Ordner gefunden', en: 'No folder found' },
     filesTopLevel: { de: 'Oberste Ebene', en: 'Top level' },
     filesMoved: { de: '{n} nach „{folder}" verschoben', en: '{n} moved to "{folder}"' },
+    filesFolderEmpty: { de: 'Dieser Ordner ist leer.', en: 'This folder is empty.' },
     filesNoMatch: { de: 'Keine Dateien für diesen Filter.', en: 'No files match this filter.' },
 };

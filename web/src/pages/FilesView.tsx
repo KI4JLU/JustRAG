@@ -21,8 +21,10 @@ import {
     renameLibraryFolder, unlinkKbCopy, uploadLibraryFile, useLibraryFiles,
     type LibraryFile,
 } from '../hooks/useLibraryFiles';
-import { loadUserFileUrl } from '../hooks/userFileUrls';
+import { API_BASE_URL } from '../api';
+import axios from 'axios';
 import { userErrorMessage } from '../utils/userErrors';
+import { fillTemplate } from '../utils/sourceDisplay';
 import type { KnowledgeBase } from '../types';
 
 /* ---------------------------------------------------------------------------
@@ -45,6 +47,23 @@ const CONTENT_ID = 'files-content';
 const NO_TOPIC = 'no-topic';
 type Filter = FileKindFilter | typeof NO_TOPIC;
 
+/** The API's batch limits (from-library: 100 ids, move: 500). */
+const ADD_BATCH = 100;
+const MOVE_BATCH = 500;
+
+function chunks<T>(list: T[], size: number): T[][] {
+    const out: T[][] = [];
+    for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+    return out;
+}
+
+/** Moves in batches the API accepts; the count of moved files. */
+async function moveAll(ids: string[], folderId: string | null): Promise<number> {
+    let n = 0;
+    for (const part of chunks(ids, MOVE_BATCH)) n += await moveLibraryFiles(part, folderId);
+    return n;
+}
+
 export interface FilesViewProps {
     /** Every topic the caller knows (own, shared, subscribed): names, colours, rights. */
     kbs: KnowledgeBase[];
@@ -65,6 +84,8 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const [rasterFolder, setRasterFolder] = useState<string | undefined>(undefined);
     const [busy, setBusy] = useState(false);
     const uploadRef = useRef<HTMLInputElement>(null);
+    // Where focus goes when the selection bar disappears while it holds focus.
+    const focusBackRef = useRef<HTMLButtonElement>(null);
 
     const index = useMemo(() => topicIndex(kbs, user?.role, user?.id), [kbs, user?.role, user?.id]);
     const noTopicCount = files.filter(f => f.kbs.length === 0).length;
@@ -103,7 +124,10 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const currentFolder = raster && rasterTrail.length ? rasterTrail[rasterTrail.length - 1].id : undefined;
     const rows = raster ? rasterRows : tree;
     const byId = useMemo(() => new Map(files.map(f => [f.id, f])), [files]);
+    // The selection that counts: files that still exist (a reload may have
+    // removed some). Every count, confirm and request uses this set.
     const selectedFiles = selected.map(id => byId.get(id)).filter((f): f is LibraryFile => !!f);
+    const selectedIds = selectedFiles.map(f => f.id);
     const addTargets = useMemo(() => [...index.values()].filter(x => x.canAdd), [index]);
 
     const fail = (err: unknown) => { toast.error(userErrorMessage(err, t)); };
@@ -114,12 +138,14 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         let usage: string[];
         try {
             const lists = await Promise.all(targets.map(f => fetchLibraryUsage(f.id)));
-            usage = [...new Set(lists.flat().map(k => k.name))];
+            // One entry per topic (by id); two topics of the same name both show.
+            const byKb = new Map(lists.flat().map(k => [k.id, k.name]));
+            usage = [...byKb.values()];
         } catch (err) { fail(err); return; }
-        const what = targets.length === 1 ? `„${targets[0].name}"` : t('filesCount').replace('{n}', String(targets.length));
+        const what = targets.length === 1 ? `„${targets[0].name}"` : fillTemplate(t('filesCount'), { n: targets.length });
         const message = usage.length
-            ? t('filesDeleteConfirmUsed').replace('{what}', what).replace('{topics}', usage.join(', '))
-            : t('filesDeleteConfirm').replace('{what}', what);
+            ? fillTemplate(t('filesDeleteConfirmUsed'), { what, topics: usage.join(', ') })
+            : fillTemplate(t('filesDeleteConfirm'), { what });
         if (!await showConfirm(message, t('filesDeleteTitle'), { tone: 'destructive', confirmLabel: t('delete') })) return;
         setBusy(true);
         const results = await Promise.allSettled(targets.map(f => deleteLibraryFile(f.id)));
@@ -132,14 +158,14 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
 
     const unlink = async (file: LibraryFile, topic: TopicInfo, kbFileId: string) => {
         const ok = await showConfirm(
-            t('filesUnlinkConfirm').replace('{file}', file.name).replace('{topic}', topic.name),
+            fillTemplate(t('filesUnlinkConfirm'), { file: file.name, topic: topic.name }),
             t('filesUnlinkTitle'),
             { tone: 'destructive', confirmLabel: t('filesUnlink') },
         );
         if (!ok) return;
         try {
             await unlinkKbCopy(kbFileId);
-            toast.success(t('filesUnlinked').replace('{topic}', topic.name));
+            toast.success(fillTemplate(t('filesUnlinked'), { topic: topic.name }));
         } catch (err) { fail(err); }
         void reload({ silent: true });
     };
@@ -148,11 +174,15 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         setPicking(false);
         setBusy(true);
         try {
-            const res = await addLibraryFilesToKb(topic.id, selected);
-            const already = res.skipped.filter(s => s.reason === 'already_in_kb').length;
-            const full = res.skipped.some(s => s.reason === 'kb_full');
-            if (res.added.length) toast.success(t('filesAddedToTopic').replace('{n}', String(res.added.length)).replace('{topic}', topic.name));
-            if (already) toast.info(t('filesAlreadyInTopic').replace('{n}', String(already)));
+            let added = 0, already = 0, full = false;
+            for (const part of chunks(selectedIds, ADD_BATCH)) {
+                const res = await addLibraryFilesToKb(topic.id, part);
+                added += res.added.length;
+                already += res.skipped.filter(s => s.reason === 'already_in_kb').length;
+                full ||= res.skipped.some(s => s.reason === 'kb_full');
+            }
+            if (added) toast.success(fillTemplate(t('filesAddedToTopic'), { n: added, topic: topic.name }));
+            if (already) toast.info(fillTemplate(t('filesAlreadyInTopic'), { n: already }));
             if (full) toast.error(t('filesTopicFull'));
             setSelected([]);
         } catch (err) { fail(err); }
@@ -162,12 +192,13 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
 
     const download = async (file: LibraryFile) => {
         try {
-            const url = await loadUserFileUrl(file.id);
-            if (!url) throw new Error('download failed');
+            const res = await axios.get(`${API_BASE_URL}/api/library/files/${file.id}/download`, { responseType: 'blob' });
+            const url = URL.createObjectURL(res.data as Blob);
             const a = document.createElement('a');
             a.href = url;
             a.download = file.name;
             a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 0);
         } catch (err) { fail(err); }
     };
 
@@ -181,7 +212,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         // Into the folder open in the Raster. A deduplicated upload is an
         // existing file and moves there too.
         if (currentFolder && added.length) {
-            try { await moveLibraryFiles(added, currentFolder); } catch (err) { fail(err); }
+            try { await moveAll(added, currentFolder); } catch (err) { fail(err); }
         }
         setBusy(false);
         void reload({ silent: true });
@@ -203,7 +234,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
 
     const removeFolder = async (row: FolderRow) => {
         const ok = await showConfirm(
-            t('filesDeleteFolderConfirm').replace('{name}', row.folder.name),
+            fillTemplate(t('filesDeleteFolderConfirm'), { name: row.folder.name }),
             t('filesDeleteFolder'),
             { tone: 'destructive', confirmLabel: t('delete') },
         );
@@ -217,8 +248,8 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         setMoving(false);
         setBusy(true);
         try {
-            const n = await moveLibraryFiles(selected, folderId);
-            toast.success(t('filesMoved').replace('{n}', String(n)).replace('{folder}', label));
+            const n = await moveAll(selectedIds, folderId);
+            toast.success(fillTemplate(t('filesMoved'), { n, folder: label }));
             setSelected([]);
         } catch (err) { fail(err); }
         setBusy(false);
@@ -251,7 +282,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                                     <FolderPlus aria-hidden="true" className="size-4" />
                                     {t('filesNewFolder')}
                                 </Button>
-                                <Button type="button" onClick={() => uploadRef.current?.click()} disabled={busy}>
+                                <Button ref={focusBackRef} type="button" onClick={() => uploadRef.current?.click()} disabled={busy}>
                                     <Upload aria-hidden="true" className="size-4" />
                                     {t('upload')}
                                 </Button>
@@ -273,7 +304,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             className="ml-auto shrink-0"
                             aria-label={t('viewMode')}
                             value={raster ? 'grid' : 'list'}
-                            onValueChange={(v) => setRaster(v === 'grid')}
+                            onValueChange={(v) => { setRaster(v === 'grid'); setSelected([]); }}
                             options={[
                                 { value: 'list', label: t('viewModeList'), icon: <List className="h-4 w-4" aria-hidden="true" />, showLabel: true },
                                 { value: 'grid', label: t('filesViewGrid'), icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" />, showLabel: true },
@@ -295,7 +326,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             <p className="font-medium text-on-surface">{t('filesEmptyTitle')}</p>
                             <p>{t('filesEmptyBody')}</p>
                         </div>
-                    ) : rows.length === 0 ? (
+                    ) : rows.length === 0 && !(raster && rasterTrail.length) ? (
                         <p className="text-on-surface-variant">{t('filesNoMatch')}</p>
                     ) : raster ? (
                         <>
@@ -303,7 +334,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                                 <Breadcrumb aria-label={t('filesFolderPath')}>
                                     <BreadcrumbList>
                                         <BreadcrumbItem>
-                                            <BreadcrumbLink href="/files" onClick={(e) => { e.preventDefault(); setRasterFolder(undefined); }}>
+                                            <BreadcrumbLink href="/files" onClick={(e) => { e.preventDefault(); setRasterFolder(undefined); setSelected([]); }}>
                                                 {t('filesNav')}
                                             </BreadcrumbLink>
                                         </BreadcrumbItem>
@@ -313,7 +344,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                                                 {i === rasterTrail.length - 1 ? (
                                                     <BreadcrumbPage>{f.name}</BreadcrumbPage>
                                                 ) : (
-                                                    <BreadcrumbLink href="/files" onClick={(e) => { e.preventDefault(); setRasterFolder(f.id); }}>
+                                                    <BreadcrumbLink href="/files" onClick={(e) => { e.preventDefault(); setRasterFolder(f.id); setSelected([]); }}>
                                                         {f.name}
                                                     </BreadcrumbLink>
                                                 )}
@@ -322,12 +353,13 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                                     </BreadcrumbList>
                                 </Breadcrumb>
                             )}
-                            <FilesRaster rows={rows} selected={selected} onSelectedChange={setSelected} onOpenFolder={setRasterFolder} />
+                            {rows.length === 0 && <p className="text-on-surface-variant">{t('filesFolderEmpty')}</p>}
+                            <FilesRaster rows={rows} selected={selectedIds} onSelectedChange={setSelected} onOpenFolder={(id) => { setRasterFolder(id); setSelected([]); }} />
                         </>
                     ) : (
                         <FilesTreeGrid
                             rows={rows}
-                            selected={selected}
+                            selected={selectedIds}
                             onSelectedChange={setSelected}
                             onOpenTopic={onOpenKbById}
                             onUnlink={(f, topic, kbFileId) => { void unlink(f, topic, kbFileId); }}
@@ -340,10 +372,12 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
 
                     <SelectionActionBar
                         count={selectedFiles.length}
-                        countLabel={t('filesSelectedCount').replace('{n}', String(selectedFiles.length))}
+                        countLabel={fillTemplate(t('filesSelectedCount'), { n: selectedFiles.length })}
                         aria-label={t('filesSelectionActions')}
                         onClear={() => setSelected([])}
                         clearLabel={t('filesClearSelection')}
+                        emptyLabel={t('filesSelectionNone')}
+                        returnFocusRef={focusBackRef}
                     >
                         {addTargets.length > 0 && (
                             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setPicking(true)}>
@@ -368,7 +402,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                     <DialogHeader>
                         <DialogTitle>{t('filesAddToTopic')}</DialogTitle>
                         <DialogDescription>
-                            {t('filesPickTopicFor').replace('{n}', String(selectedFiles.length))}
+                            {fillTemplate(t('filesPickTopicFor'), { n: selectedFiles.length })}
                         </DialogDescription>
                     </DialogHeader>
                     <Command className="border border-outline-variant">
@@ -389,7 +423,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>{t('filesMove')}</DialogTitle>
-                        <DialogDescription>{t('filesMoveTo').replace('{n}', String(selectedFiles.length))}</DialogDescription>
+                        <DialogDescription>{fillTemplate(t('filesMoveTo'), { n: selectedFiles.length })}</DialogDescription>
                     </DialogHeader>
                     <Command className="border border-outline-variant">
                         <CommandInput placeholder={t('filesPickFolder')} />
