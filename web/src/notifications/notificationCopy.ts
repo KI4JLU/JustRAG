@@ -62,9 +62,13 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
       };
     case 'source_updated': {
       const source = t(SOURCE_KEYS[str(d.sourceType) ?? ''] ?? 'notifSourceOther');
-      const name = str(d.sourceName) ?? '';
+      // `sourceName` is optional: without it the source kind alone names it.
+      const name = str(d.sourceName);
+      const titleKey = name
+        ? (count === 1 ? 'notifSourceUpdatedTitleOne' : 'notifSourceUpdatedTitleMany')
+        : (count === 1 ? 'notifSourceUpdatedTitleOneNoName' : 'notifSourceUpdatedTitleManyNoName');
       return {
-        title: fill(t(count === 1 ? 'notifSourceUpdatedTitleOne' : 'notifSourceUpdatedTitleMany'), { source, name, n: count }),
+        title: fill(t(titleKey), { source, name: name ?? '', n: count }),
         body: kb ? fill(t('notifSourceUpdatedBody'), { kb }) : undefined,
         chip: kb,
         action: openTopic,
@@ -95,7 +99,12 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
       const file = str(d.fileName);
       const one = count === 1;
       return {
-        title: one && file ? fill(t('notifIngestDoneTitleFile'), { file }) : fill(t('notifIngestDoneTitleMany'), { n: count }),
+        // `fileName` is left out while count > 1, and when the uploader may not see the sources.
+        title: one && file
+          ? fill(t('notifIngestDoneTitleFile'), { file })
+          : kb
+            ? fill(t(one ? 'notifIngestDoneTitleKbOne' : 'notifIngestDoneTitleKbMany'), { kb, n: count })
+            : fill(t('notifIngestDoneTitleMany'), { n: count }),
         body: t(one ? 'notifIngestDoneBodyOne' : 'notifIngestDoneBodyMany'),
         chip: kb,
         action: openTopic,
@@ -105,7 +114,10 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
       const file = str(d.fileName);
       const reason = str(d.reason);
       return {
-        title: fill(t('notifIngestFailedTitle'), { file: file ?? t('notifUnknownFile') }),
+        // Without `fileName` (the uploader may not see the sources) a generic title.
+        title: file
+          ? fill(t('notifIngestFailedTitle'), { file })
+          : kb ? fill(t('notifIngestFailedTitleKb'), { kb }) : t('notifIngestFailedTitleNoFile'),
         body: reason ? `${fill(t('notifIngestFailedReason'), { reason })} ${t('notifIngestFailedBody')}` : t('notifIngestFailedBody'),
         chip: kb,
         action: n.kbId && n.fileId

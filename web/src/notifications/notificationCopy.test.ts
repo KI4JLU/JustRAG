@@ -56,8 +56,8 @@ describe('notificationCopy', () => {
   it('ingest_completed names the file only while count is 1', () => {
     expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { count: 1, fileName: 'a.pdf' } }), t).title)
       .toBe('„a.pdf" verarbeitet');
-    expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { count: 12 } }), t).title)
-      .toBe('12 Dokumente verarbeitet');
+    expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { kbTitle: 'S', count: 12 } }), t).title)
+      .toBe('„S": 12 Dateien verarbeitet');
   });
 
   it('ingest_failed: reason when given, „Datei ersetzen" with topic and file', () => {
@@ -68,6 +68,19 @@ describe('notificationCopy', () => {
     expect(c.body).toBe(`Grund: encrypted ${DE.notifIngestFailedBody}`);
     expect(c.action).toEqual({ label: 'Datei ersetzen', target: { kind: 'replace-file', kbId: 'kb1', fileId: 'f1', fileName: 'TV-H.pdf' } });
     expect(notificationCopy(n({ type: 'ingest_failed', category: 'processing', data: {} }), t).body).toBe(DE.notifIngestFailedBody);
+  });
+
+  it('renders generic text when file name, reason, file id or source name are left out', () => {
+    const failed = notificationCopy(n({ type: 'ingest_failed', category: 'processing', kbId: 'kb1', data: { kbTitle: 'Secanda' } }), t);
+    expect(failed.title).toBe('Eine Datei in „Secanda" konnte nicht verarbeitet werden');
+    expect(failed.body).toBe(DE.notifIngestFailedBody);
+    expect(failed.action).toEqual({ label: 'Thema öffnen', target: { kind: 'open-topic', kbId: 'kb1' } });
+    expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { kbTitle: 'Secanda', count: 3 } }), t).title)
+      .toBe('„Secanda": 3 Dateien verarbeitet');
+    expect(notificationCopy(n({ type: 'ingest_completed', category: 'processing', data: { kbTitle: 'Secanda', count: 1 } }), t).title)
+      .toBe('„Secanda": 1 Datei verarbeitet');
+    expect(notificationCopy(n({ type: 'source_updated', data: { kbTitle: 'HRZ', sourceType: 'git', count: 2 } }), t).title)
+      .toBe('Git-Repository: 2 neue Einträge');
   });
 
   it('announcement: title or text, a safe link only', () => {
