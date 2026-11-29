@@ -12,6 +12,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/userfiles"
 )
 
 const textPreviewFileID = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"
@@ -234,5 +235,60 @@ func TestText_RefusesAnArchiveThatExpandsPastTheLimit(t *testing.T) {
 	}
 	if got := errorCode(t, rr); got != "file_too_large" {
 		t.Errorf("code = %q, want file_too_large", got)
+	}
+}
+
+// libraryTextRequest runs GET /api/library/files/{id}/text as user-1 against
+// a library that knows lib (owner implicitly user-1).
+func libraryTextRequest(t *testing.T, id string, lib *fakeLibrary, blob []byte) (*httptest.ResponseRecorder, *fakeLibrary) {
+	t.Helper()
+	stor := &mockStorage{stream: io.NopCloser(bytes.NewReader(blob))}
+	h := files.NewHandler(&mockStore{}, stor, noopChunks())
+	h.SetLibrary(lib)
+	req := newRequest(http.MethodGet, "/api/library/files/"+id+"/text")
+	req.SetPathValue("id", id)
+	req = withUser(req, ownerUser())
+	rr := httptest.NewRecorder()
+	h.LibraryText(rr, req)
+	return rr, lib
+}
+
+// The oracle is the stored document's paragraphs, read through the owner's
+// library row instead of a KB copy, and the lookup runs as the caller.
+func TestLibraryText_ExtractsTheOwnersFile(t *testing.T) {
+	uf := &userfiles.UserFile{ID: textPreviewFileID, Name: "Bericht.docx",
+		Mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", StoragePath: libPath + "/x"}
+	rr, lib := libraryTextRequest(t, textPreviewFileID,
+		&fakeLibrary{known: map[string]*userfiles.UserFile{textPreviewFileID: uf}}, docxBytes(t, "Hallo Bibliothek"))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "Hallo Bibliothek") {
+		t.Errorf("body = %s, want the document text", rr.Body.String())
+	}
+	if len(lib.getUsers) != 1 || lib.getUsers[0] != ownerUser().ID {
+		t.Errorf("library lookups as %v, want once as the caller", lib.getUsers)
+	}
+}
+
+func TestLibraryText_Refusals(t *testing.T) {
+	pdf := &userfiles.UserFile{ID: textPreviewFileID, Name: "a.pdf", Mime: "application/pdf", StoragePath: libPath + "/a"}
+	cases := []struct {
+		name string
+		id   string
+		lib  *fakeLibrary
+		want int
+	}{
+		{"malformed id", "not-a-uuid", &fakeLibrary{}, http.StatusBadRequest},
+		{"foreign or missing file", textPreviewFileID, &fakeLibrary{}, http.StatusNotFound},
+		{"no text preview for the type", textPreviewFileID, &fakeLibrary{known: map[string]*userfiles.UserFile{textPreviewFileID: pdf}}, http.StatusUnsupportedMediaType},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr, _ := libraryTextRequest(t, tc.id, tc.lib, nil)
+			if rr.Code != tc.want {
+				t.Errorf("status = %d, want %d; body %s", rr.Code, tc.want, rr.Body.String())
+			}
+		})
 	}
 }

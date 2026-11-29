@@ -852,6 +852,7 @@ func registerLibraryRoutes(rc *routeCtx) {
 	rc.mux.Handle("PATCH /api/library/files/{id}", wrap(h.Rename))
 	rc.mux.Handle("DELETE /api/library/files/{id}", wrap(h.Delete))
 	rc.mux.Handle("GET /api/library/files/{id}/download", wrap(h.Download))
+	rc.mux.Handle("GET /api/library/files/{id}/text", wrap(rc.filesHandler.LibraryText))
 	rc.mux.Handle("GET /api/library/files/{id}/usage", wrap(h.Usage))
 	rc.mux.Handle("GET /api/library/quota", wrap(h.Quota))
 	rc.mux.Handle("POST /api/library/files/move", wrap(h.MoveFiles))

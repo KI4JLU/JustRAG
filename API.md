@@ -905,6 +905,7 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | PATCH | `/library/files/{id}` | authenticated (owner) |
 | DELETE | `/library/files/{id}` | authenticated (owner) |
 | GET | `/library/files/{id}/download` | authenticated (owner) |
+| GET | `/library/files/{id}/text` | authenticated (owner) |
 | GET | `/library/files/{id}/usage` | authenticated (owner) |
 | GET | `/library/quota` | authenticated |
 | POST | `/library/files/move` | authenticated (owner) |
