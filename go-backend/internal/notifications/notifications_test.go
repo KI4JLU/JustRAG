@@ -201,6 +201,47 @@ func TestSubscriptionOverflowMarksDirty(t *testing.T) {
 	}
 }
 
+// Oracle: one bare address with a dotted domain; display names, lists,
+// spaces, header characters and overlong input are refused.
+func TestParseEmail(t *testing.T) {
+	cases := map[string]bool{
+		"jane@example.org":               true,
+		"  jane.doe+rag@uni-giessen.de ": true,
+		"":                               false,
+		"jane":                           false,
+		"jane@localhost":                 false,
+		"Jane <jane@example.org>":        false,
+		"a@example.org, b@example.org":   false,
+		"jane@example.org\r\nBcc: x@y.z": false,
+		"ja ne@example.org":              false,
+		strings.Repeat("a", 250) + "@example.org": false,
+	}
+	for in, want := range cases {
+		if _, ok := parseEmail(in); ok != want {
+			t.Errorf("parseEmail(%q) = %v, want %v", in, ok, want)
+		}
+	}
+}
+
+// Oracle: with e-mail configured, a malformed body or address is refused
+// before the store is touched (nil store here).
+func TestSendVerificationRejectsBadAddress(t *testing.T) {
+	h := NewHandler(nil, nil, nil, EmailOptions{Mailer: nopMailer{}, PublicURL: "http://app", AppName: "RAG"})
+	for body, want := range map[string]int{`{"email":"nope"}`: 400, `{"email":""}`: 400, `{`: 400, `{"email":"Jane <j@example.org>"}`: 400} {
+		req := httptest.NewRequest("POST", "/api/notifications/email-verification", strings.NewReader(body))
+		req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: "6f1c2a1e-4b7d-4f7e-9a5e-0d1f2a3b4c5d"}))
+		rec := httptest.NewRecorder()
+		h.SendVerification(rec, req)
+		if rec.Code != want {
+			t.Errorf("%s: status %d, want %d", body, rec.Code, want)
+		}
+	}
+}
+
+type nopMailer struct{}
+
+func (nopMailer) Send(context.Context, string, string, string) error { return nil }
+
 // Oracle: the contract's 400/404 cases are refused before any store access
 // (the handler has no store here, so reaching it would panic).
 func TestHandlerRejectsBadInput(t *testing.T) {

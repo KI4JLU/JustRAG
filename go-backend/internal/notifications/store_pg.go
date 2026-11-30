@@ -573,9 +573,9 @@ type EmailJob struct {
 	Delivery Delivery
 }
 
-// LoadEmailJob returns the entry with its recipient's confirmed address and
-// current delivery for the type. The address is "" when the user has none or
-// has not confirmed the current one (double opt-in, see EmailState).
+// LoadEmailJob returns the entry with its recipient's confirmed notification
+// address and current delivery for the type. The address is "" until the
+// user confirmed one (double opt-in, see EmailState).
 func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error) {
 	var (
 		j        EmailJob
@@ -584,8 +584,7 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 	)
 	row := s.pool.QueryRow(ctx, `
 		SELECT `+selectCols+`,
-		       CASE WHEN v.verified_at IS NOT NULL AND v.email = btrim(u.email)
-		            THEN btrim(u.email) ELSE '' END,
+		       CASE WHEN v.verified_at IS NOT NULL THEN v.email ELSE '' END,
 		       COALESCE(p.delivery, $2)
 		FROM notifications n
 		JOIN users u ON u.id = n.user_id
@@ -621,10 +620,12 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 	return j, nil
 }
 
-// EmailState is a user's notification address: Email is users.email
-// (trimmed, "" when none) and Verified whether that exact address — compared
-// as written, since the local part of an address may be case-sensitive —
-// was confirmed through the link sent to it.
+// EmailState is a user's notification address: the address the last
+// confirmation link went to (notification_email_verifications.email), else
+// the account's users.email (trimmed, "" when none). Verified: that link was
+// opened. Once a link went out, the notification address no longer follows
+// the account address; a new link to another address replaces it and its
+// confirmation.
 type EmailState struct {
 	Email    string
 	Verified bool
@@ -634,8 +635,8 @@ type EmailState struct {
 func (s *PGStore) EmailState(ctx context.Context, userID string) (EmailState, error) {
 	var st EmailState
 	err := s.pool.QueryRow(ctx, `
-		SELECT COALESCE(btrim(u.email), ''),
-		       COALESCE(v.verified_at IS NOT NULL AND v.email = btrim(u.email), false)
+		SELECT COALESCE(v.email, btrim(u.email), ''),
+		       COALESCE(v.verified_at IS NOT NULL, false)
 		FROM users u
 		LEFT JOIN notification_email_verifications v ON v.user_id = u.id
 		WHERE u.id = $1::uuid`, userID).Scan(&st.Email, &st.Verified)
@@ -680,18 +681,16 @@ func (s *PGStore) StartVerification(ctx context.Context, userID, email, tokenHas
 	return nil
 }
 
-// ConfirmVerification confirms userID's address when tokenHash matches the
-// latest token, the link is younger than its TTL and the address it was
-// sent to is still the user's address. It reports whether it confirmed.
+// ConfirmVerification confirms the address the latest link went to when
+// tokenHash matches that link's token and the link is younger than its TTL.
+// It reports whether it confirmed.
 func (s *PGStore) ConfirmVerification(ctx context.Context, userID, tokenHash string) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE notification_email_verifications v
+		UPDATE notification_email_verifications
 		SET verified_at = now(), token_hash = NULL
-		FROM users u
-		WHERE v.user_id = $1::uuid AND u.id = v.user_id
-		  AND v.token_hash = $2
-		  AND v.sent_at > now() - $3::interval
-		  AND v.email = btrim(u.email)`,
+		WHERE user_id = $1::uuid
+		  AND token_hash = $2
+		  AND sent_at > now() - $3::interval`,
 		userID, tokenHash, fmt.Sprintf("%d seconds", int(verificationTTL.Seconds())))
 	if err != nil {
 		return false, fmt.Errorf("notifications confirm verification: %w", err)

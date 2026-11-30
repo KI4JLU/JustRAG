@@ -328,13 +328,13 @@ func TestEmailVerificationDoubleOptIn(t *testing.T) {
 	a := makeUser(t, pool, "a@example.org")
 	st, err := s.EmailState(ctx, a)
 	if err != nil || st.Email != "a@example.org" || st.Verified {
-		t.Fatalf("initial state: %+v %v", st, err)
+		t.Fatalf("initial state (account address, unconfirmed): %+v %v", st, err)
 	}
 	if err := s.StartVerification(ctx, a, st.Email, "hash1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StartVerification(ctx, a, st.Email, "hash2"); err != notifications.ErrTooSoon {
-		t.Fatalf("resend within cooldown: %v", err)
+	if err := s.StartVerification(ctx, a, "b@example.org", "hash2"); err != notifications.ErrTooSoon {
+		t.Fatalf("resend within cooldown, even to another address: %v", err)
 	}
 	if ok, err := s.ConfirmVerification(ctx, a, "wrong"); err != nil || ok {
 		t.Fatalf("wrong token confirmed: %v %v", ok, err)
@@ -348,7 +348,6 @@ func TestEmailVerificationDoubleOptIn(t *testing.T) {
 	if st, _ := s.EmailState(ctx, a); !st.Verified {
 		t.Fatal("not verified after confirm")
 	}
-	// The e-mail job only sees a confirmed address.
 	created, err := s.Create(ctx, notifications.Event{Type: notifications.TypeKBShared}, []string{a})
 	if err != nil || len(created) != 1 {
 		t.Fatal(err)
@@ -356,21 +355,37 @@ func TestEmailVerificationDoubleOptIn(t *testing.T) {
 	if j, _ := s.LoadEmailJob(ctx, created[0].ID); j.Email != "a@example.org" {
 		t.Fatalf("job address = %q", j.Email)
 	}
-	// Changing the address voids the confirmation.
-	if _, err := pool.Exec(ctx, `UPDATE users SET email = 'typo@example.org' WHERE id = $1`, a); err != nil {
+	// The confirmed notification address stays when the account's changes.
+	if _, err := pool.Exec(ctx, `UPDATE users SET email = 'new@example.org' WHERE id = $1`, a); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := s.EmailState(ctx, a); st.Verified {
-		t.Fatal("still verified after the address changed")
+	if st, _ := s.EmailState(ctx, a); st.Email != "a@example.org" || !st.Verified {
+		t.Fatalf("after account change: %+v", st)
+	}
+	// A link to another address replaces it: unconfirmed, no mail, and the
+	// earlier token is gone.
+	if _, err := pool.Exec(ctx, `UPDATE notification_email_verifications SET sent_at = now() - interval '2 minutes' WHERE user_id = $1`, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartVerification(ctx, a, "c@example.org", "hash3"); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := s.EmailState(ctx, a); st.Email != "c@example.org" || st.Verified {
+		t.Fatalf("after a new link: %+v", st)
 	}
 	if j, _ := s.LoadEmailJob(ctx, created[0].ID); j.Email != "" {
-		t.Fatalf("job address after change = %q, want none", j.Email)
+		t.Fatalf("job address while unconfirmed = %q, want none", j.Email)
 	}
-	// A token sent to the old address cannot confirm the new one.
-	if _, err := pool.Exec(ctx, `UPDATE notification_email_verifications SET token_hash = 'old', sent_at = now() WHERE user_id = $1`, a); err != nil {
-		t.Fatal(err)
+	if ok, _ := s.ConfirmVerification(ctx, a, "hash3"); !ok {
+		t.Fatal("new link not confirmed")
 	}
-	if ok, _ := s.ConfirmVerification(ctx, a, "old"); ok {
-		t.Fatal("token for the old address confirmed the new one")
+	if j, _ := s.LoadEmailJob(ctx, created[0].ID); j.Email != "c@example.org" {
+		t.Fatalf("job address = %q, want the new one", j.Email)
+	}
+
+	// A user without an account address has none until they enter one.
+	b := makeUser(t, pool, "")
+	if st, _ := s.EmailState(ctx, b); st.Email != "" || st.Verified {
+		t.Fatalf("no address: %+v", st)
 	}
 }
