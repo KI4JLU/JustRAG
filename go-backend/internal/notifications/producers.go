@@ -282,14 +282,14 @@ func (p *Producers) KBShared(ctx context.Context, kbID, userID, actorID, role st
 	}, userID)
 }
 
-// KBRemoved reports that actorID removed userID's membership of a topic.
-// Only when the user can no longer open the topic at all — on a public
-// topic a removed member keeps the view role, which is a role change and
-// not reported, like any other. Their unread entries about the topic are
-// dropped first (they would lead nowhere). The new entry carries no kb_id:
-// it links nowhere and outlives the topic's deletion. Removing yourself
-// reports nothing.
-func (p *Producers) KBRemoved(ctx context.Context, kbID, userID, actorID string) {
+// KBRemoved reports that actorID removed userID's membership of a topic
+// (previousRole: the membership's role, "" if unknown). When the user can
+// no longer open the topic: kb_removed, after their unread entries about it
+// are dropped (they would lead nowhere); the entry carries no kb_id, so it
+// links nowhere and outlives the topic's deletion. When they still can (a
+// public topic leaves them the view role): kb_role_changed, if the role
+// differs. Removing yourself reports nothing.
+func (p *Producers) KBRemoved(ctx context.Context, kbID, userID, actorID, previousRole string) {
 	if p == nil || p.svc == nil || userID == actorID {
 		return
 	}
@@ -307,11 +307,13 @@ func (p *Producers) KBRemoved(ctx context.Context, kbID, userID, actorID string)
 		return
 	}
 	if role != "" {
+		if previousRole != "" {
+			p.KBRoleChanged(ctx, kbID, userID, actorID, previousRole, role)
+		}
 		return
 	}
-	var title string
-	if err := p.pool.QueryRow(ctx, `SELECT name FROM knowledge_bases WHERE id = $1::uuid`, kbID).Scan(&title); err != nil {
-		log.Warn("notifications.kb_removed_load_failed", "kb_id", kbID, "error", err)
+	title, ok := p.kbTitle(ctx, kbID)
+	if !ok {
 		return
 	}
 	p.svc.DropUnreadForKB(ctx, userID, kbID)
@@ -319,6 +321,38 @@ func (p *Producers) KBRemoved(ctx context.Context, kbID, userID, actorID string)
 		Type: TypeKBRemoved, ActorID: actorID,
 		Data: map[string]any{"kbTitle": title},
 	}, userID)
+}
+
+// KBRoleChanged reports that actorID changed userID's role on a topic from
+// one role to another (view, edit, admin or owner). Same role or your own
+// change reports nothing. Not coalesced: each change is its own entry.
+func (p *Producers) KBRoleChanged(ctx context.Context, kbID, userID, actorID, from, to string) {
+	if p == nil || p.svc == nil || userID == actorID || from == to || to == "" {
+		return
+	}
+	title, ok := p.kbTitle(ctx, kbID)
+	if !ok {
+		return
+	}
+	data := map[string]any{"kbTitle": title, "role": to}
+	if from != "" {
+		data["previousRole"] = from
+	}
+	p.svc.Notify(ctx, Event{Type: TypeKBRoleChanged, KBID: kbID, ActorID: actorID, Data: data}, userID)
+}
+
+// kbTitle loads a topic's name; false when it is gone or the read failed
+// (logged).
+func (p *Producers) kbTitle(ctx context.Context, kbID string) (string, bool) {
+	var title string
+	err := p.pool.QueryRow(ctx, `SELECT name FROM knowledge_bases WHERE id = $1::uuid`, kbID).Scan(&title)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			logctx.From(ctx).Warn("notifications.kb_title_failed", "kb_id", kbID, "error", err)
+		}
+		return "", false
+	}
+	return title, true
 }
 
 // ChatShared reports that actorID shared a chat with the recipients. It has

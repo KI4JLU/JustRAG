@@ -580,15 +580,19 @@ func TestBulkInvite_RejectsOwnerRole(t *testing.T) {
 	}
 }
 
-// recordingNotifier records KBShared and KBRemoved calls.
-type recordingNotifier struct{ calls, removed []string }
+// recordingNotifier records KBShared, KBRoleChanged and KBRemoved calls.
+type recordingNotifier struct{ calls, changed, removed []string }
+
+func (r *recordingNotifier) KBRoleChanged(_ context.Context, kbID, userID, actorID, from, to string) {
+	r.changed = append(r.changed, kbID+"/"+userID+"/"+actorID+"/"+from+">"+to)
+}
 
 func (r *recordingNotifier) KBShared(_ context.Context, kbID, userID, actorID, role string) {
 	r.calls = append(r.calls, kbID+"/"+userID+"/"+actorID+"/"+role)
 }
 
-func (r *recordingNotifier) KBRemoved(_ context.Context, kbID, userID, actorID string) {
-	r.removed = append(r.removed, kbID+"/"+userID+"/"+actorID)
+func (r *recordingNotifier) KBRemoved(_ context.Context, kbID, userID, actorID, previousRole string) {
+	r.removed = append(r.removed, kbID+"/"+userID+"/"+actorID+"/"+previousRole)
 }
 
 // Oracle: a removal that went through is reported with the acting admin;
@@ -597,7 +601,7 @@ func (r *recordingNotifier) KBRemoved(_ context.Context, kbID, userID, actorID s
 func TestRemoveNotifications(t *testing.T) {
 	del := func(removeErr error) *recordingNotifier {
 		n := &recordingNotifier{}
-		h := kbmembers.NewHandler(&mockStore{removeErr: removeErr}, &mockPending{})
+		h := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleEdit, removeErr: removeErr}, &mockPending{})
 		h.SetNotifier(n)
 		req := httptest.NewRequest(http.MethodDelete, "/api/kb/kb-1/members/user-2", nil)
 		req.SetPathValue("id", "kb-1")
@@ -606,7 +610,7 @@ func TestRemoveNotifications(t *testing.T) {
 		h.RemoveMember(httptest.NewRecorder(), req)
 		return n
 	}
-	if n := del(nil); len(n.removed) != 1 || n.removed[0] != "kb-1/user-2/admin-1" {
+	if n := del(nil); len(n.removed) != 1 || n.removed[0] != "kb-1/user-2/admin-1/edit" {
 		t.Fatalf("removal calls = %v", n.removed)
 	}
 	for _, err := range []error{kbmembers.ErrOwnerImmutable, kbmembers.ErrNotFound} {
@@ -616,8 +620,9 @@ func TestRemoveNotifications(t *testing.T) {
 	}
 }
 
-// Oracle: only a new membership is "shared with you" — a role change of an
-// existing member, a refused write and a pending invite report nothing.
+// Oracle: a new membership is "shared with you", a role change of an
+// existing member is "your role changed" (from → to); a refused write and a
+// pending invite report nothing.
 func TestShareNotifications(t *testing.T) {
 	put := func(store *mockStore, n *recordingNotifier, role string) int {
 		h := kbmembers.NewHandler(store, &mockPending{})
@@ -639,9 +644,27 @@ func TestShareNotifications(t *testing.T) {
 	}
 	n = &recordingNotifier{}
 	put(&mockStore{role: kbaccess.RoleView}, n, "edit")
+	if len(n.calls) != 0 || len(n.changed) != 1 || n.changed[0] != "kb-1/user-2/admin-1/view>edit" {
+		t.Fatalf("role change: shared %v, changed %v", n.calls, n.changed)
+	}
+	n = &recordingNotifier{}
 	put(&mockStore{roleErr: kbmembers.ErrNotFound, setRoleErr: kbmembers.ErrOwnerImmutable}, n, "edit")
-	if len(n.calls) != 0 {
-		t.Fatalf("role change / refused write reported: %v", n.calls)
+	put(&mockStore{role: kbaccess.RoleView, setRoleErr: kbmembers.ErrOwnerImmutable}, n, "edit")
+	if len(n.calls) != 0 || len(n.changed) != 0 {
+		t.Fatalf("refused write reported: %v %v", n.calls, n.changed)
+	}
+
+	// Ownership transfer: the new owner is told, from their previous role.
+	n = &recordingNotifier{}
+	th := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleAdmin}, &mockPending{})
+	th.SetNotifier(n)
+	treq := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/transfer-owner", bytes.NewBufferString(`{"userId":"user-2"}`))
+	treq.SetPathValue("id", "kb-1")
+	treq = treq.WithContext(adminContext(treq.Context(), "kb-1", kbaccess.RoleOwner, "owner-1"))
+	trr := httptest.NewRecorder()
+	th.TransferOwner(trr, treq)
+	if trr.Code != http.StatusNoContent || len(n.changed) != 1 || n.changed[0] != "kb-1/user-2/owner-1/admin>owner" {
+		t.Fatalf("transfer: %d, changed %v", trr.Code, n.changed)
 	}
 
 	store := &mockStore{roles: map[string]string{"user-bob": kbaccess.RoleView}}

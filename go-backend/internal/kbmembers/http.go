@@ -75,11 +75,20 @@ type Handler struct {
 	notify  ShareNotifier
 }
 
-// ShareNotifier is told about a new membership someone else granted and
-// about a membership someone else removed (notifications.Producers).
+// ShareNotifier is told about memberships someone else granted, changed or
+// removed (notifications.Producers). Roles are kbaccess roles; "" = unknown.
 type ShareNotifier interface {
 	KBShared(ctx context.Context, kbID, userID, actorID, role string)
-	KBRemoved(ctx context.Context, kbID, userID, actorID string)
+	KBRoleChanged(ctx context.Context, kbID, userID, actorID, from, to string)
+	KBRemoved(ctx context.Context, kbID, userID, actorID, previousRole string)
+}
+
+// actorOf is the calling user's id ("" without one).
+func actorOf(ctx context.Context) string {
+	if u := auth.UserFromContext(ctx); u != nil {
+		return u.ID
+	}
+	return ""
 }
 
 // SetNotifier makes the handler report new memberships. Without one it
@@ -154,10 +163,10 @@ func (h *Handler) SetMemberRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	kbID, userID := r.PathValue("id"), r.PathValue("userId")
-	// Read before the write so a new membership (reported as "shared with
-	// you") is told apart from a role change (not reported). A concurrent
-	// grant can at worst skip or repeat that one notification.
-	_, prevErr := h.store.GetRole(ctx, kbID, userID)
+	// Read before the write so a new membership ("shared with you") is told
+	// apart from a role change ("your role changed"). A concurrent change
+	// can at worst skip, repeat or misname that one notification.
+	prevRole, prevErr := h.store.GetRole(ctx, kbID, userID)
 	err := h.store.SetRole(ctx, kbID, userID, body.Role, grantedBy)
 	switch {
 	case errors.Is(err, ErrOwnerImmutable):
@@ -165,8 +174,11 @@ func (h *Handler) SetMemberRole(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to set role: %w", err))
 	default:
-		if errors.Is(prevErr, ErrNotFound) {
+		switch {
+		case errors.Is(prevErr, ErrNotFound):
 			h.shared(ctx, kbID, userID, grantedBy, body.Role)
+		case prevErr == nil && h.notify != nil:
+			h.notify.KBRoleChanged(ctx, kbID, userID, grantedBy, prevRole, body.Role)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -182,6 +194,12 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	kbID, userID := r.PathValue("id"), r.PathValue("userId")
+	// The role before the removal: on a public topic the user keeps viewing,
+	// and the notification names the change from this role.
+	var prevRole string
+	if h.notify != nil {
+		prevRole, _ = h.store.GetRole(ctx, kbID, userID)
+	}
 	err := h.store.RemoveMember(ctx, kbID, userID)
 	switch {
 	case errors.Is(err, ErrNotFound):
@@ -192,11 +210,7 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to remove member: %w", err))
 	default:
 		if h.notify != nil {
-			var actorID string
-			if u := auth.UserFromContext(ctx); u != nil {
-				actorID = u.ID
-			}
-			h.notify.KBRemoved(ctx, kbID, userID, actorID)
+			h.notify.KBRemoved(ctx, kbID, userID, actorOf(ctx), prevRole)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -291,6 +305,10 @@ func (h *Handler) TransferOwner(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to transfer ownership: %w", err))
 	default:
+		// The new owner is told; the caller, now admin, did it themselves.
+		if h.notify != nil {
+			h.notify.KBRoleChanged(ctx, kbID, body.UserID, actorOf(ctx), targetRole, kbaccess.RoleOwner)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

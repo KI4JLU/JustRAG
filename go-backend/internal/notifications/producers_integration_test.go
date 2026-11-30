@@ -212,7 +212,7 @@ func TestKBRemoved(t *testing.T) {
 		INSERT INTO notifications (user_id, type, kb_id, read_at) VALUES ($1, 'kb_updated', $2, now())`, gone, kb); err != nil {
 		t.Fatal(err)
 	}
-	p.KBRemoved(ctx, kb, gone, owner) // gone has no membership row: no access left
+	p.KBRemoved(ctx, kb, gone, owner, "view") // gone has no membership row: no access left
 	if got := entries(t, pool, gone); got["kb_removed"] != 1 || got["kb_shared"] != 0 || got["kb_updated"] != 1 {
 		t.Fatalf("removed member: %v", got)
 	}
@@ -226,15 +226,48 @@ func TestKBRemoved(t *testing.T) {
 		t.Fatalf("kb_removed: kb_id = %v, title = %q", kbID, title)
 	}
 
+	// On a public topic the removed editor keeps viewing: a role change.
 	public := makeKB(t, pool, "", "public", true)
 	viewer := makeUser(t, pool, "")
-	p.KBRemoved(ctx, public, viewer, owner)
-	p.KBRemoved(ctx, kb, owner, owner)
-	if got := entries(t, pool, viewer); len(got) != 0 {
-		t.Fatalf("still sees a public topic, told: %v", got)
+	p.KBRemoved(ctx, public, viewer, owner, "edit")
+	p.KBRemoved(ctx, kb, owner, owner, "owner")
+	if got := entries(t, pool, viewer); len(got) != 1 || got["kb_role_changed"] != 1 {
+		t.Fatalf("still sees a public topic: %v", got)
+	}
+	var role, prev string
+	if err := pool.QueryRow(ctx, `
+		SELECT data->>'role', data->>'previousRole' FROM notifications WHERE user_id = $1`, viewer).Scan(&role, &prev); err != nil || role != "view" || prev != "edit" {
+		t.Fatalf("public removal: %q→%q %v", prev, role, err)
 	}
 	if got := entries(t, pool, owner); len(got) != 0 {
 		t.Fatalf("self-removal reported: %v", got)
+	}
+}
+
+// Oracle: a role change by someone else is one kb_role_changed entry with
+// the topic, the new and the previous role; the same role or your own
+// change reports nothing.
+func TestKBRoleChanged(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	p := newProducers(pool)
+	owner := makeUser(t, pool, "")
+	member := makeUser(t, pool, "")
+	kb := makeKB(t, pool, owner, "private", false)
+
+	p.KBRoleChanged(ctx, kb, member, owner, "view", "admin")
+	p.KBRoleChanged(ctx, kb, member, owner, "admin", "admin")
+	p.KBRoleChanged(ctx, kb, member, member, "admin", "view")
+	if got := entries(t, pool, member); len(got) != 1 || got["kb_role_changed"] != 1 {
+		t.Fatalf("member: %v", got)
+	}
+	var kbID, role, prev string
+	if err := pool.QueryRow(ctx, `
+		SELECT kb_id::text, data->>'role', data->>'previousRole' FROM notifications WHERE user_id = $1`, member).Scan(&kbID, &role, &prev); err != nil {
+		t.Fatal(err)
+	}
+	if kbID != kb || role != "admin" || prev != "view" {
+		t.Fatalf("entry: kb %s, %s→%s", kbID, prev, role)
 	}
 }
 

@@ -42,6 +42,7 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 | `kb_updated` | topics | `kbTitle`, `count` (new or changed documents) | yes, one unread entry per topic |
 | `source_updated` | topics | `kbTitle`, `sourceName?` (feed title or host, Confluence page, repository host/path), `sourceType` (`rss` \| `crawl` \| `confluence` \| `git`), `count` | yes, one unread entry per topic |
 | `kb_shared` | shares | `kbTitle`, `role` (`view` \| `edit` \| `admin`) | no |
+| `kb_role_changed` | shares | `kbTitle`, `role` (new: `view` \| `edit` \| `admin` \| `owner`), `previousRole?` | no |
 | `kb_removed` | shares | `kbTitle`; no `kbId` (the user can no longer open the topic; no action) | no |
 | `chat_shared` | shares | `chatTitle` | no (no producer yet: chat sharing ships later) |
 | `ingest_completed` | processing | `kbTitle`, `count`, `fileName?` (only while `count` = 1) | yes, one unread entry per topic |
@@ -53,9 +54,11 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 topic's sources; render a generic text then ("Eine Datei …"). An uploader who lost access to the
 topic gets no entry at all.
 
-`kb_removed` is written only when someone else removed the membership and the user can no longer
-open the topic (on a public topic a removed member keeps viewing: a role change, not reported).
-The user's unread entries about that topic are deleted at the same time.
+`kb_role_changed` is written when someone else raised or lowered the user's role, including an
+ownership transfer to them (`role` = `owner`) and a removal from a public topic, which leaves
+them viewing (`role` = `view`). `kb_removed` is written when someone else removed the membership
+and the user can no longer open the topic; the user's unread entries about that topic are deleted
+at the same time. Your own changes (leaving, transferring away) report nothing.
 
 **Coalesced** means: while an entry of that type for that topic is unread, a new event updates
 it (`count` grows, `createdAt` moves to now, it stays unread) instead of adding a row. Once it is
