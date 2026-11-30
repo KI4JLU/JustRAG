@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { ChevronDown, Download, Folder, Pencil, Trash2 } from 'lucide-react';
+import { ChevronDown, Download, Folder, Pencil, Replace, Trash2 } from 'lucide-react';
 import {
     TreeGrid, TreeGridCell, TreeGridCellButton, TreeGridCollection, TreeGridHeaderCell, TreeGridHeaderRow,
     TreeGridIndent, TreeGridRow, TreeGridRowCheckbox, TreeGridRowCheckboxSpacer, TreeGridRowExpansionSpacer, TreeGridRowExpansionTrigger,
@@ -33,11 +33,15 @@ export interface FilesTreeGridProps {
     onUnlink: (file: LibraryFile, topic: TopicInfo, kbFileId: string) => void;
     onDownload: (file: LibraryFile) => void;
     onDelete: (file: LibraryFile) => void;
+    /** Opens „Durch neuere Version ersetzen" for a file. */
+    onReplace: (file: LibraryFile) => void;
+    /** Files a newer version replaces: they carry a „Neuere Version" mark. */
+    replacedIds: Set<string>;
     onRenameFolder: (folder: FolderRow) => void;
     onDeleteFolder: (folder: FolderRow) => void;
 }
 
-export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, onUnlink, onDownload, onDelete, onRenameFolder, onDeleteFolder }: FilesTreeGridProps) {
+export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, onUnlink, onDownload, onDelete, onReplace, replacedIds, onRenameFolder, onDeleteFolder }: FilesTreeGridProps) {
     const { t, language } = useTheme();
     const items = useMemo(() => createTreeGridItems(rows, {
         getId: (r: FileRow) => r.id,
@@ -75,7 +79,7 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
                 aria-label={t('filesNav')}
                 aria-description={t('filesGridDescription')}
                 // The name keeps at least 12rem; a narrow screen scrolls the table sideways.
-                columns="minmax(12rem,1fr) 12rem 8.5rem 5.5rem 7.5rem"
+                columns="minmax(12rem,1fr) 12rem 8.5rem 5.5rem 9.5rem"
             >
                 <TreeGridHeaderRow>
                     <TreeGridHeaderCell className="ps-[96px]">{t('filesColName')}</TreeGridHeaderCell>
@@ -164,6 +168,11 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
                                         {fileBadge(row.file)}
                                     </span>
                                     <span className="truncate font-medium">{row.file.name}</span>
+                                    {replacedIds.has(row.file.id) && (
+                                        <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                                            {t('versionNewer')}
+                                        </span>
+                                    )}
                                 </TreeGridIndent>
                             </TreeGridCell>
                             <TreeGridCell>
@@ -172,6 +181,9 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
                             <TreeGridCell muted>{formatRelative(row.file.createdAt, language)}</TreeGridCell>
                             <TreeGridCell muted align="end">{formatSize(row.file.size, language)}</TreeGridCell>
                             <TreeGridCell align="end" className="gap-1">
+                                <TreeGridCellButton variant="icon" aria-label={`${t('versionReplaceMenu')}: ${row.file.name}`} onClick={() => onReplace(row.file)}>
+                                    <Replace />
+                                </TreeGridCellButton>
                                 <TreeGridCellButton variant="icon" aria-label={`${t('download')}: ${row.file.name}`} onClick={() => onDownload(row.file)}>
                                     <Download />
                                 </TreeGridCellButton>

@@ -434,6 +434,8 @@ export interface FileEntry {
     progress: number;
     origin: string;
     createdAt: string;
+    /** The library file this KB copy belongs to (library-backed rows only). */
+    userFileId?: string;
     selected?: boolean;
     rssFeedId?: string;
     confluenceSourceId?: string | null;
