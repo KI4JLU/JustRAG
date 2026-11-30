@@ -181,6 +181,7 @@ func (s *PGStore) CreateFile(ctx context.Context, data CreateFileData) (*FileRec
 type FileDates struct {
 	CreatedAt   time.Time
 	PublishedAt *time.Time
+	UserFileID  string // the library file of a library copy, "" otherwise
 }
 
 // fileDatesRow scans one row of the batch date lookup.
@@ -188,6 +189,7 @@ type fileDatesRow struct {
 	ID          string     `db:"id"`
 	CreatedAt   time.Time  `db:"created_at"`
 	PublishedAt *time.Time `db:"published_at"`
+	UserFileID  string     `db:"user_file_id"`
 }
 
 // FileDatesByIDs resolves file ids to their dates in one indexed query. Used
@@ -201,7 +203,8 @@ func (s *PGStore) FileDatesByIDs(ctx context.Context, ids []string) (map[string]
 	// makes the primary-key index unusable and Postgres falls back to a Seq
 	// Scan over files — which this query would then do on every chat turn.
 	// Casting the PARAMETER instead keeps it an index scan.
-	const sql = `SELECT id::text AS id, created_at, published_at
+	const sql = `SELECT id::text AS id, created_at, published_at,
+	                    COALESCE(user_file_id::text, '') AS user_file_id
 	               FROM files
 	              WHERE id = ANY($1::uuid[])`
 	rows, err := pgxutil.QueryRows[fileDatesRow](ctx, s.pool, sql, ids)
@@ -210,7 +213,7 @@ func (s *PGStore) FileDatesByIDs(ctx context.Context, ids []string) (map[string]
 	}
 	out := make(map[string]FileDates, len(rows))
 	for _, r := range rows {
-		out[r.ID] = FileDates{CreatedAt: r.CreatedAt, PublishedAt: r.PublishedAt}
+		out[r.ID] = FileDates{CreatedAt: r.CreatedAt, PublishedAt: r.PublishedAt, UserFileID: r.UserFileID}
 	}
 	return out, nil
 }

@@ -1960,7 +1960,7 @@ func (a *fileDatesAdapter) FileDatesByIDs(ctx context.Context, ids []string) (ma
 	}
 	out := make(map[string]chat.FileDates, len(rows))
 	for id, d := range rows {
-		out[id] = chat.FileDates{CreatedAt: d.CreatedAt, PublishedAt: d.PublishedAt}
+		out[id] = chat.FileDates{CreatedAt: d.CreatedAt, PublishedAt: d.PublishedAt, UserFileID: d.UserFileID}
 	}
 	return out, nil
 }

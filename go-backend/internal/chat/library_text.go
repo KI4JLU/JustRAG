@@ -257,3 +257,53 @@ func (s *LibraryTextSource) parseBlob(ctx context.Context, p parser.Parser, uf *
 	}
 	return res, nil
 }
+
+// OwnLibraryFile resolves a library file owner-scoped (*userfiles.PGStore).
+type OwnLibraryFile interface {
+	Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error)
+}
+
+// ReadOwnPages is read_file's entry point (Atlas#245): the caller's own
+// library file id, resolved owner-scoped, then ReadPages. Another user's
+// file and a missing one are userfiles.ErrNotFound.
+func (s *LibraryTextSource) ReadOwnPages(ctx context.Context, lib OwnLibraryFile, ownerID, userFileID string, from, to int) ([]parser.PageText, error) {
+	uf, err := lib.Get(ctx, ownerID, userFileID)
+	if err != nil {
+		return nil, err
+	}
+	return s.ReadPages(ctx, uf, from, to)
+}
+
+// ErrPageRange: a page read asked for pages the file does not have.
+var ErrPageRange = errors.New("library text: page range out of bounds")
+
+// ReadPages returns pages from..to (1-based, inclusive) of uf's parsed text:
+// the page-addressable read path the agent tools' read_file will use
+// (Atlas#245). It reads through Text, so once the file was read its pages
+// come from the chat-text cache without a parse. An unpaginated file is one
+// page (number 1). A page the parser left out (blank) is skipped; a range
+// with no page of the file in it is ErrPageRange. Owner-scoping is the
+// caller's job, as for Text.
+func (s *LibraryTextSource) ReadPages(ctx context.Context, uf *userfiles.UserFile, from, to int) ([]parser.PageText, error) {
+	if from < 1 || to < from {
+		return nil, ErrPageRange
+	}
+	res, err := s.Text(ctx, uf)
+	if err != nil {
+		return nil, err
+	}
+	pages := res.Pages
+	if len(pages) == 0 {
+		pages = []parser.PageText{{PageNumber: 1, Text: res.Text}}
+	}
+	var out []parser.PageText
+	for _, pg := range pages {
+		if pg.PageNumber >= from && pg.PageNumber <= to {
+			out = append(out, pg)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrPageRange
+	}
+	return out, nil
+}

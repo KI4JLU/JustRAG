@@ -303,12 +303,17 @@ for the current reader, so when a KB admin turns `viewerSeeCitations` on,
 the existing history shows its citations again, and turning it off hides
 them on the next read.
 
-**The reader's own chat attachments stay.** A source with a `userFileId` is a
-file the reader attached to the chat themselves (§ Chat, chat attachments),
-not a KB source: it stays in `sources`, its `[n]` markers stay (a marker citing
+**The reader's own chat attachments stay.** A source with a `userFileId` and
+no `fileId` is a file the reader attached to the chat themselves (§ Chat, chat
+attachments), not a KB source: it stays in `sources`, its `[n]` markers stay (a marker citing
 KB sources too keeps only the attachment numbers, `[1, 5]` → `[5]`), and its
 `verification.citations` entries stay. Everything below applies to the KB
 sources only.
+
+**One citation shape (Atlas#245).** A KB source whose copy belongs to a library
+file carries that file's `userFileId` next to its `fileId`, so a KB chat and a
+library chat citing the same file and page name the same file id and page
+(`pages`). Such a source is a KB source: `seeCitations` applies to it.
 
 What is withheld, per surface:
 
