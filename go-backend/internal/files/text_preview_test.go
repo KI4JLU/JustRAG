@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"github.com/xuri/excelize/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -290,5 +292,113 @@ func TestLibraryText_Refusals(t *testing.T) {
 				t.Errorf("status = %d, want %d; body %s", rr.Code, tc.want, rr.Body.String())
 			}
 		})
+	}
+}
+
+// Oracle: Atlas#142 — a library spreadsheet (no tabular tables outside a
+// topic, none ever for a chat attachment) previews as its parsed sheet,
+// while the KB route keeps refusing it (a KB sheet has its tabular preview).
+func TestLibraryText_ParsesASpreadsheet(t *testing.T) {
+	csv := []byte("Name,Betrag\nMiete,1200\nStrom,85\n")
+	uf := &userfiles.UserFile{ID: textPreviewFileID, Name: "Haushalt.csv", Mime: "text/csv", StoragePath: libPath + "/h"}
+	rr, _ := libraryTextRequest(t, textPreviewFileID,
+		&fakeLibrary{known: map[string]*userfiles.UserFile{textPreviewFileID: uf}}, csv)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "Miete") || !strings.Contains(rr.Body.String(), "1200") {
+		t.Errorf("body = %s, want the sheet's cells", rr.Body.String())
+	}
+
+	kb := textPreviewRequest(t, textPreviewFileID, "Haushalt.csv", "text/csv", csv, kbaccess.RoleOwner)
+	if kb.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("KB text of a spreadsheet: status = %d, want 415", kb.Code)
+	}
+}
+
+// xlsxBytes builds a one-sheet workbook with the given rows.
+func xlsxBytes(t *testing.T, rows [][]any) []byte {
+	t.Helper()
+	f := excelize.NewFile()
+	defer f.Close()
+	for i, row := range rows {
+		cell, _ := excelize.CoordinatesToCellName(1, i+1)
+		if err := f.SetSheetRow("Sheet1", cell, &row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func libSheet(name, mime string) *fakeLibrary {
+	return &fakeLibrary{known: map[string]*userfiles.UserFile{textPreviewFileID: {
+		ID: textPreviewFileID, Name: name, Mime: mime, StoragePath: libPath + "/s"}}}
+}
+
+// Oracle: Atlas#142 review — a library spreadsheet's work is bounded: an
+// XLSX goes through the archive-expansion guard, a sheet past the size limit
+// is refused before parsing (413), and rendered text past the cap comes back
+// cut and flagged truncated.
+func TestLibraryText_SpreadsheetBounds(t *testing.T) {
+	xlsxMime := "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	t.Run("xlsx parses", func(t *testing.T) {
+		rr, _ := libraryTextRequest(t, textPreviewFileID, libSheet("h.xlsx", xlsxMime),
+			xlsxBytes(t, [][]any{{"Posten", "Betrag"}, {"Miete", 1200}}))
+		if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "Miete") {
+			t.Fatalf("status %d body %s", rr.Code, rr.Body.String())
+		}
+	})
+	t.Run("xlsx archive guard", func(t *testing.T) {
+		defer files.SetTextPreviewMaxExpanded(64)()
+		rr, _ := libraryTextRequest(t, textPreviewFileID, libSheet("h.xlsx", xlsxMime),
+			xlsxBytes(t, [][]any{{"Posten", "Betrag"}, {"Miete", 1200}}))
+		if rr.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d, want 413", rr.Code)
+		}
+	})
+	t.Run("size limit", func(t *testing.T) {
+		defer files.SetTextPreviewMaxSheetBytes(8)()
+		rr, _ := libraryTextRequest(t, textPreviewFileID, libSheet("h.csv", "text/csv"), []byte("a,b\n1,2\n3,4\n5,6\n"))
+		if rr.Code != http.StatusRequestEntityTooLarge || errorCode(t, rr) != "file_too_large" {
+			t.Fatalf("status = %d, want 413 file_too_large", rr.Code)
+		}
+	})
+	t.Run("truncated", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("Name,Wert\n")
+		for i := 0; b.Len() < files.TextPreviewMaxText+4096; i++ {
+			fmt.Fprintf(&b, "Zeile %d mit etwas Text,%d\n", i, i)
+		}
+		rr, _ := libraryTextRequest(t, textPreviewFileID, libSheet("gross.csv", "text/csv"), []byte(b.String()))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d", rr.Code)
+		}
+		var body struct {
+			Text      string `json:"text"`
+			Truncated bool   `json:"truncated"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if !body.Truncated || len(body.Text) > files.TextPreviewMaxText || len(body.Text) < files.TextPreviewMaxText-4 {
+			t.Errorf("truncated=%v len=%d, want cut at %d", body.Truncated, len(body.Text), files.TextPreviewMaxText)
+		}
+	})
+}
+
+// Oracle: Atlas#142 review — the KB route keeps answering a document in
+// full; only the library preview is capped.
+func TestText_KBRouteIsNotCapped(t *testing.T) {
+	long := strings.Repeat("Ein recht langer Absatz mit Inhalt. ", files.TextPreviewMaxText/30)
+	rr := textPreviewRequest(t, textPreviewFileID, "lang.docx", "", docxBytes(t, long), kbaccess.RoleOwner)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d", rr.Code)
+	}
+	if strings.Contains(rr.Body.String(), `"truncated"`) || rr.Body.Len() < files.TextPreviewMaxText {
+		t.Errorf("KB text cut: %d bytes, truncated flag present %v", rr.Body.Len(), strings.Contains(rr.Body.String(), `"truncated"`))
 	}
 }
