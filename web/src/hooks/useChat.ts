@@ -175,7 +175,14 @@ export function useChat({
     requestAnimationFrame(() => textareaRef.current?.focus());
   }, []);
 
-  const handleSelectChat = useCallback(async (chat: ChatEntry) => {
+  // Resolves true once the chat's messages are on screen. False for a load
+  // that failed, or that a later selection (or a new chat) overtook: its late
+  // response must not install one chat's messages under another's id.
+  const selectSeqRef = useRef(0);
+  // The active chat's messages could not be loaded: its screen is empty and
+  // sending is locked; selecting it again retries.
+  const [chatLoadFailed, setChatLoadFailed] = useState(false);
+  const handleSelectChat = useCallback(async (chat: ChatEntry): Promise<boolean> => {
     alignKbPreviewWithChat(chat);
     if (chat.type === 'research') {
       try {
@@ -196,7 +203,7 @@ export function useChat({
         console.error('Failed to load research session:', err);
         toast.error(t('researchLoadError'));
       }
-      return;
+      return false;
     }
 
     if (chat.type === 'academic_research') {
@@ -237,14 +244,20 @@ export function useChat({
         console.error('Failed to load academic research session:', err);
         toast.error(t('researchLoadError'));
       }
-      return;
+      return false;
     }
 
     setActiveChatId(chat.id);
+    // The send lock covers the load; an earlier failure is no longer this chat's.
     chatSwitchingRef.current = true;
+    setChatLoadFailed(false);
+    const seq = ++selectSeqRef.current;
+    const overtaken = () => seq !== selectSeqRef.current || activeChatIdRef.current !== chat.id;
+    let loaded = false;
     focusPrompt();
     try {
       const res = await axios.get(`${API_BASE_URL}/api/chats/${chat.id}/messages`);
+      if (overtaken()) return false;
       const rawMessages: Message[] = (res.data as RawChatMessage[]).map((m) => ({
         id: m.id,
         createdAt: m.createdAt,
@@ -266,15 +279,32 @@ export function useChat({
       setMessageTree(newTree);
       setTranscriptKey(k => k + 1);
       setActiveLeafId(findDefaultLeaf(newTree));
+      loaded = true;
+      return true;
     } catch (err: unknown) {
+      if (overtaken()) return false;
       console.error('Failed to load chat messages:', err);
       toast.error(t('chatLoadError'));
+      // The id and URL stay (selecting the chat again or a reload retries),
+      // but the previous chat's messages go and the send lock stays until a
+      // chat loads or a new one starts: nothing may be sent into this chat on
+      // top of another chat's messages.
+      setMessageTree(new Map());
+      setTranscriptKey(k => k + 1);
+      setActiveLeafId(null);
+      setChatLoadFailed(true);
+      return false;
     } finally {
-      chatSwitchingRef.current = false;
+      if (seq === selectSeqRef.current && loaded) chatSwitchingRef.current = false;
     }
   }, [onResearchLoaded, onAcademicResearchLoaded, setActiveChatId, setMessageTree, setActiveLeafId, toast, t, focusPrompt]);
 
   const handleNewChat = useCallback(() => {
+    // Drops a chat still loading: its late messages must not fill the new
+    // chat, and its send lock must not block it.
+    selectSeqRef.current++;
+    chatSwitchingRef.current = false;
+    setChatLoadFailed(false);
     setActiveChatId(null);
     setPendingRoleId(null);
     setRoleStart(null);
@@ -345,6 +375,11 @@ export function useChat({
   // `text` replaces the input field's text (the upload start's first message).
   const handleSendMessage = useCallback(async (e: React.FormEvent | React.KeyboardEvent, editParentId?: string | null, attachments: MessageAttachment[] = [], text?: string): Promise<boolean> => {
     e.preventDefault();
+    if (chatLoadFailed) {
+      // Otherwise the send would just do nothing: say why again.
+      toast.error(t('chatLoadError'));
+      return false;
+    }
     if (!currentKb || loading || chatSwitchingRef.current) return false;
 
     const userMessage = (text ?? userMessageInput).trim();
@@ -378,7 +413,7 @@ export function useChat({
           resolve(accepted);
         }, () => resolve(false));
     });
-  }, [userMessageInput, currentKb, loading, files, activeLeafId, stream, pendingRoleId]);
+  }, [userMessageInput, currentKb, loading, files, activeLeafId, stream, pendingRoleId, chatLoadFailed, toast, t]);
 
   /**
    * A role card on the start page: a NEW chat in `start.roleId` (null = the
@@ -442,7 +477,9 @@ export function useChat({
       const res = await axios.post(`${API_BASE_URL}/api/chats/${chatId}/branch`, messageId ? { messageId } : {});
       const { copiedMessageId, ...branch } = res.data as ChatEntry & { copiedMessageId?: string };
       setChats(prev => [branch, ...prev.filter(c => c.id !== branch.id)]);
-      await handleSelectChat(branch);
+      // Failed (toasted; the branch stays open, empty and locked) or
+      // overtaken by another selection: the caller must not send.
+      if (!(await handleSelectChat(branch))) return null;
       return copiedMessageId;
     } catch (err: unknown) {
       console.error('Failed to branch chat:', err);
@@ -562,6 +599,7 @@ export function useChat({
     chats,
     setChats,
     activeChatId,
+    chatLoadFailed,
     setActiveChatId,
     // Research
     loadedResearchSession,
@@ -605,6 +643,7 @@ export function useChat({
     loading,
     chats,
     activeChatId,
+    chatLoadFailed,
     loadedResearchSession,
     loadedAcademicSession,
     transcriptKey,

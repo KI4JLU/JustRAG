@@ -91,7 +91,7 @@ interface UseChatRouteParams {
   chats: ChatEntry[];
   /** A turn is being sent: a chat id that appears now is the new chat's own. */
   sending: boolean;
-  selectChat: (entry: ChatEntry) => Promise<void> | void;
+  selectChat: (entry: ChatEntry) => Promise<unknown> | void;
   newChat: () => void;
   /** `useChatTopic().remember`: the topic of a chat URL the app is about to write. */
   rememberTopic: (chatId: string, kbId: string) => void;
