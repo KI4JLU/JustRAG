@@ -43,6 +43,7 @@ import { useChatRoute, useChatTopic } from '../hooks/useChatRoute';
 import { MyTopicsView } from '../pages/MyTopicsView';
 import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
+import { FilesView } from '../pages/FilesView';
 import { AppFrame, TopicProviders, type AppChromeView, type TopicFrame } from '../components/shell/AppChrome';
 import { ChatView } from '../components/chat/ChatView';
 import { TopicModals } from '../components/topics/TopicModals';
@@ -343,7 +344,7 @@ function AuthenticatedAppInner() {
     // Every view that renders `kbs`/`globalKbs`: a topic shared or published
     // while the user was elsewhere in the session would otherwise be missing
     // from the very view that exists to show it, until a full page reload.
-    if (view === 'my-topics' || view === 'shared-topics' || view === 'discover') {
+    if (view === 'my-topics' || view === 'shared-topics' || view === 'discover' || view === 'files') {
       void fetchKBs({ silent: true });
     }
   }, [view, fetchKBs]);
@@ -384,6 +385,7 @@ function AuthenticatedAppInner() {
     onViewMyTopics: goHome,
     onViewSharedTopics: () => navigateTo({ view: 'shared-topics' }),
     onViewDiscover: () => navigateTo({ view: 'discover' }),
+    onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
     onEditGlobalKb: (kb) => kbMgmt.handleOpenGlobalKbSettings(kb.id),
     onViewLegal: (page) => navigateTo({ view: page }),
@@ -559,7 +561,15 @@ function AuthenticatedAppInner() {
 
   let active: AppChromeView | null = null;
   let main: ReactNode;
-  if (view === 'discover') {
+  if (view === 'files') {
+    active = 'files';
+    main = (
+      <FilesView
+        kbs={[...kbMgmt.kbs, ...kbMgmt.globalKbs]}
+        onOpenKbById={kbMgmt.handleOpenKbById}
+      />
+    );
+  } else if (view === 'discover') {
     active = 'discover';
     main = (
       <DiscoverView
