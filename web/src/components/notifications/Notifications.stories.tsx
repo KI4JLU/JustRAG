@@ -162,15 +162,18 @@ type Story = StoryObj<typeof meta>;
  * count and the active tint (the page is open).
  */
 export const Page: Story = {
-  play: async ({ canvas }) => {
+  play: async ({ canvas, userEvent }) => {
     await expect(await canvas.findByRole('heading', { level: 1, name: 'Benachrichtigungen' })).toBeVisible();
     await expect(await canvas.findByRole('heading', { name: 'Heute' })).toBeVisible();
     await expect(canvas.getByRole('heading', { name: 'Gestern' })).toBeVisible();
     const bell = await canvas.findByRole('button', { name: 'Benachrichtigungen, 3 ungelesen' });
     await expect(bell).toHaveAttribute('data-active', 'true');
     await expect(within(bell).getByText('3')).toBeVisible();
-    await expect(canvas.getByRole('button', { name: 'Datei ersetzen' })).toBeVisible();
-    await expect(canvas.getByRole('button', { name: 'Chat öffnen' })).toBeVisible();
+    // The entry's action sits in its „more" menu, not in the row.
+    await expect(canvas.queryByRole('button', { name: 'Datei ersetzen' })).toBeNull();
+    await userEvent.click(canvas.getAllByRole('button', { name: 'Weitere Aktionen' })[1]);
+    await expect(await screen.findByRole('menuitem', { name: 'Datei ersetzen' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
     await expect(canvas.getByText('Benachrichtigungen werden nach 90 Tagen automatisch entfernt.')).toBeVisible();
   },
 };
