@@ -1,5 +1,5 @@
 import { ActionMenu, Button, IconTile, Item } from '@ki4jlu/design-system';
-import { Trash2 } from 'lucide-react';
+import { ChevronRight, Trash2 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -18,8 +18,8 @@ function UnreadDot({ label }: { label: string }) {
 
 /**
  * One row of the „Benachrichtigungen" page: the read toggle, the type's icon
- * tile, title, body, a „topic · time" line, the action and the „more" menu
- * (Entfernen). The toggle is the unread dot itself; a read row shows an
+ * tile, title with the topic, one line of body, the action link, the time and
+ * the „more" menu (Entfernen). Two lines at most: title and body truncate. The toggle is the unread dot itself; a read row shows an
  * empty ring there on hover or focus.
  */
 export function NotificationPageRow({ notification: n }: { notification: AppNotification }) {
@@ -57,21 +57,24 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
       </Button>
       <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <h3 className={`m-0 text-body-base text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>
-          {copy.title}
-        </h3>
-        {copy.body && <p className="m-0 text-sm text-on-surface-variant">{copy.body}</p>}
-        <p className="m-0 truncate text-label-sm text-on-surface-variant">
-          {copy.chip && <>{copy.chip} · </>}
-          <time dateTime={n.createdAt}>{pageTime(n.createdAt, language)}</time>
-        </p>
+        <div className="flex min-w-0 items-baseline gap-stack-sm">
+          <h3 className={`m-0 min-w-0 truncate text-body-base text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>
+            {copy.title}
+          </h3>
+          {copy.chip && <span className="shrink-0 text-label-sm text-on-surface-variant">{copy.chip}</span>}
+        </div>
+        {copy.body && <p className="m-0 truncate text-sm text-on-surface-variant" title={copy.body}>{copy.body}</p>}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {copy.action && (
-          <Button variant="outline" size="sm" onClick={() => run(n, copy.action!.target)}>
+          <Button variant="link" size="sm" onClick={() => run(n, copy.action!.target)}>
             {copy.action.label}
+            <ChevronRight aria-hidden="true" />
           </Button>
         )}
+        <time dateTime={n.createdAt} className="w-20 text-right text-label-sm text-on-surface-variant">
+          {pageTime(n.createdAt, language)}
+        </time>
         <ActionMenu
           label={t('notifMore')}
           align="end"
