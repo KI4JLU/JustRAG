@@ -125,7 +125,7 @@ describe('NotificationBell', () => {
     expect(screen.getByTestId('notifications-live')).toHaveAttribute('aria-live', 'polite');
   });
 
-  it('opens a dialog with the five newest, filters unread, marks all read, opens settings and the page', async () => {
+  it('opens a dialog with the five newest unread, marks all read, opens settings and the page', async () => {
     api.fetchNotifications.mockResolvedValue(page(['a', 'b', 'c', 'd', 'e'].map((id) => item(id))));
     api.markAllNotificationsRead.mockResolvedValue({ count: 0, announcements: 0 });
     setup({ count: 5, announcements: 0 }, <NotificationBell onPage={false} />);
@@ -133,10 +133,9 @@ describe('NotificationBell', () => {
     await user.click(await screen.findByRole('button', { name: 'Benachrichtigungen, 5 ungelesen' }));
     const dialog = await screen.findByRole('dialog', { name: DE.notifications });
     await waitFor(() => expect(within(dialog).getAllByRole('listitem')).toHaveLength(5));
-    expect(api.fetchNotifications).toHaveBeenLastCalledWith({ filter: 'all', category: undefined, limit: 5 }, expect.anything());
-
-    await user.click(within(dialog).getByRole('button', { name: 'Ungelesen (5)' }));
-    await waitFor(() => expect(api.fetchNotifications).toHaveBeenLastCalledWith({ filter: 'unread', category: undefined, limit: 5 }, expect.anything()));
+    expect(api.fetchNotifications).toHaveBeenLastCalledWith({ filter: 'unread', category: undefined, limit: 5 }, expect.anything());
+    // No read/unread switch: the page is the place for everything.
+    expect(within(dialog).queryByRole('button', { name: 'Ungelesen (5)' })).toBeNull();
 
     await user.click(within(dialog).getByRole('button', { name: DE.notifMarkAllRead }));
     expect(api.markAllNotificationsRead).toHaveBeenCalledWith(undefined);

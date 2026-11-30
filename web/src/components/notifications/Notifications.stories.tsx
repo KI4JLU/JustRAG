@@ -186,12 +186,13 @@ export const AnnouncementsOnly: Story = {
   },
 };
 
-/** The popover: a dialog with the five newest, the filter and the way to the page. */
+/** The popover: a dialog with the newest unread entries and the way to the page. */
 export const Popover: Story = {
   play: async ({ canvas, userEvent, args }) => {
     await userEvent.click(await canvas.findByRole('button', { name: 'Benachrichtigungen, 3 ungelesen' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'Benachrichtigungen' }));
-    await waitFor(() => expect(dialog.getAllByRole('listitem')).toHaveLength(5));
+    // Only the three unread entries; the read ones are on the page.
+    await waitFor(() => expect(dialog.getAllByRole('listitem')).toHaveLength(3));
     await expect(dialog.getByRole('button', { name: 'Alle Benachrichtigungen anzeigen' })).toBeVisible();
     await userEvent.click(dialog.getByRole('button', { name: /„Discovery Test" wurde aktualisiert/ }));
     await expect(args.onOpenTopic).toHaveBeenCalledWith('kb-1');

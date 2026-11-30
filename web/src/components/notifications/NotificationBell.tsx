@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  Button, CountBadge, Popover, PopoverContent, PopoverTrigger, SegmentedControl, Skeleton, useSidebarCollapsed,
+  Button, CountBadge, Popover, PopoverContent, PopoverTrigger, Skeleton, useSidebarCollapsed,
 } from '@ki4jlu/design-system';
 import { Bell, BellOff, CheckCheck, ChevronRight, Settings } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -9,12 +9,11 @@ import { useToast } from '../../contexts/ToastContext';
 import { openSettingsDialog } from '../../hooks/settingsDialog';
 import { useOptionalNotifications } from '../../notifications/notificationsContextValue';
 import { useNotificationList } from '../../notifications/useNotificationList';
-import type { NotificationFilter } from '../../notifications/api';
 import { NotificationPopoverRow } from './NotificationRow';
 import { notificationFailure } from './notificationFailure';
 import { bellLabel } from '../../notifications/notificationCopy';
 
-/** How many entries the popover shows. */
+/** How many unread entries the popover shows; the page lists everything. */
 const POPOVER_LIMIT = 5;
 
 /**
@@ -74,8 +73,9 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
   const toast = useToast();
   const { onViewNotifications } = useAppNav();
   const notifications = useOptionalNotifications()!;
-  const [filter, setFilter] = useState<NotificationFilter>('all');
-  const list = useNotificationList({ filter, limit: POPOVER_LIMIT });
+  // Only unread entries: the popover is the inbox, `/notifications` the
+  // archive. An entry read from here stays until the popover reopens.
+  const list = useNotificationList({ filter: 'unread', limit: POPOVER_LIMIT });
   const unreadCount = (notifications.unread?.count ?? 0) + (notifications.unread?.announcements ?? 0);
   const openPage = () => { onViewNotifications?.(); onClose(); onNavigate?.(); };
 
@@ -103,20 +103,6 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
           <Settings aria-hidden="true" />
         </Button>
       </div>
-      <div className="px-4 pb-2">
-        <SegmentedControl
-          aria-label={t('notifFilterLabel')}
-          value={filter}
-          onValueChange={(v) => setFilter(v as NotificationFilter)}
-          options={[
-            { value: 'all', label: t('notifFilterAll') },
-            {
-              value: 'unread',
-              label: unreadCount > 0 ? t('notifFilterUnreadCount').replace('{n}', String(unreadCount)) : t('notifFilterUnread'),
-            },
-          ]}
-        />
-      </div>
       <div className="max-h-[min(26rem,60vh)] overflow-y-auto px-1.5 pb-1.5">
         {list.status === 'loading' ? (
           <ul className="m-0 flex list-none flex-col p-0" aria-hidden="true">
@@ -139,10 +125,10 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
           <div className="flex flex-col items-center gap-1 px-4 py-8 text-center">
             <BellOff aria-hidden="true" className="mb-1 size-6 text-on-surface-variant" />
             <p className="m-0 text-sm font-semibold text-on-surface">
-              {filter === 'unread' ? t('notifEmptyUnreadTitle') : t('notifEmptyTitle')}
+              {t('notifEmptyUnreadTitle')}
             </p>
             <p className="m-0 text-label-sm text-on-surface-variant">
-              {filter === 'unread' ? t('notifEmptyUnreadText') : t('notifEmptyText')}
+              {t('notifEmptyUnreadText')}
             </p>
           </div>
         ) : (
