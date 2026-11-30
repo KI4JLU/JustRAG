@@ -27,6 +27,7 @@ const (
 	TypeKBUpdated       Type = "kb_updated"       // a subscribed topic got new or changed documents
 	TypeSourceUpdated   Type = "source_updated"   // an RSS/crawl/sync source added documents to the user's topic
 	TypeKBShared        Type = "kb_shared"        // a topic was shared with the user
+	TypeKBRemoved       Type = "kb_removed"       // someone removed the user from a topic they can no longer open
 	TypeChatShared      Type = "chat_shared"      // a chat was shared with the user (producer ships with chat sharing)
 	TypeIngestCompleted Type = "ingest_completed" // the user's upload finished processing
 	TypeIngestFailed    Type = "ingest_failed"    // the user's upload failed
@@ -37,7 +38,7 @@ const (
 // AllTypes lists every Type in the order the preferences are shown.
 var AllTypes = []Type{
 	TypeKBUpdated, TypeSourceUpdated,
-	TypeKBShared, TypeChatShared,
+	TypeKBShared, TypeKBRemoved, TypeChatShared,
 	TypeIngestCompleted, TypeIngestFailed,
 	TypeAnnouncement, TypeRelease,
 }
@@ -60,6 +61,7 @@ var typeCategory = map[Type]Category{
 	TypeKBUpdated:       CategoryTopics,
 	TypeSourceUpdated:   CategoryTopics,
 	TypeKBShared:        CategoryShares,
+	TypeKBRemoved:       CategoryShares,
 	TypeChatShared:      CategoryShares,
 	TypeIngestCompleted: CategoryProcessing,
 	TypeIngestFailed:    CategoryProcessing,

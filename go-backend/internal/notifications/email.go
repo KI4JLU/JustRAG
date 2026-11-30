@@ -198,6 +198,9 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 	case TypeKBShared:
 		subject = fmt.Sprintf("Thema „%s“ wurde mit dir geteilt", kb)
 		line = fmt.Sprintf("%s hat das Thema „%s“ mit dir geteilt.", nonEmpty(actor, "Jemand"), kb)
+	case TypeKBRemoved:
+		subject = fmt.Sprintf("Kein Zugriff mehr auf „%s“", kb)
+		line = fmt.Sprintf("%s hat dich aus dem Thema „%s“ entfernt.", nonEmpty(actor, "Jemand"), kb)
 	case TypeChatShared:
 		subject = "Ein Chat wurde mit dir geteilt"
 		line = fmt.Sprintf("%s hat den Chat „%s“ mit dir geteilt.", nonEmpty(actor, "Jemand"), dataString(d, "chatTitle"))

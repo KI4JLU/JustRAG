@@ -580,11 +580,40 @@ func TestBulkInvite_RejectsOwnerRole(t *testing.T) {
 	}
 }
 
-// recordingNotifier records KBShared calls.
-type recordingNotifier struct{ calls []string }
+// recordingNotifier records KBShared and KBRemoved calls.
+type recordingNotifier struct{ calls, removed []string }
 
 func (r *recordingNotifier) KBShared(_ context.Context, kbID, userID, actorID, role string) {
 	r.calls = append(r.calls, kbID+"/"+userID+"/"+actorID+"/"+role)
+}
+
+func (r *recordingNotifier) KBRemoved(_ context.Context, kbID, userID, actorID string) {
+	r.removed = append(r.removed, kbID+"/"+userID+"/"+actorID)
+}
+
+// Oracle: a removal that went through is reported with the acting admin;
+// a refused one (owner, unknown member) is not. Whether the user still sees
+// the topic is the producer's decision, not the handler's.
+func TestRemoveNotifications(t *testing.T) {
+	del := func(removeErr error) *recordingNotifier {
+		n := &recordingNotifier{}
+		h := kbmembers.NewHandler(&mockStore{removeErr: removeErr}, &mockPending{})
+		h.SetNotifier(n)
+		req := httptest.NewRequest(http.MethodDelete, "/api/kb/kb-1/members/user-2", nil)
+		req.SetPathValue("id", "kb-1")
+		req.SetPathValue("userId", "user-2")
+		req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleAdmin, "admin-1"))
+		h.RemoveMember(httptest.NewRecorder(), req)
+		return n
+	}
+	if n := del(nil); len(n.removed) != 1 || n.removed[0] != "kb-1/user-2/admin-1" {
+		t.Fatalf("removal calls = %v", n.removed)
+	}
+	for _, err := range []error{kbmembers.ErrOwnerImmutable, kbmembers.ErrNotFound} {
+		if n := del(err); len(n.removed) != 0 {
+			t.Fatalf("refused removal (%v) reported: %v", err, n.removed)
+		}
+	}
 }
 
 // Oracle: only a new membership is "shared with you" — a role change of an

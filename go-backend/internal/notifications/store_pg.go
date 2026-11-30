@@ -340,6 +340,19 @@ func (s *PGStore) Delete(ctx context.Context, userID, id string) error {
 	return nil
 }
 
+// DeleteUnreadForKB removes userID's unread entries about topic kbID and
+// returns how many. Used when the user lost access: those entries would
+// only lead to a topic they can no longer open.
+func (s *PGStore) DeleteUnreadForKB(ctx context.Context, userID, kbID string) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM notifications
+		WHERE user_id = $1::uuid AND kb_id = $2::uuid AND read_at IS NULL`, userID, kbID)
+	if err != nil {
+		return 0, fmt.Errorf("notifications delete unread for kb: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // Create writes ev for every recipient whose delivery for ev.Type is not
 // off, in one statement. Unknown or deleted users are skipped. With a
 // coalescing key, a recipient's unread entry with that key absorbs the event:

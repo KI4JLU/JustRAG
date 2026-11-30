@@ -42,15 +42,20 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 | `kb_updated` | topics | `kbTitle`, `count` (new or changed documents) | yes, one unread entry per topic |
 | `source_updated` | topics | `kbTitle`, `sourceName?` (feed title or host, Confluence page, repository host/path), `sourceType` (`rss` \| `crawl` \| `confluence` \| `git`), `count` | yes, one unread entry per topic |
 | `kb_shared` | shares | `kbTitle`, `role` (`view` \| `edit` \| `admin`) | no |
+| `kb_removed` | shares | `kbTitle`; no `kbId` (the user can no longer open the topic; no action) | no |
 | `chat_shared` | shares | `chatTitle` | no (no producer yet: chat sharing ships later) |
 | `ingest_completed` | processing | `kbTitle`, `count`, `fileName?` (only while `count` = 1) | yes, one unread entry per topic |
 | `ingest_failed` | processing | `kbTitle`, `fileName?`, `reason?` (server error text) | no |
+| `announcement` | announcements | `title?`, `text`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
+| `release` | announcements | `version` (e.g. `v26.12.1`) | no |
 
 `fileName`, `reason` and `fileId` are left out when the uploader's current role may not see the
 topic's sources; render a generic text then ("Eine Datei …"). An uploader who lost access to the
 topic gets no entry at all.
-| `announcement` | announcements | `title?`, `text`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
-| `release` | announcements | `version` (e.g. `v26.12.1`) | no |
+
+`kb_removed` is written only when someone else removed the membership and the user can no longer
+open the topic (on a public topic a removed member keeps viewing: a role change, not reported).
+The user's unread entries about that topic are deleted at the same time.
 
 **Coalesced** means: while an entry of that type for that topic is unread, a new event updates
 it (`count` grows, `createdAt` moves to now, it stays unread) instead of adding a row. Once it is
