@@ -52,6 +52,7 @@ import { visibilityState } from '../../utils/kbVisibility';
 import { useKbPreview } from '../../preview/kbPreview';
 import { KbAccessChip } from '../topics/KbAccessChip';
 import { KbPreviewBanner } from '../topics/KbPreviewBanner';
+import { FILE_AND_LIBRARY_DRAG_TYPES } from '../files/libraryDrag';
 // `home-view__imprint` and `home-view__grid` below. The stylesheet is shared
 // with `KbCard.tsx` and `MyTopicsView.tsx` rather than split —
 // see KbCard.tsx's header for why the `home-view__` block name outlived the
@@ -228,10 +229,11 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
   const mobileTab: MobileTab = topic?.mobileTab ?? 'chat';
   const topicTab: MobileTab = !seeSources && mobileTab === 'files' ? 'chat' : mobileTab;
 
-  // Files dragged into the window bring the sources card up, so its dropzone
+  // Files dragged into the window (or a library file from the Dateien side
+  // panel) bring the sources card up, so its dropzone
   // is there to drop on — also after the card closed by itself on a narrow
   // frame. In the narrow shell the card is the „files" area.
-  const fileDragActive = useWindowFileDrag(topic !== null && addSources);
+  const fileDragActive = useWindowFileDrag(topic !== null && addSources, FILE_AND_LIBRARY_DRAG_TYPES);
   const openSources = topic?.layout.sidebar.setIsRightSidebarOpen;
   useEffect(() => {
     if (!fileDragActive || !openSources) return;

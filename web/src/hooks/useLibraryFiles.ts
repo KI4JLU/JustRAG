@@ -91,6 +91,12 @@ export async function uploadLibraryFile(file: File): Promise<LibraryFile> {
 
 export type LibraryStatus = 'loading' | 'ready' | 'failed';
 
+/** Fired after something outside a list changed the library (a drop into Quellen): open lists re-read. */
+const LIBRARY_CHANGED = 'jlu:library-changed';
+export function notifyLibraryChanged() {
+    window.dispatchEvent(new Event(LIBRARY_CHANGED));
+}
+
 export function useLibraryFiles() {
     const [files, setFiles] = useState<LibraryFile[]>([]);
     const [folders, setFolders] = useState<LibraryFolder[]>([]);
@@ -126,6 +132,11 @@ export function useLibraryFiles() {
 
     // The first read: status starts as 'loading'.
     useEffect(() => { void load(false); }, [load]);
+    useEffect(() => {
+        const onChange = () => { void load(true); };
+        window.addEventListener(LIBRARY_CHANGED, onChange);
+        return () => window.removeEventListener(LIBRARY_CHANGED, onChange);
+    }, [load]);
 
     return { files, folders, status, reload };
 }
