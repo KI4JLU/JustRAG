@@ -19,8 +19,6 @@ export type NotificationAction =
 export interface NotificationCopy {
   title: string;
   body?: string;
-  /** The topic or source the entry is about, shown as a chip. */
-  chip?: string;
   action?: { label: string; target: NotificationAction };
 }
 
@@ -51,7 +49,6 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
       return {
         title: fill(t('notifKbUpdatedTitle'), { kb: kb ?? '' }),
         body: count === 1 ? t('notifKbUpdatedBodyOne') : fill(t('notifKbUpdatedBodyMany'), { n: count }),
-        chip: kb,
         action: openTopic,
       };
     case 'source_updated': {
@@ -64,7 +61,6 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
       return {
         title: fill(t(titleKey), { source, name: name ?? '', n: count }),
         body: kb ? fill(t('notifSourceUpdatedBody'), { kb }) : undefined,
-        chip: kb,
         action: openTopic,
       };
     }
@@ -76,7 +72,6 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
           ? fill(t('notifKbSharedTitle'), { actor, kb: kb ?? '' })
           : fill(t('notifKbSharedTitleNoActor'), { kb: kb ?? '' }),
         body: t(bodyKey),
-        chip: kb,
         action: openTopic,
       };
     }
@@ -88,7 +83,6 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
           ? fill(t('notifKbRoleChangedTitle'), { actor, kb: kb ?? '', role })
           : fill(t('notifKbRoleChangedTitleNoActor'), { kb: kb ?? '', role }),
         body: ROLE_BODY_KEYS[str(d.role) ?? ''] ? t(ROLE_BODY_KEYS[str(d.role) ?? '']) : undefined,
-        chip: kb,
         action: openTopic,
       };
     }
@@ -99,14 +93,12 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
           ? fill(t('notifKbRemovedTitle'), { actor, kb: kb ?? '' })
           : fill(t('notifKbRemovedTitleNoActor'), { kb: kb ?? '' }),
         body: t('notifKbRemovedBody'),
-        chip: kb,
       };
     case 'chat_shared': {
       const chatTitle = str(d.chatTitle);
       return {
         title: actor ? fill(t('notifChatSharedTitle'), { actor }) : t('notifChatSharedTitleNoActor'),
         body: chatTitle ? `„${chatTitle}"` : undefined,
-        chip: kb ?? t('notifChat'),
         action: n.chatId ? { label: t('notifActionOpenChat'), target: { kind: 'open-chat', chatId: n.chatId } } : undefined,
       };
     }
@@ -121,7 +113,6 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
             ? fill(t(one ? 'notifIngestDoneTitleKbOne' : 'notifIngestDoneTitleKbMany'), { kb, n: count })
             : fill(t('notifIngestDoneTitleMany'), { n: count }),
         body: t(one ? 'notifIngestDoneBodyOne' : 'notifIngestDoneBodyMany'),
-        chip: kb,
         action: openTopic,
       };
     }
@@ -134,7 +125,6 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
           ? fill(t('notifIngestFailedTitle'), { file })
           : kb ? fill(t('notifIngestFailedTitleKb'), { kb }) : t('notifIngestFailedTitleNoFile'),
         body: reason ? `${fill(t('notifIngestFailedReason'), { reason })} ${t('notifIngestFailedBody')}` : t('notifIngestFailedBody'),
-        chip: kb,
         action: n.kbId && n.fileId
           ? { label: t('notifActionReplaceFile'), target: { kind: 'replace-file', kbId: n.kbId, fileId: n.fileId, fileName: file ?? '' } }
           : openTopic,
@@ -146,7 +136,6 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
       return {
         title: str(d.title) ?? text ?? t('notifAnnouncementTitle'),
         body: str(d.title) ? text : undefined,
-        chip: t('notifAnnouncementSource'),
         action: href ? { label: str(d.linkLabel) ?? href, target: { kind: 'link', href, label: str(d.linkLabel) ?? href } } : undefined,
       };
     }
@@ -154,10 +143,9 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
       return {
         title: fill(t('notifReleaseTitle'), { app: appName, version: str(d.version) ?? '' }),
         body: t('notifReleaseBody'),
-        chip: t('notifAnnouncementSource'),
       };
     default:
-      return { title: t('notifUnknownTitle'), chip: kb };
+      return { title: t('notifUnknownTitle') };
   }
 }
 

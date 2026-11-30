@@ -18,7 +18,7 @@ function UnreadDot({ label }: { label: string }) {
 
 /**
  * One row of the „Benachrichtigungen" page: the read toggle, the type's icon
- * tile, title with the topic, one line of body, the action link, the time and
+ * tile, title, one line of body, the action link, the time and
  * the „more" menu (Entfernen). Two lines at most: title and body truncate. The toggle is the unread dot itself; a read row shows an
  * empty ring there on hover or focus.
  */
@@ -57,12 +57,9 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
       </Button>
       <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex min-w-0 items-baseline gap-stack-sm">
-          <h3 className={`m-0 min-w-0 truncate text-body-base text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>
-            {copy.title}
-          </h3>
-          {copy.chip && <span className="shrink-0 text-label-sm text-on-surface-variant">{copy.chip}</span>}
-        </div>
+        <h3 className={`m-0 truncate text-body-base text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>
+          {copy.title}
+        </h3>
         {copy.body && <p className="m-0 truncate text-sm text-on-surface-variant" title={copy.body}>{copy.body}</p>}
       </div>
       <div className="flex shrink-0 items-center gap-1">
@@ -92,7 +89,7 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
 
 /**
  * One row of the bell's popover: a single button (unread dot, icon tile,
- * title, „chip · time") that runs the entry's action — or, without one, opens
+ * title, time) that runs the entry's action — or, without one, opens
  * the page — and marks it read.
  */
 export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: {
@@ -107,7 +104,7 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
   const copy = notificationCopy(n, t, appNameFrom(siteConfigs).product);
   const visual = notificationVisual(n.type);
   const unread = !n.readAt;
-  const meta = [copy.chip, popoverTime(n.createdAt, t, language)].filter(Boolean).join(' · ');
+  const meta = popoverTime(n.createdAt, t, language);
 
   return (
     <li>

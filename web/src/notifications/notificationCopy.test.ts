@@ -17,11 +17,10 @@ const n = (over: Partial<AppNotification>): AppNotification => ({
 });
 
 describe('notificationCopy', () => {
-  it('kb_updated: title, plural body, topic chip, „Thema öffnen"', () => {
+  it('kb_updated: title, plural body, „Thema öffnen"', () => {
     const c = notificationCopy(n({ kbId: 'kb1', data: { kbTitle: 'Discovery Test', count: 2 } }), t);
     expect(c.title).toBe('„Discovery Test" wurde aktualisiert');
     expect(c.body).toBe('2 neue oder geänderte Dokumente im abonnierten Thema.');
-    expect(c.chip).toBe('Discovery Test');
     expect(c.action).toEqual({ label: 'Thema öffnen', target: { kind: 'open-topic', kbId: 'kb1' } });
   });
 
@@ -63,7 +62,6 @@ describe('notificationCopy', () => {
     }), t);
     expect(withActor.title).toBe('M. Becker hat dich aus dem Thema „Altdaten" entfernt');
     expect(withActor.body).toBe(DE.notifKbRemovedBody);
-    expect(withActor.chip).toBe('Altdaten');
     expect(withActor.action).toBeUndefined();
     const system = notificationCopy(n({ type: 'kb_removed', category: 'shares', data: { kbTitle: 'X' } }), t);
     expect(system.title).toBe('Du wurdest aus dem Thema „X" entfernt');
