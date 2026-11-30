@@ -1,0 +1,86 @@
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useTheme } from '../../contexts/ThemeContext';
+import { useChatHistory } from '../../contexts/ChatHistoryContext';
+import { readHistoryFilters } from '../../hooks/useHistoryFilters';
+import { sidebarChatOrder } from './historyOrder';
+import { dialogOpen, useChatSwitchShortcut, type ChatSwitchDirection } from './chatSwitchKeys';
+
+interface ChatSwitchShortcutProps {
+    /** The composer: the key works in it, and focus goes back to it after a switch. */
+    composer: RefObject<HTMLTextAreaElement | null>;
+    /** An answer is streaming: its remaining events would land in the chat switched to. */
+    busy: boolean;
+    /** Changes whenever a chat's messages were put on screen, or its load failed. */
+    transcriptKey: number;
+    /** The active chat's load failed. */
+    loadFailed: boolean;
+}
+
+/**
+ * Alt/Option+↑/↓: the key handler for the sidebar history and its
+ * screen-reader announcement. Mounted by the app beside the shell, not in
+ * the history panel: below `lg` the shell mounts only the visible pane, and
+ * the topic's own view goes while a chat of another topic loads.
+ *
+ * The order is the sidebar's, across topics: the kept sections, then
+ * „Verlauf" as filtered and grouped (historyOrder.ts). The chat opens the way
+ * a click on its row opens it (`openChat`).
+ */
+export function ChatSwitchShortcut({ composer, busy, transcriptKey, loadFailed }: ChatSwitchShortcutProps) {
+    const { t, language } = useTheme();
+    const { chats, sections, activeChatId, openTopicId, sectionOf, openChat } = useChatHistory();
+
+    // The filters are the panel's, read when the key is pressed: the panel
+    // may not be mounted, and it stores every change.
+    const order = useCallback(() => sidebarChatOrder({
+        chats, sections, filters: readHistoryFilters(), ctx: { openTopicId, sectionOf }, t, language,
+    }), [chats, sections, openTopicId, sectionOf, t, language]);
+
+    // Cleared first, so the same text twice in a row (two chats with one
+    // title, the end of the list twice) is announced again. A newer press,
+    // or leaving, cancels what is still pending.
+    const [announcement, setAnnouncement] = useState('');
+    const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+    const later = useCallback((fn: () => void, ms: number) => { timers.current.push(setTimeout(fn, ms)); }, []);
+    const cancelPending = useCallback(() => { timers.current.splice(0).forEach(clearTimeout); }, []);
+    useEffect(() => cancelPending, [cancelPending]);
+    const announce = useCallback((text: string) => {
+        setAnnouncement('');
+        later(() => setAnnouncement(text), 50);
+    }, [later]);
+
+    /* The switch being waited for. It is done when the next transcript is on
+       screen: then focus and announcement follow — not before, since a chat
+       of another topic first brings its topic along. A failed or overtaken
+       load says nothing more (the failure has its toast). */
+    const pending = useRef<{ id: string; title: string; key: number } | null>(null);
+    const latestKey = useRef(transcriptKey);
+    useEffect(() => {
+        latestKey.current = transcriptKey;
+        const wanted = pending.current;
+        if (!wanted || transcriptKey === wanted.key) return;
+        pending.current = null;
+        if (activeChatId !== wanted.id || loadFailed) return;
+        later(() => { if (!dialogOpen()) composer.current?.focus(); }, 0);
+        announce(t('chatSwitchedAnnouncement').replace('{title}', () => wanted.title));
+    }, [transcriptKey, activeChatId, loadFailed, composer, announce, later, t]);
+
+    const switchTo = useCallback((id: string) => {
+        const chat = chats.find(c => c.id === id);
+        if (!chat) return;
+        cancelPending();
+        pending.current = { id, title: chat.title, key: latestKey.current };
+        openChat(chat);
+    }, [chats, cancelPending, openChat]);
+
+    const atEnd = useCallback((dir: ChatSwitchDirection) => {
+        cancelPending();
+        announce(t(dir === 'up' ? 'chatSwitchFirst' : 'chatSwitchLast'));
+    }, [announce, cancelPending, t]);
+
+    const ids = useCallback(() => order().map(chat => chat.id), [order]);
+    // Only on a topic: the overview pages have no chat to move from.
+    useChatSwitchShortcut(ids, activeChatId, composer, switchTo, atEnd, openTopicId !== null && !busy);
+
+    return <span className="sr-only" role="status">{announcement}</span>;
+}

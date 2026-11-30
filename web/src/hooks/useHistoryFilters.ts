@@ -6,7 +6,8 @@ import { STORAGE_NAMESPACE } from './useStoredFlag';
 
 export const HISTORY_FILTERS_KEY = `${STORAGE_NAMESPACE}history.filters`;
 
-function readStored(): HistoryFilters {
+/** The filters as last chosen; read when they are needed outside the history panel. */
+export function readHistoryFilters(): HistoryFilters {
   try {
     const raw = window.localStorage.getItem(HISTORY_FILTERS_KEY);
     return raw === null ? DEFAULT_HISTORY_FILTERS : parseHistoryFilters(JSON.parse(raw));
@@ -22,7 +23,7 @@ function readStored(): HistoryFilters {
  * without storage; the choice then lasts for the session.
  */
 export function useHistoryFilters() {
-  const [filters, setFilters] = useState<HistoryFilters>(readStored);
+  const [filters, setFilters] = useState<HistoryFilters>(readHistoryFilters);
   // The latest filters for `set`, which changes one of them: read from here
   // rather than from storage, which may not be there.
   const current = useRef(filters);

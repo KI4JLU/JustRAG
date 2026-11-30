@@ -13,6 +13,7 @@ import type { KbLayoutContextValue } from '../contexts/KbLayoutContext';
 import { AppNavProvider, type AppNavContextValue } from '../contexts/AppNavContext';
 import { KbSearchProvider } from '../contexts/KbSearchContext';
 import { ChatHistoryStore, type ChatHistoryHost } from '../components/history/ChatHistoryStore';
+import { ChatSwitchShortcut } from '../components/history/ChatSwitchShortcut';
 import { topicSection } from '../utils/topicSection';
 
 // Hooks
@@ -628,6 +629,13 @@ function AuthenticatedAppInner() {
           <AppFrame active={active} topic={topic}>
             {main}
           </AppFrame>
+          {/* Beside the frame, not in its history pane: below `lg` only one pane is mounted. */}
+          <ChatSwitchShortcut
+            composer={chat.textareaRef}
+            busy={chat.loading}
+            transcriptKey={chat.transcriptKey}
+            loadFailed={chat.chatLoadFailed}
+          />
         </ChatHistoryStore>
         {topic && (
           <TopicProviders value={topic}>
