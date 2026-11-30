@@ -83,8 +83,8 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
 }
 
 /**
- * One row of the bell's popover: a single button (icon tile with the unread dot,
- * title, time) that runs the entry's action — or, without one, opens
+ * One row of the bell's popover: a single button (icon tile,
+ * title, time, unread dot) that runs the entry's action — or, without one, opens
  * the page — and marks it read.
  */
 export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: {
@@ -113,14 +113,12 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
             onDone();
           }}
         >
-          <CountBadge count={0} dot={unread}>
-            <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
-          </CountBadge>
-          {unread && <span className="sr-only">{t('notifUnread')}</span>}
+          <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className={`line-clamp-2 text-sm leading-snug text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>{copy.title}</span>
             <span className="truncate text-label-sm leading-snug text-on-surface-variant">{meta}</span>
           </span>
+          {unread && <span role="img" aria-label={t('notifUnread')} className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" />}
         </button>
       </Item>
     </li>
