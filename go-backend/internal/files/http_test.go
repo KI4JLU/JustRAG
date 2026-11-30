@@ -51,7 +51,9 @@ type mockStore struct {
 	errorFiles      []*files.FileInfo
 	markedStage     string
 	markedMsg       string
-	copies          map[string]string // userFileID -> existing files row id (GetKBCopy)
+	copies          map[string]string                  // userFileID -> existing files row id (GetKBCopy)
+	kbByID          map[string]*kbaccess.KnowledgeBase // per-KB lookups, when set (replace tests)
+	roleByKB        map[string]string
 	copyErr         error
 }
 
@@ -84,11 +86,17 @@ func (m *mockStore) DeleteFileRecord(_ context.Context, id string) error {
 	return m.deleteErr
 }
 
-func (m *mockStore) GetKBByID(_ context.Context, _ string) (*kbaccess.KnowledgeBase, error) {
+func (m *mockStore) GetKBByID(_ context.Context, id string) (*kbaccess.KnowledgeBase, error) {
+	if m.kbByID != nil {
+		return m.kbByID[id], nil
+	}
 	return m.kb, m.kbErr
 }
 
-func (m *mockStore) GetKBRole(_ context.Context, _, _ string) (string, error) {
+func (m *mockStore) GetKBRole(_ context.Context, kbID, _ string) (string, error) {
+	if m.roleByKB != nil {
+		return m.roleByKB[kbID], nil
+	}
 	return m.role, m.roleErr
 }
 

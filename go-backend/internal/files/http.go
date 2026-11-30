@@ -144,15 +144,23 @@ type Handler struct {
 	kgEvents     kgFileEventer
 	tableDropper TableDropper
 	fileDeleter  FileDeleter
-	uploadLimits UploadLimits
-	library      Library
-	adopter      FileAdopter
+	// Library replace (library_replace.go).
+	libraryVersions  LibraryVersions
+	replaceStore     ReplaceStore
+	replaceFinalizer ReplaceFinalizer
+	userFileDeleter  UnusedUserFileDeleter
+	uploadLimits     UploadLimits
+	library          Library
+	adopter          FileAdopter
 }
 
 // Library is the userfiles surface the files handler needs.
 type Library interface {
 	Ingest(ctx context.Context, ownerID string, up *uploadcheck.Upload) (*userfiles.UserFile, bool, error)
 	Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error)
+	// VersionCandidates lists library files that look like earlier versions
+	// of id (Atlas#242), for the upload response.
+	VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error)
 }
 
 // SetLibrary routes KB uploads through the user's file library and enables

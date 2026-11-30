@@ -559,3 +559,8 @@ func (s *fakeStore) DeleteFolder(context.Context, string, string) error { return
 func (s *fakeStore) MoveFiles(context.Context, string, []string, *string) (int, error) {
 	return 0, nil
 }
+
+func (s *fakeStore) SetReplaces(context.Context, string, string, string) error { return nil }
+func (s *fakeStore) VersionCandidates(context.Context, string, string) ([]VersionCandidate, error) {
+	return nil, nil
+}
