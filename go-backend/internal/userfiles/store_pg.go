@@ -2,6 +2,7 @@ package userfiles
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -53,8 +54,16 @@ type UserFile struct {
 	FolderID *string `json:"folderId,omitempty"`
 	// ReplacesID is the older library file this one replaces (migration
 	// 0110); omitted when it replaces none.
-	ReplacesID *string  `json:"replacesId,omitempty"`
-	KBs        []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
+	ReplacesID *string `json:"replacesId,omitempty"`
+	// InjectionFlag: the prompt-injection screen, run once per library file
+	// (migration 0114, Atlas#246), found instruction-shaped text. Advisory
+	// only. InjectionDetail is the finding ({rule, position, snippet,
+	// screened_at}, untrusted document text), present only when flagged.
+	InjectionFlag   bool            `json:"injectionFlag,omitempty"`
+	InjectionDetail json.RawMessage `json:"injectionDetail,omitempty"`
+	// InjectionScreened: a verdict is stored, clean or flagged.
+	InjectionScreened bool     `json:"-"`
+	KBs               []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
 }
 
 // IsLibrary reports whether f is a library file (not a chat attachment).
@@ -139,11 +148,13 @@ func NewStore(pool *pgxpool.Pool) *PGStore { return &PGStore{pool: pool} }
 
 var _ Store = (*PGStore)(nil)
 
-const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, folder_id::text, replaces_id::text`
+const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, folder_id::text, replaces_id::text,
+	injection_flag, CASE WHEN injection_flag THEN injection_detail END, injection_detail IS NOT NULL`
 
 func scanFile(row pgx.Row) (*UserFile, error) {
 	var f UserFile
-	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt, &f.FolderID, &f.ReplacesID); err != nil {
+	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt, &f.FolderID, &f.ReplacesID,
+		&f.InjectionFlag, &f.InjectionDetail, &f.InjectionScreened); err != nil {
 		return nil, err
 	}
 	f.KBs = []KBLink{}

@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
 )
@@ -211,8 +212,11 @@ func TestProcessFile_CleanExternalFileRecordsScreenedClean(t *testing.T) {
 	if _, ok := clean["screened_at"]; !ok {
 		t.Errorf("clean detail must carry screened_at, got %v", clean)
 	}
-	if len(clean) != 1 {
-		t.Errorf("clean detail must carry ONLY screened_at (no rule/position/snippet), got %v", clean)
+	// screened_at and the rules version (Atlas#246), never a finding's keys.
+	for _, k := range []string{"rule", "position", "snippet"} {
+		if _, ok := clean[k]; ok {
+			t.Errorf("clean detail must carry no %q, got %v", k, clean)
+		}
 	}
 }
 
@@ -361,5 +365,79 @@ func TestShouldScreen(t *testing.T) {
 		if got := ShouldScreen(tc.origin, tc.vis); got != tc.want {
 			t.Errorf("ShouldScreen(%q, %q) = %v, want %v", tc.origin, tc.vis, got, tc.want)
 		}
+	}
+}
+
+// libVerdicts is an in-memory libscreen.Store.
+type libVerdicts struct {
+	m       map[string]libscreen.Verdict
+	records int
+}
+
+func (l *libVerdicts) LibraryVerdict(_ context.Context, id string) (libscreen.Verdict, error) {
+	return l.m[id], nil
+}
+
+func (l *libVerdicts) RecordLibraryVerdict(_ context.Context, id string, flag bool, detail []byte) (libscreen.Verdict, error) {
+	l.records++
+	if v := l.m[id]; v.Screened {
+		return v, nil
+	}
+	l.m[id] = libscreen.Verdict{Screened: true, Flag: flag, Detail: detail}
+	return l.m[id], nil
+}
+
+// Oracle: Atlas#246 — a library copy's screen reads its library file's
+// verdict: the first ingest records it, the topic copy carries it where the
+// topic screen applies (a public topic), a private topic's copy stays
+// unbadged although the library file is flagged, and a stored verdict is
+// reused without screening the copy's text again.
+func TestScreenIfEligible_LibraryCopyReadsTheFilesVerdict(t *testing.T) {
+	ctx := context.Background()
+	lib := &libVerdicts{m: map[string]libscreen.Verdict{}}
+	store := &mockStore{
+		origins:      map[string]string{"f-pub": "upload", "f-priv": "upload", "f-again": "upload"},
+		visibilities: map[string]string{"f-pub": "public", "f-priv": "private", "f-again": "public"},
+	}
+	p := newScreeningProcessor(store, nil)
+	p.SetLibraryScreening(lib)
+
+	p.screenIfEligible(ctx, "f-priv", injectionText, "u1", false)
+	if !lib.m["u1"].Flag {
+		t.Fatal("the library file must be flagged on its first parse, whatever the topic")
+	}
+	if _, ok := store.injectionDetails["f-priv"]; ok {
+		t.Error("a private topic's upload copy must stay unbadged")
+	}
+
+	p.screenIfEligible(ctx, "f-pub", injectionText, "u1", false)
+	if _, ok := store.injectionDetails["f-pub"]; !ok {
+		t.Error("a public topic's copy must carry the library verdict")
+	}
+	if lib.records != 1 {
+		t.Errorf("library verdict recorded %d times, want once", lib.records)
+	}
+
+	// The stored verdict wins over the copy's own text.
+	p.screenIfEligible(ctx, "f-again", "harmless text", "u1", false)
+	if _, ok := store.injectionDetails["f-again"]; !ok {
+		t.Error("a copy must take the stored verdict, not screen its text again")
+	}
+}
+
+// Oracle: Atlas#246 review — a degraded parse screens the topic copy but
+// never becomes the library file's verdict.
+func TestScreenIfEligible_DegradedParseLeavesTheLibraryVerdictPending(t *testing.T) {
+	lib := &libVerdicts{m: map[string]libscreen.Verdict{}}
+	store := &mockStore{origins: map[string]string{"f-rss": "rss"}}
+	p := newScreeningProcessor(store, nil)
+	p.SetLibraryScreening(lib)
+
+	p.screenIfEligible(context.Background(), "f-rss", "kaum Text", "u1", true)
+	if lib.records != 0 {
+		t.Errorf("a degraded parse recorded the library verdict")
+	}
+	if len(store.injectionClean) != 1 {
+		t.Errorf("topic copy screens = %d, want 1 (still screened)", len(store.injectionClean))
 	}
 }

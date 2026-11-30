@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/justrag/go-backend/internal/jobs"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/processor"
 	"github.com/justrag/go-backend/internal/vector"
@@ -47,6 +48,9 @@ type CopyDeps struct {
 	Store  copyStore
 	Index  copyIndex
 	Reader processor.SiteConfigReader
+	// LibScreen keeps library files' screening verdicts (Atlas#246); nil
+	// screens the copy on its own.
+	LibScreen libscreen.Store
 }
 
 // tryCopy serves a library-backed file by copying a donor KB copy's index.
@@ -139,6 +143,9 @@ func (c *CopyDeps) tryCopy(ctx context.Context, pl jobs.FileProcessingPayload, c
 		case serr != nil:
 			log.Warn("copy mode: read screening info failed", "error", serr)
 		case processor.ShouldScreen(origin, vis):
+			if c.LibScreen != nil && applyLibraryVerdict(ctx, c, fileID, origin, ufID) {
+				break
+			}
 			if text, lerr := leafText(); lerr != nil {
 				log.Warn("copy mode: read leaf text for screening failed", "error", lerr)
 			} else {
@@ -189,4 +196,17 @@ func (c *CopyDeps) cleanTarget(ctx context.Context, fileID string) {
 	if err := c.Index.DeleteHyPEByFileIDAllDims(ctx, fileID); err != nil {
 		slog.Warn("copy mode: cleanup hype failed", "fileId", fileID, "error", err)
 	}
+}
+
+// applyLibraryVerdict records the library file's verdict on the copy (the
+// donor's ingest normally recorded it) and reports whether it did. Without
+// one, the caller screens the copy's chunk text for this topic row only:
+// joined chunks are not the complete parse a library verdict needs.
+func applyLibraryVerdict(ctx context.Context, c *CopyDeps, fileID, origin, userFileID string) bool {
+	v, err := c.LibScreen.LibraryVerdict(ctx, userFileID)
+	if err != nil || !v.Screened {
+		return false
+	}
+	processor.ApplyVerdict(ctx, c.Store, fileID, origin, v)
+	return true
 }
