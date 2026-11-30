@@ -49,6 +49,13 @@ func (m *mockStore) GetUserByUsername(_ context.Context, _ string) (*users.UserR
 	return m.user, nil
 }
 
+func (m *mockStore) GetUsersByUsername(_ context.Context, username string) ([]*users.UserRow, error) {
+	if m.user != nil && strings.EqualFold(m.user.Username, username) {
+		return []*users.UserRow{m.user}, nil
+	}
+	return nil, nil
+}
+
 func (m *mockStore) CreateUser(_ context.Context, data users.UserCreate) (*users.UserRow, error) {
 	return &users.UserRow{
 		ID:       "new-user-id",
@@ -399,9 +406,9 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
-// Login through the local-password path must promote any pending KB invites.
-// respondWithToken is shared with the LDAP success path, so this covers both.
-func TestLogin_AppliesPendingInvites(t *testing.T) {
+// Invitations parked for a username wait for that directory user (LDAP or
+// OIDC); a local login of the same name must not claim them.
+func TestLogin_LocalDoesNotApplyPendingInvites(t *testing.T) {
 	hash, _ := bcrypt.GenerateFromPassword([]byte("correct-password"), bcrypt.MinCost)
 
 	store := &mockStore{
@@ -423,11 +430,8 @@ func TestLogin_AppliesPendingInvites(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	if store.appliedInviteUserID != "user-123" {
-		t.Errorf("expected ApplyPendingInvites user id user-123, got %q", store.appliedInviteUserID)
-	}
-	if store.appliedInviteUsername != "alice" {
-		t.Errorf("expected ApplyPendingInvites username alice, got %q", store.appliedInviteUsername)
+	if store.appliedInviteUserID != "" {
+		t.Errorf("local login applied pending invites for %q", store.appliedInviteUserID)
 	}
 }
 

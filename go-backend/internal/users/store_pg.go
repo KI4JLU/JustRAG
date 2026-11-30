@@ -25,20 +25,21 @@ func NewStore(pool *pgxpool.Pool) *PGStore {
 // Compile-time interface assertion.
 var _ Store = (*PGStore)(nil)
 
-const userSelectSQL = `SELECT id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at FROM users`
+const userSelectSQL = `SELECT id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at FROM users`
 
 // userDBRow is an internal struct with db tags for scanning user rows.
 type userDBRow struct {
-	ID           string    `db:"id"`
-	Username     string    `db:"username"`
-	PasswordHash string    `db:"password_hash"`
-	AuthMethod   string    `db:"auth_method"`
-	FirstName    *string   `db:"first_name"`
-	LastName     *string   `db:"last_name"`
-	Email        *string   `db:"email"`
-	Role         string    `db:"role"`
-	ExternalID   *string   `db:"external_id"`
-	CreatedAt    time.Time `db:"created_at"`
+	ID           string     `db:"id"`
+	Username     string     `db:"username"`
+	PasswordHash string     `db:"password_hash"`
+	AuthMethod   string     `db:"auth_method"`
+	FirstName    *string    `db:"first_name"`
+	LastName     *string    `db:"last_name"`
+	Email        *string    `db:"email"`
+	Role         string     `db:"role"`
+	ExternalID   *string    `db:"external_id"`
+	CreatedAt    time.Time  `db:"created_at"`
+	DisabledAt   *time.Time `db:"disabled_at"`
 }
 
 func toUserRow(r userDBRow) *UserRow {
@@ -53,6 +54,7 @@ func toUserRow(r userDBRow) *UserRow {
 		Role:         r.Role,
 		ExternalID:   r.ExternalID,
 		CreatedAt:    r.CreatedAt,
+		DisabledAt:   r.DisabledAt,
 	}
 }
 
@@ -135,6 +137,15 @@ func (s *PGStore) UpdateUserGuarded(ctx context.Context, id string, data UserUpd
 		if row == nil {
 			return nil
 		}
+		// A new password ends every open setup or reset link: a link handed
+		// out earlier must not overwrite it (row lock order: user, then links).
+		if data.PasswordHash != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE user_password_tokens SET used_at = now()
+				 WHERE user_id = $1 AND used_at IS NULL`, row.ID); err != nil {
+				return fmt.Errorf("spend open links: %w", err)
+			}
+		}
 		if err := beforeCommit(ctx); err != nil {
 			return err
 		}
@@ -176,7 +187,7 @@ func buildUserUpdate(id string, data UserUpdate, guard *UserGuard) (string, []an
 		where += fmt.Sprintf(" AND password_hash = $%d AND role = $%d AND auth_method = $%d", len(args)-2, len(args)-1, len(args))
 	}
 	updateSQL := fmt.Sprintf(
-		`UPDATE users SET %s WHERE %s RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at`,
+		`UPDATE users SET %s WHERE %s RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`,
 		strings.Join(b.Clauses(), ", "), where,
 	)
 	return updateSQL, args, true
@@ -187,7 +198,7 @@ func (s *PGStore) CreateUser(ctx context.Context, data UserCreate) (*UserRow, er
 	const sql = `
 		INSERT INTO users (username, password_hash, auth_method, first_name, last_name, email, role, external_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at`
+		RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
 
 	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql,
 		data.Username, data.PasswordHash, data.AuthMethod,

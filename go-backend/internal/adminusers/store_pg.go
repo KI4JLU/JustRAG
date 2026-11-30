@@ -24,76 +24,91 @@ func NewStore(pool *pgxpool.Pool) *PGStore {
 // Compile-time interface assertion.
 var _ Store = (*PGStore)(nil)
 
+// userColumns is the column list every query here returns, in the shape of
+// UserListRow. The open link is the newest unspent, unexpired one.
+const userColumns = `u.id::text AS id, u.username, u.first_name, u.last_name, u.email,
+	u.role, u.auth_method, u.created_at, u.disabled_at,
+	(u.auth_method = 'local' AND u.password_hash <> '') AS has_password,
+	l.purpose AS link_purpose, l.expires_at AS link_expires_at`
+
+const userFromSQL = `
+	FROM users u
+	LEFT JOIN LATERAL (
+		SELECT purpose, expires_at FROM user_password_tokens t
+		 WHERE t.user_id = u.id AND t.used_at IS NULL AND t.expires_at > now()
+		 ORDER BY t.created_at DESC LIMIT 1
+	) l ON true`
+
 // adminUserListRow is an internal struct with db tags for scanning admin user list rows.
 type adminUserListRow struct {
-	ID        string    `db:"id"`
-	Username  string    `db:"username"`
-	FirstName *string   `db:"first_name"`
-	LastName  *string   `db:"last_name"`
-	Role      string    `db:"role"`
-	CreatedAt time.Time `db:"created_at"`
+	ID            string     `db:"id"`
+	Username      string     `db:"username"`
+	FirstName     *string    `db:"first_name"`
+	LastName      *string    `db:"last_name"`
+	Email         *string    `db:"email"`
+	Role          string     `db:"role"`
+	AuthMethod    string     `db:"auth_method"`
+	CreatedAt     time.Time  `db:"created_at"`
+	DisabledAt    *time.Time `db:"disabled_at"`
+	HasPassword   bool       `db:"has_password"`
+	LinkPurpose   *string    `db:"link_purpose"`
+	LinkExpiresAt *time.Time `db:"link_expires_at"`
+}
+
+func (r adminUserListRow) toRow() UserListRow {
+	out := UserListRow{
+		ID:          r.ID,
+		Username:    r.Username,
+		FirstName:   r.FirstName,
+		LastName:    r.LastName,
+		Email:       r.Email,
+		Role:        r.Role,
+		AuthMethod:  r.AuthMethod,
+		CreatedAt:   r.CreatedAt,
+		DisabledAt:  r.DisabledAt,
+		HasPassword: r.HasPassword,
+	}
+	if r.LinkPurpose != nil && r.LinkExpiresAt != nil {
+		out.PasswordLink = &PasswordLinkState{Purpose: *r.LinkPurpose, ExpiresAt: *r.LinkExpiresAt}
+	}
+	return out
 }
 
 // ListAllUsers returns all users ordered by created_at DESC.
 func (s *PGStore) ListAllUsers(ctx context.Context) ([]UserListRow, error) {
-	const sql = `SELECT id, username, first_name, last_name, role, created_at FROM users ORDER BY created_at DESC`
-
-	rows, err := pgxutil.QueryRows[adminUserListRow](ctx, s.pool, sql)
+	rows, err := pgxutil.QueryRows[adminUserListRow](ctx, s.pool,
+		`SELECT `+userColumns+userFromSQL+` ORDER BY u.created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
-
 	result := make([]UserListRow, len(rows))
 	for i, r := range rows {
-		result[i] = UserListRow(r)
+		result[i] = r.toRow()
 	}
 	return result, nil
 }
 
 // GetUserByID returns the user with the given ID, or nil when no user matches.
 func (s *PGStore) GetUserByID(ctx context.Context, id string) (*UserListRow, error) {
-	const sql = `SELECT id, username, first_name, last_name, role, created_at FROM users WHERE id = $1`
+	return getUser(ctx, s.pool, id, false)
+}
 
-	row, err := pgxutil.QueryOne[adminUserListRow](ctx, s.pool, sql, id)
+// getUser reads one user through q; lock takes the user row's lock for the
+// rest of the transaction.
+func getUser(ctx context.Context, q pgxutil.Querier, id string, lock bool) (*UserListRow, error) {
+	sql := `SELECT ` + userColumns + userFromSQL + ` WHERE u.id = $1`
+	if lock {
+		sql += ` FOR UPDATE OF u`
+	}
+	row, err := pgxutil.QueryOne[adminUserListRow](ctx, q, sql, id)
 	if err != nil {
 		return nil, err
 	}
 	if row == nil {
 		return nil, nil
 	}
-	return &UserListRow{
-		ID:        row.ID,
-		Username:  row.Username,
-		FirstName: row.FirstName,
-		LastName:  row.LastName,
-		Role:      row.Role,
-		CreatedAt: row.CreatedAt,
-	}, nil
-}
-
-// UpdateUserRole sets the role of the user with the given ID and returns the updated row.
-// Returns nil if no user with that ID exists.
-func (s *PGStore) UpdateUserRole(ctx context.Context, id, role string) (*UserListRow, error) {
-	const sql = `
-		UPDATE users SET role = $2 WHERE id = $1
-		RETURNING id, username, first_name, last_name, role, created_at`
-
-	rows, err := pgxutil.QueryRows[adminUserListRow](ctx, s.pool, sql, id, role)
-	if err != nil {
-		return nil, err
-	}
-	if len(rows) == 0 {
-		return nil, nil
-	}
-	r := rows[0]
-	return &UserListRow{
-		ID:        r.ID,
-		Username:  r.Username,
-		FirstName: r.FirstName,
-		LastName:  r.LastName,
-		Role:      r.Role,
-		CreatedAt: r.CreatedAt,
-	}, nil
+	out := row.toRow()
+	return &out, nil
 }
 
 // LogAuditAction inserts a row into admin_audit_logs.

@@ -2,6 +2,8 @@ package migrate
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -25,12 +27,9 @@ type seedUser struct {
 	lastName  string
 	role      string
 	password  string
-	// resetRole overwrites the role of an already-existing row. True for admin
-	// so a demoted or locked-out superadmin is recoverable by re-running
-	// migrate, and for the owui service user so its role stays api-user. False
-	// for tester: promoting it in the admin UI is exactly what the account is
-	// for (checking a privileged view), and a re-seed must not silently undo
-	// that.
+	// resetRole overwrites the role of an already-existing row: admin so a
+	// demoted or locked-out superadmin is recoverable by re-running migrate,
+	// the owui service user so its role stays api-user.
 	resetRole bool
 }
 
@@ -45,15 +44,9 @@ func seedUsers(getenv func(string) string) []seedUser {
 			role: "superadmin", password: pw, resetRole: true,
 		})
 	}
-	// A non-privileged account for local testing: it makes the ordinary-user
-	// view reachable without demoting admin. Left unset (the shipped default
-	// outside local dev) no tester row is created at all.
-	if pw := getenv("TESTER_PASSWORD"); pw != "" {
-		users = append(users, seedUser{
-			username: "tester", firstName: "Test", lastName: "User",
-			role: "user", password: pw, resetRole: false,
-		})
-	}
+	// Other local accounts (testers, a second admin) are created in the admin
+	// users panel; the seed only bootstraps what must exist before anyone
+	// can log in.
 	// The service account behind the /owui surface (ILIAS LfAssistant plugin):
 	// it mints the API key the plugin uses and owns every KB the plugin
 	// creates. Its role is reset on re-seed because its key lives in an
@@ -72,23 +65,37 @@ func seedUsers(getenv func(string) string) []seedUser {
 // rolling restarts where an old pod still runs) cannot both observe a missing
 // row and race on a unique-constraint violation. ON CONFLICT also collapses
 // the create vs. update branches into a single code path.
+//
+// Only a local row is overwritten: an LDAP or OIDC account that happens to
+// carry the name is left alone (and reported), never promoted. It returns the
+// written row's id, no row when it left one alone.
 func seedUpsertSQL(u seedUser) string {
-	const insert = `INSERT INTO users (username, password_hash, first_name, last_name, role)
-		 VALUES ($1, $2, $3, $4, $5)
-		 ON CONFLICT (username) DO UPDATE
-		     SET password_hash = EXCLUDED.password_hash`
+	set := `password_hash = EXCLUDED.password_hash`
 	if u.resetRole {
-		return insert + `,
+		set += `,
 		         role          = EXCLUDED.role`
 	}
-	return insert
+	return `INSERT INTO users (username, password_hash, first_name, last_name, role)
+		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT (username) DO UPDATE
+		     SET ` + set + `
+		   WHERE users.auth_method = 'local'
+		 RETURNING id`
 }
 
+// seedSpendLinksSQL spends the seeded row's open setup and reset links: a
+// link issued while the account had a lower role must not set the recovery
+// password. It runs as a second statement in the upsert's transaction, after
+// the upsert took the row lock, so its fresh snapshot also sees a link whose
+// issuer committed while the upsert waited for that lock (one statement with
+// a CTE would keep the older snapshot and miss it).
+const seedSpendLinksSQL = `UPDATE user_password_tokens SET used_at = now()
+		 WHERE user_id = $1 AND used_at IS NULL`
+
 // Seed ensures the seeded users exist and have the configured password.
-// Passwords are read from ADMIN_PASSWORD, TESTER_PASSWORD and
-// OWUI_SERVICE_PASSWORD; a user whose var is empty is skipped. An existing row
-// always has its password refreshed; its role is overwritten for admin and the
-// owui service user, not for tester (see seedUser.resetRole).
+// Passwords are read from ADMIN_PASSWORD and OWUI_SERVICE_PASSWORD; a user
+// whose var is empty is skipped. An existing row always has its password
+// refreshed and its role overwritten (see seedUser.resetRole).
 func Seed(ctx context.Context, cfg config.DBConfig) error {
 	users := seedUsers(os.Getenv)
 	if len(users) == 0 {
@@ -107,12 +114,42 @@ func Seed(ctx context.Context, cfg config.DBConfig) error {
 		if err != nil {
 			return fmt.Errorf("seed: hash password for %s: %w", u.username, err)
 		}
-		if _, err = db.ExecContext(ctx, seedUpsertSQL(u),
-			u.username, string(hash), u.firstName, u.lastName, u.role); err != nil {
-			return fmt.Errorf("seed: upsert %s: %w", u.username, err)
+		written, err := seedOne(ctx, db, u, string(hash))
+		if err != nil {
+			return err
+		}
+		if !written {
+			slog.Warn("seed skipped: the username belongs to an LDAP or OIDC account", "username", u.username)
+			continue
 		}
 		slog.Info("user seeded", "username", u.username, "role", u.role)
 	}
 
 	return nil
+}
+
+// seedOne upserts u and spends its open links in one READ COMMITTED
+// transaction. written is false when the name belongs to a non-local account.
+func seedOne(ctx context.Context, db *sql.DB, u seedUser, hash string) (written bool, err error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("seed: begin %s: %w", u.username, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var id string
+	err = tx.QueryRowContext(ctx, seedUpsertSQL(u),
+		u.username, hash, u.firstName, u.lastName, u.role).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("seed: upsert %s: %w", u.username, err)
+	}
+	if _, err := tx.ExecContext(ctx, seedSpendLinksSQL, id); err != nil {
+		return false, fmt.Errorf("seed: spend links of %s: %w", u.username, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("seed: commit %s: %w", u.username, err)
+	}
+	return true, nil
 }

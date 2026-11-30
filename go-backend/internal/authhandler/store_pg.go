@@ -3,9 +3,11 @@ package authhandler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/justrag/go-backend/internal/adminproviders"
@@ -36,20 +38,21 @@ var (
 // User operations
 // ---------------------------------------------------------------------------
 
-const userSelectSQL = `SELECT id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at FROM users`
+const userSelectSQL = `SELECT id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at FROM users`
 
 // userDBRow is an internal struct with db tags for scanning user rows.
 type userDBRow struct {
-	ID           string    `db:"id"`
-	Username     string    `db:"username"`
-	PasswordHash string    `db:"password_hash"`
-	AuthMethod   string    `db:"auth_method"`
-	FirstName    *string   `db:"first_name"`
-	LastName     *string   `db:"last_name"`
-	Email        *string   `db:"email"`
-	Role         string    `db:"role"`
-	ExternalID   *string   `db:"external_id"`
-	CreatedAt    time.Time `db:"created_at"`
+	ID           string     `db:"id"`
+	Username     string     `db:"username"`
+	PasswordHash string     `db:"password_hash"`
+	AuthMethod   string     `db:"auth_method"`
+	FirstName    *string    `db:"first_name"`
+	LastName     *string    `db:"last_name"`
+	Email        *string    `db:"email"`
+	Role         string     `db:"role"`
+	ExternalID   *string    `db:"external_id"`
+	CreatedAt    time.Time  `db:"created_at"`
+	DisabledAt   *time.Time `db:"disabled_at"`
 }
 
 func toUserRow(r userDBRow) *users.UserRow {
@@ -64,6 +67,7 @@ func toUserRow(r userDBRow) *users.UserRow {
 		Role:         r.Role,
 		ExternalID:   r.ExternalID,
 		CreatedAt:    r.CreatedAt,
+		DisabledAt:   r.DisabledAt,
 	}
 }
 
@@ -84,7 +88,7 @@ func (s *PGStore) CreateUser(ctx context.Context, data users.UserCreate) (*users
 	const sql = `
 		INSERT INTO users (username, password_hash, auth_method, first_name, last_name, email, role, external_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at`
+		RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
 
 	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql,
 		data.Username, data.PasswordHash, data.AuthMethod,
@@ -168,7 +172,8 @@ func (s *PGStore) LinkUserExternalID(ctx context.Context, userID, externalID str
 	               AND external_id IS NULL
 	               AND auth_method IN ('ldap', 'oidc')
 	               AND role IN ('user', 'api-user')
-	             RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at`
+	               AND disabled_at IS NULL
+	             RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
 	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql, userID, externalID)
 	if err != nil {
 		return nil, err
@@ -244,4 +249,85 @@ func (s *PGStore) GetActiveAuthProviders(ctx context.Context) ([]adminproviders.
 		result[i] = toAuthProviderRow(r)
 	}
 	return result, nil
+}
+
+// ---------------------------------------------------------------------------
+// Password setup links
+// ---------------------------------------------------------------------------
+
+var _ PasswordSetupStore = (*PGStore)(nil)
+
+const passwordTokenSelectSQL = `
+	SELECT u.id::text, u.username, u.role, u.auth_method, t.purpose,
+	       t.expires_at, t.used_at, u.disabled_at
+	  FROM user_password_tokens t
+	  JOIN users u ON u.id = t.user_id
+	 WHERE t.token_hash = $1`
+
+func scanPasswordToken(row pgx.Row) (*PasswordToken, error) {
+	var t PasswordToken
+	err := row.Scan(&t.UserID, &t.Username, &t.Role, &t.AuthMethod, &t.Purpose,
+		&t.ExpiresAt, &t.UsedAt, &t.DisabledAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// GetPasswordToken returns the link with the given token hash, or nil.
+func (s *PGStore) GetPasswordToken(ctx context.Context, tokenHash string) (*PasswordToken, error) {
+	t, err := scanPasswordToken(s.pool.QueryRow(ctx, passwordTokenSelectSQL, tokenHash))
+	if err != nil {
+		return nil, fmt.Errorf("get password token: %w", err)
+	}
+	return t, nil
+}
+
+// SetPasswordByToken implements PasswordSetupStore. Locking the user row,
+// then the link, makes two submissions of one link, or a link racing a
+// disable, role change or new link, serialise: the second sees the link
+// spent or the account changed. Every writer of these rows locks the user
+// first, so the order cannot deadlock.
+func (s *PGStore) SetPasswordByToken(ctx context.Context, tokenHash, passwordHash string,
+	check func(*PasswordToken) error,
+	beforeCommit func(context.Context, *PasswordToken) error,
+) error {
+	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var userID string
+		err := tx.QueryRow(ctx, `SELECT user_id::text FROM user_password_tokens WHERE token_hash = $1`, tokenHash).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return check(nil)
+		}
+		if err != nil {
+			return fmt.Errorf("find password token: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, userID); err != nil {
+			return fmt.Errorf("lock user: %w", err)
+		}
+		t, err := scanPasswordToken(tx.QueryRow(ctx, passwordTokenSelectSQL+` FOR UPDATE OF t`, tokenHash))
+		if err != nil {
+			return fmt.Errorf("lock password token: %w", err)
+		}
+		if err := check(t); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE users SET password_hash = $2 WHERE id = $1`, t.UserID, passwordHash); err != nil {
+			return fmt.Errorf("set password: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE user_password_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, t.UserID); err != nil {
+			return fmt.Errorf("spend password tokens: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO admin_audit_logs (operator_id, action, target_type, target_id, diff)
+			VALUES ($1::uuid, 'user.password_set', 'user', $1::text, jsonb_build_object('purpose', $2::text))`,
+			t.UserID, t.Purpose); err != nil {
+			return fmt.Errorf("audit password set: %w", err)
+		}
+		return beforeCommit(ctx, t)
+	})
 }

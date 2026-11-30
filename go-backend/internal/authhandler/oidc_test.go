@@ -250,11 +250,15 @@ func ptr(s string) *string { return &s }
 // for rows already linked to another sub — and nothing is created instead.
 func TestResolveOIDCUser_RefusesUnsafeUsernameLinks(t *testing.T) {
 	other := "sub-someone-else"
+	disabledAt := time.Now()
 	cases := map[string]*users.UserRow{
 		"local account":  {ID: "u-1", Username: "alice", AuthMethod: "local", Role: "user"},
 		"admin account":  {ID: "u-2", Username: "alice", AuthMethod: "ldap", Role: "admin"},
 		"superadmin":     {ID: "u-3", Username: "alice", AuthMethod: "oidc", Role: "superadmin"},
 		"already linked": {ID: "u-4", Username: "alice", AuthMethod: "oidc", Role: "user", ExternalID: &other},
+		// A refused login must not rewrite a disabled LDAP account's login
+		// method: after an enable its LDAP login would fail.
+		"disabled": {ID: "u-5", Username: "alice", AuthMethod: "ldap", Role: "user", DisabledAt: &disabledAt},
 	}
 	for name, row := range cases {
 		t.Run(name, func(t *testing.T) {

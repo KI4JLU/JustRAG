@@ -446,6 +446,12 @@ func (h *Handler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		oidcErrRedirect(w, r, "user_resolution_failed")
 		return
 	}
+	if user.DisabledAt != nil {
+		logctx.From(ctx).Warn("auth.login_failed",
+			"username", user.Username, "method", "oidc", "reason", "account_disabled")
+		oidcErrRedirect(w, r, "account_disabled")
+		return
+	}
 
 	// Promote any bulk invites parked for this username into real shares.
 	// Best-effort: a failure here must not block login.
@@ -791,6 +797,10 @@ func oidcLinkRefusal(u *users.UserRow) string {
 		return "already linked to another subject"
 	case u.Role != auth.RoleUser && u.Role != auth.RoleAPIUser:
 		return "role " + u.Role + " is not linkable"
+	case u.DisabledAt != nil:
+		// Linking would rewrite the account's login method although the
+		// login is refused anyway; after an enable its LDAP login would fail.
+		return "account is disabled"
 	}
 	return ""
 }

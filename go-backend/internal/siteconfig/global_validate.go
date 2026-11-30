@@ -7,6 +7,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/chatpolicy"
 	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/localauth"
 	"github.com/justrag/go-backend/internal/policyaccept"
 )
 
@@ -43,6 +44,9 @@ var globalValidators = map[string]func(string) error{
 	"system_notice_templates":   validateSystemNoticeTemplates,
 
 	policyaccept.VersionKey: policyaccept.ValidateVersion,
+
+	// The local-login switch; the reader treats anything but "false" as on.
+	localauth.EnabledKey: validateBool,
 
 	// The names role prompts resolve {{assistant_name}} / {{institution_name}}
 	// / {{system_name}} to; the reader falls back to the default on anything

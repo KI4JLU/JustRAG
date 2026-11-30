@@ -9,12 +9,12 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/localauth"
 	"github.com/justrag/go-backend/internal/logctx"
 )
 
@@ -32,6 +32,8 @@ type UserRow struct {
 	Role         string    `json:"role" db:"role"`
 	ExternalID   *string   `json:"-" db:"external_id"`
 	CreatedAt    time.Time `json:"createdAt" db:"created_at"`
+	// DisabledAt is set while an admin has disabled the account.
+	DisabledAt *time.Time `json:"-" db:"disabled_at"`
 }
 
 // UserUpdate carries the fields to update for a user. Only non-nil fields are applied.
@@ -105,10 +107,6 @@ func NewHandler(store Store, tokens TokenRevoker, failures ...FailureRecorder) *
 // AuthMethodLocal is users.auth_method for an account that logs in with its
 // own password (seeded or created in the app), as opposed to ldap or oidc.
 const AuthMethodLocal = "local"
-
-// maxPasswordBytes is bcrypt's input limit; a longer password is refused
-// rather than failing to hash.
-const maxPasswordBytes = 72
 
 // fullUserResponse is the response shape for an admin or own-profile lookup.
 type fullUserResponse struct {
@@ -241,6 +239,12 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "user not found")
 		return
 	}
+	// Another account's profile follows the admin panel's line: an admin
+	// changes users and api-users, a superadmin also admins and superadmins.
+	if viewer.ID != existing.ID && !auth.CanManageAccount(viewer.Role, existing.Role) {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusForbidden, "only a superadmin can change an admin's or superadmin's profile")
+		return
+	}
 
 	var body patchBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -285,7 +289,7 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		// offline brute-force if the hash table ever leaks. The login path
 		// (authhandler) uses CompareHashAndPassword which reads the cost from
 		// the stored hash, so older cost-10 hashes keep working.
-		hashed, err := bcrypt.GenerateFromPassword([]byte(*body.Password), 12)
+		hashed, err := bcrypt.GenerateFromPassword([]byte(*body.Password), localauth.BcryptCost)
 		if err != nil {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to hash password")
 			return
@@ -295,10 +299,20 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var updated *UserRow
-	if update.PasswordHash == nil {
-		updated, err = h.store.UpdateUser(ctx, existing.ID, update)
-	} else {
+	// Another account's profile is written only while it still has the role
+	// the permission check saw: a promotion in between must not let an admin
+	// edit a now-privileged account.
+	empty := update.FirstName == nil && update.LastName == nil && update.Email == nil && update.PasswordHash == nil
+	guarded := update.PasswordHash != nil || (viewer.ID != existing.ID && !empty)
+	switch {
+	case update.PasswordHash != nil:
 		updated, err = h.updatePassword(ctx, existing, update)
+	case guarded:
+		updated, err = h.store.UpdateUserGuarded(ctx, existing.ID, update,
+			UserGuard{PasswordHash: existing.PasswordHash, Role: existing.Role, AuthMethod: existing.AuthMethod},
+			func(context.Context) error { return nil })
+	default:
+		updated, err = h.store.UpdateUser(ctx, existing.ID, update)
 	}
 	switch {
 	case errors.Is(err, errRevokeSessions):
@@ -308,7 +322,7 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to update user")
 		return
-	case updated == nil && update.PasswordHash != nil:
+	case updated == nil && guarded:
 		// The guard matched nothing: the account went away, or its password,
 		// role or auth method changed after it was read (a reset racing a
 		// self-change or a promotion).
@@ -338,11 +352,8 @@ func checkPasswordChange(viewer *auth.Claims, target *UserRow, next string, curr
 	if target.AuthMethod != AuthMethodLocal {
 		return http.StatusBadRequest, "password can only be set for a local account"
 	}
-	if utf8.RuneCountInString(next) < 8 {
-		return http.StatusBadRequest, "password must be at least 8 characters"
-	}
-	if len(next) > maxPasswordBytes {
-		return http.StatusBadRequest, "password must be at most 72 bytes"
+	if msg := localauth.ValidatePassword(next); msg != "" {
+		return http.StatusBadRequest, msg
 	}
 	if viewer.ID == target.ID {
 		if current == nil || *current == "" {
@@ -355,7 +366,7 @@ func checkPasswordChange(viewer *auth.Claims, target *UserRow, next string, curr
 	}
 	// The same line as the role change: admins manage users and api-users,
 	// an admin or superadmin account is a superadmin's to manage.
-	if (target.Role == auth.RoleAdmin || target.Role == auth.RoleSuperAdmin) && viewer.Role != auth.RoleSuperAdmin {
+	if !auth.CanManageAccount(viewer.Role, target.Role) {
 		return http.StatusForbidden, "only a superadmin can set an admin's or superadmin's password"
 	}
 	return 0, ""
