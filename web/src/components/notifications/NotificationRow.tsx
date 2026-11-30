@@ -16,7 +16,7 @@ import { notificationFailure } from './notificationFailure';
  * line of body, the time and the „more" menu (the entry's action, mark
  * read/unread, Entfernen). Two lines at most: title and body truncate. The
  * whole icon tile is the read toggle; an unread entry wears a dot on its
- * corner, like the bell's badge.
+ * corner, in the bell badge's colour.
  */
 export function NotificationPageRow({ notification: n }: { notification: AppNotification }) {
   const { t, language } = useTheme();
@@ -41,7 +41,7 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
         aria-label={unread ? t('notifMarkRead') : t('notifMarkUnread')}
         onClick={() => (unread ? markRead(n.id) : markUnread(n.id)).catch(fail)}
       >
-        <CountBadge count={0} dot={unread} tone="primary">
+        <CountBadge count={0} dot={unread}>
           <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
         </CountBadge>
       </Button>
@@ -113,7 +113,7 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
             onDone();
           }}
         >
-          <CountBadge count={0} dot={unread} tone="primary">
+          <CountBadge count={0} dot={unread}>
             <IconTile tone={visual.tone} size="sm">{visual.icon}</IconTile>
           </CountBadge>
           {unread && <span className="sr-only">{t('notifUnread')}</span>}
