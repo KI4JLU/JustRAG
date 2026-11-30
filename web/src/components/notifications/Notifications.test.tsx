@@ -201,14 +201,48 @@ describe('NotificationsView', () => {
     api.deleteNotification.mockRejectedValue(new Error('500'));
     setup({ count: 2, announcements: 0 }, <NotificationsView />);
     const user = userEvent.setup();
-    const markButtons = await screen.findAllByRole('button', { name: DE.notifMarkRead });
+    const markButtons = await screen.findAllByRole('button', { name: new RegExp(`^${DE.notifMarkRead}: `) });
     await user.click(markButtons[0]);
     expect(api.markNotificationRead).toHaveBeenCalledWith('a');
-    expect(await screen.findByRole('button', { name: DE.notifMarkUnread })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: new RegExp(`^${DE.notifMarkUnread}: `) })).toBeInTheDocument();
 
-    await user.click(screen.getAllByRole('button', { name: DE.notifMore })[1]);
+    await user.click(screen.getByRole('button', { name: `${DE.notifMore}: „Thema b" wurde aktualisiert` }));
     await user.click(await screen.findByRole('menuitem', { name: DE.notifRemove }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifActionFailed));
+  });
+
+  it('removes a row: it goes, its neighbour stays', async () => {
+    api.fetchNotifications.mockResolvedValue(page([item('a'), item('b')]));
+    api.deleteNotification.mockResolvedValue({ count: 1, announcements: 0 });
+    setup({ count: 2, announcements: 0 }, <NotificationsView />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: `${DE.notifMore}: „Thema b" wurde aktualisiert` }));
+    await user.click(await screen.findByRole('menuitem', { name: DE.notifRemove }));
+    expect(api.deleteNotification).toHaveBeenCalledWith('b');
+    await waitFor(() => expect(screen.queryByText('„Thema b" wurde aktualisiert')).toBeNull());
+    expect(screen.getByText('„Thema a" wurde aktualisiert')).toBeInTheDocument();
+  });
+
+  it('names each row control after its entry and says an entry is unread', async () => {
+    api.fetchNotifications.mockResolvedValue(page([item('a')]));
+    setup({ count: 1, announcements: 0 }, <NotificationsView />);
+    expect(await screen.findByRole('button', { name: `${DE.notifMarkRead}: „Thema a" wurde aktualisiert` })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 3, name: `${DE.notifUnread}: „Thema a" wurde aktualisiert` })).toBeInTheDocument();
+  });
+
+  it('says when „load more" failed and retries from the same place', async () => {
+    api.fetchNotifications.mockImplementation((q: { before?: string; limit: number }) => (q.before
+      ? Promise.reject(new Error('offline'))
+      : Promise.resolve(page([item('a')], q.limit === 1 ? {} : { nextCursor: 'c1' }))));
+    setup({ count: 1, announcements: 0 }, <NotificationsView />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: DE.notifLoadMore }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(DE.notifLoadMoreFailed);
+    api.fetchNotifications.mockImplementation((q: { before?: string }) => Promise.resolve(q.before ? page([item('z')]) : page([item('a')], { nextCursor: 'c1' })));
+    await user.click(screen.getByRole('button', { name: DE.notifRetry }));
+    expect(api.fetchNotifications.mock.calls.filter((c) => c[0].before === 'c1')).toHaveLength(2);
+    expect(await screen.findByText('„Thema z" wurde aktualisiert')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('keeps a superseded entry read and shows a short hint (409 notification_superseded)', async () => {
@@ -216,10 +250,10 @@ describe('NotificationsView', () => {
     api.fetchNotifications.mockResolvedValue(page([item('a', { readAt })]));
     api.markNotificationUnread.mockRejectedValue(refused(409, 'notification_superseded'));
     setup({ count: 0, announcements: 0 }, <NotificationsView />);
-    fireEvent.click(await screen.findByRole('button', { name: DE.notifMarkUnread }));
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^${DE.notifMarkUnread}: `) }));
     await waitFor(() => expect(toast.info).toHaveBeenCalledWith(DE.notifSupersededHint));
     expect(toast.error).not.toHaveBeenCalled();
-    expect(await screen.findByRole('button', { name: DE.notifMarkUnread })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: new RegExp(`^${DE.notifMarkUnread}: `) })).toBeInTheDocument();
   });
 
   it('refetches on an unread event nobody here caused, even with the same totals, but not on an echo', async () => {
@@ -281,6 +315,28 @@ describe('EmailVerificationConfirm', () => {
   });
 });
 
+describe('EmailVerificationConfirm retry', () => {
+  it('lets the same link be opened again after a network failure, but not after a 400', async () => {
+    api.confirmEmailVerification.mockRejectedValueOnce(new AxiosError('Network Error'));
+    const first = render(withRouter(<EmailVerificationConfirm token="tok3" />, '/notifications#verifyEmail=tok3'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    first.unmount();
+    api.confirmEmailVerification.mockResolvedValueOnce({ emailAvailable: true, emailVerified: true, preferences: [] });
+    const second = render(withRouter(<EmailVerificationConfirm token="tok3" />, '/notifications#verifyEmail=tok3'));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.notifEmailVerified));
+    second.unmount();
+
+    api.confirmEmailVerification.mockRejectedValueOnce(refused(400, 'verification_invalid'));
+    const third = render(withRouter(<EmailVerificationConfirm token="tok4" />, '/notifications#verifyEmail=tok4'));
+    await waitFor(() => expect(api.confirmEmailVerification).toHaveBeenCalledWith('tok4'));
+    third.unmount();
+    const calls = api.confirmEmailVerification.mock.calls.length;
+    render(withRouter(<EmailVerificationConfirm token="tok4" />, '/notifications#verifyEmail=tok4'));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(api.confirmEmailVerification.mock.calls.length).toBe(calls);
+  });
+});
+
 describe('NotificationPreferencesSection', () => {
   const prefs = (emailAvailable: boolean, emailVerified = true) => ({
     emailAvailable,
@@ -311,6 +367,33 @@ describe('NotificationPreferencesSection', () => {
     await user.keyboard('{Enter}');
     await user.click(await screen.findByRole('option', { name: DE.notifDeliveryOff }));
     expect(api.saveNotificationPreferences).toHaveBeenCalledWith([{ type: 'kb_shared', delivery: 'off' }]);
+  });
+
+  it('sends two quick changes of one type in order; a failed one falls back to the stored value', async () => {
+    api.fetchNotificationPreferences.mockResolvedValue(prefs(true));
+    const sent: string[] = [];
+    let release: () => void = () => {};
+    api.saveNotificationPreferences.mockImplementationOnce((p) => {
+      sent.push(p[0].delivery);
+      return new Promise((r) => { release = () => r({ emailAvailable: true, preferences: p }); });
+    }).mockImplementationOnce((p) => { sent.push(p[0].delivery); return Promise.reject(new Error('500')); });
+    render(<NotificationPreferencesSection />);
+    const shared = await screen.findByRole('combobox', { name: DE.notifPrefKbShared });
+    const user = userEvent.setup();
+    const pick = async (name: string) => {
+      shared.focus();
+      await user.keyboard('{Enter}');
+      await user.click(await screen.findByRole('option', { name }));
+    };
+    await pick(DE.notifDeliveryOff);
+    await pick(DE.notifDeliveryInApp);
+    // The second save waits for the first.
+    expect(sent).toEqual(['off']);
+    await act(async () => release());
+    await waitFor(() => expect(sent).toEqual(['off', 'in_app']));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifPrefsSaveFailed));
+    // Back to what the server stored last: „off", not the e-mail it started with.
+    expect(shared).toHaveTextContent(DE.notifDeliveryOff);
   });
 
   it('takes a new address, mails the link to it, shows it as unconfirmed; maps send errors', async () => {

@@ -19,8 +19,8 @@ import { userErrorMessage } from '../../utils/userErrors';
  * through a mailed link (double opt-in); mail goes out only once it is.
  * Without e-mail on the server (`emailAvailable` false) the address row and
  * the „E-Mail" option are gone and a stored „email" shows as „In-App", as
- * the contract says. Each change saves at once; a failed save puts the old
- * value back and says so.
+ * the contract says. Each change saves at once, one save per type at a time;
+ * a failed save puts the last stored value back and says so.
  */
 export function NotificationPreferencesSection() {
   const { t } = useTheme();
@@ -31,11 +31,19 @@ export function NotificationPreferencesSection() {
   // The address being typed; null = untouched, shows the stored one.
   const [draft, setDraft] = useState<string | null>(null);
   const latest = useRef(new Map<NotificationType, number>());
+  // Saves of one type go out one after the other, so the server ends on the
+  // last choice; `storedDelivery` is what it stored last (the rollback target).
+  const queue = useRef(new Map<NotificationType, Promise<void>>());
+  const storedDelivery = useRef(new Map<NotificationType, NotificationDelivery>());
 
   useEffect(() => {
     let alive = true;
     fetchNotificationPreferences().then(
-      (p) => { if (alive) setPrefs(p); },
+      (p) => {
+        if (!alive) return;
+        p.preferences.forEach((x) => storedDelivery.current.set(x.type, x.delivery));
+        setPrefs(p);
+      },
       () => { if (alive) setFailed(true); },
     );
     return () => { alive = false; };
@@ -59,18 +67,21 @@ export function NotificationPreferencesSection() {
   const change = (type: NotificationType, delivery: NotificationDelivery) => {
     if (!prefs) return;
     const previous = prefs.preferences.find((p) => p.type === type)?.delivery ?? 'in_app';
+    if (!storedDelivery.current.has(type)) storedDelivery.current.set(type, previous);
     const seq = (latest.current.get(type) ?? 0) + 1;
     latest.current.set(type, seq);
     setPrefs((p) => (p ? withDelivery(p, type, delivery) : p));
-    saveNotificationPreferences([{ type, delivery }]).then((saved) => {
-      if (latest.current.get(type) !== seq) return;
+    const save = () => saveNotificationPreferences([{ type, delivery }]).then((saved) => {
       const stored = saved.preferences.find((p) => p.type === type)?.delivery ?? delivery;
+      storedDelivery.current.set(type, stored);
+      if (latest.current.get(type) !== seq) return;
       setPrefs((p) => (p ? withDelivery({ ...p, emailAvailable: saved.emailAvailable, email: saved.email, emailVerified: saved.emailVerified }, type, stored) : p));
     }, () => {
       if (latest.current.get(type) !== seq) return;
-      setPrefs((p) => (p ? withDelivery(p, type, previous) : p));
+      setPrefs((p) => (p ? withDelivery(p, type, storedDelivery.current.get(type) ?? previous) : p));
       toast.error(t('notifPrefsSaveFailed'));
     });
+    queue.current.set(type, (queue.current.get(type) ?? Promise.resolve()).then(save));
   };
 
   // Double opt-in: nothing is mailed until the address is confirmed.

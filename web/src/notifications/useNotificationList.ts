@@ -22,6 +22,8 @@ export interface NotificationListState {
   status: ListStatus;
   hasMore: boolean;
   loadingMore: boolean;
+  /** The last "load more" failed; the next call retries from the same cursor. */
+  loadMoreFailed: boolean;
   loadMore: () => void;
   retry: () => void;
 }
@@ -100,6 +102,7 @@ export function useNotificationList(opts: ListOptions): NotificationListState {
   const [status, setStatus] = useState<ListStatus>('loading');
   const [cursor, setCursor] = useState<string | undefined>();
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
   const queryKey = `${filter}|${category ?? ''}|${limit}`;
   const shownKey = useRef<string | null>(null);
@@ -118,6 +121,7 @@ export function useNotificationList(opts: ListOptions): NotificationListState {
     const ctrl = new AbortController();
     generation.current += 1;
     setLoadingMore(false);
+    setLoadMoreFailed(false);
     if (shownKey.current !== queryKey) setStatus('loading');
     const opts = { filter, category, limit };
     const events: NotificationEvent[] = [];
@@ -162,6 +166,7 @@ export function useNotificationList(opts: ListOptions): NotificationListState {
     if (!cursor || loadingMore) return;
     const gen = generation.current;
     setLoadingMore(true);
+    setLoadMoreFailed(false);
     fetchNotifications({ filter, category, limit, before: cursor }).then((page) => {
       if (generation.current !== gen) return;
       const seen = new Set(itemsRef.current.map((n) => n.id));
@@ -169,12 +174,14 @@ export function useNotificationList(opts: ListOptions): NotificationListState {
       itemsRef.current = next;
       setItems(next);
       setCursor(page.nextCursor);
-    }, () => {}).finally(() => {
+    }, () => {
+      if (generation.current === gen) setLoadMoreFailed(true);
+    }).finally(() => {
       if (generation.current === gen) setLoadingMore(false);
     });
   }, [cursor, loadingMore, filter, category, limit]);
 
   const retry = useCallback(() => setRetryKey((k) => k + 1), []);
 
-  return { items, counts, status, hasMore: !!cursor, loadingMore, loadMore, retry };
+  return { items, counts, status, hasMore: !!cursor, loadingMore, loadMoreFailed, loadMore, retry };
 }

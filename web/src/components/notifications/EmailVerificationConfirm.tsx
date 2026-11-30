@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import axios from 'axios';
 import { useRouter } from '@tanstack/react-router';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -31,7 +32,13 @@ export function EmailVerificationConfirm({ token }: { token: string }) {
     router.history.replace(pathname + search + (rest ? `#${rest}` : ''));
     confirmEmailVerification(token).then(
       () => toast.success(t('notifEmailVerified')),
-      (err) => toast.error(userErrorMessage(err, t, { fallbackKey: 'notifVerificationInvalid' })),
+      (err) => {
+        // No answer or a server error: the token may still be good, so the
+        // same link may be opened again. A 4xx is final.
+        const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+        if (status === undefined || status >= 500) handled.delete(token);
+        toast.error(userErrorMessage(err, t, { fallbackKey: 'notifVerificationInvalid' }));
+      },
     );
   }, [token, router, t, toast]);
 

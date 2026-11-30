@@ -143,9 +143,14 @@ export function NotificationsView() {
                 </section>
               ))}
               {list.hasMore && (
-                <Button variant="outline" className="self-center" disabled={list.loadingMore} onClick={list.loadMore}>
-                  {t('notifLoadMore')}
-                </Button>
+                <div className="flex flex-col items-center gap-2">
+                  {list.loadMoreFailed && (
+                    <p role="alert" className="m-0 text-sm text-on-surface-variant">{t('notifLoadMoreFailed')}</p>
+                  )}
+                  <Button variant="outline" disabled={list.loadingMore} onClick={list.loadMore}>
+                    {list.loadMoreFailed ? t('notifRetry') : t('notifLoadMore')}
+                  </Button>
+                </div>
               )}
             </div>
           )}

@@ -171,7 +171,7 @@ export const Page: Story = {
     await expect(within(bell).getByText('3')).toBeVisible();
     // The entry's action sits in its „more" menu, not in the row.
     await expect(canvas.queryByRole('button', { name: 'Thema öffnen' })).toBeNull();
-    await userEvent.click(canvas.getAllByRole('button', { name: 'Weitere Aktionen' })[1]);
+    await userEvent.click(canvas.getAllByRole('button', { name: /^Weitere Aktionen: / })[1]);
     await expect(await screen.findByRole('menuitem', { name: 'Thema öffnen' })).toBeVisible();
     await userEvent.keyboard('{Escape}');
     await expect(canvas.getByText('Benachrichtigungen werden nach 90 Tagen automatisch entfernt.')).toBeVisible();

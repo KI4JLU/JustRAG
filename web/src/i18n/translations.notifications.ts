@@ -45,6 +45,7 @@ export const notificationsTranslations = {
     notifLoadMore: { de: 'Ältere laden', en: 'Load older' },
     notifLoadFailed: { de: 'Benachrichtigungen konnten nicht geladen werden.', en: 'Notifications could not be loaded.' },
     notifRetry: { de: 'Erneut versuchen', en: 'Try again' },
+    notifLoadMoreFailed: { de: 'Weitere Benachrichtigungen konnten nicht geladen werden.', en: 'More notifications could not be loaded.' },
     notifActionFailed: { de: 'Das hat nicht geklappt. Bitte versuche es erneut.', en: 'That did not work. Please try again.' },
     notifSupersededHint: {
         de: 'Es gibt schon einen neueren ungelesenen Eintrag zu diesem Thema – er enthält die Änderungen.',
