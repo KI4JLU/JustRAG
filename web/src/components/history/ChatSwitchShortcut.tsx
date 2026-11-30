@@ -8,7 +8,7 @@ import { dialogOpen, useChatSwitchShortcut, type ChatSwitchDirection } from './c
 interface ChatSwitchShortcutProps {
     /** The composer: the key works in it, and focus goes back to it after a switch. */
     composer: RefObject<HTMLTextAreaElement | null>;
-    /** An answer is streaming: its remaining events would land in the chat switched to. */
+    /** No switch now: an answer is streaming (its remaining events would land in the chat switched to), or the chat to move from is still loading. */
     busy: boolean;
     /** Changes whenever a chat's messages were put on screen, or its load failed. */
     transcriptKey: number;
@@ -51,16 +51,22 @@ export function ChatSwitchShortcut({ composer, busy, transcriptKey, loadFailed }
 
     /* The switch being waited for. It is done when a transcript is on screen
        with its chat active: then focus and announcement follow — not before,
-       since a chat of another topic first brings its topic along. Another
-       chat's transcript arriving meanwhile (an earlier press still loading)
-       does not end the wait; a newer press does. A failed load says nothing
-       more (the failure has its toast). */
-    const pending = useRef<{ id: string; title: string; key: number } | null>(null);
+       since a chat of another topic first brings its topic along. The chat
+       moved from finishing its own load meanwhile (an earlier press) does not
+       end the wait; any other chat becoming active does (a click overtook
+       the press), and so does a newer press. A failed load says nothing more
+       (the failure has its toast). */
+    const pending = useRef<{ id: string; from: string | null; title: string; key: number } | null>(null);
     const latestKey = useRef(transcriptKey);
     useEffect(() => {
         latestKey.current = transcriptKey;
         const wanted = pending.current;
-        if (!wanted || transcriptKey === wanted.key) return;
+        if (!wanted) return;
+        if (activeChatId !== null && activeChatId !== wanted.id && activeChatId !== wanted.from) {
+            pending.current = null;
+            return;
+        }
+        if (transcriptKey === wanted.key) return;
         if (activeChatId !== wanted.id) { wanted.key = transcriptKey; return; }
         pending.current = null;
         if (loadFailed) return;
@@ -72,9 +78,9 @@ export function ChatSwitchShortcut({ composer, busy, transcriptKey, loadFailed }
         const chat = chats.find(c => c.id === id);
         if (!chat) return;
         cancelPending();
-        pending.current = { id, title: chat.title, key: latestKey.current };
+        pending.current = { id, from: activeChatId, title: chat.title, key: latestKey.current };
         openChat(chat);
-    }, [chats, cancelPending, openChat]);
+    }, [chats, activeChatId, cancelPending, openChat]);
 
     const atEnd = useCallback((dir: ChatSwitchDirection) => {
         cancelPending();

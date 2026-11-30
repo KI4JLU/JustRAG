@@ -632,8 +632,9 @@ function AuthenticatedAppInner() {
           {/* Beside the frame, not in its history pane: below `lg` only one pane is mounted. */}
           <ChatSwitchShortcut
             composer={chat.textareaRef}
-            // Also while a topic's record loads: no chat is active yet to move from.
-            busy={chat.loading || !topic}
+            // Also while a topic's record or the URL's chat loads: no chat is
+            // active yet to move from.
+            busy={chat.loading || !topic || (routeChatId !== null && routeChatId !== chat.activeChatId)}
             transcriptKey={chat.transcriptKey}
             loadFailed={chat.chatLoadFailed}
           />

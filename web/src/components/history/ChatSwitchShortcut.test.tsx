@@ -150,6 +150,20 @@ describe('ChatSwitchShortcut', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Chat opened: Eins $$'));
   });
 
+  it('stops waiting when a click opens another chat first', async () => {
+    activeChatId = 'c2';
+    const { rerender } = render(shortcut({ transcriptKey: 1 }));
+    await press('{Alt>}{ArrowDown}{/Alt}');
+    // A click on c3 overtakes the press, and its transcript lands.
+    activeChatId = 'c3';
+    rerender(shortcut({ transcriptKey: 2 }));
+    // Later the user opens c1 some other way: no stray announcement.
+    activeChatId = 'c1';
+    rerender(shortcut({ transcriptKey: 3 }));
+    await new Promise(r => setTimeout(r, 80));
+    expect(screen.getByRole('status')).toHaveTextContent('');
+  });
+
   it('says nothing more when the load fails', async () => {
     activeChatId = 'c2';
     const { rerender } = render(shortcut({ transcriptKey: 1 }));
