@@ -271,6 +271,8 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
             fetchFiles();
         } catch (err: unknown) {
             toast.error(userErrorMessage(err, t, { fallbackKey: 'addSourcesFailed' }));
+            // Pages before the failing one stay added: show them.
+            fetchFiles();
         } finally {
             setCrawling(false);
         }

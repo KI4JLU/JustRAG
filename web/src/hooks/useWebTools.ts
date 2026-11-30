@@ -280,6 +280,9 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     } catch (err: unknown) {
       console.error('Add sources failed:', err);
       toast.error(userErrorMessage(err, t, { fallbackKey: 'addSourcesFailed' }));
+      // Pages before the failing one stay added (e.g. a full quota stops the
+      // batch midway): show them.
+      fetchFiles(currentKb.id);
     } finally {
       setToolLoading(false);
     }
