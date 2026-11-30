@@ -41,7 +41,7 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
       <Button
         variant="ghost"
         size="icon"
-        className="shrink-0"
+        className="shrink-0 self-center"
         aria-label={unread ? t('notifMarkRead') : t('notifMarkUnread')}
         title={unread ? t('notifMarkRead') : t('notifMarkUnread')}
         onClick={() => (unread ? markRead(n.id) : markUnread(n.id)).catch(fail)}
