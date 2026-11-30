@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, within } from 'storybook/test';
 import AdminEvalTab from './AdminEvalTab';
 import { ModalProvider } from '../../contexts/ModalContext';
+import { translations } from '../../i18n/translations';
 
 /* ---------------------------------------------------------------------------
  * The evaluation-runner tab: golden sets, corpus generation, the kick-off
@@ -20,16 +21,9 @@ import { ModalProvider } from '../../contexts/ModalContext';
  * reaches them.
  *
  * The interception is at axios's adapter — see .storybook/mockApi.ts for what
- * that does and does not exercise. Two consequences worth naming:
- *   - one URL pattern serves BOTH `basePath` modes, because the admin prefix
- *     (/api/admin/eval) and the KB-scoped one (/api/kb/{id}/eval) share the
- *     same three path tails;
- *   - the team select's data source is NOT axios. `fetchKbAgents`
- *     (src/components/agents/api.ts:104) goes through `authFetch`, i.e. the
- *     browser's own `window.fetch`, which an axios adapter cannot see. It is
- *     answered at the fetch boundary, and only in the KB-scoped story — the
- *     admin-scope stories never put a KB in play, so the component never calls
- *     it and its `parameters.api.kbAgents` is deliberately absent.
+ * that does and does not exercise. One URL pattern serves BOTH `basePath`
+ * modes, because the admin prefix (/api/admin/eval) and the KB-scoped one
+ * (/api/kb/{id}/eval) share the same three path tails.
  *
  * Endpoints deliberately left unmocked (upload, generate, download, delete)
  * fall through to the Storybook origin and 404, which the component surfaces
@@ -156,15 +150,6 @@ const RUNS_IN_FLIGHT = {
     total: 2,
 };
 
-/** GET /api/kb/{id}/agents — the KB's attached teams, via authFetch. */
-const KB_AGENTS = {
-    agents: [],
-    teams: [
-        { id: 'team-1', name: 'Prüfungsamt-Team', description: '', icon: '', isDefault: true },
-        { id: 'team-2', name: 'Recherche-Team', description: '', icon: '', isDefault: false },
-    ],
-};
-
 const meta = {
     title: 'Admin/Eval-Tab',
     component: AdminEvalTab,
@@ -213,7 +198,7 @@ export const Populated: Story = {
         // ORACLE: the two kb_id fields exist in admin scope. This is the
         // control case for the KbScoped story below, which asserts they are
         // gone — a pair of assertions is what makes that branch meaningful.
-        await expect(canvas.getAllByLabelText('KB-ID')).toHaveLength(3);
+        await expect(canvas.getAllByLabelText(translations.evalKbId.de)).toHaveLength(3);
     },
 };
 
@@ -332,7 +317,7 @@ export const GoldenSetNotSelected: Story = {
         await userEvent.click(await canvas.findByRole('button', { name: 'Evaluation starten' }));
 
         /* ORACLE 1: the German source string for `evalSelectGoldenSet` in
-         * src/translations.ts, read out of the rendered document. The message
+         * src/i18n/translations.ts, read out of the rendered document. The message
          * the user sees has to be the app guard's, not the browser's.
          *
          * ORACLE 2: `aria-invalid` plus `aria-describedby` IDREF resolution —
@@ -392,12 +377,10 @@ export const GoldenSetNotSelected: Story = {
  * The tab as `KbSettingsPanel` mounts it (KbSettingsPanel.tsx:326):
  * `basePath="/api/kb/{id}/eval"` and `kbId` set. A whole branch of the
  * component that no reviewer has looked at — three kb_id inputs disappear
- * because the KB comes from the path, and the team select appears because a KB
- * is now in play.
+ * because the KB comes from the path.
  */
 export const KbScoped: Story = {
     args: { basePath: '/api/kb/kb-1111-2222/eval', kbId: 'kb-1111-2222' },
-    parameters: { api: { kbAgents: KB_AGENTS } },
     play: async ({ canvas }) => {
         await canvas.findByText('pruefungsordnungen-baseline');
 
@@ -407,15 +390,6 @@ export const KbScoped: Story = {
          * none at all. `Populated` asserts the same query finds three, which is
          * what makes this a real branch check rather than a query that never
          * matched. */
-        await expect(canvas.queryAllByLabelText('KB-ID')).toHaveLength(0);
-
-        /* ORACLE: the KB_AGENTS fixture, delivered over the SECOND network
-         * boundary (window.fetch, not axios). The team select only renders
-         * when `kbTeams.length > 0`, so its presence proves the authFetch mock
-         * was reached and the response was consumed — and its trigger text is
-         * Radix's placeholder for the '' value, i.e. the German
-         * `evalTeamStandard` wording. */
-        const team = await canvas.findByLabelText('Agenten-Team');
-        await expect(team).toHaveTextContent('Standard (kein Team)');
+        await expect(canvas.queryAllByLabelText(translations.evalKbId.de)).toHaveLength(0);
     },
 };

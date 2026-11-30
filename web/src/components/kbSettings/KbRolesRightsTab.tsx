@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import type React from 'react';
-import { Check, Crown, Eye, Info, Lock, Pencil, Shield, UserPlus } from 'lucide-react';
+import { Check, Crown, Eye, Info, Lock, Pencil, Shield, TriangleAlert, UserPlus } from 'lucide-react';
 import {
-    Button, Checkbox, HoverCard, HoverCardContent, HoverCardTrigger, Alert, AlertDescription, PanelSection, SegmentedControl, SettingsRow, Switch,
+    Button, Checkbox, HoverCard, HoverCardContent, HoverCardTrigger, Alert, AlertDescription, AlertTitle, PanelSection, SegmentedControl, SettingsRow, Switch,
     Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
-import type { KbRole, KbSourceFlag, KbSourceFlags } from '../../types';
+import type { KbPreviewRole, KbRole, KbSourceFlag, KbSourceFlags } from '../../types';
 import {
-    KB_ALWAYS_ALL_ROLES, KB_CONFIGURABLE_ROLES, KB_RIGHT_GROUPS, KB_ROLE_COLUMNS, resolveRightCell,
+    KB_ALWAYS_ALL_ROLES, KB_CONFIGURABLE_ROLES, KB_RIGHT_GROUPS, KB_ROLE_COLUMNS, previewOnlyRoles, resolveRightCell,
     type KbRight, type KbRightState,
     RIGHT_LABEL_KEY,
 } from '../../utils/kbRoleRights';
@@ -28,9 +28,10 @@ const ROLE_TIP: Record<KbRole, { lead: string; bullets: string[] }> = {
 const ROLE_DESC_KEY: Partial<Record<KbRole, string>> = { edit: 'rrRoleEditDesc', view: 'rrRoleViewDesc' };
 const RIGHT_HINT_KEY: Record<KbRight, string> = {
     invite: 'rrRightInviteHint', seeSources: 'rrRightSeeSourcesHint', addSources: 'rrRightAddSourcesHint',
-    downloadSources: 'rrRightDownloadSourcesHint', editSources: 'rrRightEditSourcesHint', seeCitations: 'rrRightSeeCitationsHint',
+    previewSources: 'rrRightPreviewSourcesHint', downloadSources: 'rrRightDownloadSourcesHint', editSources: 'rrRightEditSourcesHint', seeCitations: 'rrRightSeeCitationsHint',
 };
 const GROUP_LABEL_KEY = { topic: 'rrGroupTopic', sidebar: 'rrGroupSidebar', answers: 'rrGroupAnswers' } as const;
+const ROLE_PLURAL_KEY: Partial<Record<KbRole, string>> = { edit: 'rrRolePluralEdit', view: 'rrRolePluralView' };
 
 /** The last right of the last group: where the muted column bands end. */
 const LAST_RIGHT = KB_RIGHT_GROUPS[KB_RIGHT_GROUPS.length - 1].rights.at(-1);
@@ -48,7 +49,29 @@ interface KbRolesRightsTabProps {
     onFlagsChange: (next: KbSourceFlags) => void;
     /** Opens the members dialog ("Personen zuweisen"). */
     onAssignPeople: (e: React.MouseEvent) => void;
+    /** Shows the topic as this role („Ansehen", the preview of the SAVED rights). */
+    onPreview?: (role: KbPreviewRole) => void;
 }
+
+/** „Ansehen" under a configurable role: the topic as that role sees it. */
+function PreviewButton({ role, label, onPreview, t, className }: { role: KbPreviewRole; label: string; onPreview: (role: KbPreviewRole) => void; t: T; className?: string }) {
+    return (
+        <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            // eslint-disable-next-line design-system/layout-only-classname -- the compact primary „Ansehen" under the column heading, as in the KI-1089 mockup
+            className={className ?? 'h-7 gap-1 px-2 text-xs font-medium text-primary'}
+            onClick={() => onPreview(role)}
+            aria-label={t('kbPreviewOpenLabel').replace('{role}', label)}
+        >
+            <Eye className="size-3.5" aria-hidden="true" />
+            {t('kbPreviewOpen')}
+        </Button>
+    );
+}
+
+const isPreviewable = (role: KbRole): role is KbPreviewRole => role === 'view' || role === 'edit';
 
 /**
  * "Berechtigungen" tab of Thema-Einstellungen (mockup of 2026-10-16). The
@@ -64,7 +87,7 @@ interface KbRolesRightsTabProps {
  * Both are rendered and CSS shows one. `display: none` takes the other out of
  * the accessibility tree, so a screen reader meets each control once.
  */
-export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople }: KbRolesRightsTabProps) {
+export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople, onPreview }: KbRolesRightsTabProps) {
     const { t } = useTheme();
     const [narrowRole, setNarrowRole] = useState<KbRole>('edit');
 
@@ -81,6 +104,18 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople }: KbRol
                     {middle}<strong>{roleLabel('admin')}</strong>
                     {after}
                 </p>
+            </AlertDescription>
+        </Alert>
+    );
+
+    // Preview without download keeps the button out of the UI only: say so
+    // while any role is set up that way (the file still reaches the browser).
+    const previewOnly = previewOnlyRoles(flags);
+    const previewOnlyHint = previewOnly.length > 0 && (
+        <Alert tone="warning" icon={<TriangleAlert />} data-testid="rr-preview-only">
+            <AlertTitle>{t('rrPreviewOnlyTitle')}</AlertTitle>
+            <AlertDescription>
+                {t('rrPreviewOnlyWarning').replace('{roles}', previewOnly.map(r => t(ROLE_PLURAL_KEY[r] ?? '')).join(t('rrRolesAnd')))}
             </AlertDescription>
         </Alert>
     );
@@ -112,7 +147,14 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople }: KbRol
                                         className="h-auto py-2 text-center align-top"
                                         aria-label={roleLabel(role)}
                                     >
-                                        <RoleHeader role={role} label={roleLabel(role)} t={t} />
+                                        <RoleHeader
+                                            role={role}
+                                            label={roleLabel(role)}
+                                            t={t}
+                                            action={onPreview && isPreviewable(role) && (
+                                                <PreviewButton role={role} label={roleLabel(role)} onPreview={onPreview} t={t} />
+                                            )}
+                                        />
                                     </TableHead>
                                 );
                             })}
@@ -159,6 +201,7 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople }: KbRol
                         </TableBody>
                     ))}
                 </Table>
+                {previewOnlyHint}
                 {alwaysAllHint}
             </div>
 
@@ -180,6 +223,9 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople }: KbRol
                     className="flex w-full [&>button]:flex-1"
                 />
                 <p className="m-0 text-sm text-on-surface-variant">{t(ROLE_DESC_KEY[narrowRole] ?? '')}</p>
+                {onPreview && isPreviewable(narrowRole) && (
+                    <PreviewButton role={narrowRole} label={roleLabel(narrowRole)} onPreview={onPreview} t={t} className="w-full gap-1.5" />
+                )}
                 {KB_RIGHT_GROUPS.map(g => (
                     <PanelSection key={g.id} title={t(GROUP_LABEL_KEY[g.id])} className="gap-0">
                         {g.rights.map(right => (
@@ -199,6 +245,7 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople }: KbRol
                         ))}
                     </PanelSection>
                 ))}
+                {previewOnlyHint}
                 {alwaysAllHint}
             </div>
         </section>
@@ -211,7 +258,7 @@ export function KbRolesRightsTab({ flags, onFlagsChange, onAssignPeople }: KbRol
  * not announced by screen readers, so the same text is the button's
  * description. (The whole cell highlighting on hover waits for a DS option.)
  */
-function RoleHeader({ role, label, t }: { role: KbRole; label: string; t: T }) {
+function RoleHeader({ role, label, t, action }: { role: KbRole; label: string; t: T; action?: React.ReactNode }) {
     const Icon = ROLE_ICON[role];
     const tip = ROLE_TIP[role];
     const locked = isAlwaysAll(role);
@@ -259,6 +306,7 @@ function RoleHeader({ role, label, t }: { role: KbRole; label: string; t: T }) {
             </span>
             {/* `hidden`: still read through aria-describedby, but not part of the header's name. */}
             <span id={descId} hidden>{description}</span>
+            {action}
         </span>
     );
 }
@@ -275,6 +323,12 @@ function fixedName(state: Extract<KbRightState, { kind: 'fixed' }>, label: strin
     const scope = state.scope ? `, ${t(state.scope)}` : '';
     const why = state.blocked ? `, ${t('rrRequiresSee')}` : '';
     return `${label} — ${t(state.granted ? 'rrGranted' : 'rrDenied')}${scope}${why} (${t('rrFixedCell')})`;
+}
+
+/** Why a flag cell cannot be changed right now, if it cannot. */
+function flagTitle(state: Extract<KbRightState, { kind: 'flag' }>, t: T): string | undefined {
+    if (state.blocked) return t('rrRequiresSee');
+    return state.implied ? t('rrImpliedByDownload') : undefined;
 }
 
 function NotApplicable({ label, t }: { label: string; t: T }) {
@@ -300,9 +354,9 @@ function WideCell({ state, alwaysAll, label, onChange, t }: {
         return (
             <Checkbox
                 checked={state.checked}
-                disabled={state.blocked}
+                disabled={state.blocked || state.implied}
                 aria-label={label}
-                title={state.blocked ? t('rrRequiresSee') : undefined}
+                title={flagTitle(state, t)}
                 onCheckedChange={(v) => onChange(state.flag, v === true)}
             />
         );
@@ -328,9 +382,9 @@ function NarrowControl({ state, label, onChange, t }: { state: KbRightState; lab
         return (
             <Switch
                 checked={state.checked}
-                disabled={state.blocked}
+                disabled={state.blocked || state.implied}
                 aria-label={label}
-                title={state.blocked ? t('rrRequiresSee') : undefined}
+                title={flagTitle(state, t)}
                 onCheckedChange={(v) => onChange(state.flag, v)}
             />
         );

@@ -7,7 +7,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useModalContext } from '../../contexts/ModalContext';
 import type { KbCategory } from '../../types';
-import { CategoryPill } from '../CategoryPill';
+import { CategoryPill } from '../topics/CategoryPill';
 
 /**
  * CRUD section for the shared category taxonomy (GET/POST /api/admin/kb-categories,
@@ -125,7 +125,7 @@ export default function AdminCategoriesSection() {
     };
 
     return (
-        <section className="admin-content flex flex-col gap-4">
+        <section className="flex w-full flex-col gap-4">
             {loading ? (
                 <p className="m-0 text-on-surface-variant">{t('loading')}</p>
             ) : categories.length === 0 ? (

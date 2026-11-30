@@ -4,7 +4,7 @@ import type { TopicSection } from '../utils/topicSection';
 
 /**
  * The sidebar's chat history: the user's chats across all topics, on every
- * view. Its own context rather than part of the topic workspace's, because
+ * view. Its own context rather than part of the topic view's, because
  * the sidebar is there when no topic is open.
  */
 export interface ChatHistoryContextValue {
@@ -12,8 +12,10 @@ export interface ChatHistoryContextValue {
   chats: ChatListEntry[];
   /** The chat on screen; null when no topic is open. */
   activeChatId: string | null;
-  /** The open topic; null on the overview pages. */
+  /** The topic the URL names, before its record has loaded; null on the overview pages. */
   openTopicId: string | null;
+  /** A chat URL whose topic is still being looked up: the open topic is not known yet. */
+  openTopicPending: boolean;
   /** The overview a chat's topic is listed in. */
   sectionOf: (chat: ChatListEntry) => TopicSection;
   /** Open a chat, in whichever topic it belongs to. */
@@ -41,9 +43,6 @@ export interface ChatHistoryContextValue {
   newChat: (() => void) | null;
   /** Create a topic: the sidebar's primary action while no topic is open. */
   newTopic: (() => void) | null;
-  /** Generated content is being produced in the open topic, with its progress line. */
-  generating?: boolean;
-  generatingMessage?: string;
 }
 
 /* Without a provider the history is empty: a page rendered on its own (a
@@ -52,6 +51,7 @@ const EMPTY: ChatHistoryContextValue = {
   chats: [],
   activeChatId: null,
   openTopicId: null,
+  openTopicPending: false,
   sectionOf: () => 'my-topics',
   openChat: () => {},
   deleteChats: async () => false,

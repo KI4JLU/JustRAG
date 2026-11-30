@@ -83,7 +83,7 @@ CREATE TABLE chats (
     team_id uuid, agent_id uuid,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    branched_from_chat_id uuid, role_id text);
+    branched_from_chat_id uuid, role_id text, preview_role text);
 CREATE TABLE messages (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     chat_id uuid NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
@@ -549,7 +549,7 @@ func TestDeadEndPausesAndResumeAddsLibraryFile(t *testing.T) {
 		t.Fatalf("library call = %+v", call)
 	}
 	msgs := f.messages(t, thread)
-	if len(msgs) != 2 || msgs[1].role != "ai" || msgs[1].content != libraryAddedText {
+	if len(msgs) != 2 || msgs[1].role != "ai" || msgs[1].content != agentTextsDE.libraryAdded {
 		t.Fatalf("messages = %+v", msgs)
 	}
 	if msgs[1].parent == nil || *msgs[1].parent != msgs[0].id {

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildSteps, firstLine, hasAgentSteps, summarizeSteps } from './buildSteps';
-import { translations } from '../../translations';
+import { translations } from '../../i18n/translations';
 import type { TrajectoryEvent } from '../../types';
 
 const de = (k: string) => translations[k as keyof typeof translations]?.de ?? k;
@@ -213,7 +213,7 @@ describe('buildSteps: the standard path and answer-time tools', () => {
             { stage: 'decision', decision: 'agent_tool_call_result', reason: 'web_search', findings: 1 },
         ], undefined, de);
         expect(steps.map(s => `${s.title}|${s.summary ?? ''}|${s.warning}`)).toEqual([
-            'Suche in der Wissensdatenbank|4 Treffer · „Frist“|false',
+            'Suche in den Quellen|4 Treffer · „Frist“|false',
             'Rechner|fehlgeschlagen|true',
         ]);
         expect(steps[1].lines).toEqual(['{"expression":"2*3"}']);
