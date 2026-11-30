@@ -5,6 +5,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { previewKindOf } from '../../utils/previewKind';
 import { userErrorMessage } from '../../utils/userErrors';
+import { withTruncationNote } from '../../utils/previewText';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
 import { LibraryPreviewDialogs, type LibraryPreviewTarget } from './LibraryPreviewDialogs';
 
@@ -52,6 +53,16 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
         const current = () => run === generation.current;
         opener.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
         const kind = previewKindOf({ name, type: file.mime });
+        // The text the server extracts: a document's, or a spreadsheet's sheets.
+        const readText = () => {
+            axios.get<{ text: string; markdown: boolean; truncated?: boolean }>(`${API_BASE_URL}/api/library/files/${id}/text`)
+                .then(res => {
+                    if (!current()) return;
+                    const content = withTruncationNote(res.data.text, res.data.truncated === true, res.data.markdown, t('previewTextTruncated'));
+                    setOpen({ kind: 'text', id, name, content, format: res.data.markdown ? 'markdown' : 'text', extracted: true });
+                })
+                .catch(err => { if (current()) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
+        };
         switch (kind) {
             case 'pdf':
                 setOpen({ kind: 'pdf', id, name });
@@ -68,16 +79,15 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
                     .catch(err => { if (current()) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
                 return;
             case 'document':
-                axios.get<{ text: string; markdown: boolean }>(`${API_BASE_URL}/api/library/files/${id}/text`)
-                    .then(res => { if (current()) setOpen({ kind: 'text', id, name, content: res.data.text, format: res.data.markdown ? 'markdown' : 'text', extracted: true }); })
-                    .catch(err => { if (current()) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
+                readText();
                 return;
             case 'spreadsheet': {
-                // A topic copy whose tables are built, in a topic the caller may preview.
+                // A topic copy whose tables are built, in a topic the caller may
+                // preview; without one, the sheets as text (Atlas#142).
                 const eligible = file.kbs.filter(k => INDEXED.has(k.status) && (canPreviewIn?.(k.kbId) ?? true));
                 const copy = eligible.find(k => k.kbId === preferKb) ?? eligible[0];
                 if (copy) setOpen({ kind: 'sheet', name, kbId: copy.kbId, copyId: copy.fileId });
-                else toast.info(t('filesSheetPreviewNeedsTopic'));
+                else readText();
                 return;
             }
             default:

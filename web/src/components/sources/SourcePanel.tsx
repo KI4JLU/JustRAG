@@ -28,6 +28,12 @@ interface SourcePanelProps {
     /** Opens the document preview modal (needs previewSources): the cited pages, the passage marked. */
     onPdfOpen?: (fileId: string, fileName: string, page: number, focus?: PdfFocus) => void;
     onPreviewSource?: (fileId: string, fileName: string) => void;
+    /**
+     * Opens the reader's own file (a chat attachment: a source with a
+     * userFileId and no KB file) from the library routes. Not gated by the
+     * topic's source rights: it is the reader's own file.
+     */
+    onPreviewUserFile?: (file: { userFileId: string; name: string }) => void;
     /** Whether the file may be read for the in-app preview (previewSources). */
     canPreview: boolean;
     /** Whether the original may be downloaded (downloadSources). */
@@ -74,7 +80,7 @@ function useOriginUrl(target: SourcePanelTarget, fileOrigin: string | undefined,
  * light, with "1 von N" to step through them. ⤢ opens the full document
  * preview.
  */
-export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin, fileType, onPdfOpen, onPreviewSource, canPreview, canDownload }: SourcePanelProps) {
+export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin, fileType, onPdfOpen, onPreviewSource, onPreviewUserFile, canPreview, canDownload }: SourcePanelProps) {
     const { t } = useTheme();
     const { source, passage, spans, citing, focus } = target;
     const originUrl = useOriginUrl(target, fileOrigin, canPreview);
@@ -132,8 +138,16 @@ export function SourcePanel({ target, onClose, onPassage, onNavigate, fileOrigin
         const kind = previewKindOf({ name: target.name, type: target.type });
         return kind !== null && (kind === 'pdf' ? !!onPdfOpen : !!onPreviewSource) ? kind : null;
     };
-    const canFullView = !!targets.preview && viewerFor(targets.preview) !== null;
+    // A chat attachment has no KB file: it opens from the library (Atlas#142).
+    const ownFile = !source.fileId && source.userFileId && onPreviewUserFile
+        && previewKindOf({ name: source.fileName }) !== null
+        ? { userFileId: source.userFileId, name: source.fileName } : null;
+    const canFullView = !!ownFile || (!!targets.preview && viewerFor(targets.preview) !== null);
     const openFullView = async () => {
+        if (ownFile) {
+            onPreviewUserFile?.(ownFile);
+            return;
+        }
         const target = (await fresh()).preview;
         if (!target) return;
         const kind = viewerFor(target);
