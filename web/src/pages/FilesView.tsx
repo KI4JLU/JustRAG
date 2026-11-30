@@ -1,10 +1,10 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { FolderInput, FolderPlus, LayoutGrid, List, Plus, Trash2, Upload } from 'lucide-react';
+import { FolderInput, FolderPlus, LayoutGrid, List, Plus, Search, Trash2, Upload } from 'lucide-react';
 import {
     Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
     Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, Container,
     Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
-    FilterChips, PageHeader, SegmentedControl, SelectionActionBar, Skeleton,
+    FilterChips, InputGroup, InputGroupAddon, InputGroupInput, PageHeader, SegmentedControl, SelectionActionBar, Skeleton,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -79,6 +79,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const { showConfirm, showPrompt } = useModalContext();
     const { files, folders, status, reload } = useLibraryFiles();
     const [filter, setFilter] = useState<Filter>('all');
+    const [query, setQuery] = useState('');
     const [raster, setRaster] = useStoredFlag('files.viewRaster', false);
     const [selected, setSelected] = useState<string[]>([]);
     const [picking, setPicking] = useState(false);
@@ -94,15 +95,19 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const { openPreview, previewHost } = useLibraryPreview({ canPreviewIn });
     const noTopicCount = files.filter(f => f.kbs.length === 0).length;
     const empty = files.length === 0 && folders.length === 0;
+    const q = query.trim().toLocaleLowerCase();
+    // A type filter or a name search lists the matches flat, without folders.
+    const flat = filter !== 'all' || q !== '';
     const visible = useMemo(() => files.filter(f => (
-        filter === 'all' ? true : filter === NO_TOPIC ? f.kbs.length === 0 : fileKindOf(f) === filter
-    )), [files, filter]);
+        (filter === 'all' ? true : filter === NO_TOPIC ? f.kbs.length === 0 : fileKindOf(f) === filter)
+        && (!q || f.name.toLocaleLowerCase().includes(q))
+    )), [files, filter, q]);
     const fileRows = useMemo(() => buildRows(visible, index, t('filesUnknownTopic')), [visible, index, t]);
-    const tree = useMemo(() => (filter === 'all' ? buildTree(folders, fileRows) : fileRows), [filter, folders, fileRows]);
+    const tree = useMemo(() => (flat ? fileRows : buildTree(folders, fileRows)), [flat, folders, fileRows]);
     const folderById = useMemo(() => new Map(folders.map(f => [f.id, f])), [folders]);
     // The Raster's level: the open folder's children (the top level when it is gone).
     const rasterRows = useMemo(() => {
-        if (filter !== 'all' || !rasterFolder) return tree;
+        if (flat || !rasterFolder) return tree;
         const find = (list: FileRow[]): FileRow[] | null => {
             for (const r of list) {
                 if (r.kind !== 'folder') continue;
@@ -113,10 +118,10 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
             return null;
         };
         return find(tree) ?? tree;
-    }, [filter, rasterFolder, tree]);
+    }, [flat, rasterFolder, tree]);
     const rasterTrail = useMemo(() => {
         const trail = [];
-        let id = filter === 'all' ? rasterFolder : undefined;
+        let id = flat ? undefined : rasterFolder;
         for (let guard = 0; id && guard < 50; guard++) {
             const f = folderById.get(id);
             if (!f) break;
@@ -124,7 +129,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
             id = f.parentId;
         }
         return trail;
-    }, [filter, rasterFolder, folderById]);
+    }, [flat, rasterFolder, folderById]);
     const currentFolder = raster && rasterTrail.length ? rasterTrail[rasterTrail.length - 1].id : undefined;
     const rows = raster ? rasterRows : tree;
     const byId = useMemo(() => new Map(files.map(f => [f.id, f])), [files]);
@@ -317,6 +322,18 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                                 { value: NO_TOPIC, label: `${t('filesNoTopicChip')} · ${noTopicCount}` },
                             ]}
                         />
+                        <InputGroup className="w-full md:w-64 md:shrink-0">
+                            <InputGroupAddon>
+                                <Search aria-hidden="true" />
+                            </InputGroupAddon>
+                            <InputGroupInput
+                                type="search"
+                                value={query}
+                                onChange={(e) => { setQuery(e.target.value); setSelected([]); }}
+                                placeholder={t('filesFilterName')}
+                                aria-label={t('filesFilterName')}
+                            />
+                        </InputGroup>
                         <SegmentedControl
                             className="ml-auto shrink-0"
                             aria-label={t('viewMode')}
