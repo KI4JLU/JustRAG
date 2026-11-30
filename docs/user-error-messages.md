@@ -125,10 +125,11 @@ this table only maps each code to the message the web client shows.
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
 | `notification_superseded` | 409 | Marking a notification unread: a newer unread entry of the same topic exists | `notifSupersededHint`, shown as a hint (info toast); the entry stays read |
-| `email_unavailable` | 409 | Confirmation link requested, but the server sends no mail or the account has no address | `notifEmailUnavailableError` |
+| `email_unavailable` | 409 | Confirmation link requested, but the server sends no mail or there is no address | `notifEmailUnavailableError` |
+| `email_invalid` | 400 | The entered notification address is not one valid address | `notifEmailInvalid` |
 | `verification_too_soon` | 429 | A confirmation link was requested within a minute of the last one | `notifVerificationTooSoon` |
 | `email_send_failed` | 502 | The confirmation mail could not be sent | `notifEmailSendFailed` |
-| `verification_invalid` | 400 | The confirmation link is unknown, used, expired or for an old address | `notifVerificationInvalid` |
+| `verification_invalid` | 400 | The confirmation link is unknown, used, replaced or expired | `notifVerificationInvalid` |
 
 On a chat send, every file code other than `too_large_for_context` shows
 `chatAttachmentsUnusable`, because the send knows no file name.

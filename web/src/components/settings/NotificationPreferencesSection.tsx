@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, SettingsRow, Skeleton } from '@ki4jlu/design-system';
+import {
+  InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, SettingsRow, Skeleton,
+} from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Choice } from '../form/Choice';
@@ -11,11 +13,13 @@ import { TYPE_PREF_LABEL_KEYS } from '../../notifications/notificationCopy';
 import { userErrorMessage } from '../../utils/userErrors';
 
 /**
- * User settings → „Benachrichtigungen": per notification type In-App,
- * E-Mail or Aus (GET/PUT /api/notifications/preferences). Without e-mail on
- * the server or an address on the account (`emailAvailable` false) the
- * „E-Mail" option is gone and a stored „email" shows as „In-App", as the
- * contract says. Each change saves at once; a failed save puts the old
+ * User settings → „Benachrichtigungen": the notification address and, per
+ * notification type, In-App, E-Mail or Aus (GET/PUT
+ * /api/notifications/preferences). The address is entered here and confirmed
+ * through a mailed link (double opt-in); mail goes out only once it is.
+ * Without e-mail on the server (`emailAvailable` false) the address row and
+ * the „E-Mail" option are gone and a stored „email" shows as „In-App", as
+ * the contract says. Each change saves at once; a failed save puts the old
  * value back and says so.
  */
 export function NotificationPreferencesSection() {
@@ -24,6 +28,8 @@ export function NotificationPreferencesSection() {
   const [prefs, setPrefs] = useState<NotificationPreferences | null>(null);
   const [failed, setFailed] = useState(false);
   const [sending, setSending] = useState(false);
+  // The address being typed; null = untouched, shows the stored one.
+  const [draft, setDraft] = useState<string | null>(null);
   const latest = useRef(new Map<NotificationType, number>());
 
   useEffect(() => {
@@ -67,13 +73,25 @@ export function NotificationPreferencesSection() {
     });
   };
 
-  // Double opt-in: a type set to E-Mail sends nothing until the address is confirmed.
-  const needsVerification = !!prefs?.emailAvailable && !prefs.emailVerified
-    && prefs.preferences.some((p) => p.delivery === 'email');
+  // Double opt-in: nothing is mailed until the address is confirmed.
+  const stored = prefs?.email ?? '';
+  const address = (draft ?? stored).trim();
+  const confirmed = !!prefs?.emailVerified && address === stored;
+  const addressState = !stored
+    ? t('notifEmailAddressNone')
+    : prefs?.emailVerified
+      ? t('notifEmailAddressConfirmed').replace('{email}', stored)
+      : t('notifEmailAddressPending').replace('{email}', stored);
   const sendVerification = () => {
+    if (!address || confirmed) return;
     setSending(true);
-    requestEmailVerification().then(
-      () => toast.success(t('notifEmailVerifySent')),
+    requestEmailVerification(address).then(
+      async () => {
+        toast.success(t('notifEmailVerifySent').replace('{email}', address));
+        setDraft(null);
+        const fresh = await fetchNotificationPreferences().catch(() => null);
+        setPrefs((p) => (p && fresh ? { ...p, email: fresh.email, emailVerified: fresh.emailVerified } : p));
+      },
       (err) => toast.error(userErrorMessage(err, t, { fallbackKey: 'notifEmailVerifySendFailed' })),
     ).finally(() => setSending(false));
   };
@@ -90,16 +108,32 @@ export function NotificationPreferencesSection() {
       {prefs && !prefs.emailAvailable && (
         <p className="m-0 text-sm text-on-surface-variant">{t('notifPrefsEmailUnavailable')}</p>
       )}
-      {needsVerification && (
+      {prefs?.emailAvailable && (
         <SettingsRow
-          label={t('notifEmailVerifyLabel')}
-          description={prefs?.email
-            ? t('notifEmailVerifyHint').replace('{email}', prefs.email)
-            : t('notifEmailVerifyHintNoAddress')}
+          label={t('notifEmailAddressLabel')}
+          labelId="settings-notif-email"
+          description={addressState}
           control={(
-            <Button variant="outline" size="sm" disabled={sending} onClick={sendVerification}>
-              {t('notifEmailVerifySend')}
-            </Button>
+            <form
+              className="contents"
+              onSubmit={(e) => { e.preventDefault(); sendVerification(); }}
+            >
+              <InputGroup className="w-80 max-w-full">
+                <InputGroupInput
+                  type="email"
+                  autoComplete="email"
+                  aria-labelledby="settings-notif-email"
+                  placeholder={t('notifEmailAddressPlaceholder')}
+                  value={draft ?? stored}
+                  onChange={(e) => setDraft(e.target.value)}
+                />
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton type="submit" variant="secondary" disabled={sending || !address || confirmed}>
+                    {t('notifEmailVerifySend')}
+                  </InputGroupButton>
+                </InputGroupAddon>
+              </InputGroup>
+            </form>
           )}
         />
       )}

@@ -110,9 +110,13 @@ export async function saveNotificationPreferences(preferences: NotificationPrefe
   return data;
 }
 
-/** Mails a confirmation link to the caller's address (204). */
-export async function requestEmailVerification(): Promise<void> {
-  await axios.post(`${BASE}/email-verification`);
+/**
+ * Mails a confirmation link (204). With `email`, to that address, which
+ * becomes the notification address (unconfirmed until the link is opened);
+ * without, to the current one.
+ */
+export async function requestEmailVerification(email?: string): Promise<void> {
+  await axios.post(`${BASE}/email-verification`, email === undefined ? undefined : { email });
 }
 
 /** Confirms the address with the token of the mailed link; answers the preferences. */

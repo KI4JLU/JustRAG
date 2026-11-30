@@ -37,6 +37,7 @@ const CODE_KEYS: Record<string, string> = {
   // Notifications (docs/api-contracts/notifications.md)
   notification_superseded: 'notifSupersededHint',
   email_unavailable: 'notifEmailUnavailableError',
+  email_invalid: 'notifEmailInvalid',
   verification_too_soon: 'notifVerificationTooSoon',
   email_send_failed: 'notifEmailSendFailed',
   verification_invalid: 'notifVerificationInvalid',

@@ -290,6 +290,7 @@ describe('NotificationPreferencesSection', () => {
     api.fetchNotificationPreferences.mockResolvedValue(prefs(false));
     render(<NotificationPreferencesSection />);
     expect(await screen.findByText(DE.notifPrefsEmailUnavailable)).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: DE.notifEmailAddressLabel })).toBeNull();
     const shared = screen.getByRole('combobox', { name: DE.notifPrefKbShared });
     expect(shared).toHaveTextContent(DE.notifDeliveryInApp);
     expect(screen.getByRole('combobox', { name: DE.notifPrefKbUpdated })).toHaveTextContent(DE.notifDeliveryOff);
@@ -309,23 +310,39 @@ describe('NotificationPreferencesSection', () => {
     expect(api.saveNotificationPreferences).toHaveBeenCalledWith([{ type: 'kb_shared', delivery: 'off' }]);
   });
 
-  it('asks to confirm the address while a type is on E-Mail and it is unconfirmed; maps send errors', async () => {
-    api.fetchNotificationPreferences.mockResolvedValue(prefs(true, false));
+  it('takes a new address, mails the link to it, shows it as unconfirmed; maps send errors', async () => {
+    const none = { ...prefs(true, false), email: undefined };
+    api.fetchNotificationPreferences
+      .mockResolvedValueOnce(none)
+      .mockResolvedValue({ ...none, email: 'ada@example.org' });
     api.requestEmailVerification.mockResolvedValueOnce(undefined).mockRejectedValueOnce(refused(429, 'verification_too_soon'));
     render(<NotificationPreferencesSection />);
-    expect(await screen.findByText(/grace@example\.org/)).toBeInTheDocument();
+    expect(await screen.findByText(DE.notifEmailAddressNone)).toBeInTheDocument();
+    const input = screen.getByRole('textbox', { name: DE.notifEmailAddressLabel });
     const send = screen.getByRole('button', { name: DE.notifEmailVerifySend });
-    fireEvent.click(send);
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.notifEmailVerifySent));
+    expect(send).toBeDisabled();
+    const user = userEvent.setup();
+    await user.type(input, 'ada@example.org');
+    await user.click(send);
+    expect(api.requestEmailVerification).toHaveBeenCalledWith('ada@example.org');
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.notifEmailVerifySent.replace('{email}', 'ada@example.org')));
+    expect(await screen.findByText(DE.notifEmailAddressPending.replace('{email}', 'ada@example.org'))).toBeInTheDocument();
+    // Unconfirmed: the link can be sent again (Enter submits too).
     await waitFor(() => expect(send).toBeEnabled());
-    fireEvent.click(send);
+    await user.type(input, '{Enter}');
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifVerificationTooSoon));
   });
 
-  it('shows no confirmation row once the address is confirmed', async () => {
+  it('a confirmed address needs no link until it is changed', async () => {
     api.fetchNotificationPreferences.mockResolvedValue(prefs(true, true));
     render(<NotificationPreferencesSection />);
-    await screen.findByRole('combobox', { name: DE.notifPrefKbShared });
-    expect(screen.queryByRole('button', { name: DE.notifEmailVerifySend })).toBeNull();
+    expect(await screen.findByText(DE.notifEmailAddressConfirmed.replace('{email}', 'grace@example.org'))).toBeInTheDocument();
+    const send = screen.getByRole('button', { name: DE.notifEmailVerifySend });
+    expect(send).toBeDisabled();
+    const user = userEvent.setup();
+    const input = screen.getByRole('textbox', { name: DE.notifEmailAddressLabel });
+    await user.clear(input);
+    await user.type(input, 'grace@uni-giessen.de');
+    expect(send).toBeEnabled();
   });
 });
