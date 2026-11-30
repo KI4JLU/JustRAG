@@ -80,6 +80,18 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
         action: openTopic,
       };
     }
+    case 'kb_role_changed': {
+      const roleKey = ROLE_LABEL_KEYS[str(d.role) ?? ''];
+      const role = roleKey ? t(roleKey) : (str(d.role) ?? '');
+      return {
+        title: actor
+          ? fill(t('notifKbRoleChangedTitle'), { actor, kb: kb ?? '', role })
+          : fill(t('notifKbRoleChangedTitleNoActor'), { kb: kb ?? '', role }),
+        body: ROLE_BODY_KEYS[str(d.role) ?? ''] ? t(ROLE_BODY_KEYS[str(d.role) ?? '']) : undefined,
+        chip: kb,
+        action: openTopic,
+      };
+    }
     case 'kb_removed':
       // No kbId and no action: the user can no longer open the topic.
       return {
@@ -157,11 +169,20 @@ export const CATEGORY_LABEL_KEYS: Record<NotificationCategory, string> = {
   announcements: 'notifCategoryAnnouncements',
 };
 
+/** A topic role's label and what it allows (kb_role_changed). */
+const ROLE_LABEL_KEYS: Record<string, string> = {
+  view: 'notifRoleView', edit: 'notifRoleEdit', admin: 'notifRoleAdmin', owner: 'notifRoleOwner',
+};
+const ROLE_BODY_KEYS: Record<string, string> = {
+  view: 'notifKbSharedView', edit: 'notifKbSharedEdit', admin: 'notifKbSharedAdmin', owner: 'notifKbRoleOwnerBody',
+};
+
 /** Translation key of a type's label in the preferences. */
 export const TYPE_PREF_LABEL_KEYS: Record<NotificationType, string> = {
   kb_updated: 'notifPrefKbUpdated',
   source_updated: 'notifPrefSourceUpdated',
   kb_shared: 'notifPrefKbShared',
+  kb_role_changed: 'notifPrefKbRoleChanged',
   kb_removed: 'notifPrefKbRemoved',
   chat_shared: 'notifPrefChatShared',
   ingest_completed: 'notifPrefIngestCompleted',

@@ -48,6 +48,10 @@ const ITEMS: AppNotification[] = [
     data: { chatTitle: 'Wie wird die Seriennummer vergeben?' },
   },
   {
+    id: 'n9', type: 'kb_role_changed', category: 'shares', createdAt: ago(60 * 24 * 2), readAt: ago(60), kbId: 'kb-3', actor: { id: 'u2', name: 'M. Becker' },
+    data: { kbTitle: 'Zeiterfassung HRZ', role: 'edit', previousRole: 'view' },
+  },
+  {
     id: 'n8', type: 'kb_removed', category: 'shares', createdAt: ago(60 * 24 * 3), readAt: ago(60), actor: { id: 'u2', name: 'M. Becker' },
     data: { kbTitle: 'Projekt Altdaten' },
   },

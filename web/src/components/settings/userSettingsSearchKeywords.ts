@@ -12,7 +12,7 @@ export const USER_SETTINGS_SEARCH_KEYS: Record<SettingsTab, readonly string[]> =
     connectors: ['apiKeys', 'confluenceProfileTitle'],
     // The per-type labels come from TYPE_PREF_LABEL_KEYS (built at runtime, so listed here by hand).
     notifications: [
-        'notifPrefKbUpdated', 'notifPrefSourceUpdated', 'notifPrefKbShared', 'notifPrefKbRemoved', 'notifPrefChatShared',
+        'notifPrefKbUpdated', 'notifPrefSourceUpdated', 'notifPrefKbShared', 'notifPrefKbRoleChanged', 'notifPrefKbRemoved', 'notifPrefChatShared',
         'notifPrefIngestCompleted', 'notifPrefIngestFailed', 'notifPrefAnnouncement', 'notifPrefRelease',
         'notifDeliveryEmail', 'notifEmailVerifyLabel',
     ],

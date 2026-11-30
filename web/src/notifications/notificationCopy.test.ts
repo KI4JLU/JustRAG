@@ -44,6 +44,19 @@ describe('notificationCopy', () => {
     expect(system.body).toBe(DE.notifKbSharedAdmin);
   });
 
+  it('kb_role_changed: new role in the title, what it allows, „Thema öffnen"', () => {
+    const up = notificationCopy(n({
+      type: 'kb_role_changed', category: 'shares', kbId: 'kb1', actor: { id: 'u', name: 'M. Becker' },
+      data: { kbTitle: 'HRZ', role: 'admin', previousRole: 'view' },
+    }), t);
+    expect(up.title).toBe('M. Becker hat deine Rolle in „HRZ" auf „Verwalten" geändert');
+    expect(up.body).toBe(DE.notifKbSharedAdmin);
+    expect(up.action?.target).toEqual({ kind: 'open-topic', kbId: 'kb1' });
+    const owner = notificationCopy(n({ type: 'kb_role_changed', category: 'shares', data: { kbTitle: 'X', role: 'owner' } }), t);
+    expect(owner.title).toBe('Deine Rolle in „X" ist jetzt „Besitzer"');
+    expect(owner.body).toBe(DE.notifKbRoleOwnerBody);
+  });
+
   it('kb_removed: who removed you, no action (the topic is out of reach)', () => {
     const withActor = notificationCopy(n({
       type: 'kb_removed', category: 'shares', actor: { id: 'u', name: 'M. Becker' }, data: { kbTitle: 'Altdaten' },

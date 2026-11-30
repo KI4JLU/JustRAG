@@ -1,5 +1,5 @@
 import {
-  CircleCheck, FolderSync, Megaphone, MessageSquareShare, Rss, Sparkles, TriangleAlert, UserMinus, UserPlus, Bell,
+  CircleCheck, FolderSync, Megaphone, MessageSquareShare, Rss, Sparkles, TriangleAlert, UserCog, UserMinus, UserPlus, Bell,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { NotificationCategory } from '../../notifications/api';
@@ -12,6 +12,7 @@ const VISUALS: Record<string, { icon: ReactNode; tone: Tone }> = {
   kb_updated: { icon: <FolderSync aria-hidden="true" />, tone: 'primary' },
   source_updated: { icon: <Rss aria-hidden="true" />, tone: 'neutral' },
   kb_shared: { icon: <UserPlus aria-hidden="true" />, tone: 'info' },
+  kb_role_changed: { icon: <UserCog aria-hidden="true" />, tone: 'info' },
   kb_removed: { icon: <UserMinus aria-hidden="true" />, tone: 'neutral' },
   chat_shared: { icon: <MessageSquareShare aria-hidden="true" />, tone: 'info' },
   ingest_completed: { icon: <CircleCheck aria-hidden="true" />, tone: 'success' },
