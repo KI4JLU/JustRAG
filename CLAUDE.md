@@ -61,7 +61,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `ingest_screening_*` (**on**) — prompt-injection screening; a flag, never a filter. Rule names are a persisted contract.
 - `sync_window_*` + per-source `sync_schedule` — nightly sync sweeper (`internal/syncsched`); also fires scheduled evals.
 - `rss_wid_enrichment_enabled` (**on**), `git_repo_enabled` (off).
-- **User file library** (no gate) — `user_files`, `/api/library/...`, index copy reuse, library chat, adoption, orphan sweep. **Only `cascade.DeleteUserFile` may delete a blob of a row with `user_file_id`.** Bump `parseCacheVersion` on parser output changes, `fingerprintVersion` on index-shaping changes, `prompts.KGPromptVersion` on KG prompt changes. Contract `docs/api-contracts/user-file-library.md`.
+- **User file library** (no gate) — `user_files`, `/api/library/...`, index copy reuse, library chat, adoption, orphan sweep, folders (mig 0109), versions/replace (mig 0110), citations of replaced copies (mig 0111, 0112). **Only `cascade.DeleteUserFile` (and its `DeleteUserFileIfUnused`) may delete a blob of a row with `user_file_id`.** Bump `parseCacheVersion` on parser output changes, `fingerprintVersion` on index-shaping changes, `prompts.KGPromptVersion` on KG prompt changes. Contract `docs/api-contracts/user-file-library.md`.
 
 **Agents, validation, ops**
 - `agents_allow_privileged_tools` (global-only, off) — lets the agent chat (`chat_agent_chat_enabled`) offer `code_exec`/`sql_query`/`web_search`. The user-created agents and teams are removed from the code; their tables stay until a follow-up migration drops them.
@@ -162,7 +162,7 @@ Details: `docs/feature-reference.md` § Environment variables.
 | Search | `globalsearch` |
 | Admin | `adminagentmetrics`, `adminconfigs`, `adminfeedback`, `admineval`, `adminglobalkbs`, `adminkboverview`, `adminmaintenance`, `adminmcp`, `adminproviders`, `adminusers`, `kb`, `users`, `apikeys`, `auditlogs` |
 | Eval / observability | `eval`, `observability`, `logctx`, `analytics`, `health`, `systemhealth`, `apidocs`, `usage`, `ragassamples`, `feedback`, `pipeline` |
-| Background workers | `worker`, `jobs`, `syncsched`, `syncwindow`, `fetcher`, `crawler`, `rss`, `widcert`, `research`, `confluence`, `gitrepo`, `academic`, `gencontent`, `contentgen` |
+| Background workers | `worker`, `jobs`, `syncsched`, `syncwindow`, `fetcher`, `crawler`, `rss`, `widcert`, `research`, `confluence`, `gitrepo`, `gencontent`, `contentgen` |
 | External surfaces | `publicapi`, `openaicompat`, `owuicompat`, `mcpserver` |
 | Misc | `config`, `migrate`, `siteconfig`, `publicconfigs`, `proxy`, `httpclient`, `redisclient`, `safego`, `misc`, `websearch`, `redact` |
 

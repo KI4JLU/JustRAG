@@ -235,15 +235,13 @@ func RunWorker(cfg *config.Config) error {
 		return fmt.Errorf("initialize storage: %w", err)
 	}
 
-	// Shared Fetcher used by academic research worker (JustFind Tier 3).
-	// JustFindUserDataDir is mounted as a volume in Docker for persistent Anubis cookies.
+	// Shared Fetcher used by the research worker and the crawler.
 	//
 	// AllowNoSandbox is gated on FETCHER_ALLOW_NO_SANDBOX. The Dockerfile
 	// sets it to true in the image entrypoint because /app/worker runs as
 	// root inside the container; a bare-metal `go run ./cmd/worker` keeps
 	// Chromium's OS sandbox enabled.
 	fetcherCfg := fetcher.DefaultConfig()
-	fetcherCfg.JustFindUserDataDir = cfg.JustFindUserDataDir
 	fetcherCfg.AllowNoSandbox = cfg.FetcherAllowNoSandbox
 	sharedFetcher := fetcher.New(ctx, fetcherCfg)
 	defer func() {
@@ -292,6 +290,13 @@ func RunWorker(cfg *config.Config) error {
 	// server-side instead of re-ingested. Only TypeFileProcessing gets it;
 	// re-embeds always run the full ingest. Both read the library link from
 	// the files row (Links), not the payload.
+	// Finishing a library replace deletes the old topic copy with the same
+	// per-file cleanup as an HTTP delete, KG cleanup and mindmap events
+	// included (Atlas#242).
+	swapDeleter := cascade.New(db.Main, db.Vector, stor)
+	swapDeleter.SetKGFileHook(kgevents.NewFileHook(kgevents.NewPublisher(rdb.Client), kg.NewPgStore(db.Main)))
+	swapDeleter.SetQueryCacheInvalidator(searchService)
+	swapFinalizer := files.NewSwapFinalizer(db.Main, swapDeleter)
 	fileHandler := worker.NewFileProcessingHandlerWithDeps(worker.FileProcessingDeps{
 		Proc:       proc,
 		KBStore:    kbStore,
@@ -304,6 +309,7 @@ func RunWorker(cfg *config.Config) error {
 			Index:  chunkService,
 			Reader: chatStore,
 		},
+		Replace: swapFinalizer,
 	})
 	fileHandler = worker.MarkErrorOnExhaustion(fileHandler, filesStore)
 	mux.HandleFunc(jobs.TypeFileProcessing, worker.Instrument(func(ctx context.Context, task *asynq.Task) error {
@@ -341,7 +347,6 @@ func RunWorker(cfg *config.Config) error {
 	proc.SetKGDeleter(kg.NewPgStore(db.Main))
 	proc.SetKGCache(processor.NewKGCache(db.Main))
 	mux.HandleFunc(jobs.TypeResearchExecution, worker.Instrument(worker.NewResearchExecutionHandler(aiResolver, searchService, rdb.Client, chatStore, sharedFetcher)))
-	mux.HandleFunc(jobs.TypeAcademicResearchExecution, worker.Instrument(worker.NewAcademicResearchHandler(aiResolver, rdb.Client, chatStore, sharedFetcher)))
 	// RAGAS sampling persists each judged sample to ragas_samples (migration
 	// 0072) in addition to the Prometheus histograms, so a score can be
 	// attributed to a KB, a message and a judge model after the fact.
@@ -361,6 +366,8 @@ func RunWorker(cfg *config.Config) error {
 		QueryCache: searchService,
 		Links:      filesStore,
 		Storage:    stor,
+		// A retried new copy (retry runs as a re-embed) finishes its swap too.
+		Replace: swapFinalizer,
 	})
 	// Re-embedding: delete old chunks first, then re-process the file.
 	// Wrapped in MarkErrorOnExhaustion like file-processing so a failed

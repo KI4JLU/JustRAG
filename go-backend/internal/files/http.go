@@ -56,7 +56,7 @@ type CreateFileData struct {
 	PublishedAt *time.Time
 	// UploadedBy is the users.id of the person who added the file (user file
 	// library, phase 0, migration 0075). Set by every user-initiated ingest
-	// path (upload, text, url, crawl, research/academic import); empty for
+	// path (upload, text, url, crawl); empty for
 	// source-owned origins (rss, confluence, git), which the store writes
 	// as NULL.
 	UploadedBy string
@@ -95,6 +95,9 @@ type KBFileLimits struct {
 // Store is the persistence interface required by Handler.
 type Store interface {
 	GetFileByID(ctx context.Context, id string) (*FileInfo, error)
+	// ResolveReplaced resolves the id of a copy a replace removed
+	// (migration 0111); nil for an id no replace removed.
+	ResolveReplaced(ctx context.Context, id string) (*Replacement, error)
 	DeleteFileRecord(ctx context.Context, id string) error
 	GetKBByID(ctx context.Context, id string) (*kbaccess.KnowledgeBase, error)
 	GetKBRole(ctx context.Context, kbID, userID string) (string, error)
@@ -144,15 +147,23 @@ type Handler struct {
 	kgEvents     kgFileEventer
 	tableDropper TableDropper
 	fileDeleter  FileDeleter
-	uploadLimits UploadLimits
-	library      Library
-	adopter      FileAdopter
+	// Library replace (library_replace.go).
+	libraryVersions  LibraryVersions
+	replaceStore     ReplaceStore
+	replaceFinalizer ReplaceFinalizer
+	userFileDeleter  UnusedUserFileDeleter
+	uploadLimits     UploadLimits
+	library          Library
+	adopter          FileAdopter
 }
 
 // Library is the userfiles surface the files handler needs.
 type Library interface {
 	Ingest(ctx context.Context, ownerID string, up *uploadcheck.Upload) (*userfiles.UserFile, bool, error)
 	Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error)
+	// VersionCandidates lists library files that look like earlier versions
+	// of id (Atlas#242), for the upload response.
+	VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error)
 }
 
 // SetLibrary routes KB uploads through the user's file library and enables
@@ -437,12 +448,31 @@ func (h *Handler) readableFile(w http.ResponseWriter, r *http.Request, fileID st
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "Internal Server Error")
 		return nil, false
 	}
+	// A copy a replace removed is still cited by older answers: it reads
+	// as the old version while the older library file exists, gated by the
+	// topic it was in. Without it the refusal names the copy that took its
+	// place (once the caller passed that topic's gate).
+	var replaced *Replacement
 	if file == nil {
-		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "File not found")
-		return nil, false
+		replaced, err = h.store.ResolveReplaced(ctx, fileID)
+		if err != nil {
+			httputil.WriteInternalErrorCtx(ctx, w, err)
+			return nil, false
+		}
+		if replaced == nil {
+			httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "File not found")
+			return nil, false
+		}
+		file = replaced.Old
+	}
+	var kbID string
+	if replaced != nil {
+		kbID = replaced.KbID
+	} else {
+		kbID = file.KbID
 	}
 
-	kb, err := h.store.GetKBByID(ctx, file.KbID)
+	kb, err := h.store.GetKBByID(ctx, kbID)
 	if err != nil {
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "Internal Server Error")
 		return nil, false
@@ -459,6 +489,12 @@ func (h *Handler) readableFile(w http.ResponseWriter, r *http.Request, fileID st
 	}
 	if !ok {
 		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Access denied")
+		return nil, false
+	}
+	if file == nil {
+		httputil.WriteJSONCtx(ctx, w, http.StatusNotFound, sourceReplacedError{
+			Error: "This version was replaced", Code: CodeSourceReplaced, ReplacedBy: replaced.CurrentID,
+		})
 		return nil, false
 	}
 

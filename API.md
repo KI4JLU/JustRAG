@@ -114,6 +114,8 @@ rate limits, server errors); map it by status.
 | GET | `/api-keys` |
 | DELETE | `/api-keys/{id}` |
 
+- `PATCH /users/{id}` updates a profile: the user themselves or an admin. A `password` can only be set on a local account (not LDAP or OIDC; their accounts never log in with a local password). Users changing their own also send `currentPassword`; an admin sets a user's or api-user's without it, and only a superadmin sets an admin's or superadmin's. A new password revokes all of that account's sessions, the caller's own included; the revocation runs before the password is committed, so there is no new password with old sessions still valid: `503` when the sessions can't be revoked (password unchanged), `409` when the account was deleted or its password, role or login method changed after it was read. A wrong `currentPassword` counts toward the login failure limit, and a caller over that limit is refused here as at login. Passwords are 8 characters to 72 bytes.
+
 `GET /site-config` answers every caller, logged in or not, with the public keys (admins get every key, secrets masked). It always carries `app_name_prefix` and `app_name_product`, the env app name `APP_NAME_PREFIX` / `APP_NAME_PRODUCT` (default `JLU` / `RAG`): the defaults of the admin settings `institution_name` / `system_name`, which the web app renders as its logo and window title; `POST /site-config` ignores both env keys. `POST /site-config` is superadmin-only. `PUT /admin/system-notice` (admin and superadmin) takes `{"configs": {…}}` with only the `system_notice_*` keys (the eight notice keys plus `system_notice_templates`) (string, boolean or `null` to clear); any other key is a 400, and the values pass the same save-time validation as on `POST /site-config`. Returns the saved keys. `GET`/`PUT /v1/system-notice` are the same notice for automation, authenticated with an API key whose owner is an admin or superadmin: typed fields `{enabled, title, text, tone, placement, dismissible, linkUrl, linkLabel}` (`placement` is `banner`, `inline`, `toast` or `""` = by tone, read back as stored), `PUT` is a partial update (unknown fields refused, enabling needs a text) and answers with the stored notice. Documented in the OpenAPI spec (`/api/v1/docs`).
 
 ### Long-term memory ("Mein Gedächtnis")
@@ -219,7 +221,7 @@ The nine fields:
 | Fields | Defaults (viewer / editor) | Off means (for that role) |
 |---|---|---|
 | `viewerSeeSources`, `editorSeeSources` | `false` / `true` | 403 on the source lists: `GET /kb/{id}/files`, `GET /kb/{id}/rss`, `GET /kb/{id}/confluence-sources`, `GET /kb/{id}/git-repos`, `GET /kb/{id}/crawl/status/{jobId}`; no file hits from that KB in the header search (`GET /search`). By the pyramid also no `previewSources`, `downloadSources`, `addSources` or `manageSources`, whatever their flags say. |
-| `editorAddSources` (editors only) | `true` | 403 on every route that creates a source: `POST /kb/{id}/files`, `/files/from-library`, `/text`, `/add-sources` (also where the web search's "add to KB" lands), `/fetch-url`, `/crawl`, `/rss`, `/confluence-sources`, `/git-repos`, and `POST /academic-research/{researchId}/papers/add`; the agent chat (`POST /kb/{id}/agui/chat`) does not offer or execute its KB-writing dead-end actions (`library`, `upload`, `confluence`). Refused before anything is fetched, stored or written. A viewer gets the same 403 whatever the flags say. |
+| `editorAddSources` (editors only) | `true` | 403 on every route that creates a source: `POST /kb/{id}/files`, `/files/from-library`, `/text`, `/add-sources` (also where the web search's "add to KB" lands), `/fetch-url`, `/crawl`, `/rss`, `/confluence-sources` and `/git-repos`; the agent chat (`POST /kb/{id}/agui/chat`) does not offer or execute its KB-writing dead-end actions (`library`, `upload`, `confluence`). Refused before anything is fetched, stored or written. A viewer gets the same 403 whatever the flags say. |
 | `viewerPreviewSources`, `editorPreviewSources` | `false` / `true` | with the download flag off too: 403 on the in-app preview — `GET /files/{id}/preview`, `GET /files/{id}/text` and the spreadsheet source preview, `GET /kb/{id}/files/{fileId}/tabular` and `GET /kb/{id}/files/{fileId}/tabular/rows`. **Not a protection:** the preview hands the file to the browser, where developer tools can save it; it only keeps the download out of the UI. |
 | `viewerDownloadSources`, `editorDownloadSources` | `false` / `true` | 403 on `GET /files/{id}/download`. On, it also grants the preview, whatever the preview flag says. |
 | `viewerSeeCitations`, `editorSeeCitations` | `false` / `true` | answers carry no source attribution on any chat surface — see [Citations](#citations) below; nothing is refused |
@@ -295,8 +297,8 @@ never grants more than the caller has.
 - A preview only reads. A `POST` / `PUT` / `PATCH` / `DELETE` is
   `403 {"error": "Not available in a preview"}`, except on the routes that
   use a KB without changing it: `POST /kb/{id}/chat`, `/chat/attachment(s)`,
-  message feedback, `generate/*`, `export/*`, `websearch`, `research`,
-  `web-research` and `academic-search`.
+  message feedback, `generate/*`, `export/*`, `websearch`, `research` and
+  `web-research`.
 - A chat sent in a preview is a real chat of the caller, stored with
   `previewRole` (§ Chat). `POST /kb/{id}/agui/chat` refuses a preview with
   `409 {"error": "not_available_in_preview"}`.
@@ -778,7 +780,8 @@ the app, and search is no exception.
   `fuzzy` (see above). Message hits carry no `match`: they are always
   full-text hits.
 - `chats[].type` and `messages[].chatType` are `chats.type` as stored:
-  `chat`, `research` or `academic-research` (hyphen). `messages[].role` is
+  `chat`, `research` or `academic-research` (hyphen; only on chats from
+  before the academic import was removed). `messages[].role` is
   `messages.role` as stored: `user` or `ai` (not `assistant`).
 - `messages[].snippet` is **plain text**, never HTML: one fragment of about
   8–20 words around the best match, whitespace-collapsed. Each matched word is
@@ -865,6 +868,7 @@ distinct people who joined through it; `lastUsedAt` is the last such join.
 | GET | `/files/{id}/download` |
 | GET | `/files/{id}/preview` |
 | GET | `/files/{id}/text` |
+| GET | `/files/{id}/version` |
 | DELETE | `/files/{id}` |
 | POST | `/files/{id}/retry` |
 | POST | `/kb/{id}/files/retry-failed` |
@@ -876,8 +880,11 @@ distinct people who joined through it; `lastUsedAt` is the last such join.
 
 - Source permissions (see Knowledge bases): every adding route here — `POST /kb/{id}/files`, `/text`, `/add-sources`, `/fetch-url`, `/crawl`, `/files/from-library` — needs KB edit and `addSources` (`editorAddSources` plus `editorSeeSources`; never a viewer). Deleting and retrying — `DELETE /files/{id}`, `POST /files/{id}/retry`, `POST /kb/{id}/files/retry-failed` — needs `manageSources` (edit role and above with `seeSources`, never a viewer). `GET /kb/{id}/crawl/status/{jobId}` needs KB view and `seeSources`; `GET /files/{id}/download` needs KB view and `downloadSources`; `GET /files/{id}/preview`, `GET /files/{id}/text` and both `…/tabular` routes need KB view and `previewSources`. `POST /kb/{id}/websearch` only searches (KB view); adding a hit goes through `/add-sources`. The `/files/{id}` routes check this in the handler (their path has no KB), the others in the route's middleware.
 - `POST /kb/{id}/files` refusals carry a `code` (see "Error codes"): the upload checks as on `/library/files`, `400 kb_full` when the KB holds its maximum number of files (500, 1 000 for a public KB) or would exceed 500 MB, and the library's `413 quota_exceeded` / `409 already_in_kb`.
+- Web pages become library files too (Atlas#241): `POST /kb/{id}/fetch-url` (the fetched snapshot) and `POST /kb/{id}/add-sources` (crawled or searched pages) store each page as a library file of the **topic's owner** — the importer on a public topic, which has no owner — counted against that owner's quota, and add the topic's copy (`origin` `url` / `crawl`, `uploadedBy` = the importer, `userFileId` set). Each import is its own snapshot: fetching a page again with changed content makes a new library file, unchanged content is a dedup hit (`fetch-url`: `409 already_in_kb`; `add-sources` lists such pages under `skipped: [{title, reason: "already_in_kb"}]` and adds the rest). `413 quota_exceeded` stops the request — with the owner's usage numbers only for the owner, a bare `{"error","code":"quota_exceeded"}` for an editor; pages before the failing one stay added (re-read the list). A fetched URL keeps the heavy queue and the URL job's timeout.
+- `POST /kb/{id}/text` `{"title", "content"}` stores the text as a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown`; deduplicated by content per author — a dedup hit keeps the existing file's name — and counted against the library quota) and adds the topic's copy (`origin: "text"`, the KB keeps the title, `userFileId` set). It is listed in `GET /library/files`, can be added to other topics, and removing it from a topic keeps the library file. The same text twice from the same author in one topic is `409 already_in_kb` (with `fileId`, except after a concurrent add); another author's identical text is their own file. `413 quota_exceeded` as for an upload — checked before the content is hashed, so an author at their quota gets it even for text they already have.
 - `GET /files/{id}/preview` (KB view + `previewSources`, checked in the handler) serves the same bytes as `/download` with `Content-Disposition: inline`, for the in-app preview (PDF viewer, image, audio and video players, text and Markdown sources). Same refusals as the download: `400` invalid id, `404` file / KB / blob missing, `403`.
 - `GET /files/{id}/text` (KB view + `previewSources`, checked in the handler like the preview) serves the source preview of a document the browser cannot render: Word (`.docx`), PowerPoint (`.pptx`), ODT, EPUB and TeX, matched by MIME type or extension. Response `{"text": "…", "markdown": false}`, the text the built-in parsers extract on demand (not cached; a Docling ingest may have read more layout than this). Refusals carry a `code`: `400` invalid id, `404` file / KB / blob missing, `403`, `415 unsupported_file_type` for any other format (PDF, spreadsheets, images, audio and plain text are previewed from `/preview`), `413 file_too_large` past 100 MiB, `422 file_unreadable`, `422 parse_timeout` (30 s).
+- Citations of a replaced source (Atlas#242, migration 0111): a replace removes the topic's old copy once the new one is indexed, but older answers keep citing the old copy's id. `GET /files/{id}/version` (KB view plus `seeSources` or `seeCitations`, checked in the handler; honours `X-KB-Preview-Role`) tells the source panel what such an id is: `{"state":"current"}` for a copy the topic holds, `{"state":"replaced","oldVersion":true|false,"replacedBy":"<id>","replacedByName":"…","replacedByMime":"…"}` for a copy a replace removed (swaps finished before migration 0111 were not recorded) — `oldVersion` (always present here) true while the older library file still exists (the replace did not delete it), `replacedBy` the copy that holds its place now, with its name and type (a replace may change the format; later replaces followed; all three omitted once that copy was removed from the topic), `404` for any other id. While `oldVersion` is true, `/download`, `/preview` and `/text` serve the old version under the old id with the gates of the topic it was in; once it is gone they answer `404 {"error","code":"source_replaced","replacedBy"}` (after those gates).
 - `POST /files/{id}/retry` (`manageSources` on the file's KB, checked in the handler) re-queues one file in status `error`; `409` if it is not, or another retry won. `POST /kb/{id}/files/retry-failed` (`manageSources`) does it for every failed file: `{"retried": N}`.
 - `POST /kb/{id}/files/from-library` (KB edit + `addSources`) adds files from the caller's user file library; `POST /kb/{id}/files/adopt` (KB admin; private KB: owner only, public KB: system admin) moves legacy uploads into the uploader's library. Contract: [`docs/api-contracts/user-file-library.md`](docs/api-contracts/user-file-library.md).
 - `GET /kb/{id}/files/{fileId}/tabular` (KB view + `previewSources`) serves the file's "Tabellen" panel (parse report + materialised tables; `{"report":null,"tables":[]}` for a non-spreadsheet). A column the ingest linked to a lookup table of the same file carries `lookup: {table, key, label, via?, source, compare?}`: without `via` its values are codes whose name is `label` where `key` equals the code; with `via` it holds an already looked-up value keyed by that column. `source` is `formula`, `validation` or `heuristic` (inferred; may be wrong). A `validation` link has `key == label`: the column holds the listed value itself, so there is no name to show. `compare` is present when the two columns have different types: `numeric` means match the values as numbers (a code `5` against a key `"05"` or `"5.0"`), `text` as strings. `GET /kb/{id}/files/{fileId}/tabular/rows?table=<table_name>` (KB view + `previewSources`) returns one page of a materialised table for the source preview. Parameters: `offset` (default 0), `limit` 1–500 (default 100), `q` (search, ≤200 characters, case-insensitive substring over all columns; a decimal comma also matches), `sort` (a column of that table) with `dir=asc|desc` (NULL last), `show_empty=true` (include empty template rows, which are hidden by default: every cell after the first is NULL, empty, or 0). Response: `{"table_name","sheet_name","columns":[…],"rows":[{"id","empty","cells":[…]}],"row_count","matched","offset","limit"}`, columns by SQL name, cells as SQL text (`null` for NULL), `id` = `_rowid` (ingest order, not the Excel row). The first page (`offset=0`) also carries `empty_rows` and `empty_columns`. `table` must be one of the file's own tables (`404` otherwise). `POST /kb/{id}/tabular/rematerialize` (KB admin) re-ingests every spreadsheet of the KB after `tabular_*` setting changes.
@@ -894,13 +901,22 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | PATCH | `/library/files/{id}` | authenticated (owner) |
 | DELETE | `/library/files/{id}` | authenticated (owner) |
 | GET | `/library/files/{id}/download` | authenticated (owner) |
+| GET | `/library/files/{id}/text` | authenticated (owner) |
 | GET | `/library/files/{id}/usage` | authenticated (owner) |
 | GET | `/library/quota` | authenticated |
+| POST | `/library/files/move` | authenticated (owner) |
+| POST | `/library/files/{id}/replace` | authenticated (owner; per topic `addSources` + `manageSources`) |
+| GET | `/library/folders` | authenticated (own folders) |
+| POST | `/library/folders` | authenticated |
+| PATCH | `/library/folders/{id}` | authenticated (owner) |
+| DELETE | `/library/folders/{id}` | authenticated (owner) |
 | POST | `/library/chat` | authenticated (owner of the files) |
 | GET | `/library/chats` | authenticated |
 | GET | `/library/chats/{id}` | authenticated (owner) |
 
 - `DELETE /library/files/{id}` removes the file from every KB that uses it. `GET …/usage` lists those KBs.
+- Versions: library files are immutable, and two versions are two files (hash dedup stays). `POST /library/files/{id}/replace` `{"withId", "deleteOld"?}` relinks every topic that uses `{id}` to `withId`: `withId` is added there (ingested, or its index copied where the fingerprint matches), and `{id}`'s copy stays searchable until the new copy is indexed, then the worker removes it (a failed ingest keeps it). The newer file records `replacesId` (cleared if the older file is deleted). A topic where the caller lacks `addSources` or `manageSources`, that is full, or whose copy of the new file already takes another file's place (`busy`) is skipped and keeps the old file; a topic that fails is reported as `error` and the others go ahead. `deleteOld` deletes the old file once no topic holds it any more (the last swap checks), so never while a skipped topic still holds it; the intent belongs to this replace's swaps and lapses with them. Not available in a role preview (`403`). `200 {"relinked": [{kbId, done}], "skipped": [{kbId, reason: forbidden|kb_full|not_found|busy|error}], "deleteOldScheduled"}` (`done`: the old copy is gone already); `400` for `withId` = `{id}`; `404` when either is not the caller's library file. Earlier answers keep their quoted passages; opening a citation that points at a removed copy finds nothing (the copy is gone). A new upload (`POST /library/files`, `POST /kb/{id}/files`) whose name looks like an existing file's — same extension, same name after removing case, separators, `v2`, `(1)`, `final`/`neu`/`Kopie`, dates and years — may carry `versionCandidates: [{id, name, createdAt}]` (best effort; newest first, at most 5); identical bytes are a dedup hit and get none.
+- Folders organise the library only (KB copies, quota and dedup ignore them): a file carries `folderId` when it sits in one. `POST /library/folders` `{"name", "parentId"?}` creates one, `PATCH /library/folders/{id}` `{"name"?, "parentId"?}` renames or moves it (`parentId: null` = top level), `DELETE` removes it and moves its files and subfolders up to its parent. `POST /library/files/move` `{"ids": [1..500], "folderId": string|null}` moves files. A name is one line of 1–255 characters, unique per level (case-insensitive, `409 folder_name_taken`); a move into the folder itself or below it is `400`; another owner's folder is `404`.
 - `POST /library/chat[?stream=true]` answers from 1–20 of the caller's library files without a KB; it uses the `chat` rate limit. Messages and deletion reuse `GET /chats/{id}/messages` and `DELETE /chats/{id}`.
 
 ### Chat
@@ -956,6 +972,15 @@ budget (the KB's answer model); nothing about the KB is stored with the file.
 | `415` | `unsupported_file_type`: no parser handles the format (audio is not transcribed here) |
 | `422` | `file_unreadable`: the format is supported but parsing failed (corrupt file, image without OCR); `no_text`: no extractable text; `parse_timeout`: took too long to read; or `{"error": "too_large_for_context", "code": "too_large_for_context", "tokens", "limit"}`: it alone exceeds the attachment budget |
 | `503` | Chat attachments are not wired on this server |
+
+**Attach a file the user already has.** The same route with a JSON body `{"userFileId"}` instead
+of the multipart upload attaches one of the caller's own files (a library file, or an earlier
+attachment) by id — the web UI sends it when a file is dragged from Dateien into the composer.
+No file record and no KB copy are created and nothing is indexed (a first read may fill the
+file's parsed-text cache), so it needs no `addSources`; it is available
+wherever chat attachments are. It runs the upload's text and budget checks and answers `200` with
+the same body as the upload; `id` goes into `attachmentIds`. `400` for a malformed body, `404` when
+the id is malformed or not the caller's file; `415` / `422` / `503` as above.
 
 The budget is `chat_attachments_context_share` (default 0.5) of the KB answer model's context
 window: `ai_models.context_window` (set per model in the admin provider panel), else the window the
@@ -1103,21 +1128,19 @@ routes.
 | POST | `/kb/{id}/generate/podcast` | available |
 | GET | `/kb/{id}/generate/podcast/status/{jobId}` | available |
 | POST | `/kb/{id}/generate/chart` | available |
-| POST | `/kb/{id}/generate/analysis` | available |
 | POST | `/kb/{id}/generate/abstract` | available |
 | POST | `/kb/{id}/generate/quiz` | available |
 | POST | `/kb/{id}/generate/briefing_doc` | available |
 | POST | `/kb/{id}/generate/faq` | available |
 | POST | `/kb/{id}/generate/study_guide` | available |
 | POST | `/kb/{id}/generate/timeline` | available |
-| GET | `/kb/{id}/workspace/presets` | available |
 | PATCH | `/generated-content/{id}` | available |
 | DELETE | `/generated-content/{id}` | available |
 | GET | `/generated-content/{id}/download` | available |
 | GET | `/generated-content/{id}/stream` | available |
 | POST | `/describe-image` | `503` unless `describe_image_enabled` and `describe_image_model` are set |
 
-All `generate/*` routes need KB view and use the `generate` rate limit. `briefing_doc`, `faq`, `study_guide` and `timeline` are the Markdown study artifacts (one generic handler, `contentgen.TextArtifacts`). `GET /kb/{id}/workspace/presets` returns the workspace tiles available for the KB (generator presets, plus whether document comparison is enabled).
+All `generate/*` routes need KB view and use the `generate` rate limit. `briefing_doc`, `faq`, `study_guide` and `timeline` are the Markdown study artifacts (one generic handler, `contentgen.TextArtifacts`).
 
 ### Research and export
 
@@ -1133,18 +1156,6 @@ All `generate/*` routes need KB view and use the `generate` rate limit. `briefin
 | POST | `/kb/{id}/export/docx` |
 | POST | `/kb/{id}/export/bibtex` |
 | POST | `/research/{sessionId}/bibtex` |
-
-### Academic research
-
-| Method | Path |
-|---|---|
-| POST | `/kb/{id}/academic-search` |
-| POST | `/kb/{id}/academic-research` |
-| POST | `/academic-research/{researchId}/papers/add` |
-| POST | `/kb/{id}/export/academic-bibtex` |
-| POST | `/academic-research/{sessionId}/bibtex` |
-
-`POST /academic-research/{researchId}/papers/add` names its target KB in the body (`kbId`) and needs `addSources` on it (see Source permissions), checked in the handler before any PDF is fetched; `403` otherwise.
 
 ### RSS
 

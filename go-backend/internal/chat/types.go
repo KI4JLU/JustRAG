@@ -208,7 +208,7 @@ type MessageRow struct {
 	Role            string  `json:"role" db:"role"`
 	Content         string  `json:"content" db:"content"`
 	// Sources is passed through as stored, not re-encoded from a typed
-	// value. Research/academic sessions reuse this column for their
+	// value. Research sessions reuse this column for their
 	// findings ([{content, sources, relevanceScore}]), which a []ChatSource
 	// round-trip silently truncated. toMessageRow still decodes it into
 	// []ChatSource as a validation step, so schema drift is caught.

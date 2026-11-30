@@ -162,12 +162,6 @@ type Config struct {
 	// (no limit). Set via WORKER_DB_STATEMENT_TIMEOUT_MS.
 	WorkerDBStatementTimeout time.Duration
 
-	// JustFindUserDataDir is the host path mounted into the worker for the
-	// Tier 3 persistent rod profile (Anubis cookie). Set via
-	// JUSTFIND_USER_DATA_DIR; defaults to /app/data/justfind-profile to
-	// match the K8s/Docker volume mount.
-	JustFindUserDataDir string
-
 	// FetcherAllowNoSandbox enables Chromium's --no-sandbox flag in the
 	// Tier 2/3 rod browser. Required when the server/worker binary runs
 	// as root (the default in our Alpine container images), because
@@ -470,7 +464,6 @@ func Load() (*Config, error) {
 		errs = append(errs, fmt.Sprintf("WORKER_DB_STATEMENT_TIMEOUT_MS=%d must be non-negative", workerDBStatementTimeoutMs))
 	}
 	cfg.WorkerDBStatementTimeout = time.Duration(workerDBStatementTimeoutMs) * time.Millisecond
-	cfg.JustFindUserDataDir = envOr("JUSTFIND_USER_DATA_DIR", "/app/data/justfind-profile")
 	cfg.FetcherAllowNoSandbox = os.Getenv("FETCHER_ALLOW_NO_SANDBOX") == "true"
 
 	// S3 storage settings (optional — local filesystem used when S3_ENDPOINT is empty)

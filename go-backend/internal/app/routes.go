@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
-	"github.com/justrag/go-backend/internal/academic"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/adminagentmetrics"
 	"github.com/justrag/go-backend/internal/adminconfigs"
@@ -231,18 +230,13 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	// and the KG file-eventer hook on filesHandler (wired below).
 	kgStore := kg.NewPgStore(infra.db.Main)
 
-	// Shared Fetcher used by crawler, websearch, and academic handlers.
-	// JustFindUserDataDir holds the persistent rod profile so the Anubis
-	// challenge cookie survives across restarts. Mounted from the
-	// rag-justfind-profile docker volume in production. Locally, ensure
-	// the directory exists or Tier 3 calls will fail.
+	// Shared Fetcher used by the crawler and web search.
 	//
 	// AllowNoSandbox is gated on FETCHER_ALLOW_NO_SANDBOX — only set to
 	// true inside the container image, where /app/server runs as root and
 	// Chromium refuses to start without --no-sandbox. Local `go run` and
 	// bare-metal deployments keep Chromium's OS sandbox enabled.
 	fetcherCfg := fetcher.DefaultConfig()
-	fetcherCfg.JustFindUserDataDir = cfg.JustFindUserDataDir
 	fetcherCfg.AllowNoSandbox = cfg.FetcherAllowNoSandbox
 	sharedFetcher := fetcher.New(ctx, fetcherCfg)
 
@@ -512,9 +506,12 @@ func registerAuthRoutes(ctx context.Context, rc *routeCtx, redisRL *middleware.R
 	rc.mux.Handle("GET /api/public/configs", rc.authMw.Authenticate(http.HandlerFunc(publicConfigsHandler.GetConfigs)))
 
 	// Users — auth required
-	usersHandler := users.NewHandler(users.NewStore(rc.infra.db.Main))
+	usersHandler := users.NewHandler(users.NewStore(rc.infra.db.Main), rc.infra.blacklist, redisRL, loginLimiter)
 	rc.mux.Handle("GET /api/users/{id}", rc.authMw.Authenticate(http.HandlerFunc(usersHandler.GetUser)))
-	rc.mux.Handle("PATCH /api/users/{id}", rc.authMw.Authenticate(http.HandlerFunc(usersHandler.UpdateUser)))
+	// The profile route checks a current password on a self-change, so it
+	// shares the login failure budget: wrong guesses count, and a caller over
+	// the budget is blocked here as at login.
+	rc.mux.Handle("PATCH /api/users/{id}", redisRL.CheckOnly(loginLimiter.CheckOnly(rc.authMw.Authenticate(http.HandlerFunc(usersHandler.UpdateUser)))))
 
 	// My Memory (GDPR: list / delete one / bulk clear / export). Available
 	// to every authenticated user regardless of chat_longmem_enabled.
@@ -833,8 +830,17 @@ func registerLibraryRoutes(rc *routeCtx) {
 	rc.mux.Handle("PATCH /api/library/files/{id}", wrap(h.Rename))
 	rc.mux.Handle("DELETE /api/library/files/{id}", wrap(h.Delete))
 	rc.mux.Handle("GET /api/library/files/{id}/download", wrap(h.Download))
+	rc.mux.Handle("GET /api/library/files/{id}/text", wrap(rc.filesHandler.LibraryText))
 	rc.mux.Handle("GET /api/library/files/{id}/usage", wrap(h.Usage))
 	rc.mux.Handle("GET /api/library/quota", wrap(h.Quota))
+	rc.mux.Handle("POST /api/library/files/move", wrap(h.MoveFiles))
+	// Replace = relink every topic from one library file to another (Atlas#242).
+	rc.filesHandler.SetLibraryReplace(store, rc.filesStore, files.NewSwapFinalizer(rc.infra.db.Main, rc.cascadeDeleter), rc.cascadeDeleter)
+	rc.mux.Handle("POST /api/library/files/{id}/replace", wrap(rc.filesHandler.ReplaceLibraryFile))
+	rc.mux.Handle("GET /api/library/folders", wrap(h.ListFolders))
+	rc.mux.Handle("POST /api/library/folders", wrap(h.CreateFolder))
+	rc.mux.Handle("PATCH /api/library/folders/{id}", wrap(h.UpdateFolder))
+	rc.mux.Handle("DELETE /api/library/folders/{id}", wrap(h.DeleteFolder))
 }
 
 // libraryAdapter combines the userfiles ingester and store into the
@@ -846,6 +852,10 @@ type libraryAdapter struct {
 
 func (a libraryAdapter) Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error) {
 	return a.store.Get(ctx, ownerID, id)
+}
+
+func (a libraryAdapter) VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error) {
+	return a.store.VersionCandidates(ctx, ownerID, id)
 }
 
 func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
@@ -1486,6 +1496,7 @@ func registerFileRoutes(rc *routeCtx) {
 	// the path), like download and text.
 	rc.mux.Handle("GET /api/files/{id}/preview", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Preview)))
 	rc.mux.Handle("GET /api/files/{id}/text", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Text)))
+	rc.mux.Handle("GET /api/files/{id}/version", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Version)))
 	rc.mux.Handle("DELETE /api/files/{id}", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Delete)))
 	rc.mux.Handle("POST /api/files/{id}/retry", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Retry)))
 	rc.mux.Handle("POST /api/kb/{id}/files", rc.kbAddSourcesChain(rc.filesHandler.Upload))
@@ -1528,20 +1539,12 @@ func registerContentGenRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimi
 	if rc.infra.sqlToolDB != nil {
 		contentGenHandler.SetChartDeps(tabular.NewCatalog(rc.infra.db.Main), rc.infra.sqlToolDB)
 	}
-	// Workspace prompt presets: global reader is the deployment-wide
-	// site_config store (rc.chatStore, *chat.PGStore); per-KB overrides come
-	// from rc.kbConfigStore (*kbconfig.Store). Both are always non-nil at
-	// startup, unlike the chart deps above.
-	contentGenHandler.SetPresetDeps(rc.chatStore, rc.kbConfigStore)
-	rc.mux.Handle("GET /api/kb/{id}/workspace/presets", rc.kbViewChain(contentGenHandler.GetWorkspacePresets))
-
 	rc.mux.Handle("POST /api/kb/{id}/generate/cards", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateCards)))
 	rc.mux.Handle("POST /api/kb/{id}/generate/quiz", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateQuiz)))
 	rc.mux.Handle("POST /api/kb/{id}/generate/presentation", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GeneratePresentation)))
 	rc.mux.Handle("POST /api/kb/{id}/generate/podcast", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GeneratePodcast)))
 	rc.mux.Handle("GET /api/kb/{id}/generate/podcast/status/{jobId}", rc.kbViewChain(contentGenHandler.GetPodcastStatus))
 	rc.mux.Handle("POST /api/kb/{id}/generate/chart", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateChart)))
-	rc.mux.Handle("POST /api/kb/{id}/generate/analysis", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateAnalysis)))
 	rc.mux.Handle("POST /api/kb/{id}/generate/abstract", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateAbstract)))
 
 	// Markdown-text study artifacts (briefing doc, FAQ, study guide, timeline)
@@ -1595,7 +1598,6 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 		rc.kgGraphHandler.SetRelay(relay)
 	}
 	researchHandler := research.NewHandler(rc.chatStore, relay, rc.aiResolver, rc.searchService, rc.infra.rdb.Client)
-	academicHandler := academic.NewHandler(&academicDeps{PGStore: rc.chatStore, filesStore: rc.filesStore}, relay, rc.infra.rdb.Client, rc.infra.stor, rc.infra.asynqClient, rc.sharedFetcher)
 
 	// Misc endpoints — enhance, export (auth required)
 	miscHandler := misc.NewHandler(rc.aiResolver)
@@ -1611,15 +1613,8 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	// Export endpoints matching the frontend contract (POST /api/kb/{id}/export/...).
 	rc.mux.Handle("POST /api/kb/{id}/export/docx", rc.kbUseChain(miscHandler.ExportDocx))
 	rc.mux.Handle("POST /api/kb/{id}/export/bibtex", rc.kbUseChain(miscHandler.ResearchBibtex))
-	rc.mux.Handle("POST /api/kb/{id}/export/academic-bibtex", rc.kbUseChain(miscHandler.AcademicBibtex))
 	// Legacy routes (kept for backwards compat with any direct API callers).
 	rc.mux.Handle("POST /api/research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.ResearchBibtex)))
-	rc.mux.Handle("POST /api/academic-research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.AcademicBibtex)))
-
-	// Academic research endpoints
-	rc.mux.Handle("POST /api/kb/{id}/academic-search", rc.kbUseChain(academicHandler.Search))
-	rc.mux.Handle("POST /api/kb/{id}/academic-research", rc.kbViewChain(academicHandler.StartResearch))
-	rc.mux.Handle("POST /api/academic-research/{researchId}/papers/add", rc.authMw.Authenticate(http.HandlerFunc(academicHandler.AddPapers)))
 
 	// Research endpoints sharing /api/research/{x}/{y}.
 	//
