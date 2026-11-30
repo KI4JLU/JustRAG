@@ -140,6 +140,9 @@ describe('NotificationBell', () => {
     await user.click(within(dialog).getByRole('button', { name: DE.notifMarkAllRead }));
     expect(api.markAllNotificationsRead).toHaveBeenCalledWith(undefined);
     await screen.findByRole('button', { name: DE.notifications });
+    // The open popover empties: it lists unread entries only.
+    expect(await within(dialog).findByText(DE.notifEmptyUnreadTitle)).toBeInTheDocument();
+    expect(within(dialog).queryAllByRole('listitem')).toHaveLength(0);
 
     await user.click(within(dialog).getByRole('button', { name: DE.notifShowAll }));
     expect(nav.onViewNotifications).toHaveBeenCalled();

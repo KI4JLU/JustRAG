@@ -74,8 +74,11 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
   const { onViewNotifications } = useAppNav();
   const notifications = useOptionalNotifications()!;
   // Only unread entries: the popover is the inbox, `/notifications` the
-  // archive. An entry read from here stays until the popover reopens.
+  // archive.
   const list = useNotificationList({ filter: 'unread', limit: POPOVER_LIMIT });
+  // The shared list keeps rows read meanwhile (the page wants them); the
+  // popover shows unread ones only, so „mark all read" empties it.
+  const unreadItems = list.items.filter((n) => !n.readAt);
   const unreadCount = (notifications.unread?.count ?? 0) + (notifications.unread?.announcements ?? 0);
   const openPage = () => { onViewNotifications?.(); onClose(); onNavigate?.(); };
 
@@ -123,7 +126,7 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
             <p className="m-0 text-sm text-on-surface-variant">{t('notifLoadFailed')}</p>
             <Button variant="outline" size="sm" onClick={list.retry}>{t('notifRetry')}</Button>
           </div>
-        ) : list.items.length === 0 ? (
+        ) : unreadItems.length === 0 ? (
           <div className="flex flex-col items-center gap-1 px-4 py-8 text-center">
             <BellOff aria-hidden="true" className="mb-1 size-6 text-on-surface-variant" />
             <p className="m-0 text-sm font-semibold text-on-surface">
@@ -135,7 +138,7 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
           </div>
         ) : (
           <ul className="m-0 flex list-none flex-col divide-y divide-outline-variant p-0">
-            {list.items.slice(0, POPOVER_LIMIT).map((n) => (
+            {unreadItems.slice(0, POPOVER_LIMIT).map((n) => (
               <NotificationPopoverRow key={n.id} notification={n} onDone={() => { onClose(); onNavigate?.(); }} onOpenPage={openPage} />
             ))}
           </ul>

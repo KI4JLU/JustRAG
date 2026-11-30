@@ -57,7 +57,6 @@ export const notificationsTranslations = {
     notifUnread: { de: 'Ungelesen', en: 'Unread' },
     notifNewAnnounce: { de: 'Neue Benachrichtigung: {title}', en: 'New notification: {title}' },
     notifActionOpenTopic: { de: 'Thema öffnen', en: 'Open topic' },
-    notifActionReplaceFile: { de: 'Datei ersetzen', en: 'Replace file' },
     notifActionOpenChat: { de: 'Chat öffnen', en: 'Open chat' },
 
     // Copy per type

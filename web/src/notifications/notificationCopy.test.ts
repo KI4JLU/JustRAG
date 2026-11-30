@@ -89,7 +89,7 @@ describe('notificationCopy', () => {
     }), t);
     expect(c.title).toBe('TV-H.pdf konnte nicht verarbeitet werden');
     expect(c.body).toBe(`Grund: encrypted ${DE.notifIngestFailedBody}`);
-    expect(c.action).toEqual({ label: 'Datei ersetzen', target: { kind: 'replace-file', kbId: 'kb1', fileId: 'f1', fileName: 'TV-H.pdf' } });
+    expect(c.action).toEqual({ label: 'Thema öffnen', target: { kind: 'open-topic', kbId: 'kb1' } });
     expect(notificationCopy(n({ type: 'ingest_failed', category: 'processing', data: {} }), t).body).toBe(DE.notifIngestFailedBody);
   });
 

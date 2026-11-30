@@ -12,7 +12,6 @@ type T = (key: string) => string;
 
 export type NotificationAction =
   | { kind: 'open-topic'; kbId: string }
-  | { kind: 'replace-file'; kbId: string; fileId: string; fileName: string }
   | { kind: 'open-chat'; chatId: string }
   | { kind: 'link'; href: string; label: string };
 
@@ -125,9 +124,8 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
           ? fill(t('notifIngestFailedTitle'), { file })
           : kb ? fill(t('notifIngestFailedTitleKb'), { kb }) : t('notifIngestFailedTitleNoFile'),
         body: reason ? `${fill(t('notifIngestFailedReason'), { reason })} ${t('notifIngestFailedBody')}` : t('notifIngestFailedBody'),
-        action: n.kbId && n.fileId
-          ? { label: t('notifActionReplaceFile'), target: { kind: 'replace-file', kbId: n.kbId, fileId: n.fileId, fileName: file ?? '' } }
-          : openTopic,
+        // The file is replaced in its topic's sources: the action opens the topic.
+        action: openTopic,
       };
     }
     case 'announcement': {

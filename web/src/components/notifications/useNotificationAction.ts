@@ -28,8 +28,6 @@ export function useNotificationAction() {
     read(n);
     switch (target.kind) {
       case 'open-topic': onOpenTopic(target.kbId); return;
-      // The failed file is replaced in its topic's sources; its preview would show the broken file.
-      case 'replace-file': onOpenTopic(target.kbId); return;
       case 'open-chat': onOpenChatById?.(target.chatId); return;
       case 'link':
         if (isExternalNoticeHref(target.href)) openExternal(target.href);
