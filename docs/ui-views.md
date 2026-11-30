@@ -73,6 +73,7 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 | Item | Opens |
 |---|---|
 | Profil | User settings, tab `profile` |
+| Benachrichtigungen | `/notifications`; shows the unread count (without announcements) |
 | Admin-Einstellungen | Admin console; roles `admin` and `superadmin` only |
 | Einstellungen | User settings |
 | Hilfe | Imprint (external link), terms, privacy, accessibility |
