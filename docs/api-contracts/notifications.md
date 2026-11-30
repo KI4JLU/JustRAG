@@ -122,7 +122,14 @@ with `fetch` (not `EventSource`). Events:
   unread, read-all, delete), from any device.
 - `event: notification` · `data: Notification` — a new entry or a coalesced update; precedes the
   `unread` event it causes. Used to prepend the entry and announce it politely.
+- `event: evicted` · `data: {}` — the last event of a stream a newer one replaced (see below).
 - `: ping` comments keep the connection alive (about every 15 s).
+
+One user may hold **8 streams per server process**. The 9th ends the user's oldest stream with
+`evicted`; that client waits the longest backoff (60 s) before it reconnects, so two clients over
+the cap do not keep replacing each other. The web app opens **one stream per browser**: one tab
+holds it (Web Locks) and passes its events to the user's other tabs (BroadcastChannel); when
+that tab closes, another takes over.
 
 The server ends a stream after **30 minutes** or when the caller's token expires, when the server
 shuts down, and when the stream fell behind (too many changes at once); the client reconnects

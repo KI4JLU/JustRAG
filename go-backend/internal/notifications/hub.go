@@ -76,8 +76,11 @@ const subBuffer = 16
 // Subscription is one stream's view of the hub.
 type Subscription struct {
 	userID string
+	seq    uint64 // order of subscription: the lowest is the oldest
 	msgs   chan message
 	dirty  chan struct{}
+	// evicted is closed when a newer stream of the same user took its place.
+	evicted chan struct{}
 }
 
 // Hub fans the channel out to the streams of this process. One goroutine
@@ -86,6 +89,7 @@ type Hub struct {
 	rdb       *redis.Client
 	mu        sync.Mutex
 	subs      map[string]map[*Subscription]struct{}
+	nextSeq   uint64
 	draining  chan struct{}
 	drainOnce sync.Once
 }
@@ -157,23 +161,49 @@ func (s *Subscription) deliver(m message) {
 	}
 }
 
-// Subscribe registers a stream for userID.
+// MaxStreamsPerUser caps one user's open streams on one process. Each
+// stream holds a connection and a few goroutines, and a broadcast makes
+// every stream query the database, so an unbounded count lets one user's
+// script exhaust the process. The web app opens one stream per browser, so
+// eight covers a user's browsers and devices.
+const MaxStreamsPerUser = 8
+
+// Subscribe registers a stream for userID. A user at MaxStreamsPerUser
+// loses their oldest stream (its Evicted channel closes): the newest is the
+// one somebody just opened, the oldest is most likely a forgotten tab or a
+// dead connection.
 func (h *Hub) Subscribe(userID string) *Subscription {
-	s := &Subscription{
-		userID: userID,
-		msgs:   make(chan message, subBuffer),
-		dirty:  make(chan struct{}, 1),
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.nextSeq++
+	s := &Subscription{
+		userID:  userID,
+		seq:     h.nextSeq,
+		msgs:    make(chan message, subBuffer),
+		dirty:   make(chan struct{}, 1),
+		evicted: make(chan struct{}),
+	}
 	set := h.subs[userID]
 	if set == nil {
 		set = map[*Subscription]struct{}{}
 		h.subs[userID] = set
 	}
+	for len(set) >= MaxStreamsPerUser {
+		var oldest *Subscription
+		for o := range set {
+			if oldest == nil || o.seq < oldest.seq {
+				oldest = o
+			}
+		}
+		delete(set, oldest)
+		close(oldest.evicted)
+	}
 	set[s] = struct{}{}
 	return s
 }
+
+// Evicted is closed when a newer stream of the same user replaced this one.
+func (s *Subscription) Evicted() <-chan struct{} { return s.evicted }
 
 // Unsubscribe removes a stream.
 func (h *Hub) Unsubscribe(s *Subscription) {

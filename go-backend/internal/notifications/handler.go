@@ -383,11 +383,12 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		msgs     <-chan message
 		dirty    <-chan struct{}
 		draining <-chan struct{}
+		evicted  <-chan struct{}
 	)
 	if h.hub != nil {
 		sub := h.hub.Subscribe(userID)
 		defer h.hub.Unsubscribe(sub)
-		msgs, dirty, draining = sub.msgs, sub.dirty, h.hub.Draining()
+		msgs, dirty, draining, evicted = sub.msgs, sub.dirty, h.hub.Draining(), sub.Evicted()
 		// A drain must also interrupt a query or write in progress, not only
 		// the wait between events, or shutdown waits for it.
 		go func() {
@@ -420,6 +421,12 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-draining:
+			return
+		case <-evicted:
+			// Too many streams: a newer one took this one's place. The event
+			// tells the client to wait long before it tries again, so two
+			// clients over the cap do not keep evicting each other.
+			_ = writeEvent(sw, "evicted", struct{}{})
 			return
 		case <-dirty:
 			// Messages were dropped: end, so the client's reconnect
