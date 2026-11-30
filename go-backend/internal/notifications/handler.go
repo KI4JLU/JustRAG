@@ -41,6 +41,10 @@ type EmailOptions struct {
 	AppName   string
 }
 
+// available reports whether notification e-mail can be sent: a mailer and
+// a public URL for the links.
+func (o EmailOptions) available() bool { return o.Mailer != nil && o.PublicURL != "" }
+
 // NewHandler creates a Handler. hub may be nil (no live updates: the stream
 // sends the initial state and pings until its lifetime ends).
 func NewHandler(store *PGStore, pub *Publisher, hub *Hub, email EmailOptions) *Handler {
@@ -269,9 +273,10 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 type preferencesResponse struct {
-	// EmailAvailable: the server can send mail and the user has an address.
+	// EmailAvailable: the server can send mail.
 	EmailAvailable bool `json:"emailAvailable"`
-	// Email is the user's address (only when EmailAvailable).
+	// Email is the user's notification address (only when EmailAvailable;
+	// absent when there is none yet).
 	Email string `json:"email,omitempty"`
 	// EmailVerified: that address was confirmed through the link sent to it;
 	// mail goes out only then.
@@ -296,15 +301,13 @@ func (h *Handler) writePreferences(w http.ResponseWriter, r *http.Request, userI
 		return
 	}
 	resp := preferencesResponse{Preferences: prefs}
-	if h.email.Mailer != nil {
+	if h.email.available() {
 		st, err := h.store.EmailState(ctx, userID)
 		if err != nil {
 			httputil.WriteInternalErrorCtx(ctx, w, err)
 			return
 		}
-		if st.Email != "" {
-			resp.EmailAvailable, resp.Email, resp.EmailVerified = true, st.Email, st.Verified
-		}
+		resp.EmailAvailable, resp.Email, resp.EmailVerified = true, st.Email, st.Verified && st.Email != ""
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, resp)
 }
