@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
-import { ChevronDown, Download, Eye, Folder, Pencil, Replace, Trash2 } from 'lucide-react';
+import { useMemo, useRef } from 'react';
+import { ChevronDown, Download, Ellipsis, Eye, Folder, Pencil, Replace, Trash2 } from 'lucide-react';
 import {
     TreeGrid, TreeGridCell, TreeGridCellButton, TreeGridCollection, TreeGridHeaderCell, TreeGridHeaderRow,
     TreeGridIndent, TreeGridRow, TreeGridRowCheckbox, TreeGridRowCheckboxSpacer, TreeGridRowExpansionSpacer, TreeGridRowExpansionTrigger,
     TreeGridStatus, TreeGridTable, createTreeGridItems, cn, type TreeGridStatusState,
+    DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { formatRelative } from '../../utils/dates';
@@ -33,7 +34,8 @@ export interface FilesTreeGridProps {
     onUnlink: (file: LibraryFile, topic: TopicInfo, kbFileId: string) => void;
     onDownload: (file: LibraryFile) => void;
     /** Opens the file's preview (the sources list's dialogs, read from the library). */
-    onPreview: (file: LibraryFile) => void;
+    /** `trigger` is the row's actions button, for focus to return to. */
+    onPreview: (file: LibraryFile, trigger?: HTMLElement | null) => void;
     onDelete: (file: LibraryFile) => void;
     /** Opens „Durch neuere Version ersetzen" for a file. */
     onReplace: (file: LibraryFile) => void;
@@ -183,18 +185,7 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
                             <TreeGridCell muted>{formatRelative(row.file.createdAt, language)}</TreeGridCell>
                             <TreeGridCell muted align="end">{formatSize(row.file.size, language)}</TreeGridCell>
                             <TreeGridCell align="end" className="gap-1">
-                                <TreeGridCellButton variant="icon" aria-label={`${t('filesPreview')}: ${row.file.name}`} onClick={() => onPreview(row.file)}>
-                                    <Eye />
-                                </TreeGridCellButton>
-                                <TreeGridCellButton variant="icon" aria-label={`${t('versionReplaceMenu')}: ${row.file.name}`} onClick={() => onReplace(row.file)}>
-                                    <Replace />
-                                </TreeGridCellButton>
-                                <TreeGridCellButton variant="icon" aria-label={`${t('download')}: ${row.file.name}`} onClick={() => onDownload(row.file)}>
-                                    <Download />
-                                </TreeGridCellButton>
-                                <TreeGridCellButton variant="icon" aria-label={`${t('delete')}: ${row.file.name}`} onClick={() => onDelete(row.file)}>
-                                    <Trash2 />
-                                </TreeGridCellButton>
+                                <RowActions file={row.file} onPreview={onPreview} onReplace={onReplace} onDownload={onDownload} onDelete={onDelete} />
                             </TreeGridCell>
                         </TreeGridRow>
                     )}
@@ -232,5 +223,45 @@ function TopicsChip({ row }: { row: Extract<FileRow, { kind: 'file' }> }) {
             <span className="truncate">{label}</span>
             <ChevronDown data-chev="" aria-hidden="true" className="size-3.5 shrink-0 text-on-surface-variant" />
         </TreeGridRowExpansionTrigger>
+    );
+}
+
+/** A file row's actions behind one „…" button. */
+function RowActions({ file, onPreview, onReplace, onDownload, onDelete }: {
+    file: LibraryFile;
+    onPreview: FilesTreeGridProps['onPreview'];
+    onReplace: (file: LibraryFile) => void;
+    onDownload: (file: LibraryFile) => void;
+    onDelete: (file: LibraryFile) => void;
+}) {
+    const { t } = useTheme();
+    const trigger = useRef<HTMLButtonElement>(null);
+    return (
+        <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+                <TreeGridCellButton ref={trigger} variant="icon" aria-label={fillTemplate(t('filesRowActions'), { name: file.name })}>
+                    <Ellipsis />
+                </TreeGridCellButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => onPreview(file, trigger.current)}>
+                    <Eye aria-hidden="true" />
+                    {t('filesPreview')}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onReplace(file)}>
+                    <Replace aria-hidden="true" />
+                    {t('versionReplaceMenu')}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onDownload(file)}>
+                    <Download aria-hidden="true" />
+                    {t('download')}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => onDelete(file)}>
+                    <Trash2 aria-hidden="true" />
+                    {t('delete')}
+                </DropdownMenuItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
     );
 }
