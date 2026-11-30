@@ -60,7 +60,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `ingest_screening_*` (**on**) — prompt-injection screening; a flag, never a filter. Rule names are a persisted contract.
 - `sync_window_*` + per-source `sync_schedule` — nightly sync sweeper (`internal/syncsched`); also fires scheduled evals.
 - `rss_wid_enrichment_enabled` (**on**), `git_repo_enabled` (off).
-- **User file library** (no gate) — `user_files`, `/api/library/...`, index copy reuse, library chat, adoption, orphan sweep, folders (mig 0109), versions/replace (mig 0110), citations of replaced copies (mig 0111, 0112). **Only `cascade.DeleteUserFile` may delete a blob of a row with `user_file_id`.** Bump `parseCacheVersion` on parser output changes, `fingerprintVersion` on index-shaping changes, `prompts.KGPromptVersion` on KG prompt changes. Contract `docs/api-contracts/user-file-library.md`.
+- **User file library** (no gate) — `user_files`, `/api/library/...`, index copy reuse, library chat, adoption, orphan sweep, folders (mig 0109), versions/replace (mig 0110), citations of replaced copies (mig 0111, 0112). **Only `cascade.DeleteUserFile` (and its `DeleteUserFileIfUnused`) may delete a blob of a row with `user_file_id`.** Bump `parseCacheVersion` on parser output changes, `fingerprintVersion` on index-shaping changes, `prompts.KGPromptVersion` on KG prompt changes. Contract `docs/api-contracts/user-file-library.md`.
 
 **Agents, validation, ops**
 - **User-created agents & teams** (no gate) — `agents_allow_privileged_tools` (off) gates `code_exec`/`sql_query`/`web_search`. `internal/agentteams`.

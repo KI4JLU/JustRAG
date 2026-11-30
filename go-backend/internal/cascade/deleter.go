@@ -227,8 +227,9 @@ type DeletedFile struct {
 // deletes the rows: it sees exactly the rows this call removed (one an
 // ordinary removal took meanwhile is not among them, and an empty list is
 // passed too) and can write alongside them; its error rolls the row delete
-// back and is returned. The best-effort index and blob cleanup runs before,
-// as in DeleteFiles. A nil inTx is DeleteFiles.
+// back and is returned. The best-effort index and blob cleanup then runs
+// after the commit, only for the removed rows, so a rollback leaves a row
+// with its index intact. A nil inTx is DeleteFiles.
 func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx func(ctx context.Context, tx pgx.Tx, deleted []DeletedFile) error) error {
 	if len(fileIDs) == 0 {
 		return nil
@@ -241,10 +242,14 @@ func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx fu
 		return nil
 	}
 
-	d.deleteVectorChunksForFiles(ctx, files)
-	d.deleteParentChunksForFiles(ctx, files)
-	d.dropTabularTablesForFiles(ctx, files)
-	d.deleteStorageForFiles(ctx, files)
+	// Without inTx the row delete cannot roll back for a reason of its own,
+	// so the cleanup runs first, as it always has. With inTx it can (the
+	// callback decides), and cleaning up first would leave a surviving row
+	// without its index: then the cleanup runs after the commit, over the
+	// rows actually removed.
+	if inTx == nil {
+		d.cleanupFiles(ctx, files)
+	}
 
 	ids := make([]string, len(files))
 	for i, f := range files {
@@ -273,6 +278,19 @@ func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx fu
 	if err != nil {
 		return fmt.Errorf("cascade DeleteFiles: %w", err)
 	}
+	if inTx != nil {
+		gone := make(map[string]struct{}, len(removed))
+		for _, f := range removed {
+			gone[f.ID] = struct{}{}
+		}
+		kept := files[:0:0]
+		for _, f := range files {
+			if _, ok := gone[f.ID]; ok {
+				kept = append(kept, f)
+			}
+		}
+		d.cleanupFiles(ctx, kept)
+	}
 
 	seen := make(map[string]struct{}, 1)
 	for _, f := range removed {
@@ -285,6 +303,17 @@ func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx fu
 		}
 	}
 	return nil
+}
+
+// cleanupFiles is the best-effort index and blob cleanup of DeleteFilesWith.
+func (d *Deleter) cleanupFiles(ctx context.Context, files []fileRecord) {
+	if len(files) == 0 {
+		return
+	}
+	d.deleteVectorChunksForFiles(ctx, files)
+	d.deleteParentChunksForFiles(ctx, files)
+	d.dropTabularTablesForFiles(ctx, files)
+	d.deleteStorageForFiles(ctx, files)
 }
 
 // ---------------------------------------------------------------------------

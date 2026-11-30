@@ -237,7 +237,7 @@ Ownership: after adoption the target user (normally the uploader) owns the libra
 
 ## Not in phase 1
 
-Text, URL, crawl and academic imports remain KB-scoped files (no `userFileId`, not in the library). Files uploaded before phase 1 are not library files. `parseStatus` / `parseError` do not exist (the phase-2 parse cache is internal and not exposed). KB-less chat is phase 3 (see below).
+Text sources and URL/crawl pages are library files too (see `POST /api/kb/{id}/text` and `fetch-url` / `add-sources` above). Rows made before the library existed are not, until adopted (`POST /api/kb/{id}/files/adopt`). `parseStatus` / `parseError` do not exist (the phase-2 parse cache is internal and not exposed). KB-less chat is phase 3 (see below).
 
 ## Phase 2 note: faster completion
 
