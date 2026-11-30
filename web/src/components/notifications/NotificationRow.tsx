@@ -1,4 +1,4 @@
-import { ActionMenu, Badge, Button, IconTile, Item } from '@ki4jlu/design-system';
+import { ActionMenu, Button, IconTile, Item } from '@ki4jlu/design-system';
 import { Trash2 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -18,8 +18,8 @@ function UnreadDot({ label }: { label: string }) {
 
 /**
  * One row of the „Benachrichtigungen" page: the read toggle, the type's icon
- * tile, title, body, the topic/source chip, the action, time and the „more"
- * menu (Entfernen). The toggle is the unread dot itself; a read row shows an
+ * tile, title, body, a „topic · time" line, the action and the „more" menu
+ * (Entfernen). The toggle is the unread dot itself; a read row shows an
  * empty ring there on hover or focus.
  */
 export function NotificationPageRow({ notification: n }: { notification: AppNotification }) {
@@ -35,13 +35,13 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
 
   return (
     <li
-      className={`group/row flex items-start gap-stack-md rounded-(--ui-radius-row) py-3 pr-3 pl-0.5 ${unread ? 'bg-primary/[0.035]' : ''}`}
+      className={`group/row flex items-center gap-stack-md rounded-(--ui-radius-row) py-2.5 pr-3 pl-0.5 ${unread ? 'bg-primary/[0.035]' : ''}`}
       data-unread={unread || undefined}
     >
       <Button
         variant="ghost"
         size="icon"
-        className="shrink-0 self-center"
+        className="shrink-0"
         aria-label={unread ? t('notifMarkRead') : t('notifMarkUnread')}
         title={unread ? t('notifMarkRead') : t('notifMarkUnread')}
         onClick={() => (unread ? markRead(n.id) : markUnread(n.id)).catch(fail)}
@@ -56,28 +56,22 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
         )}
       </Button>
       <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex items-baseline gap-stack-sm">
-          <h3 className={`m-0 min-w-0 flex-1 text-body-base text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>
-            {copy.title}
-          </h3>
-          <time dateTime={n.createdAt} className="shrink-0 text-label-sm text-on-surface-variant">
-            {pageTime(n.createdAt, language)}
-          </time>
-        </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <h3 className={`m-0 text-body-base text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>
+          {copy.title}
+        </h3>
         {copy.body && <p className="m-0 text-sm text-on-surface-variant">{copy.body}</p>}
-        {(copy.chip || copy.action) && (
-          <div className="mt-1 flex flex-wrap items-center gap-stack-sm">
-            {copy.chip && <Badge tone="neutral" dot>{copy.chip}</Badge>}
-            {copy.action && (
-              <Button variant="outline" size="sm" onClick={() => run(n, copy.action!.target)}>
-                {copy.action.label}
-              </Button>
-            )}
-          </div>
-        )}
+        <p className="m-0 truncate text-label-sm text-on-surface-variant">
+          {copy.chip && <>{copy.chip} · </>}
+          <time dateTime={n.createdAt}>{pageTime(n.createdAt, language)}</time>
+        </p>
       </div>
-      <div className="flex shrink-0 items-center">
+      <div className="flex shrink-0 items-center gap-1">
+        {copy.action && (
+          <Button variant="outline" size="sm" onClick={() => run(n, copy.action!.target)}>
+            {copy.action.label}
+          </Button>
+        )}
         <ActionMenu
           label={t('notifMore')}
           align="end"
