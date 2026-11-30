@@ -48,7 +48,7 @@ Where a table has an **Access** column, its values mean:
 - **public** — no authentication.
 - **authenticated** — any signed-in user; ownership, if any, is checked in the handler.
 - **KB view / edit / admin / owner** — the caller's effective KB role on `{id}` (`view < edit < admin < owner`, see "KB members and ownership").
-- **KB advanced** — system role `admin` or `superadmin`, on a public KB, a shared one (a member besides the owner) or their own, whatever their KB role (none needed); somebody else's private KB nobody shares is 403 for everyone, a missing one 404. No KB role opens it, an `api-user`'s included (the KB settings panel's RAG settings, agents and teams, evals and workflow — „RAG-Settings" in the admin console's KB-Übersicht, whose rows carry `shared`).
+- **KB advanced** — system role `admin` or `superadmin`, on a public KB, a shared one (a member besides the owner) or their own, whatever their KB role (none needed); somebody else's private KB nobody shares is 403 for everyone, a missing one 404. No KB role opens it, an `api-user`'s included (the KB settings panel's RAG settings, evals and workflow — „RAG-Settings" in the admin console's KB-Übersicht, whose rows carry `shared`).
 - **system admin** / **superadmin** — the user's system role (`admin` or `superadmin` / `superadmin` only).
 
 `docs/api-contracts/` holds the full request/response contracts for the larger features (agent chat, user file library, early-open SSE, Open WebUI).
@@ -113,6 +113,8 @@ rate limits, server errors); map it by status.
 | POST | `/api-keys` |
 | GET | `/api-keys` |
 | DELETE | `/api-keys/{id}` |
+
+- `PATCH /users/{id}` updates a profile: the user themselves or an admin. A `password` can only be set on a local account (not LDAP or OIDC; their accounts never log in with a local password). Users changing their own also send `currentPassword`; an admin sets a user's or api-user's without it, and only a superadmin sets an admin's or superadmin's. A new password revokes all of that account's sessions, the caller's own included; the revocation runs before the password is committed, so there is no new password with old sessions still valid: `503` when the sessions can't be revoked (password unchanged), `409` when the account was deleted or its password, role or login method changed after it was read. A wrong `currentPassword` counts toward the login failure limit, and a caller over that limit is refused here as at login. Passwords are 8 characters to 72 bytes.
 
 `GET /site-config` answers every caller, logged in or not, with the public keys (admins get every key, secrets masked). It always carries `app_name_prefix` and `app_name_product`, the env app name `APP_NAME_PREFIX` / `APP_NAME_PRODUCT` (default `JLU` / `RAG`): the defaults of the admin settings `institution_name` / `system_name`, which the web app renders as its logo and window title; `POST /site-config` ignores both env keys. `POST /site-config` is superadmin-only. `PUT /admin/system-notice` (admin and superadmin) takes `{"configs": {…}}` with only the `system_notice_*` keys (the eight notice keys plus `system_notice_templates`) (string, boolean or `null` to clear); any other key is a 400, and the values pass the same save-time validation as on `POST /site-config`. Returns the saved keys. `GET`/`PUT /v1/system-notice` are the same notice for automation, authenticated with an API key whose owner is an admin or superadmin: typed fields `{enabled, title, text, tone, placement, dismissible, linkUrl, linkLabel}` (`placement` is `banner`, `inline`, `toast` or `""` = by tone, read back as stored), `PUT` is a partial update (unknown fields refused, enabling needs a text) and answers with the stored notice. Documented in the OpenAPI spec (`/api/v1/docs`).
 
@@ -559,32 +561,6 @@ The settings dialog's „Startseite" and „Verhalten" in one save, with a versi
   version, `409 {code: "settings_conflict"}` for a stale `baseVersion`, `409 {code:
   "version_not_restorable"}` when the version uses a role or rule the catalog no longer has.
 
-### Agents and teams
-
-User-created agents (persona prompt, model override, tool allowlist, retrieval overrides) and teams (router → specialists → synthesis), attached to KBs and picked per chat.
-
-| Method | Path | Access |
-|---|---|---|
-| GET | `/agents` | authenticated |
-| POST | `/agents` | authenticated |
-| GET | `/agents/registry` | authenticated |
-| GET | `/agents/{id}` | authenticated (owner) |
-| PUT | `/agents/{id}` | authenticated (owner) |
-| DELETE | `/agents/{id}` | authenticated (owner) |
-| GET | `/agent-teams` | authenticated |
-| POST | `/agent-teams` | authenticated |
-| GET | `/agent-teams/{id}` | authenticated (owner) |
-| PUT | `/agent-teams/{id}` | authenticated (owner) |
-| DELETE | `/agent-teams/{id}` | authenticated (owner) |
-| GET | `/kb/{id}/agents` | KB view |
-| PUT | `/kb/{id}/agents/{agentId}` | KB advanced |
-| DELETE | `/kb/{id}/agents/{agentId}` | KB advanced |
-| PUT | `/kb/{id}/teams/{teamId}` | KB advanced |
-| DELETE | `/kb/{id}/teams/{teamId}` | KB advanced |
-
-- `GET /agents/registry` returns the tools and override keys the agent form may offer (the same list the save validates against).
-- `GET /kb/{id}/agents` is the chat picker's payload: the agents and teams attached to the KB.
-
 ### Per-user topic filters
 
 The shell's chip row: a favorite (star) on any KB the caller can see, and the
@@ -885,6 +861,7 @@ distinct people who joined through it; `lastUsedAt` is the last such join.
 
 - Source permissions (see Knowledge bases): every adding route here — `POST /kb/{id}/files`, `/text`, `/add-sources`, `/fetch-url`, `/crawl`, `/files/from-library` — needs KB edit and `addSources` (`editorAddSources` plus `editorSeeSources`; never a viewer). Deleting and retrying — `DELETE /files/{id}`, `POST /files/{id}/retry`, `POST /kb/{id}/files/retry-failed` — needs `manageSources` (edit role and above with `seeSources`, never a viewer). `GET /kb/{id}/crawl/status/{jobId}` needs KB view and `seeSources`; `GET /files/{id}/download` needs KB view and `downloadSources`; `GET /files/{id}/preview`, `GET /files/{id}/text` and both `…/tabular` routes need KB view and `previewSources`. `POST /kb/{id}/websearch` only searches (KB view); adding a hit goes through `/add-sources`. The `/files/{id}` routes check this in the handler (their path has no KB), the others in the route's middleware.
 - `POST /kb/{id}/files` refusals carry a `code` (see "Error codes"): the upload checks as on `/library/files`, `400 kb_full` when the KB holds its maximum number of files (500, 1 000 for a public KB) or would exceed 500 MB, and the library's `413 quota_exceeded` / `409 already_in_kb`.
+- Web pages become library files too (Atlas#241): `POST /kb/{id}/fetch-url` (the fetched snapshot) and `POST /kb/{id}/add-sources` (crawled or searched pages) store each page as a library file of the **topic's owner** — the importer on a public topic, which has no owner — counted against that owner's quota, and add the topic's copy (`origin` `url` / `crawl`, `uploadedBy` = the importer, `userFileId` set). Each import is its own snapshot: fetching a page again with changed content makes a new library file, unchanged content is a dedup hit (`fetch-url`: `409 already_in_kb`; `add-sources` lists such pages under `skipped: [{title, reason: "already_in_kb"}]` and adds the rest). `413 quota_exceeded` stops the request — with the owner's usage numbers only for the owner, a bare `{"error","code":"quota_exceeded"}` for an editor; pages before the failing one stay added (re-read the list). A fetched URL keeps the heavy queue and the URL job's timeout.
 - `POST /kb/{id}/text` `{"title", "content"}` stores the text as a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown`; deduplicated by content per author — a dedup hit keeps the existing file's name — and counted against the library quota) and adds the topic's copy (`origin: "text"`, the KB keeps the title, `userFileId` set). It is listed in `GET /library/files`, can be added to other topics, and removing it from a topic keeps the library file. The same text twice from the same author in one topic is `409 already_in_kb` (with `fileId`, except after a concurrent add); another author's identical text is their own file. `413 quota_exceeded` as for an upload — checked before the content is hashed, so an author at their quota gets it even for text they already have.
 - `GET /files/{id}/preview` (KB view + `previewSources`, checked in the handler) serves the same bytes as `/download` with `Content-Disposition: inline`, for the in-app preview (PDF viewer, image, audio and video players, text and Markdown sources). Same refusals as the download: `400` invalid id, `404` file / KB / blob missing, `403`.
 - `GET /files/{id}/text` (KB view + `previewSources`, checked in the handler like the preview) serves the source preview of a document the browser cannot render: Word (`.docx`), PowerPoint (`.pptx`), ODT, EPUB and TeX, matched by MIME type or extension. Response `{"text": "…", "markdown": false}`, the text the built-in parsers extract on demand (not cached; a Docling ingest may have read more layout than this). Refusals carry a `code`: `400` invalid id, `404` file / KB / blob missing, `403`, `415 unsupported_file_type` for any other format (PDF, spreadsheets, images, audio and plain text are previewed from `/preview`), `413 file_too_large` past 100 MiB, `422 file_unreadable`, `422 parse_timeout` (30 s).
@@ -954,7 +931,7 @@ Every user's personal file library; a KB's indexed copy references a library fil
 - `PUT /chats/{id}/pin` (authenticated, owner) keeps a chat at hand in the caller's history: in the built-in "Angepinnt", or with the optional body `{"sectionId"}` in one of the caller's own sections (`/chat-sections`); a chat kept already moves there. `DELETE /chats/{id}/pin` lets it go back to the plain history. Both answer `204` and are idempotent, and neither changes `updatedAt`. Keeping a kept chat leaves its first `pinnedAt`; it keeps its place in the order below only while it stays in the same section. The chat lists (`GET /chats`, `GET /kb/{id}/chats`) carry `pinnedAt` on a kept chat, and `sectionId` when it is in a section; both are omitted otherwise. `400` for a malformed `sectionId`; `404` when the chat or the section is not the caller's, does not exist, or the chat id is malformed.
 - `PUT /chats/pin-order` (authenticated) with `{"chatIds": [...], "sectionId"}` saves the caller's own order of the chats of one section, front to back (the web UI sends it after a drag); without `sectionId` it is the order of "Angepinnt". The body is that section's whole order: a chat of it that is left out loses its place, and ids that are not the caller's chats in that section are ignored. The chat lists then carry `pinPosition` (1 = first) on those chats. A kept chat without `pinPosition` — added since the last save — sorts before the ordered ones, newest first. `204`; `400` for more than 500 ids or a malformed id.
 - `GET /chat-sections` (authenticated) lists the caller's own sections of the chat history in their order: `id`, `name`, `createdAt`. `POST /chat-sections` with `{"name"}` creates one (`201` with the section; `409` at 50 sections), `PATCH /chat-sections/{id}` with `{"name"}` renames it and `DELETE /chat-sections/{id}` removes it (`204` each); the chats of a deleted section go back to the plain history. `PUT /chat-sections/order` with `{"sectionIds": [...]}` saves the caller's own order of their sections, front to back (`204`; `400` for more than 50 ids or a malformed one): a section left out loses its place, ids that are not the caller's sections are ignored, and a section without a place — added since the last save — is listed after the ordered ones, oldest first. A name is one line of 1 to 60 characters (`400` otherwise). `404` when the section is not the caller's, does not exist, or the id is malformed.
-- `GET /chats/{id}` (authenticated, owner) returns one of the caller's chats as a row of the chat list, without `hasBranches`: `id`, `kbId` (`""` for a library chat), `title`, `type`, `teamId`, `agentId`, timestamps, `branchedFromChatId` when set. It lets a link name a chat by its id alone (the web UI's `/c/<chat>` URLs). `404` when the chat is not the caller's, does not exist, or the id is malformed.
+- `GET /chats/{id}` (authenticated, owner) returns one of the caller's chats as a row of the chat list, without `hasBranches`: `id`, `kbId` (`""` for a library chat), `title`, `type`, timestamps, `branchedFromChatId` when set. It lets a link name a chat by its id alone (the web UI's `/c/<chat>` URLs). `404` when the chat is not the caller's, does not exist, or the id is malformed.
 - `POST /chats/{id}/branch` (authenticated, owner) with `{"messageId"}` copies the conversation from its first message down to that message — the path only, not sibling versions — into a new chat of the caller in the same KB, and answers `201` with the new chat (`branchedFromChatId` = `{id}`) plus `copiedMessageId`, the copy of `messageId`. Without `messageId` the branch is empty (no `copiedMessageId`). The web UI branches for every way of taking a conversation elsewhere: "Verzweigen" at an answer; "Antwort neu generieren" at its question, then answers the copied question with `regenerateOfMessageId`; editing a question at the turn before it (empty for the first question), then sends the edit under `copiedMessageId`. Feedback is not copied; chat attachments are re-linked. `400` for a malformed `messageId`, `404` when the chat is not the caller's, is not an ordinary KB chat (library chats, research sessions and agent chats cannot be branched: their state is more than the message chain), or the message is not in it.
 - `POST /kb/{id}/agui/chat` (KB view, `chat` rate limit) is the agent chat (AG-UI in, SSE out); `404` unless `chat_agent_chat_enabled` is on for the KB. Contract: [`docs/api-contracts/agent-chat.md`](docs/api-contracts/agent-chat.md).
 - `POST /kb/{id}/chat/attachment` (KB view, `chat` rate limit) uploads a document for in-chat comparison against the KB (parsed in memory, held 24 h, never ingested); `503` unless `chat_compare_enabled`. Refusals carry a `code`: `413 file_too_large` (`limitBytes` = `chat_compare_max_file_bytes`), `415 unsupported_file_type`, `422 file_unreadable` (the parser failed) or `no_text`, `400 invalid_upload`.
@@ -1048,9 +1025,8 @@ and a tool call's `query` are removed for a reader without `seeCitations`, like 
 
 A request with `webSearch: true` is refused with **422 Unprocessable Entity** — before a chat is created
 or usage is recorded — when web search is not available on the server (admin gate
-`chat_web_search_enabled`, `web_search_enabled` or the Google credentials), when the request is not
-streaming, or when it also selects an agent or team (`teamId`/`agentId`). The error message is generic;
-the reason is in the server log. When the admin's per-route tool allowlist removes `web_search` for the
+`chat_web_search_enabled`, `web_search_enabled` or the Google credentials), or when the request is not
+streaming. The error message is generic; the reason is in the server log. When the admin's per-route tool allowlist removes `web_search` for the
 turn's route, the turn is answered without it and the stream carries the trajectory event
 `{"agentTrajectory":{"stage":"web_search","decision":"skipped","reason":"web search is not available for this turn"}}`;
 the specific cause is only in the server log.
@@ -1078,7 +1054,7 @@ as for `POST /kb/{id}/chat`. It is not the complete prompt of a turn: per turn
 the default path adds the current-date line, low-confidence/abstain notices,
 enumeration/recency/conflict addenda and the retrieved context; memory blocks
 and tabular guidance are added to the KB prompt when those features are on;
-and the corpus-table path and the document-comparison summary without a team
+and the corpus-table path and the document-comparison summary
 use their own instructions instead. Answers `200`, or `401` when not
 authenticated.
 
@@ -1131,21 +1107,19 @@ routes.
 | POST | `/kb/{id}/generate/podcast` | available |
 | GET | `/kb/{id}/generate/podcast/status/{jobId}` | available |
 | POST | `/kb/{id}/generate/chart` | available |
-| POST | `/kb/{id}/generate/analysis` | available |
 | POST | `/kb/{id}/generate/abstract` | available |
 | POST | `/kb/{id}/generate/quiz` | available |
 | POST | `/kb/{id}/generate/briefing_doc` | available |
 | POST | `/kb/{id}/generate/faq` | available |
 | POST | `/kb/{id}/generate/study_guide` | available |
 | POST | `/kb/{id}/generate/timeline` | available |
-| GET | `/kb/{id}/workspace/presets` | available |
 | PATCH | `/generated-content/{id}` | available |
 | DELETE | `/generated-content/{id}` | available |
 | GET | `/generated-content/{id}/download` | available |
 | GET | `/generated-content/{id}/stream` | available |
 | POST | `/describe-image` | `503` unless `describe_image_enabled` and `describe_image_model` are set |
 
-All `generate/*` routes need KB view and use the `generate` rate limit. `briefing_doc`, `faq`, `study_guide` and `timeline` are the Markdown study artifacts (one generic handler, `contentgen.TextArtifacts`). `GET /kb/{id}/workspace/presets` returns the workspace tiles available for the KB (generator presets, plus whether document comparison is enabled).
+All `generate/*` routes need KB view and use the `generate` rate limit. `briefing_doc`, `faq`, `study_guide` and `timeline` are the Markdown study artifacts (one generic handler, `contentgen.TextArtifacts`).
 
 ### Research and export
 
@@ -1323,6 +1297,8 @@ These routes drive the in-app evaluation runner. They are admin-only and are ski
 | GET | `/admin/eval/golden-sets/jobs` |
 
 `POST /admin/eval/golden-sets/generate` starts an asynchronous draft golden set generated from a KB's corpus; `GET /admin/eval/golden-sets/jobs` reports the jobs.
+
+A run request (`POST /admin/eval/runs`, `POST /kb/{id}/eval/runs`) that carries a non-null `team_id` is refused with `400` (team eval runs were removed); `"team_id": null` counts as omitted. The run lists still carry `team_id` and `team_name` on runs made through a team before then.
 
 ### Per-KB evaluation
 

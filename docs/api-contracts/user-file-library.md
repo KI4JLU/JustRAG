@@ -134,6 +134,10 @@ Folders only organise the library: KB copies, quota and dedup ignore them. A fol
 
 A text source is a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown` — the same rule for adoption; deduplicated by content per author, a dedup hit keeping the existing name; quota-charged before hashing) and the KB row is its copy (`origin: "text"`, `userFileId` set, `name` = the title). Same refusals as before, plus `409 {"error":"already_in_kb","code":"already_in_kb","fileId"}` for the same text twice in one KB and `413 quota_exceeded`.
 
+### POST /api/kb/{id}/fetch-url, POST /api/kb/{id}/add-sources (changed)
+
+Each fetched, crawled or searched page is a library file of the topic's owner (on a public topic, which has no owner, of the importer), quota-charged to that owner; the KB row is its copy (`origin` `url` / `crawl`, `uploadedBy` = importer, `userFileId`). Every import is a snapshot: changed content makes a new library file, unchanged content is a dedup hit — `fetch-url` answers `409 already_in_kb`, `add-sources` reports the page under `skipped: [{"title","reason":"already_in_kb"}]` and adds the others. `413 quota_exceeded` stops the request (usage numbers only when the caller is the owner; pages before it stay added — re-read the list). A library file created by a failed import is removed again.
+
 ### POST /api/kb/{id}/files (changed)
 
 Auth: KB role `edit` or higher (unchanged). Multipart `file`. Validation, status codes, messages and the 201 `FileRecord` shape are unchanged, with these differences:
@@ -183,7 +187,7 @@ The 200 response of a deduplicated `POST /api/library/files` (bytes already in t
 
 ### Adopting legacy uploads
 
-`POST /api/kb/{id}/files/adopt` moves uploads and text sources made before the library existed (`origin` `upload` or `text`, no `userFileId`) into their uploader's library. A text source's library name follows the rule under `POST /api/kb/{id}/text`. The KB copy keeps its `files.id`, its chunks, graph and tabular data: the **index is untouched**; only the file's blob moves to `users/<uid>/<userFileId>` and the row gains `userFileId`.
+`POST /api/kb/{id}/files/adopt` moves uploads, text sources and web pages made before the library existed (`origin` `upload`, `text`, `url` or `crawl`, no `userFileId`) into the library: uploads and texts into their uploader's, web pages into the topic owner's (the importer's on a public topic). A text source's library name follows the rule under `POST /api/kb/{id}/text`. The KB copy keeps its `files.id`, its chunks, graph and tabular data: the **index is untouched**; only the file's blob moves to `users/<uid>/<userFileId>` and the row gains `userFileId`.
 
 Authorization (stricter than the route's KB-admin gate):
 
@@ -207,7 +211,7 @@ Both arrays are always present (possibly empty). Per-file problems never fail th
 | `reason` | Meaning |
 |---|---|
 | `not_found` | no such file in this KB (also: malformed id, file of another KB) |
-| `not_upload` | `origin` is neither `upload` nor `text` (RSS, Confluence, repository, crawl, URL) |
+| `not_upload` | `origin` is none of `upload`, `text`, `url`, `crawl` (RSS, Confluence, repository) |
 | `already_library` | already library-backed, or a concurrent adoption / an existing copy of the same library file in this KB won |
 | `quota_exceeded` | the target user would exceed their quota (nothing is written) |
 | `blob_missing` | the stored object is gone, or the row has no storage path |
