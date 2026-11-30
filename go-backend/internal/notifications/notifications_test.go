@@ -321,3 +321,42 @@ func TestHashToken(t *testing.T) {
 		t.Fatalf("hashToken(abc) = %s", got)
 	}
 }
+
+// Oracle: the ninth stream of a user evicts that user's oldest one (its
+// Evicted channel closes, it gets no more messages); other users and the
+// newer streams are untouched, and an evicted stream unsubscribes cleanly.
+func TestHubEvictsOldest(t *testing.T) {
+	hub, pub := newTestHub(t)
+	subs := make([]*Subscription, 0, MaxStreamsPerUser)
+	for range MaxStreamsPerUser {
+		subs = append(subs, hub.Subscribe("a"))
+	}
+	other := hub.Subscribe("b")
+	newest := hub.Subscribe("a")
+
+	select {
+	case <-subs[0].Evicted():
+	default:
+		t.Fatal("oldest stream not evicted")
+	}
+	for _, s := range append(subs[1:], newest, other) {
+		select {
+		case <-s.Evicted():
+			t.Fatal("a newer stream or another user's was evicted")
+		default:
+		}
+	}
+	pub.Created(context.Background(), "a", "n1")
+	if m := recv(t, newest); m.ID != "n1" {
+		t.Fatalf("newest: got %+v", m)
+	}
+	select {
+	case m := <-subs[0].msgs:
+		t.Fatalf("evicted stream still gets messages: %+v", m)
+	default:
+	}
+	hub.Unsubscribe(subs[0])
+	if n := hub.count(); n != MaxStreamsPerUser+1 {
+		t.Fatalf("count = %d, want %d", n, MaxStreamsPerUser+1)
+	}
+}
