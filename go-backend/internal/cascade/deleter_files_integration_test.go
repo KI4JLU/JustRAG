@@ -4,11 +4,13 @@ package cascade_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/justrag/go-backend/internal/cascade"
@@ -288,5 +290,51 @@ func TestDeletePaths_RetireCopyDonorBeforeVectorDelete(t *testing.T) {
 				t.Fatal("before-vector-delete seam never ran")
 			}
 		})
+	}
+}
+
+// TestDeleteFilesWith_RollbackKeepsIndex: when inTx rolls the row delete back,
+// the row keeps its chunks and blob; the cleanup only runs after a commit.
+func TestDeleteFilesWith_RollbackKeepsIndex(t *testing.T) {
+	mp, vp := openTestPools(t)
+	_, kbID, fileIDs := seedFixture(t, mp, false)
+	stor := localFS(t, mp, kbID)
+	fileID := fileIDs[0]
+	addIndex(t, vp, kbID, fileID)
+	var path string
+	if err := mp.QueryRow(context.Background(), `SELECT storage_path FROM files WHERE id=$1::uuid`, fileID).Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	d := cascade.New(mp, vp, stor)
+
+	errAbort := errors.New("abort")
+	err := d.DeleteFilesWith(context.Background(), []string{fileID}, func(context.Context, pgx.Tx, []cascade.DeletedFile) error {
+		return errAbort
+	})
+	if !errors.Is(err, errAbort) {
+		t.Fatalf("DeleteFilesWith err = %v, want %v", err, errAbort)
+	}
+	assertCountOne(t, mp, `SELECT count(*) FROM files WHERE id = $1::uuid`, fileID)
+	if n := vectorCount(t, vp, "document_chunks_8", fileID); n != 1 {
+		t.Errorf("chunks after rollback = %d, want 1", n)
+	}
+	if n := vectorCount(t, vp, "document_chunk_parents", fileID); n != 1 {
+		t.Errorf("parent chunks after rollback = %d, want 1", n)
+	}
+	if ok, _ := stor.FileExists(context.Background(), path); !ok {
+		t.Errorf("blob %s deleted although the row survived", path)
+	}
+
+	if err := d.DeleteFilesWith(context.Background(), []string{fileID}, func(context.Context, pgx.Tx, []cascade.DeletedFile) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("DeleteFilesWith commit: %v", err)
+	}
+	assertCountZero(t, mp, `SELECT count(*) FROM files WHERE id = $1::uuid`, fileID)
+	if n := vectorCount(t, vp, "document_chunks_8", fileID); n != 0 {
+		t.Errorf("chunks after commit = %d, want 0", n)
+	}
+	if ok, _ := stor.FileExists(context.Background(), path); ok {
+		t.Errorf("blob %s still exists after commit", path)
 	}
 }

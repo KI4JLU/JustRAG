@@ -50,7 +50,10 @@ export function chatAttachmentErrorMessage(err: unknown, name: string, t: Transl
  */
 // A per-page-load secret in the reference: a real file the user picks can
 // never be mistaken for one, whatever it contains.
-const LIBRARY_REF_PREFIX = `JLU-LIBRARY-REF ${crypto.randomUUID()}\n`;
+// getRandomValues, not randomUUID: randomUUID exists only in a secure
+// context, and this runs at module load (a plain-http origin would break
+// every importer).
+const LIBRARY_REF_PREFIX = `JLU-LIBRARY-REF ${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}\n`;
 const LIBRARY_REF_MAX_BYTES = 160;
 // The chip's type: a generic file, so the composer previews no picture or
 // PDF from the reference bytes (the sent message shows the real type).

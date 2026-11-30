@@ -11,6 +11,127 @@ migrations, changed `site_config` defaults, and re-ingest requirements.
 Those are not generated — a release whose notes list a migration has **no
 one-step rollback** (`cmd/migrate` is up-only).
 
+## v26.12.0 — 2026-12-01
+
+### ⚠ Upgrade notes
+
+- **Migrations 0105 – 0108; the highest is 0108.** Production is on v26.11.0, which ended at 0104. Compose applies them through the `migrate` one-shot service; on Kubernetes run `/app/migrate` out of the RC image first (`docs/runbooks/release.md`). 0105 adds `chat_sections` (new table) and `chats.pinned_at`; 0106 adds `kb_invite_links.revoked_at`; 0107 adds the per-KB preview-source flags; 0108 adds `chats.preview_role`. All are catalog-only `ADD COLUMN`s or a new table: no data rewrite, no `CONCURRENTLY` builds, no new extensions or privileges. `cmd/migrate` is up-only, so there is **no one-step rollback**. No re-ingest, no `site_config` default changes, no new env variables.
+- **User-created agents and teams are removed.** `/api/agents*`, `/api/agent-teams*`, `/api/kb/{id}/agents*` and `/api/kb/{id}/teams*` no longer exist; a client outside this repository that called them breaks. Existing rows stay in their tables. The profile page, upload modal, branch compare view and the KB view switch / tools view are gone from the web app too.
+- **Revoked KB invite links still resolve.** Revoking sets `revoked_at` instead of deleting: an existing member sees they are already in, an outsider that the invitation has ended; redeeming is refused. Links revoked before this release were deleted and stay gone. An invite link now opens a join dialog instead of joining at once, and invite tokens are redacted in the access log.
+- **New per-KB source right "preview".** KB admins can let viewers and editors open a source in the in-app preview without the download; the download right includes the preview, so nobody loses access on deploy. The web app hides downloads without it; the file itself still reaches the browser.
+- **KB admins and owners can preview a topic as viewer or editor** (header `X-KB-Preview-Role`); such chats are marked and served as that role (0108).
+- **Build and dependencies:** Go 1.26.11 (GO-2026-6859), OpenTelemetry v1.47.0 (GO-2026-6974/6975), design system v0.79.0 → v0.99.1. The Electron desktop host is added under `desktop/`; it is not part of the server image.
+
+
+### Documentation
+- Name the exact web references in two comments (53cdedb)
+- Keep web path comments valid across the restructure (21f5d9c)
+- Name the topic admin page in the pages map (dfe0fb4)
+- Add app, pages and routing to the frontend map (42f58ab)
+- Point the bare page paths at pages/ (1b8f521)
+- List only the real users of HomeView.css (769c00a)
+- Say the topic search story tests the slot, not the palette (43df830)
+- Correct three access and search statements (3b39bf5)
+- Add ui-views, the current view reference (cc7e4a8)
+- Restructure kb-access as facts (e370fbe)
+
+
+### Features
+- Show the topic role as a card meta line, drop access filter (db41b76)
+- Toasts on the design system's sonner pile, cards timed (685a089)
+- Show the kb role and preview a topic as another role (5377e2d)
+- Preview a kb as viewer or editor (00298ef)
+- Localize agent chat fixed texts by request language (e4f1238)
+- Say Thema/Quelle everywhere and localize remaining texts (aaa7671)
+- Open a citation's full view on its page, passage marked (6ccbef2)
+- Add preview source right and hide downloads without it (a5a7603)
+- Add preview-only source right (c245875)
+- Invite link opens a join dialog instead of joining (8bea9d9)
+- Resolvable revoked links, preview, no role changes (156612e)
+- Unified app shell with cross-topic sidebar history (44584cd)
+- Cross-topic chat list, pins and history sections (96c6916)
+- File previews open on rest, one card per list (6733ff0)
+- Citations in a tabbed side panel, drawers on mobile (c283471)
+- Sign in in its own window with the system title bar (ddfb81b)
+- Add the electron desktop host in desktop/ (683362a)
+- Chat width setting, floating sources card, locked toggle (0d1f517)
+- Desktop shell, search palette, topic settings indicator (79652a4)
+
+
+### Fixes
+- Guard password changes on the profile route (dff74e7)
+- End a stream cut off by its context with the context error (756f04c)
+- Redact invite tokens in the access log (47dda3a)
+- Topic card meta lines copy as one line, ds 0.99.1 (c30710f)
+- Show the access chip to a superadmin on a personal topic (fa91324)
+- Name a superadmin without a topic role superadmin (226f1cc)
+- Label a superadmin's topics by the role they hold (3880312)
+- Chat width and frame rules from design system 0.94.0 (f0f3526)
+- Keep chat header and scroll button on the column axis (8020993)
+- Bump opentelemetry to v1.47.0 for GO-2026-6974/6975 (f06d76f)
+- Rename source download right to open and download (347b35e)
+- Take the history's open topic from the url (e4abc56)
+- Apply the open-topic history filter outside a topic (88dd1e1)
+- Open a chat with in-chat forks on its newest leaf (1352776)
+- Project the standard chat path for the web canvas (4afe6f5)
+- Login page copy, language button and larger logo (a80880d)
+- Start page holds a skeleton until its start is known (39fe6bb)
+- One-line topic titles, assistant-name placeholder (0829caa)
+- Start page stands still while it loads (c411681)
+- One title block on a topic's start page (901d016)
+- Apply app updates on page load (c9eb884)
+- Name legacy agent and team chats in the role badge (ab65560)
+- Role badge for the default role and single-role start page (53ad839)
+- Subscribed public topic leads back to shared topics (535cc96)
+- Return myRole and memberCount for a created kb (879b3a5)
+- Delete buttons and delete confirmations render destructive (47fbc6c)
+- Keep chat content clear of the nav beside the sources card (8febcf2)
+- Leave the app only for sign-in; one-letter icon (507e9ca)
+- Re-login on session expiry instead of logging out (18ae4fe)
+- Send id_token_hint on oidc logout (6f2406a)
+- Render citation chips for markers with page text (c41dae2)
+- Read citation markers that carry page text (26aac48)
+- Say when the topic list failed to load, with a retry (84c6a38)
+- Empty state on topic pages, topic wording in dialogs (5363a67)
+- Bump go to 1.26.11 for GO-2026-6859 (50c7b8f)
+
+
+### Refactoring
+- Topic card meta lines on ds card meta items, ds 0.99.0 (7445b7c)
+- Chat layout from the ds ChatStage, layout guard (417949f)
+- Remove branch compare view and version switcher (26fd5ed)
+- Move the shared types into types/ (4a73ff8)
+- Move the translations into i18n/ (b6f7781)
+- Share the chart renderer from components/ui (f831c5e)
+- Move the chat view and messages into components/chat/ (dcf6f90)
+- Move the title bar history controls into shell/ (2e30952)
+- Move KbListRow next to its admin tab (e980066)
+- Move the topic cards and dialogs into components/topics/ (82dfd44)
+- Move the web results and upload notice into sources/ (73f996a)
+- Move the user settings into components/settings/ (6c49412)
+- Move the app chrome into components/shell/ (f97bb1e)
+- Move the search fields into components/search/ (00a4540)
+- Move the preview dialogs into components/preview/ (2f4f9df)
+- Move the generic ui pieces into components/ui/ (a50da9e)
+- Keep the admin dialog and topic grid out of pages/ (852b893)
+- Keep the admin dashboards in components/admin (9cf506c)
+- Move the app shell into app/ (734ea90)
+- Move the pages into pages/ (8958054)
+- Merge kb-settings into kbSettings and camelCase folders (114634e)
+- Drop the binding=none workflow projection (d2950af)
+- Rename the topic workspace and web results editor (c069837)
+- Drop unused workspace translation keys (b5a0076)
+- Stop loading generated artifacts on topic open (92d90bc)
+- Remove the comparison client and test-only code (dd25691)
+- Remove the agents and teams ui (b8e8ef6)
+- Remove the profile page and the upload modal (ba0fbed)
+- Remove the kb view switch and the tools view (1c9f510)
+- Remove unreachable views and their leftovers (cadc575)
+- Remove user-created agents and teams (bdc7f4a)
+- Leave unchanged rows alone when saving an order (18bbf38)
+- Leave unchanged rows alone when saving an order (b4ccc65)
+- Parse a stripped marker's body without a second match (0e98db2)
+
 ## v26.11.0 — 2026-11-06
 
 ### ⚠ Upgrade notes
