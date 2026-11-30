@@ -26,6 +26,7 @@ import { useSourcePanel } from '../../contexts/SourcePanelContext';
 import { formatMessageTime } from '../../utils/chatDates';
 import { previewKindOf } from '../../utils/previewKind';
 import { AttachmentChipItem } from './AttachmentChipItem';
+import { InjectionBadge } from '../files/InjectionBadge';
 
 interface MessageBubbleProps {
     message: Message;
@@ -363,8 +364,9 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
             {/* One preview card for the message's chips: it moves from chip to chip. */}
             <HoverPreviewGroup>
                 {message.attachments.map(a => (
-                    <li key={a.userFileId} className="min-w-0 max-w-full">
+                    <li key={a.userFileId} className="flex min-w-0 max-w-full flex-col items-end gap-0.5">
                         <AttachmentChipItem attachment={a} onOpen={onPreviewAttachment} />
+                        {a.injectionFlag && <InjectionBadge detail={a.injectionDetail} />}
                     </li>
                 ))}
             </HoverPreviewGroup>

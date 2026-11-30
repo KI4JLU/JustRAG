@@ -12,6 +12,7 @@ import { fillTemplate } from '../../utils/sourceDisplay';
 import { fileBadge } from './fileKinds';
 import { formatSize, type FileRow, type FolderRow, type TopicInfo } from './filesModel';
 import { TopicDots } from './TopicDots';
+import { InjectionBadge } from './InjectionBadge';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
 
 /**
@@ -177,6 +178,7 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
                                             {t('versionNewer')}
                                         </span>
                                     )}
+                                    {row.file.injectionFlag && <InjectionBadge detail={row.file.injectionDetail} />}
                                 </TreeGridIndent>
                             </TreeGridCell>
                             <TreeGridCell>

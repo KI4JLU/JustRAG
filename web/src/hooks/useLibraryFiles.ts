@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../api';
+import type { InjectionDetail } from '../types';
 
 /**
  * The caller's file library (`docs/api-contracts/user-file-library.md`):
@@ -26,6 +27,9 @@ export interface LibraryFile {
     folderId?: string;
     /** The older library file this one replaces. */
     replacesId?: string;
+    /** The prompt-injection screen flagged the file (screened once, Atlas#246). */
+    injectionFlag?: boolean;
+    injectionDetail?: InjectionDetail;
 }
 
 /** A library file whose name looks like an earlier version of a new upload. */

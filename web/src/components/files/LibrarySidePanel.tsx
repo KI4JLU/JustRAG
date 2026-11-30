@@ -11,6 +11,7 @@ import { fileBadge } from './fileKinds';
 import { startLibraryDrag } from './libraryDrag';
 import { buildRows, buildTree, type FileRow } from './filesModel';
 import { useLibraryPreview } from './useLibraryPreview';
+import { InjectionBadge } from './InjectionBadge';
 
 /**
  * „Dateien" in the chat's side panel (KI4JLU/Atlas#219): the user's library
@@ -76,6 +77,7 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
                 icon={createElement(sourceIconFor({ name: row.file.name, type: row.file.mime, origin: 'upload' }), { 'aria-hidden': true })}
                 iconText={fileBadge(row.file)}
                 title={row.file.name}
+                meta={row.file.injectionFlag ? <InjectionBadge detail={row.file.injectionDetail} /> : undefined}
                 extra={(
                     <span className="flex items-center">
                         {/* SidebarCard shows no indicator beside extras, so the mark sits here. */}

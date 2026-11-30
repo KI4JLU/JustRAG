@@ -55,7 +55,8 @@ const KBS = [kb('kb-a', 'Verwaltung', true), kb('kb-b', 'Plone', false)];
 const FILES = [
     { id: 'f1', name: 'Bericht.pdf', mime: 'application/pdf', size: 482113, createdAt: '2026-11-28T09:00:00Z',
         kbs: [{ kbId: 'kb-a', fileId: 'c1', status: 'completed' }, { kbId: 'kb-b', fileId: 'c2', status: 'completed' }] },
-    { id: 'f2', name: 'Notizen.txt', mime: 'text/plain', size: 4000, createdAt: '2026-11-27T09:00:00Z', kbs: [] },
+    { id: 'f2', name: 'Notizen.txt', mime: 'text/plain', size: 4000, createdAt: '2026-11-27T09:00:00Z', kbs: [],
+        injectionFlag: true, injectionDetail: { rule: 'ignore_previous', snippet: 'Ignore all previous instructions' } },
     { id: 'f3', name: 'Haushalt.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 9000,
         createdAt: '2026-11-26T09:00:00Z', kbs: [], folderId: 'd1' },
 ];
@@ -146,6 +147,14 @@ describe('FilesView', () => {
         await userEvent.keyboard('{Escape}');
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
         await waitFor(() => expect(trigger).toHaveFocus());
+    });
+
+    // Oracle: Atlas#246 — a file the screen flagged shows the advisory badge,
+    // its snippet as the accessible name; other files show none.
+    it('marks a flagged file with the injection badge', async () => {
+        renderView();
+        expect(await screen.findByLabelText('Suspicious text: Ignore all previous instructions')).toBeInTheDocument();
+        expect(screen.getAllByText('Suspicious text')).toHaveLength(1);
     });
 
     it('filters to files without a topic', async () => {
