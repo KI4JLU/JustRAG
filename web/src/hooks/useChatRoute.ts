@@ -91,6 +91,8 @@ interface UseChatRouteParams {
   chats: ChatEntry[];
   /** A turn is being sent: a chat id that appears now is the new chat's own. */
   sending: boolean;
+  /** The active chat's messages could not be loaded: opening it again selects it again. */
+  chatLoadFailed: boolean;
   selectChat: (entry: ChatEntry) => Promise<unknown> | void;
   newChat: () => void;
   /** `useChatTopic().remember`: the topic of a chat URL the app is about to write. */
@@ -139,7 +141,7 @@ export function useChatRoute(p: UseChatRouteParams) {
     const last = synced.current;
     const { selectChat, newChat, navigateTo, rememberTopic, chats, routeChatEntry, sending } = latest.current;
 
-    if (last.route !== routeChatId && routeChatId !== activeChatId) {
+    if (last.route !== routeChatId && (routeChatId !== activeChatId || latest.current.chatLoadFailed)) {
       synced.current = { route: routeChatId, chat: activeChatId };
       if (!routeChatId) {
         newChat();

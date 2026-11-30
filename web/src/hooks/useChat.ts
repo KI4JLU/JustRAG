@@ -472,11 +472,16 @@ export function useChat({
    */
   const openBranch = useCallback(async (messageId: string | null): Promise<string | undefined | null> => {
     const chatId = activeChatIdRef.current;
-    if (!chatId || (messageId && isTempMessageId(messageId))) return null;
+    // While a chat loads, the id is already the new chat's and the screen
+    // still shows the old one: a branch would copy the wrong chat.
+    if (!chatId || chatSwitchingRef.current || (messageId && isTempMessageId(messageId))) return null;
     try {
       const res = await axios.post(`${API_BASE_URL}/api/chats/${chatId}/branch`, messageId ? { messageId } : {});
       const { copiedMessageId, ...branch } = res.data as ChatEntry & { copiedMessageId?: string };
       setChats(prev => [branch, ...prev.filter(c => c.id !== branch.id)]);
+      // The user went elsewhere while the branch was made: it joins the
+      // history, but must not pull them back or send into it.
+      if (activeChatIdRef.current !== chatId) return null;
       // Failed (toasted; the branch stays open, empty and locked) or
       // overtaken by another selection: the caller must not send.
       if (!(await handleSelectChat(branch))) return null;

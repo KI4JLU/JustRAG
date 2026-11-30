@@ -571,12 +571,14 @@ describe('useChat.handleSelectChat — a late response of an earlier selection',
     expect(result.current.activeChatId).toBe('c3');
     expect(result.current.messageTree.size).toBe(0);
     act(() => { result.current.setUserMessageInput('Folgefrage'); });
+    // The failed load toasted already: only a toast from the send itself counts.
+    toastError.mockClear();
     await act(async () => {
       await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
     });
     expect(streamSend).not.toHaveBeenCalled();
     expect(result.current.chatLoadFailed).toBe(true);
-    expect(toastError).toHaveBeenLastCalledWith('chatLoadError');
+    expect(toastError).toHaveBeenCalledWith('chatLoadError');
 
     // A new chat lifts the lock.
     act(() => { result.current.handleNewChat(); });
@@ -629,5 +631,47 @@ describe('useChat.handleSelectChat — a late response of an earlier selection',
       await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
     });
     expect(streamSend).toHaveBeenCalledTimes(1);
+  });
+  const U1 = '11111111-1111-4111-8111-111111111111';
+  const A1 = '22222222-2222-4222-8222-222222222222';
+  function withAnsweredTurn(result: { current: ReturnType<typeof useChat> }) {
+    act(() => {
+      result.current.setActiveChatId('chat-original');
+      result.current.setMessageTree(new Map([
+        [U1, { id: U1, role: 'user', content: 'Frage', childIds: [A1] }],
+        [A1, { id: A1, role: 'ai', content: 'Antwort', parentMessageId: U1, childIds: [] }],
+      ]));
+      result.current.setActiveLeafId(A1);
+    });
+  }
+
+  it('does not pull the user back into a branch made while they moved on', async () => {
+    const { result } = renderUseChat();
+    withAnsweredTurn(result);
+    let releasePost!: (v: unknown) => void;
+    mockedAxios.post.mockReturnValueOnce(new Promise(resolve => { releasePost = resolve; }) as never);
+    mockedAxios.get.mockResolvedValueOnce({ data: [{ id: 'm9', role: 'user', content: 'neun' }] });
+
+    let regenerating!: Promise<void>;
+    act(() => { regenerating = result.current.handleRegenerate(A1); });
+    await act(async () => { await result.current.handleSelectChat(entry('chat-other')); });
+    await act(async () => {
+      releasePost({ data: { ...entry('chat-branch'), copiedMessageId: 'copy' } });
+      await regenerating;
+    });
+
+    expect(result.current.activeChatId).toBe('chat-other');
+    expect(streamSend).not.toHaveBeenCalled();
+  });
+
+  it('branches nothing while a chat is still loading', async () => {
+    const { result } = renderUseChat();
+    withAnsweredTurn(result);
+    mockedAxios.get.mockReturnValueOnce(new Promise(() => {}) as never);
+
+    act(() => { void result.current.handleSelectChat(entry('chat-other')); });
+    await act(async () => { await result.current.handleForkFromMessage(A1); });
+
+    expect(mockedAxios.post).not.toHaveBeenCalled();
   });
 });
