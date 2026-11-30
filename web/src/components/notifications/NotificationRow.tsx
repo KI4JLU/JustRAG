@@ -114,11 +114,11 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
           }}
         >
           <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className={`line-clamp-2 text-sm leading-snug text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>{copy.title}</span>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5 self-center">
+            <span className={`truncate text-[13px] leading-snug text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>{copy.title}</span>
             <span className="truncate text-label-sm leading-snug text-on-surface-variant">{meta}</span>
           </span>
-          {unread && <span role="img" aria-label={t('notifUnread')} className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" />}
+          {unread && <span role="img" aria-label={t('notifUnread')} className="size-2 shrink-0 self-center rounded-full bg-primary" />}
         </button>
       </Item>
     </li>
