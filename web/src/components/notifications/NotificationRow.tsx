@@ -103,7 +103,7 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
 
   return (
     <li>
-      <Item asChild size="sm" className={`items-start text-left hover:bg-hover ${unread ? 'bg-primary/[0.035]' : ''}`}>
+      <Item asChild size="sm" className={`w-full items-start gap-3 rounded-none px-4 py-3 text-left hover:bg-hover ${unread ? 'bg-primary/[0.035]' : ''}`}>
         {/* eslint-disable-next-line design-system/no-raw-ui-elements -- the whole row is the control: a DS Item rendered as a button (Item asChild) */}
         <button
           type="button"
@@ -114,12 +114,12 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
           }}
         >
           <CountBadge count={0} dot={unread}>
-            <IconTile tone={visual.tone} size="sm">{visual.icon}</IconTile>
+            <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
           </CountBadge>
           {unread && <span className="sr-only">{t('notifUnread')}</span>}
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className={`line-clamp-2 text-sm text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>{copy.title}</span>
-            <span className="truncate text-label-sm text-on-surface-variant">{meta}</span>
+            <span className={`line-clamp-2 text-sm leading-snug text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>{copy.title}</span>
+            <span className="truncate text-label-sm leading-snug text-on-surface-variant">{meta}</span>
           </span>
         </button>
       </Item>

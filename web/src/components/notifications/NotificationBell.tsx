@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   Button, CountBadge, Popover, PopoverContent, PopoverTrigger, Skeleton, useSidebarCollapsed,
 } from '@ki4jlu/design-system';
-import { Bell, BellOff, ChevronRight, Settings } from 'lucide-react';
+import { ArrowRight, Bell, BellOff, Settings } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAppNav } from '../../contexts/AppNavContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -60,7 +60,7 @@ export function NotificationBell({ onPage, onNavigate }: {
         side={collapsed ? 'right' : 'bottom'}
         align="start"
         aria-label={t('notifications')}
-        className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-0 p-0"
+        className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-hidden p-0"
       >
         {open && <NotificationPopoverBody onClose={() => setOpen(false)} onNavigate={onNavigate} />}
       </PopoverContent>
@@ -102,12 +102,12 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
           <Settings aria-hidden="true" />
         </Button>
       </div>
-      <div className="max-h-[min(26rem,60vh)] overflow-y-auto px-1.5 pb-1.5">
+      <div className="max-h-[min(26rem,60vh)] overflow-y-auto border-t border-outline-variant">
         {list.status === 'loading' ? (
-          <ul className="m-0 flex list-none flex-col p-0" aria-hidden="true">
+          <ul className="m-0 flex list-none flex-col divide-y divide-outline-variant p-0" aria-hidden="true">
             {Array.from({ length: 3 }, (_, i) => (
-              <li key={i} className="flex items-start gap-stack-md px-3 py-2.5">
-                <Skeleton className="size-7 shrink-0 rounded-(--ui-radius-tile)" />
+              <li key={i} className="flex items-start gap-3 px-4 py-3">
+                <Skeleton className="size-9 shrink-0 rounded-(--ui-radius-tile)" />
                 <span className="flex flex-1 flex-col gap-1.5">
                   <Skeleton className="h-4 w-4/5" />
                   <Skeleton className="h-3 w-2/5" />
@@ -131,19 +131,21 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
             </p>
           </div>
         ) : (
-          <ul className="m-0 flex list-none flex-col p-0">
+          <ul className="m-0 flex list-none flex-col divide-y divide-outline-variant p-0">
             {list.items.slice(0, POPOVER_LIMIT).map((n) => (
               <NotificationPopoverRow key={n.id} notification={n} onDone={() => { onClose(); onNavigate?.(); }} onOpenPage={openPage} />
             ))}
           </ul>
         )}
       </div>
-      <div className="border-t border-outline-variant p-1.5">
-        <Button variant="ghost" className="w-full justify-between" onClick={openPage}>
-          {t('notifShowAll')}
-          <ChevronRight aria-hidden="true" />
-        </Button>
-      </div>
+      <Button
+        variant="ghost"
+        className="h-11 w-full justify-center gap-1.5 rounded-none border-t border-outline-variant text-primary hover:bg-hover hover:text-primary"
+        onClick={openPage}
+      >
+        {t('notifShowAll')}
+        <ArrowRight aria-hidden="true" />
+      </Button>
     </>
   );
 }
