@@ -8,9 +8,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/justrag/go-backend/internal/libpaths"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/storage"
@@ -50,6 +52,40 @@ type LibraryTextSource struct {
 	factory      *parser.Factory
 	sem          chan struct{}
 	parseTimeout time.Duration
+	// screen keeps library files' screening verdicts (Atlas#246): a file
+	// read here without one is screened once. nil screens nothing.
+	screen       libscreen.Store
+	screenReader libscreen.SiteConfigReader
+}
+
+// SetScreening makes Text screen each library file once for prompt
+// injection, recording the verdict with the file (a flag, never a filter).
+func (s *LibraryTextSource) SetScreening(store libscreen.Store, reader libscreen.SiteConfigReader) {
+	s.screen, s.screenReader = store, reader
+}
+
+// ensureScreened records uf's verdict when it has none. Spreadsheets are left
+// out, as at topic ingest: their text is a generated render of typed cells.
+// Failures are logged: screening never blocks reading the file.
+func (s *LibraryTextSource) ensureScreened(ctx context.Context, uf *userfiles.UserFile, res *parser.ParseResult) {
+	// A degraded parse may miss text a complete one finds: it never becomes
+	// the verdict. Spreadsheets are checked before the settings read, so a
+	// sheet attached to a chat costs nothing per turn.
+	if s.screen == nil || uf.InjectionScreened || res == nil || res.Degraded {
+		return
+	}
+	if (&parser.SpreadsheetParser{}).CanParse(uf.Mime, strings.ToLower(uf.Name)) || !libscreen.Enabled(ctx, s.screenReader) {
+		return
+	}
+	v, err := libscreen.Ensure(ctx, s.screen, s.screenReader, uf.ID, res.Text)
+	if err != nil {
+		logctx.From(ctx).Warn("library text: screening failed", "user_file_id", uf.ID, "error", err)
+		return
+	}
+	uf.InjectionScreened, uf.InjectionFlag = v.Screened, v.Flag
+	if v.Flag {
+		uf.InjectionDetail = v.Detail
+	}
 }
 
 // NewLibraryTextSource builds a source over the blob store and parser factory.
@@ -85,6 +121,7 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 		if raw, rerr := s.stor.ReadFile(ctx, key); rerr == nil {
 			var cached parser.ParseResult
 			if json.Unmarshal(raw, &cached) == nil {
+				s.ensureScreened(ctx, uf, &cached)
 				return &cached, nil
 			}
 		}
@@ -124,6 +161,7 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 	if res == nil {
 		return nil, ErrUnparseable
 	}
+	s.ensureScreened(ctx, uf, res)
 	if !res.Degraded {
 		if raw, merr := json.Marshal(res); merr == nil {
 			// Own budget: the parse may have used nearly all of pctx.

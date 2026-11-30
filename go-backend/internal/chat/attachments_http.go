@@ -64,6 +64,10 @@ type chatAttachmentResponse struct {
 	Mime   string `json:"mime"`
 	Size   int64  `json:"size"`
 	Tokens int    `json:"tokens"`
+	// The library file's screening verdict (Atlas#246), read or recorded
+	// while the text was read; both omitted unless flagged.
+	InjectionFlag   bool            `json:"injectionFlag,omitempty"`
+	InjectionDetail json.RawMessage `json:"injectionDetail,omitempty"`
 }
 
 // UploadChatAttachment handles POST /api/kb/{id}/chat/attachments: one
@@ -167,6 +171,7 @@ func (h *Handler) UploadChatAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusCreated, chatAttachmentResponse{
 		ID: uf.ID, Name: uf.Name, Mime: uf.Mime, Size: uf.Size, Tokens: tokens,
+		InjectionFlag: uf.InjectionFlag, InjectionDetail: uf.InjectionDetail,
 	})
 }
 
@@ -235,6 +240,7 @@ func (h *Handler) attachLibraryFile(ctx context.Context, w http.ResponseWriter, 
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, chatAttachmentResponse{
 		ID: uf.ID, Name: uf.Name, Mime: uf.Mime, Size: uf.Size, Tokens: tokens,
+		InjectionFlag: uf.InjectionFlag, InjectionDetail: uf.InjectionDetail,
 	})
 }
 
@@ -465,6 +471,7 @@ func (h *Handler) fillMessageAttachments(ctx context.Context, rows []MessageRow)
 		}
 		rows[i].Attachments = append(rows[i].Attachments, MessageAttachment{
 			UserFileID: a.File.ID, Name: a.File.Name, Mime: a.File.Mime, Size: a.File.Size,
+			InjectionFlag: a.File.InjectionFlag, InjectionDetail: a.File.InjectionDetail,
 		})
 	}
 }
