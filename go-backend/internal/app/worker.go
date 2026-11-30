@@ -39,6 +39,7 @@ import (
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/migrate"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/parser/docling"
@@ -510,6 +511,16 @@ func RunWorker(cfg *config.Config) error {
 	)
 	mux.HandleFunc(jobs.TypeEvalScheduled, worker.Instrument(scheduledEval.HandleScheduled))
 
+	// Notification e-mail: one SMTP send per new entry whose recipient chose
+	// e-mail. Without SMTP the mailer is nil and the handler is a no-op.
+	var notificationMailer notifications.Mailer
+	if m := notifications.NewSMTPMailer(cfg.SMTP); m != nil {
+		notificationMailer = m
+	}
+	notificationEmail := notifications.NewEmailHandler(notifications.NewStore(db.Main),
+		notificationMailer, cfg.SMTP.PublicURL, cfg.AppName())
+	mux.HandleFunc(jobs.TypeNotificationEmail, worker.Instrument(notificationEmail.ProcessTask))
+
 	// Corpus-based golden-set generation.
 	genJobStore := eval.NewGenJobStore(db.Main)
 	genGoldenSetStore := eval.NewGoldenSetStore(db.Main)
@@ -620,6 +631,7 @@ func RunWorker(cfg *config.Config) error {
 			AgentRunExpirer:       adkbridge.NewRunStore(db.Main, 24*time.Hour),
 			BM25StatsRefresher:    bm25Refresher,
 			RagasStore:            ragasStore,
+			NotificationPruner:    notifications.NewStore(db.Main),
 			// Read per pass, not once here: retention is a knob an operator
 			// may want to lower after noticing the table's size, and a
 			// worker restart should not be the price of that.

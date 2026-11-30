@@ -726,6 +726,7 @@ func kbDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_subscriptions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_settings_versions WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM notifications WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_bases WHERE id = $1`, []any{kbID}},
@@ -757,6 +758,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 			txStep{`DELETE FROM kb_subscriptions WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_category_links WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_settings_versions WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM notifications WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_favorites WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_user_category_links WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM knowledge_bases WHERE user_id = $1`, []any{userID}},
@@ -779,6 +781,12 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// a KB delete leaves them; the views ignore ids they do not list.
 		txStep{`DELETE FROM kb_user_order WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM user_policy_acceptances WHERE user_id = $1`, []any{userID}},
+		// The user's notifications and delivery preferences (migration 0113);
+		// entries they caused elsewhere keep their text and lose the actor.
+		txStep{`DELETE FROM notifications WHERE user_id = $1`, []any{userID}},
+		txStep{`UPDATE notifications SET actor_id = NULL WHERE actor_id = $1`, []any{userID}},
+		txStep{`DELETE FROM notification_preferences WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM notification_email_verifications WHERE user_id = $1`, []any{userID}},
 		// The user's sections of the chat history (migration 0105). Their
 		// chats go with the user elsewhere in this transaction; a chat's
 		// section_id is ON DELETE SET NULL either way.
@@ -810,6 +818,7 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_subscriptions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_settings_versions WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM notifications WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM files WHERE kb_id = $1`, []any{kbID}},

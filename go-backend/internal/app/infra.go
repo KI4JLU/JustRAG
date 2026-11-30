@@ -58,6 +58,10 @@ type serverInfra struct {
 	// tool is then registered in a disabled state rather than falling back to
 	// the read/write main pool.
 	sqlToolDB *pgxpool.Pool
+	// onShutdown are run when the HTTP server starts shutting down
+	// (http.Server.RegisterOnShutdown): long-lived streams end there instead
+	// of holding the graceful shutdown until its timeout.
+	onShutdown []func()
 }
 
 // setupServerInfra creates database, Redis, storage, and asynq client connections.

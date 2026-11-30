@@ -429,6 +429,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	registerPublicAPIRoutes(rc, apiRL)
 	registerOWUICompatRoutes(rc)
 	registerMiscRoutes(rc)
+	_, stopNotifications := registerNotificationRoutes(ctx, rc)
 
 	// Only the in-memory loginLimiter (returned from registerAuthRoutes) owns
 	// a background goroutine and needs an explicit Shutdown. The Redis-backed
@@ -443,6 +444,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 		sweeperCancel()
 		sweeperWg.Wait()
 		stopTemplateRefresher()
+		stopNotifications()
 		loginLimiter.Shutdown()
 	}
 
