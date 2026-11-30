@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { stubViewport } from '../../test/viewport';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { AppShell } from '@ki4jlu/design-system';
+import { AppShellLayout } from '@ki4jlu/design-system';
 import { ChatView } from './ChatView';
 import type { Message, KnowledgeBase, KbCapabilities } from '../../types';
 
@@ -97,10 +97,6 @@ vi.mock('../../contexts/KbChatContext', () => ({
       messageTree: new Map(),
       messages,
       activeLeafId: null,
-      comparisonMode: false,
-      comparisonLeafId: null,
-      setComparisonMode: vi.fn(),
-      setComparisonLeafId: vi.fn(),
       setActiveLeafId: vi.fn(),
       editingMessageId: null,
       setEditingMessageId: vi.fn(),
@@ -110,11 +106,9 @@ vi.mock('../../contexts/KbChatContext', () => ({
       loading: false,
       textareaRef: { current: null },
       handleFollowUpClick: vi.fn(),
-      handleSwitchBranch: vi.fn(),
       handleStartEdit: vi.fn(),
       handleEditSubmit: vi.fn(),
       handleForkFromMessage: vi.fn(),
-      handleStartComparison: vi.fn(),
       handleRegenerate: vi.fn(),
       handleFeedback: vi.fn(),
       handleSendMessage: (e: { preventDefault: () => void }) => e.preventDefault(),
@@ -155,7 +149,7 @@ vi.mock('../../contexts/KbLayoutContext', () => ({
 }));
 
 const caps = (over: Partial<KbCapabilities>): KbCapabilities => ({
-  seeSources: true, addSources: false, downloadSources: true, seeCitations: true, manageSources: false, ...over,
+  seeSources: true, addSources: false, previewSources: true, downloadSources: true, seeCitations: true, manageSources: false, ...over,
 });
 
 beforeEach(() => {
@@ -188,12 +182,12 @@ describe('ChatView — citations follow seeCitations', () => {
   });
 });
 
-describe('ChatView — the source panel follows downloadSources', () => {
+describe('ChatView — the source panel follows previewSources and downloadSources', () => {
   // The cited source is a tab of the shell's side panel, so the chat needs its frame.
   const renderInShell = () => render(
-    <AppShell topBar={<span />} mobileTabs={[]} activeMobileTab="" onMobileTabChange={() => {}}>
+    <AppShellLayout logo={<span />} nav={<span />} leftOpen onLeftOpenChange={() => {}} mobileTabs={[]} activeMobileTab="" onMobileTabChange={() => {}}>
       <ChatView />
-    </AppShell>,
+    </AppShellLayout>,
   );
 
   it('opens the cited source beside the answer, with the full view and download', () => {
@@ -205,11 +199,23 @@ describe('ChatView — the source panel follows downloadSources', () => {
     expect(panel).toHaveTextContent('sourcePanelPassagesOne');
     expect(screen.getByRole('button', { name: 'sourcePanelDownload' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'sourcePanelFullView' }));
-    expect(handlePdfSourceOpen).toHaveBeenCalledWith('f1', 'satzung.pdf', 2);
+    // The full view shows only the cited page, the passage the panel marks marked on it.
+    expect(handlePdfSourceOpen).toHaveBeenCalledWith('f1', 'satzung.pdf', 2, undefined, { highlights: [{ text: 'Beitrag 50 EUR', page: 2 }], pages: [2] });
   });
 
-  it('opens the panel without it, but offers neither the full view nor the download', () => {
-    capabilities = caps({ downloadSources: false });
+  it('offers the full view but no download with previewSources alone', () => {
+    capabilities = caps({ previewSources: true, downloadSources: false });
+    const { container } = renderInShell();
+    fireEvent.click(container.querySelector('button.citation-chip') as HTMLElement);
+    fireEvent.click(screen.getByRole('button', { name: 'openInSource' }));
+    expect(screen.queryByRole('button', { name: 'sourcePanelDownload' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'sourcePanelFullView' }));
+    // The full view shows only the cited page, the passage the panel marks marked on it.
+    expect(handlePdfSourceOpen).toHaveBeenCalledWith('f1', 'satzung.pdf', 2, undefined, { highlights: [{ text: 'Beitrag 50 EUR', page: 2 }], pages: [2] });
+  });
+
+  it('opens the panel without either, but offers neither the full view nor the download', () => {
+    capabilities = caps({ previewSources: false, downloadSources: false });
     const { container } = renderInShell();
     fireEvent.click(container.querySelector('button.citation-chip') as HTMLElement);
     fireEvent.click(screen.getByRole('button', { name: 'openInSource' }));
@@ -221,9 +227,9 @@ describe('ChatView — the source panel follows downloadSources', () => {
 
 describe('ChatView — the side panel', () => {
   const renderInShell = () => render(
-    <AppShell topBar={<span />} mobileTabs={[]} activeMobileTab="" onMobileTabChange={() => {}}>
+    <AppShellLayout logo={<span />} nav={<span />} leftOpen onLeftOpenChange={() => {}} mobileTabs={[]} activeMobileTab="" onMobileTabChange={() => {}}>
       <ChatView />
-    </AppShell>,
+    </AppShellLayout>,
   );
   // The wide shell: the panel is a column there and can be maximised.
   beforeEach(() => { stubViewport(true); });

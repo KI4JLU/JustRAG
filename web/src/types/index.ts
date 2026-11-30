@@ -237,13 +237,6 @@ export interface MessageConflict {
     fileB: string;
 }
 
-export interface BranchInfo {
-    parentMessageId: string;
-    siblingIds: string[];
-    currentIndex: number;
-    total: number;
-}
-
 export interface User {
     id: string;
     username: string;
@@ -357,24 +350,42 @@ export interface KnowledgeBase {
     // Written by a KB admin through PATCH /api/kb/{id}; absent on the API-key
     // surfaces. viewer* apply to the view role, editor* to the edit role.
     viewerSeeSources?: boolean;
+    viewerPreviewSources?: boolean;
     viewerDownloadSources?: boolean;
     viewerSeeCitations?: boolean;
     editorSeeSources?: boolean;
     editorAddSources?: boolean;
+    editorPreviewSources?: boolean;
     editorDownloadSources?: boolean;
     editorSeeCitations?: boolean;
     // The caller's own resolved permissions on this KB, computed by the
     // backend from role + flags so the client never re-derives the ladder.
     capabilities?: KbCapabilities;
+    // The caller's resolved role (API.md "Source permissions"): unlike
+    // myRole also for an implicit role. Set wherever capabilities is.
+    effectiveRole?: KbRole;
+    /** Where effectiveRole comes from: a kb_members row, a published public KB, the system role. */
+    roleOrigin?: KbRoleOrigin;
+    /** Who added the caller's kb_members row; absent when nobody else did. */
+    roleGrantedBy?: { firstName?: string | null; lastName?: string | null; username: string; role?: KbRole | null } | null;
+    /** GET /api/kb/{id} answered with X-KB-Preview-Role: the role effectiveRole and capabilities were resolved as. */
+    previewRole?: KbPreviewRole;
 }
+
+export type KbRoleOrigin = 'member' | 'public' | 'systemAdmin' | 'superadmin';
+
+/** The roles a KB admin or owner can preview a KB as (X-KB-Preview-Role). */
+export type KbPreviewRole = 'view' | 'edit';
 
 /** The per-KB source flags a KB admin can switch (PATCH /api/kb/{id}). */
 export type KbSourceFlag =
     | 'viewerSeeSources'
+    | 'viewerPreviewSources'
     | 'viewerDownloadSources'
     | 'viewerSeeCitations'
     | 'editorSeeSources'
     | 'editorAddSources'
+    | 'editorPreviewSources'
     | 'editorDownloadSources'
     | 'editorSeeCitations';
 
@@ -384,6 +395,8 @@ export type KbSourceFlags = Record<KbSourceFlag, boolean>;
 export interface KbCapabilities {
     seeSources: boolean;
     addSources: boolean;
+    /** Open a source in the in-app preview; downloadSources includes it. */
+    previewSources: boolean;
     downloadSources: boolean;
     seeCitations: boolean;
     manageSources: boolean;
@@ -566,6 +579,9 @@ export interface ChatEntry {
      *  API.md "Behavior: roles and rules"); absent for a chat in the KB's
      *  active role. */
     roleId?: string | null;
+    /** The role a KB admin previewed the topic as when they started the chat
+     *  (X-KB-Preview-Role); the chat is always shown as that role. */
+    previewRole?: KbPreviewRole | null;
     /** Set on a chat made by branching (Verzweigen, a new answer, an edited
      *  question): the chat it was copied from, which may have been deleted
      *  since. Absent on an ordinary chat. */
@@ -579,9 +595,6 @@ export interface ChatEntry {
     /** The chat lists only: the user's section a kept chat is filed in;
      *  absent for one in the built-in „Angepinnt" and for a chat not kept. */
     sectionId?: string | null;
-    /** The chat list only: the chat forks INSIDE itself — versions from
-     *  before branching opened a new chat. Absent means false. */
-    hasBranches?: boolean;
 }
 
 /** One of the user's own sections of the chat history (GET /api/chat-sections). */

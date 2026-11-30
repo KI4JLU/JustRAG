@@ -1,4 +1,4 @@
-import { lazy, Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Brain, ArrowUp, ArrowLeft,
   X, Check, Pencil,
@@ -29,7 +29,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { STORAGE_NAMESPACE } from '../../hooks/useStoredFlag';
 import {
   InputGroupAddon,
-  ChatStage, Skeleton, SkeletonText, PromptInput, PromptInputAdaptiveTextarea, PromptSuggestions, PromptInputButton, PromptInputSubmit,
+  ChatStage, ChatStageColumn, Skeleton, SkeletonText, PromptInput, PromptInputAdaptiveTextarea, PromptSuggestions, PromptInputButton, PromptInputSubmit,
   PromptInputActionMenu, PromptInputActionMenuTrigger, PromptInputActionMenuContent, PromptInputActionMenuItem, PromptInputActionAddAttachments,
   PromptInputAttachments, PromptInputAttachment, usePromptInputAttachments, Badge, Notice,
   DropdownMenuLabel, DropdownMenuSeparator, Tooltip, TooltipTrigger, TooltipContent,
@@ -37,7 +37,6 @@ import {
   MessageScrollerProvider, MessageScroller, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem, MessageScrollerButton,
 } from '@ki4jlu/design-system';
 import MessageBubble from './MessageBubble';
-import { getBranchInfo } from '../../utils/messageTree';
 import { HAPTIC_PATTERNS, triggerHaptic } from '../../utils/haptics';
 import { canOpenKbTopicSettings, chatSourceSelection, kbSourceRights } from '../../utils/kbAccess';
 import { sourceFlagsOf, sourceFlagsPatch } from '../../utils/kbRoleRights';
@@ -46,10 +45,9 @@ import { API_BASE_URL, authFetch } from '../../api';
 import { SourcePanel } from '../sources/SourcePanel';
 import { CitationsPanel } from '../sources/CitationsPanel';
 import { SourcePanelContext, type SourcePanelApi, type SourcePanelTarget } from '../../contexts/SourcePanelContext';
-import { MessageSkeleton } from '../ui/Skeleton';
 import { formatDaySeparator, sameLocalDay } from '../../utils/chatDates';
+import type { PdfFocus } from '../../utils/passageMarks';
 
-const ComparisonView = lazy(() => import('./ComparisonView').then(module => ({ default: module.ComparisonView })));
 
 // Attaches a DOM element to a ref owned by useChat (textareaRef). Done in a module-level helper so the `.current` write — and
 // the ref-typed property itself — stay opaque to the React Compiler lint:
@@ -60,9 +58,6 @@ function attachHookRef<T>(target: unknown, el: T | null) {
   (target as React.MutableRefObject<T | null>).current = el;
 }
 
-// Shared Suspense fallback. `role` on MessageSkeleton is a visual variant
-// ('user' | 'ai'), not an ARIA role; mapping over the variants keeps
-// jsx-a11y from misreading the prop as an (invalid) ARIA role literal.
 // The chat's side panel. Its tab kinds: the source list and a cited source
 // (a browser is to follow). Its width is
 // remembered per device, like the navigation's (useSidebarResize).
@@ -74,12 +69,6 @@ const isSidePanelChord = (e: KeyboardEvent) =>
 const SIDE_PANEL_WIDTH_KEY = `${STORAGE_NAMESPACE}kb.sidepanel.width`;
 const SIDE_PANEL_BOUNDS = { min: 360, max: 900, default: 480 } as const;
 
-const SKELETON_VARIANTS: ReadonlyArray<'user' | 'ai'> = ['user', 'ai'];
-const chatSuspenseFallback = (
-  <div className="messages-container" style={{ justifyContent: 'flex-end' }}>
-    {SKELETON_VARIANTS.map(variant => <MessageSkeleton key={variant} role={variant} />)}
-  </div>
-);
 
 /**
  * Inside the composer: reports how many files are attached and hands out the
@@ -192,12 +181,18 @@ const ChatViewComp = () => {
     hasFiles, filesLoaded, selectedFileCount,
   } = fileMgmt;
   // What the caller may do with the KB's sources (backend capabilities).
-  // Opening a source from an answer loads the file, so the two open handlers
-  // go to the answers only with downloadSources; citations need seeCitations.
+  // Opening a source from an answer is the in-app preview, so the two open
+  // handlers go to the answers only with previewSources; the download stays
+  // with downloadSources; citations need seeCitations.
   const sourceRights = kbSourceRights(currentKb, user?.role, user?.id);
   const { handlePreviewSource: previewSource, handlePdfSourceOpen: pdfSourceOpen } = webTools;
-  const handlePreviewSource = sourceRights.downloadSources ? previewSource : undefined;
-  const handlePdfSourceOpen = sourceRights.downloadSources ? pdfSourceOpen : undefined;
+  const handlePreviewSource = sourceRights.previewSources ? previewSource : undefined;
+  // Stable, so the memoised message bubbles do not re-render with every chat render.
+  const openPdfWithMarks = useCallback(
+    (fileId: string, fileName: string, page: number, focus?: PdfFocus) => pdfSourceOpen(fileId, fileName, page, undefined, focus),
+    [pdfSourceOpen],
+  );
+  const handlePdfSourceOpen = sourceRights.previewSources ? openPdfWithMarks : undefined;
 
   // No-sources state for a non-global KB: drives the §7 acquisition empty state
   // and dims the composer until the user adds a first source.
@@ -395,7 +390,7 @@ const ChatViewComp = () => {
     setSideTabs(prev => (prev.includes(id) ? prev : [...prev, id]));
     setActiveSideTab(id);
     setSidePanelOpen(true);
-  }, []);
+  }, [setActiveSideTab, setSidePanelOpen]);
   // The tab that takes a closed one's place becomes active; closing the
   // last one hides the panel.
   const closeSideTab = useCallback((id: string) => {
@@ -406,7 +401,7 @@ const ChatViewComp = () => {
     if (id === CITATION_TAB) setSourcePanelTarget(null);
     if (id === activeSideTab) setActiveSideTab(rest[Math.min(index, rest.length - 1)] ?? null);
     if (rest.length === 0) setSidePanelOpen(false);
-  }, [sideTabs, activeSideTab]);
+  }, [sideTabs, activeSideTab, setSourcePanelTarget, setActiveSideTab, setSidePanelOpen]);
   // ⌥⌘B (Ctrl+Alt+B) shows and hides the side panel, ⌥⌘F maximises it.
   // By `code`: with ⌥ held, macOS reports another character as `key`.
   useEffect(() => {
@@ -428,7 +423,7 @@ const ChatViewComp = () => {
     target: sourcePanelTarget,
     open: (target) => { setSourcePanelTarget(target); showSideTab(CITATION_TAB); },
     close: () => closeSideTab(CITATION_TAB),
-  }), [sourcePanelTarget, showSideTab, closeSideTab]);
+  }), [sourcePanelTarget, showSideTab, closeSideTab, setSourcePanelTarget]);
   const sourcePanelFile = sourcePanelTarget?.source.fileId
     ? fileMgmt.files.find(f => f.id === sourcePanelTarget.source.fileId)
     : undefined;
@@ -437,58 +432,42 @@ const ChatViewComp = () => {
 
   return (
     <SourcePanelContext.Provider value={sourcePanelApi}>
-    <div className="chat-area">
-      {/* Ein <div>, kein <main>: `AppShell` rendert das `main`-Landmark der
-          Seite selbst, und zwei davon wären kein Detail, sondern ein zweites
-          „Hauptinhalt"-Sprungziel für Screenreader. Die eigene Höhenrechnung
-          (`calc(100dvh - 60px)` auf Mobil) ist mit der `MobileTabBar` gegangen,
-          die sie freihielt — die Shell reserviert die Höhe ihrer Leiste jetzt
-          selbst, ein zweiter Abzug hier ließe unten 60px leer. */}
-      {/* Kein Zwischen-<div> mehr: `.chat-area` ist selbst die Flex-Spalte mit
-          `min-height: 0; overflow: hidden`, die den Scroller unten einsperrt. */}
-      {
-            chat.comparisonMode && chat.comparisonLeafId && chat.activeLeafId ? (
-              <Suspense fallback={chatSuspenseFallback}>
-                <div className="content-fade-in" style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-                  {/* No source panel here: sources open the document, as without the chat view. */}
-                  <SourcePanelContext.Provider value={null}>
-                  <ComparisonView
-                    messageTree={chat.messageTree}
-                    leafIdA={chat.activeLeafId}
-                    leafIdB={chat.comparisonLeafId}
-                    onUseBranch={(leafId) => {
-                      chat.setActiveLeafId(leafId);
-                      chat.setComparisonMode(false);
-                      chat.setComparisonLeafId(null);
-                    }}
-                    onClose={() => {
-                      chat.setComparisonMode(false);
-                      chat.setComparisonLeafId(null);
-                    }}
-                    onPdfOpen={handlePdfSourceOpen}
-                    onPreviewSource={handlePreviewSource}
-                    showCitations={sourceRights.seeCitations}
-                  />
-                  </SourcePanelContext.Provider>
-                </div>
-              </Suspense>
-            ) : (
-              <div className="chat-row">
+    {/* ChatStage straight in the shell's <main>: the side panel renders into
+        the shell's own column (AppShellSidePanel), the settings dialog into a portal. */}
+    <>
                 {/* DS ChatStage: an empty chat centres the empty state and the composer
                     together; with messages the composer docks and the disclaimer stays
                     pinned to the bottom either way. */}
                 <ChatStage
                   // relative isolate: the start page's glow fills the stage, behind the content.
-                  className="chat-column relative isolate"
-                  data-chat-width={chatWidth}
+                  className="relative isolate"
+                  width={chatWidth}
                   empty={chat.messages.length === 0}
                   footerId="chat-disclaimer"
                   footer={t('chatFooter')}
+                  // The chat's role — for the whole chat, also when reopened from the history.
+                  // The start page itself names it in its title block (a single role) or on its
+                  // cards. The stage's header row: it stays on the column's centre axis when the
+                  // sources card opens.
+                  header={((startPage && (chat.chatRoleId || (chat.roleStart && chat.messages.length === 0))) || (chat.messages.length > 0 && chatRoleName)) ? (
+                    <>
+                      {chat.roleStart && chat.messages.length === 0 && (
+                        <Button variant="ghost" size="sm" onClick={chat.handleNewChat}>
+                          <ArrowLeft className="size-4" aria-hidden="true" /> {t('asstBackToStart')}
+                        </Button>
+                      )}
+                      {chatRoleName ? (
+                        <Badge tone="primary">{t('asstRoleBadge').replace('{role}', chatRoleName)}</Badge>
+                      ) : chat.chatRoleId ? (
+                        <Notice tone="neutral" className="max-w-xl">{t('asstRoleDeleted')}</Notice>
+                      ) : null}
+                    </>
+                  ) : undefined}
                   composer={(
-                  // An empty chat (the start page) is as wide as the title card —
+                  // The stage sizes it: on the start page as wide as the title card —
                   // composer, role cards and dropzone alike; with messages the
-                  // composer takes the transcript's column.
-                  <div className={chat.messages.length === 0 ? 'input-container input-container--start' : 'input-container'} aria-busy={startPending || undefined}>
+                  // transcript's column.
+                  <div className="input-container" aria-busy={startPending || undefined}>
                     {(rolesGate || taskGate) && startPage && (
                       <div>
                       <RoleStartCards
@@ -786,29 +765,9 @@ const ChatViewComp = () => {
                   {chat.messages.length === 0 && startPage && !chat.roleStart && !(noSources && sourceRights.addSources) && (
                     <StartGlow category={startPage.category} />
                   )}
-                  {((startPage && (chat.chatRoleId || (chat.roleStart && chat.messages.length === 0))) || (chat.messages.length > 0 && chatRoleName)) && (
-                    // The chat's role — for the whole chat, also when reopened from the history.
-                    // The start page itself names it in its title block (a single role) or on its cards.
-                    <div className="flex flex-wrap items-center justify-center gap-2 px-4 pt-3">
-                      {chat.roleStart && chat.messages.length === 0 && (
-                        <Button variant="ghost" size="sm" onClick={chat.handleNewChat}>
-                          <ArrowLeft className="size-4" aria-hidden="true" /> {t('asstBackToStart')}
-                        </Button>
-                      )}
-                      {chatRoleName ? (
-                        <Badge tone="primary">{t('asstRoleBadge').replace('{role}', chatRoleName)}</Badge>
-                      ) : chat.chatRoleId ? (
-                        <Notice tone="neutral" className="max-w-xl">{t('asstRoleDeleted')}</Notice>
-                      ) : null}
-                    </div>
-                  )}
                   {chat.messages.length === 0 ? (
-                    <div
-                      className="messages-container"
-                      style={{ position: 'relative' }}
-                    >
-                      {/* No entrance animation: the start page stands from the first paint. */}
-                      <div className="empty-state" aria-busy={startPending || undefined}>
+                    // No entrance animation: the start page stands from the first paint.
+                    <ChatStageColumn className="empty-state" aria-busy={startPending || undefined}>
                         {startPending && pendingEmpty && sourceRights.addSources ? (
                           // The first-source prompt that will load, as bars of its text.
                           <SkeletonText shimmer delay={START_SKELETON_DELAY} align="center" className="px-12">
@@ -868,20 +827,17 @@ const ChatViewComp = () => {
                             />
                           </div>
                         )}
-                      </div>
-                    </div>
+                    </ChatStageColumn>
                   ) : (
                     // Remounts when another chat's messages are loaded (transcriptKey),
                     // so it opens at that chat's last user turn. A new chat getting
                     // its id mid-stream does not change the key.
                     <MessageScrollerProvider key={chat.transcriptKey} autoScroll={autoScrollEnabled} defaultScrollPosition="last-anchor">
                       <MessageScroller>
-                        <MessageScrollerViewport
-                          className="messages-container"
-                        >
-                          <MessageScrollerContent className="transcript" aria-busy={chat.loading}>
+                        <MessageScrollerViewport>
+                          <ChatStageColumn asChild>
+                          <MessageScrollerContent className="transcript gap-0" aria-busy={chat.loading}>
                             {chat.messages.map((msg: Message, index: number) => {
-                              const bi = msg.id ? getBranchInfo(chat.messageTree, msg.id) : null;
                               const questionText = msg.role === 'ai' && msg.parentMessageId
                                 ? (chat.messages.find((m: Message) => m.id === msg.parentMessageId)?.content ?? '')
                                 : '';
@@ -917,12 +873,9 @@ const ChatViewComp = () => {
                                     isStreaming={chat.loading && index === chat.messages.length - 1}
                                     isLatest={index === chat.messages.length - 1}
                                     onPdfOpen={handlePdfSourceOpen}
-                                    branchInfo={bi}
-                                    onSwitchBranch={chat.handleSwitchBranch}
                                     animationDelay={initialRender ? Math.min(index * 0.05, 0.3) : 0}
                                     onEdit={msg.role === 'user' && !msg.isEnhanced ? (chat.editingMessageId === msg.id ? chat.handleEditSubmit : chat.handleStartEdit) : undefined}
                                     onFork={msg.role === 'ai' ? chat.handleForkFromMessage : undefined}
-                                    onCompare={bi ? chat.handleStartComparison : undefined}
                                     onRegenerate={msg.role === 'ai' ? chat.handleRegenerate : undefined}
                                     onFeedback={msg.role === 'ai' ? chat.handleFeedback : undefined}
                                     isEditing={chat.editingMessageId === msg.id}
@@ -964,6 +917,7 @@ const ChatViewComp = () => {
                               );
                             })()}
                           </MessageScrollerContent>
+                          </ChatStageColumn>
                         </MessageScrollerViewport>
                         <MessageScrollerButton />
                       </MessageScroller>
@@ -982,6 +936,7 @@ const ChatViewComp = () => {
                       fileType={sourcePanelFile?.type}
                       onPdfOpen={handlePdfSourceOpen}
                       onPreviewSource={handlePreviewSource}
+                      canPreview={sourceRights.previewSources}
                       canDownload={sourceRights.downloadSources}
                     />
                   );
@@ -1040,9 +995,6 @@ const ChatViewComp = () => {
                     </AppShellSidePanel>
                   );
                 })()}
-              </div>
-            )
-      }
       {showSystemPrompt && currentKb && canEditSystemPrompt && (
         // Modal over the chat: the chat stays where it was underneath and the
         // rest of the app is inert until the dialog closes.
@@ -1068,7 +1020,7 @@ const ChatViewComp = () => {
           }}
         />
       )}
-    </div>
+    </>
     </SourcePanelContext.Provider>
   );
 };

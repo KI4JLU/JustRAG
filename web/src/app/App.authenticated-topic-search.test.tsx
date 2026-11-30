@@ -42,7 +42,7 @@ vi.mock('axios', () => ({
     patch: vi.fn(),
     delete: vi.fn(),
     defaults: { headers: { common: {} as Record<string, string> } },
-    interceptors: { response: { use: vi.fn(() => 1), eject: vi.fn() } },
+    interceptors: { request: { use: vi.fn(() => 2), eject: vi.fn() }, response: { use: vi.fn(() => 1), eject: vi.fn() } },
   },
 }));
 
@@ -148,7 +148,7 @@ function routeGets() {
         ],
       });
     }
-    if (u.endsWith('/api/files/f-1/download')) return Promise.resolve({ data: PREVIEW_BODY });
+    if (u.endsWith('/api/files/f-1/preview')) return Promise.resolve({ data: PREVIEW_BODY });
     return Promise.resolve({ data: [] });
   });
 }
@@ -249,7 +249,7 @@ describe('App — the topic header search, scoped to the open topic', () => {
     await userEvent.type(field, 'Wied');
     await userEvent.click(await screen.findByRole('option', { name: /Wiederholung\.md/ }));
 
-    // ORACLE: the file body, which only `GET /api/files/f-1/download` carries…
+    // ORACLE: the file body, which only `GET /api/files/f-1/preview` carries…
     expect(await screen.findByText(PREVIEW_BODY, {}, { timeout: 5000 })).toBeInTheDocument();
     // …while chat-7 is still the chat (a reopen would have emptied it)…
     expect(screen.getByText(MESSAGES['77777777-7777-4777-8777-777777777777'][1])).toBeInTheDocument();
@@ -323,7 +323,8 @@ describe('App — the topic header search, scoped to the open topic', () => {
     // The combobox registers its items after mount; on a slow runner the
     // option can land a tick after the status line.
     expect(await screen.findByRole('option', { name: translations.topicSearchAllTopics.de }, { timeout: 2000 })).toBeInTheDocument();
-    const toasts = document.querySelector('.toast-container');
+    // `hidden`: the open search popup hides the rest of the page from assistive tech.
+    const toasts = screen.getByRole('region', { name: `${translations.toastRegionLabel.de} alt+T`, hidden: true });
     expect(toasts).not.toBeNull();
     expect(toasts!.textContent).toBe('');
     expect(document.activeElement).toBe(field);

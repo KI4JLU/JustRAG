@@ -2,7 +2,8 @@ import {
   Trash2, UserPlus, Globe, Pencil, FileText, MessageSquare, Loader2, User, Users, Lock, Settings, Star, Clock, RefreshCw,
 } from 'lucide-react';
 import {
-  ActionMenu, Badge, Button, Card, cardNeutralAccent, CardBand, CardContent, CardFooter, CardHairline, CardTitle, ScrollingText,
+  ActionMenu, Badge, Button, Card, cardNeutralAccent, CardBand, CardContent, CardFooter, CardHairline, CardMetaItem, CardMetaLabel,
+  CardMetaList, CardMetaValue, CardTitle, ScrollingText,
   SortableItemHandle, Tooltip, TooltipContent, TooltipTrigger, type ActionMenuItem,
 } from '@ki4jlu/design-system';
 import { visibilityState } from '../../utils/kbVisibility';
@@ -11,7 +12,8 @@ import type { Language } from '../../i18n/translations';
 import { formatRelativeCoarse } from '../../utils/dates';
 import { CategoryPill } from './CategoryPill';
 import { categoryDotColor } from '../kbSettings/assistant/startPageModel';
-import { canOpenKbTopicSettings, canRenameKb } from '../../utils/kbAccess';
+import { canOpenKbTopicSettings, canRenameKb, kbHeldRole } from '../../utils/kbAccess';
+import { KB_ROLE_ICON, SUPERADMIN_ICON, kbHeldRoleLabel } from './kbRoleDisplay';
 import { useFittingLineClamp } from '../../hooks/useFittingLineClamp';
 import './HomeView.css';
 
@@ -132,24 +134,19 @@ function KbCardChips({ kb, t }: { kb: KnowledgeBase; t: T }) {
 }
 
 /**
- * One line of the card's meta block (card KI-848, developer mockup): a muted
- * 16px icon, a muted label and a BOLD value — „🕒 Genutzt **gestern**".
- *
- * Utilities only, and none of the legacy `.source-meta` / `.home-view__kb-meta`
- * / `.home-view__owner-meta` rules: those are unlayered and carry stacked-card
- * margins a flex column does not want (see `KbCardChips`). The line truncates
- * rather than wrapping, so every card's meta block has the same height per
- * line count — the equal-height grid (KI-843) then only has to absorb the
- * number of lines, not their wrapping.
+ * One line of the card's meta block: the design system's `CardMetaItem` — a
+ * 16px icon, a muted label and a bold value, „Genutzt **gestern**". The value
+ * is one line cut with an ellipsis, so every card's meta block has the same
+ * height per line count and the equal-height grid only absorbs the number of
+ * lines.
  */
-function MetaLine({ icon, label, value, testId }: { icon: React.ReactNode; label: string; value: React.ReactNode; testId: string }) {
+function MetaLine({ icon, label, value, testId, tone }: { icon: React.ReactNode; label: string; value: React.ReactNode; testId: string; tone?: 'neutral' | 'primary' }) {
   return (
-    <div className="flex min-w-0 items-center gap-2 font-label-sm text-label-sm text-on-surface-variant" data-testid={testId}>
-      <span className="flex shrink-0">{icon}</span>
-      <span className="truncate">
-        {label}{' '}<span className="font-semibold text-on-surface">{value}</span>
-      </span>
-    </div>
+    <CardMetaItem data-testid={testId} tone={tone}>
+      {icon}
+      <CardMetaLabel>{label}</CardMetaLabel>
+      <CardMetaValue>{value}</CardMetaValue>
+    </CardMetaItem>
   );
 }
 
@@ -169,11 +166,47 @@ function MetaLine({ icon, label, value, testId }: { icon: React.ReactNode; label
 const KB_ROW_COLUMNS =
   'grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-4 md:grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_8rem_7.5rem_auto] [&>*:nth-child(2)]:max-md:hidden [&>*:nth-child(3)]:max-md:hidden [&>*:nth-child(4)]:max-md:hidden';
 
-/** The column labels over the list view's rows. */
-export function KbListHeader({ t }: { t: T }) {
+/**
+ * The same columns with the caller's Berechtigung after the name („Geteiltes
+ * Wissen", mockup KI-1089). The role stays on narrow screens; the counts and
+ * the date drop out as above.
+ */
+const KB_ROW_COLUMNS_WITH_ROLE =
+  'grid grid-cols-[minmax(0,1fr)_auto_auto_auto] gap-x-4 md:grid-cols-[minmax(0,1fr)_8.5rem_4.5rem_4.5rem_8rem_7.5rem_auto] [&>*:nth-child(3)]:max-md:hidden [&>*:nth-child(4)]:max-md:hidden [&>*:nth-child(5)]:max-md:hidden';
+
+/** The caller's Berechtigung on a topic as a card's meta line: „Du bist Admin". */
+function KbRoleMetaLine({ kb, t }: { kb: KnowledgeBase; t: T }) {
+  const role = kbHeldRole(kb);
+  const Icon = role ? KB_ROLE_ICON[role] : SUPERADMIN_ICON;
   return (
-    <div aria-hidden="true" className={`${KB_ROW_COLUMNS} border-l-4 border-transparent pl-6 pr-3 text-xs font-medium text-on-surface-variant`}>
+    <MetaLine
+      testId="kb-meta-role"
+      icon={<Icon aria-hidden="true" />}
+      label={t('kbCardRole')}
+      value={kbHeldRoleLabel(t, role)}
+      tone="primary"
+    />
+  );
+}
+
+/** The caller's Berechtigung on a topic, as a badge (list row). */
+export function KbRoleBadge({ kb, t }: { kb: KnowledgeBase; t: T }) {
+  const role = kbHeldRole(kb);
+  const Icon = role ? KB_ROLE_ICON[role] : SUPERADMIN_ICON;
+  return (
+    <Badge tone={role === 'view' ? 'neutral' : 'primary'} className="shrink-0">
+      <Icon size={10} aria-hidden="true" />
+      {kbHeldRoleLabel(t, role)}
+    </Badge>
+  );
+}
+
+/** The column labels over the list view's rows. */
+export function KbListHeader({ t, showRole = false }: { t: T; showRole?: boolean }) {
+  return (
+    <div aria-hidden="true" className={`${showRole ? KB_ROW_COLUMNS_WITH_ROLE : KB_ROW_COLUMNS} border-l-4 border-transparent pl-6 pr-3 text-xs font-medium text-on-surface-variant`}>
       <span>{t('kbListColTopic')}</span>
+      {showRole && <span className="text-right md:text-left">{t('kbListColAccess')}</span>}
       <span className="text-right">{t('kbListColSources')}</span>
       <span className="text-right">{t('kbListColChats')}</span>
       <span className="text-right">{t('kbListColLastActive')}</span>
@@ -200,6 +233,8 @@ export interface PrivateKbCardProps {
   onToggleFavorite: (kb: KnowledgeBase, e: React.MouseEvent) => void;
   /** One compact line instead of a card — the list view. */
   compact?: boolean;
+  /** Shows the caller's Berechtigung (badge on the card, column in the row) — „Geteiltes Wissen". */
+  showRole?: boolean;
   /** „Einstellungen": opens the topic with Thema-Einstellungen on Startseite. */
   onOpenSettings: (kb: KnowledgeBase, e: React.MouseEvent) => void;
   onRenameKB: (kb: KnowledgeBase, e: React.MouseEvent) => void;
@@ -309,7 +344,7 @@ const isControlClick = (e: React.MouseEvent) =>
 // same card in both, since the only difference between them is the caller's own
 // role, which the card already reads off myRole.
 export function PrivateKbCard({
-  kb, currentUserId, systemRole, removingKb, t, language, onSelectKB, onOpenShare, onToggleFavorite, onOpenSettings, onRenameKB, onDeleteKB, compact = false,
+  kb, currentUserId, systemRole, removingKb, t, language, onSelectKB, onOpenShare, onToggleFavorite, onOpenSettings, onRenameKB, onDeleteKB, compact = false, showRole = false,
 }: PrivateKbCardProps) {
   const menu = (
     <ActionMenu
@@ -369,12 +404,13 @@ export function PrivateKbCard({
         interactive
         role="presentation"
         onClick={(e) => { if (!isControlClick(e)) onSelectKB(kb); }}
-        className={`${KB_ROW_COLUMNS} group/kb-row relative cursor-pointer items-center py-3 pl-6 pr-3`}
+        className={`${showRole ? KB_ROW_COLUMNS_WITH_ROLE : KB_ROW_COLUMNS} group/kb-row relative cursor-pointer items-center py-3 pl-6 pr-3`}
       >
         <div className="flex min-w-0 flex-col items-start gap-1">
           <span className="max-w-full truncate font-semibold text-on-surface">{nameButton}</span>
           {kb.category && <CategoryPill category={kb.category} small />}
         </div>
+        {showRole && <div className="flex justify-end md:justify-start"><KbRoleBadge kb={kb} t={t} /></div>}
         <div className="flex justify-end gap-1">
           {processing > 0
             ? (
@@ -457,22 +493,24 @@ export function PrivateKbCard({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <CardDescription text={kb.description?.trim() || t('kbHeaderDefault')} />
         <CardContent className={`flex flex-col pb-0 ${AT_REST_FADE}`}>
-          <div className="mb-3 flex min-h-11 min-w-0 flex-col gap-1">
+          <CardMetaList className="mb-3 min-h-11">
             {/* The meta block (KI-848, developer mockup): „Genutzt" (last use),
                 „Aktualisiert" (`lastIngestedAt`, the last successful ingest —
                 omitted while nothing has been ingested) and, for a topic somebody else owns, who shared it. Values
                 are `formatRelativeCoarse`: „gestern", „vor 7 Tagen", „vor 3
                 Stunden" (the unit rule is written down in utils/dates.ts). */}
+            {/* On „Geteiltes Wissen": the caller's Berechtigung, as the first meta line. */}
+            {showRole && <KbRoleMetaLine kb={kb} t={t} />}
             <MetaLine
               testId="kb-meta-used"
-              icon={<Clock size={16} aria-hidden="true" />}
+              icon={<Clock aria-hidden="true" />}
               label={t('kbCardUsed')}
               value={formatRelativeCoarse(kb.lastActivityAt || kb.createdAt, language)}
             />
             {kb.lastIngestedAt && (
               <MetaLine
                 testId="kb-meta-updated"
-                icon={<RefreshCw size={16} aria-hidden="true" />}
+                icon={<RefreshCw aria-hidden="true" />}
                 label={t('kbCardUpdated')}
                 value={formatRelativeCoarse(kb.lastIngestedAt, language)}
               />
@@ -488,13 +526,13 @@ export function PrivateKbCard({
               return (
                 <MetaLine
                   testId="kb-meta-owner"
-                  icon={<User size={16} aria-hidden="true" />}
+                  icon={<User aria-hidden="true" />}
                   label={before.trim()}
                   value={<>{displayName}{after}</>}
                 />
               );
             })()}
-          </div>
+          </CardMetaList>
         </CardContent>
         {/* Footer: scent chips left (wrapping when they do not fit), the
             visibility badge right — both inside the card at every width the

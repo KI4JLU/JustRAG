@@ -11,7 +11,7 @@ one before changing a feature**:
 | `docs/kb-access.md` | KB roles + resolution ladder, per-KB source capabilities, visibility/publish/subscriptions, invite links, per-user topic filters, overview UI |
 | `docs/ui-views.md` | Every view of the web app: URL, component, shell, URL dialogs and their sections, gates |
 | `docs/eval-cli.md` | Every `cmd/eval` / `cmd/eval-gen` flag and mode (judge, pairwise, production-context overlays, trajectory, multi-turn, policy) |
-| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0105**) |
+| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0108**) |
 | `docs/feature-recipes.md` | Enablement toggle blocks per gated feature (flag order, SQL grants, ops sequences) |
 | `docs/retrieval.md` / `docs/agent-orchestration.md` | Mechanism + rationale for the retrieval pipeline / orchestrators and chat features |
 | `docs/api-contracts/` | Frontend contracts (agent chat, SSE early open, user file library, owui compat, …) |
@@ -66,7 +66,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `agents_allow_privileged_tools` (global-only, off) — lets the agent chat (`chat_agent_chat_enabled`) offer `code_exec`/`sql_query`/`web_search`. The user-created agents and teams are removed from the code; their tables stay until a follow-up migration drops them.
 - `ragas_*`, `factcheck_*`, `citation_validation_*`, `langfuse_*` — validation + observability (RAGAS samples persisted, mig 0072).
 - `kb_stale_days` (global-only, 180) — freshness surface on the admin KB overview.
-- `system_notice_*` (global-only, off) — admin-set system message for every user; `system_notice_placement` (`banner` above the app | `inline` pill over the main area | `toast` bottom right) or empty = by tone (`error` = banner, other tones = inline); public keys, validated at save time, admins edit them via `PUT /api/admin/system-notice`, automation via `GET`/`PUT /api/v1/system-notice` with an admin's API key (`internal/siteconfig/system_notice*.go`).
+- `system_notice_*` (global-only, off) — admin-set system message for every user; `system_notice_placement` (`banner` above the app | `inline` pill over the main area | `toast` top right, in the toast pile) or empty = by tone (`error` = banner, other tones = inline); public keys, validated at save time, admins edit them via `PUT /api/admin/system-notice`, automation via `GET`/`PUT /api/v1/system-notice` with an admin's API key (`internal/siteconfig/system_notice*.go`).
 - `model_tier_fast` — see Model tier resolution.
 
 **Runtime-only knobs:** `hnsw.iterative_scan = relaxed_order` (set per pool connection), env `AI_MAX_CONCURRENT_REQUESTS` (caps unary model-provider requests per endpoint).
@@ -79,7 +79,8 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 
 - Four roles `view < edit < admin < owner`. `kb_members` is the **sole authority**; `knowledge_bases.user_id` is a trigger-maintained mirror — never write it.
 - Resolution: `kbaccess.EffectiveRole` (only ladder), `kbaccess.RequireKBRole(min)` (only route gate; `RequireOperableKB` admits system admins to shared, global or their own KBs on `kbAdvancedChain` only). SQL mirrors `kbaccess.VisibleKBsCTE` and `kbaccess.SeeSourcesSQL` must change in the same commit as the Go logic (parity test `TestVisibilityAgreesWithEffectiveRole`).
-- Per-KB source permissions: `kbaccess.CapabilitiesFor` → `seeSources`, `addSources`, `downloadSources`, `seeCitations`, `manageSources` (mig 0089). `seeCitations` is enforced on output only.
+- Per-KB source permissions: `kbaccess.CapabilitiesFor` → `seeSources`, `addSources`, `previewSources`, `downloadSources`, `seeCitations`, `manageSources` (mig 0089, 0107). `seeCitations` is enforced on output only. `previewSources` (download includes it) only keeps the download out of the UI — the file still reaches the browser.
+- Preview as another role: header `X-KB-Preview-Role: view|edit` from a KB admin/owner makes `resolveKB` serve the request as that role (`kbaccess.PreviewedRole` only lowers); a preview only reads except on `kbUseChain` (`RequireKBUse`: chat, generate, export, research). Preview chats store `chats.preview_role` (mig 0108). New write routes a preview may use go on `kbUseChain`, nothing else.
 - `visibility` (`private`|`public`) is the truth; `is_global` is a generated column no Go code reads. Public KBs have no owner; publishing is staged (`is_published=false`).
 
 ## Commands
@@ -105,6 +106,7 @@ All eval flags: `docs/eval-cli.md`. PGO-ready: drop a prod CPU profile at `go-ba
 
 - `npm run web` (from root), `cd web && npm run build | test | lint`
 - Type-check with `tsc -b` (`tsc --noEmit` is a no-op here).
+- Layout comes from the design system (`AppShellLayout`, `ChatStage` + `ChatStageColumn`, `GridLayout`, …): no layout geometry in app CSS, no selectors on DS `data-slot`s, no `--chat-*`/`--app-shell-*` arithmetic. Enforced by `src/test/layoutGuard.test.ts` (its baseline only shrinks); a missing layout is built in the DS.
 - Design-system dev loop: `cd web && npm run dev:ds` (sibling `../../JLU-Design-System`) or `DS_LOCAL=<path> npm run dev` — resolves the DS source in the dev server only; builds still use the pinned tag, so bump the pin before merging DS-dependent work.
 
 ### Root workspace / Docker

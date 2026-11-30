@@ -149,6 +149,12 @@ type routeCtx struct {
 	superadminChain func(http.HandlerFunc) http.Handler
 	adminChain      func(http.HandlerFunc) http.Handler
 	kbViewChain     func(http.HandlerFunc) http.Handler
+	// kbUseChain: KB role view, and open to a request that previews a role
+	// (kbaccess.PreviewRoleHeader) even when it writes. For the routes that
+	// use a KB without changing it — chat, generate, export, research — so a
+	// previewing admin can ask questions as the previewed role. Every other
+	// KB chain refuses a preview anything but reads.
+	kbUseChain      func(http.HandlerFunc) http.Handler
 	kbEditChain     func(http.HandlerFunc) http.Handler
 	kbAdminChain    func(http.HandlerFunc) http.Handler
 	kbAdvancedChain func(http.HandlerFunc) http.Handler
@@ -156,13 +162,13 @@ type routeCtx struct {
 	apiKeyChain     func(http.HandlerFunc) http.Handler
 
 	// The four source-permission chains (migration 0089): a KB role plus
-	// a kbaccess capability (for list/add/download one the KB's flags may
+	// a kbaccess capability (for list/add/preview one the KB's flags may
 	// withhold from viewers and editors). See sourceListInner /
-	// sourceDownloadInner / addSourcesInner / manageSourcesInner.
-	kbSourceListChain     func(http.HandlerFunc) http.Handler
-	kbSourceDownloadChain func(http.HandlerFunc) http.Handler
-	kbAddSourcesChain     func(http.HandlerFunc) http.Handler
-	kbManageSourcesChain  func(http.HandlerFunc) http.Handler
+	// sourcePreviewInner / addSourcesInner / manageSourcesInner.
+	kbSourceListChain    func(http.HandlerFunc) http.Handler
+	kbSourcePreviewChain func(http.HandlerFunc) http.Handler
+	kbAddSourcesChain    func(http.HandlerFunc) http.Handler
+	kbManageSourcesChain func(http.HandlerFunc) http.Handler
 
 	// Per-KB settings
 	kbConfigStore   *kbconfig.Store
@@ -313,6 +319,9 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 		kbViewChain: func(h http.HandlerFunc) http.Handler {
 			return authMiddleware.Authenticate(kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(h)))
 		},
+		kbUseChain: func(h http.HandlerFunc) http.Handler {
+			return authMiddleware.Authenticate(kbMw.RequireKBUse()(http.HandlerFunc(h)))
+		},
 		kbEditChain: func(h http.HandlerFunc) http.Handler {
 			return authMiddleware.Authenticate(kbMw.RequireKBRole(kbaccess.RoleEdit)(http.HandlerFunc(h)))
 		},
@@ -353,8 +362,8 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 		kbSourceListChain: func(h http.HandlerFunc) http.Handler {
 			return authMiddleware.Authenticate(sourceListInner(kbMw)(h))
 		},
-		kbSourceDownloadChain: func(h http.HandlerFunc) http.Handler {
-			return authMiddleware.Authenticate(sourceDownloadInner(kbMw)(h))
+		kbSourcePreviewChain: func(h http.HandlerFunc) http.Handler {
+			return authMiddleware.Authenticate(sourcePreviewInner(kbMw)(h))
 		},
 		kbAddSourcesChain: func(h http.HandlerFunc) http.Handler {
 			return authMiddleware.Authenticate(addSourcesInner(kbMw)(h))
@@ -902,15 +911,15 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	rc.mux.Handle("GET /api/kb/{id}/files", rc.kbSourceListChain(kbUpdateHandler.ListFiles))
 	// The "Tabellen" file-detail panel: the persisted spreadsheet ingest
 	// report plus the tabular_catalog projection for one file. It and the
-	// rows route below are the spreadsheet source preview, which shows
-	// source content the way a download does, so both sit on
-	// kbSourceDownloadChain (viewer_/editor_download_sources), like
-	// GET /api/files/{id}/download. GetFileTabular's own fileBelongsToKB
+	// rows route below are the spreadsheet source preview, so both sit on
+	// kbSourcePreviewChain (previewSources: the viewer_/editor_preview_sources
+	// or _download_sources flag), like GET /api/files/{id}/preview.
+	// GetFileTabular's own fileBelongsToKB
 	// guard rejects a fileId that belongs to a different KB.
-	rc.mux.Handle("GET /api/kb/{id}/files/{fileId}/tabular", rc.kbSourceDownloadChain(kbHandler.GetFileTabular))
+	rc.mux.Handle("GET /api/kb/{id}/files/{fileId}/tabular", rc.kbSourcePreviewChain(kbHandler.GetFileTabular))
 	// One page of a file's materialized table for the source preview; the
 	// table must be one of that file's own catalog entries.
-	rc.mux.Handle("GET /api/kb/{id}/files/{fileId}/tabular/rows", rc.kbSourceDownloadChain(kbHandler.GetFileTabularRows))
+	rc.mux.Handle("GET /api/kb/{id}/files/{fileId}/tabular/rows", rc.kbSourcePreviewChain(kbHandler.GetFileTabularRows))
 
 	// Member management — the four-role successor to the deprecated /share*
 	// surface, removed in Task 9 of the four-role KB permission model (see
@@ -927,8 +936,10 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	rc.mux.Handle("GET /api/kb/{id}/invite-links", rc.kbAdminChain(kbInvitesHandler.ListLinks))
 	rc.mux.Handle("POST /api/kb/{id}/invite-links", rc.kbAdminChain(kbInvitesHandler.CreateLink))
 	rc.mux.Handle("DELETE /api/kb/{id}/invite-links/{linkId}", rc.kbAdminChain(kbInvitesHandler.DeleteLink))
-	// ...but redeeming is not: the caller has no KB role yet, so kbViewChain
+	// ...but resolving and redeeming are not: the caller has no KB role yet, so kbViewChain
 	// would 403 them before they could join. Authenticated + rate-limited.
+	rc.mux.Handle("GET /api/invites/{token}",
+		inviteRL.Middleware(rc.authMw.Authenticate(http.HandlerFunc(kbInvitesHandler.Preview))))
 	rc.mux.Handle("POST /api/invites/{token}/redeem",
 		inviteRL.Middleware(rc.authMw.Authenticate(http.HandlerFunc(kbInvitesHandler.Redeem))))
 
@@ -1112,7 +1123,7 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 
 	// Web search (KB view permission)
 	webSearchHandler := websearch.NewHandler(rc.chatStore)
-	rc.mux.Handle("POST /api/kb/{id}/websearch", rc.kbViewChain(webSearchHandler.WebSearch))
+	rc.mux.Handle("POST /api/kb/{id}/websearch", rc.kbUseChain(webSearchHandler.WebSearch))
 
 	// Knowledge-graph overview (frontend mind map) — KB view permission.
 	// Returns empty nodes/edges on KBs without KG extraction.
@@ -1437,14 +1448,14 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	// Chat — send message (KB view permission). The rate limiter wraps the
 	// auth chain from the outside so unauthenticated requests don't consume
 	// quota — matching the pattern used by registerContentGenRoutes.
-	rc.mux.Handle("POST /api/kb/{id}/chat", chatRL.Middleware(rc.kbViewChain(chatHandler.SendMessage)))
+	rc.mux.Handle("POST /api/kb/{id}/chat", chatRL.Middleware(rc.kbUseChain(chatHandler.SendMessage)))
 	// Agentic chat (AG-UI). 404 unless chat_agent_chat_enabled is on for the
 	// KB; same auth + KB-view chain and "chat" rate limiter as the route above.
-	rc.mux.Handle("POST /api/kb/{id}/agui/chat", chatRL.Middleware(rc.kbViewChain(agentChat.ServeHTTP)))
+	rc.mux.Handle("POST /api/kb/{id}/agui/chat", chatRL.Middleware(rc.kbUseChain(agentChat.ServeHTTP)))
 	// In-chat document comparison: upload a document to compare against the KB.
 	// Same auth + KB-view ACL chain and "chat" rate limiter as the chat send route —
 	// the upload triggers synchronous parsing + a Redis write, so it must be metered.
-	rc.mux.Handle("POST /api/kb/{id}/chat/attachment", chatRL.Middleware(rc.kbViewChain(chatHandler.UploadAttachment)))
+	rc.mux.Handle("POST /api/kb/{id}/chat/attachment", chatRL.Middleware(rc.kbUseChain(chatHandler.UploadAttachment)))
 	// Chat attachments as context: own budget, counted per user after
 	// authentication (the composer uploads several files at once, which would
 	// drain the per-IP chat budget the message itself needs).
@@ -1452,7 +1463,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		Max: 60, Window: time.Minute, Category: "chat_attachments", Key: userRateKey,
 	})
 	rc.mux.Handle("POST /api/kb/{id}/chat/attachments",
-		rc.kbViewChain(attachRL.Middleware(http.HandlerFunc(chatHandler.UploadChatAttachment)).ServeHTTP))
+		rc.kbUseChain(attachRL.Middleware(http.HandlerFunc(chatHandler.UploadChatAttachment)).ServeHTTP))
 
 	// KB-less library chat (owner-only; ownership checked in the handler).
 	// The send route shares the KB chat rate limiter, wrapped outside auth.
@@ -1463,11 +1474,15 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("GET /api/library/chats/{id}", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.GetLibraryChat)))
 
 	// Chat — feedback
-	rc.mux.Handle("POST /api/kb/{id}/chats/{chatId}/messages/{messageId}/feedback", rc.kbViewChain(chatHandler.SubmitFeedback))
+	rc.mux.Handle("POST /api/kb/{id}/chats/{chatId}/messages/{messageId}/feedback", rc.kbUseChain(chatHandler.SubmitFeedback))
 }
 
 func registerFileRoutes(rc *routeCtx) {
 	rc.mux.Handle("GET /api/files/{id}/download", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Download)))
+	// The in-app preview's read of a source file: previewSources, which the
+	// download flag also grants. The gate is handler-internal (no {id} KB in
+	// the path), like download and text.
+	rc.mux.Handle("GET /api/files/{id}/preview", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Preview)))
 	rc.mux.Handle("GET /api/files/{id}/text", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Text)))
 	rc.mux.Handle("DELETE /api/files/{id}", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Delete)))
 	rc.mux.Handle("POST /api/files/{id}/retry", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Retry)))
@@ -1518,19 +1533,19 @@ func registerContentGenRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimi
 	contentGenHandler.SetPresetDeps(rc.chatStore, rc.kbConfigStore)
 	rc.mux.Handle("GET /api/kb/{id}/workspace/presets", rc.kbViewChain(contentGenHandler.GetWorkspacePresets))
 
-	rc.mux.Handle("POST /api/kb/{id}/generate/cards", generateRL.Middleware(rc.kbViewChain(contentGenHandler.GenerateCards)))
-	rc.mux.Handle("POST /api/kb/{id}/generate/quiz", generateRL.Middleware(rc.kbViewChain(contentGenHandler.GenerateQuiz)))
-	rc.mux.Handle("POST /api/kb/{id}/generate/presentation", generateRL.Middleware(rc.kbViewChain(contentGenHandler.GeneratePresentation)))
-	rc.mux.Handle("POST /api/kb/{id}/generate/podcast", generateRL.Middleware(rc.kbViewChain(contentGenHandler.GeneratePodcast)))
+	rc.mux.Handle("POST /api/kb/{id}/generate/cards", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateCards)))
+	rc.mux.Handle("POST /api/kb/{id}/generate/quiz", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateQuiz)))
+	rc.mux.Handle("POST /api/kb/{id}/generate/presentation", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GeneratePresentation)))
+	rc.mux.Handle("POST /api/kb/{id}/generate/podcast", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GeneratePodcast)))
 	rc.mux.Handle("GET /api/kb/{id}/generate/podcast/status/{jobId}", rc.kbViewChain(contentGenHandler.GetPodcastStatus))
-	rc.mux.Handle("POST /api/kb/{id}/generate/chart", generateRL.Middleware(rc.kbViewChain(contentGenHandler.GenerateChart)))
-	rc.mux.Handle("POST /api/kb/{id}/generate/analysis", generateRL.Middleware(rc.kbViewChain(contentGenHandler.GenerateAnalysis)))
-	rc.mux.Handle("POST /api/kb/{id}/generate/abstract", generateRL.Middleware(rc.kbViewChain(contentGenHandler.GenerateAbstract)))
+	rc.mux.Handle("POST /api/kb/{id}/generate/chart", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateChart)))
+	rc.mux.Handle("POST /api/kb/{id}/generate/analysis", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateAnalysis)))
+	rc.mux.Handle("POST /api/kb/{id}/generate/abstract", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateAbstract)))
 
 	// Markdown-text study artifacts (briefing doc, FAQ, study guide, timeline)
 	// share one generic handler; each is one ArtifactSpec in the registry.
 	for _, spec := range contentgen.TextArtifacts {
-		rc.mux.Handle("POST /api/kb/{id}/generate/"+spec.Type, generateRL.Middleware(rc.kbViewChain(contentGenHandler.GenerateArtifact(spec))))
+		rc.mux.Handle("POST /api/kb/{id}/generate/"+spec.Type, generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateArtifact(spec))))
 	}
 }
 
@@ -1592,15 +1607,15 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	miscHandler.SetSiteConfig(rc.chatStore)
 	rc.mux.Handle("POST /api/describe-image", rc.authMw.Authenticate(llmTimeout(http.HandlerFunc(miscHandler.DescribeImage))))
 	// Export endpoints matching the frontend contract (POST /api/kb/{id}/export/...).
-	rc.mux.Handle("POST /api/kb/{id}/export/docx", rc.kbViewChain(miscHandler.ExportDocx))
-	rc.mux.Handle("POST /api/kb/{id}/export/bibtex", rc.kbViewChain(miscHandler.ResearchBibtex))
-	rc.mux.Handle("POST /api/kb/{id}/export/academic-bibtex", rc.kbViewChain(miscHandler.AcademicBibtex))
+	rc.mux.Handle("POST /api/kb/{id}/export/docx", rc.kbUseChain(miscHandler.ExportDocx))
+	rc.mux.Handle("POST /api/kb/{id}/export/bibtex", rc.kbUseChain(miscHandler.ResearchBibtex))
+	rc.mux.Handle("POST /api/kb/{id}/export/academic-bibtex", rc.kbUseChain(miscHandler.AcademicBibtex))
 	// Legacy routes (kept for backwards compat with any direct API callers).
 	rc.mux.Handle("POST /api/research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.ResearchBibtex)))
 	rc.mux.Handle("POST /api/academic-research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.AcademicBibtex)))
 
 	// Academic research endpoints
-	rc.mux.Handle("POST /api/kb/{id}/academic-search", rc.kbViewChain(academicHandler.Search))
+	rc.mux.Handle("POST /api/kb/{id}/academic-search", rc.kbUseChain(academicHandler.Search))
 	rc.mux.Handle("POST /api/kb/{id}/academic-research", rc.kbViewChain(academicHandler.StartResearch))
 	rc.mux.Handle("POST /api/academic-research/{researchId}/papers/add", rc.authMw.Authenticate(http.HandlerFunc(academicHandler.AddPapers)))
 
@@ -1615,8 +1630,8 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	// at request time instead. A real research session ID is a UUID, so
 	// the literal "deep" cannot collide with one in practice.
 	rc.mux.Handle("GET /api/research/{researchId}/{action}", rc.authMw.Authenticate(http.HandlerFunc(dispatchResearchAction(researchHandler))))
-	rc.mux.Handle("POST /api/kb/{id}/research", researchRL.Middleware(rc.kbViewChain(researchHandler.StartResearch)))
-	rc.mux.Handle("POST /api/kb/{id}/web-research", researchRL.Middleware(rc.kbViewChain(researchHandler.StartWebResearch)))
+	rc.mux.Handle("POST /api/kb/{id}/research", researchRL.Middleware(rc.kbUseChain(researchHandler.StartResearch)))
+	rc.mux.Handle("POST /api/kb/{id}/web-research", researchRL.Middleware(rc.kbUseChain(researchHandler.StartWebResearch)))
 	rc.mux.Handle("POST /api/research/{researchId}/abort", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.Abort)))
 }
 
@@ -1890,7 +1905,7 @@ func (a *kbRouterCandidateAdapter) ListKBRouterCandidates(ctx context.Context, u
 	return out, nil
 }
 
-// sourceListInner, sourceDownloadInner and manageSourcesInner are the
+// sourceListInner, sourcePreviewInner and manageSourcesInner are the
 // authorization cores of the three source-permission chains, without the
 // outer Authenticate wrapper. Named functions for the reason kbAdvancedInner
 // is: the chain tests exercise the composition this file installs, not a
@@ -1899,8 +1914,8 @@ func (a *kbRouterCandidateAdapter) ListKBRouterCandidates(ctx context.Context, u
 //
 //   - sourceListInner: view + seeSources — the sidebar source lists
 //     (files, RSS feeds, Confluence and git sources, crawl status).
-//   - sourceDownloadInner: view + downloadSources — the spreadsheet source
-//     preview, the in-KB twin of GET /api/files/{id}/download.
+//   - sourcePreviewInner: view + previewSources — the spreadsheet source
+//     preview, the in-KB twin of GET /api/files/{id}/preview.
 //   - addSourcesInner: edit + addSources — every route that creates a
 //     source (upload, text, URL, crawl, add from the library, add-sources,
 //     and creating an RSS feed / Confluence source / git repository). A
@@ -1915,9 +1930,9 @@ func sourceListInner(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.Hand
 	}
 }
 
-func sourceDownloadInner(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.Handler {
+func sourcePreviewInner(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.Handler {
 	return func(h http.HandlerFunc) http.Handler {
-		return kbMw.RequireKBCapability(kbaccess.RoleView, kbaccess.CapDownloadSources)(h)
+		return kbMw.RequireKBCapability(kbaccess.RoleView, kbaccess.CapPreviewSources)(h)
 	}
 }
 

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import axios from 'axios';
+import { installKbPreviewInterceptor, setKbPreview } from '../preview/kbPreview';
 import { Loader2 } from 'lucide-react';
 import type { User as UserType } from '../types';
 import { API_BASE_URL } from '../api';
@@ -11,7 +12,7 @@ import { MobileProvider } from '../contexts/MobileContext';
 import { ToastProvider } from '../contexts/ToastContext';
 import { viewportHeight } from '../utils/viewport';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
-import { ToastContainer } from '../components/ui/ToastContainer';
+import { ToastStack } from '../components/ui/ToastStack';
 import { AppUpdateProvider } from '../contexts/AppUpdateContext';
 import { useVersionCheck } from '../hooks/useVersionCheck';
 import { goToSsoLogin, reloadPage, startSsoReauth } from '../routing/sessionExpiry';
@@ -91,6 +92,9 @@ export function AppRoot() {
   }, []);
   const userRef = useRef(user);
   const applyUser = useCallback((next: UserType | null) => {
+    // A preview belongs to the session that started it: logout, an expired
+    // session or another account ends it before the next session's requests.
+    if (next?.id !== userRef.current?.id) setKbPreview(null);
     userRef.current = next;
     setUser(next);
   }, []);
@@ -282,6 +286,9 @@ export function AppRoot() {
       }
     );
 
+    // Every axios request for a previewed topic carries X-KB-Preview-Role.
+    const removePreviewHeader = installKbPreviewInterceptor();
+
     // Also handle 401 from direct fetch() calls via authFetch
     // (api.ts names the token it sent).
     const onUnauthorized = (e: Event) => {
@@ -300,6 +307,7 @@ export function AppRoot() {
 
     return () => {
       axios.interceptors.response.eject(interceptor);
+      removePreviewHeader();
       window.removeEventListener('auth:unauthorized', onUnauthorized);
       window.removeEventListener(SITE_CONFIG_UPDATED_EVENT, onSiteConfigUpdated);
     };
@@ -359,11 +367,11 @@ export function AppRoot() {
             * inside this boundary would make the toast queue's survival
             * depend on it, so don't.
             *
-            * The container is outside for a reason that IS established: it
-            * has to survive the very route switch that raised the toast,
-            * which it cannot do from inside the subtree being swapped. It is
-            * `pointer-events: none` and renders an empty <div> when there is
-            * nothing to show (Toast.css), so mounting it on the login screen
+            * The stack is outside for a reason that IS established: it has to
+            * survive the very route switch that raised the toast, which it
+            * cannot do from inside the subtree being swapped. With nothing to
+            * show it is an empty box that lets every click through (the
+            * design system's toast stack), so mounting it on the login screen
             * costs nothing.
             * --------------------------------------------------------------- */}
           <ToastProvider muteErrors={areErrorToastsMuted}>
@@ -387,7 +395,7 @@ export function AppRoot() {
                 </AuthProvider>
               )}
             </Suspense>
-            <ToastContainer />
+            <ToastStack />
           </ToastProvider>
         </MobileProvider>
         </AppUpdateProvider>

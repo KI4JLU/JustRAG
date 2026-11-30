@@ -62,6 +62,31 @@ Consequences:
 - `internal/files`, `internal/openaicompat` and `internal/academic` call `EffectiveRole` directly
   for their handler-internal second check.
 
+**Role origin**
+
+- `kbaccess.ResolveRole` is `EffectiveRole` plus the rung that decided it (`superadmin`, `member`,
+  `systemAdmin`, `public`); `EffectiveRole` is its first result, so the ladder exists once.
+- The KB rows carry it as `effectiveRole` / `roleOrigin`, plus `roleGrantedBy` from
+  `kb_members.created_by` (`internal/kb`), for the "Deine Berechtigung" chip.
+
+**Preview as another role** (`kbaccess.PreviewRoleHeader`, `internal/kbaccess/preview.go`)
+
+- A request with `X-KB-Preview-Role: view|edit` from a caller whose effective role is admin or
+  owner is resolved by `resolveKB` as the previewed role: `allow` sees it as both the member and
+  the effective role and no system role, so the operable pass (`RequireOperableKB`) does not apply
+  either. `KBAccessResult.Role` is the previewed role and `PreviewRole` names it; everything
+  downstream (`CapabilitiesFor`, the citation filters, the source gates) needs no preview logic.
+- `kbaccess.PreviewedRole` only ever lowers a role; an invalid value is a 400, a caller below
+  admin a 403.
+- A preview may only read, except through `RequireKBUse` (`kbUseChain`: chat, generate, export,
+  research), so it changes neither the KB nor the caller's membership, subscription or filters.
+- Chats started in a preview store the role (`chats.preview_role`, mig 0108); their later turns
+  (`WithPreview`) and message reads (`kbaccess.ResolvePreviewCapabilities`) apply it again,
+  capped by `StoredPreviewRole` (the lower of the stored role and the caller's current one, so a
+  demoted admin keeps the cap). The agent chat refuses a preview.
+- The file-id routes (`/api/files/{id}/…`, no KB in the path) read the header themselves: reads
+  are served as `PreviewedRole`, delete and retry in a preview are a 403.
+
 **SQL mirror**
 
 - `kbaccess.VisibleKBsCTE` (`internal/kbaccess/visible_sql.go`) is the only SQL copy of the
@@ -87,12 +112,12 @@ workflow, per-KB re-embed)
 
 ## Source permissions
 
-Migration 0089. On top of the ladder, never inside it.
+Migrations 0089 and 0107. On top of the ladder, never inside it.
 
-`kbaccess.CapabilitiesFor(kb, role)` turns the resolved role and the KB's seven flags into
-`Capabilities{seeSources, addSources, downloadSources, seeCitations, manageSources}`.
+`kbaccess.CapabilitiesFor(kb, role)` turns the resolved role and the KB's nine flags into
+`Capabilities{seeSources, addSources, previewSources, downloadSources, seeCitations, manageSources}`.
 
-**Flags:** `viewer_` and `editor_` × `see_sources`, `download_sources`, `see_citations`, plus
+**Flags:** `viewer_` and `editor_` × `see_sources`, `preview_sources`, `download_sources`, `see_citations`, plus
 `editor_add_sources` (default true). There is no viewer add flag. Written via `PATCH /api/kb/{id}`
 (`kbAdminChain`).
 
@@ -103,21 +128,26 @@ Migration 0089. On top of the ladder, never inside it.
 | Chat with the sources, restrict a turn to chosen files (`selectedFileIds` / `fileIds`) | KB access; not a permission |
 | `seeSources` | The role's `see_sources` flag |
 | `seeCitations` | The role's `see_citations` flag; independent of `seeSources` |
-| `downloadSources` | The role's `download_sources` flag AND `seeSources` |
+| `previewSources` (in-app preview, no download) | (The role's `preview_sources` flag OR its `download_sources` flag) AND `seeSources` |
+| `downloadSources` | The role's `download_sources` flag AND `seeSources`; includes `previewSources` |
 | `addSources` | `edit` AND `editor_add_sources` AND `seeSources`; never `view` |
 | `manageSources` (change, sync, poll, delete, retry) | `edit` AND `seeSources`; no flag; never `view` |
 
 - `admin` and `owner` get everything (incl. superadmin, and a system admin on a public KB).
 - An editor without `editor_see_sources` can do nothing with sources.
+- `previewSources` without `downloadSources` is a UI decision, not a protection: the preview hands
+  the file to the browser (`GET /api/files/{id}/preview`), where developer tools can save it. The
+  roles & rights matrix warns the KB admin whenever a role has it. Defaults: viewer `false`, editor
+  `true`; the download flag includes it, so mig 0107 needed no backfill.
 - The `api-user` system role has no rung of its own: it governs only use of the outgoing API
   (API-key management). An explicit `kb_members` row counts as for anyone.
 
 **Where it is applied** (`CapabilitiesFor` is the only reader of the flags)
 
 - `kbaccess.RequireKBCapability` on the route chains `kbSourceListChain`,
-  `kbSourceDownloadChain`, `kbAddSourcesChain`, `kbManageSourcesChain` (the last two gated at
+  `kbSourcePreviewChain`, `kbAddSourcesChain`, `kbManageSourcesChain` (the last two gated at
   `edit`) in `routes.go`.
-- Handler-internal checks in `internal/files` (download, delete, retry by file id) and
+- Handler-internal checks in `internal/files` (download, preview, text, delete, retry by file id) and
   `internal/academic` (`papers/add`, KB in the body).
 - The agent chat's KB-writing actions: `adkbridge.Scope.Capabilities`, policy
   `RequiresCapability: addSources` on `library_add_to_kb` / `confluence_import`.
@@ -147,22 +177,25 @@ conflicts, verification and `[n]` markers are always stored in full and stripped
 `kb_invite_links` (migration 0067), `internal/kbinvites`.
 
 - A KB admin mints permanent, revocable links that grant `view`, `edit` or `admin`.
-- Redeem: `POST /api/invites/{token}/redeem`, authentication-only and rate-limited (the redeemer
-  has no KB role yet).
-- Redeeming raises the caller's `kb_members` role, never lowers it and never touches an `owner`
-  row.
+- Resolve: `GET /api/invites/{token}` (no writes) → `status` `invite` | `member` | `revoked`.
+  `kbinvites.decide` is the one place that derives it, through `kbaccess.EffectiveRole`.
+- Redeem: `POST /api/invites/{token}/redeem`. Both token routes are authentication-only and
+  rate-limited (the caller has no KB role yet). The web app redeems only after the person
+  accepts in the join modal.
+- A link never changes an existing membership, up or down; role changes go through the members
+  panel. Someone with a `kb_members` row, or with implicit access at least as strong as the
+  link's role (a system admin on a public KB), is `member`: redeeming writes nothing.
 - It deletes an `opted_out` `kb_subscriptions` row in the same transaction, so the KB shows in
   the joiner's overview.
-- Revoking stops future joins; existing members stay.
-- Tracking: `redemption_count` = distinct people who redeemed (one `kb_invite_link_redemptions`
-  row per link and person, since migration 0087; earlier counts were kept). `last_used_at` moves
-  on every redemption.
+- Revoking sets `revoked_at` (migration 0106) and stops future joins; existing members stay.
+  The row is kept so a link placed on a website keeps resolving to its KB; revoked links leave
+  the admin list. Links revoked before 0106 were deleted.
+- Tracking: `redemption_count` = distinct people who joined through the link (one
+  `kb_invite_link_redemptions` row per link and person, since migration 0087; earlier counts
+  were kept). `last_used_at` is the last join.
 - Frontend: the invite-links tab of the Mitglieder section in Thema-Einstellungen
   (`KbMembersPanel`); entry route `/join/<token>`, parked in `sessionStorage` across the SSO round
-  trip (`web/src/hooks/useJoinLink.ts`, `useJoinRedeem.ts`).
-- Caveat: a system admin who redeems a link on a public KB gets an explicit `kb_members` row that
-  shadows their implicit admin (rule 2 beats rule 3). The never-downgrade guard compares
-  `kb_members.role` only. Recoverable via the global-KB editor endpoint.
+  trip (`web/src/hooks/useJoinLink.ts`), then the join modal reads the resolve endpoint.
 
 ## Visibility and publishing
 

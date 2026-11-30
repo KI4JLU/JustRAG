@@ -153,6 +153,7 @@ export function SharedTopicsView({
       onOpenShare={handleShare}
       onToggleFavorite={onToggleFavorite}
       compact={filters.viewMode === 'list'}
+      showRole
       onOpenSettings={handleSettings}
       onRenameKB={onRenameKB}
       onDeleteKB={onDeleteKB}
@@ -198,7 +199,7 @@ export function SharedTopicsView({
             )}
           />
         )}
-        listHeader={<KbListHeader t={t} />}
+        listHeader={<KbListHeader t={t} showRole />}
         viewMode={filters.viewMode}
         // One height for every card, across rows (KI-843).
         uniformRows

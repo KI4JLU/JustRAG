@@ -1,4 +1,4 @@
-import type { FileEntry, KbCapabilities, KnowledgeBase } from '../types';
+import type { FileEntry, KbCapabilities, KbRole, KnowledgeBase } from '../types';
 
 /**
  * Whether the caller's EFFECTIVE role on `kb` is admin or better.
@@ -20,7 +20,9 @@ import type { FileEntry, KbCapabilities, KnowledgeBase } from '../types';
  * system admin curating a public KB they never joined arrives here with no
  * myRole at all while the server grants them admin.
  */
-export function hasKbAdminRole(kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility'>, systemRole?: string): boolean {
+export function hasKbAdminRole(kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility' | 'previewRole'>, systemRole?: string): boolean {
+  // A preview row is the previewed role's (view or edit), whoever looks.
+  if (kb.previewRole) return false;
   if (systemRole === 'superadmin') return true;
   if (kb.myRole) return kb.myRole === 'admin' || kb.myRole === 'owner';
   if (kb.isGlobal || kb.visibility === 'public') return systemRole === 'admin';
@@ -36,10 +38,11 @@ export function hasKbAdminRole(kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | '
  * the legacy owner column for a row that arrives without myRole.
  */
 export function canOpenKbTopicSettings(
-  kb: Pick<KnowledgeBase, 'userId' | 'myRole' | 'isGlobal' | 'visibility'>,
+  kb: Pick<KnowledgeBase, 'userId' | 'myRole' | 'isGlobal' | 'visibility' | 'previewRole'>,
   systemRole?: string,
   userId?: string,
 ): boolean {
+  if (kb.previewRole) return false;
   return (!!userId && kb.userId === userId) || hasKbAdminRole(kb, systemRole);
 }
 
@@ -61,10 +64,11 @@ export function canOpenKbTopicSettings(
  * owner check ChatView makes next to hasKbAdminRole.
  */
 function hasKbEditRole(
-  kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility' | 'userId'>,
+  kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility' | 'userId' | 'previewRole'>,
   systemRole?: string,
   userId?: string,
 ): boolean {
+  if (kb.previewRole) return kb.previewRole === 'edit';
   if (systemRole === 'superadmin') return true;
   if (userId != null && kb.userId === userId) return true;
   if (kb.myRole) return kb.myRole !== 'view';
@@ -84,7 +88,8 @@ function hasKbEditRole(
  *
  *   level 1, independent:  seeSources (the source list, and with it the
  *                          selection), seeCitations (an answer's citations)
- *   level 2, need the list: downloadSources (download + preview),
+ *   level 2, need the list: previewSources (the in-app preview),
+ *                          downloadSources (download; includes the preview),
  *                          addSources (create a source of any kind),
  *                          manageSources (change, sync, pause, delete, retry)
  *
@@ -95,13 +100,17 @@ function hasKbEditRole(
  * a control; the server enforces it.
  */
 export function kbSourceRights(
-  kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility' | 'userId' | 'capabilities'> | null | undefined,
+  kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility' | 'userId' | 'capabilities' | 'previewRole'> | null | undefined,
   systemRole?: string,
   userId?: string,
 ): KbCapabilities {
-  if (kb?.capabilities) return kb.capabilities;
+  if (kb?.capabilities) {
+    // A backend that predates previewSources: the download was the preview's gate.
+    const caps = kb.capabilities;
+    return caps.previewSources === undefined ? { ...caps, previewSources: caps.downloadSources } : caps;
+  }
   const edit = kb != null && hasKbEditRole(kb, systemRole, userId);
-  return { seeSources: true, addSources: edit, downloadSources: true, seeCitations: true, manageSources: edit };
+  return { seeSources: true, addSources: edit, previewSources: true, downloadSources: true, seeCitations: true, manageSources: edit };
 }
 
 /**
@@ -220,4 +229,43 @@ export function splitKbsByOwnership<K extends Pick<KnowledgeBase, 'myRole'>>(
     (kb.myRole === 'owner' ? ownedKbs : sharedKbs).push(kb);
   }
   return { ownedKbs, sharedKbs };
+}
+
+type KbRoleShape = Pick<KnowledgeBase, 'effectiveRole' | 'roleOrigin' | 'myRole' | 'previewRole' | 'isGlobal' | 'visibility' | 'isPublished'>;
+
+/**
+ * The role the caller holds on `kb` („Deine Berechtigung"): the previewed
+ * role in a preview, else their kb_members row, else the implicit role the
+ * server resolved (a published public topic's viewer, a system admin's admin
+ * on a public topic), else an implicit viewer.
+ *
+ * A superadmin's elevation is not a role they hold: the server resolves a
+ * superadmin to owner on every topic (roleOrigin 'superadmin'), which would
+ * label every topic „Besitzer". For them this is their kb_members row, else
+ * the viewer role of a published public topic, else null — they hold none and
+ * act on the system role alone. Their access stays elevated: rights,
+ * settings and the preview read kbEffectiveRole or the system role.
+ */
+export function kbHeldRole(kb: KbRoleShape): KbRole | null {
+  if (kb.previewRole) return kb.previewRole;
+  if (kb.roleOrigin === 'superadmin') {
+    if (kb.myRole) return kb.myRole;
+    return (kb.isGlobal || kb.visibility === 'public') && kb.isPublished ? 'view' : null;
+  }
+  return kbEffectiveRole(kb);
+}
+
+/** Whether the superadmin elevation lifts the caller above the role they hold. */
+export function kbSuperadminElevated(kb: KbRoleShape): boolean {
+  return !kb.previewRole && kb.roleOrigin === 'superadmin' && kbHeldRole(kb) !== 'owner';
+}
+
+/**
+ * The role the caller acts with on `kb`: the previewed role in a preview,
+ * else the server's resolution (effectiveRole, implicit roles and the
+ * superadmin elevation included), else the raw kb_members row, else an
+ * implicit viewer.
+ */
+export function kbEffectiveRole(kb: Pick<KnowledgeBase, 'effectiveRole' | 'myRole' | 'previewRole'>): KbRole {
+  return kb.previewRole ?? kb.effectiveRole ?? kb.myRole ?? 'view';
 }

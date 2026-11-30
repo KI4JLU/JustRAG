@@ -287,7 +287,7 @@ describe('SharedTopicsView add-topic tile', () => {
     renderView(<SharedTopicsView kbs={[]} {...noopProps} />);
 
     expect(screen.getByRole('heading', { name: translations.sharedTopicsEmptyTitle.en })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Knowledge Base öffnen/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: new RegExp(`^${translations.openKb.en}:`) })).toBeNull();
     // The toolbar button and the placeholder's own.
     const add = screen.getAllByRole('button', { name: translations.addTopic.en });
     expect(add).toHaveLength(2);
@@ -444,5 +444,23 @@ describe('SharedTopicsView subscribed global topics', () => {
     const menu = await kbMenu();
     expect(menu.getByRole('menuitem', { name: `${translations.unsubscribe.en}…` })).toBeInTheDocument();
     expect(menu.queryByRole('menuitem', { name: `${translations.removeFromMyView.en}…` })).toBeNull();
+  });
+});
+
+// ORACLE: the developer ruling of 2026-11-27 — „Geteiltes Wissen" has no
+// access filter; every shared topic shows, its role on the card's first meta
+// line (translations.ts kbCardRole + the role's name).
+describe('SharedTopicsView without an access filter', () => {
+  it('lists viewer and editor topics side by side, each with its role line, and offers no filter', () => {
+    const viewer: KnowledgeBase = { ...baseKb, id: 'kb-view', name: 'Lesethema', myRole: 'view', effectiveRole: 'view' };
+    const editor: KnowledgeBase = { ...baseKb, id: 'kb-edit', name: 'Bearbeitungsthema', myRole: 'edit', effectiveRole: 'edit' };
+    renderView(<SharedTopicsView {...noopProps} kbs={[viewer, editor]} globalKbs={[]} />);
+    const lines = screen.getAllByTestId('kb-meta-role').map((el) => el.textContent?.trim());
+    expect(lines).toEqual(expect.arrayContaining([
+      `${translations.kbCardRole.en} ${translations.kbRoleView.en}`,
+      `${translations.kbCardRole.en} ${translations.kbRoleEdit.en}`,
+    ]));
+    expect(screen.queryByLabelText('Filter by access')).toBeNull();
+    expect(screen.queryByText('I edit')).toBeNull();
   });
 });

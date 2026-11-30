@@ -22,8 +22,9 @@ import { useFileManagement } from '../hooks/useFileManagement';
 import { useUploadStorageNotice } from '../hooks/useUploadStorageNotice';
 import { UploadStorageNoticeDialog } from '../components/sources/UploadStorageNoticeDialog';
 import { useWebTools } from '../hooks/useWebTools';
+import { useKbPreviewSync } from '../preview/useKbPreviewSync';
 import { useKnowledgeBases } from '../hooks/useKnowledgeBases';
-import { useJoinRedeem } from '../hooks/useJoinRedeem';
+import { useJoinInvite } from '../hooks/useJoinInvite';
 import { useKbSearchState } from '../hooks/useKbSearchState';
 import { useSearchNavigation } from '../hooks/useSearchNavigation';
 import { useRssFeeds } from '../hooks/useRssFeeds';
@@ -52,6 +53,7 @@ const KbSettingsPanel = lazy(() => import('../components/kbSettings/KbSettingsPa
 
 import { LegalPage } from '../pages/LegalPage';
 import { PolicyAcceptanceGate } from '../components/shell/PolicyAcceptanceDialog';
+import { JoinInviteDialog } from '../components/shell/JoinInviteDialog';
 import { viewportHeight } from '../utils/viewport';
 import { chatWebSearchRequestField } from '../utils/chatWebSearch';
 import { kbSourceRights } from '../utils/kbAccess';
@@ -207,6 +209,9 @@ function AuthenticatedAppInner() {
     setCurrentKb, setIsPro: kbSettings.setIsPro, navigateTo,
   });
 
+  // „Thema ansehen als": the open topic as a lower role (preview/kbPreview).
+  useKbPreviewSync({ currentKb, setCurrentKb, newChat: chat.handleNewChat });
+
   /* URL -> open topic. When the URL names a topic that is not the open one —
    * a deep link, a reload, back/forward between topics — load it and open it
    * without navigating (the URL is already right). A topic opened by a click
@@ -285,8 +290,12 @@ function AuthenticatedAppInner() {
     navigateTo,
   });
 
-  // Redeem an invite link the user arrived with, now that they are signed in.
-  useJoinRedeem({ openKbById: kbMgmt.handleOpenKbById });
+  // The invite link the user arrived with, resolved once they are signed in;
+  // the join dialog below asks before anything is joined.
+  const joinInvite = useJoinInvite({
+    openKbById: kbMgmt.handleOpenKbById,
+    refreshKbs: () => kbMgmt.fetchKBs({ silent: true }),
+  });
 
   /* The header search's state (cards KI-787, KI-837). Held HERE rather than
      inside a provider component, exactly like `appNav` below:
@@ -523,7 +532,11 @@ function AuthenticatedAppInner() {
   const subscribedIds = new Set(kbMgmt.globalKbs.map(kb => kb.id));
   const chatHistory: ChatHistoryHost = {
     activeChatId: topic ? chat.activeChatId : null,
-    openTopicId: topic ? topic.core.currentKb.id : null,
+    // From the URL, not the loaded topic: after back/forward the record of
+    // the next topic arrives a moment later, and „only the open topic" would
+    // hide its chats meanwhile.
+    openTopicId: onTopic ? routeKbId : null,
+    openTopicPending: onTopic && routeKbId === null,
     sectionOf: (c) => topicSection({
       isPublic: c.kbVisibility === 'public',
       isOwner: c.kbRole === 'owner',
@@ -619,6 +632,14 @@ function AuthenticatedAppInner() {
             <TopicModals />
           </TopicProviders>
         )}
+        <JoinInviteDialog
+          invite={joinInvite.invite}
+          busy={joinInvite.busy}
+          onAccept={() => void joinInvite.accept()}
+          onClose={joinInvite.close}
+          onAddFavorite={() => void joinInvite.addFavorite()}
+          onOpenKb={() => void joinInvite.openKb()}
+        />
       </KbSearchProvider>
     </AppNavProvider>
   );
