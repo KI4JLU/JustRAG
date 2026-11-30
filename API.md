@@ -942,6 +942,15 @@ budget (the KB's answer model); nothing about the KB is stored with the file.
 | `422` | `file_unreadable`: the format is supported but parsing failed (corrupt file, image without OCR); `no_text`: no extractable text; `parse_timeout`: took too long to read; or `{"error": "too_large_for_context", "code": "too_large_for_context", "tokens", "limit"}`: it alone exceeds the attachment budget |
 | `503` | Chat attachments are not wired on this server |
 
+**Attach a file the user already has.** The same route with a JSON body `{"userFileId"}` instead
+of the multipart upload attaches one of the caller's own files (a library file, or an earlier
+attachment) by id — the web UI sends it when a file is dragged from Dateien into the composer.
+No file record and no KB copy are created and nothing is indexed (a first read may fill the
+file's parsed-text cache), so it needs no `addSources`; it is available
+wherever chat attachments are. It runs the upload's text and budget checks and answers `200` with
+the same body as the upload; `id` goes into `attachmentIds`. `400` for a malformed body, `404` when
+the id is malformed or not the caller's file; `415` / `422` / `503` as above.
+
 The budget is `chat_attachments_context_share` (default 0.5) of the KB answer model's context
 window: `ai_models.context_window` (set per model in the admin provider panel), else the window the
 provider reports (vLLM `max_model_len` in `GET /models`, a LiteLLM proxy's `GET /model/info`
