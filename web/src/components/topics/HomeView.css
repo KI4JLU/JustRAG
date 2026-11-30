@@ -1,0 +1,65 @@
+.home-view__badge-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.home-view__mini-icon {
+  position: static;
+  padding: 4px;
+  color: var(--text-secondary);
+  background: transparent;
+  border-radius: var(--ui-radius-control);
+  cursor: pointer;
+  transition: color 0.2s, background-color 0.2s;
+}
+
+.home-view__mini-icon:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+}
+
+.home-view__mini-icon:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.home-view__mini-icon:disabled:hover {
+  background-color: transparent;
+}
+
+.home-view__kb-name {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 1.1rem;
+  color: var(--text-primary);
+}
+
+/* The whole card is the hover target; the title does not underline. */
+.text-button.home-view__kb-name-btn:hover {
+  text-decoration: none;
+}
+
+.home-view__kb-name-btn {
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+}
+
+.home-view__kb-header-text {
+  margin-top: 0.25rem;
+  margin-block-start: 0.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.kb-catalog__more {
+  display: flex;
+  justify-content: center;
+  margin-top: 1.25rem;
+  margin-block-start: 1.25rem;
+}

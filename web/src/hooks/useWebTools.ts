@@ -1,15 +1,15 @@
 import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
-import type { PreviewBack } from '../components/PreviewHeader';
+import type { PreviewBack } from '../components/preview/PreviewHeader';
 import axios from 'axios';
 import type { FileEntry, KnowledgeBase } from '../types';
 import { API_BASE_URL, authFetch } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { parseSseStream } from '../utils/sseParser';
-import { getApiErrorMessage } from '../utils/apiError';
 import { previewKindOf } from '../utils/previewKind';
-import { userErrorMessage } from '../utils/userErrors';
-import type { MediaKind } from '../components/MediaPreviewModal';
+import { httpErrorFrom, userErrorMessage } from '../utils/userErrors';
+import type { MediaKind } from '../components/preview/MediaPreviewModal';
+import type { PdfFocus } from '../utils/passageMarks';
 
 interface UseWebToolsParams {
   currentKb: KnowledgeBase | null;
@@ -33,9 +33,11 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   const [crawlResults, setCrawlResults] = useState<{ title: string; content: string; url: string; isEdited?: boolean }[]>([]);
   const [searchResults, setSearchResults] = useState<{ title: string; snippet: string; url: string; content?: string; isEdited?: boolean }[]>([]);
   const [selectedPages, setSelectedPages] = useState<Set<string>>(new Set());
-  const [previewPage, setPreviewPage] = useState<{ title: string; content: string; url: string; format?: 'markdown' | 'text'; back?: PreviewBack; extractedFrom?: string; origin?: string } | null>(null);
+  // `fileId`: the file shown, so the download can be tied to its topic.
+  // `ownFile`: the caller's own library file (a chat attachment), which they may always download.
+  const [previewPage, setPreviewPage] = useState<{ title: string; content: string; url: string; format?: 'markdown' | 'text'; back?: PreviewBack; extractedFrom?: string; origin?: string; fileId?: string; ownFile?: boolean } | null>(null);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
-  const [pdfPreview, setPdfPreview] = useState<{ fileId: string; fileName: string; page: number; back?: PreviewBack; downloadPath?: string } | null>(null);
+  const [pdfPreview, setPdfPreview] = useState<{ fileId: string; fileName: string; page: number; back?: PreviewBack; downloadPath?: string; focus?: PdfFocus } | null>(null);
   const [showPdfPreview, setShowPdfPreview] = useState(false);
   const [tabularFile, setTabularFile] = useState<{ fileId: string; fileName: string; back?: PreviewBack } | null>(null);
   const [mediaPreview, setMediaPreview] = useState<{ fileId: string; fileName: string; kind: MediaKind; back?: PreviewBack; userFileId?: string } | null>(null);
@@ -44,7 +46,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   useEffect(() => { filesRef.current = files; }, [files]);
   const [showTabularModal, setShowTabularModal] = useState(false);
   const [toolLoading, setToolLoading] = useState(false);
-  const [showWebWorkspace, setShowWebWorkspace] = useState(false);
+  const [showWebResults, setShowWebResults] = useState(false);
   const [sourcesAddedCount, setSourcesAddedCount] = useState(0);
 
   const [webResearchRunning, setWebResearchRunning] = useState(false);
@@ -83,10 +85,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
         signal: abortController.signal,
       });
 
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({ error: 'Request failed' }));
-        throw new Error(err.error || `HTTP ${response.status}`);
-      }
+      if (!response.ok) throw await httpErrorFrom(response);
 
       const reader = response.body?.getReader();
       if (!reader) throw new Error('No response body');
@@ -120,7 +119,8 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
               fetchFiles(currentKb.id);
               break;
             case 'error':
-              setWebResearchStatus((event.message as string) || 'Error');
+              // The frame's message is the backend's own text: never shown.
+              setWebResearchStatus(t('webResearchFailed'));
               break;
           }
         },
@@ -132,9 +132,9 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
         setWebResearchStatus(t('researchCancelled'));
       } else {
         console.error('Web research failed:', err);
-        const msg = err instanceof Error ? err.message : 'Error';
+        const msg = userErrorMessage(err, t, { fallbackKey: 'webResearchFailed' });
         setWebResearchStatus(msg);
-        toast.error(msg || t('taskFailed'));
+        toast.error(msg);
       }
     } finally {
       setWebResearchRunning(false);
@@ -173,7 +173,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
         const results = res.data.results || [];
         setSearchResults(results);
         setSelectedPages(new Set(results.map((r: { url: string }) => r.url)));
-        setShowWebWorkspace(true);
+        setShowWebResults(true);
       } else if (tab === 'crawl') {
         // Async crawl: enqueue a job, then poll the status endpoint until
         // it reaches a terminal state. The crawl runs in a worker (not
@@ -221,11 +221,11 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
 
         setCrawlResults(pages);
         setSelectedPages(new Set(pages.map(p => p.url)));
-        setShowWebWorkspace(true);
+        setShowWebResults(true);
       }
     } catch (err: unknown) {
       console.error(`${tab} failed:`, err);
-      toast.error(getApiErrorMessage(err, t('taskFailed')));
+      toast.error(userErrorMessage(err, t, { fallbackKey: 'taskFailed' }));
     } finally {
       setToolLoading(false);
     }
@@ -273,13 +273,13 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
       }
       setSelectedPages(new Set());
       setToolInput('');
-      setShowWebWorkspace(false);
+      setShowWebResults(false);
       fetchFiles(currentKb.id);
       if (!hadPartialFailure) toast.success(t('sourcesAddedProcessing'));
       setSourcesAddedCount(c => c + 1);
     } catch (err: unknown) {
       console.error('Add sources failed:', err);
-      toast.error(getApiErrorMessage(err, t('addSourcesFailed')));
+      toast.error(userErrorMessage(err, t, { fallbackKey: 'addSourcesFailed' }));
     } finally {
       setToolLoading(false);
     }
@@ -316,8 +316,9 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     }
   }, [toolTab, searchResults, crawlResults, currentKb, t, toast]);
 
-  const handlePdfSourceOpen = useCallback((fileId: string, fileName: string, page: number, back?: PreviewBack) => {
-    setPdfPreview({ fileId, fileName, page, back });
+  // `focus`: only the cited pages, the passage marked (the source panel's full view).
+  const handlePdfSourceOpen = useCallback((fileId: string, fileName: string, page: number, back?: PreviewBack, focus?: PdfFocus) => {
+    setPdfPreview({ fileId, fileName, page, back, focus });
     setShowPdfPreview(true);
   }, []);
 
@@ -329,10 +330,10 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   // `downloadPath` reads a file that is not a KB file (a chat attachment from the owner's library).
   const fetchFileContent = useCallback(async (fileId: string, fileName: string, format: 'markdown' | 'text' = 'markdown', back?: PreviewBack, downloadPath?: string, origin?: string) => {
     try {
-      const res = await axios.get(`${API_BASE_URL}${downloadPath ?? `/api/files/${fileId}/download`}`, {
+      const res = await axios.get(`${API_BASE_URL}${downloadPath ?? `/api/files/${fileId}/preview`}`, {
         responseType: 'text'
       });
-      setPreviewPage({ title: fileName, content: res.data, url: '', format, back, origin });
+      setPreviewPage({ title: fileName, content: res.data, url: '', format, back, origin, fileId, ownFile: downloadPath != null });
       setShowPreviewModal(true);
     } catch (err: unknown) {
       console.error('Failed to fetch file content:', err);
@@ -347,7 +348,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
       const res = await axios.get<{ text: string; markdown: boolean }>(`${API_BASE_URL}/api/files/${fileId}/text`);
       setPreviewPage({
         title: fileName, content: res.data.text, url: '',
-        format: res.data.markdown ? 'markdown' : 'text', back, extractedFrom: fileId,
+        format: res.data.markdown ? 'markdown' : 'text', back, extractedFrom: fileId, fileId,
       });
       setShowPreviewModal(true);
     } catch (err: unknown) {
@@ -431,7 +432,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     pdfPreview, showPdfPreview, setShowPdfPreview,
     tabularFile, showTabularModal, setShowTabularModal,
     mediaPreview, closeMediaPreview,
-    toolLoading, showWebWorkspace, setShowWebWorkspace,
+    toolLoading, showWebResults, setShowWebResults,
     webResearchRunning, webResearchStatus, webResearchProgress,
     handleWebResearch, handleCancelWebResearch, handleToolSubmit,
     handleAddSources, handleUpdateWebResult, handleStartEditWebResult,
@@ -443,7 +444,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     pdfPreview, showPdfPreview,
     tabularFile, showTabularModal,
     mediaPreview, closeMediaPreview,
-    toolLoading, showWebWorkspace,
+    toolLoading, showWebResults,
     webResearchRunning, webResearchStatus, webResearchProgress,
     handleWebResearch, handleCancelWebResearch, handleToolSubmit,
     handleAddSources, handleUpdateWebResult, handleStartEditWebResult,

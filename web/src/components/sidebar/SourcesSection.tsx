@@ -10,7 +10,7 @@ import { sourceIconFor, sourceTypeLabel } from './sourceIconFor';
 import { SourceHoverPreview, SyncedSourceHoverPreview } from './SourceHoverPreview';
 import { useSourcePreviews } from '../../hooks/sourcePreviews';
 import { cardFiles, confluenceKey, feedExcluded, feedKey, fileKey, gitKey, syncedExcluded, type SourceKey } from './sourceSelection';
-import { SOURCE_TYPE_CHIP, sourceDetailsTitle, type SourceDetailsTarget } from '../sources/sourceDetails';
+import { SOURCE_SYNC_ERROR_KEY, SOURCE_TYPE_CHIP, sourceDetailsTitle, type SourceDetailsTarget } from '../sources/sourceDetails';
 import { INGEST_STAGE_LABEL_KEYS } from '../../utils/ingestStages';
 import type { PendingUpload } from '../../hooks/useFileManagement';
 import { fillTemplate } from '../../utils/sourceDisplay';
@@ -37,12 +37,15 @@ interface SourcesSectionProps {
      *  each of them with a 403. Required, so a new call site cannot forget it
      *  and show a viewer dead controls. */
     canManage: boolean;
-    /** Whether the caller may download the KB's sources
-     *  (capabilities.downloadSources). false drops the Download action, the
-     *  hover preview (it is built from the downloaded file) and the preview on
-     *  click — the card is then display-only (DS SidebarCard without onOpen:
-     *  the title is plain text); in selection mode a click still ticks it. Required for
-     *  the same reason as canManage. */
+    /** Whether the caller may open the KB's sources in the in-app preview
+     *  (capabilities.previewSources). false drops the hover preview (it is
+     *  built from the file) and the preview on click — the card is then
+     *  display-only (DS SidebarCard without onOpen: the title is plain text);
+     *  in selection mode a click still ticks it. Required for the same reason
+     *  as canManage. */
+    canPreview: boolean;
+    /** Whether the caller may download the originals
+     *  (capabilities.downloadSources). false drops the Download action. */
     canDownload: boolean;
     rssFeeds: RssFeed[];
     /** Feeds whose "poll now" is still running: their row shows the spinner. */
@@ -82,7 +85,7 @@ const ERROR_STAGE_KEYS: Record<string, string> = {
 // "Tabellen" file-detail button only makes sense for these.
 const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
     files, uploads, onPreviewSource, selection, selectionTone, onStartSelection, onStartRemoval, onToggleSelected,
-    onDownloadFile, canManage, canDownload,
+    onDownloadFile, canManage, canPreview, canDownload,
     rssFeeds, pollingFeedIds, onUpdateRssFeed, onPollFeedNow, onViewSource,
     confluenceSources, onUpdateConfluenceSource, onSyncConfluenceNow,
     gitRepoSources, onUpdateGitRepoSource, onSyncGitRepoNow,
@@ -93,8 +96,8 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
 
     const nonRssFiles = cardFiles(files);
     // Hover previews are prepared ahead of the hover (see sourcePreviews.ts) —
-    // only for a caller who may download, since the preview IS the download.
-    useSourcePreviews(canDownload ? nonRssFiles : NO_FILES);
+    // only for a caller who may open the preview, since it reads the file.
+    useSourcePreviews(canPreview ? nonRssFiles : NO_FILES);
 
     // Untrusted, document-derived text: it goes into title/aria-label as a
     // plain string and is never rendered as markup. The per-KB count of
@@ -141,8 +144,9 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
         const n = entries.filter(f => f.status === 'pending' || f.status === 'processing').length;
         return n > 0 ? fillTemplate(t('sourceEntriesProcessing'), { count: n }) : undefined;
     };
-    const errorOf = (source: { status: string; errorMessage?: string | null }) => (source.status === 'error'
-        ? (source.errorMessage || t('feedError'))
+    // A source's errorMessage is the remote system's text: never shown.
+    const errorOf = (kind: SourceDetailsTarget['kind'], source: { status: string }) => (source.status === 'error'
+        ? t(SOURCE_SYNC_ERROR_KEY[kind])
         : undefined);
 
     /* The management actions of a synced source, in its ⋯ menu: sync now,
@@ -200,7 +204,7 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             error={file.status === 'error' ? errorLabel(file) : undefined}
                             // Queued or ingesting: a spinner on the tile, the stage as its tooltip.
                             busy={file.status === 'pending' || file.status === 'processing' ? busyLabel(file) : undefined}
-                            onOpen={canDownload ? () => onPreviewSource(file) : undefined}
+                            onOpen={canPreview ? () => onPreviewSource(file) : undefined}
                             meta={<>
                                 {file.injectionFlag && (
                                     <div
@@ -251,7 +255,7 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                     );
                     // A row in progress or failed shows its status tooltip instead of the preview.
                     const ready = file.status !== 'error' && file.status !== 'pending' && file.status !== 'processing';
-                    return canDownload && ready
+                    return canPreview && ready
                         ? <SourceHoverPreview key={file.id} file={file}>{card}</SourceHoverPreview>
                         : card;
                 })}
@@ -264,8 +268,8 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             iconText={SOURCE_TYPE_CHIP.rss}
                             title={sourceDetailsTitle(target)}
                             onOpen={() => onViewSource(target)}
-                            error={errorOf(feed)}
-                            busy={errorOf(feed) ? undefined : syncedBusy(pollingFeedIds?.has(feed.id) ?? false, files.filter(f => f.rssFeedId === feed.id))}
+                            error={errorOf('rss', feed)}
+                            busy={errorOf('rss', feed) ? undefined : syncedBusy(pollingFeedIds?.has(feed.id) ?? false, files.filter(f => f.rssFeedId === feed.id))}
                             actionsLabel={t('sourceActions')}
                             actions={[
                                 { label: t('sourceDetails'), icon: <Info size={16} aria-hidden="true" />, onSelect: () => onViewSource(target) },
@@ -302,8 +306,8 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             iconText={SOURCE_TYPE_CHIP.confluence}
                             title={sourceDetailsTitle(target)}
                             onOpen={() => onViewSource(target)}
-                            error={errorOf(source)}
-                            busy={errorOf(source) ? undefined : syncedBusy(source.status === 'syncing', files.filter(f => f.confluenceSourceId === source.id))}
+                            error={errorOf('confluence', source)}
+                            busy={errorOf('confluence', source) ? undefined : syncedBusy(source.status === 'syncing', files.filter(f => f.confluenceSourceId === source.id))}
                             actionsLabel={t('sourceActions')}
                             actions={[
                                 { label: t('sourceDetails'), icon: <Info size={16} aria-hidden="true" />, onSelect: () => onViewSource(target) },
@@ -335,8 +339,8 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             iconText={SOURCE_TYPE_CHIP.git}
                             title={sourceDetailsTitle(target)}
                             onOpen={() => onViewSource(target)}
-                            error={errorOf(source)}
-                            busy={errorOf(source) ? undefined : syncedBusy(source.status === 'syncing', files.filter(f => f.gitRepoSourceId === source.id))}
+                            error={errorOf('git', source)}
+                            busy={errorOf('git', source) ? undefined : syncedBusy(source.status === 'syncing', files.filter(f => f.gitRepoSourceId === source.id))}
                             actionsLabel={t('sourceActions')}
                             actions={[
                                 { label: t('sourceDetails'), icon: <Info size={16} aria-hidden="true" />, onSelect: () => onViewSource(target) },
