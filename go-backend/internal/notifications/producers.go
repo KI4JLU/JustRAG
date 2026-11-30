@@ -283,13 +283,15 @@ func (p *Producers) KBShared(ctx context.Context, kbID, userID, actorID, role st
 }
 
 // KBRemoved reports that actorID removed userID's membership of a topic
-// (previousRole: the membership's role, "" if unknown). When the user can
+// (previousRole: the membership's role, "" if unknown; title: the topic's
+// name read before the removal — a later name the user never saw is not
+// theirs to learn). When the user can
 // no longer open the topic: kb_removed, after their unread entries about it
 // are dropped (they would lead nowhere); the entry carries no kb_id, so it
 // links nowhere and outlives the topic's deletion. When they still can (a
 // public topic leaves them the view role): kb_role_changed, if the role
 // differs. Removing yourself reports nothing.
-func (p *Producers) KBRemoved(ctx context.Context, kbID, userID, actorID, previousRole string) {
+func (p *Producers) KBRemoved(ctx context.Context, kbID, userID, actorID, previousRole, title string) {
 	if p == nil || p.svc == nil || userID == actorID {
 		return
 	}
@@ -312,8 +314,7 @@ func (p *Producers) KBRemoved(ctx context.Context, kbID, userID, actorID, previo
 		}
 		return
 	}
-	title, ok := p.kbTitle(ctx, kbID)
-	if !ok {
+	if title == "" {
 		return
 	}
 	p.svc.DropUnreadForKB(ctx, userID, kbID)
@@ -339,6 +340,15 @@ func (p *Producers) KBRoleChanged(ctx context.Context, kbID, userID, actorID, fr
 		data["previousRole"] = from
 	}
 	p.svc.Notify(ctx, Event{Type: TypeKBRoleChanged, KBID: kbID, ActorID: actorID, Data: data}, userID)
+}
+
+// KBTitle is the topic's name now, "" when it is gone or the read failed.
+func (p *Producers) KBTitle(ctx context.Context, kbID string) string {
+	if p == nil || p.pool == nil {
+		return ""
+	}
+	title, _ := p.kbTitle(ctx, kbID)
+	return title
 }
 
 // kbTitle loads a topic's name; false when it is gone or the read failed
