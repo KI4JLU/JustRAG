@@ -135,16 +135,18 @@ only record.
 200:
 ```
 {
-  emailAvailable: boolean,    // false when the server has no SMTP configured or the user has no
-                              // e-mail address; the client then hides the "E-Mail" option and
-                              // shows a stored "email" as "in_app"
-  email?: string,             // the user's address, only when emailAvailable
+  emailAvailable: boolean,    // false when the server has no SMTP configured; the client then hides
+                              // the "E-Mail" option and shows a stored "email" as "in_app"
+  email?: string,             // the notification address (only when emailAvailable; absent while
+                              // the user has none): the address the last confirmation link went
+                              // to, else the account's address
   emailVerified: boolean,     // that address was confirmed (double opt-in); mail goes out only then
   preferences: { type: NotificationType, delivery: Delivery }[]   // every type, defaults filled in
 }
 ```
-Default delivery is `in_app` for every type. When any type is set to `email` and
-`emailVerified` is false, the settings show the address with a "Bestätigungslink senden" action.
+Default delivery is `in_app` for every type. When e-mail is available the settings show the
+notification address as an input with a "Bestätigungslink senden" action and its state
+(bestätigt / nicht bestätigt).
 
 ### PUT /api/notifications/preferences
 
@@ -155,17 +157,19 @@ value. 200: the same body as GET. 400 on an unknown type or delivery.
 
 ### POST /api/notifications/email-verification
 
-Mails a confirmation link to the caller's address: `<app>/notifications#verifyEmail=<token>`,
-valid 24 hours. 204. `409 email_unavailable` (no SMTP or no address), `429
-verification_too_soon` (within a minute of the last one), `502 email_send_failed`.
-A new link replaces the previous one and resets the confirmation.
+Body (optional): `{ email: string }`. Mails a confirmation link to that address, which becomes the
+caller's notification address (unconfirmed until the link is opened); without a body, to the
+current notification address. Link: `<app>/notifications#verifyEmail=<token>`, valid 24 hours.
+204. `400 email_invalid` (not one bare address), `409 email_unavailable` (no SMTP, or no
+address at all), `429 verification_too_soon` (within a minute of the last link, to any address),
+`502 email_send_failed`. A new link replaces the previous one, its address and its confirmation.
 
 ### POST /api/notifications/email-verification/confirm
 
 Body `{ token }`. The web app calls it when `/notifications` opens with `#verifyEmail=`, then
 removes the parameter from the URL. 200: the preferences body. `400 verification_invalid` for an
-unknown, used or expired token, or one sent to an address the account no longer has.
-Changing the account's e-mail address voids the confirmation.
+unknown, used, replaced or expired token. Once a link went out, the notification address no
+longer follows the account's address.
 
 ## E-mail
 

@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strings"
 
@@ -31,27 +33,65 @@ func hashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// SendVerification handles POST /api/notifications/email-verification: it
-// mails a confirmation link to the caller's current address. 409
-// email_unavailable without SMTP or an address, 429
-// verification_too_soon within a minute of the last mail.
+// maxEmailLen is the longest address accepted (RFC 5321 path limit).
+const maxEmailLen = 254
+
+// parseEmail accepts one bare address ("a@b.c", no display name, no
+// spaces) and returns it trimmed.
+func parseEmail(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > maxEmailLen || strings.ContainsAny(s, " \t\r\n<>\"") {
+		return "", false
+	}
+	a, err := mail.ParseAddress(s)
+	if err != nil || a.Address != s || !strings.Contains(s[strings.LastIndexByte(s, '@')+1:], ".") {
+		return "", false
+	}
+	return s, true
+}
+
+// SendVerification handles POST /api/notifications/email-verification with
+// an optional body {"email": "…"}: it mails a confirmation link to that
+// address, which becomes the caller's notification address (unconfirmed
+// until the link is opened). Without a body it uses the current one (the
+// last address a link went to, else the account's). 400 email_invalid, 409
+// email_unavailable without SMTP or any address, 429 verification_too_soon
+// within a minute of the last mail (to any address).
 func (h *Handler) SendVerification(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	userID, ok := callerID(w, r)
 	if !ok {
 		return
 	}
-	if h.email.Mailer == nil || h.email.PublicURL == "" {
+	if !h.email.available() {
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "email_unavailable", "notification e-mail is not configured")
 		return
 	}
-	st, err := h.store.EmailState(ctx, userID)
-	if err != nil {
-		httputil.WriteInternalErrorCtx(ctx, w, err)
+	var body struct {
+		Email *string `json:"email"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
-	if st.Email == "" {
-		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "email_unavailable", "your account has no e-mail address")
+	var to string
+	if body.Email != nil {
+		addr, ok := parseEmail(*body.Email)
+		if !ok {
+			httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadRequest, "email_invalid", "not a valid e-mail address")
+			return
+		}
+		to = addr
+	} else {
+		st, err := h.store.EmailState(ctx, userID)
+		if err != nil {
+			httputil.WriteInternalErrorCtx(ctx, w, err)
+			return
+		}
+		to = st.Email
+	}
+	if to == "" {
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "email_unavailable", "no e-mail address given")
 		return
 	}
 	raw := make([]byte, tokenBytes)
@@ -60,7 +100,7 @@ func (h *Handler) SendVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
-	if err := h.store.StartVerification(ctx, userID, st.Email, hashToken(token)); err != nil {
+	if err := h.store.StartVerification(ctx, userID, to, hashToken(token)); err != nil {
 		if errors.Is(err, ErrTooSoon) {
 			httputil.WriteCodedErrorCtx(ctx, w, http.StatusTooManyRequests, "verification_too_soon",
 				"a confirmation e-mail was sent less than a minute ago")
@@ -80,7 +120,7 @@ func (h *Handler) SendVerification(w http.ResponseWriter, r *http.Request) {
 	b.WriteString(link)
 	b.WriteString("\n\nDer Link ist 24 Stunden gültig. Öffne ihn im Browser, in dem du angemeldet bist.\n")
 	b.WriteString("Wenn du das nicht angefordert hast, ignoriere diese E-Mail; es werden dann keine Benachrichtigungen an diese Adresse gesendet.\n")
-	if err := h.email.Mailer.Send(ctx, st.Email, subject, b.String()); err != nil {
+	if err := h.email.Mailer.Send(ctx, to, subject, b.String()); err != nil {
 		logctx.From(ctx).Warn("notifications.verification_mail_failed", "error", err)
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadGateway, "email_send_failed", "the confirmation e-mail could not be sent")
 		return
@@ -90,8 +130,7 @@ func (h *Handler) SendVerification(w http.ResponseWriter, r *http.Request) {
 
 // ConfirmVerification handles POST /api/notifications/email-verification/confirm
 // with body {"token": "…"}. 200 with the preferences body on success; 400
-// verification_invalid for an unknown, used or expired token, or one sent to
-// an address the account no longer has.
+// verification_invalid for an unknown, used, replaced or expired token.
 func (h *Handler) ConfirmVerification(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	userID, ok := callerID(w, r)
