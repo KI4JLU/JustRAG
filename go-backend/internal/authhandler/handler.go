@@ -38,6 +38,32 @@ type Store interface {
 	// ApplyPendingInvites promotes bulk/single invites parked for this username
 	// into real KB shares. Implemented by PGStore; see store_pg.go.
 	ApplyPendingInvites(ctx context.Context, userID, username string) error
+
+	// SyncProfile copies the provider's non-empty name and e-mail into the
+	// row; (nil, nil) when nothing changed.
+	SyncProfile(ctx context.Context, userID string, p ProviderProfile) (*users.UserRow, error)
+}
+
+// ProviderProfile is what a login provider (LDAP, OIDC) says about the
+// person; empty = the provider did not send it.
+type ProviderProfile struct {
+	FirstName, LastName, Email string
+}
+
+// syncProfile refreshes user from the provider on a login of an existing
+// account, so a changed name or address reaches the app. Best-effort: a
+// failure is logged and the login goes on with the stored row.
+func syncProfile(ctx context.Context, store Store, user *users.UserRow, p ProviderProfile) *users.UserRow {
+	p.FirstName, p.LastName, p.Email = strings.TrimSpace(p.FirstName), strings.TrimSpace(p.LastName), strings.TrimSpace(p.Email)
+	updated, err := store.SyncProfile(ctx, user.ID, p)
+	if err != nil {
+		logctx.From(ctx).Warn("auth.profile_sync_failed", "user_id", user.ID, "error", err)
+		return user
+	}
+	if updated == nil {
+		return user
+	}
+	return updated
 }
 
 // ---------------------------------------------------------------------------
@@ -94,7 +120,25 @@ type userPayload struct {
 	ID         string `json:"id"`
 	Username   string `json:"username"`
 	Role       string `json:"role"`
-	AuthMethod string `json:"authMethod"`
+	AuthMethod string `json:"authMethod,omitempty"`
+	FirstName  string `json:"firstName,omitempty"`
+	LastName   string `json:"lastName,omitempty"`
+	Email      string `json:"email,omitempty"`
+}
+
+// payloadOf is the user as the login response and the OIDC hand-off carry
+// it: the profile fields too, so the app shows them without another call.
+func payloadOf(u *users.UserRow) userPayload {
+	deref := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	return userPayload{
+		ID: u.ID, Username: u.Username, Role: u.Role, AuthMethod: u.AuthMethod,
+		FirstName: deref(u.FirstName), LastName: deref(u.LastName), Email: deref(u.Email),
+	}
 }
 
 // Login handles POST /api/auth/login.
@@ -235,6 +279,10 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			user = newUser
+		} else {
+			user = syncProfile(ctx, h.store, user, ProviderProfile{
+				FirstName: result.FirstName, LastName: result.LastName, Email: result.Email,
+			})
 		}
 
 		h.respondWithToken(r.Context(), w, user)
@@ -337,12 +385,7 @@ func (h *Handler) respondWithToken(ctx context.Context, w http.ResponseWriter, u
 	)
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, loginResponse{
 		Token: tokenStr,
-		User: userPayload{
-			ID:         user.ID,
-			Username:   user.Username,
-			Role:       user.Role,
-			AuthMethod: user.AuthMethod,
-		},
+		User:  payloadOf(user),
 	})
 }
 
