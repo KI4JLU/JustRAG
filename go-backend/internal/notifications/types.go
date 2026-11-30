@@ -108,8 +108,15 @@ const (
 	DeliveryOff   Delivery = "off"
 )
 
-// DefaultDelivery applies to every type the user never set.
-const DefaultDelivery = DeliveryInApp
+// DefaultDelivery is the delivery of a type the user never set: e-mail for
+// a new version (mail still waits for a confirmed address), in-app for
+// everything else.
+func (t Type) DefaultDelivery() Delivery {
+	if t == TypeRelease {
+		return DeliveryEmail
+	}
+	return DeliveryInApp
+}
 
 // Valid reports whether d is a known delivery.
 func (d Delivery) Valid() bool {

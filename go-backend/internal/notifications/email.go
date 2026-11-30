@@ -185,8 +185,8 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 		b.WriteString(publicURL)
 		b.WriteString("/notifications\n\n")
 	}
-	b.WriteString("Du erhältst diese E-Mail, weil du für diese Art von Benachrichtigung E-Mail gewählt hast. ")
-	b.WriteString("Ändern kannst du das in den Einstellungen unter „Benachrichtigungen“.\n")
+	b.WriteString("Du erhältst diese E-Mail wegen deiner Benachrichtigungseinstellungen. ")
+	b.WriteString("Ändern kannst du sie in den Einstellungen unter „Benachrichtigungen“.\n")
 	return subject, b.String()
 }
 

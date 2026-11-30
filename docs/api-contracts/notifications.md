@@ -132,7 +132,8 @@ only record.
   preferences: { type: NotificationType, delivery: Delivery }[]   // every type, defaults filled in
 }
 ```
-Default delivery is `in_app` for every type. When e-mail is available the settings show the
+Default delivery is `email` for `release` and `in_app` for every other type (mail still goes out
+only to a confirmed address). When e-mail is available the settings show the
 notification address as an input with a "Bestätigungslink senden" action and its state
 (bestätigt / nicht bestätigt).
 
