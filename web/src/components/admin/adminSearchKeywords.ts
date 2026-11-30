@@ -20,8 +20,8 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'oidcIssuerUrl', 'oidcClientId', 'oidcClientSecret', 'oidcRedirectUri', 'oidcScopes', 'oidcSuccessRedirect', 'oidcPostLogoutRedirect',
     ],
     search: [
-        'webSearchSection', 'academicSearchSection', 'googleSearchApiKey', 'googleSearchCx',
-        'academicSearchBaseUrl', 'academicSearchName', 'webSearchEnabled', 'academicSearchEnabled',
+        'webSearchSection', 'googleSearchApiKey', 'googleSearchCx',
+        'webSearchEnabled',
     ],
     agent: [...AGENT_SEARCH_KEYS],
     site: [

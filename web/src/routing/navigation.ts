@@ -5,7 +5,7 @@ import { fromShortId, toShortId } from './shortId';
 
 /** Views with no parameter of their own. */
 export type PageView =
-  | 'my-topics' | 'shared-topics' | 'discover'
+  | 'my-topics' | 'shared-topics' | 'discover' | 'files'
   | 'terms' | 'privacy' | 'accessibility';
 
 /** Views of one topic; the topic id is part of the URL. */
@@ -63,6 +63,7 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/': return { view: 'my-topics' };
     case '/shared': return { view: 'shared-topics' };
     case '/discover': return { view: 'discover' };
+    case '/files': return { view: 'files' };
     case '/terms': return { view: 'terms' };
     case '/privacy': return { view: 'privacy' };
     case '/accessibility': return { view: 'accessibility' };
@@ -112,6 +113,7 @@ export function useAppNavigate(): AppNavigate {
       case 'my-topics': void navigate({ to: '/', replace }); return;
       case 'shared-topics': void navigate({ to: '/shared', replace }); return;
       case 'discover': void navigate({ to: '/discover', replace }); return;
+      case 'files': void navigate({ to: '/files', replace }); return;
       case 'terms': void navigate({ to: '/terms', replace }); return;
       case 'privacy': void navigate({ to: '/privacy', replace }); return;
       case 'accessibility': void navigate({ to: '/accessibility', replace }); return;

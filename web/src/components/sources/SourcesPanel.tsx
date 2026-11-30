@@ -22,6 +22,14 @@ import { GitRepoModal } from '../sidebar/GitRepoModal';
 import { useKbSourceRights } from '../../hooks/useKbSourceRights';
 import { deleteTargets, filterKeepsFiles, filterKeys, filterUpdate, liveSelection, selectableKeys, type SourceKey } from '../sidebar/sourceSelection';
 import './SourcesPanel.css';
+import { useToast } from '../../contexts/ToastContext';
+import { addLibraryFilesToKb, notifyLibraryChanged } from '../../hooks/useLibraryFiles';
+import { FILE_AND_LIBRARY_DRAG_TYPES, LIBRARY_DRAG_TYPE, parseLibraryDrag } from '../files/libraryDrag';
+import { fillTemplate } from '../../utils/sourceDisplay';
+import { userErrorMessage } from '../../utils/userErrors';
+
+/** How long the row of a dropped, already-added source stays marked. */
+const SOURCE_HIGHLIGHT_MS = 2400;
 
 const SourcesPanelComp: React.FC = () => {
     const { t } = useTheme();
@@ -66,9 +74,48 @@ const SourcesPanelComp: React.FC = () => {
     //  - previewSources: the preview on click and on hover.
     //  - downloadSources: download.
     const { addSources: canAdd, manageSources: canManage, previewSources: canPreview, downloadSources: canDownload } = useKbSourceRights();
-    // Files dragged anywhere over the topic view turn the source list into a
-    // dropzone.
-    const fileDragActive = useWindowFileDrag(canAdd);
+    // Files dragged anywhere over the topic view — from the OS, or a library
+    // file from the Dateien side panel — turn the source list into a dropzone.
+    const fileDragActive = useWindowFileDrag(canAdd, FILE_AND_LIBRARY_DRAG_TYPES);
+    const toast = useToast();
+    // The row a drop of an existing source points at, marked for a moment
+    // (`at` restarts the mark when the same file is dropped again).
+    const [highlighted, setHighlighted] = useState<{ id: string; at: number } | null>(null);
+    useEffect(() => {
+        if (!highlighted) return;
+        const timer = setTimeout(() => setHighlighted(null), SOURCE_HIGHLIGHT_MS);
+        return () => clearTimeout(timer);
+    }, [highlighted]);
+    // A library file dropped here becomes a source without a re-upload; one
+    // that already is a source adds nothing.
+    const addLibraryFile = useCallback(async (data: string) => {
+        const file = parseLibraryDrag(data);
+        if (!file || !currentKb) return;
+        try {
+            const res = await addLibraryFilesToKb(currentKb.id, [file.id]);
+            if (res.added.length) toast.success(fillTemplate(t('filesAddedAsSource'), { name: file.name }));
+            else if (res.skipped.some(sk => sk.reason === 'already_in_kb')) {
+                toast.info(fillTemplate(t('filesAlreadySource'), { name: file.name }));
+                // No duplicate: the row it already has is marked instead.
+                const existing = fileMgmt.files.find(f => f.userFileId === file.id);
+                if (existing) setHighlighted({ id: existing.id, at: Date.now() });
+            }
+            else toast.error(t('filesTopicFull'));
+            void fileMgmt.fetchFiles(currentKb.id);
+            notifyLibraryChanged();
+        } catch (err) {
+            toast.error(userErrorMessage(err, t));
+        }
+    }, [currentKb, fileMgmt, t, toast]);
+    // A replace elsewhere (Dateien, a source's menu) adds and removes copies here.
+    const { fetchFiles } = fileMgmt;
+    const kbIdForRefresh = currentKb?.id;
+    useEffect(() => {
+        if (!kbIdForRefresh) return;
+        const onChange = () => { void fetchFiles(kbIdForRefresh); };
+        window.addEventListener('jlu:library-changed', onChange);
+        return () => window.removeEventListener('jlu:library-changed', onChange);
+    }, [fetchFiles, kbIdForRefresh]);
     // A KB with no sources at all keeps the dropzone as its list (the empty
     // topic view placeholder); it opens the file picker on click / Enter too.
     const noSourcesYet = canAdd && filesLoaded && files.length === 0 && uploads.length === 0
@@ -293,12 +340,15 @@ const SourcesPanelComp: React.FC = () => {
                         title={fileDragActive ? t('dropFilesHere') : t('dropzoneTitle')}
                         hint={t('dropzoneTypes')}
                         onFiles={uploadFiles}
+                        dataType={LIBRARY_DRAG_TYPE}
+                        onData={(data) => { void addLibraryFile(data); }}
                         onBrowse={() => fileInputRef.current?.click()}
                         aria-label={t('uploadFile')}
                     />
                 ) : (
                 <SourcesSection
                     files={files}
+                    highlightedFileId={highlighted?.id}
                     uploads={uploads}
                     onPreviewSource={handlePreviewSource}
                     selection={mode?.keys ?? null}
@@ -308,6 +358,7 @@ const SourcesPanelComp: React.FC = () => {
                     onToggleSelected={toggleSelected}
                     onDownloadFile={handleDownloadFile}
                     canManage={canManage}
+                    canAdd={canAdd}
                     canPreview={canPreview}
                     canDownload={canDownload}
                     rssFeeds={rssFeeds}

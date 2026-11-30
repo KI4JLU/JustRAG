@@ -127,7 +127,6 @@ If `S3_ENDPOINT` is empty, the app uses local filesystem storage.
 - `WORKER_CONCURRENCY`
 - `WORKER_MAINTENANCE`
 - `WORKER_HEALTH_PORT`
-- `JUSTFIND_USER_DATA_DIR`
 
 ### Fetcher and parser settings
 

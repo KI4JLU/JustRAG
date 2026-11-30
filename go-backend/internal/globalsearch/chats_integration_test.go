@@ -20,7 +20,8 @@
 //
 // Fixtures write the values production writes: AI messages have
 // role = 'ai' (internal/chat), academic research chats
-// type = 'academic-research' (internal/academic).
+// type = 'academic-research' (written by the removed academic import; such
+// chats still exist).
 //
 // Helpers (testPool, marker, insertUser, insertKB, insertMember, insertFile,
 // hexOnlyDigits, requirePlanTests) live in store_pg_integration_test.go. Chats and messages

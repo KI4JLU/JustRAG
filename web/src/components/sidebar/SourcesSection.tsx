@@ -1,7 +1,7 @@
-import React, { createElement, memo } from 'react';
+import React, { createElement, memo, useEffect } from 'react';
 import {
     Download, Trash2, ListChecks,
-    RefreshCw, Pause, Play, Info, ShieldAlert, CalendarClock,
+    RefreshCw, Pause, Play, Info, ShieldAlert, CalendarClock, Replace,
 } from 'lucide-react';
 import { Button, HoverPreviewGroup, SidebarCard, SidebarCardList, type ActionMenuItem } from '@ki4jlu/design-system';
 import type { FileEntry, RssFeed, ConfluenceSource, GitRepoSource, SyncSchedule } from '../../types';
@@ -14,12 +14,15 @@ import { SOURCE_SYNC_ERROR_KEY, SOURCE_TYPE_CHIP, sourceDetailsTitle, type Sourc
 import { INGEST_STAGE_LABEL_KEYS } from '../../utils/ingestStages';
 import type { PendingUpload } from '../../hooks/useFileManagement';
 import { fillTemplate } from '../../utils/sourceDisplay';
+import { openReplace } from '../files/versionStore';
 
 interface SourcesSectionProps {
     files: FileEntry[];
     /** Files still uploading: busy rows above the list, display-only. */
     uploads: PendingUpload[];
     onPreviewSource: (file: FileEntry) => void;
+    /** A file row to mark for a moment and scroll to (a library drop of a file that already is a source). */
+    highlightedFileId?: string;
     /** The open mode's ticked rows (see sourceSelection.ts): null = no mode,
      *  and then no card carries a checkbox. */
     selection: ReadonlySet<SourceKey> | null;
@@ -37,6 +40,8 @@ interface SourcesSectionProps {
      *  each of them with a 403. Required, so a new call site cannot forget it
      *  and show a viewer dead controls. */
     canManage: boolean;
+    /** addSources: with canManage, a library-backed source offers „Durch neuere Version ersetzen". */
+    canAdd?: boolean;
     /** Whether the caller may open the KB's sources in the in-app preview
      *  (capabilities.previewSources). false drops the hover preview (it is
      *  built from the file) and the preview on click — the card is then
@@ -84,8 +89,8 @@ const ERROR_STAGE_KEYS: Record<string, string> = {
 // deliberately excluding .xlsm (macro-enabled workbooks, out of scope) — the
 // "Tabellen" file-detail button only makes sense for these.
 const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
-    files, uploads, onPreviewSource, selection, selectionTone, onStartSelection, onStartRemoval, onToggleSelected,
-    onDownloadFile, canManage, canPreview, canDownload,
+    files, uploads, onPreviewSource, highlightedFileId, selection, selectionTone, onStartSelection, onStartRemoval, onToggleSelected,
+    onDownloadFile, canManage, canAdd = false, canPreview, canDownload,
     rssFeeds, pollingFeedIds, onUpdateRssFeed, onPollFeedNow, onViewSource,
     confluenceSources, onUpdateConfluenceSource, onSyncConfluenceNow,
     gitRepoSources, onUpdateGitRepoSource, onSyncGitRepoNow,
@@ -93,6 +98,13 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
 }) => {
     const { t } = useTheme();
     const selecting = selection !== null;
+    // The marked row comes into view (without motion when reduced motion is asked for).
+    useEffect(() => {
+        if (!highlightedFileId) return;
+        const row = document.querySelector(`[data-file-id="${CSS.escape(highlightedFileId)}"]`);
+        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        row?.scrollIntoView?.({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+    }, [highlightedFileId]);
 
     const nonRssFiles = cardFiles(files);
     // Hover previews are prepared ahead of the hover (see sourcePreviews.ts) —
@@ -205,6 +217,8 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             // Queued or ingesting: a spinner on the tile, the stage as its tooltip.
                             busy={file.status === 'pending' || file.status === 'processing' ? busyLabel(file) : undefined}
                             onOpen={canPreview ? () => onPreviewSource(file) : undefined}
+                            active={file.id === highlightedFileId}
+                            data-file-id={file.id}
                             meta={<>
                                 {file.injectionFlag && (
                                     <div
@@ -235,6 +249,15 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                                 { label: t('selectSources'), icon: <ListChecks size={16} aria-hidden="true" />, onSelect: onStartSelection },
                                 ...(canDownload ? [
                                     { label: t('download'), icon: <Download size={16} aria-hidden="true" />, onSelect: () => onDownloadFile(file.id) },
+                                ] : []),
+                                // A library-backed source can be replaced by a newer
+                                // version of the library file (Atlas#242).
+                                // Both rights: the replace adds the new file and
+                                // removes the old copy. Only the library file's owner
+                                // can replace it (the server answers 404 otherwise).
+                                ...(canManage && canAdd && file.userFileId ? [
+                                    { label: t('versionReplaceMenu'), icon: <Replace size={16} aria-hidden="true" />,
+                                      onSelect: () => openReplace({ oldFile: { id: file.userFileId!, name: file.name } }) },
                                 ] : []),
                                 ...(canManage ? [
                                     { label: t('removeSource'), icon: <Trash2 size={16} aria-hidden="true" />, destructive: true, separatorBefore: true,
