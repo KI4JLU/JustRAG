@@ -19,9 +19,8 @@ import (
 // encoding changes, so old fingerprints never match new ones — and whenever
 // the index the same inputs produce changes shape, so copy mode never hands
 // out an index built the old way. 2: markdown table headers repeated in
-// every chunk of a split table (KI-853). 3: the file's format (FileFormat)
-// is an input, so a copy added as another format never reuses the index.
-const fingerprintVersion = 3
+// every chunk of a split table (KI-853).
+const fingerprintVersion = 2
 
 // FingerprintInputs is the resolved, ordered input set (exported for tests/logs).
 type FingerprintInputs map[string]string
@@ -50,7 +49,7 @@ var fingerprintExcluded = map[string]string{
 // (ProviderID/EmbeddingModel/EmbeddingDimensions), KB chunk config +
 // language. Conditional sub-keys are included only when their parent flag is
 // on (so toggling an inert sub-setting does not break reuse).
-func (p *Processor) IndexFingerprintInputs(ctx context.Context, kbID string, chunkSize, chunkOverlap int, format string) (FingerprintInputs, error) {
+func (p *Processor) IndexFingerprintInputs(ctx context.Context, kbID string, chunkSize, chunkOverlap int) (FingerprintInputs, error) {
 	if p.aiResolver == nil {
 		return nil, errors.New("processor: fingerprint: no AI resolver")
 	}
@@ -72,7 +71,6 @@ func (p *Processor) IndexFingerprintInputs(ctx context.Context, kbID string, chu
 		"chunk_overlap":        strconv.Itoa(chunkOverlap),
 		"language":             rawLang,
 		"parse_config":         ParseConfigHash(ctx, r, p.parseCache.Identity()),
-		"file_format":          format,
 	}
 	b := strconv.FormatBool
 
@@ -117,9 +115,8 @@ func (p *Processor) IndexFingerprintInputs(ctx context.Context, kbID string, chu
 }
 
 // IndexFingerprint = sha256 hex over sorted "k=v\n" lines of the inputs.
-// format is the copy's FileFormat.
-func (p *Processor) IndexFingerprint(ctx context.Context, kbID string, chunkSize, chunkOverlap int, format string) (string, error) {
-	in, err := p.IndexFingerprintInputs(ctx, kbID, chunkSize, chunkOverlap, format)
+func (p *Processor) IndexFingerprint(ctx context.Context, kbID string, chunkSize, chunkOverlap int) (string, error) {
+	in, err := p.IndexFingerprintInputs(ctx, kbID, chunkSize, chunkOverlap)
 	if err != nil {
 		return "", err
 	}
@@ -161,7 +158,7 @@ func (p *Processor) snapshotIndexFingerprint(ctx context.Context, in ProcessFile
 	if in.UserFileID == "" {
 		return ""
 	}
-	fp, err := p.IndexFingerprint(ctx, in.KBID, in.ChunkSize, in.ChunkOverlap, FileFormat(in.MimeType, in.FileName))
+	fp, err := p.IndexFingerprint(ctx, in.KBID, in.ChunkSize, in.ChunkOverlap)
 	if err != nil {
 		logctx.From(ctx).Warn("processor: index fingerprint not computed",
 			"fileId", in.FileID, "error", err)

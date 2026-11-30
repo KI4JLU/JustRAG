@@ -638,9 +638,8 @@ func TestTopicDescriptionMatchAndSnippet(t *testing.T) {
 	insertKB(t, pool, kbSpec{name: m + "-none", visibility: "private"})
 	// Description only fuzzily similar to the query ("nedle"): must NOT be
 	// found through its description, because description is literal-only.
-	// Its name shares nothing with the query, not even a digit trigram.
-	decoy := "zz-unrelated-" + noQueryTrigrams(m)
-	insertKB(t, pool, kbSpec{name: decoy, visibility: "private",
+	// Its name shares nothing with the query.
+	insertKB(t, pool, kbSpec{name: "zz-unrelated-" + hexOnlyDigits(m), visibility: "private",
 		description: "Ordnungen " + m + "-nedle"})
 
 	got, err := store.Search(ctx, caller, globalsearch.Query{Text: m + "-needle", Limit: 20})
@@ -673,7 +672,7 @@ func TestTopicDescriptionMatchAndSnippet(t *testing.T) {
 	if tier := topicMatch(got.Topics, m+"-none"); literal(tier) {
 		t.Errorf("-none is a %s hit; it contains no needle", tier)
 	}
-	if tier := topicMatch(got.Topics, decoy); tier != "" {
+	if tier := topicMatch(got.Topics, "zz-unrelated-"+hexOnlyDigits(m)); tier != "" {
 		t.Errorf("a description that is only fuzzily similar matched (%s); description must be literal-only", tier)
 	}
 
@@ -694,23 +693,6 @@ func TestTopicDescriptionMatchAndSnippet(t *testing.T) {
 	if !found {
 		t.Errorf("-none not found by its own name: %q", names(got.Topics))
 	}
-}
-
-// noQueryTrigrams spells the marker's random part in letters that occur in
-// neither the marker nor "needle", so a name built from it shares no
-// trigram with a query on the marker. hexOnlyDigits keeps the digits, and
-// with enough of them a name fuzzily matched the query (a flake).
-func noQueryTrigrams(m string) string {
-	const letters = "gijkmopqtuvwxyzg" // one per hex digit; no a-f, s, r, c, h, n, e, d, l
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r >= '0' && r <= '9':
-			return rune(letters[r-'0'])
-		case r >= 'a' && r <= 'f':
-			return rune(letters[10+r-'a'])
-		}
-		return r
-	}, strings.TrimPrefix(m, "srch"))
 }
 
 // hexOnlyDigits replaces every letter of the marker with 'q', leaving at most

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/hibiken/asynq"
 
@@ -51,13 +50,6 @@ type fromLibrarySkipped struct {
 // enqueueFileProcessing queues the ingest job for a freshly created row.
 // A nil asynq client (unit tests) is a no-op, as in the other ingest paths.
 func (h *Handler) enqueueFileProcessing(rec *FileRecord, kbID, path, name, mimeType, userFileID string) error {
-	return h.enqueueFileProcessingOn(jobs.QueueQuick, jobs.TimeoutFor(jobs.TypeFileProcessing), rec, kbID, path, name, mimeType, userFileID)
-}
-
-// enqueueFileProcessingOn is enqueueFileProcessing on a given queue and
-// timeout: a fetched URL keeps the heavy queue and the URL job's timeout it
-// had before it became a library file.
-func (h *Handler) enqueueFileProcessingOn(queue string, timeout time.Duration, rec *FileRecord, kbID, path, name, mimeType, userFileID string) error {
 	if h.asynqClient == nil {
 		return nil
 	}
@@ -74,9 +66,9 @@ func (h *Handler) enqueueFileProcessingOn(queue string, timeout time.Duration, r
 	}
 	_, err = h.asynqClient.Enqueue(
 		asynq.NewTask(jobs.TypeFileProcessing, payload),
-		asynq.Queue(queue),
+		asynq.Queue(jobs.QueueQuick),
 		asynq.MaxRetry(3),
-		asynq.Timeout(timeout),
+		asynq.Timeout(jobs.TimeoutFor(jobs.TypeFileProcessing)),
 	)
 	return err
 }
@@ -112,7 +104,7 @@ func kbFileLimitReached(limits *KBFileLimits, isGlobal bool, addSize int64) bool
 // that blob.
 func (h *Handler) uploadViaLibrary(w http.ResponseWriter, r *http.Request, user *auth.Claims, kbID string, up *uploadcheck.Upload) {
 	ctx := r.Context()
-	uf, created, err := h.library.Ingest(ctx, user.ID, up)
+	uf, _, err := h.library.Ingest(ctx, user.ID, up)
 	if err != nil {
 		var qe *userfiles.QuotaError
 		if errors.As(err, &qe) {
@@ -162,22 +154,7 @@ func (h *Handler) uploadViaLibrary(w http.ResponseWriter, r *http.Request, user 
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to queue file for processing")
 		return
 	}
-	resp := uploadViaLibraryResponse{FileRecord: rec}
-	if created {
-		// Best effort: a failed lookup only loses the suggestion.
-		if c, err := h.library.VersionCandidates(ctx, user.ID, uf.ID); err == nil && len(c) > 0 {
-			resp.VersionCandidates = c
-		}
-	}
-	httputil.WriteJSONCtx(ctx, w, http.StatusCreated, resp)
-}
-
-// uploadViaLibraryResponse is the 201 body of a library-backed KB upload:
-// the file record plus, for a new library file whose name looks like an
-// existing one's, the library files it may be a newer version of.
-type uploadViaLibraryResponse struct {
-	*FileRecord
-	VersionCandidates []userfiles.VersionCandidate `json:"versionCandidates,omitempty"`
+	httputil.WriteJSONCtx(ctx, w, http.StatusCreated, rec)
 }
 
 // AddFromLibrary handles POST /api/kb/{id}/files/from-library: it adds the

@@ -1,6 +1,7 @@
 package siteconfig
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -15,6 +16,10 @@ const (
 	FieldFloat  FieldType = "float"
 	FieldString FieldType = "string"
 	FieldEnum   FieldType = "enum"
+	// FieldJSON trägt eine strukturierte Liste als JSON-Text. Die UI rendert
+	// eine Textarea; Validate prüft die Struktur beim Speichern, damit ein
+	// Tippfehler nicht erst zur Laufzeit als leeres Dropdown auffällt.
+	FieldJSON FieldType = "json"
 )
 
 // KBConfigField describes one per-KB-overridable site_config key. It drives the
@@ -150,6 +155,10 @@ var kbConfigRegistry = []KBConfigField{
 	{Key: "tabular_large_file_bytes", Type: FieldInt, Group: "Tabular", Label: "Large-spreadsheet threshold (bytes)", Help: "Ingested spreadsheets above this size are treated as 'large' for materializer concurrency (tabular_large_file_concurrency).", Min: f(1_048_576), Max: f(1_073_741_824)},
 	{Key: "tabular_large_file_concurrency", Type: FieldInt, Group: "Tabular", Label: "Large-spreadsheet materializer concurrency", Help: "How many 'large' spreadsheets (tabular_large_file_bytes) may be materialized concurrently.", Min: f(1), Max: f(8)},
 
+	// --- Workspace ---
+	{Key: "workspace_analysis_presets", Type: FieldJSON, Group: "Workspace", Label: "Presets: Neue Analyse", Help: `Auswahlvorschläge für das Prompt-Feld im Dialog „Neue Analyse“, als JSON-Liste: [{"label":"Risiken & Maßnahmen","prompt":"Nenne die wichtigsten Risiken und je eine Gegenmaßnahme."}]. Ein Preset füllt das Feld nur vor — die Nutzer können es frei überschreiben. Leerer Wert bedeutet: die eingebauten Standard-Presets gelten. Kein Modellaufruf.`},
+	{Key: "workspace_comparison_presets", Type: FieldJSON, Group: "Workspace", Label: "Presets: Dokumentenvergleich", Help: `Wie workspace_analysis_presets, aber für den Dialog „Dokumentenvergleich“. Der Preset-Text wird die Chatnachricht des Vergleichs-Turns. Leerer Wert bedeutet: die eingebauten Standard-Presets gelten.`},
+
 	// --- Vorlage ---
 	// DELIBERATELY LAST. The registry's order is the flat settings form's
 	// order (KbSettingsPanel groups in registry order), and this row is not a
@@ -201,6 +210,41 @@ func IsPerKB(key string) bool {
 	return ok
 }
 
+// IsPerAgent reports whether key may be overridden per-agent (user-created
+// agents). The per-agent surface is the per-KB registry minus ingestion-time
+// keys — RequiresReingest knobs act at ingest, so overriding them per chat
+// turn would be a silent no-op that confuses users.
+func IsPerAgent(key string) bool {
+	fld, ok := byKey[key]
+	return ok && !fld.RequiresReingest
+}
+
+// AgentFields returns the ordered per-agent-overridable registry subset
+// (safe to expose as JSON to the agent-form UI).
+func AgentFields() []KBConfigField {
+	out := make([]KBConfigField, 0, len(kbConfigRegistry))
+	for _, fld := range kbConfigRegistry {
+		if !fld.RequiresReingest {
+			out = append(out, fld)
+		}
+	}
+	return out
+}
+
+// ValidateAgentConfig checks every key/value in an agent's config map:
+// membership in the per-agent surface plus the registry's type/range rules.
+func ValidateAgentConfig(cfg map[string]string) error {
+	for k, v := range cfg {
+		if !IsPerAgent(k) {
+			return fmt.Errorf("%q is not a per-agent configurable key", k)
+		}
+		if err := Validate(k, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Validate checks that key is a registry key and value parses to its type and
 // satisfies any Min/Max/Enum constraint. Returns nil when valid.
 func Validate(key, value string) error {
@@ -236,6 +280,26 @@ func Validate(key, value string) error {
 		}
 		return fmt.Errorf("%q must be one of %v", key, fld.Enum)
 	case FieldString:
+		return nil
+	case FieldJSON:
+		if strings.TrimSpace(v) == "" {
+			return nil // leer = Code-Defaults
+		}
+		var presets []struct {
+			Label  string `json:"label"`
+			Prompt string `json:"prompt"`
+		}
+		if err := json.Unmarshal([]byte(v), &presets); err != nil {
+			return fmt.Errorf("%q must be a JSON array of {label, prompt}: %w", key, err)
+		}
+		for i, p := range presets {
+			if strings.TrimSpace(p.Label) == "" {
+				return fmt.Errorf("%q entry %d has an empty label", key, i)
+			}
+			if strings.TrimSpace(p.Prompt) == "" {
+				return fmt.Errorf("%q entry %d has an empty prompt", key, i)
+			}
+		}
 		return nil
 	}
 	return fmt.Errorf("%q has unknown field type %q", key, fld.Type)

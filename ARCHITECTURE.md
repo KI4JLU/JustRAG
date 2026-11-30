@@ -46,7 +46,7 @@ In production it also serves the built frontend from `/app/client/dist`.
 The standalone worker entrypoint is [`go-backend/cmd/worker/main.go`](go-backend/cmd/worker/main.go). It:
 
 - connects to PostgreSQL, Redis, storage, AI config resolution, parsers, and vector services
-- registers Asynq handlers for file, text, URL, crawl, RSS, Confluence, research, and generated-content jobs
+- registers Asynq handlers for file, text, URL, crawl, RSS, Confluence, research, academic, and generated-content jobs
 - starts RSS and Confluence schedulers
 - exposes `/healthz` and `/readyz`
 - can run maintenance tasks when `WORKER_MAINTENANCE=true`
@@ -78,6 +78,7 @@ Most Go features follow a package-per-domain layout under `go-backend/internal/`
 - `chat`
 - `files`
 - `research`
+- `academic`
 - `contentgen`, `gencontent`
 - `rss`
 - `confluence`
@@ -156,12 +157,12 @@ The production build is generated in `web/dist` and copied into `/app/client/dis
 
 ### Research
 
-Research reuses the KB and retrieval layers, then add:
+Research and academic research reuse the KB and retrieval layers, then add:
 
 - planning and multi-step execution
 - progress streaming
 - export to DOCX and BibTeX
-- web source acquisition
+- web and academic source acquisition
 
 ## Deployment Shapes
 

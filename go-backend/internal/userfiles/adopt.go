@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -56,14 +54,7 @@ type LegacyFile struct {
 	StoragePath string
 	UserFileID  string // "" when NULL
 	UploadedBy  string // "" when NULL
-	// KBOwner is the KB's owner ("" for a public KB, which has none).
-	KBOwner string
 }
-
-// webOrigin reports whether origin is a fetched web page (a URL import or a
-// crawled / searched page). Its library file belongs to the KB's owner
-// (Atlas#241), not to whoever imported it.
-func webOrigin(origin string) bool { return origin == "url" || origin == "crawl" }
 
 // AdoptStore is the files-table side of adoption. PGAdoptStore implements it.
 type AdoptStore interface {
@@ -168,7 +159,7 @@ func (a *Adopter) adoptOne(ctx context.Context, kbID, callerID, fileID string) (
 	switch {
 	case lf == nil:
 		return "", AdoptSkipNotFound, nil
-	case lf.Origin != "upload" && lf.Origin != "text" && !webOrigin(lf.Origin):
+	case lf.Origin != "upload":
 		return "", AdoptSkipNotUpload, nil
 	case lf.UserFileID != "":
 		return "", AdoptSkipAlreadyLibrary, nil
@@ -177,11 +168,7 @@ func (a *Adopter) adoptOne(ctx context.Context, kbID, callerID, fileID string) (
 	}
 
 	target := callerID
-	if webOrigin(lf.Origin) && lf.KBOwner != "" {
-		// A web page belongs to the topic's owner; a public topic (no owner)
-		// falls through to the importer, as for uploads.
-		target = lf.KBOwner
-	} else if lf.UploadedBy != "" {
+	if lf.UploadedBy != "" {
 		ok, err := a.files.UserExists(ctx, lf.UploadedBy)
 		if err != nil {
 			return "", "", err
@@ -314,9 +301,6 @@ func (a *Adopter) copyIntoLibrary(ctx context.Context, lf *LegacyFile, owner, su
 	// files.name column was never constrained, so strip any directory part
 	// that a pre-library upload path may have left in it.
 	name := filepath.Base(lf.Name)
-	if lf.Origin == "text" {
-		name = TextLibraryName(lf.Name)
-	}
 	if name == "." || name == "/" || name == "" {
 		name = "file" // an empty or separator-only legacy name
 	}
@@ -373,32 +357,4 @@ func (a *Adopter) delBlob(ctx context.Context, path string) {
 	if err := a.stor.DeleteFile(ctx, path); err != nil {
 		logctx.From(ctx).Warn("userfiles: adopt: delete blob", "path", path, "error", err)
 	}
-}
-
-// TextLibraryName is a text source's name in the library, the same for a
-// new text source and an adopted one: its title, trimmed, with path
-// separators turned into "-" (a title is text, not a path), cut on a UTF-8
-// boundary to fit maxNameBytes, and ".txt" added unless it already ends in
-// ".txt", ".md" or ".markdown". The library keys the parser on the
-// extension, and a library rename keeps it.
-func TextLibraryName(title string) string {
-	name := strings.NewReplacer("/", "-", "\\", "-").Replace(strings.TrimSpace(title))
-	ext := ""
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".txt", ".md", ".markdown":
-	default:
-		ext = ".txt"
-	}
-	limit := maxNameBytes - len(ext)
-	if len(name) > limit {
-		cut := limit
-		for cut > 0 && !utf8.RuneStart(name[cut]) {
-			cut--
-		}
-		name = name[:cut]
-	}
-	if name == "" {
-		name = "text"
-	}
-	return name + ext
 }

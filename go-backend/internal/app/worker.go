@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/admineval"
+	"github.com/justrag/go-backend/internal/agentteams"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/canonicalize"
 	"github.com/justrag/go-backend/internal/cascade"
@@ -39,7 +40,6 @@ import (
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/migrate"
-	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/parser/docling"
@@ -235,13 +235,15 @@ func RunWorker(cfg *config.Config) error {
 		return fmt.Errorf("initialize storage: %w", err)
 	}
 
-	// Shared Fetcher used by the research worker and the crawler.
+	// Shared Fetcher used by academic research worker (JustFind Tier 3).
+	// JustFindUserDataDir is mounted as a volume in Docker for persistent Anubis cookies.
 	//
 	// AllowNoSandbox is gated on FETCHER_ALLOW_NO_SANDBOX. The Dockerfile
 	// sets it to true in the image entrypoint because /app/worker runs as
 	// root inside the container; a bare-metal `go run ./cmd/worker` keeps
 	// Chromium's OS sandbox enabled.
 	fetcherCfg := fetcher.DefaultConfig()
+	fetcherCfg.JustFindUserDataDir = cfg.JustFindUserDataDir
 	fetcherCfg.AllowNoSandbox = cfg.FetcherAllowNoSandbox
 	sharedFetcher := fetcher.New(ctx, fetcherCfg)
 	defer func() {
@@ -290,13 +292,6 @@ func RunWorker(cfg *config.Config) error {
 	// server-side instead of re-ingested. Only TypeFileProcessing gets it;
 	// re-embeds always run the full ingest. Both read the library link from
 	// the files row (Links), not the payload.
-	// Finishing a library replace deletes the old topic copy with the same
-	// per-file cleanup as an HTTP delete, KG cleanup and mindmap events
-	// included (Atlas#242).
-	swapDeleter := cascade.New(db.Main, db.Vector, stor)
-	swapDeleter.SetKGFileHook(kgevents.NewFileHook(kgevents.NewPublisher(rdb.Client), kg.NewPgStore(db.Main)))
-	swapDeleter.SetQueryCacheInvalidator(searchService)
-	swapFinalizer := files.NewSwapFinalizer(db.Main, swapDeleter)
 	fileHandler := worker.NewFileProcessingHandlerWithDeps(worker.FileProcessingDeps{
 		Proc:       proc,
 		KBStore:    kbStore,
@@ -309,7 +304,6 @@ func RunWorker(cfg *config.Config) error {
 			Index:  chunkService,
 			Reader: chatStore,
 		},
-		Replace: swapFinalizer,
 	})
 	fileHandler = worker.MarkErrorOnExhaustion(fileHandler, filesStore)
 	mux.HandleFunc(jobs.TypeFileProcessing, worker.Instrument(func(ctx context.Context, task *asynq.Task) error {
@@ -347,6 +341,7 @@ func RunWorker(cfg *config.Config) error {
 	proc.SetKGDeleter(kg.NewPgStore(db.Main))
 	proc.SetKGCache(processor.NewKGCache(db.Main))
 	mux.HandleFunc(jobs.TypeResearchExecution, worker.Instrument(worker.NewResearchExecutionHandler(aiResolver, searchService, rdb.Client, chatStore, sharedFetcher)))
+	mux.HandleFunc(jobs.TypeAcademicResearchExecution, worker.Instrument(worker.NewAcademicResearchHandler(aiResolver, rdb.Client, chatStore, sharedFetcher)))
 	// RAGAS sampling persists each judged sample to ragas_samples (migration
 	// 0072) in addition to the Prometheus histograms, so a score can be
 	// attributed to a KB, a message and a judge model after the fact.
@@ -366,8 +361,6 @@ func RunWorker(cfg *config.Config) error {
 		QueryCache: searchService,
 		Links:      filesStore,
 		Storage:    stor,
-		// A retried new copy (retry runs as a re-embed) finishes its swap too.
-		Replace: swapFinalizer,
 	})
 	// Re-embedding: delete old chunks first, then re-process the file.
 	// Wrapped in MarkErrorOnExhaustion like file-processing so a failed
@@ -493,6 +486,7 @@ func RunWorker(cfg *config.Config) error {
 			}
 			return ""
 		},
+		AgentTeams: agentteams.NewStore(db.Main),
 	}
 	evalWorker := admineval.NewWorker(db.Main, evalStore, func(ctx context.Context, r eval.Run) (json.RawMessage, error) {
 		return eval.RunInProcessFromRecord(ctx, r, evalDeps)
@@ -510,16 +504,6 @@ func RunWorker(cfg *config.Config) error {
 		rssClient,
 	)
 	mux.HandleFunc(jobs.TypeEvalScheduled, worker.Instrument(scheduledEval.HandleScheduled))
-
-	// Notification e-mail: one SMTP send per new entry whose recipient chose
-	// e-mail. Without SMTP the mailer is nil and the handler is a no-op.
-	var notificationMailer notifications.Mailer
-	if m := notifications.NewSMTPMailer(cfg.SMTP); m != nil {
-		notificationMailer = m
-	}
-	notificationEmail := notifications.NewEmailHandler(notifications.NewStore(db.Main),
-		notificationMailer, cfg.SMTP.PublicURL, cfg.AppName())
-	mux.HandleFunc(jobs.TypeNotificationEmail, worker.Instrument(notificationEmail.ProcessTask))
 
 	// Corpus-based golden-set generation.
 	genJobStore := eval.NewGenJobStore(db.Main)
@@ -631,7 +615,6 @@ func RunWorker(cfg *config.Config) error {
 			AgentRunExpirer:       adkbridge.NewRunStore(db.Main, 24*time.Hour),
 			BM25StatsRefresher:    bm25Refresher,
 			RagasStore:            ragasStore,
-			NotificationPruner:    notifications.NewStore(db.Main),
 			// Read per pass, not once here: retention is a knob an operator
 			// may want to lower after noticing the table's size, and a
 			// worker restart should not be the price of that.

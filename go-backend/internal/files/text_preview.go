@@ -20,7 +20,6 @@ import (
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/uploadcheck"
-	"github.com/justrag/go-backend/internal/userfiles"
 )
 
 const (
@@ -96,50 +95,7 @@ func (h *Handler) Text(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.writeTextPreview(w, r, file)
-}
 
-// LibraryText handles GET /api/library/files/{id}/text: Text for the
-// caller's own library file (the Dateien preview), owner-only like the
-// library download. A chat attachment is a user file too and reads the same
-// way.
-func (h *Handler) LibraryText(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	user := auth.UserFromContext(ctx)
-	if user == nil {
-		httputil.WriteErrorCtx(ctx, w, http.StatusUnauthorized, "Authentication required")
-		return
-	}
-	if h.library == nil {
-		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "File not found")
-		return
-	}
-	id, err := uuid.Parse(r.PathValue("id"))
-	if err != nil {
-		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid file ID")
-		return
-	}
-	uf, err := h.library.Get(ctx, user.ID, id.String())
-	if errors.Is(err, userfiles.ErrNotFound) {
-		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "File not found")
-		return
-	}
-	if err != nil {
-		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("library text: get: %w", err))
-		return
-	}
-	if uf.StoragePath == "" {
-		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "File has no storage path")
-		return
-	}
-	path := uf.StoragePath
-	h.writeTextPreview(w, r, &FileInfo{ID: uf.ID, Name: uf.Name, Type: uf.Mime, StoragePath: &path})
-}
-
-// writeTextPreview extracts file's text and writes the textPreviewResponse
-// or the refusal. Shared by Text and LibraryText.
-func (h *Handler) writeTextPreview(w http.ResponseWriter, r *http.Request, file *FileInfo) {
-	ctx := r.Context()
 	p := textPreviewParser(file.Type, file.Name)
 	if p == nil {
 		previewError(http.StatusUnsupportedMediaType, uploadcheck.CodeUnsupportedFileType,
@@ -173,7 +129,6 @@ func (h *Handler) writeTextPreview(w http.ResponseWriter, r *http.Request, file 
 	})
 
 	var res *parser.ParseResult
-	var err error
 	select {
 	case o := <-done:
 		res, err = o.res, o.err

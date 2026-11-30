@@ -593,22 +593,3 @@ describe('SourcesSection selection and remove modes', () => {
     expect(screen.getByText('ENG').closest('[data-slot=sidebar-card]')).toHaveAttribute('data-muted');
   });
 });
-
-describe('SourcesSection highlighted row', () => {
-  // Oracle: Atlas#219 — dropping a file that already is a source adds no
-  // duplicate; the existing row is highlighted (and brought into view).
-  it('marks only the highlighted file row as current and scrolls it into view', () => {
-    const scroll = vi.fn();
-    Element.prototype.scrollIntoView = scroll;
-    const a = makeFile({ id: 'f-a', name: 'a.pdf' });
-    const b = makeFile({ id: 'f-b', name: 'b.pdf' });
-    const { container, rerender } = render(<SourcesSection {...baseProps} files={[a, b]} highlightedFileId="f-b" />);
-    const current = container.querySelectorAll('[aria-current="true"]');
-    expect(current).toHaveLength(1);
-    expect(current[0].closest('[data-file-id]')?.getAttribute('data-file-id')).toBe('f-b');
-    expect(scroll).toHaveBeenCalledTimes(1);
-
-    rerender(<SourcesSection {...baseProps} files={[a, b]} />);
-    expect(container.querySelectorAll('[aria-current="true"]')).toHaveLength(0);
-  });
-});

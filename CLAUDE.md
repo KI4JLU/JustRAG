@@ -11,7 +11,7 @@ one before changing a feature**:
 | `docs/kb-access.md` | KB roles + resolution ladder, per-KB source capabilities, visibility/publish/subscriptions, invite links, per-user topic filters, overview UI |
 | `docs/ui-views.md` | Every view of the web app: URL, component, shell, URL dialogs and their sections, gates |
 | `docs/eval-cli.md` | Every `cmd/eval` / `cmd/eval-gen` flag and mode (judge, pairwise, production-context overlays, trajectory, multi-turn, policy) |
-| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0113**) |
+| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0108**) |
 | `docs/feature-recipes.md` | Enablement toggle blocks per gated feature (flag order, SQL grants, ops sequences) |
 | `docs/retrieval.md` / `docs/agent-orchestration.md` | Mechanism + rationale for the retrieval pipeline / orchestrators and chat features |
 | `docs/api-contracts/` | Frontend contracts (agent chat, SSE early open, user file library, owui compat, …) |
@@ -49,7 +49,6 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `owui_compat_enabled` (global-only, off) — Open WebUI surface `/owui` for the ILIAS plugin. Mig 0088. Contract `docs/api-contracts/owui-compat.md`.
 - `mcp_server_enabled` (off) — KB as MCP server (`ask_kb`). `internal/mcpserver`.
 - `policy_acceptance_version` (global-only, empty = off) — usage-policy / AI-use notice the web app shows until the user accepted this version; bumping it asks everyone again. Stored per user and version (`user_policy_acceptances`), `GET`/`POST /api/user/policy-acceptance`. Only the web app gates on it — API keys, `/owui`, MCP are not gated. Mig 0099. `internal/policyaccept`.
-- Notifications (no gate) — bell, popover and `/notifications` page over `/api/notifications/*`: per-recipient rows with server-side read state, coalescing per topic, SSE stream `GET /api/notifications/stream` (one Redis channel `notifications`, one `Hub` per server process), per-type delivery `in_app`/`email`/`off`, e-mail via the `notification-email` job when `SMTP_*` is set, 90-day retention in the worker's maintenance loop. Announcements and release entries only show the dot. Mig 0113. Contract `docs/api-contracts/notifications.md`. `internal/notifications`.
 
 **Retrieval**
 - `crag_*`, `adaptive_routing_*`, `query_decompose_*`, `step_back_*`, `mmr_*`, `rerank_blend_alpha*`, `top_n_*`, `rerank_candidate_depth*`, `query_cache_*`, `hybrid_dynamic_alpha_*`, `recency_*`.
@@ -61,10 +60,10 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `ingest_screening_*` (**on**) — prompt-injection screening; a flag, never a filter. Rule names are a persisted contract.
 - `sync_window_*` + per-source `sync_schedule` — nightly sync sweeper (`internal/syncsched`); also fires scheduled evals.
 - `rss_wid_enrichment_enabled` (**on**), `git_repo_enabled` (off).
-- **User file library** (no gate) — `user_files`, `/api/library/...`, index copy reuse, library chat, adoption, orphan sweep, folders (mig 0109), versions/replace (mig 0110), citations of replaced copies (mig 0111, 0112). **Only `cascade.DeleteUserFile` (and its `DeleteUserFileIfUnused`) may delete a blob of a row with `user_file_id`.** Bump `parseCacheVersion` on parser output changes, `fingerprintVersion` on index-shaping changes, `prompts.KGPromptVersion` on KG prompt changes. Contract `docs/api-contracts/user-file-library.md`.
+- **User file library** (no gate) — `user_files`, `/api/library/...`, index copy reuse, library chat, adoption, orphan sweep. **Only `cascade.DeleteUserFile` may delete a blob of a row with `user_file_id`.** Bump `parseCacheVersion` on parser output changes, `fingerprintVersion` on index-shaping changes, `prompts.KGPromptVersion` on KG prompt changes. Contract `docs/api-contracts/user-file-library.md`.
 
 **Agents, validation, ops**
-- `agents_allow_privileged_tools` (global-only, off) — lets the agent chat (`chat_agent_chat_enabled`) offer `code_exec`/`sql_query`/`web_search`. The user-created agents and teams are removed from the code; their tables stay until a follow-up migration drops them.
+- **User-created agents & teams** (no gate) — `agents_allow_privileged_tools` (off) gates `code_exec`/`sql_query`/`web_search`. `internal/agentteams`.
 - `ragas_*`, `factcheck_*`, `citation_validation_*`, `langfuse_*` — validation + observability (RAGAS samples persisted, mig 0072).
 - `kb_stale_days` (global-only, 180) — freshness surface on the admin KB overview.
 - `system_notice_*` (global-only, off) — admin-set system message for every user; `system_notice_placement` (`banner` above the app | `inline` pill over the main area | `toast` top right, in the toast pile) or empty = by tone (`error` = banner, other tones = inline); public keys, validated at save time, admins edit them via `PUT /api/admin/system-notice`, automation via `GET`/`PUT /api/v1/system-notice` with an admin's API key (`internal/siteconfig/system_notice*.go`).
@@ -79,7 +78,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 ## KB access (summary — full model in `docs/kb-access.md`)
 
 - Four roles `view < edit < admin < owner`. `kb_members` is the **sole authority**; `knowledge_bases.user_id` is a trigger-maintained mirror — never write it.
-- Resolution: `kbaccess.EffectiveRole` (only ladder), `kbaccess.RequireKBRole(min)` (only route gate; `RequireOperableKB` admits system admins to shared, global or their own KBs on `kbAdvancedChain` only). SQL mirrors `kbaccess.VisibleKBsCTE` and `kbaccess.SeeSourcesSQL` must change in the same commit as the Go logic (parity test `TestVisibilityAgreesWithEffectiveRole`).
+- Resolution: `kbaccess.EffectiveRole` (only ladder), `kbaccess.RequireKBRole(min)` (only route gate; `RequireOperableKB`/`RequireKBRoleOrOperable` admit system admins to shared, global or their own KBs on `kbAdvancedChain`/`kbAgentListChain` only). SQL mirrors `kbaccess.VisibleKBsCTE` and `kbaccess.SeeSourcesSQL` must change in the same commit as the Go logic (parity test `TestVisibilityAgreesWithEffectiveRole`).
 - Per-KB source permissions: `kbaccess.CapabilitiesFor` → `seeSources`, `addSources`, `previewSources`, `downloadSources`, `seeCitations`, `manageSources` (mig 0089, 0107). `seeCitations` is enforced on output only. `previewSources` (download includes it) only keeps the download out of the UI — the file still reaches the browser.
 - Preview as another role: header `X-KB-Preview-Role: view|edit` from a KB admin/owner makes `resolveKB` serve the request as that role (`kbaccess.PreviewedRole` only lowers); a preview only reads except on `kbUseChain` (`RequireKBUse`: chat, generate, export, research). Preview chats store `chats.preview_role` (mig 0108). New write routes a preview may use go on `kbUseChain`, nothing else.
 - `visibility` (`private`|`public`) is the truth; `is_global` is a generated column no Go code reads. Public KBs have no owner; publishing is staged (`is_published=false`).
@@ -137,7 +136,6 @@ Env (via `.env`):
 - **Auth:** `JWT_SECRET` (≥32 chars), `ALLOWED_ORIGINS` (required in production; set it on staging too), `AUTH_PROVIDER_SECRET_KEY` (encrypts OIDC/LDAP secrets). Login providers are superadmin-only.
 - **Storage:** `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION` (else local disk).
 - **Worker:** `WORKER_QUEUES`, `WORKER_MAINTENANCE` (maintenance loops, metrics ticks and sweeps need it), `WORKER_METRICS=true` (serves the worker's own `/metrics` on the health port 8081 — unauthenticated, keep the port internal; off by default).
-- **Mail:** `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TLS` (`starttls` | `tls` | `none`), `APP_PUBLIC_URL` (link base; falls back to the first `ALLOWED_ORIGINS`). No `SMTP_HOST` = notification e-mail off.
 - **Tracing:** `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
 - **App name:** `APP_NAME_PREFIX`, `APP_NAME_PRODUCT` (default `JLU` / `RAG`) — the defaults of the admin settings `institution_name` / `system_name`, the app name's two parts: logo (DS `Logo`, institution as text, system in the badge), window title, installed app, legal pages, `{{institution_name}}` / `{{system_name}}`; API docs, BibTeX note and the Open WebUI model name use the env name. The server writes the name into the app shell per request and hands the env values out through `GET /api/site-config`. There is no logo upload.
 
@@ -154,21 +152,21 @@ Details: `docs/feature-reference.md` § Environment variables.
 | Cluster | Packages |
 |---|---|
 | Wire / HTTP | `app`, `httputil`, `middleware`, `auth`, `authhandler`, `apikeyauth`, `sserelay`, `requestid` |
-| Chat orchestration | `chat` (orchestrators, trajectory, gates, post-response), `chatpolicy`, `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
+| Chat orchestration | `chat` (orchestrators, trajectory, gates, post-response), `chatpolicy`, `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `agentteams`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
 | Retrieval / ingest | `vector`, `ai`, `splitter`, `processor` (incl. KG write path), `parser` (+ `parser/docling`), `pptx`, `sheetsource`, `tabular` (+ `profile`, `render`, `ingest`, `sqlcheck`, `sqlexec`), `promptsafety` |
 | Tools (MCP) | `mcp`, `mcp/builtin`, `sessionmem`, `aibudget` |
 | Knowledge graph | `kg` (read path), `kggraph`, `kgevents`, `canonicalize`, `community` |
-| Storage / data | `database`, `store`, `storage`, `pgxutil`, `files`, `userfiles`, `uploadcheck`, `libpaths`, `kbaccess`, `kbvisibility`, `kbsubs`, `kbcategories`, `kbfilters`, `kbmembers`, `kbinvites`, `kbconfig`, `memory`, `policyaccept`, `notifications`, `cascade` |
+| Storage / data | `database`, `store`, `storage`, `pgxutil`, `files`, `userfiles`, `uploadcheck`, `libpaths`, `kbaccess`, `kbvisibility`, `kbsubs`, `kbcategories`, `kbfilters`, `kbmembers`, `kbinvites`, `kbconfig`, `memory`, `policyaccept`, `cascade` |
 | Search | `globalsearch` |
 | Admin | `adminagentmetrics`, `adminconfigs`, `adminfeedback`, `admineval`, `adminglobalkbs`, `adminkboverview`, `adminmaintenance`, `adminmcp`, `adminproviders`, `adminusers`, `kb`, `users`, `apikeys`, `auditlogs` |
 | Eval / observability | `eval`, `observability`, `logctx`, `analytics`, `health`, `systemhealth`, `apidocs`, `usage`, `ragassamples`, `feedback`, `pipeline` |
-| Background workers | `worker`, `jobs`, `syncsched`, `syncwindow`, `fetcher`, `crawler`, `rss`, `widcert`, `research`, `confluence`, `gitrepo`, `gencontent`, `contentgen` |
+| Background workers | `worker`, `jobs`, `syncsched`, `syncwindow`, `fetcher`, `crawler`, `rss`, `widcert`, `research`, `confluence`, `gitrepo`, `academic`, `gencontent`, `contentgen` |
 | External surfaces | `publicapi`, `openaicompat`, `owuicompat`, `mcpserver` |
 | Misc | `config`, `migrate`, `siteconfig`, `publicconfigs`, `proxy`, `httpclient`, `redisclient`, `safego`, `misc`, `websearch`, `redact` |
 
 ## Agentic chat orchestration
 
-Streaming `complex_reasoning` turns dispatch through the first orchestrator whose flag is on; the default runs the legacy 2-step `RunDeepChat`. In-chat comparison and the corpus-comparison table come first; `chat_orchestrator_policy` rules come before the ladder.
+Streaming `complex_reasoning` turns dispatch through the first orchestrator whose flag is on; the default runs the legacy 2-step `RunDeepChat`. Explicit agent/team selection and in-chat comparison come first; `chat_orchestrator_policy` rules come before the ladder.
 
 | # | Orchestrator | Flag |
 |---|---|---|

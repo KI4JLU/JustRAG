@@ -130,11 +130,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	localAllowed := !localAuthDisabled || isSuperadmin
 	localAuthOK := false
 
-	// Only a local account logs in with a stored password: an LDAP or OIDC
-	// account that carries a hash (the profile route once let admins set one)
-	// still authenticates at its identity provider only.
 	if user != nil &&
-		user.AuthMethod == users.AuthMethodLocal &&
 		user.PasswordHash != "" &&
 		!strings.HasPrefix(user.PasswordHash, "$ldap$") &&
 		localAllowed {

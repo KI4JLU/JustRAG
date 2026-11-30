@@ -1,6 +1,6 @@
 import type { ChatEntry, GeneratedContent } from '../../types';
 
-export type HistoryKind = 'chat' | 'artifact' | 'research';
+export type HistoryKind = 'chat' | 'artifact' | 'research' | 'academic';
 
 export interface HistoryItem {
   id: string;
@@ -18,8 +18,8 @@ export interface HistoryItem {
 }
 
 function chatKind(type: string | undefined): HistoryKind {
-  // A chat of the removed academic import counts as research: not a chat.
-  if (type === 'research' || type === 'academic_research') return 'research';
+  if (type === 'research') return 'research';
+  if (type === 'academic_research') return 'academic';
   return 'chat';
 }
 

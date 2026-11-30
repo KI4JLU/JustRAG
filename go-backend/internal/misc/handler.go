@@ -1,6 +1,7 @@
 // Package misc implements miscellaneous utility endpoints:
 //   - POST /api/enhance        — query enhancement (rewrite / expand / spell)
 //   - POST /api/research/{sessionId}/bibtex          — research BibTeX export
+//   - POST /api/academic-research/{sessionId}/bibtex — academic BibTeX export
 package misc
 
 import (
@@ -9,8 +10,10 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
@@ -33,6 +36,20 @@ type Source struct {
 	FileID   string `json:"fileId"`
 	FileName string `json:"fileName"`
 	URL      string `json:"url"`
+}
+
+// AcademicPaper represents an academic paper with bibliographic metadata.
+type AcademicPaper struct {
+	ID      string   `json:"id"`
+	Authors []string `json:"authors"`
+	Title   string   `json:"title"`
+	Year    int      `json:"year"`
+	Journal string   `json:"journal"`
+	Volume  string   `json:"volume"`
+	Issue   string   `json:"issue"`
+	Pages   string   `json:"pages"`
+	DOI     string   `json:"doi"`
+	URL     string   `json:"url"`
 }
 
 // ---------------------------------------------------------------------------
@@ -152,7 +169,8 @@ type exportDocxRequest struct {
 
 // ExportDocx handles POST /api/kb/{id}/export/docx.
 // Takes the report markdown and goal directly from the request body and
-// returns a downloadable DOCX file.
+// returns a downloadable DOCX file. This matches the frontend contract
+// (ResearchMode / AcademicResearchMode).
 func (h *Handler) ExportDocx(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -204,6 +222,36 @@ func (h *Handler) ResearchBibtex(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", "attachment; filename=citations.bib")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprint(w, bib)
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/academic-research/{sessionId}/bibtex
+// ---------------------------------------------------------------------------
+
+type academicBibtexRequest struct {
+	Papers []AcademicPaper `json:"papers"`
+}
+
+// AcademicBibtex handles POST /api/academic-research/{sessionId}/bibtex.
+func (h *Handler) AcademicBibtex(w http.ResponseWriter, r *http.Request) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var req academicBibtexRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	bib := GenerateAcademicBibtex(req.Papers)
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=academic_citations.bib")
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprint(w, bib)
 }
@@ -292,6 +340,205 @@ func writeAccessedVia(sb *strings.Builder, appName string) {
 	if appName != "" {
 		fmt.Fprintf(sb, "  note = {Accessed via %s}\n", escapeLaTeX(appName))
 	}
+}
+
+// ---------------------------------------------------------------------------
+// BibTeX generation — academic
+// ---------------------------------------------------------------------------
+
+// firstWord returns the first word of a string, lowercased and stripped of
+// non-letter characters — suitable for use in a citation key.
+func firstWord(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "untitled"
+	}
+	// Split on whitespace.
+	parts := strings.Fields(s)
+	w := parts[0]
+	// Keep only letters.
+	var buf strings.Builder
+	for _, r := range w {
+		if unicode.IsLetter(r) {
+			buf.WriteRune(unicode.ToLower(r))
+		}
+	}
+	if buf.Len() == 0 {
+		return "untitled"
+	}
+	return buf.String()
+}
+
+// authorSurname extracts the surname from an author string.
+// Handles "First Last" and "Last, First" formats.
+func authorSurname(author string) string {
+	author = strings.TrimSpace(author)
+	if author == "" {
+		return "unknown"
+	}
+	// "Last, First" format.
+	if idx := strings.Index(author, ","); idx > 0 {
+		return strings.TrimSpace(author[:idx])
+	}
+	// "First ... Last" format.
+	parts := strings.Fields(author)
+	if len(parts) == 0 {
+		return "unknown"
+	}
+	return parts[len(parts)-1]
+}
+
+// GenerateAcademicBibtex builds a BibTeX string from a list of academic papers.
+// Papers are deduplicated by ID. Articles with a journal use @article; others use @misc.
+// Keys are disambiguated with a/b/c suffixes when they collide.
+func GenerateAcademicBibtex(papers []AcademicPaper) string {
+	today := time.Now().UTC().Format("2006-01-02")
+
+	// Deduplicate by ID while preserving first-seen order.
+	seen := make(map[string]struct{})
+	var unique []AcademicPaper
+	for _, p := range papers {
+		id := p.ID
+		if id == "" {
+			id = p.Title // fall back to title when no ID
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, p)
+	}
+
+	// Build citation keys with disambiguation.
+	keyCount := make(map[string]int)
+	keys := make([]string, len(unique))
+	for i, p := range unique {
+		surname := authorSurname(firstAuthor(p.Authors))
+		yearStr := ""
+		if p.Year > 0 {
+			yearStr = fmt.Sprintf("%d", p.Year)
+		}
+		word := firstWord(p.Title)
+		base := strings.ToLower(surname) + yearStr + word
+		// Sanitize: keep only letters and digits.
+		var cleanBuf strings.Builder
+		for _, r := range base {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				cleanBuf.WriteRune(r)
+			}
+		}
+		base = cleanBuf.String()
+		if base == "" {
+			base = "entry"
+		}
+		keyCount[base]++
+		keys[i] = base
+	}
+
+	// Assign disambiguation suffixes where needed.
+	// Build a map from base key → list of indices that share it.
+	baseToIndices := make(map[string][]int)
+	for i, k := range keys {
+		baseToIndices[k] = append(baseToIndices[k], i)
+	}
+	for base, indices := range baseToIndices {
+		if len(indices) <= 1 {
+			continue
+		}
+		// Sort indices for deterministic output.
+		sort.Ints(indices)
+		for j, idx := range indices {
+			suffix := string(rune('a' + j))
+			keys[idx] = base + suffix
+		}
+	}
+
+	var sb strings.Builder
+	for i, p := range unique {
+		key := keys[i]
+		entryType := "@misc"
+		if strings.TrimSpace(p.Journal) != "" {
+			entryType = "@article"
+		}
+
+		fmt.Fprintf(&sb, "%s{%s,\n", entryType, key)
+
+		if len(p.Authors) > 0 {
+			// Join with " and " as per BibTeX convention.
+			escaped := make([]string, len(p.Authors))
+			for j, a := range p.Authors {
+				escaped[j] = escapeLaTeX(a)
+			}
+			fmt.Fprintf(&sb, "  author = {%s},\n", strings.Join(escaped, " and "))
+		}
+
+		if p.Title != "" {
+			fmt.Fprintf(&sb, "  title = {%s},\n", escapeLaTeX(p.Title))
+		}
+
+		if p.Year > 0 {
+			fmt.Fprintf(&sb, "  year = {%d},\n", p.Year)
+		}
+
+		if p.Journal != "" {
+			fmt.Fprintf(&sb, "  journal = {%s},\n", escapeLaTeX(p.Journal))
+		}
+
+		if p.Volume != "" {
+			fmt.Fprintf(&sb, "  volume = {%s},\n", escapeLaTeX(p.Volume))
+		}
+
+		if p.Issue != "" {
+			fmt.Fprintf(&sb, "  number = {%s},\n", escapeLaTeX(p.Issue))
+		}
+
+		if p.Pages != "" {
+			fmt.Fprintf(&sb, "  pages = {%s},\n", escapeLaTeX(p.Pages))
+		}
+
+		if p.DOI != "" {
+			fmt.Fprintf(&sb, "  doi = {%s},\n", p.DOI)
+		}
+
+		if p.URL != "" {
+			fmt.Fprintf(&sb, "  url = {%s},\n", p.URL)
+			fmt.Fprintf(&sb, "  urldate = {%s},\n", today)
+		}
+
+		sb.WriteString("}\n\n")
+	}
+
+	// Remove the trailing comma from the last field of each entry so BibTeX is valid.
+	result := fixTrailingCommas(sb.String())
+	return strings.TrimRight(result, "\n")
+}
+
+// firstAuthor returns the first element of authors, or empty string.
+func firstAuthor(authors []string) string {
+	if len(authors) == 0 {
+		return ""
+	}
+	return authors[0]
+}
+
+// fixTrailingCommas removes the trailing comma from the last field inside each
+// BibTeX entry so the output is spec-compliant. It works by finding lines that
+// end with a comma immediately before a line containing only '}'.
+func fixTrailingCommas(bib string) string {
+	lines := strings.Split(bib, "\n")
+	for i := 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "}" {
+			// Previous non-empty line should have its trailing comma removed.
+			for j := i - 1; j >= 0; j-- {
+				if strings.TrimSpace(lines[j]) != "" {
+					lines[j] = strings.TrimRight(lines[j], ",")
+					break
+				}
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // ---------------------------------------------------------------------------

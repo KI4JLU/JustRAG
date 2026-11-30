@@ -1,5 +1,5 @@
 import React, { memo, useMemo, useState, useCallback } from 'react';
-import { Search, Globe, Rss, Upload, Type, BookOpen, Loader2, X, ArrowRight, GitBranch, Telescope, ChevronDown, Check } from 'lucide-react';
+import { Search, Globe, Rss, Upload, Type, GraduationCap, BookOpen, Loader2, X, ArrowRight, GitBranch, Telescope, ChevronDown, Check } from 'lucide-react';
 import {
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Tooltip, TooltipContent, TooltipTrigger,
 } from '@ki4jlu/design-system';
@@ -7,7 +7,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import './SourcesGrid.css';
 
-export type SourceType = 'websearch' | 'crawl' | 'research' | 'rss' | 'upload' | 'text' | 'confluence' | 'gitrepo';
+export type SourceType = 'websearch' | 'crawl' | 'research' | 'rss' | 'upload' | 'text' | 'academic' | 'confluence' | 'gitrepo';
 
 interface WebSearchProps {
     toolInput: string;
@@ -37,6 +37,7 @@ const gridItems: { type: SourceType; icon: typeof Search; labelKey: string }[] =
     { type: 'text', icon: Type, labelKey: 'insertText' },
     { type: 'confluence', icon: BookOpen, labelKey: 'confluence' },
     { type: 'gitrepo', icon: GitBranch, labelKey: 'gitRepo' },
+    { type: 'academic', icon: GraduationCap, labelKey: 'justFind' },
 ];
 
 const SourcesGridComp: React.FC<SourcesGridProps> = ({ onSelect, webSearch }) => {
@@ -49,6 +50,10 @@ const SourcesGridComp: React.FC<SourcesGridProps> = ({ onSelect, webSearch }) =>
         const gitRepoEnabled = siteConfigs?.git_repo_enabled === 'true';
         return gridItems.filter(i => {
             if (i.type === 'confluence' && !confluenceEnabled) return false;
+            // 'academic' öffnete die Academic-Research-Ansicht; die gibt es
+            // nicht mehr, also fehlt die Kachel — unabhängig von
+            // academic_search_enabled.
+            if (i.type === 'academic') return false;
             if (i.type === 'gitrepo' && !gitRepoEnabled) return false;
             return true;
         });

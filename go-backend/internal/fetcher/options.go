@@ -39,6 +39,8 @@ const (
 	ModeHTTPOnly
 	// ModeBrowser: skip Tier 1, go straight to Tier 2.
 	ModeBrowser
+	// ModeJustFind: Tier 3 (persistent-context browser, Anubis-aware).
+	ModeJustFind
 )
 
 // Options controls a single Fetch call.
@@ -47,31 +49,36 @@ type Options struct {
 	// SkipExtraction disables readability extraction. The zero value is
 	// false, so Options{} extracts content by default — this matches what
 	// every RAG ingestion path actually wants. Set to true only when the
-	// caller specifically needs raw HTML.
+	// caller specifically needs raw HTML (e.g. JustFind result-list scrape).
 	SkipExtraction bool
 	Timeout        time.Duration // overall budget; 0 → Config.DefaultTimeout
 	UserAgent      string        // override Config.UserAgent for this call
 	MaxBytes       int64         // body cap; 0 → Config.MaxBytes
 	// AllowPrivateHosts opts this request out of SSRF private-IP
 	// rejection. **Only** trusted callers with a URL from site-config
-	// (never from end-user input) should set this — e.g. an intranet host
-	// an admin configured. Scheme and non-empty-host
+	// (never from end-user input) should set this — e.g. academic search
+	// hitting an intranet VuFind instance. Scheme and non-empty-host
 	// validation still apply.
 	AllowPrivateHosts bool
 }
 
 // Config configures the Fetcher itself; passed to New.
 type Config struct {
-	UserAgent           string
-	AcceptLanguage      string
-	DefaultTimeout      time.Duration
-	DialTimeout         time.Duration
-	HeaderTimeout       time.Duration
-	MaxBytes            int64
-	MaxRedirects        int
-	PerHostRPS          float64 // requests per second per registrable domain
-	PerHostConcurrency  int
-	GlobalConcurrency   int
+	UserAgent          string
+	AcceptLanguage     string
+	DefaultTimeout     time.Duration
+	DialTimeout        time.Duration
+	HeaderTimeout      time.Duration
+	MaxBytes           int64
+	MaxRedirects       int
+	PerHostRPS         float64 // requests per second per registrable domain
+	PerHostConcurrency int
+	GlobalConcurrency  int
+	// JustFindUserDataDir is the host path for the Tier 3 persistent
+	// browser profile. **Required** when ModeJustFind is used; no default.
+	// Empty value causes Tier 3 to fail with a clear error rather than
+	// silently writing Chrome state into the worker's CWD.
+	JustFindUserDataDir string
 	BrowserPoolSize     int           // Tier 2 incognito sessions per browser
 	BrowserRecycleAfter int           // pages before recycling the browser
 	BrowserRecycleEvery time.Duration // wall-clock recycle interval
@@ -139,7 +146,7 @@ type Result struct {
 	Title      string   // from extraction; may be empty
 	Markdown   string   // extracted content as markdown (unless SkipExtraction)
 	HTML       string   // raw HTML (always populated)
-	Links      []string // outbound absolute http(s) links (Tier 1 and Tier 2)
+	Links      []string // outbound absolute http(s) links (Tier 1 and Tier 2; Tier 3 omits)
 	Tier       int      // which tier produced this result: 1, 2, or 3
 	// Headers holds the **first value** of selected response headers
 	// (content-type, content-language, etc.). This is intentionally lossy:

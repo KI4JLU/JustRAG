@@ -211,23 +211,6 @@ func TestStoreUsage(t *testing.T) {
 	if rows[1].ID != kbB || rows[1].Visibility != "public" || rows[1].MemberCount != 0 {
 		t.Fatalf("row1: %#v", rows[1])
 	}
-	if rows[0].CitedOnly || rows[1].CitedOnly {
-		t.Fatalf("copies listed as cited only: %#v", rows)
-	}
-
-	// Migration 0111: a topic that only cites a removed copy whose old
-	// version is f comes last, marked; a topic with a copy is not repeated.
-	kbC := seedKBNamed(t, pool, "c-kb", "private")
-	for _, kb := range []string{kbA, kbC} {
-		if _, err := pool.Exec(ctx, `INSERT INTO file_replacements (old_file_id, kb_id, new_file_id, old_user_file_id, old_name)
-			VALUES (gen_random_uuid(), $1::uuid, gen_random_uuid(), $2::uuid, 'old.pdf')`, kb, f.ID); err != nil {
-			t.Fatalf("seed replacement: %v", err)
-		}
-	}
-	rows, err = st.Usage(ctx, o1, f.ID)
-	if err != nil || len(rows) != 3 || rows[2].ID != kbC || !rows[2].CitedOnly || rows[0].CitedOnly {
-		t.Fatalf("usage with citations: %#v %v", rows, err)
-	}
 	if _, err := st.Usage(ctx, o2, f.ID); !errors.Is(err, userfiles.ErrNotFound) {
 		t.Fatalf("other owner: %v", err)
 	}

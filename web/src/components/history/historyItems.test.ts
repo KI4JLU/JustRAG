@@ -18,8 +18,7 @@ describe('buildHistoryItems', () => {
       generatedContent: [artifact('g1', '2026-08-16T00:00:00Z', 'analysis')],
     });
     expect(items.map(i => i.id)).toEqual(['g1', 'r1', 'a1', 'c1']);
-    // A chat of the removed academic import counts as research, so the chats-only history hides it.
-    expect(items.map(i => i.kind)).toEqual(['artifact', 'research', 'research', 'chat']);
+    expect(items.map(i => i.kind)).toEqual(['artifact', 'research', 'academic', 'chat']);
   });
 
   it('leitet kind aus chats.type ab, nicht aus dem Titel', () => {

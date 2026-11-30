@@ -44,8 +44,8 @@ func makeRows() []siteconfig.SiteConfigRow {
 		{Key: "confluence_enabled", Value: strPtr("true")},
 		{Key: "web_search_enabled", Value: strPtr("true")},
 		{Key: "chat_web_search_enabled", Value: strPtr("false")},
-		{Key: "git_repo_enabled", Value: strPtr("false")},
-		{Key: "institution_name", Value: strPtr("Scholar")},
+		{Key: "academic_search_enabled", Value: strPtr("false")},
+		{Key: "academic_search_name", Value: strPtr("Scholar")},
 		{Key: "google_search_api_key", Value: strPtr("secret-api-key")},
 		{Key: "openai_api_key", Value: strPtr("sk-secret")},
 		{Key: "null_value_key", Value: nil},
@@ -74,7 +74,7 @@ func TestGetSiteConfig_Unauthenticated(t *testing.T) {
 	publicKeys := []string{
 		"confluence_enabled", "web_search_enabled",
 		"chat_web_search_enabled",
-		"git_repo_enabled", "institution_name",
+		"academic_search_enabled", "academic_search_name",
 	}
 	for _, k := range publicKeys {
 		if _, ok := body[k]; !ok {
@@ -123,7 +123,7 @@ func TestGetSiteConfig_Admin(t *testing.T) {
 	// All non-null keys should be present
 	expectedKeys := []string{
 		"imprint", "confluence_enabled", "web_search_enabled",
-		"git_repo_enabled", "institution_name",
+		"academic_search_enabled", "academic_search_name",
 		"google_search_api_key", "openai_api_key",
 	}
 	for _, k := range expectedKeys {
@@ -233,7 +233,7 @@ func TestUpdateSiteConfig_MaskedSecretIsPreserved(t *testing.T) {
 	h := siteconfig.NewHandler(store)
 
 	// The admin saves the form without changing the masked key.
-	body := strings.NewReader(`{"configs":{"google_search_api_key":"********","institution_name":"new"}}`)
+	body := strings.NewReader(`{"configs":{"google_search_api_key":"********","academic_search_name":"new"}}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/site-config", body)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -250,12 +250,12 @@ func TestUpdateSiteConfig_MaskedSecretIsPreserved(t *testing.T) {
 	// The non-secret edit must still go through.
 	var sawName bool
 	for _, kv := range store.lastBatch {
-		if kv.Key == "institution_name" {
+		if kv.Key == "academic_search_name" {
 			sawName = true
 		}
 	}
 	if !sawName {
-		t.Error("expected non-secret institution_name update to be persisted")
+		t.Error("expected non-secret academic_search_name update to be persisted")
 	}
 }
 
@@ -267,12 +267,12 @@ func TestUpdateSiteConfig_ValidBody(t *testing.T) {
 	val := "updated"
 	store := &mockStore{
 		batchRows: []siteconfig.SiteConfigRow{
-			{Key: "institution_name", Value: &val},
+			{Key: "academic_search_name", Value: &val},
 		},
 	}
 	h := siteconfig.NewHandler(store)
 
-	body := strings.NewReader(`{"configs":{"institution_name":"updated"}}`)
+	body := strings.NewReader(`{"configs":{"academic_search_name":"updated"}}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/site-config", body)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -287,8 +287,8 @@ func TestUpdateSiteConfig_ValidBody(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&result); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if result["institution_name"] != "updated" {
-		t.Errorf("expected institution_name=updated, got %q", result["institution_name"])
+	if result["academic_search_name"] != "updated" {
+		t.Errorf("expected academic_search_name=updated, got %q", result["academic_search_name"])
 	}
 }
 
@@ -395,7 +395,7 @@ func TestUpdateSiteConfig_AppNameIsNotStored(t *testing.T) {
 	store := &mockStore{batchRows: []siteconfig.SiteConfigRow{}}
 	h := siteconfig.NewHandler(store, siteconfig.WithAppName("JLU", "RAG"))
 
-	body := strings.NewReader(`{"configs":{"app_name_prefix":"JLU","app_name_product":"RAG","institution_name":"new"}}`)
+	body := strings.NewReader(`{"configs":{"app_name_prefix":"JLU","app_name_product":"RAG","academic_search_name":"new"}}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/site-config", body)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -404,7 +404,7 @@ func TestUpdateSiteConfig_AppNameIsNotStored(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if len(store.lastBatch) != 1 || store.lastBatch[0].Key != "institution_name" {
-		t.Errorf("expected only institution_name to be written, got %+v", store.lastBatch)
+	if len(store.lastBatch) != 1 || store.lastBatch[0].Key != "academic_search_name" {
+		t.Errorf("expected only academic_search_name to be written, got %+v", store.lastBatch)
 	}
 }

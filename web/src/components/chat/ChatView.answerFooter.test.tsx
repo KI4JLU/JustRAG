@@ -91,6 +91,8 @@ vi.mock('../../contexts/KbChatContext', () => ({
       fetchChats: vi.fn(),
       loadedResearchSession: null,
       setLoadedResearchSession: vi.fn(),
+      loadedAcademicSession: null,
+      setLoadedAcademicSession: vi.fn(),
     },
     enhance: null,
     setEnhance: vi.fn(),

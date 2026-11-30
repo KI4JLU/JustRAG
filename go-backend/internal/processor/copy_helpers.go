@@ -2,29 +2,9 @@ package processor
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"path/filepath"
-	"strings"
 
 	"github.com/justrag/go-backend/internal/logctx"
 )
-
-// FileFormat is the format a KB copy is parsed as: its lower-case extension
-// and base MIME type. One library file (one set of bytes) can be added as
-// different formats — the same bytes uploaded as notes.tex and pasted as a
-// text source — and each parses differently (LaTeX strips comments, Markdown
-// chunks by heading), so the parse cache and the index fingerprint key on it.
-func FileFormat(mimeType, fileName string) string {
-	mt := strings.ToLower(strings.TrimSpace(strings.SplitN(mimeType, ";", 2)[0]))
-	return strings.ToLower(filepath.Ext(fileName)) + "|" + mt
-}
-
-// formatScopedHash scopes a parse-config hash to one file format.
-func formatScopedHash(configHash, format string) string {
-	sum := sha256.Sum256([]byte(configHash + "\nformat=" + format))
-	return hex.EncodeToString(sum[:])
-}
 
 // Helpers for the worker's copy mode (P2-R6), which serves a library file by
 // copying another KB copy's index instead of running ProcessFile. Each one
@@ -37,8 +17,7 @@ func (p *Processor) libraryParseCacheKey(ctx context.Context, ownerUserID, userF
 	if userFileID == "" || ownerUserID == "" || p.parseCache == nil || !parseCacheable(mimeType, fileName) {
 		return ""
 	}
-	cfg := ParseConfigHash(ctx, p.siteConfigReader, p.parseCache.Identity())
-	return ParseCacheKey(ownerUserID, userFileID, formatScopedHash(cfg, FileFormat(mimeType, fileName)))
+	return ParseCacheKey(ownerUserID, userFileID, ParseConfigHash(ctx, p.siteConfigReader, p.parseCache.Identity()))
 }
 
 // CachedParseText returns the cached parse text the ingest path would reuse

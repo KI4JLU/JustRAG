@@ -172,8 +172,6 @@ interface TextSourceViewerProps {
     origin?: string;
     /** Whether the viewer offers the download (downloadSources, or the caller's own file). */
     canDownload: boolean;
-    /** Where the original downloads from when it is not a KB file (the caller's own library file). */
-    downloadPath?: string;
 }
 
 /** A stored copy of something on the web: its label, glyph, and that its heading is its title. */
@@ -194,7 +192,7 @@ function webKindOf(origin: string | undefined, originUrl: string | undefined): W
 }
 
 /** An existing text source in the same window, read-only, with a download like the PDF preview's. */
-const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, fileName, content, format, back, extractedFrom, origin, canDownload, downloadPath }) => {
+const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, fileName, content, format, back, extractedFrom, origin, canDownload }) => {
     const { t } = useTheme();
     const toast = useToast();
     // The word count is in the header's meta line, not the toolbar (`count="none"`).
@@ -214,9 +212,8 @@ const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, 
     // The object URL is made on click and revoked right after, so no URL
     // outlives the download (and none is held in state).
     const download = async () => {
-        const original = downloadPath ?? (extractedFrom ? `/api/files/${extractedFrom}/download` : undefined);
-        const blob = original
-            ? (await axios.get(`${API_BASE_URL}${original}`, { responseType: 'blob' })).data as Blob
+        const blob = extractedFrom
+            ? (await axios.get(`${API_BASE_URL}/api/files/${extractedFrom}/download`, { responseType: 'blob' })).data as Blob
             : new Blob([content], { type: `${isMarkdown ? 'text/markdown' : 'text/plain'};charset=utf-8` });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');

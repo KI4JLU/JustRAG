@@ -24,7 +24,9 @@ import (
 //
 // GET /api/files/{id}/download, GET /api/files/{id}/preview, GET /api/files/{id}/text, DELETE /api/files/{id} and
 // POST /api/files/{id}/retry have no {id} KB in the path; their gates are
-// handler-internal and pinned in internal/files.
+// handler-internal and pinned in internal/files. POST
+// /api/academic-research/{researchId}/papers/add carries its KB in the body
+// and is pinned in internal/academic.
 var sourceGateRoutes = map[string]string{
 	"GET /api/kb/{id}/files":                "kbSourceListChain",
 	"GET /api/kb/{id}/rss":                  "kbSourceListChain",

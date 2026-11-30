@@ -3,19 +3,15 @@ package users
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
-	"github.com/justrag/go-backend/internal/logctx"
 )
 
 var uuidRegex = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -62,53 +58,17 @@ type Store interface {
 	GetUserByUsername(ctx context.Context, username string) (*UserRow, error)
 	SearchUserByTerm(ctx context.Context, term string) (*UserRow, error)
 	UpdateUser(ctx context.Context, id string, data UserUpdate) (*UserRow, error)
-	// UpdateUserGuarded applies data only while the row still matches guard
-	// and runs beforeCommit before committing; nil when nothing matched.
-	UpdateUserGuarded(ctx context.Context, id string, data UserUpdate, guard UserGuard, beforeCommit func(context.Context) error) (*UserRow, error)
-}
-
-// UserGuard is the state a guarded update was decided on: the write only
-// lands while the row still has it, so a password changed or a role promoted
-// in between turns the write into a no-op.
-type UserGuard struct {
-	PasswordHash string
-	Role         string
-	AuthMethod   string
-}
-
-// FailureRecorder counts a failed credential check toward the login failure
-// limit (the login route's rate limiters implement it).
-type FailureRecorder interface {
-	RecordFailure(r *http.Request)
-}
-
-// TokenRevoker revokes every token issued to a user so far
-// (*auth.Blacklist implements it).
-type TokenRevoker interface {
-	RevokeUserTokens(ctx context.Context, userID string) error
 }
 
 // Handler holds the dependencies for the users endpoints.
 type Handler struct {
-	store    Store
-	tokens   TokenRevoker
-	failures []FailureRecorder
+	store Store
 }
 
-// NewHandler creates a new Handler backed by store; tokens revokes a user's
-// sessions after their password changes, and a wrong current password counts
-// toward each of failures (the login limiters), like a failed login.
-func NewHandler(store Store, tokens TokenRevoker, failures ...FailureRecorder) *Handler {
-	return &Handler{store: store, tokens: tokens, failures: failures}
+// NewHandler creates a new Handler backed by store.
+func NewHandler(store Store) *Handler {
+	return &Handler{store: store}
 }
-
-// AuthMethodLocal is users.auth_method for an account that logs in with its
-// own password (seeded or created in the app), as opposed to ldap or oidc.
-const AuthMethodLocal = "local"
-
-// maxPasswordBytes is bcrypt's input limit; a longer password is refused
-// rather than failing to hash.
-const maxPasswordBytes = 72
 
 // fullUserResponse is the response shape for an admin or own-profile lookup.
 type fullUserResponse struct {
@@ -203,16 +163,10 @@ type patchBody struct {
 	LastName  *string `json:"lastName"`
 	Email     *string `json:"email"`
 	Password  *string `json:"password"`
-	// CurrentPassword is required when users change their own password.
-	CurrentPassword *string `json:"currentPassword"`
 }
 
 // UpdateUser handles PATCH /api/users/{id}.
 // Only the user themselves or an admin/superadmin may update the profile.
-// A password can only be set on a local account: users changing their own
-// give the current one, an admin sets a user's or api-user's without it, and
-// only a superadmin sets an admin's or superadmin's. A new password revokes
-// the account's sessions, the caller's own included.
 func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := r.PathValue("id")
@@ -261,17 +215,9 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid email")
 		return
 	}
-	if body.Password != nil {
-		if status, msg := checkPasswordChange(viewer, existing, *body.Password, body.CurrentPassword); status != 0 {
-			if status == http.StatusForbidden && viewer.ID == existing.ID {
-				// A wrong current password is a failed credential check.
-				for _, f := range h.failures {
-					f.RecordFailure(r)
-				}
-			}
-			httputil.WriteErrorCtx(r.Context(), w, status, msg)
-			return
-		}
+	if body.Password != nil && len(*body.Password) < 8 {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "password must be at least 8 characters")
+		return
 	}
 
 	update := UserUpdate{
@@ -294,28 +240,9 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		update.PasswordHash = &s
 	}
 
-	var updated *UserRow
-	if update.PasswordHash == nil {
-		updated, err = h.store.UpdateUser(ctx, existing.ID, update)
-	} else {
-		updated, err = h.updatePassword(ctx, existing, update)
-	}
-	switch {
-	case errors.Is(err, errRevokeSessions):
-		logctx.From(ctx).ErrorContext(ctx, "users: password unchanged, sessions could not be revoked", "userId", existing.ID, "error", err)
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusServiceUnavailable, "password unchanged: sessions could not be revoked, try again")
-		return
-	case err != nil:
+	updated, err := h.store.UpdateUser(ctx, id, update)
+	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to update user")
-		return
-	case updated == nil && update.PasswordHash != nil:
-		// The guard matched nothing: the account went away, or its password,
-		// role or auth method changed after it was read (a reset racing a
-		// self-change or a promotion).
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusConflict, "user changed meanwhile, reload and try again")
-		return
-	case updated == nil:
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "user not found")
 		return
 	}
 
@@ -328,63 +255,4 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		Role:      updated.Role,
 		CreatedAt: updated.CreatedAt,
 	})
-}
-
-// checkPasswordChange decides whether viewer may give target the password
-// next. It returns 0 when allowed, else the HTTP status and message.
-func checkPasswordChange(viewer *auth.Claims, target *UserRow, next string, current *string) (int, string) {
-	// An LDAP or OIDC account authenticates elsewhere; a local password would
-	// open a second way in that the identity provider does not control.
-	if target.AuthMethod != AuthMethodLocal {
-		return http.StatusBadRequest, "password can only be set for a local account"
-	}
-	if utf8.RuneCountInString(next) < 8 {
-		return http.StatusBadRequest, "password must be at least 8 characters"
-	}
-	if len(next) > maxPasswordBytes {
-		return http.StatusBadRequest, "password must be at most 72 bytes"
-	}
-	if viewer.ID == target.ID {
-		if current == nil || *current == "" {
-			return http.StatusBadRequest, "currentPassword is required"
-		}
-		if bcrypt.CompareHashAndPassword([]byte(target.PasswordHash), []byte(*current)) != nil {
-			return http.StatusForbidden, "current password is wrong"
-		}
-		return 0, ""
-	}
-	// The same line as the role change: admins manage users and api-users,
-	// an admin or superadmin account is a superadmin's to manage.
-	if (target.Role == auth.RoleAdmin || target.Role == auth.RoleSuperAdmin) && viewer.Role != auth.RoleSuperAdmin {
-		return http.StatusForbidden, "only a superadmin can set an admin's or superadmin's password"
-	}
-	return 0, ""
-}
-
-// errRevokeSessions marks a password change rolled back because the old
-// sessions could not be revoked.
-var errRevokeSessions = errors.New("revoke sessions")
-
-// updatePassword writes update (which sets a password) only while target is
-// still as checked (password, role, auth method) and revokes target's
-// sessions inside the transaction, before the commit: no new password without
-// the revocation. The revocation lives in Redis, so a rollback after it still
-// logs the target out with the old password kept. A login in the moment
-// before the commit could mint a token under the old password, so the
-// sessions are revoked once more after it.
-func (h *Handler) updatePassword(ctx context.Context, target *UserRow, update UserUpdate) (*UserRow, error) {
-	guard := UserGuard{PasswordHash: target.PasswordHash, Role: target.Role, AuthMethod: target.AuthMethod}
-	updated, err := h.store.UpdateUserGuarded(ctx, target.ID, update, guard, func(ctx context.Context) error {
-		if err := h.tokens.RevokeUserTokens(ctx, target.ID); err != nil {
-			return fmt.Errorf("%w: %w", errRevokeSessions, err)
-		}
-		return nil
-	})
-	if err != nil || updated == nil {
-		return updated, err
-	}
-	if err := h.tokens.RevokeUserTokens(ctx, target.ID); err != nil {
-		logctx.From(ctx).WarnContext(ctx, "users: second session revocation after password change failed", "userId", target.ID, "error", err)
-	}
-	return updated, nil
 }

@@ -3,8 +3,6 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { SourcesPanel } from './SourcesPanel';
 
-// The library drop toasts its result; the toast itself is not under test here.
-vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }) }));
 vi.mock('../sidebar/SourcesGrid', () => ({ SourcesGrid: () => <div data-testid="sources-grid" /> }));
 // The stub records its props so the manage gate handed to the list is visible.
 let sectionProps: Record<string, unknown> = {};

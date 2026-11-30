@@ -107,7 +107,7 @@ func TestProcessFile_ParseCacheHitUsesCachedText(t *testing.T) {
 	p := newScreeningProcessor(store, nil)
 	p.SetParseCache(cache)
 
-	key := ParseCacheKey("owner-1", "uf-1", formatScopedHash(ParseConfigHash(ctx, p.siteConfigReader, "builtin"), FileFormat("text/plain", "doc.txt")))
+	key := ParseCacheKey("owner-1", "uf-1", ParseConfigHash(ctx, p.siteConfigReader, "builtin"))
 	if err := cache.Put(ctx, key, &parser.ParseResult{Text: cachedMarker}); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestProcessFile_ParseCacheMissWritesEntry(t *testing.T) {
 	if out.ParseCacheHit {
 		t.Error("first run must not be a hit")
 	}
-	key := ParseCacheKey("owner-1", "uf-2", formatScopedHash(ParseConfigHash(ctx, p.siteConfigReader, "builtin"), FileFormat("text/plain", "doc.txt")))
+	key := ParseCacheKey("owner-1", "uf-2", ParseConfigHash(ctx, p.siteConfigReader, "builtin"))
 	got, ok, err := cache.Get(ctx, key)
 	if err != nil || !ok || !strings.Contains(got.Text, "real parser text") {
 		t.Fatalf("cache not written: ok=%v err=%v got=%+v", ok, err, got)
@@ -157,7 +157,7 @@ func TestProcessFile_NoUserFileIDNeverTouchesCache(t *testing.T) {
 	store := &mockStore{origins: map[string]string{"f-plain": "rss"}}
 	p := newScreeningProcessor(store, nil)
 	p.SetParseCache(cache)
-	key := ParseCacheKey("owner-1", "uf-1", formatScopedHash(ParseConfigHash(ctx, p.siteConfigReader, "builtin"), FileFormat("text/plain", "doc.txt")))
+	key := ParseCacheKey("owner-1", "uf-1", ParseConfigHash(ctx, p.siteConfigReader, "builtin"))
 	if err := cache.Put(ctx, key, &parser.ParseResult{Text: cachedMarker}); err != nil {
 		t.Fatal(err)
 	}

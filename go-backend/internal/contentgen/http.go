@@ -1,5 +1,5 @@
 // Package contentgen provides HTTP handlers for AI-powered content generation
-// (flashcards, quiz, presentation, podcast, abstract, chart, text artifacts).
+// (flashcards, presentation, podcast, analysis, abstract, chart).
 package contentgen
 
 import (
@@ -16,6 +16,7 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/chat"
 	"github.com/justrag/go-backend/internal/gencontent"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/jobs"
@@ -23,6 +24,7 @@ import (
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/pptx"
 	"github.com/justrag/go-backend/internal/prompts"
+	"github.com/justrag/go-backend/internal/siteconfig"
 	"github.com/justrag/go-backend/internal/vector"
 	"github.com/redis/go-redis/v9"
 )
@@ -37,10 +39,15 @@ type Searcher interface {
 // Request types
 // ---------------------------------------------------------------------------
 
-// GenerateRequest is the body for cards, quiz, presentation, and podcast.
+// GenerateRequest is the body for cards, presentation, podcast, and analysis.
 type GenerateRequest struct {
 	Topic    string `json:"topic"`
 	Language string `json:"language"` // default "de"
+	// Workspace-Dialog: die im Dialog gewählte Agent-/Team-Auswahl. Team hat
+	// Vorrang. Leer = wie bisher, ohne Agent. Nur von GenerateAnalysis
+	// ausgewertet.
+	AgentID string `json:"agentId"`
+	TeamID  string `json:"teamId"`
 }
 
 // GenerateChartRequest is the body for chart generation.
@@ -100,6 +107,21 @@ type Handler struct {
 	// otherwise it falls back to LLM-from-context. See chart.go.
 	chartCatalog ChartCatalog
 	chartRO      ChartQuerier
+
+	// Optionale Preset-Abhängigkeiten (via SetPresetDeps). Fehlen sie, liefert
+	// GetWorkspacePresets die Code-Defaults — die Dialoge bleiben bedienbar.
+	siteCfg SiteConfigReader
+	kbCfg   KBConfigOverrideLister
+
+	// Optionale Agent-/Team-Abhängigkeiten (via SetAgentDeps) für die
+	// Workspace-Analyse über einen gewählten Agenten/Team. Fehlen sie, läuft
+	// GenerateAnalysis wie vor 2026-08 (Retrieval + ein Modellaufruf).
+	// teamSearcher ist vom breiteren vector.Searcher-Typ, den RunTeamChat
+	// verlangt — h.searchSvc ist auf das schmalere Searcher-Interface dieses
+	// Pakets typisiert (nur Search, kein ExpandNeighbors) und genügt nicht;
+	// siehe Handler.SetAgentDeps für die Begründung.
+	teams        TeamLoader
+	teamSearcher vector.Searcher
 }
 
 // NewHandler creates a new Handler.
@@ -133,6 +155,84 @@ func defaultLang(lang string) string {
 		return "de"
 	}
 	return lang
+}
+
+// SetPresetDeps verdrahtet die Preset-Auflösung. Getrennter Setter statt
+// NewHandler-Parameter, weil NewHandler von Tests in mehreren Paketen
+// aufgerufen wird — dasselbe Muster wie SetChartDeps.
+func (h *Handler) SetPresetDeps(cfg SiteConfigReader, kbCfg KBConfigOverrideLister) {
+	h.siteCfg = cfg
+	h.kbCfg = kbCfg
+}
+
+// SetAgentDeps verdrahtet die Agent-/Team-Auflösung für die
+// Workspace-Analyse. Optional: ohne sie läuft GenerateAnalysis wie vor
+// 2026-08 (Retrieval + ein Modellaufruf, kein Agent).
+//
+// searcher nimmt bewusst vector.Searcher statt des schmaleren
+// contentgen.Searcher entgegen: h.searchSvc kann von Tests mit einem Mock
+// belegt sein, der nur Search (nicht ExpandNeighbors) implementiert, sodass
+// eine Typ-Assertion h.searchSvc.(vector.Searcher) dort zur Laufzeit
+// fehlschlagen würde — ein zweites, explizit typisiertes Feld ist hier
+// sicherer als eine Assertion, die nicht garantiert gelingt.
+func (h *Handler) SetAgentDeps(teams TeamLoader, searcher vector.Searcher) {
+	h.teams = teams
+	h.teamSearcher = searcher
+}
+
+// readerForKB überlagert den globalen Reader mit den per-KB-Overrides.
+// Fehlschläge degradieren auf den globalen Reader statt zu erroren — aber
+// NICHT unbemerkt: ein Ladefehler wird geloggt (anders als "diese KB hat
+// keine Overrides", was ein normaler, stiller Fall ist), damit ein
+// dauerhafter DB-Fehler nicht für immer unsichtbar globale Presets
+// ausliefert. Gleiches Muster wie internal/chat/kbconfig.go's forKB
+// (chat.kb_config.load_failed).
+func (h *Handler) readerForKB(ctx context.Context, kbID string) SiteConfigReader {
+	if h.siteCfg == nil || h.kbCfg == nil {
+		return h.siteCfg
+	}
+	overrides, err := h.kbCfg.ListKBOverrides(ctx, kbID)
+	if err != nil {
+		logctx.From(ctx).Warn("workspace.presets.kb_config.load_failed", "kb_id", kbID, "error", err)
+		return h.siteCfg
+	}
+	if len(overrides) == 0 {
+		return h.siteCfg
+	}
+	return siteconfig.NewKBOverlay(h.siteCfg, overrides)
+}
+
+// GetWorkspacePresets — GET /api/kb/{id}/workspace/presets?lang=de
+//
+// Liefert die im Workspace angebotenen Prompt-Presets sowie das
+// Vergleichs-Flag. Letzteres reist mit, weil chat_compare_enabled sonst
+// nirgends im Frontend bekannt ist: bis 2026-08 wurde die Büroklammer im
+// Composer ungegated gerendert und das Backend antwortete mit 503.
+// compareEnabled nutzt bewusst chat.CompareEnabled (statt eines eigenen
+// String-Vergleichs) — das ist derselbe Gate-Helfer, der den 503 tatsächlich
+// auslöst, inklusive dessen Semantik (case-insensitiv, getrimmt, Default
+// false bei fehlendem/kaputtem Wert). Ein eigener, abweichender Vergleich
+// hier hätte die Kachel inkonsistent zu dem gemacht, was das Backend
+// tatsächlich freischaltet.
+//
+// compareEnabled wird bewusst vom GLOBALEN Reader gelesen, nicht von cfg:
+// internal/chat/http_attachment.go's UploadAttachment — der Gate, der den 503
+// tatsächlich auslöst — ruft niemals forKB auf und liest ausschließlich global.
+// Läse die Kachel stattdessen das KB-Overlay, würden beide auseinanderlaufen,
+// sobald jemand chat_compare_enabled per-KB überschreibbar macht: die Kachel
+// verspräche etwas, das der Upload verweigert. Die Presets darüber lesen sehr
+// wohl das Overlay — sie sind ausdrücklich per-KB gedacht.
+func (h *Handler) GetWorkspacePresets(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	kbID := kbIDFromContext(r)
+	lang := defaultLang(r.URL.Query().Get("lang"))
+	cfg := h.readerForKB(ctx, kbID)
+
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{
+		"analysis":       resolvePresets(ctx, cfg, "workspace_analysis_presets", DefaultAnalysisPresets(lang)),
+		"comparison":     resolvePresets(ctx, cfg, "workspace_comparison_presets", DefaultComparisonPresets(lang)),
+		"compareEnabled": chat.CompareEnabled(ctx, h.siteCfg),
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -583,6 +683,112 @@ func (h *Handler) GetPodcastStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // GenerateChart is implemented in chart.go (hybrid SQL-over-tabular + LLM path).
+
+// ---------------------------------------------------------------------------
+// GenerateAnalysis — POST /api/kb/{id}/generate/analysis
+// ---------------------------------------------------------------------------
+
+// GenerateAnalysis performs a structured analysis of KB content on the given topic.
+// Runs inline.
+func (h *Handler) GenerateAnalysis(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	kbID := kbIDFromContext(r)
+
+	caller := auth.UserFromContext(ctx)
+	if caller == nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	var req GenerateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if strings.TrimSpace(req.Topic) == "" {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "topic is required")
+		return
+	}
+	lang := defaultLang(req.Language)
+
+	sel, degraded := resolveAnalysisAgent(ctx, h.teams, kbID, req.AgentID, req.TeamID)
+
+	var analysis string
+	if sel != nil {
+		params := chat.BuildTeamParams(ctx, chat.TeamParamsInput{
+			KbID:     kbID,
+			Query:    req.Topic,
+			Language: lang,
+			// Same source the chat path uses (http_send.go). Without it an
+			// agent analysis cannot resolve "seit Mai" while the same agent
+			// can in chat, and chat_date_awareness_enabled defaults ON.
+
+			CurrentDateLine:  chat.SystemPromptDateLine(ctx, h.readerForKB(ctx, kbID), lang),
+			KbSystemPrompt:   prompts.AnalysisSystemPrompt(lang),
+			Team:             sel.Team,
+			Agent:            sel.Agent,
+			DeriveToolPolicy: true,
+			SiteCfg:          h.readerForKB(ctx, kbID),
+			SearchService:    h.teamSearcher,
+		})
+		// RunTeamChat liefert einen SystemPrompt, KEINE fertige Antwort — die
+		// Chat-Sendestrecke streamt sie im Anschluss selbst. Hier gibt es
+		// keinen Streamer, also wird die Antwort direkt erzeugt.
+		chatCtx, rerr := chat.RunTeamChat(ctx, h.aiResolver, h.teamSearcher, params, func(map[string]any) {})
+		if rerr != nil {
+			logctx.From(ctx).Warn("workspace.analysis.team_run_failed", "kb_id", kbID, "error", rerr)
+			degraded = "run_failed"
+			sel = nil
+		} else {
+			res, gerr := ai.GenerateCompletion(ctx, h.aiResolver, req.Topic, chatCtx.SystemPrompt, kbID, false)
+			if gerr != nil {
+				httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "LLM generation failed")
+				return
+			}
+			if strings.TrimSpace(res.Content) == "" {
+				// Storing this would produce an artifact with empty text and an
+				// empty degradedReason — for the user indistinguishable from a
+				// real result.
+				logctx.From(ctx).Warn("workspace.analysis.empty_output", "kb_id", kbID)
+				httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "the agent returned an empty analysis")
+				return
+			}
+			analysis = res.Content
+		}
+	}
+
+	if sel == nil {
+		contextStr, err := getContext(ctx, h.searchSvc, kbID, req.Topic, 25)
+		if err != nil {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to retrieve context")
+			return
+		}
+
+		prompt := fmt.Sprintf("Analyze the following topic based on the context:\n\nTopic: %s\n\nContext:\n%s", req.Topic, contextStr)
+		var genErr error
+		analysis, genErr = generateWithLLM(ctx, h.aiResolver, prompt, prompts.AnalysisSystemPrompt(lang), kbID)
+		if genErr != nil {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "LLM generation failed")
+			return
+		}
+	}
+
+	contentVal := map[string]any{"text": analysis}
+
+	title := fmt.Sprintf("Analysis: %s", req.Topic)
+	record, err := h.store.CreateGeneratedContent(ctx, kbID, caller.ID, "analysis", title, contentVal)
+	if err != nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to save generated content")
+		return
+	}
+
+	// Das Artefakt reist mit dem Degradationsgrund, damit der Workspace
+	// „Ohne Agent erzeugt“ anzeigen kann statt stillschweigend zu liefern.
+	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, map[string]any{
+		"record":         record,
+		"degradedReason": degraded,
+	})
+}
 
 // ---------------------------------------------------------------------------
 // GenerateAbstract — POST /api/kb/{id}/generate/abstract

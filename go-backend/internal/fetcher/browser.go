@@ -218,15 +218,20 @@ func logBrowserCleanup(stage string, err error) {
 	slog.Debug("fetcher: browser cleanup", "stage", stage, "error", err)
 }
 
-// closePools tears down the Tier 2 browser pool if it was ever started.
-// Safe to call multiple times.
+// closePools tears down the Tier 2 browser pool and the Tier 3 JustFind
+// browser if they were ever started. Safe to call multiple times.
 func (f *Fetcher) closePools() error {
-	// Snapshot the pool pointer under the lock that guards its lazy
-	// initialisation in fetchTier2. Without this, a concurrent first call
-	// could be racing the assignment to f.browser while we read it here.
+	// Snapshot the pool pointers under the same locks that guard their lazy
+	// initialisation in fetchTier2 / fetchTier3. Without this, a concurrent
+	// first-call to a tier could be racing the assignment to f.browser /
+	// f.jf while we read it here.
 	f.tier2Mu.Lock()
 	browser := f.browser
 	f.tier2Mu.Unlock()
+
+	f.tier3Mu.Lock()
+	jf := f.jf
+	f.tier3Mu.Unlock()
 
 	var errs []error
 	if browser != nil {
@@ -249,6 +254,16 @@ func (f *Fetcher) closePools() error {
 			browser.browser = nil
 		}
 		browser.mu.Unlock()
+	}
+	if jf != nil {
+		jf.mu.Lock()
+		if jf.browser != nil {
+			if err := jf.browser.Close(); err != nil {
+				errs = append(errs, err)
+			}
+			jf.browser = nil
+		}
+		jf.mu.Unlock()
 	}
 	return errors.Join(errs...)
 }

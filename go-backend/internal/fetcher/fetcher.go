@@ -21,15 +21,20 @@ type Fetcher struct {
 	reqC    *req.Client  // tier 1 client; nil until tier1Once fires
 	rl      *hostLimiter // per-host rate limiter for tier 1
 	browser *browserPool //nolint:unused // used by the chromium build-tag variant (lint runs without the tag)
+	jf      *justFindCtx //nolint:unused // used by the chromium build-tag variant (lint runs without the tag)
 
 	// Per-subsystem once guards. Each tier initialises its own resources
-	// lazily on first use, so a process that never calls Tier 2 never
+	// lazily on first use, so a process that never calls Tier 2/3 never
 	// pays the rod startup cost.
 	tier1Once sync.Once
 	// tier2Mu guards lazy creation of f.browser. Used in fetchTier2 and
 	// closePools so a concurrent first-call doesn't race a teardown reading
 	// f.browser.
 	tier2Mu sync.Mutex //nolint:unused // used by the chromium build-tag variant (lint runs without the tag)
+	// tier3Mu guards lazy creation of f.jf. Tier 3 init can fail (no
+	// writable user-data-dir, launcher errors, etc.) and we want to allow
+	// retries on subsequent calls — sync.Once would wedge us forever.
+	tier3Mu sync.Mutex //nolint:unused // used by the chromium build-tag variant (lint runs without the tag)
 }
 
 // ErrUnsupportedMode is returned when a Mode requires a build tag that
@@ -39,7 +44,7 @@ var ErrUnsupportedMode = errors.New("fetcher: mode requires chromium build tag")
 // New constructs a Fetcher from cfg. ctx is the application-lifetime
 // context that drives the per-host rate limiter's background cleaner —
 // canceling it terminates the cleaner goroutine. Tier 1 is always
-// available; Tier 2 requires building with -tags chromium.
+// available; Tier 2/3 require building with -tags chromium.
 func New(ctx context.Context, cfg Config) *Fetcher {
 	if ctx == nil {
 		ctx = context.Background()
@@ -47,9 +52,9 @@ func New(ctx context.Context, cfg Config) *Fetcher {
 	return &Fetcher{ctx: ctx, cfg: cfg}
 }
 
-// Close releases resources held by the fetcher (browser pool, per-host
-// rate-limiter cleaner). Safe to call multiple times. In non-chromium
-// builds the browser teardown
+// Close releases resources held by the fetcher (browser pools, JustFind
+// persistent context, per-host rate-limiter cleaner). Safe to call
+// multiple times. In non-chromium builds the browser/JustFind teardown
 // is a no-op, but the rate-limiter cleaner is still joined so it cannot
 // keep touching the fetcher's internal maps after Close() returns.
 func (f *Fetcher) Close() error {
@@ -67,11 +72,12 @@ func (f *Fetcher) Close() error {
 //   - ModeAuto:     Tier 1 → if shouldEscalate, Tier 2
 //   - ModeHTTPOnly: Tier 1 only
 //   - ModeBrowser:  Tier 2 only (requires chromium build)
+//   - ModeJustFind: Tier 3 (requires chromium build)
 func (f *Fetcher) Fetch(ctx context.Context, rawURL string, opts Options) (*Result, error) {
 	f.initTier1()
 
 	// Propagate the per-request private-hosts opt-in through the context
-	// so every SSRF check in Tier 1/2 (validateURL + safeDialContext +
+	// so every SSRF check in Tier 1/2/3 (validateURL + safeDialContext +
 	// HijackRequests) honours it without each site needing its own
 	// plumbing. Only trusted callers with a site-config URL should set
 	// this flag on Options.
@@ -82,6 +88,8 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string, opts Options) (*Resu
 	switch opts.Mode {
 	case ModeBrowser:
 		return f.fetchTier2(ctx, rawURL, opts)
+	case ModeJustFind:
+		return f.fetchTier3(ctx, rawURL, opts)
 	case ModeHTTPOnly:
 		return f.fetchTier1(ctx, rawURL, opts)
 	case ModeAuto:

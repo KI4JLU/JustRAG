@@ -130,9 +130,6 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 type uploadResponse struct {
 	*UserFile
 	Deduplicated bool `json:"deduplicated,omitempty"`
-	// VersionCandidates are files that look like earlier versions of a new
-	// upload (Atlas#242); omitted when there are none or it was a dedup hit.
-	VersionCandidates []VersionCandidate `json:"versionCandidates,omitempty"`
 }
 
 // Upload handles POST /api/library/files.
@@ -167,16 +164,7 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	if !created {
 		status = http.StatusOK
 	}
-	resp := uploadResponse{UserFile: row, Deduplicated: !created}
-	if created {
-		// Best effort: a failed lookup only loses the suggestion.
-		if c, err := h.store.VersionCandidates(r.Context(), uid, row.ID); err == nil {
-			resp.VersionCandidates = c
-		} else {
-			logctx.From(r.Context()).Warn("userfiles: version candidates", "error", err)
-		}
-	}
-	httputil.WriteJSONCtx(r.Context(), w, status, resp)
+	httputil.WriteJSONCtx(r.Context(), w, status, uploadResponse{UserFile: row, Deduplicated: !created})
 }
 
 // Get handles GET /api/library/files/{id}.

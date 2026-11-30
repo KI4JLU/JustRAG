@@ -434,8 +434,6 @@ export interface FileEntry {
     progress: number;
     origin: string;
     createdAt: string;
-    /** The library file this KB copy belongs to (library-backed rows only). */
-    userFileId?: string;
     selected?: boolean;
     rssFeedId?: string;
     confluenceSourceId?: string | null;
@@ -817,7 +815,30 @@ export interface DataExplorerQueryResult {
     truncated: boolean;
 }
 
-export type KbConfigFieldType = 'bool' | 'int' | 'float' | 'string' | 'enum';
+export interface AcademicPaper {
+    id: string;
+    title: string;
+    authors: string[];
+    year: number;
+    journal?: string;
+    volume?: string;
+    issue?: string;
+    pages?: string;
+    abstract?: string;
+    doi?: string;
+    url: string;
+    pdfUrl?: string;
+    citationCount?: number;
+    harvardCitation: string;
+}
+
+export interface AcademicFinding {
+    content: string;
+    papers: AcademicPaper[];
+    relevanceScore: number;
+}
+
+export type KbConfigFieldType = 'bool' | 'int' | 'float' | 'string' | 'enum' | 'json';
 
 export interface KbConfigField {
   key: string;

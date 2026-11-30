@@ -35,7 +35,7 @@ type stubFPProcessor struct {
 	fp string
 }
 
-func (s stubFPProcessor) IndexFingerprint(context.Context, string, int, int, string) (string, error) {
+func (s stubFPProcessor) IndexFingerprint(context.Context, string, int, int) (string, error) {
 	return s.fp, nil
 }
 

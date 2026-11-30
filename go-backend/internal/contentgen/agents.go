@@ -1,5 +1,5 @@
 // Package contentgen provides HTTP handlers for AI-powered content generation
-// endpoints (flashcards, quiz, presentation, podcast, abstract, chart, text artifacts).
+// endpoints (flashcards, presentation, podcast, analysis, abstract, chart).
 package contentgen
 
 import (

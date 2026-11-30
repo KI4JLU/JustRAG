@@ -22,7 +22,7 @@ The runtime is Go-only — the legacy Node.js path has been removed:
 - Anthropic-style contextual chunk enrichment, pre-embed deduplication, and MRL two-pass vector retrieval for high-dimension embedding models
 - Corrective RAG (CRAG) with relevance grading, single-doc shortcut, and query-rewrite retry, plus optional enumeration pre-pass for list-style queries
 - Per-answer factcheck with persisted verification badges and a deterministic citation validator, optionally span-verified so the exact supporting quote is highlighted in the source
-- Research workflows with streaming progress plus DOCX and BibTeX export
+- Research and academic research workflows with streaming progress plus DOCX and BibTeX export
 - Generated content for cards, presentations, podcasts, analyses, and abstracts
 - Built-in retrieval evaluation harness (`cmd/eval`) with golden sets, route-based metrics, optional LLM-as-judge, and an admin UI runner
 - API key based public API at `/api/v1/*` plus an OpenAI-compatible surface at `/openai/v1/*`, and an Open WebUI-compatible surface at `/owui/*` for the ILIAS LfAssistant plugin (flag `owui_compat_enabled`, default off)
