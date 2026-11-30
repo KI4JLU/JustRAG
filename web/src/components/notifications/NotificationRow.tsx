@@ -1,4 +1,6 @@
-import { ActionMenu, Button, CountBadge, IconTile, Item } from '@ki4jlu/design-system';
+import {
+  ActionMenu, Button, CountBadge, IconTile, Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle,
+} from '@ki4jlu/design-system';
 import { ArrowRight, Check, CircleDot, Trash2 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -30,29 +32,33 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
   const fail = notificationFailure(toast, t);
 
   return (
-    <li
-      className={`flex items-center gap-stack-md rounded-(--ui-radius-row) px-3 py-2.5 ${unread ? 'bg-primary/[0.035]' : ''}`}
+    <Item
+      role="listitem"
+      size="sm"
+      className={unread ? 'bg-primary/[0.035]' : undefined}
       data-unread={unread || undefined}
     >
-      <Button
-        variant="ghost"
-        size="icon"
-        className="size-auto shrink-0 p-0 hover:bg-transparent"
-        aria-label={`${unread ? t('notifMarkRead') : t('notifMarkUnread')}: ${copy.title}`}
-        onClick={() => (unread ? markRead(n.id) : markUnread(n.id)).catch(fail)}
-      >
-        <CountBadge count={0} dot={unread}>
-          <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
-        </CountBadge>
-      </Button>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <h3 className={`m-0 truncate text-body-base text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>
+      <ItemMedia>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-auto p-0 hover:bg-transparent"
+          aria-label={`${unread ? t('notifMarkRead') : t('notifMarkUnread')}: ${copy.title}`}
+          onClick={() => (unread ? markRead(n.id) : markUnread(n.id)).catch(fail)}
+        >
+          <CountBadge count={0} dot={unread}>
+            <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
+          </CountBadge>
+        </Button>
+      </ItemMedia>
+      <ItemContent className="min-w-0 gap-0.5">
+        <ItemTitle role="heading" aria-level={3} className={`block w-full truncate ${unread ? '' : 'font-normal'}`}>
           {unread && <><span className="sr-only">{`${t('notifUnread')}:`}</span>{' '}</>}
           {copy.title}
-        </h3>
-        {copy.body && <p className="m-0 truncate text-sm text-on-surface-variant">{copy.body}</p>}
-      </div>
-      <div className="flex shrink-0 items-center gap-1">
+        </ItemTitle>
+        {copy.body && <ItemDescription className="truncate">{copy.body}</ItemDescription>}
+      </ItemContent>
+      <ItemActions className="gap-1">
         <time dateTime={n.createdAt} className="w-20 text-right text-label-sm text-on-surface-variant">
           {pageTime(n.createdAt, language)}
         </time>
@@ -71,15 +77,15 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
               onSelect: () => { (unread ? markRead(n.id) : markUnread(n.id)).catch(fail); },
             },
             {
-            label: t('notifRemove'),
-            icon: <Trash2 aria-hidden="true" />,
-            destructive: true,
-            onSelect: () => { remove(n.id).catch(fail); },
+              label: t('notifRemove'),
+              icon: <Trash2 aria-hidden="true" />,
+              destructive: true,
+              onSelect: () => { remove(n.id).catch(fail); },
             },
           ]}
         />
-      </div>
-    </li>
+      </ItemActions>
+    </Item>
   );
 }
 
@@ -103,8 +109,8 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
   const meta = popoverTime(n.createdAt, t, language);
 
   return (
-    <li>
-      <Item asChild size="sm" className={`w-full items-start gap-3 rounded-none px-4 py-3 text-left hover:bg-hover ${unread ? 'bg-primary/[0.035]' : ''}`}>
+    <div role="listitem">
+      <Item asChild size="sm" className={unread ? 'bg-primary/[0.035]' : undefined}>
         {/* eslint-disable-next-line design-system/no-raw-ui-elements -- the whole row is the control: a DS Item rendered as a button (Item asChild) */}
         <button
           type="button"
@@ -114,14 +120,21 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
             onDone();
           }}
         >
-          <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5 self-center">
-            <span className={`truncate text-[13px] leading-snug text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>{copy.title}</span>
-            <span className="truncate text-label-sm leading-snug text-on-surface-variant">{meta}</span>
-          </span>
-          {unread && <span role="img" aria-label={t('notifUnread')} className="size-2 shrink-0 self-center rounded-full bg-primary" />}
+          <ItemMedia>
+            <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
+          </ItemMedia>
+          <ItemContent className="min-w-0 gap-0.5">
+            <ItemTitle className={`block w-full truncate text-sm ${unread ? '' : 'font-normal'}`}>{copy.title}</ItemTitle>
+            <ItemDescription className="truncate text-label-sm">{meta}</ItemDescription>
+          </ItemContent>
+          {unread && (
+            <span className="contents">
+              <span className="sr-only">{t('notifUnread')}</span>
+              <CountBadge count={0} dot tone="primary" />
+            </span>
+          )}
         </button>
       </Item>
-    </li>
+    </div>
   );
 }

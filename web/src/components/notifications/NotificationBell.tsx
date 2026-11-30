@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import {
-  Button, CountBadge, Popover, PopoverContent, PopoverTrigger, Skeleton, useSidebarCollapsed,
+  Button, CountBadge, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, ItemGroup,
+  Popover, PopoverAction, PopoverBody, PopoverContent, PopoverFooter, PopoverHeader, PopoverTitle, PopoverTrigger,
+  Skeleton, useSidebarCollapsed,
 } from '@ki4jlu/design-system';
 import { ArrowRight, Bell, BellOff, CheckCheck, Settings } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -59,8 +61,9 @@ export function NotificationBell({ onPage, onNavigate }: {
       <PopoverContent
         side={collapsed ? 'right' : 'bottom'}
         align="start"
+        padding="none"
         aria-label={t('notifications')}
-        className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-hidden p-0"
+        className="w-96 max-w-[calc(100vw-2rem)]"
       >
         {open && <NotificationPopoverBody onClose={() => setOpen(false)} onNavigate={onNavigate} />}
       </PopoverContent>
@@ -84,74 +87,74 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
 
   return (
     <>
-      <div className="flex items-center gap-1 px-4 pt-3 pb-2">
-        <h2 className="m-0 flex-1 text-body-base font-semibold text-on-surface">{t('notifications')}</h2>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-8"
-          aria-label={t('notifMarkAllRead')}
-          title={t('notifMarkAllRead')}
-          disabled={unreadCount === 0}
-          onClick={() => { notifications.markAllRead().catch(notificationFailure(toast, t)); }}
-        >
-          <CheckCheck aria-hidden="true" className="size-4" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-8"
-          aria-label={t('notifSettings')}
-          title={t('notifSettings')}
-          onClick={() => { onClose(); openSettingsDialog('notifications'); }}
-        >
-          <Settings aria-hidden="true" className="size-4" />
-        </Button>
-      </div>
-      <div className="max-h-[min(26rem,60vh)] overflow-y-auto border-t border-outline-variant">
+      <PopoverHeader>
+        <PopoverTitle className="text-body-base font-semibold">{t('notifications')}</PopoverTitle>
+        <PopoverAction>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t('notifMarkAllRead')}
+            title={t('notifMarkAllRead')}
+            disabled={unreadCount === 0}
+            onClick={() => { notifications.markAllRead().catch(notificationFailure(toast, t)); }}
+          >
+            <CheckCheck aria-hidden="true" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t('notifSettings')}
+            title={t('notifSettings')}
+            onClick={() => { onClose(); openSettingsDialog('notifications'); }}
+          >
+            <Settings aria-hidden="true" />
+          </Button>
+        </PopoverAction>
+      </PopoverHeader>
+      <PopoverBody>
         {list.status === 'loading' ? (
-          <ul className="m-0 flex list-none flex-col divide-y divide-outline-variant p-0" aria-hidden="true">
+          <div className="flex flex-col" aria-hidden="true">
             {Array.from({ length: 3 }, (_, i) => (
-              <li key={i} className="flex items-start gap-3 px-4 py-3">
+              <div key={i} className="flex items-center gap-2.5 px-4 py-3">
                 <Skeleton className="size-9 shrink-0 rounded-(--ui-radius-tile)" />
                 <span className="flex flex-1 flex-col gap-1.5">
                   <Skeleton className="h-4 w-4/5" />
                   <Skeleton className="h-3 w-2/5" />
                 </span>
-              </li>
+              </div>
             ))}
-          </ul>
+          </div>
         ) : list.status === 'error' ? (
-          <div className="flex flex-col items-center gap-2 px-4 py-6 text-center">
-            <p className="m-0 text-sm text-on-surface-variant">{t('notifLoadFailed')}</p>
-            <Button variant="outline" size="sm" onClick={list.retry}>{t('notifRetry')}</Button>
-          </div>
+          <Empty className="p-6 md:p-6">
+            <EmptyHeader>
+              <EmptyDescription>{t('notifLoadFailed')}</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button variant="outline" size="sm" onClick={list.retry}>{t('notifRetry')}</Button>
+            </EmptyContent>
+          </Empty>
         ) : unreadItems.length === 0 ? (
-          <div className="flex flex-col items-center gap-1 px-4 py-8 text-center">
-            <BellOff aria-hidden="true" className="mb-1 size-6 text-on-surface-variant" />
-            <p className="m-0 text-sm font-semibold text-on-surface">
-              {t('notifEmptyUnreadTitle')}
-            </p>
-            <p className="m-0 text-label-sm text-on-surface-variant">
-              {t('notifEmptyUnreadText')}
-            </p>
-          </div>
+          <Empty className="p-6 md:p-6">
+            <EmptyHeader>
+              <EmptyMedia variant="icon"><BellOff aria-hidden="true" /></EmptyMedia>
+              <EmptyTitle className="text-sm font-semibold">{t('notifEmptyUnreadTitle')}</EmptyTitle>
+              <EmptyDescription className="text-label-sm">{t('notifEmptyUnreadText')}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         ) : (
-          <ul className="m-0 flex list-none flex-col divide-y divide-outline-variant p-0">
+          <ItemGroup>
             {unreadItems.slice(0, POPOVER_LIMIT).map((n) => (
               <NotificationPopoverRow key={n.id} notification={n} onDone={() => { onClose(); onNavigate?.(); }} onOpenPage={openPage} />
             ))}
-          </ul>
+          </ItemGroup>
         )}
-      </div>
-      <Button
-        variant="ghost"
-        className="h-11 w-full justify-center gap-1.5 rounded-none border-t border-outline-variant text-primary hover:bg-hover hover:text-primary focus-visible:ring-inset focus-visible:ring-offset-0 active:scale-100"
-        onClick={openPage}
-      >
-        {t('notifShowAll')}
-        <ArrowRight aria-hidden="true" />
-      </Button>
+      </PopoverBody>
+      <PopoverFooter>
+        <Button variant="ghost" className="w-full text-primary hover:text-primary" onClick={openPage}>
+          {t('notifShowAll')}
+          <ArrowRight aria-hidden="true" />
+        </Button>
+      </PopoverFooter>
     </>
   );
 }

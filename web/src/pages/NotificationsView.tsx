@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Button, Container, FilterChips, PageHeader, SegmentedControl, Skeleton } from '@ki4jlu/design-system';
+import {
+  Button, Card, Container, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, FilterChips,
+  ItemGroup, PageHeader, SegmentedControl, Skeleton,
+} from '@ki4jlu/design-system';
 import { BellOff, Settings } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
@@ -117,29 +120,39 @@ export function NotificationsView() {
           {list.status === 'loading' ? (
             <NotificationsSkeleton />
           ) : list.status === 'error' ? (
-            <div className="flex flex-col items-center gap-stack-md py-12 text-center">
-              <p className="m-0 text-on-surface-variant">{t('notifLoadFailed')}</p>
-              <Button variant="outline" onClick={list.retry}>{t('notifRetry')}</Button>
-            </div>
+            <Empty>
+              <EmptyHeader>
+                <EmptyDescription>{t('notifLoadFailed')}</EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button variant="outline" onClick={list.retry}>{t('notifRetry')}</Button>
+              </EmptyContent>
+            </Empty>
           ) : groups.length === 0 ? (
-            <div className="flex flex-col items-center gap-stack-sm py-16 text-center">
-              <BellOff aria-hidden="true" className="mb-2 size-8 text-on-surface-variant" />
-              <h2 className="m-0 text-body-base font-semibold text-on-surface">{t('notifEmptyTitle')}</h2>
-              <p className="m-0 max-w-md text-sm text-on-surface-variant">{t('notifEmptyText')}</p>
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon"><BellOff aria-hidden="true" /></EmptyMedia>
+                <EmptyTitle role="heading" aria-level={2}>{t('notifEmptyTitle')}</EmptyTitle>
+                <EmptyDescription>{t('notifEmptyText')}</EmptyDescription>
+              </EmptyHeader>
               {filtered && (
-                <Button variant="outline" className="mt-2" onClick={() => { setFilter('all'); setCategory(ALL_TYPES); }}>
-                  {t('notifShowAll')}
-                </Button>
+                <EmptyContent>
+                  <Button variant="outline" onClick={() => { setFilter('all'); setCategory(ALL_TYPES); }}>
+                    {t('notifShowAll')}
+                  </Button>
+                </EmptyContent>
               )}
-            </div>
+            </Empty>
           ) : (
             <div className="flex flex-col gap-stack-lg">
               {groups.map((g) => (
                 <section key={g.key} aria-labelledby={`notif-day-${g.key}`} className="flex flex-col gap-stack-sm">
                   <h2 id={`notif-day-${g.key}`} className="m-0 text-label-sm font-semibold text-on-surface-variant">{g.label}</h2>
-                  <ul className="m-0 flex list-none flex-col gap-0.5 rounded-(--ui-radius-card) border border-outline-variant bg-surface-container-lowest p-1">
-                    {g.items.map((n) => <NotificationPageRow key={n.id} notification={n} />)}
-                  </ul>
+                  <Card className="p-1">
+                    <ItemGroup className="gap-0.5">
+                      {g.items.map((n) => <NotificationPageRow key={n.id} notification={n} />)}
+                    </ItemGroup>
+                  </Card>
                 </section>
               ))}
               {list.hasMore && (
