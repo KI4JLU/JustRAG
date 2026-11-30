@@ -142,16 +142,23 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const remove = async (targets: LibraryFile[]) => {
         if (!targets.length) return;
         let usage: string[];
+        let cited: string[];
         try {
-            const lists = await Promise.all(targets.map(f => fetchLibraryUsage(f.id)));
+            const lists = (await Promise.all(targets.map(f => fetchLibraryUsage(f.id)))).flat();
             // One entry per topic (by id); two topics of the same name both show.
-            const byKb = new Map(lists.flat().map(k => [k.id, k.name]));
+            const byKb = new Map(lists.filter(k => !k.citedOnly).map(k => [k.id, k.name]));
             usage = [...byKb.values()];
+            // Topics whose earlier answers open one of these files as the version they cite.
+            // Kept even where the topic also holds another selected file: deleting both can leave the citation nothing to open.
+            cited = [...new Map(lists.filter(k => k.citedOnly).map(k => [k.id, k.name])).values()];
         } catch (err) { fail(err); return; }
         const what = targets.length === 1 ? `„${targets[0].name}"` : fillTemplate(t('filesCount'), { n: targets.length });
-        const message = usage.length
-            ? fillTemplate(t('filesDeleteConfirmUsed'), { what, topics: usage.join(', ') })
-            : fillTemplate(t('filesDeleteConfirm'), { what });
+        const message = [
+            usage.length
+                ? fillTemplate(t('filesDeleteConfirmUsed'), { what, topics: usage.join(', ') })
+                : fillTemplate(t('filesDeleteConfirm'), { what }),
+            ...(cited.length ? [fillTemplate(t('filesDeleteConfirmCited'), { topics: cited.join(', ') })] : []),
+        ].join(' ');
         if (!await showConfirm(message, t('filesDeleteTitle'), { tone: 'destructive', confirmLabel: t('delete') })) return;
         setBusy(true);
         const results = await Promise.allSettled(targets.map(f => deleteLibraryFile(f.id)));
