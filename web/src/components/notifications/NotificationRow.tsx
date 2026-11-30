@@ -39,7 +39,6 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
         size="icon"
         className="size-auto shrink-0 p-0 hover:bg-transparent"
         aria-label={unread ? t('notifMarkRead') : t('notifMarkUnread')}
-        title={unread ? t('notifMarkRead') : t('notifMarkUnread')}
         onClick={() => (unread ? markRead(n.id) : markUnread(n.id)).catch(fail)}
       >
         <CountBadge count={0} dot={unread} tone="primary">
@@ -50,7 +49,7 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
         <h3 className={`m-0 truncate text-body-base text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>
           {copy.title}
         </h3>
-        {copy.body && <p className="m-0 truncate text-sm text-on-surface-variant" title={copy.body}>{copy.body}</p>}
+        {copy.body && <p className="m-0 truncate text-sm text-on-surface-variant">{copy.body}</p>}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <time dateTime={n.createdAt} className="w-20 text-right text-label-sm text-on-surface-variant">
