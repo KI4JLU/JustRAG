@@ -79,7 +79,7 @@ func (s *PGStore) MessageAttachments(ctx context.Context, messageIDs []string) (
 		       uf.id::text, uf.owner_user_id::text, uf.name, uf.mime, uf.size,
 		       uf.sha256::text, uf.storage_path, uf.scope, uf.created_at,
 		       uf.injection_flag, CASE WHEN uf.injection_flag THEN uf.injection_detail END,
-		       uf.injection_detail IS NOT NULL
+		       uf.injection_detail IS NOT NULL, uf.token_count
 		  FROM message_attachments ma
 		  JOIN user_files uf ON uf.id = ma.user_file_id
 		  JOIN unnest($1::uuid[]) WITH ORDINALITY AS m(id, ord) ON m.id = ma.message_id
@@ -97,7 +97,7 @@ func (s *PGStore) MessageAttachments(ctx context.Context, messageIDs []string) (
 		)
 		if err := rows.Scan(&a.MessageID, &a.Position, &uf.ID, &uf.OwnerUserID, &uf.Name, &uf.Mime,
 			&uf.Size, &uf.SHA256, &uf.StoragePath, &uf.Scope, &at,
-			&uf.InjectionFlag, &uf.InjectionDetail, &uf.InjectionScreened); err != nil {
+			&uf.InjectionFlag, &uf.InjectionDetail, &uf.InjectionScreened, &uf.Tokens); err != nil {
 			return nil, fmt.Errorf("MessageAttachments scan: %w", err)
 		}
 		uf.CreatedAt = at

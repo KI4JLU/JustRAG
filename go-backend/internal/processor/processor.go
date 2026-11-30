@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chat"
+	"github.com/justrag/go-backend/internal/libfacts"
 	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
@@ -234,6 +235,9 @@ type Processor struct {
 	// libScreen keeps library files' screening verdicts (Atlas#246); nil
 	// screens every topic copy on its own, as before.
 	libScreen libscreen.Store
+	// libFacts keeps library files' token / page counts and summaries
+	// (Atlas#244); nil records none.
+	libFacts libfacts.Store
 }
 
 // indexedChunk pairs a chunk's text with its source page number.
@@ -1008,6 +1012,7 @@ func (p *Processor) ingestFile(ctx context.Context, in ProcessFileInput, outcome
 	// already gets the equivalent check inside the sheet profiler.
 	if !isSpreadsheet {
 		p.screenIfEligible(ctx, fileID, result.Text, in.UserFileID, result.Degraded)
+		p.recordLibraryFacts(ctx, in, result)
 	}
 
 	// Parsing done — bump progress so the bar visibly advances before
