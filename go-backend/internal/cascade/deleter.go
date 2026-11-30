@@ -135,6 +135,12 @@ func (d *Deleter) DeleteKB(ctx context.Context, kbID string) error {
 // Returns an error only if the DB transaction fails.
 // ---------------------------------------------------------------------------
 func (d *Deleter) DeleteUser(ctx context.Context, userID string) error {
+	// Web snapshots in topics that outlive the account change hands first
+	// (Atlas#249), so deleting the library below does not take them along.
+	if err := d.rehomeSurvivingWebSnapshots(ctx, userID); err != nil {
+		return fmt.Errorf("cascade DeleteUser: rehome web snapshots: %w", err)
+	}
+
 	// Library files first: user_files.owner_user_id is RESTRICT, and their
 	// copies live in KBs this user may not own.
 	ufIDs, err := d.userFileIDsByOwner(ctx, userID)
