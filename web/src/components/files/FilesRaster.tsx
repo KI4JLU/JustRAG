@@ -3,6 +3,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { formatRelative } from '../../utils/dates';
 import { fileBadge } from './fileKinds';
 import type { FileItemRow, FileRow, TopicInfo } from './filesModel';
+import type { LibraryFile } from '../../hooks/useLibraryFiles';
 import { TopicDots } from './TopicDots';
 import { useLibraryThumb } from './libraryPreviews';
 
@@ -12,15 +13,17 @@ import { useLibraryThumb } from './libraryPreviews';
  * badge where there is none. Topic dots bottom right, „Thema · date" below.
  * Folders of the current level come first as tiles that open them.
  * The checkbox (on hover, focus or while anything is selected) selects; the actions are in the selection bar.
+ * Opening a file tile shows its preview.
  */
 export interface FilesRasterProps {
     rows: FileRow[];
     selected: string[];
     onSelectedChange: (ids: string[]) => void;
     onOpenFolder: (id: string) => void;
+    onPreview: (file: LibraryFile) => void;
 }
 
-export function FilesRaster({ rows, selected, onSelectedChange, onOpenFolder }: FilesRasterProps) {
+export function FilesRaster({ rows, selected, onSelectedChange, onOpenFolder, onPreview }: FilesRasterProps) {
     const { t, language } = useTheme();
     const set = new Set(selected);
     const toggle = (id: string, on: boolean) => onSelectedChange(on ? [...selected, id] : selected.filter(x => x !== id));
@@ -37,18 +40,19 @@ export function FilesRaster({ rows, selected, onSelectedChange, onOpenFolder }: 
                 </div>
             ) : row.kind === 'file' && (
                 <div role="listitem" key={row.id}>
-                    <Tile row={row} selected={set.has(row.id)} selectionMode={selected.length > 0} onToggle={(on) => toggle(row.id, on)} />
+                    <Tile row={row} selected={set.has(row.id)} selectionMode={selected.length > 0} onToggle={(on) => toggle(row.id, on)} onOpen={() => onPreview(row.file)} />
                 </div>
             ))}
         </Grid>
     );
 }
 
-function Tile({ row, selected, selectionMode, onToggle }: {
+function Tile({ row, selected, selectionMode, onToggle, onOpen }: {
     row: FileItemRow;
     selected: boolean;
     selectionMode: boolean;
     onToggle: (on: boolean) => void;
+    onOpen: () => void;
 }) {
     const { t, language } = useTheme();
     const { ref, thumb, loading } = useLibraryThumb(row.file);
@@ -69,6 +73,7 @@ function Tile({ row, selected, selectionMode, onToggle }: {
             selectionMode={selectionMode}
             selectLabel={t('filesSelect')}
             onSelectedChange={onToggle}
+            onOpen={onOpen}
         />
     );
 }

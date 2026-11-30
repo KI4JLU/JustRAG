@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { FolderInput, FolderPlus, LayoutGrid, List, Plus, Trash2, Upload } from 'lucide-react';
 import {
     Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
@@ -26,6 +26,7 @@ import axios from 'axios';
 import { userErrorMessage } from '../utils/userErrors';
 import { fillTemplate } from '../utils/sourceDisplay';
 import { offerVersion, openReplace } from '../components/files/versionStore';
+import { useLibraryPreview } from '../components/files/useLibraryPreview';
 import type { KnowledgeBase } from '../types';
 
 /* ---------------------------------------------------------------------------
@@ -89,6 +90,8 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const focusBackRef = useRef<HTMLButtonElement>(null);
 
     const index = useMemo(() => topicIndex(kbs, user?.role, user?.id), [kbs, user?.role, user?.id]);
+    const canPreviewIn = useCallback((kbId: string) => index.get(kbId)?.canPreview === true, [index]);
+    const { openPreview, previewHost } = useLibraryPreview({ canPreviewIn });
     const noTopicCount = files.filter(f => f.kbs.length === 0).length;
     const empty = files.length === 0 && folders.length === 0;
     const visible = useMemo(() => files.filter(f => (
@@ -361,7 +364,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                                 </Breadcrumb>
                             )}
                             {rows.length === 0 && <p className="text-on-surface-variant">{t('filesFolderEmpty')}</p>}
-                            <FilesRaster rows={rows} selected={selectedIds} onSelectedChange={setSelected} onOpenFolder={(id) => { setRasterFolder(id); setSelected([]); }} />
+                            <FilesRaster rows={rows} selected={selectedIds} onSelectedChange={setSelected} onOpenFolder={(id) => { setRasterFolder(id); setSelected([]); }} onPreview={openPreview} />
                         </>
                     ) : (
                         <FilesTreeGrid
@@ -371,6 +374,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             onOpenTopic={onOpenKbById}
                             onUnlink={(f, topic, kbFileId) => { void unlink(f, topic, kbFileId); }}
                             onDownload={(f) => { void download(f); }}
+                            onPreview={openPreview}
                             onDelete={(f) => { void remove([f]); }}
                             onReplace={(f) => openReplace({ oldFile: { id: f.id, name: f.name } })}
                             replacedIds={replacedIds}
@@ -450,6 +454,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                     </Command>
                 </DialogContent>
             </Dialog>
+            {previewHost}
         </AppChrome>
     );
 }

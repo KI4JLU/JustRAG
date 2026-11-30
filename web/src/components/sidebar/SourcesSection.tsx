@@ -1,4 +1,4 @@
-import React, { createElement, memo } from 'react';
+import React, { createElement, memo, useEffect } from 'react';
 import {
     Download, Trash2, ListChecks,
     RefreshCw, Pause, Play, Info, ShieldAlert, CalendarClock, Replace,
@@ -21,6 +21,8 @@ interface SourcesSectionProps {
     /** Files still uploading: busy rows above the list, display-only. */
     uploads: PendingUpload[];
     onPreviewSource: (file: FileEntry) => void;
+    /** A file row to mark for a moment and scroll to (a library drop of a file that already is a source). */
+    highlightedFileId?: string;
     /** The open mode's ticked rows (see sourceSelection.ts): null = no mode,
      *  and then no card carries a checkbox. */
     selection: ReadonlySet<SourceKey> | null;
@@ -87,7 +89,7 @@ const ERROR_STAGE_KEYS: Record<string, string> = {
 // deliberately excluding .xlsm (macro-enabled workbooks, out of scope) — the
 // "Tabellen" file-detail button only makes sense for these.
 const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
-    files, uploads, onPreviewSource, selection, selectionTone, onStartSelection, onStartRemoval, onToggleSelected,
+    files, uploads, onPreviewSource, highlightedFileId, selection, selectionTone, onStartSelection, onStartRemoval, onToggleSelected,
     onDownloadFile, canManage, canAdd = false, canPreview, canDownload,
     rssFeeds, pollingFeedIds, onUpdateRssFeed, onPollFeedNow, onViewSource,
     confluenceSources, onUpdateConfluenceSource, onSyncConfluenceNow,
@@ -96,6 +98,13 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
 }) => {
     const { t } = useTheme();
     const selecting = selection !== null;
+    // The marked row comes into view (without motion when reduced motion is asked for).
+    useEffect(() => {
+        if (!highlightedFileId) return;
+        const row = document.querySelector(`[data-file-id="${CSS.escape(highlightedFileId)}"]`);
+        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        row?.scrollIntoView?.({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+    }, [highlightedFileId]);
 
     const nonRssFiles = cardFiles(files);
     // Hover previews are prepared ahead of the hover (see sourcePreviews.ts) —
@@ -208,6 +217,8 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             // Queued or ingesting: a spinner on the tile, the stage as its tooltip.
                             busy={file.status === 'pending' || file.status === 'processing' ? busyLabel(file) : undefined}
                             onOpen={canPreview ? () => onPreviewSource(file) : undefined}
+                            active={file.id === highlightedFileId}
+                            data-file-id={file.id}
                             meta={<>
                                 {file.injectionFlag && (
                                     <div

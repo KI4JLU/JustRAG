@@ -1,0 +1,88 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import axios from 'axios';
+import { API_BASE_URL } from '../../api';
+import { useTheme } from '../../contexts/ThemeContext';
+import { useToast } from '../../contexts/ToastContext';
+import { previewKindOf } from '../../utils/previewKind';
+import { userErrorMessage } from '../../utils/userErrors';
+import type { LibraryFile } from '../../hooks/useLibraryFiles';
+import { LibraryPreviewDialogs, type LibraryPreviewTarget } from './LibraryPreviewDialogs';
+
+/** A topic copy whose tables are built (a spreadsheet's preview reads them). */
+const INDEXED = new Set(['completed', 'partial']);
+
+/**
+ * The preview of the caller's own library file, as the sources list opens
+ * one: the same dialogs, read through the owner-only library routes
+ * (`/api/library/files/{id}/download`, `…/text`). A spreadsheet's preview
+ * shows the tables a topic built from it, so it needs a topic copy that
+ * finished embedding, in a topic the caller may preview. Returns the opener and the dialogs to render.
+ */
+export interface LibraryPreviewOptions {
+    /** Topics whose tables the caller may read (`previewSources`): a spreadsheet's preview picks among these. */
+    canPreviewIn?: (kbId: string) => boolean;
+    /** A topic to try first (the one open beside the side panel). */
+    preferKb?: string;
+}
+
+export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOptions = {}): { openPreview: (file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>) => void; previewHost: ReactNode } {
+    const { t } = useTheme();
+    const toast = useToast();
+    const [open, setOpen] = useState<LibraryPreviewTarget | null>(null);
+    // Every open and close starts a new request generation: a slow text
+    // fetch that finishes later neither opens nor reports anything.
+    const generation = useRef(0);
+    // Focus goes back to the control that opened the preview.
+    const opener = useRef<HTMLElement | null>(null);
+    const close = useCallback(() => {
+        generation.current += 1;
+        setOpen(null);
+        const back = opener.current;
+        opener.current = null;
+        if (back?.isConnected) requestAnimationFrame(() => back.focus());
+    }, []);
+    useEffect(() => () => { generation.current += 1; }, []);
+
+    const openPreview = useCallback((file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>) => {
+        const { id, name } = file;
+        const download = `/api/library/files/${id}/download`;
+        const run = ++generation.current;
+        const current = () => run === generation.current;
+        opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const kind = previewKindOf({ name, type: file.mime });
+        switch (kind) {
+            case 'pdf':
+                setOpen({ kind: 'pdf', id, name });
+                return;
+            case 'image':
+            case 'audio':
+            case 'video':
+                setOpen({ kind, id, name });
+                return;
+            case 'markdown':
+            case 'text':
+                axios.get<string>(`${API_BASE_URL}${download}`, { responseType: 'text' })
+                    .then(res => { if (current()) setOpen({ kind: 'text', id, name, content: String(res.data), format: kind, extracted: false }); })
+                    .catch(err => { if (current()) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
+                return;
+            case 'document':
+                axios.get<{ text: string; markdown: boolean }>(`${API_BASE_URL}/api/library/files/${id}/text`)
+                    .then(res => { if (current()) setOpen({ kind: 'text', id, name, content: res.data.text, format: res.data.markdown ? 'markdown' : 'text', extracted: true }); })
+                    .catch(err => { if (current()) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
+                return;
+            case 'spreadsheet': {
+                // A topic copy whose tables are built, in a topic the caller may preview.
+                const eligible = file.kbs.filter(k => INDEXED.has(k.status) && (canPreviewIn?.(k.kbId) ?? true));
+                const copy = eligible.find(k => k.kbId === preferKb) ?? eligible[0];
+                if (copy) setOpen({ kind: 'sheet', name, kbId: copy.kbId, copyId: copy.fileId });
+                else toast.info(t('filesSheetPreviewNeedsTopic'));
+                return;
+            }
+            default:
+                toast.info(t('previewNotSupported'));
+        }
+    }, [t, toast, canPreviewIn, preferKb]);
+
+    const previewHost = <LibraryPreviewDialogs open={open} onClose={close} />;
+    return { openPreview, previewHost };
+}
