@@ -201,6 +201,9 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 	case TypeKBRemoved:
 		subject = fmt.Sprintf("Kein Zugriff mehr auf „%s“", kb)
 		line = fmt.Sprintf("%s hat dich aus dem Thema „%s“ entfernt.", nonEmpty(actor, "Jemand"), kb)
+	case TypeKBRoleChanged:
+		subject = fmt.Sprintf("Deine Rolle in „%s“ wurde geändert", kb)
+		line = fmt.Sprintf("%s hat deine Rolle im Thema „%s“ auf „%s“ geändert.", nonEmpty(actor, "Jemand"), kb, roleName(dataString(d, "role")))
 	case TypeChatShared:
 		subject = "Ein Chat wurde mit dir geteilt"
 		line = fmt.Sprintf("%s hat den Chat „%s“ mit dir geteilt.", nonEmpty(actor, "Jemand"), dataString(d, "chatTitle"))
@@ -247,6 +250,21 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 	b.WriteString("Du erhältst diese E-Mail, weil du für diese Art von Benachrichtigung E-Mail gewählt hast. ")
 	b.WriteString("Ändern kannst du das in den Einstellungen unter „Benachrichtigungen“.\n")
 	return subject, b.String()
+}
+
+// roleName is the German label of a topic role, as the web app shows it.
+func roleName(role string) string {
+	switch role {
+	case "view":
+		return "Lesen"
+	case "edit":
+		return "Bearbeiten"
+	case "admin":
+		return "Verwalten"
+	case "owner":
+		return "Besitzer"
+	}
+	return role
 }
 
 func nonEmpty(s, fallback string) string {

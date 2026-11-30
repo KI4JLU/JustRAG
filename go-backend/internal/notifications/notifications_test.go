@@ -19,7 +19,7 @@ import (
 func TestTypeCategories(t *testing.T) {
 	want := map[Type]Category{
 		TypeKBUpdated: CategoryTopics, TypeSourceUpdated: CategoryTopics,
-		TypeKBShared: CategoryShares, TypeKBRemoved: CategoryShares, TypeChatShared: CategoryShares,
+		TypeKBShared: CategoryShares, TypeKBRemoved: CategoryShares, TypeKBRoleChanged: CategoryShares, TypeChatShared: CategoryShares,
 		TypeIngestCompleted: CategoryProcessing, TypeIngestFailed: CategoryProcessing,
 		TypeAnnouncement: CategoryAnnouncements, TypeRelease: CategoryAnnouncements,
 	}
