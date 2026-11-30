@@ -214,6 +214,23 @@ func (d *Deleter) DeleteGlobalKB(ctx context.Context, kbID string) error {
 // record load or the row delete fails. Unknown ids are skipped silently.
 // ---------------------------------------------------------------------------
 func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
+	return d.DeleteFilesWith(ctx, fileIDs, nil)
+}
+
+// DeletedFile is a files row DeleteFilesWith removed.
+type DeletedFile struct {
+	ID, KbID, Name, Mime string
+	UserFileID           *string
+}
+
+// DeleteFilesWith is DeleteFiles with inTx run in the transaction that
+// deletes the rows: it sees exactly the rows this call removed (one an
+// ordinary removal took meanwhile is not among them, and an empty list is
+// passed too) and can write alongside them; its error rolls the row delete
+// back and is returned. The best-effort index and blob cleanup then runs
+// after the commit, only for the removed rows, so a rollback leaves a row
+// with its index intact. A nil inTx is DeleteFiles.
+func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx func(ctx context.Context, tx pgx.Tx, deleted []DeletedFile) error) error {
 	if len(fileIDs) == 0 {
 		return nil
 	}
@@ -221,25 +238,62 @@ func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
 	if err != nil {
 		return fmt.Errorf("cascade DeleteFiles: load files: %w", err)
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && inTx == nil {
 		return nil
 	}
 
-	d.deleteVectorChunksForFiles(ctx, files)
-	d.deleteParentChunksForFiles(ctx, files)
-	d.dropTabularTablesForFiles(ctx, files)
-	d.deleteStorageForFiles(ctx, files)
+	// Without inTx the row delete cannot roll back for a reason of its own,
+	// so the cleanup runs first, as it always has. With inTx it can (the
+	// callback decides), and cleaning up first would leave a surviving row
+	// without its index: then the cleanup runs after the commit, over the
+	// rows actually removed.
+	if inTx == nil {
+		d.cleanupFiles(ctx, files)
+	}
 
 	ids := make([]string, len(files))
 	for i, f := range files {
 		ids[i] = f.ID
 	}
-	if _, err := d.mainDB.Exec(ctx, `DELETE FROM files WHERE id = ANY($1::uuid[])`, ids); err != nil {
-		return fmt.Errorf("cascade DeleteFiles: delete rows: %w", err)
+	var removed []DeletedFile
+	err = pgx.BeginFunc(ctx, d.mainDB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `DELETE FROM files WHERE id = ANY($1::uuid[])
+			RETURNING id::text, kb_id::text, name, COALESCE(type, ''), user_file_id::text`, ids)
+		if err != nil {
+			return fmt.Errorf("delete rows: %w", err)
+		}
+		removed, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (DeletedFile, error) {
+			var f DeletedFile
+			err := row.Scan(&f.ID, &f.KbID, &f.Name, &f.Mime, &f.UserFileID)
+			return f, err
+		})
+		if err != nil {
+			return fmt.Errorf("delete rows: %w", err)
+		}
+		if inTx != nil {
+			return inTx(ctx, tx, removed)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("cascade DeleteFiles: %w", err)
+	}
+	if inTx != nil {
+		gone := make(map[string]struct{}, len(removed))
+		for _, f := range removed {
+			gone[f.ID] = struct{}{}
+		}
+		kept := files[:0:0]
+		for _, f := range files {
+			if _, ok := gone[f.ID]; ok {
+				kept = append(kept, f)
+			}
+		}
+		d.cleanupFiles(ctx, kept)
 	}
 
 	seen := make(map[string]struct{}, 1)
-	for _, f := range files {
+	for _, f := range removed {
 		if d.kgHook != nil {
 			d.kgHook.OnFileDeleted(ctx, f.KbID, f.ID)
 		}
@@ -249,6 +303,17 @@ func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
 		}
 	}
 	return nil
+}
+
+// cleanupFiles is the best-effort index and blob cleanup of DeleteFilesWith.
+func (d *Deleter) cleanupFiles(ctx context.Context, files []fileRecord) {
+	if len(files) == 0 {
+		return
+	}
+	d.deleteVectorChunksForFiles(ctx, files)
+	d.deleteParentChunksForFiles(ctx, files)
+	d.dropTabularTablesForFiles(ctx, files)
+	d.deleteStorageForFiles(ctx, files)
 }
 
 // ---------------------------------------------------------------------------
@@ -644,6 +709,7 @@ func (d *Deleter) deleteKBTransaction(ctx context.Context, kbID string) error {
 func kbDeleteSteps(kbID string) []txStep {
 	return []txStep{
 		{`DELETE FROM files WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM file_replacements WHERE kb_id = $1`, []any{kbID}},
 		// Agent chat (app 'agentchat'): its ADK session id and its runs'
 		// thread_id are the chat id; adk_events cascade from adk_sessions.
 		// Neither has a chats FK, so they go before the chats.
@@ -677,6 +743,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 	if len(kbIDs) > 0 {
 		steps = append(steps,
 			txStep{`DELETE FROM files WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM file_replacements WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{adkSessionsOfKBsChats, []any{kbIDs}},
 			txStep{agentRunsOfKBsChats, []any{kbIDs}},
 			txStep{attachmentsOfKBsChats, []any{kbIDs}},
@@ -746,6 +813,7 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM files WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM file_replacements WHERE kb_id = $1`, []any{kbID}},
 		// Agent chat (app 'agentchat'): its ADK session id and its runs'
 		// thread_id are the chat id; adk_events cascade from adk_sessions.
 		// Neither has a chats FK, so they go before the chats.
