@@ -75,10 +75,11 @@ type Handler struct {
 	notify  ShareNotifier
 }
 
-// ShareNotifier is told about a new membership someone else granted
-// (notifications.Producers).
+// ShareNotifier is told about a new membership someone else granted and
+// about a membership someone else removed (notifications.Producers).
 type ShareNotifier interface {
 	KBShared(ctx context.Context, kbID, userID, actorID, role string)
+	KBRemoved(ctx context.Context, kbID, userID, actorID string)
 }
 
 // SetNotifier makes the handler report new memberships. Without one it
@@ -180,7 +181,8 @@ func (h *Handler) SetMemberRole(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	err := h.store.RemoveMember(ctx, r.PathValue("id"), r.PathValue("userId"))
+	kbID, userID := r.PathValue("id"), r.PathValue("userId")
+	err := h.store.RemoveMember(ctx, kbID, userID)
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "member not found")
@@ -189,6 +191,13 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to remove member: %w", err))
 	default:
+		if h.notify != nil {
+			var actorID string
+			if u := auth.UserFromContext(ctx); u != nil {
+				actorID = u.ID
+			}
+			h.notify.KBRemoved(ctx, kbID, userID, actorID)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

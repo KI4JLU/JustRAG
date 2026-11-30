@@ -65,6 +65,23 @@ func (s *Service) Notify(ctx context.Context, ev Event, recipients ...string) []
 	return got
 }
 
+// DropUnreadForKB deletes userID's unread entries about topic kbID and,
+// when there were any, tells the user's streams to reload. Logged, never
+// returned, like Notify.
+func (s *Service) DropUnreadForKB(ctx context.Context, userID, kbID string) {
+	if s == nil || s.store == nil {
+		return
+	}
+	n, err := s.store.DeleteUnreadForKB(ctx, userID, kbID)
+	if err != nil {
+		logctx.From(ctx).Warn("notifications.drop_unread_failed", "kb_id", kbID, "error", err)
+		return
+	}
+	if n > 0 {
+		s.pub.Changed(ctx, userID)
+	}
+}
+
 // Broadcast writes one entry of type t for every user — once per key — and
 // tells every open stream. Logged, never returned, like Notify.
 func (s *Service) Broadcast(ctx context.Context, key string, t Type, data map[string]any) {

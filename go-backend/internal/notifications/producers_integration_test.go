@@ -195,6 +195,49 @@ func TestKBSharedAndBroadcasts(t *testing.T) {
 	}
 }
 
+// Oracle: a removed member who can no longer open the topic gets one
+// kb_removed entry without a kb_id and loses their unread entries about the
+// topic (read ones stay); on a public topic the removal is a role change
+// and nothing is reported; removing yourself reports nothing.
+func TestKBRemoved(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	p := newProducers(pool)
+	owner := makeUser(t, pool, "")
+	gone := makeUser(t, pool, "")
+	kb := makeKB(t, pool, owner, "private", false)
+
+	p.KBShared(ctx, kb, gone, owner, "view") // unread, about kb
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO notifications (user_id, type, kb_id, read_at) VALUES ($1, 'kb_updated', $2, now())`, gone, kb); err != nil {
+		t.Fatal(err)
+	}
+	p.KBRemoved(ctx, kb, gone, owner) // gone has no membership row: no access left
+	if got := entries(t, pool, gone); got["kb_removed"] != 1 || got["kb_shared"] != 0 || got["kb_updated"] != 1 {
+		t.Fatalf("removed member: %v", got)
+	}
+	var kbID *string
+	var title string
+	if err := pool.QueryRow(ctx, `
+		SELECT kb_id::text, data->>'kbTitle' FROM notifications WHERE user_id = $1 AND type = 'kb_removed'`, gone).Scan(&kbID, &title); err != nil {
+		t.Fatal(err)
+	}
+	if kbID != nil || title == "" {
+		t.Fatalf("kb_removed: kb_id = %v, title = %q", kbID, title)
+	}
+
+	public := makeKB(t, pool, "", "public", true)
+	viewer := makeUser(t, pool, "")
+	p.KBRemoved(ctx, public, viewer, owner)
+	p.KBRemoved(ctx, kb, owner, owner)
+	if got := entries(t, pool, viewer); len(got) != 0 {
+		t.Fatalf("still sees a public topic, told: %v", got)
+	}
+	if got := entries(t, pool, owner); len(got) != 0 {
+		t.Fatalf("self-removal reported: %v", got)
+	}
+}
+
 func TestFileFinishedReviewCases(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

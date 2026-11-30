@@ -282,6 +282,45 @@ func (p *Producers) KBShared(ctx context.Context, kbID, userID, actorID, role st
 	}, userID)
 }
 
+// KBRemoved reports that actorID removed userID's membership of a topic.
+// Only when the user can no longer open the topic at all — on a public
+// topic a removed member keeps the view role, which is a role change and
+// not reported, like any other. Their unread entries about the topic are
+// dropped first (they would lead nowhere). The new entry carries no kb_id:
+// it links nowhere and outlives the topic's deletion. Removing yourself
+// reports nothing.
+func (p *Producers) KBRemoved(ctx context.Context, kbID, userID, actorID string) {
+	if p == nil || p.svc == nil || userID == actorID {
+		return
+	}
+	log := logctx.From(ctx)
+	kb, err := p.kbs.GetKBByID(ctx, kbID)
+	if err != nil || kb == nil {
+		if err != nil {
+			log.Warn("notifications.kb_removed_kb_failed", "kb_id", kbID, "error", err)
+		}
+		return
+	}
+	role, err := p.roleOf(ctx, kb, userID)
+	if err != nil {
+		log.Warn("notifications.kb_removed_role_failed", "kb_id", kbID, "error", err)
+		return
+	}
+	if role != "" {
+		return
+	}
+	var title string
+	if err := p.pool.QueryRow(ctx, `SELECT name FROM knowledge_bases WHERE id = $1::uuid`, kbID).Scan(&title); err != nil {
+		log.Warn("notifications.kb_removed_load_failed", "kb_id", kbID, "error", err)
+		return
+	}
+	p.svc.DropUnreadForKB(ctx, userID, kbID)
+	p.svc.Notify(ctx, Event{
+		Type: TypeKBRemoved, ActorID: actorID,
+		Data: map[string]any{"kbTitle": title},
+	}, userID)
+}
+
 // ChatShared reports that actorID shared a chat with the recipients. It has
 // no caller yet: chat sharing ships later and calls it then.
 func (p *Producers) ChatShared(ctx context.Context, chatID, chatTitle, actorID string, recipients ...string) {
