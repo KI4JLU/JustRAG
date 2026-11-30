@@ -136,6 +136,24 @@ The caller's acceptance of the usage policy (AI-use notice, terms, privacy). The
 | GET | `/user/policy-acceptance` | authenticated — `{version, required, acceptedAt?}`; `version` is `""` and `required` false while the notice is off |
 | POST | `/user/policy-acceptance` | authenticated — body `{version}`; stores the acceptance (a repeat keeps the first time) and answers like GET; `409 policy_version_changed` when `version` is not the current one or the notice is off, `400` without a version |
 
+### Notifications
+
+The caller's own notification feed (bell, popover, `/notifications` page) and per-type delivery preferences. Every route reads or writes only the caller's rows; another user's id is a `404` like an unknown one. Entries older than 90 days are deleted by the worker. Full contract: `docs/api-contracts/notifications.md`.
+
+| Method | Path | Access |
+|---|---|---|
+| GET | `/notifications` | authenticated — `?filter=all\|unread&category=topics\|shares\|processing\|announcements&limit=&before=`; `{items, nextCursor?, counts}`, newest first |
+| GET | `/notifications/unread-count` | authenticated — `{count, announcements}`; `count` excludes announcements (the badge), `announcements` drives the dot |
+| GET | `/notifications/stream` | authenticated — Server-Sent Events: `unread` on open and after every change, `notification` per new or coalesced entry; ends after 30 minutes |
+| POST | `/notifications/read-all` | authenticated — optional body `{category}`; answers `{count, announcements}` |
+| POST | `/notifications/{id}/read` | authenticated — answers `{count, announcements}` |
+| POST | `/notifications/{id}/unread` | authenticated — answers `{count, announcements}`; `409 notification_superseded` when a newer unread entry for the same topic exists |
+| DELETE | `/notifications/{id}` | authenticated — `204` |
+| GET | `/notifications/preferences` | authenticated — `{emailAvailable, email?, emailVerified, preferences: [{type, delivery}]}`, every type, default `in_app`; mail goes out only to a confirmed address |
+| PUT | `/notifications/preferences` | authenticated — body `{preferences: [{type, delivery}]}` (any subset; `in_app`\|`email`\|`off`); answers like GET; `400` on an unknown type or delivery |
+| POST | `/notifications/email-verification` | authenticated — mails a confirmation link (`/notifications#verifyEmail=<token>`, valid 24 h) to the caller's address; `204`; `409 email_unavailable` without SMTP or address, `429 verification_too_soon` within a minute, `502 email_send_failed` |
+| POST | `/notifications/email-verification/confirm` | authenticated — body `{token}`; confirms the address the link was sent to (still the account's address); answers like GET preferences; `400 verification_invalid` |
+
 ### Knowledge bases
 
 | Method | Path |

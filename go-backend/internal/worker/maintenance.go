@@ -100,6 +100,16 @@ type MaintenanceConfig struct {
 	// (default 2 minutes); a test seam.
 	agentRunExpireDelay time.Duration
 
+	// NotificationPruner deletes notifications past their retention
+	// (notifications.PGStore.Prune). Nil disables the loop.
+	NotificationPruner interface {
+		Prune(ctx context.Context, olderThan time.Time) (int64, error)
+	}
+
+	// NotificationRetention is how long a notification is kept.
+	// Default: 90 days (notifications.Retention).
+	NotificationRetention time.Duration
+
 	// BM25StatsMaxAge is the staleness threshold (W2-R5) applied to the
 	// sweep's StaleKBs call — a KB whose stats are older than this is
 	// refreshed even if no new chunk has landed since (catches deletions,
@@ -150,6 +160,9 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 	}
 	if cfg.BM25StatsRefresher != nil {
 		cfg.BM25StatsRefresher.StaleMaxAge = cfg.BM25StatsMaxAge
+	}
+	if cfg.NotificationRetention == 0 {
+		cfg.NotificationRetention = 90 * 24 * time.Hour
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -342,6 +355,30 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 					return
 				case <-ticker.C:
 					expireAgentRuns(ctx, cfg.AgentRunExpirer)
+				}
+			}
+		})
+	}
+
+	// Notification retention: first pass 5 min after start, then daily.
+	if cfg.NotificationPruner != nil {
+		launch("notifications_prune", func() {
+			startupDelay := time.NewTimer(5 * time.Minute)
+			defer startupDelay.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-startupDelay.C:
+				pruneNotifications(ctx, cfg.NotificationPruner, cfg.NotificationRetention)
+			}
+			ticker := time.NewTicker(24 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					pruneNotifications(ctx, cfg.NotificationPruner, cfg.NotificationRetention)
 				}
 			}
 		})
@@ -806,4 +843,21 @@ func collectExistingFileIDs(ctx context.Context, mainDB *pgxpool.Pool, fileIDs [
 		existing[id] = true
 	}
 	return existing, rows.Err()
+}
+
+// pruneNotifications runs one retention pass, bounded so a slow delete
+// cannot hold the loop past the next tick.
+func pruneNotifications(ctx context.Context, p interface {
+	Prune(ctx context.Context, olderThan time.Time) (int64, error)
+}, retention time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	n, err := p.Prune(ctx, time.Now().Add(-retention))
+	if err != nil {
+		slog.Warn("maintenance: notification prune failed", "error", err, "deleted", n)
+		return
+	}
+	if n > 0 {
+		slog.Info("maintenance: pruned notifications", "deleted", n)
+	}
 }

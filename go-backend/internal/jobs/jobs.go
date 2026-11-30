@@ -34,6 +34,7 @@ const (
 	TypeKGCommunitiesBuild        = "kg-communities-build"
 	TypeGitRepoSync               = "git-repo-sync"
 	TypeEvalScheduled             = "eval-scheduled"
+	TypeNotificationEmail         = "notification-email"
 )
 
 // taskTimeouts maps each task type to a generous per-task asynq.Timeout.
@@ -61,6 +62,7 @@ var taskTimeouts = map[string]time.Duration{
 	TypeEntityCanonicalizeKB:      1 * time.Hour,
 	TypeKGCommunitiesBuild:        1 * time.Hour,
 	TypeGitRepoSync:               1 * time.Hour,
+	TypeNotificationEmail:         2 * time.Minute,  // one SMTP send
 	TypeEvalScheduled:             10 * time.Minute, // creates a run row + enqueues TypeEvalRun; the run itself has its own 2 h timeout
 }
 

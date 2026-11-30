@@ -1,0 +1,268 @@
+package notifications
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/justrag/go-backend/internal/auth"
+)
+
+// Oracle: the contract's type table — every type has exactly the category
+// listed there, and the announcements category is what the badge excludes.
+func TestTypeCategories(t *testing.T) {
+	want := map[Type]Category{
+		TypeKBUpdated: CategoryTopics, TypeSourceUpdated: CategoryTopics,
+		TypeKBShared: CategoryShares, TypeChatShared: CategoryShares,
+		TypeIngestCompleted: CategoryProcessing, TypeIngestFailed: CategoryProcessing,
+		TypeAnnouncement: CategoryAnnouncements, TypeRelease: CategoryAnnouncements,
+	}
+	if len(AllTypes) != len(want) {
+		t.Fatalf("AllTypes has %d types, contract lists %d", len(AllTypes), len(want))
+	}
+	for _, typ := range AllTypes {
+		if got := typ.Category(); got != want[typ] {
+			t.Errorf("%s: category %q, want %q", typ, got, want[typ])
+		}
+	}
+	if got := strings.Join(announcementTypes, ","); got != "announcement,release" {
+		t.Errorf("announcementTypes = %q", got)
+	}
+	if Type("nope").Valid() || Category("nope").Valid() || Delivery("nope").Valid() {
+		t.Error("unknown values must be invalid")
+	}
+}
+
+// Oracle: a cursor decodes to what was encoded; garbage is refused.
+func TestCursorRoundTrip(t *testing.T) {
+	c := Cursor{CreatedAt: time.Date(2026, 11, 29, 10, 0, 0, 123456000, time.UTC), ID: "6f1c2a1e-4b7d-4f7e-9a5e-0d1f2a3b4c5d"}
+	got, err := DecodeCursor(c.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.CreatedAt.Equal(c.CreatedAt) || got.ID != c.ID {
+		t.Fatalf("round trip: got %+v, want %+v", got, c)
+	}
+	for _, bad := range []string{"", "!!", "bm9waXBl", c.Encode()[:10]} {
+		if _, err := DecodeCursor(bad); err == nil {
+			t.Errorf("DecodeCursor(%q): want error", bad)
+		}
+	}
+}
+
+func TestValidatePreferences(t *testing.T) {
+	cases := []struct {
+		name  string
+		prefs []Preference
+		ok    bool
+	}{
+		{"empty", nil, true},
+		{"valid", []Preference{{TypeKBShared, DeliveryEmail}, {TypeRelease, DeliveryOff}}, true},
+		{"unknown type", []Preference{{"x", DeliveryOff}}, false},
+		{"unknown delivery", []Preference{{TypeKBShared, "push"}}, false},
+		{"duplicate", []Preference{{TypeKBShared, DeliveryOff}, {TypeKBShared, DeliveryInApp}}, false},
+	}
+	for _, c := range cases {
+		if err := validatePreferences(c.prefs); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok=%v", c.name, err, c.ok)
+		}
+	}
+}
+
+// Oracle: malformed, empty and repeated ids are dropped; the rest come back
+// normalized in input order.
+func TestUniqueIDs(t *testing.T) {
+	a := "6F1C2A1E-4B7D-4F7E-9A5E-0D1F2A3B4C5D"
+	b := "0b8e1f6a-2c3d-4e5f-8a9b-1c2d3e4f5a6b"
+	got := uniqueIDs([]string{a, "", "nope", b, strings.ToLower(a)})
+	if strings.Join(got, ",") != strings.ToLower(a)+","+b {
+		t.Fatalf("uniqueIDs = %v", got)
+	}
+}
+
+// Oracle: every type renders a non-empty one-line subject with the app
+// name, and data values reach the body as given.
+func TestRenderEmail(t *testing.T) {
+	for _, typ := range AllTypes {
+		n := Notification{Type: typ, Actor: &Actor{Name: "Ada"}, Data: map[string]any{
+			"kbTitle": "Prüfungsordnung", "count": float64(1), "fileName": "a.pdf",
+			"reason": "kaputt", "sourceName": "News", "chatTitle": "Frage",
+			"title": "Wartung\nam Montag", "text": "Am Montag ist Wartung.", "linkUrl": "/status",
+			"version": "v26.12.1",
+		}}
+		subject, body := RenderEmail(n, "JLU RAG", "https://rag.example")
+		if !strings.HasPrefix(subject, "[JLU RAG] ") || strings.ContainsAny(subject, "\r\n") {
+			t.Errorf("%s: subject %q", typ, subject)
+		}
+		if !strings.Contains(body, "https://rag.example/notifications") {
+			t.Errorf("%s: body lacks the feed link: %q", typ, body)
+		}
+	}
+	_, body := RenderEmail(Notification{Type: TypeAnnouncement, Data: map[string]any{
+		"text": "x", "linkUrl": "/status", "linkLabel": "Status"}}, "A", "https://rag.example")
+	if !strings.Contains(body, "Status: https://rag.example/status") {
+		t.Errorf("root-relative link not made absolute: %q", body)
+	}
+	_, body = RenderEmail(Notification{Type: TypeIngestCompleted, Data: map[string]any{
+		"kbTitle": "K", "count": float64(3)}}, "A", "")
+	if !strings.Contains(body, "3 Dateien") || strings.Contains(body, "/notifications") {
+		t.Errorf("coalesced ingest body: %q", body)
+	}
+}
+
+func newTestHub(t *testing.T) (*Hub, *Publisher) {
+	t.Helper()
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	hub := NewHub(rdb)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { hub.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	// Wait until the hub's subscription is live, or early publishes vanish.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		n, _ := rdb.PubSubNumSub(context.Background(), Channel).Result()
+		if n[Channel] > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("hub did not subscribe")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return hub, NewPublisher(rdb)
+}
+
+func recv(t *testing.T, s *Subscription) message {
+	t.Helper()
+	select {
+	case m := <-s.msgs:
+		return m
+	case <-time.After(2 * time.Second):
+		t.Fatal("no message")
+	}
+	return message{}
+}
+
+// Oracle: a user message reaches only that user's streams (every one of
+// them, e.g. two tabs); a broadcast reaches all; Unsubscribe removes.
+func TestHubDispatch(t *testing.T) {
+	hub, pub := newTestHub(t)
+	ctx := context.Background()
+	a1, a2, b := hub.Subscribe("a"), hub.Subscribe("a"), hub.Subscribe("b")
+
+	pub.Created(ctx, "a", "n1")
+	for _, s := range []*Subscription{a1, a2} {
+		if m := recv(t, s); m.ID != "n1" {
+			t.Fatalf("a: got %+v", m)
+		}
+	}
+	pub.BroadcastCreated(ctx, "bc")
+	for _, s := range []*Subscription{a1, a2, b} {
+		if m := recv(t, s); !m.All || m.BroadcastID != "bc" {
+			t.Fatalf("broadcast: got %+v", m)
+		}
+	}
+	select {
+	case m := <-b.msgs:
+		t.Fatalf("b got a's message: %+v", m)
+	default:
+	}
+	hub.Unsubscribe(a1)
+	hub.Unsubscribe(a2)
+	hub.Unsubscribe(b)
+	if n := hub.count(); n != 0 {
+		t.Fatalf("%d subscriptions left", n)
+	}
+}
+
+// Oracle: a stream that does not read loses messages past the buffer but is
+// marked dirty, so it still refreshes its unread count.
+func TestSubscriptionOverflowMarksDirty(t *testing.T) {
+	s := &Subscription{msgs: make(chan message, subBuffer), dirty: make(chan struct{}, 1)}
+	for i := 0; i < subBuffer+5; i++ {
+		s.deliver(message{UserID: "a"})
+	}
+	if len(s.msgs) != subBuffer {
+		t.Fatalf("buffer holds %d, want %d", len(s.msgs), subBuffer)
+	}
+	select {
+	case <-s.dirty:
+	default:
+		t.Fatal("overflow did not mark the subscription dirty")
+	}
+}
+
+// Oracle: the contract's 400/404 cases are refused before any store access
+// (the handler has no store here, so reaching it would panic).
+func TestHandlerRejectsBadInput(t *testing.T) {
+	h := NewHandler(nil, nil, nil, EmailOptions{})
+	withUser := func(r *http.Request) *http.Request {
+		return r.WithContext(auth.WithUser(r.Context(), &auth.Claims{ID: "6f1c2a1e-4b7d-4f7e-9a5e-0d1f2a3b4c5d"}))
+	}
+	cases := []struct {
+		name    string
+		handler http.HandlerFunc
+		req     *http.Request
+		status  int
+	}{
+		{"no user", h.List, httptest.NewRequest("GET", "/api/notifications", nil), 401},
+		{"bad filter", h.List, withUser(httptest.NewRequest("GET", "/api/notifications?filter=x", nil)), 400},
+		{"bad category", h.List, withUser(httptest.NewRequest("GET", "/api/notifications?category=x", nil)), 400},
+		{"bad limit", h.List, withUser(httptest.NewRequest("GET", "/api/notifications?limit=x", nil)), 400},
+		{"bad cursor", h.List, withUser(httptest.NewRequest("GET", "/api/notifications?before=!!", nil)), 400},
+		{"bad id read", h.MarkRead, withUser(httptest.NewRequest("POST", "/api/notifications/x/read", nil)), 404},
+		{"bad id delete", h.Delete, withUser(httptest.NewRequest("DELETE", "/api/notifications/x", nil)), 404},
+		{"read-all unknown field", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"categories":"shares"}`))), 400},
+		{"read-all null", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`null`))), 400},
+		{"read-all null category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":null}`))), 400},
+		{"read-all empty category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":""}`))), 400},
+		{"read-all two values", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":"shares"}{}`))), 400},
+		{"verify confirm empty token", h.ConfirmVerification, withUser(httptest.NewRequest("POST", "/api/notifications/email-verification/confirm", strings.NewReader(`{"token":""}`))), 400},
+		{"verify send without mailer", h.SendVerification, withUser(httptest.NewRequest("POST", "/api/notifications/email-verification", nil)), 409},
+		{"read-all bad category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":"x"}`))), 400},
+		{"prefs bad json", h.PutPreferences, withUser(httptest.NewRequest("PUT", "/api/notifications/preferences", strings.NewReader(`{`))), 400},
+		{"prefs bad type", h.PutPreferences, withUser(httptest.NewRequest("PUT", "/api/notifications/preferences", strings.NewReader(`{"preferences":[{"type":"x","delivery":"off"}]}`))), 400},
+	}
+	for _, c := range cases {
+		c.req.SetPathValue("id", "x")
+		rec := httptest.NewRecorder()
+		c.handler(rec, c.req)
+		if rec.Code != c.status {
+			t.Errorf("%s: status %d, want %d (%s)", c.name, rec.Code, c.status, rec.Body.String())
+		}
+	}
+}
+
+// Oracle: Drain ends every stream's wait at once and is idempotent.
+func TestHubDrain(t *testing.T) {
+	h := NewHub(nil)
+	select {
+	case <-h.Draining():
+		t.Fatal("draining before Drain")
+	default:
+	}
+	h.Drain()
+	h.Drain()
+	select {
+	case <-h.Draining():
+	default:
+		t.Fatal("Drain did not close the channel")
+	}
+}
+
+// Oracle: sha256("abc") from FIPS 180-2's test vector.
+func TestHashToken(t *testing.T) {
+	const want = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	if got := hashToken("abc"); got != want {
+		t.Fatalf("hashToken(abc) = %s", got)
+	}
+}
