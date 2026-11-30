@@ -143,7 +143,7 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
       </div>
       <Button
         variant="ghost"
-        className="h-11 w-full justify-center gap-1.5 rounded-none border-t border-outline-variant text-primary hover:bg-hover hover:text-primary"
+        className="h-11 w-full justify-center gap-1.5 rounded-none border-t border-outline-variant text-primary hover:bg-hover hover:text-primary focus-visible:ring-inset focus-visible:ring-offset-0 active:scale-100"
         onClick={openPage}
       >
         {t('notifShowAll')}
