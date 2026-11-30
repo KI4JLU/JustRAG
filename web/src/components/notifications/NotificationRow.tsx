@@ -1,5 +1,5 @@
 import { ActionMenu, Badge, Button, IconTile, Item } from '@ki4jlu/design-system';
-import { Check, CircleDot, Trash2 } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -17,9 +17,10 @@ function UnreadDot({ label }: { label: string }) {
 }
 
 /**
- * One row of the „Benachrichtigungen" page: the type's icon tile, title, body,
- * the topic/source chip, the action, time, the unread dot, mark read/unread
- * and the „more" menu (Entfernen).
+ * One row of the „Benachrichtigungen" page: the read toggle, the type's icon
+ * tile, title, body, the topic/source chip, the action, time and the „more"
+ * menu (Entfernen). The toggle is the unread dot itself; a read row shows an
+ * empty ring there on hover or focus.
  */
 export function NotificationPageRow({ notification: n }: { notification: AppNotification }) {
   const { t, language } = useTheme();
@@ -34,9 +35,26 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
 
   return (
     <li
-      className={`flex items-start gap-stack-md rounded-(--ui-radius-row) px-3 py-3 ${unread ? 'bg-primary/[0.035]' : ''}`}
+      className={`group/row flex items-start gap-stack-md rounded-(--ui-radius-row) py-3 pr-3 pl-0.5 ${unread ? 'bg-primary/[0.035]' : ''}`}
       data-unread={unread || undefined}
     >
+      <Button
+        variant="ghost"
+        size="icon"
+        className="shrink-0"
+        aria-label={unread ? t('notifMarkRead') : t('notifMarkUnread')}
+        title={unread ? t('notifMarkRead') : t('notifMarkUnread')}
+        onClick={() => (unread ? markRead(n.id) : markUnread(n.id)).catch(fail)}
+      >
+        {unread ? (
+          <span aria-hidden="true" className="size-2.5 rounded-full bg-primary" />
+        ) : (
+          <span
+            aria-hidden="true"
+            className="size-2.5 rounded-full border-2 border-on-surface-variant opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100"
+          />
+        )}
+      </Button>
       <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex items-baseline gap-stack-sm">
@@ -59,16 +77,7 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
           </div>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={unread ? t('notifMarkRead') : t('notifMarkUnread')}
-          title={unread ? t('notifMarkRead') : t('notifMarkUnread')}
-          onClick={() => (unread ? markRead(n.id) : markUnread(n.id)).catch(fail)}
-        >
-          {unread ? <Check aria-hidden="true" /> : <CircleDot aria-hidden="true" />}
-        </Button>
+      <div className="flex shrink-0 items-center">
         <ActionMenu
           label={t('notifMore')}
           align="end"
@@ -79,15 +88,14 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
             onSelect: () => { remove(n.id).catch(fail); },
           }]}
         />
-        <span className="flex w-2 justify-center">{unread && <UnreadDot label={t('notifUnread')} />}</span>
       </div>
     </li>
   );
 }
 
 /**
- * One row of the bell's popover: a single button (icon tile, title, „chip ·
- * time", unread dot) that runs the entry's action — or, without one, opens
+ * One row of the bell's popover: a single button (unread dot, icon tile,
+ * title, „chip · time") that runs the entry's action — or, without one, opens
  * the page — and marks it read.
  */
 export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: {
@@ -116,12 +124,14 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
             onDone();
           }}
         >
+          <span className="mt-1.5 flex w-2 shrink-0 justify-center">
+            {unread && <UnreadDot label={t('notifUnread')} />}
+          </span>
           <IconTile tone={visual.tone} size="sm">{visual.icon}</IconTile>
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className={`line-clamp-2 text-sm text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>{copy.title}</span>
             <span className="truncate text-label-sm text-on-surface-variant">{meta}</span>
           </span>
-          {unread && <span className="mt-1.5"><UnreadDot label={t('notifUnread')} /></span>}
         </button>
       </Item>
     </li>

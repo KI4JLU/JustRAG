@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Button, Container, FilterChips, PageHeader, SegmentedControl, Skeleton } from '@ki4jlu/design-system';
-import { BellOff, CheckCheck, Settings } from 'lucide-react';
+import { BellOff, Settings } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { AppChrome } from '../components/shell/AppChrome';
@@ -68,7 +68,6 @@ export function NotificationsView() {
                       .catch(notificationFailure(toast, t));
                   }}
                 >
-                  <CheckCheck aria-hidden="true" />
                   {t('notifMarkAllRead')}
                 </Button>
                 <Button

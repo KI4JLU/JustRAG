@@ -12,6 +12,7 @@ export const notificationsTranslations = {
     notifBellUnread: { de: 'Benachrichtigungen, {n} ungelesen', en: 'Notifications, {n} unread' },
     notifBellAnnouncements: { de: 'Benachrichtigungen, neue Ankündigungen', en: 'Notifications, new announcements' },
     notifMarkAllRead: { de: 'Alle als gelesen markieren', en: 'Mark all as read' },
+    notifMarkAllReadShort: { de: 'Alle gelesen', en: 'All read' },
     notifSettings: { de: 'Benachrichtigungseinstellungen', en: 'Notification settings' },
     notifFilterLabel: { de: 'Lesestatus', en: 'Read status' },
     notifFilterAll: { de: 'Alle', en: 'All' },

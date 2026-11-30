@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   Button, CountBadge, Popover, PopoverContent, PopoverTrigger, Skeleton, useSidebarCollapsed,
 } from '@ki4jlu/design-system';
-import { Bell, BellOff, CheckCheck, ChevronRight, Settings } from 'lucide-react';
+import { Bell, BellOff, ChevronRight, Settings } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAppNav } from '../../contexts/AppNavContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -85,13 +85,12 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
         <h2 className="m-0 flex-1 text-body-base font-semibold text-on-surface">{t('notifications')}</h2>
         <Button
           variant="ghost"
-          size="icon"
-          aria-label={t('notifMarkAllRead')}
-          title={t('notifMarkAllRead')}
+          size="sm"
+          className="text-primary"
           disabled={unreadCount === 0}
           onClick={() => { notifications.markAllRead().catch(notificationFailure(toast, t)); }}
         >
-          <CheckCheck aria-hidden="true" />
+          {t('notifMarkAllReadShort')}
         </Button>
         <Button
           variant="ghost"
