@@ -124,7 +124,9 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
         oidcHandled.current = true;
         try {
             const encoded = hash.slice('#oidc='.length);
-            const json = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
+            // atob yields bytes as latin-1 chars; the JSON is UTF-8.
+            const bytes = Uint8Array.from(atob(encoded.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+            const json = new TextDecoder().decode(bytes);
             const payload = JSON.parse(json) as { token: string; user: { id: string; username: string; role: string } };
             // Back to where the SSO button was pressed (parked before the
             // round trip), else the callback's own path without the fragment.

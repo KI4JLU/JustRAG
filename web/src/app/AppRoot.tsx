@@ -272,6 +272,9 @@ export function AppRoot() {
       .then(({ data }) => {
         const current = userRef.current;
         if (!alive || !current || current.id !== data.id) return;
+        // Another tab may have signed in as someone else or out meanwhile:
+        // only the session that asked may take the answer.
+        if (tokenRef.current !== token || localStorage.getItem('token') !== token) return;
         if (current.firstName === data.firstName && current.lastName === data.lastName && current.email === data.email) return;
         const next = { ...current, firstName: data.firstName, lastName: data.lastName, email: data.email };
         applyUser(next);
