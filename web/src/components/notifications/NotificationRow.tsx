@@ -35,13 +35,13 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
 
   return (
     <li
-      className={`group/row flex items-center gap-stack-md rounded-(--ui-radius-row) py-2.5 pr-3 pl-0.5 ${unread ? 'bg-primary/[0.035]' : ''}`}
+      className={`group/row flex items-center gap-stack-md rounded-(--ui-radius-row) px-3 py-2.5 ${unread ? 'bg-primary/[0.035]' : ''}`}
       data-unread={unread || undefined}
     >
       <Button
         variant="ghost"
         size="icon"
-        className="shrink-0"
+        className="-mx-[11px] size-8 shrink-0"
         aria-label={unread ? t('notifMarkRead') : t('notifMarkUnread')}
         title={unread ? t('notifMarkRead') : t('notifMarkUnread')}
         onClick={() => (unread ? markRead(n.id) : markUnread(n.id)).catch(fail)}
