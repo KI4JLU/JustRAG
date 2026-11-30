@@ -171,6 +171,7 @@ func TestLogin_ValidCredentials(t *testing.T) {
 			ID:           "user-123",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 	}
@@ -240,6 +241,7 @@ func TestLogin_WrongPassword(t *testing.T) {
 			ID:           "user-123",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 		providers: []adminproviders.AuthProviderRow{}, // no LDAP providers
@@ -297,6 +299,7 @@ func TestLogin_LocalDisabled_SuperadminBreakglass(t *testing.T) {
 			ID:           "su-1",
 			Username:     "root",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "superadmin",
 		},
 		providers: []adminproviders.AuthProviderRow{},
@@ -332,6 +335,7 @@ func TestLogin_LocalDisabled_RegularUserRejected(t *testing.T) {
 			ID:           "u-1",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 		providers: []adminproviders.AuthProviderRow{},
@@ -405,6 +409,7 @@ func TestLogin_AppliesPendingInvites(t *testing.T) {
 			ID:           "user-123",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 	}
@@ -437,6 +442,7 @@ func TestLogin_WrongPassword_DoesNotApplyPendingInvites(t *testing.T) {
 			ID:           "user-123",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 		providers: []adminproviders.AuthProviderRow{}, // no LDAP providers
@@ -468,6 +474,7 @@ func TestLogin_PendingInviteFailureDoesNotBlockLogin(t *testing.T) {
 			ID:           "user-123",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 		applyInvitesErr: fmt.Errorf("database unavailable"),
@@ -490,5 +497,28 @@ func TestLogin_PendingInviteFailureDoesNotBlockLogin(t *testing.T) {
 	}
 	if resp.Token == "" {
 		t.Fatal("expected a token despite invite failure")
+	}
+}
+
+// TestLogin_ExternalAccountWithHash_Refused: an LDAP or OIDC account that
+// carries a valid bcrypt hash (the profile route once let admins set one)
+// does not log in with it locally. Oracle: only auth_method local takes the
+// local password path.
+func TestLogin_ExternalAccountWithHash_Refused(t *testing.T) {
+	hash, _ := bcrypt.GenerateFromPassword([]byte("planted-password"), bcrypt.MinCost)
+	for _, method := range []string{"ldap", "oidc"} {
+		t.Run(method, func(t *testing.T) {
+			store := &mockStore{user: &users.UserRow{
+				ID: "user-ext", Username: "alice", PasswordHash: string(hash),
+				AuthMethod: method, Role: "user",
+			}}
+			h := newHandler(store)
+			req := makeRequest(http.MethodPost, "/api/auth/login", `{"username":"alice","password":"planted-password"}`, "")
+			rr := httptest.NewRecorder()
+			h.Login(rr, req)
+			if rr.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401, got %d: %s", rr.Code, rr.Body.String())
+			}
+		})
 	}
 }
