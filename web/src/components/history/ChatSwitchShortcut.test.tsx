@@ -137,6 +137,19 @@ describe('ChatSwitchShortcut', () => {
     expect(document.activeElement).toBe(composer);
   });
 
+  it('keeps waiting when an earlier chat\'s transcript arrives first', async () => {
+    activeChatId = 'c2';
+    const { rerender } = render(shortcut({ transcriptKey: 1 }));
+    await press('{Alt>}{ArrowDown}{/Alt}');
+    // An earlier press's chat lands while the target's topic still loads.
+    rerender(shortcut({ transcriptKey: 2 }));
+    await new Promise(r => setTimeout(r, 80));
+    expect(screen.getByRole('status')).toHaveTextContent('');
+    activeChatId = 'c1';
+    rerender(shortcut({ transcriptKey: 3 }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Chat opened: Eins $$'));
+  });
+
   it('says nothing more when the load fails', async () => {
     activeChatId = 'c2';
     const { rerender } = render(shortcut({ transcriptKey: 1 }));

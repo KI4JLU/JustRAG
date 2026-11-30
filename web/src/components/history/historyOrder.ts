@@ -3,7 +3,7 @@ import { buildHistoryItems, type HistoryItem } from './historyItems';
 import { filterHistory, groupHistory, type HistoryFilterContext, type HistoryFilters } from './historyFilters';
 
 /** The fold key of the built-in „Angepinnt"; a section of the user's own folds under its id. */
-export const PINNED_KEY = 'pinned';
+const PINNED_KEY = 'pinned';
 
 /** A section of kept chats above „Verlauf": the built-in „Angepinnt" or one of the user's own. */
 export interface KeptSection {

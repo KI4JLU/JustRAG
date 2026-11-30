@@ -270,7 +270,8 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
                 {/* One preview card for the rail: it moves from icon to icon. */}
                 <HoverPreviewGroup side="right" align="start">
                 <SidebarRail aria-keyshortcuts={CHAT_SWITCH_KEYSHORTCUTS}>
-                {[...keptItems, ...items].map(item => {
+                {/* In the order of the expanded list (grouped), which Alt+↑/↓ walks. */}
+                {[...keptItems, ...groups.flatMap(group => group.items)].map(item => {
                     const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
                     const isActive = item.kind !== 'artifact' && item.id === activeChatId;
                     return (

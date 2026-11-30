@@ -736,6 +736,19 @@ describe('HistoryPanel: Alt+↑/↓', () => {
     expect(shown).toEqual(walked);
   });
 
+  it('zeigt die eingeklappte Schiene in derselben Reihenfolge', () => {
+    window.localStorage.setItem(HISTORY_FILTERS_KEY, JSON.stringify({ groupBy: 'topic' }));
+    extraChats = [
+      { id: 'c2', kbId: 'kb2', kbName: 'Lehre', kbVisibility: 'private', kbRole: 'owner', title: 'Klausur?', createdAt: '2026-08-11T00:00:00Z' },
+      { id: 'c3', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Miete?', createdAt: '2026-08-12T00:00:00Z' },
+    ];
+    collapsed = true;
+    render(<HistoryPanel />);
+    const rail = screen.getByRole('button', { name: 'Budget?' }).closest('ul')!;
+    const names = [...rail.querySelectorAll('button[aria-label]')].map(b => b.getAttribute('aria-label'));
+    expect(names).toEqual(['Miete?', 'Budget?', 'Klausur?']);
+  });
+
   it('nennt die Tastenkombination an der Liste und an der Schiene', () => {
     const { unmount } = render(<HistoryPanel />);
     expect(document.querySelector('.history-panel__groups')).toHaveAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');

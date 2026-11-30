@@ -49,18 +49,21 @@ export function ChatSwitchShortcut({ composer, busy, transcriptKey, loadFailed }
         later(() => setAnnouncement(text), 50);
     }, [later]);
 
-    /* The switch being waited for. It is done when the next transcript is on
-       screen: then focus and announcement follow — not before, since a chat
-       of another topic first brings its topic along. A failed or overtaken
-       load says nothing more (the failure has its toast). */
+    /* The switch being waited for. It is done when a transcript is on screen
+       with its chat active: then focus and announcement follow — not before,
+       since a chat of another topic first brings its topic along. Another
+       chat's transcript arriving meanwhile (an earlier press still loading)
+       does not end the wait; a newer press does. A failed load says nothing
+       more (the failure has its toast). */
     const pending = useRef<{ id: string; title: string; key: number } | null>(null);
     const latestKey = useRef(transcriptKey);
     useEffect(() => {
         latestKey.current = transcriptKey;
         const wanted = pending.current;
         if (!wanted || transcriptKey === wanted.key) return;
+        if (activeChatId !== wanted.id) { wanted.key = transcriptKey; return; }
         pending.current = null;
-        if (activeChatId !== wanted.id || loadFailed) return;
+        if (loadFailed) return;
         later(() => { if (!dialogOpen()) composer.current?.focus(); }, 0);
         announce(t('chatSwitchedAnnouncement').replace('{title}', () => wanted.title));
     }, [transcriptKey, activeChatId, loadFailed, composer, announce, later, t]);
