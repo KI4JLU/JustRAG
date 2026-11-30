@@ -157,22 +157,42 @@ func (s *Subscription) deliver(m message) {
 	}
 }
 
-// Subscribe registers a stream for userID.
+// MaxStreamsPerUser caps one user's open streams on one process. Each
+// stream holds a connection and a few goroutines, and a broadcast makes
+// every stream query the database, so an unbounded count lets one user's
+// script exhaust the process. Eight covers a user's tabs and devices.
+const MaxStreamsPerUser = 8
+
+// Subscribe registers a stream for userID, without a cap.
 func (h *Hub) Subscribe(userID string) *Subscription {
+	s, _ := h.subscribe(userID, 0)
+	return s
+}
+
+// SubscribeLimited registers a stream for userID unless the user already
+// has MaxStreamsPerUser open on this process; then it returns false.
+func (h *Hub) SubscribeLimited(userID string) (*Subscription, bool) {
+	return h.subscribe(userID, MaxStreamsPerUser)
+}
+
+func (h *Hub) subscribe(userID string, limit int) (*Subscription, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	set := h.subs[userID]
+	if limit > 0 && len(set) >= limit {
+		return nil, false
+	}
 	s := &Subscription{
 		userID: userID,
 		msgs:   make(chan message, subBuffer),
 		dirty:  make(chan struct{}, 1),
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	set := h.subs[userID]
 	if set == nil {
 		set = map[*Subscription]struct{}{}
 		h.subs[userID] = set
 	}
 	set[s] = struct{}{}
-	return s
+	return s, true
 }
 
 // Unsubscribe removes a stream.

@@ -382,7 +382,11 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		draining <-chan struct{}
 	)
 	if h.hub != nil {
-		sub := h.hub.Subscribe(userID)
+		sub, ok := h.hub.SubscribeLimited(userID)
+		if !ok {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusTooManyRequests, "Too many open notification streams")
+			return
+		}
 		defer h.hub.Unsubscribe(sub)
 		msgs, dirty, draining = sub.msgs, sub.dirty, h.hub.Draining()
 		// A drain must also interrupt a query or write in progress, not only

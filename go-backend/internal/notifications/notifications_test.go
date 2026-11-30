@@ -266,3 +266,25 @@ func TestHashToken(t *testing.T) {
 		t.Fatalf("hashToken(abc) = %s", got)
 	}
 }
+
+func TestHubSubscribeLimited(t *testing.T) {
+	hub := NewHub(nil)
+	subs := make([]*Subscription, 0, MaxStreamsPerUser)
+	for i := 0; i < MaxStreamsPerUser; i++ {
+		s, ok := hub.SubscribeLimited("a")
+		if !ok {
+			t.Fatalf("stream %d refused below the cap", i+1)
+		}
+		subs = append(subs, s)
+	}
+	if _, ok := hub.SubscribeLimited("a"); ok {
+		t.Fatal("stream over the cap was admitted")
+	}
+	if _, ok := hub.SubscribeLimited("b"); !ok {
+		t.Fatal("another user's stream was refused")
+	}
+	hub.Unsubscribe(subs[0])
+	if _, ok := hub.SubscribeLimited("a"); !ok {
+		t.Fatal("stream refused after one closed")
+	}
+}
