@@ -239,9 +239,7 @@ func TestBroadcastOncePerKey(t *testing.T) {
 	s := notifications.NewStore(pool)
 	a := makeUser(t, pool, "a@example.org")
 	off := makeUser(t, pool, "")
-	if err := s.SetPreferences(ctx, a, []notifications.Preference{{Type: notifications.TypeRelease, Delivery: notifications.DeliveryEmail}}); err != nil {
-		t.Fatal(err)
-	}
+	// a never set the type: a new version defaults to e-mail.
 	if err := s.SetPreferences(ctx, off, []notifications.Preference{{Type: notifications.TypeRelease, Delivery: notifications.DeliveryOff}}); err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +296,7 @@ func TestPreferencesDefaultsAndPrune(t *testing.T) {
 		t.Fatalf("%d preferences, want %d", len(prefs), len(notifications.AllTypes))
 	}
 	for _, p := range prefs {
-		if p.Delivery != notifications.DefaultDelivery {
+		if p.Delivery != p.Type.DefaultDelivery() {
 			t.Fatalf("default for %s = %s", p.Type, p.Delivery)
 		}
 	}
