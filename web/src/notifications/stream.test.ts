@@ -52,6 +52,14 @@ describe('readNotificationStream', () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
+  it("reports an end by eviction (the server's per-user cap), else a plain end", async () => {
+    const h = { onOpen: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn() };
+    authFetch.mockResolvedValueOnce(sseResponse(['event: unread\ndata: {"count":0,"announcements":0}\n\nevent: evicted\ndata: {}\n\n']));
+    await expect(readNotificationStream(h, new AbortController().signal)).resolves.toBe('evicted');
+    authFetch.mockResolvedValueOnce(sseResponse([]));
+    await expect(readNotificationStream(h, new AbortController().signal)).resolves.toBe('ended');
+  });
+
   it('skips malformed data instead of failing the stream', async () => {
     authFetch.mockResolvedValue(sseResponse(['event: unread\ndata: {nope\n\nevent: unread\ndata: {"count":1,"announcements":0}\n\n']));
     const onUnread = vi.fn();

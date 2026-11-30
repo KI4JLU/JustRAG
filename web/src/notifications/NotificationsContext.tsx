@@ -7,13 +7,13 @@ import {
   type NotificationCategory, type UnreadState,
 } from './api';
 import { NotificationsContext, type NotificationEvent, type NotificationsContextValue } from './notificationsContextValue';
-import { runNotificationStream } from './stream';
+import { runSharedNotificationStream, streamKey } from './sharedStream';
 import { applyOutsideBadges } from './appBadge';
 import { notificationCopy } from './notificationCopy';
 
 /*
  * One notification channel per tab, shared by the bell and the page: the
- * unread state, the live stream (stream.ts) and the actions that change read
+ * unread state, the live stream (one per browser: sharedStream.ts) and the actions that change read
  * state. Lists (useNotificationList) subscribe to its events and refetch when
  * `syncKey` moves — after every (re)connect, when the tab becomes visible
  * again, and when another device changed the unread state.
@@ -37,7 +37,8 @@ const ECHO_MS = 5_000;
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
   const { t } = useTheme();
-  const { siteConfigs, token } = useAuth();
+  const { siteConfigs, token, user } = useAuth();
+  const userId = user?.id;
   const [unread, setUnread] = useState<UnreadState | null>(null);
   const [syncKey, setSyncKey] = useState(0);
   const [announcement, setAnnouncement] = useState({ text: '', n: 0 });
@@ -80,14 +81,15 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     setSyncKey((k) => k + 1);
   }, [refreshUnread]);
 
-  // The stream: one per tab and session. It carries THIS session's token
-  // (not whatever another tab last stored), and a new token restarts it.
+  // The stream: one per browser and user (sharedStream.ts) — this tab runs
+  // it or listens to the tab that does. It carries THIS session's token (not
+  // whatever another tab last stored), and a new token restarts it.
   const wake = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (!token) return undefined;
+    if (!token || !userId) return undefined;
     const ctrl = new AbortController();
     void refreshUnread();
-    void runNotificationStream({
+    void runSharedNotificationStream(streamKey(userId), {
       onOpen: () => setSyncKey((k) => k + 1),
       onUnread: (state) => {
         streamVersion.current += 1;
@@ -106,7 +108,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       },
     }, ctrl.signal, wake, token);
     return () => ctrl.abort();
-  }, [applyUnread, emit, expectEcho, refreshUnread, token]);
+  }, [applyUnread, emit, expectEcho, refreshUnread, token, userId]);
 
   // Back to a visible tab: refetch, and cut a running reconnect backoff short.
   useEffect(() => {

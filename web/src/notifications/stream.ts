@@ -41,6 +41,9 @@ function parseJson<T>(raw: string): T | null {
   }
 }
 
+/** How a stream ended: on its own, or replaced by a newer one (`evicted`). */
+export type StreamEnd = 'ended' | 'evicted';
+
 /**
  * Reads one stream until the server ends it (resolves) or it fails (rejects).
  * `opened` tells the reconnect loop whether the connection got as far as the
@@ -51,7 +54,8 @@ export async function readNotificationStream(
   signal: AbortSignal,
   opened: () => void = () => {},
   token?: string,
-): Promise<void> {
+): Promise<StreamEnd> {
+  let end: StreamEnd = 'ended';
   const local = new AbortController();
   const abort = () => local.abort();
   signal.addEventListener('abort', abort);
@@ -80,6 +84,8 @@ export async function readNotificationStream(
         } else if (event.event === 'notification') {
           const n = parseJson<AppNotification>(event.data);
           if (n && typeof n.id === 'string') handlers.onNotification(n);
+        } else if (event.event === 'evicted') {
+          end = 'evicted';
         }
       },
     });
@@ -87,7 +93,7 @@ export async function readNotificationStream(
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) return;
+        if (done) return end;
         armIdle();
         parser.feed(value);
       }
@@ -122,7 +128,8 @@ export const STABLE_MS = 10_000;
  * fell behind, a network error: wait, reconnect (a fresh token, `onOpen`
  * refetches). The wait backs off unless the last stream lived STABLE_MS, so
  * a server that keeps closing at once is not hammered. `wake` lets the caller
- * cut a wait short (the tab became visible again).
+ * cut a wait short (the tab became visible again). An `evicted` end (the
+ * user is over the server's stream cap) always waits the full backoff.
  */
 export async function runNotificationStream(
   handlers: StreamHandlers,
@@ -133,13 +140,20 @@ export async function runNotificationStream(
   let attempt = 0;
   while (!signal.aborted) {
     let openedAt = 0;
+    let end: StreamEnd = 'ended';
     try {
-      await readNotificationStream(handlers, signal, () => { openedAt = Date.now(); }, token);
+      end = await readNotificationStream(handlers, signal, () => { openedAt = Date.now(); }, token);
     } catch {
       // Network error, HTTP error or idle watchdog: like a normal end, wait and try again.
     }
     if (openedAt && Date.now() - openedAt >= STABLE_MS) attempt = 0;
     if (signal.aborted) return;
+    if (end === 'evicted') {
+      // Too many streams for this user: wait the longest backoff, and let no
+      // visible tab cut it short, or two clients keep replacing each other.
+      await sleep(backoffDelay(Number.MAX_SAFE_INTEGER), signal);
+      continue;
+    }
     const pause = new AbortController();
     const stop = () => pause.abort();
     signal.addEventListener('abort', stop);
