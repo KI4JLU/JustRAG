@@ -256,7 +256,7 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 func roleName(role string) string {
 	switch role {
 	case "view":
-		return "Lesen"
+		return "Lesezugriff"
 	case "edit":
 		return "Bearbeiten"
 	case "admin":
