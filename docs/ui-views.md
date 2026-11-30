@@ -189,7 +189,7 @@ text, Markdown, image, audio or video; Word files and spreadsheets do not.
 |---|---|
 | `general` | Theme, contrast, accent colour, colours, language |
 | `chat` | Prompt suggestions, follow-up questions, auto-scroll, chat width |
-| `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice |
+| `profile` | Username, first name, last name, e-mail, role; read-only. For LDAP and SSO accounts name and e-mail come from the login provider (refreshed at every login, loaded again on app start) with a note saying so |
 | `connectors` | API keys (roles `api-user`, `admin`, `superadmin`), Confluence token (site flag `confluence_enabled`); an unavailable connector shows disabled |
 
 ### `?topic=` — topic settings

@@ -286,6 +286,29 @@ describe('App — the KB overview on the authenticated home route', () => {
     expect(dialog.getByText('@grace')).toBeInTheDocument();
   });
 
+  // ORACLE: the server's own-profile answer (GET /api/users/{id}) and
+  // translations.ts. A session stored before the login provider's profile
+  // reached the app shows it after the start, without a new login.
+  it('fills the profile from the server on start and names its source', async () => {
+    localStorage.setItem('user', JSON.stringify({ id: 'user-1', username: 'grace', role: 'user', authMethod: 'oidc' }));
+    mockedGet.mockImplementation((url: string) => Promise.resolve(url.endsWith('/api/users/user-1')
+      ? { data: { id: 'user-1', username: 'grace', firstName: 'Grace', lastName: 'Hopper', email: 'grace@example.org', role: 'user' } }
+      : { data: [] }));
+    render(<App />);
+    await findOverviewHeading();
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('user')!)).toMatchObject({ firstName: 'Grace', email: 'grace@example.org', authMethod: 'oidc' }));
+
+    await userEvent.click(screen.getByRole('button', { name: /^@grace/ }));
+    const menu = within(await screen.findByRole('menu'));
+    await userEvent.click(menu.getByRole('menuitem', { name: translations.settings.de }));
+    const dialog = within(await screen.findByRole('dialog', { name: translations.settings.de }));
+    await userEvent.click(dialog.getByRole('button', { name: translations.settingsProfile.de }));
+    expect(dialog.getByText('Grace')).toBeInTheDocument();
+    expect(dialog.getByText('Hopper')).toBeInTheDocument();
+    expect(dialog.getByText('grace@example.org')).toBeInTheDocument();
+    expect(dialog.getByText(translations.profileProviderNotice.de)).toBeInTheDocument();
+  });
+
   // ORACLE: translations.ts. „Mein Profil" used to open the standalone profile page; it is the
   // settings window's Profil tab now.
   it('opens „Mein Profil" as the settings window on its Profil tab', async () => {
