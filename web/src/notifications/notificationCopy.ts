@@ -80,6 +80,15 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
         action: openTopic,
       };
     }
+    case 'kb_removed':
+      // No kbId and no action: the user can no longer open the topic.
+      return {
+        title: actor
+          ? fill(t('notifKbRemovedTitle'), { actor, kb: kb ?? '' })
+          : fill(t('notifKbRemovedTitleNoActor'), { kb: kb ?? '' }),
+        body: t('notifKbRemovedBody'),
+        chip: kb,
+      };
     case 'chat_shared': {
       const chatTitle = str(d.chatTitle);
       return {
@@ -153,6 +162,7 @@ export const TYPE_PREF_LABEL_KEYS: Record<NotificationType, string> = {
   kb_updated: 'notifPrefKbUpdated',
   source_updated: 'notifPrefSourceUpdated',
   kb_shared: 'notifPrefKbShared',
+  kb_removed: 'notifPrefKbRemoved',
   chat_shared: 'notifPrefChatShared',
   ingest_completed: 'notifPrefIngestCompleted',
   ingest_failed: 'notifPrefIngestFailed',

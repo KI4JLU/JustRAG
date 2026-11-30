@@ -44,6 +44,18 @@ describe('notificationCopy', () => {
     expect(system.body).toBe(DE.notifKbSharedAdmin);
   });
 
+  it('kb_removed: who removed you, no action (the topic is out of reach)', () => {
+    const withActor = notificationCopy(n({
+      type: 'kb_removed', category: 'shares', actor: { id: 'u', name: 'M. Becker' }, data: { kbTitle: 'Altdaten' },
+    }), t);
+    expect(withActor.title).toBe('M. Becker hat dich aus dem Thema „Altdaten" entfernt');
+    expect(withActor.body).toBe(DE.notifKbRemovedBody);
+    expect(withActor.chip).toBe('Altdaten');
+    expect(withActor.action).toBeUndefined();
+    const system = notificationCopy(n({ type: 'kb_removed', category: 'shares', data: { kbTitle: 'X' } }), t);
+    expect(system.title).toBe('Du wurdest aus dem Thema „X" entfernt');
+  });
+
   it('chat_shared renders although it has no producer yet, with „Chat öffnen"', () => {
     const c = notificationCopy(n({
       type: 'chat_shared', category: 'shares', chatId: 'c1', actor: { id: 'u', name: 'J. Sommer' }, data: { chatTitle: 'Seriennummer' },

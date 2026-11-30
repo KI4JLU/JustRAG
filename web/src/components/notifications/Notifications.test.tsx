@@ -293,7 +293,7 @@ describe('NotificationPreferencesSection', () => {
     const shared = screen.getByRole('combobox', { name: DE.notifPrefKbShared });
     expect(shared).toHaveTextContent(DE.notifDeliveryInApp);
     expect(screen.getByRole('combobox', { name: DE.notifPrefKbUpdated })).toHaveTextContent(DE.notifDeliveryOff);
-    expect(screen.getAllByRole('combobox')).toHaveLength(8);
+    expect(screen.getAllByRole('combobox')).toHaveLength(9);
   });
 
   it('offers E-Mail when available and saves one type on change', async () => {

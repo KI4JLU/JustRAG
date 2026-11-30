@@ -47,6 +47,10 @@ const ITEMS: AppNotification[] = [
     id: 'n6', type: 'chat_shared', category: 'shares', createdAt: ago(60 * 24 * 12), readAt: ago(60), chatId: 'c-1', actor: { id: 'u3', name: 'J. Sommer' },
     data: { chatTitle: 'Wie wird die Seriennummer vergeben?' },
   },
+  {
+    id: 'n8', type: 'kb_removed', category: 'shares', createdAt: ago(60 * 24 * 3), readAt: ago(60), actor: { id: 'u2', name: 'M. Becker' },
+    data: { kbTitle: 'Projekt Altdaten' },
+  },
   { id: 'n7', type: 'source_updated', category: 'topics', createdAt: ago(60 * 24 * 12 + 300), readAt: ago(60), kbId: 'kb-4', data: { kbTitle: 'HRZ Aktuelles', sourceName: 'HRZ-News', sourceType: 'rss', count: 4 } },
 ];
 
