@@ -739,7 +739,12 @@ func oidcErrRedirect(w http.ResponseWriter, r *http.Request, code string) {
 // so the frontend can read them on mount. Fragments are not sent to servers,
 // so the token doesn't leak into access logs.
 func appendAuthFragment(target, token string, user *users.UserRow) string {
-	payload := loginResponse{Token: token, User: payloadOf(user)}
+	// No names or e-mail: the URL (Location header, history) is no place for
+	// personal data. The app loads the profile through GET /api/users/{id}.
+	full := payloadOf(user)
+	payload := loginResponse{Token: token, User: userPayload{
+		ID: full.ID, Username: full.Username, Role: full.Role, AuthMethod: full.AuthMethod,
+	}}
 
 	raw, _ := json.Marshal(payload)
 	encoded := base64.RawURLEncoding.EncodeToString(raw)

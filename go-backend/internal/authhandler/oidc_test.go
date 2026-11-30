@@ -397,7 +397,7 @@ func TestOIDCClaimsProfile(t *testing.T) {
 }
 
 // Oracle: the OIDC hand-off carries the profile fields the app shows.
-func TestAppendAuthFragmentCarriesProfile(t *testing.T) {
+func TestAppendAuthFragmentLeavesOutProfile(t *testing.T) {
 	u := &users.UserRow{ID: "u-1", Username: "alice", Role: "user", AuthMethod: "oidc", FirstName: ptr("Alice"), LastName: ptr("Liddell"), Email: ptr("alice@example.com")}
 	target := appendAuthFragment("/", "tok", u)
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(target, "/#oidc="))
@@ -408,7 +408,7 @@ func TestAppendAuthFragmentCarriesProfile(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	want := userPayload{ID: "u-1", Username: "alice", Role: "user", AuthMethod: "oidc", FirstName: "Alice", LastName: "Liddell", Email: "alice@example.com"}
+	want := userPayload{ID: "u-1", Username: "alice", Role: "user", AuthMethod: "oidc"}
 	if got.Token != "tok" || got.User != want {
 		t.Fatalf("payload = %+v", got)
 	}

@@ -126,8 +126,8 @@ type userPayload struct {
 	Email      string `json:"email,omitempty"`
 }
 
-// payloadOf is the user as the login response and the OIDC hand-off carry
-// it: the profile fields too, so the app shows them without another call.
+// payloadOf is the user as the login response carries it: the profile
+// fields too, so the app shows them without another call.
 func payloadOf(u *users.UserRow) userPayload {
 	deref := func(s *string) string {
 		if s == nil {
@@ -250,9 +250,9 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 
 		if user == nil {
 			// Auto-provision the user.
-			firstName := result.FirstName
-			lastName := result.LastName
-			email := result.Email
+			firstName := strings.TrimSpace(result.FirstName)
+			lastName := strings.TrimSpace(result.LastName)
+			email := strings.TrimSpace(result.Email)
 
 			var fn, ln, em *string
 			if firstName != "" {
