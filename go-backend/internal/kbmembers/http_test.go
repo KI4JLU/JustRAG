@@ -591,9 +591,12 @@ func (r *recordingNotifier) KBShared(_ context.Context, kbID, userID, actorID, r
 	r.calls = append(r.calls, kbID+"/"+userID+"/"+actorID+"/"+role)
 }
 
-func (r *recordingNotifier) KBRemoved(_ context.Context, kbID, userID, actorID, previousRole string) {
-	r.removed = append(r.removed, kbID+"/"+userID+"/"+actorID+"/"+previousRole)
+func (r *recordingNotifier) KBRemoved(_ context.Context, kbID, userID, actorID, previousRole, title string) {
+	r.removed = append(r.removed, kbID+"/"+userID+"/"+actorID+"/"+previousRole+"/"+title)
 }
+
+// KBTitle stands for the topic's name at the time of the call.
+func (r *recordingNotifier) KBTitle(context.Context, string) string { return "Topic" }
 
 // Oracle: a removal that went through is reported with the acting admin;
 // a refused one (owner, unknown member) is not. Whether the user still sees
@@ -610,13 +613,35 @@ func TestRemoveNotifications(t *testing.T) {
 		h.RemoveMember(httptest.NewRecorder(), req)
 		return n
 	}
-	if n := del(nil); len(n.removed) != 1 || n.removed[0] != "kb-1/user-2/admin-1/edit" {
+	if n := del(nil); len(n.removed) != 1 || n.removed[0] != "kb-1/user-2/admin-1/edit/Topic" {
 		t.Fatalf("removal calls = %v", n.removed)
 	}
 	for _, err := range []error{kbmembers.ErrOwnerImmutable, kbmembers.ErrNotFound} {
 		if n := del(err); len(n.removed) != 0 {
 			t.Fatalf("refused removal (%v) reported: %v", err, n.removed)
 		}
+	}
+}
+
+// Oracle: a transfer tells the new owner (role → owner) and the old owner
+// (owner → admin); the producer drops the change of whoever made it.
+func TestTransferOwnerNotifications(t *testing.T) {
+	n := &recordingNotifier{}
+	h := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleAdmin}, &mockPending{})
+	h.SetNotifier(n)
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/transfer-owner", bytes.NewBufferString(`{"userId":"user-2"}`))
+	req.SetPathValue("id", "kb-1")
+	ctx := adminContext(req.Context(), "kb-1", kbaccess.RoleOwner, "super-1")
+	owner := "owner-1"
+	kbaccess.AccessFromContext(ctx).KB.UserID = &owner
+	rr := httptest.NewRecorder()
+	h.TransferOwner(rr, req.WithContext(ctx))
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("transfer: %d %s", rr.Code, rr.Body.String())
+	}
+	want := []string{"kb-1/user-2/super-1/admin>owner", "kb-1/owner-1/super-1/owner>admin"}
+	if strings.Join(n.changed, ",") != strings.Join(want, ",") {
+		t.Fatalf("changes = %v, want %v", n.changed, want)
 	}
 }
 

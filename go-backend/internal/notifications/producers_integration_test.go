@@ -212,7 +212,11 @@ func TestKBRemoved(t *testing.T) {
 		INSERT INTO notifications (user_id, type, kb_id, read_at) VALUES ($1, 'kb_updated', $2, now())`, gone, kb); err != nil {
 		t.Fatal(err)
 	}
-	p.KBRemoved(ctx, kb, gone, owner, "view") // gone has no membership row: no access left
+	// The title as read before the removal; a later rename must not reach them.
+	if _, err := pool.Exec(ctx, `UPDATE knowledge_bases SET name = 'Renamed later' WHERE id = $1`, kb); err != nil {
+		t.Fatal(err)
+	}
+	p.KBRemoved(ctx, kb, gone, owner, "view", "Before") // gone has no membership row: no access left
 	if got := entries(t, pool, gone); got["kb_removed"] != 1 || got["kb_shared"] != 0 || got["kb_updated"] != 1 {
 		t.Fatalf("removed member: %v", got)
 	}
@@ -222,15 +226,15 @@ func TestKBRemoved(t *testing.T) {
 		SELECT kb_id::text, data->>'kbTitle' FROM notifications WHERE user_id = $1 AND type = 'kb_removed'`, gone).Scan(&kbID, &title); err != nil {
 		t.Fatal(err)
 	}
-	if kbID != nil || title == "" {
+	if kbID != nil || title != "Before" {
 		t.Fatalf("kb_removed: kb_id = %v, title = %q", kbID, title)
 	}
 
 	// On a public topic the removed editor keeps viewing: a role change.
 	public := makeKB(t, pool, "", "public", true)
 	viewer := makeUser(t, pool, "")
-	p.KBRemoved(ctx, public, viewer, owner, "edit")
-	p.KBRemoved(ctx, kb, owner, owner, "owner")
+	p.KBRemoved(ctx, public, viewer, owner, "edit", "Public")
+	p.KBRemoved(ctx, kb, owner, owner, "owner", "Before")
 	if got := entries(t, pool, viewer); len(got) != 1 || got["kb_role_changed"] != 1 {
 		t.Fatalf("still sees a public topic: %v", got)
 	}

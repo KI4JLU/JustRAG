@@ -80,7 +80,10 @@ type Handler struct {
 type ShareNotifier interface {
 	KBShared(ctx context.Context, kbID, userID, actorID, role string)
 	KBRoleChanged(ctx context.Context, kbID, userID, actorID, from, to string)
-	KBRemoved(ctx context.Context, kbID, userID, actorID, previousRole string)
+	KBRemoved(ctx context.Context, kbID, userID, actorID, previousRole, title string)
+	// KBTitle is the topic's name now ("" if unknown): read before a
+	// removal, while the member may still see it.
+	KBTitle(ctx context.Context, kbID string) string
 }
 
 // actorOf is the calling user's id ("" without one).
@@ -196,9 +199,10 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	kbID, userID := r.PathValue("id"), r.PathValue("userId")
 	// The role before the removal: on a public topic the user keeps viewing,
 	// and the notification names the change from this role.
-	var prevRole string
+	var prevRole, title string
 	if h.notify != nil {
 		prevRole, _ = h.store.GetRole(ctx, kbID, userID)
+		title = h.notify.KBTitle(ctx, kbID)
 	}
 	err := h.store.RemoveMember(ctx, kbID, userID)
 	switch {
@@ -210,7 +214,7 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to remove member: %w", err))
 	default:
 		if h.notify != nil {
-			h.notify.KBRemoved(ctx, kbID, userID, actorOf(ctx), prevRole)
+			h.notify.KBRemoved(ctx, kbID, userID, actorOf(ctx), prevRole, title)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -305,9 +309,14 @@ func (h *Handler) TransferOwner(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to transfer ownership: %w", err))
 	default:
-		// The new owner is told; the caller, now admin, did it themselves.
+		// The new owner is told, and the old one, now admin, unless they did
+		// it themselves (a superadmin may transfer someone else's topic).
 		if h.notify != nil {
-			h.notify.KBRoleChanged(ctx, kbID, body.UserID, actorOf(ctx), targetRole, kbaccess.RoleOwner)
+			actor := actorOf(ctx)
+			h.notify.KBRoleChanged(ctx, kbID, body.UserID, actor, targetRole, kbaccess.RoleOwner)
+			if access.KB != nil && access.KB.UserID != nil {
+				h.notify.KBRoleChanged(ctx, kbID, *access.KB.UserID, actor, kbaccess.RoleOwner, kbaccess.RoleAdmin)
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
