@@ -1,5 +1,5 @@
 import { ActionMenu, Button, IconTile, Item } from '@ki4jlu/design-system';
-import { ArrowRight, Trash2 } from 'lucide-react';
+import { ArrowRight, Check, CircleDot, Trash2 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -18,9 +18,10 @@ function UnreadDot({ label }: { label: string }) {
 
 /**
  * One row of the „Benachrichtigungen" page: the read toggle, the type's icon
- * tile, title, one line of body, the time and the „more" menu (the
- * entry's action, Entfernen). Two lines at most: title and body truncate. The toggle is the unread dot itself; a read row shows an
- * empty ring there on hover or focus.
+ * tile, title, one line of body, the time and the „more" menu (the entry's
+ * action, mark read/unread, Entfernen). Two lines at most: title and body
+ * truncate. The toggle is the unread dot itself; a read row shows an empty
+ * ring there on hover or focus.
  */
 export function NotificationPageRow({ notification: n }: { notification: AppNotification }) {
   const { t, language } = useTheme();
@@ -75,6 +76,11 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
               icon: <ArrowRight aria-hidden="true" />,
               onSelect: () => run(n, copy.action!.target),
             }] : []),
+            {
+              label: unread ? t('notifMarkRead') : t('notifMarkUnread'),
+              icon: unread ? <Check aria-hidden="true" /> : <CircleDot aria-hidden="true" />,
+              onSelect: () => { (unread ? markRead(n.id) : markUnread(n.id)).catch(fail); },
+            },
             {
             label: t('notifRemove'),
             icon: <Trash2 aria-hidden="true" />,
