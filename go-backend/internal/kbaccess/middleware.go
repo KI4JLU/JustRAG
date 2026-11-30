@@ -101,7 +101,7 @@ func NewMiddleware(store KBStore) *Middleware {
 // This is the single source of truth for resolving a caller's KB role.
 // RequireKBRole calls it for the standard middleware chain; packages that
 // need a second, handler-internal permission check (internal/files,
-// internal/openaicompat, internal/academic) call it directly instead of
+// internal/openaicompat) call it directly instead of
 // hand-rolling their own owner/IsGlobal/superadmin special-cases — those
 // would drift from this ladder.
 //
@@ -158,7 +158,7 @@ type Capabilities struct {
 	SeeSources bool `json:"seeSources"`
 	// AddSources: add sources — upload, text, URL, crawl, add from the
 	// library, create an RSS feed / Confluence source / git repository,
-	// add academic papers, and the agent chat's KB-writing actions. Edit
+	// and the agent chat's KB-writing actions. Edit
 	// role and above only (a viewer never adds); requires SeeSources.
 	AddSources bool `json:"addSources"`
 	// PreviewSources: open a source file in the in-app preview (PDF, media,
@@ -246,7 +246,7 @@ func (c Capabilities) Has(capability Capability) bool {
 //   - anything else (no access): nothing.
 //
 // Every caller of this function — the route gates (RequireCapability), the
-// handler-internal checks in internal/files and internal/academic, the agent
+// handler-internal checks in internal/files, the agent
 // chat's run scope (adkbridge.Scope.Capabilities), the KB list and detail
 // responses — goes through here; none restates the table or the pyramid.
 //

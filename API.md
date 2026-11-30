@@ -201,7 +201,7 @@ The nine fields:
 | Fields | Defaults (viewer / editor) | Off means (for that role) |
 |---|---|---|
 | `viewerSeeSources`, `editorSeeSources` | `false` / `true` | 403 on the source lists: `GET /kb/{id}/files`, `GET /kb/{id}/rss`, `GET /kb/{id}/confluence-sources`, `GET /kb/{id}/git-repos`, `GET /kb/{id}/crawl/status/{jobId}`; no file hits from that KB in the header search (`GET /search`). By the pyramid also no `previewSources`, `downloadSources`, `addSources` or `manageSources`, whatever their flags say. |
-| `editorAddSources` (editors only) | `true` | 403 on every route that creates a source: `POST /kb/{id}/files`, `/files/from-library`, `/text`, `/add-sources` (also where the web search's "add to KB" lands), `/fetch-url`, `/crawl`, `/rss`, `/confluence-sources`, `/git-repos`, and `POST /academic-research/{researchId}/papers/add`; the agent chat (`POST /kb/{id}/agui/chat`) does not offer or execute its KB-writing dead-end actions (`library`, `upload`, `confluence`). Refused before anything is fetched, stored or written. A viewer gets the same 403 whatever the flags say. |
+| `editorAddSources` (editors only) | `true` | 403 on every route that creates a source: `POST /kb/{id}/files`, `/files/from-library`, `/text`, `/add-sources` (also where the web search's "add to KB" lands), `/fetch-url`, `/crawl`, `/rss`, `/confluence-sources` and `/git-repos`; the agent chat (`POST /kb/{id}/agui/chat`) does not offer or execute its KB-writing dead-end actions (`library`, `upload`, `confluence`). Refused before anything is fetched, stored or written. A viewer gets the same 403 whatever the flags say. |
 | `viewerPreviewSources`, `editorPreviewSources` | `false` / `true` | with the download flag off too: 403 on the in-app preview — `GET /files/{id}/preview`, `GET /files/{id}/text` and the spreadsheet source preview, `GET /kb/{id}/files/{fileId}/tabular` and `GET /kb/{id}/files/{fileId}/tabular/rows`. **Not a protection:** the preview hands the file to the browser, where developer tools can save it; it only keeps the download out of the UI. |
 | `viewerDownloadSources`, `editorDownloadSources` | `false` / `true` | 403 on `GET /files/{id}/download`. On, it also grants the preview, whatever the preview flag says. |
 | `viewerSeeCitations`, `editorSeeCitations` | `false` / `true` | answers carry no source attribution on any chat surface — see [Citations](#citations) below; nothing is refused |
@@ -277,8 +277,8 @@ never grants more than the caller has.
 - A preview only reads. A `POST` / `PUT` / `PATCH` / `DELETE` is
   `403 {"error": "Not available in a preview"}`, except on the routes that
   use a KB without changing it: `POST /kb/{id}/chat`, `/chat/attachment(s)`,
-  message feedback, `generate/*`, `export/*`, `websearch`, `research`,
-  `web-research` and `academic-search`.
+  message feedback, `generate/*`, `export/*`, `websearch`, `research` and
+  `web-research`.
 - A chat sent in a preview is a real chat of the caller, stored with
   `previewRole` (§ Chat). `POST /kb/{id}/agui/chat` refuses a preview with
   `409 {"error": "not_available_in_preview"}`.
@@ -786,7 +786,8 @@ the app, and search is no exception.
   `fuzzy` (see above). Message hits carry no `match`: they are always
   full-text hits.
 - `chats[].type` and `messages[].chatType` are `chats.type` as stored:
-  `chat`, `research` or `academic-research` (hyphen). `messages[].role` is
+  `chat`, `research` or `academic-research` (hyphen; only on chats from
+  before the academic import was removed). `messages[].role` is
   `messages.role` as stored: `user` or `ai` (not `assistant`).
 - `messages[].snippet` is **plain text**, never HTML: one fragment of about
   8–20 words around the best match, whitespace-collapsed. Each matched word is
@@ -1142,18 +1143,6 @@ All `generate/*` routes need KB view and use the `generate` rate limit. `briefin
 | POST | `/kb/{id}/export/docx` |
 | POST | `/kb/{id}/export/bibtex` |
 | POST | `/research/{sessionId}/bibtex` |
-
-### Academic research
-
-| Method | Path |
-|---|---|
-| POST | `/kb/{id}/academic-search` |
-| POST | `/kb/{id}/academic-research` |
-| POST | `/academic-research/{researchId}/papers/add` |
-| POST | `/kb/{id}/export/academic-bibtex` |
-| POST | `/academic-research/{sessionId}/bibtex` |
-
-`POST /academic-research/{researchId}/papers/add` names its target KB in the body (`kbId`) and needs `addSources` on it (see Source permissions), checked in the handler before any PDF is fetched; `403` otherwise.
 
 ### RSS
 
