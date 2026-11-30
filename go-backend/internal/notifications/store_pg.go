@@ -407,7 +407,7 @@ func (s *PGStore) Create(ctx context.Context, ev Event, recipients []string) ([]
 		JOIN r ON r.user_id = ins.user_id
 		LEFT JOIN users a ON a.id = ins.actor_id`,
 		recipients, string(ev.Type), ev.KBID, ev.FileID, ev.ChatID, ev.ActorID, raw, ev.CoalesceKey,
-		string(DefaultDelivery))
+		string(ev.Type.DefaultDelivery()))
 	if err != nil {
 		return nil, fmt.Errorf("notifications create: %w", err)
 	}
@@ -493,7 +493,7 @@ func (s *PGStore) Broadcast(ctx context.Context, key string, t Type, data map[st
 		SELECT ins.id::text, COALESCE(p.delivery, $4) = 'email'
 		FROM ins
 		LEFT JOIN notification_preferences p ON p.user_id = ins.user_id AND p.type = $2`,
-		res.BroadcastID, string(t), raw, string(DefaultDelivery))
+		res.BroadcastID, string(t), raw, string(t.DefaultDelivery()))
 	if err != nil {
 		return BroadcastResult{}, fmt.Errorf("notifications broadcast: fan out: %w", err)
 	}
@@ -550,7 +550,7 @@ func (s *PGStore) Preferences(ctx context.Context, userID string) ([]Preference,
 	for _, t := range AllTypes {
 		d, ok := set[t]
 		if !ok || !d.Valid() {
-			d = DefaultDelivery
+			d = t.DefaultDelivery()
 		}
 		out = append(out, Preference{Type: t, Delivery: d})
 	}
@@ -598,13 +598,13 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 	row := s.pool.QueryRow(ctx, `
 		SELECT `+selectCols+`,
 		       CASE WHEN v.verified_at IS NOT NULL THEN v.email ELSE '' END,
-		       COALESCE(p.delivery, $2)
+		       COALESCE(p.delivery, '')
 		FROM notifications n
 		JOIN users u ON u.id = n.user_id
 		LEFT JOIN users a ON a.id = n.actor_id
 		LEFT JOIN notification_preferences p ON p.user_id = n.user_id AND p.type = n.type
 		LEFT JOIN notification_email_verifications v ON v.user_id = n.user_id
-		WHERE n.id = $1::uuid`, id, string(DefaultDelivery))
+		WHERE n.id = $1::uuid`, id)
 	var (
 		typ       string
 		actorID   string
@@ -630,6 +630,9 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 	}
 	j.Email = strings.TrimSpace(email)
 	j.Delivery = Delivery(delivery)
+	if !j.Delivery.Valid() {
+		j.Delivery = j.Type.DefaultDelivery()
+	}
 	return j, nil
 }
 
