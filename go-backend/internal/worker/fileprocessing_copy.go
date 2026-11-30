@@ -13,7 +13,7 @@ import (
 
 // copyProcessor is the part of *processor.Processor copy mode calls.
 type copyProcessor interface {
-	IndexFingerprint(ctx context.Context, kbID string, chunkSize, chunkOverlap int) (string, error)
+	IndexFingerprint(ctx context.Context, kbID string, chunkSize, chunkOverlap int, format string) (string, error)
 	TextSearchConfig(ctx context.Context, kbID string) string
 	CachedParseText(ctx context.Context, kbID, ownerUserID, userFileID, mimeType, fileName string) (string, bool)
 	IngestRunsKG(ctx context.Context, kbID string) bool
@@ -60,7 +60,7 @@ func (c *CopyDeps) tryCopy(ctx context.Context, pl jobs.FileProcessingPayload, c
 	fileID, kbID, ufID := pl.FileID, pl.KbID, pl.UserFileID
 	log := slog.With("fileId", fileID, "kbId", kbID, "userFileId", ufID)
 
-	fp, err := c.Proc.IndexFingerprint(ctx, kbID, chunkSize, chunkOverlap)
+	fp, err := c.Proc.IndexFingerprint(ctx, kbID, chunkSize, chunkOverlap, processor.FileFormat(pl.MimeType, pl.OriginalName))
 	if err != nil || fp == "" {
 		log.Info("copy mode skipped: fingerprint not computed", "error", err)
 		return false, nil
