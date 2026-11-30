@@ -546,3 +546,16 @@ func TestQuotaReportsChatAttachmentBytes(t *testing.T) {
 		t.Fatalf("413 body %v, want chatAttachmentBytes 4", m)
 	}
 }
+
+// Folders are covered by folders_integration_test.go; the fake has none.
+func (s *fakeStore) ListFolders(context.Context, string) ([]Folder, error) { return []Folder{}, nil }
+func (s *fakeStore) CreateFolder(context.Context, string, string, *string) (*Folder, error) {
+	return nil, ErrFolderNotFound
+}
+func (s *fakeStore) UpdateFolder(context.Context, string, string, FolderUpdate) (*Folder, error) {
+	return nil, ErrFolderNotFound
+}
+func (s *fakeStore) DeleteFolder(context.Context, string, string) error { return ErrFolderNotFound }
+func (s *fakeStore) MoveFiles(context.Context, string, []string, *string) (int, error) {
+	return 0, nil
+}

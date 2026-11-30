@@ -20,9 +20,11 @@ UserFile = {
   mime: string,
   size: number,          // bytes
   createdAt: string,     // RFC 3339
-  kbs: KBLink[]          // always present, [] when in no KB
+  kbs: KBLink[],         // always present, [] when in no KB
+  folderId?: string      // the library folder it sits in; omitted at the top level
 }
 KBLink  = { kbId: string, fileId: string, status: string }
+Folder  = { id: string, name: string, parentId?: string, createdAt: string }
           // fileId = the KB's indexed copy (files row); status = that copy's ingest
           // status (pending | processing | completed | partial | error).
           // partial = ingested, but some optional stages failed; the file is searchable, treat like completed
@@ -106,6 +108,16 @@ KBs currently holding a copy (impact preview for the delete dialog). `memberCoun
 ### GET /api/library/quota
 
 200: `{"usedBytes":1048576,"quotaBytes":0,"chatAttachmentBytes":0}`. `quotaBytes: 0` means **unlimited**. `usedBytes` sums the user's files' sizes; a file added to N KBs counts once. Chat attachments count too, but the library list does not show them: `chatAttachmentBytes` is their part of `usedBytes`, and it is freed by deleting the chats they were sent in. The `413 quota_exceeded` body carries the same `chatAttachmentBytes`.
+
+### Folders
+
+Folders only organise the library: KB copies, quota and dedup ignore them. A folder belongs to its user and may sit in another of theirs. Names: one line, 1..255 characters after trimming, unique per level case-insensitively. Another owner's folder and a malformed id are `404 {"error":"Folder not found"}`.
+
+- `GET /api/library/folders` → 200 `{"items": Folder[]}` (all of the caller's folders, by name; build the tree from `parentId`).
+- `POST /api/library/folders` `{"name", "parentId"?}` → 201 `Folder`. 400 `{"error":"invalid name"}`, 404 (parent), 409 `{"error":"…","code":"folder_name_taken"}`.
+- `PATCH /api/library/folders/{id}` `{"name"?, "parentId"?}` → 200 `Folder`. A present `parentId` moves the folder (`null` = top level); absent leaves it. 400 for an empty patch, an invalid name, or a move into the folder itself or one of its subfolders; 404; 409 `folder_name_taken`.
+- `DELETE /api/library/folders/{id}` → 204. Its files and subfolders move up to its parent; nothing is deleted. 409 `folder_name_taken` when a subfolder's name already exists one level up (nothing changes).
+- `POST /api/library/files/move` `{"ids": string[1..500], "folderId": string|null}` → 200 `{"moved": n}`. Ids that are not the caller's library files are skipped; `folderId: null` moves to the top level. 400 for 0 or more than 500 ids or a missing `folderId` (send `null` for the top level), 404 for a folder that is not the caller's.
 
 ## KB endpoints
 

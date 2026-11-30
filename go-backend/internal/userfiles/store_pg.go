@@ -48,7 +48,10 @@ type UserFile struct {
 	// ever lists library files.
 	Scope     string    `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
-	KBs       []KBLink  `json:"kbs"` // always non-nil ([]), filled by Get/List
+	// FolderID is the library folder the file sits in (migration 0109);
+	// omitted at the top level.
+	FolderID *string  `json:"folderId,omitempty"`
+	KBs      []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
 }
 
 // IsLibrary reports whether f is a library file (not a chat attachment).
@@ -106,6 +109,13 @@ type Store interface {
 	// Promote turns the owner's chat attachment into a library file. A no-op
 	// for a library file; ErrNotFound for a missing or foreign id.
 	Promote(ctx context.Context, ownerID, id string) error
+
+	// Folders (migration 0109, folders.go).
+	ListFolders(ctx context.Context, ownerID string) ([]Folder, error)
+	CreateFolder(ctx context.Context, ownerID, name string, parentID *string) (*Folder, error)
+	UpdateFolder(ctx context.Context, ownerID, id string, upd FolderUpdate) (*Folder, error)
+	DeleteFolder(ctx context.Context, ownerID, id string) error
+	MoveFiles(ctx context.Context, ownerID string, ids []string, folderID *string) (int, error)
 }
 
 // PGStore is the Postgres-backed Store.
@@ -118,11 +128,11 @@ func NewStore(pool *pgxpool.Pool) *PGStore { return &PGStore{pool: pool} }
 
 var _ Store = (*PGStore)(nil)
 
-const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at`
+const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, folder_id::text`
 
 func scanFile(row pgx.Row) (*UserFile, error) {
 	var f UserFile
-	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt); err != nil {
+	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt, &f.FolderID); err != nil {
 		return nil, err
 	}
 	f.KBs = []KBLink{}
