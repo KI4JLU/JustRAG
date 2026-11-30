@@ -368,9 +368,11 @@ func TestLibraryText_SpreadsheetBounds(t *testing.T) {
 		}
 	})
 	t.Run("truncated", func(t *testing.T) {
+		const limit = 2048
+		defer files.SetTextPreviewMaxText(limit)()
 		var b strings.Builder
 		b.WriteString("Name,Wert\n")
-		for i := 0; b.Len() < files.TextPreviewMaxText+4096; i++ {
+		for i := 0; b.Len() < limit+4096; i++ {
 			fmt.Fprintf(&b, "Zeile %d mit etwas Text,%d\n", i, i)
 		}
 		rr, _ := libraryTextRequest(t, textPreviewFileID, libSheet("gross.csv", "text/csv"), []byte(b.String()))
@@ -384,8 +386,8 @@ func TestLibraryText_SpreadsheetBounds(t *testing.T) {
 		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		if !body.Truncated || len(body.Text) > files.TextPreviewMaxText || len(body.Text) < files.TextPreviewMaxText-4 {
-			t.Errorf("truncated=%v len=%d, want cut at %d", body.Truncated, len(body.Text), files.TextPreviewMaxText)
+		if !body.Truncated || len(body.Text) > limit || len(body.Text) < limit-4 {
+			t.Errorf("truncated=%v len=%d, want cut at %d", body.Truncated, len(body.Text), limit)
 		}
 	})
 }
@@ -393,12 +395,14 @@ func TestLibraryText_SpreadsheetBounds(t *testing.T) {
 // Oracle: Atlas#142 review — the KB route keeps answering a document in
 // full; only the library preview is capped.
 func TestText_KBRouteIsNotCapped(t *testing.T) {
-	long := strings.Repeat("Ein recht langer Absatz mit Inhalt. ", files.TextPreviewMaxText/30)
+	const limit = 1024
+	defer files.SetTextPreviewMaxText(limit)()
+	long := strings.Repeat("Ein recht langer Absatz mit Inhalt. ", 3*limit/30)
 	rr := textPreviewRequest(t, textPreviewFileID, "lang.docx", "", docxBytes(t, long), kbaccess.RoleOwner)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status %d", rr.Code)
 	}
-	if strings.Contains(rr.Body.String(), `"truncated"`) || rr.Body.Len() < files.TextPreviewMaxText {
+	if strings.Contains(rr.Body.String(), `"truncated"`) || rr.Body.Len() < 2*limit {
 		t.Errorf("KB text cut: %d bytes, truncated flag present %v", rr.Body.Len(), strings.Contains(rr.Body.String(), `"truncated"`))
 	}
 }

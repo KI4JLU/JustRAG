@@ -48,5 +48,10 @@ func SetTextPreviewMaxSheetBytes(n int64) func() {
 	return func() { textPreviewMaxSheetBytes = old }
 }
 
-// TextPreviewMaxText is the library preview's text cap.
-const TextPreviewMaxText = textPreviewMaxText
+// SetTextPreviewMaxText lowers the library preview's text cap for a test and
+// returns the restore func.
+func SetTextPreviewMaxText(n int) func() {
+	old := textPreviewMaxText
+	textPreviewMaxText = n
+	return func() { textPreviewMaxText = old }
+}

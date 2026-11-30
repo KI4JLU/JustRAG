@@ -66,7 +66,7 @@ var libraryTextParsers = append(append([]parser.Parser{}, textPreviewParsers...)
 // route answers in full, as before). A document extraction stays far below
 // it; a large spreadsheet renders past it, and the rest is cut
 // (truncated: true).
-const textPreviewMaxText = 1 << 20
+var textPreviewMaxText = 1 << 20
 
 // textPreviewMaxSheetBytes is the largest stored spreadsheet a library
 // preview parses. The sheet profiler and renderer hold rows in memory and do
