@@ -56,7 +56,14 @@ type LegacyFile struct {
 	StoragePath string
 	UserFileID  string // "" when NULL
 	UploadedBy  string // "" when NULL
+	// KBOwner is the KB's owner ("" for a public KB, which has none).
+	KBOwner string
 }
+
+// webOrigin reports whether origin is a fetched web page (a URL import or a
+// crawled / searched page). Its library file belongs to the KB's owner
+// (Atlas#241), not to whoever imported it.
+func webOrigin(origin string) bool { return origin == "url" || origin == "crawl" }
 
 // AdoptStore is the files-table side of adoption. PGAdoptStore implements it.
 type AdoptStore interface {
@@ -161,7 +168,7 @@ func (a *Adopter) adoptOne(ctx context.Context, kbID, callerID, fileID string) (
 	switch {
 	case lf == nil:
 		return "", AdoptSkipNotFound, nil
-	case lf.Origin != "upload" && lf.Origin != "text":
+	case lf.Origin != "upload" && lf.Origin != "text" && !webOrigin(lf.Origin):
 		return "", AdoptSkipNotUpload, nil
 	case lf.UserFileID != "":
 		return "", AdoptSkipAlreadyLibrary, nil
@@ -170,7 +177,11 @@ func (a *Adopter) adoptOne(ctx context.Context, kbID, callerID, fileID string) (
 	}
 
 	target := callerID
-	if lf.UploadedBy != "" {
+	if webOrigin(lf.Origin) && lf.KBOwner != "" {
+		// A web page belongs to the topic's owner; a public topic (no owner)
+		// falls through to the importer, as for uploads.
+		target = lf.KBOwner
+	} else if lf.UploadedBy != "" {
 		ok, err := a.files.UserExists(ctx, lf.UploadedBy)
 		if err != nil {
 			return "", "", err
