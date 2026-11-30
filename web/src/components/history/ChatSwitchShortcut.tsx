@@ -88,8 +88,9 @@ export function ChatSwitchShortcut({ composer, busy, transcriptKey, loadFailed }
     }, [announce, cancelPending, t]);
 
     const ids = useCallback(() => order().map(chat => chat.id), [order]);
-    // Only on a topic: the overview pages have no chat to move from.
-    useChatSwitchShortcut(ids, activeChatId, composer, switchTo, atEnd, openTopicId !== null && !busy);
+    // On every view: with no chat open (an overview page, a topic's start
+    // page) ↓ opens the first chat of the list, like a new chat above it.
+    useChatSwitchShortcut(ids, activeChatId, composer, switchTo, atEnd, !busy);
 
     return <span className="sr-only" role="status">{announcement}</span>;
 }

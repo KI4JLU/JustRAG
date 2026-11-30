@@ -634,7 +634,7 @@ function AuthenticatedAppInner() {
             composer={chat.textareaRef}
             // Also while a topic's record or the URL's chat loads: no chat is
             // active yet to move from.
-            busy={chat.loading || !topic || (routeChatId !== null && routeChatId !== chat.activeChatId)}
+            busy={chat.loading || (onTopic && !topic) || (routeChatId !== null && routeChatId !== chat.activeChatId)}
             transcriptKey={chat.transcriptKey}
             loadFailed={chat.chatLoadFailed}
           />

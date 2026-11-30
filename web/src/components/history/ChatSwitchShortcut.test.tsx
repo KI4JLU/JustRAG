@@ -213,17 +213,19 @@ describe('ChatSwitchShortcut', () => {
     expect(opened()).toEqual([]);
   });
 
-  it('lets the key through while an answer streams, and off a topic', () => {
+  it('lets the key through while an answer streams', () => {
     activeChatId = 'c2';
-    const { rerender } = render(shortcut({ busy: true }));
-    const first = new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, cancelable: true });
-    act(() => { window.dispatchEvent(first); });
-    expect(first.defaultPrevented).toBe(false);
-    openTopicId = null;
-    rerender(shortcut());
-    const second = new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, cancelable: true });
-    act(() => { window.dispatchEvent(second); });
-    expect(second.defaultPrevented).toBe(false);
+    render(shortcut({ busy: true }));
+    const event = new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, cancelable: true });
+    act(() => { window.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(false);
     expect(opened()).toEqual([]);
+  });
+
+  it('opens the first chat with none open, also off a topic', async () => {
+    openTopicId = null;
+    render(shortcut());
+    await press('{Alt>}{ArrowDown}{/Alt}');
+    expect(opened()).toEqual(['p1']);
   });
 });
