@@ -6,12 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/hibiken/asynq"
-	mail "github.com/wneessen/go-mail"
 
-	"github.com/justrag/go-backend/internal/config"
 	"github.com/justrag/go-backend/internal/jobs"
 	"github.com/justrag/go-backend/internal/logctx"
 )
@@ -43,59 +40,6 @@ func newEmailTask(notificationID string) (*asynq.Task, error) {
 // Mailer sends one plain-text message.
 type Mailer interface {
 	Send(ctx context.Context, to, subject, body string) error
-}
-
-// SMTPMailer sends through the configured SMTP server.
-type SMTPMailer struct {
-	cfg config.SMTPConfig
-}
-
-// NewSMTPMailer returns a mailer for cfg, or nil when e-mail is off.
-func NewSMTPMailer(cfg config.SMTPConfig) *SMTPMailer {
-	if !cfg.Enabled() {
-		return nil
-	}
-	return &SMTPMailer{cfg: cfg}
-}
-
-// smtpTimeout bounds dial and every SMTP command.
-const smtpTimeout = 30 * time.Second
-
-// Send implements Mailer.
-func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
-	msg := mail.NewMsg()
-	if err := msg.From(m.cfg.From); err != nil {
-		return fmt.Errorf("smtp from: %w", err)
-	}
-	if err := msg.To(to); err != nil {
-		return fmt.Errorf("smtp to: %w", err)
-	}
-	msg.Subject(subject)
-	msg.SetDate()
-	msg.SetMessageID()
-	msg.SetBodyString(mail.TypeTextPlain, body)
-
-	opts := []mail.Option{mail.WithPort(m.cfg.Port), mail.WithTimeout(smtpTimeout)}
-	switch m.cfg.TLS {
-	case "tls":
-		opts = append(opts, mail.WithSSL())
-	case "none":
-		opts = append(opts, mail.WithTLSPolicy(mail.NoTLS))
-	default:
-		opts = append(opts, mail.WithTLSPolicy(mail.TLSMandatory))
-	}
-	if m.cfg.Username != "" {
-		opts = append(opts, mail.WithSMTPAuth(mail.SMTPAuthPlain),
-			mail.WithUsername(m.cfg.Username), mail.WithPassword(m.cfg.Password))
-	}
-	c, err := mail.NewClient(m.cfg.Host, opts...)
-	if err != nil {
-		return fmt.Errorf("smtp client: %w", err)
-	}
-	if err := c.DialAndSendWithContext(ctx, msg); err != nil {
-		return fmt.Errorf("smtp send: %w", err)
-	}
-	return nil
 }
 
 // emailStore is what the e-mail job reads.
@@ -275,7 +219,7 @@ func nonEmpty(s, fallback string) string {
 }
 
 // oneLine strips line breaks so a value cannot add mail headers through the
-// subject (go-mail encodes the subject, this keeps it readable too).
+// subject (the subject is also Q-encoded, this keeps it readable).
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
