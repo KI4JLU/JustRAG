@@ -137,7 +137,7 @@ describe('NotificationBell', () => {
     // No read/unread switch: the page is the place for everything.
     expect(within(dialog).queryByRole('button', { name: 'Ungelesen (5)' })).toBeNull();
 
-    await user.click(within(dialog).getByRole('button', { name: DE.notifMarkAllReadShort }));
+    await user.click(within(dialog).getByRole('button', { name: DE.notifMarkAllRead }));
     expect(api.markAllNotificationsRead).toHaveBeenCalledWith(undefined);
     await screen.findByRole('button', { name: DE.notifications });
 

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import {
   Button, CountBadge, Popover, PopoverContent, PopoverTrigger, Skeleton, useSidebarCollapsed,
 } from '@ki4jlu/design-system';
-import { ArrowRight, Bell, BellOff, Settings } from 'lucide-react';
+import { ArrowRight, Bell, BellOff, CheckCheck, Settings } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAppNav } from '../../contexts/AppNavContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -85,21 +85,24 @@ function NotificationPopoverBody({ onClose, onNavigate }: { onClose: () => void;
         <h2 className="m-0 flex-1 text-body-base font-semibold text-on-surface">{t('notifications')}</h2>
         <Button
           variant="ghost"
-          size="sm"
-          className="text-primary"
+          size="icon"
+          className="size-8"
+          aria-label={t('notifMarkAllRead')}
+          title={t('notifMarkAllRead')}
           disabled={unreadCount === 0}
           onClick={() => { notifications.markAllRead().catch(notificationFailure(toast, t)); }}
         >
-          {t('notifMarkAllReadShort')}
+          <CheckCheck aria-hidden="true" className="size-4" />
         </Button>
         <Button
           variant="ghost"
           size="icon"
+          className="size-8"
           aria-label={t('notifSettings')}
           title={t('notifSettings')}
           onClick={() => { onClose(); openSettingsDialog('notifications'); }}
         >
-          <Settings aria-hidden="true" />
+          <Settings aria-hidden="true" className="size-4" />
         </Button>
       </div>
       <div className="max-h-[min(26rem,60vh)] overflow-y-auto border-t border-outline-variant">
