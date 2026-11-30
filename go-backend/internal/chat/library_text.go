@@ -11,10 +11,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/justrag/go-backend/internal/libfacts"
 	"github.com/justrag/go-backend/internal/libpaths"
 	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/parser"
+	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/storage"
 	"github.com/justrag/go-backend/internal/userfiles"
 )
@@ -56,6 +58,49 @@ type LibraryTextSource struct {
 	// read here without one is screened once. nil screens nothing.
 	screen       libscreen.Store
 	screenReader libscreen.SiteConfigReader
+	// facts keeps library files' token and page counts (Atlas#244); a file
+	// read here without them gets them recorded. nil records none.
+	facts libfacts.Store
+}
+
+// SetFacts makes Text record a library file's token and page counts when it
+// has none. The summary is written by topic ingest only: no model call on
+// the chat path.
+func (s *LibraryTextSource) SetFacts(store libfacts.Store) { s.facts = store }
+
+// countSlots bounds the background token counts per process; a read that
+// finds them busy skips counting (the next read counts).
+var countSlots = make(chan struct{}, 2)
+
+// ensureCounts records uf's token and page counts when it has none, in the
+// background: counting a large file must not delay the chat turn (nor the
+// library chat's cheap over-budget check). Spreadsheets are left out (their
+// text is a generated render). Failures are logged.
+func (s *LibraryTextSource) ensureCounts(ctx context.Context, uf *userfiles.UserFile, res *parser.ParseResult) {
+	if s.facts == nil || uf.Tokens != nil || res == nil || res.Degraded {
+		return
+	}
+	if (&parser.SpreadsheetParser{}).CanParse(uf.Mime, strings.ToLower(uf.Name)) {
+		return
+	}
+	select {
+	case countSlots <- struct{}{}:
+	default:
+		return
+	}
+	id, bctx := uf.ID, context.WithoutCancel(ctx)
+	safego.Go(func() {
+		defer func() { <-countSlots }()
+		text := libfacts.Text(res)
+		if strings.TrimSpace(text) == "" {
+			return
+		}
+		cctx, cancel := context.WithTimeout(bctx, libraryCacheWriteTimeout)
+		defer cancel()
+		if err := s.facts.RecordCounts(cctx, id, CountTokensApprox(text), libfacts.Pages(res)); err != nil {
+			logctx.From(bctx).Warn("library text: record counts failed", "user_file_id", id, "error", err)
+		}
+	})
 }
 
 // SetScreening makes Text screen each library file once for prompt
@@ -122,6 +167,7 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 			var cached parser.ParseResult
 			if json.Unmarshal(raw, &cached) == nil {
 				s.ensureScreened(ctx, uf, &cached)
+				s.ensureCounts(ctx, uf, &cached)
 				return &cached, nil
 			}
 		}
@@ -162,6 +208,7 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 		return nil, ErrUnparseable
 	}
 	s.ensureScreened(ctx, uf, res)
+	s.ensureCounts(ctx, uf, res)
 	if !res.Degraded {
 		if raw, merr := json.Marshal(res); merr == nil {
 			// Own budget: the parse may have used nearly all of pctx.
