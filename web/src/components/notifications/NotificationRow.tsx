@@ -1,4 +1,4 @@
-import { ActionMenu, Button, IconTile, Item } from '@ki4jlu/design-system';
+import { ActionMenu, Button, CountBadge, IconTile, Item } from '@ki4jlu/design-system';
 import { ArrowRight, Check, CircleDot, Trash2 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -11,17 +11,12 @@ import { notificationVisual } from './notificationVisuals';
 import { useNotificationAction } from './useNotificationAction';
 import { notificationFailure } from './notificationFailure';
 
-/** The unread mark: a primary dot, named for a screen reader. */
-function UnreadDot({ label }: { label: string }) {
-  return <span role="img" aria-label={label} className="size-2 shrink-0 rounded-full bg-primary" />;
-}
-
 /**
- * One row of the „Benachrichtigungen" page: the read toggle, the type's icon
- * tile, title, one line of body, the time and the „more" menu (the entry's
- * action, mark read/unread, Entfernen). Two lines at most: title and body
- * truncate. The toggle is the unread dot itself; a read row shows an empty
- * ring there on hover or focus.
+ * One row of the „Benachrichtigungen" page: the type's icon tile, title, one
+ * line of body, the time and the „more" menu (the entry's action, mark
+ * read/unread, Entfernen). Two lines at most: title and body truncate. The
+ * whole icon tile is the read toggle; an unread entry wears a dot on its
+ * corner, like the bell's badge.
  */
 export function NotificationPageRow({ notification: n }: { notification: AppNotification }) {
   const { t, language } = useTheme();
@@ -36,27 +31,21 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
 
   return (
     <li
-      className={`group/row flex items-center gap-stack-md rounded-(--ui-radius-row) px-3 py-2.5 ${unread ? 'bg-primary/[0.035]' : ''}`}
+      className={`flex items-center gap-stack-md rounded-(--ui-radius-row) px-3 py-2.5 ${unread ? 'bg-primary/[0.035]' : ''}`}
       data-unread={unread || undefined}
     >
       <Button
         variant="ghost"
         size="icon"
-        className="-mr-1 size-8 shrink-0"
+        className="size-auto shrink-0 p-0 hover:bg-transparent"
         aria-label={unread ? t('notifMarkRead') : t('notifMarkUnread')}
         title={unread ? t('notifMarkRead') : t('notifMarkUnread')}
         onClick={() => (unread ? markRead(n.id) : markUnread(n.id)).catch(fail)}
       >
-        {unread ? (
-          <span aria-hidden="true" className="size-2.5 rounded-full bg-primary" />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="size-2.5 rounded-full border-2 border-on-surface-variant opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100"
-          />
-        )}
+        <CountBadge count={0} dot={unread} tone="primary">
+          <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
+        </CountBadge>
       </Button>
-      <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <h3 className={`m-0 truncate text-body-base text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>
           {copy.title}
@@ -95,7 +84,7 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
 }
 
 /**
- * One row of the bell's popover: a single button (unread dot, icon tile,
+ * One row of the bell's popover: a single button (icon tile with the unread dot,
  * title, time) that runs the entry's action — or, without one, opens
  * the page — and marks it read.
  */
@@ -125,10 +114,10 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
             onDone();
           }}
         >
-          <span className="mt-1.5 flex w-2 shrink-0 justify-center">
-            {unread && <UnreadDot label={t('notifUnread')} />}
-          </span>
-          <IconTile tone={visual.tone} size="sm">{visual.icon}</IconTile>
+          <CountBadge count={0} dot={unread} tone="primary">
+            <IconTile tone={visual.tone} size="sm">{visual.icon}</IconTile>
+          </CountBadge>
+          {unread && <span className="sr-only">{t('notifUnread')}</span>}
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className={`line-clamp-2 text-sm text-on-surface ${unread ? 'font-semibold' : 'font-normal'}`}>{copy.title}</span>
             <span className="truncate text-label-sm text-on-surface-variant">{meta}</span>
