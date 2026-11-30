@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/justrag/go-backend/internal/auth"
@@ -55,13 +56,31 @@ var textPreviewParsers = []parser.Parser{
 	&parser.TexParser{},
 }
 
+// libraryTextParsers are textPreviewParsers plus spreadsheets, for library
+// files and chat attachments: a KB spreadsheet is previewed from its tabular
+// tables, but a library file outside every topic, and a chat attachment, has
+// none, so its preview is the parsed sheet (the markdown the ingest renders).
+var libraryTextParsers = append(append([]parser.Parser{}, textPreviewParsers...), &parser.SpreadsheetParser{})
+
+// textPreviewMaxText caps the text a library preview answers with (the KB
+// route answers in full, as before). A document extraction stays far below
+// it; a large spreadsheet renders past it, and the rest is cut
+// (truncated: true).
+const textPreviewMaxText = 1 << 20
+
+// textPreviewMaxSheetBytes is the largest stored spreadsheet a library
+// preview parses. The sheet profiler and renderer hold rows in memory and do
+// not watch the request's deadline, so a sheet's work is bounded by its size
+// instead; a larger one is 413 (download it).
+var textPreviewMaxSheetBytes int64 = 5 << 20
+
 var textPreviewSlots = make(chan struct{}, textPreviewConcurrency)
 
 // textPreviewParser returns the parser Text uses for a stored file, or nil
 // when the format is not one it extracts.
-func textPreviewParser(mimeType, name string) parser.Parser {
+func textPreviewParser(parsers []parser.Parser, mimeType, name string) parser.Parser {
 	lower := strings.ToLower(name)
-	for _, p := range textPreviewParsers {
+	for _, p := range parsers {
 		if p.CanParse(mimeType, lower) {
 			return p
 		}
@@ -73,6 +92,8 @@ func textPreviewParser(mimeType, name string) parser.Parser {
 type textPreviewResponse struct {
 	Text     string `json:"text"`
 	Markdown bool   `json:"markdown"`
+	// Truncated: the text was cut at textPreviewMaxText; omitted otherwise.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // Text handles GET /api/files/{id}/text: the text a document source's
@@ -96,7 +117,7 @@ func (h *Handler) Text(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.writeTextPreview(w, r, file)
+	h.writeTextPreview(w, r, file, textPreviewParsers, false)
 }
 
 // LibraryText handles GET /api/library/files/{id}/text: Text for the
@@ -133,23 +154,31 @@ func (h *Handler) LibraryText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := uf.StoragePath
-	h.writeTextPreview(w, r, &FileInfo{ID: uf.ID, Name: uf.Name, Type: uf.Mime, StoragePath: &path})
+	h.writeTextPreview(w, r, &FileInfo{ID: uf.ID, Name: uf.Name, Type: uf.Mime, StoragePath: &path}, libraryTextParsers, true)
 }
 
 // writeTextPreview extracts file's text and writes the textPreviewResponse
-// or the refusal. Shared by Text and LibraryText.
-func (h *Handler) writeTextPreview(w http.ResponseWriter, r *http.Request, file *FileInfo) {
+// or the refusal, with the first of parsers that takes the file; capText
+// cuts the text at textPreviewMaxText. Shared by Text and LibraryText.
+func (h *Handler) writeTextPreview(w http.ResponseWriter, r *http.Request, file *FileInfo, parsers []parser.Parser, capText bool) {
 	ctx := r.Context()
-	p := textPreviewParser(file.Type, file.Name)
+	p := textPreviewParser(parsers, file.Type, file.Name)
 	if p == nil {
 		previewError(http.StatusUnsupportedMediaType, uploadcheck.CodeUnsupportedFileType,
 			"No text preview for this file type").Write(ctx, w)
 		return
 	}
 
+	// Waiting for a slot counts against the same deadline as the extraction.
+	wait := time.NewTimer(textPreviewTimeout)
+	defer wait.Stop()
 	select {
 	case textPreviewSlots <- struct{}{}:
 	case <-ctx.Done():
+		return
+	case <-wait.C:
+		previewError(http.StatusUnprocessableEntity, uploadcheck.CodeParseTimeout,
+			"Reading the file took too long").Write(ctx, w)
 		return
 	}
 	// The built-in parsers do not watch a context, so the extraction runs in
@@ -200,9 +229,14 @@ func (h *Handler) writeTextPreview(w http.ResponseWriter, r *http.Request, file 
 		return
 	}
 
+	text, truncated := previewText(res), false
+	if capText {
+		text, truncated = capPreviewText(text)
+	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, textPreviewResponse{
-		Text:     previewText(res),
-		Markdown: res.IsMarkdown,
+		Text:      text,
+		Markdown:  res.IsMarkdown,
+		Truncated: truncated,
 	})
 }
 
@@ -227,21 +261,25 @@ func (h *Handler) extractPreviewText(ctx context.Context, p parser.Parser, file 
 		return nil, fmt.Errorf("create temp file: %w", err)
 	}
 	defer os.Remove(tmp.Name())
-	n, err := io.Copy(tmp, io.LimitReader(rc, textPreviewMaxBytes+1))
+	limit := textPreviewMaxBytes
+	if _, sheet := p.(*parser.SpreadsheetParser); sheet {
+		limit = textPreviewMaxSheetBytes
+	}
+	n, err := io.Copy(tmp, io.LimitReader(rc, limit+1))
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return nil, fmt.Errorf("copy blob: %w", err)
 	}
-	if n > textPreviewMaxBytes {
+	if n > limit {
 		return nil, &uploadcheck.Error{
 			Status: http.StatusRequestEntityTooLarge, Code: uploadcheck.CodeFileTooLarge,
-			Message: "File too large for a preview", LimitBytes: textPreviewMaxBytes,
+			Message: "File too large for a preview", LimitBytes: limit,
 		}
 	}
 
-	if isZipDocument(p) {
+	if isZipDocument(p, file.Name) {
 		expanded, err := zipExpandedSize(tmp.Name())
 		if err != nil {
 			return nil, fmt.Errorf("read archive: %w", err)
@@ -270,9 +308,28 @@ func (h *Handler) extractPreviewText(ctx context.Context, p parser.Parser, file 
 }
 
 // isZipDocument reports whether p reads a zip archive (every preview format but TeX).
-func isZipDocument(p parser.Parser) bool {
-	_, tex := p.(*parser.TexParser)
-	return !tex
+func isZipDocument(p parser.Parser, name string) bool {
+	switch p.(type) {
+	case *parser.TexParser:
+		return false
+	case *parser.SpreadsheetParser:
+		// XLSX and ODS are zip archives; CSV and the old binary XLS are not.
+		ext := strings.ToLower(filepath.Ext(name))
+		return ext == ".xlsx" || ext == ".ods"
+	}
+	return true
+}
+
+// capPreviewText cuts text at textPreviewMaxText bytes, on a UTF-8 boundary.
+func capPreviewText(text string) (string, bool) {
+	if len(text) <= textPreviewMaxText {
+		return text, false
+	}
+	cut := textPreviewMaxText
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut], true
 }
 
 // zipExpandedSize is the sum of the archive's declared uncompressed sizes.
