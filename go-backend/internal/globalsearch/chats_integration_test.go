@@ -24,7 +24,7 @@
 // chats still exist).
 //
 // Helpers (testPool, marker, insertUser, insertKB, insertMember, insertFile,
-// hexOnlyDigits, requirePlanTests) live in store_pg_integration_test.go. Chats and messages
+// unlikeMarker, requirePlanTests) live in store_pg_integration_test.go. Chats and messages
 // are removed with their topic (chats_kb_id → knowledge_bases and
 // messages_chat_id → chats, both ON DELETE CASCADE, migration 0000).
 
@@ -134,10 +134,10 @@ func TestChatsAndMessagesAreOwnChatsOnly(t *testing.T) {
 	}
 
 	kbs := map[string]string{
-		"shared": insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-shared", visibility: "public", published: true}),
-		"member": insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-member", visibility: "private"}),
-		"gone":   insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-gone", visibility: "private"}),
-		"staged": insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-staged", visibility: "public", published: false}),
+		"shared": insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-shared", visibility: "public", published: true}),
+		"member": insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-member", visibility: "private"}),
+		"gone":   insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-gone", visibility: "private"}),
+		"staged": insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-staged", visibility: "public", published: false}),
 	}
 	insertMember(t, pool, kbs["shared"], byLabel["other"].UserID, kbaccess.RoleEdit)
 	insertMember(t, pool, kbs["shared"], byLabel["user"].UserID, kbaccess.RoleView)
@@ -258,9 +258,9 @@ func TestMessageHitIsBestPerChat(t *testing.T) {
 	store := globalsearch.NewStore(pool)
 	m := marker(t)
 	caller := superCaller(t, pool, m)
-	kbID := insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-best", visibility: "private"})
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-best", visibility: "private"})
 
-	term := "zq" + hexOnlyDigits(m) // a token no other row contains
+	term := "zq" + unlikeMarker(m) // a token no other row contains
 	long := insertChat(t, pool, kbID, caller.UserID, "Lange Unterhaltung", "chat")
 	once := insertMessage(t, pool, long, "user", "Erste Frage zu "+term+" bitte")
 	best := insertMessage(t, pool, long, "ai", term+" "+term+" "+term+" ist das Thema")
@@ -316,9 +316,9 @@ func TestMessageSnippetIsSafeText(t *testing.T) {
 	store := globalsearch.NewStore(pool)
 	m := marker(t)
 	caller := superCaller(t, pool, m)
-	kbID := insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-snip", visibility: "private"})
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-snip", visibility: "private"})
 
-	term := "Zq" + hexOnlyDigits(m)
+	term := "Zq" + unlikeMarker(m)
 	chat := insertChat(t, pool, kbID, caller.UserID, "Snippet", "chat")
 	insertMessage(t, pool, chat, "ai",
 		"Vorher <script>alert(1)</script>\n\n  "+globalsearch.SnippetStart+"fake"+globalsearch.SnippetEnd+
@@ -362,7 +362,7 @@ func TestMessageQueryIsNotTsquerySyntax(t *testing.T) {
 	store := globalsearch.NewStore(pool)
 	m := marker(t)
 	caller := superCaller(t, pool, m)
-	kbID := insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-tsq", visibility: "private"})
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-tsq", visibility: "private"})
 	chat := func(content string) string {
 		id := insertChat(t, pool, kbID, caller.UserID, "tsq", "chat")
 		insertMessage(t, pool, id, "user", content)
@@ -416,7 +416,7 @@ func TestChatTitleMatching(t *testing.T) {
 	store := globalsearch.NewStore(pool)
 	m := marker(t)
 	caller := superCaller(t, pool, m)
-	kbID := insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-titles", visibility: "private"})
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-titles", visibility: "private"})
 
 	prefix := insertChat(t, pool, kbID, caller.UserID, "Statistik Klausur", "chat")
 	substr := insertChat(t, pool, kbID, caller.UserID, "Fragen zur Statistik", "academic-research")
@@ -462,7 +462,7 @@ func TestMessageSearchUsesFullTextIndex(t *testing.T) {
 	ctx := context.Background()
 	m := marker(t)
 	caller := superCaller(t, pool, m)
-	kbID := insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-bulk", visibility: "private"})
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-bulk", visibility: "private"})
 
 	if _, err := pool.Exec(ctx, `
 		WITH c AS (
@@ -520,10 +520,10 @@ func TestOversizeMessageStillInserts(t *testing.T) {
 	store := globalsearch.NewStore(pool)
 	m := marker(t)
 	caller := superCaller(t, pool, m)
-	kbID := insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-big", visibility: "private"})
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-big", visibility: "private"})
 	chat := insertChat(t, pool, kbID, caller.UserID, "big", "chat")
 
-	term := "zq" + hexOnlyDigits(m)
+	term := "zq" + unlikeMarker(m)
 	var id string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO messages (chat_id, role, content)
@@ -563,7 +563,7 @@ func TestShortLexemesAreDropped(t *testing.T) {
 	store := globalsearch.NewStore(pool)
 	m := marker(t)
 	caller := superCaller(t, pool, m)
-	kbID := insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-short", visibility: "private"})
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-short", visibility: "private"})
 
 	// The tsquery prefixTSQuery builds, read straight from Postgres.
 	for _, c := range []struct {
@@ -697,7 +697,7 @@ func TestLibraryChatsNeverMatch(t *testing.T) {
 	store := globalsearch.NewStore(pool)
 	m := marker(t)
 	caller := superCaller(t, pool, m)
-	kbID := insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-library", visibility: "private"})
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-library", visibility: "private"})
 
 	const text = "Zwiebelkuchenrezept Bibliotheksnotiz"
 	control := insertChat(t, pool, kbID, caller.UserID, text, "chat")
