@@ -3012,11 +3012,6 @@ export const translations = {
         de: 'Erlaubt code_exec, sql_query und web_search in nutzerdefinierten Agenten. Standard: aus.',
         en: 'Permits code_exec, sql_query and web_search in user-created agents. Default: off.',
     },
-    agentTeamRouterModel: { de: 'Team-Router-Modell', en: 'Team router model' },
-    agentTeamRouterModelHelp: {
-        de: 'Modell für den Routing-Aufruf. Leer = model_tier_fast.',
-        en: 'Model for the routing call. Empty = model_tier_fast.',
-    },
     chatDriftEnabled: { de: 'DRIFT-Orchestrator', en: 'DRIFT orchestrator' },
     chatDriftEnabledHelp: {
         de: 'Iterative globale Synthese über KG-Community-Summaries. Benötigt kg_communities_enabled.',
