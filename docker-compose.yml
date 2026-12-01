@@ -65,11 +65,6 @@ services:
     volumes:
       - rag-app-data:/app/data
       - rag-uploads:/app/uploads
-      # Share the persistent JustFind rod profile with go-worker so the
-      # server-side academic-search endpoint and the worker-side academic
-      # research job use the same Chromium profile and reuse the same
-      # warmed-up Anubis challenge cookie.
-      - rag-justfind-profile:/app/data/justfind-profile
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -100,7 +95,6 @@ services:
     volumes:
       - rag-app-data:/app/data
       - rag-uploads:/app/uploads
-      - rag-justfind-profile:/app/data/justfind-profile
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -232,4 +226,3 @@ volumes:
   rag-minio-data:
   rag-app-data:
   rag-uploads:
-  rag-justfind-profile:
