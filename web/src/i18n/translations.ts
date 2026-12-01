@@ -599,6 +599,9 @@ export const translations = {
     // History
     history: { de: 'Verlauf', en: 'History' },
     noHistory: { de: 'Noch kein Verlauf vorhanden.', en: 'No history yet.' },
+    chatSwitchedAnnouncement: { de: 'Chat geöffnet: {title}', en: 'Chat opened: {title}' },
+    chatSwitchFirst: { de: 'Kein Chat weiter oben im Verlauf', en: 'No chat further up in the history' },
+    chatSwitchLast: { de: 'Kein Chat weiter unten im Verlauf', en: 'No chat further down in the history' },
     // Pinned chats: their own section at the top of the history.
     pinnedChats: { de: 'Angepinnt', en: 'Pinned' },
     pinChat: { de: 'Anpinnen', en: 'Pin' },

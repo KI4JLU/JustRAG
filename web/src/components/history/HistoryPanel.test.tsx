@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Button } from '@ki4jlu/design-system';
 import { HistoryPanel } from './HistoryPanel';
+import { sidebarChatOrder } from './historyOrder';
+import { HISTORY_FILTERS_KEY, readHistoryFilters } from '../../hooks/useHistoryFilters';
 
 const handleSelectChat = vi.fn();
 const handleNewChat = vi.fn();
@@ -707,5 +709,52 @@ describe('HistoryPanel', () => {
     render(<HistoryPanel />);
     expect(screen.getByRole('button', { name: 'Budget?' })).toHaveAttribute('aria-current', 'true');
     expect(screen.getByRole('button', { name: 'newChat' })).not.toHaveAttribute('aria-current');
+  });
+});
+
+describe('HistoryPanel: Alt+↑/↓', () => {
+  // The shortcut (ChatSwitchShortcut) walks sidebarChatOrder; it must be the
+  // order the rows are shown in. Grouped by topic, so it differs from the
+  // plain date order, and with a pinned chat above „Verlauf".
+  it('zeigt die Chats in der Reihenfolge, die die Tastenkombination durchläuft', () => {
+    window.localStorage.setItem(HISTORY_FILTERS_KEY, JSON.stringify({ groupBy: 'topic' }));
+    extraChats = [
+      { id: 'c2', kbId: 'kb2', kbName: 'Lehre', kbVisibility: 'private', kbRole: 'owner', title: 'Klausur?', createdAt: '2026-08-11T00:00:00Z' },
+      { id: 'c3', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Miete?', createdAt: '2026-08-12T00:00:00Z' },
+      { id: 'p1', kbId: 'kb2', kbName: 'Lehre', kbVisibility: 'private', kbRole: 'owner', title: 'Median?', createdAt: '2026-08-09T00:00:00Z', pinnedAt: '2026-08-15T00:00:00Z' },
+    ];
+    render(<HistoryPanel />);
+    const shown = screen.getAllByTestId('history-item-title').map(e => e.textContent);
+    const chats = [
+      { id: 'c1', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Budget?', createdAt: '2026-08-10T00:00:00Z' },
+      ...extraChats,
+    ] as unknown as Parameters<typeof sidebarChatOrder>[0]['chats'];
+    const walked = sidebarChatOrder({
+      chats, sections: [], filters: readHistoryFilters(), ctx: { openTopicId: 'kb1', sectionOf }, t: (k: string) => k,
+    }).map(c => c.title);
+    expect(walked).toEqual(['Median?', 'Miete?', 'Budget?', 'Klausur?']);
+    expect(shown).toEqual(walked);
+  });
+
+  it('zeigt die eingeklappte Schiene in derselben Reihenfolge', () => {
+    window.localStorage.setItem(HISTORY_FILTERS_KEY, JSON.stringify({ groupBy: 'topic' }));
+    extraChats = [
+      { id: 'c2', kbId: 'kb2', kbName: 'Lehre', kbVisibility: 'private', kbRole: 'owner', title: 'Klausur?', createdAt: '2026-08-11T00:00:00Z' },
+      { id: 'c3', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Miete?', createdAt: '2026-08-12T00:00:00Z' },
+    ];
+    collapsed = true;
+    render(<HistoryPanel />);
+    const rail = screen.getByRole('button', { name: 'Budget?' }).closest('ul')!;
+    const names = [...rail.querySelectorAll('button[aria-label]')].map(b => b.getAttribute('aria-label'));
+    expect(names).toEqual(['Miete?', 'Budget?', 'Klausur?']);
+  });
+
+  it('nennt die Tastenkombination an der Liste und an der Schiene', () => {
+    const { unmount } = render(<HistoryPanel />);
+    expect(document.querySelector('.history-panel__groups')).toHaveAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+    unmount();
+    collapsed = true;
+    render(<HistoryPanel />);
+    expect(screen.getByRole('button', { name: 'Budget?' }).closest('ul')).toHaveAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
   });
 });

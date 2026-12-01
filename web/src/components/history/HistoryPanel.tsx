@@ -8,7 +8,7 @@ import {
     SidebarRail, SidebarPanel, SidebarRailItem, SidebarSection, SidebarSelectionBar, Sortable, SortableGroup,
     SortableOverlay, useSidebarCollapsed, type SortableCommitMeta,
 } from '@ki4jlu/design-system';
-import type { ChatListEntry, ChatSection } from '../../types';
+import type { ChatListEntry } from '../../types';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useIsMobileContext } from '../../contexts/MobileContext';
 import { useChatHistory } from '../../contexts/ChatHistoryContext';
@@ -18,45 +18,21 @@ import { HistoryFilterMenu } from './HistoryFilterMenu';
 import { useHistoryFilters } from '../../hooks/useHistoryFilters';
 import { useFoldedSections } from '../../hooks/useFoldedSections';
 import { splitLeadingEmoji } from './leadingEmoji';
+import { buildKeptSections, isPinned, type KeptSection } from './historyOrder';
+import { CHAT_SWITCH_KEYSHORTCUTS } from './chatSwitchKeys';
 import { KIND_ICON, OVERVIEW_ICON, OVERVIEW_LABEL } from './historyIcons';
 import { HistoryRow } from './HistoryRow';
 import '../shell/sidebar-primitives.css';
 import './HistoryPanel.css';
 
 /** The fold keys of the two built-in sections; a section of the user's own folds under its id. */
-const PINNED_KEY = 'pinned';
 const RECENT_KEY = 'recent';
-
-/** A section of kept chats above „Verlauf": the built-in „Angepinnt" or one of the user's own. */
-interface KeptSection {
-    /** Fold key and React key. */
-    key: string;
-    /** Null for „Angepinnt". */
-    sectionId: string | null;
-    label: string;
-    /** The user's section; absent for „Angepinnt". */
-    custom?: ChatSection;
-    items: HistoryItem[];
-}
 
 /** The longest name a section takes (the server's limit). */
 const SECTION_NAME_MAX = 60;
 /** The plain history keeps its order by date: chats are carried out of and into it, not sorted in it. */
 const LOCKED_GROUPS = [RECENT_KEY];
 
-const pinnedAt = (item: HistoryItem) => (item.source as ChatListEntry).pinnedAt;
-const isPinned = (item: HistoryItem) => !!pinnedAt(item);
-const pinTime = (item: HistoryItem) => new Date(pinnedAt(item) ?? 0).getTime();
-const pinPosition = (item: HistoryItem) => (item.source as ChatListEntry).pinPosition ?? null;
-const sectionIdOf = (item: HistoryItem) => (item.source as ChatListEntry).sectionId ?? null;
-/** A kept section's order: chats without a place first, newest first, then the user's order. */
-function byPinOrder(a: HistoryItem, b: HistoryItem): number {
-    const [pa, pb] = [pinPosition(a), pinPosition(b)];
-    if (pa === null && pb === null) return pinTime(b) - pinTime(a);
-    if (pa === null) return -1;
-    if (pb === null) return 1;
-    return pa - pb;
-}
 
 interface HistoryPanelProps {
     /** The app's primary navigation rows, shown above the chat list (and in the collapsed rail). */
@@ -92,23 +68,10 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
        comes first. They are kept at hand whatever the filter says, so the
        filter skips them. A chat whose section is not in the list (deleted in
        another tab) shows in „Angepinnt". */
-    const keptSections = useMemo<KeptSection[]>(() => {
-        const known = new Set(sections.map(section => section.id));
-        const bySection = new Map<string | null, HistoryItem[]>();
-        for (const item of allItems.filter(isPinned)) {
-            const id = sectionIdOf(item);
-            const key = id !== null && known.has(id) ? id : null;
-            bySection.set(key, [...(bySection.get(key) ?? []), item]);
-        }
-        const itemsOf = (id: string | null) => (bySection.get(id) ?? []).sort(byPinOrder);
-        const pinned = itemsOf(null);
-        return [
-            ...(pinned.length > 0 ? [{ key: PINNED_KEY, sectionId: null, label: t('pinnedChats'), items: pinned }] : []),
-            ...sections.map(section => ({
-                key: section.id, sectionId: section.id, label: section.name, custom: section, items: itemsOf(section.id),
-            })),
-        ];
-    }, [allItems, sections, t]);
+    const keptSections = useMemo(
+        () => buildKeptSections(allItems, sections, t('pinnedChats')),
+        [allItems, sections, t],
+    );
     const keptItems = useMemo(() => keptSections.flatMap(section => section.items), [keptSections]);
     const unpinnedItems = useMemo(() => allItems.filter(item => !isPinned(item)), [allItems]);
     // What the filter menu lets through, in its order.
@@ -306,8 +269,9 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
                 {nav}
                 {/* One preview card for the rail: it moves from icon to icon. */}
                 <HoverPreviewGroup side="right" align="start">
-                <SidebarRail>
-                {[...keptItems, ...items].map(item => {
+                <SidebarRail aria-keyshortcuts={CHAT_SWITCH_KEYSHORTCUTS}>
+                {/* In the order of the expanded list (grouped), which Alt+↑/↓ walks. */}
+                {[...keptItems, ...groups.flatMap(group => group.items)].map(item => {
                     const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
                     const isActive = item.kind !== 'artifact' && item.id === activeChatId;
                     return (
@@ -398,7 +362,7 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
                     onDragStart={() => setCarrying(true)}
                     onDragEnd={() => setCarrying(false)}
                 >
-                <ul ref={listRef} className="history-panel__groups" data-sidebar-card-groups="">
+                <ul ref={listRef} className="history-panel__groups" data-sidebar-card-groups="" aria-keyshortcuts={CHAT_SWITCH_KEYSHORTCUTS}>
                     {/* The kept sections stand above „Verlauf", each under its
                         own heading; all scroll with the list. A section of the
                         user's own is dragged by its heading. */}
