@@ -46,7 +46,7 @@ vi.mock('../../contexts/ChatHistoryContext', () => ({
       { id: 'c1', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Budget?', createdAt: '2026-08-10T00:00:00Z' },
       ...extraChats,
       { id: 'r1', kbId: 'kb1', title: 'Zero-Trust', createdAt: '2026-08-14T00:00:00Z', type: 'research' },
-      { id: 'a1', kbId: 'kb1', title: 'Paper', createdAt: '2026-08-12T00:00:00Z', type: 'academic_research' },
+      { id: 'a1', kbId: 'kb1', title: 'Paper', createdAt: '2026-08-12T00:00:00Z', type: 'academic-research' },
     ],
     activeChatId,
     openTopicId: hasTopic ? 'kb1' : null,

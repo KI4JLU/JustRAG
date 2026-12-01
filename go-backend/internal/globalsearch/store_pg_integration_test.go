@@ -639,7 +639,7 @@ func TestTopicDescriptionMatchAndSnippet(t *testing.T) {
 	// Description only fuzzily similar to the query ("nedle"): must NOT be
 	// found through its description, because description is literal-only.
 	// Its name shares nothing with the query.
-	insertKB(t, pool, kbSpec{name: "zz-unrelated-" + hexOnlyDigits(m), visibility: "private",
+	insertKB(t, pool, kbSpec{name: "zz-unrelated-" + unlikeMarker(m), visibility: "private",
 		description: "Ordnungen " + m + "-nedle"})
 
 	got, err := store.Search(ctx, caller, globalsearch.Query{Text: m + "-needle", Limit: 20})
@@ -672,7 +672,7 @@ func TestTopicDescriptionMatchAndSnippet(t *testing.T) {
 	if tier := topicMatch(got.Topics, m+"-none"); literal(tier) {
 		t.Errorf("-none is a %s hit; it contains no needle", tier)
 	}
-	if tier := topicMatch(got.Topics, "zz-unrelated-"+hexOnlyDigits(m)); tier != "" {
+	if tier := topicMatch(got.Topics, "zz-unrelated-"+unlikeMarker(m)); tier != "" {
 		t.Errorf("a description that is only fuzzily similar matched (%s); description must be literal-only", tier)
 	}
 
@@ -695,12 +695,18 @@ func TestTopicDescriptionMatchAndSnippet(t *testing.T) {
 	}
 }
 
-// hexOnlyDigits replaces every letter of the marker with 'q', leaving at most
-// a stray all-digit trigram in common with it, so a name built from it is not
-// a fuzzy hit for a query that contains the marker.
-func hexOnlyDigits(m string) string {
+// unlikeMarker turns the marker into a token that is still unique per test
+// but shares no pg_trgm trigram with it: hex letters become 'q' and digits
+// become 'g'..'p', so no character of the marker ("srch" + hex) survives. A
+// name built from it is never a fuzzy hit for a query containing the marker.
+// (Keeping the digits was flaky: a mostly-digit marker left a long digit run
+// in common, enough to clear the fuzzy threshold.)
+func unlikeMarker(m string) string {
 	return strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' {
+		switch {
+		case r >= '0' && r <= '9':
+			return 'g' + (r - '0')
+		case r >= 'a' && r <= 'z':
 			return 'q'
 		}
 		return r
@@ -830,7 +836,7 @@ func TestTypoOracle(t *testing.T) {
 	for _, c := range cases {
 		kbName := c.name
 		if c.group == file {
-			kbName = hexOnlyDigits(m) + "-files"
+			kbName = unlikeMarker(m) + "-files"
 		}
 		kbID := insertKB(t, pool, kbSpec{name: kbName, visibility: "private"})
 		if c.group == file {
@@ -872,7 +878,7 @@ func TestFuzzyRanksAfterLiteral(t *testing.T) {
 	uid := insertUser(t, pool, m+"-super", auth.RoleSuperAdmin)
 	caller := globalsearch.Caller{UserID: uid, SysRole: auth.RoleSuperAdmin}
 
-	kbID := insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-rank", visibility: "private"})
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-rank", visibility: "private"})
 	files := map[string]string{
 		"Statistik 2024.pdf":       globalsearch.MatchPrefix,
 		"Angewandte Statistik.pdf": globalsearch.MatchSubstring,
@@ -940,7 +946,7 @@ func TestSearchQueriesUseTrigramIndexes(t *testing.T) {
 	m := marker(t)
 	uid := insertUser(t, pool, m+"-super", auth.RoleSuperAdmin)
 
-	kbID := insertKB(t, pool, kbSpec{name: hexOnlyDigits(m) + "-bulk", visibility: "private"})
+	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-bulk", visibility: "private"})
 	// Deleted explicitly rather than left to the ON DELETE CASCADE that
 	// insertFile relies on: 200 000 rows is the one fixture where a database
 	// whose schema lacks that FK would be left with a real mess. Registered
