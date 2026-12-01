@@ -93,7 +93,7 @@ export function TopicSearch() {
   const { webTools } = useKbData();
   const appNav = useAppNav();
   const kbId = currentKb.id;
-  const { chats, activeChatId, handleSelectChat, handleNewChat } = chat;
+  const { chats, activeChatId, chatLoadFailed, handleSelectChat, handleNewChat } = chat;
   const { t } = useTheme();
   const accountSearchGroup = useAccountSearchGroup();
   const { handlePreviewSource } = webTools;
@@ -122,8 +122,8 @@ export function TopicSearch() {
     const entry = chats.find((c) => c.id === target.chatId) ?? chatEntryFromTarget(target);
     // Same rule as HistoryPanel.openItem: the chat already on screen is not
     // reloaded (a reload rebuilds the tree under a running answer).
-    if (entry.id !== activeChatId) void handleSelectChat(entry);
-  }, [kbId, appNav, chats, activeChatId, handleSelectChat]);
+    if (entry.id !== activeChatId || chatLoadFailed) void handleSelectChat(entry);
+  }, [kbId, appNav, chats, activeChatId, chatLoadFailed, handleSelectChat]);
 
   /* The empty field offers a new chat, the topic's three most recent
      conversations — the same entries, opened the same way, as the history
@@ -150,13 +150,13 @@ export function TopicSearch() {
           label: entry.title,
           icon: <MessageSquare aria-hidden="true" />,
           onSelect: () => {
-            if (entry.id !== activeChatId) void handleSelectChat(entry);
+            if (entry.id !== activeChatId || chatLoadFailed) void handleSelectChat(entry);
           },
         })),
       },
       accountSearchGroup,
     ];
-  }, [chats, activeChatId, handleSelectChat, handleNewChat, t, accountSearchGroup]);
+  }, [chats, activeChatId, chatLoadFailed, handleSelectChat, handleNewChat, t, accountSearchGroup]);
 
   return (
     <TopicSearchField

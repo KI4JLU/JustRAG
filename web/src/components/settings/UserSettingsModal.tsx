@@ -31,7 +31,9 @@ interface UserSettingsModalProps {
  * The user's settings window (user menu → „Einstellungen"), on the DS
  * `SettingsDialog`. General: colour scheme, contrast, accent, colours, language. Chat: starter
  * suggestions, follow-ups, autoscroll, chat width. Profile: the
- * account — read-only except a local account's e-mail address (confirmed by link). Connectors: the API-key
+ * account — read-only except a local account's e-mail address (confirmed by link);
+ * for LDAP and SSO accounts name and e-mail come from the login provider,
+ * refreshed on every login. Connectors: the API-key
  * and Confluence-token managers, each disabled with its reason where it does not apply.
  */
 export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: UserSettingsModalProps) {
@@ -194,8 +196,12 @@ export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: User
                             <SettingsRow label={t('username')} control={readOnly(user ? `@${user.username}` : undefined)} />
                             <SettingsRow label={t('firstName')} control={readOnly(user?.firstName)} />
                             <SettingsRow label={t('lastName')} control={readOnly(user?.lastName)} />
-                            <AccountEmailRow fallback={user?.email} userId={user?.id} />
-                            <SettingsRow label={t('role')} control={readOnly(roleLabel(user?.role, t))} description={t('ldapNotice')} />
+                            <AccountEmailRow
+                                fallback={user?.email}
+                                userId={user?.id}
+                                fromProvider={user?.authMethod === 'oidc' || user?.authMethod === 'ldap'}
+                            />
+                            <SettingsRow label={t('role')} control={readOnly(roleLabel(user?.role, t))} />
                         </>
                     ),
                 },

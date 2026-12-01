@@ -35,7 +35,7 @@ Storage / data:
 
 Background workers:
 
-- `internal/worker/`, `internal/jobs/`, `internal/fetcher/`, `internal/crawler/`, `internal/rss/`, `internal/research/`, `internal/confluence/`, `internal/academic/`, `internal/gencontent/`, `internal/contentgen/`: Asynq handlers for ingestion, RSS polling, Confluence crawl, research, content generation
+- `internal/worker/`, `internal/jobs/`, `internal/fetcher/`, `internal/crawler/`, `internal/rss/`, `internal/research/`, `internal/confluence/`, `internal/gencontent/`, `internal/contentgen/`: Asynq handlers for ingestion, RSS polling, Confluence crawl, research, content generation
 
 Admin, eval, observability:
 

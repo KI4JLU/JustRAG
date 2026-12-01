@@ -15,9 +15,14 @@ import { fill } from '../../notifications/notificationCopy';
  * to this address. A local account changes it here: the new address gets a
  * confirmation link and replaces the old one only once the link is opened
  * (`EmailVerificationConfirm`, which fires `ACCOUNT_EMAIL_CHANGED`). LDAP and
- * SSO accounts get their address from the login provider, read-only.
+ * SSO accounts get name and address from the login provider, read-only.
  */
-export function AccountEmailRow({ fallback, userId }: { fallback?: string; userId?: string }) {
+export function AccountEmailRow({ fallback, userId, fromProvider }: {
+  fallback?: string;
+  userId?: string;
+  /** LDAP or SSO account: shows the provider note before (or without) the GET's answer. */
+  fromProvider?: boolean;
+}) {
   const { t } = useTheme();
   const toast = useToast();
   const [state, setState] = useState<AccountEmail | null>(null);
@@ -82,7 +87,7 @@ export function AccountEmailRow({ fallback, userId }: { fallback?: string; userI
   };
 
   let description: string | undefined;
-  if (state && !state.changeable) description = t('accountEmailFromProvider');
+  if (state ? !state.changeable : fromProvider) description = t('profileProviderNotice');
   else if (state?.pending) description = fill(t('accountEmailPending'), { pending: state.pending });
   else if (state?.changeable && !state.available) description = t('accountEmailChangeUnavailable');
 

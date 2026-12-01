@@ -32,7 +32,7 @@ func TestFileHitsFollowSeeSources(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	store := globalsearch.NewStore(pool)
-	m := hexOnlyDigits(marker(t))
+	m := unlikeMarker(marker(t))
 
 	// Users first: t.Cleanup runs in reverse, so the KBs (and with them the
 	// kb_members rows) are gone before their users are deleted.

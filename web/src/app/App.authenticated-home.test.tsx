@@ -286,6 +286,51 @@ describe('App — the KB overview on the authenticated home route', () => {
     expect(dialog.getByText('@grace')).toBeInTheDocument();
   });
 
+  // ORACLE: the server's own-profile answer (GET /api/users/{id}) and
+  // translations.ts. A session stored before the login provider's profile
+  // reached the app shows it after the start, without a new login.
+  it('fills the profile from the server on start and names its source', async () => {
+    localStorage.setItem('user', JSON.stringify({ id: 'user-1', username: 'grace', role: 'user', authMethod: 'oidc' }));
+    mockedGet.mockImplementation((url: string) => Promise.resolve(url.endsWith('/api/users/user-1')
+      ? { data: { id: 'user-1', username: 'grace', firstName: 'Grace', lastName: 'Hopper', email: 'grace@example.org', role: 'user' } }
+      // The profile's e-mail row reads its own endpoint: an SSO address, not changeable here.
+      : url.endsWith('/api/user/email')
+        ? { data: { userId: 'user-1', available: true, email: 'grace@example.org', changeable: false } }
+        : { data: [] }));
+    render(<App />);
+    await findOverviewHeading();
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('user')!)).toMatchObject({ firstName: 'Grace', email: 'grace@example.org', authMethod: 'oidc' }));
+
+    await userEvent.click(screen.getByRole('button', { name: /^@grace/ }));
+    const menu = within(await screen.findByRole('menu'));
+    await userEvent.click(menu.getByRole('menuitem', { name: translations.settings.de }));
+    const dialog = within(await screen.findByRole('dialog', { name: translations.settings.de }));
+    await userEvent.click(dialog.getByRole('button', { name: translations.settingsProfile.de }));
+    expect(dialog.getByText('Grace')).toBeInTheDocument();
+    expect(dialog.getByText('Hopper')).toBeInTheDocument();
+    expect(await dialog.findByText('grace@example.org')).toBeInTheDocument();
+    expect(dialog.getByText(translations.profileProviderNotice.de)).toBeInTheDocument();
+  });
+
+  // A late answer must not land in a session another tab replaced meanwhile.
+  it('drops a profile answer that arrives after another tab signed in', async () => {
+    localStorage.setItem('user', JSON.stringify({ id: 'user-1', username: 'grace', role: 'user', authMethod: 'oidc' }));
+    let answer: (v: unknown) => void = () => {};
+    mockedGet.mockImplementation((url: string) => (url.endsWith('/api/users/user-1')
+      ? new Promise((resolve) => { answer = resolve; })
+      : Promise.resolve({ data: [] })));
+    render(<App />);
+    await findOverviewHeading();
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(expect.stringMatching(/\/api\/users\/user-1$/)));
+
+    localStorage.setItem('token', 'other-tab-token');
+    localStorage.setItem('user', JSON.stringify({ id: 'user-2', username: 'bob', role: 'admin' }));
+    answer({ data: { id: 'user-1', firstName: 'Grace', lastName: 'Hopper', email: 'grace@example.org' } });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(JSON.parse(localStorage.getItem('user')!)).toEqual({ id: 'user-2', username: 'bob', role: 'admin' });
+  });
+
   // ORACLE: translations.ts. „Mein Profil" used to open the standalone profile page; it is the
   // settings window's Profil tab now.
   it('opens „Mein Profil" as the settings window on its Profil tab', async () => {

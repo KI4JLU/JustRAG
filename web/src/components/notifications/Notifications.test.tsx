@@ -519,7 +519,7 @@ describe('AccountEmailRow', () => {
   it('is read-only for an LDAP or SSO account', async () => {
     api.fetchAccountEmail.mockResolvedValue({ userId: 'u1', available: true, email: 'sso@uni.de', changeable: false });
     render(<AccountEmailRow />);
-    expect(await screen.findByText(DE.accountEmailFromProvider)).toBeInTheDocument();
+    expect(await screen.findByText(DE.profileProviderNotice)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: DE.accountEmailChange })).toBeNull();
   });
 });

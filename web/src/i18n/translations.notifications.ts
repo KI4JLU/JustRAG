@@ -135,10 +135,6 @@ export const notificationsTranslations = {
         de: 'Wir haben einen Bestätigungslink an {pending} geschickt. Bis du ihn öffnest, bleibt die bisherige Adresse.',
         en: 'We sent a confirmation link to {pending}. Until you open it, the current address stays.',
     },
-    accountEmailFromProvider: {
-        de: 'Kommt von deinem Login-Anbieter und wird bei jeder Anmeldung aktualisiert.',
-        en: 'Comes from your login provider and is updated at every sign-in.',
-    },
     accountEmailChangeUnavailable: {
         de: 'Ändern ist nicht möglich: Der Server versendet keine E-Mails.',
         en: 'It cannot be changed: the server sends no e-mail.',

@@ -1,4 +1,4 @@
-import { Compass, FileText, GraduationCap, Home, MessageSquare, Search, Users } from 'lucide-react';
+import { Compass, FileText, Home, MessageSquare, Search, Users } from 'lucide-react';
 import type { TopicSection } from '../../utils/topicSection';
 import type { HistoryKind } from './historyItems';
 
@@ -10,7 +10,6 @@ export const KIND_ICON: Record<HistoryKind, typeof MessageSquare> = {
     chat: MessageSquare,
     artifact: FileText,
     research: Search,
-    academic: GraduationCap,
 };
 
 /* Where a chat lives: the icon of the overview its topic is listed in, the
