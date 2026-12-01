@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import {
   Button, Card, Container, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, FilterChips,
-  ItemGroup, PageHeader, SegmentedControl, Skeleton,
+  IconAction, ItemGroup, PageHeader, PageToolbar, SegmentedControl, Skeleton,
 } from '@ki4jlu/design-system';
-import { BellOff, Settings } from 'lucide-react';
+import { BellOff, CheckCheck, Settings } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { AppChrome } from '../components/shell/AppChrome';
@@ -58,64 +58,55 @@ export function NotificationsView() {
       {verifyToken && <EmailVerificationConfirm token={verifyToken} />}
       <section id={CONTENT_ID} aria-label={t('notifications')} className="flex flex-col">
         <Container className="flex flex-col gap-stack-lg py-gutter md:py-margin-page">
-          <PageHeader
-            title={t('notifications')}
-            description={t('notifPageDescription')}
+          <PageHeader title={t('notifications')} description={t('notifPageDescription')} />
+          <PageToolbar
+            filters={(
+              <FilterChips
+                aria-label={t('notifTypeFilterLabel')}
+                value={category}
+                onValueChange={(v) => setCategory(v === category ? ALL_TYPES : (v as NotificationCategory | typeof ALL_TYPES))}
+                options={[
+                  { value: ALL_TYPES, label: t('notifCategoryAll'), count: list.counts?.all },
+                  ...NOTIFICATION_CATEGORIES.map((c) => ({
+                    value: c,
+                    label: t(CATEGORY_LABEL_KEYS[c]),
+                    color: CATEGORY_COLORS[c],
+                    count: list.counts?.[c],
+                  })),
+                ]}
+              />
+            )}
             actions={(
               <>
-                <Button
+                <SegmentedControl
+                  aria-label={t('notifFilterLabel')}
+                  value={filter}
+                  onValueChange={(v) => setFilter(v as NotificationFilter)}
+                  options={[
+                    { value: 'all', label: t('notifFilterAll') },
+                    {
+                      value: 'unread',
+                      label: unreadTotal > 0 ? t('notifFilterUnreadCount').replace('{n}', String(unreadTotal)) : t('notifFilterUnread'),
+                    },
+                  ]}
+                />
+                <IconAction
                   variant="outline"
+                  label={t('notifMarkAllRead')}
                   disabled={unreadTotal === 0}
                   onClick={() => {
                     markAllRead(category === ALL_TYPES ? undefined : category)
                       .catch(notificationFailure(toast, t));
                   }}
                 >
-                  {t('notifMarkAllRead')}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  aria-label={t('notifSettings')}
-                  title={t('notifSettings')}
-                  onClick={() => openSettingsDialog('notifications')}
-                >
-                  <Settings aria-hidden="true" />
-                </Button>
+                  <CheckCheck />
+                </IconAction>
+                <IconAction variant="outline" label={t('notifSettings')} onClick={() => openSettingsDialog('notifications')}>
+                  <Settings />
+                </IconAction>
               </>
             )}
           />
-
-          <div className="flex flex-wrap items-center gap-stack-md">
-            <SegmentedControl
-              className="shrink-0"
-              aria-label={t('notifFilterLabel')}
-              value={filter}
-              onValueChange={(v) => setFilter(v as NotificationFilter)}
-              options={[
-                { value: 'all', label: t('notifFilterAll') },
-                {
-                  value: 'unread',
-                  label: unreadTotal > 0 ? t('notifFilterUnreadCount').replace('{n}', String(unreadTotal)) : t('notifFilterUnread'),
-                },
-              ]}
-            />
-            <FilterChips
-              className="min-w-0 flex-1"
-              aria-label={t('notifTypeFilterLabel')}
-              value={category}
-              onValueChange={(v) => setCategory(v === category ? ALL_TYPES : (v as NotificationCategory | typeof ALL_TYPES))}
-              options={[
-                { value: ALL_TYPES, label: t('notifCategoryAll'), count: list.counts?.all },
-                ...NOTIFICATION_CATEGORIES.map((c) => ({
-                  value: c,
-                  label: t(CATEGORY_LABEL_KEYS[c]),
-                  color: CATEGORY_COLORS[c],
-                  count: list.counts?.[c],
-                })),
-              ]}
-            />
-          </div>
 
           {list.status === 'loading' ? (
             <NotificationsSkeleton />

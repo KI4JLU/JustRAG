@@ -1,5 +1,5 @@
 /**
- * The key of the confirmation mail's link: `/notifications#verifyEmail=<token>`.
+ * The key of the confirmation mail's link: `/notifications?settings=profile#verifyEmail=<token>`.
  * In the fragment, not the query, so the token never reaches a proxy's logs.
  */
 export const VERIFY_EMAIL_PARAM = 'verifyEmail';

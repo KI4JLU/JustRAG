@@ -84,6 +84,10 @@ export async function readNotificationStream(
         } else if (event.event === 'notification') {
           const n = parseJson<AppNotification>(event.data);
           if (n && typeof n.id === 'string') handlers.onNotification(n);
+        } else if (event.event === 'refresh') {
+          // An admin changed entries everyone has (an announcement withdrawn,
+          // published again, edited or deleted): refetch like after a (re)open.
+          handlers.onOpen();
         } else if (event.event === 'evicted') {
           end = 'evicted';
         }

@@ -60,6 +60,15 @@ describe('readNotificationStream', () => {
     await expect(readNotificationStream(h, new AbortController().signal)).resolves.toBe('ended');
   });
 
+  it('refetches on a refresh event (an admin changed everyone\'s entries)', async () => {
+    const h = { onOpen: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn() };
+    authFetch.mockResolvedValueOnce(sseResponse(['event: refresh\ndata: {}\n\nevent: unread\ndata: {"count":0,"announcements":0}\n\n']));
+    await readNotificationStream(h, new AbortController().signal);
+    // Once for the open, once for the refresh.
+    expect(h.onOpen).toHaveBeenCalledTimes(2);
+    expect(h.onUnread).toHaveBeenCalledTimes(1);
+  });
+
   it('skips malformed data instead of failing the stream', async () => {
     authFetch.mockResolvedValue(sseResponse(['event: unread\ndata: {nope\n\nevent: unread\ndata: {"count":1,"announcements":0}\n\n']));
     const onUnread = vi.fn();

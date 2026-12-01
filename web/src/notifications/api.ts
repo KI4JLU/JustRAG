@@ -54,10 +54,8 @@ export interface NotificationPreference {
 
 export interface NotificationPreferences {
   emailAvailable: boolean;
-  /** The user's address, only while `emailAvailable`. */
+  /** The account's address, where mail goes; only while `emailAvailable`, absent when it has none. */
   email?: string;
-  /** The address was confirmed (double opt-in); mail goes out only then. */
-  emailVerified: boolean;
   preferences: NotificationPreference[];
 }
 
@@ -110,19 +108,107 @@ export async function saveNotificationPreferences(preferences: NotificationPrefe
   return data;
 }
 
-/**
- * Mails a confirmation link (204). With `email`, to that address, which
- * becomes the notification address (unconfirmed until the link is opened);
- * without, to the current one.
- */
-export async function requestEmailVerification(email?: string): Promise<void> {
-  await axios.post(`${BASE}/email-verification`, email === undefined ? undefined : { email });
+/** The account's e-mail address (GET /api/user/email): notification mail goes there. */
+export interface AccountEmail {
+  /** Whose address this is: a confirmation announced to other tabs updates only that account. */
+  userId: string;
+  /** The server can send mail (and so confirmation links). */
+  available: boolean;
+  /** The account's address, "" when it has none. */
+  email: string;
+  /** The address a confirmation link went to that is not confirmed yet. */
+  pending?: string;
+  /** A local account, which changes its address itself; LDAP and SSO addresses come from the login provider. */
+  changeable: boolean;
 }
 
-/** Confirms the address with the token of the mailed link; answers the preferences. */
-export async function confirmEmailVerification(token: string): Promise<NotificationPreferences> {
-  const { data } = await axios.post<NotificationPreferences>(`${BASE}/email-verification/confirm`, { token });
+const ACCOUNT_EMAIL = `${API_BASE_URL}/api/user/email`;
+
+export async function fetchAccountEmail(): Promise<AccountEmail> {
+  const { data } = await axios.get<AccountEmail>(ACCOUNT_EMAIL);
   return data;
+}
+
+/** Mails a confirmation link to `email` (204); it replaces the account's address once opened. */
+export async function requestEmailChange(email: string): Promise<void> {
+  await axios.post(ACCOUNT_EMAIL, { email });
+}
+
+/** Confirms the change with the token of the mailed link; answers the new state. */
+export async function confirmEmailChange(token: string): Promise<AccountEmail> {
+  const { data } = await axios.post<AccountEmail>(`${ACCOUNT_EMAIL}/confirm`, { token });
+  return data;
+}
+
+/**
+ * Fired on `window`, and posted on the BroadcastChannel of the same name for
+ * the other tabs, with the new state after a confirmed change, so an open
+ * profile updates.
+ */
+export const ACCOUNT_EMAIL_CHANGED = 'account-email-changed';
+
+/** Tells this tab and the others that the account address changed. */
+export function announceAccountEmail(state: AccountEmail) {
+  window.dispatchEvent(new CustomEvent(ACCOUNT_EMAIL_CHANGED, { detail: state }));
+  if (typeof BroadcastChannel === 'undefined') return;
+  const channel = new BroadcastChannel(ACCOUNT_EMAIL_CHANGED);
+  channel.postMessage(state);
+  channel.close();
+}
+
+const ANNOUNCEMENTS = `${API_BASE_URL}/api/admin/announcements`;
+
+/** One past broadcast in the admin's history (GET /api/admin/announcements). */
+export interface PastAnnouncement {
+  id: string;
+  type: 'announcement' | 'release' | string;
+  createdAt: string;
+  /** As in the feed; `{}` for an old broadcast whose entries were all removed. */
+  data: Record<string, unknown>;
+  /** Users the fan-out reached; null when unknown (older than the record's counter). */
+  recipients: number | null;
+  /** How many of those entries are read — only entries younger than 90 days count. */
+  read: number;
+  /** Some entries still exist. */
+  current: boolean;
+  /** Taken out of every feed by an admin; can be published again. */
+  withdrawn: boolean;
+}
+
+/** An announcement's editable content (PATCH /api/admin/announcements/{id}). */
+export interface AnnouncementContent {
+  title: string;
+  text: string;
+  tone: string;
+  linkUrl: string;
+  linkLabel: string;
+}
+
+/** Corrects an announcement in place in every feed entry (no new notification). */
+export async function editAnnouncement(id: string, content: AnnouncementContent): Promise<void> {
+  await axios.patch(`${ANNOUNCEMENTS}/${encodeURIComponent(id)}`, content);
+}
+
+/** Takes it out of every feed (`withdraw`) or puts a withdrawn one back (`publish`). */
+export async function setAnnouncementPublished(id: string, published: boolean): Promise<void> {
+  await axios.post(`${ANNOUNCEMENTS}/${encodeURIComponent(id)}/${published ? 'publish' : 'withdraw'}`);
+}
+
+export async function deleteAnnouncement(id: string): Promise<void> {
+  await axios.delete(`${ANNOUNCEMENTS}/${encodeURIComponent(id)}`);
+}
+
+export interface AnnouncementPage {
+  items: PastAnnouncement[];
+  nextCursor?: string;
+}
+
+export async function fetchAnnouncementHistory(before?: string, signal?: AbortSignal): Promise<AnnouncementPage> {
+  const { data } = await axios.get<AnnouncementPage>(ANNOUNCEMENTS, {
+    params: before ? { before } : undefined,
+    signal,
+  });
+  return { items: data.items ?? [], nextCursor: data.nextCursor };
 }
 
 export const NOTIFICATION_STREAM_URL = `${BASE}/stream`;

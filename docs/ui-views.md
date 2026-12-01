@@ -205,9 +205,9 @@ text, Markdown, image, audio or video; Word files and spreadsheets do not.
 |---|---|
 | `general` | Theme, contrast, accent colour, colours, language |
 | `chat` | Prompt suggestions, follow-up questions, auto-scroll, chat width |
-| `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice |
+| `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice. E-mail (`AccountEmailRow`, `GET /api/user/email`): a local account changes it with „Ändern“ → new address → „Link senden“; it stays until the link mailed to the new address is opened (`/notifications?settings=profile#verifyEmail=<token>` confirms, toasts and clears the fragment); while a link is out the row says so. LDAP and SSO addresses come from the login provider, read-only |
 | `connectors` | API keys (roles `api-user`, `admin`, `superadmin`), Confluence token (site flag `confluence_enabled`); an unavailable connector shows disabled |
-| `notifications` | Per notification type: In-App, E-Mail or Aus, saved on change. E-Mail is hidden when the server reports `emailAvailable: false`. While a type is on E-Mail and the address is unconfirmed: the address and „Bestätigungslink senden“ (double opt-in); the mailed link opens `/notifications#verifyEmail=<token>`, which confirms it, toasts the result and clears the fragment |
+| `notifications` | Per notification type: In-App, E-Mail or Aus, saved on change. E-Mail is hidden when the server reports `emailAvailable: false`. When it is available, a row says where mail goes (the profile address, or that there is none) with „Zum Profil“; no address input here |
 
 ### `?topic=` — topic settings
 

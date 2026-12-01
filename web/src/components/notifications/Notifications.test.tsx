@@ -5,11 +5,12 @@ import type { ReactNode } from 'react';
 import { translations } from '../../i18n/translations';
 import { AppNavProvider, type AppNavContextValue } from '../../contexts/AppNavContext';
 import { NotificationsProvider } from '../../notifications/NotificationsContext';
-import type { AppNotification, NotificationPage, UnreadState } from '../../notifications/api';
+import { ACCOUNT_EMAIL_CHANGED, type AppNotification, type NotificationPage, type UnreadState } from '../../notifications/api';
 import type { StreamHandlers } from '../../notifications/stream';
 import { NotificationBell } from './NotificationBell';
 import { NotificationsView } from '../../pages/NotificationsView';
 import { NotificationPreferencesSection } from '../settings/NotificationPreferencesSection';
+import { AccountEmailRow } from '../settings/AccountEmailRow';
 import { EmailVerificationConfirm } from './EmailVerificationConfirm';
 import { withRouter } from '../../test/withRouter';
 import { AxiosError, AxiosHeaders } from 'axios';
@@ -38,7 +39,8 @@ const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), info: vi.fn(
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toast }));
 vi.mock('../shell/AppChrome', () => ({ AppChrome: ({ children }: { children: ReactNode }) => <>{children}</> }));
 const openSettings = vi.hoisted(() => vi.fn());
-vi.mock('../../hooks/settingsDialog', () => ({ openSettingsDialog: openSettings }));
+const setSettingsTab = vi.hoisted(() => vi.fn());
+vi.mock('../../hooks/settingsDialog', () => ({ openSettingsDialog: openSettings, setSettingsDialogTab: setSettingsTab }));
 
 const stream = vi.hoisted(() => ({ handlers: null as StreamHandlers | null }));
 vi.mock('../../notifications/stream', () => ({
@@ -54,8 +56,9 @@ const api = vi.hoisted(() => ({
   deleteNotification: vi.fn(),
   fetchNotificationPreferences: vi.fn(),
   saveNotificationPreferences: vi.fn(),
-  requestEmailVerification: vi.fn(),
-  confirmEmailVerification: vi.fn(),
+  fetchAccountEmail: vi.fn(),
+  requestEmailChange: vi.fn(),
+  confirmEmailChange: vi.fn(),
 }));
 vi.mock('../../notifications/api', async (orig) => ({ ...(await orig<object>()), ...api }));
 
@@ -300,16 +303,21 @@ describe('NotificationsView', () => {
 });
 
 describe('EmailVerificationConfirm', () => {
-  it('confirms the token, toasts, and drops the parameter from the URL', async () => {
-    api.confirmEmailVerification.mockResolvedValue({ emailAvailable: true, emailVerified: true, preferences: [] });
+  it('confirms the change, toasts, tells an open profile and drops the parameter from the URL', async () => {
+    const state = { userId: 'u1', available: true, email: 'ada@example.org', changeable: true };
+    api.confirmEmailChange.mockResolvedValue(state);
+    const heard = vi.fn();
+    window.addEventListener(ACCOUNT_EMAIL_CHANGED, heard);
     render(withRouter(<><EmailVerificationConfirm token="tok1" /><SearchProbe /></>, '/notifications?x=1#verifyEmail=tok1'));
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.notifEmailVerified));
-    expect(api.confirmEmailVerification).toHaveBeenCalledWith('tok1');
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.accountEmailChanged.replace('{email}', 'ada@example.org')));
+    expect(api.confirmEmailChange).toHaveBeenCalledWith('tok1');
+    expect((heard.mock.calls[0][0] as CustomEvent).detail).toEqual(state);
+    window.removeEventListener(ACCOUNT_EMAIL_CHANGED, heard);
     await waitFor(() => expect(screen.getByTestId('search')).toHaveTextContent(/^\?x=1#$/));
   });
 
   it('says so for an invalid or used link (400 verification_invalid)', async () => {
-    api.confirmEmailVerification.mockRejectedValue(refused(400, 'verification_invalid'));
+    api.confirmEmailChange.mockRejectedValue(refused(400, 'verification_invalid'));
     render(withRouter(<EmailVerificationConfirm token="tok2" />, '/notifications#verifyEmail=tok2'));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifVerificationInvalid));
   });
@@ -317,30 +325,29 @@ describe('EmailVerificationConfirm', () => {
 
 describe('EmailVerificationConfirm retry', () => {
   it('lets the same link be opened again after a network failure, but not after a 400', async () => {
-    api.confirmEmailVerification.mockRejectedValueOnce(new AxiosError('Network Error'));
+    api.confirmEmailChange.mockRejectedValueOnce(new AxiosError('Network Error'));
     const first = render(withRouter(<EmailVerificationConfirm token="tok3" />, '/notifications#verifyEmail=tok3'));
     await waitFor(() => expect(toast.error).toHaveBeenCalled());
     first.unmount();
-    api.confirmEmailVerification.mockResolvedValueOnce({ emailAvailable: true, emailVerified: true, preferences: [] });
+    api.confirmEmailChange.mockResolvedValueOnce({ userId: 'u1', available: true, email: 'b@example.org', changeable: true });
     const second = render(withRouter(<EmailVerificationConfirm token="tok3" />, '/notifications#verifyEmail=tok3'));
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.notifEmailVerified));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.accountEmailChanged.replace('{email}', 'b@example.org')));
     second.unmount();
 
-    api.confirmEmailVerification.mockRejectedValueOnce(refused(400, 'verification_invalid'));
+    api.confirmEmailChange.mockRejectedValueOnce(refused(400, 'verification_invalid'));
     const third = render(withRouter(<EmailVerificationConfirm token="tok4" />, '/notifications#verifyEmail=tok4'));
-    await waitFor(() => expect(api.confirmEmailVerification).toHaveBeenCalledWith('tok4'));
+    await waitFor(() => expect(api.confirmEmailChange).toHaveBeenCalledWith('tok4'));
     third.unmount();
-    const calls = api.confirmEmailVerification.mock.calls.length;
+    const calls = api.confirmEmailChange.mock.calls.length;
     render(withRouter(<EmailVerificationConfirm token="tok4" />, '/notifications#verifyEmail=tok4'));
     await new Promise((r) => setTimeout(r, 0));
-    expect(api.confirmEmailVerification.mock.calls.length).toBe(calls);
+    expect(api.confirmEmailChange.mock.calls.length).toBe(calls);
   });
 });
 
 describe('NotificationPreferencesSection', () => {
-  const prefs = (emailAvailable: boolean, emailVerified = true) => ({
+  const prefs = (emailAvailable: boolean) => ({
     emailAvailable,
-    emailVerified,
     email: emailAvailable ? 'grace@example.org' : undefined,
     preferences: [{ type: 'kb_shared', delivery: 'email' }, { type: 'kb_updated', delivery: 'off' }],
   });
@@ -396,39 +403,84 @@ describe('NotificationPreferencesSection', () => {
     expect(shared).toHaveTextContent(DE.notifDeliveryOff);
   });
 
-  it('takes a new address, mails the link to it, shows it as unconfirmed; maps send errors', async () => {
-    const none = { ...prefs(true, false), email: undefined };
-    api.fetchNotificationPreferences
-      .mockResolvedValueOnce(none)
-      .mockResolvedValue({ ...none, email: 'ada@example.org' });
-    api.requestEmailVerification.mockResolvedValueOnce(undefined).mockRejectedValueOnce(refused(429, 'verification_too_soon'));
+  it('shows where mail goes, has no address input and points to the profile', async () => {
+    api.fetchNotificationPreferences.mockResolvedValue(prefs(true));
     render(<NotificationPreferencesSection />);
-    expect(await screen.findByText(DE.notifEmailAddressNone)).toBeInTheDocument();
-    const input = screen.getByRole('textbox', { name: DE.notifEmailAddressLabel });
+    expect(await screen.findByText(DE.notifEmailAddressAccount.replace('{email}', 'grace@example.org'))).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: DE.notifEmailAddressToProfile }));
+    expect(setSettingsTab).toHaveBeenCalledWith('profile');
+  });
+
+  it('says so when the account has no address', async () => {
+    api.fetchNotificationPreferences.mockResolvedValue({ ...prefs(true), email: undefined });
+    render(<NotificationPreferencesSection />);
+    expect(await screen.findByText(DE.notifEmailAddressMissing)).toBeInTheDocument();
+  });
+});
+
+describe('AccountEmailRow', () => {
+  it('changes a local account\'s address by link: pending until confirmed; maps send errors', async () => {
+    api.fetchAccountEmail
+      .mockResolvedValueOnce({ userId: 'u1', available: true, email: 'grace@example.org', changeable: true })
+      .mockResolvedValue({ userId: 'u1', available: true, email: 'grace@example.org', pending: 'ada@example.org', changeable: true });
+    api.requestEmailChange.mockResolvedValueOnce(undefined).mockRejectedValueOnce(refused(429, 'verification_too_soon'));
+    render(<AccountEmailRow />);
+    expect(await screen.findByText('grace@example.org')).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: DE.accountEmailChange }));
+    const input = screen.getByRole('textbox', { name: DE.emailAddress });
     const send = screen.getByRole('button', { name: DE.notifEmailVerifySend });
     expect(send).toBeDisabled();
-    const user = userEvent.setup();
-    await user.type(input, 'ada@example.org');
-    await user.click(send);
-    expect(api.requestEmailVerification).toHaveBeenCalledWith('ada@example.org');
+    await user.type(input, 'ada@example.org{Enter}');
+    expect(api.requestEmailChange).toHaveBeenCalledWith('ada@example.org');
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(DE.notifEmailVerifySent.replace('{email}', 'ada@example.org')));
-    expect(await screen.findByText(DE.notifEmailAddressPending.replace('{email}', 'ada@example.org'))).toBeInTheDocument();
-    // Unconfirmed: the link can be sent again (Enter submits too).
-    await waitFor(() => expect(send).toBeEnabled());
-    await user.type(input, '{Enter}');
+    expect(await screen.findByText(DE.accountEmailPending.replace('{pending}', 'ada@example.org'))).toBeInTheDocument();
+    // The account address stays until the link is opened.
+    expect(screen.getByText('grace@example.org')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: DE.accountEmailChange }));
+    await user.type(screen.getByRole('textbox', { name: DE.emailAddress }), 'ada@example.org{Enter}');
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifVerificationTooSoon));
   });
 
-  it('a confirmed address needs no link until it is changed', async () => {
-    api.fetchNotificationPreferences.mockResolvedValue(prefs(true, true));
-    render(<NotificationPreferencesSection />);
-    expect(await screen.findByText(DE.notifEmailAddressConfirmed.replace('{email}', 'grace@example.org'))).toBeInTheDocument();
-    const send = screen.getByRole('button', { name: DE.notifEmailVerifySend });
-    expect(send).toBeDisabled();
-    const user = userEvent.setup();
-    const input = screen.getByRole('textbox', { name: DE.notifEmailAddressLabel });
-    await user.clear(input);
-    await user.type(input, 'grace@uni-giessen.de');
-    expect(send).toBeEnabled();
+  it('takes the confirmed address from the confirmation event', async () => {
+    api.fetchAccountEmail.mockResolvedValue({ userId: 'u1', available: true, email: 'grace@example.org', pending: 'ada@example.org', changeable: true });
+    render(<AccountEmailRow />);
+    await screen.findByText('grace@example.org');
+    act(() => {
+      window.dispatchEvent(new CustomEvent(ACCOUNT_EMAIL_CHANGED, { detail: { userId: 'u1', available: true, email: 'ada@example.org', changeable: true } }));
+    });
+    expect(await screen.findByText('ada@example.org')).toBeInTheDocument();
+    expect(screen.queryByText(DE.accountEmailPending.replace('{pending}', 'ada@example.org'))).toBeNull();
+  });
+
+  it('keeps a confirmation that lands while the first load is in flight', async () => {
+    let answer: (s: object) => void = () => {};
+    api.fetchAccountEmail.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    render(<AccountEmailRow />);
+    act(() => {
+      window.dispatchEvent(new CustomEvent(ACCOUNT_EMAIL_CHANGED, { detail: { userId: 'u1', available: true, email: 'ada@example.org', changeable: true } }));
+    });
+    await act(async () => answer({ userId: 'u1', available: true, email: 'grace@example.org', pending: 'ada@example.org', changeable: true }));
+    expect(await screen.findByText('ada@example.org')).toBeInTheDocument();
+    expect(screen.queryByText('grace@example.org')).toBeNull();
+  });
+
+  it('ignores a confirmation announced for another account', async () => {
+    api.fetchAccountEmail.mockResolvedValue({ userId: 'u1', available: true, email: 'grace@example.org', changeable: true });
+    render(<AccountEmailRow userId="u1" />);
+    await screen.findByText('grace@example.org');
+    act(() => {
+      window.dispatchEvent(new CustomEvent(ACCOUNT_EMAIL_CHANGED, { detail: { userId: 'u2', available: true, email: 'bob@example.org', changeable: true } }));
+    });
+    expect(screen.getByText('grace@example.org')).toBeInTheDocument();
+    expect(screen.queryByText('bob@example.org')).toBeNull();
+  });
+
+  it('is read-only for an LDAP or SSO account', async () => {
+    api.fetchAccountEmail.mockResolvedValue({ userId: 'u1', available: true, email: 'sso@uni.de', changeable: false });
+    render(<AccountEmailRow />);
+    expect(await screen.findByText(DE.accountEmailFromProvider)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: DE.accountEmailChange })).toBeNull();
   });
 });
