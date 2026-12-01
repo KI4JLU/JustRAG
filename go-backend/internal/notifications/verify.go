@@ -1,6 +1,7 @@
 package notifications
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -8,22 +9,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/mail"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/logctx"
 )
 
-// Double opt-in for notification e-mail. Mail goes to an address only after
-// its owner opened a confirmation link sent to it, so a mistyped address
-// never receives topic titles, file names or error details. The link points
-// at the web app (/notifications#verifyEmail=<token>); the app posts the
-// token back while the user is signed in, so a confirmation always belongs
-// to the account that asked for it.
+// Changing a local account's e-mail address. The account address is where
+// notification mail goes; a user changes it only through a confirmation link
+// sent to the new address, so a mistyped address never becomes the account's
+// and never receives topic titles, file names or error details. The link
+// points at the web app (/notifications?settings=profile#verifyEmail=<token>);
+// the app posts the token back while the user is signed in, so a
+// confirmation always belongs to the account that asked for it. Only local
+// accounts change their address here: LDAP and SSO accounts get theirs from
+// the login provider at every sign-in.
 
 // tokenBytes is the entropy of a confirmation token.
 const tokenBytes = 32
@@ -50,48 +54,85 @@ func parseEmail(s string) (string, bool) {
 	return s, true
 }
 
-// SendVerification handles POST /api/notifications/email-verification with
-// an optional body {"email": "…"}: it mails a confirmation link to that
-// address, which becomes the caller's notification address (unconfirmed
-// until the link is opened). Without a body it uses the current one (the
-// last address a link went to, else the account's). 400 email_invalid, 409
-// email_unavailable without SMTP or any address, 429 verification_too_soon
-// within a minute of the last mail (to any address).
-func (h *Handler) SendVerification(w http.ResponseWriter, r *http.Request) {
+type emailStateResponse struct {
+	// UserID: whose address this is, so a confirmation another tab announces
+	// updates only that account's open profile.
+	UserID string `json:"userId"`
+	// Available: the server can send mail (and so confirmation links).
+	Available bool `json:"available"`
+	// Email is the account's address ("" when it has none).
+	Email string `json:"email"`
+	// Pending is the address a confirmation link went to that is not
+	// confirmed yet and still valid; absent when there is none.
+	Pending string `json:"pending,omitempty"`
+	// Changeable: a local account, which changes its address here.
+	Changeable bool `json:"changeable"`
+}
+
+func (h *Handler) writeEmailState(w http.ResponseWriter, r *http.Request, userID string) {
+	ctx := r.Context()
+	st, err := h.store.EmailState(ctx, userID)
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
+	resp := emailStateResponse{UserID: userID, Available: h.email.available(), Email: st.Email, Changeable: st.Changeable}
+	if resp.Available {
+		resp.Pending = st.Pending
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, resp)
+}
+
+// GetEmail handles GET /api/user/email: the caller's address, a pending
+// change and whether they may change it.
+func (h *Handler) GetEmail(w http.ResponseWriter, r *http.Request) {
+	userID, ok := callerID(w, r)
+	if !ok {
+		return
+	}
+	h.writeEmailState(w, r, userID)
+}
+
+// RequestEmailChange handles POST /api/user/email with {"email": "…"}: it
+// mails a confirmation link to that address, which replaces the account's
+// once the link is opened. 400 email_invalid, 400 email_unchanged (the
+// current address), 403 email_not_changeable (an LDAP or SSO account), 409
+// email_unavailable without SMTP, 429 verification_too_soon within a minute
+// of the last link, 502 email_send_failed.
+func (h *Handler) RequestEmailChange(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	userID, ok := callerID(w, r)
 	if !ok {
 		return
 	}
 	if !h.email.available() {
-		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "email_unavailable", "notification e-mail is not configured")
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "email_unavailable", "e-mail is not configured")
 		return
 	}
 	var body struct {
-		Email *string `json:"email"`
+		Email string `json:"email"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&body); err != nil {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
-	var to string
-	if body.Email != nil {
-		addr, ok := parseEmail(*body.Email)
-		if !ok {
-			httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadRequest, "email_invalid", "not a valid e-mail address")
-			return
-		}
-		to = addr
-	} else {
-		st, err := h.store.EmailState(ctx, userID)
-		if err != nil {
-			httputil.WriteInternalErrorCtx(ctx, w, err)
-			return
-		}
-		to = st.Email
+	to, ok := parseEmail(body.Email)
+	if !ok {
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadRequest, "email_invalid", "not a valid e-mail address")
+		return
 	}
-	if to == "" {
-		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "email_unavailable", "no e-mail address given")
+	st, err := h.store.EmailState(ctx, userID)
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
+	if !st.Changeable {
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, "email_not_changeable",
+			"the address of this account comes from its login provider")
+		return
+	}
+	if strings.EqualFold(to, st.Email) {
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadRequest, "email_unchanged", "that is the current address")
 		return
 	}
 	raw := make([]byte, tokenBytes)
@@ -111,27 +152,37 @@ func (h *Handler) SendVerification(w http.ResponseWriter, r *http.Request) {
 	}
 	// In the fragment, not the query: a fragment never reaches the server or a
 	// proxy access log; the web app reads it and posts it back.
-	link := h.email.PublicURL + "/notifications#verifyEmail=" + url.QueryEscape(token)
-	subject := fmt.Sprintf("[%s] E-Mail-Adresse für Benachrichtigungen bestätigen", h.email.AppName)
+	link := h.email.PublicURL + "/notifications?settings=profile#verifyEmail=" + url.QueryEscape(token)
+	subject := fmt.Sprintf("[%s] Neue E-Mail-Adresse bestätigen", h.email.AppName)
 	var b strings.Builder
-	b.WriteString("Bitte bestätige, dass Benachrichtigungen von ")
+	b.WriteString("Bitte bestätige, dass dein Konto bei ")
 	b.WriteString(h.email.AppName)
-	b.WriteString(" an diese Adresse gesendet werden dürfen:\n\n")
+	b.WriteString(" diese E-Mail-Adresse verwenden soll:\n\n")
 	b.WriteString(link)
 	b.WriteString("\n\nDer Link ist 24 Stunden gültig. Öffne ihn im Browser, in dem du angemeldet bist.\n")
-	b.WriteString("Wenn du das nicht angefordert hast, ignoriere diese E-Mail; es werden dann keine Benachrichtigungen an diese Adresse gesendet.\n")
+	b.WriteString("Wenn du das nicht angefordert hast, ignoriere diese E-Mail; die Adresse deines Kontos bleibt dann unverändert.\n")
 	if err := h.email.Mailer.Send(ctx, to, subject, b.String()); err != nil {
 		logctx.From(ctx).Warn("notifications.verification_mail_failed", "error", err)
+		// No link reached the address: the profile must not say one did. On
+		// its own deadline: the request may be what was cancelled.
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		derr := h.store.DropVerification(dctx, userID, hashToken(token))
+		cancel()
+		if derr != nil {
+			logctx.From(ctx).Warn("notifications.verification_drop_failed", "error", derr)
+		}
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadGateway, "email_send_failed", "the confirmation e-mail could not be sent")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// ConfirmVerification handles POST /api/notifications/email-verification/confirm
-// with body {"token": "…"}. 200 with the preferences body on success; 400
-// verification_invalid for an unknown, used, replaced or expired token.
-func (h *Handler) ConfirmVerification(w http.ResponseWriter, r *http.Request) {
+// ConfirmEmailChange handles POST /api/user/email/confirm with body
+// {"token": "…"}: the address the link went to becomes the account's. 200
+// with the GET /api/user/email body; 400 verification_invalid for an
+// unknown, used, replaced or expired token (or an account that is no longer
+// local).
+func (h *Handler) ConfirmEmailChange(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	userID, ok := callerID(w, r)
 	if !ok {
@@ -149,7 +200,7 @@ func (h *Handler) ConfirmVerification(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadRequest, "verification_invalid", "the confirmation link is invalid or expired")
 		return
 	}
-	confirmed, err := h.store.ConfirmVerification(ctx, userID, hashToken(token))
+	confirmed, err := h.store.ConfirmEmailChange(ctx, userID, hashToken(token))
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
@@ -158,5 +209,5 @@ func (h *Handler) ConfirmVerification(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadRequest, "verification_invalid", "the confirmation link is invalid or expired")
 		return
 	}
-	h.writePreferences(w, r, userID)
+	h.writeEmailState(w, r, userID)
 }

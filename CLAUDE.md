@@ -11,7 +11,7 @@ one before changing a feature**:
 | `docs/kb-access.md` | KB roles + resolution ladder, per-KB source capabilities, visibility/publish/subscriptions, invite links, per-user topic filters, overview UI |
 | `docs/ui-views.md` | Every view of the web app: URL, component, shell, URL dialogs and their sections, gates |
 | `docs/eval-cli.md` | Every `cmd/eval` / `cmd/eval-gen` flag and mode (judge, pairwise, production-context overlays, trajectory, multi-turn, policy) |
-| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0113**) |
+| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0116**) |
 | `docs/feature-recipes.md` | Enablement toggle blocks per gated feature (flag order, SQL grants, ops sequences) |
 | `docs/retrieval.md` / `docs/agent-orchestration.md` | Mechanism + rationale for the retrieval pipeline / orchestrators and chat features |
 | `docs/api-contracts/` | Frontend contracts (agent chat, SSE early open, user file library, owui compat, …) |
@@ -49,7 +49,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `owui_compat_enabled` (global-only, off) — Open WebUI surface `/owui` for the ILIAS plugin. Mig 0088. Contract `docs/api-contracts/owui-compat.md`.
 - `mcp_server_enabled` (off) — KB as MCP server (`ask_kb`). `internal/mcpserver`.
 - `policy_acceptance_version` (global-only, empty = off) — usage-policy / AI-use notice the web app shows until the user accepted this version; bumping it asks everyone again. Stored per user and version (`user_policy_acceptances`), `GET`/`POST /api/user/policy-acceptance`. Only the web app gates on it — API keys, `/owui`, MCP are not gated. Mig 0099. `internal/policyaccept`.
-- Notifications (no gate) — bell, popover and `/notifications` page over `/api/notifications/*`: per-recipient rows with server-side read state, coalescing per topic, SSE stream `GET /api/notifications/stream` (one Redis channel `notifications`, one `Hub` per server process), per-type delivery `in_app`/`email`/`off`, e-mail via the `notification-email` job when `SMTP_*` is set, 90-day retention in the worker's maintenance loop. Announcements and release entries only show the dot. Mig 0113. Contract `docs/api-contracts/notifications.md`. `internal/notifications`.
+- Notifications (no gate) — bell, popover and `/notifications` page over `/api/notifications/*`: per-recipient rows with server-side read state, coalescing per topic, SSE stream `GET /api/notifications/stream` (one Redis channel `notifications`, one `Hub` per server process), per-type delivery `in_app`/`email`/`off`, e-mail via the `notification-email` job when `SMTP_*` is set, 90-day retention in the worker's maintenance loop. Announcements and release entries only show the dot; admins list past ones (`GET /api/admin/announcements`, Systemmeldung tab). Mig 0113, 0116. Contract `docs/api-contracts/notifications.md`. `internal/notifications`.
 
 **Retrieval**
 - `crag_*`, `adaptive_routing_*`, `query_decompose_*`, `step_back_*`, `mmr_*`, `rerank_blend_alpha*`, `top_n_*`, `rerank_candidate_depth*`, `query_cache_*`, `hybrid_dynamic_alpha_*`, `recency_*`.

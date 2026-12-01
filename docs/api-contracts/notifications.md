@@ -144,17 +144,14 @@ only record.
 {
   emailAvailable: boolean,    // false when the server has no SMTP configured; the client then hides
                               // the "E-Mail" option and shows a stored "email" as "in_app"
-  email?: string,             // the notification address (only when emailAvailable; absent while
-                              // the user has none): the address the last confirmation link went
-                              // to, else the account's address
-  emailVerified: boolean,     // that address was confirmed (double opt-in); mail goes out only then
+  email?: string,             // the account's address, where mail goes (only when emailAvailable;
+                              // absent when the account has none). Changed in the profile.
   preferences: { type: NotificationType, delivery: Delivery }[]   // every type, defaults filled in
 }
 ```
-Default delivery is `email` for `release` and `in_app` for every other type (mail still goes out
-only to a confirmed address). When e-mail is available the settings show the
-notification address as an input with a "Bestätigungslink senden" action and its state
-(bestätigt / nicht bestätigt).
+Default delivery is `email` for `release` and `in_app` for every other type (mail goes out only
+when the account has an address). The settings show where mail goes and point to the profile to
+change it; they have no address input.
 
 ### PUT /api/notifications/preferences
 
@@ -163,25 +160,70 @@ value. 200: the same body as GET. 400 on an unknown type or delivery.
 
 `off` stops new entries of that type for the user (in-app and e-mail). Existing entries stay.
 
-### POST /api/notifications/email-verification
+### The account address: GET / POST /api/user/email, POST /api/user/email/confirm
 
-Body (optional): `{ email: string }`. Mails a confirmation link to that address, which becomes the
-caller's notification address (unconfirmed until the link is opened); without a body, to the
-current notification address. Link: `<app>/notifications#verifyEmail=<token>`, valid 24 hours.
-204. `400 email_invalid` (not one bare address), `409 email_unavailable` (no SMTP, or no
-address at all), `429 verification_too_soon` (within a minute of the last link, to any address),
-`502 email_send_failed`. A new link replaces the previous one, its address and its confirmation.
+Notification mail goes to the account's address (`users.email`). One set by the login provider
+(LDAP, SSO; synced at every sign-in) or by an admin is trusted as it is. A local account changes
+its own address in the profile, and the change takes effect only through a confirmation link sent
+to the new address, so a mistyped address never becomes the account's.
 
-### POST /api/notifications/email-verification/confirm
+- `GET /api/user/email` → `{ userId, available, email, pending?, changeable }`: `userId` = whose address; `available` = the server
+  can send mail; `email` = the account's address (`""` when none); `pending` = the address of an
+  unused link younger than 24 hours; `changeable` = a local account.
+- `POST /api/user/email` with `{ email }` mails the link `<app>/notifications?settings=profile#verifyEmail=<token>`
+  (valid 24 hours). 204. `400 email_invalid` (not one bare address), `400 email_unchanged`,
+  `403 email_not_changeable` (LDAP/SSO), `409 email_unavailable` (no SMTP),
+  `429 verification_too_soon` (within a minute of the last link), `502 email_send_failed`.
+  A new link replaces the previous one.
+- `POST /api/user/email/confirm` with `{ token }`: the web app calls it when a page opens with
+  `#verifyEmail=`, then removes the parameter from the URL. 200: the GET body.
+  `400 verification_invalid` for an unknown, used, replaced or expired token.
+- `PATCH /api/users/{id}` no longer lets a non-admin change their own `email`
+  (`403 email_change_needs_confirmation`); an admin's change is trusted.
 
-Body `{ token }`. The web app calls it when `/notifications` opens with `#verifyEmail=`, then
-removes the parameter from the URL. 200: the preferences body. `400 verification_invalid` for an
-unknown, used, replaced or expired token. Once a link went out, the notification address no
-longer follows the account's address.
+The links live in `notification_email_verifications` (migration 0113): `email` is the pending
+address, `token_hash` the SHA-256 of the token, cleared once the link is used (or its mail could
+not be sent); `sent_at` keeps the one-minute resend cooldown, also after a confirmation;
+`verified_at` records the confirmation.
+
+### GET /api/admin/announcements (admin)
+
+The admin's history of what went to everyone: mirrored system notices (`announcement`) and release
+entries (`release`), newest first. 200:
+```
+{
+  items: {
+    id: string, type: "announcement" | "release", createdAt: string,
+    data: object,              // as in the feed: announcement {title?, text, tone, linkUrl?, linkLabel?},
+                               // release {version}; {} for an old broadcast whose rows were all pruned
+    recipients: number | null, // users the fan-out reached (delivery "off" gets no entry);
+                               // null for a broadcast from before migration 0116 (not known)
+    read: number,              // of those entries, how many are read — only entries younger than 90 days count
+    current: boolean,          // some entries still exist (false once retention removed them all)
+    withdrawn: boolean         // the admin took it out of the feeds
+  }[],
+  nextCursor?: string
+}
+```
+`?limit=` (default 20; clamped to 1–100), `?before=<nextCursor>`. 400 on a non-numeric limit or a
+malformed cursor. Deleted broadcasts are not listed.
+
+Admin actions on one item (all `204`, `404` for an unknown or deleted id; every open stream then
+gets an `unread` event and the clients refetch their lists):
+- `PATCH /api/admin/announcements/{id}` with `{ title?, text, tone, linkUrl?, linkLabel? }` — corrects
+  an announcement in place in every entry (and in the history): no new notification, no e-mail, read
+  state kept. Validated like the system notice (`400 announcement_invalid`); a release entry has no
+  text of its own (`409 announcement_not_editable`).
+- `POST …/{id}/withdraw` — its entries leave every feed; they are kept as they are
+  (`notifications_withdrawn`, same 90-day retention).
+- `POST …/{id}/publish` — a withdrawn one's entries return unchanged (same ids, read state).
+- `DELETE …/{id}` — its entries are deleted everywhere and the history hides it. The record stays
+  (`deleted_at`), so the same key — a release's version — is not broadcast again. The content is kept on the
+broadcast record (migration 0116), which retention never deletes.
 
 ## E-mail
 
-With `delivery = "email"`, SMTP configured and a confirmed address, a new (not coalesced) entry
+With `delivery = "email"`, SMTP configured and an account address, a new (not coalesced) entry
 also sends one plain text (German) e-mail with a link to `/notifications`. Coalesced updates send
 no further mail, and an entry already read in the app before the mail job runs sends none. Mail is
 best effort (sent after the entry is stored; a crash in between loses the mail, not the entry).

@@ -26,6 +26,10 @@ type message struct {
 	All         bool   `json:"all,omitempty"`
 	ID          string `json:"n,omitempty"`
 	BroadcastID string `json:"b,omitempty"`
+	// Refresh: an admin changed entries everyone has (an announcement was
+	// withdrawn, published again, edited or deleted); the stream tells the
+	// client to refetch its list, not only the badge.
+	Refresh bool `json:"r,omitempty"`
 }
 
 // Publisher publishes changes. A nil Publisher, or one with a nil client, is
@@ -61,6 +65,14 @@ func (p *Publisher) Changed(ctx context.Context, userID string) {
 // Created tells userID's streams about a new or updated entry.
 func (p *Publisher) Created(ctx context.Context, userID, notificationID string) {
 	p.publish(ctx, message{UserID: userID, ID: notificationID})
+}
+
+// AllChanged tells every stream that its state changed (an announcement was
+// withdrawn, published again, edited or deleted): each sends a `refresh`
+// event — its own event, so a client cannot take it for the echo of one of
+// its own actions — and its unread state.
+func (p *Publisher) AllChanged(ctx context.Context) {
+	p.publish(ctx, message{All: true, Refresh: true})
 }
 
 // BroadcastCreated tells every stream about a broadcast.

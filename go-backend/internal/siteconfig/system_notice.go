@@ -57,6 +57,38 @@ var systemNoticePlacements = map[string]bool{
 // validateBool, validateSystemNoticeTone and validateSystemNoticePlacement
 // want the exact stored form: the readers (here and in the web app) compare
 // the raw value, so " true " would be accepted and then read as false.
+// ValidateNoticeContent checks a notice's content against the limits the
+// system notice keys have: text required, title and link label at most 80
+// characters, text at most 1000, a known tone, a safe link (see
+// validateSystemNoticeURL). The notification history uses it when an admin
+// edits an announcement mirrored from a notice. The error names the field.
+func ValidateNoticeContent(title, text, tone, linkURL, linkLabel string) error {
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("text: must not be empty")
+	}
+	checks := []struct {
+		field string
+		err   error
+	}{
+		{"title", validateMaxRunes(systemNoticeTitleMaxRunes)(title)},
+		{"text", validateMaxRunes(systemNoticeTextMaxRunes)(text)},
+		{"tone", validateSystemNoticeTone(tone)},
+		{"linkLabel", validateMaxRunes(systemNoticeLabelMaxRunes)(linkLabel)},
+	}
+	if linkURL != "" {
+		checks = append(checks, struct {
+			field string
+			err   error
+		}{"linkUrl", validateSystemNoticeURL(linkURL)})
+	}
+	for _, c := range checks {
+		if c.err != nil {
+			return fmt.Errorf("%s: %w", c.field, c.err)
+		}
+	}
+	return nil
+}
+
 func validateBool(v string) error {
 	switch v {
 	case "true", "false":
