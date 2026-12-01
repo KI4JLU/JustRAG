@@ -162,6 +162,23 @@ describe('NotificationBell', () => {
     expect(api.markNotificationRead).toHaveBeenCalledWith('a');
   });
 
+  it('an announcement with a link opens the page, not the link, and marks it read', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    api.fetchNotifications.mockResolvedValue(page([item('m', {
+      type: 'announcement', category: 'announcements', kbId: undefined,
+      data: { title: 'Wartung', text: 'Freitag', tone: 'warning', linkUrl: 'mailto:ki@uni-giessen.de', linkLabel: 'schreibe dem KI-Team' },
+    })]));
+    api.markNotificationRead.mockResolvedValue({ count: 0, announcements: 0 });
+    setup({ count: 0, announcements: 1 }, <NotificationBell onPage={false} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /^Benachrichtigungen/ }));
+    await user.click(await screen.findByRole('button', { name: /Wartung/ }));
+    expect(nav.onViewNotifications).toHaveBeenCalled();
+    expect(api.markNotificationRead).toHaveBeenCalledWith('m');
+    expect(open).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
   it('the settings shortcut opens the notifications tab of the user settings', async () => {
     setup({ count: 0, announcements: 0 }, <NotificationBell onPage={false} />);
     const user = userEvent.setup();

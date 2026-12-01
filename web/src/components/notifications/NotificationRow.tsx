@@ -91,8 +91,9 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
 
 /**
  * One row of the bell's popover: a single button (icon tile,
- * title, time, unread dot) that runs the entry's action — or, without one, opens
- * the page — and marks it read.
+ * title, time, unread dot) that runs the entry's action — open the topic or
+ * the chat — or, without one or when it is a link, opens the page; and marks
+ * it read.
  */
 export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: {
   notification: AppNotification;
@@ -115,7 +116,10 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
         <button
           type="button"
           onClick={() => {
-            if (copy.action) run(n, copy.action.target);
+            // A link (an announcement's „schreibe dem KI-Team“, a mailto: or an
+            // outside page) is not where a click in the bell should lead: the
+            // row opens the page, where the link waits in the entry's menu.
+            if (copy.action && copy.action.target.kind !== 'link') run(n, copy.action.target);
             else { read(n); onOpenPage(); }
             onDone();
           }}
