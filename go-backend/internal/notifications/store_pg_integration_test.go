@@ -238,8 +238,12 @@ func TestBroadcastOncePerKey(t *testing.T) {
 	ctx := context.Background()
 	s := notifications.NewStore(pool)
 	a := makeUser(t, pool, "a@example.org")
+	def := makeUser(t, pool, "def@example.org")
 	off := makeUser(t, pool, "")
-	// a never set the type: a new version defaults to e-mail.
+	// a chose e-mail; def never set the type, so it defaults to in-app.
+	if err := s.SetPreferences(ctx, a, []notifications.Preference{{Type: notifications.TypeRelease, Delivery: notifications.DeliveryEmail}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.SetPreferences(ctx, off, []notifications.Preference{{Type: notifications.TypeRelease, Delivery: notifications.DeliveryOff}}); err != nil {
 		t.Fatal(err)
 	}
@@ -268,6 +272,19 @@ func TestBroadcastOncePerKey(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("e-mail recipient not reported")
+	}
+	// A user who never chose e-mail gets the entry but no mail.
+	if rowCount(t, pool, def) != 1 {
+		t.Fatal("broadcast row missing for the user on the default delivery")
+	}
+	nd, err := s.GetByBroadcast(ctx, def, res.BroadcastID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range res.EmailNotificationIDs {
+		if id == nd.ID {
+			t.Fatal("e-mail queued for a user who never chose e-mail")
+		}
 	}
 	// The job carries the account address as it is.
 	var want string

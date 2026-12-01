@@ -86,14 +86,11 @@ func TestUniqueIDs(t *testing.T) {
 	}
 }
 
-// Oracle: the contract — a new version defaults to e-mail, every other
-// type to in-app.
+// Oracle: the contract — every type defaults to in-app; no mail goes out
+// unless the user chose it.
 func TestDefaultDelivery(t *testing.T) {
 	for _, typ := range AllTypes {
 		want := DeliveryInApp
-		if typ == TypeRelease {
-			want = DeliveryEmail
-		}
 		if got := typ.DefaultDelivery(); got != want {
 			t.Errorf("%s: default %s, want %s", typ, got, want)
 		}

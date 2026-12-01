@@ -149,8 +149,9 @@ only record.
   preferences: { type: NotificationType, delivery: Delivery }[]   // every type, defaults filled in
 }
 ```
-Default delivery is `email` for `release` and `in_app` for every other type (mail goes out only
-when the account has an address). The settings show where mail goes and point to the profile to
+Default delivery is `in_app` for every type: mail goes to the account address without a
+confirmation, so it goes out only for a type the user switched to `email` (and only when the
+account has an address). The settings show where mail goes and point to the profile to
 change it; they have no address input.
 
 ### PUT /api/notifications/preferences
