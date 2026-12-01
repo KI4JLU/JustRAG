@@ -136,6 +136,22 @@ describe('useChat.handleRegenerate', () => {
     expect(result.current.activeChatId).toBe(ORIGINAL_CHAT);
   });
 
+  it('sendet nichts, wenn der Zweig nicht geladen werden kann', async () => {
+    const { result } = renderUseChat();
+    withAnsweredTurn(result);
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { id: BRANCH_CHAT, kbId: 'kb1', userId: 'u1', title: 'Chat', type: 'chat', createdAt: '2026-01-01', updatedAt: '2026-01-01', copiedMessageId: 'copy' },
+    });
+    mockedAxios.get.mockRejectedValueOnce(new Error('offline'));
+
+    await act(async () => {
+      await result.current.handleRegenerate(A1);
+    });
+
+    expect(streamSend).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith('chatLoadError');
+  });
+
   // The old implementation typed the question into the composer and let the
   // send effect pick it up. When the send was refused — here: no file
   // selected — the question stayed behind in the input box as if the user had
@@ -472,5 +488,190 @@ describe('useChat — focus on the prompt field', () => {
     const field = mountField(result);
     act(() => result.current.handleNewChat());
     expect(document.activeElement).not.toBe(field);
+  });
+});
+
+// Fast switching (Alt+↓ twice, two quick clicks): the first chat's messages
+// arriving last must not land under the second chat's id.
+describe('useChat.handleSelectChat — a late response of an earlier selection', () => {
+  const entry = (id: string): ChatEntry => ({
+    id, kbId: 'kb1', userId: 'u1', title: id, type: 'chat',
+    createdAt: '2026-01-01', updatedAt: '2026-01-01',
+  });
+
+  it('keeps the newer chat and reports the older load as overtaken', async () => {
+    let releaseFirst!: (v: unknown) => void;
+    mockedAxios.get
+      .mockReturnValueOnce(new Promise(resolve => { releaseFirst = resolve; }) as never)
+      .mockResolvedValueOnce({ data: [{ id: 'm2', role: 'user', content: 'zwei' }] });
+    const { result } = renderUseChat();
+
+    let first!: Promise<boolean>;
+    let second!: boolean;
+    await act(async () => {
+      first = result.current.handleSelectChat(entry('c1'));
+      second = await result.current.handleSelectChat(entry('c2'));
+    });
+    await act(async () => {
+      releaseFirst({ data: [{ id: 'm1', role: 'user', content: 'eins' }] });
+      expect(await first).toBe(false);
+    });
+
+    expect(second).toBe(true);
+    expect(result.current.activeChatId).toBe('c2');
+    expect(result.current.messageTree.has('m2')).toBe(true);
+    expect(result.current.messageTree.has('m1')).toBe(false);
+  });
+
+  it('drops a load that a new chat overtook, and does not keep the send locked', async () => {
+    let release!: (v: unknown) => void;
+    mockedAxios.get.mockReturnValueOnce(new Promise(resolve => { release = resolve; }) as never);
+    const { result } = renderUseChat();
+
+    let load!: Promise<boolean>;
+    act(() => { load = result.current.handleSelectChat(entry('c1')); });
+    act(() => { result.current.handleNewChat(); });
+    act(() => { result.current.setUserMessageInput('neu'); });
+    await act(async () => {
+      await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
+    });
+    expect(streamSend).toHaveBeenCalled();
+
+    await act(async () => {
+      release({ data: [{ id: 'm1', role: 'user', content: 'eins' }] });
+      expect(await load).toBe(false);
+    });
+    expect(result.current.activeChatId).toBeNull();
+    expect(result.current.messageTree.has('m1')).toBe(false);
+  });
+
+  it('keeps a failed chat empty and locked, even after an overtaken load', async () => {
+    // A on screen; B requested, then C before B arrives; C fails.
+    let releaseB!: (v: unknown) => void;
+    mockedAxios.get
+      .mockResolvedValueOnce({ data: [{ id: 'm1', role: 'user', content: 'eins' }] })
+      .mockReturnValueOnce(new Promise(resolve => { releaseB = resolve; }) as never)
+      .mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderUseChat();
+
+    await act(async () => { await result.current.handleSelectChat(entry('c1')); });
+    let b!: Promise<boolean>;
+    let c!: boolean;
+    await act(async () => {
+      b = result.current.handleSelectChat(entry('c2'));
+      c = await result.current.handleSelectChat(entry('c3'));
+    });
+    await act(async () => {
+      releaseB({ data: [{ id: 'm2', role: 'user', content: 'zwei' }] });
+      expect(await b).toBe(false);
+    });
+
+    expect(c).toBe(false);
+    // The URL's chat stays (no history entry is written), with nothing of A's under it.
+    expect(result.current.activeChatId).toBe('c3');
+    expect(result.current.messageTree.size).toBe(0);
+    act(() => { result.current.setUserMessageInput('Folgefrage'); });
+    // The failed load toasted already: only a toast from the send itself counts.
+    toastError.mockClear();
+    await act(async () => {
+      await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
+    });
+    expect(streamSend).not.toHaveBeenCalled();
+    expect(result.current.chatLoadFailed).toBe(true);
+    expect(toastError).toHaveBeenCalledWith('chatLoadError');
+
+    // A new chat lifts the lock.
+    act(() => { result.current.handleNewChat(); });
+    act(() => { result.current.setUserMessageInput('Neu'); });
+    await act(async () => {
+      await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
+    });
+    expect(streamSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets an earlier failure as soon as the next load starts', async () => {
+    let release!: (v: unknown) => void;
+    mockedAxios.get
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(new Promise(resolve => { release = resolve; }) as never)
+      .mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderUseChat();
+
+    await act(async () => { await result.current.handleSelectChat(entry('c1')); });
+    // Double click on B: the first request is overtaken by the second.
+    let first!: Promise<boolean>;
+    act(() => { first = result.current.handleSelectChat(entry('c2')); });
+    expect(result.current.chatLoadFailed).toBe(false);
+    let second!: boolean;
+    await act(async () => { second = await result.current.handleSelectChat(entry('c2')); });
+    await act(async () => {
+      release({ data: [{ id: 'm2', role: 'user', content: 'zwei' }] });
+      expect(await first).toBe(false);
+    });
+    expect(second).toBe(false);
+    expect(result.current.chatLoadFailed).toBe(true);
+  });
+
+  it('retries the same chat when it is selected again', async () => {
+    mockedAxios.get
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ data: [{ id: 'm1', role: 'user', content: 'eins' }] });
+    const { result } = renderUseChat();
+
+    await act(async () => { await result.current.handleSelectChat(entry('c1')); });
+    expect(result.current.chatLoadFailed).toBe(true);
+    let opened!: boolean;
+    await act(async () => { opened = await result.current.handleSelectChat(entry('c1')); });
+
+    expect(opened).toBe(true);
+    expect(result.current.chatLoadFailed).toBe(false);
+    expect(result.current.messageTree.has('m1')).toBe(true);
+    act(() => { result.current.setUserMessageInput('Folgefrage'); });
+    await act(async () => {
+      await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
+    });
+    expect(streamSend).toHaveBeenCalledTimes(1);
+  });
+  const U1 = '11111111-1111-4111-8111-111111111111';
+  const A1 = '22222222-2222-4222-8222-222222222222';
+  function withAnsweredTurn(result: { current: ReturnType<typeof useChat> }) {
+    act(() => {
+      result.current.setActiveChatId('chat-original');
+      result.current.setMessageTree(new Map([
+        [U1, { id: U1, role: 'user', content: 'Frage', childIds: [A1] }],
+        [A1, { id: A1, role: 'ai', content: 'Antwort', parentMessageId: U1, childIds: [] }],
+      ]));
+      result.current.setActiveLeafId(A1);
+    });
+  }
+
+  it('does not pull the user back into a branch made while they moved on', async () => {
+    const { result } = renderUseChat();
+    withAnsweredTurn(result);
+    let releasePost!: (v: unknown) => void;
+    mockedAxios.post.mockReturnValueOnce(new Promise(resolve => { releasePost = resolve; }) as never);
+    mockedAxios.get.mockResolvedValueOnce({ data: [{ id: 'm9', role: 'user', content: 'neun' }] });
+
+    let regenerating!: Promise<void>;
+    act(() => { regenerating = result.current.handleRegenerate(A1); });
+    await act(async () => { await result.current.handleSelectChat(entry('chat-other')); });
+    await act(async () => {
+      releasePost({ data: { ...entry('chat-branch'), copiedMessageId: 'copy' } });
+      await regenerating;
+    });
+
+    expect(result.current.activeChatId).toBe('chat-other');
+    expect(streamSend).not.toHaveBeenCalled();
+  });
+
+  it('branches nothing while a chat is still loading', async () => {
+    const { result } = renderUseChat();
+    withAnsweredTurn(result);
+    mockedAxios.get.mockReturnValueOnce(new Promise(() => {}) as never);
+
+    act(() => { void result.current.handleSelectChat(entry('chat-other')); });
+    await act(async () => { await result.current.handleForkFromMessage(A1); });
+
+    expect(mockedAxios.post).not.toHaveBeenCalled();
   });
 });

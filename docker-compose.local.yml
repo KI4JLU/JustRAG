@@ -67,7 +67,6 @@ services:
       # Each service gets its own Chromium profile to avoid corruption
       # from concurrent rod access (two processes sharing one profile
       # directory causes lock contention and data races).
-      - rag-justfind-profile-server:/app/data/justfind-profile
 
   go-worker:
     image: justrag:local
@@ -98,11 +97,10 @@ services:
     volumes:
       - rag-app-data:/app/data
       - rag-uploads:/app/uploads
-      - rag-justfind-profile-worker:/app/data/justfind-profile
 
   nginx:
     # Stable branch — see the CVE note in docker-compose.yml.
-    image: nginx:1.30.4-alpine
+    image: nginx:1.30.8-alpine
     restart: unless-stopped
     ports:
       - "3001:80"
@@ -113,7 +111,7 @@ services:
         condition: service_healthy
 
   db:
-    image: pgvector/pgvector:0.8.6-pg18
+    image: pgvector/pgvector:0.8.7-pg18
     restart: unless-stopped
     ports:
       - "${WORKER_BIND_IP:-127.0.0.1}:5432:5432"
@@ -142,7 +140,7 @@ services:
       - rag-db-data-v18:/var/lib/postgresql
 
   vectordb:
-    image: pgvector/pgvector:0.8.6-pg18
+    image: pgvector/pgvector:0.8.7-pg18
     restart: unless-stopped
     shm_size: 2g
     ports:
@@ -176,7 +174,7 @@ services:
       - rag-vector-data:/var/lib/postgresql
 
   redis:
-    image: redis:8-alpine
+    image: redis:8.12-alpine
     restart: unless-stopped
     ports:
       - "${WORKER_BIND_IP:-127.0.0.1}:6379:6379"
@@ -268,6 +266,4 @@ volumes:
   rag-minio-data:
   rag-app-data:
   rag-uploads:
-  rag-justfind-profile-server:
-  rag-justfind-profile-worker:
   docling-cache:
