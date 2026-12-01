@@ -24,6 +24,7 @@ export const translatorTranslations = {
     translatorMode: { de: 'Modus', en: 'Mode' },
     translatorModeTranslate: { de: 'Text übersetzen', en: 'Translate text' },
     translatorModeRephrase: { de: 'Text überarbeiten', en: 'Rephrase text' },
+    translatorSettingsOpen: { de: 'Einstellungen', en: 'Settings' },
     translatorSettings: { de: 'Einstellungen der Übersetzung', en: 'Translation settings' },
     translatorBack: { de: 'Zurück', en: 'Back' },
 
@@ -85,6 +86,9 @@ export const translatorTranslations = {
     translatorLive: { de: 'Live-Übersetzung', en: 'Live translation' },
     translatorLiveRephrase: { de: 'Live-Überarbeitung', en: 'Live rephrasing' },
     translatorShowChanges: { de: 'Änderungen anzeigen', en: 'Show changes' },
+    translatorFormatted: { de: 'Formatierung', en: 'Formatting' },
+    translatorTaskDone: { de: 'Erledigt', en: 'Done' },
+    translatorTaskOpen: { de: 'Offen', en: 'Open' },
     translatorOptions: { de: 'Anpassungen', en: 'Adjustments' },
     translatorStyleTitle: { de: 'Stil', en: 'Style' },
     translatorStyleDefault: { de: 'Standard', en: 'Default' },

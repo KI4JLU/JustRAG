@@ -125,7 +125,8 @@ const meta = {
   // The config is read once per session and the text kept in the tab's session: both start empty.
   beforeEach: async () => {
     resetTranslatorConfig();
-    sessionStorage.removeItem(SESSION_KEY);
+    // Live editing and formatting start on; these stories are about the manual, plain flow (`Default` starts afresh).
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, userId: USER.id, live: false, formatted: false }));
     localStorage.setItem('language', 'de');
     return () => {
       resetTranslatorConfig();
@@ -140,13 +141,19 @@ type Story = StoryObj<typeof meta>;
 
 /** The page at rest: the two modes by their names, the text board and the settings. */
 export const Default: Story = {
+  beforeEach: () => {
+    sessionStorage.removeItem(SESSION_KEY);
+  },
   play: async ({ canvas }) => {
     await expect(await canvas.findByRole('heading', { level: 1, name: 'Übersetzung' })).toBeInTheDocument();
     await expect(canvas.getByRole('button', { name: 'Text übersetzen' })).toHaveAttribute('aria-pressed', 'true');
     await expect(canvas.getByRole('button', { name: 'Text überarbeiten' })).toHaveAttribute('aria-pressed', 'false');
     // The target language is the admin's default.
     await expect(canvas.getByRole('button', { name: /^Zielsprache: Englisch \(UK\)/ })).toBeInTheDocument();
-    await expect(canvas.getByRole('button', { name: 'Übersetzen' })).toBeDisabled();
+    // Live editing and formatting are on: the text is written formatted and goes out as it is typed.
+    await expect(canvas.getByRole('switch', { name: 'Live-Übersetzung' })).toBeChecked();
+    await expect(canvas.getByRole('switch', { name: 'Formatierung' })).toBeChecked();
+    await expect(canvas.getByRole('textbox', { name: 'Text zum Übersetzen' }).tagName).not.toBe('TEXTAREA');
   },
 };
 
@@ -206,7 +213,7 @@ export const IgnoresAnotherUsersSession: Story = {
   beforeEach: () => {
     sessionStorage.setItem(
       SESSION_KEY,
-      JSON.stringify({ version: 2, userId: 'someone-else', mode: 'translate', translate: { source: 'Vertraulicher Text' } }),
+      JSON.stringify({ version: 2, userId: 'someone-else', live: false, formatted: false, mode: 'translate', translate: { source: 'Vertraulicher Text' } }),
     );
   },
   play: async ({ canvas }) => {
@@ -221,7 +228,7 @@ export const RestoresOwnSession: Story = {
   beforeEach: () => {
     sessionStorage.setItem(
       SESSION_KEY,
-      JSON.stringify({ version: 2, userId: USER.id, mode: 'translate', translate: { source: 'Guten Morgen.' } }),
+      JSON.stringify({ version: 2, userId: USER.id, live: false, formatted: false, mode: 'translate', translate: { source: 'Guten Morgen.' } }),
     );
   },
   play: async ({ canvas }) => {

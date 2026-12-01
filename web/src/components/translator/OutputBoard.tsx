@@ -14,6 +14,8 @@ import {
   TooltipTrigger,
   type FloatingToolbarAnchor,
 } from '@ki4jlu/design-system';
+import { changePieces, diffWords } from './diff';
+import { FormattedText } from './FormattedText';
 import { boardHtml, boardTextSize, caretOffset, changesHtml, restoreCaret } from './boardHtml';
 import { SentenceMenu, type MenuAnchor } from './SentenceMenu';
 import { SKELETON_EM_PER_LETTER, skeletonWords } from './skeleton';
@@ -38,6 +40,9 @@ interface OutputBoardProps {
  * The result: an editable board of sentences. A click on a sentence opens its menu (undo,
  * other wordings, other words, into the source); typing edits the result, which is laid out
  * again once typing pauses. Rewriting with "show changes" shows the changes instead, locked.
+ * With formatting on, the result is shown as formatted markdown instead, read-only, with the
+ * changes marked in it when they are shown: the editable board stays mounted behind it, so
+ * switching back keeps the text, the menu and the caret's place.
  */
 export function OutputBoard({ id, store, label, language, small, onSourceHover, onSourceActive }: OutputBoardProps) {
   const { t } = useTheme();
@@ -53,7 +58,15 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
   const anchor = menu?.anchor ?? null;
 
   const target = buffer.targetSentences.join('');
-  const locked = mode === 'rephrase' && state.showChanges && !!buffer.lastSourceText && !!target.trim();
+  const showChanges = mode === 'rephrase' && state.showChanges && !!buffer.lastSourceText && !!target.trim();
+  // The plain board shows the changes locked; formatted, the formatted result shows them itself.
+  const locked = showChanges && !state.formatted;
+  // The surface follows the switch, also while the result is empty: the result is read-only when formatted.
+  const formatted = state.formatted;
+  const changes = useMemo(
+    () => (showChanges && state.formatted ? changePieces(diffWords(buffer.lastSourceText, target)) : undefined),
+    [showChanges, state.formatted, buffer.lastSourceText, target],
+  );
   const deletedLabel = t('translatorDiffDeleted');
   const insertedLabel = t('translatorDiffInserted');
   const pending = state.pendingSentences;
@@ -116,6 +129,17 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
     onSourceActive(null);
   };
 
+  // The sentence menu belongs to the editable board: formatting closes it, and it does not come
+  // back when formatting goes off again.
+  const [wasFormatted, setWasFormatted] = useState(formatted);
+  if (wasFormatted !== formatted) {
+    setWasFormatted(formatted);
+    if (formatted) setMenu(null);
+  }
+  useEffect(() => {
+    if (formatted) onSourceActive(null);
+  }, [formatted, onSourceActive]);
+
   const open = (event: React.MouseEvent<HTMLDivElement>): void => {
     if (locked || state.loading) return;
     const targetElement = event.target as HTMLElement;
@@ -147,6 +171,7 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
   };
 
   const fullSkeleton = state.loading && state.pendingSentences === null;
+  const showFormatted = formatted && !fullSkeleton;
 
   return (
     <SplitBoardBody>
@@ -168,6 +193,12 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
           small={small}
           label={t(mode === 'rephrase' ? 'translatorRephrasing' : 'translatorTranslating')}
         />
+      ) : null}
+      {showFormatted ? (
+        <FormattedText
+          text={target}
+          changes={changes}
+          small={small} language={language} aria-label={label} aria-busy={state.loading} />
       ) : null}
       <div
         ref={ref}
@@ -216,11 +247,11 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
           'min-h-72 flex-1 overflow-y-auto whitespace-pre-wrap break-words',
           splitBoardInsetClassName,
           boardTextSize(small),
-          fullSkeleton && 'hidden',
+          (fullSkeleton || showFormatted) && 'hidden',
           state.pendingSentences && 'opacity-60',
         )}
       />
-      {menu ? (
+      {menu && !showFormatted ? (
         <SentenceMenu
           // A click on another sentence or word opens its menu afresh, suggestions closed.
           key={`${menu.anchor.index}-${menu.anchor.tokenIndex}`}

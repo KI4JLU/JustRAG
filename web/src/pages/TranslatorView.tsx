@@ -1,9 +1,19 @@
 import { useEffect, useId, useState, useSyncExternalStore } from 'react';
-import { Alert, AlertDescription, Container, Grid, PageHeader, SegmentedControl, Spinner } from '@ki4jlu/design-system';
-import { TriangleAlert } from 'lucide-react';
+import {
+  Alert,
+  AlertDescription,
+  Container,
+  Grid,
+  PageHeader,
+  SegmentedControl,
+  Spinner,
+} from '@ki4jlu/design-system';
+import { SlidersHorizontal, TriangleAlert } from 'lucide-react';
+import { useIsMobile } from '../hooks/useIsMobile';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { AppChrome } from '../components/shell/AppChrome';
+import { ChromeSheet } from '../components/shell/ChromeSheet';
 import { detectLanguage, fetchSuggestions, rephraseText, translateText } from '../components/translator/api';
 import { GlossaryDialog } from '../components/translator/GlossaryDialog';
 import { defaultTarget } from '../components/translator/languages';
@@ -20,6 +30,9 @@ import {
 import type { TranslatorConfig } from '../components/translator/types';
 import { useGlossaries } from '../components/translator/useGlossaries';
 import { sessionStore } from '../utils/sessionStore';
+
+/** The button of the settings sheet on a phone. A constant: the frame keeps it while the sheet is open. */
+const SETTINGS_ICON = <SlidersHorizontal aria-hidden="true" />;
 
 /** Anchors the skip link; must match the `contentId` handed to `AppChrome`. */
 const CONTENT_ID = 'translator-content';
@@ -77,6 +90,9 @@ function TranslatorWorkspace({ config, api }: { config: TranslatorConfig; api: T
   const id = useId();
   const glossaries = useGlossaries();
   const [manageGlossaries, setManageGlossaries] = useState(false);
+  // On a phone the settings are the frame's sheet from the bottom edge, opened by its button at the
+  // top right; from `md` up they sit beside the board.
+  const isMobile = useIsMobile();
 
   // The stored session is the signed-in user's own: another one's is deleted, not shown.
   const [store] = useState(() => {
@@ -97,6 +113,28 @@ function TranslatorWorkspace({ config, api }: { config: TranslatorConfig; api: T
     store.setContext({ glossaryIds: list ? list.map((glossary) => glossary.id) : null, limits: config.limits });
   }, [store, list, config.limits]);
 
+  const renderSettings = (closeSheet?: () => void) => (
+    <TranslatorSettings
+      id={`${id}-settings`}
+      state={state}
+      glossaries={list}
+      glossariesFailed={glossaries.failed}
+      onRetryGlossaries={() => void glossaries.reload()}
+      onLive={(live) => store.setLive(live)}
+      onShowChanges={(show) => store.setShowChanges(show)}
+      onFormatted={(formatted) => store.setFormatted(formatted)}
+      onGlossaries={(ids) => store.setGlossaries(ids)}
+      onManageGlossaries={() => {
+        closeSheet?.();
+        setManageGlossaries(true);
+      }}
+      onStyle={(style) => store.selectStyle(style)}
+      onTone={(tone) => store.selectTone(tone)}
+      onFormality={(formality) => store.selectFormality(formality)}
+      onResetStyle={() => store.resetStyle()}
+    />
+  );
+
   return (
     <>
       <SegmentedControl
@@ -114,24 +152,25 @@ function TranslatorWorkspace({ config, api }: { config: TranslatorConfig; api: T
       />
       <Grid cols="aside" gap="lg">
         <TextBoard id={id} store={store} />
-        <aside aria-label={t('translatorSettings')} className="flex flex-col gap-stack-lg">
-          <TranslatorSettings
-            id={`${id}-settings`}
-            state={state}
-            glossaries={list}
-            glossariesFailed={glossaries.failed}
-            onRetryGlossaries={() => void glossaries.reload()}
-            onLive={(live) => store.setLive(live)}
-            onShowChanges={(show) => store.setShowChanges(show)}
-            onGlossaries={(ids) => store.setGlossaries(ids)}
-            onManageGlossaries={() => setManageGlossaries(true)}
-            onStyle={(style) => store.selectStyle(style)}
-            onTone={(tone) => store.selectTone(tone)}
-            onFormality={(formality) => store.selectFormality(formality)}
-            onResetStyle={() => store.resetStyle()}
-          />
-        </aside>
+        {isMobile ? null : (
+          <aside aria-label={t('translatorSettings')} className="flex flex-col gap-stack-lg">
+            {renderSettings()}
+          </aside>
+        )}
       </Grid>
+      <ChromeSheet
+        label={t('translatorSettings')}
+        title={t('translatorSettingsOpen')}
+        openLabel={t('translatorSettingsOpen')}
+        closeLabel={t('close')}
+        icon={SETTINGS_ICON}
+      >
+        {({ close }) => (
+          <div className="flex flex-col gap-stack-lg px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            {renderSettings(close)}
+          </div>
+        )}
+      </ChromeSheet>
       <GlossaryDialog
         open={manageGlossaries}
         onOpenChange={setManageGlossaries}

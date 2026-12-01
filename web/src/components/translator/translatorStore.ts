@@ -89,6 +89,8 @@ export interface TranslatorSession {
   formality: Formality;
   live: boolean;
   showChanges: boolean;
+  /** The result is shown as formatted markdown, read-only, instead of the editable sentence board. */
+  formatted: boolean;
   userSetSourceLang: boolean;
 }
 
@@ -158,8 +160,9 @@ export function parseSession(stored: string | null, defaultTarget: TranslatorLan
     style: null,
     tone: null,
     formality: 'default',
-    live: false,
+    live: true,
     showChanges: false,
+    formatted: true,
     userSetSourceLang: false,
   };
   if (!stored) return fresh;
@@ -178,8 +181,9 @@ export function parseSession(stored: string | null, defaultTarget: TranslatorLan
       style: oneOf(raw.style, REPHRASE_STYLES),
       tone: oneOf(raw.tone, REPHRASE_TONES),
       formality: oneOf(raw.formality, ['default', 'formal', 'informal'] as const) ?? 'default',
-      live: raw.live === true,
+      live: raw.live !== false,
       showChanges: raw.showChanges === true,
+      formatted: raw.formatted !== false,
       userSetSourceLang: raw.userSetSourceLang === true,
     };
     return session;
@@ -258,6 +262,7 @@ export class TranslatorStore {
   private context: TranslatorContext = { glossaryIds: null, limits: DEFAULT_LIMITS };
   private detectTimer: unknown = null;
   private liveTimer: unknown = null;
+  private detectPending: { sample: string; answer: Promise<TranslatorLanguage | null> } | null = null;
   private errorTimer: unknown = null;
   private detectCache: { sample: string; language: TranslatorLanguage | null } | null = null;
   private request: AbortController | null = null;
@@ -573,16 +578,23 @@ export class TranslatorStore {
   /** The language of a sample, asked once per sample. */
   private async detect(sample: string): Promise<TranslatorLanguage | null> {
     if (this.detectCache?.sample === sample) return this.detectCache.language;
-    try {
-      this.set({ detecting: true });
-      const language = await this.api.detect({ text: sample });
-      this.detectCache = { sample, language };
-      return language;
-    } catch {
-      return null;
-    } finally {
-      this.set({ detecting: false });
-    }
+    // The typing pause and the live translation both ask for the same sample: one request answers both.
+    if (this.detectPending?.sample === sample) return this.detectPending.answer;
+    const answer = (async (): Promise<TranslatorLanguage | null> => {
+      try {
+        this.set({ detecting: true });
+        const language = await this.api.detect({ text: sample });
+        this.detectCache = { sample, language };
+        return language;
+      } catch {
+        return null;
+      } finally {
+        this.detectPending = null;
+        this.set({ detecting: false });
+      }
+    })();
+    this.detectPending = { sample, answer };
+    return answer;
   }
 
   // --- Requests --------------------------------------------------------------------------------
@@ -786,7 +798,7 @@ export class TranslatorStore {
     }
     this.liveTimer = this.clock.setTimeout(() => {
       const current = this.buffer.source;
-      if (!current.trim()) return;
+      if (!this.liveActive || !current.trim()) return;
       if (this.state.loading) this.scheduleLive(current);
       else if (current.trim() !== (this.state.processed[this.textMode]?.text ?? '')) void this.run();
     }, TYPING_PAUSE_MS);
@@ -822,6 +834,8 @@ export class TranslatorStore {
 
   setLive(live: boolean): void {
     this.set({ live });
+    // A sentence queued for the pause does not go out after live editing was switched off.
+    if (!live) this.clock.clearTimeout(this.liveTimer);
     this.runLiveNow();
   }
 
@@ -829,9 +843,14 @@ export class TranslatorStore {
     this.set({ showChanges });
   }
 
+  setFormatted(formatted: boolean): void {
+    this.set({ formatted });
+  }
+
   setGlossaries(glossaryIds: string[]): void {
     // The request carries at most this many; the rest stay unselected.
     this.set({ glossaryIds: glossaryIds.slice(0, this.context.limits.glossariesPerRequestMax) });
+    this.runLiveNow();
   }
 
   // --- Modes -----------------------------------------------------------------------------------

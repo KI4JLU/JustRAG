@@ -29,6 +29,7 @@ import { KbDataProvider, type KbDataContextValue } from '../../contexts/KbDataCo
 import { KbLayoutProvider, type KbLayoutContextValue } from '../../contexts/KbLayoutContext';
 import { useAccountSearchGroup } from '../../hooks/useAccountSearchGroup';
 import { AppUserMenu } from './AppUserMenu';
+import { ChromeSheetContext, type ChromeSheetConfig } from './chromeSheetContext';
 import { AppLogo } from './AppLogo';
 import { SearchNavRow, SearchPalette } from '../search/SearchPalette';
 import { setSearchPaletteOpen } from '../../hooks/useSearchPalette';
@@ -206,10 +207,30 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
    * chosen. */
   const [overviewTab, setOverviewTab] = useState('page');
   const showContent = () => setOverviewTab('page');
+  /* A page's settings as the right area on a phone (`ChromeSheet`): the sheet from the bottom
+     edge with the toggle at the top right, as the chat's sources. Wide screens never show it
+     (`showRight={false}`); the page lays its settings out itself there. */
+  const [sheet, setSheet] = useState<ChromeSheetConfig | null>(null);
+  const [sheetSlot, setSheetSlot] = useState<HTMLElement | null>(null);
+  const sheetOpen = overviewTab === 'settings';
+  const closeSheet = useCallback(() => setOverviewTab((tab) => (tab === 'settings' ? 'page' : tab)), []);
+  // A page that leaves takes its sheet with it, open or not.
+  const registerSheet = useCallback(
+    (config: ChromeSheetConfig | null) => {
+      setSheet(config);
+      if (!config) closeSheet();
+    },
+    [closeSheet],
+  );
+  const sheetContext = useMemo(
+    () => ({ register: registerSheet, slot: sheetSlot, close: closeSheet }),
+    [registerSheet, sheetSlot, closeSheet],
+  );
   const overviewTabs: MobilePaneTab[] = useMemo(() => [
     { id: 'nav', icon: <Menu aria-hidden="true" />, label: t('navigationTab'), pane: 'left' },
     { id: 'page', icon: <LayoutGrid aria-hidden="true" />, label: t('contentTab'), pane: 'main' },
-  ], [t]);
+    ...(sheet ? [{ id: 'settings', icon: sheet.icon, label: sheet.title, pane: 'right' as const }] : []),
+  ], [t, sheet]);
 
   /* ---- Topic view --------------------------------------------------------- */
   const currentKb = topic?.core.currentKb ?? null;
@@ -434,7 +455,17 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
      toggle in its place, locked, with the reason in its tooltip — but gets no
      card and no mobile area: every other source right sits on top of
      seeSources, so nothing in the card could be used. */
-  const rightPanel = !topic ? undefined : seeSources ? {
+  const rightPanel = !topic ? (sheet ? {
+    content: <div ref={setSheetSlot} />,
+    header: <h2 className="m-0 truncate text-[15px] font-medium text-on-surface">{sheet.title}</h2>,
+    label: sheet.label,
+    isOpen: sheetOpen,
+    onOpenChange: (open: boolean) => setOverviewTab(open ? 'settings' : 'page'),
+    expandLabel: sheet.openLabel,
+    collapseLabel: sheet.closeLabel,
+    closeLabel: sheet.closeLabel,
+    toggleIcon: sheet.icon,
+  } : undefined) : seeSources ? {
     content: inTopic(<SourcesPanel />),
     // The column's title sits in its header row, beside the collapse toggle.
     header: (
@@ -473,6 +504,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
 
   return (
     <InsideFrameContext.Provider value={true}>
+      <ChromeSheetContext.Provider value={sheetContext}>
       {/* Outside the shell so it stays the document's first focusable element;
           it is absolutely positioned until focused, so it occupies no space. */}
       {topic
@@ -527,6 +559,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         collapseLabel={t('collapseNavigation')}
         expandLabel={t('expandNavigation')}
         rightPanel={rightPanel}
+        showRight={topic ? undefined : false}
         mobileTabs={topic ? topicTabs : overviewTabs}
         activeMobileTab={topic ? topicTab : overviewTab}
         onMobileTabChange={topic ? handleTopicTabChange : setOverviewTab}
@@ -543,6 +576,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         <SearchPalette>{topic ? inTopic(<TopicSearch />) : globalSearch}</SearchPalette>
         {topic && inTopic(<DesktopMenuCommands />)}
       </AppShellLayout>
+      </ChromeSheetContext.Provider>
     </InsideFrameContext.Provider>
   );
 }
