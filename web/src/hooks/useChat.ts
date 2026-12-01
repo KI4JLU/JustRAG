@@ -51,13 +51,12 @@ interface UseChatParams {
   webSearchEnabled: boolean | undefined;
   reasoningLevel: 'low' | 'medium' | 'high';
   onResearchLoaded?: () => void;
-  onAcademicResearchLoaded?: () => void;
 }
 
 export function useChat({
   currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
-  onResearchLoaded, onAcademicResearchLoaded,
+  onResearchLoaded,
 }: UseChatParams) {
   const { language, t } = useTheme();
 
@@ -97,13 +96,6 @@ export function useChat({
   // Research session loaded from history
   const [loadedResearchSession, setLoadedResearchSession] = useState<{
     id: string; goal: string; report: string; findings: { content: string; sources: { fileName: string; fileId: string; pages?: number[] }[]; relevanceScore: number }[];
-  } | null>(null);
-
-  // Academic research session loaded from history
-  const [loadedAcademicSession, setLoadedAcademicSession] = useState<{
-    id: string; goal: string; report: string;
-    findings: { content: string; papers: { id: string; title: string; authors: string[]; year: number; url: string; harvardCitation: string }[]; relevanceScore: number }[];
-    papers?: { id: string; title: string; authors: string[]; year: number; journal?: string; volume?: string; issue?: string; pages?: string; abstract?: string; doi?: string; url: string; pdfUrl?: string; citationCount?: number; harvardCitation: string }[];
   } | null>(null);
 
   const fetchChats = useCallback(async (kbId: string, signal?: AbortSignal) => {
@@ -206,47 +198,6 @@ export function useChat({
       return false;
     }
 
-    if (chat.type === 'academic_research') {
-      try {
-        const res = await axios.get(`${API_BASE_URL}/api/chats/${chat.id}/messages`);
-        const msgs = Array.isArray(res.data) ? res.data : [];
-        const userMsg = msgs.find((m: RawChatMessage) => m.role === 'user');
-        const aiMsg = msgs.find((m: RawChatMessage) => m.role === 'ai');
-        const goal = userMsg?.content || '';
-        const report = aiMsg?.content || '';
-        type SavedFinding = { content: string; sources: { fileName: string; fileId: string; url?: string }[]; relevanceScore: number };
-        type AcademicPaperSaved = { id: string; title: string; authors: string[]; year: number; journal?: string; volume?: string; issue?: string; pages?: string; abstract?: string; doi?: string; url: string; pdfUrl?: string; citationCount?: number; harvardCitation: string };
-        let savedFindings: SavedFinding[] = [];
-        let savedPapers: AcademicPaperSaved[] = [];
-        try {
-          savedFindings = aiMsg?.sources ? (typeof aiMsg.sources === 'string' ? JSON.parse(aiMsg.sources) : aiMsg.sources) as SavedFinding[] : [];
-        } catch { savedFindings = []; }
-        // Papers are stored in the reasoning column as JSON
-        try {
-          savedPapers = aiMsg?.reasoning ? JSON.parse(aiMsg.reasoning) as AcademicPaperSaved[] : [];
-        } catch { savedPapers = []; }
-        // Convert saved Finding[] format back to AcademicFinding[] format
-        const findings = savedFindings.map(f => ({
-          content: f.content,
-          relevanceScore: f.relevanceScore,
-          papers: (f.sources || []).map(s => ({
-            id: s.fileId,
-            title: s.fileName,
-            authors: [] as string[],
-            year: 0,
-            url: s.url || '',
-            harvardCitation: s.fileName,
-          })),
-        }));
-        setLoadedAcademicSession({ id: chat.id, goal, report, findings, papers: savedPapers });
-        onAcademicResearchLoaded?.();
-      } catch (err: unknown) {
-        console.error('Failed to load academic research session:', err);
-        toast.error(t('researchLoadError'));
-      }
-      return false;
-    }
-
     setActiveChatId(chat.id);
     // The send lock covers the load; an earlier failure is no longer this chat's.
     chatSwitchingRef.current = true;
@@ -297,7 +248,7 @@ export function useChat({
     } finally {
       if (seq === selectSeqRef.current && loaded) chatSwitchingRef.current = false;
     }
-  }, [onResearchLoaded, onAcademicResearchLoaded, setActiveChatId, setMessageTree, setActiveLeafId, toast, t, focusPrompt]);
+  }, [onResearchLoaded, setActiveChatId, setMessageTree, setActiveLeafId, toast, t, focusPrompt]);
 
   const handleNewChat = useCallback(() => {
     // Drops a chat still loading: its late messages must not fill the new
@@ -312,7 +263,6 @@ export function useChat({
     setActiveLeafId(null);
     setEditingMessageId(null);
     setLoadedResearchSession(null);
-    setLoadedAcademicSession(null);
     focusPrompt();
   }, [setActiveChatId, setMessageTree, setActiveLeafId, focusPrompt]);
 
@@ -609,9 +559,6 @@ export function useChat({
     // Research
     loadedResearchSession,
     setLoadedResearchSession,
-    // Academic Research
-    loadedAcademicSession,
-    setLoadedAcademicSession,
     // Refs
     textareaRef,
     transcriptKey,
@@ -650,7 +597,6 @@ export function useChat({
     activeChatId,
     chatLoadFailed,
     loadedResearchSession,
-    loadedAcademicSession,
     transcriptKey,
     handleSelectChat,
     handleNewChat,
