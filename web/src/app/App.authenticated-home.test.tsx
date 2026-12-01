@@ -265,9 +265,9 @@ describe('App — the KB overview on the authenticated home route', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /^@grace/ }));
     const menu = within(await screen.findByRole('menu'));
-    // profile, admin settings, settings, the „Hilfe" submenu trigger (legal
-    // pages — a Radix sub-trigger is a menuitem too), logout.
-    expect(menu.getAllByRole('menuitem')).toHaveLength(5);
+    // profile, notifications, admin settings, settings, the „Hilfe" submenu
+    // trigger (legal pages — a Radix sub-trigger is a menuitem too), logout.
+    expect(menu.getAllByRole('menuitem')).toHaveLength(6);
     expect(menu.getByRole('menuitem', { name: translations.help.de })).toBeInTheDocument();
     await userEvent.click(menu.getByRole('menuitem', { name: translations.settings.de }));
 
