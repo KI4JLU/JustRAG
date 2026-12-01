@@ -176,7 +176,7 @@ Both arrays are always present (possibly empty). Per-file problems never fail th
 | `reason` | Meaning |
 |---|---|
 | `not_found` | no such file in this KB (also: malformed id, file of another KB) |
-| `not_upload` | `origin` is not `upload` (RSS, Confluence, repository, crawl, text, URL, academic) |
+| `not_upload` | `origin` is not `upload` (RSS, Confluence, repository, crawl, text, URL, and the removed academic import) |
 | `already_library` | already library-backed, or a concurrent adoption / an existing copy of the same library file in this KB won |
 | `quota_exceeded` | the target user would exceed their quota (nothing is written) |
 | `blob_missing` | the stored object is gone, or the row has no storage path |
@@ -196,7 +196,7 @@ Ownership: after adoption the target user (normally the uploader) owns the libra
 
 ## Not in phase 1
 
-Text, URL, crawl and academic imports remain KB-scoped files (no `userFileId`, not in the library). Files uploaded before phase 1 are not library files. `parseStatus` / `parseError` do not exist (the phase-2 parse cache is internal and not exposed). KB-less chat is phase 3 (see below).
+Text, URL and crawl imports (and files of the removed academic import) remain KB-scoped files (no `userFileId`, not in the library). Files uploaded before phase 1 are not library files. `parseStatus` / `parseError` do not exist (the phase-2 parse cache is internal and not exposed). KB-less chat is phase 3 (see below).
 
 ## Phase 2 note: faster completion
 

@@ -67,7 +67,7 @@ RUN apk --no-cache add \
     ca-certificates curl \
     poppler-utils \
     tesseract-ocr tesseract-ocr-data-deu tesseract-ocr-data-eng \
-    # Chromium and required libraries for Tier 2/3 headless browser fetches.
+    # Chromium and required libraries for Tier 2 headless browser fetches.
     chromium nss freetype harfbuzz ttf-freefont
 
 WORKDIR /app
@@ -82,7 +82,7 @@ ENV FETCHER_ALLOW_NO_SANDBOX=true
 # Point rod at the system Chromium (installed via apk above) so it does
 # NOT fall back to downloading its own Chromium bundle (~300 MB) from
 # Google into ~/.cache/rod on the first Tier 2 request. Without this,
-# cold starts of the crawl / academic-search endpoints stall for
+# cold starts of the crawl / URL fetch paths stall for
 # minutes while rod downloads over the public internet.
 ENV FETCHER_BROWSER_BIN=/usr/bin/chromium
 
