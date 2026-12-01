@@ -396,14 +396,26 @@ func (p *Producers) Announce(ctx context.Context, a Announcement) {
 	if p == nil || p.svc == nil || strings.TrimSpace(a.Text) == "" {
 		return
 	}
+	p.svc.Broadcast(ctx, a.key(), TypeAnnouncement, a.data())
+}
+
+// key is the broadcast key of this content: a hash, so the same notice saved
+// again (or from two replicas) is broadcast once.
+func (a Announcement) key() string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{a.Title, a.Text, a.Tone, a.LinkURL, a.LinkLabel}, "\x00")))
+	return "announcement:" + hex.EncodeToString(sum[:])
+}
+
+// data is the announcement as an entry stores it: text and tone, the other
+// fields only when set.
+func (a Announcement) data() map[string]any {
 	data := map[string]any{"text": a.Text, "tone": a.Tone}
 	for k, v := range map[string]string{"title": a.Title, "linkUrl": a.LinkURL, "linkLabel": a.LinkLabel} {
 		if v != "" {
 			data[k] = v
 		}
 	}
-	p.svc.Broadcast(ctx, "announcement:"+hex.EncodeToString(sum[:]), TypeAnnouncement, data)
+	return data
 }
 
 // releaseVersion matches a CalVer tag (vYY.M.N) with an optional release

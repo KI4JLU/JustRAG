@@ -239,13 +239,13 @@ func TestParseEmail(t *testing.T) {
 
 // Oracle: with e-mail configured, a malformed body or address is refused
 // before the store is touched (nil store here).
-func TestSendVerificationRejectsBadAddress(t *testing.T) {
+func TestRequestEmailChangeRejectsBadAddress(t *testing.T) {
 	h := NewHandler(nil, nil, nil, EmailOptions{Mailer: nopMailer{}, PublicURL: "http://app", AppName: "RAG"})
-	for body, want := range map[string]int{`{"email":"nope"}`: 400, `{"email":""}`: 400, `{`: 400, `{"email":"Jane <j@example.org>"}`: 400} {
-		req := httptest.NewRequest("POST", "/api/notifications/email-verification", strings.NewReader(body))
+	for body, want := range map[string]int{`{"email":"nope"}`: 400, `{"email":""}`: 400, `{`: 400, `{"email":"Jane <j@example.org>"}`: 400, ``: 400} {
+		req := httptest.NewRequest("POST", "/api/user/email", strings.NewReader(body))
 		req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: "6f1c2a1e-4b7d-4f7e-9a5e-0d1f2a3b4c5d"}))
 		rec := httptest.NewRecorder()
-		h.SendVerification(rec, req)
+		h.RequestEmailChange(rec, req)
 		if rec.Code != want {
 			t.Errorf("%s: status %d, want %d", body, rec.Code, want)
 		}
@@ -281,9 +281,16 @@ func TestHandlerRejectsBadInput(t *testing.T) {
 		{"read-all null category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":null}`))), 400},
 		{"read-all empty category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":""}`))), 400},
 		{"read-all two values", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":"shares"}{}`))), 400},
-		{"verify confirm empty token", h.ConfirmVerification, withUser(httptest.NewRequest("POST", "/api/notifications/email-verification/confirm", strings.NewReader(`{"token":""}`))), 400},
-		{"verify send without mailer", h.SendVerification, withUser(httptest.NewRequest("POST", "/api/notifications/email-verification", nil)), 409},
+		{"email confirm empty token", h.ConfirmEmailChange, withUser(httptest.NewRequest("POST", "/api/user/email/confirm", strings.NewReader(`{"token":""}`))), 400},
+		{"email change without mailer", h.RequestEmailChange, withUser(httptest.NewRequest("POST", "/api/user/email", strings.NewReader(`{"email":"a@example.org"}`))), 409},
 		{"read-all bad category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":"x"}`))), 400},
+		{"history bad limit", h.ListAnnouncements, withUser(httptest.NewRequest("GET", "/api/admin/announcements?limit=x", nil)), 400},
+		{"history bad cursor", h.ListAnnouncements, withUser(httptest.NewRequest("GET", "/api/admin/announcements?before=!!", nil)), 400},
+		{"announcement edit empty text", h.EditAnnouncement, withUser(httptest.NewRequest("PATCH", "/api/admin/announcements/x", strings.NewReader(`{"text":" ","tone":"info"}`))), 400},
+		{"announcement edit unknown field", h.EditAnnouncement, withUser(httptest.NewRequest("PATCH", "/api/admin/announcements/x", strings.NewReader(`{"text":"a","body":"b"}`))), 400},
+		{"announcement edit trailing input", h.EditAnnouncement, withUser(httptest.NewRequest("PATCH", "/api/admin/announcements/x", strings.NewReader(`{"text":"a","tone":"info"}{}`))), 400},
+		{"announcement withdraw bad id", h.WithdrawAnnouncement, withUser(httptest.NewRequest("POST", "/api/admin/announcements/x/withdraw", nil)), 404},
+		{"announcement delete bad id", h.DeleteAnnouncement, withUser(httptest.NewRequest("DELETE", "/api/admin/announcements/x", nil)), 404},
 		{"prefs bad json", h.PutPreferences, withUser(httptest.NewRequest("PUT", "/api/notifications/preferences", strings.NewReader(`{`))), 400},
 		{"prefs bad type", h.PutPreferences, withUser(httptest.NewRequest("PUT", "/api/notifications/preferences", strings.NewReader(`{"preferences":[{"type":"x","delivery":"off"}]}`))), 400},
 	}
