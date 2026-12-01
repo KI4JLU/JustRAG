@@ -19,7 +19,9 @@ export interface HistoryItem {
 
 function chatKind(type: string | undefined): HistoryKind {
   // A chat of the removed academic import counts as research: not a chat.
-  if (type === 'research' || type === 'academic_research') return 'research';
+  // The backend stores 'academic-research' (hyphen); the underscore is kept
+  // for any client-side value that still uses it.
+  if (type === 'research' || type === 'academic-research' || type === 'academic_research') return 'research';
   return 'chat';
 }
 

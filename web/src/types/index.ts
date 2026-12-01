@@ -568,10 +568,9 @@ export interface ChatEntry {
     kbId: string;
     userId: string;
     title: string;
-    // The backend stores and returns 'academic-research' (hyphen, API.md);
-    // 'academic_research' is what history and useChat compare against, which
-    // never matches a stored chat. Both are listed so the type admits the
-    // value the server actually sends.
+    // The backend stores and returns 'academic-research' (hyphen, API.md) for
+    // chats of the removed academic import; history shows them as research.
+    // The underscore spelling is still admitted for older client values.
     type?: 'chat' | 'research' | 'academic_research' | 'academic-research';
     createdAt: string;
     updatedAt: string;
