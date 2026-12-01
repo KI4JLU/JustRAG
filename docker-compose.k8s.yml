@@ -7,7 +7,7 @@
 services:
   nginx:
     # Stable branch — see the CVE note in docker-compose.yml.
-    image: nginx:1.30.4-alpine
+    image: nginx:1.30.8-alpine
     restart: unless-stopped
     ports:
       - "3001:80"
@@ -59,23 +59,16 @@ services:
       minio:
         condition: service_healthy
     tmpfs:
-      # /tmp tmpfs is for the synchronous /api/kb/{id}/academic-search
-      # endpoint, which still launches Chromium via fetcher.ModeJustFind
-      # in this process. The crawl endpoint and academic-research jobs
-      # are async and run in worker pods, so they do NOT need the
-      # server's /tmp.
+      # /tmp tmpfs bounds the scratch space of anything this process
+      # writes to /tmp (a headless-browser fetch included). Crawls run
+      # in worker pods.
       - /tmp:size=512m
     volumes:
       - rag-app-data:/app/data
       - rag-uploads:/app/uploads
-      # Persistent rod profile shared with the worker deployments
-      # (separate k8s manifests) so the synchronous server-side academic
-      # search and the async academic-research worker share the same
-      # warmed-up Anubis challenge cookie.
-      - rag-justfind-profile:/app/data/justfind-profile
 
   db:
-    image: pgvector/pgvector:0.8.6-pg18
+    image: pgvector/pgvector:0.8.7-pg18
     restart: unless-stopped
     ports:
       - "${WORKER_BIND_IP:-127.0.0.1}:5432:5432"
@@ -106,7 +99,7 @@ services:
       - rag-db-data-v18:/var/lib/postgresql
 
   vectordb:
-    image: pgvector/pgvector:0.8.6-pg18
+    image: pgvector/pgvector:0.8.7-pg18
     restart: unless-stopped
     shm_size: 2g
     ports:
@@ -142,7 +135,7 @@ services:
       - rag-vector-data:/var/lib/postgresql
 
   redis:
-    image: redis:8-alpine
+    image: redis:8.12-alpine
     restart: unless-stopped
     ports:
       - "${WORKER_BIND_IP:-127.0.0.1}:6379:6379"
@@ -186,4 +179,3 @@ volumes:
   rag-minio-data:
   rag-app-data:
   rag-uploads:
-  rag-justfind-profile:

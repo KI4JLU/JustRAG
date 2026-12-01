@@ -80,7 +80,6 @@ func TestQueueAndTaskTypeConstants(t *testing.T) {
 		{TypeRSSPoll, "rss-poll"},
 		{TypeReEmbedding, "re-embedding"},
 		{TypeResearchExecution, "research-execution"},
-		{TypeAcademicResearchExecution, "academic-research-execution"},
 		{TypeContentGeneration, "content-generation"},
 		{TypeConfluenceSync, "confluence-sync"},
 		{TypeCrawl, "crawl"},

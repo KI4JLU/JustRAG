@@ -33,8 +33,8 @@ export type SystemRight =
     // /api/admin/global-kbs…, POST /api/admin/kb/{id}/publish|unpublish,
     // GET …/unpublish-impact, /api/admin/kb-categories… (adminChain).
     | 'manageGlobalTopics'
-    // kbAdvancedChain: /api/kb/{id}/settings…, /agents/{agentId},
-    // /teams/{teamId}, /eval/…, /workflow…, POST /reembed — system role
+    // kbAdvancedChain: /api/kb/{id}/settings…, /eval/…, /workflow…,
+    // POST /reembed — system role
     // api-user/admin AND KB role admin; superadmin is owner of every topic,
     // so it always passes.
     | 'advancedTopicSettings'
@@ -90,7 +90,7 @@ export const SYSTEM_RIGHT_ROUTES: Record<SystemRight, readonly string[]> = {
     deleteUsers: ['DELETE /api/admin/users/{id}'],
     createPrivateTopic: ['POST /api/kb'],
     manageGlobalTopics: ['/api/admin/global-kbs', '/api/admin/kb/{id}/publish', '/api/admin/kb/{id}/unpublish', '/api/admin/kb-categories'],
-    advancedTopicSettings: ['/api/kb/{id}/settings', '/api/kb/{id}/agents/{agentId}', '/api/kb/{id}/teams/{teamId}', '/api/kb/{id}/eval', '/api/kb/{id}/workflow', 'POST /api/kb/{id}/reembed'],
+    advancedTopicSettings: ['/api/kb/{id}/settings', '/api/kb/{id}/eval', '/api/kb/{id}/workflow', 'POST /api/kb/{id}/reembed'],
     manageAnyTopic: ['DELETE /api/admin/kbs/{id}', 'PATCH /api/admin/kbs/{id}/owner'],
     apiAccess: ['/api/api-keys'],
     aiModels: ['/api/admin/configs'],

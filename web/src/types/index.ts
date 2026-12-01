@@ -570,10 +570,9 @@ export interface ChatEntry {
     kbId: string;
     userId: string;
     title: string;
-    // The backend stores and returns 'academic-research' (hyphen, API.md);
-    // 'academic_research' is what history and useChat compare against, which
-    // never matches a stored chat. Both are listed so the type admits the
-    // value the server actually sends.
+    // The backend stores and returns 'academic-research' (hyphen, API.md) for
+    // chats of the removed academic import; history shows them as research.
+    // The underscore spelling is still admitted for older client values.
     type?: 'chat' | 'research' | 'academic_research' | 'academic-research';
     createdAt: string;
     updatedAt: string;
@@ -817,30 +816,7 @@ export interface DataExplorerQueryResult {
     truncated: boolean;
 }
 
-export interface AcademicPaper {
-    id: string;
-    title: string;
-    authors: string[];
-    year: number;
-    journal?: string;
-    volume?: string;
-    issue?: string;
-    pages?: string;
-    abstract?: string;
-    doi?: string;
-    url: string;
-    pdfUrl?: string;
-    citationCount?: number;
-    harvardCitation: string;
-}
-
-export interface AcademicFinding {
-    content: string;
-    papers: AcademicPaper[];
-    relevanceScore: number;
-}
-
-export type KbConfigFieldType = 'bool' | 'int' | 'float' | 'string' | 'enum' | 'json';
+export type KbConfigFieldType = 'bool' | 'int' | 'float' | 'string' | 'enum';
 
 export interface KbConfigField {
   key: string;
