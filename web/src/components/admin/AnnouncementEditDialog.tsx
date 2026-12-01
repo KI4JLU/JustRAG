@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import {
-    Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, Input, Label, SegmentedControl, Textarea,
+    Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FormControl, FormItem,
+    FormLabel, Input, Label, SegmentedControl, Textarea,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -67,9 +68,10 @@ export function AnnouncementEditDialog({ item, onClose, onSaved }: {
                 <form onSubmit={save} className="contents">
                     <DialogHeader>
                         <DialogTitle>{t('announcementEditTitle')}</DialogTitle>
+                        <DialogDescription>{t('announcementEditIntro')}</DialogDescription>
                     </DialogHeader>
-                    <p className="m-0 text-sm text-on-surface-variant">{t('announcementEditIntro')}</p>
-                    <div className="flex flex-col gap-1.5">
+                    <FormItem>
+                        {/* A group, not a control: its caption names it (`aria-labelledby`), no `for`. */}
                         <Label id={`${id}-tone`}>{t('systemNoticeTone')}</Label>
                         <SegmentedControl
                             aria-labelledby={`${id}-tone`}
@@ -77,23 +79,31 @@ export function AnnouncementEditDialog({ item, onClose, onSaved }: {
                             onValueChange={set('tone')}
                             options={SYSTEM_NOTICE_TONES.map((tone) => ({ value: tone, label: t(TONE_LABEL_KEYS[tone]) }))}
                         />
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                        <Label htmlFor={`${id}-title`}>{t('systemNoticeTitle')}</Label>
-                        <Input id={`${id}-title`} value={content.title} maxLength={TITLE_MAX} onChange={(e) => set('title')(e.target.value)} />
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                        <Label htmlFor={`${id}-text`}>{t('systemNoticeText')}</Label>
-                        <Textarea id={`${id}-text`} value={content.text} maxLength={TEXT_MAX} rows={4} required onChange={(e) => set('text')(e.target.value)} />
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                        <Label htmlFor={`${id}-url`}>{t('systemNoticeLinkUrl')}</Label>
-                        <Input id={`${id}-url`} value={content.linkUrl} onChange={(e) => set('linkUrl')(e.target.value)} />
-                    </div>
-                    <div className="flex flex-col gap-1.5">
-                        <Label htmlFor={`${id}-label`}>{t('systemNoticeLinkLabel')}</Label>
-                        <Input id={`${id}-label`} value={content.linkLabel} maxLength={LABEL_MAX} disabled={!content.linkUrl.trim()} onChange={(e) => set('linkLabel')(e.target.value)} />
-                    </div>
+                    </FormItem>
+                    <FormItem>
+                        <FormLabel>{t('systemNoticeTitle')}</FormLabel>
+                        <FormControl>
+                            <Input value={content.title} maxLength={TITLE_MAX} onChange={(e) => set('title')(e.target.value)} />
+                        </FormControl>
+                    </FormItem>
+                    <FormItem>
+                        <FormLabel>{t('systemNoticeText')}</FormLabel>
+                        <FormControl>
+                            <Textarea value={content.text} maxLength={TEXT_MAX} rows={4} required onChange={(e) => set('text')(e.target.value)} />
+                        </FormControl>
+                    </FormItem>
+                    <FormItem>
+                        <FormLabel>{t('systemNoticeLinkUrl')}</FormLabel>
+                        <FormControl>
+                            <Input value={content.linkUrl} onChange={(e) => set('linkUrl')(e.target.value)} />
+                        </FormControl>
+                    </FormItem>
+                    <FormItem>
+                        <FormLabel>{t('systemNoticeLinkLabel')}</FormLabel>
+                        <FormControl>
+                            <Input value={content.linkLabel} maxLength={LABEL_MAX} disabled={!content.linkUrl.trim()} onChange={(e) => set('linkLabel')(e.target.value)} />
+                        </FormControl>
+                    </FormItem>
                     <DialogFooter>
                         <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button>
                         <Button type="submit" disabled={saving || !content.text.trim()}>{t('save')}</Button>

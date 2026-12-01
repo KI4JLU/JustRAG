@@ -20,12 +20,14 @@ export function useNotificationAction() {
   const toast = useToast();
   const { t } = useTheme();
 
-  const read = useCallback((n: AppNotification) => {
-    if (!n.readAt) markRead(n.id).catch(notificationFailure(toast, t));
+  /** Marks `n` read; settles once the server has it (or the failure was told), never rejects. */
+  const read = useCallback((n: AppNotification): Promise<void> => {
+    if (n.readAt) return Promise.resolve();
+    return markRead(n.id).catch(notificationFailure(toast, t));
   }, [markRead, toast, t]);
 
   const run = useCallback((n: AppNotification, target: NotificationAction) => {
-    read(n);
+    void read(n);
     switch (target.kind) {
       case 'open-topic': onOpenTopic(target.kbId); return;
       case 'open-chat': onOpenChatById?.(target.chatId); return;

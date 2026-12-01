@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
-  Button, Card, Container, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, FilterChips,
-  IconAction, ItemGroup, PageHeader, PageToolbar, SegmentedControl, Skeleton,
+  Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, FilterChips,
+  IconAction, ItemGroup, ItemSkeleton, PageLayout, PageSection, SegmentedControl, Skeleton, Stack,
 } from '@ki4jlu/design-system';
 import { BellOff, CheckCheck, Settings } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
@@ -56,133 +56,119 @@ export function NotificationsView() {
   return (
     <AppChrome active="notifications" contentId={CONTENT_ID}>
       {verifyToken && <EmailVerificationConfirm token={verifyToken} />}
-      <section id={CONTENT_ID} aria-label={t('notifications')} className="flex flex-col">
-        <Container className="flex flex-col gap-stack-lg py-gutter md:py-margin-page">
-          <PageHeader title={t('notifications')} description={t('notifPageDescription')} />
-          <PageToolbar
-            filters={(
-              <FilterChips
-                aria-label={t('notifTypeFilterLabel')}
-                value={category}
-                onValueChange={(v) => setCategory(v === category ? ALL_TYPES : (v as NotificationCategory | typeof ALL_TYPES))}
-                options={[
-                  { value: ALL_TYPES, label: t('notifCategoryAll'), count: list.counts?.all },
-                  ...NOTIFICATION_CATEGORIES.map((c) => ({
-                    value: c,
-                    label: t(CATEGORY_LABEL_KEYS[c]),
-                    color: CATEGORY_COLORS[c],
-                    count: list.counts?.[c],
-                  })),
-                ]}
-              />
-            )}
-            actions={(
-              <>
-                <SegmentedControl
-                  aria-label={t('notifFilterLabel')}
-                  value={filter}
-                  onValueChange={(v) => setFilter(v as NotificationFilter)}
-                  options={[
-                    { value: 'all', label: t('notifFilterAll') },
-                    {
-                      value: 'unread',
-                      label: unreadTotal > 0 ? t('notifFilterUnreadCount').replace('{n}', String(unreadTotal)) : t('notifFilterUnread'),
-                    },
-                  ]}
-                />
-                <IconAction
-                  variant="outline"
-                  label={t('notifMarkAllRead')}
-                  disabled={unreadTotal === 0}
-                  onClick={() => {
-                    markAllRead(category === ALL_TYPES ? undefined : category)
-                      .catch(notificationFailure(toast, t));
-                  }}
-                >
-                  <CheckCheck />
-                </IconAction>
-                <IconAction variant="outline" label={t('notifSettings')} onClick={() => openSettingsDialog('notifications')}>
-                  <Settings />
-                </IconAction>
-              </>
-            )}
+      <PageLayout
+        id={CONTENT_ID}
+        label={t('notifications')}
+        title={t('notifications')}
+        description={t('notifPageDescription')}
+        filters={(
+          <FilterChips
+            aria-label={t('notifTypeFilterLabel')}
+            value={category}
+            onValueChange={(v) => setCategory(v === category ? ALL_TYPES : (v as NotificationCategory | typeof ALL_TYPES))}
+            options={[
+              { value: ALL_TYPES, label: t('notifCategoryAll'), count: list.counts?.all },
+              ...NOTIFICATION_CATEGORIES.map((c) => ({
+                value: c,
+                label: t(CATEGORY_LABEL_KEYS[c]),
+                color: CATEGORY_COLORS[c],
+                count: list.counts?.[c],
+              })),
+            ]}
           />
-
-          {list.status === 'loading' ? (
-            <NotificationsSkeleton />
-          ) : list.status === 'error' ? (
-            <Empty>
-              <EmptyHeader>
-                <EmptyDescription>{t('notifLoadFailed')}</EmptyDescription>
-              </EmptyHeader>
+        )}
+        toolbarActions={(
+          <>
+            <SegmentedControl
+              aria-label={t('notifFilterLabel')}
+              value={filter}
+              onValueChange={(v) => setFilter(v as NotificationFilter)}
+              options={[
+                { value: 'all', label: t('notifFilterAll') },
+                {
+                  value: 'unread',
+                  label: unreadTotal > 0 ? t('notifFilterUnreadCount').replace('{n}', String(unreadTotal)) : t('notifFilterUnread'),
+                },
+              ]}
+            />
+            <IconAction
+              variant="outline"
+              label={t('notifMarkAllRead')}
+              disabled={unreadTotal === 0}
+              onClick={() => {
+                markAllRead(category === ALL_TYPES ? undefined : category)
+                  .catch(notificationFailure(toast, t));
+              }}
+            >
+              <CheckCheck />
+            </IconAction>
+            <IconAction variant="outline" label={t('notifSettings')} onClick={() => openSettingsDialog('notifications')}>
+              <Settings />
+            </IconAction>
+          </>
+        )}
+      >
+        {list.status === 'loading' ? (
+          <NotificationsSkeleton />
+        ) : list.status === 'error' ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyDescription>{t('notifLoadFailed')}</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button variant="outline" onClick={list.retry}>{t('notifRetry')}</Button>
+            </EmptyContent>
+          </Empty>
+        ) : groups.length === 0 ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon"><BellOff aria-hidden="true" /></EmptyMedia>
+              <EmptyTitle role="heading" aria-level={2}>{t('notifEmptyTitle')}</EmptyTitle>
+              <EmptyDescription>{t('notifEmptyText')}</EmptyDescription>
+            </EmptyHeader>
+            {filtered && (
               <EmptyContent>
-                <Button variant="outline" onClick={list.retry}>{t('notifRetry')}</Button>
+                <Button variant="outline" onClick={() => { setFilter('all'); setCategory(ALL_TYPES); }}>
+                  {t('notifShowAll')}
+                </Button>
               </EmptyContent>
-            </Empty>
-          ) : groups.length === 0 ? (
-            <Empty>
-              <EmptyHeader>
-                <EmptyMedia variant="icon"><BellOff aria-hidden="true" /></EmptyMedia>
-                <EmptyTitle role="heading" aria-level={2}>{t('notifEmptyTitle')}</EmptyTitle>
-                <EmptyDescription>{t('notifEmptyText')}</EmptyDescription>
-              </EmptyHeader>
-              {filtered && (
-                <EmptyContent>
-                  <Button variant="outline" onClick={() => { setFilter('all'); setCategory(ALL_TYPES); }}>
-                    {t('notifShowAll')}
-                  </Button>
-                </EmptyContent>
-              )}
-            </Empty>
-          ) : (
-            <div className="flex flex-col gap-stack-lg">
-              {groups.map((g) => (
-                <section key={g.key} aria-labelledby={`notif-day-${g.key}`} className="flex flex-col gap-stack-sm">
-                  <h2 id={`notif-day-${g.key}`} className="m-0 text-label-sm font-semibold text-on-surface-variant">{g.label}</h2>
-                  <Card className="p-1">
-                    <ItemGroup className="gap-0.5">
-                      {g.items.map((n) => <NotificationPageRow key={n.id} notification={n} />)}
-                    </ItemGroup>
-                  </Card>
-                </section>
-              ))}
-              {list.hasMore && (
-                <div className="flex flex-col items-center gap-2">
-                  {list.loadMoreFailed && (
-                    <p role="alert" className="m-0 text-sm text-on-surface-variant">{t('notifLoadMoreFailed')}</p>
-                  )}
-                  <Button variant="outline" disabled={list.loadingMore} onClick={list.loadMore}>
-                    {list.loadMoreFailed ? t('notifRetry') : t('notifLoadMore')}
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
+            )}
+          </Empty>
+        ) : (
+          <>
+            {groups.map((g) => (
+              <PageSection key={g.key} heading={g.label}>
+                <ItemGroup variant="card">
+                  {g.items.map((n) => <NotificationPageRow key={n.id} notification={n} />)}
+                </ItemGroup>
+              </PageSection>
+            ))}
+            {list.hasMore && (
+              <Stack align="center" gap="sm">
+                {list.loadMoreFailed && (
+                  <p role="alert" className="m-0 text-sm text-on-surface-variant">{t('notifLoadMoreFailed')}</p>
+                )}
+                <Button variant="outline" disabled={list.loadingMore} onClick={list.loadMore}>
+                  {list.loadMoreFailed ? t('notifRetry') : t('notifLoadMore')}
+                </Button>
+              </Stack>
+            )}
+          </>
+        )}
 
-          <p className="m-0 text-center text-label-sm text-on-surface-variant">{t('notifRetention')}</p>
-        </Container>
-      </section>
+        <p className="m-0 text-center text-label-sm text-on-surface-variant">{t('notifRetention')}</p>
+      </PageLayout>
     </AppChrome>
   );
 }
 
-/** The list at its final size while the first page loads. */
+/** The list at its final size while the first page loads: a day heading and four rows. */
 function NotificationsSkeleton() {
   return (
-    <div className="flex flex-col gap-stack-sm" aria-hidden="true">
-      <Skeleton className="h-4 w-16" />
-      <ul className="m-0 flex list-none flex-col gap-0.5 rounded-(--ui-radius-card) border border-outline-variant p-1">
-        {Array.from({ length: 4 }, (_, i) => (
-          <li key={i} className="flex items-start gap-stack-md px-3 py-3">
-            <Skeleton className="size-9 shrink-0 rounded-(--ui-radius-tile)" />
-            <span className="flex flex-1 flex-col gap-2">
-              <Skeleton className="h-4 w-3/5" />
-              <Skeleton className="h-3 w-4/5" />
-              <Skeleton className="h-5 w-28" />
-            </span>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <PageSection heading={<Skeleton className="h-4 w-16" />} aria-hidden="true">
+      <ItemGroup variant="card">
+        {Array.from({ length: 4 }, (_, i) => <ItemSkeleton key={i} size="sm" lines={2} />)}
+      </ItemGroup>
+    </PageSection>
   );
 }
