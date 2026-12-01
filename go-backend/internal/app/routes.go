@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
-	"github.com/justrag/go-backend/internal/academic"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/adminagentmetrics"
 	"github.com/justrag/go-backend/internal/adminconfigs"
@@ -231,18 +230,13 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	// and the KG file-eventer hook on filesHandler (wired below).
 	kgStore := kg.NewPgStore(infra.db.Main)
 
-	// Shared Fetcher used by crawler, websearch, and academic handlers.
-	// JustFindUserDataDir holds the persistent rod profile so the Anubis
-	// challenge cookie survives across restarts. Mounted from the
-	// rag-justfind-profile docker volume in production. Locally, ensure
-	// the directory exists or Tier 3 calls will fail.
+	// Shared Fetcher used by the crawler and web search.
 	//
 	// AllowNoSandbox is gated on FETCHER_ALLOW_NO_SANDBOX — only set to
 	// true inside the container image, where /app/server runs as root and
 	// Chromium refuses to start without --no-sandbox. Local `go run` and
 	// bare-metal deployments keep Chromium's OS sandbox enabled.
 	fetcherCfg := fetcher.DefaultConfig()
-	fetcherCfg.JustFindUserDataDir = cfg.JustFindUserDataDir
 	fetcherCfg.AllowNoSandbox = cfg.FetcherAllowNoSandbox
 	sharedFetcher := fetcher.New(ctx, fetcherCfg)
 
@@ -1585,7 +1579,6 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 		rc.kgGraphHandler.SetRelay(relay)
 	}
 	researchHandler := research.NewHandler(rc.chatStore, relay, rc.aiResolver, rc.searchService, rc.infra.rdb.Client)
-	academicHandler := academic.NewHandler(&academicDeps{PGStore: rc.chatStore, filesStore: rc.filesStore}, relay, rc.infra.rdb.Client, rc.infra.stor, rc.infra.asynqClient, rc.sharedFetcher)
 
 	// Misc endpoints — enhance, export (auth required)
 	miscHandler := misc.NewHandler(rc.aiResolver)
@@ -1601,15 +1594,8 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	// Export endpoints matching the frontend contract (POST /api/kb/{id}/export/...).
 	rc.mux.Handle("POST /api/kb/{id}/export/docx", rc.kbUseChain(miscHandler.ExportDocx))
 	rc.mux.Handle("POST /api/kb/{id}/export/bibtex", rc.kbUseChain(miscHandler.ResearchBibtex))
-	rc.mux.Handle("POST /api/kb/{id}/export/academic-bibtex", rc.kbUseChain(miscHandler.AcademicBibtex))
 	// Legacy routes (kept for backwards compat with any direct API callers).
 	rc.mux.Handle("POST /api/research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.ResearchBibtex)))
-	rc.mux.Handle("POST /api/academic-research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.AcademicBibtex)))
-
-	// Academic research endpoints
-	rc.mux.Handle("POST /api/kb/{id}/academic-search", rc.kbUseChain(academicHandler.Search))
-	rc.mux.Handle("POST /api/kb/{id}/academic-research", rc.kbViewChain(academicHandler.StartResearch))
-	rc.mux.Handle("POST /api/academic-research/{researchId}/papers/add", rc.authMw.Authenticate(http.HandlerFunc(academicHandler.AddPapers)))
 
 	// Research endpoints sharing /api/research/{x}/{y}.
 	//

@@ -117,7 +117,7 @@ type ChatHit struct {
 	ID    string `json:"id"    db:"id"`
 	Title string `json:"title" db:"title"`
 	// Type is chats.type as stored: chat, research or academic-research
-	// (hyphen; internal/academic writes it).
+	// (hyphen; only chats from before the academic import was removed).
 	Type      string    `json:"type"      db:"type"`
 	KBID      string    `json:"kbId"      db:"kb_id"`
 	KBName    string    `json:"kbName"    db:"kb_name"`
