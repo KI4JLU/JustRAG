@@ -266,6 +266,13 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Password != nil {
+		// A system account's password is the deployment's (cmd/migrate resets it):
+		// a password set here would be overwritten on the next migrate.
+		if localauth.IsSystemAccount(existing.Username, existing.AuthMethod) {
+			httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusConflict, "system_account",
+				"a system account's password is set by the deployment (cmd/migrate)")
+			return
+		}
 		if status, msg := checkPasswordChange(viewer, existing, *body.Password, body.CurrentPassword); status != 0 {
 			if status == http.StatusForbidden && viewer.ID == existing.ID {
 				// A wrong current password is a failed credential check.

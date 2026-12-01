@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/localauth"
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
@@ -57,16 +58,17 @@ type adminUserListRow struct {
 
 func (r adminUserListRow) toRow() UserListRow {
 	out := UserListRow{
-		ID:          r.ID,
-		Username:    r.Username,
-		FirstName:   r.FirstName,
-		LastName:    r.LastName,
-		Email:       r.Email,
-		Role:        r.Role,
-		AuthMethod:  r.AuthMethod,
-		CreatedAt:   r.CreatedAt,
-		DisabledAt:  r.DisabledAt,
-		HasPassword: r.HasPassword,
+		ID:            r.ID,
+		Username:      r.Username,
+		FirstName:     r.FirstName,
+		LastName:      r.LastName,
+		Email:         r.Email,
+		Role:          r.Role,
+		AuthMethod:    r.AuthMethod,
+		CreatedAt:     r.CreatedAt,
+		DisabledAt:    r.DisabledAt,
+		HasPassword:   r.HasPassword,
+		SystemAccount: localauth.IsSystemAccount(r.Username, r.AuthMethod),
 	}
 	if r.LinkPurpose != nil && r.LinkExpiresAt != nil {
 		out.PasswordLink = &PasswordLinkState{Purpose: *r.LinkPurpose, ExpiresAt: *r.LinkExpiresAt}

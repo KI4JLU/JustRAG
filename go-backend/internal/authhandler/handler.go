@@ -106,6 +106,9 @@ type userPayload struct {
 	Username   string `json:"username"`
 	Role       string `json:"role"`
 	AuthMethod string `json:"authMethod"`
+	// SystemAccount marks a seed account (localauth.IsSystemAccount): the
+	// deployment sets its password, so the app offers no password change.
+	SystemAccount bool `json:"systemAccount,omitempty"`
 }
 
 // Login handles POST /api/auth/login.
@@ -410,10 +413,11 @@ func (h *Handler) respondWithToken(ctx context.Context, w http.ResponseWriter, u
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, loginResponse{
 		Token: tokenStr,
 		User: userPayload{
-			ID:         user.ID,
-			Username:   user.Username,
-			Role:       user.Role,
-			AuthMethod: user.AuthMethod,
+			ID:            user.ID,
+			Username:      user.Username,
+			Role:          user.Role,
+			AuthMethod:    user.AuthMethod,
+			SystemAccount: localauth.IsSystemAccount(user.Username, user.AuthMethod),
 		},
 	})
 }

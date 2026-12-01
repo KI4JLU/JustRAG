@@ -526,3 +526,27 @@ func TestLogin_ExternalAccountWithHash_Refused(t *testing.T) {
 		})
 	}
 }
+
+// Oracle: localauth.IsSystemAccount — the login answer flags a local seed
+// account and leaves the flag out for every other account.
+func TestLogin_SystemAccountFlag(t *testing.T) {
+	hash, _ := bcrypt.GenerateFromPassword([]byte("correct-password"), bcrypt.MinCost)
+	for _, tc := range []struct {
+		username string
+		want     bool
+	}{{"admin", true}, {"alice", false}} {
+		store := &mockStore{user: &users.UserRow{
+			ID: "user-1", Username: tc.username, PasswordHash: string(hash),
+			AuthMethod: users.AuthMethodLocal, Role: "superadmin",
+		}}
+		rr := httptest.NewRecorder()
+		newHandler(store).Login(rr, makeRequest(http.MethodPost, "/api/auth/login",
+			`{"username":"`+tc.username+`","password":"correct-password"}`, ""))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s: login = %d: %s", tc.username, rr.Code, rr.Body)
+		}
+		if got := strings.Contains(rr.Body.String(), `"systemAccount":true`); got != tc.want {
+			t.Errorf("%s: systemAccount in %s = %v, want %v", tc.username, rr.Body, got, tc.want)
+		}
+	}
+}

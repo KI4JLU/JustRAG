@@ -94,11 +94,13 @@ func (e *refusal) Error() string { return e.msg }
 func refuse(status int, code, msg string) *refusal { return &refusal{status, code, msg} }
 
 var (
-	errUserNotFound = refuse(http.StatusNotFound, "", "user not found")
-	errNotLocal     = refuse(http.StatusConflict, "not_local_account", "only a local account has a password, username and name managed here")
-	errLocalOff     = refuse(http.StatusConflict, "local_auth_disabled", "local login is switched off")
-	errNotManager   = refuse(http.StatusForbidden, "", "only a superadmin can manage an admin or superadmin account")
-	errSelf         = refuse(http.StatusForbidden, "", "cannot disable own account")
+	errUserNotFound  = refuse(http.StatusNotFound, "", "user not found")
+	errNotLocal      = refuse(http.StatusConflict, "not_local_account", "only a local account has a password, username and name managed here")
+	errLocalOff      = refuse(http.StatusConflict, "local_auth_disabled", "local login is switched off")
+	errNotManager    = refuse(http.StatusForbidden, "", "only a superadmin can manage an admin or superadmin account")
+	errSelf          = refuse(http.StatusForbidden, "", "cannot disable own account")
+	errSystemAccount = refuse(http.StatusConflict, "system_account",
+		"a system account is managed by the deployment (cmd/migrate), not here")
 )
 
 // writeAccountError answers err from an account route.
@@ -160,6 +162,20 @@ func managedTarget(caller *auth.Claims, localOnly bool) func(*UserListRow) error
 		}
 		if localOnly && u.AuthMethod != "local" {
 			return errNotLocal
+		}
+		return nil
+	}
+}
+
+// notSystem adds to check that the account is not a system account
+// (localauth.IsSystemAccount), for the routes a system account refuses.
+func notSystem(check func(*UserListRow) error) func(*UserListRow) error {
+	return func(u *UserListRow) error {
+		if err := check(u); err != nil {
+			return err
+		}
+		if localauth.IsSystemAccount(u.Username, u.AuthMethod) {
+			return errSystemAccount
 		}
 		return nil
 	}
@@ -327,7 +343,7 @@ func (h *Handler) IssuePasswordLink(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	base := managedTarget(caller, true)
+	base := notSystem(managedTarget(caller, true))
 	// The purpose depends on the locked row, the token does not: make the
 	// token first and fix the purpose inside the transaction.
 	token, link, err := newLink(localauth.PurposeReset)
@@ -437,7 +453,13 @@ func (h *Handler) setDisabled(w http.ResponseWriter, r *http.Request, disabled b
 		writeAccountError(ctx, w, errSelf)
 		return
 	}
-	updated, err := h.store.SetDisabled(ctx, id, disabled, caller.ID, managedTarget(caller, false),
+	// Disabling a system account is refused; enabling one stays possible, so
+	// an account disabled before this rule can be recovered.
+	check := managedTarget(caller, false)
+	if disabled {
+		check = notSystem(check)
+	}
+	updated, err := h.store.SetDisabled(ctx, id, disabled, caller.ID, check,
 		func(ctx context.Context, u *UserListRow) error {
 			if !disabled {
 				return nil
