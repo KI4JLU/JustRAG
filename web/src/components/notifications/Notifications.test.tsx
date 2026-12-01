@@ -168,13 +168,19 @@ describe('NotificationBell', () => {
       type: 'announcement', category: 'announcements', kbId: undefined,
       data: { title: 'Wartung', text: 'Freitag', tone: 'warning', linkUrl: 'mailto:ki@uni-giessen.de', linkLabel: 'schreibe dem KI-Team' },
     })]));
-    api.markNotificationRead.mockResolvedValue({ count: 0, announcements: 0 });
-    setup({ count: 0, announcements: 1 }, <NotificationBell onPage={false} />);
+    let settle!: (v: { count: number; announcements: number }) => void;
+    api.markNotificationRead.mockReturnValue(new Promise((r) => { settle = r; }));
+    const onShowPage = vi.fn();
+    setup({ count: 0, announcements: 1 }, <NotificationBell onPage={false} onShowPage={onShowPage} />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: /^Benachrichtigungen/ }));
     await user.click(await screen.findByRole('button', { name: /Wartung/ }));
-    expect(nav.onViewNotifications).toHaveBeenCalled();
     expect(api.markNotificationRead).toHaveBeenCalledWith('m');
+    // The page loads its list on arrival: it opens only once the read is stored.
+    expect(nav.onViewNotifications).not.toHaveBeenCalled();
+    await act(async () => { settle({ count: 0, announcements: 0 }); });
+    await waitFor(() => expect(nav.onViewNotifications).toHaveBeenCalledTimes(1));
+    expect(onShowPage).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
     open.mockRestore();
   });

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Megaphone, Pencil, Trash2 } from 'lucide-react';
 import {
-    ActionMenu, Badge, Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, IconTile,
-    Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle, Skeleton,
+    ActionMenu, Badge, Button, Card, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
+    IconTile, Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSkeleton, ItemTitle,
+    PanelSection,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useOptionalSiteConfigs } from '../../contexts/AuthContext';
@@ -109,45 +110,45 @@ export function AnnouncementHistory() {
     };
 
     return (
-        <Card className="flex flex-col gap-4 p-6">
-            <div className="flex flex-col gap-1">
-                <h3 className="m-0 text-base font-semibold text-on-surface">{t('announcementHistoryTitle')}</h3>
-                <p className="m-0 text-sm text-on-surface-variant">{t('announcementHistoryIntro')}</p>
-            </div>
-            {status === 'loading' ? (
-                <div className="flex flex-col gap-3" aria-hidden="true">
-                    {[0, 1, 2].map((i) => <Skeleton key={i} className="h-14 w-full" />)}
-                </div>
-            ) : status === 'error' ? (
-                <Empty className="p-6 md:p-6">
-                    <EmptyHeader>
-                        <EmptyDescription>{t('announcementHistoryLoadFailed')}</EmptyDescription>
-                    </EmptyHeader>
-                    <Button type="button" variant="outline" onClick={() => { setStatus('loading'); reload(); }}>{t('notifRetry')}</Button>
-                </Empty>
-            ) : items.length === 0 ? (
-                <Empty className="p-6 md:p-6">
-                    <EmptyHeader>
-                        <EmptyMedia variant="icon"><Megaphone aria-hidden="true" /></EmptyMedia>
-                        <EmptyTitle className="text-sm font-semibold">{t('announcementHistoryEmptyTitle')}</EmptyTitle>
-                        <EmptyDescription>{t('announcementHistoryEmpty')}</EmptyDescription>
-                    </EmptyHeader>
-                </Empty>
-            ) : (
-                <>
-                    <ItemGroup className="gap-0.5">
-                        {items.map((a) => (
-                            <HistoryRow key={a.id} item={a} appName={appName} language={language} t={t} actions={actions} />
-                        ))}
+        <Card className="p-6">
+            <PanelSection title={t('announcementHistoryTitle')} hint={t('announcementHistoryIntro')}>
+                {status === 'loading' ? (
+                    <ItemGroup aria-hidden="true">
+                        {[0, 1, 2].map((i) => <ItemSkeleton key={i} size="sm" lines={3} />)}
                     </ItemGroup>
-                    {moreFailed && <p className="m-0 text-sm text-on-surface-variant">{t('announcementHistoryMoreFailed')}</p>}
-                    {next && (
-                        <Button type="button" variant="outline" className="self-start" disabled={loadingMore} onClick={loadMore}>
-                            {t('announcementHistoryMore')}
-                        </Button>
-                    )}
-                </>
-            )}
+                ) : status === 'error' ? (
+                    <Empty size="sm">
+                        <EmptyHeader>
+                            <EmptyDescription>{t('announcementHistoryLoadFailed')}</EmptyDescription>
+                        </EmptyHeader>
+                        <EmptyContent>
+                            <Button type="button" variant="outline" onClick={() => { setStatus('loading'); reload(); }}>{t('notifRetry')}</Button>
+                        </EmptyContent>
+                    </Empty>
+                ) : items.length === 0 ? (
+                    <Empty size="sm">
+                        <EmptyHeader>
+                            <EmptyMedia variant="icon"><Megaphone aria-hidden="true" /></EmptyMedia>
+                            <EmptyTitle>{t('announcementHistoryEmptyTitle')}</EmptyTitle>
+                            <EmptyDescription>{t('announcementHistoryEmpty')}</EmptyDescription>
+                        </EmptyHeader>
+                    </Empty>
+                ) : (
+                    <>
+                        <ItemGroup>
+                            {items.map((a) => (
+                                <HistoryRow key={a.id} item={a} appName={appName} language={language} t={t} actions={actions} />
+                            ))}
+                        </ItemGroup>
+                        {moreFailed && <p className="m-0 text-sm text-on-surface-variant">{t('announcementHistoryMoreFailed')}</p>}
+                        {next && (
+                            <Button type="button" variant="outline" className="self-start" disabled={loadingMore} onClick={loadMore}>
+                                {t('announcementHistoryMore')}
+                            </Button>
+                        )}
+                    </>
+                )}
+            </PanelSection>
             {editing && <AnnouncementEditDialog item={editing} onClose={() => setEditing(null)} onSaved={reload} />}
         </Card>
     );
@@ -190,7 +191,7 @@ function HistoryRow({ item, appName, language, t, actions }: {
             <ItemMedia>
                 <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
             </ItemMedia>
-            <ItemContent className="min-w-0 gap-0.5">
+            <ItemContent>
                 <ItemTitle className="w-full flex-wrap">
                     <span className="min-w-0">{empty ? t('announcementHistoryNoContent') : copy.title}</span>
                     {(release || tone) && (
@@ -198,7 +199,7 @@ function HistoryRow({ item, appName, language, t, actions }: {
                     )}
                     {item.withdrawn && <Badge tone="warning">{t('announcementWithdrawnBadge')}</Badge>}
                 </ItemTitle>
-                {copy.body && !empty && <ItemDescription className="line-clamp-2">{copy.body}</ItemDescription>}
+                {copy.body && !empty && <ItemDescription>{copy.body}</ItemDescription>}
                 <ItemDescription className="text-label-sm">{meta}</ItemDescription>
             </ItemContent>
             <ItemActions>

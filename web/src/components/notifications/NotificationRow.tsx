@@ -35,7 +35,7 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
     <Item
       role="listitem"
       size="sm"
-      className={unread ? 'bg-primary/[0.035]' : undefined}
+      variant={unread ? 'highlight' : 'default'}
       data-unread={unread || undefined}
     >
       <ItemMedia>
@@ -51,7 +51,7 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
           </CountBadge>
         </Button>
       </ItemMedia>
-      <ItemContent className="min-w-0 gap-0.5">
+      <ItemContent>
         <ItemTitle role="heading" aria-level={3} className={`block w-full truncate ${unread ? '' : 'font-normal'}`}>
           {unread && <><span className="sr-only">{`${t('notifUnread')}:`}</span>{' '}</>}
           {copy.title}
@@ -111,7 +111,7 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
 
   return (
     <div role="listitem">
-      <Item asChild size="sm" className={unread ? 'bg-primary/[0.035]' : undefined}>
+      <Item asChild size="sm" variant={unread ? 'highlight' : 'default'}>
         {/* eslint-disable-next-line design-system/no-raw-ui-elements -- the whole row is the control: a DS Item rendered as a button (Item asChild) */}
         <button
           type="button"
@@ -119,15 +119,20 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
             // A link (an announcement's „schreibe dem KI-Team“, a mailto: or an
             // outside page) is not where a click in the bell should lead: the
             // row opens the page, where the link waits in the entry's menu.
-            if (copy.action && copy.action.target.kind !== 'link') run(n, copy.action.target);
-            else { read(n); onOpenPage(); }
-            onDone();
+            if (copy.action && copy.action.target.kind !== 'link') {
+              run(n, copy.action.target);
+              onDone();
+              return;
+            }
+            // The page loads its list on arrival: it opens once the server has
+            // the read, or it would show this entry as unread.
+            void read(n).then(onOpenPage);
           }}
         >
           <ItemMedia>
             <IconTile tone={visual.tone} size="md">{visual.icon}</IconTile>
           </ItemMedia>
-          <ItemContent className="min-w-0 gap-0.5">
+          <ItemContent>
             <ItemTitle className={`block w-full truncate text-sm ${unread ? '' : 'font-normal'}`}>{copy.title}</ItemTitle>
             <ItemDescription className="truncate text-label-sm">{meta}</ItemDescription>
           </ItemContent>

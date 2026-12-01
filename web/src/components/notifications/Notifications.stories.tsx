@@ -167,7 +167,7 @@ export const Page: Story = {
     await expect(await canvas.findByRole('heading', { name: 'Heute' })).toBeVisible();
     await expect(canvas.getByRole('heading', { name: 'Gestern' })).toBeVisible();
     const bell = await canvas.findByRole('button', { name: 'Benachrichtigungen, 3 ungelesen' });
-    await expect(bell).toHaveAttribute('data-active', 'true');
+    await expect(bell).toHaveAttribute('aria-current', 'page');
     await expect(within(bell).getByText('3')).toBeVisible();
     // The entry's action sits in its „more" menu, not in the row.
     await expect(canvas.queryByRole('button', { name: 'Thema öffnen' })).toBeNull();

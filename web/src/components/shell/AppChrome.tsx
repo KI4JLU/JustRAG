@@ -466,7 +466,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         // collapsed rail as the avatar.
         sidebarFooter={<AppUserMenu />}
         // The bell, beside the collapse toggle (in the rail: under it), on every view.
-        sidebarHeaderActions={<NotificationBell onPage={active === 'notifications'} onNavigate={topic ? () => handleTopicTabChange('chat') : showContent} />}
+        sidebarHeaderActions={<NotificationBell onPage={active === 'notifications'} onNavigate={topic ? () => handleTopicTabChange('chat') : showContent} onShowPage={showContent} />}
         // Below lg: the drawer's bottom button (a new chat in a topic, else a
         // new topic); using it closes the drawer.
         sidebarNarrowAction={(
