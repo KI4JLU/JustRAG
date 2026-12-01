@@ -7,7 +7,7 @@ import {
   NOTIFICATION_TYPES, fetchNotificationPreferences, saveNotificationPreferences,
   type NotificationDelivery, type NotificationPreferences, type NotificationType,
 } from '../../notifications/api';
-import { TYPE_PREF_LABEL_KEYS } from '../../notifications/notificationCopy';
+import { TYPE_PREF_LABEL_KEYS, fill } from '../../notifications/notificationCopy';
 import { setSettingsDialogTab } from '../../hooks/settingsDialog';
 
 /**
@@ -94,7 +94,7 @@ export function NotificationPreferencesSection() {
         <SettingsRow
           label={t('notifEmailAddressLabel')}
           description={prefs.email
-            ? t('notifEmailAddressAccount').replace('{email}', prefs.email)
+            ? fill(t('notifEmailAddressAccount'), { email: prefs.email })
             : t('notifEmailAddressMissing')}
           control={(
             <Button variant="outline" size="sm" onClick={() => setSettingsDialogTab('profile')}>

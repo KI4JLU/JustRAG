@@ -8,6 +8,7 @@ import {
   ACCOUNT_EMAIL_CHANGED, fetchAccountEmail, requestEmailChange, type AccountEmail,
 } from '../../notifications/api';
 import { userErrorMessage } from '../../utils/userErrors';
+import { fill } from '../../notifications/notificationCopy';
 
 /**
  * Profile → „E-Mail-Adresse" (GET /api/user/email). Notification mail goes
@@ -69,7 +70,7 @@ export function AccountEmailRow({ fallback, userId }: { fallback?: string; userI
     setSending(true);
     requestEmailChange(address).then(
       async () => {
-        toast.success(t('notifEmailVerifySent').replace('{email}', address));
+        toast.success(fill(t('notifEmailVerifySent'), { email: address }));
         setDraft(null);
         const before = confirmations.current;
         const fresh = await fetchAccountEmail().catch(() => null);
@@ -82,7 +83,7 @@ export function AccountEmailRow({ fallback, userId }: { fallback?: string; userI
 
   let description: string | undefined;
   if (state && !state.changeable) description = t('accountEmailFromProvider');
-  else if (state?.pending) description = t('accountEmailPending').replace('{pending}', state.pending);
+  else if (state?.pending) description = fill(t('accountEmailPending'), { pending: state.pending });
   else if (state?.changeable && !state.available) description = t('accountEmailChangeUnavailable');
 
   let control;

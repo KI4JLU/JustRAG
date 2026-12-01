@@ -16,6 +16,9 @@ import { useNotifications, type NotificationEvent } from './notificationsContext
 
 export type ListStatus = 'loading' | 'ready' | 'error';
 
+/** The server's largest page (`limit` is clamped to 1..100). */
+const REFETCH_MAX_LIMIT = 100;
+
 export interface NotificationListState {
   items: AppNotification[];
   counts: NotificationCounts | null;
@@ -122,8 +125,14 @@ export function useNotificationList(opts: ListOptions): NotificationListState {
     generation.current += 1;
     setLoadingMore(false);
     setLoadMoreFailed(false);
-    if (shownKey.current !== queryKey) setStatus('loading');
-    const opts = { filter, category, limit };
+    const sameQuery = shownKey.current === queryKey;
+    if (!sameQuery) setStatus('loading');
+    // A refetch of the same query (tab visible again, stream reconnect,
+    // change on another device) reloads as many rows as are shown, so pages
+    // the user already loaded do not collapse back to the first one. The
+    // server caps a page at REFETCH_MAX_LIMIT rows.
+    const depth = sameQuery ? Math.min(Math.max(limit, itemsRef.current.length), REFETCH_MAX_LIMIT) : limit;
+    const opts = { filter, category, limit: depth };
     const events: NotificationEvent[] = [];
     inFlight.current = events;
     fetchNotifications(opts, ctrl.signal).then((page) => {

@@ -9,7 +9,7 @@ import {
 import { NotificationsContext, type NotificationEvent, type NotificationsContextValue } from './notificationsContextValue';
 import { runSharedNotificationStream, streamKey } from './sharedStream';
 import { applyOutsideBadges } from './appBadge';
-import { notificationCopy } from './notificationCopy';
+import { fill, notificationCopy } from './notificationCopy';
 
 /*
  * One notification channel per tab, shared by the bell and the page: the
@@ -104,7 +104,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
         emit({ kind: 'added', notification: n });
         const { title } = notificationCopy(n, tRef.current, appNameRef.current);
         // A new `n` remounts the text, so the same title twice is announced twice.
-        setAnnouncement((a) => ({ text: tRef.current('notifNewAnnounce').replace('{title}', title), n: a.n + 1 }));
+        setAnnouncement((a) => ({ text: fill(tRef.current('notifNewAnnounce'), { title }), n: a.n + 1 }));
       },
     }, ctrl.signal, wake, token);
     return () => ctrl.abort();

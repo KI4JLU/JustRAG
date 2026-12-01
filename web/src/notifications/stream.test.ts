@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { backoffDelay, readNotificationStream, BACKOFF_MAX_MS } from './stream';
+import { backoffDelay, readNotificationStream, BACKOFF_MAX_MS, FIRST_RETRY_SPREAD_MS } from './stream';
 
 /* Oracle: the SSE format (WHATWG HTML § server-sent events: `event:` /
  * `data:` lines, a blank line ends an event, `:` lines are comments) and the
@@ -78,8 +78,10 @@ describe('readNotificationStream', () => {
 });
 
 describe('backoffDelay', () => {
-  it('doubles from 1 s, with jitter, capped', () => {
-    expect(backoffDelay(0, () => 1)).toBe(1000);
+  it('spreads the first retry, then doubles from 1 s with jitter, capped', () => {
+    expect(backoffDelay(0, () => 0)).toBe(500);
+    expect(backoffDelay(0, () => 1)).toBe(FIRST_RETRY_SPREAD_MS);
+    expect(backoffDelay(1, () => 1)).toBe(2000);
     expect(backoffDelay(3, () => 1)).toBe(8000);
     expect(backoffDelay(3, () => 0)).toBe(5600);
     expect(backoffDelay(20, () => 1)).toBe(BACKOFF_MAX_MS);

@@ -21,7 +21,8 @@ export interface NotificationCopy {
   action?: { label: string; target: NotificationAction };
 }
 
-const fill = (text: string, values: Record<string, string | number>) =>
+/** Replaces `{key}` placeholders; values are inserted literally (no `$` patterns). */
+export const fill = (text: string, values: Record<string, string | number>) =>
   text.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined);

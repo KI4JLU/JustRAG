@@ -6,6 +6,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { announceAccountEmail, confirmEmailChange } from '../../notifications/api';
 import { userErrorMessage } from '../../utils/userErrors';
 import { VERIFY_EMAIL_PARAM } from '../../notifications/verifyEmail';
+import { fill } from '../../notifications/notificationCopy';
 
 
 /** Tokens already sent: a remount (StrictMode, a quick re-render) must not confirm twice. */
@@ -34,7 +35,7 @@ export function EmailVerificationConfirm({ token }: { token: string }) {
     confirmEmailChange(token).then(
       (state) => {
         announceAccountEmail(state);
-        toast.success(t('accountEmailChanged').replace('{email}', state.email));
+        toast.success(fill(t('accountEmailChanged'), { email: state.email }));
       },
       (err) => {
         // No answer or a server error: the token may still be good, so the

@@ -27,8 +27,23 @@ export const IDLE_MS = 45_000;
 export const BACKOFF_MIN_MS = 1_000;
 export const BACKOFF_MAX_MS = 60_000;
 
-/** The wait before reconnect attempt `attempt` (0-based): exponential, capped, with up to 30 % jitter. */
+/**
+ * The first reconnect is spread over this window. After a deploy drains a
+ * server, every client's stream ends at once; a narrow first wait would bring
+ * them all back (and refetching) within a few hundred milliseconds.
+ */
+export const FIRST_RETRY_SPREAD_MS = 5_000;
+
+/**
+ * The wait before reconnect attempt `attempt` (0-based): the first one spread
+ * evenly over 0.5 s to FIRST_RETRY_SPREAD_MS, the later ones exponential,
+ * capped, with up to 30 % jitter.
+ */
 export function backoffDelay(attempt: number, random: () => number = Math.random): number {
+  if (attempt === 0) {
+    const min = BACKOFF_MIN_MS / 2;
+    return Math.round(min + (FIRST_RETRY_SPREAD_MS - min) * random());
+  }
   const base = Math.min(BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** attempt);
   return Math.round(base * (0.7 + 0.3 * random()));
 }

@@ -215,6 +215,22 @@ describe('NotificationsView', () => {
     await waitFor(() => expect(api.fetchNotifications).toHaveBeenLastCalledWith({ filter: 'all', category: 'shares', limit: 30 }, expect.anything()));
   });
 
+  it('keeps the loaded pages when the list refetches on a sync', async () => {
+    const first = Array.from({ length: 30 }, (_, i) => item(`p${i}`));
+    api.fetchNotifications.mockResolvedValueOnce(page(first, { nextCursor: 'cur1' }));
+    setup({ count: 0, announcements: 0 }, <NotificationsView />);
+    await screen.findByText(/Thema p0/);
+    api.fetchNotifications.mockResolvedValueOnce(page([item('q1'), item('q2')], { nextCursor: 'cur2' }));
+    fireEvent.click(screen.getByRole('button', { name: DE.notifLoadMore }));
+    await screen.findByText(/Thema q2/);
+
+    // Back to the tab: the refetch covers all 32 shown rows, not only the first 30.
+    api.fetchNotifications.mockResolvedValueOnce(page([...first, item('q1'), item('q2')], { nextCursor: 'cur2' }));
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(api.fetchNotifications).toHaveBeenLastCalledWith({ filter: 'all', category: undefined, limit: 32 }, expect.anything()));
+    expect(await screen.findByText(/Thema q2/)).toBeInTheDocument();
+  });
+
   it('marks a row read, removes one, and says so when it fails', async () => {
     api.fetchNotifications.mockResolvedValue(page([item('a'), item('b')]));
     api.markNotificationRead.mockResolvedValue({ count: 1, announcements: 0 });
