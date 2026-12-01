@@ -57,8 +57,7 @@ Consequences:
 
 - `kbaccess.RequireKBRole(min)` is the only route gate. It answers 404 for a missing KB and 403
   for a hidden one.
-- `RequireOperableKB` / `RequireKBRoleOrOperable` admit system admins on `kbAdvancedChain` and
-  `kbAgentListChain` only.
+- `RequireOperableKB` admits system admins on `kbAdvancedChain` only.
 - `internal/files`, `internal/openaicompat` and `internal/academic` call `EffectiveRole` directly
   for their handler-internal second check.
 
@@ -106,8 +105,6 @@ workflow, per-KB re-embed)
   - Own = the raw `kb_members` row is `owner`, not the effective role.
 - Somebody else's private, unshared KB stays closed to everyone, superadmin included.
 - Entry point: „RAG-Settings" in the admin console's KB-Übersicht.
-- `GET /api/kb/{id}/agents` (`kbAgentListChain`, deprecated with agents and teams, no web caller)
-  opens to system admins on the same KBs.
 - Basic settings of one's own KB sit on `kbAdminChain` and are open to a plain user.
 
 ## Source permissions
