@@ -16,12 +16,11 @@ one-step rollback** (`cmd/migrate` is up-only).
 ### ⚠ Upgrade notes
 
 - **Migrations 0105 – 0108; the highest is 0108.** Production is on v26.11.0, which ended at 0104. Compose applies them through the `migrate` one-shot service; on Kubernetes run `/app/migrate` out of the RC image first (`docs/runbooks/release.md`). 0105 adds `chat_sections` (new table) and `chats.pinned_at`; 0106 adds `kb_invite_links.revoked_at`; 0107 adds the per-KB preview-source flags; 0108 adds `chats.preview_role`. All are catalog-only `ADD COLUMN`s or a new table: no data rewrite, no `CONCURRENTLY` builds, no new extensions or privileges. `cmd/migrate` is up-only, so there is **no one-step rollback**. No re-ingest, no `site_config` default changes, no new env variables.
-- **User-created agents and teams are removed.** `/api/agents*`, `/api/agent-teams*`, `/api/kb/{id}/agents*` and `/api/kb/{id}/teams*` no longer exist; a client outside this repository that called them breaks. Existing rows stay in their tables. The profile page, upload modal, branch compare view and the KB view switch / tools view are gone from the web app too.
-- **Revoked KB invite links still resolve.** Revoking sets `revoked_at` instead of deleting: an existing member sees they are already in, an outsider that the invitation has ended; redeeming is refused. Links revoked before this release were deleted and stay gone. An invite link now opens a join dialog instead of joining at once, and invite tokens are redacted in the access log.
+- **Removed from the web app:** the agents and teams UI, the profile page, the upload modal, the branch compare view and the KB view switch / tools view. The agents and teams API (`/api/agents*`, `/api/agent-teams*`, KB agent attachments) is unchanged in this release.
+- **Revoked KB invite links still resolve.** Revoking sets `revoked_at` instead of deleting: an existing member sees they are already in, an outsider that the invitation has ended; redeeming is refused. Links revoked before this release were deleted and stay gone. An invite link now opens a join dialog instead of joining at once.
 - **New per-KB source right "preview".** KB admins can let viewers and editors open a source in the in-app preview without the download; the download right includes the preview, so nobody loses access on deploy. The web app hides downloads without it; the file itself still reaches the browser.
 - **KB admins and owners can preview a topic as viewer or editor** (header `X-KB-Preview-Role`); such chats are marked and served as that role (0108).
 - **Build and dependencies:** Go 1.26.11 (GO-2026-6859), OpenTelemetry v1.47.0 (GO-2026-6974/6975), design system v0.79.0 → v0.99.1. The Electron desktop host is added under `desktop/`; it is not part of the server image.
-
 
 ### Documentation
 - Name the exact web references in two comments (53cdedb)
@@ -59,9 +58,6 @@ one-step rollback** (`cmd/migrate` is up-only).
 
 
 ### Fixes
-- Guard password changes on the profile route (dff74e7)
-- End a stream cut off by its context with the context error (756f04c)
-- Redact invite tokens in the access log (47dda3a)
 - Topic card meta lines copy as one line, ds 0.99.1 (c30710f)
 - Show the access chip to a superadmin on a personal topic (fa91324)
 - Name a superadmin without a topic role superadmin (226f1cc)
@@ -127,7 +123,6 @@ one-step rollback** (`cmd/migrate` is up-only).
 - Remove the profile page and the upload modal (ba0fbed)
 - Remove the kb view switch and the tools view (1c9f510)
 - Remove unreachable views and their leftovers (cadc575)
-- Remove user-created agents and teams (bdc7f4a)
 - Leave unchanged rows alone when saving an order (18bbf38)
 - Leave unchanged rows alone when saving an order (b4ccc65)
 - Parse a stripped marker's body without a second match (0e98db2)
