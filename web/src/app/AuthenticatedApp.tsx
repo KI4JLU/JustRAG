@@ -285,6 +285,7 @@ function AuthenticatedAppInner() {
     activeChatId: chat.activeChatId,
     chats: chat.chats,
     sending: chat.loading,
+    chatLoadFailed: chat.chatLoadFailed,
     selectChat: chat.handleSelectChat,
     newChat: chat.handleNewChat,
     navigateTo,
@@ -545,8 +546,9 @@ function AuthenticatedAppInner() {
     openChat: (c) => {
       if (topic && c.kbId === topic.core.currentKb.id) {
         // The chat already on screen is not loaded again: that would replace
-        // the local state of a running answer.
-        if (c.id !== chat.activeChatId) void handleSelectChat(c);
+        // the local state of a running answer. Unless its load failed: then
+        // it is empty, and selecting it again retries.
+        if (c.id !== chat.activeChatId || chat.chatLoadFailed) void handleSelectChat(c);
         return;
       }
       navigateTo({ view: 'chat', chatId: c.id });
