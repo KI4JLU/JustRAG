@@ -1,24 +1,27 @@
 import type { ChatEntry, GeneratedContent } from '../../types';
 
-export type HistoryKind = 'chat' | 'artifact' | 'research' | 'academic';
+export type HistoryKind = 'chat' | 'artifact' | 'research';
 
 export interface HistoryItem {
   id: string;
   kind: HistoryKind;
   title: string;
   createdAt: string;
+  /** Last activity: a chat's `updatedAt`, else the creation date. */
+  updatedAt: string;
   /** Nur bei kind === 'artifact': der Artefakttyp für Icon und Label. */
   artifactType?: GeneratedContent['type'];
-  /** Nur bei Chats: der Chat ist ein Zweig eines anderen, oder er verzweigt
-   *  sich in sich (Versionen aus der Zeit vor den Zweig-Chats). */
+  /** Nur bei Chats: der Chat ist ein Zweig eines anderen. */
   branched?: boolean;
   /** Die Rohdaten für den Klick-Handler. */
   source: ChatEntry | GeneratedContent;
 }
 
 function chatKind(type: string | undefined): HistoryKind {
-  if (type === 'research') return 'research';
-  if (type === 'academic_research') return 'academic';
+  // A chat of the removed academic import counts as research: not a chat.
+  // The backend stores 'academic-research' (hyphen); the underscore is kept
+  // for any client-side value that still uses it.
+  if (type === 'research' || type === 'academic-research' || type === 'academic_research') return 'research';
   return 'chat';
 }
 
@@ -40,7 +43,8 @@ export function buildHistoryItems(input: {
       kind: chatKind((c as { type?: string }).type),
       title: c.title,
       createdAt: c.createdAt,
-      branched: !!c.branchedFromChatId || c.hasBranches === true,
+      updatedAt: c.updatedAt ?? c.createdAt,
+      branched: !!c.branchedFromChatId,
       source: c,
     })),
     ...input.generatedContent.map(g => ({
@@ -48,6 +52,7 @@ export function buildHistoryItems(input: {
       kind: 'artifact' as const,
       title: g.title,
       createdAt: g.createdAt,
+      updatedAt: g.createdAt,
       artifactType: g.type,
       source: g,
     })),

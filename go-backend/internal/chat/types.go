@@ -116,8 +116,6 @@ type ChatRow struct {
 	UserID    string    `json:"userId" db:"user_id"`
 	Title     string    `json:"title" db:"title"`
 	Type      string    `json:"type" db:"type"`
-	TeamID    *string   `json:"teamId" db:"team_id"`
-	AgentID   *string   `json:"agentId" db:"agent_id"`
 	CreatedAt time.Time `json:"createdAt" db:"created_at"`
 	UpdatedAt time.Time `json:"updatedAt" db:"updated_at"`
 	// BranchedFromChatID is the chat this one was branched from
@@ -131,12 +129,55 @@ type ChatRow struct {
 	// chat answers in it; a role the KB has since deleted falls back to the
 	// active role (kbbehavior.SystemPrompt). Branches keep it.
 	RoleID *string `json:"roleId,omitempty" db:"role_id"`
+	// PreviewRole is the role a KB admin or owner previewed the KB as when
+	// they started the chat (kbaccess.PreviewRoleHeader, migration 0108), nil
+	// for an ordinary chat. Every turn and every read of the chat's messages
+	// is served as that role, capped by kbaccess.PreviewedRole; the history
+	// marks the chat. Branches keep it.
+	PreviewRole *string `json:"previewRole,omitempty" db:"preview_role"`
 	// HasBranches is set by GetChats only (the chat list): true when the chat
 	// holds at least two sibling messages — an edited question, a regenerated
 	// answer, or a fork made inside the chat before branching opened a new
 	// chat — so the history marks those older branched chats too. Every other
 	// read leaves it false, and it is omitted from the JSON then.
 	HasBranches bool `json:"hasBranches,omitempty" db:"-"`
+	// PinnedAt is set by the chat lists only (GetChats, GetAllChats): when
+	// the owner pinned the chat in the history (migration 0105), nil and
+	// omitted for a chat that is not pinned.
+	PinnedAt *time.Time `json:"pinnedAt,omitempty" db:"-"`
+	// PinPosition is set by the chat lists only: the pinned chat's place in
+	// the owner's own order (1 = first), nil and omitted for a chat pinned
+	// since the order was last saved — those come first, newest pin first —
+	// and for a chat that is not pinned.
+	PinPosition *int `json:"pinPosition,omitempty" db:"-"`
+	// SectionID is set by the chat lists only: the user's section a kept
+	// chat is filed in (chat_sections, migration 0105), nil and omitted for
+	// one in the built-in "Angepinnt" and for a chat that is not kept.
+	SectionID *string `json:"sectionId,omitempty" db:"-"`
+}
+
+// MaxPinnedOrder caps the ids of one PUT /api/chats/pin-order, and the kept
+// chats GET /api/chats returns: one section's whole order must fit in a
+// request, and the list must carry every chat that order can name.
+const MaxPinnedOrder = 500
+
+// AllChatsLimit caps the plain history of GET /api/chats: the caller's most
+// recently active chats that are not kept. Kept chats (pinned or filed) come
+// on top of it. Older ones stay reachable through their topic's list and the
+// search.
+const AllChatsLimit = 200
+
+// ChatListRow is a row of GET /api/chats: one of the caller's chats, with the
+// topic it belongs to as the caller sees it now.
+type ChatListRow struct {
+	ChatRow
+	// KBName is the topic's name.
+	KBName string `json:"kbName"`
+	// KBVisibility is "private" or "public".
+	KBVisibility string `json:"kbVisibility"`
+	// KBRole is the caller's effective role on the topic
+	// (kbaccess.EffectiveRole): view, edit, admin or owner.
+	KBRole string `json:"kbRole"`
 }
 
 // BranchResult is a new branch chat and the id of the copy of the message
@@ -159,7 +200,7 @@ type BranchResult struct {
 // Both fields preserve the existing wire format — Sources and Verification
 // emit `null` (not omitted) when their underlying JSONB column was NULL or
 // the message hasn't run through the corresponding pipeline stage. The
-// frontend's `Message` interface depends on that shape (see web/src/types.ts).
+// frontend's `Message` interface depends on that shape (see the web/src/types module).
 type MessageRow struct {
 	ID              string  `json:"id" db:"id"`
 	ChatID          string  `json:"chatId" db:"chat_id"`
@@ -167,7 +208,7 @@ type MessageRow struct {
 	Role            string  `json:"role" db:"role"`
 	Content         string  `json:"content" db:"content"`
 	// Sources is passed through as stored, not re-encoded from a typed
-	// value. Research/academic sessions reuse this column for their
+	// value. Research sessions reuse this column for their
 	// findings ([{content, sources, relevanceScore}]), which a []ChatSource
 	// round-trip silently truncated. toMessageRow still decodes it into
 	// []ChatSource as a validation step, so schema drift is caught.
@@ -200,8 +241,6 @@ type MessageRow struct {
 	// Attachments are the files attached to a user message (migration 0090),
 	// filled by GetMessages; omitted when there are none.
 	Attachments []MessageAttachment `json:"attachments,omitempty" db:"-"`
-	TeamID      *string             `json:"teamId,omitempty" db:"team_id"`
-	AgentID     *string             `json:"agentId,omitempty" db:"agent_id"`
 	CreatedAt   time.Time           `json:"createdAt" db:"created_at"`
 }
 
@@ -243,10 +282,6 @@ type AddMessageParams struct {
 	// Trajectory is the turn's agent steps (trajectoryRecorder.stored);
 	// empty inserts SQL NULL.
 	Trajectory []TrajectoryEvent
-	// TeamID / AgentID attribute an AI message to the user-created team or
-	// agent that produced it (nil on user messages and non-team turns).
-	TeamID  *string
-	AgentID *string
 	// AttachmentIDs are the user_files ids attached to a user message, in the
 	// order the user attached them (message_attachments, migration 0090).
 	// Written in the same transaction as the message. Every id must already
@@ -257,9 +292,25 @@ type AddMessageParams struct {
 // Store is the interface for chat-related database operations.
 type Store interface {
 	GetChats(ctx context.Context, kbID, userID string) ([]ChatRow, error)
+	// GetAllChats returns the user's chats across every topic they can still
+	// open, newest activity first: every kept chat, and at most limit of the
+	// others. sysRole is the
+	// caller's system role, as RequireKBRole reads it.
+	GetAllChats(ctx context.Context, userID, sysRole string, limit int) ([]ChatListRow, error)
 	GetChatByID(ctx context.Context, chatID string) (*ChatRow, error)
 	CreateChat(ctx context.Context, kbID, userID, title string) (*ChatRow, error)
 	DeleteChat(ctx context.Context, chatID string) error
+	// SetChatPinned keeps chatID at hand in its owner's history, or lets it
+	// go: pinned with a nil sectionID files it in the built-in "Angepinnt",
+	// with a sectionID in that section of the user's. store.ErrNotFound when
+	// the chat or the section does not exist or is not userID's.
+	SetChatPinned(ctx context.Context, chatID, userID string, pinned bool, sectionID *string) error
+	// SetPinnedOrder saves userID's own order of the chats of one section
+	// (nil: the built-in "Angepinnt"): chatIDs front to back. It rewrites
+	// that section's whole order: a chat of it that is not listed loses its
+	// place, and ids that are not chats of userID in that section are
+	// ignored.
+	SetPinnedOrder(ctx context.Context, userID string, sectionID *string, chatIDs []string) error
 	// UpdateChatTitle renames chatID if userID owns it; store.ErrNotFound
 	// when no such chat belongs to the user. Leaves updated_at untouched.
 	UpdateChatTitle(ctx context.Context, chatID, userID, title string) error
@@ -287,9 +338,9 @@ type Store interface {
 	// KBHasRole reports whether the KB can answer in roleID: a catalog
 	// template or one of its own roles.
 	KBHasRole(ctx context.Context, kbID, roleID string) (bool, error)
-	// CreateChatWithRole is CreateChat for a chat started in roleID.
-	CreateChatWithRole(ctx context.Context, kbID, userID, title, roleID string) (*ChatRow, error)
-	UpdateChatAgentSelection(ctx context.Context, chatID string, teamID, agentID *string) error
+	// CreateChatWithRole is CreateChat for a chat started in roleID and/or
+	// in a preview as previewRole ("" for neither).
+	CreateChatWithRole(ctx context.Context, kbID, userID, title, roleID, previewRole string) (*ChatRow, error)
 	// StarterContext returns what the starter questions of an empty chat
 	// are generated from: the KB's name and up to limit of its documents.
 	StarterContext(ctx context.Context, kbID string, limit int) (StarterSource, error)

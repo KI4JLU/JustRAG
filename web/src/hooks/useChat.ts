@@ -10,35 +10,7 @@ import { chatSourceSelection } from '../utils/kbAccess';
 import { buildMessageMap, findDefaultLeaf, isTempMessageId, nearestPersistedAncestorId } from '../utils/messageTree';
 import { useMessageTree } from './useMessageTree';
 import { useChatStream } from './useChatStream';
-import { useChatAttachment, type ChatAttachment } from './useChatAttachment';
-import type { AgentSelection } from './useKbSettings';
-
-/**
- * Pure helper for `startComparison`: turns an uploaded attachment + chosen
- * modes + free-text instruction + agent/team choice into the
- * (message, send-options) pair `useChatStream.handleSendMessage` expects.
- * Extracted so it is testable without a `useChat` render harness (none
- * exists yet for this hook).
- *
- * `agentSelection` travels in `opts`, not (only) through `setAgentSelection`
- * state: `useChatStream.handleSendMessage`'s outgoing request is built
- * synchronously from a closure captured before any `setAgentSelection` call
- * can take effect (state updates land on the *next* render), so the state
- * write alone would silently send the *previous* selection for this turn.
- * See `useChatStream`'s `effectiveSelection`.
- */
-export function buildComparisonSend(
-  attachment: ChatAttachment,
-  modes: string[],
-  instruction: string,
-  fallbackMessage: string,
-  agentSelection: AgentSelection,
-): { message: string; opts: { attachmentId: string; comparisonModes: string[]; agentSelection: AgentSelection } } {
-  return {
-    message: instruction.trim() || fallbackMessage,
-    opts: { attachmentId: attachment.attachmentId, comparisonModes: modes, agentSelection },
-  };
-}
+import { alignKbPreviewWithChat } from '../preview/kbPreview';
 
 /** The role card a new chat starts from (the start page's „Rollenauswahl"). */
 export interface RoleStart {
@@ -65,8 +37,6 @@ interface RawChatMessage {
   verification?: MessageVerification | null;
   traceId?: string | null;
   structured_table?: StructuredTable | null;
-  teamId?: string | null;
-  agentId?: string | null;
   conflicts?: MessageConflict[];
   attachments?: MessageAttachment[];
   trajectory?: TrajectoryEvent[];
@@ -80,16 +50,13 @@ interface UseChatParams {
   /** `undefined` omits `webSearch` from the chat request (gate closed). */
   webSearchEnabled: boolean | undefined;
   reasoningLevel: 'low' | 'medium' | 'high';
-  agentSelection: AgentSelection;
-  setAgentSelection: (val: AgentSelection) => void;
   onResearchLoaded?: () => void;
-  onAcademicResearchLoaded?: () => void;
 }
 
 export function useChat({
   currentKb, files, enhance,
-  reasoningEnabled, webSearchEnabled, reasoningLevel, agentSelection, setAgentSelection,
-  onResearchLoaded, onAcademicResearchLoaded,
+  reasoningEnabled, webSearchEnabled, reasoningLevel,
+  onResearchLoaded,
 }: UseChatParams) {
   const { language, t } = useTheme();
 
@@ -101,9 +68,6 @@ export function useChat({
   const {
     messageTree, setMessageTree, messageTreeRef,
     activeLeafId, setActiveLeafId, messages,
-    comparisonMode, setComparisonMode,
-    comparisonLeafId, setComparisonLeafId,
-    handleSwitchBranch, handleStartComparison,
   } = tree;
 
   // Editing state
@@ -120,13 +84,6 @@ export function useChat({
   // start page then gives way to the chat (or the card's upload area).
   const [roleStart, setRoleStart] = useState<RoleStart | null>(null);
 
-  // In-chat document comparison: the attachment persists across the chat
-  // session so follow-up turns keep sending its id (the backend injects the
-  // document via buildFollowUpContext). The comparison MODES are not held
-  // here — they are chosen in the Workspace dialog and travel with that one
-  // turn's send options; nothing in the chat UI can change them afterwards.
-  const attachmentState = useChatAttachment(currentKb?.id ?? '', t, language);
-
   // Chat history state
   const [chats, setChats] = useState<ChatEntry[]>([]);
   const [activeChatId, setActiveChatIdState] = useState<string | null>(null);
@@ -139,13 +96,6 @@ export function useChat({
   // Research session loaded from history
   const [loadedResearchSession, setLoadedResearchSession] = useState<{
     id: string; goal: string; report: string; findings: { content: string; sources: { fileName: string; fileId: string; pages?: number[] }[]; relevanceScore: number }[];
-  } | null>(null);
-
-  // Academic research session loaded from history
-  const [loadedAcademicSession, setLoadedAcademicSession] = useState<{
-    id: string; goal: string; report: string;
-    findings: { content: string; papers: { id: string; title: string; authors: string[]; year: number; url: string; harvardCitation: string }[]; relevanceScore: number }[];
-    papers?: { id: string; title: string; authors: string[]; year: number; journal?: string; volume?: string; issue?: string; pages?: string; abstract?: string; doi?: string; url: string; pdfUrl?: string; citationCount?: number; harvardCitation: string }[];
   } | null>(null);
 
   const fetchChats = useCallback(async (kbId: string, signal?: AbortSignal) => {
@@ -178,7 +128,7 @@ export function useChat({
   // Compose: SSE streaming
   const stream = useChatStream({
     currentKb, files, enhance,
-    reasoningEnabled, webSearchEnabled, reasoningLevel, agentSelection, language,
+    reasoningEnabled, webSearchEnabled, reasoningLevel, language,
     setMessageTree, messageTreeRef, setActiveLeafId,
     activeChatIdRef, activeChatId, setActiveChatId, setChats,
     fetchChats, fetchChatsTimerRef,
@@ -205,7 +155,27 @@ export function useChat({
   // writing an explicit height here fought that and made the one-line /
   // multi-line switch flicker.
 
-  const handleSelectChat = useCallback(async (chat: ChatEntry) => {
+  /* Opening a chat — an old one or a new one — puts the caret in the prompt
+     field, as chat apps do: the next thing a user does there is type, and a
+     keyboard user would otherwise have to travel from the history to it. Only
+     with a fine pointer (mouse, trackpad): on a touch screen focusing the
+     field raises the on-screen keyboard over the chat just opened. After a
+     frame, because the field of a chat that was not on screen is not mounted
+     yet when the handler runs. */
+  const focusPrompt = useCallback(() => {
+    if (typeof window.matchMedia !== 'function' || !window.matchMedia('(pointer: fine)').matches) return;
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+
+  // Resolves true once the chat's messages are on screen. False for a load
+  // that failed, or that a later selection (or a new chat) overtook: its late
+  // response must not install one chat's messages under another's id.
+  const selectSeqRef = useRef(0);
+  // The active chat's messages could not be loaded: its screen is empty and
+  // sending is locked; selecting it again retries.
+  const [chatLoadFailed, setChatLoadFailed] = useState(false);
+  const handleSelectChat = useCallback(async (chat: ChatEntry): Promise<boolean> => {
+    alignKbPreviewWithChat(chat);
     if (chat.type === 'research') {
       try {
         const res = await axios.get(`${API_BASE_URL}/api/chats/${chat.id}/messages`);
@@ -225,55 +195,20 @@ export function useChat({
         console.error('Failed to load research session:', err);
         toast.error(t('researchLoadError'));
       }
-      return;
-    }
-
-    if (chat.type === 'academic_research') {
-      try {
-        const res = await axios.get(`${API_BASE_URL}/api/chats/${chat.id}/messages`);
-        const msgs = Array.isArray(res.data) ? res.data : [];
-        const userMsg = msgs.find((m: RawChatMessage) => m.role === 'user');
-        const aiMsg = msgs.find((m: RawChatMessage) => m.role === 'ai');
-        const goal = userMsg?.content || '';
-        const report = aiMsg?.content || '';
-        type SavedFinding = { content: string; sources: { fileName: string; fileId: string; url?: string }[]; relevanceScore: number };
-        type AcademicPaperSaved = { id: string; title: string; authors: string[]; year: number; journal?: string; volume?: string; issue?: string; pages?: string; abstract?: string; doi?: string; url: string; pdfUrl?: string; citationCount?: number; harvardCitation: string };
-        let savedFindings: SavedFinding[] = [];
-        let savedPapers: AcademicPaperSaved[] = [];
-        try {
-          savedFindings = aiMsg?.sources ? (typeof aiMsg.sources === 'string' ? JSON.parse(aiMsg.sources) : aiMsg.sources) as SavedFinding[] : [];
-        } catch { savedFindings = []; }
-        // Papers are stored in the reasoning column as JSON
-        try {
-          savedPapers = aiMsg?.reasoning ? JSON.parse(aiMsg.reasoning) as AcademicPaperSaved[] : [];
-        } catch { savedPapers = []; }
-        // Convert saved Finding[] format back to AcademicFinding[] format
-        const findings = savedFindings.map(f => ({
-          content: f.content,
-          relevanceScore: f.relevanceScore,
-          papers: (f.sources || []).map(s => ({
-            id: s.fileId,
-            title: s.fileName,
-            authors: [] as string[],
-            year: 0,
-            url: s.url || '',
-            harvardCitation: s.fileName,
-          })),
-        }));
-        setLoadedAcademicSession({ id: chat.id, goal, report, findings, papers: savedPapers });
-        onAcademicResearchLoaded?.();
-      } catch (err: unknown) {
-        console.error('Failed to load academic research session:', err);
-        toast.error(t('researchLoadError'));
-      }
-      return;
+      return false;
     }
 
     setActiveChatId(chat.id);
-    setAgentSelection({ teamId: chat.teamId ?? undefined, agentId: chat.agentId ?? undefined });
+    // The send lock covers the load; an earlier failure is no longer this chat's.
     chatSwitchingRef.current = true;
+    setChatLoadFailed(false);
+    const seq = ++selectSeqRef.current;
+    const overtaken = () => seq !== selectSeqRef.current || activeChatIdRef.current !== chat.id;
+    let loaded = false;
+    focusPrompt();
     try {
       const res = await axios.get(`${API_BASE_URL}/api/chats/${chat.id}/messages`);
+      if (overtaken()) return false;
       const rawMessages: Message[] = (res.data as RawChatMessage[]).map((m) => ({
         id: m.id,
         createdAt: m.createdAt,
@@ -287,8 +222,6 @@ export function useChat({
         verification: m.verification ?? null,
         traceId: m.traceId ?? null,
         structured_table: m.structured_table ?? null,
-        teamId: m.teamId ?? null,
-        agentId: m.agentId ?? null,
         conflicts: m.conflicts,
         ...(m.trajectory?.length ? { trajectory: m.trajectory } : {}),
         ...(m.attachments?.length ? { attachments: m.attachments } : {}),
@@ -297,44 +230,45 @@ export function useChat({
       setMessageTree(newTree);
       setTranscriptKey(k => k + 1);
       setActiveLeafId(findDefaultLeaf(newTree));
-      setComparisonMode(false);
-      setComparisonLeafId(null);
+      loaded = true;
+      return true;
     } catch (err: unknown) {
+      if (overtaken()) return false;
       console.error('Failed to load chat messages:', err);
       toast.error(t('chatLoadError'));
+      // The id and URL stay (selecting the chat again or a reload retries),
+      // but the previous chat's messages go and the send lock stays until a
+      // chat loads or a new one starts: nothing may be sent into this chat on
+      // top of another chat's messages.
+      setMessageTree(new Map());
+      setTranscriptKey(k => k + 1);
+      setActiveLeafId(null);
+      setChatLoadFailed(true);
+      return false;
     } finally {
-      chatSwitchingRef.current = false;
+      if (seq === selectSeqRef.current && loaded) chatSwitchingRef.current = false;
     }
-  }, [onResearchLoaded, onAcademicResearchLoaded, setActiveChatId, setAgentSelection, setMessageTree, setActiveLeafId, setComparisonMode, setComparisonLeafId, toast, t]);
-
-  // Drops the comparison attachment so it cannot leak from one chat into the
-  // next. Called by handleNewChat; startComparison re-adopts the upload right
-  // after, which is what keeps follow-up turns working.
-  const clearComparison = useCallback(() => {
-    attachmentState.clear();
-  }, [attachmentState]);
+  }, [onResearchLoaded, setActiveChatId, setMessageTree, setActiveLeafId, toast, t, focusPrompt]);
 
   const handleNewChat = useCallback(() => {
+    // Drops a chat still loading: its late messages must not fill the new
+    // chat, and its send lock must not block it.
+    selectSeqRef.current++;
+    chatSwitchingRef.current = false;
+    setChatLoadFailed(false);
     setActiveChatId(null);
     setPendingRoleId(null);
     setRoleStart(null);
-    // Clear the sticky selection so a fresh chat doesn't inherit the
-    // previous chat's team/agent; ChatView's default-selection effect
-    // re-applies the KB's isDefault team/agent once options are loaded.
-    setAgentSelection({});
     setMessageTree(new Map());
     setActiveLeafId(null);
-    setComparisonMode(false);
-    setComparisonLeafId(null);
     setEditingMessageId(null);
     setLoadedResearchSession(null);
-    setLoadedAcademicSession(null);
-    clearComparison();
-  }, [setActiveChatId, setAgentSelection, setMessageTree, setActiveLeafId, setComparisonMode, setComparisonLeafId, clearComparison]);
+    focusPrompt();
+  }, [setActiveChatId, setMessageTree, setActiveLeafId, focusPrompt]);
 
   const handleDeleteChat = useCallback(async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!await showConfirm(t('confirmDeleteChat'))) return;
+    if (!await showConfirm(t('confirmDeleteChat'), undefined, { tone: 'destructive', confirmLabel: t('delete') })) return;
     let snapshot: ChatEntry[] = [];
     setChats(prev => { snapshot = prev; return prev.filter(c => c.id !== id); });
     if (activeChatIdRef.current === id) {
@@ -352,7 +286,7 @@ export function useChat({
   // removal, and only the chats whose DELETE failed come back.
   const handleDeleteChats = useCallback(async (ids: string[]) => {
     if (ids.length === 0) return false;
-    if (!await showConfirm(t('confirmDeleteChats').replace('{count}', String(ids.length)))) return false;
+    if (!await showConfirm(t('confirmDeleteChats').replace('{count}', String(ids.length)), undefined, { tone: 'destructive', confirmLabel: t('delete') })) return false;
     let snapshot: ChatEntry[] = [];
     setChats(prev => { snapshot = prev; return prev.filter(c => !ids.includes(c.id)); });
     if (activeChatIdRef.current && ids.includes(activeChatIdRef.current)) handleNewChat();
@@ -391,12 +325,13 @@ export function useChat({
   // `text` replaces the input field's text (the upload start's first message).
   const handleSendMessage = useCallback(async (e: React.FormEvent | React.KeyboardEvent, editParentId?: string | null, attachments: MessageAttachment[] = [], text?: string): Promise<boolean> => {
     e.preventDefault();
+    if (chatLoadFailed) {
+      // Otherwise the send would just do nothing: say why again.
+      toast.error(t('chatLoadError'));
+      return false;
+    }
     if (!currentKb || loading || chatSwitchingRef.current) return false;
 
-    // A comparison send (attachment + ≥1 mode) is allowed with an empty input —
-    // we substitute a localized default message because the backend rejects an
-    // empty message with 400 before running the comparison. Don't start a
-    // comparison while the attachment is still uploading.
     const userMessage = (text ?? userMessageInput).trim();
     if (!userMessage) return false;
 
@@ -404,12 +339,7 @@ export function useChat({
     // (at least one selected file — unless the caller may not select at all).
     if (!chatSourceSelection(currentKb, files).canSend) return false;
 
-
     const sendOpts = {
-      // Empty modes deliberately: a follow-up turn must carry the uploaded
-      // document as context (buildFollowUpContext) without re-running the
-      // per-section comparison. willRunComparison requires non-empty modes.
-      ...(attachmentState.attachment ? { attachmentId: attachmentState.attachment.attachmentId, comparisonModes: [] } : {}),
       ...(attachments.length > 0 ? { attachmentIds: attachments.map(a => a.userFileId), attachments } : {}),
       ...(pendingRoleId ? { roleId: pendingRoleId } : {}),
     };
@@ -433,7 +363,7 @@ export function useChat({
           resolve(accepted);
         }, () => resolve(false));
     });
-  }, [userMessageInput, currentKb, loading, files, activeLeafId, stream, attachmentState.attachment, pendingRoleId]);
+  }, [userMessageInput, currentKb, loading, files, activeLeafId, stream, pendingRoleId, chatLoadFailed, toast, t]);
 
   /**
    * A role card on the start page: a NEW chat in `start.roleId` (null = the
@@ -453,88 +383,14 @@ export function useChat({
       if (start.kind !== 'file') requestAnimationFrame(() => textareaRef.current?.focus());
       return;
     }
-    // The stream reads its agent selection from this render's closure, which
-    // still holds the previous chat's: send this one without any (Standard).
     const e = { preventDefault: () => undefined } as unknown as React.FormEvent;
-    void Promise.resolve(stream.handleSendMessage(e, text, null, null, { ...(start.roleId ? { roleId: start.roleId } : {}), agentSelection: {} })).then(accepted => {
+    void Promise.resolve(stream.handleSendMessage(e, text, null, null, start.roleId ? { roleId: start.roleId } : {})).then(accepted => {
       if (!accepted) setUserMessageInput(prev => prev || text);
     });
   }, [currentKb, loading, files, handleNewChat, stream]);
 
   // The role of the chat on screen: the open chat's, or the pending one of a new chat.
   const chatRoleId = activeChatId ? (chats.find(c => c.id === activeChatId)?.roleId ?? null) : pendingRoleId;
-
-  /**
-   * Starts a document comparison from the Workspace tile.
-   *
-   * The comparison stays a real chat turn — only its entry point moved 2026-08
-   * from the composer into a Workspace tile. That keeps follow-up questions
-   * about the uploaded document working unchanged in the resulting chat
-   * (backend: buildFollowUpContext) — the same property `handleSendMessage`
-   * preserved pre-rework by deliberately NOT clearing the attachment after a
-   * comparison send ("keep the attachment until the user removes it").
-   *
-   * Order here matters and is upload -> handleNewChat -> adopt -> send:
-   *  - upload FIRST, so a failed upload (413/415/422/503, see below) never
-   *    wipes the user's current chat for nothing;
-   *  - handleNewChat clears any attachment left over from the PREVIOUS chat
-   *    (via clearComparison) — required so an attachment can't leak across
-   *    chats — which also wipes the one we just uploaded;
-   *  - adopt immediately re-establishes it from the `uploaded` result
-   *    already in hand (no re-upload), so `attachmentState.attachment` is
-   *    populated again before any later render, and every follow-up
-   *    `handleSendMessage` in this new chat keeps sending its id.
-   *
-   * Returns whether the turn actually started, so the caller (the Workspace
-   * dialog) can keep itself open — and the composer's tab-switch un-done — on
-   * an upload failure (413/415/422/503) instead of closing silently. Before
-   * this fix wave, `attachmentState.error` had zero consumers: the composer's
-   * inline error line was deleted along with the composer entry point, and
-   * nothing replaced it, so a failed upload produced no feedback at all.
-   */
-  const startComparison = useCallback(async (input: {
-    file: File;
-    modes: string[];
-    instruction: string;
-    agentSelection: AgentSelection;
-  }): Promise<boolean> => {
-    if (!currentKb) return false;
-    const uploaded = await attachmentState.upload(input.file);
-    if (!uploaded) {
-      // attachmentState.errorRef (not the `error` *state*) is read here
-      // deliberately — see its doc comment in useChatAttachment.
-      toast.error(attachmentState.errorRef.current || t('comparisonUploadFailed'));
-      return false;
-    }
-
-    handleNewChat();
-    // Restore the attachment handleNewChat just cleared — see the ordering
-    // note in this function's doc comment above.
-    attachmentState.adopt(uploaded);
-    // Two separate writes for two separate turns:
-    //  - `opts.agentSelection` (via buildComparisonSend below) makes THIS
-    //    turn — the comparison itself — use the dialog's choice. It has to
-    //    travel through the send options because `setAgentSelection` only
-    //    takes effect on the next render, after this request is already
-    //    built (see buildComparisonSend's doc comment / useChatStream's
-    //    `effectiveSelection`).
-    //  - `setAgentSelection(input.agentSelection)` makes the choice STICK
-    //    for follow-up questions in the chat `handleNewChat()` just created
-    //    (e.g. "and what does policy 4 say about this?" after the findings
-    //    should get the same agent) — that's a later render/turn, where the
-    //    state write has long since landed.
-    setAgentSelection(input.agentSelection);
-
-    const { message, opts } = buildComparisonSend(uploaded, input.modes, input.instruction, t('comparisonDefaultMessage'), input.agentSelection);
-    await stream.handleSendMessage(
-      { preventDefault: () => {} } as React.FormEvent,
-      message,
-      null,
-      undefined,
-      opts,
-    );
-    return true;
-  }, [currentKb, attachmentState, handleNewChat, setAgentSelection, stream, t, toast]);
 
   const handleStartEdit = useCallback((messageId: string) => {
     setEditingMessageId(messageId);
@@ -566,12 +422,19 @@ export function useChat({
    */
   const openBranch = useCallback(async (messageId: string | null): Promise<string | undefined | null> => {
     const chatId = activeChatIdRef.current;
-    if (!chatId || (messageId && isTempMessageId(messageId))) return null;
+    // While a chat loads, the id is already the new chat's and the screen
+    // still shows the old one: a branch would copy the wrong chat.
+    if (!chatId || chatSwitchingRef.current || (messageId && isTempMessageId(messageId))) return null;
     try {
       const res = await axios.post(`${API_BASE_URL}/api/chats/${chatId}/branch`, messageId ? { messageId } : {});
       const { copiedMessageId, ...branch } = res.data as ChatEntry & { copiedMessageId?: string };
       setChats(prev => [branch, ...prev.filter(c => c.id !== branch.id)]);
-      await handleSelectChat(branch);
+      // The user went elsewhere while the branch was made: it joins the
+      // history, but must not pull them back or send into it.
+      if (activeChatIdRef.current !== chatId) return null;
+      // Failed (toasted; the branch stays open, empty and locked) or
+      // overtaken by another selection: the caller must not send.
+      if (!(await handleSelectChat(branch))) return null;
       return copiedMessageId;
     } catch (err: unknown) {
       console.error('Failed to branch chat:', err);
@@ -588,13 +451,10 @@ export function useChat({
   /**
    * "Antwort neu generieren" — a second answer under the SAME question.
    *
-   * This deliberately does NOT go through the composer. Re-typing the
-   * question into the input and re-sending it (what this used to do) made the
-   * backend persist a second copy of it: a sibling branch mid-conversation,
-   * and a plain duplicate on the first turn of a chat, where there was no
-   * parent to branch from. The turn now names the answer to replace, and the
-   * new one hangs under the existing question — so the prompt stays on screen
-   * exactly once and the ‹1/2› switcher sits on the answers.
+   * This deliberately does NOT go through the composer: re-typing the
+   * question and re-sending it made the backend persist a second copy of it.
+   * The new answer goes into a branch chat instead (openBranch), so a chat
+   * never holds two versions of a turn.
    */
   const handleRegenerate = useCallback(async (aiMessageId: string) => {
     if (chatSwitchingRef.current) return;
@@ -682,11 +542,6 @@ export function useChat({
     activeLeafId,
     setActiveLeafId,
     messages,
-    // Comparison
-    comparisonMode,
-    setComparisonMode,
-    comparisonLeafId,
-    setComparisonLeafId,
     // Editing
     editingMessageId,
     setEditingMessageId,
@@ -695,20 +550,15 @@ export function useChat({
     userMessageInput,
     setUserMessageInput,
     loading,
-    // Document comparison
-    attachment: attachmentState.attachment,
-    clearComparison,
     // Chat history
     chats,
     setChats,
     activeChatId,
+    chatLoadFailed,
     setActiveChatId,
     // Research
     loadedResearchSession,
     setLoadedResearchSession,
-    // Academic Research
-    loadedAcademicSession,
-    setLoadedAcademicSession,
     // Refs
     textareaRef,
     transcriptKey,
@@ -719,12 +569,9 @@ export function useChat({
     handleRenameChat,
     handleDeleteChats,
     handleSendMessage,
-    handleSwitchBranch,
     handleStartEdit,
     handleEditSubmit,
     handleForkFromMessage,
-    handleStartComparison,
-    startComparison,
     handleRegenerate,
     handleFollowUpClick,
     handleFeedback,
@@ -742,20 +589,14 @@ export function useChat({
     activeLeafId,
     setActiveLeafId,
     messages,
-    setComparisonMode,
-    setComparisonLeafId,
     setActiveChatId,
-    comparisonMode,
-    comparisonLeafId,
     editingMessageId,
     userMessageInput,
     loading,
-    attachmentState,
-    clearComparison,
     chats,
     activeChatId,
+    chatLoadFailed,
     loadedResearchSession,
-    loadedAcademicSession,
     transcriptKey,
     handleSelectChat,
     handleNewChat,
@@ -763,12 +604,9 @@ export function useChat({
     handleRenameChat,
     handleDeleteChats,
     handleSendMessage,
-    handleSwitchBranch,
     handleStartEdit,
     handleEditSubmit,
     handleForkFromMessage,
-    handleStartComparison,
-    startComparison,
     handleRegenerate,
     handleFollowUpClick,
     handleFeedback,

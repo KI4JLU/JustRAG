@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/fetcher"
@@ -55,7 +56,7 @@ type CreateFileData struct {
 	PublishedAt *time.Time
 	// UploadedBy is the users.id of the person who added the file (user file
 	// library, phase 0, migration 0075). Set by every user-initiated ingest
-	// path (upload, text, url, crawl, research/academic import); empty for
+	// path (upload, text, url, crawl); empty for
 	// source-owned origins (rss, confluence, git), which the store writes
 	// as NULL.
 	UploadedBy string
@@ -350,33 +351,65 @@ func SanitizeFilename(name string) string {
 // under the KB's flags (kbaccess.CapabilitiesFor). The handlers behind the
 // file-id routes (/api/files/{id}…) have no {id} KB in the path, so the
 // kbaccess middleware cannot gate them; this is their second check, built
-// from the same two functions rather than a copy of either.
-func (h *Handler) sourceAccess(ctx context.Context, kb *kbaccess.KnowledgeBase, user *auth.Claims) (string, kbaccess.Capabilities, error) {
+// from the same two functions rather than a copy of either. preview is the
+// request's preview role (requestPreview, "" for none); like the middleware,
+// kbaccess.PreviewedRole applies it only for a caller who may preview, and
+// only ever lowers the role.
+func (h *Handler) sourceAccess(ctx context.Context, kb *kbaccess.KnowledgeBase, user *auth.Claims, preview string) (string, kbaccess.Capabilities, error) {
 	memberRole, err := h.store.GetKBRole(ctx, kb.ID, user.ID)
 	if err != nil {
 		return "", kbaccess.Capabilities{}, fmt.Errorf("get kb role: %w", err)
 	}
-	role := kbaccess.EffectiveRole(kb, user.Role, memberRole)
+	role := kbaccess.PreviewedRole(kbaccess.EffectiveRole(kb, user.Role, memberRole), preview)
 	return role, kbaccess.CapabilitiesFor(kb, role), nil
 }
 
-// canDownload reports whether the caller may download kb's source files:
-// at least view, plus the downloadSources capability (the KB's
-// viewer_download_sources flag for a viewer, editor_download_sources for an
-// editor).
-func (h *Handler) canDownload(ctx context.Context, kb *kbaccess.KnowledgeBase, user *auth.Claims) (bool, error) {
-	role, caps, err := h.sourceAccess(ctx, kb, user)
+// requestPreview reads kbaccess.PreviewRoleHeader, which the web app sends
+// on the file routes of the topic it previews: the role to serve the request
+// as ("" for none). It writes a 400 and returns false for a value that is
+// not a previewable role.
+func requestPreview(w http.ResponseWriter, r *http.Request) (string, bool) {
+	preview, err := kbaccess.ParsePreviewRole(r.Header.Get(kbaccess.PreviewRoleHeader))
+	if err != nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "Invalid "+kbaccess.PreviewRoleHeader+" header")
+		return "", false
+	}
+	return preview, true
+}
+
+// refusePreviewWrite writes the refusal for a file write (delete, retry)
+// that arrives in a preview, which only reads, and reports whether it did:
+// 400 for a malformed header, 403 for any preview. It runs before the file
+// is looked up, so a refused write has no side effect.
+func refusePreviewWrite(w http.ResponseWriter, r *http.Request) bool {
+	preview, ok := requestPreview(w, r)
+	if !ok {
+		return true
+	}
+	if preview != "" {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusForbidden, "Not available in a preview")
+		return true
+	}
+	return false
+}
+
+// canRead reports whether the caller may read kb's source files the way
+// capability allows: at least view, plus the capability —
+// kbaccess.CapDownloadSources for a download, kbaccess.CapPreviewSources for
+// the in-app preview (which the download flag grants too).
+func (h *Handler) canRead(ctx context.Context, kb *kbaccess.KnowledgeBase, user *auth.Claims, capability kbaccess.Capability, preview string) (bool, error) {
+	role, caps, err := h.sourceAccess(ctx, kb, user, preview)
 	if err != nil {
 		return false, err
 	}
-	return kbaccess.AtLeast(role, kbaccess.RoleView) && caps.DownloadSources, nil
+	return kbaccess.AtLeast(role, kbaccess.RoleView) && caps.Has(capability), nil
 }
 
 // canManage reports whether the caller may delete or retry kb's files: the
 // manageSources capability — edit and above, never a viewer, and below KB
 // admin only together with seeSources (kbaccess.CapabilitiesFor decides).
 func (h *Handler) canManage(ctx context.Context, kb *kbaccess.KnowledgeBase, user *auth.Claims) (bool, error) {
-	_, caps, err := h.sourceAccess(ctx, kb, user)
+	_, caps, err := h.sourceAccess(ctx, kb, user, "")
 	if err != nil {
 		return false, err
 	}
@@ -387,13 +420,18 @@ func (h *Handler) canManage(ctx context.Context, kb *kbaccess.KnowledgeBase, use
 // Endpoint handlers
 // ---------------------------------------------------------------------------
 
-// downloadableFile resolves fileID to a stored file the authenticated caller
-// may download (canDownload), or writes the refusal and returns false: 404
-// for a missing file, KB or blob, 403 without downloadSources. The caller
-// has checked authentication. Shared by Download and Text, so the text
-// preview can never read what the download would refuse.
-func (h *Handler) downloadableFile(w http.ResponseWriter, r *http.Request, fileID string) (*FileInfo, bool) {
+// readableFile resolves fileID to a stored file the authenticated caller may
+// read with capability (canRead), or writes the refusal and returns false:
+// 404 for a missing file, KB or blob, 403 without the capability. The caller
+// has checked authentication. Shared by Download (downloadSources), Preview
+// and Text (previewSources), so no route reads a file through a gate of its
+// own. A preview (requestPreview) reads as the previewed role.
+func (h *Handler) readableFile(w http.ResponseWriter, r *http.Request, fileID string, capability kbaccess.Capability) (*FileInfo, bool) {
 	ctx := r.Context()
+	preview, ok := requestPreview(w, r)
+	if !ok {
+		return nil, false
+	}
 	file, err := h.store.GetFileByID(ctx, fileID)
 	if err != nil {
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "Internal Server Error")
@@ -414,7 +452,7 @@ func (h *Handler) downloadableFile(w http.ResponseWriter, r *http.Request, fileI
 		return nil, false
 	}
 
-	ok, err := h.canDownload(ctx, kb, auth.UserFromContext(ctx))
+	ok, err = h.canRead(ctx, kb, auth.UserFromContext(ctx), capability, preview)
 	if err != nil {
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "Internal Server Error")
 		return nil, false
@@ -433,8 +471,8 @@ func (h *Handler) downloadableFile(w http.ResponseWriter, r *http.Request, fileI
 
 // Download handles GET /api/files/{id}/download.
 // Requires authentication; the user must have at least view access to the
-// file's KB and the downloadSources capability on it (canDownload). The
-// in-app PDF preview reads through this route, so it follows the same gate.
+// file's KB and the downloadSources capability on it (canRead). The file is
+// sent as an attachment.
 func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 	if auth.UserFromContext(r.Context()) == nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "Authentication required")
@@ -445,11 +483,42 @@ func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "Missing file ID")
 		return
 	}
-	file, ok := h.downloadableFile(w, r, fileID)
+	file, ok := h.readableFile(w, r, fileID, kbaccess.CapDownloadSources)
 	if !ok {
 		return
 	}
+	h.serveFile(w, r, file, "attachment")
+}
 
+// Preview handles GET /api/files/{id}/preview: the same bytes as Download,
+// for the in-app preview (PDF viewer, image, audio and video players,
+// spreadsheet and text sources). Gated by previewSources, which the download
+// flag also grants, so a KB can let viewers open the preview without
+// offering them a download. That keeps the download out of the UI only: the
+// file still reaches the browser, where developer tools can save it, so it
+// is no protection for confidential material.
+func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if auth.UserFromContext(ctx) == nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusUnauthorized, "Authentication required")
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid file ID")
+		return
+	}
+	file, ok := h.readableFile(w, r, id.String(), kbaccess.CapPreviewSources)
+	if !ok {
+		return
+	}
+	h.serveFile(w, r, file, "inline")
+}
+
+// serveFile streams a stored file with its Content-Type and the given
+// Content-Disposition type ("attachment" or "inline"), behind a restrictive
+// CSP so a user-uploaded file opened in the browser cannot run script.
+func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, file *FileInfo, disposition string) {
 	stream, err := h.storage.ReadFileStream(r.Context(), *file.StoragePath)
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Failed to read file")
@@ -468,7 +537,7 @@ func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 	// Go 1.26 rejects CR/LF in header values, but a stray double-quote would
 	// still let an attacker break out of the quoted filename token, and control
 	// characters confuse some clients. Strip both.
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, sanitizeContentDispositionFilename(file.Name)))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disposition, sanitizeContentDispositionFilename(file.Name)))
 	w.Header().Set("Content-Type", contentType)
 	// Restrictive CSP on user-uploaded files to prevent XSS if opened in browser.
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; object-src 'none'")
@@ -484,6 +553,10 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "Authentication required")
+		return
+	}
+
+	if refusePreviewWrite(w, r) {
 		return
 	}
 

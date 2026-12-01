@@ -8,7 +8,7 @@ import {
     Input, Notice, SegmentedControl, Shimmer, Switch, Textarea, cardAccentStyle, cn,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
-import { Skeleton } from '../../Skeleton';
+import { Skeleton } from '../../ui/Skeleton';
 import {
     FIXED_QUESTION_MAX, INSTRUCTION_MAX_LEN, QUESTION_MAX_LEN, ROLE_ENTRY_MAX, UPLOAD_LABEL_MAX_LEN,
     suggestStarterQuestions, type EntryKind, type EntryStart, type RoleEntry, type StartPage, type Suggestions,
@@ -216,7 +216,7 @@ function SuggestionsEditor({ value, onChange, dynamicSample, sampleLoading, onNe
                                     type="button"
                                     aria-label={t('asstRemoveQuestion').replace('{n}', String(i + 1))}
                                     onClick={() => setFixed(list => list.filter((_, j) => j !== i))}
-                                    className="flex size-6 shrink-0 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                                    className="flex size-6 shrink-0 items-center justify-center rounded-full text-on-surface-variant hover:bg-hover hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                                 >
                                     <X className="size-3.5" aria-hidden="true" />
                                 </button>
@@ -320,7 +320,7 @@ export function RoleStartEditor({ start, onChange, roleName, dynamicSample = [],
             {start.kind === 'input' && (
                 // The input field as members get it: a still image.
                 <div inert>
-                    <ComposerPreview kbName={store?.draft?.title.trim() ?? ''} fileCount={store?.kb.fileCount} />
+                    <ComposerPreview fileCount={store?.kb.fileCount} />
                 </div>
             )}
             {start.kind === 'task' && (

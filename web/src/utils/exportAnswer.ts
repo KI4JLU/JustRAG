@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify';
 import type { Message } from '../types';
-import { formatPageRanges } from './citations';
+import { formatPageRanges, normalizeCitationMarkers } from './citations';
 import { copyToClipboard } from './clipboard';
 import { API_BASE_URL, authFetch } from '../api';
 
@@ -10,8 +10,11 @@ export interface BuildAnswerMarkdownOpts {
 
 // buildAnswerMarkdown is the single source of truth for "answer + citations"
 // export content, shared by clipboard copy, .md download, and DOCX export.
+// Markers with page text become the plain form the screen shows
+// ("[5, S. 584]" → "[5]"), matching the numbered list below, which names each
+// source's pages.
 export function buildAnswerMarkdown(message: Message, opts: BuildAnswerMarkdownOpts = {}): string {
-  const body = (message.content ?? '').trim();
+  const body = normalizeCitationMarkers(message.content ?? '').trim();
   const sources = message.sources ?? [];
   if (sources.length === 0) {
     return body;
@@ -72,8 +75,7 @@ export async function exportAnswerDocx(
 }
 
 // printAnswerPdf prints the already-rendered answer DOM node so the PDF matches
-// exactly what the user sees. Mirrors AcademicResearchMode.downloadPdf's
-// hidden-iframe + window.print() pattern.
+// exactly what the user sees, through a hidden iframe and window.print().
 export function printAnswerPdf(node: HTMLElement | null, title: string): void {
   if (!node) return;
   const iframe = document.createElement('iframe');
@@ -92,7 +94,7 @@ export function printAnswerPdf(node: HTMLElement | null, title: string): void {
   }
   doc.open();
   // Escape the title (user-supplied question) and DOMPurify the body before
-  // re-injecting into the iframe — mirrors AcademicResearchMode.downloadPdf.
+  // re-injecting into the iframe.
   // The body is already rehype-sanitized in MessageContent; DOMPurify here is
   // defense-in-depth.
   doc.write(`<!DOCTYPE html><html><head><title>${title.replace(/</g, '&lt;')}</title>

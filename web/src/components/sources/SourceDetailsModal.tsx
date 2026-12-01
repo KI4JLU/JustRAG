@@ -2,10 +2,10 @@ import React, { createElement, useCallback, useEffect, useRef, useState } from '
 import { BookOpen, GitBranch, Maximize2, Minimize2, RefreshCw, Rss, Trash2 } from 'lucide-react';
 import { Button, Dialog, DialogContent, cn } from '@ki4jlu/design-system';
 import type { FileEntry } from '../../types';
-import { sourceDetailsTitle, type SourceDetailsTarget } from './sourceDetails';
+import { SOURCE_SYNC_ERROR_KEY, sourceDetailsTitle, type SourceDetailsTarget } from './sourceDetails';
 import { useTheme } from '../../contexts/ThemeContext';
 import { IngestStageIndicator } from '../sidebar/IngestStageIndicator';
-import { PreviewHeaderBand } from '../PreviewDialog';
+import { PreviewHeaderBand } from '../preview/PreviewDialog';
 import { sourceIconFor } from '../sidebar/sourceIconFor';
 import { useSourceFacts } from './sourceFacts';
 import { SourceStatusDot, type SourceTone } from './SourceStatusDot';
@@ -22,7 +22,7 @@ interface SourceDetailsModalProps {
     /** Absent for a caller without capabilities.manageSources: no delete button. */
     onDeleteFile?: (fileId: string, e: React.MouseEvent) => void;
     /** Opens an entry's source preview on a row click; absent without
-     *  capabilities.downloadSources (rows are then display-only). */
+     *  capabilities.previewSources (rows are then display-only). */
     onOpenFile?: (file: FileEntry) => void;
     onClose: () => void;
 }
@@ -129,8 +129,9 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                     )}
                 />
 
-                {s.status === 'error' && s.errorMessage && (
-                    <p className="m-0 border-b border-outline-variant bg-error/10 px-6 py-2 text-sm text-error">{s.errorMessage}</p>
+                {/* The source's errorMessage is the remote system's text: never shown. */}
+                {s.status === 'error' && (
+                    <p className="m-0 border-b border-outline-variant bg-error/10 px-6 py-2 text-sm text-error">{t(SOURCE_SYNC_ERROR_KEY[target.kind])}</p>
                 )}
 
                 {files && (
@@ -153,7 +154,7 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                     return (
                                         <tr
                                             key={file.id}
-                                            className={cn('border-b border-outline-variant', onOpenFile && 'cursor-pointer hover:bg-surface-container-low')}
+                                            className={cn('border-b border-outline-variant', onOpenFile && 'cursor-pointer hover:bg-hover')}
                                             onClick={onOpenFile ? () => onOpenFile(file) : undefined}
                                         >
                                             <td className="py-3 pr-3 pl-6 align-middle text-on-surface-variant">
@@ -191,9 +192,8 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                             <td className="py-2 pr-[calc(var(--dialog-close-inset)_-_var(--scrollbar-w,0px))] text-right align-middle">
                                                 {onDeleteFile && (
                                                     <Button
-                                                        variant="ghost"
+                                                        variant="ghost-destructive"
                                                         size="icon"
-                                                        className="text-on-surface-variant hover:text-error"
                                                         onClick={(e) => { e.stopPropagation(); onDeleteFile(file.id, e); }}
                                                         title={t('delete')}
                                                         aria-label={`${t('delete')} ${file.name}`}

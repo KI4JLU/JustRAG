@@ -46,7 +46,7 @@ In production it also serves the built frontend from `/app/client/dist`.
 The standalone worker entrypoint is [`go-backend/cmd/worker/main.go`](go-backend/cmd/worker/main.go). It:
 
 - connects to PostgreSQL, Redis, storage, AI config resolution, parsers, and vector services
-- registers Asynq handlers for file, text, URL, crawl, RSS, Confluence, research, academic, and generated-content jobs
+- registers Asynq handlers for file, text, URL, crawl, RSS, Confluence, research, and generated-content jobs
 - starts RSS and Confluence schedulers
 - exposes `/healthz` and `/readyz`
 - can run maintenance tasks when `WORKER_MAINTENANCE=true`
@@ -78,7 +78,6 @@ Most Go features follow a package-per-domain layout under `go-backend/internal/`
 - `chat`
 - `files`
 - `research`
-- `academic`
 - `contentgen`, `gencontent`
 - `rss`
 - `confluence`
@@ -120,11 +119,15 @@ Current storage split:
 
 The frontend lives in `web/src/` and is organized around:
 
-- `components/`: feature UI, admin screens, studio, sidebars, API key UI
-- `contexts/`: auth, theme, modal, toast, KB workspace state
+- `app/`: the app shell (`App`, `AppRoot`, `AuthenticatedApp`); `main.tsx` and `index.css` stay in `src/`
+- `pages/`: the full-screen views the router opens (overview pages, the topic admin page, login, legal)
+- `routing/`: the route table, URL dialogs and short ids
+- `components/`: feature UI, admin sections, sidebars, API key UI
+- `contexts/`: auth, theme, modal, toast, topic view state
 - `hooks/`: chat, file management, RSS, Confluence, sharing, version checks, UI behavior
-- `routes/`: route-level composition
 - `utils/`: SSE parsing, message tree helpers, clipboard, viewport, error handling
+- `i18n/`: the German and English UI strings (`translations.ts` and its split-out parts)
+- `types/`: the shared TypeScript types (`index.ts`) and the ambient desktop-host types
 
 The production build is generated in `web/dist` and copied into `/app/client/dist` by the root [`Dockerfile`](Dockerfile).
 
@@ -153,12 +156,12 @@ The production build is generated in `web/dist` and copied into `/app/client/dis
 
 ### Research
 
-Research and academic research reuse the KB and retrieval layers, then add:
+Research reuses the KB and retrieval layers, then add:
 
 - planning and multi-step execution
 - progress streaming
 - export to DOCX and BibTeX
-- web and academic source acquisition
+- web source acquisition
 
 ## Deployment Shapes
 

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/pgxutil"
 	"github.com/justrag/go-backend/internal/store"
@@ -71,14 +72,14 @@ type chatDBRow struct {
 	UserID    string    `db:"user_id"`
 	Title     string    `db:"title"`
 	Type      string    `db:"type"`
-	TeamID    *string   `db:"team_id"`
-	AgentID   *string   `db:"agent_id"`
 	CreatedAt time.Time `db:"created_at"`
 	UpdatedAt time.Time `db:"updated_at"`
 	// BranchedFromChatID: see ChatRow.
 	BranchedFromChatID *string `db:"branched_from_chat_id"`
 	// RoleID: see ChatRow.
 	RoleID *string `db:"role_id"`
+	// PreviewRole: see ChatRow.
+	PreviewRole *string `db:"preview_role"`
 }
 
 // messageDBRow is an internal struct with db tags for scanning the messages
@@ -105,8 +106,6 @@ type messageDBRow struct {
 	StructuredTable   json.RawMessage `db:"structured_table"`
 	Conflicts         json.RawMessage `db:"conflicts"`
 	Trajectory        json.RawMessage `db:"trajectory"`
-	TeamID            *string         `db:"team_id"`
-	AgentID           *string         `db:"agent_id"`
 	CreatedAt         time.Time       `db:"created_at"`
 }
 
@@ -117,19 +116,21 @@ func toChatRow(r chatDBRow) ChatRow {
 		UserID:             r.UserID,
 		Title:              r.Title,
 		Type:               r.Type,
-		TeamID:             r.TeamID,
-		AgentID:            r.AgentID,
 		CreatedAt:          r.CreatedAt,
 		UpdatedAt:          r.UpdatedAt,
 		BranchedFromChatID: r.BranchedFromChatID,
 		RoleID:             r.RoleID,
+		PreviewRole:        r.PreviewRole,
 	}
 }
 
 // chatListDBRow is a chats row plus the list-only has_branches flag.
 type chatListDBRow struct {
 	chatDBRow
-	HasBranches bool `db:"has_branches"`
+	HasBranches bool       `db:"has_branches"`
+	PinnedAt    *time.Time `db:"pinned_at"`
+	PinPosition *int       `db:"pin_position"`
+	SectionID   *string    `db:"section_id"`
 }
 
 func toMessageRow(r messageDBRow) (MessageRow, error) {
@@ -146,8 +147,6 @@ func toMessageRow(r messageDBRow) (MessageRow, error) {
 		FeedbackComment:   r.FeedbackComment,
 		FeedbackUpdatedAt: r.FeedbackUpdatedAt,
 		TraceID:           r.TraceID,
-		TeamID:            r.TeamID,
-		AgentID:           r.AgentID,
 		CreatedAt:         r.CreatedAt,
 	}
 	if len(r.Sources) > 0 && !isJSONNull(r.Sources) {
@@ -212,8 +211,9 @@ func isJSONNull(raw json.RawMessage) bool {
 // messages through messages_chat_id_idx.
 func (s *PGStore) GetChats(ctx context.Context, kbID, userID string) ([]ChatRow, error) {
 	const sql = `
-		SELECT c.id, COALESCE(c.kb_id::text, '') AS kb_id, c.user_id, c.title, c.type, c.team_id, c.agent_id,
-		       c.created_at, c.updated_at, c.branched_from_chat_id, c.role_id,
+		SELECT c.id, COALESCE(c.kb_id::text, '') AS kb_id, c.user_id, c.title, c.type,
+		       c.created_at, c.updated_at, c.branched_from_chat_id, c.role_id, c.preview_role, c.pinned_at, c.pin_position,
+		       c.section_id::text AS section_id,
 		       EXISTS (
 		           SELECT 1 FROM messages m
 		           WHERE m.chat_id = c.id
@@ -232,6 +232,76 @@ func (s *PGStore) GetChats(ctx context.Context, kbID, userID string) ([]ChatRow,
 	for i, r := range rows {
 		result[i] = toChatRow(r.chatDBRow)
 		result[i].HasBranches = r.HasBranches
+		result[i].PinnedAt = r.PinnedAt
+		result[i].PinPosition = r.PinPosition
+		result[i].SectionID = r.SectionID
+	}
+	return result, nil
+}
+
+// allChatsDBRow scans a row of GetAllChats.
+type allChatsDBRow struct {
+	chatListDBRow
+	KBName       string `db:"kb_name"`
+	KBVisibility string `db:"kb_visibility"`
+	KBRole       string `db:"kb_role"`
+}
+
+// GetAllChats returns the user's chats across topics, ordered by updated_at
+// DESC: every chat the user keeps at hand (pinned or filed; at most
+// MaxPinnedOrder, the most recently active first), and of the rest the limit
+// most recently active. The cap is on the plain history only, so it never
+// drops a kept chat however many there are or however long ago one was
+// used. A chat is listed only while the user can still
+// open its topic: the join against kbaccess.VisibleKBsCTE drops chats in a
+// topic whose membership was removed or that was unpublished, which the
+// chat's own routes would refuse anyway. Library chats have no topic and are
+// not listed (GET /api/library/chats). has_branches is computed for the
+// capped rows only.
+func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit int) ([]ChatListRow, error) {
+	const sql = `
+		WITH ` + kbaccess.VisibleKBsCTE + `,
+		mine AS (
+			SELECT c.id, c.kb_id::text AS kb_id, c.user_id, c.title, c.type,
+			       c.created_at, c.updated_at, c.branched_from_chat_id, c.role_id, c.preview_role, c.pinned_at, c.pin_position,
+			       c.section_id::text AS section_id,
+			       v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role
+			FROM chats c
+			JOIN visible_kbs v ON v.id = c.kb_id
+			WHERE c.user_id = $1::uuid AND v.role IS NOT NULL
+		),
+		recent AS (
+			(SELECT * FROM mine WHERE pinned_at IS NOT NULL ORDER BY updated_at DESC LIMIT $5)
+			UNION ALL
+			(SELECT * FROM mine WHERE pinned_at IS NULL ORDER BY updated_at DESC LIMIT $4)
+		)
+		SELECT r.*,
+		       EXISTS (
+		           SELECT 1 FROM messages m
+		           WHERE m.chat_id = r.id
+		           GROUP BY m.parent_message_id
+		           HAVING count(*) > 1
+		       ) AS has_branches
+		FROM recent r
+		ORDER BY r.updated_at DESC`
+
+	// $3 is the CTE's scoping topic: NULL lists every topic.
+	rows, err := pgxutil.QueryRows[allChatsDBRow](ctx, s.pool, sql, userID, sysRole, nil, limit, MaxPinnedOrder)
+	if err != nil {
+		return nil, fmt.Errorf("GetAllChats: %w", err)
+	}
+	result := make([]ChatListRow, len(rows))
+	for i, r := range rows {
+		result[i] = ChatListRow{
+			ChatRow:      toChatRow(r.chatDBRow),
+			KBName:       r.KBName,
+			KBVisibility: r.KBVisibility,
+			KBRole:       r.KBRole,
+		}
+		result[i].HasBranches = r.HasBranches
+		result[i].PinnedAt = r.PinnedAt
+		result[i].PinPosition = r.PinPosition
+		result[i].SectionID = r.SectionID
 	}
 	return result, nil
 }
@@ -239,7 +309,7 @@ func (s *PGStore) GetChats(ctx context.Context, kbID, userID string) ([]ChatRow,
 // GetChatByID returns the chat with the given ID, or nil if not found.
 func (s *PGStore) GetChatByID(ctx context.Context, chatID string) (*ChatRow, error) {
 	const sql = `
-		SELECT id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, team_id, agent_id, created_at, updated_at, branched_from_chat_id, role_id
+		SELECT id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role
 		FROM chats WHERE id = $1`
 
 	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, chatID)
@@ -258,7 +328,7 @@ func (s *PGStore) CreateChat(ctx context.Context, kbID, userID, title string) (*
 	const sql = `
 		INSERT INTO chats (kb_id, user_id, title)
 		VALUES ($1, $2, $3)
-		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, team_id, agent_id, created_at, updated_at, branched_from_chat_id, role_id`
+		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
 
 	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, kbID, userID, title)
 	if err != nil {
@@ -271,15 +341,17 @@ func (s *PGStore) CreateChat(ctx context.Context, kbID, userID, title string) (*
 	return &r, nil
 }
 
-// CreateChatWithRole inserts a new chat started in roleID (chats.role_id).
-// The caller checked the role with KBHasRole.
-func (s *PGStore) CreateChatWithRole(ctx context.Context, kbID, userID, title, roleID string) (*ChatRow, error) {
+// CreateChatWithRole inserts a new chat started in roleID (chats.role_id)
+// and/or in a preview as previewRole (chats.preview_role); "" leaves either
+// NULL. The caller checked the role with KBHasRole and the preview role with
+// kbaccess.ParsePreviewRole.
+func (s *PGStore) CreateChatWithRole(ctx context.Context, kbID, userID, title, roleID, previewRole string) (*ChatRow, error) {
 	const sql = `
-		INSERT INTO chats (kb_id, user_id, title, role_id)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, team_id, agent_id, created_at, updated_at, branched_from_chat_id, role_id`
+		INSERT INTO chats (kb_id, user_id, title, role_id, preview_role)
+		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''))
+		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
 
-	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, kbID, userID, title, roleID)
+	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, kbID, userID, title, roleID, previewRole)
 	if err != nil {
 		return nil, fmt.Errorf("CreateChatWithRole: %w", err)
 	}
@@ -296,7 +368,7 @@ func (s *PGStore) CreateChatWithID(ctx context.Context, id, kbID, userID, title 
 	const sql = `
 		INSERT INTO chats (id, kb_id, user_id, title)
 		VALUES ($1, $2, $3, $4)
-		RETURNING id, kb_id, user_id, title, type, team_id, agent_id, created_at, updated_at, branched_from_chat_id, role_id`
+		RETURNING id, kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
 
 	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, id, kbID, userID, title)
 	if err != nil {
@@ -315,7 +387,7 @@ func (s *PGStore) CreateLibraryChat(ctx context.Context, userID, title string) (
 	const sql = `
 		INSERT INTO chats (kb_id, user_id, title, type)
 		VALUES (NULL, $1, $2, 'library')
-		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, team_id, agent_id, created_at, updated_at, branched_from_chat_id, role_id`
+		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
 
 	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, userID, title)
 	if err != nil {
@@ -346,7 +418,7 @@ func (s *PGStore) LastMessageID(ctx context.Context, chatID string) (*string, er
 // GetLibraryChats returns the user's library chats, newest activity first.
 func (s *PGStore) GetLibraryChats(ctx context.Context, userID string) ([]ChatRow, error) {
 	const sql = `
-		SELECT id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, team_id, agent_id, created_at, updated_at, branched_from_chat_id, role_id
+		SELECT id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role
 		FROM chats
 		WHERE type = 'library' AND kb_id IS NULL AND user_id = $1
 		ORDER BY updated_at DESC`
@@ -488,6 +560,60 @@ func (s *PGStore) UpdateChatTitle(ctx context.Context, chatID, userID, title str
 	return nil
 }
 
+// SetChatPinned keeps a chat at hand for its owner (pinned_at = now, in the
+// section sectionID or, with nil, the built-in "Angepinnt") or lets it go
+// (all three columns NULL), in one statement like UpdateChatTitle. Keeping a
+// chat that is kept already leaves its first pinned_at; it keeps its place
+// only while it stays in the same section, and otherwise lands on top of the
+// new one. The section must be the user's own: checked in the same
+// statement, so a section id of someone else's matches no row.
+// updated_at is left alone: a pin is not activity.
+func (s *PGStore) SetChatPinned(ctx context.Context, chatID, userID string, pinned bool, sectionID *string) error {
+	ct, err := s.pool.Exec(ctx, `
+		UPDATE chats
+		SET pinned_at = CASE WHEN $3 THEN COALESCE(pinned_at, now()) END,
+		    pin_position = CASE WHEN $3 AND section_id IS NOT DISTINCT FROM $4::uuid THEN pin_position END,
+		    section_id = CASE WHEN $3 THEN $4::uuid END
+		WHERE id = $1 AND user_id = $2
+		  AND (NOT $3 OR $4::uuid IS NULL OR EXISTS (
+		        SELECT 1 FROM chat_sections cs WHERE cs.id = $4::uuid AND cs.user_id = $2))`,
+		chatID, userID, pinned, sectionID)
+	if err != nil {
+		return fmt.Errorf("SetChatPinned: %w", err)
+	}
+	if ct.RowsAffected() == 0 {
+		return fmt.Errorf("chat %s: %w", chatID, store.ErrNotFound)
+	}
+	return nil
+}
+
+// SetPinnedOrder writes the user's order of one section's chats (nil: the
+// built-in "Angepinnt") in one statement: every kept chat of the user in
+// that section gets its 1-based place in chatIDs, or NULL when it is not
+// listed. Ids that are not such chats match no row and are ignored; of a
+// repeated id the first place counts. A chat whose place does not change is
+// not written: a drag moves a few rows, not the section. updated_at is left
+// alone, as in SetChatPinned.
+func (s *PGStore) SetPinnedOrder(ctx context.Context, userID string, sectionID *string, chatIDs []string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE chats c
+		SET pin_position = o.ord
+		FROM (
+			SELECT ch.id, min(l.ord)::int AS ord
+			FROM chats ch
+			LEFT JOIN unnest($3::uuid[]) WITH ORDINALITY AS l(id, ord) ON l.id = ch.id
+			WHERE ch.user_id = $1::uuid AND ch.pinned_at IS NOT NULL
+			  AND ch.section_id IS NOT DISTINCT FROM $2::uuid
+			GROUP BY ch.id
+		) o
+		WHERE c.id = o.id AND c.pin_position IS DISTINCT FROM o.ord`,
+		userID, sectionID, chatIDs)
+	if err != nil {
+		return fmt.Errorf("SetPinnedOrder: %w", err)
+	}
+	return nil
+}
+
 // BranchChat copies the conversation of chatID, from its first message down
 // to messageID, into a new chat for the same user and KB that records chatID
 // as its origin ("Verzweigen" on an answer). Only that path is copied — the
@@ -542,10 +668,10 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 		}
 
 		row, err := pgxutil.QueryOne[chatDBRow](ctx, tx, `
-			INSERT INTO chats (kb_id, user_id, title, type, team_id, agent_id, branched_from_chat_id, role_id)
-			SELECT kb_id, user_id, title, type, team_id, agent_id, id, role_id
+			INSERT INTO chats (kb_id, user_id, title, type, branched_from_chat_id, role_id, preview_role)
+			SELECT kb_id, user_id, title, type, id, role_id, preview_role
 			FROM chats WHERE id = $1
-			RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, team_id, agent_id, created_at, updated_at, branched_from_chat_id, role_id`,
+			RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`,
 			chatID)
 		if err != nil {
 			return fmt.Errorf("create chat: %w", err)
@@ -556,9 +682,9 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO messages (id, chat_id, parent_message_id, role, content, sources, is_enhanced, enhanced_query,
-			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, team_id, agent_id, created_at)
+			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, created_at)
 			SELECT map.new_id, $3, parent.new_id, m.role, m.content, m.sources, m.is_enhanced, m.enhanced_query,
-			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory, m.team_id, m.agent_id, m.created_at
+			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory, m.created_at
 			FROM unnest($1::uuid[], $2::uuid[]) AS map(old_id, new_id)
 			JOIN messages m ON m.id = map.old_id
 			LEFT JOIN unnest($1::uuid[], $2::uuid[]) AS parent(old_id, new_id) ON parent.old_id = m.parent_message_id`,
@@ -612,24 +738,12 @@ func branchPath(ctx context.Context, tx pgx.Tx, chatID, messageID string) ([]str
 	return ids, nil
 }
 
-// UpdateChatAgentSelection persists the sticky per-chat team/agent pick.
-// NULLs clear it (picker back to Standard).
-func (s *PGStore) UpdateChatAgentSelection(ctx context.Context, chatID string, teamID, agentID *string) error {
-	_, err := s.pool.Exec(ctx,
-		`UPDATE chats SET team_id = $2, agent_id = $3, updated_at = now() WHERE id = $1`,
-		chatID, teamID, agentID)
-	if err != nil {
-		return fmt.Errorf("UpdateChatAgentSelection: %w", err)
-	}
-	return nil
-}
-
 // GetChatMessages returns all messages for the given chatID, ordered by created_at ASC.
 func (s *PGStore) GetChatMessages(ctx context.Context, chatID string) ([]MessageRow, error) {
 	const sql = `
 		SELECT id, chat_id, parent_message_id, role, content, sources,
 		       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
-		       verification, trace_id, structured_table, conflicts, trajectory, team_id, agent_id, created_at
+		       verification, trace_id, structured_table, conflicts, trajectory, created_at
 		FROM messages
 		WHERE chat_id = $1
 		ORDER BY created_at ASC`
@@ -656,13 +770,13 @@ func (s *PGStore) GetMessageAncestors(ctx context.Context, messageID, chatID str
 		WITH RECURSIVE message_tree AS (
 			SELECT id, chat_id, parent_message_id, role, content, sources,
 			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
-			       verification, trace_id, structured_table, conflicts, trajectory, team_id, agent_id, created_at
+			       verification, trace_id, structured_table, conflicts, trajectory, created_at
 			FROM messages
 			WHERE id = $1 AND chat_id = $2
 			UNION ALL
 			SELECT p.id, p.chat_id, p.parent_message_id, p.role, p.content, p.sources,
 			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at,
-			       p.verification, p.trace_id, p.structured_table, p.conflicts, p.trajectory, p.team_id, p.agent_id, p.created_at
+			       p.verification, p.trace_id, p.structured_table, p.conflicts, p.trajectory, p.created_at
 			FROM messages p
 			INNER JOIN message_tree mt ON mt.parent_message_id = p.id
 			-- The walk must never leave the chat: a parent_message_id that
@@ -737,23 +851,23 @@ func (s *PGStore) AddMessage(ctx context.Context, p AddMessageParams) (*MessageR
 	}
 
 	const insertSQL = `
-		INSERT INTO messages (chat_id, role, content, sources, is_enhanced, enhanced_query, reasoning, parent_message_id, structured_table, conflicts, team_id, agent_id, trajectory)
+		INSERT INTO messages (chat_id, role, content, sources, is_enhanced, enhanced_query, reasoning, parent_message_id, structured_table, conflicts, trajectory)
 		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7,
 		        -- A parent outside this chat (or a missing one) is stored as
 		        -- NULL: a foreign parent would let a later ancestor walk start
 		        -- in another user's conversation.
 		        (SELECT pm.id FROM messages pm WHERE pm.id = $8::uuid AND pm.chat_id = $1::uuid),
-		        $9::jsonb, $10::jsonb, $11, $12, $13::jsonb)
+		        $9::jsonb, $10::jsonb, $11::jsonb)
 		RETURNING id, chat_id, parent_message_id, role, content, sources,
 		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
-		          verification, trace_id, structured_table, conflicts, trajectory, team_id, agent_id, created_at`
+		          verification, trace_id, structured_table, conflicts, trajectory, created_at`
 	const updateChatSQL = `UPDATE chats SET updated_at = NOW() WHERE id = $1`
 
 	var row *messageDBRow
 	err = pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
 		row, err = pgxutil.QueryOne[messageDBRow](ctx, tx, insertSQL,
-			p.ChatID, p.Role, p.Content, sourcesJSON, p.IsEnhanced, p.EnhancedQuery, p.Reasoning, p.ParentMessageID, structuredTableJSON, conflictsJSON, p.TeamID, p.AgentID, trajectoryJSON)
+			p.ChatID, p.Role, p.Content, sourcesJSON, p.IsEnhanced, p.EnhancedQuery, p.Reasoning, p.ParentMessageID, structuredTableJSON, conflictsJSON, trajectoryJSON)
 		if err != nil {
 			return fmt.Errorf("AddMessage insert: %w", err)
 		}
@@ -976,7 +1090,7 @@ func (s *PGStore) CreateResearchSession(ctx context.Context, kbID, userID, goal,
 	const sql = `
 		INSERT INTO chats (kb_id, user_id, title, type)
 		VALUES ($1, $2, $3, $4)
-		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, team_id, agent_id, created_at, updated_at, branched_from_chat_id, role_id`
+		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
 
 	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, kbID, userID, goal, sessionType)
 	if err != nil {

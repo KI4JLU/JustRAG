@@ -3,7 +3,7 @@ import { render, screen, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import AdminAgentTab from './AdminAgentTab';
-import { translations } from '../../translations';
+import { translations } from '../../i18n/translations';
 import { controlByRowLabel, labelledControls } from '../../test/labelledControls';
 
 /* ---------------------------------------------------------------------------
@@ -183,7 +183,8 @@ describe('AdminAgentTab — control census', () => {
         expect(container.querySelectorAll('[role="combobox"]')).toHaveLength(5);
 
         expect(container.querySelectorAll('input[type="number"]')).toHaveLength(96);
-        expect(container.querySelectorAll('input[type="text"]')).toHaveLength(18);
+        // agent_team_router_model is gone with the agent teams (#192).
+        expect(container.querySelectorAll('input[type="text"]')).toHaveLength(17);
         expect(container.querySelectorAll('textarea')).toHaveLength(3);
     });
 

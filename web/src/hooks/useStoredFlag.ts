@@ -18,7 +18,8 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
  * the migration is a pure extraction.
  *
  * KEY NAMESPACE. Callers pass the FULL key and every key starts `justrag.`:
- *   - `justrag.home.section.<id>`      — `useSectionOpen` (Stage 7b, unchanged)
+ *   - `justrag.home.section.<id>`      — the former `useSectionOpen`; no
+ *     caller reads it any more, the values stay in users' browsers
  *   - `justrag.chrome.sidebar.collapsed` — `useSidebarCollapse` (KI-789)
  * The prefix is assembled by the calling hook rather than here, because a key
  * is part of that hook's contract with the browser — a shared hook that minted
@@ -106,6 +107,55 @@ export function useSharedStoredFlag(
     sharedListeners.get(key)?.forEach(notify => notify());
   }, [key]);
   return [value, set];
+}
+
+/* A remembered CHOICE among fixed values, shared and live like
+ * `useSharedStoredFlag` — set in the settings dialog, read by the view it
+ * shapes. A stored value outside `values` reads as the fallback, so a renamed
+ * option costs the preference, never the view. */
+const choiceListeners = new Map<string, Set<() => void>>();
+const choiceValues = new Map<string, string>();
+
+function readStoredChoice(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One of `values` that survives a reload, shared by every component using `key`.
+ *
+ * @param key      the FULL localStorage key, `justrag.`-prefixed by the caller.
+ * @param values   the allowed values.
+ * @param fallback the value before the user has ever set one.
+ */
+export function useSharedStoredChoice<T extends string>(
+  key: string,
+  values: readonly T[],
+  fallback: T,
+): [T, (next: T) => void] {
+  const subscribe = useCallback((notify: () => void) => {
+    let set = choiceListeners.get(key);
+    if (!set) choiceListeners.set(key, (set = new Set()));
+    set.add(notify);
+    return () => { set.delete(notify); };
+  }, [key]);
+  const raw = useSyncExternalStore(subscribe, () => {
+    if (!choiceValues.has(key)) choiceValues.set(key, readStoredChoice(key) ?? fallback);
+    return choiceValues.get(key)!;
+  });
+  const set = useCallback((next: T) => {
+    try {
+      window.localStorage.setItem(key, next);
+    } catch {
+      // See readStored: a preference that cannot be persisted is not an error.
+    }
+    choiceValues.set(key, next);
+    choiceListeners.get(key)?.forEach(notify => notify());
+  }, [key]);
+  return [(values as readonly string[]).includes(raw) ? (raw as T) : fallback, set];
 }
 
 /* A remembered SET OF IDS, shared and live like `useSharedStoredFlag` — for a

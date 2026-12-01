@@ -1,12 +1,14 @@
 {
     "name": "JustRAG",
-    "version": "26.11.0",
+    "version": "26.12.0",
     "description": "A high-performance, self-hosted Retrieval-Augmented Generation (RAG) platform for managing knowledge bases, researching documents, and generating context-aware insights.",
     "workspaces": [
         "web"
     ],
     "scripts": {
         "web": "cd web && npm run dev",
+        "desktop": "npm --prefix desktop run dev",
+        "desktop:app": "npm --prefix desktop run package:dir",
         "build": "cd web && npm run build",
         "test": "npm test --prefix web",
         "lint": "npm run lint --prefix web"

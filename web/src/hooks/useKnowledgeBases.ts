@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, type Dispatch, type SetStateAction } from 'react';
 import axios from 'axios';
-import type { KnowledgeBase, GeneratedContent } from '../types';
+import type { KnowledgeBase } from '../types';
 import { API_BASE_URL } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useModalContext } from '../contexts/ModalContext';
@@ -50,17 +50,13 @@ interface UseKnowledgeBasesParams {
   // React state setter (functional form needed by handleRenameKB).
   setCurrentKb: Dispatch<SetStateAction<KnowledgeBase | null>>;
   setIsPro: (isPro: boolean) => void;
-  /** Nur 'chat' — siehe `KbViewType` in useViewState.ts (22.09.2026). */
-  setKbView: (view: 'chat') => void;
   /** Router navigation by view (routing/navigation.ts). */
   navigateTo: AppNavigate;
-  setSelectedContent: (content: GeneratedContent | null) => void;
-  setGeneratedContent: (content: GeneratedContent[]) => void;
 }
 
 export function useKnowledgeBases({
   onKBSelected, handleGoHome,
-  setCurrentKb, setIsPro, setKbView, navigateTo, setSelectedContent, setGeneratedContent,
+  setCurrentKb, setIsPro, navigateTo,
 }: UseKnowledgeBasesParams) {
   const { t } = useTheme();
   const { showConfirm, showPrompt } = useModalContext();
@@ -68,8 +64,12 @@ export function useKnowledgeBases({
   const { removeKb, removing: removingKb } = useKbRemoval();
   const [kbs, setKbs] = useState<KnowledgeBase[]>([]);
   const [globalKbs, setGlobalKbs] = useState<KnowledgeBase[]>([]);
+  // Until the first list arrived an empty list means nothing; `failed` is a
+  // first fetch that did not arrive, and a retry returns it to `loading`.
+  const [kbsStatus, setKbsStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
 
   const fetchKBs = useCallback(async (opts?: { silent?: boolean }) => {
+    setKbsStatus(prev => (prev === 'failed' ? 'loading' : prev));
     try {
       // GET /api/kb/global is not paged (API.md); only the private list is.
       const [privateKbs, globalRes] = await Promise.all([
@@ -78,8 +78,11 @@ export function useKnowledgeBases({
       ]);
       setKbs(privateKbs);
       setGlobalKbs(Array.isArray(globalRes.data) ? globalRes.data : []);
+      setKbsStatus('loaded');
     } catch (err: unknown) {
       console.error('Failed to fetch KBs:', err);
+      // A list already on screen stays; only a first fetch can fail the page.
+      setKbsStatus(prev => (prev === 'loaded' ? prev : 'failed'));
       // Suppress the error toast for background polling so a transient network
       // blip while files are processing doesn't spam the user.
       if (!opts?.silent) toast.error(userErrorMessage(err, t, { fallbackKey: 'kbFetchError' }));
@@ -106,11 +109,8 @@ export function useKnowledgeBases({
   const applyKbSelection = useCallback((kb: KnowledgeBase) => {
     setCurrentKb(kb);
     setIsPro(kb.isPro);
-    setKbView('chat');
-    setSelectedContent(null);
-    setGeneratedContent([]);
     onKBSelected();
-  }, [onKBSelected, setCurrentKb, setIsPro, setKbView, setSelectedContent, setGeneratedContent]);
+  }, [onKBSelected, setCurrentKb, setIsPro]);
 
   const handleSelectKB = useCallback((kb: KnowledgeBase) => {
     applyKbSelection(kb);
@@ -160,7 +160,7 @@ export function useKnowledgeBases({
   }, [kbs, globalKbs, toast, t]);
 
   const handleCreateKB = async () => {
-    const name = await showPrompt(t('enterKBName'));
+    const name = await showPrompt(t('enterKBName'), '', t('newTopic'));
     if (!name) return;
     try {
       const res = await axios.post(`${API_BASE_URL}/api/kb`, { name });
@@ -304,7 +304,7 @@ export function useKnowledgeBases({
 
   const handleDeleteGlobalKB = useCallback(async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!await showConfirm(t('confirmDeleteGlobalKb'))) return;
+    if (!await showConfirm(t('confirmDeleteGlobalKb'), undefined, { tone: 'destructive', confirmLabel: t('delete') })) return;
     let snapshot: KnowledgeBase[] = [];
     setGlobalKbs(prev => { snapshot = prev; return prev.filter(kb => kb.id !== id); });
     handleGoHome();
@@ -324,7 +324,7 @@ export function useKnowledgeBases({
   }, [navigateTo]);
 
   return {
-    kbs, setKbs, globalKbs, setGlobalKbs,
+    kbs, setKbs, globalKbs, setGlobalKbs, kbsStatus,
     fetchKBs, handleCreateKB, applyKbSelection, handleSelectKB, handleOpenKbById, resolveKbForRoute, handleRenameKB, saveKbSettings, handleDeleteKB, removingKb,
     handleToggleFavorite, handleDeleteGlobalKB, handleOpenGlobalKbSettings,
   };

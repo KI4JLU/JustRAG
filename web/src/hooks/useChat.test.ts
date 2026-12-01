@@ -1,52 +1,20 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { useState } from 'react';
 import axios from 'axios';
-import { useChat, buildComparisonSend } from './useChat';
+import { useChat } from './useChat';
 import type { KnowledgeBase, FileEntry, ChatEntry } from '../types';
-import type { ChatAttachment } from './useChatAttachment';
 
 // handleSelectChat's reload path (GET /api/chats/:id/messages) and the branch
 // call (POST /api/chats/:id/branch, which regenerate/edit/fork make before
 // they send) are the only places in this file that touch axios directly —
-// everything else goes through the mocked useChatStream/useChatAttachment
-// sub-hooks below.
+// everything else goes through the mocked useChatStream sub-hook below.
 vi.mock('axios');
 const mockedAxios = vi.mocked(axios, true);
 
-// No pre-existing test harness for useChat (checked: `ls hooks/*.test.ts*`
-// before writing this file — no `useChat.test.ts`/`.tsx` in the repo). The
-// hook pulls in ThemeContext/ModalContext/ToastContext plus the useChatStream
-// and useChatAttachment sub-hooks, so a *minimal* harness is built here
-// (mirrors the vi.mock pattern already used in useKnowledgeBases.test.ts /
-// useKbRemoval.test.ts) rather than skipping hook-level coverage entirely.
-//
-// Fix round 1: the selection now travels through `opts.agentSelection` on
-// the outgoing send, NOT (only) through `setAgentSelection` state —
-// `useChatStream.handleSendMessage` builds its request synchronously from a
-// closure captured before any `setAgentSelection` call can take effect, so
-// the state write alone silently sent the *previous* selection for the
-// comparison turn itself. `setAgentSelection` is still called too, but only
-// to make the choice stick for FOLLOW-UP turns in the new chat — see the
-// comment on that call in `useChat.ts`. The test below asserts on the send,
-// not just the state write, because the state-write-only assertion is
-// exactly what let the original (wrong) fix pass its own test.
-//
-// `buildComparisonSend` (below) still gets its own pure-function tests: it's
-// the one piece of `startComparison`'s logic dense enough to be worth testing
-// in isolation from the hook plumbing.
-
-const setAgentSelection = vi.fn();
+// The hook pulls in ThemeContext/ModalContext/ToastContext plus the
+// useChatStream sub-hook, so a minimal harness mocks all four.
 const streamSend = vi.fn();
-const uploadMock = vi.fn();
-const clearMock = vi.fn();
-const adoptMock = vi.fn();
 const toastError = vi.fn();
-// A real ref-like object (not a vi.fn()) — `startComparison` reads
-// `errorRef.current` synchronously right after `await upload()` resolves.
-// See useChatAttachment.ts's doc comment on why `error` state can't do this.
-const attachmentErrorRef: { current: string | null } = { current: null };
-
 vi.mock('../contexts/ThemeContext', () => ({
   useTheme: () => ({ language: 'de', t: (key: string) => key }),
 }));
@@ -64,44 +32,11 @@ vi.mock('./useChatStream', () => ({
     chatAbortRef: { current: null },
   }),
 }));
-// Backs `attachment` with real React state (like `useChatAttachment` itself
-// does), not a bare vi.fn() return — the follow-up-send test below needs
-// `adopt`'s write to actually be visible to the NEXT `handleSendMessage`
-// call, which a static mock object can't provide.
-vi.mock('./useChatAttachment', () => ({
-  useChatAttachment: () => {
-    const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
-    const upload = async (file: File) => {
-      const result = await uploadMock(file);
-      if (result) setAttachment(result);
-      return result;
-    };
-    const clear = () => {
-      clearMock();
-      setAttachment(null);
-    };
-    const adopt = (att: ChatAttachment) => {
-      adoptMock(att);
-      setAttachment(att);
-    };
-    return {
-      attachment,
-      uploading: false,
-      error: null,
-      errorRef: attachmentErrorRef,
-      upload,
-      clear,
-      adopt,
-    };
-  },
-}));
 
 const kb = { id: 'kb1', name: 'Handbuch' } as KnowledgeBase;
 
 // One selected file by default: handleSendMessage's own
-// "at least one selected file" guard would otherwise block every send,
-// including the follow-up-send test below, which sends through
-// handleSendMessage (not startComparison, which has no such guard).
+// "at least one selected file" guard would otherwise block every send.
 function renderUseChat(files: FileEntry[] = [{ id: 'f1', selected: true } as FileEntry]) {
   return renderHook(() => useChat({
     currentKb: kb,
@@ -110,174 +45,11 @@ function renderUseChat(files: FileEntry[] = [{ id: 'f1', selected: true } as Fil
     reasoningEnabled: false,
     webSearchEnabled: false,
     reasoningLevel: 'low',
-    agentSelection: {},
-    setAgentSelection,
   }));
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  attachmentErrorRef.current = null;
-});
-
-describe('useChat.startComparison', () => {
-  it('wendet die im Dialog gewählte Agent-/Team-Auswahl an und sendet Anhang plus Modi', async () => {
-    uploadMock.mockResolvedValueOnce({ attachmentId: 'att1', filename: 'entwurf.docx', sectionCount: 3, charCount: 120 });
-    const { result } = renderUseChat();
-
-    await act(async () => {
-      await result.current.startComparison({
-        file: new File(['x'], 'entwurf.docx'),
-        modes: ['contradiction'],
-        instruction: 'Fasse die Abweichungen zusammen.',
-        agentSelection: { teamId: 't1' },
-      });
-    });
-
-    // Fix round 1: the FIRST fix (setAgentSelection alone) shipped a test that
-    // only asserted setAgentSelection was called — that would have passed
-    // against the broken version too, since setAgentSelection was always
-    // called; it just didn't affect *this* request. The real guard is on the
-    // outgoing send: `streamSend`'s opts must carry the selection, because
-    // `useChatStream` reads it from `opts.agentSelection` (falling back to
-    // its own closure state) to build the request that goes out THIS turn.
-    expect(streamSend).toHaveBeenCalledWith(
-      expect.anything(),
-      'Fasse die Abweichungen zusammen.',
-      null,
-      undefined,
-      expect.objectContaining({
-        attachmentId: 'att1',
-        comparisonModes: ['contradiction'],
-        agentSelection: { teamId: 't1' },
-      }),
-    );
-    // Still expected — this is the SEPARATE write that makes the choice
-    // stick for follow-up questions in the chat handleNewChat() just
-    // created, not the one that governs this turn's own request.
-    expect(setAgentSelection).toHaveBeenCalledWith({ teamId: 't1' });
-  });
-
-  it('sendet nicht und wendet keine Agent-Auswahl an, wenn der Upload fehlschlägt', async () => {
-    uploadMock.mockResolvedValueOnce(null);
-    const { result } = renderUseChat();
-
-    await act(async () => {
-      await result.current.startComparison({
-        file: new File(['x'], 'zu-gross.docx'),
-        modes: ['contradiction'],
-        instruction: 'x',
-        agentSelection: { teamId: 't1' },
-      });
-    });
-
-    expect(streamSend).not.toHaveBeenCalled();
-    expect(setAgentSelection).not.toHaveBeenCalled();
-  });
-
-  // Fix wave item 3: before this fix, a failed upload closed the dialog and
-  // switched to Chat with zero user-visible feedback — attachmentState.error
-  // had no consumer. Now startComparison must (a) surface the error via a
-  // toast and (b) report failure back to the caller so the Workspace dialog
-  // stays open instead of closing on a silent failure.
-  it('zeigt einen Toast mit der Upload-Fehlermeldung und meldet false zurück', async () => {
-    uploadMock.mockImplementationOnce(async () => {
-      attachmentErrorRef.current = 'Datei zu groß';
-      return null;
-    });
-    const { result } = renderUseChat();
-
-    let started: boolean | undefined;
-    await act(async () => {
-      started = await result.current.startComparison({
-        file: new File(['x'], 'zu-gross.docx'),
-        modes: ['contradiction'],
-        instruction: 'x',
-        agentSelection: { teamId: 't1' },
-      });
-    });
-
-    expect(started).toBe(false);
-    expect(toastError).toHaveBeenCalledWith('Datei zu groß');
-    expect(streamSend).not.toHaveBeenCalled();
-  });
-
-  it('meldet true zurück, wenn der Vergleich tatsächlich gestartet wurde', async () => {
-    uploadMock.mockResolvedValueOnce({ attachmentId: 'att1', filename: 'x.docx', sectionCount: 1, charCount: 10 });
-    const { result } = renderUseChat();
-
-    let started: boolean | undefined;
-    await act(async () => {
-      started = await result.current.startComparison({
-        file: new File(['x'], 'x.docx'),
-        modes: ['contradiction'],
-        instruction: 'x',
-        agentSelection: {},
-      });
-    });
-
-    expect(started).toBe(true);
-  });
-
-  // Regression fix: pre-rework (78c1a2c), handleSendMessage deliberately kept
-  // the attachment after a comparison send ("keep the attachment until the
-  // user removes it") so follow-up turns still carried attachmentId. This
-  // branch's startComparison called handleNewChat() (clears the attachment,
-  // needed so it can't leak from the PREVIOUS chat) AFTER uploading, which
-  // silently wiped it for the NEW chat too — every follow-up question about
-  // the uploaded document went out with no attachmentId, and the backend's
-  // buildFollowUpContext injection never fired. Fixed via
-  // attachmentState.adopt(uploaded) right after handleNewChat().
-  it('behält den Anhang nach dem Vergleich (nicht null)', async () => {
-    uploadMock.mockResolvedValueOnce({ attachmentId: 'att1', filename: 'x.docx', sectionCount: 1, charCount: 10 });
-    const { result } = renderUseChat();
-
-    await act(async () => {
-      await result.current.startComparison({
-        file: new File(['x'], 'x.docx'),
-        modes: ['contradiction'],
-        instruction: 'x',
-        agentSelection: {},
-      });
-    });
-
-    expect(result.current.attachment).toEqual({ attachmentId: 'att1', filename: 'x.docx', sectionCount: 1, charCount: 10 });
-  });
-
-  // This is the test that actually encodes the spec's promise: it asserts on
-  // the outgoing SEND of a follow-up turn, not just on hook state — hook
-  // state alone could be right while the send still omits attachmentId (that
-  // was exactly the bug: `attachmentState.attachment` becomes non-null again
-  // via adopt, but only a real follow-up send proves it is actually used).
-  it('ein Folge-Turn nach dem Vergleich sendet weiterhin die attachmentId', async () => {
-    uploadMock.mockResolvedValueOnce({ attachmentId: 'att1', filename: 'x.docx', sectionCount: 1, charCount: 10 });
-    const { result } = renderUseChat();
-
-    await act(async () => {
-      await result.current.startComparison({
-        file: new File(['x'], 'x.docx'),
-        modes: ['contradiction'],
-        instruction: 'x',
-        agentSelection: {},
-      });
-    });
-
-    streamSend.mockClear();
-    act(() => {
-      result.current.setUserMessageInput('Und was sagt Richtlinie 4 dazu?');
-    });
-    await act(async () => {
-      await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
-    });
-
-    expect(streamSend).toHaveBeenCalledWith(
-      expect.anything(),
-      'Und was sagt Richtlinie 4 dazu?',
-      null,
-      undefined,
-      expect.objectContaining({ attachmentId: 'att1' }),
-    );
-  });
 });
 
 /**
@@ -362,6 +134,22 @@ describe('useChat.handleRegenerate', () => {
     expect(streamSend).not.toHaveBeenCalled();
     expect(toastError).toHaveBeenCalledWith('chatBranchFailed');
     expect(result.current.activeChatId).toBe(ORIGINAL_CHAT);
+  });
+
+  it('sendet nichts, wenn der Zweig nicht geladen werden kann', async () => {
+    const { result } = renderUseChat();
+    withAnsweredTurn(result);
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { id: BRANCH_CHAT, kbId: 'kb1', userId: 'u1', title: 'Chat', type: 'chat', createdAt: '2026-01-01', updatedAt: '2026-01-01', copiedMessageId: 'copy' },
+    });
+    mockedAxios.get.mockRejectedValueOnce(new Error('offline'));
+
+    await act(async () => {
+      await result.current.handleRegenerate(A1);
+    });
+
+    expect(streamSend).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledWith('chatLoadError');
   });
 
   // The old implementation typed the question into the composer and let the
@@ -557,28 +345,6 @@ describe('useChat.handleForkFromMessage', () => {
   });
 });
 
-describe('buildComparisonSend', () => {
-  const attachment: ChatAttachment = { attachmentId: 'att1', filename: 'x.docx', sectionCount: 2, charCount: 50 };
-
-  it('verwendet die getrimmte Instruktion als Nachricht', () => {
-    const result = buildComparisonSend(attachment, ['contradiction', 'formal'], '  Fasse zusammen.  ', 'Fallback', { teamId: 't1' });
-    expect(result).toEqual({
-      message: 'Fasse zusammen.',
-      opts: { attachmentId: 'att1', comparisonModes: ['contradiction', 'formal'], agentSelection: { teamId: 't1' } },
-    });
-  });
-
-  it('fällt bei leerer (oder nur Leerzeichen-) Instruktion auf die Standardnachricht zurück', () => {
-    const result = buildComparisonSend(attachment, ['completeness'], '   ', 'Vergleiche dieses Dokument mit der Wissensbasis', {});
-    expect(result.message).toBe('Vergleiche dieses Dokument mit der Wissensbasis');
-  });
-
-  it('gibt die Agent-/Team-Auswahl unverändert in opts zurück (statt sie zu verwerfen)', () => {
-    const result = buildComparisonSend(attachment, ['formal'], 'x', 'Fallback', { agentId: 'a9' });
-    expect(result.opts.agentSelection).toEqual({ agentId: 'a9' });
-  });
-});
-
 // Wave 5 conflict surfacing, reload path: `GET /api/chats/:id/messages`
 // carries `conflicts` as a bare array directly on the message row (task-3's
 // binding wire shape — no `.conflicts.conflicts` nesting). handleSelectChat
@@ -671,5 +437,241 @@ describe('useChat.handleSelectChat — agent steps (reload path)', () => {
       await result.current.handleSelectChat(chat);
     });
     expect(result.current.messageTree.get('a2')?.trajectory).toBeUndefined();
+  });
+});
+
+/*
+ * Opening a chat puts the caret in the prompt field. ORACLE: the convention
+ * of chat apps the owner named (2026-11-11) — a new or an old chat opens with
+ * the field focused — limited to a fine pointer, because on a touch screen
+ * focus raises the on-screen keyboard. `document.activeElement` is the DOM's
+ * own answer to where the caret is.
+ */
+describe('useChat — focus on the prompt field', () => {
+  const stubPointer = (fine: boolean) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: fine && query === '(pointer: fine)', media: query }));
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { cb(0); return 0; });
+  };
+  const mountField = (result: { current: ReturnType<typeof useChat> }) => {
+    const field = document.createElement('textarea');
+    document.body.append(field);
+    (result.current.textareaRef as { current: HTMLTextAreaElement | null }).current = field;
+    return field;
+  };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.replaceChildren();
+  });
+
+  it('focuses the field when a new chat starts', () => {
+    stubPointer(true);
+    const { result } = renderUseChat();
+    const field = mountField(result);
+    act(() => result.current.handleNewChat());
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('focuses the field when an existing chat is opened', async () => {
+    stubPointer(true);
+    mockedAxios.get.mockResolvedValueOnce({ data: [] });
+    const { result } = renderUseChat();
+    const field = mountField(result);
+    await act(async () => {
+      await result.current.handleSelectChat({ id: 'c1', title: 'Alt', type: 'chat' } as ChatEntry);
+    });
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('leaves focus alone on a touch screen', () => {
+    stubPointer(false);
+    const { result } = renderUseChat();
+    const field = mountField(result);
+    act(() => result.current.handleNewChat());
+    expect(document.activeElement).not.toBe(field);
+  });
+});
+
+// Fast switching (Alt+↓ twice, two quick clicks): the first chat's messages
+// arriving last must not land under the second chat's id.
+describe('useChat.handleSelectChat — a late response of an earlier selection', () => {
+  const entry = (id: string): ChatEntry => ({
+    id, kbId: 'kb1', userId: 'u1', title: id, type: 'chat',
+    createdAt: '2026-01-01', updatedAt: '2026-01-01',
+  });
+
+  it('keeps the newer chat and reports the older load as overtaken', async () => {
+    let releaseFirst!: (v: unknown) => void;
+    mockedAxios.get
+      .mockReturnValueOnce(new Promise(resolve => { releaseFirst = resolve; }) as never)
+      .mockResolvedValueOnce({ data: [{ id: 'm2', role: 'user', content: 'zwei' }] });
+    const { result } = renderUseChat();
+
+    let first!: Promise<boolean>;
+    let second!: boolean;
+    await act(async () => {
+      first = result.current.handleSelectChat(entry('c1'));
+      second = await result.current.handleSelectChat(entry('c2'));
+    });
+    await act(async () => {
+      releaseFirst({ data: [{ id: 'm1', role: 'user', content: 'eins' }] });
+      expect(await first).toBe(false);
+    });
+
+    expect(second).toBe(true);
+    expect(result.current.activeChatId).toBe('c2');
+    expect(result.current.messageTree.has('m2')).toBe(true);
+    expect(result.current.messageTree.has('m1')).toBe(false);
+  });
+
+  it('drops a load that a new chat overtook, and does not keep the send locked', async () => {
+    let release!: (v: unknown) => void;
+    mockedAxios.get.mockReturnValueOnce(new Promise(resolve => { release = resolve; }) as never);
+    const { result } = renderUseChat();
+
+    let load!: Promise<boolean>;
+    act(() => { load = result.current.handleSelectChat(entry('c1')); });
+    act(() => { result.current.handleNewChat(); });
+    act(() => { result.current.setUserMessageInput('neu'); });
+    await act(async () => {
+      await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
+    });
+    expect(streamSend).toHaveBeenCalled();
+
+    await act(async () => {
+      release({ data: [{ id: 'm1', role: 'user', content: 'eins' }] });
+      expect(await load).toBe(false);
+    });
+    expect(result.current.activeChatId).toBeNull();
+    expect(result.current.messageTree.has('m1')).toBe(false);
+  });
+
+  it('keeps a failed chat empty and locked, even after an overtaken load', async () => {
+    // A on screen; B requested, then C before B arrives; C fails.
+    let releaseB!: (v: unknown) => void;
+    mockedAxios.get
+      .mockResolvedValueOnce({ data: [{ id: 'm1', role: 'user', content: 'eins' }] })
+      .mockReturnValueOnce(new Promise(resolve => { releaseB = resolve; }) as never)
+      .mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderUseChat();
+
+    await act(async () => { await result.current.handleSelectChat(entry('c1')); });
+    let b!: Promise<boolean>;
+    let c!: boolean;
+    await act(async () => {
+      b = result.current.handleSelectChat(entry('c2'));
+      c = await result.current.handleSelectChat(entry('c3'));
+    });
+    await act(async () => {
+      releaseB({ data: [{ id: 'm2', role: 'user', content: 'zwei' }] });
+      expect(await b).toBe(false);
+    });
+
+    expect(c).toBe(false);
+    // The URL's chat stays (no history entry is written), with nothing of A's under it.
+    expect(result.current.activeChatId).toBe('c3');
+    expect(result.current.messageTree.size).toBe(0);
+    act(() => { result.current.setUserMessageInput('Folgefrage'); });
+    // The failed load toasted already: only a toast from the send itself counts.
+    toastError.mockClear();
+    await act(async () => {
+      await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
+    });
+    expect(streamSend).not.toHaveBeenCalled();
+    expect(result.current.chatLoadFailed).toBe(true);
+    expect(toastError).toHaveBeenCalledWith('chatLoadError');
+
+    // A new chat lifts the lock.
+    act(() => { result.current.handleNewChat(); });
+    act(() => { result.current.setUserMessageInput('Neu'); });
+    await act(async () => {
+      await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
+    });
+    expect(streamSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('forgets an earlier failure as soon as the next load starts', async () => {
+    let release!: (v: unknown) => void;
+    mockedAxios.get
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(new Promise(resolve => { release = resolve; }) as never)
+      .mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderUseChat();
+
+    await act(async () => { await result.current.handleSelectChat(entry('c1')); });
+    // Double click on B: the first request is overtaken by the second.
+    let first!: Promise<boolean>;
+    act(() => { first = result.current.handleSelectChat(entry('c2')); });
+    expect(result.current.chatLoadFailed).toBe(false);
+    let second!: boolean;
+    await act(async () => { second = await result.current.handleSelectChat(entry('c2')); });
+    await act(async () => {
+      release({ data: [{ id: 'm2', role: 'user', content: 'zwei' }] });
+      expect(await first).toBe(false);
+    });
+    expect(second).toBe(false);
+    expect(result.current.chatLoadFailed).toBe(true);
+  });
+
+  it('retries the same chat when it is selected again', async () => {
+    mockedAxios.get
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ data: [{ id: 'm1', role: 'user', content: 'eins' }] });
+    const { result } = renderUseChat();
+
+    await act(async () => { await result.current.handleSelectChat(entry('c1')); });
+    expect(result.current.chatLoadFailed).toBe(true);
+    let opened!: boolean;
+    await act(async () => { opened = await result.current.handleSelectChat(entry('c1')); });
+
+    expect(opened).toBe(true);
+    expect(result.current.chatLoadFailed).toBe(false);
+    expect(result.current.messageTree.has('m1')).toBe(true);
+    act(() => { result.current.setUserMessageInput('Folgefrage'); });
+    await act(async () => {
+      await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
+    });
+    expect(streamSend).toHaveBeenCalledTimes(1);
+  });
+  const U1 = '11111111-1111-4111-8111-111111111111';
+  const A1 = '22222222-2222-4222-8222-222222222222';
+  function withAnsweredTurn(result: { current: ReturnType<typeof useChat> }) {
+    act(() => {
+      result.current.setActiveChatId('chat-original');
+      result.current.setMessageTree(new Map([
+        [U1, { id: U1, role: 'user', content: 'Frage', childIds: [A1] }],
+        [A1, { id: A1, role: 'ai', content: 'Antwort', parentMessageId: U1, childIds: [] }],
+      ]));
+      result.current.setActiveLeafId(A1);
+    });
+  }
+
+  it('does not pull the user back into a branch made while they moved on', async () => {
+    const { result } = renderUseChat();
+    withAnsweredTurn(result);
+    let releasePost!: (v: unknown) => void;
+    mockedAxios.post.mockReturnValueOnce(new Promise(resolve => { releasePost = resolve; }) as never);
+    mockedAxios.get.mockResolvedValueOnce({ data: [{ id: 'm9', role: 'user', content: 'neun' }] });
+
+    let regenerating!: Promise<void>;
+    act(() => { regenerating = result.current.handleRegenerate(A1); });
+    await act(async () => { await result.current.handleSelectChat(entry('chat-other')); });
+    await act(async () => {
+      releasePost({ data: { ...entry('chat-branch'), copiedMessageId: 'copy' } });
+      await regenerating;
+    });
+
+    expect(result.current.activeChatId).toBe('chat-other');
+    expect(streamSend).not.toHaveBeenCalled();
+  });
+
+  it('branches nothing while a chat is still loading', async () => {
+    const { result } = renderUseChat();
+    withAnsweredTurn(result);
+    mockedAxios.get.mockReturnValueOnce(new Promise(() => {}) as never);
+
+    act(() => { void result.current.handleSelectChat(entry('chat-other')); });
+    await act(async () => { await result.current.handleForkFromMessage(A1); });
+
+    expect(mockedAxios.post).not.toHaveBeenCalled();
   });
 });

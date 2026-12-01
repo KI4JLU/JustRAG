@@ -5,15 +5,13 @@ import userEvent from '@testing-library/user-event';
 import { SourcesSection } from './SourcesSection';
 import type { FileEntry, RssFeed, ConfluenceSource, GitRepoSource } from '../../types';
 
-// The hover preview (HoverCard + FilePreview) is DS 0.42.0; the pinned package
-// under vitest may be older, and the preview is not what this file tests.
+// The hover preview (HoverPreview + FilePreview) is not what this file tests.
 // Everything else stays the shipped design-system export (`importOriginal`).
 vi.mock('@ki4jlu/design-system', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  HoverCard: ({ children }: { children: React.ReactNode }) => children,
-  HoverCardTrigger: ({ children }: { children: React.ReactNode }) => children,
+  HoverPreviewGroup: ({ children }: { children: React.ReactNode }) => children,
   // A marker per hover preview, so a test can tell whether a card has one.
-  HoverCardContent: () => <span data-testid="hover-preview" />,
+  HoverPreview: ({ children }: { children: React.ReactNode }) => <>{children}<span data-testid="hover-preview" /></>,
   FilePreview: () => null,
   preloadPdfjs: () => undefined,
   renderPdfFirstPage: () => Promise.resolve(''),
@@ -87,6 +85,7 @@ const baseProps = {
   onRetryFile: vi.fn(),
   onViewSource: vi.fn(),
   canManage: true,
+  canPreview: true,
   canDownload: true,
 };
 
@@ -161,7 +160,7 @@ describe('SourcesSection error display + retry', () => {
 
   it('no longer carries the section heading or the bulk retry button', () => {
     // Both moved into the right column's h-16 header row, which the shell
-    // renders and `KbWorkspaceLayout` fills — see SourcesHeader.test.tsx.
+    // renders and `AppFrame` fills — see SourcesHeader.test.tsx.
     // Asserted here rather than only there because a SECOND copy left behind
     // in the scrolling list is exactly what this move must not produce, and
     // nothing in SourcesHeader's own test can see it.
@@ -199,10 +198,12 @@ describe('SourcesSection synced source rows', () => {
 
   // A failure tints the row and is its tooltip / description (DS SidebarCard `error`).
   it('keeps a failure on the row', () => {
-    render(<SourcesSection {...baseProps} files={[]} gitRepoSources={[makeGitRepoSource({ status: 'error', errorMessage: 'auth' })]} />);
+    render(<SourcesSection {...baseProps} files={[]} gitRepoSources={[makeGitRepoSource({ status: 'error', errorMessage: 'authentication required' })]} />);
     const row = screen.getByRole('listitem');
     expect(row).toHaveAttribute('data-error');
-    expect(screen.getByRole('button', { name: 'acme/repo' })).toHaveAccessibleDescription('auth');
+    // Oracle: docs/user-error-messages.md A22 — the kind's message, never the stored text.
+    expect(screen.getByRole('button', { name: 'acme/repo' })).toHaveAccessibleDescription('gitRepoSyncError');
+    expect(screen.queryByText(/authentication required/)).not.toBeInTheDocument();
   });
 
   it.each([
@@ -423,7 +424,7 @@ describe('SourcesSection without the manage right (canManage=false)', () => {
 // the card is display-only (DS SidebarCard without onOpen: the title is plain
 // text, a click does nothing; the checkbox still selects). The UI rule: what
 // cannot be used is not rendered at all.
-describe('SourcesSection download right (canDownload)', () => {
+describe('SourcesSection preview and download rights (canPreview, canDownload)', () => {
   it('with the right: Download in the menu, a hover preview, preloading, click previews', async () => {
     useSourcePreviews.mockClear();
     const onPreviewSource = vi.fn();
@@ -436,11 +437,24 @@ describe('SourcesSection download right (canDownload)', () => {
     expect(await screen.findByRole('menuitem', { name: /download/ })).toBeInTheDocument();
   });
 
-  it('without it: no Download, no hover preview, no preloading, the title is not a button', async () => {
+  it('preview without download: the card previews on click and hover, the menu has no Download', async () => {
+    useSourcePreviews.mockClear();
+    const onPreviewSource = vi.fn();
+    render(<SourcesSection {...baseProps} canDownload={false} files={[makeFile({})]} onPreviewSource={onPreviewSource} />);
+    expect(screen.getByTestId('hover-preview')).toBeInTheDocument();
+    expect(useSourcePreviews).toHaveBeenLastCalledWith([expect.objectContaining({ id: 'f-1' })]);
+    await userEvent.click(screen.getByRole('button', { name: 'doc.pdf' }));
+    expect(onPreviewSource).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: 'sourceActions doc.pdf' }));
+    expect(await screen.findByRole('menuitem', { name: 'removeSource' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /download/ })).not.toBeInTheDocument();
+  });
+
+  it('without either: no Download, no hover preview, no preloading, the title is not a button', async () => {
     useSourcePreviews.mockClear();
     const onPreviewSource = vi.fn();
     const onToggleSelected = vi.fn();
-    render(<SourcesSection {...baseProps} canDownload={false} files={[makeFile({})]}
+    render(<SourcesSection {...baseProps} canPreview={false} canDownload={false} files={[makeFile({})]}
       onPreviewSource={onPreviewSource} onToggleSelected={onToggleSelected} />);
     expect(screen.queryByTestId('hover-preview')).not.toBeInTheDocument();
     expect(useSourcePreviews).toHaveBeenLastCalledWith([]);
@@ -455,7 +469,7 @@ describe('SourcesSection download right (canDownload)', () => {
   });
 
   it('leaves only Select in the menu when neither download nor manage is allowed', async () => {
-    render(<SourcesSection {...baseProps} canDownload={false} canManage={false} files={[makeFile({})]} />);
+    render(<SourcesSection {...baseProps} canPreview={false} canDownload={false} canManage={false} files={[makeFile({})]} />);
     // The selection stays for whoever sees the list.
     await userEvent.click(screen.getByRole('button', { name: 'sourceActions doc.pdf' }));
     expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['selectSources']);
@@ -463,7 +477,7 @@ describe('SourcesSection download right (canDownload)', () => {
 
   it('without it the checkbox still ticks a source in selection mode', async () => {
     const onToggleSelected = vi.fn();
-    render(<SourcesSection {...baseProps} canDownload={false} files={[makeFile({})]}
+    render(<SourcesSection {...baseProps} canPreview={false} canDownload={false} files={[makeFile({})]}
       selection={new Set()} onToggleSelected={onToggleSelected} />);
     await userEvent.click(screen.getByRole('checkbox', { name: 'selectSource doc.pdf' }));
     expect(onToggleSelected).toHaveBeenCalledWith('file:f-1', true);

@@ -7,7 +7,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useModalContext } from '../../contexts/ModalContext';
 import type { KbCategory } from '../../types';
-import { CategoryPill } from '../CategoryPill';
+import { CategoryPill } from '../topics/CategoryPill';
 
 /**
  * CRUD section for the shared category taxonomy (GET/POST /api/admin/kb-categories,
@@ -114,7 +114,7 @@ export default function AdminCategoriesSection() {
     };
 
     const handleDelete = async (cat: KbCategory) => {
-        if (!await showConfirm(t('categoryDeleteConfirm'))) return;
+        if (!await showConfirm(t('categoryDeleteConfirm'), undefined, { tone: 'destructive', confirmLabel: t('delete') })) return;
         try {
             await axios.delete(`${API_BASE_URL}/api/admin/kb-categories/${cat.id}`);
             setCategories(prev => prev.filter(c => c.id !== cat.id));
@@ -125,7 +125,7 @@ export default function AdminCategoriesSection() {
     };
 
     return (
-        <section className="admin-content flex flex-col gap-4">
+        <section className="flex w-full flex-col gap-4">
             {loading ? (
                 <p className="m-0 text-on-surface-variant">{t('loading')}</p>
             ) : categories.length === 0 ? (

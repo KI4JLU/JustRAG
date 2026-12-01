@@ -1,6 +1,6 @@
-import type { MessageSource } from '../types';
+import type { MessageSource, MessageVerification } from '../types';
 import { previewKindOf } from './previewKind';
-import { formatPageRanges, sourceForCitation } from './citations';
+import { formatPageRanges, normalizeCitationMarkers, sourceForCitation } from './citations';
 import { MATH_SPAN_RE } from './markdownMath';
 
 /**
@@ -92,7 +92,7 @@ const MARKER_RE = /(?<![`[])\\?\[\s*(\d{1,3}(?:\s*,\s*\d{1,3})*)\s*\\?\](?!\()/g
 
 /** The raw citation numbers in the order they appear (code and math left out). */
 export function citationOrder(content: string): number[] {
-    const prose = content.replace(PRESERVE_RE, ' ');
+    const prose = normalizeCitationMarkers(content).replace(PRESERVE_RE, ' ');
     const out: number[] = [];
     for (const m of prose.matchAll(MARKER_RE)) {
         for (const part of m[1].split(',')) {
@@ -110,7 +110,7 @@ export function citationOrder(content: string): number[] {
  */
 export function citingTextByRaw(content: string): Map<number, string> {
     const out = new Map<number, string>();
-    for (const block of content.replace(PRESERVE_RE, ' ').split(/\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.)\s)/)) {
+    for (const block of normalizeCitationMarkers(content).replace(PRESERVE_RE, ' ').split(/\n\s*\n|\n(?=\s*(?:[-*+]|\d+\.)\s)/)) {
         const text = block.replace(MARKER_RE, ' ').replace(/[*_#>`]/g, '').trim();
         for (const m of block.matchAll(MARKER_RE)) {
             for (const part of m[1].split(',')) {
@@ -229,4 +229,18 @@ export function sourceMeta(t: (key: string) => string, source: CitedSource, pass
     const pages = passage?.pages?.length ? passage.pages : undefined;
     if (pages) parts.push(`${t('pageAbbrev')} ${formatPageRanges(pages)}`);
     return parts.join(' · ');
+}
+
+// citationSpanMap collects every citation N with a verified span (method =
+// "span") into the Map MessageContent expects, keyed by N. Returns undefined
+// when the span verifier didn't run or found nothing, so MessageContent
+// skips the highlighted-excerpt path entirely and popovers render the old
+// flat snippet.
+export function citationSpanMap(v: MessageVerification | null | undefined): Map<number, { start: number; end: number }> | undefined {
+    if (!v?.citations?.length) return undefined;
+    const out = new Map<number, { start: number; end: number }>();
+    for (const c of v.citations) {
+        if (c.verified && c.span) out.set(c.n, c.span);
+    }
+    return out.size > 0 ? out : undefined;
 }

@@ -9,10 +9,10 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useModalContext } from '../../contexts/ModalContext';
 import { useAuth } from '../../contexts/AuthContext';
-import { getApiErrorMessage } from '../../utils/apiError';
+import { userErrorMessage } from '../../utils/userErrors';
 import type { KbCategory } from '../../types';
 import { AdminUnpublishDialog } from './AdminUnpublishDialog';
-import { KbListRow } from '../KbListRow';
+import { KbListRow } from './KbListRow';
 import { missingCardFields } from './globalKbCard';
 
 interface GlobalKbRow {
@@ -110,7 +110,7 @@ export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabP
        superadmin). The backend endpoint is untouched. */
 
     const handleDelete = async (id: string) => {
-        if (!await showConfirm(t('confirmDeleteGlobalKb'))) return;
+        if (!await showConfirm(t('confirmDeleteGlobalKb'), undefined, { tone: 'destructive', confirmLabel: t('delete') })) return;
         try {
             await axios.delete(`${API_BASE_URL}/api/admin/global-kbs/${id}`);
             setGlobalKbs(prev => prev.filter(k => k.id !== id));
@@ -188,7 +188,7 @@ export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabP
             setUnpublishTarget(null);
         } catch (err: unknown) {
             console.error(err);
-            setUnpublishError(getApiErrorMessage(err, t('unpublishError')));
+            setUnpublishError(userErrorMessage(err, t, { fallbackKey: 'unpublishError' }));
         } finally {
             setUnpublishBusy(false);
         }

@@ -152,6 +152,15 @@ type chatStoreAdapter struct {
 }
 
 func (a chatStoreAdapter) DeleteChat(_ context.Context, _ string) error { return nil }
+func (a chatStoreAdapter) SetChatPinned(_ context.Context, _, _ string, _ bool, _ *string) error {
+	return nil
+}
+func (a chatStoreAdapter) SetPinnedOrder(_ context.Context, _ string, _ *string, _ []string) error {
+	return nil
+}
+func (a chatStoreAdapter) GetAllChats(_ context.Context, _, _ string, _ int) ([]chat.ChatListRow, error) {
+	return nil, nil
+}
 func (a chatStoreAdapter) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ *string, _ *string) error {
 	return nil
 }
@@ -165,9 +174,6 @@ func (a chatStoreAdapter) UpdateMessageTraceID(_ context.Context, _ string, _ st
 	return nil
 }
 func (a chatStoreAdapter) UpdateMessageTrajectory(_ context.Context, _ string, _ []chat.TrajectoryEvent) error {
-	return nil
-}
-func (a chatStoreAdapter) UpdateChatAgentSelection(_ context.Context, _ string, _, _ *string) error {
 	return nil
 }
 
@@ -198,7 +204,7 @@ func (a chatStoreAdapter) KBHasRole(_ context.Context, _, _ string) (bool, error
 	return false, fmt.Errorf("KBHasRole: %w", errChatStoreUnsupported)
 }
 
-func (a chatStoreAdapter) CreateChatWithRole(_ context.Context, _, _, _, _ string) (*chat.ChatRow, error) {
+func (a chatStoreAdapter) CreateChatWithRole(_ context.Context, _, _, _, _, _ string) (*chat.ChatRow, error) {
 	return nil, fmt.Errorf("CreateChatWithRole: %w", errChatStoreUnsupported)
 }
 

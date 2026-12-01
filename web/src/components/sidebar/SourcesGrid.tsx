@@ -1,5 +1,5 @@
 import React, { memo, useMemo, useState, useCallback } from 'react';
-import { Search, Globe, Rss, Upload, Type, GraduationCap, BookOpen, Loader2, X, ArrowRight, GitBranch, Telescope, ChevronDown, Check } from 'lucide-react';
+import { Search, Globe, Rss, Upload, Type, BookOpen, Loader2, X, ArrowRight, GitBranch, Telescope, ChevronDown, Check } from 'lucide-react';
 import {
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Tooltip, TooltipContent, TooltipTrigger,
 } from '@ki4jlu/design-system';
@@ -7,7 +7,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import './SourcesGrid.css';
 
-export type SourceType = 'websearch' | 'crawl' | 'research' | 'rss' | 'upload' | 'text' | 'academic' | 'confluence' | 'gitrepo';
+export type SourceType = 'websearch' | 'crawl' | 'research' | 'rss' | 'upload' | 'text' | 'confluence' | 'gitrepo';
 
 interface WebSearchProps {
     toolInput: string;
@@ -20,7 +20,7 @@ interface WebSearchProps {
     webResearchProgress: { step: number; total: number };
     onCancelWebResearch: () => void;
     hasResults?: boolean;
-    onOpenWorkspace?: () => void;
+    onOpenWebResults?: () => void;
 }
 
 interface SourcesGridProps {
@@ -37,7 +37,6 @@ const gridItems: { type: SourceType; icon: typeof Search; labelKey: string }[] =
     { type: 'text', icon: Type, labelKey: 'insertText' },
     { type: 'confluence', icon: BookOpen, labelKey: 'confluence' },
     { type: 'gitrepo', icon: GitBranch, labelKey: 'gitRepo' },
-    { type: 'academic', icon: GraduationCap, labelKey: 'justFind' },
 ];
 
 const SourcesGridComp: React.FC<SourcesGridProps> = ({ onSelect, webSearch }) => {
@@ -50,10 +49,6 @@ const SourcesGridComp: React.FC<SourcesGridProps> = ({ onSelect, webSearch }) =>
         const gitRepoEnabled = siteConfigs?.git_repo_enabled === 'true';
         return gridItems.filter(i => {
             if (i.type === 'confluence' && !confluenceEnabled) return false;
-            // 'academic' öffnete die Academic-Research-Ansicht; die ist seit
-            // dem 22.09.2026 nicht erreichbar (KbViewType = 'chat'), also
-            // fehlt die Kachel — unabhängig von academic_search_enabled.
-            if (i.type === 'academic') return false;
             if (i.type === 'gitrepo' && !gitRepoEnabled) return false;
             return true;
         });
@@ -154,12 +149,12 @@ const SourcesGridComp: React.FC<SourcesGridProps> = ({ onSelect, webSearch }) =>
                                 </Tooltip>
                             )}
                         </div>
-                        {webSearch.hasResults && webSearch.onOpenWorkspace && (
+                        {webSearch.hasResults && webSearch.onOpenWebResults && (
                             <button
-                                onClick={webSearch.onOpenWorkspace}
+                                onClick={webSearch.onOpenWebResults}
                                 className="sources-grid__search-results-link"
                             >
-                                {t('openWorkspace')}
+                                {t('editWebResults')}
                             </button>
                         )}
                         {/* A running research report belongs to this box: its status

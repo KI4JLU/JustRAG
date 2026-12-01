@@ -73,10 +73,12 @@ type kbFullRow struct {
 	CreatedAt      time.Time `db:"created_at"`
 	// Source permissions (migration 0089).
 	ViewerSeeSources      bool `db:"viewer_see_sources"`
+	ViewerPreviewSources  bool `db:"viewer_preview_sources"`
 	ViewerDownloadSources bool `db:"viewer_download_sources"`
 	ViewerSeeCitations    bool `db:"viewer_see_citations"`
 	EditorSeeSources      bool `db:"editor_see_sources"`
 	EditorAddSources      bool `db:"editor_add_sources"`
+	EditorPreviewSources  bool `db:"editor_preview_sources"`
 	EditorDownloadSources bool `db:"editor_download_sources"`
 	EditorSeeCitations    bool `db:"editor_see_citations"`
 	// Optional owner attribution — only populated by queries that LEFT JOIN
@@ -91,9 +93,9 @@ const kbSelectCols = `kb.id, kb.name, kb.user_id, kb.description,
        kb.language, kb.ai_config_id, kb.chat_model, kb.embedding_model, kb.rerank_model, kb.tts_model, kb.stt_model,
        kb.system_prompt, kb.header_text, kb.example_prompts,
        kb.chunk_size, kb.chunk_overlap, kb.created_at,
-       kb.viewer_see_sources, kb.viewer_download_sources,
+       kb.viewer_see_sources, kb.viewer_preview_sources, kb.viewer_download_sources,
        kb.viewer_see_citations, kb.editor_see_sources, kb.editor_add_sources,
-       kb.editor_download_sources, kb.editor_see_citations`
+       kb.editor_preview_sources, kb.editor_download_sources, kb.editor_see_citations`
 
 // kbStatsCols / kbStatsJoins add per-KB card metadata (file counts, turn
 // count + last activity from the usage_events ledger) for the list
@@ -145,13 +147,17 @@ const kbSelectColsNoAlias = `id, name, user_id, description,
        (visibility = 'public') AS is_global, visibility, is_published,
        language, ai_config_id, chat_model, embedding_model, rerank_model, tts_model, stt_model,
        system_prompt, header_text, example_prompts, chunk_size, chunk_overlap, created_at,
-       viewer_see_sources, viewer_download_sources,
+       viewer_see_sources, viewer_preview_sources, viewer_download_sources,
        viewer_see_citations, editor_see_sources, editor_add_sources,
-       editor_download_sources, editor_see_citations,
+       editor_preview_sources, editor_download_sources, editor_see_citations,
        NULL::text AS owner_first_name, NULL::text AS owner_last_name, NULL::text AS owner_username`
 
-// kbMembershipCols surfaces the caller's own role (my_role) and the KB's
-// total member count (member_count) for list endpoints, so the frontend can
+// kbMembershipCols surfaces the caller's own role (my_role), who granted it
+// (my_role_granted_by: kb_members.created_by as {firstName, lastName,
+// username, role} — role is the granter's own role on the KB now, null when
+// they are no member any more — NULL when nobody else did — the creator's own owner row, an
+// invite link, a backfilled row) and the KB's total member count
+// (member_count) for list endpoints, so the frontend can
 // decide delete-vs-leave and render a "shared with N" badge without an extra
 // per-KB round trip. Kept separate from kbSelectCols/kbSelectColsNoAlias
 // (rather than baked in, the way those constants are) because
@@ -164,7 +170,12 @@ const kbSelectColsNoAlias = `id, name, user_id, description,
 func kbMembershipCols(userIDParam string) string {
 	return `,
        (SELECT role FROM kb_members WHERE kb_id = kb.id AND user_id = ` + userIDParam + `) AS my_role,
-       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = kb.id)         AS member_count`
+       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = kb.id)         AS member_count,
+       (SELECT json_build_object('firstName', g.first_name, 'lastName', g.last_name, 'username', g.username, 'role', gr.role)
+          FROM kb_members gm
+          JOIN users g ON g.id = gm.created_by
+          LEFT JOIN kb_members gr ON gr.kb_id = gm.kb_id AND gr.user_id = gm.created_by
+         WHERE gm.kb_id = kb.id AND gm.user_id = ` + userIDParam + ` AND gm.created_by <> gm.user_id) AS my_role_granted_by`
 }
 
 // kbUserFilterCols surfaces the caller's own per-user topic filters
@@ -228,10 +239,12 @@ func toKBRow(r kbFullRow) KBRow {
 		OwnerUsername:  r.OwnerUsername,
 
 		ViewerSeeSources:      r.ViewerSeeSources,
+		ViewerPreviewSources:  r.ViewerPreviewSources,
 		ViewerDownloadSources: r.ViewerDownloadSources,
 		ViewerSeeCitations:    r.ViewerSeeCitations,
 		EditorSeeSources:      r.EditorSeeSources,
 		EditorAddSources:      r.EditorAddSources,
+		EditorPreviewSources:  r.EditorPreviewSources,
 		EditorDownloadSources: r.EditorDownloadSources,
 		EditorSeeCitations:    r.EditorSeeCitations,
 	}
@@ -250,6 +263,7 @@ type kbListRow struct {
 	TurnCount           int                 `db:"turn_count"`
 	LastActivityAt      *time.Time          `db:"last_activity_at"`
 	MyRole              *string             `db:"my_role"`
+	MyRoleGrantedBy     []byte              `db:"my_role_granted_by"`
 	MemberCount         int                 `db:"member_count"`
 	Category            []byte              `db:"category"`
 	StartConfigured     bool                `db:"start_configured"`
@@ -270,6 +284,9 @@ func toKBRowWithStats(r kbListRow) KBRow {
 	row.TurnCount = r.TurnCount
 	row.LastActivityAt = r.LastActivityAt
 	row.MyRole = r.MyRole
+	if len(r.MyRoleGrantedBy) > 0 {
+		row.RoleGrantedBy = json.RawMessage(r.MyRoleGrantedBy)
+	}
 	row.MemberCount = r.MemberCount
 	if len(r.Category) > 0 {
 		row.Category = json.RawMessage(r.Category)
@@ -638,6 +655,9 @@ func (s *PGStore) UpdateKnowledgeBase(ctx context.Context, id string, data KBUpd
 	if data.ViewerSeeSources != nil {
 		b.Add("viewer_see_sources = $%d", *data.ViewerSeeSources)
 	}
+	if data.ViewerPreviewSources != nil {
+		b.Add("viewer_preview_sources = $%d", *data.ViewerPreviewSources)
+	}
 	if data.ViewerDownloadSources != nil {
 		b.Add("viewer_download_sources = $%d", *data.ViewerDownloadSources)
 	}
@@ -649,6 +669,9 @@ func (s *PGStore) UpdateKnowledgeBase(ctx context.Context, id string, data KBUpd
 	}
 	if data.EditorAddSources != nil {
 		b.Add("editor_add_sources = $%d", *data.EditorAddSources)
+	}
+	if data.EditorPreviewSources != nil {
+		b.Add("editor_preview_sources = $%d", *data.EditorPreviewSources)
 	}
 	if data.EditorDownloadSources != nil {
 		b.Add("editor_download_sources = $%d", *data.EditorDownloadSources)

@@ -13,8 +13,8 @@ import {
 import { API_BASE_URL } from '../../api';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
-import { getApiErrorMessage } from '../../utils/apiError';
-import { fetchKbAgents, type KbAgentOption } from '../agents/api';
+import { useModalContext } from '../../contexts/ModalContext';
+import { userErrorMessage } from '../../utils/userErrors';
 import { CheckboxFieldRow, FieldRow, SelectFieldRow } from '../form/SettingsFieldRow';
 import { SyncScheduleSelect } from '../sidebar/SyncScheduleSelect';
 import type { SyncSchedule } from '../../types';
@@ -39,9 +39,8 @@ interface RunSummary {
     aggregate?: AggregateSummary;
     route_mean_recall?: Record<string, number>;
     error_message?: string;
-    // W6-R9: which runs dispatched through a user team instead of the
-    // standard orchestrator-dispatch adapter. team_name may be empty even
-    // when team_id is set (best-effort resolution on the backend).
+    // Set on a run that answered through a team; team_name may be empty
+    // when the backend could not resolve it.
     team_id?: string;
     team_name?: string;
 }
@@ -87,6 +86,7 @@ interface AdminEvalTabProps {
 export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: AdminEvalTabProps) {
     const { t } = useTheme();
     const toast = useToast();
+    const { showConfirm } = useModalContext();
 
     // State: kick-off form
     const [label, setLabel] = useState('');
@@ -104,8 +104,6 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
     const [judgeEnabled, setJudgeEnabled] = useState(true);
     const [topK, setTopK] = useState(10);
     const [kickOffLoading, setKickOffLoading] = useState(false);
-    const [selectedTeamId, setSelectedTeamId] = useState('');
-    const [kbTeams, setKbTeams] = useState<KbAgentOption[]>([]);
 
     // State: golden sets
     const [goldenSets, setGoldenSets] = useState<GoldenSet[]>([]);
@@ -152,27 +150,13 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
             );
             setGoldenSets(response.data.golden_sets || []);
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalGoldenSetsFetchFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalGoldenSetsFetchFailed' }));
         }
     }, [basePath, t, toast]);
 
     useEffect(() => {
         fetchGoldenSets();
     }, [fetchGoldenSets]);
-
-    // Team select: only meaningful once a KB is in play (path-scoped kbId,
-    // or an explicit kb_id typed into the admin-scope form).
-    useEffect(() => {
-        // Clear on every KB change (including formKbId edits) so switching
-        // KB-A -> KB-B never resubmits KB-A's team id against KB-B; the
-        // backend already 400s that mismatch, this just avoids the
-        // confusing error by not offering a stale selection in the first
-        // place.
-        setSelectedTeamId('');
-        const effectiveKb = kbId || formKbId;
-        if (!effectiveKb) { setKbTeams([]); return; }
-        fetchKbAgents(effectiveKb).then(o => setKbTeams(o.teams)).catch(() => setKbTeams([]));
-    }, [kbId, formKbId]);
 
     // Fetch generation jobs
     const fetchGenJobs = useCallback(async () => {
@@ -205,7 +189,7 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
             toast.success(t('evalGenQueued'));
             fetchGenJobs();
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalGenFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalGenFailed' }));
         }
     };
 
@@ -219,7 +203,7 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
             a.href = url; a.download = `${name}.jsonl`; a.click();
             URL.revokeObjectURL(url);
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalGoldenSetsFetchFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalGoldenSetsFetchFailed' }));
         }
     };
 
@@ -245,7 +229,7 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
             setRuns(response.data.runs);
             setTotal(response.data.total);
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalFetchFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalFetchFailed' }));
         } finally {
             setListLoading(false);
         }
@@ -276,15 +260,6 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
         setOffset(0);
         setScoreSort(prev => (prev === 'none' ? 'desc' : prev === 'desc' ? 'asc' : 'none'));
     };
-
-    // W6-R9: the newest completed team run per team id, for the "last run"
-    // hint next to the team selector.
-    const lastTeamRunFor = useCallback((teamId: string): RunSummary | undefined => {
-        const candidates = runs.filter(r => r.status === 'completed' && r.team_id === teamId && r.aggregate);
-        if (candidates.length === 0) return undefined;
-        const timeOf = (r: RunSummary) => new Date(r.finished_at || r.started_at || r.created_at).getTime();
-        return candidates.reduce((newest, r) => (timeOf(r) > timeOf(newest) ? r : newest));
-    }, [runs]);
 
     const handleUpload = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -322,7 +297,7 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
             // Auto-select the newly-uploaded set
             setSelectedGoldenSetId(response.data.id);
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalGoldenSetUploadFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalGoldenSetUploadFailed' }));
         } finally {
             setUploadLoading(false);
         }
@@ -333,19 +308,19 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
             await axios.patch(`${API_BASE_URL}${basePath}/golden-sets/${id}`, { schedule });
             fetchGoldenSets();
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalScheduleUpdateFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalScheduleUpdateFailed' }));
         }
     };
 
     const handleDeleteGoldenSet = async (id: string, name: string) => {
-        if (!window.confirm(`${t('evalGoldenSetConfirmDelete')} "${name}"?`)) return;
+        if (!await showConfirm(`${t('evalGoldenSetConfirmDelete')} "${name}"?`, undefined, { tone: 'destructive', confirmLabel: t('delete') })) return;
         try {
             await axios.delete(`${API_BASE_URL}${basePath}/golden-sets/${id}`);
             toast.success(t('evalGoldenSetDeleted'));
             if (selectedGoldenSetId === id) setSelectedGoldenSetId('');
             fetchGoldenSets();
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalGoldenSetDeleteFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalGoldenSetDeleteFailed' }));
         }
     };
 
@@ -365,13 +340,12 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
             };
             if (!kbId && formKbId) body.kb_id = formKbId;
             if (selectedGoldenSetId) body.golden_set_id = selectedGoldenSetId;
-            if (selectedTeamId) body.team_id = selectedTeamId;
             await axios.post(`${API_BASE_URL}${basePath}/runs`, body);
             toast.success(t('evalKickedOff'));
             setLabel('');
             fetchRuns();
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalKickOffFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalKickOffFailed' }));
         } finally {
             setKickOffLoading(false);
         }
@@ -382,13 +356,13 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
             toast.error(t('evalCannotDeleteRunning'));
             return;
         }
-        if (!window.confirm(t('evalConfirmDelete'))) return;
+        if (!await showConfirm(t('evalConfirmDelete'), undefined, { tone: 'destructive', confirmLabel: t('delete') })) return;
         try {
             await axios.delete(`${API_BASE_URL}${basePath}/runs/${id}`);
             toast.success(t('evalDeleted'));
             fetchRuns();
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalDeleteFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalDeleteFailed' }));
         }
     };
 
@@ -416,7 +390,7 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
                 toast.success(t('evalCopied'));
             }
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalExportFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalExportFailed' }));
         }
     };
 
@@ -433,7 +407,7 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
             );
             setCompareMarkdown(response.data);
         } catch (err) {
-            toast.error(getApiErrorMessage(err, t('evalCompareFailed')));
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'evalCompareFailed' }));
         } finally {
             setCompareLoading(false);
         }
@@ -706,30 +680,6 @@ export default function AdminEvalTab({ basePath = '/api/admin/eval', kbId }: Adm
                         label: `${gs.name} (${gs.question_count} ${t('evalQuestions')})`,
                     }))}
                 />
-                {/* Team selector — only shown once a KB is in play (its teams may be empty) */}
-                {kbTeams.length > 0 && (
-                <SelectFieldRow
-                    label={t('evalTeamLabel')}
-                    // '' is a real choice here ("standard, no team"), so it stays a
-                    // listed option AND supplies the placeholder — Radix shows the
-                    // placeholder for value '', so the wording has to exist twice for
-                    // the trigger and the list to read the same.
-                    placeholder={t('evalTeamStandard')}
-                    value={selectedTeamId}
-                    onValueChange={setSelectedTeamId}
-                    options={[
-                        { value: '', label: t('evalTeamStandard') },
-                        ...kbTeams.map(tm => {
-                            // W6-R9: the last completed run's score next to the team name.
-                            const last = lastTeamRunFor(tm.id);
-                            const suffix = last && last.aggregate
-                                ? ` — ${t('evalTeamLastRun')}: Recall ${(last.aggregate.mean_recall * 100).toFixed(1)} % / MRR ${(last.aggregate.mrr * 100).toFixed(1)} %`
-                                : '';
-                            return { value: tm.id, label: `${tm.name}${suffix}` };
-                        }),
-                    ]}
-                />
-                )}
                 {/* Top-k + judge + submit row */}
                 <div style={{ display: 'flex', gap: '1.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
                     <FieldRow

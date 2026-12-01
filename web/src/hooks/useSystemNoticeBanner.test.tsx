@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '../contexts/ThemeContext';
 import { AuthProvider } from '../contexts/AuthContext';
 import type { User } from '../types';
-import { SYSTEM_NOTICE_DISMISSED_KEY, useSystemNoticeBanner } from './useSystemNoticeBanner';
+import { SYSTEM_NOTICE_DISMISSED_KEY, SYSTEM_NOTICE_SEEN_KEY, useSystemNoticeBanner } from './useSystemNoticeBanner';
+
+// The waiting-update state, set per test; the real one needs a service worker.
+const appUpdate = vi.hoisted(() => ({ available: false, apply: vi.fn() }));
+vi.mock('../contexts/AppUpdateContext', () => ({ useAppUpdate: () => appUpdate }));
 
 // jsdom's localStorage is unusable on Node 25: an in-memory Storage per test.
 function memoryStorage(): Storage {
@@ -34,7 +38,7 @@ const USER = { id: 'u1', username: 'jamie', role: 'user' } as User;
 function renderBanner(siteConfigs: Record<string, string>) {
   const tree = (configs: Record<string, string>) => (
     <ThemeProvider>
-      <AuthProvider user={USER} token="t" logout={() => {}} updateUser={() => {}} siteConfigs={configs}>
+      <AuthProvider user={USER} token="t" logout={() => {}} siteConfigs={configs}>
         <Banner />
       </AuthProvider>
     </ThemeProvider>
@@ -55,6 +59,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
+  appUpdate.available = false;
+  appUpdate.apply.mockClear();
 });
 
 describe('useSystemNoticeBanner', () => {
@@ -97,7 +103,7 @@ describe('useSystemNoticeBanner', () => {
     expect(screen.queryByTestId('status-slot')).toBeNull();
 
     rerenderWith({ ...NOTICE, system_notice_placement: 'toast' });
-    expect(screen.getByTestId('status-slot')).toHaveAttribute('data-position', 'bottom-end');
+    expect(screen.getByTestId('status-slot')).toHaveAttribute('data-position', 'top-end');
     expect(screen.getByRole('status')).toHaveAttribute('data-layout', 'toast');
     expect(screen.queryByTestId('notice-slot')).toBeNull();
 
@@ -109,7 +115,18 @@ describe('useSystemNoticeBanner', () => {
 
   it('shows the title before the text', () => {
     renderBanner({ ...NOTICE, system_notice_title: 'Hohe Auslastung' });
-    expect(screen.getByRole('status')).toHaveTextContent(`Hohe Auslastung${NOTICE.system_notice_text}`);
+    const text = screen.getByRole('status').textContent ?? '';
+    expect(text.indexOf('Hohe Auslastung')).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('Hohe Auslastung')).toBeLessThan(text.indexOf(NOTICE.system_notice_text));
+  });
+
+  // Oracle: the card's <time> and the stored first sighting, which a reload
+  // reads back, are the same moment.
+  it('shows when this browser first showed the notice, and stores it for a reload', () => {
+    renderBanner({ ...NOTICE, system_notice_title: 'Hohe Auslastung' });
+    const shownAt = screen.getByRole('status').querySelector('time')!.getAttribute('dateTime')!;
+    const stored = JSON.parse(localStorage.getItem(SYSTEM_NOTICE_SEEN_KEY) ?? '{}') as Record<string, number>;
+    expect(Object.values(stored)).toContain(Date.parse(shownAt));
   });
 
   it('comes back when the admin edits the title', async () => {
@@ -154,5 +171,54 @@ describe('useSystemNoticeBanner', () => {
     expect(internal).toHaveAttribute('href', '/kb/abc');
     expect(internal).not.toHaveAttribute('target');
     expect(internal.textContent).not.toBe('');
+  });
+});
+
+describe('useSystemNoticeBanner: a waiting app update', () => {
+  it('shows the update card in the top corner, with no notice set', async () => {
+    appUpdate.available = true;
+    renderBanner({});
+    const slot = screen.getByTestId('status-slot');
+    expect(slot).toHaveAttribute('data-position', 'top-end');
+    expect(slot).toHaveTextContent(/neue Version|new version/i);
+    expect(screen.queryByTestId('notice-slot')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /neu laden|reload/i }));
+    expect(appUpdate.apply).toHaveBeenCalledTimes(1);
+  });
+
+  // Obligatory: the only control is the one that switches.
+  it('has no close button', () => {
+    appUpdate.available = true;
+    renderBanner({});
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+  });
+
+  it('leaves a system notice shown as a banner in the notice slot', () => {
+    appUpdate.available = true;
+    renderBanner({ ...NOTICE, system_notice_placement: 'banner' });
+    expect(screen.getByTestId('notice-slot')).toHaveTextContent(NOTICE.system_notice_text);
+    const slot = screen.getByTestId('status-slot');
+    expect(slot).toHaveAttribute('data-position', 'top-end');
+    expect(slot).toHaveTextContent(/neue Version|new version/i);
+    expect(slot).not.toHaveTextContent(NOTICE.system_notice_text);
+  });
+
+  it.each(['inline', 'toast'])('takes a floating system notice (%s) into the corner, under the card', (placement) => {
+    appUpdate.available = true;
+    renderBanner({ ...NOTICE, system_notice_placement: placement });
+    const slot = screen.getByTestId('status-slot');
+    expect(slot).toHaveAttribute('data-position', 'top-end');
+    const [first, second] = screen.getAllByRole('status');
+    expect(first).toHaveTextContent(/neue Version|new version/i);
+    expect(second).toHaveTextContent(NOTICE.system_notice_text);
+    expect(slot).toContainElement(second);
+  });
+
+  it('stays after the system notice was closed', async () => {
+    appUpdate.available = true;
+    renderBanner(NOTICE);
+    await userEvent.click(screen.getByRole('button', { name: /schließen|close/i }));
+    expect(screen.getByTestId('status-slot')).toHaveTextContent(/neue Version|new version/i);
+    expect(screen.queryByText(NOTICE.system_notice_text)).toBeNull();
   });
 });
