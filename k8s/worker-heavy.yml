@@ -65,10 +65,8 @@ spec:
             # to /tmp aggressively. An in-memory emptyDir keeps it off
             # the node disk and bounds the usage.
             #
-            # Note: JustFind Tier 3 (academic research) and TypeCrawl run
-            # on worker-quick, not here, because both are enqueued onto
-            # rag-quick. The JustFind profile mount lives on worker-quick
-            # accordingly.
+            # Note: TypeCrawl runs on worker-quick, not here, because it is
+            # enqueued onto rag-quick.
             - name: chromium-tmp
               mountPath: /tmp
           livenessProbe:
