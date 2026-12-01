@@ -19,7 +19,7 @@ jobs:
       # Pinned to the same pgvector build and Postgres major as the compose
       # files so CI cannot pass against a different engine than production.
       postgres:
-        image: pgvector/pgvector:0.8.6-pg18
+        image: pgvector/pgvector:0.8.7-pg18
         env:
           POSTGRES_USER: justrag
           POSTGRES_PASSWORD: justrag
@@ -104,7 +104,7 @@ jobs:
       # with and is independent of the action's own runtime.
       - uses: actions/setup-node@v5
         with:
-          node-version: "24.22.1"
+          node-version: "24.23.0"
           cache: npm
       - run: npm ci --workspace=web
       - name: lint
