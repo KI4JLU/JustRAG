@@ -16,7 +16,7 @@ services:
     # 1.30 stable branch forked (Apr 2026); staying on it stranded 16 CVEs,
     # incl. two heap overflows in ngx_http_rewrite_module (CVE-2026-42945,
     # CVE-2026-9256) that this config's `set` + regex-capture location reaches.
-    image: nginx:1.30.4-alpine
+    image: nginx:1.30.8-alpine
     restart: unless-stopped
     ports:
       - "${HTTP_HOST_PORT:-3001}:80"
@@ -125,7 +125,7 @@ services:
     # Postgres will then warn about a collation mismatch and the text btree
     # indexes need REINDEX DATABASE + ALTER DATABASE ... REFRESH COLLATION
     # VERSION. Pin -bookworm explicitly if that surprise is unacceptable.
-    image: pgvector/pgvector:0.8.6-pg18
+    image: pgvector/pgvector:0.8.7-pg18
     restart: unless-stopped
     ports:
       - "${WORKER_BIND_IP:-127.0.0.1}:${DB_HOST_PORT:-5432}:5432"
@@ -154,7 +154,7 @@ services:
       - rag-db-data-v18:/var/lib/postgresql
 
   vectordb:
-    image: pgvector/pgvector:0.8.6-pg18
+    image: pgvector/pgvector:0.8.7-pg18
     restart: unless-stopped
     shm_size: 2g
     ports:
@@ -188,7 +188,7 @@ services:
       - rag-vector-data:/var/lib/postgresql
 
   redis:
-    image: redis:8-alpine
+    image: redis:8.12-alpine
     restart: unless-stopped
     ports:
       - "${WORKER_BIND_IP:-127.0.0.1}:${REDIS_HOST_PORT:-6379}:6379"
