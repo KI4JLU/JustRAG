@@ -191,7 +191,7 @@ text, Markdown, image, audio or video; Word files and spreadsheets do not.
 |---|---|
 | `general` | Theme, contrast, accent colour, colours, language |
 | `chat` | Prompt suggestions, follow-up questions, auto-scroll, chat width |
-| `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice (local accounts: the admins change them). A local account gets „Passwort ändern": a sub-screen with current, new and repeated password, actions in the footer; a success signs the user out everywhere, here too |
+| `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice (local accounts: the admins change them). A local account gets „Passwort ändern": a sub-screen with current, new and repeated password, actions in the footer; a success signs the user out everywhere, here too. A system account (`admin`, `ilias-lfassistant`) gets a note instead: the installation sets its password |
 | `connectors` | API keys (roles `api-user`, `admin`, `superadmin`), Confluence token (site flag `confluence_enabled`); an unavailable connector shows disabled |
 
 ### `?topic=` — topic settings
@@ -226,7 +226,7 @@ A section the user may not see falls back to `configs`.
 | `kb-overview` | `components/admin/KBOverviewDashboard.tsx` | Admin | Publish (non-public topics), transfer ownership and delete by typed name (both superadmin), „RAG-Settings" (deprecated) |
 | `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with impact and owner picker; opens the public-topic editor |
 | `templates` | `admin/AdminTemplatesTab` | Admin | Tabs `roles` and `categories`; role-template editor |
-| `users` | `admin/AdminUsersTab` | Admin | User details (sign-in method, status, open link); „Konto anlegen" (footer, while local login is on) → create form → the setup link, shown once; edit a local account; setup/reset link; disable/enable. Admins manage users and api-users, admin and superadmin accounts only a superadmin (`utils/accountManagement.ts`) |
+| `users` | `admin/AdminUsersTab` | Admin | User details (sign-in method, status, open link); „Konto anlegen" (footer, while local login is on) → create form → the setup link, shown once; edit a local account; setup/reset link; disable/enable. Admins manage users and api-users, admin and superadmin accounts only a superadmin (`utils/accountManagement.ts`). The seed accounts (`admin`, `ilias-lfassistant`) are marked „Systemkonto“ and offer only details and editing name and e-mail (enable, if one was disabled before) |
 | `roles` | `admin/AdminRolesTab` | Admin | — |
 | `health` | `components/admin/SystemHealthDashboard.tsx` | Admin | `ReembedSection` (superadmin) |
 | `eval` | `admin/AdminEvalTab` | Superadmin | Run comparison panel |

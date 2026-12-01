@@ -6,7 +6,8 @@ import { UserSettingsModal, type SettingsTab } from './UserSettingsModal';
 // Translation keys stand in for the labels, so the assertions name the setting, not its wording.
 const themeMock = { t: (k: string) => k, theme: 'light', setTheme: vi.fn(), language: 'de', setLanguage: vi.fn() };
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
-vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: null, siteConfigs: {} }) }));
+const authMock = vi.hoisted(() => ({ user: null as null | Record<string, unknown>, siteConfigs: {} }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => authMock }));
 
 /** A real in-memory Storage, installed fresh per test (jsdom's is unreliable on Node 25). */
 function memoryStorage(): Storage {
@@ -27,6 +28,27 @@ function renderTab(tab: SettingsTab) {
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage());
+  authMock.user = null;
+});
+
+// Oracle: API.md — a system account's password is set by the deployment (PATCH /users/{id}
+// answers 409 system_account), so its profile offers no password change; other local accounts do.
+describe('UserSettingsModal — Profile password row', () => {
+  const local = { id: 'u-1', username: 'jdoe', role: 'user', authMethod: 'local' };
+
+  it('offers a local account the password change', () => {
+    authMock.user = local;
+    renderTab('profile');
+    expect(screen.getByRole('button', { name: 'pwChange' })).toBeInTheDocument();
+    expect(screen.queryByText('pwSystemAccountNotice')).toBeNull();
+  });
+
+  it('explains instead of offering it to a system account', () => {
+    authMock.user = { ...local, username: 'admin', role: 'superadmin', systemAccount: true };
+    renderTab('profile');
+    expect(screen.queryByRole('button', { name: 'pwChange' })).toBeNull();
+    expect(screen.getByText('pwSystemAccountNotice')).toBeInTheDocument();
+  });
 });
 
 describe('UserSettingsModal — Chat section', () => {
