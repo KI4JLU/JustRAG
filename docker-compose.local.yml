@@ -67,7 +67,6 @@ services:
       # Each service gets its own Chromium profile to avoid corruption
       # from concurrent rod access (two processes sharing one profile
       # directory causes lock contention and data races).
-      - rag-justfind-profile-server:/app/data/justfind-profile
 
   go-worker:
     image: justrag:local
@@ -98,7 +97,6 @@ services:
     volumes:
       - rag-app-data:/app/data
       - rag-uploads:/app/uploads
-      - rag-justfind-profile-worker:/app/data/justfind-profile
 
   nginx:
     # Stable branch — see the CVE note in docker-compose.yml.
@@ -268,6 +266,4 @@ volumes:
   rag-minio-data:
   rag-app-data:
   rag-uploads:
-  rag-justfind-profile-server:
-  rag-justfind-profile-worker:
   docling-cache:

@@ -814,7 +814,7 @@ export interface DataExplorerQueryResult {
     truncated: boolean;
 }
 
-export type KbConfigFieldType = 'bool' | 'int' | 'float' | 'string' | 'enum' | 'json';
+export type KbConfigFieldType = 'bool' | 'int' | 'float' | 'string' | 'enum';
 
 export interface KbConfigField {
   key: string;

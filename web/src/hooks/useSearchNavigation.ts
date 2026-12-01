@@ -50,7 +50,7 @@ interface UseSearchNavigationParams {
   /** `useWebTools.handlePreviewSource`. */
   previewSource: (id: string, name: string) => void;
   /** `useChat.handleSelectChat`. */
-  selectChat: (entry: ChatEntry) => Promise<void> | void;
+  selectChat: (entry: ChatEntry) => Promise<unknown> | void;
 }
 
 /**

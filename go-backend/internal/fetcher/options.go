@@ -140,7 +140,7 @@ type Result struct {
 	Markdown   string   // extracted content as markdown (unless SkipExtraction)
 	HTML       string   // raw HTML (always populated)
 	Links      []string // outbound absolute http(s) links (Tier 1 and Tier 2)
-	Tier       int      // which tier produced this result: 1, 2, or 3
+	Tier       int      // which tier produced this result: 1 or 2
 	// Headers holds the **first value** of selected response headers
 	// (content-type, content-language, etc.). This is intentionally lossy:
 	// multi-value headers like Set-Cookie and Link are not preserved here.
