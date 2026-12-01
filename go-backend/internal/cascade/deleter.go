@@ -717,6 +717,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// The user's notifications and delivery preferences (migration 0113);
 		// entries they caused elsewhere keep their text and lose the actor.
 		txStep{`DELETE FROM notifications WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM notifications_withdrawn WHERE user_id = $1`, []any{userID}}, // migration 0116
 		txStep{`UPDATE notifications SET actor_id = NULL WHERE actor_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notification_preferences WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notification_email_verifications WHERE user_id = $1`, []any{userID}},

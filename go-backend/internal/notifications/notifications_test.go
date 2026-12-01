@@ -19,7 +19,7 @@ import (
 func TestTypeCategories(t *testing.T) {
 	want := map[Type]Category{
 		TypeKBUpdated: CategoryTopics, TypeSourceUpdated: CategoryTopics,
-		TypeKBShared: CategoryShares, TypeChatShared: CategoryShares,
+		TypeKBShared: CategoryShares, TypeKBRemoved: CategoryShares, TypeKBRoleChanged: CategoryShares, TypeChatShared: CategoryShares,
 		TypeIngestCompleted: CategoryProcessing, TypeIngestFailed: CategoryProcessing,
 		TypeAnnouncement: CategoryAnnouncements, TypeRelease: CategoryAnnouncements,
 	}
@@ -86,14 +86,11 @@ func TestUniqueIDs(t *testing.T) {
 	}
 }
 
-// Oracle: the contract — a new version defaults to e-mail, every other
-// type to in-app.
+// Oracle: the contract — every type defaults to in-app; no mail goes out
+// unless the user chose it.
 func TestDefaultDelivery(t *testing.T) {
 	for _, typ := range AllTypes {
 		want := DeliveryInApp
-		if typ == TypeRelease {
-			want = DeliveryEmail
-		}
 		if got := typ.DefaultDelivery(); got != want {
 			t.Errorf("%s: default %s, want %s", typ, got, want)
 		}
@@ -239,13 +236,13 @@ func TestParseEmail(t *testing.T) {
 
 // Oracle: with e-mail configured, a malformed body or address is refused
 // before the store is touched (nil store here).
-func TestSendVerificationRejectsBadAddress(t *testing.T) {
+func TestRequestEmailChangeRejectsBadAddress(t *testing.T) {
 	h := NewHandler(nil, nil, nil, EmailOptions{Mailer: nopMailer{}, PublicURL: "http://app", AppName: "RAG"})
-	for body, want := range map[string]int{`{"email":"nope"}`: 400, `{"email":""}`: 400, `{`: 400, `{"email":"Jane <j@example.org>"}`: 400} {
-		req := httptest.NewRequest("POST", "/api/notifications/email-verification", strings.NewReader(body))
+	for body, want := range map[string]int{`{"email":"nope"}`: 400, `{"email":""}`: 400, `{`: 400, `{"email":"Jane <j@example.org>"}`: 400, ``: 400} {
+		req := httptest.NewRequest("POST", "/api/user/email", strings.NewReader(body))
 		req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: "6f1c2a1e-4b7d-4f7e-9a5e-0d1f2a3b4c5d"}))
 		rec := httptest.NewRecorder()
-		h.SendVerification(rec, req)
+		h.RequestEmailChange(rec, req)
 		if rec.Code != want {
 			t.Errorf("%s: status %d, want %d", body, rec.Code, want)
 		}
@@ -281,9 +278,16 @@ func TestHandlerRejectsBadInput(t *testing.T) {
 		{"read-all null category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":null}`))), 400},
 		{"read-all empty category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":""}`))), 400},
 		{"read-all two values", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":"shares"}{}`))), 400},
-		{"verify confirm empty token", h.ConfirmVerification, withUser(httptest.NewRequest("POST", "/api/notifications/email-verification/confirm", strings.NewReader(`{"token":""}`))), 400},
-		{"verify send without mailer", h.SendVerification, withUser(httptest.NewRequest("POST", "/api/notifications/email-verification", nil)), 409},
+		{"email confirm empty token", h.ConfirmEmailChange, withUser(httptest.NewRequest("POST", "/api/user/email/confirm", strings.NewReader(`{"token":""}`))), 400},
+		{"email change without mailer", h.RequestEmailChange, withUser(httptest.NewRequest("POST", "/api/user/email", strings.NewReader(`{"email":"a@example.org"}`))), 409},
 		{"read-all bad category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":"x"}`))), 400},
+		{"history bad limit", h.ListAnnouncements, withUser(httptest.NewRequest("GET", "/api/admin/announcements?limit=x", nil)), 400},
+		{"history bad cursor", h.ListAnnouncements, withUser(httptest.NewRequest("GET", "/api/admin/announcements?before=!!", nil)), 400},
+		{"announcement edit empty text", h.EditAnnouncement, withUser(httptest.NewRequest("PATCH", "/api/admin/announcements/x", strings.NewReader(`{"text":" ","tone":"info"}`))), 400},
+		{"announcement edit unknown field", h.EditAnnouncement, withUser(httptest.NewRequest("PATCH", "/api/admin/announcements/x", strings.NewReader(`{"text":"a","body":"b"}`))), 400},
+		{"announcement edit trailing input", h.EditAnnouncement, withUser(httptest.NewRequest("PATCH", "/api/admin/announcements/x", strings.NewReader(`{"text":"a","tone":"info"}{}`))), 400},
+		{"announcement withdraw bad id", h.WithdrawAnnouncement, withUser(httptest.NewRequest("POST", "/api/admin/announcements/x/withdraw", nil)), 404},
+		{"announcement delete bad id", h.DeleteAnnouncement, withUser(httptest.NewRequest("DELETE", "/api/admin/announcements/x", nil)), 404},
 		{"prefs bad json", h.PutPreferences, withUser(httptest.NewRequest("PUT", "/api/notifications/preferences", strings.NewReader(`{`))), 400},
 		{"prefs bad type", h.PutPreferences, withUser(httptest.NewRequest("PUT", "/api/notifications/preferences", strings.NewReader(`{"preferences":[{"type":"x","delivery":"off"}]}`))), 400},
 	}
@@ -319,5 +323,44 @@ func TestHashToken(t *testing.T) {
 	const want = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	if got := hashToken("abc"); got != want {
 		t.Fatalf("hashToken(abc) = %s", got)
+	}
+}
+
+// Oracle: the ninth stream of a user evicts that user's oldest one (its
+// Evicted channel closes, it gets no more messages); other users and the
+// newer streams are untouched, and an evicted stream unsubscribes cleanly.
+func TestHubEvictsOldest(t *testing.T) {
+	hub, pub := newTestHub(t)
+	subs := make([]*Subscription, 0, MaxStreamsPerUser)
+	for range MaxStreamsPerUser {
+		subs = append(subs, hub.Subscribe("a"))
+	}
+	other := hub.Subscribe("b")
+	newest := hub.Subscribe("a")
+
+	select {
+	case <-subs[0].Evicted():
+	default:
+		t.Fatal("oldest stream not evicted")
+	}
+	for _, s := range append(subs[1:], newest, other) {
+		select {
+		case <-s.Evicted():
+			t.Fatal("a newer stream or another user's was evicted")
+		default:
+		}
+	}
+	pub.Created(context.Background(), "a", "n1")
+	if m := recv(t, newest); m.ID != "n1" {
+		t.Fatalf("newest: got %+v", m)
+	}
+	select {
+	case m := <-subs[0].msgs:
+		t.Fatalf("evicted stream still gets messages: %+v", m)
+	default:
+	}
+	hub.Unsubscribe(subs[0])
+	if n := hub.count(); n != MaxStreamsPerUser+1 {
+		t.Fatalf("count = %d, want %d", n, MaxStreamsPerUser+1)
 	}
 }

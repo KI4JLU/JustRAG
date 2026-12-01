@@ -33,31 +33,52 @@ func NewService(store *PGStore, pub *Publisher, enq Enqueuer, emailEnabled bool)
 // publishes each new or updated entry to its user's streams and enqueues an
 // e-mail for each new entry whose recipient chose e-mail. Failures are
 // logged, never returned: a notification must not fail the action that
-// caused it. The e-mail is best effort: it is enqueued after the entry is
+// caused it. It returns the recipients who got (or had updated) an entry —
+// not those whose delivery for the type is off. The e-mail is best effort: it is enqueued after the entry is
 // committed, so a crash in between loses the mail, never the entry.
-func (s *Service) Notify(ctx context.Context, ev Event, recipients ...string) {
+func (s *Service) Notify(ctx context.Context, ev Event, recipients ...string) []string {
 	if s == nil || s.store == nil {
-		return
+		return nil
 	}
 	log := logctx.From(ctx)
 	if !ev.Type.Valid() {
 		log.Error("notifications.unknown_type", "type", string(ev.Type))
-		return
+		return nil
 	}
 	ids := uniqueIDs(recipients)
 	if len(ids) == 0 {
-		return
+		return nil
 	}
 	created, err := s.store.Create(ctx, ev, ids)
 	if err != nil {
 		log.Warn("notifications.create_failed", "type", string(ev.Type), "error", err)
-		return
+		return nil
 	}
+	got := make([]string, 0, len(created))
 	for _, c := range created {
+		got = append(got, c.UserID)
 		s.pub.Created(ctx, c.UserID, c.ID)
 		if c.Inserted && c.Delivery == DeliveryEmail {
 			s.enqueueEmail(ctx, c.ID)
 		}
+	}
+	return got
+}
+
+// DropUnreadForKB deletes userID's unread entries about topic kbID and,
+// when there were any, tells the user's streams to reload. Logged, never
+// returned, like Notify.
+func (s *Service) DropUnreadForKB(ctx context.Context, userID, kbID string) {
+	if s == nil || s.store == nil {
+		return
+	}
+	n, err := s.store.DeleteUnreadForKB(ctx, userID, kbID)
+	if err != nil {
+		logctx.From(ctx).Warn("notifications.drop_unread_failed", "kb_id", kbID, "error", err)
+		return
+	}
+	if n > 0 {
+		s.pub.Changed(ctx, userID)
 	}
 }
 

@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/safego"
+	"github.com/justrag/go-backend/internal/siteconfig"
 )
 
 // registerNotificationRoutes wires the notification feed: the caller's own
@@ -36,6 +38,7 @@ func registerNotificationRoutes(ctx context.Context, rc *routeCtx) (*notificatio
 		opts.Mailer = m
 	}
 	h := notifications.NewHandler(store, pub, hub, opts)
+	h.SetAnnouncementValidator(siteconfig.ValidateNoticeContent)
 	authed := func(fn http.HandlerFunc) http.Handler { return rc.authMw.Authenticate(fn) }
 	rc.mux.Handle("GET /api/notifications", authed(h.List))
 	rc.mux.Handle("GET /api/notifications/unread-count", authed(h.UnreadCount))
@@ -46,12 +49,45 @@ func registerNotificationRoutes(ctx context.Context, rc *routeCtx) (*notificatio
 	rc.mux.Handle("DELETE /api/notifications/{id}", authed(h.Delete))
 	rc.mux.Handle("GET /api/notifications/preferences", authed(h.GetPreferences))
 	rc.mux.Handle("PUT /api/notifications/preferences", authed(h.PutPreferences))
-	rc.mux.Handle("POST /api/notifications/email-verification", authed(h.SendVerification))
-	rc.mux.Handle("POST /api/notifications/email-verification/confirm", authed(h.ConfirmVerification))
+	// The account's e-mail address: notification mail goes there, and a local
+	// account changes it through a confirmation link (the handler owns the
+	// mailer and the link table).
+	rc.mux.Handle("GET /api/user/email", authed(h.GetEmail))
+	rc.mux.Handle("POST /api/user/email", authed(h.RequestEmailChange))
+	rc.mux.Handle("POST /api/user/email/confirm", authed(h.ConfirmEmailChange))
+	// The admin's history of past announcements (Systemmeldung tab).
+	rc.mux.Handle("GET /api/admin/announcements", rc.adminChain(h.ListAnnouncements))
+	rc.mux.Handle("PATCH /api/admin/announcements/{id}", rc.adminChain(h.EditAnnouncement))
+	rc.mux.Handle("DELETE /api/admin/announcements/{id}", rc.adminChain(h.DeleteAnnouncement))
+	rc.mux.Handle("POST /api/admin/announcements/{id}/withdraw", rc.adminChain(h.WithdrawAnnouncement))
+	rc.mux.Handle("POST /api/admin/announcements/{id}/publish", rc.adminChain(h.PublishAnnouncement))
 
 	svc := notifications.NewService(store, pub, rc.infra.asynqClient, emailEnabled)
 	return svc, func() {
 		hubCancel()
 		hubWg.Wait()
 	}
+}
+
+// mirrorNotice copies a saved, enabled system notice into everyone's feed
+// (once per content; see Producers.Announce). Turning the notice off adds
+// nothing, and existing entries stay.
+func (rc *routeCtx) mirrorNotice(ctx context.Context, n siteconfig.SystemNoticeState) {
+	if !n.Enabled {
+		return
+	}
+	rc.notify.Announce(ctx, notifications.Announcement{
+		Title: n.Title, Text: n.Text, Tone: n.Tone, LinkURL: n.LinkURL, LinkLabel: n.LinkLabel,
+	})
+}
+
+// announceRelease puts the "Neu in …" entry for this build's version into
+// the feed, in the background so a slow fan-out never delays startup. Every
+// replica calls it; the broadcast key makes it happen once per version.
+func announceRelease(ctx context.Context, p *notifications.Producers, version string) {
+	safego.Go(func() {
+		actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		p.AnnounceRelease(actx, version)
+	})
 }

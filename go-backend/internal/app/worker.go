@@ -307,15 +307,21 @@ func RunWorker(cfg *config.Config) error {
 		},
 	})
 	fileHandler = worker.MarkErrorOnExhaustion(fileHandler, filesStore)
+	// Ingest notifications: the uploader (done / failed), the topic's admins
+	// for sync sources, and its subscribers. Outside MarkErrorOnExhaustion so
+	// the final error status is written before it is read.
+	notifyProducers := notifications.NewProducers(db.Main, notifications.NewService(
+		notifications.NewStore(db.Main), notifications.NewPublisher(rdb.Client), rssClient, cfg.SMTP.Enabled()))
+	fileHandler = worker.NotifyOnFinish(fileHandler, notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeFileProcessing, worker.Instrument(func(ctx context.Context, task *asynq.Task) error {
 		err := fileHandler(ctx, task)
 		// After processing, update confluence source progress if applicable.
 		confluence.UpdateSourceProgressAfterFile(ctx, confStore, task.Payload())
 		return err
 	}))
-	textHandler := worker.MarkErrorOnExhaustion(worker.NewTextProcessingHandler(proc, kbStore, searchService), filesStore)
+	textHandler := worker.NotifyOnFinish(worker.MarkErrorOnExhaustion(worker.NewTextProcessingHandler(proc, kbStore, searchService), filesStore), notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeTextProcessing, worker.Instrument(textHandler))
-	urlHandler := worker.MarkErrorOnExhaustion(worker.NewURLProcessingHandler(proc, stor, kbStore, searchService), filesStore)
+	urlHandler := worker.NotifyOnFinish(worker.MarkErrorOnExhaustion(worker.NewURLProcessingHandler(proc, stor, kbStore, searchService), filesStore), notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeURLProcessing, worker.Instrument(urlHandler))
 	mux.HandleFunc(jobs.TypeRSSPoll, worker.Instrument(worker.NewRSSPollHandler(worker.RSSPollDeps{
 		RSSStore:     rss.NewStore(db.Main),

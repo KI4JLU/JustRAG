@@ -26,6 +26,10 @@ type message struct {
 	All         bool   `json:"all,omitempty"`
 	ID          string `json:"n,omitempty"`
 	BroadcastID string `json:"b,omitempty"`
+	// Refresh: an admin changed entries everyone has (an announcement was
+	// withdrawn, published again, edited or deleted); the stream tells the
+	// client to refetch its list, not only the badge.
+	Refresh bool `json:"r,omitempty"`
 }
 
 // Publisher publishes changes. A nil Publisher, or one with a nil client, is
@@ -63,6 +67,14 @@ func (p *Publisher) Created(ctx context.Context, userID, notificationID string) 
 	p.publish(ctx, message{UserID: userID, ID: notificationID})
 }
 
+// AllChanged tells every stream that its state changed (an announcement was
+// withdrawn, published again, edited or deleted): each sends a `refresh`
+// event — its own event, so a client cannot take it for the echo of one of
+// its own actions — and its unread state.
+func (p *Publisher) AllChanged(ctx context.Context) {
+	p.publish(ctx, message{All: true, Refresh: true})
+}
+
 // BroadcastCreated tells every stream about a broadcast.
 func (p *Publisher) BroadcastCreated(ctx context.Context, broadcastID string) {
 	p.publish(ctx, message{All: true, BroadcastID: broadcastID})
@@ -76,8 +88,11 @@ const subBuffer = 16
 // Subscription is one stream's view of the hub.
 type Subscription struct {
 	userID string
+	seq    uint64 // order of subscription: the lowest is the oldest
 	msgs   chan message
 	dirty  chan struct{}
+	// evicted is closed when a newer stream of the same user took its place.
+	evicted chan struct{}
 }
 
 // Hub fans the channel out to the streams of this process. One goroutine
@@ -86,6 +101,7 @@ type Hub struct {
 	rdb       *redis.Client
 	mu        sync.Mutex
 	subs      map[string]map[*Subscription]struct{}
+	nextSeq   uint64
 	draining  chan struct{}
 	drainOnce sync.Once
 }
@@ -157,23 +173,49 @@ func (s *Subscription) deliver(m message) {
 	}
 }
 
-// Subscribe registers a stream for userID.
+// MaxStreamsPerUser caps one user's open streams on one process. Each
+// stream holds a connection and a few goroutines, and a broadcast makes
+// every stream query the database, so an unbounded count lets one user's
+// script exhaust the process. The web app opens one stream per browser, so
+// eight covers a user's browsers and devices.
+const MaxStreamsPerUser = 8
+
+// Subscribe registers a stream for userID. A user at MaxStreamsPerUser
+// loses their oldest stream (its Evicted channel closes): the newest is the
+// one somebody just opened, the oldest is most likely a forgotten tab or a
+// dead connection.
 func (h *Hub) Subscribe(userID string) *Subscription {
-	s := &Subscription{
-		userID: userID,
-		msgs:   make(chan message, subBuffer),
-		dirty:  make(chan struct{}, 1),
-	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.nextSeq++
+	s := &Subscription{
+		userID:  userID,
+		seq:     h.nextSeq,
+		msgs:    make(chan message, subBuffer),
+		dirty:   make(chan struct{}, 1),
+		evicted: make(chan struct{}),
+	}
 	set := h.subs[userID]
 	if set == nil {
 		set = map[*Subscription]struct{}{}
 		h.subs[userID] = set
 	}
+	for len(set) >= MaxStreamsPerUser {
+		var oldest *Subscription
+		for o := range set {
+			if oldest == nil || o.seq < oldest.seq {
+				oldest = o
+			}
+		}
+		delete(set, oldest)
+		close(oldest.evicted)
+	}
 	set[s] = struct{}{}
 	return s
 }
+
+// Evicted is closed when a newer stream of the same user replaced this one.
+func (s *Subscription) Evicted() <-chan struct{} { return s.evicted }
 
 // Unsubscribe removes a stream.
 func (h *Hub) Unsubscribe(s *Subscription) {
