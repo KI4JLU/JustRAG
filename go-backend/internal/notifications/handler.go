@@ -26,6 +26,8 @@ type Handler struct {
 	pub   *Publisher
 	hub   *Hub
 	email EmailOptions
+	// validateAnnouncement checks an edited announcement (SetAnnouncementValidator).
+	validateAnnouncement AnnouncementValidator
 	// streamLifetime ends a stream so a revoked token cannot keep one open;
 	// the client reconnects with a fresh token. A token that expires sooner
 	// ends it at its expiry.
@@ -40,6 +42,10 @@ type EmailOptions struct {
 	PublicURL string
 	AppName   string
 }
+
+// available reports whether notification e-mail can be sent: a mailer and
+// a public URL for the links.
+func (o EmailOptions) available() bool { return o.Mailer != nil && o.PublicURL != "" }
 
 // NewHandler creates a Handler. hub may be nil (no live updates: the stream
 // sends the initial state and pings until its lifetime ends).
@@ -269,14 +275,13 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 type preferencesResponse struct {
-	// EmailAvailable: the server can send mail and the user has an address.
+	// EmailAvailable: the server can send mail.
 	EmailAvailable bool `json:"emailAvailable"`
-	// Email is the user's address (only when EmailAvailable).
-	Email string `json:"email,omitempty"`
-	// EmailVerified: that address was confirmed through the link sent to it;
-	// mail goes out only then.
-	EmailVerified bool         `json:"emailVerified"`
-	Preferences   []Preference `json:"preferences"`
+	// Email is the account's address, where notification mail goes (only
+	// when EmailAvailable; absent when the account has none). It is changed
+	// in the profile (POST /api/user/email), not here.
+	Email       string       `json:"email,omitempty"`
+	Preferences []Preference `json:"preferences"`
 }
 
 // GetPreferences handles GET /api/notifications/preferences.
@@ -296,15 +301,13 @@ func (h *Handler) writePreferences(w http.ResponseWriter, r *http.Request, userI
 		return
 	}
 	resp := preferencesResponse{Preferences: prefs}
-	if h.email.Mailer != nil {
+	if h.email.available() {
 		st, err := h.store.EmailState(ctx, userID)
 		if err != nil {
 			httputil.WriteInternalErrorCtx(ctx, w, err)
 			return
 		}
-		if st.Email != "" {
-			resp.EmailAvailable, resp.Email, resp.EmailVerified = true, st.Email, st.Verified
-		}
+		resp.EmailAvailable, resp.Email = true, st.Email
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, resp)
 }
@@ -380,11 +383,12 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		msgs     <-chan message
 		dirty    <-chan struct{}
 		draining <-chan struct{}
+		evicted  <-chan struct{}
 	)
 	if h.hub != nil {
 		sub := h.hub.Subscribe(userID)
 		defer h.hub.Unsubscribe(sub)
-		msgs, dirty, draining = sub.msgs, sub.dirty, h.hub.Draining()
+		msgs, dirty, draining, evicted = sub.msgs, sub.dirty, h.hub.Draining(), sub.Evicted()
 		// A drain must also interrupt a query or write in progress, not only
 		// the wait between events, or shutdown waits for it.
 		go func() {
@@ -418,11 +422,20 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-draining:
 			return
+		case <-evicted:
+			// Too many streams: a newer one took this one's place. The event
+			// tells the client to wait long before it tries again, so two
+			// clients over the cap do not keep evicting each other.
+			_ = writeEvent(sw, "evicted", struct{}{})
+			return
 		case <-dirty:
 			// Messages were dropped: end, so the client's reconnect
 			// refetches the list as well as the badge.
 			return
 		case m := <-msgs:
+			if m.Refresh && writeEvent(sw, "refresh", struct{}{}) != nil {
+				return
+			}
 			item, err := h.itemFor(ctx, userID, m)
 			if err != nil {
 				// The list would miss the entry: end, the client refetches.

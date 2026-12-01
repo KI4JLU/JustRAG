@@ -340,6 +340,19 @@ func (s *PGStore) Delete(ctx context.Context, userID, id string) error {
 	return nil
 }
 
+// DeleteUnreadForKB removes userID's unread entries about topic kbID and
+// returns how many. Used when the user lost access: those entries would
+// only lead to a topic they can no longer open.
+func (s *PGStore) DeleteUnreadForKB(ctx context.Context, userID, kbID string) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM notifications
+		WHERE user_id = $1::uuid AND kb_id = $2::uuid AND read_at IS NULL`, userID, kbID)
+	if err != nil {
+		return 0, fmt.Errorf("notifications delete unread for kb: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // Create writes ev for every recipient whose delivery for ev.Type is not
 // off, in one statement. Unknown or deleted users are skipped. With a
 // coalescing key, a recipient's unread entry with that key absorbs the event:
@@ -394,7 +407,7 @@ func (s *PGStore) Create(ctx context.Context, ev Event, recipients []string) ([]
 		JOIN r ON r.user_id = ins.user_id
 		LEFT JOIN users a ON a.id = ins.actor_id`,
 		recipients, string(ev.Type), ev.KBID, ev.FileID, ev.ChatID, ev.ActorID, raw, ev.CoalesceKey,
-		string(DefaultDelivery))
+		string(ev.Type.DefaultDelivery()))
 	if err != nil {
 		return nil, fmt.Errorf("notifications create: %w", err)
 	}
@@ -460,8 +473,8 @@ func (s *PGStore) Broadcast(ctx context.Context, key string, t Type, data map[st
 
 	var res BroadcastResult
 	err = tx.QueryRow(ctx, `
-		INSERT INTO notification_broadcasts (key) VALUES ($1)
-		ON CONFLICT (key) DO NOTHING RETURNING id::text`, key).Scan(&res.BroadcastID)
+		INSERT INTO notification_broadcasts (key, type, data) VALUES ($1, $2, $3::jsonb)
+		ON CONFLICT (key) DO NOTHING RETURNING id::text`, key, string(t), raw).Scan(&res.BroadcastID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return BroadcastResult{}, nil
 	}
@@ -480,7 +493,7 @@ func (s *PGStore) Broadcast(ctx context.Context, key string, t Type, data map[st
 		SELECT ins.id::text, COALESCE(p.delivery, $4) = 'email'
 		FROM ins
 		LEFT JOIN notification_preferences p ON p.user_id = ins.user_id AND p.type = $2`,
-		res.BroadcastID, string(t), raw, string(DefaultDelivery))
+		res.BroadcastID, string(t), raw, string(t.DefaultDelivery()))
 	if err != nil {
 		return BroadcastResult{}, fmt.Errorf("notifications broadcast: fan out: %w", err)
 	}
@@ -502,10 +515,93 @@ func (s *PGStore) Broadcast(ctx context.Context, key string, t Type, data map[st
 	if err := rows.Err(); err != nil {
 		return BroadcastResult{}, fmt.Errorf("notifications broadcast: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `UPDATE notification_broadcasts SET recipients = $2 WHERE id = $1::uuid`,
+		res.BroadcastID, res.Recipients); err != nil {
+		return BroadcastResult{}, fmt.Errorf("notifications broadcast: count: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return BroadcastResult{}, fmt.Errorf("notifications broadcast: commit: %w", err)
 	}
 	return res, nil
+}
+
+// PastBroadcast is one broadcast as the admin's history lists it.
+type PastBroadcast struct {
+	ID        string         `json:"id"`
+	Type      Type           `json:"type"`
+	CreatedAt time.Time      `json:"createdAt"`
+	Data      map[string]any `json:"data"`
+	// Recipients is how many users got an entry (nil for a broadcast written
+	// before migration 0116: the rows left may understate it).
+	Recipients *int64 `json:"recipients"`
+	// Read is how many of those entries are read, counting only entries
+	// younger than Retention. Current says whether any such entry is left
+	// (in the feeds, or set aside while withdrawn).
+	Read    int64 `json:"read"`
+	Current bool  `json:"current"`
+	// Withdrawn: out of every feed until published again.
+	Withdrawn bool `json:"withdrawn"`
+}
+
+// ListBroadcasts returns broadcasts of the given types, newest first, at most
+// limit, older than the cursor (created_at, id) when before is non-nil.
+func (s *PGStore) ListBroadcasts(ctx context.Context, types []Type, limit int, before *Cursor) ([]PastBroadcast, error) {
+	names := make([]string, len(types))
+	for i, t := range types {
+		names[i] = string(t)
+	}
+	var (
+		bAt any
+		bID any
+	)
+	if before != nil {
+		bAt, bID = before.CreatedAt, before.ID
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT b.id::text, COALESCE(b.type, split_part(b.key, ':', 1)), b.created_at, COALESCE(b.data, '{}'::jsonb), b.recipients::bigint,
+		       COALESCE(r.read, 0), COALESCE(r.alive, 0) > 0, b.withdrawn_at IS NOT NULL
+		FROM notification_broadcasts b
+		LEFT JOIN LATERAL (
+			SELECT count(*) FILTER (WHERE e.read_at IS NOT NULL) AS read, count(*) AS alive
+			FROM (
+				SELECT read_at FROM notifications n
+				WHERE n.broadcast_id = b.id AND n.created_at > $5
+				UNION ALL
+				SELECT read_at FROM notifications_withdrawn w
+				WHERE w.broadcast_id = b.id AND w.created_at > $5
+			) e
+		) r ON true
+		-- A record without type: written by a replica that predates 0116; its
+		-- key still says the type.
+		WHERE COALESCE(b.type, split_part(b.key, ':', 1)) = ANY($1::text[]) AND b.deleted_at IS NULL
+		  AND ($2::timestamptz IS NULL OR (b.created_at, b.id) < ($2::timestamptz, $3::uuid))
+		ORDER BY b.created_at DESC, b.id DESC
+		LIMIT $4`, names, bAt, bID, limit, time.Now().Add(-Retention))
+	if err != nil {
+		return nil, fmt.Errorf("notifications list broadcasts: %w", err)
+	}
+	defer rows.Close()
+	out := make([]PastBroadcast, 0, limit)
+	for rows.Next() {
+		var (
+			p    PastBroadcast
+			typ  string
+			data []byte
+		)
+		if err := rows.Scan(&p.ID, &typ, &p.CreatedAt, &data, &p.Recipients, &p.Read, &p.Current, &p.Withdrawn); err != nil {
+			return nil, fmt.Errorf("notifications list broadcasts: scan: %w", err)
+		}
+		p.Type = Type(typ)
+		p.Data = map[string]any{}
+		if err := json.Unmarshal(data, &p.Data); err != nil {
+			return nil, fmt.Errorf("notifications list broadcasts: decode data: %w", err)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("notifications list broadcasts: %w", err)
+	}
+	return out, nil
 }
 
 // Preference is one type's delivery for a user.
@@ -537,7 +633,7 @@ func (s *PGStore) Preferences(ctx context.Context, userID string) ([]Preference,
 	for _, t := range AllTypes {
 		d, ok := set[t]
 		if !ok || !d.Valid() {
-			d = DefaultDelivery
+			d = t.DefaultDelivery()
 		}
 		out = append(out, Preference{Type: t, Delivery: d})
 	}
@@ -573,9 +669,10 @@ type EmailJob struct {
 	Delivery Delivery
 }
 
-// LoadEmailJob returns the entry with its recipient's confirmed address and
-// current delivery for the type. The address is "" when the user has none or
-// has not confirmed the current one (double opt-in, see EmailState).
+// LoadEmailJob returns the entry with its recipient's account address
+// (users.email, "" when none) and current delivery for the type. An address
+// the user set themselves is confirmed before it gets there (see
+// ConfirmEmailChange); one from the login provider or an admin is trusted.
 func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error) {
 	var (
 		j        EmailJob
@@ -584,15 +681,13 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 	)
 	row := s.pool.QueryRow(ctx, `
 		SELECT `+selectCols+`,
-		       CASE WHEN v.verified_at IS NOT NULL AND v.email = btrim(u.email)
-		            THEN btrim(u.email) ELSE '' END,
-		       COALESCE(p.delivery, $2)
+		       COALESCE(u.email, ''),
+		       COALESCE(p.delivery, '')
 		FROM notifications n
 		JOIN users u ON u.id = n.user_id
 		LEFT JOIN users a ON a.id = n.actor_id
 		LEFT JOIN notification_preferences p ON p.user_id = n.user_id AND p.type = n.type
-		LEFT JOIN notification_email_verifications v ON v.user_id = n.user_id
-		WHERE n.id = $1::uuid`, id, string(DefaultDelivery))
+		WHERE n.id = $1::uuid`, id)
 	var (
 		typ       string
 		actorID   string
@@ -618,35 +713,39 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 	}
 	j.Email = strings.TrimSpace(email)
 	j.Delivery = Delivery(delivery)
+	if !j.Delivery.Valid() {
+		j.Delivery = j.Type.DefaultDelivery()
+	}
 	return j, nil
 }
 
-// EmailState is a user's notification address: Email is users.email
-// (trimmed, "" when none) and Verified whether that exact address — compared
-// as written, since the local part of an address may be case-sensitive —
-// was confirmed through the link sent to it.
+// EmailState is a user's e-mail address state. Email: the account's
+// users.email (trimmed, "" when none), where notification mail goes.
+// Pending: the address of an unused, unexpired confirmation link ("" when
+// none). Changeable: a local account; LDAP and SSO accounts get their
+// address from the login provider.
 type EmailState struct {
-	Email    string
-	Verified bool
+	Email      string
+	Pending    string
+	Changeable bool
 }
 
-// EmailState returns userID's notification address state.
+// EmailState returns userID's e-mail address state.
 func (s *PGStore) EmailState(ctx context.Context, userID string) (EmailState, error) {
 	var st EmailState
 	err := s.pool.QueryRow(ctx, `
-		SELECT COALESCE(btrim(u.email), ''),
-		       COALESCE(v.verified_at IS NOT NULL AND v.email = btrim(u.email), false)
+		SELECT btrim(COALESCE(u.email, '')),
+		       CASE WHEN v.token_hash IS NOT NULL AND v.sent_at > now() - $2::interval
+		            THEN v.email ELSE '' END,
+		       u.auth_method = 'local'
 		FROM users u
 		LEFT JOIN notification_email_verifications v ON v.user_id = u.id
-		WHERE u.id = $1::uuid`, userID).Scan(&st.Email, &st.Verified)
+		WHERE u.id = $1::uuid`, userID, ttlInterval()).Scan(&st.Email, &st.Pending, &st.Changeable)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return EmailState{}, nil
 	}
 	if err != nil {
 		return EmailState{}, fmt.Errorf("notifications email state: %w", err)
-	}
-	if st.Email == "" {
-		st.Verified = false
 	}
 	return st, nil
 }
@@ -661,7 +760,7 @@ const verificationCooldown = time.Minute
 const verificationTTL = 24 * time.Hour
 
 // StartVerification records a new confirmation token (its hash) for the
-// address it is sent to, replacing any earlier one and its confirmation.
+// address it is sent to, replacing any earlier link.
 // Within the cooldown it returns ErrTooSoon and changes nothing.
 func (s *PGStore) StartVerification(ctx context.Context, userID, email, tokenHash string) error {
 	tag, err := s.pool.Exec(ctx, `
@@ -680,23 +779,45 @@ func (s *PGStore) StartVerification(ctx context.Context, userID, email, tokenHas
 	return nil
 }
 
-// ConfirmVerification confirms userID's address when tokenHash matches the
-// latest token, the link is younger than its TTL and the address it was
-// sent to is still the user's address. It reports whether it confirmed.
-func (s *PGStore) ConfirmVerification(ctx context.Context, userID, tokenHash string) (bool, error) {
+// ttlInterval is verificationTTL as a Postgres interval literal.
+func ttlInterval() string {
+	return fmt.Sprintf("%d seconds", int(verificationTTL.Seconds()))
+}
+
+// ConfirmEmailChange makes the address the latest link went to the account's
+// users.email when tokenHash matches that link's token, the link is younger
+// than its TTL and the account is local. The link is used up either way once
+// the token matched; the row stays (sent_at keeps the resend cooldown). It
+// reports whether the address changed.
+func (s *PGStore) ConfirmEmailChange(ctx context.Context, userID, tokenHash string) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE notification_email_verifications v
-		SET verified_at = now(), token_hash = NULL
-		FROM users u
-		WHERE v.user_id = $1::uuid AND u.id = v.user_id
-		  AND v.token_hash = $2
-		  AND v.sent_at > now() - $3::interval
-		  AND v.email = btrim(u.email)`,
-		userID, tokenHash, fmt.Sprintf("%d seconds", int(verificationTTL.Seconds())))
+		WITH v AS (
+			UPDATE notification_email_verifications
+			SET token_hash = NULL, verified_at = now()
+			WHERE user_id = $1::uuid
+			  AND token_hash = $2
+			  AND sent_at > now() - $3::interval
+			RETURNING email
+		)
+		UPDATE users u SET email = v.email
+		FROM v
+		WHERE u.id = $1::uuid AND u.auth_method = 'local'`,
+		userID, tokenHash, ttlInterval())
 	if err != nil {
-		return false, fmt.Errorf("notifications confirm verification: %w", err)
+		return false, fmt.Errorf("notifications confirm email change: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// DropVerification voids the link with tokenHash (its mail could not be
+// sent), keeping sent_at so the resend cooldown still holds.
+func (s *PGStore) DropVerification(ctx context.Context, userID, tokenHash string) error {
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE notification_email_verifications SET token_hash = NULL
+		WHERE user_id = $1::uuid AND token_hash = $2`, userID, tokenHash); err != nil {
+		return fmt.Errorf("notifications drop verification: %w", err)
+	}
+	return nil
 }
 
 // pruneBatch bounds one retention delete so it never holds locks on a large
@@ -719,7 +840,171 @@ func (s *PGStore) Prune(ctx context.Context, olderThan time.Time) (int64, error)
 		}
 		total += tag.RowsAffected()
 		if tag.RowsAffected() < pruneBatch || ctx.Err() != nil {
-			return total, nil
+			break
 		}
 	}
+	// A withdrawn announcement's entries age like the others.
+	for ctx.Err() == nil {
+		tag, err := s.pool.Exec(ctx, `
+			DELETE FROM notifications_withdrawn WHERE created_at < $1 AND id IN (
+				SELECT id FROM notifications_withdrawn WHERE created_at < $1 LIMIT $2)`, olderThan, pruneBatch)
+		if err != nil {
+			return total, fmt.Errorf("notifications prune withdrawn: %w", err)
+		}
+		total += tag.RowsAffected()
+		if tag.RowsAffected() < pruneBatch {
+			break
+		}
+	}
+	return total, nil
+}
+
+// ErrBroadcastNotEditable is returned by EditBroadcast for a broadcast that
+// is not an announcement (a release entry has no text of its own).
+var ErrBroadcastNotEditable = errors.New("notifications: only announcements can be edited")
+
+// broadcastTx runs fn in a transaction on the broadcast id, which must exist
+// and not be deleted (else ErrNotFound); it locks the record so two admins'
+// actions on it run one after the other.
+func (s *PGStore) broadcastTx(ctx context.Context, rawID string, fn func(tx pgx.Tx, id, typ string, withdrawn bool) error) error {
+	parsed, err := uuid.Parse(rawID)
+	if err != nil {
+		return ErrNotFound
+	}
+	// The canonical form: uuid.Parse also takes "urn:uuid:…", Postgres not.
+	id := parsed.String()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("notifications broadcast tx: begin: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+	var (
+		typ       string
+		withdrawn bool
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT COALESCE(type, split_part(key, ':', 1)), withdrawn_at IS NOT NULL FROM notification_broadcasts
+		WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`, id).Scan(&typ, &withdrawn)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("notifications broadcast tx: lock: %w", err)
+	}
+	if err := fn(tx, id, typ, withdrawn); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("notifications broadcast tx: commit: %w", err)
+	}
+	return nil
+}
+
+// WithdrawBroadcast takes a broadcast out of every feed: its entries move to
+// notifications_withdrawn as they are. Withdrawing a withdrawn one is a no-op.
+// The move is one statement (DELETE … RETURNING feeds the INSERT), so a
+// recipient's concurrent delete or read wins row by row, and each row is
+// locked before its user is (no lock-order deadlock with account deletion).
+func (s *PGStore) WithdrawBroadcast(ctx context.Context, id string) error {
+	return s.broadcastTx(ctx, id, func(tx pgx.Tx, id, _ string, withdrawn bool) error {
+		if withdrawn {
+			return nil
+		}
+		for _, q := range []string{
+			`WITH moved AS (
+				DELETE FROM notifications WHERE broadcast_id = $1::uuid
+				RETURNING id, user_id, broadcast_id, type, data, created_at, read_at
+			)
+			INSERT INTO notifications_withdrawn (id, user_id, broadcast_id, type, data, created_at, read_at)
+			SELECT id, user_id, broadcast_id, type, data, created_at, read_at FROM moved
+			ON CONFLICT (id) DO NOTHING`,
+			`UPDATE notification_broadcasts SET withdrawn_at = now() WHERE id = $1::uuid`,
+		} {
+			if _, err := tx.Exec(ctx, q, id); err != nil {
+				return fmt.Errorf("notifications withdraw: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// PublishBroadcast puts a withdrawn broadcast's entries back into the feeds,
+// unchanged (same ids, read state). Entries past the retention do not return
+// (the sweep may already have passed the live table); they are dropped.
+// Publishing a published one is a no-op.
+func (s *PGStore) PublishBroadcast(ctx context.Context, id string) error {
+	return s.broadcastTx(ctx, id, func(tx pgx.Tx, id, _ string, withdrawn bool) error {
+		if !withdrawn {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `
+			WITH moved AS (
+				DELETE FROM notifications_withdrawn WHERE broadcast_id = $1::uuid
+				RETURNING id, user_id, type, broadcast_id, data, created_at, read_at
+			)
+			INSERT INTO notifications (id, user_id, type, broadcast_id, data, created_at, read_at)
+			SELECT id, user_id, type, broadcast_id, data, created_at, read_at FROM moved
+			WHERE created_at > $2
+			ON CONFLICT (id) DO NOTHING`, id, time.Now().Add(-Retention)); err != nil {
+			return fmt.Errorf("notifications publish: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE notification_broadcasts SET withdrawn_at = NULL WHERE id = $1::uuid`, id); err != nil {
+			return fmt.Errorf("notifications publish: %w", err)
+		}
+		return nil
+	})
+}
+
+// EditBroadcast replaces an announcement's content in its record and in
+// every entry (in the feeds and set aside), without a new notification:
+// read state stays. newKey is the broadcast key of the new content (what
+// Announce would compute for it): it is reserved by a hidden record, so
+// saving the corrected text as the system notice does not broadcast it a
+// second time. ErrBroadcastNotEditable for a release entry.
+func (s *PGStore) EditBroadcast(ctx context.Context, id string, data map[string]any, newKey string) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("notifications edit: encode data: %w", err)
+	}
+	return s.broadcastTx(ctx, id, func(tx pgx.Tx, id, typ string, _ bool) error {
+		if typ != string(TypeAnnouncement) {
+			return ErrBroadcastNotEditable
+		}
+		for _, q := range []string{
+			`UPDATE notification_broadcasts SET data = $2::jsonb WHERE id = $1::uuid`,
+			`UPDATE notifications SET data = $2::jsonb WHERE broadcast_id = $1::uuid`,
+			`UPDATE notifications_withdrawn SET data = $2::jsonb WHERE broadcast_id = $1::uuid`,
+		} {
+			if _, err := tx.Exec(ctx, q, id, raw); err != nil {
+				return fmt.Errorf("notifications edit: %w", err)
+			}
+		}
+		if newKey != "" {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO notification_broadcasts (key, type, data, recipients, deleted_at)
+				VALUES ($1, $2, $3::jsonb, 0, now())
+				ON CONFLICT (key) DO NOTHING`, newKey, typ, raw); err != nil {
+				return fmt.Errorf("notifications edit: reserve key: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// DeleteBroadcast removes a broadcast's entries everywhere and hides it from
+// the history. The record stays (deleted_at), so its key is not broadcast
+// again — a release would otherwise return on the next start.
+func (s *PGStore) DeleteBroadcast(ctx context.Context, id string) error {
+	return s.broadcastTx(ctx, id, func(tx pgx.Tx, id, _ string, _ bool) error {
+		for _, q := range []string{
+			`DELETE FROM notifications WHERE broadcast_id = $1::uuid`,
+			`DELETE FROM notifications_withdrawn WHERE broadcast_id = $1::uuid`,
+			`UPDATE notification_broadcasts SET deleted_at = now(), withdrawn_at = NULL WHERE id = $1::uuid`,
+		} {
+			if _, err := tx.Exec(ctx, q, id); err != nil {
+				return fmt.Errorf("notifications delete broadcast: %w", err)
+			}
+		}
+		return nil
+	})
 }

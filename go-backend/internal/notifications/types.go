@@ -27,6 +27,8 @@ const (
 	TypeKBUpdated       Type = "kb_updated"       // a subscribed topic got new or changed documents
 	TypeSourceUpdated   Type = "source_updated"   // an RSS/crawl/sync source added documents to the user's topic
 	TypeKBShared        Type = "kb_shared"        // a topic was shared with the user
+	TypeKBRemoved       Type = "kb_removed"       // someone removed the user from a topic they can no longer open
+	TypeKBRoleChanged   Type = "kb_role_changed"  // someone raised or lowered the user's role on a topic
 	TypeChatShared      Type = "chat_shared"      // a chat was shared with the user (producer ships with chat sharing)
 	TypeIngestCompleted Type = "ingest_completed" // the user's upload finished processing
 	TypeIngestFailed    Type = "ingest_failed"    // the user's upload failed
@@ -37,7 +39,7 @@ const (
 // AllTypes lists every Type in the order the preferences are shown.
 var AllTypes = []Type{
 	TypeKBUpdated, TypeSourceUpdated,
-	TypeKBShared, TypeChatShared,
+	TypeKBShared, TypeKBRoleChanged, TypeKBRemoved, TypeChatShared,
 	TypeIngestCompleted, TypeIngestFailed,
 	TypeAnnouncement, TypeRelease,
 }
@@ -60,6 +62,8 @@ var typeCategory = map[Type]Category{
 	TypeKBUpdated:       CategoryTopics,
 	TypeSourceUpdated:   CategoryTopics,
 	TypeKBShared:        CategoryShares,
+	TypeKBRemoved:       CategoryShares,
+	TypeKBRoleChanged:   CategoryShares,
 	TypeChatShared:      CategoryShares,
 	TypeIngestCompleted: CategoryProcessing,
 	TypeIngestFailed:    CategoryProcessing,
@@ -108,8 +112,12 @@ const (
 	DeliveryOff   Delivery = "off"
 )
 
-// DefaultDelivery applies to every type the user never set.
-const DefaultDelivery = DeliveryInApp
+// DefaultDelivery is the delivery of a type the user never set: in-app for
+// every type. Mail goes to the account address without a confirmation, so
+// it is only ever sent for a type the user switched to e-mail themselves.
+func (t Type) DefaultDelivery() Delivery {
+	return DeliveryInApp
+}
 
 // Valid reports whether d is a known delivery.
 func (d Delivery) Valid() bool {

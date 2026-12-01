@@ -124,6 +124,17 @@ this table only maps each code to the message the web client shows.
 | `parse_timeout` | 422 | Reading the file took longer than the server allows | `errorParseTimeout` ([S8](#2-shared-messages)) |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
+| `notification_superseded` | 409 | Marking a notification unread: a newer unread entry of the same topic exists | `notifSupersededHint`, shown as a hint (info toast); the entry stays read |
+| `email_unavailable` | 409 | Address change requested, but the server sends no mail | `notifEmailUnavailableError` |
+| `email_invalid` | 400 | The new account address is not one valid address | `notifEmailInvalid` |
+| `email_unchanged` | 400 | The new account address is the current one | `accountEmailUnchanged` |
+| `email_not_changeable` | 403 | An LDAP or SSO account asked to change its address | `accountEmailNotChangeable` |
+| `email_change_needs_confirmation` | 403 | `PATCH /api/users/{id}` changed the caller's own address (non-admin) | `accountEmailNeedsConfirmation` |
+| `announcement_invalid` | 400 | An edited announcement breaks the system notice's rules (empty text, too long, bad tone or link) | `announcementInvalid` |
+| `announcement_not_editable` | 409 | A release entry was to be edited | `announcementNotEditable` |
+| `verification_too_soon` | 429 | A confirmation link was requested within a minute of the last one | `notifVerificationTooSoon` |
+| `email_send_failed` | 502 | The confirmation mail could not be sent | `notifEmailSendFailed` |
+| `verification_invalid` | 400 | The confirmation link is unknown, used, replaced or expired | `notifVerificationInvalid` |
 
 On a chat send, every file code other than `too_large_for_context` shows
 `chatAttachmentsUnusable`, because the send knows no file name.
@@ -198,6 +209,10 @@ Chat, composer, upload, sources sidebar, login, profile pages.
 | A43 | `components/apiKeys/ApiKeyManager.tsx:74` | Creating an API key refused | API-Schlüssel konnte nicht erstellt werden., or the case's message | `apiKeyCreateError` + S12–S15 | API-Schlüssel konnte nicht erstellt werden. | Failed to create API key. | done |
 | A44 | `hooks/useKnowledgeBases.ts:83`, `:128` | Loading the topic list or opening a topic fails | Fehler beim Laden der Knowledge Bases, or the case's message | `kbFetchError` + S12–S15 | Fehler beim Laden der Knowledge Bases | Error loading knowledge bases | done |
 | A45 | `hooks/useKbSettings.ts:39` | Loading the model configurations fails | Fehler beim Laden der Konfigurationen, or the case's message | `configsFetchError` + S12–S15 | Fehler beim Laden der Konfigurationen | Error loading configurations | done |
+| A46 | `components/notifications/notificationFailure.ts` (rows, popover, page) | Marking read/unread, read-all or removing a notification refused | Das hat nicht geklappt. …, or the case's message; `notification_superseded` as a hint | `notifActionFailed` + S12–S15 | Das hat nicht geklappt. Bitte versuche es erneut. | That did not work. Please try again. | done |
+| A47 | `components/settings/NotificationPreferencesSection.tsx` | Sending the e-mail confirmation link refused | the code's message, else Der Bestätigungslink konnte nicht gesendet werden. | `notifEmailVerifySendFailed` + codes above + S12–S15 | Der Bestätigungslink konnte nicht gesendet werden. | The confirmation link could not be sent. | done |
+| A48 | `components/notifications/EmailVerificationConfirm.tsx` | Confirming the address from the mail's link refused | Der Bestätigungslink ist ungültig oder abgelaufen. … | `notifVerificationInvalid` + S12–S15 | Der Bestätigungslink ist ungültig oder abgelaufen. Fordere in den Einstellungen einen neuen an. | The confirmation link is invalid or has expired. Request a new one in the settings. | done |
+| A49 | `components/settings/NotificationPreferencesSection.tsx` | Loading or saving the notification preferences fails | Die Einstellungen konnten nicht geladen werden. / Die Einstellung konnte nicht gespeichert werden. | `notifPrefsLoadFailed`, `notifPrefsSaveFailed` | (as shown) | The settings could not be loaded. / The setting could not be saved. | done |
 
 ### B. Topic editors and topic admins
 

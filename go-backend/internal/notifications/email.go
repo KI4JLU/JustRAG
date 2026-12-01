@@ -6,12 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/hibiken/asynq"
-	mail "github.com/wneessen/go-mail"
 
-	"github.com/justrag/go-backend/internal/config"
 	"github.com/justrag/go-backend/internal/jobs"
 	"github.com/justrag/go-backend/internal/logctx"
 )
@@ -43,59 +40,6 @@ func newEmailTask(notificationID string) (*asynq.Task, error) {
 // Mailer sends one plain-text message.
 type Mailer interface {
 	Send(ctx context.Context, to, subject, body string) error
-}
-
-// SMTPMailer sends through the configured SMTP server.
-type SMTPMailer struct {
-	cfg config.SMTPConfig
-}
-
-// NewSMTPMailer returns a mailer for cfg, or nil when e-mail is off.
-func NewSMTPMailer(cfg config.SMTPConfig) *SMTPMailer {
-	if !cfg.Enabled() {
-		return nil
-	}
-	return &SMTPMailer{cfg: cfg}
-}
-
-// smtpTimeout bounds dial and every SMTP command.
-const smtpTimeout = 30 * time.Second
-
-// Send implements Mailer.
-func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
-	msg := mail.NewMsg()
-	if err := msg.From(m.cfg.From); err != nil {
-		return fmt.Errorf("smtp from: %w", err)
-	}
-	if err := msg.To(to); err != nil {
-		return fmt.Errorf("smtp to: %w", err)
-	}
-	msg.Subject(subject)
-	msg.SetDate()
-	msg.SetMessageID()
-	msg.SetBodyString(mail.TypeTextPlain, body)
-
-	opts := []mail.Option{mail.WithPort(m.cfg.Port), mail.WithTimeout(smtpTimeout)}
-	switch m.cfg.TLS {
-	case "tls":
-		opts = append(opts, mail.WithSSL())
-	case "none":
-		opts = append(opts, mail.WithTLSPolicy(mail.NoTLS))
-	default:
-		opts = append(opts, mail.WithTLSPolicy(mail.TLSMandatory))
-	}
-	if m.cfg.Username != "" {
-		opts = append(opts, mail.WithSMTPAuth(mail.SMTPAuthPlain),
-			mail.WithUsername(m.cfg.Username), mail.WithPassword(m.cfg.Password))
-	}
-	c, err := mail.NewClient(m.cfg.Host, opts...)
-	if err != nil {
-		return fmt.Errorf("smtp client: %w", err)
-	}
-	if err := c.DialAndSendWithContext(ctx, msg); err != nil {
-		return fmt.Errorf("smtp send: %w", err)
-	}
-	return nil
 }
 
 // emailStore is what the e-mail job reads.
@@ -198,6 +142,12 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 	case TypeKBShared:
 		subject = fmt.Sprintf("Thema „%s“ wurde mit dir geteilt", kb)
 		line = fmt.Sprintf("%s hat das Thema „%s“ mit dir geteilt.", nonEmpty(actor, "Jemand"), kb)
+	case TypeKBRemoved:
+		subject = fmt.Sprintf("Kein Zugriff mehr auf „%s“", kb)
+		line = fmt.Sprintf("%s hat dich aus dem Thema „%s“ entfernt.", nonEmpty(actor, "Jemand"), kb)
+	case TypeKBRoleChanged:
+		subject = fmt.Sprintf("Deine Rolle in „%s“ wurde geändert", kb)
+		line = fmt.Sprintf("%s hat deine Rolle im Thema „%s“ auf „%s“ geändert.", nonEmpty(actor, "Jemand"), kb, roleName(dataString(d, "role")))
 	case TypeChatShared:
 		subject = "Ein Chat wurde mit dir geteilt"
 		line = fmt.Sprintf("%s hat den Chat „%s“ mit dir geteilt.", nonEmpty(actor, "Jemand"), dataString(d, "chatTitle"))
@@ -241,9 +191,24 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 		b.WriteString(publicURL)
 		b.WriteString("/notifications\n\n")
 	}
-	b.WriteString("Du erhältst diese E-Mail, weil du für diese Art von Benachrichtigung E-Mail gewählt hast. ")
-	b.WriteString("Ändern kannst du das in den Einstellungen unter „Benachrichtigungen“.\n")
+	b.WriteString("Du erhältst diese E-Mail wegen deiner Benachrichtigungseinstellungen. ")
+	b.WriteString("Ändern kannst du sie in den Einstellungen unter „Benachrichtigungen“.\n")
 	return subject, b.String()
+}
+
+// roleName is the German label of a topic role, as the web app shows it.
+func roleName(role string) string {
+	switch role {
+	case "view":
+		return "Lesezugriff"
+	case "edit":
+		return "Bearbeiten"
+	case "admin":
+		return "Verwalten"
+	case "owner":
+		return "Besitzer"
+	}
+	return role
 }
 
 func nonEmpty(s, fallback string) string {
@@ -254,7 +219,7 @@ func nonEmpty(s, fallback string) string {
 }
 
 // oneLine strips line breaks so a value cannot add mail headers through the
-// subject (go-mail encodes the subject, this keeps it readable too).
+// subject (the subject is also Q-encoded, this keeps it readable).
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
