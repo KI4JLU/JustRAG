@@ -124,6 +124,16 @@ this table only maps each code to the message the web client shows.
 | `parse_timeout` | 422 | Reading the file took longer than the server allows | `errorParseTimeout` ([S8](#2-shared-messages)) |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
+| `account_disabled` | 403 at login, 409 | An admin disabled the account | `errorAccountDisabled` |
+| `local_auth_disabled` | 409 | Local login is switched off (`local_auth_enabled`) | `errorLocalAuthDisabled` |
+| `setup_link_invalid` | 404 | Unknown setup/reset link, or its account is disabled or no longer local | `errorSetupLinkInvalid` |
+| `setup_link_used` | 410 | The link was used already | `errorSetupLinkUsed` |
+| `setup_link_expired` | 410 | The link is older than 72 hours | `errorSetupLinkExpired` |
+| `password_invalid` | 400 | The new password breaks the rule (8 characters to 72 bytes) | `errorPasswordInvalid` |
+| `username_invalid` | 400 | A new local username breaks the rule | `errorUsernameInvalid` |
+| `username_taken` | 409 | The username exists already, in any letter case | `errorUsernameTaken` |
+| `username_reserved` | 409 | A seed account's name, or one with pending topic invitations | `errorUsernameReserved` |
+| `not_local_account` | 409 | The admin route changes only local accounts | `errorNotLocalAccount` |
 
 On a chat send, every file code other than `too_large_for_context` shows
 `chatAttachmentsUnusable`, because the send knows no file name.
@@ -198,6 +208,9 @@ Chat, composer, upload, sources sidebar, login, profile pages.
 | A43 | `components/apiKeys/ApiKeyManager.tsx:74` | Creating an API key refused | API-Schlüssel konnte nicht erstellt werden., or the case's message | `apiKeyCreateError` + S12–S15 | API-Schlüssel konnte nicht erstellt werden. | Failed to create API key. | done |
 | A44 | `hooks/useKnowledgeBases.ts:83`, `:128` | Loading the topic list or opening a topic fails | Fehler beim Laden der Knowledge Bases, or the case's message | `kbFetchError` + S12–S15 | Fehler beim Laden der Knowledge Bases | Error loading knowledge bases | done |
 | A45 | `hooks/useKbSettings.ts:39` | Loading the model configurations fails | Fehler beim Laden der Konfigurationen, or the case's message | `configsFetchError` + S12–S15 | Fehler beim Laden der Konfigurationen | Error loading configurations | done |
+| A46 | `pages/Login.tsx:156`, `:115` (`utils/loginErrors.ts`) | Password, LDAP or OIDC login of a disabled account (403 / `oidc_error=account_disabled`) | Dieses Konto ist deaktiviert. … | `errorAccountDisabled` | Dieses Konto ist deaktiviert. Wende dich an die Administration. | This account is disabled. Please contact the administrators. | done |
+| A47 | `pages/SetupPassword.tsx:54`, `:73`, `:95` | Setup/reset link missing, unknown, used, expired, or local login off | The code's message in an error alert, no form | `errorSetupLink*`, `errorLocalAuthDisabled` (section 3) | (section 3) | (section 3) | done |
+| A48 | `pages/SetupPassword.tsx:94`; `components/settings/OwnPasswordForm.tsx:55–57` | New password refused (`password_invalid`, an uncoded 400); own password: wrong current password (403) | At the field | `errorPasswordInvalid`, `pwWrongCurrent`; else `pwChangeError` + S12–S15 | Das aktuelle Passwort stimmt nicht. | The current password is wrong. | done |
 
 ### B. Topic editors and topic admins
 
@@ -286,6 +299,8 @@ providers, dashboards, evaluation, MCP servers, configurations. A topic admin
 | C30 | `components/admin/AdminMCPSection.tsx:50–58`, `:229` | The server list is not valid JSON or misses `name`/`url` | `Invalid JSON: each entry needs a non-empty "url"` (English only) | `mcpServersInvalid` *(proposed)* | Die Serverliste muss ein JSON-Array von Objekten mit „name“ und „url“ sein. | The server list must be a JSON array of objects with “name” and “url”. | open |
 | C31 | `components/admin/AdminAgentMetricsCard.tsx:154–158`, `:205` | Loading agent metrics fails | `Error: Error: HTTP 403` | `agentMetricsLoadError` *(proposed)* + S12–S15 | Die Agent-Metriken konnten nicht geladen werden. | Could not load the agent metrics. | open |
 | C32 | `components/admin/policyPreview.ts:80–270` → `AdminAgentTab.tsx:1044`, `:1080` | Orchestrator policy or tools-by-route JSON is invalid (one row for every validator message) | `rule 0: unknown field "foo"` (English only) | `policyError*` *(proposed)*, one key per message, e.g. `policyErrorUnknownField` | Regel {n}: unbekanntes Feld „{field}“. | Rule {n}: unknown field “{field}”. | open |
+| C33 | `components/admin/AdminUsersTab.tsx:171–172`, `:246`, `:261` | Creating, editing, issuing a link, disabling or enabling an account refused; a refused username shows at its field | The code's message, else the action's | `errorUsername*`, `errorLocalAuthDisabled`, `errorNotLocalAccount`; else `luCreateError`, `luSaveError`, `luLinkError`, `luDisableError`, `luEnableError` + S12–S15 | Das Konto konnte nicht angelegt werden. | The account could not be created. | done |
+| C34 | `components/admin/LocalLoginSetting.tsx:48`, `:61` | Loading or saving the local-login switch fails | Die Einstellung zur lokalen Anmeldung konnte nicht geladen werden. | `luLocalLoginLoadError`; saving `settingsSaveError` + S12–S15 | (as shown) | The local sign-in setting could not be loaded. | done |
 
 ### D. Not user-visible
 
@@ -337,11 +352,11 @@ codes. A code in parentheses is the `code` the response now carries.
 
 | Group | Messages | Done | Open |
 |---|---|---|---|
-| A. Every user | 46 | 40 | 6 |
+| A. Every user | 49 | 43 | 6 |
 | B. Topic editors and topic admins | 49 | 21 | 28 |
-| C. System administrators only | 33 | 22 | 11 |
+| C. System administrators only | 35 | 24 | 11 |
 | D. Not user-visible | 12 | 4 | 8 |
-| **Total** | **140** | **87** | **53** |
+| **Total** | **145** | **92** | **53** |
 
 C32 stands for every message of the two policy validators (about 27), counted as
 one row.
