@@ -172,3 +172,51 @@ func TestAccountStore_PG(t *testing.T) {
 		t.Errorf("audit actions = %v, want %s", actions, want)
 	}
 }
+
+// TestCreateLocalUser_ConcurrentCaseVariants: the unique constraint is
+// case-sensitive, so only the advisory lock in checkUsernameTx keeps two
+// concurrent creates of "Bob" and "bob" from both succeeding.
+func TestCreateLocalUser_ConcurrentCaseVariants(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := NewStore(pool)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+
+	var operator string
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash, role)
+		VALUES ($1, 'x', 'superadmin') RETURNING id::text`, "op-race-"+suffix).Scan(&operator); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_logs WHERE operator_id = $1`, operator)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE LOWER(username) LIKE $1`, "race-"+suffix+"-%")
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, operator)
+	})
+
+	for round := range 10 {
+		base := fmt.Sprintf("race-%s-%d", suffix, round)
+		variants := []string{base, strings.ToUpper(base), "R" + base[1:]}
+		errs := make(chan error, len(variants))
+		start := make(chan struct{})
+		for i, v := range variants {
+			go func() {
+				<-start
+				_, err := s.CreateLocalUser(ctx, NewLocalUser{Username: v, Role: "user"},
+					link(fmt.Sprintf("race-%s-%d-%d", suffix, round, i), "setup"), operator)
+				errs <- err
+			}()
+		}
+		close(start)
+		created := 0
+		for range variants {
+			if err := <-errs; err == nil {
+				created++
+			} else if !errors.Is(err, ErrUsernameTaken) {
+				t.Fatalf("round %d: unexpected error %v", round, err)
+			}
+		}
+		if created != 1 {
+			t.Fatalf("round %d: %d case variants created, want exactly 1", round, created)
+		}
+	}
+}

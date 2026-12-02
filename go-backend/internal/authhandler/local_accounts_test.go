@@ -137,6 +137,34 @@ func TestListPublicProviders_AdminSwitch(t *testing.T) {
 	}
 }
 
+type failingConfig struct{}
+
+func (failingConfig) GetSiteConfigValue(context.Context, string) (*string, error) {
+	return nil, errors.New("db down")
+}
+
+// Oracle: an unreadable switch hides the local form but still answers 200
+// with the provider list, so the SSO buttons stay on the login page.
+func TestListPublicProviders_SwitchReadFails(t *testing.T) {
+	t.Setenv("DISABLE_LOCAL_AUTH", "")
+	h := newHandler(&mockStore{})
+	h.SetConfigReader(failingConfig{})
+	rr := httptest.NewRecorder()
+	h.ListPublicProviders(rr, httptest.NewRequest(http.MethodGet, "/api/auth/providers", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		LocalAuthEnabled bool `json:"localAuthEnabled"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.LocalAuthEnabled {
+		t.Error("localAuthEnabled = true on a failed read, want false (fail closed)")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Password setup links
 // ---------------------------------------------------------------------------

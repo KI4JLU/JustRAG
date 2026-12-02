@@ -23,6 +23,10 @@ export const localAccountsTranslations = {
         de: 'Ein neuer Benutzername meldet das Konto überall ab.',
         en: 'A new username signs the account out everywhere.',
     },
+    luUsernameSelfHelp: {
+        de: 'Den eigenen Benutzernamen ändert ein anderer Superadmin: Eine Umbenennung meldet das Konto überall ab.',
+        en: 'Another superadmin changes your own username: a rename signs the account out everywhere.',
+    },
     luUsernameRequired: { de: 'Bitte einen Benutzernamen eingeben.', en: 'Please enter a username.' },
     luSetupLink: { de: 'Einrichtungslink', en: 'Setup link' },
     luResetLink: { de: 'Link zum Zurücksetzen', en: 'Reset link' },

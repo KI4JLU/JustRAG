@@ -42,11 +42,12 @@ func (h *Handler) ListPublicProviders(w http.ResponseWriter, r *http.Request) {
 	for _, p := range rows {
 		out = append(out, publicProvider{ID: p.ID, Type: p.Type, Name: p.Name})
 	}
+	// An unreadable switch hides the local form (fail closed, as the login
+	// handler refuses local logins then) but keeps the SSO and LDAP buttons.
 	localOn, err := localauth.Enabled(r.Context(), h.config)
 	if err != nil {
 		logctx.From(r.Context()).Error("list public providers: local-login switch", "err", err)
-		httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})
-		return
+		localOn = false
 	}
 	resp := publicProvidersResponse{
 		Providers:            out,

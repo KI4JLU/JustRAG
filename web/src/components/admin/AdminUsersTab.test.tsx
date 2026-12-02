@@ -413,6 +413,21 @@ describe('AdminUsersTab — local accounts', () => {
         await waitFor(() => expect(screen.getByTestId('user-row-id-1')).toBeInTheDocument());
     });
 
+    it('keeps one\'s own username read-only: a rename would sign the editor out', async () => {
+        mockedAxios.patch.mockResolvedValueOnce({ data: {} });
+        renderTab([local(2, { id: 'me', role: 'superadmin' })]);
+        await menuOf('user2');
+        await userEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+        const username = screen.getByRole('textbox', { name: 'Username' });
+        expect(username).toHaveAttribute('readonly');
+        await userEvent.type(username, 'x');
+        const last = screen.getByRole('textbox', { name: 'Last name' });
+        await userEvent.clear(last);
+        await userEvent.type(last, 'Doe');
+        await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+        expect(mockedAxios.patch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/admin\/users\/me$/), { lastName: 'Doe' });
+    });
+
     it('asks before a reset link and shows the new link', async () => {
         mockedAxios.post.mockResolvedValueOnce({ data: { token: 'r-1', purpose: 'reset', expiresAt: '2026-12-03T12:00:00Z' } });
         renderTab([local(1)]);

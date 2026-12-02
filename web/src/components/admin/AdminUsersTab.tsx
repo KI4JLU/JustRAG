@@ -228,7 +228,7 @@ export default function AdminUsersTab({
     const submitEdit = async (e: React.FormEvent, u: AdminUser) => {
         e.preventDefault();
         const next = {
-            username: form.username.trim(),
+            username: isSelf(u) ? u.username : form.username.trim(),
             firstName: form.firstName.trim(),
             lastName: form.lastName.trim(),
             email: form.email.trim(),
@@ -419,9 +419,16 @@ export default function AdminUsersTab({
                         label={t('username')}
                         value={form.username}
                         onChange={setField('username')}
-                        // A system account keeps its name (the seed finds it by it): shown, not editable.
-                        readOnly={editing !== undefined && isSystem(editing)}
-                        help={editing ? (isSystem(editing) ? undefined : t('luUsernameRenameHelp')) : t('luUsernameHelp')}
+                        // A system account keeps its name (the seed finds it by it); a rename signs
+                        // the account out everywhere, so one's own name is left to another superadmin.
+                        readOnly={editing !== undefined && (isSystem(editing) || isSelf(editing))}
+                        help={
+                            editing
+                                ? isSystem(editing)
+                                    ? undefined
+                                    : t(isSelf(editing) ? 'luUsernameSelfHelp' : 'luUsernameRenameHelp')
+                                : t('luUsernameHelp')
+                        }
                         error={formError}
                         autoComplete="off"
                         autoCapitalize="none"

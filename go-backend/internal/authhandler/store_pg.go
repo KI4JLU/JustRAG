@@ -83,6 +83,18 @@ func (s *PGStore) GetUserByUsername(ctx context.Context, username string) (*user
 	return toUserRow(*row), nil
 }
 
+// GetUserByID returns the user with the given id, or nil if not found.
+func (s *PGStore) GetUserByID(ctx context.Context, id string) (*users.UserRow, error) {
+	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, userSelectSQL+` WHERE id = $1`, id)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, nil
+	}
+	return toUserRow(*row), nil
+}
+
 // CreateUser inserts a new user and returns the stored row.
 func (s *PGStore) CreateUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error) {
 	const sql = `

@@ -36,7 +36,17 @@ func auditTx(ctx context.Context, tx pgx.Tx, operatorID, action, targetID string
 // matches two rows case-insensitively); ErrUsernameReserved when KB
 // invitations wait for it — they are meant for that directory user's first
 // login, and a local account of the same name would claim them.
+//
+// The check is serialised per lower-cased name with a transaction advisory
+// lock: the unique constraint cannot catch "Bob" next to "bob", so two
+// concurrent creates or renames would otherwise both pass. The SELECT runs
+// as its own statement after the lock, so under READ COMMITTED it sees a
+// row the other transaction committed while this one waited.
 func checkUsernameTx(ctx context.Context, tx pgx.Tx, username, exceptID string) error {
+	if _, err := tx.Exec(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('justrag.username:' || LOWER($1), 0))`, username); err != nil {
+		return fmt.Errorf("lock username: %w", err)
+	}
 	var taken, invited bool
 	err := tx.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM users
