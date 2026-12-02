@@ -279,6 +279,7 @@ func TestHandlerRejectsBadInput(t *testing.T) {
 		{"read-all empty category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":""}`))), 400},
 		{"read-all two values", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":"shares"}{}`))), 400},
 		{"email confirm empty token", h.ConfirmEmailChange, withUser(httptest.NewRequest("POST", "/api/user/email/confirm", strings.NewReader(`{"token":""}`))), 400},
+		{"email delivery without mailer", h.PutPreferences, withUser(httptest.NewRequest("PUT", "/api/notifications/preferences", strings.NewReader(`{"preferences":[{"type":"kb_shared","delivery":"email"}]}`))), 400},
 		{"email change without mailer", h.RequestEmailChange, withUser(httptest.NewRequest("POST", "/api/user/email", strings.NewReader(`{"email":"a@example.org"}`))), 409},
 		{"read-all bad category", h.ReadAll, withUser(httptest.NewRequest("POST", "/api/notifications/read-all", strings.NewReader(`{"category":"x"}`))), 400},
 		{"history bad limit", h.ListAnnouncements, withUser(httptest.NewRequest("GET", "/api/admin/announcements?limit=x", nil)), 400},

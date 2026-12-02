@@ -240,14 +240,14 @@ func (h *Handler) ReadAll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	n, err := h.store.ReadAll(ctx, userID, category)
-	if err != nil {
+	if _, err := h.store.ReadAll(ctx, userID, category); err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	if n > 0 {
-		h.pub.Changed(ctx, userID)
-	}
+	// Published even when nothing changed, like every other action: the
+	// client waits for this echo, and a missing one would swallow the next
+	// real change from another tab or device.
+	h.pub.Changed(ctx, userID)
 	h.writeUnread(w, r, userID)
 }
 
@@ -330,6 +330,17 @@ func (h *Handler) PutPreferences(w http.ResponseWriter, r *http.Request) {
 	if err := validatePreferences(body.Preferences); err != nil {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, err.Error())
 		return
+	}
+	// Without e-mail on the server the UI offers no e-mail option; refuse it
+	// here too, so no client stores a setting the user can neither see nor
+	// undo.
+	if !h.email.available() {
+		for _, p := range body.Preferences {
+			if p.Delivery == DeliveryEmail {
+				httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "e-mail delivery is not available")
+				return
+			}
+		}
 	}
 	if err := h.store.SetPreferences(ctx, userID, body.Preferences); err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)

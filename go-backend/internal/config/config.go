@@ -92,6 +92,11 @@ type SMTPConfig struct {
 // Enabled reports whether notification e-mail is configured.
 func (s SMTPConfig) Enabled() bool { return s.Host != "" && s.From != "" }
 
+// MailReady reports whether notification mail can go out: SMTP is set up
+// and there is a public URL for the links in it. The notification handler
+// reports e-mail as available on the same condition.
+func (s SMTPConfig) MailReady() bool { return s.Enabled() && s.PublicURL != "" }
+
 type PprofConfig struct {
 	Enabled bool   // PPROF_ENABLED
 	Addr    string // PPROF_ADDR (default "127.0.0.1:6060")

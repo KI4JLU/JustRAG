@@ -308,7 +308,7 @@ func RunWorker(cfg *config.Config) error {
 	// for sync sources, and its subscribers. Outside MarkErrorOnExhaustion so
 	// the final error status is written before it is read.
 	notifyProducers := notifications.NewProducers(db.Main, notifications.NewService(
-		notifications.NewStore(db.Main), notifications.NewPublisher(rdb.Client), rssClient, cfg.SMTP.Enabled()))
+		notifications.NewStore(db.Main), notifications.NewPublisher(rdb.Client), rssClient, cfg.SMTP.MailReady()))
 	fileHandler = worker.NotifyOnFinish(fileHandler, notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeFileProcessing, worker.Instrument(func(ctx context.Context, task *asynq.Task) error {
 		err := fileHandler(ctx, task)
@@ -421,7 +421,9 @@ func RunWorker(cfg *config.Config) error {
 		// (P2-R6: a re-embed always ingests).
 		return reembedFileHandler(ctx, task)
 	})
-	mux.HandleFunc(jobs.TypeReEmbedding, worker.Instrument(worker.MarkErrorOnExhaustion(reembedHandler, filesStore)))
+	// The retry button enqueues this task too: a user's retry is told how
+	// it ended, a bulk re-embed is not (see NotifyOnUserRetry).
+	mux.HandleFunc(jobs.TypeReEmbedding, worker.Instrument(worker.NotifyOnUserRetry(worker.MarkErrorOnExhaustion(reembedHandler, filesStore), notifyProducers.FileFinished)))
 	mux.HandleFunc(jobs.TypeKBScreening, worker.Instrument(worker.NewKBScreeningHandler(worker.KBScreeningDeps{
 		Files:  filesStore,
 		Text:   chunkService.GetFileLeafTextAllDims,
@@ -628,6 +630,7 @@ func RunWorker(cfg *config.Config) error {
 			BM25StatsRefresher:    bm25Refresher,
 			RagasStore:            ragasStore,
 			NotificationPruner:    notifications.NewStore(db.Main),
+			FileFinished:          notifyProducers.FileFinished,
 			// Read per pass, not once here: retention is a knob an operator
 			// may want to lower after noticing the table's size, and a
 			// worker restart should not be the price of that.

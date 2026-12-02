@@ -69,3 +69,25 @@ func TestNotifyOnFinishIsolated(t *testing.T) {
 		t.Fatal("nil finished must return the handler unchanged")
 	}
 }
+
+// Oracle: the re-embedding task is enqueued by the user's retry (NotifyUser
+// set) and by bulk re-embeds (unset); only the retry reports its file.
+func TestNotifyOnUserRetry(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		notify bool
+	}{{"user retry", true}, {"bulk re-embed", false}} {
+		t.Run(c.name, func(t *testing.T) {
+			var got []string
+			h := NotifyOnUserRetry(func(context.Context, *asynq.Task) error { return nil },
+				func(_ context.Context, fileID string) { got = append(got, fileID) })
+			if err := h(context.Background(), asynq.NewTask(jobs.TypeReEmbedding,
+				mustMarshalFilePayload(t, jobs.FileProcessingPayload{FileID: "f1", NotifyUser: c.notify}))); err != nil {
+				t.Fatal(err)
+			}
+			if (len(got) == 1) != c.notify || len(got) > 1 {
+				t.Fatalf("reported %v, want reported=%v", got, c.notify)
+			}
+		})
+	}
+}

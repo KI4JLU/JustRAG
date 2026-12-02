@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/justrag/go-backend/internal/observability"
@@ -100,6 +101,9 @@ type MaintenanceConfig struct {
 	// (default 2 minutes); a test seam.
 	agentRunExpireDelay time.Duration
 
+	// FileFinished is told about every file the stuck-file sweep marks as
+	// error (nil: nobody is notified).
+	FileFinished FileFinishedFunc
 	// NotificationPruner deletes notifications past their retention
 	// (notifications.PGStore.Prune). Nil disables the loop.
 	NotificationPruner interface {
@@ -215,7 +219,7 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 	// Stuck file checker.
 	launch("stuck_files", func() {
 		// Run once at startup.
-		checkStuckFiles(ctx, cfg.MainDB, cfg.StuckFileTimeout)
+		checkStuckFiles(ctx, cfg.MainDB, cfg.StuckFileTimeout, cfg.FileFinished)
 
 		ticker := time.NewTicker(cfg.StuckCheckInterval)
 		defer ticker.Stop()
@@ -224,7 +228,7 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				checkStuckFiles(ctx, cfg.MainDB, cfg.StuckFileTimeout)
+				checkStuckFiles(ctx, cfg.MainDB, cfg.StuckFileTimeout, cfg.FileFinished)
 			}
 		}
 	})
@@ -479,24 +483,49 @@ const stuckFilesSQL = `
 	       error_stage   = COALESCE(error_stage, 'timeout'),
 	       error_message = COALESCE(error_message, 'Processing timed out')
 	WHERE status = 'processing'
-	  AND COALESCE(progress_updated_at, created_at) < NOW() - make_interval(secs => $1)`
+	  AND COALESCE(progress_updated_at, created_at) < NOW() - make_interval(secs => $1)
+	RETURNING id`
 
-// checkStuckFiles marks files stuck in "processing" status as "error".
-func checkStuckFiles(ctx context.Context, mainDB *pgxpool.Pool, timeout time.Duration) {
+// checkStuckFiles marks files stuck in "processing" status as "error" and
+// reports each one to finished (nil: nobody), so a file whose last attempt
+// never returned (worker killed, lease lost) still tells its uploader it
+// failed: NotifyOnFinish only fires when the handler returns.
+func checkStuckFiles(ctx context.Context, mainDB *pgxpool.Pool, timeout time.Duration, finished FileFinishedFunc) {
 	if mainDB == nil {
 		return
 	}
 
-	tag, err := mainDB.Exec(ctx, stuckFilesSQL, timeout.Seconds())
+	rows, err := mainDB.Query(ctx, stuckFilesSQL, timeout.Seconds())
 	if err != nil {
 		slog.Error("stuck file check failed", "error", err)
 		return
 	}
-	if tag.RowsAffected() > 0 {
-		slog.Warn("marked stuck files as error",
-			"count", tag.RowsAffected(),
-			"timeoutMinutes", int(timeout.Minutes()),
-		)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		slog.Error("stuck file check failed", "error", err)
+		return
+	}
+	if len(ids) == 0 {
+		return
+	}
+	slog.Warn("marked stuck files as error",
+		"count", len(ids),
+		"timeoutMinutes", int(timeout.Minutes()),
+	)
+	if finished == nil {
+		return
+	}
+	for _, id := range ids {
+		func() {
+			nctx, cancel := context.WithTimeout(ctx, notifyTimeout)
+			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("stuck file notification panicked", "fileId", id, "panic", r)
+				}
+			}()
+			finished(nctx, id)
+		}()
 	}
 }
 

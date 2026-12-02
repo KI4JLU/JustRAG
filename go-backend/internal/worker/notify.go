@@ -61,3 +61,20 @@ func NotifyOnFinish(h asynq.HandlerFunc, finished FileFinishedFunc) asynq.Handle
 		return err
 	}
 }
+
+// NotifyOnUserRetry is NotifyOnFinish for the re-embedding task, which both
+// the user's retry and bulk re-embeds enqueue: only a payload with
+// NotifyUser set (the retry) reports how it ended, so a re-embed of a whole
+// KB never floods the uploaders' feeds.
+func NotifyOnUserRetry(h asynq.HandlerFunc, finished FileFinishedFunc) asynq.HandlerFunc {
+	notifying := NotifyOnFinish(h, finished)
+	return func(ctx context.Context, task *asynq.Task) error {
+		var p struct {
+			NotifyUser bool `json:"notifyUser"`
+		}
+		if json.Unmarshal(task.Payload(), &p) == nil && p.NotifyUser {
+			return notifying(ctx, task)
+		}
+		return h(ctx, task)
+	}
+}
