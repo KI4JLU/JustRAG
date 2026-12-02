@@ -525,10 +525,11 @@ func registerAuthRoutes(ctx context.Context, rc *routeCtx, redisRL *middleware.R
 	// The profile route checks a current password on a self-change, so that
 	// change shares the login failure budget: wrong guesses count, and a
 	// caller over the budget is blocked as at login. Other edits are not
-	// credential checks and skip the limiters (users.PasswordChangeGate).
-	updateUser := http.HandlerFunc(usersHandler.UpdateUser)
-	rc.mux.Handle("PATCH /api/users/{id}", rc.authMw.Authenticate(users.PasswordChangeGate(
-		redisRL.CheckOnly(loginLimiter.CheckOnly(updateUser)), updateUser)))
+	// credential checks and skip the limiters.
+	usersHandler.SetSelfPasswordLimit(func(next http.Handler) http.Handler {
+		return redisRL.CheckOnly(loginLimiter.CheckOnly(next))
+	})
+	rc.mux.Handle("PATCH /api/users/{id}", rc.authMw.Authenticate(http.HandlerFunc(usersHandler.UpdateUser)))
 
 	// My Memory (GDPR: list / delete one / bulk clear / export). Available
 	// to every authenticated user regardless of chat_longmem_enabled.

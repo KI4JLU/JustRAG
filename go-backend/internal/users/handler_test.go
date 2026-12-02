@@ -682,3 +682,46 @@ func TestUpdateUser_EmptyPatchOfOther(t *testing.T) {
 		t.Fatalf("status %d: %s, want 200", rec.Code, rec.Body)
 	}
 }
+
+// TestUpdateUser_SelfPasswordLimit: a self password change passes the login
+// limiters' check, decided on the parsed body and the stored row — trailing
+// data after the JSON and an upper-case spelling of one's own id included.
+// A name edit, or an admin setting someone else's password, does not.
+func TestUpdateUser_SelfPasswordLimit(t *testing.T) {
+	const self = "ffffffff-1111-1111-1111-111111111111"
+	const other = "abababab-1111-1111-1111-111111111111"
+	for _, tc := range []struct {
+		name, path, body, role string
+		target                 string
+		want                   bool
+	}{
+		{"self password change", self, `{"password":"new-password","currentPassword":"guess"}`, "user", self, true},
+		{"trailing data after the body", self, `{"password":"new-password","currentPassword":"guess"} x`, "user", self, true},
+		{"own id in upper case", strings.ToUpper(self), `{"password":"new-password","currentPassword":"guess"}`, "admin", self, true},
+		{"self name edit", self, `{"firstName":"Ann"}`, "user", self, false},
+		{"admin sets another's password", other, `{"password":"new-password"}`, "admin", other, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := localTarget(tc.target)
+			h := users.NewHandler(&mockStore{byID: target, updated: target}, &fakeTokens{})
+			limited := false
+			h.SetSelfPasswordLimit(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					limited = true
+					w.WriteHeader(http.StatusTooManyRequests)
+				})
+			})
+			req := httptest.NewRequest(http.MethodPatch, "/api/users/"+tc.path, bytes.NewReader([]byte(tc.body)))
+			req.SetPathValue("id", tc.path)
+			req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: self, Role: tc.role}))
+			rec := httptest.NewRecorder()
+			h.UpdateUser(rec, req)
+			if limited != tc.want {
+				t.Fatalf("limiter consulted = %v, want %v (status %d)", limited, tc.want, rec.Code)
+			}
+			if tc.want && rec.Code != http.StatusTooManyRequests {
+				t.Errorf("status = %d, want 429 from the limiter", rec.Code)
+			}
+		})
+	}
+}

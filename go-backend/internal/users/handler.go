@@ -95,6 +95,16 @@ type Handler struct {
 	store    Store
 	tokens   TokenRevoker
 	failures []FailureRecorder
+	// selfPasswordLimit wraps a self password change in the login limiters'
+	// check; nil = no check.
+	selfPasswordLimit func(http.Handler) http.Handler
+}
+
+// SetSelfPasswordLimit puts a self password change behind mw (the login
+// limiters' CheckOnly): a caller over the login failure budget is refused.
+// Other profile edits are not credential checks and do not pass through it.
+func (h *Handler) SetSelfPasswordLimit(mw func(http.Handler) http.Handler) {
+	h.selfPasswordLimit = mw
 }
 
 // NewHandler creates a new Handler backed by store; tokens revokes a user's
@@ -281,6 +291,24 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 			"change your e-mail address through POST /api/user/email")
 		return
 	}
+	// A self password change checks the current password, so it shares the
+	// login failure budget: a caller over it is refused as at login. Decided
+	// here, on the parsed body and the stored row, so no other spelling of
+	// the body or the id slips past the limiters.
+	apply := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.applyUpdate(w, r, viewer, existing, body)
+	})
+	if body.Password != nil && viewer.ID == existing.ID && h.selfPasswordLimit != nil {
+		h.selfPasswordLimit(apply).ServeHTTP(w, r)
+		return
+	}
+	apply.ServeHTTP(w, r)
+}
+
+// applyUpdate checks and writes body to existing, the second half of
+// UpdateUser.
+func (h *Handler) applyUpdate(w http.ResponseWriter, r *http.Request, viewer *auth.Claims, existing *UserRow, body patchBody) {
+	ctx := r.Context()
 	if body.Password != nil {
 		if status, msg := checkPasswordChange(viewer, existing, *body.Password, body.CurrentPassword); status != 0 {
 			if status == http.StatusForbidden && viewer.ID == existing.ID {
@@ -319,7 +347,10 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		update.PasswordHash = &s
 	}
 
-	var updated *UserRow
+	var (
+		updated *UserRow
+		err     error
+	)
 	// Another account's profile is written only while it still has the role
 	// the permission check saw: a promotion in between must not let an admin
 	// edit a now-privileged account.
