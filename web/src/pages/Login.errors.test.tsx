@@ -66,6 +66,21 @@ describe('Login errors', () => {
     expect(screen.queryByText('invalidCredentials')).not.toBeInTheDocument();
   });
 
+  it('a disabled account says so instead of wrong credentials', async () => {
+    const err = refusal(403, 'account disabled');
+    (err.response!.data as { code?: string }).code = 'account_disabled';
+    vi.mocked(axios.post).mockRejectedValue(err);
+    await submit();
+    expect(await screen.findByText('errorAccountDisabled')).toBeInTheDocument();
+    expect(screen.queryByText('invalidCredentials')).not.toBeInTheDocument();
+  });
+
+  it('an OIDC login of a disabled account says so', async () => {
+    window.history.pushState({}, '', '/?oidc_error=account_disabled');
+    render(withRouter(<Login onLogin={vi.fn()} siteConfigs={{}} />));
+    expect(await screen.findByText('errorAccountDisabled')).toBeInTheDocument();
+  });
+
   it('an OIDC callback error shows its message without the code', async () => {
     window.history.pushState({}, '', '/?oidc_error=state_mismatch');
     render(withRouter(<Login onLogin={vi.fn()} siteConfigs={{}} />));

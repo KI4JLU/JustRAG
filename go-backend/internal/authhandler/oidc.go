@@ -446,6 +446,12 @@ func (h *Handler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		oidcErrRedirect(w, r, "user_resolution_failed")
 		return
 	}
+	if user.DisabledAt != nil {
+		logctx.From(ctx).Warn("auth.login_failed",
+			"username", user.Username, "method", "oidc", "reason", "account_disabled")
+		oidcErrRedirect(w, r, "account_disabled")
+		return
+	}
 
 	// Promote any bulk invites parked for this username into real shares.
 	// Best-effort: a failure here must not block login.
@@ -739,19 +745,12 @@ func oidcErrRedirect(w http.ResponseWriter, r *http.Request, code string) {
 // so the frontend can read them on mount. Fragments are not sent to servers,
 // so the token doesn't leak into access logs.
 func appendAuthFragment(target, token string, user *users.UserRow) string {
-	payload := struct {
-		Token string `json:"token"`
-		User  struct {
-			ID         string `json:"id"`
-			Username   string `json:"username"`
-			Role       string `json:"role"`
-			AuthMethod string `json:"authMethod"`
-		} `json:"user"`
-	}{Token: token}
-	payload.User.ID = user.ID
-	payload.User.Username = user.Username
-	payload.User.Role = user.Role
-	payload.User.AuthMethod = user.AuthMethod
+	// No names or e-mail: the URL (Location header, history) is no place for
+	// personal data. The app loads the profile through GET /api/users/{id}.
+	full := payloadOf(user)
+	payload := loginResponse{Token: token, User: userPayload{
+		ID: full.ID, Username: full.Username, Role: full.Role, AuthMethod: full.AuthMethod,
+	}}
 
 	raw, _ := json.Marshal(payload)
 	encoded := base64.RawURLEncoding.EncodeToString(raw)
@@ -791,6 +790,10 @@ func oidcLinkRefusal(u *users.UserRow) string {
 		return "already linked to another subject"
 	case u.Role != auth.RoleUser && u.Role != auth.RoleAPIUser:
 		return "role " + u.Role + " is not linkable"
+	case u.DisabledAt != nil:
+		// Linking would rewrite the account's login method although the
+		// login is refused anyway; after an enable its LDAP login would fail.
+		return "account is disabled"
 	}
 	return ""
 }
@@ -815,7 +818,7 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 	if existing, err := store.GetUserByExternalID(ctx, claims.Sub); err != nil {
 		return nil, fmt.Errorf("lookup by external_id: %w", err)
 	} else if existing != nil {
-		return existing, nil
+		return syncProfile(ctx, store, existing, claims.profile()), nil
 	}
 
 	email := strings.TrimSpace(claims.Email)
@@ -841,7 +844,7 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 			if linked == nil {
 				return nil, fmt.Errorf("%w: account changed before the link (user %s)", ErrOIDCLinkRefused, m.ID)
 			}
-			return linked, nil
+			return syncProfile(ctx, store, linked, claims.profile()), nil
 		}
 	}
 
@@ -853,15 +856,8 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 		username = "user-" + claims.Sub
 	}
 
-	first := claims.GivenName
-	last := claims.FamilyName
-	if first == "" && last == "" && claims.Name != "" {
-		if parts := strings.SplitN(claims.Name, " ", 2); len(parts) == 2 {
-			first, last = parts[0], parts[1]
-		} else {
-			first = claims.Name
-		}
-	}
+	prof := claims.profile()
+	first, last := prof.FirstName, prof.LastName
 
 	var fn, ln, em *string
 	if first != "" {
@@ -885,6 +881,20 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 		Role:         "user",
 		ExternalID:   &sub,
 	})
+}
+
+// profile is the person as the ID token describes them: given_name and
+// family_name, else "name" split at its first space.
+func (c oidcClaims) profile() ProviderProfile {
+	first, last := strings.TrimSpace(c.GivenName), strings.TrimSpace(c.FamilyName)
+	if name := strings.TrimSpace(c.Name); first == "" && last == "" && name != "" {
+		if parts := strings.SplitN(name, " ", 2); len(parts) == 2 {
+			first, last = parts[0], strings.TrimSpace(parts[1])
+		} else {
+			first = name
+		}
+	}
+	return ProviderProfile{FirstName: first, LastName: last, Email: strings.TrimSpace(c.Email)}
 }
 
 func emailLocalPart(email string) string {

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/hibiken/asynq"
-	"github.com/justrag/go-backend/internal/academic"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/adminagentmetrics"
 	"github.com/justrag/go-backend/internal/adminconfigs"
@@ -25,7 +24,6 @@ import (
 	"github.com/justrag/go-backend/internal/adminmcp"
 	"github.com/justrag/go-backend/internal/adminproviders"
 	"github.com/justrag/go-backend/internal/adminusers"
-	"github.com/justrag/go-backend/internal/agentteams"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/analytics"
 	"github.com/justrag/go-backend/internal/apidocs"
@@ -75,6 +73,7 @@ import (
 	memorypkg "github.com/justrag/go-backend/internal/memory"
 	"github.com/justrag/go-backend/internal/middleware"
 	"github.com/justrag/go-backend/internal/misc"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/openaicompat"
 	"github.com/justrag/go-backend/internal/owuicompat"
 	"github.com/justrag/go-backend/internal/parser"
@@ -104,6 +103,9 @@ import (
 
 // routeCtx holds shared dependencies used across route registration functions.
 type routeCtx struct {
+	// notify turns domain events (shares, the system notice) into
+	// notifications; set before the route groups register.
+	notify          *notifications.Producers
 	mux             *http.ServeMux
 	infra           *serverInfra
 	cfg             *config.Config
@@ -159,10 +161,8 @@ type routeCtx struct {
 	kbEditChain     func(http.HandlerFunc) http.Handler
 	kbAdminChain    func(http.HandlerFunc) http.Handler
 	kbAdvancedChain func(http.HandlerFunc) http.Handler
-	// kbAgentListChain: KB role view, or a system admin on any KB.
-	kbAgentListChain func(http.HandlerFunc) http.Handler
-	analyticsChain   func(http.HandlerFunc) http.Handler
-	apiKeyChain      func(http.HandlerFunc) http.Handler
+	analyticsChain  func(http.HandlerFunc) http.Handler
+	apiKeyChain     func(http.HandlerFunc) http.Handler
 
 	// The four source-permission chains (migration 0089): a KB role plus
 	// a kbaccess capability (for list/add/preview one the KB's flags may
@@ -177,17 +177,6 @@ type routeCtx struct {
 	kbConfigStore   *kbconfig.Store
 	kbConfigHandler *kbconfig.Handler
 	workflowHandler *pipeline.Handler
-
-	// Agent teams (user-defined agents + teams attachable to a KB). The
-	// store is also consumed directly by the chat handler wiring (routes
-	// for the answer-time orchestrator), so it lives on routeCtx even
-	// though registerAgentTeamRoutes is the only thing that needs the
-	// handler. The handler is constructed inside registerChatRoutes
-	// (after the *mcp.Registry exists, since AvailableTools closes over
-	// it) and stashed here so registerAgentTeamRoutes — called after
-	// registerChatRoutes returns — can pick it up.
-	agentTeamsStore   *agentteams.Store
-	agentTeamsHandler *agentteams.Handler
 
 	// The role templates („Vorlagen" › Rollen): the store the admin routes
 	// write through, which also keeps this process's catalog current.
@@ -210,14 +199,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	chatStore := chat.NewStore(infra.db.Main)
 	kbConfigStore := kbconfig.NewStore(infra.db.Main)
 	kbConfigHandler := kbconfig.NewHandler(kbConfigStore, chatStore)
-	agentTeamsStore := agentteams.NewStore(infra.db.Main)
-	// The workflow projection needs the KB's default agent/team binding, which
-	// lives in the agent/team link tables — hence the adapter (see
-	// workflow_bindings.go: internal/pipeline must stay free of the
-	// internal/agentteams import). Constructed after agentTeamsStore for that
-	// reason alone.
-	workflowHandler := pipeline.NewHandler(kbConfigStore, chatStore,
-		workflowBindings{store: agentTeamsStore})
+	workflowHandler := pipeline.NewHandler(kbConfigStore, chatStore)
 	queryCache := vector.NewQueryCache(infra.db.Vector)
 	queryCache.StartWriter(ctx)
 	// Track the sweeper goroutine so routeCleanup can drain it before the
@@ -252,18 +234,13 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	// and the KG file-eventer hook on filesHandler (wired below).
 	kgStore := kg.NewPgStore(infra.db.Main)
 
-	// Shared Fetcher used by crawler, websearch, and academic handlers.
-	// JustFindUserDataDir holds the persistent rod profile so the Anubis
-	// challenge cookie survives across restarts. Mounted from the
-	// rag-justfind-profile docker volume in production. Locally, ensure
-	// the directory exists or Tier 3 calls will fail.
+	// Shared Fetcher used by the crawler and web search.
 	//
 	// AllowNoSandbox is gated on FETCHER_ALLOW_NO_SANDBOX — only set to
 	// true inside the container image, where /app/server runs as root and
 	// Chromium refuses to start without --no-sandbox. Local `go run` and
 	// bare-metal deployments keep Chromium's OS sandbox enabled.
 	fetcherCfg := fetcher.DefaultConfig()
-	fetcherCfg.JustFindUserDataDir = cfg.JustFindUserDataDir
 	fetcherCfg.AllowNoSandbox = cfg.FetcherAllowNoSandbox
 	sharedFetcher := fetcher.New(ctx, fetcherCfg)
 
@@ -380,9 +357,6 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 		kbAdvancedChain: func(h http.HandlerFunc) http.Handler {
 			return authMiddleware.Authenticate(kbAdvancedInner(authMiddleware, kbMw)(h))
 		},
-		kbAgentListChain: func(h http.HandlerFunc) http.Handler {
-			return authMiddleware.Authenticate(kbAgentListInner(kbMw)(h))
-		},
 		kbSourceListChain: func(h http.HandlerFunc) http.Handler {
 			return authMiddleware.Authenticate(sourceListInner(kbMw)(h))
 		},
@@ -398,7 +372,6 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 		kbConfigStore:   kbConfigStore,
 		kbConfigHandler: kbConfigHandler,
 		workflowHandler: workflowHandler,
-		agentTeamsStore: agentTeamsStore,
 		roleTemplates:   roleTemplates,
 		analyticsChain: func(h http.HandlerFunc) http.Handler {
 			return authMiddleware.Authenticate(
@@ -446,13 +419,17 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	})
 	searchRL := newSearchRateLimiter(infra.rdb.Client)
 
+	// First: the other route groups report events through rc.notify.
+	notifySvc, stopNotifications := registerNotificationRoutes(ctx, rc)
+	rc.notify = notifications.NewProducers(infra.db.Main, notifySvc)
+	announceRelease(ctx, rc.notify, buildVersion)
+
 	registerHealthRoutes(rc, buildVersion)
 	loginLimiter := registerAuthRoutes(ctx, rc, loginRL)
 	registerAdminRoutes(rc)
 	registerKBRoutes(rc, inviteRL)
 	registerSearchRoutes(rc, searchRL, globalsearch.NewStore(infra.db.Main))
 	registerChatRoutes(ctx, rc, chatRL, starterRL, generateRL)
-	registerAgentTeamRoutes(rc)
 	registerFileRoutes(rc)
 	registerLibraryRoutes(rc)
 	registerContentGenRoutes(rc, generateRL)
@@ -475,6 +452,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 		sweeperCancel()
 		sweeperWg.Wait()
 		stopTemplateRefresher()
+		stopNotifications()
 		loginLimiter.Shutdown()
 	}
 
@@ -510,7 +488,12 @@ func registerAuthRoutes(ctx context.Context, rc *routeCtx, redisRL *middleware.R
 	// Wire up failure-only rate limiting: CheckOnly blocks already-exceeded IPs,
 	// RecordFailure is called by the handler only on failed login attempts.
 	authHandler.SetFailureRecorders(redisRL, loginLimiter)
+	authHandler.SetConfigReader(siteconfig.NewStore(rc.infra.db.Main))
 	rc.mux.Handle("POST /api/auth/login", redisRL.CheckOnly(loginLimiter.CheckOnly(http.HandlerFunc(authHandler.Login))))
+	// Setup and reset links (admin users panel). Public, behind the login
+	// limiters: an unknown link counts as a failed login.
+	rc.mux.Handle("POST /api/auth/password-setup/check", redisRL.CheckOnly(loginLimiter.CheckOnly(http.HandlerFunc(authHandler.CheckPasswordSetup))))
+	rc.mux.Handle("POST /api/auth/password-setup", redisRL.CheckOnly(loginLimiter.CheckOnly(http.HandlerFunc(authHandler.CompletePasswordSetup))))
 	rc.mux.Handle("POST /api/auth/logout", rc.authMw.Authenticate(http.HandlerFunc(authHandler.Logout)))
 	rc.mux.Handle("POST /api/auth/refresh", rc.authMw.Authenticate(http.HandlerFunc(authHandler.Refresh)))
 
@@ -525,7 +508,8 @@ func registerAuthRoutes(ctx context.Context, rc *routeCtx, redisRL *middleware.R
 
 	// Site config — optional auth (parses token if present so admin sees all keys)
 	siteConfigHandler := siteconfig.NewHandler(siteconfig.NewStore(rc.infra.db.Main),
-		siteconfig.WithAppName(rc.cfg.AppNamePrefix, rc.cfg.AppNameProduct))
+		siteconfig.WithAppName(rc.cfg.AppNamePrefix, rc.cfg.AppNameProduct),
+		siteconfig.WithNoticeSaved(rc.mirrorNotice))
 	rc.mux.Handle("GET /api/site-config", rc.authMw.OptionalAuth(http.HandlerFunc(siteConfigHandler.GetSiteConfig)))
 	rc.mux.Handle("POST /api/site-config", rc.superadminChain(siteConfigHandler.UpdateSiteConfig))
 	// The system notice (system_notice_* keys only) is editable by plain admins too.
@@ -536,8 +520,15 @@ func registerAuthRoutes(ctx context.Context, rc *routeCtx, redisRL *middleware.R
 	rc.mux.Handle("GET /api/public/configs", rc.authMw.Authenticate(http.HandlerFunc(publicConfigsHandler.GetConfigs)))
 
 	// Users — auth required
-	usersHandler := users.NewHandler(users.NewStore(rc.infra.db.Main))
+	usersHandler := users.NewHandler(users.NewStore(rc.infra.db.Main), rc.infra.blacklist, redisRL, loginLimiter)
 	rc.mux.Handle("GET /api/users/{id}", rc.authMw.Authenticate(http.HandlerFunc(usersHandler.GetUser)))
+	// The profile route checks a current password on a self-change, so that
+	// change shares the login failure budget: wrong guesses count, and a
+	// caller over the budget is blocked as at login. Other edits are not
+	// credential checks and skip the limiters.
+	usersHandler.SetSelfPasswordLimit(func(next http.Handler) http.Handler {
+		return redisRL.CheckOnly(loginLimiter.CheckOnly(next))
+	})
 	rc.mux.Handle("PATCH /api/users/{id}", rc.authMw.Authenticate(http.HandlerFunc(usersHandler.UpdateUser)))
 
 	// My Memory (GDPR: list / delete one / bulk clear / export). Available
@@ -604,7 +595,15 @@ func registerAdminRoutes(rc *routeCtx) {
 
 	// Admin Users
 	adminUsersHandler := adminusers.NewHandler(adminusers.NewStore(rc.infra.db.Main), rc.infra.blacklist, rc.cascadeDeleter)
+	adminUsersHandler.SetConfigReader(siteconfig.NewStore(rc.infra.db.Main))
 	rc.mux.Handle("GET /api/admin/users", rc.adminChain(adminUsersHandler.ListUsers))
+	// Local accounts: the handlers keep admin and superadmin targets (and
+	// creating an admin) to superadmins.
+	rc.mux.Handle("POST /api/admin/users", rc.adminChain(adminUsersHandler.CreateUser))
+	rc.mux.Handle("PATCH /api/admin/users/{id}", rc.adminChain(adminUsersHandler.UpdateUser))
+	rc.mux.Handle("POST /api/admin/users/{id}/password-link", rc.adminChain(adminUsersHandler.IssuePasswordLink))
+	rc.mux.Handle("POST /api/admin/users/{id}/disable", rc.adminChain(adminUsersHandler.DisableUser))
+	rc.mux.Handle("POST /api/admin/users/{id}/enable", rc.adminChain(adminUsersHandler.EnableUser))
 	rc.mux.Handle("PATCH /api/admin/users/{id}/role", rc.adminChain(adminUsersHandler.UpdateUserRole))
 	rc.mux.Handle("DELETE /api/admin/users/{id}", rc.superadminChain(adminUsersHandler.DeleteUser))
 
@@ -767,7 +766,6 @@ func registerAdminEvalRoutes(rc *routeCtx) {
 		rc.infra.asynqClient,
 		goldenSetStore,
 		genJobStore,
-		rc.agentTeamsStore,
 	).WithKBOverrides(rc.kbConfigStore)
 
 	rc.mux.Handle("POST /api/admin/eval/runs", rc.adminChain(h.CreateRun))
@@ -885,6 +883,7 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// grant path.
 	kbMembersStore := kbmembers.NewStore(rc.infra.db.Main)
 	kbMembersHandler := kbmembers.NewHandler(kbMembersStore, pendingInviteAdapter{rc.kbStore})
+	kbMembersHandler.SetNotifier(rc.notify)
 
 	// Invite links. The audit logger is adminkboverview's store, which is the
 	// same LogAuditAction implementation internal/kbvisibility uses.
@@ -1279,30 +1278,6 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	// caller attached".
 	mcpRegistry.RegisterBuiltin(builtin.NewMemoryWrite(sessionMemoryStore, nil))
 
-	// Agent teams: user-defined agents (name + system prompt + tool
-	// allowlist + model) attachable to a KB, and teams grouping several
-	// agents. The handler is built here (rather than in setupRoutes,
-	// alongside agentTeamsStore) because AvailableTools closes over
-	// mcpRegistry, which does not exist until this function runs.
-	// Privileged tools (sql_query, code_exec, ...) are excluded from the
-	// agent-creation tool picker unless chat_agents_allow_privileged_tools
-	// is on. Stashed on rc so registerAgentTeamRoutes (called after this
-	// function returns) can wire up the HTTP routes.
-	rc.agentTeamsHandler = agentteams.NewHandler(rc.agentTeamsStore, agentteams.HandlerDeps{
-		AvailableTools: func(ctx context.Context) (map[string]bool, error) {
-			allowPrivileged := chat.AgentsAllowPrivilegedTools(ctx, rc.chatStore)
-			out := map[string]bool{}
-			for _, t := range mcpRegistry.List("") {
-				if mcp.PrivilegedTools[t.Name] && !allowPrivileged {
-					continue
-				}
-				out[t.Name] = true
-			}
-			return out, nil
-		},
-		ModelExists: rc.agentTeamsStore.ModelExists,
-	})
-
 	// AP-A4: adapter that translates the kb.Store's ListKnowledgeBases
 	// result into the candidate shape the chat-side router expects.
 	// Lives here in routes (the wiring layer) instead of inside the
@@ -1394,7 +1369,6 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		// pass unconditionally (the router is nil-receiver safe and the
 		// chat paths skip a nil pointer outright).
 		chat.WithTabularRouter(tabularRouter),
-		chat.WithTeamLoader(rc.agentTeamsStore),
 		chat.WithUsageRecorder(usage.NewRecorder(rc.infra.db.Main)),
 		// Freshness dates on the answer's sources: one batched
 		// created_at/published_at lookup per turn, stamped onto the
@@ -1529,38 +1503,6 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("POST /api/kb/{id}/chats/{chatId}/messages/{messageId}/feedback", rc.kbUseChain(chatHandler.SubmitFeedback))
 }
 
-// registerAgentTeamRoutes wires the user-defined-agent and agent-team CRUD
-// endpoints plus the per-KB attach/detach surface. Must run after
-// registerChatRoutes has populated rc.agentTeamsHandler (AvailableTools
-// closes over the *mcp.Registry built there).
-func registerAgentTeamRoutes(rc *routeCtx) {
-	h := rc.agentTeamsHandler
-	// Owner-scoped CRUD: auth only; handlers scope by user_id.
-	rc.mux.Handle("GET /api/agents", rc.authMw.Authenticate(http.HandlerFunc(h.ListAgents)))
-	rc.mux.Handle("POST /api/agents", rc.authMw.Authenticate(http.HandlerFunc(h.CreateAgent)))
-	rc.mux.Handle("GET /api/agents/registry", rc.authMw.Authenticate(http.HandlerFunc(h.GetRegistry)))
-	rc.mux.Handle("GET /api/agents/{id}", rc.authMw.Authenticate(http.HandlerFunc(h.GetAgent)))
-	rc.mux.Handle("PUT /api/agents/{id}", rc.authMw.Authenticate(http.HandlerFunc(h.UpdateAgent)))
-	rc.mux.Handle("DELETE /api/agents/{id}", rc.authMw.Authenticate(http.HandlerFunc(h.DeleteAgent)))
-	rc.mux.Handle("GET /api/agent-teams", rc.authMw.Authenticate(http.HandlerFunc(h.ListTeams)))
-	rc.mux.Handle("POST /api/agent-teams", rc.authMw.Authenticate(http.HandlerFunc(h.CreateTeam)))
-	rc.mux.Handle("GET /api/agent-teams/{id}", rc.authMw.Authenticate(http.HandlerFunc(h.GetTeam)))
-	rc.mux.Handle("PUT /api/agent-teams/{id}", rc.authMw.Authenticate(http.HandlerFunc(h.UpdateTeam)))
-	rc.mux.Handle("DELETE /api/agent-teams/{id}", rc.authMw.Authenticate(http.HandlerFunc(h.DeleteTeam)))
-	// KB attachment. The LIST stays open to KB role view: the chat session's
-	// agent picker (useKbAgents) reads it for every ordinary user, and gating
-	// it would break agent selection in chat; kbAgentListChain adds the system
-	// admins, whose RAG-Settings page reads it on every KB. Attach/detach are
-	// the "Agenten & Teams" tab of the advanced settings panel — and the same
-	// two PUTs carry the workflow canvas's default-binding write — so they sit
-	// on kbAdvancedChain.
-	rc.mux.Handle("GET /api/kb/{id}/agents", rc.kbAgentListChain(h.ListKBAgents))
-	rc.mux.Handle("PUT /api/kb/{id}/agents/{agentId}", rc.kbAdvancedChain(h.AttachAgent))
-	rc.mux.Handle("DELETE /api/kb/{id}/agents/{agentId}", rc.kbAdvancedChain(h.DetachAgent))
-	rc.mux.Handle("PUT /api/kb/{id}/teams/{teamId}", rc.kbAdvancedChain(h.AttachTeam))
-	rc.mux.Handle("DELETE /api/kb/{id}/teams/{teamId}", rc.kbAdvancedChain(h.DetachTeam))
-}
-
 func registerFileRoutes(rc *routeCtx) {
 	rc.mux.Handle("GET /api/files/{id}/download", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Download)))
 	// The in-app preview's read of a source file: previewSources, which the
@@ -1610,25 +1552,12 @@ func registerContentGenRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimi
 	if rc.infra.sqlToolDB != nil {
 		contentGenHandler.SetChartDeps(tabular.NewCatalog(rc.infra.db.Main), rc.infra.sqlToolDB)
 	}
-	// Workspace prompt presets: global reader is the deployment-wide
-	// site_config store (rc.chatStore, *chat.PGStore); per-KB overrides come
-	// from rc.kbConfigStore (*kbconfig.Store). Both are always non-nil at
-	// startup, unlike the chart deps above.
-	contentGenHandler.SetPresetDeps(rc.chatStore, rc.kbConfigStore)
-	// Workspace "New analysis" over an agent/team pick: rc.agentTeamsStore
-	// (*agentteams.Store) loads and authorizes the dialog's selection;
-	// rc.searchService (*vector.SearchService) is the same production
-	// searcher the chat send path and eval hand to RunTeamChat.
-	contentGenHandler.SetAgentDeps(rc.agentTeamsStore, rc.searchService)
-	rc.mux.Handle("GET /api/kb/{id}/workspace/presets", rc.kbViewChain(contentGenHandler.GetWorkspacePresets))
-
 	rc.mux.Handle("POST /api/kb/{id}/generate/cards", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateCards)))
 	rc.mux.Handle("POST /api/kb/{id}/generate/quiz", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateQuiz)))
 	rc.mux.Handle("POST /api/kb/{id}/generate/presentation", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GeneratePresentation)))
 	rc.mux.Handle("POST /api/kb/{id}/generate/podcast", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GeneratePodcast)))
 	rc.mux.Handle("GET /api/kb/{id}/generate/podcast/status/{jobId}", rc.kbViewChain(contentGenHandler.GetPodcastStatus))
 	rc.mux.Handle("POST /api/kb/{id}/generate/chart", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateChart)))
-	rc.mux.Handle("POST /api/kb/{id}/generate/analysis", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateAnalysis)))
 	rc.mux.Handle("POST /api/kb/{id}/generate/abstract", generateRL.Middleware(rc.kbUseChain(contentGenHandler.GenerateAbstract)))
 
 	// Markdown-text study artifacts (briefing doc, FAQ, study guide, timeline)
@@ -1682,7 +1611,6 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 		rc.kgGraphHandler.SetRelay(relay)
 	}
 	researchHandler := research.NewHandler(rc.chatStore, relay, rc.aiResolver, rc.searchService, rc.infra.rdb.Client)
-	academicHandler := academic.NewHandler(&academicDeps{PGStore: rc.chatStore, filesStore: rc.filesStore}, relay, rc.infra.rdb.Client, rc.infra.stor, rc.infra.asynqClient, rc.sharedFetcher)
 
 	// Misc endpoints — enhance, export (auth required)
 	miscHandler := misc.NewHandler(rc.aiResolver)
@@ -1698,15 +1626,8 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	// Export endpoints matching the frontend contract (POST /api/kb/{id}/export/...).
 	rc.mux.Handle("POST /api/kb/{id}/export/docx", rc.kbUseChain(miscHandler.ExportDocx))
 	rc.mux.Handle("POST /api/kb/{id}/export/bibtex", rc.kbUseChain(miscHandler.ResearchBibtex))
-	rc.mux.Handle("POST /api/kb/{id}/export/academic-bibtex", rc.kbUseChain(miscHandler.AcademicBibtex))
 	// Legacy routes (kept for backwards compat with any direct API callers).
 	rc.mux.Handle("POST /api/research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.ResearchBibtex)))
-	rc.mux.Handle("POST /api/academic-research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.AcademicBibtex)))
-
-	// Academic research endpoints
-	rc.mux.Handle("POST /api/kb/{id}/academic-search", rc.kbUseChain(academicHandler.Search))
-	rc.mux.Handle("POST /api/kb/{id}/academic-research", rc.kbViewChain(academicHandler.StartResearch))
-	rc.mux.Handle("POST /api/academic-research/{researchId}/papers/add", rc.authMw.Authenticate(http.HandlerFunc(academicHandler.AddPapers)))
 
 	// Research endpoints sharing /api/research/{x}/{y}.
 	//
@@ -1768,7 +1689,8 @@ func registerPublicAPIRoutes(rc *routeCtx, apiRL *middleware.RedisRateLimiter) {
 	// The system notice banner, for automation (a monitoring job switching it
 	// on during an outage). The API key's owner must be an admin or a
 	// superadmin — the same people who edit it in the admin dialog.
-	noticeHandler := siteconfig.NewHandler(siteconfig.NewStore(rc.infra.db.Main))
+	noticeHandler := siteconfig.NewHandler(siteconfig.NewStore(rc.infra.db.Main),
+		siteconfig.WithNoticeSaved(rc.mirrorNotice))
 	adminKey := func(h http.HandlerFunc) http.Handler {
 		return apiRL.Middleware(apiKeyAuth.Authenticate(rc.authMw.RequireRole(auth.RoleAdmin)(h)))
 	}
@@ -1923,7 +1845,7 @@ type decisionRecorderAdapter struct {
 	store *adminagentmetrics.PgStore
 }
 
-func (a *decisionRecorderAdapter) Record(ctx context.Context, kbID, mode, outcome string, hops, rounds, latencyMs int, toolCalls []chat.ToolCallRecord, teamID, agentID *string, policyRule *int) {
+func (a *decisionRecorderAdapter) Record(ctx context.Context, kbID, mode, outcome string, hops, rounds, latencyMs int, toolCalls []chat.ToolCallRecord, policyRule *int) {
 	if a.store == nil {
 		return
 	}
@@ -1935,7 +1857,7 @@ func (a *decisionRecorderAdapter) Record(ctx context.Context, kbID, mode, outcom
 			Status:     c.Status,
 		}
 	}
-	a.store.Record(ctx, kbID, mode, outcome, hops, rounds, latencyMs, entries, teamID, agentID, policyRule)
+	a.store.Record(ctx, kbID, mode, outcome, hops, rounds, latencyMs, entries, policyRule)
 }
 
 // fileDatesAdapter implements chat.FileDateLookup over the main-DB files
@@ -2060,15 +1982,6 @@ func manageSourcesInner(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.H
 func kbAdvancedInner(authMw *auth.Middleware, kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.Handler {
 	return func(h http.HandlerFunc) http.Handler {
 		return authMw.RequireRole(auth.RoleAdmin)(kbMw.RequireOperableKB()(h))
-	}
-}
-
-// kbAgentListInner is kbAgentListChain without its Authenticate: KB role view,
-// or a system admin on a KB they operate (kbaccess.RequireKBRoleOrOperable) —
-// the RAG-Settings page's agent tab reads the list there (kbAdvancedInner).
-func kbAgentListInner(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.Handler {
-	return func(h http.HandlerFunc) http.Handler {
-		return kbMw.RequireKBRoleOrOperable(kbaccess.RoleView)(h)
 	}
 }
 

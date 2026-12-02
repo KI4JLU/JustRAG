@@ -75,6 +75,28 @@ type S3Config struct {
 	Region    string // S3_REGION
 }
 
+// SMTPConfig is the outgoing mail server for notification e-mails. No Host
+// = e-mail off (the "E-Mail" delivery option is hidden).
+type SMTPConfig struct {
+	Host     string // SMTP_HOST
+	Port     int    // SMTP_PORT (default 587)
+	Username string // SMTP_USERNAME (empty = no auth)
+	Password string // SMTP_PASSWORD
+	From     string // SMTP_FROM
+	TLS      string // SMTP_TLS: starttls (default) | tls | none
+	// PublicURL is the app's public base URL for links in e-mails
+	// (APP_PUBLIC_URL; falls back to the first ALLOWED_ORIGINS entry).
+	PublicURL string
+}
+
+// Enabled reports whether notification e-mail is configured.
+func (s SMTPConfig) Enabled() bool { return s.Host != "" && s.From != "" }
+
+// MailReady reports whether notification mail can go out: SMTP is set up
+// and there is a public URL for the links in it. The notification handler
+// reports e-mail as available on the same condition.
+func (s SMTPConfig) MailReady() bool { return s.Enabled() && s.PublicURL != "" }
+
 type PprofConfig struct {
 	Enabled bool   // PPROF_ENABLED
 	Addr    string // PPROF_ADDR (default "127.0.0.1:6060")
@@ -105,6 +127,7 @@ type Config struct {
 	VectorDB       DBConfig
 	Redis          RedisConfig
 	S3             S3Config
+	SMTP           SMTPConfig
 	Pprof          PprofConfig
 	JWTSecret      string
 	AllowedOrigins []string
@@ -143,12 +166,6 @@ type Config struct {
 	// 120s wall; hitting that wall mid-task would kill the job. Default 0
 	// (no limit). Set via WORKER_DB_STATEMENT_TIMEOUT_MS.
 	WorkerDBStatementTimeout time.Duration
-
-	// JustFindUserDataDir is the host path mounted into the worker for the
-	// Tier 3 persistent rod profile (Anubis cookie). Set via
-	// JUSTFIND_USER_DATA_DIR; defaults to /app/data/justfind-profile to
-	// match the K8s/Docker volume mount.
-	JustFindUserDataDir string
 
 	// FetcherAllowNoSandbox enables Chromium's --no-sandbox flag in the
 	// Tier 2/3 rod browser. Required when the server/worker binary runs
@@ -452,7 +469,6 @@ func Load() (*Config, error) {
 		errs = append(errs, fmt.Sprintf("WORKER_DB_STATEMENT_TIMEOUT_MS=%d must be non-negative", workerDBStatementTimeoutMs))
 	}
 	cfg.WorkerDBStatementTimeout = time.Duration(workerDBStatementTimeoutMs) * time.Millisecond
-	cfg.JustFindUserDataDir = envOr("JUSTFIND_USER_DATA_DIR", "/app/data/justfind-profile")
 	cfg.FetcherAllowNoSandbox = os.Getenv("FETCHER_ALLOW_NO_SANDBOX") == "true"
 
 	// S3 storage settings (optional — local filesystem used when S3_ENDPOINT is empty)
@@ -462,6 +478,25 @@ func Load() (*Config, error) {
 		SecretKey: os.Getenv("S3_SECRET_KEY"),
 		Bucket:    os.Getenv("S3_BUCKET"),
 		Region:    os.Getenv("S3_REGION"),
+	}
+
+	// Notification e-mail (optional — off while SMTP_HOST is empty).
+	cfg.SMTP = SMTPConfig{
+		Host:      strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		Port:      mustInt("SMTP_PORT", 587),
+		Username:  os.Getenv("SMTP_USERNAME"),
+		Password:  os.Getenv("SMTP_PASSWORD"),
+		From:      strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		TLS:       strings.ToLower(envOr("SMTP_TLS", "starttls")),
+		PublicURL: strings.TrimRight(strings.TrimSpace(os.Getenv("APP_PUBLIC_URL")), "/"),
+	}
+	switch cfg.SMTP.TLS {
+	case "starttls", "tls", "none":
+	default:
+		errs = append(errs, fmt.Sprintf("SMTP_TLS=%q must be starttls, tls or none", cfg.SMTP.TLS))
+	}
+	if cfg.SMTP.PublicURL == "" && len(cfg.AllowedOrigins) > 0 {
+		cfg.SMTP.PublicURL = strings.TrimRight(cfg.AllowedOrigins[0], "/")
 	}
 
 	// Pprof settings (optional — disabled by default). Profile-sampling

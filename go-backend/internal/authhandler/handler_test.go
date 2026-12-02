@@ -45,8 +45,26 @@ func (m *mockStore) ApplyPendingInvites(_ context.Context, userID, username stri
 	return m.applyInvitesErr
 }
 
+func (m *mockStore) SyncProfile(_ context.Context, _ string, _ authhandler.ProviderProfile) (*users.UserRow, error) {
+	return nil, nil
+}
+
+func (m *mockStore) GetUserByID(_ context.Context, id string) (*users.UserRow, error) {
+	if m.user != nil && m.user.ID == id {
+		return m.user, nil
+	}
+	return nil, nil
+}
+
 func (m *mockStore) GetUserByUsername(_ context.Context, _ string) (*users.UserRow, error) {
 	return m.user, nil
+}
+
+func (m *mockStore) GetUsersByUsername(_ context.Context, username string) ([]*users.UserRow, error) {
+	if m.user != nil && strings.EqualFold(m.user.Username, username) {
+		return []*users.UserRow{m.user}, nil
+	}
+	return nil, nil
 }
 
 func (m *mockStore) CreateUser(_ context.Context, data users.UserCreate) (*users.UserRow, error) {
@@ -171,6 +189,7 @@ func TestLogin_ValidCredentials(t *testing.T) {
 			ID:           "user-123",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 	}
@@ -240,6 +259,7 @@ func TestLogin_WrongPassword(t *testing.T) {
 			ID:           "user-123",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 		providers: []adminproviders.AuthProviderRow{}, // no LDAP providers
@@ -297,6 +317,7 @@ func TestLogin_LocalDisabled_SuperadminBreakglass(t *testing.T) {
 			ID:           "su-1",
 			Username:     "root",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "superadmin",
 		},
 		providers: []adminproviders.AuthProviderRow{},
@@ -332,6 +353,7 @@ func TestLogin_LocalDisabled_RegularUserRejected(t *testing.T) {
 			ID:           "u-1",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 		providers: []adminproviders.AuthProviderRow{},
@@ -350,7 +372,7 @@ func TestLogin_LocalDisabled_RegularUserRejected(t *testing.T) {
 
 // 7. Refresh → 200 + new token with different jti.
 func TestRefresh(t *testing.T) {
-	h := newHandler(&mockStore{})
+	h := newHandler(&mockStore{user: &users.UserRow{ID: "user-123", Username: "alice", Role: "user"}})
 
 	originalJTI := "original-jti"
 	tokenStr := signTestToken("user-123", "alice", "user", originalJTI)
@@ -395,9 +417,9 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
-// Login through the local-password path must promote any pending KB invites.
-// respondWithToken is shared with the LDAP success path, so this covers both.
-func TestLogin_AppliesPendingInvites(t *testing.T) {
+// Invitations parked for a username wait for that directory user (LDAP or
+// OIDC); a local login of the same name must not claim them.
+func TestLogin_LocalDoesNotApplyPendingInvites(t *testing.T) {
 	hash, _ := bcrypt.GenerateFromPassword([]byte("correct-password"), bcrypt.MinCost)
 
 	store := &mockStore{
@@ -405,6 +427,7 @@ func TestLogin_AppliesPendingInvites(t *testing.T) {
 			ID:           "user-123",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 	}
@@ -418,11 +441,8 @@ func TestLogin_AppliesPendingInvites(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	if store.appliedInviteUserID != "user-123" {
-		t.Errorf("expected ApplyPendingInvites user id user-123, got %q", store.appliedInviteUserID)
-	}
-	if store.appliedInviteUsername != "alice" {
-		t.Errorf("expected ApplyPendingInvites username alice, got %q", store.appliedInviteUsername)
+	if store.appliedInviteUserID != "" {
+		t.Errorf("local login applied pending invites for %q", store.appliedInviteUserID)
 	}
 }
 
@@ -437,6 +457,7 @@ func TestLogin_WrongPassword_DoesNotApplyPendingInvites(t *testing.T) {
 			ID:           "user-123",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 		providers: []adminproviders.AuthProviderRow{}, // no LDAP providers
@@ -468,6 +489,7 @@ func TestLogin_PendingInviteFailureDoesNotBlockLogin(t *testing.T) {
 			ID:           "user-123",
 			Username:     "alice",
 			PasswordHash: string(hash),
+			AuthMethod:   users.AuthMethodLocal,
 			Role:         "user",
 		},
 		applyInvitesErr: fmt.Errorf("database unavailable"),
@@ -490,5 +512,51 @@ func TestLogin_PendingInviteFailureDoesNotBlockLogin(t *testing.T) {
 	}
 	if resp.Token == "" {
 		t.Fatal("expected a token despite invite failure")
+	}
+}
+
+// TestLogin_ExternalAccountWithHash_Refused: an LDAP or OIDC account that
+// carries a valid bcrypt hash (the profile route once let admins set one)
+// does not log in with it locally. Oracle: only auth_method local takes the
+// local password path.
+func TestLogin_ExternalAccountWithHash_Refused(t *testing.T) {
+	hash, _ := bcrypt.GenerateFromPassword([]byte("planted-password"), bcrypt.MinCost)
+	for _, method := range []string{"ldap", "oidc"} {
+		t.Run(method, func(t *testing.T) {
+			store := &mockStore{user: &users.UserRow{
+				ID: "user-ext", Username: "alice", PasswordHash: string(hash),
+				AuthMethod: method, Role: "user",
+			}}
+			h := newHandler(store)
+			req := makeRequest(http.MethodPost, "/api/auth/login", `{"username":"alice","password":"planted-password"}`, "")
+			rr := httptest.NewRecorder()
+			h.Login(rr, req)
+			if rr.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401, got %d: %s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
+// Refresh refuses a disabled or deleted account even when its token is still
+// valid: the Redis invalidation marker may be gone, the row is the authority.
+func TestRefresh_RefusesDisabledOrMissingUser(t *testing.T) {
+	disabledAt := time.Now()
+	cases := map[string]*mockStore{
+		"disabled": {user: &users.UserRow{ID: "user-123", Username: "alice", Role: "user", DisabledAt: &disabledAt}},
+		"deleted":  {},
+	}
+	for name, store := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHandler(store)
+			tokenStr := signTestToken("user-123", "alice", "user", "jti-1")
+			req := makeRequest(http.MethodPost, "/api/auth/refresh", "", tokenStr)
+			req = withUserContext(req, &auth.Claims{ID: "user-123", Username: "alice", Role: "user", JTI: "jti-1"})
+			rr := httptest.NewRecorder()
+			h.Refresh(rr, req)
+			if rr.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401, got %d: %s", rr.Code, rr.Body.String())
+			}
+		})
 	}
 }

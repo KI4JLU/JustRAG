@@ -48,7 +48,7 @@ Where a table has an **Access** column, its values mean:
 - **public** — no authentication.
 - **authenticated** — any signed-in user; ownership, if any, is checked in the handler.
 - **KB view / edit / admin / owner** — the caller's effective KB role on `{id}` (`view < edit < admin < owner`, see "KB members and ownership").
-- **KB advanced** — system role `admin` or `superadmin`, on a public KB, a shared one (a member besides the owner) or their own, whatever their KB role (none needed); somebody else's private KB nobody shares is 403 for everyone, a missing one 404. No KB role opens it, an `api-user`'s included (the KB settings panel's RAG settings, agents and teams, evals and workflow — „RAG-Settings" in the admin console's KB-Übersicht, whose rows carry `shared`).
+- **KB advanced** — system role `admin` or `superadmin`, on a public KB, a shared one (a member besides the owner) or their own, whatever their KB role (none needed); somebody else's private KB nobody shares is 403 for everyone, a missing one 404. No KB role opens it, an `api-user`'s included (the KB settings panel's RAG settings, evals and workflow — „RAG-Settings" in the admin console's KB-Übersicht, whose rows carry `shared`).
 - **system admin** / **superadmin** — the user's system role (`admin` or `superadmin` / `superadmin` only).
 
 `docs/api-contracts/` holds the full request/response contracts for the larger features (agent chat, user file library, early-open SSE, Open WebUI).
@@ -74,6 +74,13 @@ SSE `{"error"}` frame) also carries a stable `code`. Clients map the code, never
 | `empty_file` | `400` | The uploaded file has zero bytes |
 | `file_name_too_long` | `400` | The file name exceeds 255 bytes |
 | `invalid_upload` | `400` | The request is not a well-formed file upload |
+| `account_disabled` | `403`, `409` | Login with the right password to a disabled account; a link for a disabled account |
+| `local_auth_disabled` | `409` | Local login is switched off (`local_auth_enabled`), so a local account or link would be no use |
+| `setup_link_invalid` | `404` | The setup/reset link is unknown, or its account is disabled or no longer local |
+| `setup_link_used` / `setup_link_expired` | `410` | The link was used already / is older than 72 hours |
+| `password_invalid` | `400` | The new password breaks the rule (8 characters to 72 bytes) |
+| `username_invalid` / `username_taken` / `username_reserved` | `400` / `409` / `409` | A new local username breaks the rule / exists already in any letter case / is a seed account's (`admin`, `ilias-lfassistant`) or has pending KB invitations |
+| `not_local_account` | `409` | The admin route only changes local accounts (password link, username, names) |
 
 The upload routes (`POST /kb/{id}/files`, `/library/files`, `/kb/{id}/chat/attachments`,
 `/kb/{id}/chat/attachment`), the attachment checks of `POST /kb/{id}/chat` and library chat carry
@@ -88,12 +95,16 @@ rate limits, server errors); map it by status.
 | POST | `/auth/logout` |
 | POST | `/auth/refresh` |
 | GET | `/auth/providers` |
+| POST | `/auth/password-setup/check` |
+| POST | `/auth/password-setup` |
 | GET | `/auth/oidc/login` |
 | GET | `/auth/oidc/callback` |
 | GET | `/auth/oidc/logout` |
 | POST | `/auth/oidc/logout` |
 
-- `GET /auth/providers` is public and lists the enabled login providers for the login page, without their secrets.
+- `GET /auth/providers` is public and lists the enabled login providers for the login page, without their secrets. `localAuthEnabled` says whether the username/password form is on (the global-only setting `local_auth_enabled`, default on; the deprecated env var `DISABLE_LOCAL_AUTH=true` overrides it, then `localAuthEnvOverride` is `true`). With it off only superadmins log in locally.
+- `POST /auth/login` answers `403` with `code: "account_disabled"` when the password is right but an admin disabled the account; LDAP and OIDC logins of a disabled account are refused the same way (OIDC redirects with `oidc_error=account_disabled`).
+- `POST /auth/password-setup/check` and `POST /auth/password-setup` serve the public page `/setup-password#token=…` that a setup or reset link from the admin users panel opens. The token sits in the URL fragment, which the browser never sends (so no access log holds it); the page reads it, clears it from the address bar and sends `{"token"}` in the body. `check` answers `{username, firstName?, lastName?, email?, purpose: "setup"|"reset", expiresAt}` (the names and e-mail left out when the account has none); `password-setup` also takes `password`, sets it, spends the link (and every other open link of the account), logs the account out everywhere and answers `204` — the user then logs in. Refusals: `404 setup_link_invalid`, `410 setup_link_used` / `setup_link_expired`, `409 local_auth_disabled` (a superadmin's link still works), `400 password_invalid`, `503` when the sessions could not be ended (nothing changed). Both sit behind the login rate limit; an unknown link counts as a failed login.
 - `GET /auth/oidc/login` → IdP → `GET /auth/oidc/callback` is the browser redirect flow for OIDC login.
 - `GET /auth/oidc/logout` is the browser's RP-initiated logout: it revokes the JWT if one is sent and redirects to the IdP's end-session endpoint. The callback leaves the ID token in an HttpOnly, `SameSite=Strict` cookie scoped to this path, and the logout sends it as `id_token_hint` in the redirect URL, so the IdP ends the session without a confirmation page. The hint goes only to a logout the app started (`Sec-Fetch-Site: same-origin`, or a `Referer` on the origin of the provider's post-logout or success redirect). Otherwise the logout runs without it and the IdP may ask: a link on another page, a typed URL, a login from before this cookie existed, or an ID token over 3800 bytes. It ends the single sign-on session — call it for a logout the user asked for, not for an expired token.
 - `POST /auth/oidc/logout` is the IdP's back-channel logout (called server-to-server with a `logout_token`, never by the frontend).
@@ -103,7 +114,7 @@ rate limits, server errors); map it by status.
 | Method | Path |
 |---|---|
 | GET | `/users/{id}` |
-| PATCH | `/users/{id}` |
+| PATCH | `/users/{id}` | own profile or admin; a non-admin changing their own `email` gets `403 email_change_needs_confirmation` (use `POST /user/email`) |
 | GET | `/public/configs` |
 | GET | `/site-config` |
 | POST | `/site-config` |
@@ -113,6 +124,8 @@ rate limits, server errors); map it by status.
 | POST | `/api-keys` |
 | GET | `/api-keys` |
 | DELETE | `/api-keys/{id}` |
+
+- `PATCH /users/{id}` updates a profile: the user themselves or an admin; another admin's or a superadmin's profile only a superadmin (`403`). A `password` can only be set on a local account (not LDAP or OIDC; their accounts never log in with a local password). Users changing their own also send `currentPassword`; an admin sets a user's or api-user's without it, and only a superadmin sets an admin's or superadmin's. A new password revokes all of that account's sessions, the caller's own included; the revocation runs before the password is committed, so there is no new password with old sessions still valid: `503` when the sessions can't be revoked (password unchanged), `409` when the account was deleted or its password, role or login method changed after it was read. A wrong `currentPassword` counts toward the login failure limit, and a caller over that limit is refused here as at login. Passwords are 8 characters to 72 bytes.
 
 `GET /site-config` answers every caller, logged in or not, with the public keys (admins get every key, secrets masked). It always carries `app_name_prefix` and `app_name_product`, the env app name `APP_NAME_PREFIX` / `APP_NAME_PRODUCT` (default `JLU` / `RAG`): the defaults of the admin settings `institution_name` / `system_name`, which the web app renders as its logo and window title; `POST /site-config` ignores both env keys. `POST /site-config` is superadmin-only. `PUT /admin/system-notice` (admin and superadmin) takes `{"configs": {…}}` with only the `system_notice_*` keys (the eight notice keys plus `system_notice_templates`) (string, boolean or `null` to clear); any other key is a 400, and the values pass the same save-time validation as on `POST /site-config`. Returns the saved keys. `GET`/`PUT /v1/system-notice` are the same notice for automation, authenticated with an API key whose owner is an admin or superadmin: typed fields `{enabled, title, text, tone, placement, dismissible, linkUrl, linkLabel}` (`placement` is `banner`, `inline`, `toast` or `""` = by tone, read back as stored), `PUT` is a partial update (unknown fields refused, enabling needs a text) and answers with the stored notice. Documented in the OpenAPI spec (`/api/v1/docs`).
 
@@ -135,6 +148,25 @@ The caller's acceptance of the usage policy (AI-use notice, terms, privacy). The
 |---|---|---|
 | GET | `/user/policy-acceptance` | authenticated — `{version, required, acceptedAt?}`; `version` is `""` and `required` false while the notice is off |
 | POST | `/user/policy-acceptance` | authenticated — body `{version}`; stores the acceptance (a repeat keeps the first time) and answers like GET; `409 policy_version_changed` when `version` is not the current one or the notice is off, `400` without a version |
+
+### Notifications
+
+The caller's own notification feed (bell, popover, `/notifications` page) and per-type delivery preferences. Every route reads or writes only the caller's rows; another user's id is a `404` like an unknown one. Entries older than 90 days are deleted by the worker. Full contract: `docs/api-contracts/notifications.md`.
+
+| Method | Path | Access |
+|---|---|---|
+| GET | `/notifications` | authenticated — `?filter=all\|unread&category=topics\|shares\|processing\|announcements&limit=&before=`; `{items, nextCursor?, counts}`, newest first |
+| GET | `/notifications/unread-count` | authenticated — `{count, announcements}`; `count` excludes announcements (the badge), `announcements` drives the dot |
+| GET | `/notifications/stream` | authenticated — Server-Sent Events: `unread` on open and after every change, `notification` per new or coalesced entry; ends after 30 minutes |
+| POST | `/notifications/read-all` | authenticated — optional body `{category}`; answers `{count, announcements}` |
+| POST | `/notifications/{id}/read` | authenticated — answers `{count, announcements}` |
+| POST | `/notifications/{id}/unread` | authenticated — answers `{count, announcements}`; `409 notification_superseded` when a newer unread entry for the same topic exists |
+| DELETE | `/notifications/{id}` | authenticated — `204` |
+| GET | `/notifications/preferences` | authenticated — `{emailAvailable, email?, preferences: [{type, delivery}]}`, every type, default `in_app`; `email` is the account's address, where mail goes |
+| PUT | `/notifications/preferences` | authenticated — body `{preferences: [{type, delivery}]}` (any subset; `in_app`\|`email`\|`off`); answers like GET; `400` on an unknown type or delivery |
+| GET | `/user/email` | authenticated — `{userId, available, email, pending?, changeable}`: the account's address, an unconfirmed change, whether it is a local account (LDAP and SSO addresses come from the login provider) |
+| POST | `/user/email` | authenticated — body `{email}`; mails a confirmation link (`/notifications?settings=profile#verifyEmail=<token>`, valid 24 h) to the new address; `204`; `400 email_invalid` / `email_unchanged`, `403 email_not_changeable`, `409 email_unavailable` without SMTP, `429 verification_too_soon` within a minute, `502 email_send_failed` |
+| POST | `/user/email/confirm` | authenticated — body `{token}`; the address the link went to becomes the account's; answers like GET; `400 verification_invalid` |
 
 ### Knowledge bases
 
@@ -201,7 +233,7 @@ The nine fields:
 | Fields | Defaults (viewer / editor) | Off means (for that role) |
 |---|---|---|
 | `viewerSeeSources`, `editorSeeSources` | `false` / `true` | 403 on the source lists: `GET /kb/{id}/files`, `GET /kb/{id}/rss`, `GET /kb/{id}/confluence-sources`, `GET /kb/{id}/git-repos`, `GET /kb/{id}/crawl/status/{jobId}`; no file hits from that KB in the header search (`GET /search`). By the pyramid also no `previewSources`, `downloadSources`, `addSources` or `manageSources`, whatever their flags say. |
-| `editorAddSources` (editors only) | `true` | 403 on every route that creates a source: `POST /kb/{id}/files`, `/files/from-library`, `/text`, `/add-sources` (also where the web search's "add to KB" lands), `/fetch-url`, `/crawl`, `/rss`, `/confluence-sources`, `/git-repos`, and `POST /academic-research/{researchId}/papers/add`; the agent chat (`POST /kb/{id}/agui/chat`) does not offer or execute its KB-writing dead-end actions (`library`, `upload`, `confluence`). Refused before anything is fetched, stored or written. A viewer gets the same 403 whatever the flags say. |
+| `editorAddSources` (editors only) | `true` | 403 on every route that creates a source: `POST /kb/{id}/files`, `/files/from-library`, `/text`, `/add-sources` (also where the web search's "add to KB" lands), `/fetch-url`, `/crawl`, `/rss`, `/confluence-sources` and `/git-repos`; the agent chat (`POST /kb/{id}/agui/chat`) does not offer or execute its KB-writing dead-end actions (`library`, `upload`, `confluence`). Refused before anything is fetched, stored or written. A viewer gets the same 403 whatever the flags say. |
 | `viewerPreviewSources`, `editorPreviewSources` | `false` / `true` | with the download flag off too: 403 on the in-app preview — `GET /files/{id}/preview`, `GET /files/{id}/text` and the spreadsheet source preview, `GET /kb/{id}/files/{fileId}/tabular` and `GET /kb/{id}/files/{fileId}/tabular/rows`. **Not a protection:** the preview hands the file to the browser, where developer tools can save it; it only keeps the download out of the UI. |
 | `viewerDownloadSources`, `editorDownloadSources` | `false` / `true` | 403 on `GET /files/{id}/download`. On, it also grants the preview, whatever the preview flag says. |
 | `viewerSeeCitations`, `editorSeeCitations` | `false` / `true` | answers carry no source attribution on any chat surface — see [Citations](#citations) below; nothing is refused |
@@ -277,8 +309,8 @@ never grants more than the caller has.
 - A preview only reads. A `POST` / `PUT` / `PATCH` / `DELETE` is
   `403 {"error": "Not available in a preview"}`, except on the routes that
   use a KB without changing it: `POST /kb/{id}/chat`, `/chat/attachment(s)`,
-  message feedback, `generate/*`, `export/*`, `websearch`, `research`,
-  `web-research` and `academic-search`.
+  message feedback, `generate/*`, `export/*`, `websearch`, `research` and
+  `web-research`.
 - A chat sent in a preview is a real chat of the caller, stored with
   `previewRole` (§ Chat). `POST /kb/{id}/agui/chat` refuses a preview with
   `409 {"error": "not_available_in_preview"}`.
@@ -559,32 +591,6 @@ The settings dialog's „Startseite" and „Verhalten" in one save, with a versi
   version, `409 {code: "settings_conflict"}` for a stale `baseVersion`, `409 {code:
   "version_not_restorable"}` when the version uses a role or rule the catalog no longer has.
 
-### Agents and teams
-
-User-created agents (persona prompt, model override, tool allowlist, retrieval overrides) and teams (router → specialists → synthesis), attached to KBs and picked per chat.
-
-| Method | Path | Access |
-|---|---|---|
-| GET | `/agents` | authenticated |
-| POST | `/agents` | authenticated |
-| GET | `/agents/registry` | authenticated |
-| GET | `/agents/{id}` | authenticated (owner) |
-| PUT | `/agents/{id}` | authenticated (owner) |
-| DELETE | `/agents/{id}` | authenticated (owner) |
-| GET | `/agent-teams` | authenticated |
-| POST | `/agent-teams` | authenticated |
-| GET | `/agent-teams/{id}` | authenticated (owner) |
-| PUT | `/agent-teams/{id}` | authenticated (owner) |
-| DELETE | `/agent-teams/{id}` | authenticated (owner) |
-| GET | `/kb/{id}/agents` | KB view |
-| PUT | `/kb/{id}/agents/{agentId}` | KB advanced |
-| DELETE | `/kb/{id}/agents/{agentId}` | KB advanced |
-| PUT | `/kb/{id}/teams/{teamId}` | KB advanced |
-| DELETE | `/kb/{id}/teams/{teamId}` | KB advanced |
-
-- `GET /agents/registry` returns the tools and override keys the agent form may offer (the same list the save validates against).
-- `GET /kb/{id}/agents` is the chat picker's payload: the agents and teams attached to the KB.
-
 ### Per-user topic filters
 
 The shell's chip row: a favorite (star) on any KB the caller can see, and the
@@ -786,7 +792,8 @@ the app, and search is no exception.
   `fuzzy` (see above). Message hits carry no `match`: they are always
   full-text hits.
 - `chats[].type` and `messages[].chatType` are `chats.type` as stored:
-  `chat`, `research` or `academic-research` (hyphen). `messages[].role` is
+  `chat`, `research` or `academic-research` (hyphen; only on chats from
+  before the academic import was removed). `messages[].role` is
   `messages.role` as stored: `user` or `ai` (not `assistant`).
 - `messages[].snippet` is **plain text**, never HTML: one fragment of about
   8–20 words around the best match, whitespace-collapsed. Each matched word is
@@ -944,7 +951,7 @@ Every user's personal file library; a KB's indexed copy references a library fil
 - `PUT /chats/{id}/pin` (authenticated, owner) keeps a chat at hand in the caller's history: in the built-in "Angepinnt", or with the optional body `{"sectionId"}` in one of the caller's own sections (`/chat-sections`); a chat kept already moves there. `DELETE /chats/{id}/pin` lets it go back to the plain history. Both answer `204` and are idempotent, and neither changes `updatedAt`. Keeping a kept chat leaves its first `pinnedAt`; it keeps its place in the order below only while it stays in the same section. The chat lists (`GET /chats`, `GET /kb/{id}/chats`) carry `pinnedAt` on a kept chat, and `sectionId` when it is in a section; both are omitted otherwise. `400` for a malformed `sectionId`; `404` when the chat or the section is not the caller's, does not exist, or the chat id is malformed.
 - `PUT /chats/pin-order` (authenticated) with `{"chatIds": [...], "sectionId"}` saves the caller's own order of the chats of one section, front to back (the web UI sends it after a drag); without `sectionId` it is the order of "Angepinnt". The body is that section's whole order: a chat of it that is left out loses its place, and ids that are not the caller's chats in that section are ignored. The chat lists then carry `pinPosition` (1 = first) on those chats. A kept chat without `pinPosition` — added since the last save — sorts before the ordered ones, newest first. `204`; `400` for more than 500 ids or a malformed id.
 - `GET /chat-sections` (authenticated) lists the caller's own sections of the chat history in their order: `id`, `name`, `createdAt`. `POST /chat-sections` with `{"name"}` creates one (`201` with the section; `409` at 50 sections), `PATCH /chat-sections/{id}` with `{"name"}` renames it and `DELETE /chat-sections/{id}` removes it (`204` each); the chats of a deleted section go back to the plain history. `PUT /chat-sections/order` with `{"sectionIds": [...]}` saves the caller's own order of their sections, front to back (`204`; `400` for more than 50 ids or a malformed one): a section left out loses its place, ids that are not the caller's sections are ignored, and a section without a place — added since the last save — is listed after the ordered ones, oldest first. A name is one line of 1 to 60 characters (`400` otherwise). `404` when the section is not the caller's, does not exist, or the id is malformed.
-- `GET /chats/{id}` (authenticated, owner) returns one of the caller's chats as a row of the chat list, without `hasBranches`: `id`, `kbId` (`""` for a library chat), `title`, `type`, `teamId`, `agentId`, timestamps, `branchedFromChatId` when set. It lets a link name a chat by its id alone (the web UI's `/c/<chat>` URLs). `404` when the chat is not the caller's, does not exist, or the id is malformed.
+- `GET /chats/{id}` (authenticated, owner) returns one of the caller's chats as a row of the chat list, without `hasBranches`: `id`, `kbId` (`""` for a library chat), `title`, `type`, timestamps, `branchedFromChatId` when set. It lets a link name a chat by its id alone (the web UI's `/c/<chat>` URLs). `404` when the chat is not the caller's, does not exist, or the id is malformed.
 - `POST /chats/{id}/branch` (authenticated, owner) with `{"messageId"}` copies the conversation from its first message down to that message — the path only, not sibling versions — into a new chat of the caller in the same KB, and answers `201` with the new chat (`branchedFromChatId` = `{id}`) plus `copiedMessageId`, the copy of `messageId`. Without `messageId` the branch is empty (no `copiedMessageId`). The web UI branches for every way of taking a conversation elsewhere: "Verzweigen" at an answer; "Antwort neu generieren" at its question, then answers the copied question with `regenerateOfMessageId`; editing a question at the turn before it (empty for the first question), then sends the edit under `copiedMessageId`. Feedback is not copied; chat attachments are re-linked. `400` for a malformed `messageId`, `404` when the chat is not the caller's, is not an ordinary KB chat (library chats, research sessions and agent chats cannot be branched: their state is more than the message chain), or the message is not in it.
 - `POST /kb/{id}/agui/chat` (KB view, `chat` rate limit) is the agent chat (AG-UI in, SSE out); `404` unless `chat_agent_chat_enabled` is on for the KB. Contract: [`docs/api-contracts/agent-chat.md`](docs/api-contracts/agent-chat.md).
 - `POST /kb/{id}/chat/attachment` (KB view, `chat` rate limit) uploads a document for in-chat comparison against the KB (parsed in memory, held 24 h, never ingested); `503` unless `chat_compare_enabled`. Refusals carry a `code`: `413 file_too_large` (`limitBytes` = `chat_compare_max_file_bytes`), `415 unsupported_file_type`, `422 file_unreadable` (the parser failed) or `no_text`, `400 invalid_upload`.
@@ -1029,9 +1036,8 @@ and a tool call's `query` are removed for a reader without `seeCitations`, like 
 
 A request with `webSearch: true` is refused with **422 Unprocessable Entity** — before a chat is created
 or usage is recorded — when web search is not available on the server (admin gate
-`chat_web_search_enabled`, `web_search_enabled` or the Google credentials), when the request is not
-streaming, or when it also selects an agent or team (`teamId`/`agentId`). The error message is generic;
-the reason is in the server log. When the admin's per-route tool allowlist removes `web_search` for the
+`chat_web_search_enabled`, `web_search_enabled` or the Google credentials), or when the request is not
+streaming. The error message is generic; the reason is in the server log. When the admin's per-route tool allowlist removes `web_search` for the
 turn's route, the turn is answered without it and the stream carries the trajectory event
 `{"agentTrajectory":{"stage":"web_search","decision":"skipped","reason":"web search is not available for this turn"}}`;
 the specific cause is only in the server log.
@@ -1059,7 +1065,7 @@ as for `POST /kb/{id}/chat`. It is not the complete prompt of a turn: per turn
 the default path adds the current-date line, low-confidence/abstain notices,
 enumeration/recency/conflict addenda and the retrieved context; memory blocks
 and tabular guidance are added to the KB prompt when those features are on;
-and the corpus-table path and the document-comparison summary without a team
+and the corpus-table path and the document-comparison summary
 use their own instructions instead. Answers `200`, or `401` when not
 authenticated.
 
@@ -1112,21 +1118,19 @@ routes.
 | POST | `/kb/{id}/generate/podcast` | available |
 | GET | `/kb/{id}/generate/podcast/status/{jobId}` | available |
 | POST | `/kb/{id}/generate/chart` | available |
-| POST | `/kb/{id}/generate/analysis` | available |
 | POST | `/kb/{id}/generate/abstract` | available |
 | POST | `/kb/{id}/generate/quiz` | available |
 | POST | `/kb/{id}/generate/briefing_doc` | available |
 | POST | `/kb/{id}/generate/faq` | available |
 | POST | `/kb/{id}/generate/study_guide` | available |
 | POST | `/kb/{id}/generate/timeline` | available |
-| GET | `/kb/{id}/workspace/presets` | available |
 | PATCH | `/generated-content/{id}` | available |
 | DELETE | `/generated-content/{id}` | available |
 | GET | `/generated-content/{id}/download` | available |
 | GET | `/generated-content/{id}/stream` | available |
 | POST | `/describe-image` | `503` unless `describe_image_enabled` and `describe_image_model` are set |
 
-All `generate/*` routes need KB view and use the `generate` rate limit. `briefing_doc`, `faq`, `study_guide` and `timeline` are the Markdown study artifacts (one generic handler, `contentgen.TextArtifacts`). `GET /kb/{id}/workspace/presets` returns the workspace tiles available for the KB (generator presets, plus whether document comparison is enabled).
+All `generate/*` routes need KB view and use the `generate` rate limit. `briefing_doc`, `faq`, `study_guide` and `timeline` are the Markdown study artifacts (one generic handler, `contentgen.TextArtifacts`).
 
 ### Research and export
 
@@ -1142,18 +1146,6 @@ All `generate/*` routes need KB view and use the `generate` rate limit. `briefin
 | POST | `/kb/{id}/export/docx` |
 | POST | `/kb/{id}/export/bibtex` |
 | POST | `/research/{sessionId}/bibtex` |
-
-### Academic research
-
-| Method | Path |
-|---|---|
-| POST | `/kb/{id}/academic-search` |
-| POST | `/kb/{id}/academic-research` |
-| POST | `/academic-research/{researchId}/papers/add` |
-| POST | `/kb/{id}/export/academic-bibtex` |
-| POST | `/academic-research/{sessionId}/bibtex` |
-
-`POST /academic-research/{researchId}/papers/add` names its target KB in the body (`kbId`) and needs `addSources` on it (see Source permissions), checked in the handler before any PDF is fetched; `403` otherwise.
 
 ### RSS
 
@@ -1252,6 +1244,16 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 | PATCH | `/admin/auth-providers/{id}` |
 | DELETE | `/admin/auth-providers/{id}` |
 | GET | `/admin/users` |
+| POST | `/admin/users` |
+| PATCH | `/admin/users/{id}` |
+| POST | `/admin/users/{id}/password-link` |
+| POST | `/admin/users/{id}/disable` |
+| POST | `/admin/users/{id}/enable` |
+| GET | `/admin/announcements` | admin — past announcements (mirrored system notices) and release entries, newest first: `{items: [{id, type, createdAt, data, recipients, read, current}], nextCursor?}`; `?limit=` (default 20, clamped to 1–100), `?before=<cursor>`; `recipients` null for broadcasts from before mig 0110; `read` counts only entries younger than the 90-day retention, `current` = some still exist, `withdrawn` = out of the feeds |
+| PATCH | `/admin/announcements/{id}` | admin — body `{title?, text, tone, linkUrl?, linkLabel?}` (the system notice's rules); corrects the announcement in every feed entry in place (no new notification, read state kept); `204`; `400 announcement_invalid`, `409 announcement_not_editable` (a release entry), `404` |
+| POST | `/admin/announcements/{id}/withdraw` | admin — takes its entries out of every feed (kept for publishing again); `204`, `404` |
+| POST | `/admin/announcements/{id}/publish` | admin — puts a withdrawn one's entries back, unchanged (same ids, read state); `204`, `404` |
+| DELETE | `/admin/announcements/{id}` | admin — removes its entries everywhere and hides it from the history; the record stays so the key is not broadcast again; `204`, `404` |
 | PATCH | `/admin/users/{id}/role` |
 | DELETE | `/admin/users/{id}` |
 | GET | `/admin/global-kbs` |
@@ -1287,6 +1289,7 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 
 All admin routes need a system role of `admin` or `superadmin`; these are **superadmin only**: `/admin/reembed-all`, `/admin/reembed-user-memory`, `/admin/agent/template`, `DELETE /admin/kbs/{id}` and `PATCH /admin/kbs/{id}/owner`.
 
+- **Users.** `GET /admin/users` lists every account as `{id, username, firstName, lastName, email, role, authMethod, createdAt, disabledAt, hasPassword, passwordLink}`; `hasPassword` is `false` for a local account still waiting for its setup link, and `passwordLink` (`{purpose, expiresAt}` or `null`) is its open link, never the token. Admins manage users and api-users; an admin or superadmin account — and creating an admin — is a superadmin's (`403` otherwise). `POST /admin/users` creates a local account `{username, firstName?, lastName?, email?, role}` without a password and answers `201 {user, passwordLink: {token, purpose: "setup", expiresAt}}`; the web app builds the link `/setup-password#token=…` from the token, which is shown only this once (the server keeps its SHA-256). Usernames are 3–50 of `A–Z a–z 0–9 . _ @ -`, starting with a letter or digit, unique in any letter case; the seed accounts' names and names with pending KB invitations (those wait for that directory user) are refused (`username_reserved`). `403` for a role the caller may not assign, `400` for an unknown one. `POST /admin/users/{id}/password-link` makes a new link for a local account (`setup` while it has no password, else `reset`) and spends the open ones; the password changes only when the link is used. Links last 72 hours. Nobody issues a link for their own account (`403`; change your own password through `PATCH /users/{id}` with `currentPassword`). A role change, a password set through `PATCH /users/{id}`, disabling the account and using a link each spend every open link of the account. `PATCH /admin/users/{id}/role` runs on the locked account row and ends its sessions before the commit (`503`, nothing changed, when they can't be ended). `PATCH /admin/users/{id}` changes `username`, `firstName`, `lastName`, `email` of a local account (`""` clears a name or the email); a new username logs the account out; the seed accounts keep their username (`username_reserved`). `POST /admin/users/{id}/disable` blocks every login (local, LDAP, OIDC) and the account's API keys at once and ends its sessions; nothing it owns is removed, and its open link is spent; `enable` lifts it. Nobody disables their own account. With local login switched off, creating an account and issuing links answer `409 local_auth_disabled` (links for a superadmin still work). Creating, changing, issuing a link, disabling and enabling each write an audit log entry (`user.create`, `user.update`, `user.password_link`, `user.disable`, `user.enable`; using a link writes `user.password_set`).
 - `GET /admin/configs/{id}/model-info` lists the provider's models (`GET /models`) as `{"models": [{"id", "contextWindow"}]}`, with the context window where the server reports one (vLLM: `max_model_len`); `502` when the provider cannot be reached. The admin saves a window per chat model as `contextWindow` in the `chat_models` entries of `POST`/`PATCH /admin/configs` (0 or absent = unknown, at most 10 000 000).
 - **Default model per kind.** Every model entry in the `chat_models`, `reasoning_models`, `embedding_models`, `rerank_models`, `tts_models` and `stt_models` lists of `GET /admin/configs` carries `isDefault`: the provider's default of that kind, the model a KB without its own model setting uses. Each non-empty kind has exactly one (chat and reasoning models are one kind, so the flag shows on the same model in both lists). `POST`/`PATCH /admin/configs` take `isDefault: true` on one entry of a list to make it the default; if several entries are flagged, the first wins. A list sent without a flag keeps the current default when that model is still in the list, otherwise the first model in the list becomes the default — so an admin UI that does not know the flag yet changes nothing by saving. Changing the default embedding model affects every KB without its own embedding model and needs a re-embed (`POST /admin/reembed-all`).
 - `GET /admin/global-kbs` lists the public KBs, each with `fileCount` and `lastIngestedAt` (omitted before the first successful ingest) — the two „Entdecken" card fields the admin list checks for completeness.
@@ -1316,6 +1319,8 @@ These routes drive the in-app evaluation runner. They are admin-only and are ski
 | GET | `/admin/eval/golden-sets/jobs` |
 
 `POST /admin/eval/golden-sets/generate` starts an asynchronous draft golden set generated from a KB's corpus; `GET /admin/eval/golden-sets/jobs` reports the jobs.
+
+A run request (`POST /admin/eval/runs`, `POST /kb/{id}/eval/runs`) that carries a non-null `team_id` is refused with `400` (team eval runs were removed); `"team_id": null` counts as omitted. The run lists still carry `team_id` and `team_name` on runs made through a team before then.
 
 ### Per-KB evaluation
 
@@ -1484,7 +1489,7 @@ The Go server applies per-category Redis-backed rate limits:
 
 | Category | Limit | Endpoints |
 |---|---|---|
-| login | 5 / 15 min | `POST /api/auth/login` |
+| login | 5 / 15 min, failures only | `POST /api/auth/login`, `PATCH /api/users/{id}` (wrong `currentPassword`), `POST /api/auth/password-setup*` (unknown link) |
 | chat | 20 / min | `POST /api/kb/{id}/chat` |
 | research | 5 / min | `POST /api/kb/{id}/research`, `POST /api/kb/{id}/web-research` |
 | generate | 10 / min | `POST /api/kb/{id}/generate/*`, `POST /api/kb/{id}/behavior/role-writer/*`, `POST /api/kb/{id}/description/generate` |

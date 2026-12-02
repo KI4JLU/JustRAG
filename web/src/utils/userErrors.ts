@@ -40,6 +40,28 @@ const CODE_KEYS: Record<string, string> = {
   translator_disabled: 'errorTranslatorDisabled',
   glossary_too_many_entries: 'errorGlossaryTooManyEntries',
   glossary_term_invalid: 'errorGlossaryTermInvalid',
+  account_disabled: 'errorAccountDisabled',
+  local_auth_disabled: 'errorLocalAuthDisabled',
+  setup_link_invalid: 'errorSetupLinkInvalid',
+  setup_link_used: 'errorSetupLinkUsed',
+  setup_link_expired: 'errorSetupLinkExpired',
+  password_invalid: 'errorPasswordInvalid',
+  username_invalid: 'errorUsernameInvalid',
+  username_taken: 'errorUsernameTaken',
+  username_reserved: 'errorUsernameReserved',
+  not_local_account: 'errorNotLocalAccount',
+  // Notifications (docs/api-contracts/notifications.md)
+  notification_superseded: 'notifSupersededHint',
+  email_unavailable: 'notifEmailUnavailableError',
+  email_invalid: 'notifEmailInvalid',
+  verification_too_soon: 'notifVerificationTooSoon',
+  email_send_failed: 'notifEmailSendFailed',
+  verification_invalid: 'notifVerificationInvalid',
+  email_unchanged: 'accountEmailUnchanged',
+  email_not_changeable: 'accountEmailNotChangeable',
+  email_change_needs_confirmation: 'accountEmailNeedsConfirmation',
+  announcement_invalid: 'announcementInvalid',
+  announcement_not_editable: 'announcementNotEditable',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */
