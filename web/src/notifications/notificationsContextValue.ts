@@ -24,6 +24,17 @@ export interface NotificationsContextValue {
 
 export const NotificationsContext = createContext<NotificationsContextValue | null>(null);
 
+/** The provider's actions alone: stable for the session, so list rows that only act don't re-render with the unread state. */
+export type NotificationActions = Pick<NotificationsContextValue, 'subscribe' | 'markRead' | 'markUnread' | 'markAllRead' | 'remove'>;
+
+export const NotificationActionsContext = createContext<NotificationActions | null>(null);
+
+export function useNotificationActions(): NotificationActions {
+  const ctx = useContext(NotificationActionsContext);
+  if (!ctx) throw new Error('useNotificationActions must be used within NotificationsProvider');
+  return ctx;
+}
+
 export function useNotifications(): NotificationsContextValue {
   const ctx = useContext(NotificationsContext);
   if (!ctx) throw new Error('useNotifications must be used within NotificationsProvider');

@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   ActionMenu, Button, CountBadge, IconTile, Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle,
 } from '@ki4jlu/design-system';
@@ -5,7 +6,7 @@ import { ArrowRight, Check, CircleDot, Trash2 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { useNotifications } from '../../notifications/notificationsContextValue';
+import { useNotificationActions } from '../../notifications/notificationsContextValue';
 import type { AppNotification } from '../../notifications/api';
 import { notificationCopy, pageTime, popoverTime } from '../../notifications/notificationCopy';
 import { appNameFrom } from '../../utils/appName';
@@ -20,11 +21,11 @@ import { notificationFailure } from './notificationFailure';
  * whole icon tile is the read toggle; an unread entry wears a dot on its
  * corner, in the bell badge's colour.
  */
-export function NotificationPageRow({ notification: n }: { notification: AppNotification }) {
+export const NotificationPageRow = memo(function NotificationPageRow({ notification: n }: { notification: AppNotification }) {
   const { t, language } = useTheme();
   const { siteConfigs } = useAuth();
   const toast = useToast();
-  const { markRead, markUnread, remove } = useNotifications();
+  const { markRead, markUnread, remove } = useNotificationActions();
   const { run } = useNotificationAction();
   const copy = notificationCopy(n, t, appNameFrom(siteConfigs).product);
   const visual = notificationVisual(n.type);
@@ -87,7 +88,7 @@ export function NotificationPageRow({ notification: n }: { notification: AppNoti
       </ItemActions>
     </Item>
   );
-}
+});
 
 /**
  * One row of the bell's popover: a single button (icon tile,

@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import { useAppNav } from '../../contexts/AppNavContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useTheme } from '../../contexts/ThemeContext';
-import { useNotifications } from '../../notifications/notificationsContextValue';
+import { useNotificationActions } from '../../notifications/notificationsContextValue';
 import type { AppNotification } from '../../notifications/api';
 import type { NotificationAction } from '../../notifications/notificationCopy';
 import { openExternal } from '../../utils/openExternal';
@@ -16,7 +16,7 @@ import { notificationFailure } from './notificationFailure';
  */
 export function useNotificationAction() {
   const { onOpenTopic, onOpenChatById } = useAppNav();
-  const { markRead } = useNotifications();
+  const { markRead } = useNotificationActions();
   const toast = useToast();
   const { t } = useTheme();
 

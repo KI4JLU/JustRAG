@@ -6,7 +6,9 @@ import {
   deleteNotification, fetchUnreadCount, markAllNotificationsRead, markNotificationRead, markNotificationUnread,
   type NotificationCategory, type UnreadState,
 } from './api';
-import { NotificationsContext, type NotificationEvent, type NotificationsContextValue } from './notificationsContextValue';
+import {
+  NotificationActionsContext, NotificationsContext, type NotificationActions, type NotificationEvent, type NotificationsContextValue,
+} from './notificationsContextValue';
 import { runSharedNotificationStream, streamKey } from './sharedStream';
 import { applyOutsideBadges } from './appBadge';
 import { fill, notificationCopy } from './notificationCopy';
@@ -172,11 +174,13 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     return () => { listeners.current.delete(listener); };
   }, []);
 
-  const value = useMemo<NotificationsContextValue>(() => ({
-    unread, syncKey, subscribe, markRead, markUnread, markAllRead, remove,
-  }), [unread, syncKey, subscribe, markRead, markUnread, markAllRead, remove]);
+  const actions = useMemo<NotificationActions>(() => ({
+    subscribe, markRead, markUnread, markAllRead, remove,
+  }), [subscribe, markRead, markUnread, markAllRead, remove]);
+  const value = useMemo<NotificationsContextValue>(() => ({ unread, syncKey, ...actions }), [unread, syncKey, actions]);
 
   return (
+    <NotificationActionsContext.Provider value={actions}>
     <NotificationsContext.Provider value={value}>
       {children}
       {/* New entries, announced politely; the region exists before its first message. */}
@@ -184,5 +188,6 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
         <span key={announcement.n}>{announcement.text}</span>
       </div>
     </NotificationsContext.Provider>
+    </NotificationActionsContext.Provider>
   );
 }

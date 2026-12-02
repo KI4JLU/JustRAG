@@ -62,6 +62,13 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('../../notifications/api', async (orig) => ({ ...(await orig<object>()), ...api }));
 
+/* Counts page-row renders: each NotificationPageRow render formats its time once. */
+const rowRenders = vi.hoisted(() => ({ n: 0 }));
+vi.mock('../../notifications/notificationCopy', async (orig) => {
+  const mod = await orig<typeof import('../../notifications/notificationCopy')>();
+  return { ...mod, pageTime: (...a: Parameters<typeof mod.pageTime>) => { rowRenders.n += 1; return mod.pageTime(...a); } };
+});
+
 const nav = {
   onOpenTopic: vi.fn(), onOpenSource: vi.fn(), onOpenChatById: vi.fn(), onViewNotifications: vi.fn(),
 } as unknown as AppNavContextValue;
@@ -251,6 +258,27 @@ describe('NotificationsView', () => {
     await user.click(screen.getByRole('button', { name: `${DE.notifMore}: „Thema b" wurde aktualisiert` }));
     await user.click(await screen.findByRole('menuitem', { name: DE.notifRemove }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(DE.notifActionFailed));
+  });
+
+  // ORACLE: CLAUDE.md § Frontend — one edit re-renders one row, also in a long list.
+  it('re-renders only the row that changed in a list of 300', async () => {
+    const many = Array.from({ length: 300 }, (_, i) => item(`r${i}`, { createdAt: new Date(Date.now() - i * 60_000).toISOString() }));
+    api.fetchNotifications.mockResolvedValue(page(many));
+    api.markNotificationRead.mockResolvedValue({ count: 299, announcements: 0 });
+    setup({ count: 300, announcements: 0 }, <NotificationsView />);
+    const markButtons = await screen.findAllByRole('button', { name: new RegExp(`^${DE.notifMarkRead}: `) });
+    expect(markButtons).toHaveLength(300);
+
+    rowRenders.n = 0;
+    fireEvent.click(markButtons[7]);
+    await screen.findByRole('button', { name: new RegExp(`^${DE.notifMarkUnread}: `) });
+    await act(async () => {});
+    expect(rowRenders.n).toBeLessThanOrEqual(2);
+
+    // A new unread state from the stream touches no row.
+    rowRenders.n = 0;
+    act(() => { stream.handlers!.onUnread({ count: 298, announcements: 0 }); });
+    expect(rowRenders.n).toBe(0);
   });
 
   it('removes a row: it goes, its neighbour stays', async () => {
