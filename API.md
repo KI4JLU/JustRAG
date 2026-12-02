@@ -114,7 +114,7 @@ rate limits, server errors); map it by status.
 | Method | Path |
 |---|---|
 | GET | `/users/{id}` |
-| PATCH | `/users/{id}` |
+| PATCH | `/users/{id}` | own profile or admin; a non-admin changing their own `email` gets `403 email_change_needs_confirmation` (use `POST /user/email`) |
 | GET | `/public/configs` |
 | GET | `/site-config` |
 | POST | `/site-config` |
@@ -148,6 +148,25 @@ The caller's acceptance of the usage policy (AI-use notice, terms, privacy). The
 |---|---|---|
 | GET | `/user/policy-acceptance` | authenticated — `{version, required, acceptedAt?}`; `version` is `""` and `required` false while the notice is off |
 | POST | `/user/policy-acceptance` | authenticated — body `{version}`; stores the acceptance (a repeat keeps the first time) and answers like GET; `409 policy_version_changed` when `version` is not the current one or the notice is off, `400` without a version |
+
+### Notifications
+
+The caller's own notification feed (bell, popover, `/notifications` page) and per-type delivery preferences. Every route reads or writes only the caller's rows; another user's id is a `404` like an unknown one. Entries older than 90 days are deleted by the worker. Full contract: `docs/api-contracts/notifications.md`.
+
+| Method | Path | Access |
+|---|---|---|
+| GET | `/notifications` | authenticated — `?filter=all\|unread&category=topics\|shares\|processing\|announcements&limit=&before=`; `{items, nextCursor?, counts}`, newest first |
+| GET | `/notifications/unread-count` | authenticated — `{count, announcements}`; `count` excludes announcements (the badge), `announcements` drives the dot |
+| GET | `/notifications/stream` | authenticated — Server-Sent Events: `unread` on open and after every change, `notification` per new or coalesced entry; ends after 30 minutes |
+| POST | `/notifications/read-all` | authenticated — optional body `{category}`; answers `{count, announcements}` |
+| POST | `/notifications/{id}/read` | authenticated — answers `{count, announcements}` |
+| POST | `/notifications/{id}/unread` | authenticated — answers `{count, announcements}`; `409 notification_superseded` when a newer unread entry for the same topic exists |
+| DELETE | `/notifications/{id}` | authenticated — `204` |
+| GET | `/notifications/preferences` | authenticated — `{emailAvailable, email?, preferences: [{type, delivery}]}`, every type, default `in_app`; `email` is the account's address, where mail goes |
+| PUT | `/notifications/preferences` | authenticated — body `{preferences: [{type, delivery}]}` (any subset; `in_app`\|`email`\|`off`); answers like GET; `400` on an unknown type or delivery |
+| GET | `/user/email` | authenticated — `{userId, available, email, pending?, changeable}`: the account's address, an unconfirmed change, whether it is a local account (LDAP and SSO addresses come from the login provider) |
+| POST | `/user/email` | authenticated — body `{email}`; mails a confirmation link (`/notifications?settings=profile#verifyEmail=<token>`, valid 24 h) to the new address; `204`; `400 email_invalid` / `email_unchanged`, `403 email_not_changeable`, `409 email_unavailable` without SMTP, `429 verification_too_soon` within a minute, `502 email_send_failed` |
+| POST | `/user/email/confirm` | authenticated — body `{token}`; the address the link went to becomes the account's; answers like GET; `400 verification_invalid` |
 
 ### Knowledge bases
 
@@ -1230,6 +1249,11 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 | POST | `/admin/users/{id}/password-link` |
 | POST | `/admin/users/{id}/disable` |
 | POST | `/admin/users/{id}/enable` |
+| GET | `/admin/announcements` | admin — past announcements (mirrored system notices) and release entries, newest first: `{items: [{id, type, createdAt, data, recipients, read, current}], nextCursor?}`; `?limit=` (default 20, clamped to 1–100), `?before=<cursor>`; `recipients` null for broadcasts from before mig 0110; `read` counts only entries younger than the 90-day retention, `current` = some still exist, `withdrawn` = out of the feeds |
+| PATCH | `/admin/announcements/{id}` | admin — body `{title?, text, tone, linkUrl?, linkLabel?}` (the system notice's rules); corrects the announcement in every feed entry in place (no new notification, read state kept); `204`; `400 announcement_invalid`, `409 announcement_not_editable` (a release entry), `404` |
+| POST | `/admin/announcements/{id}/withdraw` | admin — takes its entries out of every feed (kept for publishing again); `204`, `404` |
+| POST | `/admin/announcements/{id}/publish` | admin — puts a withdrawn one's entries back, unchanged (same ids, read state); `204`, `404` |
+| DELETE | `/admin/announcements/{id}` | admin — removes its entries everywhere and hides it from the history; the record stays so the key is not broadcast again; `204`, `404` |
 | PATCH | `/admin/users/{id}/role` |
 | DELETE | `/admin/users/{id}` |
 | GET | `/admin/global-kbs` |

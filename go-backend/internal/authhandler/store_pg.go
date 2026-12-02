@@ -102,6 +102,32 @@ func (s *PGStore) CreateUser(ctx context.Context, data users.UserCreate) (*users
 	return toUserRow(*row), nil
 }
 
+// SyncProfile copies the name and e-mail the login provider sent into the
+// user row. Only non-empty values overwrite (a provider that leaves a claim
+// out never clears a field); nothing is written when nothing changed. It
+// returns the row as stored afterwards.
+func (s *PGStore) SyncProfile(ctx context.Context, userID string, p ProviderProfile) (*users.UserRow, error) {
+	const sql = `
+		UPDATE users SET
+			first_name = COALESCE(NULLIF($2, ''), first_name),
+			last_name  = COALESCE(NULLIF($3, ''), last_name),
+			email      = COALESCE(NULLIF($4, ''), email)
+		WHERE id = $1::uuid
+		  AND (first_name IS DISTINCT FROM COALESCE(NULLIF($2, ''), first_name)
+		    OR last_name  IS DISTINCT FROM COALESCE(NULLIF($3, ''), last_name)
+		    OR email      IS DISTINCT FROM COALESCE(NULLIF($4, ''), email))
+		RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
+	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql, userID, p.FirstName, p.LastName, p.Email)
+	if err != nil {
+		return nil, fmt.Errorf("sync profile: %w", err)
+	}
+	if row == nil {
+		// Unchanged (or gone): the caller keeps the row it has.
+		return nil, nil
+	}
+	return toUserRow(*row), nil
+}
+
 // ---------------------------------------------------------------------------
 // OIDC-specific lookups
 // ---------------------------------------------------------------------------

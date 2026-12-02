@@ -267,6 +267,29 @@ export function AppRoot() {
     };
   }, []);
 
+  // The profile (name, e-mail) as the server has it now: the login provider
+  // refreshes it on every login, and a session stored before that change
+  // has none of it. Loaded once per session; a failure keeps the stored user.
+  const userId = user?.id;
+  useEffect(() => {
+    if (!token || !userId) return;
+    let alive = true;
+    axios.get<Pick<UserType, 'id' | 'firstName' | 'lastName' | 'email'>>(`${API_BASE_URL}/api/users/${encodeURIComponent(userId)}`)
+      .then(({ data }) => {
+        const current = userRef.current;
+        if (!alive || !current || current.id !== data.id) return;
+        // Another tab may have signed in as someone else or out meanwhile:
+        // only the session that asked may take the answer.
+        if (tokenRef.current !== token || localStorage.getItem('token') !== token) return;
+        if (current.firstName === data.firstName && current.lastName === data.lastName && current.email === data.email) return;
+        const next = { ...current, firstName: data.firstName, lastName: data.lastName, email: data.email };
+        applyUser(next);
+        localStorage.setItem('user', JSON.stringify(next));
+      })
+      .catch(() => { /* keep the stored profile */ });
+    return () => { alive = false; };
+  }, [token, userId, applyUser]);
+
   // Auth/config setup + auto-logout on 401
   useEffect(() => {
     // Fetch site configs (react.dev fetch-then-set pattern: the state write

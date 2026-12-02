@@ -2,6 +2,8 @@ package authhandler
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -29,6 +31,8 @@ type fakeOIDCStore struct {
 	createErr      error
 
 	appliedInvitesFor string
+	synced            []ProviderProfile
+	syncErr           error
 
 	provider *adminproviders.AuthProviderRow // the active OIDC provider, nil = none
 }
@@ -95,6 +99,46 @@ func (f *fakeOIDCStore) LinkUserExternalID(ctx context.Context, userID, external
 		}
 	}
 	return nil, errors.New("user not found in fake store")
+}
+
+// SyncProfile mirrors PGStore.SyncProfile on the rows the fake knows: only
+// non-empty values overwrite; (nil, nil) when nothing changed.
+func (f *fakeOIDCStore) SyncProfile(_ context.Context, userID string, p ProviderProfile) (*users.UserRow, error) {
+	f.synced = append(f.synced, p)
+	if f.syncErr != nil {
+		return nil, f.syncErr
+	}
+	var row *users.UserRow
+	for _, u := range f.byExternalID {
+		if u.ID == userID {
+			row = u
+		}
+	}
+	for _, list := range f.byUsername {
+		for _, u := range list {
+			if u.ID == userID {
+				row = u
+			}
+		}
+	}
+	if row == nil {
+		return nil, nil
+	}
+	cp := *row
+	changed := false
+	set := func(dst **string, v string) {
+		if v != "" && (*dst == nil || **dst != v) {
+			*dst = &v
+			changed = true
+		}
+	}
+	set(&cp.FirstName, p.FirstName)
+	set(&cp.LastName, p.LastName)
+	set(&cp.Email, p.Email)
+	if !changed {
+		return nil, nil
+	}
+	return &cp, nil
 }
 
 func (f *fakeOIDCStore) ApplyPendingInvites(_ context.Context, _ string, username string) error {
@@ -295,4 +339,88 @@ func TestResolveOIDCUser_GuardedLinkIsRefused(t *testing.T) {
 	if len(store.created) != 0 {
 		t.Fatalf("guarded link must not fall through to create, got %d", len(store.created))
 	}
+}
+
+// Oracle: an existing account takes the provider's current name and e-mail
+// on every login (here: steady state by external_id, and the LDAP→OIDC
+// link); a claim the provider leaves out never clears a stored value; a
+// failing sync never blocks the login.
+func TestResolveOIDCUser_SyncsProfile(t *testing.T) {
+	ctx := context.Background()
+	stale := &users.UserRow{ID: "u-1", Username: "alice", AuthMethod: "oidc", FirstName: ptr("Ali"), Email: ptr("old@example.com")}
+	store := &fakeOIDCStore{byExternalID: map[string]*users.UserRow{"sub-123": stale}}
+	got, err := resolveOIDCUser(ctx, store, sampleClaims())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deref(got.FirstName) != "Alice" || deref(got.LastName) != "Liddell" || deref(got.Email) != "alice@example.com" {
+		t.Fatalf("steady state not synced: %s %s %s", deref(got.FirstName), deref(got.LastName), deref(got.Email))
+	}
+
+	// Only an e-mail claim: the stored names stay.
+	sparse := oidcClaims{Sub: "sub-123", Email: "new@example.com", EmailVerified: true}
+	got, err = resolveOIDCUser(ctx, store, sparse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deref(got.FirstName) != "Ali" || deref(got.Email) != "new@example.com" {
+		t.Fatalf("sparse claims: first %q email %q", deref(got.FirstName), deref(got.Email))
+	}
+
+	existing := &users.UserRow{ID: "u-42", Username: "alice", AuthMethod: "ldap", Role: "user", Email: ptr("alice.old@example.com")}
+	link := &fakeOIDCStore{byExternalID: map[string]*users.UserRow{}, byUsername: map[string][]*users.UserRow{"alice": {existing}}}
+	got, err = resolveOIDCUser(ctx, link, sampleClaims())
+	if err != nil || got.ID != "u-42" || deref(got.Email) != "alice@example.com" || deref(got.LastName) != "Liddell" {
+		t.Fatalf("linked account not synced: %+v %v", got, err)
+	}
+
+	failing := &fakeOIDCStore{byExternalID: map[string]*users.UserRow{"sub-123": stale}, syncErr: errors.New("db down")}
+	got, err = resolveOIDCUser(ctx, failing, sampleClaims())
+	if err != nil || got.ID != "u-1" {
+		t.Fatalf("sync failure blocked the login: %+v %v", got, err)
+	}
+}
+
+// Oracle: given/family name win; without them "name" splits at the first
+// space; values are trimmed.
+func TestOIDCClaimsProfile(t *testing.T) {
+	cases := []struct {
+		c    oidcClaims
+		want ProviderProfile
+	}{
+		{oidcClaims{GivenName: " Ada ", FamilyName: "Lovelace", Name: "x y", Email: " a@b.de "}, ProviderProfile{"Ada", "Lovelace", "a@b.de"}},
+		{oidcClaims{Name: "Grace Brewster Hopper"}, ProviderProfile{"Grace", "Brewster Hopper", ""}},
+		{oidcClaims{Name: "Cher"}, ProviderProfile{"Cher", "", ""}},
+		{oidcClaims{}, ProviderProfile{}},
+	}
+	for _, c := range cases {
+		if got := c.c.profile(); got != c.want {
+			t.Errorf("%+v: got %+v, want %+v", c.c, got, c.want)
+		}
+	}
+}
+
+// Oracle: the OIDC hand-off carries the profile fields the app shows.
+func TestAppendAuthFragmentLeavesOutProfile(t *testing.T) {
+	u := &users.UserRow{ID: "u-1", Username: "alice", Role: "user", AuthMethod: "oidc", FirstName: ptr("Alice"), LastName: ptr("Liddell"), Email: ptr("alice@example.com")}
+	target := appendAuthFragment("/", "tok", u)
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(target, "/#oidc="))
+	if err != nil {
+		t.Fatalf("fragment %q: %v", target, err)
+	}
+	var got loginResponse
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := userPayload{ID: "u-1", Username: "alice", Role: "user", AuthMethod: "oidc"}
+	if got.Token != "tok" || got.User != want {
+		t.Fatalf("payload = %+v", got)
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

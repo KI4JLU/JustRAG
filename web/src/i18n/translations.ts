@@ -3,6 +3,7 @@ import { adminTranslations } from './translations.admin';
 import { agentStepsTranslations } from './translations.agentSteps';
 import { workflowTranslations } from './translations.workflow';
 import { localAccountsTranslations } from './translations.localAccounts';
+import { notificationsTranslations } from './translations.notifications';
 
 export type Language = 'en' | 'de';
 
@@ -1511,7 +1512,10 @@ export const translations = {
     gitFiles: { de: 'Dateien', en: 'files' },
 
     // Profile
-    ldapNotice: { de: 'Dein Profil wird zentral über LDAP verwaltet. Änderungen können nur dort vorgenommen werden.', en: 'Your profile is managed centrally via LDAP. Changes can only be made there.' },
+    profileProviderNotice: {
+        de: 'Name und E-Mail-Adresse kommen von deinem Login-Anbieter und werden bei jeder Anmeldung aktualisiert. Ändern kannst du sie nur dort.',
+        en: 'Name and e-mail address come from your login provider and are updated at every sign-in. You can only change them there.',
+    },
     firstName: { de: 'Vorname', en: 'First name' },
     lastName: { de: 'Nachname', en: 'Last name' },
     emailAddress: { de: 'E-Mail Adresse', en: 'Email address' },
@@ -3143,4 +3147,7 @@ export const translations = {
 
     // Local accounts: admin users panel, local-login switch, /setup-password, own password (translations.localAccounts.ts)
     ...localAccountsTranslations,
+
+    // In-app notifications: bell, page, preferences, copy (translations.notifications.ts)
+    ...notificationsTranslations,
 };

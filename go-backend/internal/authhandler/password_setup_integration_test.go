@@ -35,7 +35,7 @@ func openLinks(t *testing.T, pool *pgxpool.Pool, userID string) int {
 }
 
 // TestSetPasswordByToken_PG checks the link transaction against Postgres.
-// Oracle: migration 0109's contract — one use, every open link of the user
+// Oracle: migration 0111's contract — one use, every open link of the user
 // spent, an audit row, and nothing written when the pre-commit hook fails.
 func TestSetPasswordByToken_PG(t *testing.T) {
 	pool := testPool(t)

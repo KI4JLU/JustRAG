@@ -122,7 +122,7 @@ func TestUpdateUserGuarded_PG(t *testing.T) {
 }
 
 // TestUpdateUserGuarded_SpendsLinks_PG: a password set through the profile
-// route ends every open setup or reset link (migration 0109), so a link
+// route ends every open setup or reset link (migration 0111), so a link
 // handed out earlier cannot overwrite it.
 func TestUpdateUserGuarded_SpendsLinks_PG(t *testing.T) {
 	pool := testPool(t)

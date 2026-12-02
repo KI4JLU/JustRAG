@@ -10,6 +10,12 @@ export const USER_SETTINGS_SEARCH_KEYS: Record<SettingsTab, readonly string[]> =
     chat: ['promptSuggestions', 'followUpsLabel', 'autoScrollLabel', 'chatWidthLabel'],
     profile: ['username', 'firstName', 'lastName', 'emailAddress', 'role', 'pwRowLabel', 'pwChange', 'pwCurrent', 'spNewPassword', 'spRepeatPassword'],
     connectors: ['apiKeys', 'confluenceProfileTitle'],
+    // The per-type labels come from TYPE_PREF_LABEL_KEYS (built at runtime, so listed here by hand).
+    notifications: [
+        'notifPrefKbUpdated', 'notifPrefSourceUpdated', 'notifPrefKbShared', 'notifPrefKbRoleChanged', 'notifPrefKbRemoved', 'notifPrefChatShared',
+        'notifPrefIngestCompleted', 'notifPrefIngestFailed', 'notifPrefAnnouncement', 'notifPrefRelease',
+        'notifDeliveryEmail', 'notifEmailAddressLabel',
+    ],
 };
 
 const FIXED_WORDS: Partial<Record<SettingsTab, readonly string[]>> = {

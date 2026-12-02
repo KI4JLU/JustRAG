@@ -45,6 +45,10 @@ func (m *mockStore) ApplyPendingInvites(_ context.Context, userID, username stri
 	return m.applyInvitesErr
 }
 
+func (m *mockStore) SyncProfile(_ context.Context, _ string, _ authhandler.ProviderProfile) (*users.UserRow, error) {
+	return nil, nil
+}
+
 func (m *mockStore) GetUserByUsername(_ context.Context, _ string) (*users.UserRow, error) {
 	return m.user, nil
 }
