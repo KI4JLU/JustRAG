@@ -162,3 +162,33 @@ export const NotFound: Story = {
     await expect(await canvas.findByText(/Diese Transkription wurde nicht gefunden/)).toBeInTheDocument();
   },
 };
+
+/** The Export tab: what to export, its preview, the download; the format is chosen on the button. */
+export const ExportTab: Story = {
+  play: async ({ canvas }) => {
+    await canvas.findByRole('list', { name: 'Transkript' });
+    await userEvent.click(canvas.getByRole('button', { name: 'Export' }));
+    // The full text first, as Word: its preview is the record it is made from.
+    const preview = await canvas.findByLabelText('Vorschau', { selector: 'pre' });
+    await expect(preview.textContent).toMatch(/^\[00:00:00\] Frau Becker:\nGuten Morgen/);
+    await expect(canvas.getByRole('button', { name: 'Als DOCX herunterladen' })).toBeEnabled();
+
+    // PDF from the menu of the button.
+    await userEvent.click(canvas.getByRole('button', { name: 'Format wählen' }));
+    await userEvent.click(await within(document.body).findByRole('menuitemradio', { name: 'PDF' }));
+    await expect(await canvas.findByRole('button', { name: 'Als PDF herunterladen' })).toBeInTheDocument();
+
+    await userEvent.click(canvas.getByRole('button', { name: /Untertitel/ }));
+    await waitFor(() => expect(preview.textContent).toMatch(/^1\n00:00:00,000 --> 00:00:07,500/));
+    await expect(canvas.getByRole('button', { name: 'Als SRT herunterladen' })).toBeInTheDocument();
+
+    // WebVTT from the same menu.
+    await userEvent.click(canvas.getByRole('button', { name: 'Format wählen' }));
+    await userEvent.click(await within(document.body).findByRole('menuitemradio', { name: 'WebVTT' }));
+    await waitFor(() => expect(preview.textContent).toMatch(/^WEBVTT\n\n00:00:00\.000 --> 00:00:07\.500/));
+    await expect(canvas.getByRole('button', { name: 'Als WebVTT herunterladen' })).toBeInTheDocument();
+
+    // The summary is shown, not offered.
+    await expect(canvas.getByText('Zusammenfassung').closest('[aria-disabled]')).toHaveAttribute('aria-disabled', 'true');
+  },
+};
