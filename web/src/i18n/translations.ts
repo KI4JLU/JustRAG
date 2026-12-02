@@ -1828,6 +1828,16 @@ export const translations = {
     bindDn: { de: 'Bind-DN', en: 'Bind DN' },
     bindCredentials: { de: 'Bind-Anmeldedaten', en: 'Bind Credentials' },
     searchBaseDn: { de: 'Suchbasis (Search Base)', en: 'Search Base' },
+    ldapUniqueIdAttribute: { de: 'ID-Attribut (optional)', en: 'ID attribute (optional)' },
+    errorLdapIdAttributeInUse: {
+        de: 'Das ID-Attribut lässt sich nicht ändern, solange Konten daran gebunden sind. Löse die Bindungen zuerst (siehe Betriebsdokumentation).',
+        en: 'The ID attribute cannot change while accounts are bound to it. Clear those bindings first (see the operations docs).',
+    },
+    ldapUniqueIdAttributeInvalid: { de: 'Nur ein Attributname wie entryUUID, ohne Leerzeichen', en: 'Only an attribute name such as entryUUID, without spaces' },
+    ldapUniqueIdAttributeHelp: {
+        de: 'Attribut, das eine Person dauerhaft kennzeichnet, egal unter welchem Namen sie sich anmeldet. Leer lassen für entryUUID oder objectGUID. Ein eigenes Attribut muss eindeutig, unveränderlich und einwertig sein und von der Verwaltung gepflegt werden; wer es nicht hat, kann sich nicht anmelden. Nach den ersten Anmeldungen nicht mehr ändern.',
+        en: 'Attribute that identifies a person for good, whichever name they sign in with. Leave blank for entryUUID or objectGUID. A custom attribute must be unique, unchangeable, single-valued and maintained by the administrators; people without it cannot sign in. Do not change it once people have signed in.',
+    },
     saveProvider: { de: 'Anbieter speichern', en: 'Save Provider' },
     enabled: { de: 'Aktiviert', en: 'Enabled' },
     // OIDC
