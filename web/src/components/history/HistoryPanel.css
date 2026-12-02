@@ -12,3 +12,9 @@
 .history-panel__groups[data-carrying] .history-row {
   pointer-events: none;
 }
+
+.history-row {
+  content-visibility: auto;
+  /* SidebarCard has a size-8 trailing control and supplies its own py-1 padding. */
+  contain-intrinsic-block-size: auto calc(8 * var(--spacing, 0.25rem));
+}

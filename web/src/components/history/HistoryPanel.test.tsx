@@ -2,6 +2,9 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Button } from '@ki4jlu/design-system';
+import { useHistoryFilters } from '../../hooks/useHistoryFilters';
+import { filterHistory, isKeptChat } from './historyFilters';
+import type { ChatListEntry } from '../../types';
 import { HistoryPanel } from './HistoryPanel';
 
 const handleSelectChat = vi.fn();
@@ -41,30 +44,36 @@ vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string
 // user's chats across topics. c1 lives in an owned topic, s1 in a shared one.
 const sectionOf = (c: { kbRole?: string }) => (c.kbRole === 'owner' ? 'my-topics' : 'shared-topics');
 vi.mock('../../contexts/ChatHistoryContext', () => ({
-  useChatHistory: () => ({
-    chats: [
+  useChatHistory: () => {
+    const { filters, set, reset } = useHistoryFilters();
+    const chats = [
       { id: 'c1', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Budget?', createdAt: '2026-08-10T00:00:00Z' },
       ...extraChats,
       { id: 'r1', kbId: 'kb1', title: 'Zero-Trust', createdAt: '2026-08-14T00:00:00Z', type: 'research' },
       { id: 'a1', kbId: 'kb1', title: 'Paper', createdAt: '2026-08-12T00:00:00Z', type: 'academic-research' },
-    ],
-    activeChatId,
-    openTopicId: hasTopic ? 'kb1' : null,
-    openTopicPending: topicPending,
-    sectionOf,
-    openChat: handleSelectChat,
-    deleteChats: handleDeleteChats,
-    renameChat: handleRenameChat,
-    pinChat: handlePinChat,
-    reorderPinned: handleReorderPinned,
-    sections: userSections,
-    createSection: handleCreateSection,
-    renameSection: handleRenameSection,
-    deleteSection: handleDeleteSection,
-    reorderSections: handleReorderSections,
-    newChat: hasTopic ? handleNewChat : null,
-    newTopic: handleNewTopic,
-  }),
+    ] as unknown as ChatListEntry[];
+    const openTopicId = hasTopic ? 'kb1' : null;
+    return {
+      filters, setFilter: set, resetFilters: reset, status: 'ready', hasMore: false,
+      chats: [...chats.filter(isKeptChat), ...filterHistory(chats.filter(c => !isKeptChat(c)), filters, { openTopicId, sectionOf })],
+      activeChatId,
+      openTopicId,
+      openTopicPending: topicPending,
+      sectionOf,
+      openChat: handleSelectChat,
+      deleteChats: handleDeleteChats,
+      renameChat: handleRenameChat,
+      pinChat: handlePinChat,
+      reorderPinned: handleReorderPinned,
+      sections: userSections,
+      createSection: handleCreateSection,
+      renameSection: handleRenameSection,
+      deleteSection: handleDeleteSection,
+      reorderSections: handleReorderSections,
+      newChat: hasTopic ? handleNewChat : null,
+      newTopic: handleNewTopic,
+    };
+  },
 }));
 
 // The filters are remembered in localStorage; each test starts without any.

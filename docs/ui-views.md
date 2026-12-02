@@ -65,7 +65,7 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 | Logo | The configured app name. Inside a topic it is a button to `/`. |
 | Bell | `components/notifications/NotificationBell.tsx`, between the logo and the collapse button (DS `sidebarHeaderActions`); in the collapsed rail directly under the expand button. See „Notifications" below |
 | Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`) |
-| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename |
+| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename. The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. |
 | Footer | The user menu (`components/shell/AppUserMenu.tsx`); it also hosts the `?settings=` and `?admin=` dialogs |
 
 **User menu**
@@ -130,7 +130,7 @@ Categories are the platform's; each user chooses which chips show.
 
 ## Topic view
 
-Rendered for `/kb/<id>` and `/c/<id>`. While the topic resolves, the main area shows a spinner.
+Rendered for `/kb/<id>` and `/c/<id>`. While the topic resolves, the main area shows a spinner for a new chat or a transcript skeleton for a saved chat.
 
 | Area | Component | Shown |
 |---|---|---|
@@ -148,6 +148,8 @@ All inside `ChatView`.
 
 | State | When |
 |---|---|
+| Opening a saved chat | The transcript skeleton occupies the conversation column until the requested messages arrive. |
+| Saved messages unavailable | The chat URL stays open with a retry action. An empty saved chat shows the transcript and composer. |
 | Start loading | A chat with no messages, no chosen role and no id, while the start page or the file availability is not known yet: skeleton and inert composer |
 | Start page | A new chat: the topic's configured start — role entries, starter questions, an instruction card, input or upload-only; plain input when nothing is configured. Choosing a role can open an input, task or file step, or send its instruction at once; a file step sends after the upload. |
 | No sources | A non-public topic whose file list is loaded, visible to the user and holds no completed file: sending is blocked. With `addSources` and an empty chat, the first-source prompt shows; its pencil opens the topic settings. |

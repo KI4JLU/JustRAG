@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, type Dispatch, type SetStateAction } from 'react';
+import { useState, useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import axios from 'axios';
 import type { KnowledgeBase } from '../types';
 import { API_BASE_URL } from '../api';
@@ -46,6 +46,7 @@ export async function fetchAllPrivateKbs(): Promise<KnowledgeBase[]> {
 
 interface UseKnowledgeBasesParams {
   onKBSelected: () => void;
+  onTopicChatsRemoved: (kbId: string) => void;
   handleGoHome: () => void;
   // React state setter (functional form needed by handleRenameKB).
   setCurrentKb: Dispatch<SetStateAction<KnowledgeBase | null>>;
@@ -55,7 +56,7 @@ interface UseKnowledgeBasesParams {
 }
 
 export function useKnowledgeBases({
-  onKBSelected, handleGoHome,
+  onKBSelected, onTopicChatsRemoved, handleGoHome,
   setCurrentKb, setIsPro, navigateTo,
 }: UseKnowledgeBasesParams) {
   const { t } = useTheme();
@@ -112,10 +113,17 @@ export function useKnowledgeBases({
     onKBSelected();
   }, [onKBSelected, setCurrentKb, setIsPro]);
 
+  // A stale overview/list response cannot reinstate access after a denial.
+  const deniedKbIds = useRef(new Set<string>());
+  const isKbDenied = useCallback((id: string) => deniedKbIds.current.has(id), []);
   const handleSelectKB = useCallback((kb: KnowledgeBase) => {
+    if (isKbDenied(kb.id)) {
+      navigateTo({ view: 'kb', kbId: kb.id });
+      return;
+    }
     applyKbSelection(kb);
     navigateTo({ view: 'kb', kbId: kb.id });
-  }, [applyKbSelection, navigateTo]);
+  }, [applyKbSelection, navigateTo, isKbDenied]);
 
   // Opens a KB known only by id. The discovery panel's rows are a thin
   // catalog projection (id/name/description/subscribed), while handleSelectKB
@@ -128,17 +136,28 @@ export function useKnowledgeBases({
   // topic could not be opened — the error has already been toasted here.
   // Resolves to the opened KB (its caller-aware row, capabilities included),
   // or null when it could not be opened.
-  const handleOpenKbById = useCallback(async (id: string): Promise<KnowledgeBase | null> => {
+  const fetchAccessibleKb = useCallback(async (id: string): Promise<KnowledgeBase | null> => {
     try {
-      const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${id}`);
-      handleSelectKB(res.data);
+      const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${encodeURIComponent(id)}`);
+      deniedKbIds.current.delete(id);
       return res.data;
     } catch (err: unknown) {
+      if (axios.isAxiosError(err) && (err.response?.status === 403 || err.response?.status === 404)) {
+        deniedKbIds.current.add(id);
+        // Invalidate the cached topic even if the route that asked has gone.
+        setCurrentKb(current => current?.id === id ? null : current);
+      }
       console.error('Failed to open KB:', err);
       toast.error(userErrorMessage(err, t, { fallbackKey: 'kbFetchError' }));
       return null;
     }
-  }, [handleSelectKB, toast, t]);
+  }, [setCurrentKb, toast, t]);
+
+  const handleOpenKbById = useCallback(async (id: string) => {
+    const kb = await fetchAccessibleKb(id);
+    if (kb) handleSelectKB(kb);
+    return kb;
+  }, [fetchAccessibleKb, handleSelectKB]);
 
   /* The full row of the topic a URL names. A loaded list row is used as is —
    * the cards open topics from the same rows — so the common back/forward
@@ -146,18 +165,11 @@ export function useKnowledgeBases({
    * arrived, an unsubscribed public topic, a topic shared since) it is
    * GET /api/kb/{id}, view-gated server-side. Resolves null when the topic
    * cannot be opened; the error has been toasted, the caller leaves the URL. */
-  const resolveKbForRoute = useCallback(async (id: string): Promise<KnowledgeBase | null> => {
+  const resolveKbForRoute = useCallback(async (id: string, verifyAccess = false): Promise<KnowledgeBase | null> => {
+    if (verifyAccess || isKbDenied(id)) return fetchAccessibleKb(id);
     const known = kbs.find(k => k.id === id) ?? globalKbs.find(k => k.id === id);
-    if (known) return known;
-    try {
-      const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${encodeURIComponent(id)}`);
-      return res.data;
-    } catch (err: unknown) {
-      console.error('Failed to open KB from URL:', err);
-      toast.error(userErrorMessage(err, t, { fallbackKey: 'kbFetchError' }));
-      return null;
-    }
-  }, [kbs, globalKbs, toast, t]);
+    return known ?? fetchAccessibleKb(id);
+  }, [kbs, globalKbs, fetchAccessibleKb, isKbDenied]);
 
   const handleCreateKB = async () => {
     const name = await showPrompt(t('enterKBName'), '', t('newTopic'));
@@ -239,6 +251,7 @@ export function useKnowledgeBases({
       return;
     }
     if (outcome === 'cancelled') return;
+    if (outcome === 'deleted' || outcome === 'left') onTopicChatsRemoved(kb.id);
     // Splice locally first, from whichever list actually holds it — a
     // subscribed public KB lives in globalKbs, not kbs, so both are
     // filtered. This guarantees the card disappears even if the reconciling
@@ -261,7 +274,7 @@ export function useKnowledgeBases({
     // uses (Task 9). A failed refetch here degrades to "correct but slightly
     // stale" rather than the KB reappearing or staying stuck.
     await fetchKBs();
-  }, [removeKb, handleGoHome, toast, t, fetchKBs]);
+  }, [removeKb, onTopicChatsRemoved, handleGoHome, toast, t, fetchKBs]);
 
   /* `handleCreateGlobalKB` stood here and is deleted (developer ruling,
      18.09.2026): a topic is not CREATED global, it is created private and
@@ -310,11 +323,12 @@ export function useKnowledgeBases({
     handleGoHome();
     try {
       await axios.delete(`${API_BASE_URL}/api/admin/global-kbs/${id}`);
+      onTopicChatsRemoved(id);
     } catch {
       setGlobalKbs(snapshot);
       toast.error(t('deleteKBError'));
     }
-  }, [showConfirm, t, handleGoHome, toast]);
+  }, [showConfirm, t, handleGoHome, toast, onTopicChatsRemoved]);
 
   /* The admin console's editor for a public topic. Navigates by id only: the
    * admin tab's row is a thin projection, so the authenticated app loads the
@@ -325,7 +339,7 @@ export function useKnowledgeBases({
 
   return {
     kbs, setKbs, globalKbs, setGlobalKbs, kbsStatus,
-    fetchKBs, handleCreateKB, applyKbSelection, handleSelectKB, handleOpenKbById, resolveKbForRoute, handleRenameKB, saveKbSettings, handleDeleteKB, removingKb,
+    fetchKBs, handleCreateKB, applyKbSelection, handleSelectKB, handleOpenKbById, resolveKbForRoute, isKbDenied, handleRenameKB, saveKbSettings, handleDeleteKB, removingKb,
     handleToggleFavorite, handleDeleteGlobalKB, handleOpenGlobalKbSettings,
   };
 }

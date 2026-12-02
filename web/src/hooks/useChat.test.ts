@@ -15,11 +15,13 @@ const mockedAxios = vi.mocked(axios, true);
 // useChatStream sub-hook, so a minimal harness mocks all four.
 const streamSend = vi.fn();
 const toastError = vi.fn();
+const showPrompt = vi.fn();
+const showConfirm = vi.fn();
 vi.mock('../contexts/ThemeContext', () => ({
   useTheme: () => ({ language: 'de', t: (key: string) => key }),
 }));
 vi.mock('../contexts/ModalContext', () => ({
-  useModalContext: () => ({ showConfirm: vi.fn() }),
+  useModalContext: () => ({ showConfirm, showPrompt }),
 }));
 vi.mock('../contexts/ToastContext', () => ({
   useToast: () => ({ success: vi.fn(), error: toastError, warning: vi.fn(), info: vi.fn() }),
@@ -29,6 +31,7 @@ vi.mock('./useChatStream', () => ({
     loading: false,
     handleSendMessage: streamSend,
     cancelStream: vi.fn(),
+    leaveChat: vi.fn(),
     chatAbortRef: { current: null },
   }),
 }));
@@ -52,6 +55,36 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+describe('history mutation outcomes', () => {
+  it('returns only the title that the server saved', async () => {
+    const { result } = renderUseChat();
+    const pending = vi.fn();
+    showPrompt.mockResolvedValueOnce(null).mockResolvedValueOnce('  saved  ').mockResolvedValueOnce('failed');
+    mockedAxios.patch.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+      expect(await result.current.handleRenameChat('c', 'old', pending)).toEqual({ status: 'cancelled' });
+      expect(pending).not.toHaveBeenCalled();
+      expect(await result.current.handleRenameChat('c', 'old', pending)).toEqual({ status: 'renamed', title: 'saved' });
+      expect(await result.current.handleRenameChat('c', 'saved', pending)).toEqual({ status: 'failed' });
+    });
+    expect(mockedAxios.patch.mock.calls.map(([, body]) => body)).toEqual([{ title: 'saved' }, { title: 'failed' }]);
+    expect(pending.mock.calls).toEqual([['saved'], ['failed']]);
+  });
+
+  it('reports the successful ids after a partially failed confirmed batch', async () => {
+    const { result } = renderUseChat();
+    const pending = vi.fn();
+    showConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    mockedAxios.delete.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('refused'));
+    await act(async () => {
+      expect(await result.current.handleDeleteChats(['a', 'b'], pending)).toBeNull();
+      expect(pending).not.toHaveBeenCalled();
+      expect(await result.current.handleDeleteChats(['a', 'b'], pending)).toEqual(['a']);
+    });
+    expect(pending).toHaveBeenCalledExactlyOnceWith(['a', 'b']);
+  });
+});
+
 /**
  * Every branch is a new chat: regenerate, edit and fork first POST
  * /api/chats/{active}/branch (`{messageId}` to copy the chat up to that
@@ -73,6 +106,49 @@ function mockBranch(copiedMessageId: string | undefined, branchMessages: unknown
   });
   mockedAxios.get.mockResolvedValueOnce({ data: branchMessages });
 }
+
+describe('useChat composer draft', () => {
+  it.each([
+    { edits: [], expected: 'First question' },
+    { edits: ['Next question'], expected: 'Next question' },
+    { edits: ['Next question', ''], expected: '' },
+  ])('restores a refused submission unless the draft was edited ($edits)', async ({ edits, expected }) => {
+    const { result } = renderUseChat();
+    streamSend.mockResolvedValueOnce(false);
+    let send!: Promise<boolean>;
+    act(() => {
+      result.current.draft.set('First question');
+      send = result.current.handleSendMessage({ preventDefault() {} } as React.FormEvent, {
+        text: 'First question', revision: result.current.draft.getRevision(),
+      });
+    });
+    expect(result.current.draft.get()).toBe('');
+    for (const edit of edits) result.current.draft.set(edit);
+    await act(async () => {
+      expect(await send).toBe(false);
+    });
+    expect(result.current.draft.get()).toBe(expected);
+  });
+
+  it('keeps the selected follow-up in the composer when sending is blocked', () => {
+    const { result } = renderUseChat([{ id: 'f1', selected: false } as FileEntry]);
+    act(() => { result.current.handleFollowUpClick('Next question'); });
+    expect(streamSend).not.toHaveBeenCalled();
+    expect(result.current.draft.get()).toBe('Next question');
+  });
+
+  it('sends the selected follow-up once and clears the previous draft', async () => {
+    const { result } = renderUseChat();
+    streamSend.mockResolvedValueOnce(true);
+    await act(async () => {
+      result.current.draft.set('An unrelated draft');
+      result.current.handleFollowUpClick('Selected suggestion');
+    });
+    expect(streamSend).toHaveBeenCalledTimes(1);
+    expect(streamSend.mock.calls[0][1]).toBe('Selected suggestion');
+    expect(result.current.draft.get()).toBe('');
+  });
+});
 
 // A regenerate must not travel through the composer. The old implementation
 // typed the question back into the input and re-sent it, which persisted a
@@ -165,7 +241,7 @@ describe('useChat.handleRegenerate', () => {
       await result.current.handleRegenerate(A1);
     });
 
-    expect(result.current.userMessageInput).toBe('');
+    expect(result.current.draft.get()).toBe('');
   });
 
   // An enhanced turn renders the rewritten query as a display-only "✨" bubble
@@ -291,13 +367,29 @@ describe('useChat.handleEditSubmit', () => {
       return new Promise(() => {}); // the answer never finishes in this test
     });
     act(() => {
-      result.current.setUserMessageInput('Frage');
+      result.current.draft.set('Frage');
     });
     let sent: boolean | undefined;
     await act(async () => {
       sent = await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
     });
     expect(sent).toBe(true);
+  });
+
+  it('acknowledges a stored submission after the selection changes', async () => {
+    const { result } = renderUseChat();
+    let finish!: () => void;
+    streamSend.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(true); }));
+    let submitted!: Promise<boolean>;
+    act(() => {
+      result.current.draft.set('Question');
+      submitted = result.current.handleSendMessage({ preventDefault: vi.fn() } as unknown as React.FormEvent);
+      expect(streamSend).toHaveBeenCalledOnce();
+    });
+    mockedAxios.get.mockResolvedValueOnce({ data: [] });
+    await act(async () => { await result.current.handleSelectChat({ id: 'B' } as ChatEntry); });
+    finish();
+    expect(await submitted).toBe(true);
   });
 
   // Oracle: an edit is a new question about the same files — the original's
@@ -531,7 +623,7 @@ describe('useChat.handleSelectChat — a late response of an earlier selection',
     let load!: Promise<boolean>;
     act(() => { load = result.current.handleSelectChat(entry('c1')); });
     act(() => { result.current.handleNewChat(); });
-    act(() => { result.current.setUserMessageInput('neu'); });
+    act(() => { result.current.draft.set('neu'); });
     await act(async () => {
       await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
     });
@@ -570,7 +662,7 @@ describe('useChat.handleSelectChat — a late response of an earlier selection',
     // The URL's chat stays (no history entry is written), with nothing of A's under it.
     expect(result.current.activeChatId).toBe('c3');
     expect(result.current.messageTree.size).toBe(0);
-    act(() => { result.current.setUserMessageInput('Folgefrage'); });
+    act(() => { result.current.draft.set('Folgefrage'); });
     // The failed load toasted already: only a toast from the send itself counts.
     toastError.mockClear();
     await act(async () => {
@@ -582,7 +674,7 @@ describe('useChat.handleSelectChat — a late response of an earlier selection',
 
     // A new chat lifts the lock.
     act(() => { result.current.handleNewChat(); });
-    act(() => { result.current.setUserMessageInput('Neu'); });
+    act(() => { result.current.draft.set('Neu'); });
     await act(async () => {
       await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
     });
@@ -626,7 +718,7 @@ describe('useChat.handleSelectChat — a late response of an earlier selection',
     expect(opened).toBe(true);
     expect(result.current.chatLoadFailed).toBe(false);
     expect(result.current.messageTree.has('m1')).toBe(true);
-    act(() => { result.current.setUserMessageInput('Folgefrage'); });
+    act(() => { result.current.draft.set('Folgefrage'); });
     await act(async () => {
       await result.current.handleSendMessage({ preventDefault: () => {} } as React.FormEvent);
     });
