@@ -1,6 +1,6 @@
 //go:build integration
 
-// Integration tests for migration 0113 and the notifications store.
+// Integration tests for migration 0109 and the notifications store.
 //
 // Oracle: the contract (docs/api-contracts/notifications.md) checked against
 // raw SQL on the rows — coalescing keeps one unread row per key and sums its

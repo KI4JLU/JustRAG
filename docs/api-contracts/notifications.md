@@ -182,7 +182,7 @@ to the new address, so a mistyped address never becomes the account's.
 - `PATCH /api/users/{id}` no longer lets a non-admin change their own `email`
   (`403 email_change_needs_confirmation`); an admin's change is trusted.
 
-The links live in `notification_email_verifications` (migration 0113): `email` is the pending
+The links live in `notification_email_verifications` (migration 0109): `email` is the pending
 address, `token_hash` the SHA-256 of the token, cleared once the link is used (or its mail could
 not be sent); `sent_at` keeps the one-minute resend cooldown, also after a confirmation;
 `verified_at` records the confirmation.
@@ -198,7 +198,7 @@ entries (`release`), newest first. 200:
     data: object,              // as in the feed: announcement {title?, text, tone, linkUrl?, linkLabel?},
                                // release {version}; {} for an old broadcast whose rows were all pruned
     recipients: number | null, // users the fan-out reached (delivery "off" gets no entry);
-                               // null for a broadcast from before migration 0116 (not known)
+                               // null for a broadcast from before migration 0110 (not known)
     read: number,              // of those entries, how many are read — only entries younger than 90 days count
     current: boolean,          // some entries still exist (false once retention removed them all)
     withdrawn: boolean         // the admin took it out of the feeds
@@ -220,7 +220,7 @@ gets an `unread` event and the clients refetch their lists):
 - `POST …/{id}/publish` — a withdrawn one's entries return unchanged (same ids, read state).
 - `DELETE …/{id}` — its entries are deleted everywhere and the history hides it. The record stays
   (`deleted_at`), so the same key — a release's version — is not broadcast again. The content is kept on the
-broadcast record (migration 0116), which retention never deletes.
+broadcast record (migration 0110), which retention never deletes.
 
 ## E-mail
 

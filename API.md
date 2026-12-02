@@ -1231,7 +1231,7 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 | PATCH | `/admin/auth-providers/{id}` |
 | DELETE | `/admin/auth-providers/{id}` |
 | GET | `/admin/users` |
-| GET | `/admin/announcements` | admin — past announcements (mirrored system notices) and release entries, newest first: `{items: [{id, type, createdAt, data, recipients, read, current}], nextCursor?}`; `?limit=` (default 20, clamped to 1–100), `?before=<cursor>`; `recipients` null for broadcasts from before mig 0116; `read` counts only entries younger than the 90-day retention, `current` = some still exist, `withdrawn` = out of the feeds |
+| GET | `/admin/announcements` | admin — past announcements (mirrored system notices) and release entries, newest first: `{items: [{id, type, createdAt, data, recipients, read, current}], nextCursor?}`; `?limit=` (default 20, clamped to 1–100), `?before=<cursor>`; `recipients` null for broadcasts from before mig 0110; `read` counts only entries younger than the 90-day retention, `current` = some still exist, `withdrawn` = out of the feeds |
 | PATCH | `/admin/announcements/{id}` | admin — body `{title?, text, tone, linkUrl?, linkLabel?}` (the system notice's rules); corrects the announcement in every feed entry in place (no new notification, read state kept); `204`; `400 announcement_invalid`, `409 announcement_not_editable` (a release entry), `404` |
 | POST | `/admin/announcements/{id}/withdraw` | admin — takes its entries out of every feed (kept for publishing again); `204`, `404` |
 | POST | `/admin/announcements/{id}/publish` | admin — puts a withdrawn one's entries back, unchanged (same ids, read state); `204`, `404` |

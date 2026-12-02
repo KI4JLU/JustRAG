@@ -532,7 +532,7 @@ type PastBroadcast struct {
 	CreatedAt time.Time      `json:"createdAt"`
 	Data      map[string]any `json:"data"`
 	// Recipients is how many users got an entry (nil for a broadcast written
-	// before migration 0116: the rows left may understate it).
+	// before migration 0110: the rows left may understate it).
 	Recipients *int64 `json:"recipients"`
 	// Read is how many of those entries are read, counting only entries
 	// younger than Retention. Current says whether any such entry is left
@@ -571,7 +571,7 @@ func (s *PGStore) ListBroadcasts(ctx context.Context, types []Type, limit int, b
 				WHERE w.broadcast_id = b.id AND w.created_at > $5
 			) e
 		) r ON true
-		-- A record without type: written by a replica that predates 0116; its
+		-- A record without type: written by a replica that predates 0110; its
 		-- key still says the type.
 		WHERE COALESCE(b.type, split_part(b.key, ':', 1)) = ANY($1::text[]) AND b.deleted_at IS NULL
 		  AND ($2::timestamptz IS NULL OR (b.created_at, b.id) < ($2::timestamptz, $3::uuid))
