@@ -18,6 +18,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
     auth: [
         'authProviders', 'providerName', 'providerType', 'ldapUrl', 'bindDn', 'bindCredentials', 'searchBaseDn',
         'oidcIssuerUrl', 'oidcClientId', 'oidcClientSecret', 'oidcRedirectUri', 'oidcScopes', 'oidcSuccessRedirect', 'oidcPostLogoutRedirect',
+        'luLocalLogin',
     ],
     search: [
         'webSearchSection', 'googleSearchApiKey', 'googleSearchCx',
@@ -43,6 +44,8 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
     users: [
         'adminUsersSearch', 'adminUsersFilterRole', 'userInfo', 'roleUser', 'roleApiUser', 'roleAdmin',
         'roleSuperAdmin', 'deleteUser', 'firstName', 'lastName', 'username', 'role', 'userInfoMemberSince', 'userInfoId',
+        'emailAddress', 'luAddUser', 'luSetupLink', 'luResetLink', 'luLinkField', 'luDisable', 'luEnable',
+        'luLoginMethod', 'luStatus', 'luOpenLink',
     ],
     roles: [
         'arSystemRolesTitle', 'arKbRolesTitle', 'arMappingTitle', 'arPerTopic',

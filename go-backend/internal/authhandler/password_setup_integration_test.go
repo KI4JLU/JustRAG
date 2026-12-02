@@ -42,7 +42,7 @@ func TestSetPasswordByToken_PG(t *testing.T) {
 	ctx := context.Background()
 	store := authhandler.NewStore(pool)
 	userID := insertUser(t, pool, fmt.Sprintf("pwsetup-%d", time.Now().UnixNano()))
-	if _, err := pool.Exec(ctx, `UPDATE users SET password_hash = '' WHERE id = $1`, userID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE users SET password_hash = '', first_name = 'Tess', last_name = NULL, email = 'tess@example.org' WHERE id = $1`, userID); err != nil {
 		t.Fatal(err)
 	}
 	tok := fmt.Sprintf("tok-%d", time.Now().UnixNano())
@@ -52,6 +52,9 @@ func TestSetPasswordByToken_PG(t *testing.T) {
 	got, err := store.GetPasswordToken(ctx, localauth.HashToken(tok))
 	if err != nil || got == nil || got.UserID != userID || got.Purpose != "setup" || got.UsedAt != nil || got.AuthMethod != "local" {
 		t.Fatalf("GetPasswordToken = %+v, %v", got, err)
+	}
+	if got.FirstName != "Tess" || got.LastName != "" || got.Email != "tess@example.org" {
+		t.Errorf("profile = %q %q %q, want Tess, empty (NULL), tess@example.org", got.FirstName, got.LastName, got.Email)
 	}
 	if miss, err := store.GetPasswordToken(ctx, localauth.HashToken("nope")); err != nil || miss != nil {
 		t.Fatalf("unknown token = %+v, %v; want nil", miss, err)

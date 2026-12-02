@@ -2,6 +2,7 @@ import { assistantTranslations } from './translations.assistant';
 import { adminTranslations } from './translations.admin';
 import { agentStepsTranslations } from './translations.agentSteps';
 import { workflowTranslations } from './translations.workflow';
+import { localAccountsTranslations } from './translations.localAccounts';
 
 export type Language = 'en' | 'de';
 
@@ -3139,4 +3140,7 @@ export const translations = {
     ...workflowTranslations,
     // Admin console strings that were hardcoded in the components (translations.admin.ts)
     ...adminTranslations,
+
+    // Local accounts: admin users panel, local-login switch, /setup-password, own password (translations.localAccounts.ts)
+    ...localAccountsTranslations,
 };

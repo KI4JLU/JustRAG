@@ -5,6 +5,7 @@ import { Button, SettingsDialog, type SettingsSection } from '@ki4jlu/design-sys
 import { userErrorMessage } from '../../utils/userErrors';
 import { API_BASE_URL } from '../../api';
 import { SITE_CONFIG_UPDATED_EVENT } from '../../utils/siteConfigEvents';
+import { bulkSiteConfigPayload } from '../../utils/siteConfigPayload';
 
 /** The public name keys an admin save hands to the app shell. */
 const APP_NAME_KEYS = ['institution_name', 'system_name', 'assistant_name'] as const;
@@ -18,7 +19,7 @@ import SystemHealthDashboard from './SystemHealthDashboard';
 import KBOverviewDashboard from './KBOverviewDashboard';
 import AdminConfigsTab from './AdminConfigsTab';
 import AdminAuthTab from './AdminAuthTab';
-import AdminUsersTab from './AdminUsersTab';
+import AdminUsersTab, { type AdminUser } from './AdminUsersTab';
 import AdminRolesTab from './AdminRolesTab';
 import AdminSiteTab from './AdminSiteTab';
 import AdminSystemNoticeTab from './AdminSystemNoticeTab';
@@ -157,7 +158,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     // useSearchRevealForm), and `loading` is shared with the other requests of the section.
     const [configsFetched, setConfigsFetched] = useState(false);
     const [providersFetched, setProvidersFetched] = useState(false);
-    const [usersList, setUsersList] = useState<User[]>([]);
+    const [usersList, setUsersList] = useState<AdminUser[]>([]);
     // Set when the last users fetch failed, so the Rollen tab shows no counts
     // instead of reading the empty list as "0 users" per role.
     const [usersFetchFailed, setUsersFetchFailed] = useState(false);
@@ -261,7 +262,8 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         e.preventDefault();
         const prev = { ...siteConfigs };
         try {
-            await axios.post(`${API_BASE_URL}/api/site-config`, { configs: siteConfigs });
+            // The local-login switch saves itself; a stale copy here must not overwrite it.
+            await axios.post(`${API_BASE_URL}/api/site-config`, { configs: bulkSiteConfigPayload(siteConfigs) });
             // AppRoot's copy feeds the shell: hand it the saved names, so the
             // app name (logo, tab title) changes without a reload. Only the
             // names: AppRoot's copy is the PUBLIC site config, and this map
@@ -606,7 +608,9 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                         currentUser={user}
                         handleRoleChange={handleRoleChange}
                         handleDeleteUser={handleDeleteUser}
+                        onChanged={fetchUsers}
                         loading={loading}
+                        footerSlot={footerSlot}
                     />
                 );
             case 'roles':
@@ -680,9 +684,10 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
 
     // Every action of a section is a dialog action and sits in the footer, never in the section.
     // The tabs portal their own into `footerSlot` (Speichern, or the open form's Abbrechen and
-    // Speichern); AdminUI adds „hinzufügen" to the two sections that list things.
+    // Speichern; the users section its „Konto anlegen"); AdminUI adds „hinzufügen" to the
+    // two sections that list configurations.
     const addLabel = activeTab === 'configs' ? t('addConfig') : activeTab === 'auth' ? t('addProvider') : null;
-    const hasFooterActions = addLabel !== null || activeTab === 'templates' || activeTab === 'site' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent';
+    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent';
     const footerSlotElement = (
         <div ref={setFooterSlot} className="ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end" />
     );

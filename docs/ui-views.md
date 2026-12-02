@@ -24,6 +24,7 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/c/<id>` | `chat` | `components/chat/ChatView.tsx` on that chat; the chat names its topic | `AppFrame` with a topic |
 | `/kb/<id>/admin` | `global-kb-settings` | `pages/GlobalKbSettings.tsx` | Full page |
 | `/terms`, `/privacy`, `/accessibility` | same as path | `pages/LegalPage.tsx` | Full page |
+| `/setup-password#token=…` | — (`AppRoot` renders it before the route table, signed in or not) | `pages/SetupPassword.tsx` | Full page |
 | Anything else, or an id segment that is no id | `not-found` | See redirects | — |
 
 **Redirects** (signed in; the URL is replaced, so back does not return to it)
@@ -49,6 +50,7 @@ a join link is replaced with `/`.
 | Login | `pages/Login.tsx` | Password form when local auth or LDAP is enabled (also the fallback when provider discovery fails); SSO button when OIDC is configured. Variants: session expired, pending invite. |
 | Password login | `pages/Login.tsx` on `/admin` | Forces the password form and hides SSO; the same login endpoint. Replaces the URL with `/` on success. Signed in, `/admin` is an unknown path. |
 | Legal pages | `pages/LegalPage.tsx` | `/terms`, `/privacy`, `/accessibility`, linked from the login footer (`components/shell/Footer.tsx`). |
+| Password setup | `pages/SetupPassword.tsx` | `/setup-password#token=…`, the setup or reset link an admin copies in the users panel. Reads the token from the fragment and clears it from the address bar, checks it (`POST /api/auth/password-setup/check`), shows whose account it is in a card (name with @username, e-mail, „Neues Konto" or „Konto aktualisieren", link expiry), then sets the password once (`POST /api/auth/password-setup`) and offers „Zur Anmeldung" (the password login on `/admin`, which shows the form also while local login is off). A second link opened in the same tab starts the page over. A missing, unknown, used or expired link, or local login switched off, shows the reason and no form; a check that got no answer (network, 429, 5xx) offers „Erneut versuchen“ with the same link. The legal links open in a new tab, so the form keeps its link. Also shown signed in: an admin may open a link in their own browser, and the page then leads back to the app („Zurück zur App“); signed in as the link's own account, that session ends with the password change and the login follows. |
 | Join link | — | `/join/<token>` is captured before the router starts, kept in `sessionStorage`, and the URL replaced with `/`. After sign-in (and the AI-use notice) `useJoinInvite` resolves it and `JoinInviteDialog` (`components/shell/`) shows one of three states: invitation (Beitreten / Ablehnen), already a member (Als Favorit speichern / Thema öffnen), link revoked. Only „Beitreten" joins. |
 
 ## The shell (`AppFrame`)
@@ -189,7 +191,7 @@ text, Markdown, image, audio or video; Word files and spreadsheets do not.
 |---|---|
 | `general` | Theme, contrast, accent colour, colours, language |
 | `chat` | Prompt suggestions, follow-up questions, auto-scroll, chat width |
-| `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice |
+| `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice (local accounts: the admins change them). A local account gets „Passwort ändern": a sub-screen with current, new and repeated password, actions in the footer; a success signs the user out everywhere, here too |
 | `connectors` | API keys (roles `api-user`, `admin`, `superadmin`), Confluence token (site flag `confluence_enabled`); an unavailable connector shows disabled |
 
 ### `?topic=` — topic settings
@@ -216,7 +218,7 @@ A section the user may not see falls back to `configs`.
 | Section | Component | Visible to | Sub-screens |
 |---|---|---|---|
 | `configs` | `admin/AdminConfigsTab` (AI models) | Admin | Create and edit form |
-| `auth` | `admin/AdminAuthTab` | Superadmin | Create and edit form |
+| `auth` | `admin/AdminAuthTab` | Superadmin | Create and edit form; the local-login switch (`admin/LocalLoginSetting`, `local_auth_enabled`) above the providers, locked off while `DISABLE_LOCAL_AUTH` is set |
 | `search` | `admin/AdminSearchTab` | Superadmin | — |
 | `agent` | `admin/AdminAgentTab` | Superadmin | — |
 | `site` | `admin/AdminSiteTab` | Superadmin | — |
@@ -224,7 +226,7 @@ A section the user may not see falls back to `configs`.
 | `kb-overview` | `components/admin/KBOverviewDashboard.tsx` | Admin | Publish (non-public topics), transfer ownership and delete by typed name (both superadmin), „RAG-Settings" (deprecated) |
 | `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with impact and owner picker; opens the public-topic editor |
 | `templates` | `admin/AdminTemplatesTab` | Admin | Tabs `roles` and `categories`; role-template editor |
-| `users` | `admin/AdminUsersTab` | Admin | Read-only user details |
+| `users` | `admin/AdminUsersTab` | Admin | User details (sign-in method, status, open link); „Konto anlegen" (footer, while local login is on) → create form → the setup link, shown once; edit a local account; setup/reset link; disable/enable. Admins manage users and api-users, admin and superadmin accounts only a superadmin (`utils/accountManagement.ts`) |
 | `roles` | `admin/AdminRolesTab` | Admin | — |
 | `health` | `components/admin/SystemHealthDashboard.tsx` | Admin | `ReembedSection` (superadmin) |
 | `eval` | `admin/AdminEvalTab` | Superadmin | Run comparison panel |

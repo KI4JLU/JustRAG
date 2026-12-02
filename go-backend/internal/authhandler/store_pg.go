@@ -258,7 +258,8 @@ func (s *PGStore) GetActiveAuthProviders(ctx context.Context) ([]adminproviders.
 var _ PasswordSetupStore = (*PGStore)(nil)
 
 const passwordTokenSelectSQL = `
-	SELECT u.id::text, u.username, u.role, u.auth_method, t.purpose,
+	SELECT u.id::text, u.username, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''),
+	       COALESCE(u.email, ''), u.role, u.auth_method, t.purpose,
 	       t.expires_at, t.used_at, u.disabled_at
 	  FROM user_password_tokens t
 	  JOIN users u ON u.id = t.user_id
@@ -266,7 +267,7 @@ const passwordTokenSelectSQL = `
 
 func scanPasswordToken(row pgx.Row) (*PasswordToken, error) {
 	var t PasswordToken
-	err := row.Scan(&t.UserID, &t.Username, &t.Role, &t.AuthMethod, &t.Purpose,
+	err := row.Scan(&t.UserID, &t.Username, &t.FirstName, &t.LastName, &t.Email, &t.Role, &t.AuthMethod, &t.Purpose,
 		&t.ExpiresAt, &t.UsedAt, &t.DisabledAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

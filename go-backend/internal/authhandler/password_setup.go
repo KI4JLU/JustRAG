@@ -19,8 +19,12 @@ import (
 
 // PasswordToken is a setup or reset link joined with the user it belongs to.
 type PasswordToken struct {
-	UserID     string
-	Username   string
+	UserID   string
+	Username string
+	// FirstName, LastName and Email are empty when the account has none.
+	FirstName  string
+	LastName   string
+	Email      string
 	Role       string
 	AuthMethod string
 	Purpose    string
@@ -122,8 +126,13 @@ type passwordSetupRequest struct {
 	Password string `json:"password"`
 }
 
+// passwordSetupInfo is what the page shows its visitor about the account:
+// the link's holder is the person it was made for.
 type passwordSetupInfo struct {
 	Username  string    `json:"username"`
+	FirstName string    `json:"firstName,omitempty"`
+	LastName  string    `json:"lastName,omitempty"`
+	Email     string    `json:"email,omitempty"`
 	Purpose   string    `json:"purpose"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
@@ -163,7 +172,8 @@ func (h *Handler) CheckPasswordSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, passwordSetupInfo{
-		Username: tok.Username, Purpose: tok.Purpose, ExpiresAt: tok.ExpiresAt,
+		Username: tok.Username, FirstName: tok.FirstName, LastName: tok.LastName, Email: tok.Email,
+		Purpose: tok.Purpose, ExpiresAt: tok.ExpiresAt,
 	})
 }
 

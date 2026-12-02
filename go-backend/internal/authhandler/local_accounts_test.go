@@ -185,7 +185,7 @@ func (s *setupStore) SetPasswordByToken(ctx context.Context, hash, passwordHash 
 
 func validToken(role string) *authhandler.PasswordToken {
 	return &authhandler.PasswordToken{
-		UserID: "u-9", Username: "tester", Role: role, AuthMethod: users.AuthMethodLocal,
+		UserID: "u-9", Username: "tester", FirstName: "Tess", LastName: "Ter", Email: "tess@example.org", Role: role, AuthMethod: users.AuthMethodLocal,
 		Purpose: localauth.PurposeSetup, ExpiresAt: time.Now().Add(time.Hour),
 	}
 }
@@ -250,8 +250,12 @@ func TestPasswordSetupLinkStates(t *testing.T) {
 			if rec.n != tc.wantFailures {
 				t.Errorf("failures = %d, want %d", rec.n, tc.wantFailures)
 			}
-			if tc.wantStatus == http.StatusOK && !strings.Contains(rr.Body.String(), `"username":"tester"`) {
-				t.Errorf("check body = %s, want the username", rr.Body)
+			if tc.wantStatus == http.StatusOK {
+				for _, want := range []string{`"username":"tester"`, `"firstName":"Tess"`, `"lastName":"Ter"`, `"email":"tess@example.org"`} {
+					if !strings.Contains(rr.Body.String(), want) {
+						t.Errorf("check body = %s, want %s", rr.Body, want)
+					}
+				}
 			}
 
 			// Completing behaves the same; only a valid link sets a password.

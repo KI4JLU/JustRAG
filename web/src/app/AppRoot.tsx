@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import axios from 'axios';
 import { installKbPreviewInterceptor, setKbPreview } from '../preview/kbPreview';
 import { Loader2 } from 'lucide-react';
+import { useRouterState } from '@tanstack/react-router';
 import type { User as UserType } from '../types';
 import { API_BASE_URL } from '../api';
 import { SITE_CONFIG_UPDATED_EVENT } from '../utils/siteConfigEvents';
@@ -16,8 +17,10 @@ import { ToastStack } from '../components/ui/ToastStack';
 import { AppUpdateProvider } from '../contexts/AppUpdateContext';
 import { useVersionCheck } from '../hooks/useVersionCheck';
 import { goToSsoLogin, reloadPage, startSsoReauth } from '../routing/sessionExpiry';
+import { SETUP_PASSWORD_PATH } from '../utils/accountManagement';
 // Lazy load
 const Login = lazy(() => import('../pages/Login'));
+const SetupPassword = lazy(() => import('../pages/SetupPassword'));
 const AuthenticatedApp = lazy(() => import('./AuthenticatedApp'));
 
 const LoadingFallback = () => (
@@ -58,6 +61,9 @@ function sameConfigs(a: Record<string, string>, b: Record<string, string>): bool
 export function AppRoot() {
   // Detect server restarts and reload to pick up new assets
   useVersionCheck();
+  // The password setup page a setup/reset link opens: public, and shown signed
+  // in or not (an admin may open a link in their own browser to try it).
+  const onSetupPasswordPage = useRouterState({ select: (s) => s.location.pathname }) === SETUP_PASSWORD_PATH;
 
   // Auth state
   const [user, setUser] = useState<UserType | null>(() => {
@@ -376,7 +382,9 @@ export function AppRoot() {
             * --------------------------------------------------------------- */}
           <ToastProvider muteErrors={areErrorToastsMuted}>
             <Suspense fallback={<LoadingFallback />}>
-              {(!token || !user) ? (
+              {onSetupPasswordPage ? (
+                <SetupPassword siteConfigs={siteConfigs} signedInAs={token && user ? user.username : undefined} onSignOut={handleLogout} />
+              ) : (!token || !user) ? (
                 <Login
                   onLogin={handleLogin}
                   siteConfigs={siteConfigs}
