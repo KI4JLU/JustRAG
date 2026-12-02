@@ -137,6 +137,9 @@ type userPayload struct {
 	FirstName  string `json:"firstName,omitempty"`
 	LastName   string `json:"lastName,omitempty"`
 	Email      string `json:"email,omitempty"`
+	// SystemAccount marks a seed account (localauth.IsSystemAccount): the
+	// deployment sets its password, so the app offers no password change.
+	SystemAccount bool `json:"systemAccount,omitempty"`
 }
 
 // payloadOf is the user as the login response carries it: the profile
@@ -151,6 +154,7 @@ func payloadOf(u *users.UserRow) userPayload {
 	return userPayload{
 		ID: u.ID, Username: u.Username, Role: u.Role, AuthMethod: u.AuthMethod,
 		FirstName: deref(u.FirstName), LastName: deref(u.LastName), Email: deref(u.Email),
+		SystemAccount: localauth.IsSystemAccount(u.Username, u.AuthMethod),
 	}
 }
 

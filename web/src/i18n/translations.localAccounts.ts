@@ -42,6 +42,16 @@ export const localAccountsTranslations = {
     },
     luCreateLink: { de: 'Link erstellen', en: 'Create link' },
     luLinkTitle: { de: '{purpose} für {username}', en: '{purpose} for {username}' },
+    pwSystemAccountNotice: {
+        de: 'Ein Systemkonto: Das Passwort verwaltet die Installation, deshalb lässt es sich hier nicht ändern.',
+        en: 'A system account: the installation manages its password, so it cannot be changed here.',
+    },
+    luSystemAccount: { de: 'Systemkonto', en: 'System account' },
+    luSystemAccountNotice: {
+        de: 'Ein Systemkonto verwaltet die Installation: Sie setzt Passwort und Rolle. Links, Deaktivieren, Rollenwechsel und Löschen sind deshalb gesperrt.',
+        en: 'The installation manages a system account: it sets the password and role. Links, disabling, role changes and deleting are therefore blocked.',
+    },
+    luSystemAccountEditable: { de: 'Name und E-Mail kannst du ändern.', en: 'You can change the name and e-mail.' },
     luLinkPendingTitle: { de: 'Link für {username} wird erstellt', en: 'Creating a link for {username}' },
     luLinkOnce: {
         de: 'Kopiere den Link jetzt und gib ihn an die Person weiter. Er wird nur dieses eine Mal angezeigt, gilt bis {date} und lässt sich einmal verwenden.',
@@ -157,6 +167,10 @@ export const localAccountsTranslations = {
     errorUsernameReserved: {
         de: 'Dieser Benutzername ist reserviert: Er gehört einem Systemkonto oder wartet auf eine Einladung in ein Thema.',
         en: 'This username is reserved: it belongs to a system account or is waiting for a topic invitation.',
+    },
+    errorSystemAccount: {
+        de: 'Das ist ein Systemkonto. Die Installation verwaltet es; diese Änderung ist gesperrt.',
+        en: 'This is a system account. The installation manages it; this change is blocked.',
     },
     errorNotLocalAccount: { de: 'Das geht nur bei lokalen Konten.', en: 'This only works for local accounts.' },
 

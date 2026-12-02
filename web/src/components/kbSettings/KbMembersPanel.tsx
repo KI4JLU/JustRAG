@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AtSign, Clock, Copy, Crown, Edit3, Eye, Link2, Loader2, Plus, Shield, Trash2 } from 'lucide-react';
 import {
     ActionMenu, Avatar, Badge, BreadcrumbBack, Button, ComboboxItem,
-    ComboboxList, Input, Label,
+    ComboboxList, Empty, EmptyDescription, EmptyHeader, Input, Label, PersonList, PersonRow, Spinner,
     Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsContent, TabsList, TabsTrigger,
     TokenInput, TokenInputChip,
     type ActionMenuItem, type TokenInputChipTone,
@@ -19,7 +19,6 @@ import { splitUsernames } from '../../utils/splitUsernames';
 import { useSearchMatches, useSearchReveal } from '../../hooks/useSearchReveal';
 import { copyToClipboard } from '../../utils/clipboard';
 import { displayName, initialsOf } from '../../utils/personName';
-import { PersonList, PersonRow } from '../people/PersonList';
 
 // PendingInvite mirrors GET /api/kb/{id}/members' `pending` array
 // (kbmembers.PendingInvite: username/role/createdAt).
@@ -523,12 +522,18 @@ export function KbMembersPanel({
                             <div className="flex items-center gap-2">
                                 <h3 id={membersHeadingId} className="m-0 text-base font-semibold text-on-surface">{t('allMembers')}</h3>
                                 <Badge>{members.length}</Badge>
-                                {loadingMembers && <Loader2 className="size-4 animate-spin text-on-surface-variant" aria-hidden="true" />}
+                                {loadingMembers && <Spinner size="sm" label={t('loading')} />}
                             </div>
                             {members.length > 0 && (
                                 <PersonList className="max-h-80 overflow-y-auto">
                                     {members.map(m => (
-                                        <PersonRow key={m.userId} data-testid={`member-row-${m.userId}`} firstName={m.firstName} lastName={m.lastName} username={m.username}>
+                                        <PersonRow
+                                            key={m.userId}
+                                            data-testid={`member-row-${m.userId}`}
+                                            name={displayName(m.firstName, m.lastName, m.username)}
+                                            username={m.username}
+                                            initials={initialsOf(m.firstName, m.lastName, m.username)}
+                                        >
                                             {m.role === 'owner' ? (
                                                 <Badge tone="warning" title={t('ownerLabel')}>
                                                     <Crown className="size-3" aria-hidden="true" />
@@ -733,7 +738,11 @@ export function KbMembersPanel({
                                             <Badge>{inviteLinks.length}</Badge>
                                         </div>
                                         {inviteLinks.length === 0 ? (
-                                            <p className="m-0 text-sm text-on-surface-variant">{t('noInviteLinks')}</p>
+                                            <Empty>
+                                                <EmptyHeader>
+                                                    <EmptyDescription>{t('noInviteLinks')}</EmptyDescription>
+                                                </EmptyHeader>
+                                            </Empty>
                                         ) : (
                                             <ul className="m-0 flex max-h-72 list-none flex-col divide-y divide-outline-variant overflow-y-auto rounded-xl border border-outline-variant p-0">
                                                 {inviteLinks.map(link => {

@@ -299,6 +299,24 @@ func TestUpdateUser(t *testing.T) {
 	}
 }
 
+// Oracle: a seed name is refused only as a new name; a system account's
+// own name sent back with an e-mail edit passes and ends no session.
+func TestUpdateUser_UnchangedSeedName(t *testing.T) {
+	const seedID = "bbbbbbbb-0000-0000-0000-000000000007"
+	e := newAccountEnv(nil)
+	seed := makeUser(seedID, "admin", "superadmin")
+	seed.AuthMethod = "local"
+	e.store.users = append(e.store.users, seed)
+	rr := do(e.h.UpdateUser, http.MethodPatch, "/x", seedID, callerSuperID, auth.RoleSuperAdmin,
+		`{"username":"admin","email":"ops@example.com"}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body)
+	}
+	if e.revoked(seedID) {
+		t.Error("an unchanged name revoked the sessions")
+	}
+}
+
 // Oracle: disable ends sessions at once and works for any auth method;
 // nobody disables themselves; the superadmin line applies; enable revokes
 // nothing.

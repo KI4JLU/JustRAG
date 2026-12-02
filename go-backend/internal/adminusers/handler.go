@@ -31,6 +31,10 @@ type UserListRow struct {
 	HasPassword bool `json:"hasPassword"`
 	// PasswordLink is the open (unused, unexpired) setup or reset link.
 	PasswordLink *PasswordLinkState `json:"passwordLink"`
+	// SystemAccount marks an account the env seed manages
+	// (localauth.IsSystemAccount): no password link, disable, role change or
+	// delete through the API.
+	SystemAccount bool `json:"systemAccount"`
 }
 
 // PasswordLinkState describes an open setup or reset link without its token.
@@ -152,7 +156,7 @@ func (h *Handler) UpdateUserRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := h.store.UpdateRole(ctx, id, body.Role, caller.ID, managedTarget(caller, false), h.revokeSessions)
+	updated, err := h.store.UpdateRole(ctx, id, body.Role, caller.ID, notSystem(managedTarget(caller, false)), h.revokeSessions)
 	if err != nil {
 		writeAccountError(ctx, w, err)
 		return
@@ -194,6 +198,19 @@ func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	// Cannot delete self.
 	if caller.ID == id {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusForbidden, "cannot delete own account")
+		return
+	}
+
+	// A system account is never deleted: the next migrate would re-create it
+	// without what it owned (the /owui plugin's KBs and API key). Its name
+	// cannot change, so the check cannot go stale before the delete.
+	target, err := h.store.GetUserByID(ctx, id)
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
+	if target != nil && localauth.IsSystemAccount(target.Username, target.AuthMethod) {
+		writeAccountError(ctx, w, errSystemAccount)
 		return
 	}
 
