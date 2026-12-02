@@ -730,6 +730,11 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// adk_app_states is app-wide and untouched.
 		txStep{`DELETE FROM adk_sessions WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM adk_user_states WHERE user_id = $1`, []any{userID}},
+		// Password setup links (migration 0111) go with the users row through
+		// ON DELETE CASCADE, deliberately without a step of their own: every
+		// writer locks the user row before its links, and a step here would
+		// lock the links first and deadlock against a password setup.
+		// created_by is ON DELETE SET NULL, so links the user issued stay.
 		txStep{`DELETE FROM users WHERE id = $1`, []any{userID}},
 	)
 	return steps

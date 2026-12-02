@@ -488,7 +488,12 @@ func registerAuthRoutes(ctx context.Context, rc *routeCtx, redisRL *middleware.R
 	// Wire up failure-only rate limiting: CheckOnly blocks already-exceeded IPs,
 	// RecordFailure is called by the handler only on failed login attempts.
 	authHandler.SetFailureRecorders(redisRL, loginLimiter)
+	authHandler.SetConfigReader(siteconfig.NewStore(rc.infra.db.Main))
 	rc.mux.Handle("POST /api/auth/login", redisRL.CheckOnly(loginLimiter.CheckOnly(http.HandlerFunc(authHandler.Login))))
+	// Setup and reset links (admin users panel). Public, behind the login
+	// limiters: an unknown link counts as a failed login.
+	rc.mux.Handle("POST /api/auth/password-setup/check", redisRL.CheckOnly(loginLimiter.CheckOnly(http.HandlerFunc(authHandler.CheckPasswordSetup))))
+	rc.mux.Handle("POST /api/auth/password-setup", redisRL.CheckOnly(loginLimiter.CheckOnly(http.HandlerFunc(authHandler.CompletePasswordSetup))))
 	rc.mux.Handle("POST /api/auth/logout", rc.authMw.Authenticate(http.HandlerFunc(authHandler.Logout)))
 	rc.mux.Handle("POST /api/auth/refresh", rc.authMw.Authenticate(http.HandlerFunc(authHandler.Refresh)))
 
@@ -515,8 +520,15 @@ func registerAuthRoutes(ctx context.Context, rc *routeCtx, redisRL *middleware.R
 	rc.mux.Handle("GET /api/public/configs", rc.authMw.Authenticate(http.HandlerFunc(publicConfigsHandler.GetConfigs)))
 
 	// Users — auth required
-	usersHandler := users.NewHandler(users.NewStore(rc.infra.db.Main))
+	usersHandler := users.NewHandler(users.NewStore(rc.infra.db.Main), rc.infra.blacklist, redisRL, loginLimiter)
 	rc.mux.Handle("GET /api/users/{id}", rc.authMw.Authenticate(http.HandlerFunc(usersHandler.GetUser)))
+	// The profile route checks a current password on a self-change, so that
+	// change shares the login failure budget: wrong guesses count, and a
+	// caller over the budget is blocked as at login. Other edits are not
+	// credential checks and skip the limiters.
+	usersHandler.SetSelfPasswordLimit(func(next http.Handler) http.Handler {
+		return redisRL.CheckOnly(loginLimiter.CheckOnly(next))
+	})
 	rc.mux.Handle("PATCH /api/users/{id}", rc.authMw.Authenticate(http.HandlerFunc(usersHandler.UpdateUser)))
 
 	// My Memory (GDPR: list / delete one / bulk clear / export). Available
@@ -583,7 +595,15 @@ func registerAdminRoutes(rc *routeCtx) {
 
 	// Admin Users
 	adminUsersHandler := adminusers.NewHandler(adminusers.NewStore(rc.infra.db.Main), rc.infra.blacklist, rc.cascadeDeleter)
+	adminUsersHandler.SetConfigReader(siteconfig.NewStore(rc.infra.db.Main))
 	rc.mux.Handle("GET /api/admin/users", rc.adminChain(adminUsersHandler.ListUsers))
+	// Local accounts: the handlers keep admin and superadmin targets (and
+	// creating an admin) to superadmins.
+	rc.mux.Handle("POST /api/admin/users", rc.adminChain(adminUsersHandler.CreateUser))
+	rc.mux.Handle("PATCH /api/admin/users/{id}", rc.adminChain(adminUsersHandler.UpdateUser))
+	rc.mux.Handle("POST /api/admin/users/{id}/password-link", rc.adminChain(adminUsersHandler.IssuePasswordLink))
+	rc.mux.Handle("POST /api/admin/users/{id}/disable", rc.adminChain(adminUsersHandler.DisableUser))
+	rc.mux.Handle("POST /api/admin/users/{id}/enable", rc.adminChain(adminUsersHandler.EnableUser))
 	rc.mux.Handle("PATCH /api/admin/users/{id}/role", rc.adminChain(adminUsersHandler.UpdateUserRole))
 	rc.mux.Handle("DELETE /api/admin/users/{id}", rc.superadminChain(adminUsersHandler.DeleteUser))
 

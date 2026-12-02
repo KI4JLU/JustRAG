@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/justrag/go-backend/internal/adminproviders"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/localauth"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/users"
 )
@@ -32,6 +32,11 @@ const dummyHash = "$2b$10$5gEqnyws7hSy6rfxgXeOOuOKRY7T9VdAnZx/mpHtO8XfwJVq5ASIi"
 // Store is the persistence interface used by this handler package.
 type Store interface {
 	GetUserByUsername(ctx context.Context, username string) (*users.UserRow, error)
+	// GetUserByID returns the user with this id, or (nil, nil) if none.
+	GetUserByID(ctx context.Context, id string) (*users.UserRow, error)
+	// GetUsersByUsername returns every user whose username matches in any
+	// letter case.
+	GetUsersByUsername(ctx context.Context, username string) ([]*users.UserRow, error)
 	CreateUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error)
 	GetActiveAuthProviders(ctx context.Context) ([]adminproviders.AuthProviderRow, error)
 
@@ -82,6 +87,9 @@ type Handler struct {
 	jwtSecret     string
 	blacklist     *auth.Blacklist
 	failRecorders []LoginFailureRecorder
+	// config reads the local-login switch (localauth.EnabledKey); nil reads
+	// as switched on.
+	config localauth.ConfigReader
 }
 
 // NewHandler creates a new Handler.
@@ -93,6 +101,11 @@ func NewHandler(store Store, jwtSecret string, blacklist *auth.Blacklist) *Handl
 // only on failed login attempts (not on every request).
 func (h *Handler) SetFailureRecorders(recorders ...LoginFailureRecorder) {
 	h.failRecorders = recorders
+}
+
+// SetConfigReader configures where the local-login switch is read from.
+func (h *Handler) SetConfigReader(r localauth.ConfigReader) {
+	h.config = r
 }
 
 // recordLoginFailure increments all configured rate-limit counters.
@@ -166,15 +179,27 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Attempt local authentication. When DISABLE_LOCAL_AUTH is set, local
-	// password login is rejected for everyone EXCEPT superadmins, which keeps
-	// the /admin breakglass working in OIDC-only deployments.
-	localAuthDisabled := os.Getenv("DISABLE_LOCAL_AUTH") == "true"
+	// Attempt local authentication. With local login switched off (the admin
+	// setting, or the deprecated DISABLE_LOCAL_AUTH override) local password
+	// login is rejected for everyone EXCEPT superadmins, which keeps the
+	// /admin breakglass working in OIDC-only deployments.
 	isSuperadmin := user != nil && user.Role == auth.RoleSuperAdmin
-	localAllowed := !localAuthDisabled || isSuperadmin
+	localAllowed := isSuperadmin
+	if !localAllowed {
+		on, err := localauth.Enabled(ctx, h.config)
+		if err != nil {
+			// Fail closed: a stored "off" must not turn on when its read fails.
+			logctx.From(ctx).ErrorContext(ctx, "auth: read local-login switch", "error", err)
+		}
+		localAllowed = on
+	}
 	localAuthOK := false
 
+	// Only a local account logs in with a stored password: an LDAP or OIDC
+	// account that carries a hash (the profile route once let admins set one)
+	// still authenticates at its identity provider only.
 	if user != nil &&
+		user.AuthMethod == users.AuthMethodLocal &&
 		user.PasswordHash != "" &&
 		!strings.HasPrefix(user.PasswordHash, "$ldap$") &&
 		localAllowed {
@@ -189,6 +214,10 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if localAuthOK {
+		if user.DisabledAt != nil {
+			writeAccountDisabled(r, w, user, "local")
+			return
+		}
 		h.respondWithToken(r.Context(), w, user)
 		return
 	}
@@ -232,7 +261,31 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// LDAP succeeded.
+		// LDAP succeeded. A directory usually matches uid case-insensitively,
+		// so "JDoe" reaches the entry of an existing "jdoe" row: use that row
+		// (its disabled flag and login method apply) instead of provisioning
+		// a second account. Two rows that differ only in case are ambiguous
+		// even when one matches exactly: disabling one must not leave the
+		// other open to the same directory identity.
+		{
+			matches, err := h.store.GetUsersByUsername(ctx, req.Username)
+			if err != nil {
+				httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})
+				return
+			}
+			if len(matches) > 1 {
+				logctx.From(r.Context()).Warn("auth.login_failed",
+					"username", req.Username, "method", "ldap", "reason", "username_ambiguous")
+				h.recordLoginFailure(r)
+				httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
+				return
+			}
+			user = nil
+			if len(matches) == 1 {
+				user = matches[0]
+			}
+		}
+
 		if user != nil && user.AuthMethod != "ldap" {
 			// A local account with the same username exists but wasn't created via LDAP.
 			// Reject the login to prevent an LDAP user from inheriting a privileged local account.
@@ -245,6 +298,11 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 			)
 			h.recordLoginFailure(r)
 			httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
+			return
+		}
+
+		if user != nil && user.DisabledAt != nil {
+			writeAccountDisabled(r, w, user, "ldap")
 			return
 		}
 
@@ -298,6 +356,18 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
 }
 
+// writeAccountDisabled refuses a login whose credentials were right but whose
+// account an admin disabled. Only someone who knows the password learns that
+// the account is disabled.
+func writeAccountDisabled(r *http.Request, w http.ResponseWriter, user *users.UserRow, method string) {
+	logctx.From(r.Context()).Warn("auth.login_failed",
+		"username", user.Username,
+		"method", method,
+		"reason", "account_disabled",
+	)
+	httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusForbidden, "account_disabled", "Account disabled")
+}
+
 // ---------------------------------------------------------------------------
 // POST /api/auth/logout
 // ---------------------------------------------------------------------------
@@ -337,6 +407,21 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A refresh must not outlive the account: the Redis invalidation marker
+	// that ends a disabled user's sessions can expire or be evicted, so the
+	// row is the authority here — a deleted or disabled account gets no new
+	// token.
+	user, err := h.store.GetUserByID(r.Context(), claims.ID)
+	if err != nil {
+		logctx.From(r.Context()).Error("auth.refresh_lookup_failed", "user_id", claims.ID, "error", err)
+		httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate token"})
+		return
+	}
+	if user == nil || user.DisabledAt != nil {
+		httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Authentication required"})
+		return
+	}
+
 	tokenStr, err := h.signToken(claims.ID, claims.Username, claims.Role)
 	if err != nil {
 		httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate token"})
@@ -363,12 +448,16 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 func (h *Handler) respondWithToken(ctx context.Context, w http.ResponseWriter, user *users.UserRow) {
-	// Promote any invites parked for this username into real KB shares. This is
-	// the shared success path for local-password and LDAP login (OIDC has its
-	// own call in oidc.go). Best-effort: a failure must never block the login.
-	if err := h.store.ApplyPendingInvites(ctx, user.ID, user.Username); err != nil {
-		logctx.From(ctx).Warn("auth.pending_invites_failed",
-			"err", err, "user_id", user.ID, "username", user.Username)
+	// Promote any invites parked for this username into real KB shares — for
+	// a directory login only (LDAP here, OIDC in oidc.go): invitations park
+	// for a directory user who has not logged in yet, and a local account an
+	// admin named the same must not claim them. Best-effort: a failure must
+	// never block the login.
+	if user.AuthMethod != users.AuthMethodLocal {
+		if err := h.store.ApplyPendingInvites(ctx, user.ID, user.Username); err != nil {
+			logctx.From(ctx).Warn("auth.pending_invites_failed",
+				"err", err, "user_id", user.ID, "username", user.Username)
+		}
 	}
 
 	tokenStr, err := h.signToken(user.ID, user.Username, user.Role)

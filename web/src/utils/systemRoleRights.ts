@@ -18,9 +18,10 @@
 export type SystemRole = 'superadmin' | 'admin' | 'api-user' | 'user';
 
 export type SystemRight =
-    // GET /api/admin/users, PATCH /api/admin/users/{id}/role (adminChain).
-    // adminusers.UpdateUserRole narrows an admin: assigns only user/api-user
-    // and cannot change an admin's or superadmin's role.
+    // GET/POST /api/admin/users, PATCH /api/admin/users/{id}[/role],
+    // POST …/{id}/password-link|disable|enable (adminChain).
+    // auth.CanManageAccount narrows an admin: assigns only user/api-user and
+    // cannot touch an admin's or superadmin's account.
     | 'manageUsers'
     // PATCH /api/admin/users/{id}/role with role=admin: only a superadmin's
     // assignable set contains it. No caller can assign superadmin.
@@ -81,7 +82,10 @@ export const SYSTEM_ALWAYS_ALL_ROLE: SystemRole = 'superadmin';
  * these are the literal routes in routes.go.
  */
 export const SYSTEM_RIGHT_ROUTES: Record<SystemRight, readonly string[]> = {
-    manageUsers: ['GET /api/admin/users', 'PATCH /api/admin/users/{id}/role'],
+    manageUsers: [
+        'GET /api/admin/users', 'POST /api/admin/users', 'PATCH /api/admin/users/{id}', 'PATCH /api/admin/users/{id}/role',
+        'POST /api/admin/users/{id}/password-link', 'POST /api/admin/users/{id}/disable', 'POST /api/admin/users/{id}/enable',
+    ],
     appointAdmins: ['PATCH /api/admin/users/{id}/role (role: admin)'],
     deleteUsers: ['DELETE /api/admin/users/{id}'],
     createPrivateTopic: ['POST /api/kb'],

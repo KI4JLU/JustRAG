@@ -1,7 +1,7 @@
 import { Bell, MessageSquare, Plug, Settings, User } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
-    ACCENT_COLORS, AccentSwatch,
+    ACCENT_COLORS, AccentSwatch, Button,
     SettingsDialog, SettingsRow, Switch, useAccent, useColors, useContrast,
     type AccentColor, type ColorsChoice, type ContrastChoice,
 } from '@ki4jlu/design-system';
@@ -13,6 +13,7 @@ import { Choice } from '../form/Choice';
 import ConfluenceTokenManager from './ConfluenceTokenManager';
 import { AccountEmailRow } from './AccountEmailRow';
 import { NotificationPreferencesSection } from './NotificationPreferencesSection';
+import { OwnPasswordForm } from './OwnPasswordForm';
 import { userSettingsKeywords } from './userSettingsSearchKeywords';
 import type { Language } from '../../i18n/translations';
 import { roleLabel } from '../../utils/roleLabel';
@@ -33,7 +34,7 @@ interface UserSettingsModalProps {
  * suggestions, follow-ups, autoscroll, chat width. Profile: the
  * account — read-only except a local account's e-mail address (confirmed by link);
  * for LDAP and SSO accounts name and e-mail come from the login provider,
- * refreshed on every login. Connectors: the API-key
+ * refreshed on every login; a local account changes its own password here. Connectors: the API-key
  * and Confluence-token managers, each disabled with its reason where it does not apply.
  */
 export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: UserSettingsModalProps) {
@@ -50,18 +51,26 @@ export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: User
     const readOnly = (value?: string) => <span className="text-on-surface-variant">{value || '–'}</span>;
     const canUseApiKeys = !!user && ['api-user', 'admin', 'superadmin'].includes(user.role);
     const disabled = readOnly(t('connectorDisabled'));
+    const isLocal = user?.authMethod === 'local';
+    // Changing the own password is a sub-screen of the profile; its actions take the footer.
+    const [changingPassword, setChangingPassword] = useState(false);
+    const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
+    const showPasswordForm = changingPassword && tab === 'profile';
 
     return (
         <SettingsDialog
             open={open}
             onOpenChange={onOpenChange}
             value={tab}
-            onValueChange={(v) => onTabChange(v as SettingsTab)}
+            onValueChange={(v) => { setChangingPassword(false); onTabChange(v as SettingsTab); }}
             size="xl"
             title={t('settings')}
             closeLabel={t('close')}
             searchPlaceholder={t('settingsSearch')}
             emptyLabel={t('settingsNoMatch')}
+            footer={showPasswordForm
+                ? <div ref={setFooterSlot} className="ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end" />
+                : undefined}
             sections={[
                 {
                     value: 'general',
@@ -191,7 +200,9 @@ export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: User
                     label: t('settingsProfile'),
                     icon: <User aria-hidden="true" />,
                     keywords: userSettingsKeywords('profile', t),
-                    content: (
+                    content: showPasswordForm ? (
+                        <OwnPasswordForm onCancel={() => setChangingPassword(false)} footerSlot={footerSlot} />
+                    ) : (
                         <>
                             <SettingsRow label={t('username')} control={readOnly(user ? `@${user.username}` : undefined)} />
                             <SettingsRow label={t('firstName')} control={readOnly(user?.firstName)} />
@@ -201,7 +212,13 @@ export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: User
                                 userId={user?.id}
                                 fromProvider={user?.authMethod === 'oidc' || user?.authMethod === 'ldap'}
                             />
-                            <SettingsRow label={t('role')} control={readOnly(roleLabel(user?.role, t))} />
+                            <SettingsRow label={t('role')} control={readOnly(roleLabel(user?.role, t))} description={isLocal ? t('profileLocalNotice') : undefined} />
+                            {isLocal && (
+                                <SettingsRow
+                                    label={t('pwRowLabel')}
+                                    control={<Button type="button" variant="outline" size="sm" onClick={() => setChangingPassword(true)}>{t('pwChange')}</Button>}
+                                />
+                            )}
                         </>
                     ),
                 },
