@@ -32,6 +32,8 @@ const dummyHash = "$2b$10$5gEqnyws7hSy6rfxgXeOOuOKRY7T9VdAnZx/mpHtO8XfwJVq5ASIi"
 // Store is the persistence interface used by this handler package.
 type Store interface {
 	GetUserByUsername(ctx context.Context, username string) (*users.UserRow, error)
+	// GetUserByID returns the user with this id, or (nil, nil) if none.
+	GetUserByID(ctx context.Context, id string) (*users.UserRow, error)
 	// GetUsersByUsername returns every user whose username matches in any
 	// letter case.
 	GetUsersByUsername(ctx context.Context, username string) ([]*users.UserRow, error)
@@ -401,6 +403,21 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	claims := auth.UserFromContext(r.Context())
 	if claims == nil {
+		httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Authentication required"})
+		return
+	}
+
+	// A refresh must not outlive the account: the Redis invalidation marker
+	// that ends a disabled user's sessions can expire or be evicted, so the
+	// row is the authority here — a deleted or disabled account gets no new
+	// token.
+	user, err := h.store.GetUserByID(r.Context(), claims.ID)
+	if err != nil {
+		logctx.From(r.Context()).Error("auth.refresh_lookup_failed", "user_id", claims.ID, "error", err)
+		httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate token"})
+		return
+	}
+	if user == nil || user.DisabledAt != nil {
 		httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Authentication required"})
 		return
 	}

@@ -103,6 +103,22 @@ func (f *fakeOIDCStore) LinkUserExternalID(ctx context.Context, userID, external
 
 // SyncProfile mirrors PGStore.SyncProfile on the rows the fake knows: only
 // non-empty values overwrite; (nil, nil) when nothing changed.
+func (f *fakeOIDCStore) GetUserByID(_ context.Context, id string) (*users.UserRow, error) {
+	for _, u := range f.byExternalID {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	for _, us := range f.byUsername {
+		for _, u := range us {
+			if u.ID == id {
+				return u, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
 func (f *fakeOIDCStore) SyncProfile(_ context.Context, userID string, p ProviderProfile) (*users.UserRow, error) {
 	f.synced = append(f.synced, p)
 	if f.syncErr != nil {

@@ -13,7 +13,7 @@ ALTER TABLE users
 -- the token is stored; the link itself is shown to the admin once. A token is
 -- spent by setting used_at; issuing a new link, disabling the account or
 -- setting a password spends every open token of that user. Expiry is decided
--- in Go (internal/setuptoken.TTL) and written into expires_at.
+-- in Go (internal/localauth.TokenTTL) and written into expires_at.
 CREATE TABLE IF NOT EXISTS user_password_tokens (
     id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

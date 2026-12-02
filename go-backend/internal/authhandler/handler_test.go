@@ -49,6 +49,13 @@ func (m *mockStore) SyncProfile(_ context.Context, _ string, _ authhandler.Provi
 	return nil, nil
 }
 
+func (m *mockStore) GetUserByID(_ context.Context, id string) (*users.UserRow, error) {
+	if m.user != nil && m.user.ID == id {
+		return m.user, nil
+	}
+	return nil, nil
+}
+
 func (m *mockStore) GetUserByUsername(_ context.Context, _ string) (*users.UserRow, error) {
 	return m.user, nil
 }
@@ -365,7 +372,7 @@ func TestLogin_LocalDisabled_RegularUserRejected(t *testing.T) {
 
 // 7. Refresh → 200 + new token with different jti.
 func TestRefresh(t *testing.T) {
-	h := newHandler(&mockStore{})
+	h := newHandler(&mockStore{user: &users.UserRow{ID: "user-123", Username: "alice", Role: "user"}})
 
 	originalJTI := "original-jti"
 	tokenStr := signTestToken("user-123", "alice", "user", originalJTI)
@@ -524,6 +531,29 @@ func TestLogin_ExternalAccountWithHash_Refused(t *testing.T) {
 			req := makeRequest(http.MethodPost, "/api/auth/login", `{"username":"alice","password":"planted-password"}`, "")
 			rr := httptest.NewRecorder()
 			h.Login(rr, req)
+			if rr.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401, got %d: %s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
+// Refresh refuses a disabled or deleted account even when its token is still
+// valid: the Redis invalidation marker may be gone, the row is the authority.
+func TestRefresh_RefusesDisabledOrMissingUser(t *testing.T) {
+	disabledAt := time.Now()
+	cases := map[string]*mockStore{
+		"disabled": {user: &users.UserRow{ID: "user-123", Username: "alice", Role: "user", DisabledAt: &disabledAt}},
+		"deleted":  {},
+	}
+	for name, store := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHandler(store)
+			tokenStr := signTestToken("user-123", "alice", "user", "jti-1")
+			req := makeRequest(http.MethodPost, "/api/auth/refresh", "", tokenStr)
+			req = withUserContext(req, &auth.Claims{ID: "user-123", Username: "alice", Role: "user", JTI: "jti-1"})
+			rr := httptest.NewRecorder()
+			h.Refresh(rr, req)
 			if rr.Code != http.StatusUnauthorized {
 				t.Fatalf("expected 401, got %d: %s", rr.Code, rr.Body.String())
 			}

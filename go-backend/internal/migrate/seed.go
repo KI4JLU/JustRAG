@@ -31,6 +31,11 @@ type seedUser struct {
 	// demoted or locked-out superadmin is recoverable by re-running migrate,
 	// the owui service user so its role stays api-user.
 	resetRole bool
+	// reenable clears disabled_at on an existing row: re-running migrate is
+	// the break-glass recovery for the seeded superadmin, and a disabled
+	// account would still be refused at login. Not for the owui service
+	// user — an admin who disabled it meant to cut off the plugin.
+	reenable bool
 }
 
 // seedUsers returns the users to upsert, in a deterministic order. getenv is a
@@ -41,7 +46,7 @@ func seedUsers(getenv func(string) string) []seedUser {
 	if pw := getenv("ADMIN_PASSWORD"); pw != "" {
 		users = append(users, seedUser{
 			username: "admin", firstName: "Admin", lastName: "User",
-			role: "superadmin", password: pw, resetRole: true,
+			role: "superadmin", password: pw, resetRole: true, reenable: true,
 		})
 	}
 	// Other local accounts (testers, a second admin) are created in the admin
@@ -74,6 +79,10 @@ func seedUpsertSQL(u seedUser) string {
 	if u.resetRole {
 		set += `,
 		         role          = EXCLUDED.role`
+	}
+	if u.reenable {
+		set += `,
+		         disabled_at   = NULL`
 	}
 	return `INSERT INTO users (username, password_hash, first_name, last_name, role)
 		 VALUES ($1, $2, $3, $4, $5)

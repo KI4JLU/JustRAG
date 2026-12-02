@@ -30,6 +30,9 @@ func TestSeedUsers(t *testing.T) {
 		if !got[0].resetRole {
 			t.Error("admin must reset its role on conflict so a demoted admin is recoverable")
 		}
+		if !got[0].reenable {
+			t.Error("admin must be re-enabled on conflict so a disabled admin is recoverable")
+		}
 	})
 
 	// Local test accounts are created in the admin users panel now; the old
@@ -60,6 +63,9 @@ func TestSeedUsers(t *testing.T) {
 		}
 		if !svc.resetRole {
 			t.Error("owui service user must reset its role on conflict: its key is handed to an external system, so a promotion must not survive a re-seed")
+		}
+		if svc.reenable {
+			t.Error("owui service user must stay disabled across a re-seed: disabling it is how an admin cuts off the plugin")
 		}
 	})
 
@@ -93,6 +99,14 @@ func TestSeedUpsertSQL(t *testing.T) {
 	}
 	if !umContains(reset, "role          = EXCLUDED.role") {
 		t.Errorf("resetRole upsert must overwrite the existing role: %s", reset)
+	}
+
+	if umContains(reset, "disabled_at") {
+		t.Errorf("upsert without reenable must not touch disabled_at: %s", reset)
+	}
+	enable := seedUpsertSQL(seedUser{role: "superadmin", resetRole: true, reenable: true})
+	if !umContains(enable, "disabled_at   = NULL") {
+		t.Errorf("reenable upsert must clear disabled_at: %s", enable)
 	}
 
 	keep := seedUpsertSQL(seedUser{role: "user", resetRole: false})
