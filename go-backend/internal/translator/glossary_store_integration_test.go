@@ -1,6 +1,6 @@
 //go:build integration
 
-// Integration tests for the glossary store (migration 0109) against a live
+// Integration tests for the glossary store (migration 0113) against a live
 // main Postgres; skipped when DB_* env is unset.
 
 package translator_test

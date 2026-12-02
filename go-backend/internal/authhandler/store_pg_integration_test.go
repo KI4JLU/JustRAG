@@ -264,7 +264,7 @@ func TestLinkUserExternalID_Guard(t *testing.T) {
 	}
 }
 
-// A glossary invite parked for an unknown username (migration 0109) lands as
+// A glossary invite parked for an unknown username (migration 0113) lands as
 // a glossary_members row with its role on the person's first login, and the
 // invite is consumed. An existing owner row is never demoted.
 func TestApplyPendingInvites_GlossaryInvites(t *testing.T) {
@@ -303,5 +303,30 @@ func TestApplyPendingInvites_GlossaryInvites(t *testing.T) {
 	}
 	if err := pool.QueryRow(ctx, `SELECT role FROM glossary_members WHERE glossary_id = $1::uuid AND user_id = $2::uuid`, g, owner).Scan(&role); err != nil || role != "owner" {
 		t.Errorf("owner role = %q, %v; an invite must never demote the owner", role, err)
+	}
+}
+
+// Oracle: SyncProfile writes the provider's non-empty values, keeps a field
+// the provider left empty, and reports "unchanged" as (nil, nil).
+func TestSyncProfile(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := authhandler.NewStore(pool)
+	id := insertUser(t, pool, fmt.Sprintf("sync-%d", os.Getpid()))
+
+	got, err := s.SyncProfile(ctx, id, authhandler.ProviderProfile{FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org"})
+	if err != nil || got == nil {
+		t.Fatalf("first sync: %+v %v", got, err)
+	}
+	if *got.FirstName != "Ada" || *got.LastName != "Lovelace" || *got.Email != "ada@example.org" {
+		t.Fatalf("first sync wrote %+v", got)
+	}
+	again, err := s.SyncProfile(ctx, id, authhandler.ProviderProfile{FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org"})
+	if err != nil || again != nil {
+		t.Fatalf("unchanged sync: %+v %v", again, err)
+	}
+	got, err = s.SyncProfile(ctx, id, authhandler.ProviderProfile{Email: "ada@uni.example"})
+	if err != nil || got == nil || *got.FirstName != "Ada" || *got.Email != "ada@uni.example" {
+		t.Fatalf("partial sync: %+v %v", got, err)
 	}
 }

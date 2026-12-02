@@ -43,6 +43,8 @@ import { useChatRoute, useChatTopic } from '../hooks/useChatRoute';
 import { MyTopicsView } from '../pages/MyTopicsView';
 import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
+import { NotificationsView } from '../pages/NotificationsView';
+import { NotificationsProvider } from '../notifications/NotificationsContext';
 import { AppFrame, TopicProviders, type AppChromeView, type TopicFrame } from '../components/shell/AppChrome';
 import { ChatView } from '../components/chat/ChatView';
 import { TopicModals } from '../components/topics/TopicModals';
@@ -91,7 +93,10 @@ export default function AuthenticatedApp() {
     <ModalProvider>
       {/* Over every view: the AI-use notice until the user accepted it. */}
       <PolicyAcceptanceGate>
-        <AuthenticatedAppInner />
+        {/* One notification stream per tab, for every authenticated view. */}
+        <NotificationsProvider>
+          <AuthenticatedAppInner />
+        </NotificationsProvider>
       </PolicyAcceptanceGate>
       <UploadStorageNoticeDialog />
     </ModalProvider>
@@ -285,6 +290,7 @@ function AuthenticatedAppInner() {
     activeChatId: chat.activeChatId,
     chats: chat.chats,
     sending: chat.loading,
+    chatLoadFailed: chat.chatLoadFailed,
     selectChat: chat.handleSelectChat,
     newChat: chat.handleNewChat,
     navigateTo,
@@ -384,6 +390,8 @@ function AuthenticatedAppInner() {
     onViewMyTopics: goHome,
     onViewSharedTopics: () => navigateTo({ view: 'shared-topics' }),
     onViewDiscover: () => navigateTo({ view: 'discover' }),
+    onViewNotifications: () => navigateTo({ view: 'notifications' }),
+    onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewProfile: () => openSettingsDialog('profile'),
     onEditGlobalKb: (kb) => kbMgmt.handleOpenGlobalKbSettings(kb.id),
     onViewLegal: (page) => navigateTo({ view: page }),
@@ -545,8 +553,9 @@ function AuthenticatedAppInner() {
     openChat: (c) => {
       if (topic && c.kbId === topic.core.currentKb.id) {
         // The chat already on screen is not loaded again: that would replace
-        // the local state of a running answer.
-        if (c.id !== chat.activeChatId) void handleSelectChat(c);
+        // the local state of a running answer. Unless its load failed: then
+        // it is empty, and selecting it again retries.
+        if (c.id !== chat.activeChatId || chat.chatLoadFailed) void handleSelectChat(c);
         return;
       }
       navigateTo({ view: 'chat', chatId: c.id });
@@ -559,7 +568,10 @@ function AuthenticatedAppInner() {
 
   let active: AppChromeView | null = null;
   let main: ReactNode;
-  if (view === 'discover') {
+  if (view === 'notifications') {
+    active = 'notifications';
+    main = <NotificationsView />;
+  } else if (view === 'discover') {
     active = 'discover';
     main = (
       <DiscoverView

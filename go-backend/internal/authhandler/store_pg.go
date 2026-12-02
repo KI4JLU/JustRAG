@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -38,20 +39,21 @@ var (
 // User operations
 // ---------------------------------------------------------------------------
 
-const userSelectSQL = `SELECT id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at FROM users`
+const userSelectSQL = `SELECT id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at FROM users`
 
 // userDBRow is an internal struct with db tags for scanning user rows.
 type userDBRow struct {
-	ID           string    `db:"id"`
-	Username     string    `db:"username"`
-	PasswordHash string    `db:"password_hash"`
-	AuthMethod   string    `db:"auth_method"`
-	FirstName    *string   `db:"first_name"`
-	LastName     *string   `db:"last_name"`
-	Email        *string   `db:"email"`
-	Role         string    `db:"role"`
-	ExternalID   *string   `db:"external_id"`
-	CreatedAt    time.Time `db:"created_at"`
+	ID           string     `db:"id"`
+	Username     string     `db:"username"`
+	PasswordHash string     `db:"password_hash"`
+	AuthMethod   string     `db:"auth_method"`
+	FirstName    *string    `db:"first_name"`
+	LastName     *string    `db:"last_name"`
+	Email        *string    `db:"email"`
+	Role         string     `db:"role"`
+	ExternalID   *string    `db:"external_id"`
+	CreatedAt    time.Time  `db:"created_at"`
+	DisabledAt   *time.Time `db:"disabled_at"`
 }
 
 func toUserRow(r userDBRow) *users.UserRow {
@@ -66,6 +68,7 @@ func toUserRow(r userDBRow) *users.UserRow {
 		Role:         r.Role,
 		ExternalID:   r.ExternalID,
 		CreatedAt:    r.CreatedAt,
+		DisabledAt:   r.DisabledAt,
 	}
 }
 
@@ -81,12 +84,24 @@ func (s *PGStore) GetUserByUsername(ctx context.Context, username string) (*user
 	return toUserRow(*row), nil
 }
 
+// GetUserByID returns the user with the given id, or nil if not found.
+func (s *PGStore) GetUserByID(ctx context.Context, id string) (*users.UserRow, error) {
+	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, userSelectSQL+` WHERE id = $1`, id)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, nil
+	}
+	return toUserRow(*row), nil
+}
+
 // CreateUser inserts a new user and returns the stored row.
 func (s *PGStore) CreateUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error) {
 	const sql = `
 		INSERT INTO users (username, password_hash, auth_method, first_name, last_name, email, role, external_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at`
+		RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
 
 	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql,
 		data.Username, data.PasswordHash, data.AuthMethod,
@@ -96,6 +111,32 @@ func (s *PGStore) CreateUser(ctx context.Context, data users.UserCreate) (*users
 	}
 	if row == nil {
 		return nil, fmt.Errorf("CreateUser: no row returned")
+	}
+	return toUserRow(*row), nil
+}
+
+// SyncProfile copies the name and e-mail the login provider sent into the
+// user row. Only non-empty values overwrite (a provider that leaves a claim
+// out never clears a field); nothing is written when nothing changed. It
+// returns the row as stored afterwards.
+func (s *PGStore) SyncProfile(ctx context.Context, userID string, p ProviderProfile) (*users.UserRow, error) {
+	const sql = `
+		UPDATE users SET
+			first_name = COALESCE(NULLIF($2, ''), first_name),
+			last_name  = COALESCE(NULLIF($3, ''), last_name),
+			email      = COALESCE(NULLIF($4, ''), email)
+		WHERE id = $1::uuid
+		  AND (first_name IS DISTINCT FROM COALESCE(NULLIF($2, ''), first_name)
+		    OR last_name  IS DISTINCT FROM COALESCE(NULLIF($3, ''), last_name)
+		    OR email      IS DISTINCT FROM COALESCE(NULLIF($4, ''), email))
+		RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
+	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql, userID, p.FirstName, p.LastName, p.Email)
+	if err != nil {
+		return nil, fmt.Errorf("sync profile: %w", err)
+	}
+	if row == nil {
+		// Unchanged (or gone): the caller keeps the row it has.
+		return nil, nil
 	}
 	return toUserRow(*row), nil
 }
@@ -170,7 +211,8 @@ func (s *PGStore) LinkUserExternalID(ctx context.Context, userID, externalID str
 	               AND external_id IS NULL
 	               AND auth_method IN ('ldap', 'oidc')
 	               AND role IN ('user', 'api-user')
-	             RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at`
+	               AND disabled_at IS NULL
+	             RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
 	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql, userID, externalID)
 	if err != nil {
 		return nil, err
@@ -210,7 +252,7 @@ const authProviderSelectCols = `id, type, name, config, is_active, created_at`
 
 // ApplyPendingInvites promotes any pending_kb_invites matching this username
 // into real kb_members rows for userID and any glossary_pending_invites into
-// glossary_members rows (migration 0109), deleting the promoted invites. Each
+// glossary_members rows (migration 0113), deleting the promoted invites. Each
 // kind is ONE statement (a data-modifying CTE), so it fires exactly once per
 // invite; the two kinds are two statements, not one transaction. Best-effort:
 // the glossary statement is attempted even when the KB statement failed, and a
@@ -282,4 +324,86 @@ func (s *PGStore) GetActiveAuthProviders(ctx context.Context) ([]adminproviders.
 		result[i] = toAuthProviderRow(r)
 	}
 	return result, nil
+}
+
+// ---------------------------------------------------------------------------
+// Password setup links
+// ---------------------------------------------------------------------------
+
+var _ PasswordSetupStore = (*PGStore)(nil)
+
+const passwordTokenSelectSQL = `
+	SELECT u.id::text, u.username, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''),
+	       COALESCE(u.email, ''), u.role, u.auth_method, t.purpose,
+	       t.expires_at, t.used_at, u.disabled_at
+	  FROM user_password_tokens t
+	  JOIN users u ON u.id = t.user_id
+	 WHERE t.token_hash = $1`
+
+func scanPasswordToken(row pgx.Row) (*PasswordToken, error) {
+	var t PasswordToken
+	err := row.Scan(&t.UserID, &t.Username, &t.FirstName, &t.LastName, &t.Email, &t.Role, &t.AuthMethod, &t.Purpose,
+		&t.ExpiresAt, &t.UsedAt, &t.DisabledAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// GetPasswordToken returns the link with the given token hash, or nil.
+func (s *PGStore) GetPasswordToken(ctx context.Context, tokenHash string) (*PasswordToken, error) {
+	t, err := scanPasswordToken(s.pool.QueryRow(ctx, passwordTokenSelectSQL, tokenHash))
+	if err != nil {
+		return nil, fmt.Errorf("get password token: %w", err)
+	}
+	return t, nil
+}
+
+// SetPasswordByToken implements PasswordSetupStore. Locking the user row,
+// then the link, makes two submissions of one link, or a link racing a
+// disable, role change or new link, serialise: the second sees the link
+// spent or the account changed. Every writer of these rows locks the user
+// first, so the order cannot deadlock.
+func (s *PGStore) SetPasswordByToken(ctx context.Context, tokenHash, passwordHash string,
+	check func(*PasswordToken) error,
+	beforeCommit func(context.Context, *PasswordToken) error,
+) error {
+	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var userID string
+		err := tx.QueryRow(ctx, `SELECT user_id::text FROM user_password_tokens WHERE token_hash = $1`, tokenHash).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return check(nil)
+		}
+		if err != nil {
+			return fmt.Errorf("find password token: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, userID); err != nil {
+			return fmt.Errorf("lock user: %w", err)
+		}
+		t, err := scanPasswordToken(tx.QueryRow(ctx, passwordTokenSelectSQL+` FOR UPDATE OF t`, tokenHash))
+		if err != nil {
+			return fmt.Errorf("lock password token: %w", err)
+		}
+		if err := check(t); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE users SET password_hash = $2 WHERE id = $1`, t.UserID, passwordHash); err != nil {
+			return fmt.Errorf("set password: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`UPDATE user_password_tokens SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, t.UserID); err != nil {
+			return fmt.Errorf("spend password tokens: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO admin_audit_logs (operator_id, action, target_type, target_id, diff)
+			VALUES ($1::uuid, 'user.password_set', 'user', $1::text, jsonb_build_object('purpose', $2::text))`,
+			t.UserID, t.Purpose); err != nil {
+			return fmt.Errorf("audit password set: %w", err)
+		}
+		return beforeCommit(ctx, t)
+	})
 }

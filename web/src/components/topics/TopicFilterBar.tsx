@@ -1,4 +1,4 @@
-import { FilterChips, SegmentedControl } from '@ki4jlu/design-system';
+import { FilterChips, PageToolbar, SegmentedControl } from '@ki4jlu/design-system';
 import { LayoutGrid, List, Star } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useState } from 'react';
@@ -26,9 +26,9 @@ import {
  * is the right-hand end of one strip, which is what the developer asked for.
  * Semantically it is a second control: the chip group is named „Themen
  * filtern", and a card/list switch is not a filter — announcing it as one more
- * member of that group would be a lie to a screen reader. So the row is a flex
- * container holding two named controls, and `justify-between` is what puts the
- * toggle on the right.
+ * member of that group would be a lie to a screen reader. The row is the DS
+ * `PageToolbar`: the chips are its `filters`, the switch and the page's action
+ * its `actions`; it also decides how the row wraps on a narrow page.
  *
  * „+" OPENS THE CATEGORY MANAGER. It used to call `showPrompt` — one string,
  * create-only — which left a typo permanent and an unwanted category
@@ -66,62 +66,61 @@ export function TopicFilterBar({ filters, label, showOwnership = false, showFavo
   const [managing, setManaging] = useState(false);
 
   return (
-    /* One row from `md` up. Narrower, the chips take a row of their own and
-       the view switch and the page's action share the next, right-aligned —
-       a labelled switch and a button leave a phone's chips no room. */
-    <div className="flex flex-wrap items-center gap-stack-md md:flex-nowrap">
-    <FilterChips
-      className="min-w-0 basis-full md:basis-0 md:flex-1"
-      aria-label={label}
-      value={filters.active}
-      /* Pressing the ACTIVE chip clears it back to „Alle" (developer ruling).
-         Handled here rather than in `FilterChips`, which stays „exactly one
-         active": the component has no idea what an empty filter means, and on
-         this row it is not empty at all — it is „Alle", a chip of its own.
-         Pressing „Alle" while it is active is therefore a no-op, which is what
-         a user pressing the state they are already in expects. */
-      onValueChange={(next) => filters.setActive(next === filters.active ? FILTER_ALL : next)}
-      onAdd={() => setManaging(true)}
-      addLabel={t('manageCategories')}
-      options={[
-        { value: FILTER_ALL, label: t('filterAll') },
-        ...(showFavorites
-          ? [{
-              value: FILTER_FAVORITES,
-              label: t('filterFavorites'),
-              icon: <Star className="h-4 w-4" aria-hidden="true" />,
-            }]
-          : []),
-        ...(showOwnership
-          ? [
-              { value: FILTER_PERSONAL, label: t('filterPersonal') },
-              { value: FILTER_SHARED, label: t('filterShared') },
-            ]
-          : []),
-        /* The platform's categories, in their palette colour (the slot their
-           cards and pills use). A category hidden in the category dialog has
-           no chip. The built-in filters stay neutral. */
-        ...filters.systemCategories
-          .filter(c => !filters.hiddenCategoryIds.has(c.id))
-          .map(c => ({ value: c.id, label: c.name, color: categoryDotColor(c) })),
-      ]}
-    />
-
-      {/* `shrink-0` so the chips scroll past it rather than squeezing it: the
-          toggle is the row's fixed end, the filter strip is the elastic half. */}
-      <SegmentedControl
-        className="ml-auto shrink-0"
-        aria-label={t('viewMode')}
-        value={filters.viewMode}
-        onValueChange={(v) => filters.setViewMode(v as 'card' | 'list')}
-        /* Icon and label (developer mockup „Hairline", 30.10.2026). */
-        options={[
-          { value: 'card', label: t('viewModeCards'), icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" />, showLabel: true },
-          { value: 'list', label: t('viewModeList'), icon: <List className="h-4 w-4" aria-hidden="true" />, showLabel: true },
-        ]}
+    <>
+      <PageToolbar
+        filters={(
+          <FilterChips
+            aria-label={label}
+            value={filters.active}
+            /* Pressing the ACTIVE chip clears it back to „Alle" (developer ruling).
+               Handled here rather than in `FilterChips`, which stays „exactly one
+               active": the component has no idea what an empty filter means, and on
+               this row it is not empty at all — it is „Alle", a chip of its own.
+               Pressing „Alle" while it is active is therefore a no-op, which is what
+               a user pressing the state they are already in expects. */
+            onValueChange={(next) => filters.setActive(next === filters.active ? FILTER_ALL : next)}
+            onAdd={() => setManaging(true)}
+            addLabel={t('manageCategories')}
+            options={[
+              { value: FILTER_ALL, label: t('filterAll') },
+              ...(showFavorites
+                ? [{
+                    value: FILTER_FAVORITES,
+                    label: t('filterFavorites'),
+                    icon: <Star className="h-4 w-4" aria-hidden="true" />,
+                  }]
+                : []),
+              ...(showOwnership
+                ? [
+                    { value: FILTER_PERSONAL, label: t('filterPersonal') },
+                    { value: FILTER_SHARED, label: t('filterShared') },
+                  ]
+                : []),
+              /* The platform's categories, in their palette colour (the slot their
+                 cards and pills use). A category hidden in the category dialog has
+                 no chip. The built-in filters stay neutral. */
+              ...filters.systemCategories
+                .filter(c => !filters.hiddenCategoryIds.has(c.id))
+                .map(c => ({ value: c.id, label: c.name, color: categoryDotColor(c) })),
+            ]}
+          />
+        )}
+        actions={(
+          <>
+            <SegmentedControl
+              aria-label={t('viewMode')}
+              value={filters.viewMode}
+              onValueChange={(v) => filters.setViewMode(v as 'card' | 'list')}
+              /* Icon and label (developer mockup „Hairline", 30.10.2026). */
+              options={[
+                { value: 'card', label: t('viewModeCards'), icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" />, showLabel: true },
+                { value: 'list', label: t('viewModeList'), icon: <List className="h-4 w-4" aria-hidden="true" />, showLabel: true },
+              ]}
+            />
+            {action}
+          </>
+        )}
       />
-      {action}
-
       <CategoryManagerModal
         show={managing}
         onClose={() => setManaging(false)}
@@ -129,6 +128,6 @@ export function TopicFilterBar({ filters, label, showOwnership = false, showFavo
         hiddenIds={filters.hiddenCategoryIds}
         onSetHidden={filters.setCategoryHidden}
       />
-    </div>
+    </>
   );
 }

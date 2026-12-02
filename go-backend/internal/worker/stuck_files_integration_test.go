@@ -12,7 +12,10 @@ package worker
 
 import (
 	"context"
+	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestStuckFilesSQL_UsesDatabaseClock(t *testing.T) {
@@ -46,8 +49,17 @@ func TestStuckFilesSQL_UsesDatabaseClock(t *testing.T) {
 	stale := insert("stale", "NOW() - interval '31 minutes'", "NOW() - interval '2 hours'")
 	neverProgressed := insert("never-progressed", "NULL", "NOW() - interval '31 minutes'")
 
-	if _, err := tx.Exec(ctx, stuckFilesSQL, (30 * 60.0)); err != nil {
+	rows, err := tx.Query(ctx, stuckFilesSQL, (30 * 60.0))
+	if err != nil {
 		t.Fatalf("stuckFilesSQL: %v", err)
+	}
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("stuckFilesSQL rows: %v", err)
+	}
+	// The returned ids are what the sweep reports to the notifier.
+	if len(marked) != 2 || !slices.Contains(marked, stale) || !slices.Contains(marked, neverProgressed) {
+		t.Fatalf("returned %v, want exactly [%s %s]", marked, stale, neverProgressed)
 	}
 
 	status := func(id string) (string, *string) {

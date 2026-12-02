@@ -2,6 +2,8 @@ import { assistantTranslations } from './translations.assistant';
 import { adminTranslations } from './translations.admin';
 import { agentStepsTranslations } from './translations.agentSteps';
 import { workflowTranslations } from './translations.workflow';
+import { localAccountsTranslations } from './translations.localAccounts';
+import { notificationsTranslations } from './translations.notifications';
 
 export type Language = 'en' | 'de';
 
@@ -583,19 +585,6 @@ export const translations = {
     webResearchFailed: { de: 'Die Webrecherche konnte nicht abgeschlossen werden. Bitte versuche es erneut.', en: 'The web research could not be completed. Please try again.' },
     cancelResearch: { de: 'Abbrechen', en: 'Cancel' },
 
-    // Academic Research
-    justFind: { de: 'JustFind', en: 'JustFind' },
-    academicResearchDesc: { de: 'Akademische Paper durchsuchen und eine Literaturübersicht erstellen.', en: 'Search academic papers and generate a literature review.' },
-    startAcademicResearch: { de: 'Akademische Recherche starten', en: 'Start Academic Research' },
-    academicResearchPlaceholder: { de: 'Forschungsthema oder Fragestellung eingeben...', en: 'Enter research topic or question...' },
-    citations: { de: 'Zitationen', en: 'Citations' },
-    references: { de: 'Referenzen', en: 'References' },
-    searchingScholar: { de: 'Durchsuche akademische Datenbanken...', en: 'Searching academic databases...' },
-    analyzingPaper: { de: 'Analysiere Paper', en: 'Analyzing paper' },
-    generatingAcademicReport: { de: 'Erstelle akademischen Bericht...', en: 'Generating academic report...' },
-    academicResearchComplete: { de: 'Akademische Recherche abgeschlossen', en: 'Academic research complete' },
-    selectPapersToAdd: { de: 'Papers zum Hinzufügen auswählen', en: 'Select papers to add' },
-
     // History
     history: { de: 'Verlauf', en: 'History' },
     noHistory: { de: 'Noch kein Verlauf vorhanden.', en: 'No history yet.' },
@@ -644,7 +633,6 @@ export const translations = {
     historyFilterEmpty: { de: 'Kein Chat passt zum Filter.', en: 'No chat matches the filter.' },
     chat: { de: 'Chat', en: 'Chat' },
     historyKindResearch: { de: 'Bericht', en: 'Report' },
-    historyKindAcademic: { de: 'Akad. Recherche', en: 'Academic' },
 
     // Prompts & Alerts
     confirmDeleteChat: { de: 'Bist du sicher, dass du diesen Chat-Verlauf löschen möchtest?', en: 'Are you sure you want to delete this chat history?' },
@@ -1524,7 +1512,10 @@ export const translations = {
     gitFiles: { de: 'Dateien', en: 'files' },
 
     // Profile
-    ldapNotice: { de: 'Dein Profil wird zentral über LDAP verwaltet. Änderungen können nur dort vorgenommen werden.', en: 'Your profile is managed centrally via LDAP. Changes can only be made there.' },
+    profileProviderNotice: {
+        de: 'Name und E-Mail-Adresse kommen von deinem Login-Anbieter und werden bei jeder Anmeldung aktualisiert. Ändern kannst du sie nur dort.',
+        en: 'Name and e-mail address come from your login provider and are updated at every sign-in. You can only change them there.',
+    },
     firstName: { de: 'Vorname', en: 'First name' },
     lastName: { de: 'Nachname', en: 'Last name' },
     emailAddress: { de: 'E-Mail Adresse', en: 'Email address' },
@@ -1874,14 +1865,6 @@ export const translations = {
     googleSearchApiKeyHelp: { de: 'Erforderlich für das Websearch-Tool (Custom Search JSON API).', en: 'Required for the web search tool (Custom Search JSON API).' },
     googleSearchCx: { de: 'Google Search Engine ID (CX)', en: 'Google Search Engine ID (CX)' },
     googleSearchCxHelp: { de: 'Die ID deiner benutzerdefinierten Suchmaschine aus der Programmable Search Engine Konsole.', en: 'The ID of your custom search engine from the Programmable Search Engine Console.' },
-    academicSearchSection: { de: 'Akademische Recherche', en: 'Academic Research' },
-    academicSearchEnabled: { de: 'Akademische Recherche aktivieren', en: 'Enable Academic Research' },
-    academicSearchBaseUrl: { de: 'Katalog-Basis-URL', en: 'Catalog Base URL' },
-    academicSearchBaseUrlPlaceholder: { de: 'https://justfind.hds.hebis.de', en: 'https://justfind.hds.hebis.de' },
-    academicSearchBaseUrlHelp: { de: 'Benötigt einen VuFind/EDS-kompatiblen Katalog.', en: 'Requires a VuFind/EDS-compatible catalog.' },
-    academicSearchName: { de: 'Anzeigename', en: 'Display Name' },
-    academicSearchNamePlaceholder: { de: 'JustFind', en: 'JustFind' },
-    academicSearchNameHelp: { de: 'Der Name, der Benutzern in der Oberfläche angezeigt wird.', en: 'The name shown to users in the interface.' },
     saveSearchProviders: { de: 'Suchanbieter speichern', en: 'Save Search Providers' },
 
     // Agent Tab
@@ -3012,11 +2995,6 @@ export const translations = {
         de: 'Erlaubt code_exec, sql_query und web_search in nutzerdefinierten Agenten. Standard: aus.',
         en: 'Permits code_exec, sql_query and web_search in user-created agents. Default: off.',
     },
-    agentTeamRouterModel: { de: 'Team-Router-Modell', en: 'Team router model' },
-    agentTeamRouterModelHelp: {
-        de: 'Modell für den Routing-Aufruf. Leer = model_tier_fast.',
-        en: 'Model for the routing call. Empty = model_tier_fast.',
-    },
     chatDriftEnabled: { de: 'DRIFT-Orchestrator', en: 'DRIFT orchestrator' },
     chatDriftEnabledHelp: {
         de: 'Iterative globale Synthese über KG-Community-Summaries. Benötigt kg_communities_enabled.',
@@ -3166,4 +3144,10 @@ export const translations = {
     ...workflowTranslations,
     // Admin console strings that were hardcoded in the components (translations.admin.ts)
     ...adminTranslations,
+
+    // Local accounts: admin users panel, local-login switch, /setup-password, own password (translations.localAccounts.ts)
+    ...localAccountsTranslations,
+
+    // In-app notifications: bell, page, preferences, copy (translations.notifications.ts)
+    ...notificationsTranslations,
 };

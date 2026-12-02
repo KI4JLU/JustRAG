@@ -10,6 +10,10 @@ type FileProcessingPayload struct {
 	// UserFileID is set only by the library enqueue paths (add-from-library,
 	// upload re-route); empty for every other producer and for retries.
 	UserFileID string `json:"userFileId,omitempty"`
+	// NotifyUser is set only by the user's retry of a failed file: its
+	// re-embedding task then reports how it ended (ingest_completed /
+	// ingest_failed). Bulk re-embeds leave it unset and notify nobody.
+	NotifyUser bool `json:"notifyUser,omitempty"`
 }
 
 // TextProcessingPayload is the JSON payload for a text-processing job.

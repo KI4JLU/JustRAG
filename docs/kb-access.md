@@ -57,9 +57,8 @@ Consequences:
 
 - `kbaccess.RequireKBRole(min)` is the only route gate. It answers 404 for a missing KB and 403
   for a hidden one.
-- `RequireOperableKB` / `RequireKBRoleOrOperable` admit system admins on `kbAdvancedChain` and
-  `kbAgentListChain` only.
-- `internal/files`, `internal/openaicompat` and `internal/academic` call `EffectiveRole` directly
+- `RequireOperableKB` admits system admins on `kbAdvancedChain` only.
+- `internal/files` and `internal/openaicompat` call `EffectiveRole` directly
   for their handler-internal second check.
 
 **Role origin**
@@ -106,8 +105,6 @@ workflow, per-KB re-embed)
   - Own = the raw `kb_members` row is `owner`, not the effective role.
 - Somebody else's private, unshared KB stays closed to everyone, superadmin included.
 - Entry point: „RAG-Settings" in the admin console's KB-Übersicht.
-- `GET /api/kb/{id}/agents` (`kbAgentListChain`, deprecated with agents and teams, no web caller)
-  opens to system admins on the same KBs.
 - Basic settings of one's own KB sit on `kbAdminChain` and are open to a plain user.
 
 ## Source permissions
@@ -147,8 +144,7 @@ Migrations 0089 and 0107. On top of the ladder, never inside it.
 - `kbaccess.RequireKBCapability` on the route chains `kbSourceListChain`,
   `kbSourcePreviewChain`, `kbAddSourcesChain`, `kbManageSourcesChain` (the last two gated at
   `edit`) in `routes.go`.
-- Handler-internal checks in `internal/files` (download, preview, text, delete, retry by file id) and
-  `internal/academic` (`papers/add`, KB in the body).
+- Handler-internal checks in `internal/files` (download, preview, text, delete, retry by file id).
 - The agent chat's KB-writing actions: `adkbridge.Scope.Capabilities`, policy
   `RequiresCapability: addSources` on `library_add_to_kb` / `confluence_import`.
 - The `capabilities` object on the KB list and detail rows (`internal/kb`) and on
