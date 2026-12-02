@@ -191,7 +191,7 @@ text, Markdown, image, audio or video; Word files and spreadsheets do not.
 |---|---|
 | `general` | Theme, contrast, accent colour, colours, language |
 | `chat` | Prompt suggestions, follow-up questions, auto-scroll, chat width |
-| `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice (local accounts: the admins change them). A local account gets „Passwort ändern": a sub-screen with current, new and repeated password, actions in the footer; a success signs the user out everywhere, here too. A system account (`admin`, `ilias-lfassistant`) gets a note instead: the installation sets its password |
+| `profile` | Username, first name, last name, e-mail, role; read-only. For LDAP and SSO accounts name and e-mail come from the login provider (refreshed at every login, loaded again on app start) with a note saying so; for a local account the admins change them. A local account gets „Passwort ändern": a sub-screen with current, new and repeated password, actions in the footer; a success signs the user out everywhere, here too. A system account (`admin`, `ilias-lfassistant`) gets a note instead: the installation sets its password |
 | `connectors` | API keys (roles `api-user`, `admin`, `superadmin`), Confluence token (site flag `confluence_enabled`); an unavailable connector shows disabled |
 
 ### `?topic=` — topic settings
