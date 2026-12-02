@@ -15,6 +15,10 @@ The frontend builds against this document.
 - Notifications older than **90 days** are deleted by the worker's maintenance loop.
 - Read state is stored on the server, so it is the same on every device and tab; a change
   on one device reaches the others through the stream below.
+- A disabled account (`users.disabled_at`, set in the admin users panel) gets no new entries —
+  neither targeted ones nor broadcasts — and no e-mail, also not for an entry written before it
+  was disabled. Its existing entries stay. Once re-enabled it gets entries for later events again;
+  broadcasts made while it was disabled are not delivered after the fact.
 
 ## Shapes
 
@@ -197,7 +201,7 @@ entries (`release`), newest first. 200:
     id: string, type: "announcement" | "release", createdAt: string,
     data: object,              // as in the feed: announcement {title?, text, tone, linkUrl?, linkLabel?},
                                // release {version}; {} for an old broadcast whose rows were all pruned
-    recipients: number | null, // users the fan-out reached (delivery "off" gets no entry);
+    recipients: number | null, // users the fan-out reached (delivery "off" and disabled accounts get no entry);
                                // null for a broadcast from before migration 0110 (not known)
     read: number,              // of those entries, how many are read — only entries younger than 90 days count
     current: boolean,          // some entries still exist (false once retention removed them all)
@@ -226,7 +230,8 @@ broadcast record (migration 0110), which retention never deletes.
 
 With `delivery = "email"`, SMTP configured and an account address, a new (not coalesced) entry
 also sends one plain text (German) e-mail with a link to `/notifications`. Coalesced updates send
-no further mail, and an entry already read in the app before the mail job runs sends none. Mail is
+no further mail, and an entry already read in the app before the mail job runs sends none, nor
+does one whose recipient was disabled by then (the job checks the account when it runs). Mail is
 best effort (sent after the entry is stored; a crash in between loses the mail, not the entry).
 Server env: `SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`, `SMTP_PASSWORD`,
 `SMTP_FROM`, `SMTP_TLS` (`starttls` default | `tls` | `none`), `APP_PUBLIC_URL` (base of the link;
