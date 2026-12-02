@@ -1,21 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatListEntry } from '../../types';
 import {
-  DEFAULT_HISTORY_FILTERS, filterHistory, groupHistory, historyFiltersNarrow, isDefaultHistoryFilters,
+  DEFAULT_HISTORY_FILTERS, activitySince, filterHistory, groupHistory, historyFiltersNarrow, isDefaultHistoryFilters,
   parseHistoryFilters, type HistoryFilters,
 } from './historyFilters';
-import type { HistoryItem } from './historyItems';
+import { chatHistoryItem } from './historyItems';
 
 // Local time, so the day arithmetic below does not depend on the zone.
 const NOW = new Date(2026, 10, 18, 12, 0, 0);
 const at = (daysAgo: number, hour = 9) => new Date(2026, 10, 18 - daysAgo, hour, 0, 0).toISOString();
 
-const item = (id: string, kbId: string, kbRole: string, created: string, updated: string): HistoryItem => {
-  const source = {
-    id, kbId, kbName: `Topic ${kbId}`, kbVisibility: 'private', kbRole, title: id, createdAt: created, updatedAt: updated,
-  } as ChatListEntry;
-  return { id, kind: 'chat', title: id, createdAt: created, updatedAt: updated, source };
-};
+const item = (id: string, kbId: string, kbRole: ChatListEntry['kbRole'], createdAt: string, updatedAt: string): ChatListEntry => ({
+  id, kbId, kbName: `Topic ${kbId}`, kbVisibility: 'private', kbRole, userId: 'u', title: id, createdAt, updatedAt,
+});
 
 // own-old was created long ago and used today; shared-new was created
 // yesterday and not used since.
@@ -30,13 +27,30 @@ const ctx = {
   sectionOf: (c: ChatListEntry) => (c.kbRole === 'owner' ? 'my-topics' as const : 'shared-topics' as const),
   now: NOW,
 };
-const ids = (items: HistoryItem[]) => items.map(i => i.id);
+const ids = (items: { id: string }[]) => items.map(i => i.id);
 const withFilters = (patch: Partial<HistoryFilters>) => ({ ...DEFAULT_HISTORY_FILTERS, ...patch });
 
 describe('filterHistory', () => {
   // ORACLE: the fixture dates above.
   it('shows everything by last activity, newest first, by default', () => {
     expect(ids(filterHistory(ITEMS, DEFAULT_HISTORY_FILTERS, ctx))).toEqual(['own-old', 'shared-new', 'own-week', 'shared-month']);
+  });
+
+  it('preserves the server order for sub-millisecond timestamps and tied ids', () => {
+    const timestamp = '2026-08-01T10:00:00.123400Z';
+    const rows = [
+      item('a', 'kb1', 'owner', timestamp, timestamp),
+      item('c', 'kb1', 'owner', timestamp, timestamp),
+      item('b', 'kb1', 'owner', timestamp, '2026-08-01T10:00:00.123401Z'),
+    ];
+    expect(ids(filterHistory(rows, DEFAULT_HISTORY_FILTERS, ctx))).toEqual(['b', 'c', 'a']);
+  });
+
+  it('starts each activity window at local midnight across the autumn clock change', () => {
+    const now = new Date(2026, 9, 28, 12);
+    expect(activitySince('today', now)).toBe(new Date(2026, 9, 28).getTime());
+    expect(activitySince('week', now)).toBe(new Date(2026, 9, 22).getTime());
+    expect(activitySince('month', now)).toBe(new Date(2026, 8, 29).getTime());
   });
 
   it('sorts by creation date when asked', () => {
@@ -71,7 +85,7 @@ describe('filterHistory', () => {
 
 describe('groupHistory', () => {
   const t = (key: string) => key;
-  const sorted = filterHistory(ITEMS, DEFAULT_HISTORY_FILTERS, ctx);
+  const sorted = filterHistory(ITEMS, DEFAULT_HISTORY_FILTERS, ctx).map(chatHistoryItem);
 
   it('groups by the day of the sort date', () => {
     const groups = groupHistory(sorted, DEFAULT_HISTORY_FILTERS, t, 'en', NOW);

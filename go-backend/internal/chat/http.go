@@ -435,14 +435,29 @@ func (h *Handler) ListChats(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, chats)
 }
 
-// ListAllChats handles GET /api/chats: the caller's chats across every topic
-// they can still open, newest activity first, capped at AllChatsLimit. Each
-// row is a row of GET /api/kb/{id}/chats plus the topic's name, visibility
-// and the caller's role on it, so one list can say where each chat lives.
+// ListAllChats handles GET /api/chats across the caller's visible topics.
+// A limit requests a filtered page. Omitting it returns the legacy list.
 func (h *Handler) ListAllChats(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	page, err := parseHistoryPage(r.URL.RawQuery)
+	if err != nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if page != nil {
+		rows, err := h.store.GetChatHistoryPage(r.Context(), user.ID, user.Role, *page)
+		if err != nil {
+			logctx.From(r.Context()).Error("chat.list_all: get page", "error", err, "user_id", user.ID)
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch chats")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, page.response(rows))
 		return
 	}
 

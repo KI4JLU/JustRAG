@@ -3,6 +3,8 @@ import type { useChat } from '../hooks/useChat';
 
 export interface KbChatContextValue {
   chat: ReturnType<typeof useChat>;
+  openingChat: boolean;
+  routeChatId: string | null;
   enhance: 'rewrite' | 'expand' | 'spell' | null;
   setEnhance: (val: 'rewrite' | 'expand' | 'spell' | null) => void;
   reasoningEnabled: boolean;

@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
-import type { ChatEntry, KnowledgeBase } from '../../types';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, type ReactNode, type Ref } from 'react';
+import type { ChatEntry, ChatListEntry, KnowledgeBase } from '../../types';
 import { ChatHistoryProvider, type ChatHistoryContextValue } from '../../contexts/ChatHistoryContext';
+import { useHistoryFilters } from '../../hooks/useHistoryFilters';
+import type { ChatRenameOutcome } from '../../hooks/useChat';
 import { useAllChats } from '../../hooks/useAllChats';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useModalContext } from '../../contexts/ModalContext';
@@ -9,19 +11,22 @@ import { useToast } from '../../contexts/ToastContext';
 /** What the app shell knows and the history needs: the open topic, and the chat actions that live with it. */
 export type ChatHistoryHost = Pick<
   ChatHistoryContextValue,
-  'activeChatId' | 'openTopicId' | 'openTopicPending' | 'sectionOf' | 'openChat' | 'deleteChats' | 'newChat' | 'newTopic'
+  'activeChatId' | 'openTopicId' | 'openTopicPending' | 'sectionOf' | 'openChat' | 'newChat' | 'newTopic'
 > & {
-  /** Rename a chat (asks for the title); resolves when it is done. */
-  renameChat: (id: string, currentTitle: string) => Promise<unknown>;
+  renameChat: (id: string, currentTitle: string, onPending: (title: string) => void) => Promise<ChatRenameOutcome>;
+  deleteChats: (ids: string[], onPending: (ids: string[]) => void) => Promise<string[] | null>;
 };
 
+export type ChatHistoryWrites = { insertChat: (row: ChatListEntry) => void; removeTopicChats: (kbId: string) => void };
+
 interface ChatHistoryStoreProps {
+  ref?: Ref<ChatHistoryWrites>;
   host: ChatHistoryHost;
-  /** The open topic's chats, which carry its optimistic updates. */
+  /** The open topic's last server response, independent of optimistic edits. */
   liveChats: ChatEntry[];
+  topicRevision: number;
   currentKb: KnowledgeBase | null;
-  /** Changes whenever the list should be read again. */
-  refreshKey: string;
+  subscribedKey: string;
   children: ReactNode;
 }
 
@@ -37,7 +42,7 @@ interface ChatHistoryStoreProps {
  * shell's latest functions when called), so a row that takes them stays
  * memoised across every render of the shell.
  */
-export function ChatHistoryStore({ host, liveChats, currentKb, refreshKey, children }: ChatHistoryStoreProps) {
+export function ChatHistoryStore({ ref, host, liveChats, topicRevision, currentKb, subscribedKey, children }: ChatHistoryStoreProps) {
   const { t } = useTheme();
   const toast = useToast();
   const { showConfirm } = useModalContext();
@@ -49,7 +54,13 @@ export function ChatHistoryStore({ host, liveChats, currentKb, refreshKey, child
     toast.error(t(action === 'create' ? 'sectionCreateError' : action === 'rename' ? 'sectionRenameError' : 'sectionDeleteError'));
   }, [toast, t]);
   const onPinOrderError = useCallback(() => { toast.error(t('pinOrderError')); }, [toast, t]);
-  const store = useAllChats({ liveChats, onPinError, onPinOrderError, onSectionError, currentKb, refreshKey });
+  const { filters, set: setFilter, reset: resetFilters } = useHistoryFilters();
+  const store = useAllChats({
+    filters, openTopicId: host.openTopicId, sectionOf: host.sectionOf,
+    liveChats, topicRevision, onPinError, onPinOrderError, onSectionError, currentKb, subscribedKey,
+  });
+
+  useImperativeHandle(ref, () => ({ insertChat: store.insertChat, removeTopicChats: store.removeTopicChats }), [store.insertChat, store.removeTopicChats]);
 
   // The latest of everything the actions call, read when an action runs.
   const latest = useRef({ host, store, t, showConfirm });
@@ -60,13 +71,23 @@ export function ChatHistoryStore({ host, liveChats, currentKb, refreshKey, child
   const actions = useMemo(() => {
     const now = () => latest.current;
     return {
+      retry: () => {
+        const { store } = now();
+        if (store.status === 'more-error') store.loadMore();
+        else void store.refresh();
+      },
       openChat: (chat) => now().host.openChat(chat),
       deleteChats: async (ids) => {
-        const deleted = await now().host.deleteChats(ids);
-        if (deleted) void now().store.refresh();
-        return deleted;
+        const deleted = await now().host.deleteChats(ids, now().store.pendingDelete);
+        if (deleted === null) return false;
+        now().store.finishDelete(ids, deleted);
+        return true;
       },
-      renameChat: (id, title) => { void now().host.renameChat(id, title).then(() => now().store.refresh()); },
+      removeTopicChats: (kbId) => now().store.removeTopicChats(kbId),
+      renameChat: async (id, title) => {
+        const result = await now().host.renameChat(id, title, next => now().store.pendingTitle(id, next));
+        if (result.status !== 'cancelled') now().store.finishRename(id, result.status === 'renamed' ? result.title : null);
+      },
       pinChat: (id, pinned, sectionId = null) => { void now().store.setPinned(id, pinned, sectionId); },
       reorderPinned: (ids, sectionId) => { void now().store.setPinnedOrder(ids, sectionId); },
       fileChat: (id, sectionId, ids) => { void now().store.fileAt(id, sectionId, ids); },
@@ -84,10 +105,11 @@ export function ChatHistoryStore({ host, liveChats, currentKb, refreshKey, child
   const { activeChatId, openTopicId, openTopicPending, sectionOf, newChat, newTopic } = host;
   const value = useMemo<ChatHistoryContextValue>(() => ({
     ...actions,
+    filters, setFilter, resetFilters, status: store.status, hasMore: store.hasMore, loadMore: store.loadMore,
     chats: store.chats,
     sections: store.sections,
     activeChatId, openTopicId, openTopicPending, sectionOf, newChat, newTopic,
-  }), [actions, store.chats, store.sections, activeChatId, openTopicId, openTopicPending, sectionOf, newChat, newTopic]);
+  }), [actions, filters, setFilter, resetFilters, store.status, store.hasMore, store.loadMore, store.chats, store.sections, activeChatId, openTopicId, openTopicPending, sectionOf, newChat, newTopic]);
 
   return <ChatHistoryProvider value={value}>{children}</ChatHistoryProvider>;
 }
