@@ -4,7 +4,7 @@ import {
     SidebarUserMenu,
 } from '@ki4jlu/design-system';
 import {
-    Accessibility, ExternalLink, FileText, LifeBuoy, LogOut, Settings, Shield, ShieldCheck, User,
+    Accessibility, Bell, ExternalLink, FileText, LifeBuoy, LogOut, Settings, Shield, ShieldCheck, User,
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -13,13 +13,15 @@ import { UserSettingsModal } from '../settings/UserSettingsModal';
 import { openSettingsDialog, setSettingsDialogOpen, setSettingsDialogTab, useSettingsDialog } from '../../hooks/settingsDialog';
 import { openAdminDialog, setAdminDialogOpen, setAdminDialogSection, stripAdminDialog, useAdminDialog } from '../../hooks/adminDialog';
 import { roleLabel } from '../../utils/roleLabel';
+import { useOptionalNotifications } from '../../notifications/notificationsContextValue';
 
 // The admin console and its tabs load only when it is opened.
 const AdminUI = lazy(() => import('../admin/AdminUI'));
 
 /**
  * The user menu of every sidebar (AppChrome's pages and the topic view):
- * account actions, „Einstellungen", which opens the settings window
+ * account actions, „Benachrichtigungen" (the page, with the unread count),
+ * „Einstellungen", which opens the settings window
  * (UserSettingsModal — colour scheme, language, profile), „Admin-Einstellungen"
  * for system admins (AdminUI, the same dialog), and „Hilfe" with the legal
  * pages. Before „Hilfe" those were linked only from the login
@@ -30,7 +32,9 @@ export function AppUserMenu() {
     const settingsDialog = useSettingsDialog();
     const adminDialog = useAdminDialog();
     const { user, logout } = useAuth();
-    const { onViewProfile, onViewLegal, onEditGlobalKb, onOpenRagSettings } = useAppNav();
+    const { onViewProfile, onViewNotifications, onViewLegal, onEditGlobalKb, onOpenRagSettings } = useAppNav();
+    // Outside a NotificationsProvider (shell stories) the item has no count.
+    const unread = useOptionalNotifications()?.unread?.count ?? 0;
     const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
     // `?admin=` is for system admins: for anyone else it is ignored and taken off the URL.
     useEffect(() => {
@@ -54,6 +58,17 @@ export function AppUserMenu() {
                 <User size={16} aria-hidden="true" />
                 {t('profile')}
             </DropdownMenuItem>
+            {onViewNotifications && (
+                <DropdownMenuItem onSelect={() => setTimeout(onViewNotifications, 0)}>
+                    <Bell size={16} aria-hidden="true" />
+                    {t('notifications')}
+                    {unread > 0 && (
+                        <span className="ml-auto text-label-sm tabular-nums text-on-surface-variant">
+                            {unread > 99 ? '99+' : unread}
+                        </span>
+                    )}
+                </DropdownMenuItem>
+            )}
             {/* The ONLY route into the admin UI (KI-782). */}
             {isSystemAdmin && (
                 <DropdownMenuItem

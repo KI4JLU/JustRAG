@@ -265,9 +265,9 @@ describe('App — the KB overview on the authenticated home route', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /^@grace/ }));
     const menu = within(await screen.findByRole('menu'));
-    // profile, admin settings, settings, the „Hilfe" submenu trigger (legal
-    // pages — a Radix sub-trigger is a menuitem too), logout.
-    expect(menu.getAllByRole('menuitem')).toHaveLength(5);
+    // profile, notifications, admin settings, settings, the „Hilfe" submenu
+    // trigger (legal pages — a Radix sub-trigger is a menuitem too), logout.
+    expect(menu.getAllByRole('menuitem')).toHaveLength(6);
     expect(menu.getByRole('menuitem', { name: translations.help.de })).toBeInTheDocument();
     await userEvent.click(menu.getByRole('menuitem', { name: translations.settings.de }));
 
@@ -293,7 +293,10 @@ describe('App — the KB overview on the authenticated home route', () => {
     localStorage.setItem('user', JSON.stringify({ id: 'user-1', username: 'grace', role: 'user', authMethod: 'oidc' }));
     mockedGet.mockImplementation((url: string) => Promise.resolve(url.endsWith('/api/users/user-1')
       ? { data: { id: 'user-1', username: 'grace', firstName: 'Grace', lastName: 'Hopper', email: 'grace@example.org', role: 'user' } }
-      : { data: [] }));
+      // The profile's e-mail row reads its own endpoint: an SSO address, not changeable here.
+      : url.endsWith('/api/user/email')
+        ? { data: { userId: 'user-1', available: true, email: 'grace@example.org', changeable: false } }
+        : { data: [] }));
     render(<App />);
     await findOverviewHeading();
     await waitFor(() => expect(JSON.parse(localStorage.getItem('user')!)).toMatchObject({ firstName: 'Grace', email: 'grace@example.org', authMethod: 'oidc' }));
@@ -305,7 +308,7 @@ describe('App — the KB overview on the authenticated home route', () => {
     await userEvent.click(dialog.getByRole('button', { name: translations.settingsProfile.de }));
     expect(dialog.getByText('Grace')).toBeInTheDocument();
     expect(dialog.getByText('Hopper')).toBeInTheDocument();
-    expect(dialog.getByText('grace@example.org')).toBeInTheDocument();
+    expect(await dialog.findByText('grace@example.org')).toBeInTheDocument();
     expect(dialog.getByText(translations.profileProviderNotice.de)).toBeInTheDocument();
   });
 

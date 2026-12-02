@@ -320,3 +320,27 @@ func TestUpdateSystemNotice_SavesTemplates(t *testing.T) {
 		t.Fatalf("store got %v", store.lastBatch)
 	}
 }
+
+// Oracle: the system notice's own limits, field by field.
+func TestValidateNoticeContent(t *testing.T) {
+	long := strings.Repeat("a", 81)
+	cases := []struct {
+		name                                string
+		title, text, tone, linkURL, linkLbl string
+		ok                                  bool
+	}{
+		{"minimal", "", "Text", "info", "", "", true},
+		{"full", "Titel", "Text", "warning", "https://example.org", "Mehr", true},
+		{"empty text", "", "  ", "info", "", "", false},
+		{"long title", long, "Text", "info", "", "", false},
+		{"bad tone", "", "Text", "loud", "", "", false},
+		{"unsafe link", "", "Text", "info", "javascript:alert(1)", "x", false},
+		{"long label", "", "Text", "info", "/kb/1", long, false},
+	}
+	for _, c := range cases {
+		err := siteconfig.ValidateNoticeContent(c.title, c.text, c.tone, c.linkURL, c.linkLbl)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok=%v", c.name, err, c.ok)
+		}
+	}
+}

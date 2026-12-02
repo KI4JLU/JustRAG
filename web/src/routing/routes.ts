@@ -29,6 +29,8 @@ function buildRouteTree(rootComponent: RouteComponent) {
   const myTopics = createRoute({ getParentRoute: () => rootRoute, path: '/' });
   const sharedTopics = createRoute({ getParentRoute: () => rootRoute, path: '/shared' });
   const discover = createRoute({ getParentRoute: () => rootRoute, path: '/discover' });
+  // „Benachrichtigungen": every notification, the bell's popover shows five.
+  const notifications = createRoute({ getParentRoute: () => rootRoute, path: '/notifications' });
   const terms = createRoute({ getParentRoute: () => rootRoute, path: '/terms' });
   const privacy = createRoute({ getParentRoute: () => rootRoute, path: '/privacy' });
   const accessibility = createRoute({ getParentRoute: () => rootRoute, path: '/accessibility' });
@@ -40,7 +42,7 @@ function buildRouteTree(rootComponent: RouteComponent) {
 
   return rootRoute.addChildren([
     myTopics, sharedTopics, discover, terms, privacy, accessibility,
-    globalKbSettings, kb, chat,
+    globalKbSettings, kb, chat, notifications,
   ]);
 }
 
