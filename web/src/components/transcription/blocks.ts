@@ -124,6 +124,12 @@ export function blockElementId(index: number): string {
   return `transcription-block-${index}`;
 }
 
+/** A file's name as a title: without its extension (a name with none, or a blank one, is kept). */
+export function blockTitle(filename: string): string {
+  const dot = filename.lastIndexOf('.');
+  return (dot > 0 ? filename.slice(0, dot) : filename).trim() || filename;
+}
+
 /** The block playing at a time: the first whose span holds it, else -1. */
 export function blockAt(blocks: readonly SpeakerBlock[], time: number): number {
   return blocks.findIndex((block) => time >= block.start && time < block.end);
