@@ -45,7 +45,7 @@ func accept(u *UserListRow) error {
 func noop(context.Context, *UserListRow) error { return nil }
 
 // TestAccountStore_PG checks the account transactions against Postgres.
-// Oracle: migration 0109 and the issue — a created account has no password
+// Oracle: migration 0111 and the issue — a created account has no password
 // and one open setup link; usernames are unique in any letter case; a new
 // link spends the old one; disable spends links and enable clears the flag;
 // a failing pre-commit hook writes nothing; every change has an audit row.

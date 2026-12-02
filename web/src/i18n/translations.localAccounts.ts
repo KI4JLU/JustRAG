@@ -185,7 +185,7 @@ export const localAccountsTranslations = {
         en: 'Afterwards you are signed out everywhere, here too.',
     },
     profileLocalNotice: {
-        de: 'Name, E-Mail und Rolle ändert die Administration.',
-        en: 'Name, email and role are changed by the administrators.',
+        de: 'Name und Rolle ändert die Administration.',
+        en: 'Name and role are changed by the administrators.',
     },
 };

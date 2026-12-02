@@ -1,4 +1,4 @@
-import { MessageSquare, Plug, Settings, User } from 'lucide-react';
+import { Bell, MessageSquare, Plug, Settings, User } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import {
     ACCENT_COLORS, AccentSwatch, Button,
@@ -11,13 +11,15 @@ import { useAuth } from '../../contexts/AuthContext';
 import ApiKeyManager from '../apiKeys/ApiKeyManager';
 import { Choice } from '../form/Choice';
 import ConfluenceTokenManager from './ConfluenceTokenManager';
+import { AccountEmailRow } from './AccountEmailRow';
+import { NotificationPreferencesSection } from './NotificationPreferencesSection';
 import { OwnPasswordForm } from './OwnPasswordForm';
 import { userSettingsKeywords } from './userSettingsSearchKeywords';
 import type { Language } from '../../i18n/translations';
 import { roleLabel } from '../../utils/roleLabel';
 import { useAutoScrollEnabled, useChatWidth, useFollowUpsEnabled, usePromptSuggestionsEnabled, type ChatWidth } from '../../hooks/useChatSuggestionPrefs';
 
-export type SettingsTab = 'general' | 'chat' | 'profile' | 'connectors';
+export type SettingsTab = 'general' | 'chat' | 'profile' | 'connectors' | 'notifications';
 
 interface UserSettingsModalProps {
     open: boolean;
@@ -30,9 +32,9 @@ interface UserSettingsModalProps {
  * The user's settings window (user menu → „Einstellungen"), on the DS
  * `SettingsDialog`. General: colour scheme, contrast, accent, colours, language. Chat: starter
  * suggestions, follow-ups, autoscroll, chat width. Profile: the
- * account — read-only; for LDAP and SSO accounts name and e-mail come from
- * the login provider, refreshed on every login, and for a local account the
- * admins keep them; a local account changes its own password here. Connectors: the API-key
+ * account — read-only except a local account's e-mail address (confirmed by link);
+ * for LDAP and SSO accounts name and e-mail come from the login provider,
+ * refreshed on every login; a local account changes its own password here. Connectors: the API-key
  * and Confluence-token managers, each disabled with its reason where it does not apply.
  */
 export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: UserSettingsModalProps) {
@@ -187,6 +189,13 @@ export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: User
                     ),
                 },
                 {
+                    value: 'notifications',
+                    label: t('settingsNotifications'),
+                    icon: <Bell aria-hidden="true" />,
+                    keywords: userSettingsKeywords('notifications', t),
+                    content: <NotificationPreferencesSection />,
+                },
+                {
                     value: 'profile',
                     label: t('settingsProfile'),
                     icon: <User aria-hidden="true" />,
@@ -198,10 +207,10 @@ export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: User
                             <SettingsRow label={t('username')} control={readOnly(user ? `@${user.username}` : undefined)} />
                             <SettingsRow label={t('firstName')} control={readOnly(user?.firstName)} />
                             <SettingsRow label={t('lastName')} control={readOnly(user?.lastName)} />
-                            <SettingsRow
-                                label={t('emailAddress')}
-                                control={readOnly(user?.email)}
-                                description={user?.authMethod === 'oidc' || user?.authMethod === 'ldap' ? t('profileProviderNotice') : undefined}
+                            <AccountEmailRow
+                                fallback={user?.email}
+                                userId={user?.id}
+                                fromProvider={user?.authMethod === 'oidc' || user?.authMethod === 'ldap'}
                             />
                             <SettingsRow label={t('role')} control={readOnly(roleLabel(user?.role, t))} description={isLocal ? t('profileLocalNotice') : undefined} />
                             {isLocal && (user?.systemAccount ? (

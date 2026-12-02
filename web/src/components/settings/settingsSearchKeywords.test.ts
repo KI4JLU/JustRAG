@@ -46,6 +46,7 @@ const DIALOGS: Dialog[] = [
         files: {
             general: ['settings/UserSettingsModal.tsx', 'settings/OwnPasswordForm.tsx'],
             connectors: ['apiKeys/ApiKeyManager.tsx', 'settings/ConfluenceTokenManager.tsx'],
+            notifications: ['settings/NotificationPreferencesSection.tsx'],
         },
     },
     {

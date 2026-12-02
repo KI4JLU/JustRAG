@@ -127,6 +127,14 @@ type limitedUserResponse struct {
 	LastName  *string `json:"lastName,omitempty"`
 }
 
+// currentEmail is the stored address, "" when there is none.
+func currentEmail(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
 func isAdmin(claims *auth.Claims) bool {
 	return claims != nil && (claims.Role == "admin" || claims.Role == "superadmin")
 }
@@ -265,6 +273,14 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid email")
 		return
 	}
+	// A user changes their own address only through a confirmation link to
+	// the new one (POST /api/user/email): notification mail goes there. An
+	// admin's change is trusted.
+	if body.Email != nil && !isAdmin(viewer) && !strings.EqualFold(strings.TrimSpace(*body.Email), strings.TrimSpace(currentEmail(existing.Email))) {
+		httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusForbidden, "email_change_needs_confirmation",
+			"change your e-mail address through POST /api/user/email")
+		return
+	}
 	if body.Password != nil {
 		// A system account's password is the deployment's (cmd/migrate resets it):
 		// a password set here would be overwritten on the next migrate.
@@ -289,6 +305,11 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		FirstName: body.FirstName,
 		LastName:  body.LastName,
 		Email:     body.Email,
+	}
+	if !isAdmin(viewer) {
+		// The same address passed the check above; it is not written again,
+		// so neither its spelling nor a change that landed meanwhile moves.
+		update.Email = nil
 	}
 
 	if body.Password != nil {

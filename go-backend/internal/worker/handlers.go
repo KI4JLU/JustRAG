@@ -41,7 +41,13 @@ func MarkErrorOnExhaustion(h asynq.HandlerFunc, store statusStore) asynq.Handler
 		if retried >= maxRetry {
 			var p jobs.FileProcessingPayload
 			if jsonErr := json.Unmarshal(task.Payload(), &p); jsonErr == nil && p.FileID != "" {
-				if uErr := store.MarkFileErrorIfUnset(ctx, p.FileID, "processing", "Processing failed after 3 attempts"); uErr != nil {
+				// Detached and bounded: on a task timeout ctx is already
+				// cancelled, and the error status must still be written
+				// (the ingest notification reads it next).
+				wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+				uErr := store.MarkFileErrorIfUnset(wctx, p.FileID, "processing", "Processing failed after 3 attempts")
+				cancel()
+				if uErr != nil {
 					logctx.From(ctx).Error("worker: failed to mark file error on retry exhaustion", "fileId", p.FileID, "error", uErr)
 				} else {
 					logctx.From(ctx).Warn("worker: file marked error after retry exhaustion", "fileId", p.FileID)

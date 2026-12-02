@@ -698,3 +698,40 @@ func TestUpdateUser_Password_SystemAccount(t *testing.T) {
 		})
 	}
 }
+
+// Oracle: the status and what reaches the store. A user may resend their own
+// address (any case) but it is never written; an admin's change is.
+func TestUpdateUser_OwnEmailChangeNeedsConfirmation(t *testing.T) {
+	id := "44444444-4444-4444-4444-444444444444"
+	cases := []struct {
+		name  string
+		role  string
+		email string
+		want  int
+		wrote bool
+	}{
+		{"user changes own address", "user", "other@example.com", http.StatusForbidden, false},
+		{"user sends the same address", "user", "  ALICE@example.com ", http.StatusOK, false},
+		{"admin changes own address", "admin", "other@example.com", http.StatusOK, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			existing := makeUser(id, "alice", c.role)
+			store := &mockStore{byID: existing, updated: existing}
+			h := users.NewHandler(store, &fakeTokens{})
+			bodyBytes, _ := json.Marshal(map[string]string{"email": c.email})
+			req := httptest.NewRequest(http.MethodPatch, "/api/users/"+id, bytes.NewReader(bodyBytes))
+			req.SetPathValue("id", id)
+			req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: id, Role: c.role}))
+			rec := httptest.NewRecorder()
+			h.UpdateUser(rec, req)
+			if rec.Code != c.want {
+				t.Fatalf("status %d, want %d; body: %s", rec.Code, c.want, rec.Body.String())
+			}
+			wrote := store.lastUpdate != nil && store.lastUpdate.Email != nil
+			if wrote != c.wrote {
+				t.Fatalf("email written = %v, want %v", wrote, c.wrote)
+			}
+		})
+	}
+}

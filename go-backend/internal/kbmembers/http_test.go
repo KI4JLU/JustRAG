@@ -579,3 +579,130 @@ func TestBulkInvite_RejectsOwnerRole(t *testing.T) {
 		t.Errorf("SetRole should not have been called")
 	}
 }
+
+// recordingNotifier records KBShared, KBRoleChanged and KBRemoved calls.
+type recordingNotifier struct{ calls, changed, removed []string }
+
+func (r *recordingNotifier) KBRoleChanged(_ context.Context, kbID, userID, actorID, from, to string) {
+	r.changed = append(r.changed, kbID+"/"+userID+"/"+actorID+"/"+from+">"+to)
+}
+
+func (r *recordingNotifier) KBShared(_ context.Context, kbID, userID, actorID, role string) {
+	r.calls = append(r.calls, kbID+"/"+userID+"/"+actorID+"/"+role)
+}
+
+func (r *recordingNotifier) KBRemoved(_ context.Context, kbID, userID, actorID, previousRole, title string) {
+	r.removed = append(r.removed, kbID+"/"+userID+"/"+actorID+"/"+previousRole+"/"+title)
+}
+
+// KBTitle stands for the topic's name at the time of the call.
+func (r *recordingNotifier) KBTitle(context.Context, string) string { return "Topic" }
+
+// Oracle: a removal that went through is reported with the acting admin;
+// a refused one (owner, unknown member) is not. Whether the user still sees
+// the topic is the producer's decision, not the handler's.
+func TestRemoveNotifications(t *testing.T) {
+	del := func(removeErr error) *recordingNotifier {
+		n := &recordingNotifier{}
+		h := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleEdit, removeErr: removeErr}, &mockPending{})
+		h.SetNotifier(n)
+		req := httptest.NewRequest(http.MethodDelete, "/api/kb/kb-1/members/user-2", nil)
+		req.SetPathValue("id", "kb-1")
+		req.SetPathValue("userId", "user-2")
+		req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleAdmin, "admin-1"))
+		h.RemoveMember(httptest.NewRecorder(), req)
+		return n
+	}
+	if n := del(nil); len(n.removed) != 1 || n.removed[0] != "kb-1/user-2/admin-1/edit/Topic" {
+		t.Fatalf("removal calls = %v", n.removed)
+	}
+	for _, err := range []error{kbmembers.ErrOwnerImmutable, kbmembers.ErrNotFound} {
+		if n := del(err); len(n.removed) != 0 {
+			t.Fatalf("refused removal (%v) reported: %v", err, n.removed)
+		}
+	}
+}
+
+// Oracle: a transfer tells the new owner (role → owner) and the old owner
+// (owner → admin); the producer drops the change of whoever made it.
+func TestTransferOwnerNotifications(t *testing.T) {
+	n := &recordingNotifier{}
+	h := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleAdmin}, &mockPending{})
+	h.SetNotifier(n)
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/transfer-owner", bytes.NewBufferString(`{"userId":"user-2"}`))
+	req.SetPathValue("id", "kb-1")
+	ctx := adminContext(req.Context(), "kb-1", kbaccess.RoleOwner, "super-1")
+	owner := "owner-1"
+	kbaccess.AccessFromContext(ctx).KB.UserID = &owner
+	rr := httptest.NewRecorder()
+	h.TransferOwner(rr, req.WithContext(ctx))
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("transfer: %d %s", rr.Code, rr.Body.String())
+	}
+	want := []string{"kb-1/user-2/super-1/admin>owner", "kb-1/owner-1/super-1/owner>admin"}
+	if strings.Join(n.changed, ",") != strings.Join(want, ",") {
+		t.Fatalf("changes = %v, want %v", n.changed, want)
+	}
+}
+
+// Oracle: a new membership is "shared with you", a role change of an
+// existing member is "your role changed" (from → to); a refused write and a
+// pending invite report nothing.
+func TestShareNotifications(t *testing.T) {
+	put := func(store *mockStore, n *recordingNotifier, role string) int {
+		h := kbmembers.NewHandler(store, &mockPending{})
+		h.SetNotifier(n)
+		req := httptest.NewRequest(http.MethodPut, "/api/kb/kb-1/members/user-2", bytes.NewBufferString(`{"role":"`+role+`"}`))
+		req.SetPathValue("id", "kb-1")
+		req.SetPathValue("userId", "user-2")
+		req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleAdmin, "admin-1"))
+		rr := httptest.NewRecorder()
+		h.SetMemberRole(rr, req)
+		return rr.Code
+	}
+	n := &recordingNotifier{}
+	if code := put(&mockStore{roleErr: kbmembers.ErrNotFound}, n, "edit"); code != http.StatusNoContent {
+		t.Fatalf("new member: %d", code)
+	}
+	if len(n.calls) != 1 || n.calls[0] != "kb-1/user-2/admin-1/edit" {
+		t.Fatalf("new member calls = %v", n.calls)
+	}
+	n = &recordingNotifier{}
+	put(&mockStore{role: kbaccess.RoleView}, n, "edit")
+	if len(n.calls) != 0 || len(n.changed) != 1 || n.changed[0] != "kb-1/user-2/admin-1/view>edit" {
+		t.Fatalf("role change: shared %v, changed %v", n.calls, n.changed)
+	}
+	n = &recordingNotifier{}
+	put(&mockStore{roleErr: kbmembers.ErrNotFound, setRoleErr: kbmembers.ErrOwnerImmutable}, n, "edit")
+	put(&mockStore{role: kbaccess.RoleView, setRoleErr: kbmembers.ErrOwnerImmutable}, n, "edit")
+	if len(n.calls) != 0 || len(n.changed) != 0 {
+		t.Fatalf("refused write reported: %v %v", n.calls, n.changed)
+	}
+
+	// Ownership transfer: the new owner is told, from their previous role.
+	n = &recordingNotifier{}
+	th := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleAdmin}, &mockPending{})
+	th.SetNotifier(n)
+	treq := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/transfer-owner", bytes.NewBufferString(`{"userId":"user-2"}`))
+	treq.SetPathValue("id", "kb-1")
+	treq = treq.WithContext(adminContext(treq.Context(), "kb-1", kbaccess.RoleOwner, "owner-1"))
+	trr := httptest.NewRecorder()
+	th.TransferOwner(trr, treq)
+	if trr.Code != http.StatusNoContent || len(n.changed) != 1 || n.changed[0] != "kb-1/user-2/owner-1/admin>owner" {
+		t.Fatalf("transfer: %d, changed %v", trr.Code, n.changed)
+	}
+
+	store := &mockStore{roles: map[string]string{"user-bob": kbaccess.RoleView}}
+	pending := &mockPending{knownUsers: map[string]string{"alice": "user-alice", "bob": "user-bob"}}
+	h := kbmembers.NewHandler(store, pending)
+	n = &recordingNotifier{}
+	h.SetNotifier(n)
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/members/bulk",
+		bytes.NewBufferString(`{"usernames":["alice","bob","carol"],"role":"view"}`))
+	req.SetPathValue("id", "kb-1")
+	req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleOwner, "owner-1"))
+	h.BulkInvite(httptest.NewRecorder(), req)
+	if len(n.calls) != 1 || n.calls[0] != "kb-1/user-alice/owner-1/view" {
+		t.Fatalf("bulk invite calls = %v, want only alice", n.calls)
+	}
+}

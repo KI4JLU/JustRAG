@@ -45,6 +45,18 @@ const CODE_KEYS: Record<string, string> = {
   username_reserved: 'errorUsernameReserved',
   not_local_account: 'errorNotLocalAccount',
   system_account: 'errorSystemAccount',
+  // Notifications (docs/api-contracts/notifications.md)
+  notification_superseded: 'notifSupersededHint',
+  email_unavailable: 'notifEmailUnavailableError',
+  email_invalid: 'notifEmailInvalid',
+  verification_too_soon: 'notifVerificationTooSoon',
+  email_send_failed: 'notifEmailSendFailed',
+  verification_invalid: 'notifVerificationInvalid',
+  email_unchanged: 'accountEmailUnchanged',
+  email_not_changeable: 'accountEmailNotChangeable',
+  email_change_needs_confirmation: 'accountEmailNeedsConfirmation',
+  announcement_invalid: 'announcementInvalid',
+  announcement_not_editable: 'announcementNotEditable',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */

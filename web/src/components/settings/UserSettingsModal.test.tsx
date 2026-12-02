@@ -8,6 +8,8 @@ const themeMock = { t: (k: string) => k, theme: 'light', setTheme: vi.fn(), lang
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
 const authMock = vi.hoisted(() => ({ user: null as null | Record<string, unknown>, siteConfigs: {} }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => authMock }));
+// The e-mail row loads and toasts on its own (AccountEmailRow tests); here it only takes room.
+vi.mock('./AccountEmailRow', () => ({ AccountEmailRow: () => null }));
 
 /** A real in-memory Storage, installed fresh per test (jsdom's is unreliable on Node 25). */
 function memoryStorage(): Storage {
