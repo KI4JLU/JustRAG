@@ -60,10 +60,7 @@ const DIALOGS: Dialog[] = [
             ],
             behavior: ['kbSettings/assistant/BehaviorSection.tsx', 'kbSettings/assistant/SystemPromptPanel.tsx', 'kbSettings/assistant/RoleEditorView.tsx'],
             roles: ['kbSettings/KbRolesRightsTab.tsx'],
-            members: [
-                'kbSettings/KbMembersPanel.tsx', 'people/SharingPanel.tsx', 'people/BulkAddFields.tsx',
-                'people/InviteLinksSection.tsx', 'people/MemberSections.tsx',
-            ],
+            members: ['kbSettings/KbMembersPanel.tsx', 'people/SharingPanel.tsx'],
             versions: ['kbSettings/assistant/VersionHistorySection.tsx'],
         },
     },
