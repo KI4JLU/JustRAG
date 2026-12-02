@@ -44,6 +44,7 @@ const CODE_KEYS: Record<string, string> = {
   username_taken: 'errorUsernameTaken',
   username_reserved: 'errorUsernameReserved',
   not_local_account: 'errorNotLocalAccount',
+  system_account: 'errorSystemAccount',
   // Notifications (docs/api-contracts/notifications.md)
   notification_superseded: 'notifSupersededHint',
   email_unavailable: 'notifEmailUnavailableError',

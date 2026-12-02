@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -57,6 +58,18 @@ func Enabled(ctx context.Context, r ConfigReader) (bool, error) {
 // username. An app-managed account must never hold one: the next migrate
 // would overwrite its password and role (superadmin for admin).
 var reservedUsernames = []string{"admin", "ilias-lfassistant"}
+
+// IsSystemAccount reports whether an account is one the env seed manages: a
+// local account holding a seed username exactly, the row cmd/migrate's
+// upsert finds (users.username is unique as written, so a legacy local
+// „Admin" is a different, ordinary account). The seed resets its password
+// and role, and an external system (the /owui plugin's API key) or the
+// recovery path (admin) depends on it, so the app does not reset, disable,
+// re-role or delete it. An LDAP or OIDC account with the name is not one.
+// New names are refused in any case by IsReservedUsername.
+func IsSystemAccount(username, authMethod string) bool {
+	return authMethod == "local" && slices.Contains(reservedUsernames, username)
+}
 
 // IsReservedUsername reports whether name is a seed username in any case.
 func IsReservedUsername(name string) bool {

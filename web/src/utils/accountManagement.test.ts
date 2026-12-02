@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { assignableRoles, canManageAccount, passwordLinkUrl, passwordProblem } from './accountManagement';
+import { assignableRoles, canManageAccount, isOwnSystemAccount, passwordLinkUrl, passwordProblem } from './accountManagement';
 
 // Oracle: go-backend/internal/auth/roles.go (CanManageAccount, AssignableRoles) and
 // internal/localauth.ValidatePassword (8 runes to 72 bytes).
@@ -27,5 +27,20 @@ describe('accountManagement', () => {
         expect(passwordProblem('ääääääää')).toBeNull(); // 8 characters, 16 bytes
         expect(passwordProblem('ä'.repeat(36))).toBeNull(); // 72 bytes
         expect(passwordProblem('ä'.repeat(37))).toBe('errorPasswordInvalid'); // 74 bytes
+    });
+});
+
+// Oracle: localauth.IsSystemAccount — local and exactly a seed name; the
+// server's flag wins whenever the stored user carries it.
+describe('isOwnSystemAccount', () => {
+    it('trusts the flag when present', () => {
+        expect(isOwnSystemAccount({ username: 'admin', authMethod: 'local', systemAccount: false })).toBe(false);
+        expect(isOwnSystemAccount({ username: 'alice', authMethod: 'local', systemAccount: true })).toBe(true);
+    });
+    it('falls back to the seed names for a user stored without the flag', () => {
+        expect(isOwnSystemAccount({ username: 'admin', authMethod: 'local' })).toBe(true);
+        expect(isOwnSystemAccount({ username: 'ilias-lfassistant', authMethod: 'local' })).toBe(true);
+        expect(isOwnSystemAccount({ username: 'Admin', authMethod: 'local' })).toBe(false);
+        expect(isOwnSystemAccount({ username: 'admin', authMethod: 'ldap' })).toBe(false);
     });
 });

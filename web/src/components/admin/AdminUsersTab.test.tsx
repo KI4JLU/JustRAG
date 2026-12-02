@@ -309,6 +309,39 @@ describe('AdminUsersTab — local accounts', () => {
         expect(screen.getByRole('button', { name: /Back to.*Users/ }).closest('[data-search-keep]')).not.toBeNull();
     });
 
+    // Oracle: API.md — a system account (local seed account) refuses links, disable, role change
+    // and delete (409 system_account); name, e-mail and enable stay open.
+    it('marks a system account and offers only what the server allows', async () => {
+        renderTab([local(1, { username: 'ilias-lfassistant', role: 'api-user', systemAccount: true })]);
+        const row = await screen.findByTestId('user-row-id-1');
+        // A lock in the role badge, named for screen readers; no visible text of its own.
+        expect(within(row).getByRole('img', { name: 'System account' }).closest('[data-slot="badge"], span')).toHaveTextContent('API User');
+        expect(within(row).queryByText('System account')).toBeNull();
+        // The role is a label, not a select.
+        expect(within(row).queryByRole('combobox')).toBeNull();
+        expect(await menuOf('ilias-lfassistant')).toEqual(['User info', 'Edit']);
+    });
+
+    it('still lets a disabled system account be enabled', async () => {
+        renderTab([local(1, { username: 'ilias-lfassistant', role: 'api-user', systemAccount: true, disabledAt: '2026-12-01T10:00:00Z' })]);
+        expect(await menuOf('ilias-lfassistant')).toEqual(['User info', 'Edit', 'Enable']);
+    });
+
+    it('explains a system account in its details', async () => {
+        renderTab([local(1, { username: 'admin', role: 'user', systemAccount: true })]);
+        await menuOf('admin');
+        await userEvent.click(screen.getByRole('menuitem', { name: 'User info' }));
+        expect(screen.getByText(/The installation manages a system account.*You can change the name and e-mail\./)).toBeInTheDocument();
+    });
+
+    it('keeps a system account\'s username when editing it', async () => {
+        renderTab([local(1, { username: 'admin', role: 'user', systemAccount: true })]);
+        await menuOf('admin');
+        await userEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
+        expect(screen.getByRole('textbox', { name: 'Username' })).toHaveAttribute('readonly');
+        expect(screen.getByRole('textbox', { name: 'Email address' })).not.toHaveAttribute('readonly');
+    });
+
     it('lets a superadmin manage an admin account', async () => {
         renderTab([local(1, { role: 'admin', hasPassword: false })]);
         expect(await menuOf('user1')).toEqual(['User info', 'Edit', 'Create new setup link', 'Disable', 'Delete user']);
