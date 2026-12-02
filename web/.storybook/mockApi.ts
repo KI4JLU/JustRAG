@@ -154,6 +154,8 @@ export interface ApiMockParameters {
   kbMembers?: unknown;
   /** GET /api/kb/{id}/invite-links — MembersModal's third tab. */
   kbInviteLinks?: unknown;
+  /** GET /api/transcription/config — the transcription's switch and limits. */
+  transcriptionConfig?: unknown;
   /* -- The header's global search (card KI-837) ----------------------------
    * `GET /api/search?q&kb_id&limit` — one object with four arrays, the shape
    * of API.md's `### Search` section. A story hands the BODY; the handler
@@ -193,6 +195,7 @@ const URLS = {
    * anchor is what makes that independent of the verb. */
   kbMembers: /\/api\/kb\/[^/]+\/members(\?|$)/,
   kbInviteLinks: /\/api\/kb\/[^/]+\/invite-links(\?|$)/,
+  transcriptionConfig: /\/api\/transcription\/config$/,
   /* The global search. `/api/search` has no `/api/kb/…` prefix, so none of
    * the patterns above can match it, and it cannot match theirs. */
   search: /\/api\/search(\?|$)/,
@@ -340,6 +343,10 @@ export function installApiMock(params: ApiMockParameters): () => void {
    * above. */
   for (const key of ['kbCategories', 'kbCatalog', 'kbMembers', 'kbInviteLinks'] as const) {
     if (params[key] !== undefined) mock.onGet(URLS[key]).reply(200, params[key]);
+  }
+
+  if (params.transcriptionConfig !== undefined) {
+    mock.onGet(URLS.transcriptionConfig).reply(200, params.transcriptionConfig);
   }
 
   /* -- The header's global search (card KI-837) -------------------------- */

@@ -44,6 +44,7 @@ import { MyTopicsView } from '../pages/MyTopicsView';
 import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
 import { NotificationsView } from '../pages/NotificationsView';
+import { TranscriptionView } from '../pages/TranscriptionView';
 import { NotificationsProvider } from '../notifications/NotificationsContext';
 import { AppFrame, TopicProviders, type AppChromeView, type TopicFrame } from '../components/shell/AppChrome';
 import { ChatLoadingStage, ChatLoadingStatus } from '../components/chat/ChatTranscriptSkeleton';
@@ -416,6 +417,7 @@ function AuthenticatedAppInner() {
     onViewSharedTopics: () => navigateTo({ view: 'shared-topics' }),
     onViewDiscover: () => navigateTo({ view: 'discover' }),
     onViewNotifications: () => navigateTo({ view: 'notifications' }),
+    onViewTranscription: () => navigateTo({ view: 'transcription' }),
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewProfile: () => openSettingsDialog('profile'),
     onEditGlobalKb: (kb) => kbMgmt.handleOpenGlobalKbSettings(kb.id),
@@ -616,6 +618,9 @@ function AuthenticatedAppInner() {
   if (view === 'notifications') {
     active = 'notifications';
     main = <NotificationsView />;
+  } else if (view === 'transcription') {
+    active = 'transcription';
+    main = <TranscriptionView />;
   } else if (view === 'discover') {
     active = 'discover';
     main = (

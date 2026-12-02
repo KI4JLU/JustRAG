@@ -7,7 +7,7 @@ import { fromShortId, toShortId } from './shortId';
 export type PageView =
   | 'my-topics' | 'shared-topics' | 'discover'
   | 'terms' | 'privacy' | 'accessibility'
-  | 'notifications';
+  | 'notifications' | 'transcription';
 
 /** Views of one topic; the topic id is part of the URL. */
 export type KbScopedView = 'kb' | 'global-kb-settings';
@@ -65,6 +65,7 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/shared': return { view: 'shared-topics' };
     case '/discover': return { view: 'discover' };
     case '/notifications': return { view: 'notifications' };
+    case '/transcription': return { view: 'transcription' };
     case '/terms': return { view: 'terms' };
     case '/privacy': return { view: 'privacy' };
     case '/accessibility': return { view: 'accessibility' };
@@ -115,6 +116,7 @@ export function useAppNavigate(): AppNavigate {
       case 'shared-topics': void navigate({ to: '/shared', replace }); return;
       case 'discover': void navigate({ to: '/discover', replace }); return;
       case 'notifications': void navigate({ to: '/notifications', replace }); return;
+      case 'transcription': void navigate({ to: '/transcription', replace }); return;
       case 'terms': void navigate({ to: '/terms', replace }); return;
       case 'privacy': void navigate({ to: '/privacy', replace }); return;
       case 'accessibility': void navigate({ to: '/accessibility', replace }); return;
