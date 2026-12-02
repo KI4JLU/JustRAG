@@ -162,9 +162,10 @@ func (s *PGStore) GetActiveOIDCProvider(ctx context.Context) (*adminproviders.Au
 	return &r, nil
 }
 
-// GetUserByExternalID returns the user whose external_id matches the given
-// OIDC `sub`. Used as the first lookup on every OIDC login after the user
-// has been linked or auto-provisioned.
+// GetUserByExternalID returns the user whose external_id matches: an OIDC
+// `sub` (the first lookup of every OIDC login once the user is linked or
+// provisioned) or a namespaced LDAP entry id (the first lookup of every LDAP
+// login, see resolveLDAPUser).
 func (s *PGStore) GetUserByExternalID(ctx context.Context, externalID string) (*users.UserRow, error) {
 	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, userSelectSQL+` WHERE external_id = $1`, externalID)
 	if err != nil {
@@ -196,25 +197,101 @@ func (s *PGStore) GetUsersByUsername(ctx context.Context, username string) ([]*u
 	return out, nil
 }
 
+// GetUsersByUsernames returns every user whose username matches one of
+// names in any letter case, oldest first. Letter case is folded by
+// PostgreSQL's LOWER() on both sides, as the username lock and recheck do.
+func (s *PGStore) GetUsersByUsernames(ctx context.Context, names []string) ([]*users.UserRow, error) {
+	rows, err := pgxutil.QueryRows[userDBRow](ctx, s.pool,
+		userSelectSQL+` WHERE LOWER(username) IN (SELECT LOWER(n) FROM unnest($1::text[]) AS n) ORDER BY created_at, id`, names)
+	if err != nil {
+		return nil, fmt.Errorf("users by usernames: %w", err)
+	}
+	out := make([]*users.UserRow, len(rows))
+	for i := range rows {
+		out[i] = toUserRow(rows[i])
+	}
+	return out, nil
+}
+
+// CreateLDAPUser provisions an LDAP account. users.username is unique only
+// case-sensitively, so the insert is serialised per lower-cased name with the
+// transaction advisory lock the admin account routes take, and refused with
+// ErrUsernameTaken when a row of that name in any letter case exists by then.
+func (s *PGStore) CreateLDAPUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error) {
+	var created *users.UserRow
+	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended('justrag.username:' || LOWER($1), 0))`, data.Username); err != nil {
+			return fmt.Errorf("lock username: %w", err)
+		}
+		var taken bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM users WHERE LOWER(username) = LOWER($1))`, data.Username).Scan(&taken); err != nil {
+			return fmt.Errorf("check username: %w", err)
+		}
+		if taken {
+			return ErrUsernameTaken
+		}
+		row, err := pgxutil.QueryOne[userDBRow](ctx, tx, `
+			INSERT INTO users (username, password_hash, auth_method, first_name, last_name, email, role, external_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`,
+			data.Username, data.PasswordHash, data.AuthMethod,
+			data.FirstName, data.LastName, data.Email, data.Role, data.ExternalID)
+		if err != nil {
+			return fmt.Errorf("insert ldap user: %w", err)
+		}
+		if row == nil {
+			return errors.New("insert ldap user: no row returned")
+		}
+		created = toUserRow(*row)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
 // LinkUserExternalID stamps an existing user row with an OIDC `sub` and flips
-// its auth_method to 'oidc'. Used for the LDAP→OIDC migration link step.
-// Returns the updated row, or (nil, nil) when the row does not exist or is
-// not linkable (already linked, local account, admin/superadmin role).
+// its auth_method to 'oidc'. Used for the LDAP→OIDC migration link step; the
+// sub replaces an ldap row's directory id. Returns the updated row, or
+// (nil, nil) when the row does not exist or is not linkable (already linked
+// to a subject, local account, admin/superadmin role).
 func (s *PGStore) LinkUserExternalID(ctx context.Context, userID, externalID string) (*users.UserRow, error) {
 	// The WHERE clause is the gate (oidcLinkRefusal only names the reason):
-	// an unlinked ldap/oidc row with a non-privileged role, checked in the
-	// same statement that writes, so a row changed since the lookup is not
-	// linked either.
+	// an ldap/oidc row not yet linked to a subject with a non-privileged
+	// role, checked in the same statement that writes, so a row changed
+	// since the lookup is not linked either.
 	const sql = `UPDATE users SET external_id = $2, auth_method = 'oidc'
 	             WHERE id = $1
-	               AND external_id IS NULL
+	               AND (external_id IS NULL OR (auth_method = 'ldap' AND starts_with(external_id, $3)))
 	               AND auth_method IN ('ldap', 'oidc')
 	               AND role IN ('user', 'api-user')
 	               AND disabled_at IS NULL
 	             RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
-	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql, userID, externalID)
+	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql, userID, externalID, LDAPExternalIDPrefix)
 	if err != nil {
 		return nil, err
+	}
+	if row == nil {
+		return nil, nil
+	}
+	return toUserRow(*row), nil
+}
+
+// BindLDAPIdentity writes an LDAP entry's stable id onto an ldap row that has
+// none yet (a row from before stable ids, on its next login). Returns the
+// updated row, or (nil, nil) when the row is gone, not an ldap row, or
+// already holds an id. An id another row holds already fails with the
+// unique violation of users_external_id_unique_idx.
+func (s *PGStore) BindLDAPIdentity(ctx context.Context, userID, ldapID string) (*users.UserRow, error) {
+	const sql = `UPDATE users SET external_id = $2
+	             WHERE id = $1 AND auth_method = 'ldap' AND external_id IS NULL
+	             RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
+	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql, userID, ldapID)
+	if err != nil {
+		return nil, fmt.Errorf("bind ldap id: %w", err)
 	}
 	if row == nil {
 		return nil, nil

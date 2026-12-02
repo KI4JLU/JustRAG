@@ -37,6 +37,18 @@ type Store interface {
 	// GetUsersByUsername returns every user whose username matches in any
 	// letter case.
 	GetUsersByUsername(ctx context.Context, username string) ([]*users.UserRow, error)
+	// GetUserByExternalID returns the user holding this external_id (an
+	// OIDC sub or a namespaced LDAP id), or (nil, nil) if none.
+	GetUserByExternalID(ctx context.Context, externalID string) (*users.UserRow, error)
+	// BindLDAPIdentity writes a stable LDAP id onto an ldap row without one;
+	// (nil, nil) when the row is no such row (any more).
+	BindLDAPIdentity(ctx context.Context, userID, ldapID string) (*users.UserRow, error)
+	// GetUsersByUsernames returns every user whose username matches one of
+	// names in any letter case.
+	GetUsersByUsernames(ctx context.Context, names []string) ([]*users.UserRow, error)
+	// CreateLDAPUser provisions an ldap account; ErrUsernameTaken when the
+	// username exists in any letter case.
+	CreateLDAPUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error)
 	CreateUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error)
 	GetActiveAuthProviders(ctx context.Context) ([]adminproviders.AuthProviderRow, error)
 
@@ -90,6 +102,9 @@ type Handler struct {
 	// config reads the local-login switch (localauth.EnabledKey); nil reads
 	// as switched on.
 	config localauth.ConfigReader
+	// ldapAuth binds at the directory; nil = AuthenticateLDAP. Tests swap in
+	// a fake directory.
+	ldapAuth func(username, password string, cfg LDAPConfig) *LDAPResult
 }
 
 // NewHandler creates a new Handler.
@@ -241,7 +256,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 		var cfg LDAPConfig
 		if jsonErr := json.Unmarshal(p.Config, &cfg); jsonErr != nil {
-			slog.Warn("ldap config unmarshal failed", "id", p.ID, "err", jsonErr, "raw", string(p.Config))
+			// Never the raw config: it carries the (encrypted) bind credentials.
+			slog.Warn("ldap config unmarshal failed", "id", p.ID, "err", jsonErr)
 			continue
 		}
 		// Decrypt the service-account password. Values written before LDAP
@@ -253,6 +269,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		cfg.BindCredentials = decryptedCreds
+		cfg.ProviderID = p.ID
 		slog.Info("ldap config parsed",
 			"url", cfg.URL,
 			"bindDN", cfg.BindDN,
@@ -260,94 +277,15 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 			"searchBase", cfg.SearchBase,
 			"searchFilter", cfg.SearchFilter,
 		)
-		result := AuthenticateLDAP(req.Username, req.Password, cfg)
+		ldapAuth := h.ldapAuth
+		if ldapAuth == nil {
+			ldapAuth = AuthenticateLDAP
+		}
+		result := ldapAuth(req.Username, req.Password, cfg)
 		if result == nil || !result.Success {
 			continue
 		}
-
-		// LDAP succeeded. A directory usually matches uid case-insensitively,
-		// so "JDoe" reaches the entry of an existing "jdoe" row: use that row
-		// (its disabled flag and login method apply) instead of provisioning
-		// a second account. Two rows that differ only in case are ambiguous
-		// even when one matches exactly: disabling one must not leave the
-		// other open to the same directory identity.
-		{
-			matches, err := h.store.GetUsersByUsername(ctx, req.Username)
-			if err != nil {
-				httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})
-				return
-			}
-			if len(matches) > 1 {
-				logctx.From(r.Context()).Warn("auth.login_failed",
-					"username", req.Username, "method", "ldap", "reason", "username_ambiguous")
-				h.recordLoginFailure(r)
-				httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
-				return
-			}
-			user = nil
-			if len(matches) == 1 {
-				user = matches[0]
-			}
-		}
-
-		if user != nil && user.AuthMethod != "ldap" {
-			// A local account with the same username exists but wasn't created via LDAP.
-			// Reject the login to prevent an LDAP user from inheriting a privileged local account.
-			slog.Warn("ldap login rejected: existing local user with non-ldap auth_method",
-				"username", req.Username, "authMethod", user.AuthMethod)
-			logctx.From(r.Context()).Warn("auth.login_failed",
-				"username", req.Username,
-				"method", "ldap",
-				"reason", "auth_method_mismatch",
-			)
-			h.recordLoginFailure(r)
-			httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
-			return
-		}
-
-		if user != nil && user.DisabledAt != nil {
-			writeAccountDisabled(r, w, user, "ldap")
-			return
-		}
-
-		if user == nil {
-			// Auto-provision the user.
-			firstName := strings.TrimSpace(result.FirstName)
-			lastName := strings.TrimSpace(result.LastName)
-			email := strings.TrimSpace(result.Email)
-
-			var fn, ln, em *string
-			if firstName != "" {
-				fn = &firstName
-			}
-			if lastName != "" {
-				ln = &lastName
-			}
-			if email != "" {
-				em = &email
-			}
-
-			newUser, createErr := h.store.CreateUser(ctx, users.UserCreate{
-				Username:     req.Username,
-				PasswordHash: "$ldap$provisioned",
-				AuthMethod:   "ldap",
-				FirstName:    fn,
-				LastName:     ln,
-				Email:        em,
-				Role:         "user",
-			})
-			if createErr != nil {
-				httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Failed to provision user"})
-				return
-			}
-			user = newUser
-		} else {
-			user = syncProfile(ctx, h.store, user, ProviderProfile{
-				FirstName: result.FirstName, LastName: result.LastName, Email: result.Email,
-			})
-		}
-
-		h.respondWithToken(r.Context(), w, user)
+		h.finishLDAPLogin(w, r, p.ID, cfg.idAttributes(), req.Username, result)
 		return
 	}
 
@@ -358,6 +296,73 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	)
 	h.recordLoginFailure(r)
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
+}
+
+// finishLDAPLogin answers a login the directory accepted: it resolves the
+// account (resolveLDAPUser) and issues the token or the refusal.
+func (h *Handler) finishLDAPLogin(w http.ResponseWriter, r *http.Request, providerID string, idAttrs []string, username string, result *LDAPResult) {
+	ctx := r.Context()
+	if result.StableID == "" {
+		// No secrets and no entry values here: the provider and the
+		// attributes asked for are enough to fix the configuration.
+		detail := "the directory entry carries none of the id attributes; matching by username"
+		switch {
+		case result.StableIDErr != nil:
+			detail = "the id attribute is multi-valued; login refused"
+		case result.IDRequired:
+			detail = "the configured id attribute has no usable value; login refused"
+		}
+		logctx.From(ctx).Warn("auth.ldap_no_stable_id",
+			"provider_id", providerID, "username", username, "id_attributes", idAttrs, "detail", detail)
+	}
+	res, err := resolveLDAPUser(ctx, h.store, username, result)
+	if err != nil {
+		logctx.From(ctx).Error("auth.ldap_resolve_failed", "username", username, "error", err)
+		httputil.WriteJSONCtx(ctx, w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})
+		return
+	}
+	switch res.refusal {
+	case ldapRefusedDisabled:
+		writeAccountDisabled(r, w, res.user, "ldap")
+		return
+	case ldapRefusedGeneric, ldapRefusedQuiet:
+		// The response is the same for every reason (no account collision is
+		// disclosed); the log tells operators which one it was.
+		attrs := []any{"username", username, "method", "ldap", "reason", res.reason}
+		if res.user != nil {
+			attrs = append(attrs, "user_id", res.user.ID)
+		}
+		logctx.From(ctx).Warn("auth.login_failed", attrs...)
+		if res.refusal == ldapRefusedGeneric {
+			h.recordLoginFailure(r)
+		}
+		httputil.WriteJSONCtx(ctx, w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
+		return
+	}
+	if !res.provisioned {
+		syncProfile(ctx, h.store, res.user, ProviderProfile{
+			FirstName: result.FirstName, LastName: result.LastName, Email: result.Email,
+		})
+	}
+	// The final decision is made on a fresh read: an admin may have disabled
+	// (or deleted) the account since the lookup, whatever the sync did.
+	user, err := h.store.GetUserByID(ctx, res.user.ID)
+	if err != nil {
+		logctx.From(ctx).Error("auth.ldap_reread_failed", "user_id", res.user.ID, "error", err)
+		httputil.WriteJSONCtx(ctx, w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})
+		return
+	}
+	if user == nil {
+		logctx.From(ctx).Warn("auth.login_failed",
+			"username", username, "method", "ldap", "reason", "account_deleted_during_login")
+		httputil.WriteJSONCtx(ctx, w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
+		return
+	}
+	if user.DisabledAt != nil {
+		writeAccountDisabled(r, w, user, "ldap")
+		return
+	}
+	h.respondWithToken(ctx, w, user)
 }
 
 // writeAccountDisabled refuses a login whose credentials were right but whose

@@ -690,9 +690,14 @@ func (h *Handler) OIDCBackchannelLogout(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 			return
 		}
+		if user != nil && user.AuthMethod == users.AuthMethodLDAP {
+			// external_id also holds LDAP entry ids; such a row is no OIDC
+			// account and its sessions are not this IdP's to end.
+			user = nil
+		}
 		if user == nil {
 			// Token valid but its sub matches no JustRAG external_id: either the
-			// user never logged in via OIDC (local/LDAP row → external_id NULL),
+			// user never logged in via OIDC (local/LDAP row, no OIDC sub),
 			// or this sub belongs to a different deployment. 200 per spec, but
 			// logged because this is the common "logged out elsewhere yet still
 			// logged in here" cause.
@@ -776,7 +781,8 @@ var ErrOIDCLinkRefused = errors.New("oidc_link_refused")
 //   - only ldap/oidc rows (a local password account is never taken over; the
 //     LDAP login path refuses the same thing),
 //   - never a row already linked to another sub (that would silently move
-//     the account to a different IdP identity),
+//     the account to a different IdP identity); an ldap row's directory id
+//     (LDAPExternalIDPrefix) is no sub and is replaced by the link,
 //   - never an admin or superadmin row (taking one over is a privilege
 //     escalation; an operator links those by hand).
 //
@@ -786,7 +792,8 @@ func oidcLinkRefusal(u *users.UserRow) string {
 	switch {
 	case u.AuthMethod != "ldap" && u.AuthMethod != "oidc":
 		return "auth_method " + u.AuthMethod + " is not linkable"
-	case u.ExternalID != nil:
+	case u.ExternalID != nil && !(u.AuthMethod == users.AuthMethodLDAP && IsLDAPExternalID(*u.ExternalID)):
+		// An ldap row's directory id is no subject: the link replaces it.
 		return "already linked to another subject"
 	case u.Role != auth.RoleUser && u.Role != auth.RoleAPIUser:
 		return "role " + u.Role + " is not linkable"
@@ -818,6 +825,11 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 	if existing, err := store.GetUserByExternalID(ctx, claims.Sub); err != nil {
 		return nil, fmt.Errorf("lookup by external_id: %w", err)
 	} else if existing != nil {
+		if existing.AuthMethod == users.AuthMethodLDAP {
+			// external_id also holds LDAP entry ids; a sub equal to one never
+			// logs in to that LDAP account.
+			return nil, fmt.Errorf("%w: subject matches an ldap account's directory id (user %s)", ErrOIDCLinkRefused, existing.ID)
+		}
 		return syncProfile(ctx, store, existing, claims.profile()), nil
 	}
 

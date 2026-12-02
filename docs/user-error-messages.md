@@ -141,6 +141,7 @@ this table only maps each code to the message the web client shows.
 | `email_unchanged` | 400 | The new account address is the current one | `accountEmailUnchanged` |
 | `email_not_changeable` | 403 | An LDAP or SSO account asked to change its address | `accountEmailNotChangeable` |
 | `email_change_needs_confirmation` | 403 | `PATCH /api/users/{id}` changed the caller's own address (non-admin) | `accountEmailNeedsConfirmation` |
+| `ldap_id_attribute_in_use` | 400 | An LDAP provider's `uniqueIdAttribute` changed while accounts are bound under it (admin login-providers form) | `errorLdapIdAttributeInUse` |
 | `announcement_invalid` | 400 | An edited announcement breaks the system notice's rules (empty text, too long, bad tone or link) | `announcementInvalid` |
 | `announcement_not_editable` | 409 | A release entry was to be edited | `announcementNotEditable` |
 | `verification_too_soon` | 429 | A confirmation link was requested within a minute of the last one | `notifVerificationTooSoon` |
