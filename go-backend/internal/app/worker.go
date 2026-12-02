@@ -39,6 +39,7 @@ import (
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/migrate"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/parser/docling"
@@ -303,15 +304,21 @@ func RunWorker(cfg *config.Config) error {
 		},
 	})
 	fileHandler = worker.MarkErrorOnExhaustion(fileHandler, filesStore)
+	// Ingest notifications: the uploader (done / failed), the topic's admins
+	// for sync sources, and its subscribers. Outside MarkErrorOnExhaustion so
+	// the final error status is written before it is read.
+	notifyProducers := notifications.NewProducers(db.Main, notifications.NewService(
+		notifications.NewStore(db.Main), notifications.NewPublisher(rdb.Client), rssClient, cfg.SMTP.MailReady()))
+	fileHandler = worker.NotifyOnFinish(fileHandler, notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeFileProcessing, worker.Instrument(func(ctx context.Context, task *asynq.Task) error {
 		err := fileHandler(ctx, task)
 		// After processing, update confluence source progress if applicable.
 		confluence.UpdateSourceProgressAfterFile(ctx, confStore, task.Payload())
 		return err
 	}))
-	textHandler := worker.MarkErrorOnExhaustion(worker.NewTextProcessingHandler(proc, kbStore, searchService), filesStore)
+	textHandler := worker.NotifyOnFinish(worker.MarkErrorOnExhaustion(worker.NewTextProcessingHandler(proc, kbStore, searchService), filesStore), notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeTextProcessing, worker.Instrument(textHandler))
-	urlHandler := worker.MarkErrorOnExhaustion(worker.NewURLProcessingHandler(proc, stor, kbStore, searchService), filesStore)
+	urlHandler := worker.NotifyOnFinish(worker.MarkErrorOnExhaustion(worker.NewURLProcessingHandler(proc, stor, kbStore, searchService), filesStore), notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeURLProcessing, worker.Instrument(urlHandler))
 	mux.HandleFunc(jobs.TypeRSSPoll, worker.Instrument(worker.NewRSSPollHandler(worker.RSSPollDeps{
 		RSSStore:     rss.NewStore(db.Main),
@@ -414,7 +421,9 @@ func RunWorker(cfg *config.Config) error {
 		// (P2-R6: a re-embed always ingests).
 		return reembedFileHandler(ctx, task)
 	})
-	mux.HandleFunc(jobs.TypeReEmbedding, worker.Instrument(worker.MarkErrorOnExhaustion(reembedHandler, filesStore)))
+	// The retry button enqueues this task too: a user's retry is told how
+	// it ended, a bulk re-embed is not (see NotifyOnUserRetry).
+	mux.HandleFunc(jobs.TypeReEmbedding, worker.Instrument(worker.NotifyOnUserRetry(worker.MarkErrorOnExhaustion(reembedHandler, filesStore), notifyProducers.FileFinished)))
 	mux.HandleFunc(jobs.TypeKBScreening, worker.Instrument(worker.NewKBScreeningHandler(worker.KBScreeningDeps{
 		Files:  filesStore,
 		Text:   chunkService.GetFileLeafTextAllDims,
@@ -499,6 +508,16 @@ func RunWorker(cfg *config.Config) error {
 		rssClient,
 	)
 	mux.HandleFunc(jobs.TypeEvalScheduled, worker.Instrument(scheduledEval.HandleScheduled))
+
+	// Notification e-mail: one SMTP send per new entry whose recipient chose
+	// e-mail. Without SMTP the mailer is nil and the handler is a no-op.
+	var notificationMailer notifications.Mailer
+	if m := notifications.NewSMTPMailer(cfg.SMTP); m != nil {
+		notificationMailer = m
+	}
+	notificationEmail := notifications.NewEmailHandler(notifications.NewStore(db.Main),
+		notificationMailer, cfg.SMTP.PublicURL, cfg.AppName())
+	mux.HandleFunc(jobs.TypeNotificationEmail, worker.Instrument(notificationEmail.ProcessTask))
 
 	// Corpus-based golden-set generation.
 	genJobStore := eval.NewGenJobStore(db.Main)
@@ -610,6 +629,8 @@ func RunWorker(cfg *config.Config) error {
 			AgentRunExpirer:       adkbridge.NewRunStore(db.Main, 24*time.Hour),
 			BM25StatsRefresher:    bm25Refresher,
 			RagasStore:            ragasStore,
+			NotificationPruner:    notifications.NewStore(db.Main),
+			FileFinished:          notifyProducers.FileFinished,
 			// Read per pass, not once here: retention is a knob an operator
 			// may want to lower after noticing the table's size, and a
 			// worker restart should not be the price of that.
