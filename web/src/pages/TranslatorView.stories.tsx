@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, fn, userEvent, waitFor } from 'storybook/test';
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import { TranslatorView } from './TranslatorView';
 import { AuthProvider } from '../contexts/AuthContext';
 import { ModalProvider } from '../contexts/ModalContext';
@@ -139,6 +139,19 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/**
+ * The settings: beside the board on a wide window, else a card from the button in the row of the
+ * modes, which is opened here and lies outside the story's canvas (a popover on the page).
+ */
+async function settingsOf(canvas: ReturnType<typeof within>) {
+  const page = within(document.body);
+  if (!canvas.queryByRole('switch', { name: 'Live-Übersetzung' })) {
+    await userEvent.click(await canvas.findByRole('button', { name: 'Einstellungen' }));
+  }
+  await page.findByRole('switch', { name: 'Live-Übersetzung' });
+  return page;
+}
+
 /** The page at rest: the two modes by their names, the text board and the settings. */
 export const Default: Story = {
   beforeEach: () => {
@@ -151,8 +164,9 @@ export const Default: Story = {
     // The target language is the admin's default.
     await expect(canvas.getByRole('button', { name: /^Zielsprache: Englisch \(UK\)/ })).toBeInTheDocument();
     // Live editing and formatting are on: the text is written formatted and goes out as it is typed.
-    await expect(canvas.getByRole('switch', { name: 'Live-Übersetzung' })).toBeChecked();
-    await expect(canvas.getByRole('switch', { name: 'Formatierung' })).toBeChecked();
+    const settings = await settingsOf(canvas);
+    await expect(settings.getByRole('switch', { name: 'Live-Übersetzung' })).toBeChecked();
+    await expect(settings.getByRole('switch', { name: 'Formatierung' })).toBeChecked();
     await expect(canvas.getByRole('textbox', { name: 'Text zum Übersetzen' }).tagName).not.toBe('TEXTAREA');
   },
 };
@@ -186,9 +200,10 @@ export const Translates: Story = {
 /** The glossaries of the user are offered in the settings; the chosen ones go with the request. */
 export const WithGlossary: Story = {
   play: async ({ canvas, args }) => {
-    await userEvent.click(await canvas.findByRole('button', { name: /^Glossare/ }));
-    await userEvent.click(await canvas.findByRole('checkbox', { name: /Hochschulbegriffe/ }));
-    await userEvent.click(canvas.getByRole('button', { name: 'Zurück' }));
+    const settings = await settingsOf(canvas);
+    await userEvent.click(await settings.findByRole('button', { name: /^Glossare/ }));
+    await userEvent.click(await settings.findByRole('checkbox', { name: /Hochschulbegriffe/ }));
+    await userEvent.click(settings.getByRole('button', { name: 'Zurück' }));
     await userEvent.type(canvas.getByLabelText('Text zum Übersetzen'), 'Die Hochschule ist offen.');
     const run = canvas.getByRole('button', { name: 'Übersetzen' });
     await waitFor(() => expect(run).toBeEnabled());
