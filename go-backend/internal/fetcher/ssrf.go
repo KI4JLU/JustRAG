@@ -69,8 +69,8 @@ var privateBlocks = []*net.IPNet{
 
 // allowPrivateCtxKey is the context key used to opt a single request out
 // of SSRF private-IP rejection. Only trusted callers that hold a URL from
-// site-config (not user input) should set it — e.g. academic.SearchJustFind
-// when hitting an intranet/self-hosted VuFind instance.
+// site-config (not user input) should set it — e.g. an intranet host an
+// admin configured.
 type allowPrivateCtxKey struct{}
 
 // withAllowPrivate returns a child context that, when honoured by
@@ -126,8 +126,8 @@ func validateURL(ctx context.Context, rawURL string) error {
 	if host == "" {
 		return fmt.Errorf("ssrf: empty host")
 	}
-	// Trusted caller opted into private-host access (e.g. intranet
-	// JustFind instance from site-config). Scheme + non-empty host are
+	// Trusted caller opted into private-host access (e.g. an intranet
+	// host from site-config). Scheme + non-empty host are
 	// still enforced above; we only skip the private-IP rejection.
 	if ctxAllowsPrivate(ctx) {
 		return nil

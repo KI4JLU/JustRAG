@@ -62,9 +62,10 @@ func (s *PGStore) GetApiKeysByPrefix(ctx context.Context, prefix string) ([]ApiK
 	return result, nil
 }
 
-// GetUserByID returns the user with the given UUID, or nil if not found.
+// GetUserByID returns the user with the given UUID, or nil if not found or
+// disabled: a disabled account's API keys stop working at once.
 func (s *PGStore) GetUserByID(ctx context.Context, id string) (*UserInfo, error) {
-	const sql = `SELECT id, username, role FROM users WHERE id = $1`
+	const sql = `SELECT id, username, role FROM users WHERE id = $1 AND disabled_at IS NULL`
 
 	rows, err := pgxutil.QueryRows[userDBRow](ctx, s.pool, sql, id)
 	if err != nil {

@@ -1,6 +1,6 @@
 //go:build integration
 
-// The JLU dictionary's owner (migration 0110 seeds the glossary, ensureGlossaryOwner names its
+// The JLU dictionary's owner (migration 0114 seeds the glossary, ensureGlossaryOwner names its
 // owner) against a live main Postgres; skipped when DB_* env is unset. Everything runs in a
 // transaction that is rolled back.
 
@@ -36,7 +36,7 @@ func TestEnsureGlossaryOwner(t *testing.T) {
 	}
 	t.Cleanup(func() { tx.Rollback() }) //nolint:errcheck
 
-	raw, err := os.ReadFile("../../migrations/main/0110_jlu_dictionary_glossary.sql")
+	raw, err := os.ReadFile("../../migrations/main/0114_jlu_dictionary_glossary.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

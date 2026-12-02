@@ -596,7 +596,7 @@ func assertCountOne(t *testing.T, pool *pgxpool.Pool, query string, args ...any)
 
 // Deleting a user removes the glossaries they own with their members, pending
 // invites, invite links and redemptions, and their own memberships in other
-// people's glossaries, which stay (migration 0109).
+// people's glossaries, which stay (migration 0113).
 func TestDeleteUser_GlossaryCleanup(t *testing.T) {
 	mainPool, vectorPool := openTestPools(t)
 	ctx := context.Background()

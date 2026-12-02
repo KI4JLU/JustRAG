@@ -82,6 +82,34 @@ func (s *PGStore) SetState(ctx context.Context, kbID, userID, state string) erro
 	return nil
 }
 
+// SubscribedSQL reports whether the caller ($1) sees public topic kb in their
+// overview. The topic overview, the catalog and the paged chat history all
+// read it, so they agree on what "subscribed" means.
+//
+// An explicit opt-out hides the topic for everyone, members included. The
+// Favoriten star is a pure favorites toggle: it writes this row and touches
+// neither membership nor chats, so it has to win over both arms below —
+// otherwise a curator (or the demoted ex-owner of a freshly published topic)
+// could never take their own topic out of Favoriten. They find it again in
+// the catalog, which lists staged topics to their members for this reason.
+//
+// Members see the topic even while it is staged (not yet published): that is
+// what makes staging usable for the people meant to fill and test it.
+// Ordinary subscribers, explicit or automatic, need it published.
+const SubscribedSQL = `(
+	NOT EXISTS (SELECT 1 FROM kb_subscriptions s
+	            WHERE s.kb_id = kb.id AND s.user_id = $1::uuid AND s.state = 'opted_out')
+	AND (
+		EXISTS (SELECT 1 FROM kb_members m WHERE m.kb_id = kb.id AND m.user_id = $1::uuid)
+		OR (kb.is_published AND (
+			kb.auto_subscribe OR EXISTS (
+				SELECT 1 FROM kb_subscriptions s
+				WHERE s.kb_id = kb.id AND s.user_id = $1::uuid AND s.state = 'subscribed'
+			)
+		))
+	)
+)`
+
 // Catalog lists the public KBs this user may discover, annotated with whether
 // they currently see each one in their overview. Filtering happens in SQL
 // rather than in Go so the LIMIT applies to the filtered set.
@@ -108,19 +136,7 @@ func (s *PGStore) Catalog(ctx context.Context, userID, query string, categoryIDs
 	sql := `
 		SELECT kb.id::text, kb.name,
 		       COALESCE(NULLIF(kb.description, ''), NULLIF(kb.header_text, '')) AS description,
-		       (
-		         NOT EXISTS (SELECT 1 FROM kb_subscriptions s
-		                     WHERE s.kb_id = kb.id AND s.user_id = $1::uuid AND s.state = 'opted_out')
-		         AND (
-		               EXISTS (SELECT 1 FROM kb_members m
-		                       WHERE m.kb_id = kb.id AND m.user_id = $1::uuid)
-		            OR (kb.is_published AND (
-		                  EXISTS (SELECT 1 FROM kb_subscriptions s
-		                          WHERE s.kb_id = kb.id AND s.user_id = $1::uuid AND s.state = 'subscribed')
-		                  OR kb.auto_subscribe
-		               ))
-		             )
-		       ) AS subscribed,
+		       ` + SubscribedSQL + ` AS subscribed,
 		       COALESCE(
 		         (SELECT array_agg(l.category_id::text) FROM kb_category_links l WHERE l.kb_id = kb.id),
 		         ARRAY[]::text[]

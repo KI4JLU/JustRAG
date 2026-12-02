@@ -1,0 +1,222 @@
+//go:build integration
+
+package adminusers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func testPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	host, port, name := os.Getenv("DB_HOST"), os.Getenv("DB_PORT"), os.Getenv("DB_NAME")
+	if host == "" || name == "" {
+		t.Skip("DB_HOST/DB_NAME not set")
+	}
+	dsn := fmt.Sprintf("postgres://%s:%s@%s:%s/%s",
+		url.QueryEscape(os.Getenv("DB_USER")), url.QueryEscape(os.Getenv("DB_PASSWORD")), host, port, name)
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func link(hash, purpose string) NewPasswordLink {
+	return NewPasswordLink{TokenHash: hash, Purpose: purpose, ExpiresAt: time.Now().Add(time.Hour)}
+}
+
+func accept(u *UserListRow) error {
+	if u == nil {
+		return errors.New("missing")
+	}
+	return nil
+}
+
+func noop(context.Context, *UserListRow) error { return nil }
+
+// TestAccountStore_PG checks the account transactions against Postgres.
+// Oracle: migration 0111 and the issue — a created account has no password
+// and one open setup link; usernames are unique in any letter case; a new
+// link spends the old one; disable spends links and enable clears the flag;
+// a failing pre-commit hook writes nothing; every change has an audit row.
+func TestAccountStore_PG(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := NewStore(pool)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+	name := "acct-" + suffix
+
+	var operator string
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash, role)
+		VALUES ($1, 'x', 'superadmin') RETURNING id::text`, "op-"+suffix).Scan(&operator); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	t.Cleanup(func() {
+		for _, id := range append(ids, operator) {
+			_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_logs WHERE target_id = $1`, id)
+			_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, id)
+		}
+	})
+
+	u, err := s.CreateLocalUser(ctx, NewLocalUser{Username: name, Role: "user"}, link("h1-"+suffix, "setup"), operator)
+	if err != nil {
+		t.Fatalf("CreateLocalUser: %v", err)
+	}
+	ids = append(ids, u.ID)
+	if u.AuthMethod != "local" || u.HasPassword || u.PasswordLink == nil || u.PasswordLink.Purpose != "setup" {
+		t.Fatalf("created = %+v, want local, no password, open setup link", u)
+	}
+	if _, err := s.CreateLocalUser(ctx, NewLocalUser{Username: strings.ToUpper(name), Role: "user"}, link("h2-"+suffix, "setup"), operator); !errors.Is(err, ErrUsernameTaken) {
+		t.Fatalf("case-insensitive duplicate = %v, want ErrUsernameTaken", err)
+	}
+
+	// A refused check changes nothing; an accepted one spends the old link.
+	refused := errors.New("no")
+	if err := s.IssuePasswordLink(ctx, u.ID, operator, func(*UserListRow) (NewPasswordLink, error) {
+		return NewPasswordLink{}, refused
+	}); !errors.Is(err, refused) {
+		t.Fatalf("refused link = %v", err)
+	}
+	if err := s.IssuePasswordLink(ctx, u.ID, operator, func(*UserListRow) (NewPasswordLink, error) {
+		return link("h3-"+suffix, "reset"), nil
+	}); err != nil {
+		t.Fatalf("IssuePasswordLink: %v", err)
+	}
+	var open int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM user_password_tokens WHERE user_id = $1 AND used_at IS NULL`, u.ID).Scan(&open)
+	if open != 1 {
+		t.Errorf("open links = %d, want 1", open)
+	}
+
+	// Rename: a hook failure rolls back; a username another user holds in
+	// another case is taken.
+	newName := name + "-x"
+	hookErr := errors.New("redis down")
+	if _, err := s.UpdateAccount(ctx, u.ID, AccountUpdate{Username: &newName}, operator, accept,
+		func(context.Context, *UserListRow) error { return hookErr }); !errors.Is(err, hookErr) {
+		t.Fatalf("hook error = %v", err)
+	}
+	if got, _ := s.GetUserByID(ctx, u.ID); got.Username != name {
+		t.Errorf("after rollback username = %q, want %q", got.Username, name)
+	}
+	upper := strings.ToUpper("op-" + suffix)
+	if _, err := s.UpdateAccount(ctx, u.ID, AccountUpdate{Username: &upper}, operator, accept, noop); !errors.Is(err, ErrUsernameTaken) {
+		t.Fatalf("rename onto another user = %v, want ErrUsernameTaken", err)
+	}
+	first, empty := "Ada", ""
+	got, err := s.UpdateAccount(ctx, u.ID, AccountUpdate{Username: &newName, FirstName: &first, Email: &empty}, operator, accept, noop)
+	if err != nil || got.Username != newName || got.FirstName == nil || *got.FirstName != "Ada" || got.Email != nil {
+		t.Fatalf("UpdateAccount = %+v, %v", got, err)
+	}
+
+	// Disable spends the open link; enable clears the flag.
+	got, err = s.SetDisabled(ctx, u.ID, true, operator, accept, noop)
+	if err != nil || got.DisabledAt == nil || got.PasswordLink != nil {
+		t.Fatalf("disable = %+v, %v; want disabled without open link", got, err)
+	}
+	got, err = s.SetDisabled(ctx, u.ID, false, operator, accept, noop)
+	if err != nil || got.DisabledAt != nil {
+		t.Fatalf("enable = %+v, %v", got, err)
+	}
+
+	// A role change spends the open link (it was issued under the old
+	// role's rules).
+	if err := s.IssuePasswordLink(ctx, u.ID, operator, func(*UserListRow) (NewPasswordLink, error) {
+		return link("h4-"+suffix, "reset"), nil
+	}); err != nil {
+		t.Fatalf("IssuePasswordLink: %v", err)
+	}
+	got, err = s.UpdateRole(ctx, u.ID, "admin", operator, accept, noop)
+	if err != nil || got.Role != "admin" || got.PasswordLink != nil {
+		t.Fatalf("UpdateRole = %+v, %v; want admin without open link", got, err)
+	}
+
+	// A seed account keeps its name.
+	var seedID string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM users WHERE username = 'admin'`).Scan(&seedID); err != nil {
+		if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash, role)
+			VALUES ('admin', 'x', 'superadmin') RETURNING id::text`).Scan(&seedID); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, seedID)
+	}
+	other := "not-admin-" + suffix
+	if _, err := s.UpdateAccount(ctx, seedID, AccountUpdate{Username: &other}, operator, accept, noop); !errors.Is(err, ErrUsernameReserved) {
+		t.Fatalf("renaming the seed admin = %v, want ErrUsernameReserved", err)
+	}
+
+	var actions []string
+	rows, err := pool.Query(ctx, `SELECT action FROM admin_audit_logs WHERE target_id = $1 ORDER BY created_at, id`, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var a string
+		_ = rows.Scan(&a)
+		actions = append(actions, a)
+	}
+	rows.Close()
+	want := "user.create,user.password_link,user.update,user.disable,user.enable,user.password_link,user.role_change"
+	if strings.Join(actions, ",") != want {
+		t.Errorf("audit actions = %v, want %s", actions, want)
+	}
+}
+
+// TestCreateLocalUser_ConcurrentCaseVariants: the unique constraint is
+// case-sensitive, so only the advisory lock in checkUsernameTx keeps two
+// concurrent creates of "Bob" and "bob" from both succeeding.
+func TestCreateLocalUser_ConcurrentCaseVariants(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := NewStore(pool)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+
+	var operator string
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash, role)
+		VALUES ($1, 'x', 'superadmin') RETURNING id::text`, "op-race-"+suffix).Scan(&operator); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_logs WHERE operator_id = $1`, operator)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE LOWER(username) LIKE $1`, "race-"+suffix+"-%")
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, operator)
+	})
+
+	for round := range 10 {
+		base := fmt.Sprintf("race-%s-%d", suffix, round)
+		variants := []string{base, strings.ToUpper(base), "R" + base[1:]}
+		errs := make(chan error, len(variants))
+		start := make(chan struct{})
+		for i, v := range variants {
+			go func() {
+				<-start
+				_, err := s.CreateLocalUser(ctx, NewLocalUser{Username: v, Role: "user"},
+					link(fmt.Sprintf("race-%s-%d-%d", suffix, round, i), "setup"), operator)
+				errs <- err
+			}()
+		}
+		close(start)
+		created := 0
+		for range variants {
+			if err := <-errs; err == nil {
+				created++
+			} else if !errors.Is(err, ErrUsernameTaken) {
+				t.Fatalf("round %d: unexpected error %v", round, err)
+			}
+		}
+		if created != 1 {
+			t.Fatalf("round %d: %d case variants created, want exactly 1", round, created)
+		}
+	}
+}

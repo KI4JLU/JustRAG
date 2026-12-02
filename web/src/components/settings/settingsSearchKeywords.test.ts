@@ -29,7 +29,7 @@ const DIALOGS: Dialog[] = [
         keys: ADMIN_SEARCH_KEYS,
         files: {
             configs: ['admin/AdminConfigsTab.tsx'],
-            auth: ['admin/AdminAuthTab.tsx'],
+            auth: ['admin/AdminAuthTab.tsx', 'admin/LocalLoginSetting.tsx'],
             search: ['admin/AdminSearchTab.tsx'],
             agent: ['admin/AdminAgentTab.tsx', 'admin/AdminMCPSection.tsx'],
             site: ['admin/AdminSiteTab.tsx'],
@@ -44,8 +44,9 @@ const DIALOGS: Dialog[] = [
         name: 'user settings (settings/userSettingsSearchKeywords.ts)',
         keys: USER_SETTINGS_SEARCH_KEYS,
         files: {
-            general: ['settings/UserSettingsModal.tsx'],
+            general: ['settings/UserSettingsModal.tsx', 'settings/OwnPasswordForm.tsx'],
             connectors: ['apiKeys/ApiKeyManager.tsx', 'settings/ConfluenceTokenManager.tsx'],
+            notifications: ['settings/NotificationPreferencesSection.tsx'],
         },
     },
     {

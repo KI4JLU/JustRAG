@@ -18,7 +18,7 @@ var challengeMarkers = []string{
 	"cf-mitigated",
 	"__cf_chl",
 	"challenge-platform",
-	"anubis_version", // JustFind / Anubis
+	"anubis_version", // Anubis proof-of-work challenge page
 	"DataDome",
 	"px-captcha", // PerimeterX
 }

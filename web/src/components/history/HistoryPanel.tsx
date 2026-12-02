@@ -78,7 +78,7 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
     const primary = usePrimaryAction();
     const { filters, set: setFilter, reset: resetFilters } = useHistoryFilters();
 
-    // Chats only: research and academic entries opened report views that no
+    // Chats only: research entries (and older academic ones) opened report views that no
     // longer exist, and loading one as a chat does nothing. The data stays on
     // the server.
     const allItems = useMemo(

@@ -158,6 +158,9 @@ func (a chatStoreAdapter) SetChatPinned(_ context.Context, _, _ string, _ bool, 
 func (a chatStoreAdapter) SetPinnedOrder(_ context.Context, _ string, _ *string, _ []string) error {
 	return nil
 }
+func (a chatStoreAdapter) GetChatHistoryPage(context.Context, string, string, chat.HistoryPageParams) ([]chat.ChatListRow, error) {
+	return nil, nil
+}
 func (a chatStoreAdapter) GetAllChats(_ context.Context, _, _ string, _ int) ([]chat.ChatListRow, error) {
 	return nil, nil
 }
@@ -174,9 +177,6 @@ func (a chatStoreAdapter) UpdateMessageTraceID(_ context.Context, _ string, _ st
 	return nil
 }
 func (a chatStoreAdapter) UpdateMessageTrajectory(_ context.Context, _ string, _ []chat.TrajectoryEvent) error {
-	return nil
-}
-func (a chatStoreAdapter) UpdateChatAgentSelection(_ context.Context, _ string, _, _ *string) error {
 	return nil
 }
 

@@ -28,7 +28,8 @@ var screenedOrigins = map[string]bool{
 }
 
 // publicOnlyOrigins are user-added origins (upload, text, url and "research",
-// the academic import: third-party PDFs a user pulls into the corpus):
+// third-party PDFs from the academic import, which was removed; existing files
+// keep the origin and are still screened when their KB is published):
 // screened only when the file
 // lands in a PUBLIC KB, where it is third-party content for every other
 // reader (user file library spec §11.2). In a private KB the uploader is
