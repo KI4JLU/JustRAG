@@ -212,7 +212,8 @@ func newLink(purpose string) (token string, link NewPasswordLink, err error) {
 }
 
 // passwordLinkResponse hands the admin a link's token once. The web app
-// builds the page URL /setup-password?token=… from it.
+// builds the page URL /setup-password#token=… from it: in the fragment, so no
+// server or proxy log holds the token.
 type passwordLinkResponse struct {
 	Token     string    `json:"token"`
 	Purpose   string    `json:"purpose"`
@@ -398,10 +399,6 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 				"username must be 3 to 50 letters, digits or . _ @ -, starting with a letter or digit")
 			return
 		}
-		if localauth.IsReservedUsername(*upd.Username) {
-			writeAccountError(ctx, w, ErrUsernameReserved)
-			return
-		}
 	}
 	upd.FirstName, upd.LastName, upd.Email = trimOptional(upd.FirstName), trimOptional(upd.LastName), trimOptional(upd.Email)
 	if msg := validateProfile(upd.FirstName, upd.LastName, upd.Email); msg != "" {
@@ -413,7 +410,19 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	renamed := false
-	updated, err := h.store.UpdateAccount(ctx, id, upd, caller.ID, managedTarget(caller, true),
+	// A seed name is refused only as a new name: resending an account's own
+	// name (a system account's included) with a name or e-mail edit is fine.
+	manage := managedTarget(caller, true)
+	check := func(u *UserListRow) error {
+		if err := manage(u); err != nil {
+			return err
+		}
+		if upd.Username != nil && *upd.Username != u.Username && localauth.IsReservedUsername(*upd.Username) {
+			return ErrUsernameReserved
+		}
+		return nil
+	}
+	updated, err := h.store.UpdateAccount(ctx, id, upd, caller.ID, check,
 		func(ctx context.Context, u *UserListRow) error {
 			if upd.Username == nil || *upd.Username == u.Username {
 				return nil

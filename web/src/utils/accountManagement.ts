@@ -53,3 +53,14 @@ export function passwordProblem(password: string): string | null {
     if (new TextEncoder().encode(password).length > MAX_PASSWORD_BYTES) return 'errorPasswordInvalid';
     return null;
 }
+
+/**
+ * Whether the signed-in user is a seed account whose password the deployment
+ * sets. The login answer carries `systemAccount`; a user kept in the browser
+ * from before that field existed lacks it, so the seed names decide then —
+ * exactly as written and local only, as localauth.IsSystemAccount does.
+ */
+export function isOwnSystemAccount(user: { username: string; authMethod?: string; systemAccount?: boolean }): boolean {
+    if (user.systemAccount !== undefined) return user.systemAccount;
+    return user.authMethod === 'local' && (user.username === 'admin' || user.username === 'ilias-lfassistant');
+}

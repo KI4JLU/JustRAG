@@ -17,6 +17,7 @@ import { OwnPasswordForm } from './OwnPasswordForm';
 import { userSettingsKeywords } from './userSettingsSearchKeywords';
 import type { Language } from '../../i18n/translations';
 import { roleLabel } from '../../utils/roleLabel';
+import { isOwnSystemAccount } from '../../utils/accountManagement';
 import { useAutoScrollEnabled, useChatWidth, useFollowUpsEnabled, usePromptSuggestionsEnabled, type ChatWidth } from '../../hooks/useChatSuggestionPrefs';
 
 export type SettingsTab = 'general' | 'chat' | 'profile' | 'connectors' | 'notifications';
@@ -213,7 +214,7 @@ export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: User
                                 fromProvider={user?.authMethod === 'oidc' || user?.authMethod === 'ldap'}
                             />
                             <SettingsRow label={t('role')} control={readOnly(roleLabel(user?.role, t))} description={isLocal ? t('profileLocalNotice') : undefined} />
-                            {isLocal && (user?.systemAccount ? (
+                            {isLocal && (user && isOwnSystemAccount(user) ? (
                                 // The deployment's migrate resets this password: a change here would not last.
                                 <SettingsRow label={t('pwRowLabel')} description={t('pwSystemAccountNotice')} />
                             ) : (
