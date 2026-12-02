@@ -18,6 +18,11 @@ const themeMock = { t: (k: string) => k, language: 'en' as const };
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
 const modalMock = { showConfirm: vi.fn(async () => true), showAlert: vi.fn(), showPrompt: vi.fn() };
 vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => modalMock }));
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn() }) }));
+vi.mock('../../notifications/api', async (orig) => ({
+    ...(await orig<object>()),
+    fetchAnnouncementHistory: vi.fn(async () => ({ items: [] })),
+}));
 
 const NOTICE = {
     system_notice_enabled: 'true',

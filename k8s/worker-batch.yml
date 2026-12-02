@@ -58,7 +58,7 @@ spec:
         volumeMounts:
           # rag-batch currently has no enqueued job types in the codebase
           # (RSS poll → rag-quick, URL processing → rag-heavy, crawl →
-          # rag-quick, academic → rag-quick). worker-batch only runs the
+          # rag-quick). worker-batch only runs the
           # in-process maintenance loop. The chromium-tmp mount is kept
           # as harmless future-proofing in case a job type lands on
           # rag-batch later — Chromium can fall back to /tmp without

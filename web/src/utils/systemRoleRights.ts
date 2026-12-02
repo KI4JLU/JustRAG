@@ -18,9 +18,10 @@
 export type SystemRole = 'superadmin' | 'admin' | 'api-user' | 'user';
 
 export type SystemRight =
-    // GET /api/admin/users, PATCH /api/admin/users/{id}/role (adminChain).
-    // adminusers.UpdateUserRole narrows an admin: assigns only user/api-user
-    // and cannot change an admin's or superadmin's role.
+    // GET/POST /api/admin/users, PATCH /api/admin/users/{id}[/role],
+    // POST …/{id}/password-link|disable|enable (adminChain).
+    // auth.CanManageAccount narrows an admin: assigns only user/api-user and
+    // cannot touch an admin's or superadmin's account.
     | 'manageUsers'
     // PATCH /api/admin/users/{id}/role with role=admin: only a superadmin's
     // assignable set contains it. No caller can assign superadmin.
@@ -32,8 +33,8 @@ export type SystemRight =
     // /api/admin/global-kbs…, POST /api/admin/kb/{id}/publish|unpublish,
     // GET …/unpublish-impact, /api/admin/kb-categories… (adminChain).
     | 'manageGlobalTopics'
-    // kbAdvancedChain: /api/kb/{id}/settings…, /agents/{agentId},
-    // /teams/{teamId}, /eval/…, /workflow…, POST /reembed — system role
+    // kbAdvancedChain: /api/kb/{id}/settings…, /eval/…, /workflow…,
+    // POST /reembed — system role
     // api-user/admin AND KB role admin; superadmin is owner of every topic,
     // so it always passes.
     | 'advancedTopicSettings'
@@ -86,12 +87,15 @@ export const SYSTEM_ALWAYS_ALL_ROLE: SystemRole = 'superadmin';
  * these are the literal routes in routes.go.
  */
 export const SYSTEM_RIGHT_ROUTES: Record<SystemRight, readonly string[]> = {
-    manageUsers: ['GET /api/admin/users', 'PATCH /api/admin/users/{id}/role'],
+    manageUsers: [
+        'GET /api/admin/users', 'POST /api/admin/users', 'PATCH /api/admin/users/{id}', 'PATCH /api/admin/users/{id}/role',
+        'POST /api/admin/users/{id}/password-link', 'POST /api/admin/users/{id}/disable', 'POST /api/admin/users/{id}/enable',
+    ],
     appointAdmins: ['PATCH /api/admin/users/{id}/role (role: admin)'],
     deleteUsers: ['DELETE /api/admin/users/{id}'],
     createPrivateTopic: ['POST /api/kb'],
     manageGlobalTopics: ['/api/admin/global-kbs', '/api/admin/kb/{id}/publish', '/api/admin/kb/{id}/unpublish', '/api/admin/kb-categories'],
-    advancedTopicSettings: ['/api/kb/{id}/settings', '/api/kb/{id}/agents/{agentId}', '/api/kb/{id}/teams/{teamId}', '/api/kb/{id}/eval', '/api/kb/{id}/workflow', 'POST /api/kb/{id}/reembed'],
+    advancedTopicSettings: ['/api/kb/{id}/settings', '/api/kb/{id}/eval', '/api/kb/{id}/workflow', 'POST /api/kb/{id}/reembed'],
     manageAnyTopic: ['DELETE /api/admin/kbs/{id}', 'PATCH /api/admin/kbs/{id}/owner'],
     apiAccess: ['/api/api-keys'],
     aiModels: ['/api/admin/configs'],

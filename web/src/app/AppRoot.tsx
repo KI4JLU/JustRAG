@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import axios from 'axios';
 import { installKbPreviewInterceptor, setKbPreview } from '../preview/kbPreview';
 import { Loader2 } from 'lucide-react';
+import { useRouterState } from '@tanstack/react-router';
 import type { User as UserType } from '../types';
 import { API_BASE_URL } from '../api';
 import { SITE_CONFIG_UPDATED_EVENT } from '../utils/siteConfigEvents';
@@ -17,8 +18,10 @@ import { AppUpdateProvider } from '../contexts/AppUpdateContext';
 import { useVersionCheck } from '../hooks/useVersionCheck';
 import { goToSsoLogin, reloadPage, startSsoReauth } from '../routing/sessionExpiry';
 import { clearStoredSession } from '../components/translator/translatorSessionStorage';
+import { SETUP_PASSWORD_PATH } from '../utils/accountManagement';
 // Lazy load
 const Login = lazy(() => import('../pages/Login'));
+const SetupPassword = lazy(() => import('../pages/SetupPassword'));
 const AuthenticatedApp = lazy(() => import('./AuthenticatedApp'));
 
 const LoadingFallback = () => (
@@ -59,6 +62,9 @@ function sameConfigs(a: Record<string, string>, b: Record<string, string>): bool
 export function AppRoot() {
   // Detect server restarts and reload to pick up new assets
   useVersionCheck();
+  // The password setup page a setup/reset link opens: public, and shown signed
+  // in or not (an admin may open a link in their own browser to try it).
+  const onSetupPasswordPage = useRouterState({ select: (s) => s.location.pathname }) === SETUP_PASSWORD_PATH;
 
   // Auth state
   const [user, setUser] = useState<UserType | null>(() => {
@@ -265,6 +271,29 @@ export function AppRoot() {
     };
   }, []);
 
+  // The profile (name, e-mail) as the server has it now: the login provider
+  // refreshes it on every login, and a session stored before that change
+  // has none of it. Loaded once per session; a failure keeps the stored user.
+  const userId = user?.id;
+  useEffect(() => {
+    if (!token || !userId) return;
+    let alive = true;
+    axios.get<Pick<UserType, 'id' | 'firstName' | 'lastName' | 'email'>>(`${API_BASE_URL}/api/users/${encodeURIComponent(userId)}`)
+      .then(({ data }) => {
+        const current = userRef.current;
+        if (!alive || !current || current.id !== data.id) return;
+        // Another tab may have signed in as someone else or out meanwhile:
+        // only the session that asked may take the answer.
+        if (tokenRef.current !== token || localStorage.getItem('token') !== token) return;
+        if (current.firstName === data.firstName && current.lastName === data.lastName && current.email === data.email) return;
+        const next = { ...current, firstName: data.firstName, lastName: data.lastName, email: data.email };
+        applyUser(next);
+        localStorage.setItem('user', JSON.stringify(next));
+      })
+      .catch(() => { /* keep the stored profile */ });
+    return () => { alive = false; };
+  }, [token, userId, applyUser]);
+
   // Auth/config setup + auto-logout on 401
   useEffect(() => {
     // Fetch site configs (react.dev fetch-then-set pattern: the state write
@@ -380,7 +409,9 @@ export function AppRoot() {
             * --------------------------------------------------------------- */}
           <ToastProvider muteErrors={areErrorToastsMuted}>
             <Suspense fallback={<LoadingFallback />}>
-              {(!token || !user) ? (
+              {onSetupPasswordPage ? (
+                <SetupPassword siteConfigs={siteConfigs} signedInAs={token && user ? user.username : undefined} onSignOut={handleLogout} />
+              ) : (!token || !user) ? (
                 <Login
                   onLogin={handleLogin}
                   siteConfigs={siteConfigs}

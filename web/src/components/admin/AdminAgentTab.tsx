@@ -1307,15 +1307,6 @@ export default function AdminAgentTab({ siteConfigs, setSiteConfigs, onSubmit, f
                         checked={siteConfigs.agents_allow_privileged_tools === 'true' || siteConfigs.agents_allow_privileged_tools === '1'}
                         onCheckedChange={checked => setSiteConfigs(prev => ({ ...prev, agents_allow_privileged_tools: checked ? 'true' : 'false' }))}
                     />
-
-                    <FieldRow
-                        label={t('agentTeamRouterModel')}
-                        help={t('agentTeamRouterModelHelp')}
-                        type="text"
-                        placeholder={t('admPlaceholderFastTier')}
-                        value={siteConfigs.agent_team_router_model ?? ''}
-                        onChange={e => setSiteConfigs(prev => ({ ...prev, agent_team_router_model: e.target.value }))}
-                    />
                 </Section>
 
                 <Section title={t('agentSectionLongmem')} {...sectionState('longmem')}>

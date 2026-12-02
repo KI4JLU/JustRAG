@@ -70,6 +70,10 @@ export interface AppNavContextValue {
    * KB-Übersicht — its one entry point, for system admins.
    */
   onOpenRagSettings: (kb: { id: string; name: string }) => void;
+  /** „Benachrichtigungen" — the page behind the sidebar's bell. Optional: shells without the bell omit it. */
+  onViewNotifications?: () => void;
+  /** Open a chat by its id alone (a notification's „Chat öffnen"); the chat knows its topic. */
+  onOpenChatById?: (chatId: string) => void;
 }
 
 const AppNavContext = createContext<AppNavContextValue | null>(null);

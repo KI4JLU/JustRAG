@@ -53,6 +53,11 @@ var _ model.LLM = (*Model)(nil)
 // Name implements model.LLM.
 func (m *Model) Name() string { return m.name }
 
+// Capabilities implements model.LLM. The zero value: OpenAI-compatible backends
+// are not trusted to honour response_format and tools in one request, so ADK
+// routes a structured answer through a synthetic tool when an agent has tools.
+func (m *Model) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 // GenerateContent implements model.LLM.
 func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stream bool) iter.Seq2[*model.LLMResponse, error] {
 	return func(yield func(*model.LLMResponse, error) bool) {

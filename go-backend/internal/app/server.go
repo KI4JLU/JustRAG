@@ -187,6 +187,9 @@ func RunServer(cfg *config.Config, version string) error {
 		// connection well below the stdlib's 1 MiB default.
 		MaxHeaderBytes: 64 << 10,
 	}
+	for _, fn := range infra.onShutdown {
+		server.RegisterOnShutdown(fn)
+	}
 
 	// Start pprof server only when explicitly enabled via PPROF_ENABLED=true.
 	// Binds to localhost only to prevent exposure on container/pod networks.

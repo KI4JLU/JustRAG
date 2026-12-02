@@ -1,6 +1,6 @@
 import { useId } from 'react';
-import { Clock, Crown, Loader2, Trash2 } from 'lucide-react';
-import { ActionMenu, Badge, Button, PersonList, PersonRow, type ActionMenuItem } from '@ki4jlu/design-system';
+import { Clock, Crown, Trash2 } from 'lucide-react';
+import { ActionMenu, Badge, Button, PersonList, PersonRow, Spinner, type ActionMenuItem } from '@ki4jlu/design-system';
 import { displayName, initialsOf } from '../../utils/personName';
 import { SharingRoleSelect } from './SharingRoleSelect';
 import type { SharedMember, SharedPendingInvite, SharingRole } from './sharing';
@@ -26,7 +26,7 @@ export function MemberSection({ members, loading, roles, ownerRole, roleOf, onRo
             <div className="flex items-center gap-2">
                 <h3 id={headingId} className="m-0 text-base font-semibold text-on-surface">{t('allMembers')}</h3>
                 <Badge>{members.length}</Badge>
-                {loading && <Loader2 className="size-4 animate-spin text-on-surface-variant" aria-hidden="true" />}
+                {loading && <Spinner size="sm" label={t('loading')} />}
             </div>
             {members.length > 0 && (
                 <PersonList className="max-h-80 overflow-y-auto">

@@ -63,20 +63,11 @@ spec:
               memory: 2Gi
           volumeMounts:
             # Chromium (fetcher Tier 2 auto-escalation during crawl + URL
-            # ingestion, and Tier 3 for academic research) writes cache
+            # ingestion) writes cache
             # and crash dumps to /tmp. An in-memory emptyDir keeps it off
             # the node disk and bounds the usage.
             - name: chromium-tmp
               mountPath: /tmp
-            # Rod profile for the JustFind Tier 3 path. Both academic
-            # research jobs (sserelay enqueues onto rag-quick) AND any
-            # future crawl-style consumer of the persistent profile run
-            # here, so the quick workers — not worker-heavy — own this
-            # mount. Emptied on pod restart; promote to a ReadWriteMany
-            # PVC if your cluster supports it and you want the Anubis
-            # cookie to survive restarts and be shared across replicas.
-            - name: justfind-profile
-              mountPath: /app/data/justfind-profile
           livenessProbe:
             httpGet:
               path: /healthz
@@ -97,9 +88,6 @@ spec:
             # well below resources.limits.memory (2Gi) so Chromium and
             # the Go worker still have plenty of headroom.
             sizeLimit: 512Mi
-        - name: justfind-profile
-          emptyDir:
-            sizeLimit: 256Mi
       restartPolicy: Always
 ---
 apiVersion: autoscaling/v2

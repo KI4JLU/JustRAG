@@ -35,6 +35,8 @@ function buildRouteTree(rootComponent: RouteComponent) {
   // like a knowledge base's /join/<token>; the route keeps it from being an unknown path when it
   // is reached inside the running app.
   const joinGlossary = createRoute({ getParentRoute: () => rootRoute, path: '/join-glossary/$token' });
+  // „Benachrichtigungen": every notification, the bell's popover shows five.
+  const notifications = createRoute({ getParentRoute: () => rootRoute, path: '/notifications' });
   const terms = createRoute({ getParentRoute: () => rootRoute, path: '/terms' });
   const privacy = createRoute({ getParentRoute: () => rootRoute, path: '/privacy' });
   const accessibility = createRoute({ getParentRoute: () => rootRoute, path: '/accessibility' });
@@ -46,7 +48,7 @@ function buildRouteTree(rootComponent: RouteComponent) {
 
   return rootRoute.addChildren([
     myTopics, sharedTopics, discover, translator, joinGlossary, terms, privacy, accessibility,
-    globalKbSettings, kb, chat,
+    globalKbSettings, kb, chat, notifications,
   ]);
 }
 

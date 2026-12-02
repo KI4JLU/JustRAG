@@ -288,6 +288,18 @@ describe('App — an expired session', () => {
     expect(window.location.hash).toBe('');
   });
 
+  it('reads a non-ASCII name from the SSO fragment as UTF-8, as the server encodes it', async () => {
+    const payload = { token: 'sso-token', user: { id: 'u3', username: 'jörg', role: 'user', authMethod: 'oidc' } };
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    const encoded = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    window.history.replaceState(null, '', `/#oidc=${encoded}`);
+
+    render(<App />);
+
+    await screen.findByText('signed-in app');
+    expect(JSON.parse(localStorage.getItem('user')!).username).toBe('jörg');
+  });
+
   it('ends the session for a tokenless 401 once another tab has ended the shared one', async () => {
     signIn('local');
     render(<App />);

@@ -54,6 +54,7 @@ import { visibilityState } from '../../utils/kbVisibility';
 import { useKbPreview } from '../../preview/kbPreview';
 import { KbAccessChip } from '../topics/KbAccessChip';
 import { KbPreviewBanner } from '../topics/KbPreviewBanner';
+import { NotificationBell } from '../notifications/NotificationBell';
 // `home-view__imprint` and `home-view__grid` below. The stylesheet is shared
 // with `KbCard.tsx` and `MyTopicsView.tsx` rather than split —
 // see KbCard.tsx's header for why the `home-view__` block name outlived the
@@ -85,7 +86,7 @@ import '../topics/HomeView.css';
  * ------------------------------------------------------------------------- */
 
 /** Which top-level view is currently on screen. One row, one `aria-current`. */
-export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'translator';
+export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'translator' | 'notifications';
 
 /** The skip link's target per overview page; each page puts the id on its content landmark. */
 const CONTENT_IDS: Record<AppChromeView, string> = {
@@ -93,6 +94,7 @@ const CONTENT_IDS: Record<AppChromeView, string> = {
   'shared-topics': 'shared-topics-content',
   discover: 'discover-content',
   translator: 'translator-content',
+  notifications: 'notifications-content',
 };
 
 /** What the frame needs to show a topic: the four topic contexts and the narrow-screen area. */
@@ -520,6 +522,8 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         // The same user menu on every view; it stays reachable in the
         // collapsed rail as the avatar.
         sidebarFooter={<AppUserMenu />}
+        // The bell, beside the collapse toggle (in the rail: under it), on every view.
+        sidebarHeaderActions={<NotificationBell onPage={active === 'notifications'} onNavigate={topic ? () => handleTopicTabChange('chat') : showContent} onShowPage={showContent} />}
         // Below lg: the drawer's bottom button (a new chat in a topic, else a
         // new topic); using it closes the drawer.
         sidebarNarrowAction={(
