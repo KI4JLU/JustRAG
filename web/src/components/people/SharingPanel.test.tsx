@@ -173,7 +173,7 @@ describe('SharingPanel — a glossary’s people', () => {
     await waitFor(() => expect(axios.delete).toHaveBeenCalledWith('/api/glossaries/g-1/members/u3'));
     await waitFor(() => expect(screen.queryByTestId('member-row-u3')).toBeNull());
 
-    await userEvent.click(within(screen.getByTestId('pending-row-bob')).getByRole('button', { name: 'revokeInvite' }));
+    await userEvent.click(within(screen.getByTestId('pending-row-bob')).getByRole('button', { name: 'revokeInvite: @bob' }));
     expect(axios.delete).toHaveBeenCalledWith('/api/glossaries/g-1/members/pending/bob');
     await waitFor(() => expect(screen.queryByTestId('pending-row-bob')).toBeNull());
   });

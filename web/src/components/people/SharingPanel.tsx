@@ -1,7 +1,10 @@
-import { useState, useEffect, useCallback, useId, type ReactNode } from 'react';
+import { useState, useEffect, useCallback, useId, useMemo, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AtSign, Crown, Link2, Loader2, Plus, Trash2 } from 'lucide-react';
-import { BreadcrumbBack, Button, Tabs, TabsContent, TabsList, TabsTrigger, type ActionMenuItem } from '@ki4jlu/design-system';
+import {
+    BreadcrumbBack, Button, SharingBulkAdd, SharingInviteLinks, SharingMembers, SharingPending, Tabs, TabsContent, TabsList,
+    TabsTrigger, type ActionMenuItem, type SharingBulkChip, type SharingMember, type SharingRole as UiRole,
+} from '@ki4jlu/design-system';
 import axios from 'axios';
 import { API_BASE_URL } from '../../api';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -10,11 +13,17 @@ import { useModalContext } from '../../contexts/ModalContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useSearchMatches, useSearchReveal } from '../../hooks/useSearchReveal';
 import { copyToClipboard } from '../../utils/clipboard';
-import { BulkAddFields } from './BulkAddFields';
-import { InviteLinksSection } from './InviteLinksSection';
-import { MemberSection, PendingSection } from './MemberSections';
+import { displayName, initialsOf } from '../../utils/personName';
 import type { BulkAddSummary, SharedInviteLink, SharedMember, SharedPendingInvite, SharingConfig } from './sharing';
-import { bulkSummaryText, useBulkAdd } from './useBulkAdd';
+import { bulkSummaryText, useBulkAdd, type Candidate } from './useBulkAdd';
+
+const chipStatusKey: Record<Candidate['status'], string> = {
+    resolving: 'chipResolving', found: '', pending: 'chipPending', member: 'alreadyMember',
+    invalid: 'chipInvalid', failed: 'chipLookupFailed',
+};
+
+const chipTone = (c: Candidate): SharingBulkChip['tone'] =>
+    c.status === 'pending' ? 'warning' : c.status === 'member' || c.status === 'invalid' || c.status === 'failed' ? 'error' : 'default';
 
 /** Labels of the add sub-screen's fields (translation keys), for the settings search. */
 const ADD_BY_USERNAME_KEYS = ['byUsername', 'usernamesLabel'];
@@ -242,6 +251,49 @@ export function SharingPanel({
         ? createPortal(actions, footerSlot)
         : <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-end">{actions}</div>;
 
+    // What the design system's pieces show: its words come from the translations, its data from the lists above.
+    const uiRoles = useMemo<UiRole[]>(
+        () => roles.map(r => ({ value: r.value, label: t(r.labelKey), icon: r.icon, tone: r.tone })),
+        [roles, t],
+    );
+    const uiMembers = useMemo<SharingMember[]>(
+        () => members.map(m => ({
+            id: m.userId,
+            name: displayName(m.firstName, m.lastName, m.username),
+            username: m.username,
+            initials: initialsOf(m.firstName, m.lastName, m.username),
+            role: m.role,
+        })),
+        [members],
+    );
+    const memberOf = (id: string) => members.find(m => m.userId === id)!;
+    const linkOf = (id: string) => inviteLinks.find(l => l.id === id)!;
+    const formatLastUsed = (dateStr: string) =>
+        new Date(dateStr).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-US', {
+            day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+        });
+    const uiLinks = inviteLinks.map(link => ({
+        id: link.id,
+        title: link.label || t('inviteLinkUnnamed'),
+        role: link.role,
+        usage: link.redemptionCount === 0
+            ? t('inviteLinkNeverUsed')
+            : link.redemptionCount === 1
+                ? t('inviteLinkUsedOnce')
+                // The count is people, not visits.
+                : t('inviteLinkUsedTimes').replace('{count}', String(link.redemptionCount)),
+        usageTitle: link.lastUsedAt ? `${t('inviteLinkLastUsed')}: ${formatLastUsed(link.lastUsedAt)}` : undefined,
+    }));
+    const bulkChips: SharingBulkChip[] = bulk.candidates.map(c => ({
+        key: c.key,
+        label: c.user ? displayName(c.user.firstName, c.user.lastName, c.user.username) : c.typed,
+        initials: c.user ? initialsOf(c.user.firstName, c.user.lastName, c.user.username) : undefined,
+        resolving: c.status === 'resolving',
+        tone: chipTone(c),
+        status: chipStatusKey[c.status] ? t(chipStatusKey[c.status]) : undefined,
+    }));
+    const names = (list: string[]) => list.map(n => `„${n}“`).join(', ');
+
     const memberActions = (m: SharedMember): ActionMenuItem[] => {
         const canTransfer = myRole === ownerRole && config.canTransferTo(m.role);
         return [
@@ -280,17 +332,33 @@ export function SharingPanel({
                         {t('addMembers')}
                     </Button>
                 </div>
-                <MemberSection
-                    members={members}
+                <SharingMembers
+                    members={uiMembers}
                     loading={loadingMembers}
-                    roles={roles}
+                    roles={uiRoles}
                     ownerRole={ownerRole}
-                    roleOf={(m) => roleDrafts?.[m.userId] ?? m.role}
-                    onRoleChange={(m, role) => { void handleRoleChange(m, role); }}
-                    actionsOf={memberActions}
-                    t={t}
+                    roleOf={(m) => roleDrafts?.[m.id] ?? m.role}
+                    onRoleChange={(m, role) => { void handleRoleChange(memberOf(m.id), role); }}
+                    actionsOf={(m) => memberActions(memberOf(m.id))}
+                    labels={{
+                        heading: t('allMembers'),
+                        owner: t('kbRoleOwner'),
+                        ownerTitle: t('ownerLabel'),
+                        selectRole: (username) => `${t('selectRole')}: @${username}`,
+                        actions: (username) => t('memberActions').replace('{username}', username),
+                        loading: t('loading'),
+                    }}
                 />
-                <PendingSection pending={pendingInvites} roles={roles} onRevoke={(u) => { void handleRevokePending(u); }} t={t} />
+                <SharingPending
+                    pending={pendingInvites}
+                    roles={uiRoles}
+                    onRevoke={(u) => { void handleRevokePending(u); }}
+                    labels={{
+                        heading: t('pendingInvites'),
+                        hint: t('pendingInviteHint'),
+                        revoke: (username) => `${t('revokeInvite')}: @${username}`,
+                    }}
+                />
             </>
         );
     }
@@ -319,26 +387,63 @@ export function SharingPanel({
                 </TabsList>
 
                 <TabsContent value="usernames">
-                    <BulkAddFields
-                        bulk={bulk}
-                        formId={bulkFormId}
-                        roles={roles}
+                    <SharingBulkAdd
+                        id={bulkFormId}
+                        chips={bulkChips}
+                        query={bulk.query}
+                        onQueryChange={bulk.setQuery}
+                        onCommit={bulk.addNames}
+                        onRemoveLast={() => bulk.setCandidates(prev => prev.slice(0, -1))}
+                        onRemoveChip={(key) => bulk.setCandidates(prev => prev.filter(x => x.key !== key))}
+                        suggestion={bulk.suggestion && {
+                            username: bulk.suggestion.username,
+                            name: displayName(bulk.suggestion.firstName, bulk.suggestion.lastName, bulk.suggestion.username),
+                            initials: initialsOf(bulk.suggestion.firstName, bulk.suggestion.lastName, bulk.suggestion.username),
+                            hint: bulk.isMember(bulk.suggestion.id) ? t('alreadyMember') : t('tabToAdd'),
+                        }}
+                        onSelectSuggestion={() => bulk.suggestion && bulk.addSuggestion(bulk.suggestion)}
+                        onUploadFile={(file) => { void bulk.addCsvFile(file); }}
+                        notice={bulk.pendingNames.length > 0 ? t('pendingChipsNotice').replace('{names}', names(bulk.pendingNames)) : undefined}
+                        errorNotice={bulk.skippedNames.length > 0 ? t('skippedChipsNotice').replace('{names}', names(bulk.skippedNames)) : undefined}
+                        roles={uiRoles}
                         role={bulkRole}
                         onRoleChange={setBulkRole}
                         onSubmit={() => { void handleBulkInvite(); }}
-                        t={t}
+                        busy={bulk.resolving}
+                        labels={{
+                            usernames: t('usernamesLabel'),
+                            usernamesHint: t('usernamesHint'),
+                            placeholder: t('username'),
+                            chips: t('selectedPeople'),
+                            uploadCsv: t('uploadCsv'),
+                            removeChip: (label) => t('removeChip').replace('{label}', label),
+                            roleField: t('roleLabel'),
+                            suggestions: t('usernamesLabel'),
+                        }}
                     />
                 </TabsContent>
 
                 <TabsContent value="links">
-                    <InviteLinksSection
-                        links={inviteLinks}
-                        roles={roles}
+                    <SharingInviteLinks
+                        links={uiLinks}
+                        roles={uiRoles}
                         onCreate={handleCreateInviteLink}
-                        onCopy={(link) => { void handleCopyInviteLink(link); }}
-                        onRevoke={(link) => { void handleRevokeInviteLink(link); }}
-                        language={language}
-                        t={t}
+                        onCopy={(link) => { void handleCopyInviteLink(linkOf(link.id)); }}
+                        onRevoke={(link) => { void handleRevokeInviteLink(linkOf(link.id)); }}
+                        labels={{
+                            newLink: t('newInviteLink'),
+                            titleField: t('inviteLinkTitle'),
+                            titlePlaceholder: t('inviteLinkLabelPlaceholder'),
+                            roleField: t('roleLabel'),
+                            create: t('create'),
+                            roleHint: t('inviteLinkRoleHint'),
+                            activeHeading: t('activeInviteLinks'),
+                            empty: t('noInviteLinks'),
+                            copy: t('copy'),
+                            copyLink: (title) => `${t('copy')}: ${title}`,
+                            linkActions: (title) => t('inviteLinkActions').replace('{label}', title),
+                            revoke: t('revokeInviteLink'),
+                        }}
                     />
                 </TabsContent>
             </Tabs>
