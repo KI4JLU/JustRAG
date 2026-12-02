@@ -53,39 +53,6 @@ export default function AdminSearchTab({ siteConfigs, setSiteConfigs, onSubmit, 
                 </div>
             </PanelSection>
 
-            <PanelSection title={t('academicSearchSection')}>
-                <div className="flex flex-col gap-5">
-                    <CheckboxFieldRow
-                        width="wide"
-                        label={t('academicSearchEnabled')}
-                        checked={siteConfigs.academic_search_enabled === 'true'}
-                        onCheckedChange={checked => set('academic_search_enabled', checked ? 'true' : 'false')}
-                    />
-                    {siteConfigs.academic_search_enabled === 'true' && (
-                        <>
-                            <FieldRow
-                                width="wide"
-                                label={t('academicSearchBaseUrl')}
-                                help={t('academicSearchBaseUrlHelp')}
-                                type="text"
-                                value={siteConfigs.academic_search_base_url || ''}
-                                onChange={e => set('academic_search_base_url', e.target.value)}
-                                placeholder={t('academicSearchBaseUrlPlaceholder')}
-                            />
-                            <FieldRow
-                                width="wide"
-                                label={t('academicSearchName')}
-                                help={t('academicSearchNameHelp')}
-                                type="text"
-                                value={siteConfigs.academic_search_name || ''}
-                                onChange={e => set('academic_search_name', e.target.value)}
-                                placeholder={t('academicSearchNamePlaceholder')}
-                            />
-                        </>
-                    )}
-                </div>
-            </PanelSection>
-
             <FooterActions slot={footerSlot}>
                 <Button type="submit" form={formId}><Save size={18} aria-hidden="true" /> {t('saveSearchProviders')}</Button>
             </FooterActions>

@@ -580,3 +580,68 @@ func TestUpdateUser_DeletedMeanwhile_404(t *testing.T) {
 		t.Fatalf("status = %d, want 404; body: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestUpdateUser_ProfileOfPrivilegedAccount: the admin panel's line holds on
+// the profile route too — an admin edits a user's names, not a
+// superadmin's; a superadmin may. Oracle: auth.CanManageAccount.
+func TestUpdateUser_ProfileOfPrivilegedAccount(t *testing.T) {
+	const targetID = "33333333-3333-3333-3333-333333333333"
+	cases := []struct {
+		viewerRole, targetRole string
+		want                   int
+	}{
+		{"admin", "user", http.StatusOK},
+		{"admin", "admin", http.StatusForbidden},
+		{"admin", "superadmin", http.StatusForbidden},
+		{"superadmin", "superadmin", http.StatusOK},
+	}
+	for _, tc := range cases {
+		target := makeUser(targetID, "target", tc.targetRole)
+		store := &mockStore{byID: target, updated: target}
+		h := users.NewHandler(store, &fakeTokens{})
+		req := httptest.NewRequest(http.MethodPatch, "/api/users/"+targetID, bytes.NewReader([]byte(`{"email":"new@x.de"}`)))
+		req.SetPathValue("id", targetID)
+		req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: "99999999-9999-9999-9999-999999999999", Role: tc.viewerRole}))
+		rec := httptest.NewRecorder()
+		h.UpdateUser(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s edits %s: %d, want %d", tc.viewerRole, tc.targetRole, rec.Code, tc.want)
+		}
+	}
+}
+
+// TestUpdateUser_ProfileOfOther_PromotedMeanwhile: an admin's edit of a user
+// who a superadmin promotes between the check and the write matches nothing
+// and answers 409. Oracle: the guarded write (role as read).
+func TestUpdateUser_ProfileOfOther_PromotedMeanwhile(t *testing.T) {
+	const targetID = "44444444-4444-4444-4444-444444444444"
+	read := makeUser(targetID, "target", "user")
+	promoted := makeUser(targetID, "target", "admin")
+	store := &mockStore{byID: read, updated: read, rowNow: promoted}
+	h := users.NewHandler(store, &fakeTokens{})
+	req := httptest.NewRequest(http.MethodPatch, "/api/users/"+targetID, bytes.NewReader([]byte(`{"email":"new@x.de"}`)))
+	req.SetPathValue("id", targetID)
+	req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: "99999999-9999-9999-9999-999999999999", Role: "admin"}))
+	rec := httptest.NewRecorder()
+	h.UpdateUser(rec, req)
+	if rec.Code != http.StatusConflict || store.lastUpdate != nil {
+		t.Fatalf("status %d, written %v; want 409 and nothing written", rec.Code, store.lastUpdate != nil)
+	}
+}
+
+// TestUpdateUser_EmptyPatchOfOther: an empty body changes nothing and answers
+// the current profile, as before the guarded write.
+func TestUpdateUser_EmptyPatchOfOther(t *testing.T) {
+	const targetID = "55555555-5555-5555-5555-555555555555"
+	target := makeUser(targetID, "target", "user")
+	store := &mockStore{byID: target, updated: target}
+	h := users.NewHandler(store, &fakeTokens{})
+	req := httptest.NewRequest(http.MethodPatch, "/api/users/"+targetID, bytes.NewReader([]byte(`{}`)))
+	req.SetPathValue("id", targetID)
+	req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: "99999999-9999-9999-9999-999999999999", Role: "admin"}))
+	rec := httptest.NewRecorder()
+	h.UpdateUser(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s, want 200", rec.Code, rec.Body)
+	}
+}

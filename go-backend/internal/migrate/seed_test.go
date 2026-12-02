@@ -32,37 +32,13 @@ func TestSeedUsers(t *testing.T) {
 		}
 	})
 
-	// The regression this change exists for: TESTER_PASSWORD was set in .env
-	// but read by nothing, so no tester row was ever created and the
-	// documented credentials could not log in.
-	t.Run("tester is seeded from TESTER_PASSWORD", func(t *testing.T) {
-		t.Parallel()
-		got := seedUsers(envFunc(map[string]string{"ADMIN_PASSWORD": "a", "TESTER_PASSWORD": "p"}))
-		if len(got) != 2 {
-			t.Fatalf("seedUsers() = %+v, want admin and tester", got)
-		}
-		tester := got[1]
-		if tester.username != "tester" || tester.password != "p" {
-			t.Errorf("tester seed wrong: %+v", tester)
-		}
-		if tester.role != "user" {
-			t.Errorf("tester role = %q, want %q — the point of the account is a NON-privileged view", tester.role, "user")
-		}
-		if tester.resetRole {
-			t.Error("tester must not reset its role on conflict; promoting it in the admin UI has to survive a re-seed")
-		}
-	})
-
-	// Each password gates its own user: an unset ADMIN_PASSWORD must not
-	// suppress the tester (the pre-fix code returned early on it).
-	t.Run("tester only", func(t *testing.T) {
+	// Local test accounts are created in the admin users panel now; the old
+	// TESTER_PASSWORD seed is gone and must not come back unnoticed.
+	t.Run("TESTER_PASSWORD seeds nothing", func(t *testing.T) {
 		t.Parallel()
 		got := seedUsers(envFunc(map[string]string{"TESTER_PASSWORD": "p"}))
-		if len(got) != 1 {
-			t.Fatalf("seedUsers() = %+v, want 1 user", got)
-		}
-		if got[0].username != "tester" {
-			t.Errorf("seedUsers() = %+v, want tester alone", got)
+		if len(got) != 0 {
+			t.Fatalf("seedUsers() = %+v, want none", got)
 		}
 	})
 
@@ -87,7 +63,7 @@ func TestSeedUsers(t *testing.T) {
 		}
 	})
 
-	t.Run("all three in a stable order", func(t *testing.T) {
+	t.Run("both in a stable order", func(t *testing.T) {
 		t.Parallel()
 		got := seedUsers(envFunc(map[string]string{
 			"ADMIN_PASSWORD": "a", "TESTER_PASSWORD": "p", "OWUI_SERVICE_PASSWORD": "s",
@@ -96,7 +72,7 @@ func TestSeedUsers(t *testing.T) {
 		for _, u := range got {
 			names = append(names, u.username)
 		}
-		want := []string{"admin", "tester", "ilias-lfassistant"}
+		want := []string{"admin", "ilias-lfassistant"}
 		if len(names) != len(want) {
 			t.Fatalf("seedUsers() usernames = %v, want %v", names, want)
 		}
@@ -128,5 +104,21 @@ func TestSeedUpsertSQL(t *testing.T) {
 	}
 	if !umContains(keep, "password_hash = EXCLUDED.password_hash") {
 		t.Errorf("every upsert must still refresh the password: %s", keep)
+	}
+	for _, q := range []string{reset, keep} {
+		if !umContains(q, "WHERE users.auth_method = 'local'") {
+			t.Errorf("upsert must never overwrite an LDAP or OIDC account: %s", q)
+		}
+		if !umContains(q, "RETURNING id") {
+			t.Errorf("upsert must return the written row for the link spend: %s", q)
+		}
+	}
+}
+
+func TestSeedSpendLinksSQL(t *testing.T) {
+	t.Parallel()
+	if !umContains(seedSpendLinksSQL, "UPDATE user_password_tokens SET used_at = now()") ||
+		!umContains(seedSpendLinksSQL, "user_id = $1 AND used_at IS NULL") {
+		t.Errorf("seed must spend the account's open password links: %s", seedSpendLinksSQL)
 	}
 }

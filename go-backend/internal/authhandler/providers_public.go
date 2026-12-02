@@ -2,9 +2,9 @@ package authhandler
 
 import (
 	"net/http"
-	"os"
 
 	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/localauth"
 	"github.com/justrag/go-backend/internal/logctx"
 )
 
@@ -18,11 +18,14 @@ type publicProvider struct {
 }
 
 // publicProvidersResponse is the public auth-config projection consumed by the
-// login page. localAuthEnabled mirrors the DISABLE_LOCAL_AUTH env var so the
-// page knows whether to render the username/password form.
+// login page. localAuthEnabled is the local-login switch (admin setting,
+// overridden by the deprecated DISABLE_LOCAL_AUTH env var) so the page knows
+// whether to render the username/password form; localAuthEnvOverride tells
+// the admin panel that the env var holds the switch off.
 type publicProvidersResponse struct {
-	Providers        []publicProvider `json:"providers"`
-	LocalAuthEnabled bool             `json:"localAuthEnabled"`
+	Providers            []publicProvider `json:"providers"`
+	LocalAuthEnabled     bool             `json:"localAuthEnabled"`
+	LocalAuthEnvOverride bool             `json:"localAuthEnvOverride"`
 }
 
 // ListPublicProviders handles GET /api/auth/providers. No auth required; the
@@ -39,9 +42,16 @@ func (h *Handler) ListPublicProviders(w http.ResponseWriter, r *http.Request) {
 	for _, p := range rows {
 		out = append(out, publicProvider{ID: p.ID, Type: p.Type, Name: p.Name})
 	}
+	localOn, err := localauth.Enabled(r.Context(), h.config)
+	if err != nil {
+		logctx.From(r.Context()).Error("list public providers: local-login switch", "err", err)
+		httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})
+		return
+	}
 	resp := publicProvidersResponse{
-		Providers:        out,
-		LocalAuthEnabled: os.Getenv("DISABLE_LOCAL_AUTH") != "true",
+		Providers:            out,
+		LocalAuthEnabled:     localOn,
+		LocalAuthEnvOverride: localauth.EnvDisabled(),
 	}
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, resp)
 }

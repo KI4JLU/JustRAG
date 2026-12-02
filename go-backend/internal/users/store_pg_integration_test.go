@@ -120,3 +120,28 @@ func TestUpdateUserGuarded_PG(t *testing.T) {
 		})
 	}
 }
+
+// TestUpdateUserGuarded_SpendsLinks_PG: a password set through the profile
+// route ends every open setup or reset link (migration 0109), so a link
+// handed out earlier cannot overwrite it.
+func TestUpdateUserGuarded_SpendsLinks_PG(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	id := insertLocalUser(t, pool, "old-hash", "user")
+	if _, err := pool.Exec(ctx, `INSERT INTO user_password_tokens (user_id, token_hash, purpose, expires_at)
+		VALUES ($1, $2, 'reset', now() + interval '1 hour')`, id, fmt.Sprintf("h-%d", time.Now().UnixNano())); err != nil {
+		t.Fatal(err)
+	}
+	newHash := "new-hash"
+	s := NewStore(pool)
+	if _, err := s.UpdateUserGuarded(ctx, id, UserUpdate{PasswordHash: &newHash},
+		UserGuard{PasswordHash: "old-hash", Role: "user", AuthMethod: AuthMethodLocal},
+		func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("UpdateUserGuarded: %v", err)
+	}
+	var open int
+	_ = pool.QueryRow(ctx, `SELECT count(*) FROM user_password_tokens WHERE user_id = $1 AND used_at IS NULL`, id).Scan(&open)
+	if open != 0 {
+		t.Errorf("open links = %d, want 0", open)
+	}
+}

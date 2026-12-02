@@ -16,7 +16,7 @@ func TestBuildUserUpdate(t *testing.T) {
 	if !ok {
 		t.Fatal("expected an update")
 	}
-	wantPlain := `UPDATE users SET first_name = $2, password_hash = $3 WHERE id = $1 RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at`
+	wantPlain := `UPDATE users SET first_name = $2, password_hash = $3 WHERE id = $1 RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
 	if plain != wantPlain {
 		t.Errorf("plain SQL =\n%s\nwant\n%s", plain, wantPlain)
 	}
@@ -26,7 +26,7 @@ func TestBuildUserUpdate(t *testing.T) {
 
 	guard := UserGuard{PasswordHash: "old-hash", Role: "user", AuthMethod: "local"}
 	guarded, args, _ := buildUserUpdate("id-1", data, &guard)
-	wantGuarded := `UPDATE users SET first_name = $2, password_hash = $3 WHERE id = $1 AND password_hash = $4 AND role = $5 AND auth_method = $6 RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at`
+	wantGuarded := `UPDATE users SET first_name = $2, password_hash = $3 WHERE id = $1 AND password_hash = $4 AND role = $5 AND auth_method = $6 RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
 	if guarded != wantGuarded {
 		t.Errorf("guarded SQL =\n%s\nwant\n%s", guarded, wantGuarded)
 	}

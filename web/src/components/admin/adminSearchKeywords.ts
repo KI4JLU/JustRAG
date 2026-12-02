@@ -18,10 +18,11 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
     auth: [
         'authProviders', 'providerName', 'providerType', 'ldapUrl', 'bindDn', 'bindCredentials', 'searchBaseDn',
         'oidcIssuerUrl', 'oidcClientId', 'oidcClientSecret', 'oidcRedirectUri', 'oidcScopes', 'oidcSuccessRedirect', 'oidcPostLogoutRedirect',
+        'luLocalLogin',
     ],
     search: [
-        'webSearchSection', 'academicSearchSection', 'googleSearchApiKey', 'googleSearchCx',
-        'academicSearchBaseUrl', 'academicSearchName', 'webSearchEnabled', 'academicSearchEnabled',
+        'webSearchSection', 'googleSearchApiKey', 'googleSearchCx',
+        'webSearchEnabled',
     ],
     agent: [...AGENT_SEARCH_KEYS],
     site: [
@@ -43,6 +44,8 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
     users: [
         'adminUsersSearch', 'adminUsersFilterRole', 'userInfo', 'roleUser', 'roleApiUser', 'roleAdmin',
         'roleSuperAdmin', 'deleteUser', 'firstName', 'lastName', 'username', 'role', 'userInfoMemberSince', 'userInfoId',
+        'emailAddress', 'luAddUser', 'luSetupLink', 'luResetLink', 'luLinkField', 'luDisable', 'luEnable',
+        'luLoginMethod', 'luStatus', 'luOpenLink',
     ],
     roles: [
         'arSystemRolesTitle', 'arKbRolesTitle', 'arMappingTitle', 'arPerTopic',

@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/admineval"
-	"github.com/justrag/go-backend/internal/agentteams"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/canonicalize"
 	"github.com/justrag/go-backend/internal/cascade"
@@ -235,15 +234,13 @@ func RunWorker(cfg *config.Config) error {
 		return fmt.Errorf("initialize storage: %w", err)
 	}
 
-	// Shared Fetcher used by academic research worker (JustFind Tier 3).
-	// JustFindUserDataDir is mounted as a volume in Docker for persistent Anubis cookies.
+	// Shared Fetcher used by the research worker and the crawler.
 	//
 	// AllowNoSandbox is gated on FETCHER_ALLOW_NO_SANDBOX. The Dockerfile
 	// sets it to true in the image entrypoint because /app/worker runs as
 	// root inside the container; a bare-metal `go run ./cmd/worker` keeps
 	// Chromium's OS sandbox enabled.
 	fetcherCfg := fetcher.DefaultConfig()
-	fetcherCfg.JustFindUserDataDir = cfg.JustFindUserDataDir
 	fetcherCfg.AllowNoSandbox = cfg.FetcherAllowNoSandbox
 	sharedFetcher := fetcher.New(ctx, fetcherCfg)
 	defer func() {
@@ -341,7 +338,6 @@ func RunWorker(cfg *config.Config) error {
 	proc.SetKGDeleter(kg.NewPgStore(db.Main))
 	proc.SetKGCache(processor.NewKGCache(db.Main))
 	mux.HandleFunc(jobs.TypeResearchExecution, worker.Instrument(worker.NewResearchExecutionHandler(aiResolver, searchService, rdb.Client, chatStore, sharedFetcher)))
-	mux.HandleFunc(jobs.TypeAcademicResearchExecution, worker.Instrument(worker.NewAcademicResearchHandler(aiResolver, rdb.Client, chatStore, sharedFetcher)))
 	// RAGAS sampling persists each judged sample to ragas_samples (migration
 	// 0072) in addition to the Prometheus histograms, so a score can be
 	// attributed to a KB, a message and a judge model after the fact.
@@ -486,7 +482,6 @@ func RunWorker(cfg *config.Config) error {
 			}
 			return ""
 		},
-		AgentTeams: agentteams.NewStore(db.Main),
 	}
 	evalWorker := admineval.NewWorker(db.Main, evalStore, func(ctx context.Context, r eval.Run) (json.RawMessage, error) {
 		return eval.RunInProcessFromRecord(ctx, r, evalDeps)
