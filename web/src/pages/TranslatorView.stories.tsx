@@ -217,7 +217,8 @@ export const IgnoresAnotherUsersSession: Story = {
     );
   },
   play: async ({ canvas }) => {
-    await expect(await canvas.findByLabelText('Text zum Übersetzen')).toHaveValue('');
+    // The default is the formatted field, a text box with no value: it is empty, and holds nothing of the other user's.
+    await expect(await canvas.findByRole('textbox', { name: 'Text zum Übersetzen' })).toHaveTextContent(/^$/);
     await expect(canvas.queryByDisplayValue('Vertraulicher Text')).toBeNull();
     await expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
   },

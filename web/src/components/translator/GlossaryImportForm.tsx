@@ -2,6 +2,7 @@ import { useId, useRef, useState } from 'react';
 import { Loader2, Upload } from 'lucide-react';
 import {
   Button,
+  DialogBody,
   DialogFooter,
   FileDropzone,
   Grid,
@@ -96,8 +97,9 @@ export function GlossaryImportForm({ languages, onDone, onSaved }: GlossaryImpor
         event.preventDefault();
         void submit();
       }}
-      className="grid gap-stack-md"
+      className="flex min-h-0 flex-col gap-stack-md"
     >
+      <DialogBody className="grid content-start gap-stack-md">
       <PanelSection title={t('translatorGlossaryImportTitle')} />
       <div className="flex flex-col gap-1">
         <Label htmlFor={`${id}-name`}>{t('translatorGlossaryImportName')}</Label>
@@ -172,6 +174,7 @@ export function GlossaryImportForm({ languages, onDone, onSaved }: GlossaryImpor
           event.target.value = '';
         }}
       />
+      </DialogBody>
       {problem ? (
         <p role="alert" className="m-0 text-sm text-error">
           {problem}

@@ -70,40 +70,59 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
   const deletedLabel = t('translatorDiffDeleted');
   const insertedLabel = t('translatorDiffInserted');
   const pending = state.pendingSentences;
-  const html = useMemo(
-    () =>
-      locked
-        ? changesHtml(buffer.lastSourceText, target, {
-            deleted: deletedLabel,
-            inserted: insertedLabel,
-          })
-        : boardHtml({
-            sentences: buffer.targetSentences,
-            mapping: buffer.baselineTargetSentences.length > 0 ? store.mapping() : null,
-            highlightAgainst:
-              mode === 'rephrase' && !state.showChanges && buffer.lastSourceText ? buffer.lastSourceText : null,
-            loading: pending ?? [],
-          }),
-    // The mapping follows the sentences, which the store replaces on every change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [locked, target, buffer, mode, state.showChanges, pending, deletedLabel, insertedLabel],
-  );
-  const latestHtml = useRef(html);
+  // The board's HTML: built when the board is painted, not on every render, and not at all while
+  // someone types in it (the keystroke would wait for the sentences to be mapped and diffed again;
+  // the board is laid out once typing pauses).
+  const buildHtml = (): string =>
+    locked
+      ? changesHtml(buffer.lastSourceText, target, { deleted: deletedLabel, inserted: insertedLabel })
+      : boardHtml({
+          sentences: buffer.targetSentences,
+          mapping: buffer.baselineTargetSentences.length > 0 ? store.mapping() : null,
+          highlightAgainst:
+            mode === 'rephrase' && !state.showChanges && buffer.lastSourceText ? buffer.lastSourceText : null,
+          loading: pending ?? [],
+        });
+  const build = useRef(buildHtml);
   useLayoutEffect(() => {
-    latestHtml.current = html;
-  }, [html]);
+    build.current = buildHtml;
+  });
+  // The state moved on under the fingers of someone typing: the board is behind it.
+  const stale = useRef(false);
 
   // Rebuilt from the state, but not under the fingers of someone typing in it.
   useLayoutEffect(() => {
     const element = ref.current;
-    if (!element || typing.current) return;
+    if (!element) return;
+    if (typing.current) {
+      stale.current = true;
+      return;
+    }
+    stale.current = false;
+    const html = build.current();
     if (element.innerHTML !== html) element.innerHTML = html;
     if (anchor) {
       element
         .querySelectorAll(`.sentence-item[data-index="${anchor.index}"]`)
         .forEach((sentence) => sentence.setAttribute('data-active', 'true'));
     }
-  }, [html, anchor]);
+    // The mapping follows the sentences (and what they are mapped from), which the store replaces
+    // on every change; the buffer itself is replaced with every keystroke in the source, which
+    // must not redo the mapping and the changes of a long result.
+  }, [
+    locked,
+    target,
+    buffer.targetSentences,
+    buffer.baselineTargetSentences,
+    buffer.sourceSentences,
+    buffer.lastSourceText,
+    mode,
+    state.showChanges,
+    pending,
+    deletedLabel,
+    insertedLabel,
+    anchor,
+  ]);
 
   useEffect(
     () => () => {
@@ -116,11 +135,15 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
     const element = ref.current;
     if (relayout.current) clearTimeout(relayout.current);
     relayout.current = null;
+    const behind = typing.current || stale.current;
     typing.current = false;
-    if (!element) return;
+    // Nothing was typed since the board was painted: it is as the state has it.
+    if (!element || !behind) return;
+    stale.current = false;
     const focused = document.activeElement === element;
     const caret = focused ? caretOffset(element) : null;
-    if (element.innerHTML !== latestHtml.current) element.innerHTML = latestHtml.current;
+    const html = build.current();
+    if (element.innerHTML !== html) element.innerHTML = html;
     if (caret !== null) restoreCaret(element, caret);
   };
 

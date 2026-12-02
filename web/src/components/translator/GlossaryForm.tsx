@@ -1,6 +1,6 @@
-import { useId, useState } from 'react';
-import { Loader2, Plus, Trash2 } from 'lucide-react';
-import { Button, DialogFooter, IconAction, Input, Label, PanelSection, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@ki4jlu/design-system';
+import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useState } from 'react';
+import { Loader2, Plus, Search, Trash2 } from 'lucide-react';
+import { Button, cn, DialogBody, DialogFooter, fieldVariants, IconAction, Input, Label, PanelSection, Textarea } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { userErrorMessage } from '../../utils/userErrors';
@@ -16,6 +16,12 @@ interface TermRow {
   targetLanguage: GlossaryLanguage | null;
   targetTerm: string;
 }
+
+/** Pairs mounted at once, then this many more per turn: hundreds of selects at once block the dialog for seconds. */
+const FIRST_ROWS = 30;
+const MORE_ROWS = 40;
+/** The search field is there from this many pairs on: a short glossary is read at a glance. */
+const SEARCH_FROM = 8;
 
 const newRow = (): TermRow => ({
   key: crypto.randomUUID(),
@@ -61,11 +67,77 @@ export function GlossaryForm({ glossary, languages, readOnly = false, onDone, on
       ? glossary.entries.map((entry) => ({ key: crypto.randomUUID(), ...entry }))
       : [newRow()],
   );
+  // A long glossary fills in over a few turns of the event loop, the first pairs at once.
+  const [shown, setShown] = useState(FIRST_ROWS);
+
+  // The pairs shown: all of them, or those with the search text in a term (any case). The query
+  // is deferred, so typing in the field is not held up by filtering hundreds of pairs.
+  const [query, setQuery] = useState('');
+  const needle = useDeferredValue(query).trim().toLowerCase();
+  // The pairs edited since the search began stay in the list: a pair whose term no longer holds the
+  // search text would vanish under the cursor while it is being rewritten, and an unfinished pair
+  // is dropped on save.
+  const [edited, setEdited] = useState<ReadonlySet<string>>(() => new Set());
+  const matches = useMemo(
+    () =>
+      needle
+        ? rows.flatMap((row, position) =>
+            // A pair with nothing in it yet (the one just added) stays too: it is being filled in.
+            edited.has(row.key) ||
+            (!row.sourceTerm && !row.targetTerm) ||
+            row.sourceTerm.toLowerCase().includes(needle) ||
+            row.targetTerm.toLowerCase().includes(needle)
+              ? [position]
+              : [],
+          )
+        : null,
+    [rows, needle, edited],
+  );
+  // A new search starts with the first pairs again, not with all that were filled in before, and
+  // with no pair kept from the one before.
+  const [searched, setSearched] = useState(needle);
+  if (searched !== needle) {
+    setSearched(needle);
+    setShown(FIRST_ROWS);
+    setEdited((current) => (current.size === 0 ? current : new Set()));
+  }
+  const listed = matches ? matches.length : rows.length;
+  useEffect(() => {
+    if (shown >= listed) return;
+    const timer = setTimeout(() => setShown((count) => count + MORE_ROWS), 0);
+    return () => clearTimeout(timer);
+  }, [shown, listed]);
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const patchRow = (key: string, patch: Partial<TermRow>): void =>
+  // Stable, so a keystroke in one pair redoes that pair only: a glossary has hundreds of them.
+  const patchRow = useCallback((key: string, patch: Partial<TermRow>): void => {
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...patch } : row)));
+    setEdited((current) => (current.has(key) ? current : new Set(current).add(key)));
+  }, []);
+  const removeRow = useCallback(
+    (key: string): void =>
+      // The last pair is emptied, not removed: there is always one to fill in.
+      setRows((current) =>
+        current.length > 1
+          ? current.filter((other) => other.key !== key)
+          : current.map((row) => (row.key === key ? { ...row, sourceTerm: '', targetTerm: '' } : row)),
+      ),
+    [],
+  );
+
+  // `position` is the pair's place in the whole glossary, so a pair keeps its number while a search hides the others.
+  const renderRow = (row: TermRow, position: number) => (
+    <TermRowFields
+      key={row.key}
+      row={row}
+      index={position}
+      languages={languages}
+      readOnly={readOnly}
+      onPatch={patchRow}
+      onRemove={removeRow}
+    />
+  );
 
   const submit = async (): Promise<void> => {
     if (saving || readOnly) return;
@@ -103,8 +175,9 @@ export function GlossaryForm({ glossary, languages, readOnly = false, onDone, on
         event.preventDefault();
         void submit();
       }}
-      className="grid gap-stack-md"
+      className="flex min-h-0 flex-col gap-stack-md"
     >
+      <DialogBody className="grid content-start gap-stack-md">
       <div className="flex flex-col gap-1">
         <Label htmlFor={`${id}-name`}>{t('translatorGlossaryNameLabel')}</Label>
         <Input
@@ -145,60 +218,45 @@ export function GlossaryForm({ glossary, languages, readOnly = false, onDone, on
         hint={<span id={`${id}-terms-hint`}>{t('translatorGlossaryCaseHint')}</span>}
         aria-describedby={`${id}-terms-hint`}
       >
-        {rows.map((row, index) => (
-          <div key={row.key} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-            <TermLanguage
-              label={t('translatorGlossarySourceLanguageOf').replace('{number}', String(index + 1))}
-              options={languages}
-              value={termLanguage(row.sourceLanguage, languages, 'de')}
-              disabled={readOnly}
-              onChange={(sourceLanguage) => patchRow(row.key, { sourceLanguage })}
-            />
+        {rows.length >= SEARCH_FROM || query ? (
+          <div className="flex flex-col gap-1">
             <Input
-              aria-label={t('translatorGlossarySourceTermOf').replace('{number}', String(index + 1))}
-              value={row.sourceTerm}
-              readOnly={readOnly}
-              placeholder={t('translatorGlossarySourceTerm')}
-              onChange={(event) => patchRow(row.key, { sourceTerm: event.target.value })}
-              className="min-w-0 flex-1"
+              type="search"
+              leadingIcon={<Search aria-hidden="true" />}
+              aria-label={t('translatorGlossarySearchLabel')}
+              placeholder={t('translatorGlossarySearchPlaceholder')}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              // Enter here finds, it does not save the glossary.
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.preventDefault();
+              }}
             />
-            <span aria-hidden="true">→</span>
-            <TermLanguage
-              label={t('translatorGlossaryTargetLanguageOf').replace('{number}', String(index + 1))}
-              options={languages}
-              value={termLanguage(row.targetLanguage, languages, 'en')}
-              disabled={readOnly}
-              onChange={(targetLanguage) => patchRow(row.key, { targetLanguage })}
-            />
-            <Input
-              aria-label={t('translatorGlossaryTargetTermOf').replace('{number}', String(index + 1))}
-              value={row.targetTerm}
-              readOnly={readOnly}
-              placeholder={t('translatorGlossaryTargetTerm')}
-              onChange={(event) => patchRow(row.key, { targetTerm: event.target.value })}
-              className="min-w-0 flex-1"
-            />
-            {readOnly ? null : (
-              <IconAction
-                label={t('translatorGlossaryRemovePair')}
-                onClick={() =>
-                  // The last pair is emptied, not removed: there is always one to fill in.
-                  rows.length > 1
-                    ? setRows((current) => current.filter((other) => other.key !== row.key))
-                    : patchRow(row.key, { sourceTerm: '', targetTerm: '' })
-                }
-              >
-                <Trash2 aria-hidden="true" className="size-4" />
-              </IconAction>
-            )}
+            {needle ? (
+              <p role="status" className="m-0 text-sm text-on-surface-variant">
+                {listed === 0
+                  ? t('translatorGlossarySearchNone')
+                  : t('translatorGlossarySearchCount')
+                      .replace('{shown}', String(listed))
+                      .replace('{total}', String(rows.length))}
+              </p>
+            ) : null}
           </div>
-        ))}
+        ) : null}
+        {matches
+          ? matches.slice(0, shown).map((position) => renderRow(rows[position]!, position))
+          : rows.slice(0, shown).map((row, position) => renderRow(row, position))}
         {readOnly ? null : (
           <Button
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => setRows((current) => [...current, newRow()])}
+            onClick={() => {
+              setRows((current) => [...current, newRow()]);
+              // The new pair is the last one: a search would hide it, so it ends.
+              setQuery('');
+              setShown(rows.length + 1);
+            }}
             className="self-start"
           >
             <Plus aria-hidden="true" className="size-4" />
@@ -206,6 +264,7 @@ export function GlossaryForm({ glossary, languages, readOnly = false, onDone, on
           </Button>
         )}
       </PanelSection>
+      </DialogBody>
       {problem ? (
         <p role="alert" className="m-0 text-sm text-error">
           {problem}
@@ -226,7 +285,69 @@ export function GlossaryForm({ glossary, languages, readOnly = false, onDone, on
   );
 }
 
-/** The language of a term, as its code (DE, EN). */
+interface TermRowFieldsProps {
+  row: TermRow;
+  index: number;
+  languages: readonly GlossaryLanguage[];
+  readOnly: boolean;
+  onPatch: (key: string, patch: Partial<TermRow>) => void;
+  onRemove: (key: string) => void;
+}
+
+/**
+ * One pair of terms. Memoised: `patchRow` keeps the objects of the pairs it did not touch, so
+ * typing in one of hundreds of rows does not redo the others. A row below the fold is not laid
+ * out or painted until it is near (`content-visibility`).
+ */
+const TermRowFields = memo(function TermRowFields({ row, index, languages, readOnly, onPatch, onRemove }: TermRowFieldsProps) {
+  const { t } = useTheme();
+  const number = String(index + 1);
+  return (
+    <div className="flex flex-wrap items-center gap-2 [contain-intrinsic-size:auto_2.5rem] [content-visibility:auto] sm:flex-nowrap">
+      <TermLanguage
+        label={t('translatorGlossarySourceLanguageOf').replace('{number}', number)}
+        options={languages}
+        value={termLanguage(row.sourceLanguage, languages, 'de')}
+        disabled={readOnly}
+        onChange={(sourceLanguage) => onPatch(row.key, { sourceLanguage })}
+      />
+      <Input
+        aria-label={t('translatorGlossarySourceTermOf').replace('{number}', number)}
+        value={row.sourceTerm}
+        readOnly={readOnly}
+        placeholder={t('translatorGlossarySourceTerm')}
+        onChange={(event) => onPatch(row.key, { sourceTerm: event.target.value })}
+        className="min-w-0 flex-1"
+      />
+      <span aria-hidden="true">→</span>
+      <TermLanguage
+        label={t('translatorGlossaryTargetLanguageOf').replace('{number}', number)}
+        options={languages}
+        value={termLanguage(row.targetLanguage, languages, 'en')}
+        disabled={readOnly}
+        onChange={(targetLanguage) => onPatch(row.key, { targetLanguage })}
+      />
+      <Input
+        aria-label={t('translatorGlossaryTargetTermOf').replace('{number}', number)}
+        value={row.targetTerm}
+        readOnly={readOnly}
+        placeholder={t('translatorGlossaryTargetTerm')}
+        onChange={(event) => onPatch(row.key, { targetTerm: event.target.value })}
+        className="min-w-0 flex-1"
+      />
+      {readOnly ? null : (
+        <IconAction label={t('translatorGlossaryRemovePair')} onClick={() => onRemove(row.key)}>
+          <Trash2 aria-hidden="true" className="size-4" />
+        </IconAction>
+      )}
+    </div>
+  );
+});
+
+/**
+ * The language of a term, as its code (DE, EN). A plain `select`: a glossary has hundreds of pairs
+ * and the DS `Select` costs milliseconds each to mount (about two seconds for 800 of them).
+ */
 function TermLanguage({
   label,
   options,
@@ -241,24 +362,21 @@ function TermLanguage({
   onChange: (language: GlossaryLanguage) => void;
 }) {
   return (
-    <Select
-      value={value}
+    <select
+      aria-label={label}
+      value={value ?? ''}
       disabled={disabled}
-      onValueChange={(next) => {
-        const language = options.find((option) => option === next);
+      onChange={(event) => {
+        const language = options.find((option) => option === event.target.value);
         if (language) onChange(language);
       }}
+      className={cn(fieldVariants(), 'w-20 shrink-0 px-3')}
     >
-      <SelectTrigger aria-label={label} className="w-20 shrink-0">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((language) => (
-          <SelectItem key={language} value={language}>
-            {language.toUpperCase()}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+      {options.map((language) => (
+        <option key={language} value={language}>
+          {language.toUpperCase()}
+        </option>
+      ))}
+    </select>
   );
 }

@@ -1,11 +1,11 @@
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach, beforeAll, beforeEach } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import { ChromeSheetContext } from '../components/shell/chromeSheetContext';
 import { TranslatorView } from './TranslatorView';
 import { resetTranslatorConfig } from '../components/translator/translatorConfig';
-import { SESSION_KEY, type TranslatorApi } from '../components/translator/translatorStore';
+import { SESSION_KEY, TYPING_PAUSE_MS, type TranslatorApi } from '../components/translator/translatorStore';
 import type { RephraseRequest, TranslateRequest } from '../components/translator/types';
 
 vi.mock('axios');
@@ -171,6 +171,33 @@ describe('TranslatorView', () => {
     );
     // Nothing changed since: the button is off until the text or a setting does.
     expect(screen.getByRole('button', { name: 'translatorTranslate' })).toBeDisabled();
+  });
+
+  it('leaves the result board alone while it is typed in, and lays it out again once typing pauses', async () => {
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    await userEvent.type(await screen.findByLabelText('translatorText'), 'Guten Morgen. Bis bald.');
+    await userEvent.click(screen.getByRole('button', { name: 'translatorTranslate' }));
+    const board = await screen.findByRole('textbox', { name: 'translatorResult' });
+    await waitFor(() => expect(board).toHaveTextContent('EN:Guten Morgen. EN:Bis bald.'));
+
+    // jsdom has no `innerText`: the board's text stands in for it.
+    Object.defineProperty(board, 'innerText', { get: () => board.textContent ?? '', configurable: true });
+    const sentence = board.querySelector('.sentence-item');
+    expect(sentence).not.toBeNull();
+    board.append(document.createTextNode('Neu.'));
+    fireEvent.input(board);
+
+    // Under the fingers: the same elements, not a board built anew with every keystroke.
+    expect(board.querySelector('.sentence-item')).toBe(sentence);
+    expect(board.textContent).toContain('Neu.');
+    expect(board.querySelectorAll('.sentence-item')).toHaveLength(2);
+    await waitFor(() => expect(board.querySelector('.sentence-item')).not.toBe(sentence), {
+      timeout: TYPING_PAUSE_MS + 2000,
+    });
+    // The new words are a sentence of their own now.
+    expect(board.querySelectorAll('.sentence-item')).toHaveLength(3);
+    expect(board.textContent).toContain('Neu.');
   });
 
   it('keeps the text in the tab’s session', async () => {
@@ -391,6 +418,73 @@ describe('TranslatorView', () => {
     await waitFor(() => expect(result.querySelector('ins, del')).toBeNull());
     expect(result).toHaveTextContent('DAS IST GUT.');
   }, TEST_TIMEOUT);
+
+  it('follows the mode in its heading and subtitle', async () => {
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    await screen.findByRole('textbox', { name: 'translatorText' });
+    expect(screen.getByRole('heading', { name: 'translatorTitle' })).toBeInTheDocument();
+    expect(screen.getByText('translatorDescription')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'translatorModeRephrase' }));
+    expect(await screen.findByRole('heading', { name: 'translatorTitleRephrase' })).toBeInTheDocument();
+    expect(screen.getByText('translatorDescriptionRephrase')).toBeInTheDocument();
+    expect(screen.queryByText('translatorDescription')).toBeNull();
+  }, TEST_TIMEOUT);
+
+  describe('with the frame, from the tablet up', () => {
+    const original = window.matchMedia;
+    const slot = document.createElement('div');
+    const frame = { register: vi.fn(), slot, close: vi.fn() };
+    /** `wide`: the window is wide enough for the column beside the board. */
+    const screenOf = (wide: boolean) => {
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes('min-width: 1280px') ? wide : false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as unknown as typeof window.matchMedia;
+    };
+    const renderFramed = () =>
+      render(
+        <ChromeSheetContext.Provider value={frame}>
+          <TranslatorView api={makeApi()} />
+        </ChromeSheetContext.Provider>,
+      );
+    afterEach(() => {
+      window.matchMedia = original;
+    });
+
+    it('shows the settings as a column beside the board on a wide screen, and the button in the row of the modes hides it', async () => {
+      screenOf(true);
+      answer(CONFIG);
+      renderFramed();
+      const column = await screen.findByRole('complementary', { name: 'translatorSettings' });
+      expect(within(column).getByRole('switch', { name: 'translatorLive' })).toBeInTheDocument();
+      const button = screen.getByRole('button', { name: 'translatorSettingsOpen' });
+      expect(button).toHaveAttribute('aria-pressed', 'true');
+      await userEvent.click(button);
+      expect(screen.queryByRole('complementary', { name: 'translatorSettings' })).toBeNull();
+      expect(button).toHaveAttribute('aria-pressed', 'false');
+      await userEvent.click(button);
+      expect(await screen.findByRole('complementary', { name: 'translatorSettings' })).toBeInTheDocument();
+    }, TEST_TIMEOUT);
+
+    it('opens the settings as a card from the button on a medium screen, with the board at its full width', async () => {
+      screenOf(false);
+      answer(CONFIG);
+      renderFramed();
+      await screen.findByRole('textbox', { name: 'translatorText' });
+      expect(screen.queryByRole('complementary', { name: 'translatorSettings' })).toBeNull();
+      expect(screen.queryByRole('switch', { name: 'translatorLive' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'translatorSettingsOpen' }));
+      const card = await screen.findByRole('dialog', { name: 'translatorSettings' });
+      expect(within(card).getByRole('switch', { name: 'translatorLive' })).toBeInTheDocument();
+    }, TEST_TIMEOUT);
+  });
 
   it('hands the settings to the frame’s sheet on a phone instead of laying them out beside the board', async () => {
     const original = window.matchMedia;

@@ -9,9 +9,15 @@ export const translatorTranslations = {
     translatorTitle: { de: 'Übersetzung', en: 'Translation' },
     // The entry in the sidebar and the search shortcuts; the page itself is titled translatorTitle.
     translatorNav: { de: 'Werkzeuge', en: 'Tools' },
+    // The page's heading and subtitle follow the mode.
+    translatorTitleRephrase: { de: 'Überarbeitung', en: 'Rewriting' },
     translatorDescription: {
-        de: 'Übersetze einen Text oder überarbeite ihn. Die Texte werden nicht gespeichert.',
-        en: 'Translate a text or rework it. The texts are not stored.',
+        de: 'Übersetze einen Text in eine andere Sprache. Die Texte werden nicht gespeichert.',
+        en: 'Translate a text into another language. The texts are not stored.',
+    },
+    translatorDescriptionRephrase: {
+        de: 'Überarbeite einen Text in seiner Sprache: Stil, Ton und Anrede. Die Texte werden nicht gespeichert.',
+        en: 'Rework a text in its own language: style, tone and formality. The texts are not stored.',
     },
     translatorDisabled: {
         de: 'Die Übersetzung ist nicht aktiviert. Wende dich an die Administration.',
@@ -128,8 +134,8 @@ export const translatorTranslations = {
         en: 'A glossary can hold at most 5,000 entries. Split it into several glossaries.',
     },
     errorGlossaryTermInvalid: {
-        de: 'Ein Begriff darf höchstens 200 Zeichen lang sein und keine Zeilenumbrüche oder Steuerzeichen enthalten.',
-        en: 'A term can be at most 200 characters long and must not contain line breaks or control characters.',
+        de: 'Ein Begriff darf höchstens 500 Zeichen lang sein und keine Zeilenumbrüche oder Steuerzeichen enthalten.',
+        en: 'A term can be at most 500 characters long and must not contain line breaks or control characters.',
     },
     errorTranslatorDisabled: {
         de: 'Die Übersetzung ist nicht aktiviert.',
@@ -176,6 +182,10 @@ export const translatorTranslations = {
     translatorGlossaryCategory: { de: 'Kategorie', en: 'Category' },
     translatorGlossaryCategoryPlaceholder: { de: 'Allgemein', en: 'General' },
     translatorGlossaryTermsLabel: { de: 'Begriffe', en: 'Terms' },
+    translatorGlossarySearchLabel: { de: 'Begriffe durchsuchen', en: 'Search terms' },
+    translatorGlossarySearchPlaceholder: { de: 'Begriff suchen …', en: 'Search for a term …' },
+    translatorGlossarySearchCount: { de: '{shown} von {total} Begriffspaaren', en: '{shown} of {total} pairs' },
+    translatorGlossarySearchNone: { de: 'Kein Begriffspaar gefunden.', en: 'No pair found.' },
     translatorGlossaryCaseHint: {
         de: 'Groß- und Kleinschreibung zählt. Ein Begriffspaar gilt in beide Richtungen.',
         en: 'Capitalisation counts. A pair of terms applies in both directions.',

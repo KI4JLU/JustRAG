@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react';
+import { memo, type ComponentProps } from 'react';
 import { Markdown, SplitBoardContent, type MarkdownChange } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 
@@ -16,9 +16,10 @@ interface FormattedTextProps extends Omit<ComponentProps<typeof SplitBoardConten
 /**
  * A text of the board shown as formatted markdown, read-only, in the place of its plain field.
  * Both panes use it, so the source and the result look alike. The words the renderer adds itself
- * (copy a code block, the state of a task) are the page's.
+ * (copy a code block, the state of a task) are the page's. Memoised: parsing a long text is the
+ * costly part, and the board around it re-renders with every keystroke in the other pane.
  */
-export function FormattedText({ text, changes, small, language, ...region }: FormattedTextProps) {
+export const FormattedText = memo(function FormattedText({ text, changes, small, language, ...region }: FormattedTextProps) {
   const { t } = useTheme();
   return (
     <SplitBoardContent lang={language} dir="auto" {...region}>
@@ -38,4 +39,4 @@ export function FormattedText({ text, changes, small, language, ...region }: For
       </Markdown>
     </SplitBoardContent>
   );
-}
+});

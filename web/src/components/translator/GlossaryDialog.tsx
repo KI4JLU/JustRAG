@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { BookOpen, Eye, Globe, Lock, LogOut, Pencil, Plus, Share2, Trash2, Upload } from 'lucide-react';
-import { Alert, AlertDescription, Badge, Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, IconAction, PanelSection, SettingsRow, Spinner } from '@ki4jlu/design-system';
+import { Alert, AlertDescription, Badge, BreadcrumbBack, Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle, IconAction, PanelSection, SettingsRow, Spinner } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useModalContext } from '../../contexts/ModalContext';
@@ -126,18 +126,27 @@ export function GlossaryDialog({ open, onOpenChange, list, failed = false, onCha
     >
       <DialogContent
         closeLabel={t('close')}
-        // A long form scrolls in the dialog. Its grid has no column, so an unbreakable glossary
-        // name would widen the content past the dialog; one shrinkable column keeps it inside and
-        // lets the name truncate.
+        // The header and the footer of a long view stay in view; its body scrolls between them. The
+        // grid has one shrinkable column, so an unbreakable glossary name cannot widen the content
+        // past the dialog and is cut instead.
         size="xl"
-        scrollable
+        scrollable="body"
         // Only the list explains itself, once, below its actions.
         {...(view.name === 'list' ? {} : { 'aria-describedby': undefined })}
       >
         <DialogHeader className="pr-8">
+          {/* Every view below the list leads back to it, above its title; ✕ closes the dialog. */}
+          {view.name === 'list' ? null : (
+            <BreadcrumbBack
+              trail={[t('translatorGlossariesTitle')]}
+              labels={{ nav: t('breadcrumbNav'), back: t('backTo') }}
+              onClick={toList}
+            />
+          )}
           <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
         </DialogHeader>
         {view.name === 'list' ? (
+          <DialogBody>
           <PanelSection title={t('translatorGlossariesChoose')} className="gap-stack-md">
             <div className="flex flex-wrap gap-stack-sm">
               <Button
@@ -183,6 +192,7 @@ export function GlossaryDialog({ open, onOpenChange, list, failed = false, onCha
               </div>
             )}
           </PanelSection>
+          </DialogBody>
         ) : view.name === 'form' ? (
           <GlossaryForm
             glossary={view.glossary}
@@ -238,7 +248,12 @@ function GlossaryRow({
           </Badge>
         </span>
       }
-      description={`${terms} • ${t('translatorGlossaryOwnerName').replace('{name}', glossary.creatorName)}`}
+      // A glossary without an owner (the JLU dictionary, seeded by a migration) names nobody.
+      description={
+        glossary.creatorName
+          ? `${terms} • ${t('translatorGlossaryOwnerName').replace('{name}', glossary.creatorName)}`
+          : terms
+      }
       control={
         <span className="flex items-center">
           <span

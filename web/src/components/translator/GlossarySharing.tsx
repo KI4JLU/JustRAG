@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { Globe, Lock } from 'lucide-react';
 import {
   Button,
+  DialogBody,
+  DialogFooter,
   Label,
   PanelSection,
   Select,
@@ -56,7 +58,8 @@ export function GlossarySharing({ glossary, onBack, onChanged }: GlossarySharing
   };
 
   return (
-    <div className="grid gap-stack-md">
+    <div className="flex min-h-0 flex-col gap-stack-md">
+      <DialogBody className="grid content-start gap-stack-md">
       {view === 'members' ? (
         <>
           <PanelSection
@@ -96,12 +99,13 @@ export function GlossarySharing({ glossary, onBack, onChanged }: GlossarySharing
         onViewChange={setView}
         onOwnerChanged={() => void onChanged()}
       />
+      </DialogBody>
       {view === 'members' ? (
-        <div className="flex justify-end">
+        <DialogFooter>
           <Button type="button" variant="outline" onClick={onBack}>
             {t('translatorBack')}
           </Button>
-        </div>
+        </DialogFooter>
       ) : null}
     </div>
   );
