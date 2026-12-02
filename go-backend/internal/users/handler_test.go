@@ -527,43 +527,6 @@ func TestUpdateUser_Password_ConcurrentChange_Conflict(t *testing.T) {
 	}
 }
 
-// Oracle: the status and what reaches the store. A user may resend their own
-// address (any case) but it is never written; an admin's change is.
-func TestUpdateUser_OwnEmailChangeNeedsConfirmation(t *testing.T) {
-	id := "44444444-4444-4444-4444-444444444444"
-	cases := []struct {
-		name  string
-		role  string
-		email string
-		want  int
-		wrote bool
-	}{
-		{"user changes own address", "user", "other@example.com", http.StatusForbidden, false},
-		{"user sends the same address", "user", "  ALICE@example.com ", http.StatusOK, false},
-		{"admin changes own address", "admin", "other@example.com", http.StatusOK, true},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			existing := makeUser(id, "alice", c.role)
-			store := &mockStore{byID: existing, updated: existing}
-			h := users.NewHandler(store, &fakeTokens{})
-			bodyBytes, _ := json.Marshal(map[string]string{"email": c.email})
-			req := httptest.NewRequest(http.MethodPatch, "/api/users/"+id, bytes.NewReader(bodyBytes))
-			req.SetPathValue("id", id)
-			req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: id, Role: c.role}))
-			rec := httptest.NewRecorder()
-			h.UpdateUser(rec, req)
-			if rec.Code != c.want {
-				t.Fatalf("status %d, want %d; body: %s", rec.Code, c.want, rec.Body.String())
-			}
-			wrote := store.lastUpdate != nil && store.lastUpdate.Email != nil
-			if wrote != c.wrote {
-				t.Fatalf("email written = %v, want %v", wrote, c.wrote)
-			}
-		})
-	}
-}
-
 // fakeFailures counts recorded credential failures.
 type fakeFailures struct{ n int }
 
@@ -680,6 +643,96 @@ func TestUpdateUser_EmptyPatchOfOther(t *testing.T) {
 	h.UpdateUser(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+// Oracle: cmd/migrate resets a seed account's password (localauth.IsSystemAccount),
+// so neither its owner nor an admin sets one here; an LDAP account with a seed
+// name is an ordinary one and refused only as non-local.
+func TestUpdateUser_Password_SystemAccount(t *testing.T) {
+	const (
+		selfID  = "11111111-1111-1111-1111-111111111111"
+		otherID = "22222222-2222-2222-2222-222222222222"
+	)
+	hash, err := bcrypt.GenerateFromPassword([]byte("old-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, username, method string
+		viewer                 auth.Claims
+		want                   int
+	}{
+		{"own seed admin", "admin", "local", auth.Claims{ID: selfID, Role: "superadmin"}, http.StatusConflict},
+		{"a superadmin on the seed service account", "ilias-lfassistant", "local", auth.Claims{ID: otherID, Role: "superadmin"}, http.StatusConflict},
+		{"a legacy local Admin is no seed account", "Admin", "local", auth.Claims{ID: selfID, Role: "superadmin"}, http.StatusOK},
+		{"ldap account named admin", "admin", "ldap", auth.Claims{ID: selfID, Role: "superadmin"}, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := makeUser(selfID, tc.username, "superadmin")
+			target.AuthMethod = tc.method
+			target.PasswordHash = string(hash)
+			store := &mockStore{byID: target, updated: target}
+			tokens := &fakeTokens{}
+			h := users.NewHandler(store, tokens)
+			body, _ := json.Marshal(map[string]any{"password": "new-password", "currentPassword": "old-password"})
+			req := httptest.NewRequest(http.MethodPatch, "/api/users/"+selfID, bytes.NewReader(body))
+			req.SetPathValue("id", selfID)
+			viewer := tc.viewer
+			req = req.WithContext(auth.WithUser(req.Context(), &viewer))
+			rec := httptest.NewRecorder()
+			h.UpdateUser(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d; body: %s", rec.Code, tc.want, rec.Body.String())
+			}
+			if tc.want == http.StatusOK {
+				return
+			}
+			if tc.want == http.StatusConflict && !strings.Contains(rec.Body.String(), `"code":"system_account"`) {
+				t.Errorf("body = %s, want code system_account", rec.Body.String())
+			}
+			if store.lastUpdate != nil || len(tokens.revoked) != 0 {
+				t.Error("refused change reached the store or revoked sessions")
+			}
+		})
+	}
+}
+
+// Oracle: the status and what reaches the store. A user may resend their own
+// address (any case) but it is never written; an admin's change is.
+func TestUpdateUser_OwnEmailChangeNeedsConfirmation(t *testing.T) {
+	id := "44444444-4444-4444-4444-444444444444"
+	cases := []struct {
+		name  string
+		role  string
+		email string
+		want  int
+		wrote bool
+	}{
+		{"user changes own address", "user", "other@example.com", http.StatusForbidden, false},
+		{"user sends the same address", "user", "  ALICE@example.com ", http.StatusOK, false},
+		{"admin changes own address", "admin", "other@example.com", http.StatusOK, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			existing := makeUser(id, "alice", c.role)
+			store := &mockStore{byID: existing, updated: existing}
+			h := users.NewHandler(store, &fakeTokens{})
+			bodyBytes, _ := json.Marshal(map[string]string{"email": c.email})
+			req := httptest.NewRequest(http.MethodPatch, "/api/users/"+id, bytes.NewReader(bodyBytes))
+			req.SetPathValue("id", id)
+			req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: id, Role: c.role}))
+			rec := httptest.NewRecorder()
+			h.UpdateUser(rec, req)
+			if rec.Code != c.want {
+				t.Fatalf("status %d, want %d; body: %s", rec.Code, c.want, rec.Body.String())
+			}
+			wrote := store.lastUpdate != nil && store.lastUpdate.Email != nil
+			if wrote != c.wrote {
+				t.Fatalf("email written = %v, want %v", wrote, c.wrote)
+			}
+		})
 	}
 }
 

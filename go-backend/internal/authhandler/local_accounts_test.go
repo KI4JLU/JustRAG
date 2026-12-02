@@ -262,6 +262,7 @@ func TestPasswordSetupLinkStates(t *testing.T) {
 		{name: "expired", token: setupToken, tok: mod(func(t *authhandler.PasswordToken) { t.ExpiresAt = past }), wantStatus: 410, wantCode: "setup_link_expired"},
 		{name: "disabled account reads as unknown", token: setupToken, tok: mod(func(t *authhandler.PasswordToken) { t.DisabledAt = &past }), wantStatus: 404, wantCode: "setup_link_invalid", wantFailures: 1},
 		{name: "no longer local", token: setupToken, tok: mod(func(t *authhandler.PasswordToken) { t.AuthMethod = "oidc" }), wantStatus: 404, wantCode: "setup_link_invalid", wantFailures: 1},
+		{name: "system account's old link reads as unknown", token: setupToken, tok: mod(func(t *authhandler.PasswordToken) { t.Username = "ilias-lfassistant" }), wantStatus: 404, wantCode: "setup_link_invalid", wantFailures: 1},
 		{name: "local off", token: setupToken, tok: validToken(auth.RoleAdmin), cfg: localOff, wantStatus: 409, wantCode: "local_auth_disabled"},
 		{name: "local off, superadmin", token: setupToken, tok: validToken(auth.RoleSuperAdmin), cfg: localOff, wantStatus: 200},
 	}

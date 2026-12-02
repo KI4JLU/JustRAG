@@ -66,8 +66,11 @@ var (
 // local-login switch is checkLocalSwitch's, read once before the transaction.
 func checkSetupLink(tok *PasswordToken, now time.Time) *setupLinkError {
 	// A disabled or no longer local account reads as an unknown link: the
-	// holder learns nothing about the account.
-	if tok == nil || tok.AuthMethod != users.AuthMethodLocal || tok.DisabledAt != nil {
+	// holder learns nothing about the account. So does a system account's
+	// link from before system accounts refused links: the deployment sets
+	// that password. This check runs again under the row lock.
+	if tok == nil || tok.AuthMethod != users.AuthMethodLocal || tok.DisabledAt != nil ||
+		localauth.IsSystemAccount(tok.Username, tok.AuthMethod) {
 		return errLinkInvalid
 	}
 	if tok.UsedAt != nil {

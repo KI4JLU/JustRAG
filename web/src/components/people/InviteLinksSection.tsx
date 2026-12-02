@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { Copy, Link2, Loader2, Plus, Trash2 } from 'lucide-react';
-import { ActionMenu, Badge, Button, Input, Label } from '@ki4jlu/design-system';
+import { ActionMenu, Badge, Button, Empty, EmptyDescription, EmptyHeader, Input, Label } from '@ki4jlu/design-system';
 import { SharingRoleSelect } from './SharingRoleSelect';
 import type { SharedInviteLink, SharingRole } from './sharing';
 
@@ -82,7 +82,11 @@ export function InviteLinksSection({ links, roles, onCreate, onCopy, onRevoke, l
                     <Badge>{links.length}</Badge>
                 </div>
                 {links.length === 0 ? (
-                    <p className="m-0 text-sm text-on-surface-variant">{t('noInviteLinks')}</p>
+                    <Empty>
+                        <EmptyHeader>
+                            <EmptyDescription>{t('noInviteLinks')}</EmptyDescription>
+                        </EmptyHeader>
+                    </Empty>
                 ) : (
                     <ul className="m-0 flex max-h-72 list-none flex-col divide-y divide-outline-variant overflow-y-auto rounded-xl border border-outline-variant p-0">
                         {links.map(link => {
