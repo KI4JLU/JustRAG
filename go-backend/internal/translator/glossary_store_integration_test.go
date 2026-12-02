@@ -7,12 +7,16 @@ package translator_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -217,5 +221,80 @@ func TestReadableGlossariesOldestFirst(t *testing.T) {
 	data, err := s.ReadableGlossaries(ctx, owner, []string{a, b})
 	if err != nil || len(data) != 2 || data[0].ID != b || data[1].ID != a {
 		t.Errorf("order = %+v %v; want B (older) then A (edited later), so the newer wins", data, err)
+	}
+}
+
+// The seed of migration 0110 is run in a transaction that is rolled back, so the test holds
+// whether or not the migration was applied to this database: the JLU dictionary is a global
+// glossary whose terms all pass the rules a glossary written through the app must pass.
+func TestJLUDictionarySeed(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	raw, err := os.ReadFile("../../migrations/main/0110_jlu_dictionary_glossary.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, _, _ := strings.Cut(strings.TrimPrefix(string(raw), "-- +goose Up\n"), "-- +goose Down")
+	const id = "b7c1f5a2-3d4e-4f60-9a1b-2c3d4e5f6a70"
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tx.Rollback(ctx) }) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `DELETE FROM glossaries WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	// Twice: the second run must change nothing (the fixed id, ON CONFLICT DO NOTHING).
+	for run := 1; run <= 2; run++ {
+		if _, err := tx.Exec(ctx, up); err != nil {
+			t.Fatalf("run %d of the seed: %v", run, err)
+		}
+	}
+
+	var name, visibility, category string
+	var count int
+	var members int
+	if err := tx.QueryRow(ctx, `SELECT name, visibility, category, jsonb_array_length(entries) FROM glossaries WHERE id = $1::uuid`, id).
+		Scan(&name, &visibility, &category, &count); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM glossary_members WHERE glossary_id = $1::uuid`, id).Scan(&members); err != nil {
+		t.Fatal(err)
+	}
+	if name != "JLU Dictionary" || visibility != "global" || category != "general" || count != 410 || members != 0 {
+		t.Fatalf("seed = %q %s %s %d entries %d members, want JLU Dictionary global general 410 entries 0 members", name, visibility, category, count, members)
+	}
+
+	var entries []translator.GlossaryEntry
+	var blob []byte
+	if err := tx.QueryRow(ctx, `SELECT entries FROM glossaries WHERE id = $1::uuid`, id).Scan(&blob); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(blob, &entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) > translator.GlossaryEntriesMax {
+		t.Errorf("%d entries, the limit is %d", len(entries), translator.GlossaryEntriesMax)
+	}
+	seen := map[string]bool{}
+	for i, e := range entries {
+		if e.SourceLanguage != "de" || e.TargetLanguage != "en" {
+			t.Errorf("entry %d: %s>%s, want de>en", i+1, e.SourceLanguage, e.TargetLanguage)
+		}
+		for _, term := range []string{e.SourceTerm, e.TargetTerm} {
+			if term == "" || term != strings.TrimSpace(term) || utf8.RuneCountInString(term) > translator.GlossaryTermMaxRunes ||
+				strings.ContainsFunc(term, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) }) {
+				t.Errorf("entry %d: term %q breaks the write rules", i+1, term)
+			}
+		}
+		key := strings.ToLower(e.SourceTerm)
+		if seen[key] {
+			t.Errorf("entry %d: source term %q is repeated", i+1, e.SourceTerm)
+		}
+		seen[key] = true
+	}
+	if entries[0].SourceTerm == "DE" {
+		t.Error("the CSV's header row is in the glossary")
 	}
 }

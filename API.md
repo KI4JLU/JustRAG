@@ -75,7 +75,7 @@ SSE `{"error"}` frame) also carries a stable `code`. Clients map the code, never
 | `file_name_too_long` | `400` | The file name exceeds 255 bytes |
 | `invalid_upload` | `400` | The request is not a well-formed file upload |
 | `glossary_too_many_entries` | `400` | A glossary (create, update or CSV import) has more than 5,000 entries |
-| `glossary_term_invalid` | `400` | A glossary term is longer than 200 characters or holds a control character or line break |
+| `glossary_term_invalid` | `400` | A glossary term is longer than 500 characters or holds a control character or line break |
 
 The upload routes (`POST /kb/{id}/files`, `/library/files`, `/kb/{id}/chat/attachments`,
 `/kb/{id}/chat/attachment`), the attachment checks of `POST /kb/{id}/chat` and library chat carry
@@ -875,7 +875,7 @@ Every route needs the **translation permission** (system roles `user`, `admin`, 
 | POST | `/translator/detect` | same — body `{text}` (up to 500 characters) → `{language}` (`null` when not one the translator offers) |
 | POST | `/translator/suggest` | same — body `{kind: alternatives\|synonyms\|correction, text, context?, language?, formality?, style?, tone?, exclusions?[]}` → `{suggestions[]}` |
 | GET | `/glossaries` | translation permission — `{glossaries[], languages[]}`: every glossary the caller can open, by name, each with `role`, `isMember` and the flags `canEdit`, `canManage`, `canDelete` |
-| POST | `/glossaries` | translation permission — body `{name, description?, category?, visibility?, entries[]}` (at most 5,000 entries, terms up to 200 characters without control characters or line breaks; body up to 1 MiB, `413` above); the creator becomes the `owner`; `201` with the detail. `visibility: global` publishes to every user: open to everyone with the translation permission by design (see `docs/glossary-access.md`) |
+| POST | `/glossaries` | translation permission — body `{name, description?, category?, visibility?, entries[]}` (at most 5,000 entries, terms up to 500 characters without control characters or line breaks; body up to 1 MiB, `413` above); the creator becomes the `owner`; `201` with the detail. `visibility: global` publishes to every user: open to everyone with the translation permission by design (see `docs/glossary-access.md`) |
 | POST | `/glossaries/import` | translation permission — multipart form: `file` (CSV, two columns, comma, semicolon or tab separated, an optional header row; up to 5 MiB, exempt from the server's global 1 MiB body cap), `name`, `description?`, `sourceLanguage`, `targetLanguage`; creates a private glossary owned by the caller; `413` for a larger file, `400 glossary_too_many_entries` over 5,000 pairs |
 | GET | `/glossaries/{id}` | viewer — the detail with `entries[]` |
 | PUT | `/glossaries/{id}` | editor — body `{name, description?, category?, entries[]}`, a full replacement: an empty or missing description or category clears it (only creating defaults the category to `general`); same limits as creating; bumps `updatedAt` |

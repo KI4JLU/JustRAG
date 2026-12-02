@@ -46,6 +46,10 @@ As for knowledge bases (`internal/kbmembers`, `internal/kbinvites`):
 - **Ownership transfer**: the target must already be a member; the old owner becomes `admin`; one transaction that locks the glossary row and demotes only the acting user's own owner row. Of two concurrent transfers by the same owner the second one finds the row already demoted and is a `409`; it never demotes the new owner.
 - **Leaving**: the member removes their own row. The owner cannot leave.
 
+## The JLU dictionary's owner
+
+Migration 0110 seeds the JLU dictionary as a global glossary. A migration runs before the seed creates the admin account, so the glossary starts without a `glossary_members` row; everyone with the translation permission reads it as `viewer`. `migrate.Seed` (the end of every `cmd/migrate` run) then makes the oldest superadmin its `owner` while it has none (`internal/migrate`, `ensureGlossaryOwner`): on a fresh install at the first run after the admin exists, for a superadmin who signs in through LDAP or OIDC at the next run. A transfer sticks, because a glossary with an owner is left alone. The owner edits, shares and deletes it like any glossary; there is still no rung for system roles. Deleting the owner's account deletes the glossary with it (`internal/cascade`), so transfer it first.
+
 ## Deleting
 
 Deleting a glossary removes its members, pending invites, invite links and redemptions. Deleting a user (`internal/cascade`) removes the glossaries they own with all of that, and their memberships and redemptions in other people's glossaries.

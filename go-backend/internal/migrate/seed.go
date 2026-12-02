@@ -88,13 +88,10 @@ func seedUpsertSQL(u seedUser) string {
 // Passwords are read from ADMIN_PASSWORD, TESTER_PASSWORD and
 // OWUI_SERVICE_PASSWORD; a user whose var is empty is skipped. An existing row
 // always has its password refreshed; its role is overwritten for admin and the
-// owui service user, not for tester (see seedUser.resetRole).
+// owui service user, not for tester (see seedUser.resetRole). It also makes the oldest
+// superadmin the owner of the JLU dictionary while that has no owner (ensureGlossaryOwner).
 func Seed(ctx context.Context, cfg config.DBConfig) error {
 	users := seedUsers(os.Getenv)
-	if len(users) == 0 {
-		slog.Info("no seed passwords set, skipping seed")
-		return nil
-	}
 
 	db, err := openSQL(ctx, cfg)
 	if err != nil {
@@ -102,6 +99,9 @@ func Seed(ctx context.Context, cfg config.DBConfig) error {
 	}
 	defer db.Close()
 
+	if len(users) == 0 {
+		slog.Info("no seed passwords set, skipping the seeded users")
+	}
 	for _, u := range users {
 		hash, err := bcrypt.GenerateFromPassword([]byte(u.password), bcryptCost)
 		if err != nil {
@@ -114,5 +114,10 @@ func Seed(ctx context.Context, cfg config.DBConfig) error {
 		slog.Info("user seeded", "username", u.username, "role", u.role)
 	}
 
+	// After the users: the admin may have been created just above. Whoever signs in as
+	// superadmin later (LDAP, OIDC) becomes the owner at the next run.
+	if err := ensureGlossaryOwner(ctx, db, JLUDictionaryGlossaryID); err != nil {
+		return fmt.Errorf("seed: %w", err)
+	}
 	return nil
 }

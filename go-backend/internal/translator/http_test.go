@@ -72,7 +72,8 @@ func TestEnabledGateAndConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 		if rec.Code != http.StatusOK || cfg.Enabled != tc.enabled || cfg.DefaultTargetLanguage != tc.target || cfg.Model != "fast-model" || cfg.ModelSource != ModelSourceFastTier ||
-			cfg.Limits.TextMax != TextMax || len(cfg.Languages) == 0 {
+			cfg.Limits.TextMax != TextMax || len(cfg.Languages) == 0 ||
+			cfg.Limits.GlossaryEntriesMax != GlossaryEntriesMax || cfg.Limits.GlossaryTermMaxRunes != GlossaryTermMaxRunes {
 			t.Errorf("config(%v) = %+v", tc.cfg, cfg)
 		}
 	}

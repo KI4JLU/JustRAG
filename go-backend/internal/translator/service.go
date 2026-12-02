@@ -471,7 +471,7 @@ func termsInLanguage(data []GlossaryData, language string, sentences []string) [
 }
 
 // GlossaryTermMaxRunes is the longest a glossary term may be, in characters.
-const GlossaryTermMaxRunes = 200
+const GlossaryTermMaxRunes = 500
 
 // validTerm reports whether s is a term the prompts may carry: not empty, at
 // most GlossaryTermMaxRunes characters, no control characters, line or

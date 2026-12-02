@@ -119,6 +119,7 @@ func (h *Handler) Config(w http.ResponseWriter, r *http.Request) {
 			TextMax: TextMax, SegmentsMax: SegmentsMax, DetectSampleMax: DetectSampleMax,
 			SuggestTextMax: SuggestTextMax, GlossariesPerRequestMax: GlossariesPerRequestMax,
 			GlossaryImportMaxBytes: GlossaryImportMaxBytes,
+			GlossaryEntriesMax:     GlossaryEntriesMax, GlossaryTermMaxRunes: GlossaryTermMaxRunes,
 		},
 	})
 }
