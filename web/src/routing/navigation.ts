@@ -20,6 +20,8 @@ export type AppRoute =
   /** An existing chat; its topic is the chat's own (resolved by AuthenticatedApp). */
   | { view: 'chat'; chatId: string }
   | { view: 'global-kb-settings'; kbId: string }
+  /** One completed transcription; the job id is the URL's own. */
+  | { view: 'transcription-result'; jobId: string }
   /** No route matched, or a parameter is not one the page knows. */
   | { view: 'not-found' };
 
@@ -30,7 +32,8 @@ export type AppTarget =
   | { view: PageView }
   | { view: 'kb'; kbId: string }
   | { view: 'chat'; chatId: string }
-  | { view: 'global-kb-settings'; kbId: string };
+  | { view: 'global-kb-settings'; kbId: string }
+  | { view: 'transcription-result'; jobId: string };
 
 export interface AppNavigateOptions {
   /** Replace the current history entry instead of adding one. */
@@ -66,6 +69,7 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/discover': return { view: 'discover' };
     case '/notifications': return { view: 'notifications' };
     case '/transcription': return { view: 'transcription' };
+    case '/transcription/$jobId': return params.jobId ? { view: 'transcription-result', jobId: params.jobId } : { view: 'not-found' };
     case '/terms': return { view: 'terms' };
     case '/privacy': return { view: 'privacy' };
     case '/accessibility': return { view: 'accessibility' };
@@ -117,6 +121,7 @@ export function useAppNavigate(): AppNavigate {
       case 'discover': void navigate({ to: '/discover', replace }); return;
       case 'notifications': void navigate({ to: '/notifications', replace }); return;
       case 'transcription': void navigate({ to: '/transcription', replace }); return;
+      case 'transcription-result': void navigate({ to: '/transcription/$jobId', params: { jobId: target.jobId }, replace }); return;
       case 'terms': void navigate({ to: '/terms', replace }); return;
       case 'privacy': void navigate({ to: '/privacy', replace }); return;
       case 'accessibility': void navigate({ to: '/accessibility', replace }); return;
