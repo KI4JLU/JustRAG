@@ -8,7 +8,7 @@ import type { SettingsTab } from './UserSettingsModal';
 export const USER_SETTINGS_SEARCH_KEYS: Record<SettingsTab, readonly string[]> = {
     general: ['appearance', 'contrast', 'accentColor', 'colorsLabel', 'languageLabel'],
     chat: ['promptSuggestions', 'followUpsLabel', 'autoScrollLabel', 'chatWidthLabel'],
-    profile: ['username', 'firstName', 'lastName', 'emailAddress', 'role'],
+    profile: ['username', 'firstName', 'lastName', 'emailAddress', 'role', 'pwRowLabel', 'pwChange', 'pwCurrent', 'spNewPassword', 'spRepeatPassword'],
     connectors: ['apiKeys', 'confluenceProfileTitle'],
     // The per-type labels come from TYPE_PREF_LABEL_KEYS (built at runtime, so listed here by hand).
     notifications: [

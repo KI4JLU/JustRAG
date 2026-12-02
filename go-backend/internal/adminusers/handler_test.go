@@ -36,6 +36,82 @@ type mockStore struct {
 	lastUpdateID   string
 	lastUpdateRole string
 	auditCalls     []auditCall
+
+	// Local-account calls (accounts_test.go).
+	usernameTaken bool
+	created       *adminusers.NewLocalUser
+	links         []adminusers.NewPasswordLink
+	updates       []adminusers.AccountUpdate
+	disabledCalls []bool
+}
+
+// lockedUser returns a copy of the stored row the way the store hands it to
+// a check: nil when missing.
+func (m *mockStore) lockedUser(id string) *adminusers.UserListRow {
+	for i := range m.users {
+		if m.users[i].ID == id {
+			u := m.users[i]
+			return &u
+		}
+	}
+	return nil
+}
+
+func (m *mockStore) CreateLocalUser(_ context.Context, data adminusers.NewLocalUser, link adminusers.NewPasswordLink, _ string) (*adminusers.UserListRow, error) {
+	if m.usernameTaken {
+		return nil, adminusers.ErrUsernameTaken
+	}
+	m.created = &data
+	m.links = append(m.links, link)
+	return &adminusers.UserListRow{ID: "11111111-1111-1111-1111-111111111111", Username: data.Username, Role: data.Role, AuthMethod: "local"}, nil
+}
+
+func (m *mockStore) IssuePasswordLink(_ context.Context, id, _ string, linkFor func(*adminusers.UserListRow) (adminusers.NewPasswordLink, error)) error {
+	link, err := linkFor(m.lockedUser(id))
+	if err != nil {
+		return err
+	}
+	m.links = append(m.links, link)
+	return nil
+}
+
+func (m *mockStore) UpdateAccount(ctx context.Context, id string, upd adminusers.AccountUpdate, _ string,
+	check func(*adminusers.UserListRow) error, beforeCommit func(context.Context, *adminusers.UserListRow) error,
+) (*adminusers.UserListRow, error) {
+	u := m.lockedUser(id)
+	if err := check(u); err != nil {
+		return nil, err
+	}
+	if m.usernameTaken {
+		return nil, adminusers.ErrUsernameTaken
+	}
+	if err := beforeCommit(ctx, u); err != nil {
+		return nil, err
+	}
+	m.updates = append(m.updates, upd)
+	if upd.Username != nil {
+		u.Username = *upd.Username
+	}
+	return u, nil
+}
+
+func (m *mockStore) SetDisabled(ctx context.Context, id string, disabled bool, _ string,
+	check func(*adminusers.UserListRow) error, beforeCommit func(context.Context, *adminusers.UserListRow) error,
+) (*adminusers.UserListRow, error) {
+	u := m.lockedUser(id)
+	if err := check(u); err != nil {
+		return nil, err
+	}
+	if err := beforeCommit(ctx, u); err != nil {
+		return nil, err
+	}
+	m.disabledCalls = append(m.disabledCalls, disabled)
+	u.DisabledAt = nil
+	if disabled {
+		now := time.Now()
+		u.DisabledAt = &now
+	}
+	return u, nil
 }
 
 type auditCall struct {
@@ -61,10 +137,23 @@ func (m *mockStore) GetUserByID(_ context.Context, id string) (*adminusers.UserL
 	return nil, nil
 }
 
-func (m *mockStore) UpdateUserRole(_ context.Context, id, role string) (*adminusers.UserListRow, error) {
+func (m *mockStore) UpdateRole(ctx context.Context, id, role, operatorID string,
+	check func(*adminusers.UserListRow) error, beforeCommit func(context.Context, *adminusers.UserListRow) error,
+) (*adminusers.UserListRow, error) {
+	u := m.lockedUser(id)
+	if err := check(u); err != nil {
+		return nil, err
+	}
+	if m.updateErr != nil {
+		return nil, m.updateErr
+	}
+	if err := beforeCommit(ctx, u); err != nil {
+		return nil, err
+	}
 	m.lastUpdateID = id
 	m.lastUpdateRole = role
-	return m.updatedUser, m.updateErr
+	m.auditCalls = append(m.auditCalls, auditCall{operatorID: operatorID, action: "user.role_change", targetType: "user", targetID: id})
+	return m.updatedUser, nil
 }
 
 func (m *mockStore) LogAuditAction(_ context.Context, operatorID, action, targetType, targetID string, _ any) error {
@@ -173,8 +262,8 @@ func newHandlerWithDeleter(store *mockStore, deleter *mockCascadeDeleter) *admin
 // 1. List users → 200 + array
 func TestListUsers_OK(t *testing.T) {
 	users := []adminusers.UserListRow{
-		makeUser("user-1", "alice", "admin"),
-		makeUser("user-2", "bob", "user"),
+		makeUser("00000000-0000-0000-0000-0000000000a1", "alice", "admin"),
+		makeUser("00000000-0000-0000-0000-0000000000a2", "bob", "user"),
 	}
 	store := &mockStore{users: users}
 	h := newHandler(store)
@@ -195,15 +284,15 @@ func TestListUsers_OK(t *testing.T) {
 	if len(result) != 2 {
 		t.Fatalf("expected 2 users, got %d", len(result))
 	}
-	if result[0].ID != "user-1" {
+	if result[0].ID != "00000000-0000-0000-0000-0000000000a1" {
 		t.Errorf("expected user-1, got %s", result[0].ID)
 	}
 }
 
 // 2. Update role valid → 200
 func TestUpdateUserRole_Valid(t *testing.T) {
-	targetUser := makeUser("user-2", "bob", "user")
-	updatedUser := makeUser("user-2", "bob", "admin")
+	targetUser := makeUser("00000000-0000-0000-0000-0000000000a2", "bob", "user")
+	updatedUser := makeUser("00000000-0000-0000-0000-0000000000a2", "bob", "admin")
 
 	store := &mockStore{
 		users:       []adminusers.UserListRow{targetUser},
@@ -212,9 +301,9 @@ func TestUpdateUserRole_Valid(t *testing.T) {
 	h := newHandler(store)
 
 	body := bytes.NewBufferString(`{"role":"admin"}`)
-	req := httptest.NewRequest(http.MethodPatch, "/api/admin/users/user-2/role", body)
-	req.SetPathValue("id", "user-2")
-	req = injectUser(req, "caller-1", "superadmin")
+	req := httptest.NewRequest(http.MethodPatch, "/api/admin/users/00000000-0000-0000-0000-0000000000a2/role", body)
+	req.SetPathValue("id", "00000000-0000-0000-0000-0000000000a2")
+	req = injectUser(req, "00000000-0000-0000-0000-0000000000c1", "superadmin")
 	rr := httptest.NewRecorder()
 
 	h.UpdateUserRole(rr, req)
@@ -246,9 +335,9 @@ func TestUpdateUserRole_InvalidRole(t *testing.T) {
 	h := newHandler(store)
 
 	body := bytes.NewBufferString(`{"role":"owner"}`)
-	req := httptest.NewRequest(http.MethodPatch, "/api/admin/users/user-2/role", body)
-	req.SetPathValue("id", "user-2")
-	req = injectUser(req, "caller-1", "admin")
+	req := httptest.NewRequest(http.MethodPatch, "/api/admin/users/00000000-0000-0000-0000-0000000000a2/role", body)
+	req.SetPathValue("id", "00000000-0000-0000-0000-0000000000a2")
+	req = injectUser(req, "00000000-0000-0000-0000-0000000000c1", "admin")
 	rr := httptest.NewRecorder()
 
 	h.UpdateUserRole(rr, req)
@@ -264,9 +353,9 @@ func TestUpdateUserRole_OwnRole(t *testing.T) {
 	h := newHandler(store)
 
 	body := bytes.NewBufferString(`{"role":"user"}`)
-	req := httptest.NewRequest(http.MethodPatch, "/api/admin/users/caller-1/role", body)
-	req.SetPathValue("id", "caller-1")
-	req = injectUser(req, "caller-1", "admin")
+	req := httptest.NewRequest(http.MethodPatch, "/api/admin/users/00000000-0000-0000-0000-0000000000c1/role", body)
+	req.SetPathValue("id", "00000000-0000-0000-0000-0000000000c1")
+	req = injectUser(req, "00000000-0000-0000-0000-0000000000c1", "admin")
 	rr := httptest.NewRecorder()
 
 	h.UpdateUserRole(rr, req)
@@ -278,16 +367,16 @@ func TestUpdateUserRole_OwnRole(t *testing.T) {
 
 // Non-superadmin caller cannot change a superadmin's role → 403
 func TestUpdateUserRole_SuperadminProtection(t *testing.T) {
-	targetUser := makeUser("user-super", "superuser", "superadmin")
+	targetUser := makeUser("00000000-0000-0000-0000-0000000000a9", "superuser", "superadmin")
 	store := &mockStore{
 		users: []adminusers.UserListRow{targetUser},
 	}
 	h := newHandler(store)
 
 	body := bytes.NewBufferString(`{"role":"user"}`)
-	req := httptest.NewRequest(http.MethodPatch, "/api/admin/users/user-super/role", body)
-	req.SetPathValue("id", "user-super")
-	req = injectUser(req, "caller-1", "admin")
+	req := httptest.NewRequest(http.MethodPatch, "/api/admin/users/00000000-0000-0000-0000-0000000000a9/role", body)
+	req.SetPathValue("id", "00000000-0000-0000-0000-0000000000a9")
+	req = injectUser(req, "00000000-0000-0000-0000-0000000000c1", "admin")
 	rr := httptest.NewRecorder()
 
 	h.UpdateUserRole(rr, req)
@@ -303,9 +392,9 @@ func TestDeleteUser_OK(t *testing.T) {
 	deleter := &mockCascadeDeleter{}
 	h := newHandlerWithDeleter(store, deleter)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/admin/users/user-2", nil)
-	req.SetPathValue("id", "user-2")
-	req = injectUser(req, "caller-1", "superadmin")
+	req := httptest.NewRequest(http.MethodDelete, "/api/admin/users/00000000-0000-0000-0000-0000000000a2", nil)
+	req.SetPathValue("id", "00000000-0000-0000-0000-0000000000a2")
+	req = injectUser(req, "00000000-0000-0000-0000-0000000000c1", "superadmin")
 	rr := httptest.NewRecorder()
 
 	h.DeleteUser(rr, req)
@@ -313,7 +402,7 @@ func TestDeleteUser_OK(t *testing.T) {
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d: %s", rr.Code, rr.Body.String())
 	}
-	if deleter.deletedUserID != "user-2" {
+	if deleter.deletedUserID != "00000000-0000-0000-0000-0000000000a2" {
 		t.Errorf("expected cascade deleter called with user-2, got %q", deleter.deletedUserID)
 	}
 
@@ -331,9 +420,9 @@ func TestDeleteUser_Self(t *testing.T) {
 	store := &mockStore{}
 	h := newHandler(store)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/admin/users/caller-1", nil)
-	req.SetPathValue("id", "caller-1")
-	req = injectUser(req, "caller-1", "superadmin")
+	req := httptest.NewRequest(http.MethodDelete, "/api/admin/users/00000000-0000-0000-0000-0000000000c1", nil)
+	req.SetPathValue("id", "00000000-0000-0000-0000-0000000000c1")
+	req = injectUser(req, "00000000-0000-0000-0000-0000000000c1", "superadmin")
 	rr := httptest.NewRecorder()
 
 	h.DeleteUser(rr, req)
@@ -349,9 +438,9 @@ func TestDeleteUser_CascadeError(t *testing.T) {
 	deleter := &mockCascadeDeleter{err: errors.New("db failure")}
 	h := newHandlerWithDeleter(store, deleter)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/admin/users/user-3", nil)
-	req.SetPathValue("id", "user-3")
-	req = injectUser(req, "caller-1", "superadmin")
+	req := httptest.NewRequest(http.MethodDelete, "/api/admin/users/00000000-0000-0000-0000-0000000000a3", nil)
+	req.SetPathValue("id", "00000000-0000-0000-0000-0000000000a3")
+	req = injectUser(req, "00000000-0000-0000-0000-0000000000c1", "superadmin")
 	rr := httptest.NewRecorder()
 
 	h.DeleteUser(rr, req)

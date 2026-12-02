@@ -1,10 +1,11 @@
 import { useId, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Trash2, Pencil, Save } from 'lucide-react';
-import { Badge, BreadcrumbBack, Button } from '@ki4jlu/design-system';
+import { Badge, BreadcrumbBack, Button, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { FieldRow, SelectFieldRow } from '../form/SettingsFieldRow';
 import { AdminListCard } from './AdminListCard';
+import { LocalLoginSetting } from './LocalLoginSetting';
 import { useSearchMatches, useSearchRevealForm } from '../../hooks/useSearchReveal';
 
 /** Labels of the form's own fields (translation keys), for the settings search. */
@@ -275,7 +276,8 @@ export default function AdminAuthTab({
     }
 
     return (
-        <>
+        <Stack gap="gutter">
+            <LocalLoginSetting />
 
             <div className="flex flex-col gap-3">
                 {loading ? (
@@ -307,6 +309,6 @@ export default function AdminAuthTab({
                     ))
                 )}
             </div>
-        </>
+        </Stack>
     );
 }

@@ -30,39 +30,18 @@ func TestSeedUsers(t *testing.T) {
 		if !got[0].resetRole {
 			t.Error("admin must reset its role on conflict so a demoted admin is recoverable")
 		}
-	})
-
-	// The regression this change exists for: TESTER_PASSWORD was set in .env
-	// but read by nothing, so no tester row was ever created and the
-	// documented credentials could not log in.
-	t.Run("tester is seeded from TESTER_PASSWORD", func(t *testing.T) {
-		t.Parallel()
-		got := seedUsers(envFunc(map[string]string{"ADMIN_PASSWORD": "a", "TESTER_PASSWORD": "p"}))
-		if len(got) != 2 {
-			t.Fatalf("seedUsers() = %+v, want admin and tester", got)
-		}
-		tester := got[1]
-		if tester.username != "tester" || tester.password != "p" {
-			t.Errorf("tester seed wrong: %+v", tester)
-		}
-		if tester.role != "user" {
-			t.Errorf("tester role = %q, want %q — the point of the account is a NON-privileged view", tester.role, "user")
-		}
-		if tester.resetRole {
-			t.Error("tester must not reset its role on conflict; promoting it in the admin UI has to survive a re-seed")
+		if !got[0].reenable {
+			t.Error("admin must be re-enabled on conflict so a disabled admin is recoverable")
 		}
 	})
 
-	// Each password gates its own user: an unset ADMIN_PASSWORD must not
-	// suppress the tester (the pre-fix code returned early on it).
-	t.Run("tester only", func(t *testing.T) {
+	// Local test accounts are created in the admin users panel now; the old
+	// TESTER_PASSWORD seed is gone and must not come back unnoticed.
+	t.Run("TESTER_PASSWORD seeds nothing", func(t *testing.T) {
 		t.Parallel()
 		got := seedUsers(envFunc(map[string]string{"TESTER_PASSWORD": "p"}))
-		if len(got) != 1 {
-			t.Fatalf("seedUsers() = %+v, want 1 user", got)
-		}
-		if got[0].username != "tester" {
-			t.Errorf("seedUsers() = %+v, want tester alone", got)
+		if len(got) != 0 {
+			t.Fatalf("seedUsers() = %+v, want none", got)
 		}
 	})
 
@@ -85,9 +64,12 @@ func TestSeedUsers(t *testing.T) {
 		if !svc.resetRole {
 			t.Error("owui service user must reset its role on conflict: its key is handed to an external system, so a promotion must not survive a re-seed")
 		}
+		if svc.reenable {
+			t.Error("owui service user must stay disabled across a re-seed: disabling it is how an admin cuts off the plugin")
+		}
 	})
 
-	t.Run("all three in a stable order", func(t *testing.T) {
+	t.Run("both in a stable order", func(t *testing.T) {
 		t.Parallel()
 		got := seedUsers(envFunc(map[string]string{
 			"ADMIN_PASSWORD": "a", "TESTER_PASSWORD": "p", "OWUI_SERVICE_PASSWORD": "s",
@@ -96,7 +78,7 @@ func TestSeedUsers(t *testing.T) {
 		for _, u := range got {
 			names = append(names, u.username)
 		}
-		want := []string{"admin", "tester", "ilias-lfassistant"}
+		want := []string{"admin", "ilias-lfassistant"}
 		if len(names) != len(want) {
 			t.Fatalf("seedUsers() usernames = %v, want %v", names, want)
 		}
@@ -119,6 +101,14 @@ func TestSeedUpsertSQL(t *testing.T) {
 		t.Errorf("resetRole upsert must overwrite the existing role: %s", reset)
 	}
 
+	if umContains(reset, "disabled_at") {
+		t.Errorf("upsert without reenable must not touch disabled_at: %s", reset)
+	}
+	enable := seedUpsertSQL(seedUser{role: "superadmin", resetRole: true, reenable: true})
+	if !umContains(enable, "disabled_at   = NULL") {
+		t.Errorf("reenable upsert must clear disabled_at: %s", enable)
+	}
+
 	keep := seedUpsertSQL(seedUser{role: "user", resetRole: false})
 	if !umContains(keep, "ON CONFLICT") {
 		t.Errorf("upsert must be conflict-safe: %s", keep)
@@ -128,5 +118,21 @@ func TestSeedUpsertSQL(t *testing.T) {
 	}
 	if !umContains(keep, "password_hash = EXCLUDED.password_hash") {
 		t.Errorf("every upsert must still refresh the password: %s", keep)
+	}
+	for _, q := range []string{reset, keep} {
+		if !umContains(q, "WHERE users.auth_method = 'local'") {
+			t.Errorf("upsert must never overwrite an LDAP or OIDC account: %s", q)
+		}
+		if !umContains(q, "RETURNING id") {
+			t.Errorf("upsert must return the written row for the link spend: %s", q)
+		}
+	}
+}
+
+func TestSeedSpendLinksSQL(t *testing.T) {
+	t.Parallel()
+	if !umContains(seedSpendLinksSQL, "UPDATE user_password_tokens SET used_at = now()") ||
+		!umContains(seedSpendLinksSQL, "user_id = $1 AND used_at IS NULL") {
+		t.Errorf("seed must spend the account's open password links: %s", seedSpendLinksSQL)
 	}
 }

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"time"
@@ -83,11 +84,21 @@ func (b *Blacklist) IsBlacklisted(ctx context.Context, jti string) bool {
 // committed. We log with request context so the operator can still correlate
 // the failed invalidation back to the originating request.
 func (b *Blacklist) InvalidateUserTokens(ctx context.Context, userID string) {
+	if err := b.RevokeUserTokens(ctx, userID); err != nil {
+		logctx.From(ctx).ErrorContext(ctx, "failed to invalidate user tokens", "userId", userID, "error", err)
+	}
+}
+
+// RevokeUserTokens is InvalidateUserTokens for a caller that must not go on
+// when the revocation fails (a password change rolls back instead). The
+// marker lives as long as a token can (24h), so no older token outlives it.
+func (b *Blacklist) RevokeUserTokens(ctx context.Context, userID string) error {
 	key := userInvalidatedPrefix + userID
 	nowMs := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	if err := b.store.Set(ctx, key, nowMs, 24*time.Hour); err != nil {
-		logctx.From(ctx).ErrorContext(ctx, "failed to invalidate user tokens", "userId", userID, "error", err)
+		return fmt.Errorf("revoke user tokens: %w", err)
 	}
+	return nil
 }
 
 func (b *Blacklist) IsUserTokenInvalidated(ctx context.Context, userID string, tokenIAT int64) bool {
