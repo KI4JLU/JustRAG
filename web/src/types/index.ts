@@ -245,6 +245,8 @@ export interface User {
     lastName?: string;
     email?: string;
     authMethod?: string;
+    /** A seed account (`admin`, `ilias-lfassistant`): the deployment sets its password. */
+    systemAccount?: boolean;
 }
 
 // KbRole is the caller's role on a KB, per kb_members: 'view' < 'edit' <

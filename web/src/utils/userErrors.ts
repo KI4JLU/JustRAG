@@ -44,6 +44,7 @@ const CODE_KEYS: Record<string, string> = {
   username_taken: 'errorUsernameTaken',
   username_reserved: 'errorUsernameReserved',
   not_local_account: 'errorNotLocalAccount',
+  system_account: 'errorSystemAccount',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */

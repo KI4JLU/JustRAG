@@ -1,9 +1,9 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import axios from 'axios';
-import { Ban, Copy, Info, KeyRound, Pencil, Plus, Search, Trash2, UserCheck } from 'lucide-react';
+import { Ban, Copy, Info, KeyRound, Lock, Pencil, Plus, Search, Trash2, UserCheck } from 'lucide-react';
 import {
     ActionMenu, Alert, AlertDescription, Badge, Button, Input, InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput,
-    ListToolbar, SettingsRow, Spinner, Stack, SubViewHeader, useSettingsSearch,
+    Empty, EmptyHeader, EmptyTitle, ListToolbar, PersonList, PersonRow, SettingsRow, Spinner, Stack, SubViewHeader, useSettingsSearch,
     Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
     type ActionMenuItem, type BadgeProps,
 } from '@ki4jlu/design-system';
@@ -11,12 +11,11 @@ import { API_BASE_URL } from '../../api';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useModalContext } from '../../contexts/ModalContext';
-import { displayName } from '../../utils/personName';
+import { displayName, initialsOf } from '../../utils/personName';
 import { roleLabel } from '../../utils/roleLabel';
 import { assignableRoles, canManageAccount, passwordLinkUrl } from '../../utils/accountManagement';
 import { copyToClipboard } from '../../utils/clipboard';
 import { errorInfo, userErrorMessage } from '../../utils/userErrors';
-import { PersonList, PersonRow } from '../people/PersonList';
 import { Choice } from '../form/Choice';
 import { FooterActions } from './FooterActions';
 import { COMPACT_INPUT, FieldRow, SelectFieldRow } from '../form/SettingsFieldRow';
@@ -57,6 +56,11 @@ export interface AdminUser {
     createdAt?: string;
     /** `local`, `ldap` or `oidc`. */
     authMethod?: string;
+    /**
+     * A seed account the deployment manages (`admin`, `ilias-lfassistant`): the server refuses
+     * links, disable, role change and delete (`system_account`), so none is offered.
+     */
+    systemAccount?: boolean;
     /** Set while an admin has the account disabled. */
     disabledAt?: string | null;
     /** False for a local account still waiting for its setup link. */
@@ -162,12 +166,13 @@ export default function AdminUsersTab({
     const isSelf = (u: AdminUser) => u.id === currentUser.id;
     const manageable = (u: AdminUser) => !isSelf(u) && canManageAccount(currentUser.role, u.role);
     const isLocal = (u: AdminUser) => u.authMethod === 'local';
+    const isSystem = (u: AdminUser) => u.systemAccount === true;
     // Names, e-mail and username: also one's own (a superadmin's profile has no other editor).
     const canEditProfile = (u: AdminUser) => isLocal(u) && canManageAccount(currentUser.role, u.role);
     // The role select, as before: nobody changes a superadmin's role or their own.
-    const canEditRole = (u: AdminUser) => u.role !== 'superadmin' && manageable(u);
+    const canEditRole = (u: AdminUser) => u.role !== 'superadmin' && manageable(u) && !isSystem(u);
     // With local login off only a superadmin's account still gets links (break-glass).
-    const canIssueLink = (u: AdminUser) => isLocal(u) && manageable(u) && !u.disabledAt
+    const canIssueLink = (u: AdminUser) => isLocal(u) && manageable(u) && !isSystem(u) && !u.disabledAt
         && (localAuthEnabled === true || (localAuthEnabled === false && u.role === 'superadmin'));
     const canCreate = localAuthEnabled === true && assignable.length > 0;
 
@@ -305,7 +310,8 @@ export default function AdminUsersTab({
                 onSelect: () => { void issueLink(u); },
             });
         }
-        if (manageable(u)) {
+        // A system account is never disabled; one disabled before can still be enabled.
+        if (manageable(u) && (u.disabledAt || !isSystem(u))) {
             items.push(u.disabledAt
                 ? { label: t('luEnable'), icon: <UserCheck className="size-4" aria-hidden="true" />, onSelect: () => { void setDisabled(u, false); } }
                 : { label: t('luDisable'), icon: <Ban className="size-4" aria-hidden="true" />, onSelect: () => { void setDisabled(u, true); } });
@@ -322,6 +328,14 @@ export default function AdminUsersTab({
         }
         return items;
     };
+
+    // The role as a label; a system account's carries a lock, named for screen readers.
+    const roleBadge = (u: AdminUser) => (
+        <Badge tone={ROLE_TONE[u.role] ?? 'neutral'}>
+            {isSystem(u) && <Lock role="img" aria-label={t('luSystemAccount')} />}
+            {roleLabel(u.role, t)}
+        </Badge>
+    );
 
     // The status a row shows beside the role: disabled wins over a pending setup.
     const statusBadge = (u: AdminUser) => {
@@ -405,7 +419,9 @@ export default function AdminUsersTab({
                         label={t('username')}
                         value={form.username}
                         onChange={setField('username')}
-                        help={editing ? t('luUsernameRenameHelp') : t('luUsernameHelp')}
+                        // A system account keeps its name (the seed finds it by it): shown, not editable.
+                        readOnly={editing !== undefined && isSystem(editing)}
+                        help={editing ? (isSystem(editing) ? undefined : t('luUsernameRenameHelp')) : t('luUsernameHelp')}
                         error={formError}
                         autoComplete="off"
                         autoCapitalize="none"
@@ -434,7 +450,13 @@ export default function AdminUsersTab({
         );
     }
 
-    if (loading) return <div className="loading-spinner"></div>;
+    if (loading) {
+        return (
+            <Stack align="center">
+                <Spinner label={t('loading')} />
+            </Stack>
+        );
+    }
 
     const infoUser = screen.kind === 'info' ? usersList.find(u => u.id === screen.id) : undefined;
     if (infoUser) {
@@ -445,12 +467,20 @@ export default function AdminUsersTab({
         return (
             <Stack gap="md">
                 {subScreenHeader(t('userInfo'))}
+                {isSystem(infoUser) && (
+                    <Alert tone="info">
+                        <AlertDescription>
+                            {t('luSystemAccountNotice')}
+                            {canEditProfile(infoUser) && ` ${t('luSystemAccountEditable')}`}
+                        </AlertDescription>
+                    </Alert>
+                )}
                 <Stack gap="none">
                     <SettingsRow label={t('firstName')} control={readOnly(infoUser.firstName)} />
                     <SettingsRow label={t('lastName')} control={readOnly(infoUser.lastName)} />
                     <SettingsRow label={t('username')} control={readOnly(`@${infoUser.username}`)} />
                     <SettingsRow label={t('emailAddress')} control={readOnly(infoUser.email)} />
-                    <SettingsRow label={t('role')} control={<Badge tone={ROLE_TONE[infoUser.role] ?? 'neutral'}>{roleLabel(infoUser.role, t)}</Badge>} />
+                    <SettingsRow label={t('role')} control={roleBadge(infoUser)} />
                     <SettingsRow label={t('luLoginMethod')} control={readOnly(loginMethodLabel(infoUser.authMethod))} />
                     <SettingsRow label={t('luStatus')} control={readOnly(status)} />
                     {isLocal(infoUser) && (
@@ -504,13 +534,27 @@ export default function AdminUsersTab({
             />
 
             {usersList.length === 0 ? (
-                <p className="m-0 py-8 text-center text-on-surface-variant">{t('noUsersFound')}</p>
+                <Empty>
+                    <EmptyHeader>
+                        <EmptyTitle>{t('noUsersFound')}</EmptyTitle>
+                    </EmptyHeader>
+                </Empty>
             ) : rows.length === 0 ? (
-                <p className="m-0 py-8 text-center text-on-surface-variant">{t('adminUsersNoMatch')}</p>
+                <Empty>
+                    <EmptyHeader>
+                        <EmptyTitle>{t('adminUsersNoMatch')}</EmptyTitle>
+                    </EmptyHeader>
+                </Empty>
             ) : (
                 <PersonList>
                     {rows.map(u => (
-                        <PersonRow key={u.id} data-testid={`user-row-${u.id}`} firstName={u.firstName} lastName={u.lastName} username={u.username}>
+                        <PersonRow
+                            key={u.id}
+                            data-testid={`user-row-${u.id}`}
+                            name={displayName(u.firstName, u.lastName, u.username)}
+                            username={u.username}
+                            initials={initialsOf(u.firstName, u.lastName, u.username)}
+                        >
                             {statusBadge(u)}
                             {canEditRole(u) ? (
                                 <Choice
@@ -519,9 +563,7 @@ export default function AdminUsersTab({
                                     onChange={(v) => handleRoleChange(u.id, v)}
                                     options={assignable.map(r => [r, roleLabel(r, t)] as const)}
                                 />
-                            ) : (
-                                <Badge tone={ROLE_TONE[u.role] ?? 'neutral'}>{roleLabel(u.role, t)}</Badge>
-                            )}
+                            ) : roleBadge(u)}
                             <ActionMenu label={t('memberActions').replace('{username}', u.username)} actions={actionsFor(u)} align="end" />
                         </PersonRow>
                     ))}

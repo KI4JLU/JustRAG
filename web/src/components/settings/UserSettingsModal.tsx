@@ -199,12 +199,15 @@ export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: User
                             <SettingsRow label={t('lastName')} control={readOnly(user?.lastName)} />
                             <SettingsRow label={t('emailAddress')} control={readOnly(user?.email)} />
                             <SettingsRow label={t('role')} control={readOnly(roleLabel(user?.role, t))} description={t(isLocal ? 'profileLocalNotice' : 'ldapNotice')} />
-                            {isLocal && (
+                            {isLocal && (user?.systemAccount ? (
+                                // The deployment's migrate resets this password: a change here would not last.
+                                <SettingsRow label={t('pwRowLabel')} description={t('pwSystemAccountNotice')} />
+                            ) : (
                                 <SettingsRow
                                     label={t('pwRowLabel')}
                                     control={<Button type="button" variant="outline" size="sm" onClick={() => setChangingPassword(true)}>{t('pwChange')}</Button>}
                                 />
-                            )}
+                            ))}
                         </>
                     ),
                 },
