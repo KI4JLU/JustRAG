@@ -220,3 +220,70 @@ func TestCreateLocalUser_ConcurrentCaseVariants(t *testing.T) {
 		}
 	}
 }
+
+// TestOpenPasswordLink_PG: the lookup behind mailing a link the admin
+// already holds. Oracle: migration 0111's meaning of "open" (used_at IS NULL
+// and expires_at in the future), as the admin list's userFromSQL reads it,
+// and the link must belong to the account asked about.
+func TestOpenPasswordLink_PG(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := NewStore(pool)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+
+	var operator string
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash, role)
+		VALUES ($1, 'x', 'superadmin') RETURNING id::text`, "op-mail-"+suffix).Scan(&operator); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	t.Cleanup(func() {
+		for _, id := range append(ids, operator) {
+			_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_logs WHERE target_id = $1 OR operator_id = $1`, id)
+			_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, id)
+		}
+	})
+	a, err := s.CreateLocalUser(ctx, NewLocalUser{Username: "mail-a-" + suffix, Role: "user"}, link("ma1-"+suffix, "setup"), operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids = append(ids, a.ID)
+	b, err := s.CreateLocalUser(ctx, NewLocalUser{Username: "mail-b-" + suffix, Role: "user"}, link("mb1-"+suffix, "setup"), operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids = append(ids, b.ID)
+
+	got, err := s.OpenPasswordLink(ctx, a.ID, "ma1-"+suffix)
+	if err != nil || got == nil || got.Purpose != "setup" || time.Until(got.ExpiresAt) <= 0 {
+		t.Fatalf("open link = %+v, %v; want the open setup link", got, err)
+	}
+	if got, err := s.OpenPasswordLink(ctx, a.ID, "mb1-"+suffix); err != nil || got != nil {
+		t.Errorf("another account's link = %+v, %v; want nil", got, err)
+	}
+	if got, err := s.OpenPasswordLink(ctx, a.ID, "unknown-"+suffix); err != nil || got != nil {
+		t.Errorf("unknown hash = %+v, %v; want nil", got, err)
+	}
+
+	// A new link spends the old one.
+	if err := s.IssuePasswordLink(ctx, a.ID, operator, func(*UserListRow) (NewPasswordLink, error) {
+		return link("ma2-"+suffix, "reset"), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.OpenPasswordLink(ctx, a.ID, "ma1-"+suffix); err != nil || got != nil {
+		t.Errorf("replaced link = %+v, %v; want nil", got, err)
+	}
+	if got, err := s.OpenPasswordLink(ctx, a.ID, "ma2-"+suffix); err != nil || got == nil || got.Purpose != "reset" {
+		t.Errorf("new link = %+v, %v; want the open reset link", got, err)
+	}
+
+	// An expired link is not open.
+	if _, err := pool.Exec(ctx, `UPDATE user_password_tokens SET expires_at = now() - interval '1 minute'
+		WHERE token_hash = $1`, "mb1-"+suffix); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.OpenPasswordLink(ctx, b.ID, "mb1-"+suffix); err != nil || got != nil {
+		t.Errorf("expired link = %+v, %v; want nil", got, err)
+	}
+}

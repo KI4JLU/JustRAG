@@ -789,24 +789,58 @@ func ttlInterval() string {
 // than its TTL and the account is local. The link is used up either way once
 // the token matched; the row stays (sent_at keeps the resend cooldown). It
 // reports whether the address changed.
+//
+// A new address also spends the account's open setup and reset links: one
+// mailed to the old address must not set the password afterwards. One
+// transaction: the user row is locked first (the order every writer of the
+// links keeps), and the links are spent by their own statement, whose fresh
+// snapshot sees a link a concurrent issuer committed while it held that lock.
+// Letter case does not count, as on the admin routes.
 func (s *PGStore) ConfirmEmailChange(ctx context.Context, userID, tokenHash string) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `
-		WITH v AS (
+	var changed bool
+	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var oldEmail, authMethod string
+		err := tx.QueryRow(ctx, `SELECT COALESCE(email, ''), auth_method FROM users WHERE id = $1::uuid FOR UPDATE`,
+			userID).Scan(&oldEmail, &authMethod)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock user: %w", err)
+		}
+		var newEmail string
+		err = tx.QueryRow(ctx, `
 			UPDATE notification_email_verifications
 			SET token_hash = NULL, verified_at = now()
 			WHERE user_id = $1::uuid
 			  AND token_hash = $2
 			  AND sent_at > now() - $3::interval
-			RETURNING email
-		)
-		UPDATE users u SET email = v.email
-		FROM v
-		WHERE u.id = $1::uuid AND u.auth_method = 'local'`,
-		userID, tokenHash, ttlInterval())
+			RETURNING email`, userID, tokenHash, ttlInterval()).Scan(&newEmail)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && authMethod != "local") {
+			// No such link, or not a local account: the link (if any) is used
+			// up and the address stays.
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("spend verification: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE users SET email = $2 WHERE id = $1::uuid`, userID, newEmail); err != nil {
+			return fmt.Errorf("set email: %w", err)
+		}
+		if !strings.EqualFold(strings.TrimSpace(oldEmail), strings.TrimSpace(newEmail)) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE user_password_tokens SET used_at = now()
+				 WHERE user_id = $1::uuid AND used_at IS NULL`, userID); err != nil {
+				return fmt.Errorf("spend open links: %w", err)
+			}
+		}
+		changed = true
+		return nil
+	})
 	if err != nil {
 		return false, fmt.Errorf("notifications confirm email change: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return changed, nil
 }
 
 // DropVerification voids the link with tokenHash (its mail could not be

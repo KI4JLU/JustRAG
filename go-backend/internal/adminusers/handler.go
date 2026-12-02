@@ -64,6 +64,9 @@ type Store interface {
 	// stores the returned link.
 	IssuePasswordLink(ctx context.Context, id, createdBy string,
 		linkFor func(*UserListRow) (NewPasswordLink, error)) error
+	// OpenPasswordLink returns the user's link with tokenHash while it is
+	// open (unused, unexpired), or nil.
+	OpenPasswordLink(ctx context.Context, id, tokenHash string) (*PasswordLinkState, error)
 	// UpdateAccount applies upd to the locked user row after check accepted
 	// it, writes the audit row and runs beforeCommit.
 	UpdateAccount(ctx context.Context, id string, upd AccountUpdate, operatorID string,
@@ -88,8 +91,11 @@ type Handler struct {
 	store     Store
 	blacklist *auth.Blacklist
 	deleter   CascadeDeleter
-	// config reads the local-login switch; nil reads as switched on.
+	// config reads the local-login switch and the app name; nil reads as
+	// switched on and the default name.
 	config localauth.ConfigReader
+	// mail sends setup and reset links (SetLinkMail); zero means no mail.
+	mail LinkMail
 }
 
 // SetConfigReader configures where the local-login switch is read from.

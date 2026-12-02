@@ -360,9 +360,10 @@ func (h *Handler) applyUpdate(w http.ResponseWriter, r *http.Request, viewer *au
 	)
 	// Another account's profile is written only while it still has the role
 	// the permission check saw: a promotion in between must not let an admin
-	// edit a now-privileged account.
+	// edit a now-privileged account. A new address takes the guarded path
+	// too: its transaction spends the open setup and reset links.
 	empty := update.FirstName == nil && update.LastName == nil && update.Email == nil && update.PasswordHash == nil
-	guarded := update.PasswordHash != nil || (viewer.ID != existing.ID && !empty)
+	guarded := update.PasswordHash != nil || update.Email != nil || (viewer.ID != existing.ID && !empty)
 	switch {
 	case update.PasswordHash != nil:
 		updated, err = h.updatePassword(ctx, existing, update)
