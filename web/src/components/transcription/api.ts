@@ -1,6 +1,15 @@
 import axios from 'axios';
 import { API_BASE_URL } from '../../api';
-import { DEFAULT_MAX_FILE_BYTES, type Job, type JobCreate, type JobCreated, type TranscriptionApi, type TranscriptionConfig } from './types';
+import {
+  DEFAULT_MAX_FILE_BYTES,
+  type Job,
+  type JobCreate,
+  type JobCreated,
+  type Summary,
+  type Template,
+  type TranscriptionApi,
+  type TranscriptionConfig,
+} from './types';
 
 /*
  * The transcription's routes (draft contract, Atlas#266). The browser's session goes with every
@@ -71,6 +80,21 @@ async function fetchAudio(id: string, signal?: AbortSignal): Promise<Blob> {
   return res.data;
 }
 
+async function listTemplates(signal?: AbortSignal): Promise<Template[]> {
+  const res = await axios.get<{ templates?: Template[] }>(`${BASE}/templates`, { signal });
+  return res.data.templates ?? [];
+}
+
+async function deleteTemplate(id: string): Promise<void> {
+  await axios.delete(`${BASE}/templates/${encodeURIComponent(id)}`);
+}
+
+async function createSummary(jobId: string, templateId: string, signal?: AbortSignal): Promise<Summary> {
+  // A model writes it: this takes a while, and the answer is the finished summary.
+  const res = await axios.post<{ summary: Summary }>(`${BASE}/jobs/${encodeURIComponent(jobId)}/summary`, { templateId }, { signal });
+  return res.data.summary;
+}
+
 async function deleteJob(id: string): Promise<void> {
   await axios.delete(`${BASE}/jobs/${encodeURIComponent(id)}`);
 }
@@ -82,5 +106,8 @@ export const transcriptionApi: TranscriptionApi = {
   uploadFile,
   fetchJob,
   fetchAudio,
+  listTemplates,
+  deleteTemplate,
+  createSummary,
   deleteJob,
 };

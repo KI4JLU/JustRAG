@@ -1,5 +1,7 @@
 import { fakeAudio } from './fakeAudio';
+import { FAKE_TEMPLATES } from './fakeTemplates';
 import { FAKE_DURATION_SECONDS, FAKE_RESULT } from './fakeResult';
+import { blockMarkdown } from './templateStructure';
 import {
   DEFAULT_MAX_FILE_BYTES,
   type Job,
@@ -26,6 +28,10 @@ export interface FakeApiOptions {
   jobs?: Job[];
   /** Asked for a job: how many answers a stage lasts before the job moves on. */
   answersPerStage?: number;
+  /** Milliseconds a summary takes to write. */
+  summaryMs?: number;
+  /** A summary of this template fails (to show the error). */
+  failingTemplateId?: string;
 }
 
 const UPLOAD_STEPS = 8;
@@ -60,6 +66,8 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
 export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
   const stepMs = options.stepMs ?? 120;
   const answersPerStage = options.answersPerStage ?? 2;
+  const summaryMs = options.summaryMs ?? 900;
+  const templates = new Map(FAKE_TEMPLATES.map((template) => [template.id, template]));
   const jobs = new Map<string, Job>((options.jobs ?? []).map((job) => [job.id, job]));
   const answers = new Map<string, number>();
   let counter = 0;
@@ -146,6 +154,36 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
       const job = jobs.get(id);
       if (!job) throw new FakeHttpError(404, 'not_found');
       return fakeAudio(job.duration ?? FAKE_DURATION_SECONDS);
+    },
+
+    async listTemplates() {
+      return [...templates.values()];
+    },
+
+    async deleteTemplate(id) {
+      const template = templates.get(id);
+      if (!template) throw new FakeHttpError(404, 'not_found');
+      if (template.builtIn) throw new FakeHttpError(403, 'forbidden');
+      templates.delete(id);
+    },
+
+    async createSummary(jobId, templateId, signal) {
+      const job = jobs.get(jobId);
+      const template = templates.get(templateId);
+      if (!job || !template) throw new FakeHttpError(404, 'not_found');
+      await wait(summaryMs, signal);
+      if (templateId === options.failingTemplateId) throw new FakeHttpError(502, 'module_unavailable');
+      const title = job.filename.replace(/\.[^.]+$/, '');
+      const values = {
+        title,
+        date: new Date(job.createdAt).toLocaleDateString('de-DE'),
+        participants: [...new Set(FAKE_RESULT.segments.flatMap((segment) => (segment.speaker ? [segment.speaker] : [])))].join(', '),
+        duration: `${Math.floor((job.duration ?? FAKE_DURATION_SECONDS) / 60)} Min.`,
+      };
+      // What the model would write: the instruction taken up, so a story shows each section.
+      const written = (instruction: string): string => `- ${instruction.replace(/\.$/, '')}: hier steht, was das Modell dazu im Gespräch gefunden hat.\n- Es ging um die **Evaluation**, die Freitexte und das Budget.`;
+      const markdown = template.structure.map((block) => blockMarkdown(block, values, written)).join('\n\n');
+      return { markdown, templateId, generatedAt: new Date().toISOString() };
     },
 
     async deleteJob(id) {

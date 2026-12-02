@@ -23,6 +23,7 @@ import { blockAt, blockElementId, buildBlocks, speakerColor, type SpeakerBlock }
 import { TranscriptBlocks } from './TranscriptBlocks';
 import type { Segment, TranscriptionApi } from './types';
 import { usePlayerLabels } from './usePlayerLabels';
+import { useSummary } from './useSummary';
 import { useTranscriptionResult } from './useTranscriptionResult';
 
 export interface ResultViewProps {
@@ -84,6 +85,8 @@ export function ResultView({ api, jobId, onBack }: ResultViewProps) {
 
   return (
     <ReadyResult
+      api={api}
+      jobId={jobId}
       back={back}
       filename={state.job.filename}
       language={state.result.language}
@@ -96,6 +99,8 @@ export function ResultView({ api, jobId, onBack }: ResultViewProps) {
 }
 
 interface ReadyResultProps {
+  api: TranscriptionApi;
+  jobId: string;
   back: React.ReactNode;
   filename: string;
   language: string | null;
@@ -105,7 +110,7 @@ interface ReadyResultProps {
   audioFailed: boolean;
 }
 
-function ReadyResult({ back, filename, language, duration, segments, audio, audioFailed }: ReadyResultProps) {
+function ReadyResult({ api, jobId, back, filename, language, duration, segments, audio, audioFailed }: ReadyResultProps) {
   const { t } = useTheme();
   const toast = useToast();
   const reducedMotion = useReducedMotion();
@@ -114,6 +119,8 @@ function ReadyResult({ back, filename, language, duration, segments, audio, audi
   const [playing, setPlaying] = useState(false);
   const [tab, setTab] = useState<'preview' | 'export'>('preview');
   const blocks = useMemo(() => buildBlocks(segments), [segments]);
+  // Kept here, not in the Export tab, so a summary stays when the tab changes.
+  const summary = useSummary(api, jobId);
   const activeBlock = blockAt(blocks, time);
 
   const speakerName = (block: SpeakerBlock): string =>
@@ -163,6 +170,7 @@ function ReadyResult({ back, filename, language, duration, segments, audio, audi
         </Button>
       </header>
       <SegmentedControl
+        variant="solid"
         aria-label={t('transcriptionTabs')}
         options={[
           { value: 'preview', label: t('transcriptionTabPreview') },
@@ -228,6 +236,7 @@ function ReadyResult({ back, filename, language, duration, segments, audio, audi
           segments={segments}
           blocks={blocks}
           speakerName={speakerName}
+          summary={summary}
         />
       )}
     </div>

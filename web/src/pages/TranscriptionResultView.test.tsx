@@ -15,6 +15,8 @@ const themeMock = { t: (k: string) => k, language: 'en' as const };
 vi.mock('../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
 const toastMock = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
 vi.mock('../contexts/ToastContext', () => ({ useToast: () => toastMock }));
+const showConfirm = vi.fn(async () => true);
+vi.mock('../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm }) }));
 const onViewTranscription = vi.fn();
 vi.mock('../contexts/AppNavContext', () => ({ useAppNav: () => ({ onViewTranscription }) }));
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => false }));
@@ -269,9 +271,13 @@ describe('TranscriptionResultView: the Export tab', () => {
     await userEvent.click(await screen.findByRole('menuitemradio', { name: label }));
   }
 
+  /** Chooses a document in the list of the tab (the summary starts it). */
+  const choose = (name: RegExp) => userEvent.click(screen.getByRole('button', { name }));
+
   it('starts with the full text as Word, the preview being the record it is made from', async () => {
     const downloads = captureDownloads();
     await openExport();
+    await choose(/transcriptionExportFull/);
     const preview = screen.getByLabelText('transcriptionExportPreview');
     // A line with the time and the speaker, the text under it.
     expect(preview.textContent).toMatch(/^\[00:00:00\] Frau Becker:\nGuten Morgen und herzlich willkommen/);
@@ -283,6 +289,7 @@ describe('TranscriptionResultView: the Export tab', () => {
   it('saves the full text as PDF, Markdown or plain text, as chosen on the button', async () => {
     const downloads = captureDownloads();
     await openExport();
+    await choose(/transcriptionExportFull/);
 
     await pickFormat('PDF');
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
@@ -339,20 +346,149 @@ describe('TranscriptionResultView: the Export tab', () => {
     await waitFor(() => expect(downloads.names).toEqual(['Sitzung.json']));
   });
 
-  it('shows the AI summary as not available yet, and does not let it be chosen', async () => {
-    await openExport();
-    const summary = screen.getByText('transcriptionExportSummary').closest('[aria-disabled]');
-    expect(summary).toHaveAttribute('aria-disabled', 'true');
-    // The full text is still the chosen document.
-    expect(screen.getByRole('button', { name: /transcriptionExportFull/ })).toHaveAttribute('aria-pressed', 'true');
-  });
-
   it('copies what the preview shows and says so', async () => {
     await openExport();
+    await choose(/transcriptionExportFull/);
     const text = screen.getByLabelText('transcriptionExportPreview').textContent;
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportCopy' }));
     expect(copyToClipboard).toHaveBeenCalledWith(text);
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('transcriptionCopied'));
+  });
+});
+
+/** Collects what is downloaded: the file's name and its blob. */
+function captureSummaryDownloads() {
+  const blobs: Blob[] = [];
+  const names: string[] = [];
+  URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+    blobs.push(blob as Blob);
+    return 'blob:summary';
+  });
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    names.push(this.download);
+  });
+  return { blobs, names };
+}
+
+/** jsdom's own `localStorage` is not there under this runner: an in-memory one. */
+class MemoryStorage implements Storage {
+  private data = new Map<string, string>();
+  get length() {
+    return this.data.size;
+  }
+  clear() {
+    this.data.clear();
+  }
+  getItem(key: string) {
+    return this.data.get(key) ?? null;
+  }
+  key(index: number) {
+    return Array.from(this.data.keys())[index] ?? null;
+  }
+  removeItem(key: string) {
+    this.data.delete(key);
+  }
+  setItem(key: string, value: string) {
+    this.data.set(key, value);
+  }
+}
+
+describe('TranscriptionResultView: the summary', () => {
+  async function openSummary(options: FakeApiOptions = {}) {
+    // A summary takes a moment on the fake server; here a few milliseconds.
+    const view = renderResult({ summaryMs: 5, ...options });
+    await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabExport' }));
+    return view;
+  }
+
+  const create = () => userEvent.click(screen.getByRole('button', { name: 'transcriptionSummaryCreate' }));
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', new MemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('starts the tab: the standard template, nothing written yet, and nothing to download', async () => {
+    await openSummary();
+    expect(await screen.findByText('Standard-Protokoll')).toBeInTheDocument();
+    expect(screen.getByText('transcriptionSummaryEmptyTitle')).toBeInTheDocument();
+    expect(screen.getByText('transcriptionSummaryNotCreated')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'transcriptionExportDownload' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'transcriptionExportCopy' })).toBeDisabled();
+    // The summary is the chosen document.
+    expect(screen.getByRole('button', { name: /transcriptionExportSummary/ })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows the sections a template will write, and remembers the choice', async () => {
+    await openSummary();
+    await userEvent.click(await screen.findByRole('button', { name: /Standard-Protokoll/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /Mein Interview-Format/ }));
+
+    // ORACLE: the headings of the template's sections (components/transcription/fakeTemplates.ts).
+    expect(await screen.findByText('Wichtigste Entscheidungen')).toBeInTheDocument();
+    expect(screen.getByText('Offene Aufgaben')).toBeInTheDocument();
+    expect(screen.getByText('transcriptionSummaryWillContain')).toBeInTheDocument();
+    expect(window.localStorage.getItem('transcriptionTemplate')).toBe('mein-interview-format');
+  });
+
+  it('writes the summary, shows it formatted, and then offers to download and copy it', async () => {
+    const downloads = captureSummaryDownloads();
+    await openSummary();
+    await create();
+    // The Markdown of the fake summary: a bold word becomes a <strong>.
+    expect(await screen.findByText('Evaluation', { selector: 'strong' })).toBeInTheDocument();
+    expect(screen.queryByText('transcriptionSummaryNotCreated')).toBeNull();
+    expect(screen.getByRole('button', { name: 'transcriptionSummaryRecreate' })).toBeEnabled();
+
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
+    await waitFor(() => expect(downloads.names).toEqual(['Sitzung.docx']));
+    expect(downloads.blobs.at(-1)?.type).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+
+    // The copy is the text it reads as: without the Markdown signs.
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportCopy' }));
+    expect(copyToClipboard).toHaveBeenCalledTimes(1);
+    const copied = String(copyToClipboard.mock.calls[0]?.[0]);
+    expect(copied).toContain('Es ging um die Evaluation, die Freitexte und das Budget.');
+    expect(copied).not.toContain('**');
+  });
+
+  it('keeps the summary when the tab changes', async () => {
+    await openSummary();
+    await create();
+    await screen.findByText('Evaluation', { selector: 'strong' });
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabPreview' }));
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabExport' }));
+    expect(screen.getByText('Evaluation', { selector: 'strong' })).toBeInTheDocument();
+  });
+
+  it('says so when the summary cannot be written, and offers to try again', async () => {
+    await openSummary({ failingTemplateId: 'legacy' });
+    await create();
+    expect(await screen.findByText('transcriptionSummaryFailed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'transcriptionSummaryCreate' })).toBeEnabled();
+  });
+
+  it('deletes a template of the user’s own after a question, and offers none for a built-in one', async () => {
+    await openSummary();
+    await userEvent.click(await screen.findByRole('button', { name: /Standard-Protokoll/ }));
+    await screen.findByRole('button', { name: /Vorlesung kurz/ });
+    // Only the user's own template has a trash.
+    expect(screen.getAllByRole('button', { name: 'transcriptionTemplateDelete' })).toHaveLength(1);
+
+    showConfirm.mockResolvedValueOnce(false);
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateDelete' }));
+    expect(screen.getByRole('button', { name: /Vorlesung kurz/ })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTemplateDelete' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Vorlesung kurz/ })).toBeNull());
+    expect(showConfirm).toHaveBeenLastCalledWith('transcriptionTemplateDeleteConfirm', 'transcriptionTemplateDeleteTitle', {
+      tone: 'destructive',
+      confirmLabel: 'transcriptionDelete',
+    });
   });
 });
 

@@ -26,8 +26,12 @@ over `maxFileBytes` is refused in the browser before it is sent; the server chec
 | `GET /jobs/{id}` | one job; a completed one carries its `result` | `Job` |
 | `GET /jobs/{id}/audio/file` | the job's audio, for the player; the UI fetches it as a `Blob` with the session's header | bytes |
 | `DELETE /jobs/{id}` | remove | `204`, also when gone |
+| `GET /templates` | the summary templates: the built-in ones, then the user's own | `{ templates: Template[] }` |
+| `DELETE /templates/{id}` | one of the user's own templates | `204`; `403` for a built-in one, `404` when gone |
+| `POST /jobs/{id}/summary` | a model writes a summary of the job's transcript by a template: `{ templateId }`; takes a while | `{ summary: { markdown, templateId, generatedAt } }` |
 
 `groupId`: a uuid the UI makes for each transcript of its queue (files it puts together), `groupOrder`: the file's place in it from 0; a job answers with its `groupId` (`null` when the server does not group). Today every job is still a result of its own.
+`Template = { id, name, description, builtIn, structure: Block[] }`, `Block` one of `{ type: "heading", level: 1|2|3, text }`, `{ type: "text", text }`, `{ type: "divider" }`, `{ type: "section", id?, heading, instruction }`; `{{title}}`, `{{date}}`, `{{participants}}` and `{{duration}}` in a block's text are filled by the server. Creating and editing templates is not in the UI yet.
 `language`: `auto | de | en`. `speakerCount`: `auto | single | multi`. `llmCorrection`: boolean, the UI's
 „Sprecher per KI optimieren“ (a chat model corrects the text and the speaker assignment), on by default.
 
