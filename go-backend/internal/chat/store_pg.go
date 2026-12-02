@@ -283,9 +283,9 @@ func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit
 			` + visibleChatHistory + `
 		),
 		recent AS (
-			(SELECT * FROM mine WHERE pinned_at IS NOT NULL ORDER BY updated_at DESC LIMIT $5)
+			(SELECT * FROM mine WHERE ` + keptChat + ` ORDER BY updated_at DESC LIMIT $5)
 			UNION ALL
-			(SELECT * FROM mine WHERE pinned_at IS NULL ORDER BY updated_at DESC LIMIT $4)
+			(SELECT * FROM mine WHERE ` + plainChat + ` ORDER BY updated_at DESC LIMIT $4)
 		)
 		` + chatHistoryResult + `
 		ORDER BY r.updated_at DESC`

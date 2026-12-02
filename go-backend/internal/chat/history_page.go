@@ -59,6 +59,9 @@ func decodeHistoryCursor(token, order string) (*historyCursor, error) {
 
 // time.Parse alone also accepts single-digit hours, decimal commas and
 // out-of-range zone offsets.
+// historyLimit admits plain decimals only: no sign, no leading zero.
+var historyLimit = regexp.MustCompile(`^[1-9][0-9]{0,2}$`)
+
 var historyTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6}([0-9]*))?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 func parseHistoryPage(rawQuery string) (*HistoryPageParams, error) {
@@ -81,8 +84,9 @@ func parseHistoryPage(rawQuery string) (*HistoryPageParams, error) {
 			return nil, fmt.Errorf("provide one nonempty %s", name)
 		}
 	}
-	limit, err := strconv.Atoi(q.Get("limit"))
-	if err != nil || limit < 1 || limit > AllChatsLimit {
+	rawLimit := q.Get("limit")
+	limit, err := strconv.Atoi(rawLimit)
+	if err != nil || !historyLimit.MatchString(rawLimit) || limit < 1 || limit > AllChatsLimit {
 		return nil, fmt.Errorf("limit must be an integer between 1 and %d", AllChatsLimit)
 	}
 	p := HistoryPageParams{Limit: limit, Sort: "activity", Section: q.Get("section")}
