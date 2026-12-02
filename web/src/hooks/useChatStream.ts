@@ -26,9 +26,10 @@ interface UseChatStreamParams {
   setActiveLeafId: (id: string | null) => void;
   // Chat state from useChat
   activeChatIdRef: React.MutableRefObject<string | null>;
-  activeChatId: string | null;
+  currentKbIdRef: React.RefObject<string | undefined>;
   setActiveChatId: (id: string | null) => void;
-  setChats: React.Dispatch<React.SetStateAction<ChatEntry[]>>;
+  addChat: (chat: ChatEntry) => void;
+  reconcileAnswer: (chatId: string, answerId: string) => Promise<void>;
   fetchChats: (kbId: string) => Promise<void>;
   fetchChatsTimerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
   // Translation
@@ -50,17 +51,28 @@ export function useChatStream({
   currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel, language,
   setMessageTree, messageTreeRef, setActiveLeafId,
-  activeChatIdRef, setActiveChatId, setChats,
-  fetchChats, fetchChatsTimerRef,
+  activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
+  fetchChats, fetchChatsTimerRef, reconcileAnswer,
   t,
 }: UseChatStreamParams) {
   const [loading, setLoading] = useState(false);
   // The stream that is still generating; a new send or a cancel aborts it.
   const chatAbortRef = useRef<AbortController | null>(null);
-  // Streams whose answer is saved and that only wait for post-response
-  // frames. A new send leaves them running; unmount aborts them.
+  // Saved answers awaiting post-response frames and turns left behind by
+  // navigation. A new send leaves them running; unmount aborts them.
   const finishingRef = useRef<Set<AbortController>>(new Set());
   const requestIdRef = useRef(0);
+  const selectionRef = useRef(0);
+  // A turn continues saving on the server after navigation. Release this
+  // composer's loading state and keep the controller for unmount cleanup.
+  const leaveChat = useCallback(() => {
+    selectionRef.current++;
+    requestIdRef.current++;
+    const generating = chatAbortRef.current;
+    if (generating) finishingRef.current.add(generating);
+    chatAbortRef.current = null;
+    setLoading(false);
+  }, []);
   useEffect(() => {
     const finishing = finishingRef.current;
     return () => { finishing.forEach(c => c.abort()); };
@@ -149,6 +161,11 @@ export function useChatStream({
     });
     setActiveLeafId(tempAiMsgId);
     const thisRequestId = ++requestIdRef.current;
+    let originChatId = activeChatIdRef.current;
+    const preview = getKbPreview();
+    const previewRole = preview?.kbId === currentKb.id ? preview.role : null;
+    const originSelection = selectionRef.current;
+    const leftChat = () => selectionRef.current !== originSelection;
     setLoading(true);
     // Whether the server took the turn (the question is stored from then on).
     // The composer keeps its attachments when it did not, for a retry.
@@ -178,7 +195,7 @@ export function useChatStream({
           message: userMessage,
           method: 'semantic',
           enhance: enhance,
-          chatId: activeChatIdRef.current,
+          chatId: originChatId,
           // Mutually exclusive: a regenerate names the answer to replace and
           // the backend derives the question (and its parent) from it. Sending
           // a parent alongside would insert a second copy of the question.
@@ -240,6 +257,24 @@ export function useChatStream({
         onParseError: (e) => { console.error('Error parsing SSE data:', e); },
         onEvent: (data: unknown) => {
           const event = data as Record<string, unknown>;
+          if (!originChatId && typeof event.chatId === 'string' && event.chatId) {
+            const id = event.chatId;
+            originChatId = id;
+            if (!leftChat()) setActiveChatId(id);
+            const now = new Date().toISOString();
+            addChat({
+              id, kbId: currentKb.id, userId: '', title: userMessage.substring(0, 50), createdAt: now, updatedAt: now,
+              ...(opts?.roleId ? { roleId: opts.roleId } : {}),
+              ...(previewRole ? { previewRole } : {}),
+            });
+          }
+          if (leftChat()) {
+            if (typeof event.aiMessageId === 'string') {
+              aiNodeId = event.aiMessageId;
+              answerSaved = true;
+            }
+            return;
+          }
 
           // Never on a regenerate: the enhanced query renders as a second
           // user bubble under the question, which is precisely the duplicate
@@ -324,20 +359,6 @@ export function useChatStream({
             }
           }
 
-          if (event.chatId && !activeChatIdRef.current) {
-            setActiveChatId(event.chatId as string);
-            // Optimistically add the new chat to the list immediately
-            setChats(prev => {
-              if (prev.some(c => c.id === event.chatId)) return prev;
-              const now = new Date().toISOString();
-              // A chat started in a preview keeps it (chats.preview_role); the
-              // row says so, or opening it again would end the preview.
-              const preview = getKbPreview();
-              const previewRole = preview?.kbId === currentKb.id ? preview.role : null;
-              return [{ id: event.chatId as string, kbId: currentKb.id, userId: '', title: userMessage.substring(0, 50), createdAt: now, updatedAt: now, ...(opts?.roleId ? { roleId: opts.roleId } : {}), ...(previewRole ? { previewRole } : {}) }, ...prev];
-            });
-          }
-
           if (event.userMessageId) {
             setMessageTree(prev => remapMessageId(prev, tempUserMsgId, event.userMessageId as string));
           }
@@ -416,12 +437,14 @@ export function useChatStream({
         },
       });
 
+      if (currentKbIdRef.current !== currentKb.id) return accepted;
       clearTimeout(fetchChatsTimerRef.current);
       fetchChatsTimerRef.current = setTimeout(() => {
-        fetchChats(currentKb.id);
+        if (currentKbIdRef.current === currentKb.id) void fetchChats(currentKb.id);
       }, 1000);
 
     } catch (err: unknown) {
+      if (leftChat()) return accepted;
       // Ignore abort errors (user navigated away or sent a new message)
       if (err instanceof DOMException && err.name === 'AbortError') return accepted;
       // A failure after the answer was saved only costs the post-response
@@ -444,6 +467,9 @@ export function useChatStream({
       }));
       setActiveLeafId(errorMsgId);
     } finally {
+      if (!abortController.signal.aborted && leftChat() && answerSaved && originChatId && activeChatIdRef.current === originChatId) {
+        void reconcileAnswer(originChatId, aiNodeId);
+      }
       finishingRef.current.delete(abortController);
       if (chatAbortRef.current === abortController) chatAbortRef.current = null;
       // Only reset loading if this is still the active request.
@@ -454,7 +480,7 @@ export function useChatStream({
       }
     }
     return accepted;
-  }, [currentKb, loading, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, t, activeChatIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, setActiveLeafId, setChats, setMessageTree]);
+  }, [currentKb, loading, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, setActiveLeafId, addChat, setMessageTree]);
 
   const cancelStream = useCallback(() => {
     chatAbortRef.current?.abort();
@@ -464,6 +490,7 @@ export function useChatStream({
     loading,
     handleSendMessage,
     cancelStream,
+    leaveChat,
     chatAbortRef,
   };
 }

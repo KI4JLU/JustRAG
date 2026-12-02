@@ -5,6 +5,7 @@ import {
     ActionMenu, Badge, Grid, Notice, type ActionMenuItem,
 } from '@ki4jlu/design-system';
 import { API_BASE_URL } from '../../api';
+import { useChatHistory } from '../../contexts/ChatHistoryContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useModalContext } from '../../contexts/ModalContext';
@@ -41,6 +42,7 @@ interface AdminGlobalKbsTabProps {
  */
 export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabProps) {
     const { t, language } = useTheme();
+    const { removeTopicChats } = useChatHistory();
     const toast = useToast();
     const { showConfirm } = useModalContext();
     const { user } = useAuth();
@@ -113,6 +115,7 @@ export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabP
         if (!await showConfirm(t('confirmDeleteGlobalKb'), undefined, { tone: 'destructive', confirmLabel: t('delete') })) return;
         try {
             await axios.delete(`${API_BASE_URL}/api/admin/global-kbs/${id}`);
+            removeTopicChats(id);
             setGlobalKbs(prev => prev.filter(k => k.id !== id));
         } catch (err: unknown) {
             console.error(err);

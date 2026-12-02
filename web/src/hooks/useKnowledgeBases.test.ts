@@ -73,6 +73,7 @@ const setCurrentKb = vi.fn();
 function setup() {
   return renderHook(() => useKnowledgeBases({
     onKBSelected: vi.fn(),
+    onTopicChatsRemoved: vi.fn(),
     handleGoHome,
     setCurrentKb,
     setIsPro: vi.fn(),
