@@ -670,6 +670,9 @@ func TestBranchChat_NotFound(t *testing.T) {
 	}
 }
 
+func (m *mockStore) GetChatHistoryPage(context.Context, string, string, chat.HistoryPageParams) ([]chat.ChatListRow, error) {
+	return nil, nil
+}
 func (m *mockStore) GetAllChats(context.Context, string, string, int) ([]chat.ChatListRow, error) {
 	return nil, nil
 }
