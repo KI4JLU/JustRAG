@@ -16,6 +16,7 @@ import (
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/redisclient"
 	"github.com/justrag/go-backend/internal/storage"
+	"github.com/justrag/go-backend/internal/users"
 )
 
 // publicAPIDeps composes chat.PGStore + kb.PGStore to satisfy publicapi.Store.
@@ -131,6 +132,9 @@ func setupServerInfra(ctx context.Context, cfg *config.Config) (*serverInfra, fu
 	})
 
 	blacklist := auth.NewBlacklist(rdb.NewBlacklistAdapter(), cfg.IsProduction())
+	// The users' session generations decide which tokens are still valid;
+	// the Redis cutoff only tells this process when to read them again.
+	blacklist.SetSessionVersions(auth.NewSessionVersions(users.NewStore(db.Main)))
 	blacklist.RecordServerBoot(ctx)
 
 	// Dedicated SELECT-only pool for the sql_query MCP tool. A bad or
