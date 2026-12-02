@@ -143,7 +143,11 @@ export function GlossaryForm({ glossary, languages, readOnly = false, onDone, on
     if (saving || readOnly) return;
     const entries: GlossaryEntry[] = [];
     for (const row of rows) {
-      if (!row.sourceTerm.trim() || !row.targetTerm.trim()) continue;
+      const hasSource = row.sourceTerm.trim() !== '';
+      const hasTarget = row.targetTerm.trim() !== '';
+      // A pair with only one side would be dropped from the replacement without a word.
+      if (hasSource !== hasTarget) return setProblem(t('translatorGlossaryTermIncomplete'));
+      if (!hasSource) continue;
       const sourceLanguage = termLanguage(row.sourceLanguage, languages, 'de');
       const targetLanguage = termLanguage(row.targetLanguage, languages, 'en');
       // No language on offer (the list is not read): nothing can be saved.

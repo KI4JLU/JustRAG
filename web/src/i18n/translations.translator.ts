@@ -204,6 +204,7 @@ export const translatorTranslations = {
     translatorGlossaryUpdated: { de: 'Glossar gespeichert', en: 'Glossary saved' },
     translatorGlossaryNameRequired: { de: 'Gib dem Glossar einen Namen.', en: 'Give the glossary a name.' },
     translatorGlossaryTermRequired: { de: 'Ein Glossar braucht mindestens ein vollständiges Begriffspaar.', en: 'A glossary needs at least one complete pair of terms.' },
+    translatorGlossaryTermIncomplete: { de: 'Ein Begriffspaar ist nur halb ausgefüllt. Ergänze die fehlende Seite oder lösche das Paar.', en: 'A pair of terms is only half filled in. Add the missing side or delete the pair.' },
     translatorGlossarySaveFailed: { de: 'Das Glossar konnte nicht gespeichert werden.', en: 'The glossary could not be saved.' },
     translatorGlossaryUpdateFailed: { de: 'Die Änderung konnte nicht gespeichert werden.', en: 'The change could not be saved.' },
     translatorGlossaryImportTitle: { de: 'Glossar aus CSV-Datei', en: 'Glossary from a CSV file' },

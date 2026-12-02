@@ -497,6 +497,41 @@ describe('GlossaryDialog — actions', () => {
     expect(toastMock.success).toHaveBeenCalledWith('translatorGlossaryUpdated');
   });
 
+  it('only the glossary asked for last opens: a slower answer for an earlier one is dropped', async () => {
+    let answerEditor: (value: { data: GlossaryDetail }) => void = () => {};
+    vi.mocked(axios.get).mockImplementation((url: string) =>
+      url.endsWith('/g-e')
+        ? new Promise((resolve) => { answerEditor = resolve as typeof answerEditor; })
+        : Promise.resolve({ data: detail(list.glossaries[2]) }),
+    );
+    vi.mocked(axios.put).mockResolvedValue({ data: {} });
+    renderDialog();
+    await userEvent.click(within(row('g-e')).getByRole('button', { name: 'edit Editor-Glossar' }));
+    await userEvent.click(within(row('g-a')).getByRole('button', { name: 'edit Admin-Glossar' }));
+    expect(await screen.findByLabelText('translatorGlossaryNameLabel')).toHaveValue('Admin-Glossar');
+    // The editor glossary answers late and must not take the form over.
+    answerEditor({ data: detail(list.glossaries[1]) });
+    await Promise.resolve();
+    await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryUpdate' }));
+    await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/glossaries/g-a', expect.objectContaining({ name: 'Admin-Glossar' })));
+    expect(axios.put).not.toHaveBeenCalledWith('/api/glossaries/g-e', expect.anything());
+  });
+
+  it('does not save a half-filled pair away: it says so and sends nothing', async () => {
+    const two = {
+      ...detail(list.glossaries[1]),
+      entries: [
+        { sourceLanguage: 'de' as const, sourceTerm: 'Hochschule', targetLanguage: 'en' as const, targetTerm: 'university' },
+        { sourceLanguage: 'de' as const, sourceTerm: 'Dozent', targetLanguage: 'en' as const, targetTerm: 'lecturer' },
+      ],
+    };
+    render(<GlossaryForm glossary={two} languages={['de', 'en']} onDone={() => {}} onSaved={() => {}} />);
+    await userEvent.clear(screen.getByDisplayValue('lecturer'));
+    await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryUpdate' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('translatorGlossaryTermIncomplete');
+    expect(axios.put).not.toHaveBeenCalled();
+  });
+
   it('needs a name and at least one complete pair of terms for a new glossary', async () => {
     renderDialog();
     await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryNew' }));

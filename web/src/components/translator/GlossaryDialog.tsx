@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { BookOpen, Eye, Globe, Lock, LogOut, Pencil, Plus, Share2, Trash2, Upload } from 'lucide-react';
 import { Alert, AlertDescription, Badge, BreadcrumbBack, Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle, IconAction, PanelSection, SettingsRow, Spinner } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -49,7 +49,12 @@ export function GlossaryDialog({ open, onOpenChange, list, failed = false, onCha
   const { showConfirm } = useModalContext();
   const [view, setView] = useState<View>({ name: 'list' });
   const [busy, setBusy] = useState<string | null>(null);
-  const toList = (): void => setView({ name: 'list' });
+  const opening = useRef(0);
+  const toList = (): void => {
+    // Leaving the list for good (closing, going back) also drops a glossary still being loaded.
+    opening.current += 1;
+    setView({ name: 'list' });
+  };
   const reload = (): Promise<void> => Promise.resolve(onChanged());
 
   // The glossary of the sharing view as the list has it now.
@@ -71,14 +76,18 @@ export function GlossaryDialog({ open, onOpenChange, list, failed = false, onCha
           ? t('translatorGlossarySharingTitle').replace('{name}', shared?.name ?? '')
           : t('translatorGlossaryDialogTitle');
 
+  // Only the glossary asked for last opens: a slower answer for an earlier one is dropped, so a
+  // form never saves into the glossary another one was loaded for.
   const openGlossary = async (glossary: Glossary): Promise<void> => {
+    const turn = ++opening.current;
     setBusy(glossary.id);
     try {
-      setView({ name: 'form', glossary: await fetchGlossary(glossary.id), readOnly: !glossary.canEdit });
+      const loaded = await fetchGlossary(glossary.id);
+      if (turn === opening.current) setView({ name: 'form', glossary: loaded, readOnly: !glossary.canEdit });
     } catch {
-      toast.error(t('translatorGlossaryLoadFailed'));
+      if (turn === opening.current) toast.error(t('translatorGlossaryLoadFailed'));
     } finally {
-      setBusy(null);
+      if (turn === opening.current) setBusy(null);
     }
   };
 
@@ -195,6 +204,7 @@ export function GlossaryDialog({ open, onOpenChange, list, failed = false, onCha
           </DialogBody>
         ) : view.name === 'form' ? (
           <GlossaryForm
+            key={view.glossary?.id ?? 'new'}
             glossary={view.glossary}
             languages={languages}
             readOnly={view.readOnly}
