@@ -28,7 +28,7 @@ func TestListAllChatsInvalidPage(t *testing.T) {
 	userID := uuid.NewString()
 	token := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
 	for _, q := range []string{
-		"limit", "limit=-1", "limit=0", "limit=201", "limit=1.5", "limit=no", "limit=1&limit=2",
+		"limit", "limit=-1", "limit=0", "limit=201", "limit=+5", "limit=007", "limit=%2B5", "limit=1.5", "limit=no", "limit=1&limit=2",
 		"limit=%ZZ", "limit=1&section=%ZZ", "limit=1&sort=", "limit=1&sort=newest",
 		"limit=1&kbId=", "limit=1&kbId=abc", "limit=1&kbId=X" + userID + "X",
 		"limit=1&section=", "limit=1&section=other", "limit=1&section=discover&section=my-topics",

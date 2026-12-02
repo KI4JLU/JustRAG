@@ -9,9 +9,8 @@ import { useTheme } from '../contexts/ThemeContext';
 import { useFormValidation } from '../hooks/useFormValidation';
 import { useReducedMotion, getMotionProps } from '../hooks/useReducedMotion';
 import { AppLogo } from '../components/shell/AppLogo';
-import { LanguageFlag } from '../components/ui/LanguageFlag';
 import { appNameFrom } from '../utils/appName';
-import { Footer } from '../components/shell/Footer';
+import { AuthPageFooter } from '../components/shell/AuthPageFooter';
 import { LegalPage } from './LegalPage';
 import { FieldRow } from '../components/form/FieldRow';
 import { peekJoinToken } from '../hooks/useJoinLink';
@@ -39,10 +38,11 @@ interface PublicAuthConfig {
 }
 
 const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = false }) => {
-    const { language, setLanguage, t } = useTheme();
+    const { t } = useTheme();
     const { errors: fieldErrors, validate, clearError } = useFormValidation({
         username: (v) => !v.trim() && t('fieldRequired'),
-        password: (v) => !v.trim() && t('fieldRequired'),
+        // Not trimmed: a password may be spaces (the backend allows it), only an empty one is missing.
+        password: (v) => !v && t('fieldRequired'),
     });
     const reducedMotion = useReducedMotion();
     const [username, setUsername] = useState('');
@@ -92,7 +92,6 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
     }, []);
 
     const appName = appNameFrom(siteConfigs);
-    const otherLanguage = language === 'de' ? 'en' : 'de';
     const oidcProvider = providers.find(p => p.type === 'oidc') ?? null;
     const ldapActive = providers.some(p => p.type === 'ldap');
     const showPasswordForm = isAdminRoute || (authConfigLoaded && (localAuthEnabled || ldapActive));
@@ -156,7 +155,8 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
             }
             onLogin(token, user);
         } catch (err: unknown) {
-            console.error('Login failed:', err);
+            // Never the error itself: its request config holds the password.
+            console.error('Login failed:', axios.isAxiosError(err) ? err.response?.status : 'no response');
             setError(t(loginErrorKey(err)));
         } finally {
             setLoading(false);
@@ -234,26 +234,7 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
                  * Not yet filed. */
                 title={<h1 className="m-0 text-headline-md font-semibold">{t('loginWelcome')}</h1>}
                 description={t('loginSubtitle')}
-                footer={
-                    <>
-                        {/* The toggle shows where it leads: flag and name of
-                          * the other language. That name is the accessible
-                          * name too, and `lang` has a screen reader say it in
-                          * its own language — an `aria-label` would override
-                          * the text and be read in the page's language. */}
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            type="button"
-                            onClick={() => setLanguage(otherLanguage)}
-                            lang={otherLanguage}
-                        >
-                            <LanguageFlag language={otherLanguage} />
-                            {otherLanguage === 'de' ? 'Deutsch' : 'English'}
-                        </Button>
-                        <Footer onNavigate={(page) => navigateTo({ view: page })} />
-                    </>
-                }
+                footer={<AuthPageFooter />}
             >
                 <Stack gap="md">
                     {error && (
