@@ -124,10 +124,8 @@ this table only maps each code to the message the web client shows.
 | `parse_timeout` | 422 | Reading the file took longer than the server allows | `errorParseTimeout` ([S8](#2-shared-messages)) |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
-<<<<<<< HEAD
 | `glossary_too_many_entries` | 400 | A translator glossary (create, update or CSV import) has more than 5,000 entries; the limit is `config.limits.glossaryEntriesMax` | *(frontend key to add; until then the glossary form's own fallback shows)* |
 | `glossary_term_invalid` | 400 | A glossary term is longer than 200 characters (`config.limits.glossaryTermMaxRunes`) or holds a control character or line break | *(frontend key to add; until then the glossary form's own fallback shows)* |
-=======
 | `account_disabled` | 403 at login, 409 | An admin disabled the account | `errorAccountDisabled` |
 | `local_auth_disabled` | 409 | Local login is switched off (`local_auth_enabled`) | `errorLocalAuthDisabled` |
 | `setup_link_invalid` | 404 | Unknown setup/reset link, or its account is disabled or no longer local | `errorSetupLinkInvalid` |
@@ -150,7 +148,6 @@ this table only maps each code to the message the web client shows.
 | `verification_too_soon` | 429 | A confirmation link was requested within a minute of the last one | `notifVerificationTooSoon` |
 | `email_send_failed` | 502 | The confirmation mail could not be sent | `notifEmailSendFailed` |
 | `verification_invalid` | 400 | The confirmation link is unknown, used, replaced or expired | `notifVerificationInvalid` |
->>>>>>> origin/development
 
 On a chat send, every file code other than `too_large_for_context` shows
 `chatAttachmentsUnusable`, because the send knows no file name.
