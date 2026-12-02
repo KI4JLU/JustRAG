@@ -644,6 +644,9 @@ func TestSendMessage_RoleStartsChatInRole(t *testing.T) {
 	}
 }
 
+func (m *mockStore) GetChatHistoryPage(context.Context, string, string, HistoryPageParams) ([]ChatListRow, error) {
+	return nil, nil
+}
 func (m *mockStore) GetAllChats(context.Context, string, string, int) ([]ChatListRow, error) {
 	return nil, nil
 }

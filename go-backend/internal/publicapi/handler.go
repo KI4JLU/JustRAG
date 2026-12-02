@@ -158,6 +158,9 @@ func (a chatStoreAdapter) SetChatPinned(_ context.Context, _, _ string, _ bool, 
 func (a chatStoreAdapter) SetPinnedOrder(_ context.Context, _ string, _ *string, _ []string) error {
 	return nil
 }
+func (a chatStoreAdapter) GetChatHistoryPage(context.Context, string, string, chat.HistoryPageParams) ([]chat.ChatListRow, error) {
+	return nil, nil
+}
 func (a chatStoreAdapter) GetAllChats(_ context.Context, _, _ string, _ int) ([]chat.ChatListRow, error) {
 	return nil, nil
 }
