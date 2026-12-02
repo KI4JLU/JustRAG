@@ -45,7 +45,8 @@ function sameRow(a: HistoryRowProps, b: HistoryRowProps): boolean {
     const [sx, sy] = [x.source as ChatListEntry, y.source as ChatListEntry];
     if (
         x.id !== y.id || x.title !== y.title || x.updatedAt !== y.updatedAt || x.branched !== y.branched || x.kind !== y.kind
-        || sx.kbId !== sy.kbId || sx.kbName !== sy.kbName
+        || (sx !== sy && (Object.keys(sx) as (keyof ChatListEntry)[]).some(key => sx[key] !== sy[key]))
+        || (sx !== sy && Object.keys(sx).length !== Object.keys(sy).length)
     ) return false;
     return (Object.keys(a) as (keyof HistoryRowProps)[]).every(key => key === 'item' || a[key] === b[key]);
 }
@@ -59,7 +60,7 @@ export const HistoryRow = memo(function HistoryRow({
     item, overview, kept, sectionKey, sectionId, place, count, sections, active, selecting, selected, carried = false,
     onOpen, onPin, onMove, onRename, onStartDelete, onSelectedChange,
 }: HistoryRowProps) {
-    const { t, language } = useTheme();
+    const { t } = useTheme();
     const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
     // A leading emoji in the title becomes the card's icon.
     const { emoji, text } = splitLeadingEmoji(item.title);
@@ -116,10 +117,19 @@ export const HistoryRow = memo(function HistoryRow({
         />
     );
     if (carried) return row;
-    /* What the hover preview says — the pattern of the source previews (rest,
-       then open; one card that moves along the list): the full title, which
-       the row truncates, where the chat lives and when it was last used. */
-    const preview = (
+    return (
+        // Not while chats are being ticked for deletion.
+        <HoverPreview content={<HistoryPreview item={item} overview={overview} />} disabled={selecting}>
+            <SortableItem value={item.id} asChild>{row}</SortableItem>
+        </HoverPreview>
+    );
+}, sameRow);
+
+/** The shared hover surface mounts this content only for the active trigger. */
+export function HistoryPreview({ item, overview }: Pick<HistoryRowProps, 'item' | 'overview'>) {
+    const { t, language } = useTheme();
+    const OverviewIcon = OVERVIEW_ICON[overview];
+    return (
         <SidebarCardPreview
             data-testid="history-preview"
             title={item.title}
@@ -129,10 +139,4 @@ export const HistoryRow = memo(function HistoryRow({
             ]}
         />
     );
-    return (
-        // Not while chats are being ticked for deletion.
-        <HoverPreview content={preview} disabled={selecting}>
-            <SortableItem value={item.id} asChild>{row}</SortableItem>
-        </HoverPreview>
-    );
-}, sameRow);
+}

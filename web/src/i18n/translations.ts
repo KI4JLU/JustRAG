@@ -631,6 +631,11 @@ export const translations = {
     historySortBy: { de: 'Sortieren nach', en: 'Sort by' },
     historySortCreated: { de: 'Erstellt', en: 'Created' },
     historyFilterReset: { de: 'Filter zurücksetzen', en: 'Reset filters' },
+    historyLoading: { de: 'Chats werden geladen', en: 'Loading chats' },
+    historyLoadMore: { de: 'Weitere Chats laden', en: 'Load more chats' },
+    historyLoadMoreError: { de: 'Weitere Chats konnten nicht geladen werden.', en: 'Could not load more chats.' },
+    historyLoadError: { de: 'Der Verlauf konnte nicht geladen werden.', en: 'Could not load chat history.' },
+    historyRetry: { de: 'Erneut laden', en: 'Try again' },
     historyFilterEmpty: { de: 'Kein Chat passt zum Filter.', en: 'No chat matches the filter.' },
     chat: { de: 'Chat', en: 'Chat' },
     historyKindResearch: { de: 'Bericht', en: 'Report' },
@@ -1295,6 +1300,9 @@ export const translations = {
     fieldRequired: { de: 'Dieses Feld ist erforderlich', en: 'This field is required' },
 
     // Chat errors
+    chatMessagesUnavailable: { de: 'Wir konnten die Nachrichten nicht laden.', en: 'We couldn’t load the messages.' },
+    chatReloadMessages: { de: 'Nachrichten erneut laden', en: 'Reload messages' },
+    chatLoadingMessages: { de: 'Nachrichten werden geladen.', en: 'Loading messages.' },
     chatLoadError: { de: 'Fehler beim Laden des Chat-Verlaufs', en: 'Error loading chat history' },
     chatSendError: { de: 'Fehler beim Senden der Nachricht', en: 'Error sending message' },
     noReaderError: { de: 'Kein Reader gefunden', en: 'No reader found' },

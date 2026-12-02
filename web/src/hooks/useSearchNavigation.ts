@@ -3,32 +3,6 @@ import type { ChatEntry, KnowledgeBase, SearchChatType } from '../types';
 import { kbSourceRights } from '../utils/kbAccess';
 import { fetchChat } from './useChatRoute';
 
-/**
- * Where a global-search hit takes you (card KI-837). A destination inside a
- * topic is the topic's URL plus state in `AuthenticatedApp` (the open chat,
- * the source preview), so these are sequences of the existing hook calls, in
- * the one order that works.
- *
- * THE ORDERING TRAP. Opening a topic (`handleOpenKbById` → `handleSelectKB`)
- * calls `onKBSelected`, which is `useChat.handleNewChat`: it resets the active
- * chat and the message tree to a fresh, empty chat. A
- * chat selected BEFORE that has run is therefore overwritten by an empty one.
- * So every in-topic destination AWAITS the topic first and only then acts,
- * and does nothing if the topic could not be opened (`handleOpenKbById` has
- * already toasted why). `App.authenticated-home.test.tsx` pins that the chosen
- * chat's messages are what ends up on screen.
- *
- * WHY A CHAT HIT IS RE-READ FROM `GET /api/chats/{id}`. A search hit carries
- * only part of a `ChatEntry`. The route returns the chat's row, the same shape
- * as the sidebar's list, and is fetched in parallel with the topic so it costs
- * no extra wait. If it fails, the hit's own fields are used — `type` is what
- * `handleSelectChat` needs to route research sessions, and the backend returns
- * it for exactly that reason.
- *
- * Scrolling to the matched message is out of scope.
- * // TODO: jump to the message, not only the chat — not yet carded.
- */
-
 export interface SearchChatTarget {
   chatId: string;
   kbId: string;
@@ -49,14 +23,16 @@ interface UseSearchNavigationParams {
   openKbById: (id: string) => Promise<KnowledgeBase | null>;
   /** `useWebTools.handlePreviewSource`. */
   previewSource: (id: string, name: string) => void;
-  /** `useChat.handleSelectChat`. */
+  /** Remember the row and navigate directly to the chat. */
+  openChatRoute: (entry: ChatEntry, verifyAccess: boolean) => void;
+  /** Open a legacy research session after selecting its topic. */
   selectChat: (entry: ChatEntry) => Promise<unknown> | void;
 }
 
 /**
  * A `ChatEntry` built from a search hit alone — the fallback when the chat
  * list does not carry the chat. `type` is what `handleSelectChat` routes on;
- * the other fields are unknown here (see the header above).
+ * the other fields are unknown here.
  */
 export function chatEntryFromTarget(target: SearchChatTarget): ChatEntry {
   return {
@@ -76,7 +52,7 @@ async function fetchChatEntry(chatId: string): Promise<ChatEntry | null> {
   return fetched.kind === 'found' ? fetched.entry : null;
 }
 
-export function useSearchNavigation({ openKbById, previewSource, selectChat }: UseSearchNavigationParams) {
+export function useSearchNavigation({ openKbById, previewSource, openChatRoute, selectChat }: UseSearchNavigationParams) {
   const openTopic = useCallback((kbId: string) => {
     void openKbById(kbId);
   }, [openKbById]);
@@ -92,6 +68,10 @@ export function useSearchNavigation({ openKbById, previewSource, selectChat }: U
   }, [openKbById, previewSource]);
 
   const openChat = useCallback(async (target: SearchChatTarget) => {
+    if (target.type === 'chat') {
+      openChatRoute(chatEntryFromTarget(target), true);
+      return;
+    }
     const [opened, listed] = await Promise.all([
       openKbById(target.kbId),
       fetchChatEntry(target.chatId),
@@ -101,7 +81,7 @@ export function useSearchNavigation({ openKbById, previewSource, selectChat }: U
     // Only now: `handleNewChat` ran inside `openKbById`, so this selection is
     // the last write to the chat state rather than the first.
     await selectChat(entry);
-  }, [openKbById, selectChat]);
+  }, [openKbById, openChatRoute, selectChat]);
 
   return { openTopic, openSource, openChat };
 }

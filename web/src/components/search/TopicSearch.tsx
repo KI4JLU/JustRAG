@@ -23,9 +23,9 @@ import { useKbSourceRights } from '../../hooks/useKbSourceRights';
  *  - A hit IN THIS TOPIC must not reopen the topic. The header's path
  *    (`AppNavContext.onOpen*` → `useSearchNavigation`) starts with
  *    `handleOpenKbById`, whose `handleSelectKB` calls `handleNewChat` — here
- *    that would throw away the chat on screen for nothing. So in-topic hits
- *    call `handleSelectChat` / `handlePreviewSource` directly, exactly as the
- *    history sidebar and the sources panel do.
+ *    that would throw away the chat on screen for nothing. Saved chat hits
+ *    use the chat URL, which rechecks access without starting a new chat.
+ *    Source hits preview the file in place.
  *  - A hit in ANOTHER topic (only reachable after widening) navigates like the
  *    header: through `AppNavContext`, topic first.
  *  - A topic hit for THIS topic (widened results can contain it) is a no-op
@@ -113,12 +113,11 @@ export function TopicSearch() {
   }, [kbId, appNav, handlePreviewSource]);
 
   const openChat = useCallback((target: SearchChatTarget) => {
-    if (target.kbId !== kbId) {
+    if (target.type === 'chat' || target.kbId !== kbId) {
       appNav.onOpenChat(target);
       return;
     }
-    // The sidebar's own entry when it has one: it carries the chat's sticky
-    // team/agent, which a search hit does not (see useSearchNavigation).
+    // Legacy research sessions in this topic open in place.
     const entry = chats.find((c) => c.id === target.chatId) ?? chatEntryFromTarget(target);
     // Same rule as HistoryPanel.openItem: the chat already on screen is not
     // reloaded (a reload rebuilds the tree under a running answer).

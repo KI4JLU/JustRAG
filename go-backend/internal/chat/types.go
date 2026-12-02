@@ -161,10 +161,8 @@ type ChatRow struct {
 // request, and the list must carry every chat that order can name.
 const MaxPinnedOrder = 500
 
-// AllChatsLimit caps the plain history of GET /api/chats: the caller's most
-// recently active chats that are not kept. Kept chats (pinned or filed) come
-// on top of it. Older ones stay reachable through their topic's list and the
-// search.
+// AllChatsLimit caps the plain history in the legacy list and the size of one
+// page. Both response forms count kept chats separately.
 const AllChatsLimit = 200
 
 // ChatListRow is a row of GET /api/chats: one of the caller's chats, with the
@@ -297,6 +295,9 @@ type Store interface {
 	// others. sysRole is the
 	// caller's system role, as RequireKBRole reads it.
 	GetAllChats(ctx context.Context, userID, sysRole string, limit int) ([]ChatListRow, error)
+	// GetChatHistoryPage returns up to Limit+1 plain rows and, on the first
+	// page, up to MaxPinnedOrder kept rows, from the same snapshot.
+	GetChatHistoryPage(ctx context.Context, userID, sysRole string, page HistoryPageParams) ([]ChatListRow, error)
 	GetChatByID(ctx context.Context, chatID string) (*ChatRow, error)
 	CreateChat(ctx context.Context, kbID, userID, title string) (*ChatRow, error)
 	DeleteChat(ctx context.Context, chatID string) error
