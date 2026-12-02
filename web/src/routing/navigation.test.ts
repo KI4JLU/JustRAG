@@ -12,6 +12,7 @@ describe('routeFromMatch', () => {
     expect(routeFromMatch({ routeId: '/shared', params: {} })).toEqual({ view: 'shared-topics' });
     expect(routeFromMatch({ routeId: '/discover', params: {} })).toEqual({ view: 'discover' });
     expect(routeFromMatch({ routeId: '/transcription', params: {} })).toEqual({ view: 'transcription' });
+    expect(routeFromMatch({ routeId: '/transcription/$jobId', params: { jobId: 'job-1' } })).toEqual({ view: 'transcription-result', jobId: 'job-1' });
     expect(routeFromMatch({ routeId: '/privacy', params: {} })).toEqual({ view: 'privacy' });
   });
 

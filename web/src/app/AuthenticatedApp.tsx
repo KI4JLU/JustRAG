@@ -45,6 +45,7 @@ import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
 import { NotificationsView } from '../pages/NotificationsView';
 import { TranscriptionView } from '../pages/TranscriptionView';
+import { TranscriptionResultView } from '../pages/TranscriptionResultView';
 import { NotificationsProvider } from '../notifications/NotificationsContext';
 import { AppFrame, TopicProviders, type AppChromeView, type TopicFrame } from '../components/shell/AppChrome';
 import { ChatLoadingStage, ChatLoadingStatus } from '../components/chat/ChatTranscriptSkeleton';
@@ -418,6 +419,7 @@ function AuthenticatedAppInner() {
     onViewDiscover: () => navigateTo({ view: 'discover' }),
     onViewNotifications: () => navigateTo({ view: 'notifications' }),
     onViewTranscription: () => navigateTo({ view: 'transcription' }),
+    onOpenTranscriptionResult: (jobId) => navigateTo({ view: 'transcription-result', jobId }),
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewProfile: () => openSettingsDialog('profile'),
     onEditGlobalKb: (kb) => kbMgmt.handleOpenGlobalKbSettings(kb.id),
@@ -621,6 +623,9 @@ function AuthenticatedAppInner() {
   } else if (view === 'transcription') {
     active = 'transcription';
     main = <TranscriptionView />;
+  } else if (route.view === 'transcription-result') {
+    active = 'transcription';
+    main = <TranscriptionResultView jobId={route.jobId} />;
   } else if (view === 'discover') {
     active = 'discover';
     main = (
