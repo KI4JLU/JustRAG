@@ -69,6 +69,10 @@ export function SentenceMenu({ store, anchor, place, onClose }: SentenceMenuProp
     setFailed(false);
     const cached = more ? undefined : store.cachedSuggestions(target(which));
     if (cached) {
+      // A request still out for the other kind must not overwrite this list when it returns.
+      request.current?.abort();
+      request.current = null;
+      setLoading(false);
       setSuggestions(cached);
       return;
     }

@@ -106,7 +106,9 @@ export function JoinDialog({ view, busy, onAccept, onClose, describeByRow = fals
         <Dialog open={view !== null} onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
             <DialogContent
                 closeLabel={t('close')}
-                aria-describedby={describeByRow && shown ? rowId : undefined}
+                // Only an explicit id: passing undefined would wipe the description the dialog
+                // links on its own (the glossary's DialogDescription).
+                {...(describeByRow && shown ? { 'aria-describedby': rowId } : {})}
                 size="lg"
             >
                 {shown?.decoration}

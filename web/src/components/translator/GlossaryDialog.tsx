@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { BookOpen, Eye, Globe, Lock, LogOut, Pencil, Plus, Share2, Trash2, Upload } from 'lucide-react';
-import { Alert, AlertDescription, Badge, Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, IconAction, PanelSection, SettingsRow, Spinner } from '@ki4jlu/design-system';
+import { Alert, AlertDescription, Badge, BreadcrumbBack, Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle, IconAction, PanelSection, SettingsRow, Spinner } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useModalContext } from '../../contexts/ModalContext';
@@ -49,7 +49,15 @@ export function GlossaryDialog({ open, onOpenChange, list, failed = false, onCha
   const { showConfirm } = useModalContext();
   const [view, setView] = useState<View>({ name: 'list' });
   const [busy, setBusy] = useState<string | null>(null);
-  const toList = (): void => setView({ name: 'list' });
+  const opening = useRef(0);
+  // Every change of view drops a glossary still being loaded, so its late answer cannot take over
+  // the view the user went to (a new glossary, the import, the sharing of another one).
+  const goTo = (next: View): void => {
+    opening.current += 1;
+    setBusy(null);
+    setView(next);
+  };
+  const toList = (): void => goTo({ name: 'list' });
   const reload = (): Promise<void> => Promise.resolve(onChanged());
 
   // The glossary of the sharing view as the list has it now.
@@ -71,14 +79,18 @@ export function GlossaryDialog({ open, onOpenChange, list, failed = false, onCha
           ? t('translatorGlossarySharingTitle').replace('{name}', shared?.name ?? '')
           : t('translatorGlossaryDialogTitle');
 
+  // Only the glossary asked for last opens: a slower answer for an earlier one is dropped, so a
+  // form never saves into the glossary another one was loaded for.
   const openGlossary = async (glossary: Glossary): Promise<void> => {
+    const turn = ++opening.current;
     setBusy(glossary.id);
     try {
-      setView({ name: 'form', glossary: await fetchGlossary(glossary.id), readOnly: !glossary.canEdit });
+      const loaded = await fetchGlossary(glossary.id);
+      if (turn === opening.current) setView({ name: 'form', glossary: loaded, readOnly: !glossary.canEdit });
     } catch {
-      toast.error(t('translatorGlossaryLoadFailed'));
+      if (turn === opening.current) toast.error(t('translatorGlossaryLoadFailed'));
     } finally {
-      setBusy(null);
+      if (turn === opening.current) setBusy(null);
     }
   };
 
@@ -126,29 +138,38 @@ export function GlossaryDialog({ open, onOpenChange, list, failed = false, onCha
     >
       <DialogContent
         closeLabel={t('close')}
-        // A long form scrolls in the dialog. Its grid has no column, so an unbreakable glossary
-        // name would widen the content past the dialog; one shrinkable column keeps it inside and
-        // lets the name truncate.
+        // The header and the footer of a long view stay in view; its body scrolls between them. The
+        // grid has one shrinkable column, so an unbreakable glossary name cannot widen the content
+        // past the dialog and is cut instead.
         size="xl"
-        scrollable
+        scrollable="body"
         // Only the list explains itself, once, below its actions.
         {...(view.name === 'list' ? {} : { 'aria-describedby': undefined })}
       >
         <DialogHeader className="pr-8">
+          {/* Every view below the list leads back to it, above its title; ✕ closes the dialog. */}
+          {view.name === 'list' ? null : (
+            <BreadcrumbBack
+              trail={[t('translatorGlossariesTitle')]}
+              labels={{ nav: t('breadcrumbNav'), back: t('backTo') }}
+              onClick={toList}
+            />
+          )}
           <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
         </DialogHeader>
         {view.name === 'list' ? (
+          <DialogBody>
           <PanelSection title={t('translatorGlossariesChoose')} className="gap-stack-md">
             <div className="flex flex-wrap gap-stack-sm">
               <Button
                 type="button"
                 disabled={!ready}
-                onClick={() => setView({ name: 'form', glossary: null, readOnly: false })}
+                onClick={() => goTo({ name: 'form', glossary: null, readOnly: false })}
               >
                 <Plus {...ICON} />
                 {t('translatorGlossaryNew')}
               </Button>
-              <Button type="button" variant="outline" disabled={!ready} onClick={() => setView({ name: 'import' })}>
+              <Button type="button" variant="outline" disabled={!ready} onClick={() => goTo({ name: 'import' })}>
                 <Upload {...ICON} />
                 {t('translatorGlossaryImport')}
               </Button>
@@ -175,7 +196,7 @@ export function GlossaryDialog({ open, onOpenChange, list, failed = false, onCha
                     glossary={glossary}
                     loading={busy === glossary.id}
                     onOpen={() => void openGlossary(glossary)}
-                    onShare={() => setView({ name: 'sharing', glossaryId: glossary.id })}
+                    onShare={() => goTo({ name: 'sharing', glossaryId: glossary.id })}
                     onDelete={() => void remove(glossary)}
                     onLeave={() => void leave(glossary)}
                   />
@@ -183,8 +204,10 @@ export function GlossaryDialog({ open, onOpenChange, list, failed = false, onCha
               </div>
             )}
           </PanelSection>
+          </DialogBody>
         ) : view.name === 'form' ? (
           <GlossaryForm
+            key={view.glossary?.id ?? 'new'}
             glossary={view.glossary}
             languages={languages}
             readOnly={view.readOnly}
@@ -238,7 +261,12 @@ function GlossaryRow({
           </Badge>
         </span>
       }
-      description={`${terms} • ${t('translatorGlossaryOwnerName').replace('{name}', glossary.creatorName)}`}
+      // A glossary without an owner (the JLU dictionary, seeded by a migration) names nobody.
+      description={
+        glossary.creatorName
+          ? `${terms} • ${t('translatorGlossaryOwnerName').replace('{name}', glossary.creatorName)}`
+          : terms
+      }
       control={
         <span className="flex items-center">
           <span

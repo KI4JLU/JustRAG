@@ -89,6 +89,8 @@ export interface TranslatorSession {
   formality: Formality;
   live: boolean;
   showChanges: boolean;
+  /** The result is shown as formatted markdown, read-only, instead of the editable sentence board. */
+  formatted: boolean;
   userSetSourceLang: boolean;
 }
 
@@ -158,8 +160,9 @@ export function parseSession(stored: string | null, defaultTarget: TranslatorLan
     style: null,
     tone: null,
     formality: 'default',
-    live: false,
+    live: true,
     showChanges: false,
+    formatted: true,
     userSetSourceLang: false,
   };
   if (!stored) return fresh;
@@ -178,8 +181,9 @@ export function parseSession(stored: string | null, defaultTarget: TranslatorLan
       style: oneOf(raw.style, REPHRASE_STYLES),
       tone: oneOf(raw.tone, REPHRASE_TONES),
       formality: oneOf(raw.formality, ['default', 'formal', 'informal'] as const) ?? 'default',
-      live: raw.live === true,
+      live: raw.live !== false,
       showChanges: raw.showChanges === true,
+      formatted: raw.formatted !== false,
       userSetSourceLang: raw.userSetSourceLang === true,
     };
     return session;
@@ -258,9 +262,12 @@ export class TranslatorStore {
   private context: TranslatorContext = { glossaryIds: null, limits: DEFAULT_LIMITS };
   private detectTimer: unknown = null;
   private liveTimer: unknown = null;
+  private detectPending: { sample: string; answer: Promise<TranslatorLanguage | null> } | null = null;
   private errorTimer: unknown = null;
   private detectCache: { sample: string; language: TranslatorLanguage | null } | null = null;
   private request: AbortController | null = null;
+  /** A live setting change came in while a request was on its way: redo once it is back. */
+  private liveRerun = false;
   /** Suggestions shown per sentence (`index`) or word (`index-token`), until the mode changes. */
   private suggestionCache = new Map<string, string[]>();
   /** The mode being asked for, while a request is on its way. */
@@ -473,7 +480,13 @@ export class TranslatorStore {
 
   /** The result as the user edited it. */
   setTarget(value: string): void {
-    this.patchBuffer({ targetSentences: value.trim() ? splitIntoSentences(value) : [] });
+    const targetSentences = value.trim() ? splitIntoSentences(value) : [];
+    // Sentence i of the result belongs to sentence i of the source only while the counts agree:
+    // an edit that splits or joins sentences (or a splitter that reads "Mr." as an end) breaks
+    // that, and the next run then redoes the whole text instead of merging by index.
+    const aligned = targetSentences.length === this.buffer.sourceSentences.length;
+    this.patchBuffer(aligned ? { targetSentences } : { targetSentences, sourceSentences: [] });
+    this.suggestionCache.clear();
   }
 
   // --- Languages -------------------------------------------------------------------------------
@@ -573,16 +586,23 @@ export class TranslatorStore {
   /** The language of a sample, asked once per sample. */
   private async detect(sample: string): Promise<TranslatorLanguage | null> {
     if (this.detectCache?.sample === sample) return this.detectCache.language;
-    try {
-      this.set({ detecting: true });
-      const language = await this.api.detect({ text: sample });
-      this.detectCache = { sample, language };
-      return language;
-    } catch {
-      return null;
-    } finally {
-      this.set({ detecting: false });
-    }
+    // The typing pause and the live translation both ask for the same sample: one request answers both.
+    if (this.detectPending?.sample === sample) return this.detectPending.answer;
+    const answer = (async (): Promise<TranslatorLanguage | null> => {
+      try {
+        this.set({ detecting: true });
+        const language = await this.api.detect({ text: sample });
+        this.detectCache = { sample, language };
+        return language;
+      } catch {
+        return null;
+      } finally {
+        this.detectPending = null;
+        this.set({ detecting: false });
+      }
+    })();
+    this.detectPending = { sample, answer };
+    return answer;
   }
 
   // --- Requests --------------------------------------------------------------------------------
@@ -669,8 +689,12 @@ export class TranslatorStore {
           sourceLang = chosen;
           targetLang = this.state[mode].targetLang;
         } else if (mode === 'rephrase') {
-          sourceLang = detected ?? 'de';
-          if (sameStart()) this.applyDetectedLanguage(mode, sourceLang);
+          // Nothing detected (a language outside the list, a failed call): the model keeps the
+          // language of the input (`language: null`) instead of being told it is German.
+          if (detected) {
+            sourceLang = detected;
+            if (sameStart()) this.applyDetectedLanguage(mode, detected);
+          }
         } else {
           detectedSource = detected ?? detectedSource;
           // Plain English is sent on as it is detected, which the language list lacks: the source
@@ -745,10 +769,13 @@ export class TranslatorStore {
         target = results.map((result, index) => withTrailingWhitespace(result, sentences[index] ?? ''));
         baseline = [...target];
       }
+      // An answer that did not keep the sentence count (the contract puts it all into the first
+      // slot) is not aligned with the source: the next run redoes the whole text.
+      const aligned = redone.every((index) => !sentences[index]?.trim() || !!resultOf.get(index)?.trim());
       this.patchBuffer(
         {
           targetSentences: target,
-          sourceSentences: sentences,
+          sourceSentences: aligned ? sentences : [],
           baselineTargetSentences: baseline,
           lastSourceText: fullText,
           detectedSource: mode === 'translate' ? (detectedSource ?? current.detectedSource) : null,
@@ -765,6 +792,10 @@ export class TranslatorStore {
         this.request = null;
         this.requestMode = null;
         this.set({ loading: false, pendingSentences: null });
+        if (this.liveRerun) {
+          this.liveRerun = false;
+          this.runLiveNow();
+        }
       }
     }
   }
@@ -786,7 +817,7 @@ export class TranslatorStore {
     }
     this.liveTimer = this.clock.setTimeout(() => {
       const current = this.buffer.source;
-      if (!current.trim()) return;
+      if (!this.liveActive || !current.trim()) return;
       if (this.state.loading) this.scheduleLive(current);
       else if (current.trim() !== (this.state.processed[this.textMode]?.text ?? '')) void this.run();
     }, TYPING_PAUSE_MS);
@@ -794,7 +825,10 @@ export class TranslatorStore {
 
   /** A changed setting redoes the shown text at once while live editing is on. */
   private runLiveNow(): void {
-    if (this.liveActive && this.buffer.source.trim()) void this.run();
+    if (!this.liveActive || !this.buffer.source.trim()) return;
+    // A request on its way was made with the old settings: redo once it is back.
+    if (this.state.loading) this.liveRerun = true;
+    else void this.run();
   }
 
   // --- Settings --------------------------------------------------------------------------------
@@ -822,6 +856,8 @@ export class TranslatorStore {
 
   setLive(live: boolean): void {
     this.set({ live });
+    // A sentence queued for the pause does not go out after live editing was switched off.
+    if (!live) this.clock.clearTimeout(this.liveTimer);
     this.runLiveNow();
   }
 
@@ -829,9 +865,14 @@ export class TranslatorStore {
     this.set({ showChanges });
   }
 
+  setFormatted(formatted: boolean): void {
+    this.set({ formatted });
+  }
+
   setGlossaries(glossaryIds: string[]): void {
     // The request carries at most this many; the rest stay unselected.
     this.set({ glossaryIds: glossaryIds.slice(0, this.context.limits.glossariesPerRequestMax) });
+    this.runLiveNow();
   }
 
   // --- Modes -----------------------------------------------------------------------------------
@@ -969,6 +1010,9 @@ export class TranslatorStore {
     const language = this.currentTarget();
     const exclusions = known.slice(-SUGGEST_EXCLUSIONS_MAX);
     const { suggestTextMax } = this.context.limits;
+    // An alternative replaces the whole sentence, so one made from a cut-off sentence would drop
+    // the rest of it: a sentence over the limit gets none.
+    if (target.kind !== 'word' && [...original].length > suggestTextMax) return known;
     let request: SuggestRequest;
     if (target.kind === 'word') {
       const tokens = sentenceTokens(this.buffer.targetSentences[target.index] ?? '');
@@ -1018,11 +1062,15 @@ export class TranslatorStore {
       this.patchBuffer({ targetSentences });
       this.set({ pendingSentences: [target.index] });
       const language = this.currentTarget() as TranslatorLanguage | null;
+      const { suggestTextMax } = this.context.limits;
       try {
+        // A sentence over the limit keeps the word without the correction (a corrected cut-off
+        // sentence would replace the whole one).
+        if ([...sentence.trim()].length > suggestTextMax) return;
         const [corrected] = await this.api.suggest({
           kind: 'correction',
           text: sentence.trim(),
-          context: original,
+          context: original.slice(0, suggestTextMax * 2),
           language,
         });
         // The correction is for this sentence in this mode: a switched mode or an edited

@@ -9,9 +9,15 @@ export const translatorTranslations = {
     translatorTitle: { de: 'Übersetzung', en: 'Translation' },
     // The entry in the sidebar and the search shortcuts; the page itself is titled translatorTitle.
     translatorNav: { de: 'Werkzeuge', en: 'Tools' },
+    // The page's heading and subtitle follow the mode.
+    translatorTitleRephrase: { de: 'Überarbeitung', en: 'Rewriting' },
     translatorDescription: {
-        de: 'Übersetze einen Text oder überarbeite ihn. Die Texte werden nicht gespeichert.',
-        en: 'Translate a text or rework it. The texts are not stored.',
+        de: 'Übersetze einen Text in eine andere Sprache. Die Texte werden nicht gespeichert.',
+        en: 'Translate a text into another language. The texts are not stored.',
+    },
+    translatorDescriptionRephrase: {
+        de: 'Überarbeite einen Text in seiner Sprache: Stil, Ton und Anrede. Die Texte werden nicht gespeichert.',
+        en: 'Rework a text in its own language: style, tone and formality. The texts are not stored.',
     },
     translatorDisabled: {
         de: 'Die Übersetzung ist nicht aktiviert. Wende dich an die Administration.',
@@ -24,6 +30,7 @@ export const translatorTranslations = {
     translatorMode: { de: 'Modus', en: 'Mode' },
     translatorModeTranslate: { de: 'Text übersetzen', en: 'Translate text' },
     translatorModeRephrase: { de: 'Text überarbeiten', en: 'Rephrase text' },
+    translatorSettingsOpen: { de: 'Einstellungen', en: 'Settings' },
     translatorSettings: { de: 'Einstellungen der Übersetzung', en: 'Translation settings' },
     translatorBack: { de: 'Zurück', en: 'Back' },
 
@@ -85,6 +92,9 @@ export const translatorTranslations = {
     translatorLive: { de: 'Live-Übersetzung', en: 'Live translation' },
     translatorLiveRephrase: { de: 'Live-Überarbeitung', en: 'Live rephrasing' },
     translatorShowChanges: { de: 'Änderungen anzeigen', en: 'Show changes' },
+    translatorFormatted: { de: 'Formatierung', en: 'Formatting' },
+    translatorTaskDone: { de: 'Erledigt', en: 'Done' },
+    translatorTaskOpen: { de: 'Offen', en: 'Open' },
     translatorOptions: { de: 'Anpassungen', en: 'Adjustments' },
     translatorStyleTitle: { de: 'Stil', en: 'Style' },
     translatorStyleDefault: { de: 'Standard', en: 'Default' },
@@ -124,8 +134,8 @@ export const translatorTranslations = {
         en: 'A glossary can hold at most 5,000 entries. Split it into several glossaries.',
     },
     errorGlossaryTermInvalid: {
-        de: 'Ein Begriff darf höchstens 200 Zeichen lang sein und keine Zeilenumbrüche oder Steuerzeichen enthalten.',
-        en: 'A term can be at most 200 characters long and must not contain line breaks or control characters.',
+        de: 'Ein Begriff darf höchstens 500 Zeichen lang sein und keine Zeilenumbrüche oder Steuerzeichen enthalten.',
+        en: 'A term can be at most 500 characters long and must not contain line breaks or control characters.',
     },
     errorTranslatorDisabled: {
         de: 'Die Übersetzung ist nicht aktiviert.',
@@ -172,6 +182,10 @@ export const translatorTranslations = {
     translatorGlossaryCategory: { de: 'Kategorie', en: 'Category' },
     translatorGlossaryCategoryPlaceholder: { de: 'Allgemein', en: 'General' },
     translatorGlossaryTermsLabel: { de: 'Begriffe', en: 'Terms' },
+    translatorGlossarySearchLabel: { de: 'Begriffe durchsuchen', en: 'Search terms' },
+    translatorGlossarySearchPlaceholder: { de: 'Begriff suchen …', en: 'Search for a term …' },
+    translatorGlossarySearchCount: { de: '{shown} von {total} Begriffspaaren', en: '{shown} of {total} pairs' },
+    translatorGlossarySearchNone: { de: 'Kein Begriffspaar gefunden.', en: 'No pair found.' },
     translatorGlossaryCaseHint: {
         de: 'Groß- und Kleinschreibung zählt. Ein Begriffspaar gilt in beide Richtungen.',
         en: 'Capitalisation counts. A pair of terms applies in both directions.',
@@ -190,6 +204,7 @@ export const translatorTranslations = {
     translatorGlossaryUpdated: { de: 'Glossar gespeichert', en: 'Glossary saved' },
     translatorGlossaryNameRequired: { de: 'Gib dem Glossar einen Namen.', en: 'Give the glossary a name.' },
     translatorGlossaryTermRequired: { de: 'Ein Glossar braucht mindestens ein vollständiges Begriffspaar.', en: 'A glossary needs at least one complete pair of terms.' },
+    translatorGlossaryTermIncomplete: { de: 'Ein Begriffspaar ist nur halb ausgefüllt. Ergänze die fehlende Seite oder lösche das Paar.', en: 'A pair of terms is only half filled in. Add the missing side or delete the pair.' },
     translatorGlossarySaveFailed: { de: 'Das Glossar konnte nicht gespeichert werden.', en: 'The glossary could not be saved.' },
     translatorGlossaryUpdateFailed: { de: 'Die Änderung konnte nicht gespeichert werden.', en: 'The change could not be saved.' },
     translatorGlossaryImportTitle: { de: 'Glossar aus CSV-Datei', en: 'Glossary from a CSV file' },

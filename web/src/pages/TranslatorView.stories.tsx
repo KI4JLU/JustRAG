@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, fn, userEvent, waitFor } from 'storybook/test';
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import { TranslatorView } from './TranslatorView';
 import { AuthProvider } from '../contexts/AuthContext';
 import { ModalProvider } from '../contexts/ModalContext';
@@ -125,7 +125,8 @@ const meta = {
   // The config is read once per session and the text kept in the tab's session: both start empty.
   beforeEach: async () => {
     resetTranslatorConfig();
-    sessionStorage.removeItem(SESSION_KEY);
+    // Live editing and formatting start on; these stories are about the manual, plain flow (`Default` starts afresh).
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, userId: USER.id, live: false, formatted: false }));
     localStorage.setItem('language', 'de');
     return () => {
       resetTranslatorConfig();
@@ -138,15 +139,35 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+/**
+ * The settings: beside the board on a wide window, else a card from the button in the row of the
+ * modes, which is opened here and lies outside the story's canvas (a popover on the page).
+ */
+async function settingsOf(canvas: ReturnType<typeof within>) {
+  const page = within(document.body);
+  if (!canvas.queryByRole('switch', { name: 'Live-Übersetzung' })) {
+    await userEvent.click(await canvas.findByRole('button', { name: 'Einstellungen' }));
+  }
+  await page.findByRole('switch', { name: 'Live-Übersetzung' });
+  return page;
+}
+
 /** The page at rest: the two modes by their names, the text board and the settings. */
 export const Default: Story = {
+  beforeEach: () => {
+    sessionStorage.removeItem(SESSION_KEY);
+  },
   play: async ({ canvas }) => {
     await expect(await canvas.findByRole('heading', { level: 1, name: 'Übersetzung' })).toBeInTheDocument();
     await expect(canvas.getByRole('button', { name: 'Text übersetzen' })).toHaveAttribute('aria-pressed', 'true');
     await expect(canvas.getByRole('button', { name: 'Text überarbeiten' })).toHaveAttribute('aria-pressed', 'false');
     // The target language is the admin's default.
     await expect(canvas.getByRole('button', { name: /^Zielsprache: Englisch \(UK\)/ })).toBeInTheDocument();
-    await expect(canvas.getByRole('button', { name: 'Übersetzen' })).toBeDisabled();
+    // Live editing and formatting are on: the text is written formatted and goes out as it is typed.
+    const settings = await settingsOf(canvas);
+    await expect(settings.getByRole('switch', { name: 'Live-Übersetzung' })).toBeChecked();
+    await expect(settings.getByRole('switch', { name: 'Formatierung' })).toBeChecked();
+    await expect(canvas.getByRole('textbox', { name: 'Text zum Übersetzen' }).tagName).not.toBe('TEXTAREA');
   },
 };
 
@@ -179,9 +200,10 @@ export const Translates: Story = {
 /** The glossaries of the user are offered in the settings; the chosen ones go with the request. */
 export const WithGlossary: Story = {
   play: async ({ canvas, args }) => {
-    await userEvent.click(await canvas.findByRole('button', { name: /^Glossare/ }));
-    await userEvent.click(await canvas.findByRole('checkbox', { name: /Hochschulbegriffe/ }));
-    await userEvent.click(canvas.getByRole('button', { name: 'Zurück' }));
+    const settings = await settingsOf(canvas);
+    await userEvent.click(await settings.findByRole('button', { name: /^Glossare/ }));
+    await userEvent.click(await settings.findByRole('checkbox', { name: /Hochschulbegriffe/ }));
+    await userEvent.click(settings.getByRole('button', { name: 'Zurück' }));
     await userEvent.type(canvas.getByLabelText('Text zum Übersetzen'), 'Die Hochschule ist offen.');
     const run = canvas.getByRole('button', { name: 'Übersetzen' });
     await waitFor(() => expect(run).toBeEnabled());
@@ -206,11 +228,12 @@ export const IgnoresAnotherUsersSession: Story = {
   beforeEach: () => {
     sessionStorage.setItem(
       SESSION_KEY,
-      JSON.stringify({ version: 2, userId: 'someone-else', mode: 'translate', translate: { source: 'Vertraulicher Text' } }),
+      JSON.stringify({ version: 2, userId: 'someone-else', live: false, formatted: false, mode: 'translate', translate: { source: 'Vertraulicher Text' } }),
     );
   },
   play: async ({ canvas }) => {
-    await expect(await canvas.findByLabelText('Text zum Übersetzen')).toHaveValue('');
+    // The default is the formatted field, a text box with no value: it is empty, and holds nothing of the other user's.
+    await expect(await canvas.findByRole('textbox', { name: 'Text zum Übersetzen' })).toHaveTextContent(/^$/);
     await expect(canvas.queryByDisplayValue('Vertraulicher Text')).toBeNull();
     await expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
   },
@@ -221,7 +244,7 @@ export const RestoresOwnSession: Story = {
   beforeEach: () => {
     sessionStorage.setItem(
       SESSION_KEY,
-      JSON.stringify({ version: 2, userId: USER.id, mode: 'translate', translate: { source: 'Guten Morgen.' } }),
+      JSON.stringify({ version: 2, userId: USER.id, live: false, formatted: false, mode: 'translate', translate: { source: 'Guten Morgen.' } }),
     );
   },
   play: async ({ canvas }) => {

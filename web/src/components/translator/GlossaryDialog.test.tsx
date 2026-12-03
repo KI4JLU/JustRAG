@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useState } from 'react';
-import { render, screen, within, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import { GlossaryDialog } from './GlossaryDialog';
@@ -17,6 +17,7 @@ const TEXTS: Record<string, string> = {
   translatorGlossaryShareOne: 'share {name}',
   translatorGlossaryDeleteOne: 'delete {name}',
   translatorGlossaryLeaveOne: 'leave {name}',
+  translatorGlossarySourceTermOf: 'term {number}',
   translatorGlossarySharingTitle: 'sharing {name}',
 };
 const themeMock = { t: (k: string) => TEXTS[k] ?? k, language: 'en' as const };
@@ -93,6 +94,13 @@ beforeEach(() => {
 });
 
 describe('GlossaryDialog — the list', () => {
+  it('names nobody for a glossary without an owner', () => {
+    renderDialog({ glossaries: [glossary('g-d', 'JLU Dictionary', 'viewer', { visibility: 'global', isMember: false, creatorName: '', entryCount: 410 })] });
+    const r = within(row('g-d'));
+    expect(r.getByText('translatorGlossaryTerms')).toBeInTheDocument();
+    expect(r.queryByText(/translatorGlossaryOwnerName/)).toBeNull();
+  });
+
   it('shows each glossary with its owner, its size and the caller’s role', () => {
     renderDialog();
     const r = within(row('g-e'));
@@ -197,12 +205,125 @@ describe('GlossaryDialog — before the list is read', () => {
     expect(screen.getByRole('combobox', { name: /translatorGlossarySourceLanguageOf/ })).toHaveTextContent('DE');
     expect(screen.getByRole('combobox', { name: /translatorGlossaryTargetLanguageOf/ })).toHaveTextContent('EN');
     await userEvent.type(screen.getByLabelText('translatorGlossaryNameLabel'), 'Neu');
-    await userEvent.type(screen.getByLabelText(/translatorGlossarySourceTermOf/), 'Hochschule');
+    await userEvent.type(screen.getByLabelText(/^term \d+$/), 'Hochschule');
     await userEvent.type(screen.getByLabelText(/translatorGlossaryTargetTermOf/), 'university');
     await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryCreate' }));
     await waitFor(() => expect(axios.post).toHaveBeenCalled());
     expect(vi.mocked(axios.post).mock.calls[0]![1]).toMatchObject({
       entries: [{ sourceLanguage: 'de', targetLanguage: 'en' }],
+    });
+  });
+
+  it('fills a long glossary in over a few turns, keeps every pair and saves them all', async () => {
+    vi.mocked(axios.put).mockResolvedValue({ data: {} });
+    const entries = Array.from({ length: 95 }, (_, i) => ({
+      sourceLanguage: 'de' as const,
+      sourceTerm: `Begriff ${i}`,
+      targetLanguage: 'en' as const,
+      targetTerm: `term ${i}`,
+    }));
+    const full = { ...detail(list.glossaries[1]), entries };
+    render(<GlossaryForm glossary={full} languages={['de', 'en']} onDone={() => {}} onSaved={() => {}} />);
+    // The first pairs are there at once; the rest follows.
+    expect(screen.getAllByLabelText(/^term \d+$/).length).toBeLessThan(95);
+    await waitFor(() => expect(screen.getAllByLabelText(/^term \d+$/)).toHaveLength(95));
+    await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryUpdate' }));
+    await waitFor(() => expect(axios.put).toHaveBeenCalled());
+    expect((vi.mocked(axios.put).mock.calls[0]![1] as { entries: unknown[] }).entries).toHaveLength(95);
+  });
+
+  describe('the search field', () => {
+    const entries = Array.from({ length: 20 }, (_, i) => ({
+      sourceLanguage: 'de' as const,
+      sourceTerm: i === 12 ? 'Mensa Süd' : `Begriff ${i}`,
+      targetLanguage: 'en' as const,
+      targetTerm: i === 14 ? 'Canteen South' : `term ${i}`,
+    }));
+    const renderLong = (readOnly = false) =>
+      render(
+        <GlossaryForm
+          glossary={{ ...detail(list.glossaries[1]), entries }}
+          languages={['de', 'en']}
+          readOnly={readOnly}
+          onDone={() => {}}
+          onSaved={() => {}}
+        />,
+      );
+    const search = () => screen.getByRole('searchbox', { name: 'translatorGlossarySearchLabel' });
+    const sources = () => screen.getAllByLabelText(/^term \d+$/) as HTMLInputElement[];
+
+    it('shows only the pairs with the text in either term, in any case, and says how many', async () => {
+      renderLong();
+      await waitFor(() => expect(sources()).toHaveLength(20));
+      await userEvent.type(search(), 'mensa');
+      await waitFor(() => expect(sources()).toHaveLength(1));
+      expect(sources()[0]!.value).toBe('Mensa Süd');
+      expect(screen.getByRole('status')).toHaveTextContent('translatorGlossarySearchCount');
+
+      await userEvent.clear(search());
+      await userEvent.type(search(), 'CANTEEN');
+      await waitFor(() => expect(sources()).toHaveLength(1));
+      expect(sources()[0]!.value).toBe('Begriff 14');
+    });
+
+    it('keeps the number of a pair while the others are hidden', async () => {
+      renderLong();
+      await userEvent.type(search(), 'Mensa');
+      await waitFor(() => expect(sources()).toHaveLength(1));
+      expect(sources()[0]).toHaveAccessibleName('term 13');
+    });
+
+    it('says so when nothing is found, and shows every pair again once the field is emptied', async () => {
+      renderLong();
+      await userEvent.type(search(), 'gibt es nicht');
+      await waitFor(() => expect(screen.queryAllByLabelText(/^term \d+$/)).toHaveLength(0));
+      expect(screen.getByRole('status')).toHaveTextContent('translatorGlossarySearchNone');
+      await userEvent.clear(search());
+      await waitFor(() => expect(sources()).toHaveLength(20));
+      expect(screen.queryByRole('status')).toBeNull();
+    });
+
+    it('keeps a pair in the list while its term is rewritten, so the edit is not lost on save', async () => {
+      vi.mocked(axios.put).mockResolvedValue({ data: {} });
+      renderLong();
+      await userEvent.type(search(), 'Mensa');
+      await waitFor(() => expect(sources()).toHaveLength(1));
+      const term = sources()[0]!;
+      await userEvent.clear(term);
+      // Emptied, it no longer holds the search text: it stays, to be filled in.
+      expect(sources()).toHaveLength(1);
+      await userEvent.type(term, 'Cafeteria');
+      expect(sources()[0]!.value).toBe('Cafeteria');
+      await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryUpdate' }));
+      await waitFor(() => expect(axios.put).toHaveBeenCalled());
+      const sent = (vi.mocked(axios.put).mock.calls.at(-1)![1] as { entries: Array<{ sourceTerm: string }> }).entries;
+      expect(sent).toHaveLength(20);
+      expect(sent.map((entry) => entry.sourceTerm)).toContain('Cafeteria');
+    });
+
+    it('does not save the glossary on Enter in the field', async () => {
+      vi.mocked(axios.put).mockClear();
+      renderLong();
+      await userEvent.type(search(), 'Mensa{Enter}');
+      expect(axios.put).not.toHaveBeenCalled();
+    });
+
+    it('searches a glossary that can only be read, and has no field for a short glossary', async () => {
+      renderLong(true);
+      await userEvent.type(search(), 'Mensa');
+      await waitFor(() => expect(sources()).toHaveLength(1));
+      cleanup();
+      render(<GlossaryForm glossary={null} languages={['de', 'en']} onDone={() => {}} onSaved={() => {}} />);
+      expect(screen.queryByRole('searchbox')).toBeNull();
+    });
+
+    it('ends a search when a pair is added, so the new pair is not hidden', async () => {
+      renderLong();
+      await userEvent.type(search(), 'Mensa');
+      await waitFor(() => expect(sources()).toHaveLength(1));
+      await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryAddPair' }));
+      expect(search()).toHaveValue('');
+      await waitFor(() => expect(sources()).toHaveLength(21));
     });
   });
 
@@ -292,6 +413,50 @@ describe('GlossaryDialog — the sharing view follows the list', () => {
   });
 });
 
+describe('GlossaryDialog — the way back', () => {
+  // The back link above the title: „‹ Glossare", the DS breadcrumb, in every view below the list.
+  const back = () => screen.getByRole('button', { name: /backTo/ });
+
+  it('has no back link on the list itself', () => {
+    renderDialog();
+    expect(screen.queryByRole('button', { name: /backTo/ })).toBeNull();
+  });
+
+  it.each([
+    ['a new glossary', () => screen.getByRole('button', { name: 'translatorGlossaryNew' }), 'translatorGlossaryNew'],
+    ['the import', () => screen.getByRole('button', { name: 'translatorGlossaryImport' }), 'translatorGlossaryImport'],
+  ])('leads back to the list from %s', async (_name, open, title) => {
+    renderDialog();
+    await userEvent.click(open());
+    expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
+    expect(back()).toHaveAccessibleName(/translatorGlossariesTitle/);
+    await userEvent.click(back());
+    expect(screen.queryByRole('button', { name: /backTo/ })).toBeNull();
+    expect(screen.getByText('translatorGlossariesChoose')).toBeInTheDocument();
+  });
+
+  it('leads back to the list from an edited glossary, a read-only one and the sharing view', async () => {
+    vi.mocked(axios.get).mockResolvedValue({ data: detail(list.glossaries[3]) });
+    renderDialog();
+    await userEvent.click(within(row('g-o')).getByRole('button', { name: 'edit Owner-Glossar' }));
+    await screen.findByDisplayValue('Hochschule');
+    await userEvent.click(back());
+    expect(screen.getByText('translatorGlossariesChoose')).toBeInTheDocument();
+
+    vi.mocked(axios.get).mockResolvedValue({ data: detail(list.glossaries[0]) });
+    await userEvent.click(within(row('g-v')).getByRole('button', { name: 'view Viewer-Glossar' }));
+    await screen.findByDisplayValue('Hochschule');
+    await userEvent.click(back());
+    expect(screen.getByText('translatorGlossariesChoose')).toBeInTheDocument();
+
+    vi.mocked(axios.get).mockResolvedValue({ data: { members: [], pending: [] } });
+    await userEvent.click(within(row('g-o')).getByRole('button', { name: 'share Owner-Glossar' }));
+    expect(await screen.findByRole('heading', { name: 'sharing Owner-Glossar' })).toBeInTheDocument();
+    await userEvent.click(back());
+    expect(screen.getByText('translatorGlossariesChoose')).toBeInTheDocument();
+  });
+});
+
 describe('GlossaryDialog — actions', () => {
   it('opens a viewer’s glossary read-only: the fields are locked and nothing can be saved', async () => {
     vi.mocked(axios.get).mockResolvedValue({ data: detail(list.glossaries[0]) });
@@ -330,6 +495,60 @@ describe('GlossaryDialog — actions', () => {
     );
     expect(onChanged).toHaveBeenCalled();
     expect(toastMock.success).toHaveBeenCalledWith('translatorGlossaryUpdated');
+  });
+
+  it('only the glossary asked for last opens: a slower answer for an earlier one is dropped', async () => {
+    let answerEditor: (value: { data: GlossaryDetail }) => void = () => {};
+    vi.mocked(axios.get).mockImplementation((url: string) =>
+      url.endsWith('/g-e')
+        ? new Promise((resolve) => { answerEditor = resolve as typeof answerEditor; })
+        : Promise.resolve({ data: detail(list.glossaries[2]) }),
+    );
+    vi.mocked(axios.put).mockResolvedValue({ data: {} });
+    renderDialog();
+    await userEvent.click(within(row('g-e')).getByRole('button', { name: 'edit Editor-Glossar' }));
+    await userEvent.click(within(row('g-a')).getByRole('button', { name: 'edit Admin-Glossar' }));
+    expect(await screen.findByLabelText('translatorGlossaryNameLabel')).toHaveValue('Admin-Glossar');
+    // The editor glossary answers late and must not take the form over.
+    answerEditor({ data: detail(list.glossaries[1]) });
+    await Promise.resolve();
+    await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryUpdate' }));
+    await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/glossaries/g-a', expect.objectContaining({ name: 'Admin-Glossar' })));
+    expect(axios.put).not.toHaveBeenCalledWith('/api/glossaries/g-e', expect.anything());
+  });
+
+  it('keeps a new glossary open when an earlier one answers late, and frees that row again', async () => {
+    let answerEditor: (value: { data: GlossaryDetail }) => void = () => {};
+    vi.mocked(axios.get).mockImplementation(
+      () => new Promise((resolve) => { answerEditor = resolve as typeof answerEditor; }),
+    );
+    renderDialog();
+    await userEvent.click(within(row('g-e')).getByRole('button', { name: 'edit Editor-Glossar' }));
+    await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryNew' }));
+    await userEvent.type(await screen.findByLabelText('translatorGlossaryNameLabel'), 'Neu');
+    await act(async () => {
+      answerEditor({ data: detail(list.glossaries[1]) });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByLabelText('translatorGlossaryNameLabel')).toHaveValue('Neu');
+    // Back on the list, the row that was loading can be opened again.
+    await userEvent.click(screen.getByRole('button', { name: /translatorGlossariesTitle/ }));
+    expect(within(row('g-e')).getByRole('button', { name: 'edit Editor-Glossar' })).toBeEnabled();
+  });
+
+  it('does not save a half-filled pair away: it says so and sends nothing', async () => {
+    const two = {
+      ...detail(list.glossaries[1]),
+      entries: [
+        { sourceLanguage: 'de' as const, sourceTerm: 'Hochschule', targetLanguage: 'en' as const, targetTerm: 'university' },
+        { sourceLanguage: 'de' as const, sourceTerm: 'Dozent', targetLanguage: 'en' as const, targetTerm: 'lecturer' },
+      ],
+    };
+    render(<GlossaryForm glossary={two} languages={['de', 'en']} onDone={() => {}} onSaved={() => {}} />);
+    await userEvent.clear(screen.getByDisplayValue('lecturer'));
+    await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryUpdate' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('translatorGlossaryTermIncomplete');
+    expect(axios.put).not.toHaveBeenCalled();
   });
 
   it('needs a name and at least one complete pair of terms for a new glossary', async () => {

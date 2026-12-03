@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, BookMarked, Bookmark, ChevronRight, Eye, RefreshCw, Settings } from 'lucide-react';
+import { ArrowLeft, BookMarked, Bookmark, ChevronRight, Eye, FileText, RefreshCw, Settings } from 'lucide-react';
 import {
   Alert,
   AlertDescription,
@@ -11,7 +11,7 @@ import {
   PanelSection,
   Spinner,
   Stack,
-  Switch,
+  SwitchRow,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { TranslatorState } from './translatorStore';
@@ -38,6 +38,7 @@ export interface TranslatorSettingsProps {
   onRetryGlossaries?: () => void;
   onLive: (live: boolean) => void;
   onShowChanges: (show: boolean) => void;
+  onFormatted: (formatted: boolean) => void;
   onGlossaries: (ids: string[]) => void;
   onManageGlossaries: () => void;
   onStyle: (style: RephraseStyle) => void;
@@ -82,22 +83,29 @@ export function TranslatorSettings(props: TranslatorSettingsProps) {
       {/* Kept while a view is open, so the row that opened it can take the focus back. */}
       <div hidden={subview !== null} className="flex flex-col gap-stack-lg">
         <PanelSection title={t('translatorTools')}>
-          <ToggleRow
-            id={`${id}-live`}
+          <SwitchRow
+            switchId={`${id}-live`}
             icon={<RefreshCw {...ICON} />}
             label={t(mode === 'rephrase' ? 'translatorLiveRephrase' : 'translatorLive')}
             checked={state.live}
-            onChange={props.onLive}
+            onCheckedChange={props.onLive}
           />
           {mode === 'rephrase' ? (
-            <ToggleRow
-              id={`${id}-changes`}
+            <SwitchRow
+              switchId={`${id}-changes`}
               icon={<Eye {...ICON} />}
               label={t('translatorShowChanges')}
               checked={state.showChanges}
-              onChange={props.onShowChanges}
+              onCheckedChange={props.onShowChanges}
             />
           ) : null}
+          <SwitchRow
+            switchId={`${id}-formatted`}
+            icon={<FileText {...ICON} />}
+            label={t('translatorFormatted')}
+            checked={state.formatted}
+            onCheckedChange={props.onFormatted}
+          />
         </PanelSection>
 
         <PanelSection title={t('translatorOptions')}>
@@ -197,34 +205,6 @@ function SettingsRowLink({
       {value ? <Badge className="shrink-0">{value}</Badge> : null}
       <ChevronRight {...ICON} />
     </NavItem>
-  );
-}
-
-/** A switch with its icon and label. */
-function ToggleRow({
-  id,
-  icon,
-  label,
-  checked,
-  disabled,
-  onChange,
-}: {
-  id: string;
-  icon: ReactNode;
-  label: string;
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    // The switch comes first, so the label greys out with it (`peer-disabled`); shown reversed.
-    <div className="flex min-h-10 flex-row-reverse items-center justify-between gap-3 px-3">
-      <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onChange} className="peer" />
-      <Label htmlFor={id} className="flex min-w-0 items-center gap-3">
-        {icon}
-        <span className="truncate">{label}</span>
-      </Label>
-    </div>
   );
 }
 

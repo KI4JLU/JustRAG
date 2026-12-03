@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { ArrowLeftRightIcon, LanguagesIcon, WandSparklesIcon, XIcon } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import {
-  Badge, Button, Card, cn, CopyButton, IconAction, Label, SplitBoard, SplitBoardBody, SplitBoardCorner,
-  SplitBoardFooter, SplitBoardPane, splitBoardInsetClassName, Stack, Textarea,
+  Badge, Button, Card, cn, CopyButton, IconAction, Label, MarkdownField, SplitBoard, SplitBoardBody, SplitBoardCorner,
+  SplitBoardFooter, SplitBoardPane, splitBoardContentClassName, splitBoardInsetClassName, Stack, Textarea,
 } from '@ki4jlu/design-system';
 import { useToast } from '../../contexts/ToastContext';
 import { boardTextSize, sourceBoardHtml } from './boardHtml';
@@ -39,6 +39,17 @@ export function TextBoard({ id, store }: TextBoardProps) {
   const textRef = useRef<HTMLTextAreaElement>(null);
   const replacedAll = useRef(false);
   const [focused, setFocused] = useState(false);
+  // Formatting on: the source is a markdown field, written and read formatted. It keeps its own
+  // document after it was mounted, so a change of the text that did not come from it (clear, swap,
+  // a result taken into the source) is loaded by mounting it afresh.
+  const formatted = state.formatted;
+  const [emitted, setEmitted] = useState(buffer.source);
+  const [editorKey, setEditorKey] = useState(0);
+  const [focusNext, setFocusNext] = useState(false);
+  if (formatted && buffer.source !== emitted) {
+    setEmitted(buffer.source);
+    setEditorKey((key) => key + 1);
+  }
   const [hoveringSource, setHoveringSource] = useState(false);
   const [hoveredSource, setHoveredSource] = useState<number | null>(null);
   const [activeSource, setActiveSource] = useState<number | null>(null);
@@ -52,10 +63,11 @@ export function TextBoard({ id, store }: TextBoardProps) {
   const run = (): void => {
     if (canRun) void store.run();
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (!isTranslateShortcut(event)) return;
+  const onKeyDown = (event: { key: string; ctrlKey: boolean; metaKey: boolean; preventDefault: () => void }): boolean => {
+    if (!isTranslateShortcut(event)) return false;
     event.preventDefault();
     run();
+    return true;
   };
 
   // A result lays the source out as the sentences it was made from, until the
@@ -66,6 +78,7 @@ export function TextBoard({ id, store }: TextBoardProps) {
   const unchanged = buffer.source.trim() === (processed?.text ?? '');
   const marked = activeSource ?? hoveredSource;
   const showSourceBoard =
+    !formatted &&
     !focused &&
     !hoveringSource &&
     !!target &&
@@ -81,7 +94,16 @@ export function TextBoard({ id, store }: TextBoardProps) {
     };
     element.addEventListener('input', onInput);
     return () => element.removeEventListener('input', onInput);
-  }, [store]);
+  }, [store, formatted]);
+  // An input over the whole formatted text replaces it: the plain field's `onBeforeInput` does the same for its text.
+  const markReplacingAll = (event: SyntheticEvent<HTMLElement>): void => {
+    const root = event.currentTarget.querySelector<HTMLElement>('[role="textbox"]');
+    const selection = window.getSelection();
+    const squeeze = (value: string): string => value.replace(/\s/g, '');
+    const text = squeeze(root?.textContent ?? '');
+    replacedAll.current =
+      !!root && !!selection && !selection.isCollapsed && root.contains(selection.anchorNode) && !!text && squeeze(selection.toString()).length >= text.length;
+  };
   const error = state.error ? textErrorMessage(state.error, mode, t) : null;
 
   return (
@@ -129,6 +151,36 @@ export function TextBoard({ id, store }: TextBoardProps) {
             <Label htmlFor={`${id}-text`} className="sr-only">
               {t(translating ? 'translatorText' : 'translatorRephraseText')}
             </Label>
+            {formatted ? (
+              <MarkdownField
+                key={`${mode}-${editorKey}`}
+                aria-label={t(translating ? 'translatorText' : 'translatorRephraseText')}
+                aria-describedby={`${id}-count`}
+                value={buffer.source}
+                placeholder={t('translatorPlaceholder')}
+                // The field is mounted afresh by "Clear": focus goes back into it, as it does for the plain field.
+                // eslint-disable-next-line jsx-a11y/no-autofocus
+                autoFocus={focusNext}
+                lang={buffer.sourceLang === 'auto' ? undefined : buffer.sourceLang}
+                dir="auto"
+                size={small ? 'default' : 'lg'}
+                className={splitBoardContentClassName}
+                onBeforeInputCapture={markReplacingAll}
+                onPasteCapture={markReplacingAll}
+                onChange={(markdown) => {
+                  setEmitted(markdown);
+                  store.setSource(markdown, replacedAll.current);
+                  replacedAll.current = false;
+                }}
+                onKeyDown={(event) => onKeyDown(event)}
+                onFocus={() => {
+                  setFocused(true);
+                  setFocusNext(false);
+                  setDismissed(processed);
+                }}
+                onBlur={() => setFocused(false)}
+              />
+            ) : (
             <Textarea
               ref={textRef}
               id={`${id}-text`}
@@ -151,7 +203,9 @@ export function TextBoard({ id, store }: TextBoardProps) {
                 store.setSource(event.target.value, replacedAll.current);
                 replacedAll.current = false;
               }}
-              onKeyDown={onKeyDown}
+              onKeyDown={(event) => {
+                onKeyDown(event);
+              }}
               onFocus={() => {
                 setFocused(true);
                 setDismissed(processed);
@@ -159,6 +213,7 @@ export function TextBoard({ id, store }: TextBoardProps) {
               onBlur={() => setFocused(false)}
               className={cn('min-h-72 flex-1 resize-none', splitBoardInsetClassName, boardTextSize(small))}
             />
+            )}
             {showSourceBoard ? (
               <div
                 aria-hidden="true"
@@ -180,7 +235,7 @@ export function TextBoard({ id, store }: TextBoardProps) {
                 }}
               />
             ) : null}
-            {buffer.source ? null : (
+            {buffer.source || formatted ? null : (
               // The placeholder is drawn over the empty field, in the placeholder's colour.
               <div
                 id={`${id}-hint`}
@@ -199,7 +254,8 @@ export function TextBoard({ id, store }: TextBoardProps) {
                   label={t('translatorClear')}
                   onClick={() => {
                     store.clearSource();
-                    textRef.current?.focus();
+                    if (formatted) setFocusNext(true);
+                    else textRef.current?.focus();
                   }}
                 >
                   <XIcon aria-hidden="true" className="size-4" />

@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach, beforeAll, beforeEach } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
+import { ChromeSheetContext } from '../components/shell/chromeSheetContext';
 import { TranslatorView } from './TranslatorView';
 import { resetTranslatorConfig } from '../components/translator/translatorConfig';
-import { SESSION_KEY, type TranslatorApi } from '../components/translator/translatorStore';
+import { SESSION_KEY, TYPING_PAUSE_MS, type TranslatorApi } from '../components/translator/translatorStore';
 import type { RephraseRequest, TranslateRequest } from '../components/translator/types';
 
 vi.mock('axios');
@@ -97,10 +98,21 @@ function makeApi() {
   return api;
 }
 
+beforeAll(() => {
+  // jsdom does no layout; the markdown field (ProseMirror) measures the selection.
+  const emptyRects = () => Object.assign([], { item: () => null }) as unknown as DOMRectList;
+  Range.prototype.getClientRects = emptyRects;
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+  (Text.prototype as unknown as { getClientRects: () => DOMRectList }).getClientRects = emptyRects;
+  document.elementFromPoint = () => null;
+});
+
 beforeEach(() => {
   vi.mocked(axios.get).mockReset();
   resetTranslatorConfig();
   Object.defineProperty(window, 'sessionStorage', { value: new MemoryStorage(), configurable: true, writable: true });
+  // Live editing and formatting start on; most tests are about the plain, manual flow.
+  window.sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, userId: 'user-1', live: false, formatted: false }));
   Element.prototype.scrollIntoView = vi.fn();
   Element.prototype.hasPointerCapture = vi.fn(() => false);
   Element.prototype.setPointerCapture = vi.fn();
@@ -161,6 +173,33 @@ describe('TranslatorView', () => {
     expect(screen.getByRole('button', { name: 'translatorTranslate' })).toBeDisabled();
   });
 
+  it('leaves the result board alone while it is typed in, and lays it out again once typing pauses', async () => {
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    await userEvent.type(await screen.findByLabelText('translatorText'), 'Guten Morgen. Bis bald.');
+    await userEvent.click(screen.getByRole('button', { name: 'translatorTranslate' }));
+    const board = await screen.findByRole('textbox', { name: 'translatorResult' });
+    await waitFor(() => expect(board).toHaveTextContent('EN:Guten Morgen. EN:Bis bald.'));
+
+    // jsdom has no `innerText`: the board's text stands in for it.
+    Object.defineProperty(board, 'innerText', { get: () => board.textContent ?? '', configurable: true });
+    const sentence = board.querySelector('.sentence-item');
+    expect(sentence).not.toBeNull();
+    board.append(document.createTextNode('Neu.'));
+    fireEvent.input(board);
+
+    // Under the fingers: the same elements, not a board built anew with every keystroke.
+    expect(board.querySelector('.sentence-item')).toBe(sentence);
+    expect(board.textContent).toContain('Neu.');
+    expect(board.querySelectorAll('.sentence-item')).toHaveLength(2);
+    await waitFor(() => expect(board.querySelector('.sentence-item')).not.toBe(sentence), {
+      timeout: TYPING_PAUSE_MS + 2000,
+    });
+    // The new words are a sentence of their own now.
+    expect(board.querySelectorAll('.sentence-item')).toHaveLength(3);
+    expect(board.textContent).toContain('Neu.');
+  });
+
   it('keeps the text in the tab’s session', async () => {
     answer(CONFIG);
     render(<TranslatorView api={makeApi()} />);
@@ -184,12 +223,13 @@ describe('TranslatorView', () => {
     answer(CONFIG);
     window.sessionStorage.setItem(
       SESSION_KEY,
-      JSON.stringify({ version: 2, userId: 'someone-else', mode: 'translate', translate: { source: 'Vertraulich' } }),
+      JSON.stringify({ version: 2, userId: 'someone-else', live: false, formatted: false, mode: 'translate', translate: { source: 'Vertraulich' } }),
     );
     render(<TranslatorView api={makeApi()} />);
-    expect(await screen.findByLabelText('translatorText')).toHaveValue('');
+    // The defaults (formatted field), empty.
+    expect(await screen.findByRole('textbox', { name: 'translatorText' })).toHaveTextContent(/^$/);
     expect(window.sessionStorage.getItem(SESSION_KEY)).toBeNull();
-    expect(screen.queryByDisplayValue('Vertraulich')).toBeNull();
+    expect(screen.queryByText('Vertraulich')).toBeNull();
   });
 
   it('does not write the session back when an answer arrives after sign-out and the page is gone', async () => {
@@ -266,6 +306,220 @@ describe('TranslatorView', () => {
     await waitFor(() => expect(api.rephrase).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.rephrase).mock.calls[0][0]).toMatchObject({ text: ['Das ist gut.'], style: null, tone: null });
   });
+
+  it('starts with live editing and formatting on', async () => {
+    window.sessionStorage.removeItem(SESSION_KEY);
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    expect(await screen.findByRole('switch', { name: 'translatorLive' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: 'translatorFormatted' })).toBeChecked();
+    expect(await screen.findByRole('textbox', { name: 'translatorText' })).not.toBeInstanceOf(HTMLTextAreaElement);
+  }, TEST_TIMEOUT);
+
+  it('keeps an empty result read-only while formatting is on', async () => {
+    window.sessionStorage.setItem(SESSION_KEY, JSON.stringify({ version: 2, userId: 'user-1', live: false, formatted: true }));
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    expect(await screen.findByRole('region', { name: 'translatorResult' })).toBeInTheDocument();
+    // The editable board stays behind it, out of sight, and is not the surface.
+    expect(screen.getByRole('textbox', { name: 'translatorResult', hidden: true })).toHaveClass('hidden');
+  }, TEST_TIMEOUT);
+
+  it('offers formatting under the editing tools and shows the result as formatted markdown', async () => {
+    answer(CONFIG);
+    const api = makeApi();
+    vi.mocked(api.translate).mockImplementation(async () => ({
+      text: ['## Title\n\nSome **bold** text.'],
+      detectedSource: 'de' as const,
+    }));
+    render(<TranslatorView api={api} />);
+    const formatting = await screen.findByRole('switch', { name: 'translatorFormatted' });
+    expect(formatting).not.toBeChecked();
+    await userEvent.type(await screen.findByLabelText('translatorText'), 'Hallo.');
+    await userEvent.click(screen.getByRole('button', { name: 'translatorTranslate' }));
+    const board = await screen.findByRole('textbox', { name: 'translatorResult' });
+    await waitFor(() => expect(board).toHaveTextContent('## Title'));
+    expect(screen.queryByRole('region', { name: 'translatorResult' })).toBeNull();
+
+    await userEvent.click(formatting);
+    const formatted = await screen.findByRole('region', { name: 'translatorResult' });
+    expect(within(formatted).getByRole('heading', { level: 2, name: 'Title' })).toBeInTheDocument();
+    expect(within(formatted).getByText('bold').tagName).toBe('STRONG');
+    // The editable board stays mounted behind it, out of sight.
+    expect(board).toHaveClass('hidden');
+
+    await userEvent.click(formatting);
+    expect(screen.queryByRole('region', { name: 'translatorResult' })).toBeNull();
+    expect(board).not.toHaveClass('hidden');
+    expect(board).toHaveTextContent('## Title');
+  }, TEST_TIMEOUT);
+
+  it('writes the source formatted while formatting is on, and sends it as markdown', async () => {
+    answer(CONFIG);
+    const api = makeApi();
+    render(<TranslatorView api={api} />);
+    await userEvent.click(await screen.findByRole('switch', { name: 'translatorFormatted' }));
+    const source = await screen.findByRole('textbox', { name: 'translatorText' });
+    // A field of formatted text, not the plain one.
+    expect(source.tagName).not.toBe('TEXTAREA');
+    await userEvent.click(source);
+    await userEvent.keyboard('## Hallo');
+    expect(source.querySelector('h2')).toHaveTextContent('Hallo');
+    await userEvent.click(screen.getByRole('button', { name: 'translatorTranslate' }));
+    await waitFor(() => expect(api.translate).toHaveBeenCalledTimes(1), { timeout: SLOW });
+    expect(vi.mocked(api.translate).mock.calls[0][0].text.join('')).toMatch(/^## Hallo\s*$/);
+  }, TEST_TIMEOUT);
+
+  it('shows an existing source formatted when formatting goes on, and plain again when it goes off', async () => {
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    const plain = await screen.findByLabelText('translatorText');
+    expect(plain.tagName).toBe('TEXTAREA');
+    await userEvent.type(plain, 'Hallo **Welt**');
+    const formatting = screen.getByRole('switch', { name: 'translatorFormatted' });
+    await userEvent.click(formatting);
+    const formatted = await screen.findByRole('textbox', { name: 'translatorText' });
+    expect(formatted.querySelector('strong')).toHaveTextContent('Welt');
+    await userEvent.click(formatting);
+    expect(await screen.findByLabelText('translatorText')).toHaveValue('Hallo **Welt**');
+  }, TEST_TIMEOUT);
+
+  it('shows the result formatted as well, beside the formatted source', async () => {
+    answer(CONFIG);
+    const api = makeApi();
+    vi.mocked(api.translate).mockImplementation(async () => ({ text: ['- eins\n- zwei'], detectedSource: 'de' as const }));
+    render(<TranslatorView api={api} />);
+    await userEvent.click(await screen.findByRole('switch', { name: 'translatorFormatted' }));
+    await userEvent.click(await screen.findByRole('textbox', { name: 'translatorText' }));
+    await userEvent.keyboard('Hallo');
+    await userEvent.click(screen.getByRole('button', { name: 'translatorTranslate' }));
+    const result = await screen.findByRole('region', { name: 'translatorResult' }, { timeout: SLOW });
+    expect(within(result).getAllByRole('listitem')).toHaveLength(2);
+  }, TEST_TIMEOUT);
+
+  it('keeps “show changes” available with formatting on: the formatted result shows the changes, and plainly when they are off', async () => {
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'translatorModeRephrase' }));
+    const changes = await screen.findByRole('switch', { name: 'translatorShowChanges' });
+    await userEvent.click(screen.getByRole('switch', { name: 'translatorFormatted' }));
+    expect(changes).toBeEnabled();
+    await userEvent.click(changes);
+    expect(changes).toBeChecked();
+
+    await userEvent.click(await screen.findByRole('textbox', { name: 'translatorRephraseText' }));
+    await userEvent.keyboard('Das ist gut.');
+    await userEvent.click(screen.getByRole('button', { name: 'translatorRephrase' }));
+    // Still the formatted result, with the changes (old → new) marked in it.
+    const result = await screen.findByRole('region', { name: 'translatorRephrased' }, { timeout: SLOW });
+    await waitFor(() => expect(result.querySelector('ins, del')).not.toBeNull());
+
+    await userEvent.click(changes);
+    await waitFor(() => expect(result.querySelector('ins, del')).toBeNull());
+    expect(result).toHaveTextContent('DAS IST GUT.');
+  }, TEST_TIMEOUT);
+
+  it('follows the mode in its heading and subtitle', async () => {
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    await screen.findByRole('textbox', { name: 'translatorText' });
+    expect(screen.getByRole('heading', { name: 'translatorTitle' })).toBeInTheDocument();
+    expect(screen.getByText('translatorDescription')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'translatorModeRephrase' }));
+    expect(await screen.findByRole('heading', { name: 'translatorTitleRephrase' })).toBeInTheDocument();
+    expect(screen.getByText('translatorDescriptionRephrase')).toBeInTheDocument();
+    expect(screen.queryByText('translatorDescription')).toBeNull();
+  }, TEST_TIMEOUT);
+
+  describe('with the frame, from the tablet up', () => {
+    const original = window.matchMedia;
+    const slot = document.createElement('div');
+    const frame = { register: vi.fn(), slot, close: vi.fn() };
+    /** `wide`: the window is wide enough for the column beside the board. */
+    const screenOf = (wide: boolean) => {
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes('min-width: 1280px') ? wide : false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as unknown as typeof window.matchMedia;
+    };
+    const renderFramed = () =>
+      render(
+        <ChromeSheetContext.Provider value={frame}>
+          <TranslatorView api={makeApi()} />
+        </ChromeSheetContext.Provider>,
+      );
+    afterEach(() => {
+      window.matchMedia = original;
+    });
+
+    it('shows the settings as a column beside the board on a wide screen, and the button in the row of the modes hides it', async () => {
+      screenOf(true);
+      answer(CONFIG);
+      renderFramed();
+      const column = await screen.findByRole('complementary', { name: 'translatorSettings' });
+      expect(within(column).getByRole('switch', { name: 'translatorLive' })).toBeInTheDocument();
+      const button = screen.getByRole('button', { name: 'translatorSettingsOpen' });
+      expect(button).toHaveAttribute('aria-pressed', 'true');
+      await userEvent.click(button);
+      expect(screen.queryByRole('complementary', { name: 'translatorSettings' })).toBeNull();
+      expect(button).toHaveAttribute('aria-pressed', 'false');
+      await userEvent.click(button);
+      expect(await screen.findByRole('complementary', { name: 'translatorSettings' })).toBeInTheDocument();
+    }, TEST_TIMEOUT);
+
+    it('opens the settings as a card from the button on a medium screen, with the board at its full width', async () => {
+      screenOf(false);
+      answer(CONFIG);
+      renderFramed();
+      await screen.findByRole('textbox', { name: 'translatorText' });
+      expect(screen.queryByRole('complementary', { name: 'translatorSettings' })).toBeNull();
+      expect(screen.queryByRole('switch', { name: 'translatorLive' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'translatorSettingsOpen' }));
+      const card = await screen.findByRole('dialog', { name: 'translatorSettings' });
+      expect(within(card).getByRole('switch', { name: 'translatorLive' })).toBeInTheDocument();
+    }, TEST_TIMEOUT);
+  });
+
+  it('hands the settings to the frame’s sheet on a phone instead of laying them out beside the board', async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    const frame = { register: vi.fn(), slot, close: vi.fn() };
+    try {
+      answer(CONFIG);
+      render(
+        <ChromeSheetContext.Provider value={frame}>
+          <TranslatorView api={makeApi()} />
+        </ChromeSheetContext.Provider>,
+      );
+      await screen.findByRole('textbox', { name: 'translatorText' });
+      // No settings column beside the board: they are in the frame's sheet.
+      expect(screen.queryByRole('complementary', { name: 'translatorSettings' })).toBeNull();
+      const toggle = await within(slot).findByRole('switch', { name: 'translatorFormatted' });
+      await userEvent.click(toggle);
+      expect(toggle).toBeChecked();
+      expect(frame.register).toHaveBeenCalledWith(expect.objectContaining({ title: 'translatorSettingsOpen', label: 'translatorSettings' }));
+    } finally {
+      window.matchMedia = original;
+      slot.remove();
+    }
+  }, TEST_TIMEOUT);
 
   it('shows a refused request’s message, not the server’s text', async () => {
     answer(CONFIG);

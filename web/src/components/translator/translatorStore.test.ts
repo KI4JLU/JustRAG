@@ -58,7 +58,7 @@ function setup(overrides: Partial<TranslatorApi> = {}) {
   };
   const storage = { setItem: vi.fn() };
   const clock = manualClock();
-  const store = new TranslatorStore(api, parseSession(null, 'en-gb'), storage, USER, clock);
+  const store = new TranslatorStore(api, { ...parseSession(null, 'en-gb'), live: false, formatted: false }, storage, USER, clock);
   store.setContext(context);
   return { store, api, storage, clock };
 }
@@ -71,12 +71,16 @@ const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 
 // out by hand.
 describe('TranslatorStore', () => {
   it('starts with Automatisch → the default target language and the session defaults', () => {
-    const { store } = setup();
-    const state = store.getState();
+    const { store, api, storage } = setup();
+    const fresh = new TranslatorStore(api, parseSession(null, 'en-gb'), storage, USER, manualClock());
+    fresh.setContext(context);
+    const state = fresh.getState();
     expect(state.mode).toBe('translate');
     expect(state.translate.sourceLang).toBe('auto');
     expect(state.translate.targetLang).toBe('en-gb');
-    expect(state.live).toBe(false);
+    expect(state.live).toBe(true);
+    expect(state.formatted).toBe(true);
+    expect(store.getState().live).toBe(false);
   });
 
   it('detects the language of a longer text after a pause, unless the user chose one', async () => {
@@ -342,9 +346,16 @@ describe('parseSession', () => {
     expect(session.translate.source).toBe('');
     expect(session.translate.targetLang).toBe('fr');
     expect(session.style).toBeNull();
-    expect(session.live).toBe(false);
+    expect(session.live).toBe(true);
+    expect(session.formatted).toBe(true);
     expect(parseSession('not json', 'fr').translate.targetLang).toBe('fr');
     expect(parseSession(null, 'de').rephrase.targetLang).toBe('de');
+  });
+
+  it('takes the formatting and live switches back from the session, and only a real false turns them off', () => {
+    expect(parseSession(JSON.stringify({ formatted: false, live: false }), 'en-gb')).toMatchObject({ formatted: false, live: false });
+    expect(parseSession(JSON.stringify({ formatted: 'false' }), 'en-gb').formatted).toBe(true);
+    expect(parseSession(JSON.stringify({}), 'en-gb')).toMatchObject({ formatted: true, live: true });
   });
 
   it('treats a session that did not record what was processed as never processed', () => {
@@ -462,6 +473,38 @@ describe('TranslatorStore: sending only what changed', () => {
     expect(api.translate).toHaveBeenCalledTimes(1);
     expect(store.hasChanges).toBe(false);
     expect(store.getState().translate.sourceSentences).toEqual(['Eins.  ', 'Zwei.']);
+  });
+
+  it('does not send a sentence queued for the pause once live editing was switched off', async () => {
+    const { store, api, clock } = setup();
+    store.setLive(true);
+    store.setSource('Ein unfertiger Satz');
+    store.setLive(false);
+    clock.run();
+    await flush();
+    expect(vi.mocked(api.translate)).not.toHaveBeenCalled();
+  });
+
+  it('translates again when the chosen glossaries change while live editing is on', async () => {
+    const { store, api } = setup();
+    store.setLive(true);
+    store.setSource('Ein Satz.');
+    await flush();
+    expect(vi.mocked(api.translate)).toHaveBeenCalledTimes(1);
+    store.setGlossaries(['g1']);
+    await flush();
+    expect(vi.mocked(api.translate)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.translate).mock.calls.at(-1)![0].glossaryIds).toEqual(['g1']);
+  });
+
+  it('asks for the language of a sample once when the pause and the live translation both need it', async () => {
+    const { store, api, clock } = setup();
+    store.setLive(true);
+    store.setSource('Das ist ein längerer Text ohne Punkt');
+    clock.run();
+    await flush();
+    expect(vi.mocked(api.detect)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.translate)).toHaveBeenCalledTimes(1);
   });
 
   it('sends only the changed sentences of a live edit, and keeps the others', async () => {
@@ -793,5 +836,71 @@ describe('TranslatorStore: a result into the other mode', () => {
     store.translateTarget();
     expect(store.getState().translate.sourceLang).toBe('auto');
     expect(store.getState().userSetSourceLang).toBe(false);
+  });
+});
+
+describe('TranslatorStore: review fixes', () => {
+  it('redoes the text once a setting changed while a live request was on its way', async () => {
+    const first = deferred<TranslateResponse>();
+    const translate = vi
+      .fn<TranslatorApi['translate']>()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementation(async (request) => ({ text: request.text.map((s) => `FR:${s.trim()}`), detectedSource: null }));
+    const { store } = setup({ translate });
+    store.setLive(true);
+    store.setSource('Hallo du.');
+    await flush();
+    expect(translate).toHaveBeenCalledTimes(1);
+    store.setTargetLang('fr');
+    first.resolve({ text: ['Hello you.'], detectedSource: 'de' });
+    await flush();
+    await flush();
+    expect(translate).toHaveBeenCalledTimes(2);
+    expect(translate.mock.calls[1]![0].target).toBe('fr');
+    expect(store.targetText).toBe('FR:Hallo du.');
+  });
+
+  it('redoes the whole text after an edit of the result changed its sentence count', async () => {
+    const { store, api } = setup();
+    store.setSource('Herr Schmidt kam an. Er ging.');
+    await store.run();
+    // "Mr." ends a sentence for the splitter: the result now has three sentences for two.
+    store.setTarget('Mr. Smith arrived. He left!');
+    store.setSource('Herr Schmidt kam an. Er rannte.');
+    await store.run();
+    expect(vi.mocked(api.translate).mock.calls[1]![0].text).toEqual(['Herr Schmidt kam an. ', 'Er rannte.']);
+    expect(store.targetText).toBe('EN:Herr Schmidt kam an. EN:Er rannte.');
+  });
+
+  it('does not merge by sentence after an answer that lost the sentence count', async () => {
+    const translate = vi
+      .fn<TranslatorApi['translate']>()
+      .mockImplementationOnce(async () => ({ text: ['Hello there. How are you?', ''], detectedSource: null }))
+      .mockImplementation(async (request) => ({ text: request.text.map((s) => `EN:${s.trim()}`), detectedSource: null }));
+    const { store } = setup({ translate });
+    store.setSource('Hallo. Wie geht es dir?');
+    await store.run();
+    store.setSource('Hallo. Wie geht es Ihnen?');
+    await store.run();
+    expect(translate.mock.calls[1]![0].text).toEqual(['Hallo. ', 'Wie geht es Ihnen?']);
+    expect(store.targetText).toBe('EN:Hallo. EN:Wie geht es Ihnen?');
+  });
+
+  it('lets a rewrite keep the language of the input when none was detected', async () => {
+    const { store, api } = setup({ detect: vi.fn(async () => null) });
+    store.switchMode('rephrase');
+    store.setSource('Det här är en svensk mening.');
+    await store.run();
+    expect(vi.mocked(api.rephrase).mock.calls[0]![0].language).toBeNull();
+  });
+
+  it('offers no alternatives for a sentence over the suggest limit', async () => {
+    const { store, api } = setup();
+    const long = `${'a'.repeat(DEFAULT_LIMITS.suggestTextMax + 10)}.`;
+    store.setSource(long);
+    await store.run();
+    const list = await store.loadSuggestions({ kind: 'sentence', index: 0, tokenIndex: null });
+    expect(list).toEqual([]);
+    expect(api.suggest).not.toHaveBeenCalled();
   });
 });
