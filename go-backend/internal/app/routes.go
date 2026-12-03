@@ -865,6 +865,13 @@ func registerLibraryRoutes(rc *routeCtx) {
 	rc.mux.Handle("POST /api/library/folders", wrap(h.CreateFolder))
 	rc.mux.Handle("PATCH /api/library/folders/{id}", wrap(h.UpdateFolder))
 	rc.mux.Handle("DELETE /api/library/folders/{id}", wrap(h.DeleteFolder))
+	// Synced sources (RSS feeds, Confluence spaces, git repositories, crawls):
+	// one library entry each, which a user can put in a folder.
+	sources := userfiles.NewSourcesHandler(userfiles.NewSourceStore(rc.infra.db.Main))
+	rc.mux.Handle("GET /api/library/sources", wrap(sources.List))
+	rc.mux.Handle("POST /api/library/sources/move", wrap(sources.Move))
+	// Crawls are recorded in their topic, so the library can list each one.
+	rc.filesHandler.SetCrawlRecorder(rc.filesStore)
 }
 
 // libraryAdapter combines the userfiles ingester and store into the

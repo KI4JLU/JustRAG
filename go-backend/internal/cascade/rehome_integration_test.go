@@ -117,6 +117,16 @@ func TestRehomeWebSnapshots_MovesTheTopicsWebCopies(t *testing.T) {
 			t.Errorf("copy %s: new library name %q, want the KB copy's page.md", c, name)
 		}
 	}
+	// The moved library file keeps saying it is a web page (migration 0118).
+	for c, want := range map[string]string{sharedCopies[1]: "crawl", onlyCopies[0]: "url"} {
+		var origin string
+		if err := mp.QueryRow(ctx, `SELECT uf.origin FROM files f JOIN user_files uf ON uf.id = f.user_file_id WHERE f.id = $1::uuid`, c).Scan(&origin); err != nil {
+			t.Fatal(err)
+		}
+		if origin != want {
+			t.Errorf("copy %s: new library file's origin %q, want %q", c, origin, want)
+		}
+	}
 	if owner, _ := copyOwner(t, mp, sharedCopies[0]); owner != userA {
 		t.Errorf("A's own topic copy owned by %s, want %s", owner, userA)
 	}

@@ -20,6 +20,11 @@ UserFile = {
   mime: string,
   size: number,          // bytes
   createdAt: string,     // RFC 3339
+  origin: "upload" | "text" | "url" | "crawl",
+                         // where it came from, set at creation (a dedup hit keeps the first):
+                         // upload (also chat attachments, Open WebUI files), a text source,
+                         // a fetched (url) or crawled/searched (crawl) web page — stored as
+                         // Markdown, so origin, not name or mime, marks it as a web page
   kbs: KBLink[],         // always present, [] when in no KB
   folderId?: string,     // the library folder it sits in; omitted at the top level
   replacesId?: string    // the older library file this one replaces (POST …/replace)
@@ -138,6 +143,31 @@ Folders only organise the library: KB copies, quota and dedup ignore them. A fol
 - `DELETE /api/library/folders/{id}` → 204. Its files and subfolders move up to its parent; nothing is deleted. 409 `folder_name_taken` when a subfolder's name already exists one level up (nothing changes).
 - `POST /api/library/files/move` `{"ids": string[1..500], "folderId": string|null}` → 200 `{"moved": n}`. Ids that are not the caller's library files are skipped; `folderId: null` moves to the top level. 400 for 0 or more than 500 ids or a missing `folderId` (send `null` for the top level), 404 for a folder that is not the caller's.
 
+### Synced sources
+
+`GET /api/library/sources` → 200 `{"items": Source[]}`, newest first: the RSS feeds, Confluence spaces and git repositories of the topics the caller owns (role `owner`; a public topic has none), and the crawls of the caller's library files: every recorded crawl a topic copy of a file came from (a file can be in several), whatever the file's first origin; a crawled file with no recorded copy goes under the topic of its first crawled copy; a page whose crawled copies are all gone belongs to no crawl and is listed as a file. The library shows each as one entry, as the sources list does, and lists none of its items. Feeds, spaces and repositories stay in their topics (`rss_feeds`, `confluence_sources`, `git_repo_sources` and their files), outside quota and dedup; a crawl's pages are the caller's library files (quota-charged), shown only through their crawl.
+
+```jsonc
+Source {
+  "kind": "rss",              // rss | confluence | git | crawl
+  "key": "https://…",         // rss: feed URL; confluence: "<connection>/<space>/<root page>";
+                              // git: "<repository URL>@<branch>"; crawl: its id, or "topic:<kbId>"
+                              // for pages a topic crawled before crawls were recorded (migration 0119)
+  "title": "Aktuelles (HRZ)", // feed title or "<space> / <root page>"; empty for git and crawl
+  "url": "https://…",         // feed, repository or crawl start URL; absent where none
+  "createdAt": "…",           // the earliest subscription (crawl, page)
+  "updatedAt": "…",           // the newest item (createdAt while there is none)
+  "entryCount": 39, "size": 51234,  // one subscription's: most items, then most bytes (a crawl: its pages)
+  "folderId": "uuid",         // absent at the top level
+  "kbs": [{ "kbId": "uuid", "sourceId": "uuid", "status": "active" }],  // one per subscribing topic
+  "fileIds": ["uuid"]         // crawl only: its pages (library files)
+}
+```
+
+Topics that subscribe to the same feed, space or repository share one entry. Its preview reads a subscription through the topic's own routes (`GET /api/kb/{kbId}/rss`, `/confluence-sources`, `/git-repos`, `/files`).
+
+`POST /api/library/sources/move` `{"sources": [{"kind","key"}] (1..500), "folderId": string|null}` → 200 `{"moved": n}` (distinct sources): the folder the caller keeps each source in (`user_source_folders`); `null` = the top level. A key need not name a current source. 400 for an unknown kind, an empty key, one over 2048 bytes or holding NUL, 0 or more than 500 sources or a missing `folderId`; 404 for another owner's folder. Deleting a folder moves its sources up, like its files.
+
 ## KB endpoints
 
 ### POST /api/kb/{id}/text (changed)
@@ -146,7 +176,7 @@ A text source is a library file of its author (named after the title: `/` and `\
 
 ### POST /api/kb/{id}/fetch-url, POST /api/kb/{id}/add-sources (changed)
 
-Each fetched, crawled or searched page is a library file of the topic's owner (on a public topic, which has no owner, of the importer), quota-charged to that owner; the KB row is its copy (`origin` `url` / `crawl`, `uploadedBy` = importer, `userFileId`). Every import is a snapshot: changed content makes a new library file, unchanged content is a dedup hit — `fetch-url` answers `409 already_in_kb`, `add-sources` reports the page under `skipped: [{"title","reason":"already_in_kb"}]` and adds the others. `413 quota_exceeded` stops the request (usage numbers only when the caller is the owner; pages before it stay added — re-read the list). A library file created by a failed import is removed again.
+Each fetched, crawled or searched page is a library file of the topic's owner (on a public topic, which has no owner, of the importer), quota-charged to that owner; the KB row is its copy (`origin` `url` / `crawl`, `uploadedBy` = importer, `userFileId`). Every import is a snapshot: changed content makes a new library file, unchanged content is a dedup hit — `fetch-url` answers `409 already_in_kb`, `add-sources` reports the page under `skipped: [{"title","reason":"already_in_kb"}]` and adds the others. `413 quota_exceeded` stops the request (usage numbers only when the caller is the owner; pages before it stay added — re-read the list). A library file created by a failed import is removed again. `add-sources` takes an optional `"crawl": {"startUrl"}`: the topic records the call as one crawl (`web_crawls`) and its page copies point at it, so the library lists the crawl as one entry (see Synced sources). A call that adds no page (all skipped, or the first one failed) leaves no crawl.
 
 The pages follow the topic, not the person: a **transfer** (`POST /api/kb/{id}/transfer-owner`, `PATCH /api/admin/kbs/{id}/owner`) moves the topic's web pages from the previous owner's library to the new owner's — relinked to the new owner's file with the same bytes, or to a copy of it named after the topic's copy, without the quota check. A relink lands only while the new owner still owns the topic; after a later transfer it follows the current owner. The previous owner's file leaves their library once nothing references it (no other topic, replacement citation, newer library version, chat attachment, library chat or Open WebUI handle) and the copy is not still being ingested. A page whose bytes the topic already holds in the new owner's library stays where it is. **Deleting an account** first moves the account's web pages in topics that survive it the same way: to the topic's owner, on a public topic to its longest-standing admin, then editor, else the longest-standing superadmin. A page that cannot be moved, or one of them still being ingested, stops the deletion (`500`, retry). The KB copy keeps its `files.id` and its index.
 

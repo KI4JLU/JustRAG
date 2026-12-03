@@ -26,12 +26,16 @@ func TestAddTextSource_ViaLibrary(t *testing.T) {
 	enq := &optEnqueuer{}
 	h := files.NewHandlerWithEnqueuer(store, &mockStorage{}, noopChunks(), enq)
 	uf := &userfiles.UserFile{ID: "uf-t", Name: "Ablauf.txt", Mime: "text/plain", Size: 5, StoragePath: libPath + "/uf-t"}
-	h.SetLibrary(&fakeLibrary{ingested: uf})
+	lib := &fakeLibrary{ingested: uf}
+	h.SetLibrary(lib)
 
 	rr := httptest.NewRecorder()
 	h.AddTextSource(rr, textReq(`{"title":"Ablauf","content":"Hallo"}`))
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	if len(lib.ingestOrigins) != 1 || lib.ingestOrigins[0] != userfiles.OriginText {
+		t.Fatalf("library origin = %v, want text", lib.ingestOrigins)
 	}
 	if len(store.created) != 1 {
 		t.Fatalf("created = %+v", store.created)
