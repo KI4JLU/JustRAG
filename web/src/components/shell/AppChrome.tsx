@@ -18,7 +18,7 @@ import {
 import { HistoryControls } from './HistoryControls';
 import {
   Home, Users,
-  LayoutGrid, Menu, Compass, FolderOpen, History, Lock, MessageSquare,
+  LayoutGrid, Menu, Compass, FolderOpen, History, Lock, MessageSquare, AudioLines,
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -47,6 +47,7 @@ import { SourcesPanel } from '../sources/SourcesPanel';
 import { HistoryPanel, NewChatButton } from '../history/HistoryPanel';
 import type { MobileTab } from '../../utils/activeMobileTab';
 import { canOpenKbTopicSettings, kbSourceRights, kbSuperadminElevated } from '../../utils/kbAccess';
+import { loadTranscriptionConfig, resetTranscriptionConfig, useTranscriptionEnabled } from '../transcription/transcriptionConfig';
 import { topicSection } from '../../utils/topicSection';
 import { visibilityState } from '../../utils/kbVisibility';
 import { useKbPreview } from '../../preview/kbPreview';
@@ -84,7 +85,7 @@ import '../topics/HomeView.css';
  * ------------------------------------------------------------------------- */
 
 /** Which top-level view is currently on screen. One row, one `aria-current`. */
-export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'notifications';
+export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'notifications' | 'transcription';
 
 /** The skip link's target per overview page; each page puts the id on its content landmark. */
 const CONTENT_IDS: Record<AppChromeView, string> = {
@@ -92,6 +93,7 @@ const CONTENT_IDS: Record<AppChromeView, string> = {
   'shared-topics': 'shared-topics-content',
   discover: 'discover-content',
   notifications: 'notifications-content',
+  transcription: 'transcription-content',
 };
 
 /** What the frame needs to show a topic: the four topic contexts and the narrow-screen area. */
@@ -159,7 +161,9 @@ export interface AppFrameProps {
 
 function FrameNavigation({ active, showContent }: { active: AppChromeView | null; showContent: () => void }) {
   const { t } = useTheme();
-  const { onViewMyTopics, onViewSharedTopics, onViewDiscover } = useAppNav();
+  const { onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewTranscription } = useAppNav();
+  // The transcription extension's entry shows only while it is switched on for this user.
+  const transcriptionEnabled = useTranscriptionEnabled();
   /* A nav row jumps and, on a phone, switches back to the content. */
   const go = (jump: () => void) => () => {
     jump();
@@ -202,6 +206,17 @@ function FrameNavigation({ active, showContent }: { active: AppChromeView | null
         <Compass size={20} aria-hidden="true" />
         <span>{t('discoverTopics')}</span>
       </NavItem>
+      {transcriptionEnabled && onViewTranscription && (
+        <NavItem
+          type="button"
+          label={t('transcriptionNav')}
+          active={active === 'transcription'}
+          onClick={go(onViewTranscription)}
+        >
+          <AudioLines size={20} aria-hidden="true" />
+          <span>{t('transcriptionNav')}</span>
+        </NavItem>
+      )}
     </>
   );
 
@@ -211,9 +226,18 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
   const { t } = useTheme();
   const { user, siteConfigs } = useAuth();
   const {
-    onViewMyTopics, onViewSharedTopics, onViewDiscover,
+    onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewTranscription,
     onOpenTopic, onOpenSource, onOpenChat,
   } = useAppNav();
+  // The transcription extension's entry shows only while it is switched on for this user. What the
+  // server says belongs to the signed-in user, so it is read again when another one signs in.
+  const transcriptionEnabled = useTranscriptionEnabled();
+  const userId = user?.id;
+  useEffect(() => {
+    void loadTranscriptionConfig();
+    // Another user, or none: what was read is not theirs.
+    return resetTranscriptionConfig;
+  }, [userId]);
   const accountSearchGroup = useAccountSearchGroup();
   const { query, setQuery, applyCatalogQuery, focusPendingFor, requestFocus, consumeFocus } = useKbSearch();
   const searchRef = useRef<HTMLInputElement>(null);
@@ -339,6 +363,9 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         { id: 'my-topics', label: t('myTopics'), icon: <Home aria-hidden="true" />, onSelect: onViewMyTopics },
         { id: 'shared-topics', label: t('sharedTopics'), icon: <Users aria-hidden="true" />, onSelect: onViewSharedTopics },
         { id: 'discover', label: t('discoverTopics'), icon: <Compass aria-hidden="true" />, onSelect: onViewDiscover },
+        ...(transcriptionEnabled && onViewTranscription
+          ? [{ id: 'transcription', label: t('transcriptionNav'), icon: <AudioLines aria-hidden="true" />, onSelect: onViewTranscription }]
+          : []),
       ].filter((item) => item.id !== active),
     },
     accountSearchGroup,

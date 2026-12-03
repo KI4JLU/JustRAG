@@ -21,6 +21,7 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/shared` | `shared-topics` | `pages/SharedTopicsView.tsx` | `AppFrame` |
 | `/discover` | `discover` | `pages/DiscoverView.tsx` | `AppFrame` |
 | `/notifications` | `notifications` | `pages/NotificationsView.tsx` | `AppFrame` |
+| `/transcription` | `transcription` | `pages/TranscriptionView.tsx` | `AppFrame` |
 | `/kb/<id>` | `kb` | `components/chat/ChatView.tsx` on a new chat | `AppFrame` with a topic |
 | `/c/<id>` | `chat` | `components/chat/ChatView.tsx` on that chat; the chat names its topic | `AppFrame` with a topic |
 | `/kb/<id>/admin` | `global-kb-settings` | `pages/GlobalKbSettings.tsx` | Full page |
@@ -111,6 +112,20 @@ Inside a topic a swipe moves between the tabs (`hooks/useViewState.ts`).
 
 The copy of every entry is rendered client-side from its `type` and `data`
 (`notifications/notificationCopy.ts`, strings in `i18n/translations.notifications.ts`).
+
+**Transcription** (`components/transcription/`, `pages/TranscriptionView.tsx` on `/transcription`; draft contract `docs/api-contracts/transcription.md`)
+
+| Part | Behaviour |
+|---|---|
+| Entry | A nav row „Transkription" (and a ⌘K entry) only while `GET /api/transcription/config` answers `enabled`; any failure, 403 included, hides it. The page itself says so on a direct visit while it is off |
+| Upload queue | DS `FileDropzone` and a file chooser take several files; files dropped anywhere on the page go to the queue too (the drop area takes its own). Each is checked after the choice (extension or MIME type, size up to the config's `maxFileBytes`): refused ones are named in a dismissible alert, a file already in the queue (name, size, modification time) adds nothing |
+| Settings | Language (automatic, Deutsch, Englisch), speakers (automatic, one, several) and „Sprecher per KI optimieren“ (`llmCorrection`, on by default; off and disabled when `config.llmCorrection` is false) of the files started next |
+| Rows | The files are in transcripts („Transkript 1“, …, the name is the place, so a deletion renumbers): a transcript has a „+“ that opens the file chooser for it and a trash that takes it out with its files (a job on the server is deleted there, after a question); „Weiteres Transkript hinzufügen“ adds an empty one, and the drop area and a drop on the page go to the last one. Each file is still its own job and its own result; the transcript is sent as `groupId` and `groupOrder`, joining the results of a transcript is open (see the contract). The list's header counts the files and adds up their size („Dateiliste (n)“, „Dateigröße: … gesamt“). DS `Item` per file: name, size and length (read from the file), the DS `WaveformPlayer` (compact) to listen to it before and while it runs (waveform decoded up to 50 MB per file; larger ones show placeholder bars), phase badge (Bereit, Wartet, Wird vorbereitet, Wird hochgeladen, In der Warteschlange, Wird transkribiert, Fertig, Fehlgeschlagen), a DS `Progress` while on its way (upload 2 to 40 %, the server's share to 100 %), the reason when it failed, „Erneut versuchen" (only where the browser still has the bytes) and remove (a file with a job on the server asks first and is deleted there) |
+| Work | `components/transcription/queueStore.ts` runs each file: create the job, `PUT` the bytes, poll the job every 3 s. At most `maxActiveJobs` files are on their way, the rest wait. Jobs the server still has for the user come back after a reload, without their files |
+| Not yet | The result view (segments, audio player), speakers, history, export |
+
+`VITE_TRANSCRIPTION_FAKE=1` on a dev server swaps the routes for an in-memory server
+(`components/transcription/fakeApi.ts`) while the backend routes do not exist (Atlas#266).
 
 ## Overview pages
 
