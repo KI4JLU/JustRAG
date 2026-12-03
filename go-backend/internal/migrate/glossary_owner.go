@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-// JLUDictionaryGlossaryID is the id migration 0114 gives the JLU dictionary.
+// JLUDictionaryGlossaryID is the id migration 0115 gives the JLU dictionary.
 const JLUDictionaryGlossaryID = "b7c1f5a2-3d4e-4f60-9a1b-2c3d4e5f6a70"
 
 // queryer is the part of *sql.DB and *sql.Tx the step needs.

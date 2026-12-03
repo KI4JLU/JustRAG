@@ -48,11 +48,10 @@ type Store interface {
 	ListAllUsers(ctx context.Context) ([]UserListRow, error)
 	GetUserByID(ctx context.Context, id string) (*UserListRow, error)
 	// UpdateRole sets the role of the locked user row after check accepted
-	// it, spends the user's open password links, writes the audit row and
-	// runs beforeCommit.
+	// it and raises its session generation, spends the user's open password
+	// links and writes the audit row, in one transaction.
 	UpdateRole(ctx context.Context, id, role, operatorID string,
-		check func(*UserListRow) error,
-		beforeCommit func(context.Context, *UserListRow) error) (*UserListRow, error)
+		check func(*UserListRow) error) (*UserListRow, error)
 	LogAuditAction(ctx context.Context, operatorID, action, targetType, targetID string, diff any) error
 
 	// CreateLocalUser inserts a local account without a password, stores its
@@ -65,16 +64,15 @@ type Store interface {
 	IssuePasswordLink(ctx context.Context, id, createdBy string,
 		linkFor func(*UserListRow) (NewPasswordLink, error)) error
 	// UpdateAccount applies upd to the locked user row after check accepted
-	// it, writes the audit row and runs beforeCommit.
+	// it (a new username raises the session generation) and writes the audit
+	// row, in one transaction.
 	UpdateAccount(ctx context.Context, id string, upd AccountUpdate, operatorID string,
-		check func(*UserListRow) error,
-		beforeCommit func(context.Context, *UserListRow) error) (*UserListRow, error)
-	// SetDisabled disables (spending the open links) or enables the locked
-	// user row after check accepted it, writes the audit row and runs
-	// beforeCommit.
+		check func(*UserListRow) error) (*UserListRow, error)
+	// SetDisabled disables (spending the open links and raising the session
+	// generation) or enables the locked user row after check accepted it and
+	// writes the audit row, in one transaction.
 	SetDisabled(ctx context.Context, id string, disabled bool, operatorID string,
-		check func(*UserListRow) error,
-		beforeCommit func(context.Context, *UserListRow) error) (*UserListRow, error)
+		check func(*UserListRow) error) (*UserListRow, error)
 }
 
 // CascadeDeleter is the interface used by Handler to remove a user and all
@@ -130,9 +128,10 @@ type updateRoleBody struct {
 //  1. Validate role value; a role the caller may not assign is 403.
 //  2. Cannot change own role.
 //  3. Admins cannot change an admin's or superadmin's role.
-//  4. On the locked row: update the role, spend open password links (a link
-//     issued for a user must not set the password of an admin), audit, and
-//     revoke the sessions before the commit.
+//  4. On the locked row, in one transaction: update the role and raise the
+//     session generation (ending every session), spend open password links (a
+//     link issued for a user must not set the password of an admin), audit.
+//     After the commit the revocation is announced to every process.
 func (h *Handler) UpdateUserRole(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, id, ok := requestTarget(w, r)
@@ -156,12 +155,12 @@ func (h *Handler) UpdateUserRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := h.store.UpdateRole(ctx, id, body.Role, caller.ID, notSystem(managedTarget(caller, false)), h.revokeSessions)
+	updated, err := h.store.UpdateRole(ctx, id, body.Role, caller.ID, notSystem(managedTarget(caller, false)))
 	if err != nil {
 		writeAccountError(ctx, w, err)
 		return
 	}
-	h.revokeAgain(ctx, id)
+	h.announceRevocation(ctx, id)
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, updated)
 }
 
@@ -219,9 +218,9 @@ func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Invalidate the deleted user's tokens after successful deletion,
-	// so any existing JWTs are revoked immediately.
-	h.blacklist.InvalidateUserTokens(ctx, id)
+	// The row is gone, so no token of the user passes the session check any
+	// more; announcing it makes other processes re-read at once.
+	h.announceRevocation(ctx, id)
 
 	// Audit log.
 	_ = h.store.LogAuditAction(ctx, caller.ID, "user.delete", "user", id, nil)

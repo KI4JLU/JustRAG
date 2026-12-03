@@ -9,8 +9,8 @@ import { useToast } from '../contexts/ToastContext';
 /** What a chat URL (`/c/<id>`) is known to belong to. */
 export type ChatTopic =
   | { status: 'pending' }
-  /** `entry` is the chat's row when it was fetched, null when the app made the URL itself. */
-  | { status: 'found'; kbId: string; entry: ChatEntry | null }
+  /** The row from a lookup, history or search, when available. */
+  | { status: 'found'; kbId: string; entry: ChatEntry | null; verifyAccess?: boolean }
   /** Not the caller's, gone, or not a topic's chat (a library chat). Already toasted. */
   | { status: 'missing' }
   /** The lookup failed (network, 5xx). Already toasted; the URL is replaced, and forgotten once it moves on, so a later visit asks again. */
@@ -51,7 +51,7 @@ export function useChatTopic(routeChatId: string | null) {
     if (!routeChatId || knownRef.current.has(routeChatId)) return;
     let cancelled = false;
     void fetchChat(routeChatId).then((fetched) => {
-      if (cancelled) return;
+      if (cancelled || knownRef.current.has(routeChatId)) return;
       const topic: ChatTopic = fetched.kind === 'failed' ? { status: 'failed' }
         : fetched.kind === 'found' && fetched.entry.kbId ? { status: 'found', kbId: fetched.entry.kbId, entry: fetched.entry }
         : { status: 'missing' };
@@ -70,8 +70,12 @@ export function useChatTopic(routeChatId: string | null) {
     };
   }, [routeChatId]);
 
-  const remember = useCallback((chatId: string, kbId: string) => {
-    setKnown((m) => (m.get(chatId)?.status === 'found' ? m : new Map(m).set(chatId, { status: 'found', kbId, entry: null })));
+  const remember = useCallback((chatId: string, kbId: string, entry: ChatEntry | null = null, verifyAccess = false) => {
+    setKnown((m) => {
+      const known = m.get(chatId);
+      if (known?.status === 'found' && (!entry || known.entry === entry) && !!known.verifyAccess === verifyAccess) return m;
+      return new Map(m).set(chatId, { status: 'found', kbId, entry, verifyAccess });
+    });
   }, []);
 
   const topic: ChatTopic | null = routeChatId ? known.get(routeChatId) ?? { status: 'pending' } : null;
@@ -83,7 +87,7 @@ interface UseChatRouteParams {
   kbId: string | null;
   /** The chat the URL names (`/c/<id>`), or null for a topic's new chat (`/kb/<id>`). */
   routeChatId: string | null;
-  /** The URL's chat row, when `useChatTopic` fetched it. */
+  /** The URL's chat row, when already known. */
   routeChatEntry: ChatEntry | null;
   /** The chat on screen (useChat). */
   activeChatId: string | null;
@@ -136,30 +140,37 @@ export function useChatRoute(p: UseChatRouteParams) {
   const listedBefore = useRef<ReadonlySet<string>>(new Set());
 
   const { kbId, routeChatId, activeChatId } = p;
+  // Leaving the URL (including via the overview) invalidates its lookup.
+  // A local chat selection alone must still be written into the current URL.
+  useEffect(() => () => {
+    synced.current = { route: undefined, chat: synced.current.chat };
+  }, [kbId, routeChatId]);
+
   useEffect(() => {
     if (!kbId) return;
     const last = synced.current;
     const { selectChat, newChat, navigateTo, rememberTopic, chats, routeChatEntry, sending } = latest.current;
 
     if (last.route !== routeChatId && (routeChatId !== activeChatId || latest.current.chatLoadFailed)) {
-      synced.current = { route: routeChatId, chat: activeChatId };
+      const selection = { route: routeChatId, chat: activeChatId };
+      synced.current = selection;
       if (!routeChatId) {
         newChat();
         return;
       }
       const wanted = routeChatId;
       void (async () => {
-        let entry = chats.find((c) => c.id === wanted) ?? (routeChatEntry?.id === wanted ? routeChatEntry : null);
+        let entry = chats.find((c) => c.id === wanted && c.kbId === kbId) ?? (routeChatEntry?.id === wanted ? routeChatEntry : null);
         let failed = false;
         if (!entry) {
           const fetched = await fetchChat(wanted);
           entry = fetched.kind === 'found' ? fetched.entry : null;
           failed = fetched.kind === 'failed';
         }
-        if (synced.current.route !== wanted) return; // the URL moved on meanwhile
+        if (synced.current !== selection) return;
         if (failed) {
-          // Not an answer about the chat: keep its URL, so a reload retries.
           latest.current.toast.error(latest.current.t('chatLoadError'));
+          navigateTo({ view: 'my-topics' }, { replace: true });
           return;
         }
         if (!entry || (entry.type && entry.type !== 'chat')) {
@@ -191,4 +202,6 @@ export function useChatRoute(p: UseChatRouteParams) {
 
   // After the sync above, so it compares against the list of the previous run.
   useEffect(() => { listedBefore.current = new Set(p.chats.map((c) => c.id)); }, [p.chats]);
+
+  return routeChatId !== null && routeChatId !== activeChatId;
 }

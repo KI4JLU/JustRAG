@@ -1,6 +1,9 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import type { ChatListEntry, ChatSection } from '../types';
 import type { TopicSection } from '../utils/topicSection';
+import { DEFAULT_HISTORY_FILTERS, type HistoryFilters } from '../components/history/historyFilters';
+import type { useHistoryFilters } from '../hooks/useHistoryFilters';
+import type { HistoryPageStatus } from '../hooks/useHistoryPages';
 
 /**
  * The sidebar's chat history: the user's chats across all topics, on every
@@ -8,6 +11,13 @@ import type { TopicSection } from '../utils/topicSection';
  * the sidebar is there when no topic is open.
  */
 export interface ChatHistoryContextValue {
+  filters: HistoryFilters;
+  setFilter: ReturnType<typeof useHistoryFilters>['set'];
+  resetFilters: () => void;
+  status: HistoryPageStatus;
+  hasMore: boolean;
+  loadMore: () => void;
+  retry: () => void;
   /** The user's chats across topics, newest first. */
   chats: ChatListEntry[];
   /** The chat on screen; null when no topic is open. */
@@ -24,6 +34,7 @@ export interface ChatHistoryContextValue {
   reorderSections: (ids: string[]) => void;
   /** Ask once, then delete; resolves false when the user declined. */
   deleteChats: (ids: string[]) => Promise<boolean>;
+  removeTopicChats: (kbId: string) => void;
   renameChat: (id: string, currentTitle: string) => void;
   /** Keep a chat at hand — in „Angepinnt", or in the section named — or let it go again. */
   pinChat: (id: string, pinned: boolean, sectionId?: string | null) => void;
@@ -48,6 +59,13 @@ export interface ChatHistoryContextValue {
 /* Without a provider the history is empty: a page rendered on its own (a
    test, a story) has a sidebar, and no chats to list in it. */
 const EMPTY: ChatHistoryContextValue = {
+  filters: DEFAULT_HISTORY_FILTERS,
+  setFilter: () => {},
+  resetFilters: () => {},
+  status: 'ready',
+  hasMore: false,
+  loadMore: () => {},
+  retry: () => {},
   chats: [],
   activeChatId: null,
   openTopicId: null,
@@ -55,6 +73,7 @@ const EMPTY: ChatHistoryContextValue = {
   sectionOf: () => 'my-topics',
   openChat: () => {},
   deleteChats: async () => false,
+  removeTopicChats: () => {},
   renameChat: () => {},
   pinChat: () => {},
   reorderPinned: () => {},

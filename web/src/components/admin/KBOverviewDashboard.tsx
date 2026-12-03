@@ -11,6 +11,7 @@ import { COMPACT_INPUT } from '../form/SettingsFieldRow';
 import { formatRelative } from '../../utils/dates';
 import { translations } from '../../i18n/translations';
 import { API_BASE_URL } from '../../api';
+import { useChatHistory } from '../../contexts/ChatHistoryContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { KbDeleteDialog } from './KbDeleteDialog';
@@ -285,6 +286,7 @@ export interface KBOverviewDashboardProps {
 
 export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDashboardProps) {
     const { t, language } = useTheme();
+    const { removeTopicChats } = useChatHistory();
     const settingsSearch = useSettingsSearch();
     const { user } = useAuth();
     // Delete and transfer stay superadmin-only. Publishing does not: it sits on
@@ -345,6 +347,7 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
         setActionBusy(true);
         try {
             await axios.delete(`${API_BASE_URL}/api/admin/kbs/${deleteTarget.id}`);
+            removeTopicChats(deleteTarget.id);
             setDeleteTarget(null);
             setActionError(null);
             await fetchData();
@@ -353,7 +356,7 @@ export default function KBOverviewDashboard({ onOpenRagSettings }: KBOverviewDas
         } finally {
             setActionBusy(false);
         }
-    }, [deleteTarget, fetchData, t]);
+    }, [deleteTarget, fetchData, removeTopicChats, t]);
 
     // Publishing flips visibility to 'public' and (server-side) forces
     // is_published = false, so the row's badges change in two ways at once. The

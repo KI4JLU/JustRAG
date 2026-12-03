@@ -2,6 +2,7 @@ package users
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -25,36 +26,41 @@ func NewStore(pool *pgxpool.Pool) *PGStore {
 // Compile-time interface assertion.
 var _ Store = (*PGStore)(nil)
 
-const userSelectSQL = `SELECT id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at FROM users`
+// userCols is the column list every user read and RETURNING clause scans.
+const userCols = `id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at, session_version`
+
+const userSelectSQL = `SELECT ` + userCols + ` FROM users`
 
 // userDBRow is an internal struct with db tags for scanning user rows.
 type userDBRow struct {
-	ID           string     `db:"id"`
-	Username     string     `db:"username"`
-	PasswordHash string     `db:"password_hash"`
-	AuthMethod   string     `db:"auth_method"`
-	FirstName    *string    `db:"first_name"`
-	LastName     *string    `db:"last_name"`
-	Email        *string    `db:"email"`
-	Role         string     `db:"role"`
-	ExternalID   *string    `db:"external_id"`
-	CreatedAt    time.Time  `db:"created_at"`
-	DisabledAt   *time.Time `db:"disabled_at"`
+	ID             string     `db:"id"`
+	Username       string     `db:"username"`
+	PasswordHash   string     `db:"password_hash"`
+	AuthMethod     string     `db:"auth_method"`
+	FirstName      *string    `db:"first_name"`
+	LastName       *string    `db:"last_name"`
+	Email          *string    `db:"email"`
+	Role           string     `db:"role"`
+	ExternalID     *string    `db:"external_id"`
+	CreatedAt      time.Time  `db:"created_at"`
+	DisabledAt     *time.Time `db:"disabled_at"`
+	SessionVersion int64      `db:"session_version"`
 }
 
 func toUserRow(r userDBRow) *UserRow {
 	return &UserRow{
-		ID:           r.ID,
-		Username:     r.Username,
-		PasswordHash: r.PasswordHash,
-		AuthMethod:   r.AuthMethod,
-		FirstName:    r.FirstName,
-		LastName:     r.LastName,
-		Email:        r.Email,
-		Role:         r.Role,
-		ExternalID:   r.ExternalID,
-		CreatedAt:    r.CreatedAt,
-		DisabledAt:   r.DisabledAt,
+		ID:             r.ID,
+		Username:       r.Username,
+		PasswordHash:   r.PasswordHash,
+		AuthMethod:     r.AuthMethod,
+		FirstName:      r.FirstName,
+		LastName:       r.LastName,
+		Email:          r.Email,
+		Role:           r.Role,
+		ExternalID:     r.ExternalID,
+		CreatedAt:      r.CreatedAt,
+		DisabledAt:     r.DisabledAt,
+		SessionVersion: r.SessionVersion,
 	}
 }
 
@@ -120,10 +126,9 @@ func (s *PGStore) UpdateUser(ctx context.Context, id string, data UserUpdate) (*
 }
 
 // UpdateUserGuarded is UpdateUser for a change that must not race: it applies
-// data only while the row still matches guard, and runs beforeCommit inside
-// the transaction, so an error there (or no matching row, which returns nil)
-// leaves the row as it was.
-func (s *PGStore) UpdateUserGuarded(ctx context.Context, id string, data UserUpdate, guard UserGuard, beforeCommit func(context.Context) error) (*UserRow, error) {
+// data only while the row still matches guard (no matching row returns nil),
+// in one transaction with spending the user's open password links.
+func (s *PGStore) UpdateUserGuarded(ctx context.Context, id string, data UserUpdate, guard UserGuard) (*UserRow, error) {
 	updateSQL, args, ok := buildUserUpdate(id, data, &guard)
 	if !ok {
 		return nil, fmt.Errorf("update user guarded: nothing to update")
@@ -146,9 +151,6 @@ func (s *PGStore) UpdateUserGuarded(ctx context.Context, id string, data UserUpd
 				return fmt.Errorf("spend open links: %w", err)
 			}
 		}
-		if err := beforeCommit(ctx); err != nil {
-			return err
-		}
 		out = toUserRow(*row)
 		return nil
 	})
@@ -156,6 +158,22 @@ func (s *PGStore) UpdateUserGuarded(ctx context.Context, id string, data UserUpd
 		return nil, fmt.Errorf("update user guarded: %w", err)
 	}
 	return out, nil
+}
+
+// SessionVersion implements auth.SessionVersionStore: the user's session
+// generation, found=false when no such user exists or the account is
+// disabled (a disabled account holds no session).
+func (s *PGStore) SessionVersion(ctx context.Context, userID string) (int64, bool, error) {
+	var v int64
+	err := s.pool.QueryRow(ctx,
+		`SELECT session_version FROM users WHERE id = $1 AND disabled_at IS NULL`, userID).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read session version: %w", err)
+	}
+	return v, true, nil
 }
 
 // buildUserUpdate renders the UPDATE for data; with a guard it only matches
@@ -180,6 +198,12 @@ func buildUserUpdate(id string, data UserUpdate, guard *UserGuard) (string, []an
 	if b.Len() == 0 {
 		return "", nil, false
 	}
+	clauses := b.Clauses()
+	if data.PasswordHash != nil {
+		// A new password ends every session in the same statement: a token
+		// issued under the old one carries the old generation.
+		clauses = append(clauses, "session_version = session_version + 1")
+	}
 	args := append([]any{id}, b.Args()...)
 	where := "id = $1"
 	if guard != nil {
@@ -187,8 +211,8 @@ func buildUserUpdate(id string, data UserUpdate, guard *UserGuard) (string, []an
 		where += fmt.Sprintf(" AND password_hash = $%d AND role = $%d AND auth_method = $%d", len(args)-2, len(args)-1, len(args))
 	}
 	updateSQL := fmt.Sprintf(
-		`UPDATE users SET %s WHERE %s RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`,
-		strings.Join(b.Clauses(), ", "), where,
+		`UPDATE users SET %s WHERE %s RETURNING `+userCols,
+		strings.Join(clauses, ", "), where,
 	)
 	return updateSQL, args, true
 }
@@ -198,7 +222,7 @@ func (s *PGStore) CreateUser(ctx context.Context, data UserCreate) (*UserRow, er
 	const sql = `
 		INSERT INTO users (username, password_hash, auth_method, first_name, last_name, email, role, external_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id, username, password_hash, auth_method, first_name, last_name, email, role, external_id, created_at, disabled_at`
+		RETURNING ` + userCols
 
 	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql,
 		data.Username, data.PasswordHash, data.AuthMethod,
