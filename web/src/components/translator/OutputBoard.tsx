@@ -94,6 +94,8 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
   });
   // The state moved on under the fingers of someone typing: the board is behind it.
   const stale = useRef(false);
+  const caretAtOpen = useRef<number | null>(null);
+  const caretToRestore = useRef<number | null>(null);
 
   // Rebuilt from the state, but not under the fingers of someone typing in it.
   useLayoutEffect(() => {
@@ -111,6 +113,10 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
         .querySelectorAll(`.sentence-item[data-index="${anchor.index}"]`)
         .forEach((sentence) => sentence.setAttribute('data-active', 'true'));
     }
+    if (caretToRestore.current !== null && document.activeElement === element) {
+      restoreCaret(element, caretToRestore.current);
+    }
+    caretToRestore.current = null;
     // The mapping follows the sentences (and what they are mapped from), which the store replaces
     // on every change; the buffer itself is replaced with every keystroke in the source, which
     // must not redo the mapping and the changes of a long result.
@@ -152,8 +158,6 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
     if (caret !== null) restoreCaret(element, caret);
   };
 
-  // Where the caret was when the menu was opened from the keyboard.
-  const caretAtOpen = useRef<number | null>(null);
   const closeMenu = (): void => {
     const fromKeyboard = menu?.keyboard === true;
     setMenu(null);
@@ -162,7 +166,9 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
     const board = ref.current;
     if (fromKeyboard && board && !board.contains(document.activeElement)) {
       board.focus();
-      if (caretAtOpen.current !== null) restoreCaret(board, caretAtOpen.current);
+      // Closing the menu redraws the board (its sentence is no longer marked), which drops the
+      // selection: the effect below puts the caret back once it has.
+      caretToRestore.current = caretAtOpen.current;
     }
   };
 

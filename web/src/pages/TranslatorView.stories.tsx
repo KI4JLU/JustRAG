@@ -197,6 +197,46 @@ export const Translates: Story = {
   },
 };
 
+/**
+ * The sentence menu from the keyboard, in a real browser: Alt+Enter opens it on the sentence the
+ * caret is in with focus inside, the arrow keys move between its actions, Escape closes it and
+ * gives the focus — and the caret — back to the text.
+ */
+export const KeyboardSentenceMenu: Story = {
+  play: async ({ canvas }) => {
+    await userEvent.type(await canvas.findByLabelText('Text zum Übersetzen'), 'Guten Morgen. Bis bald.');
+    const run = canvas.getByRole('button', { name: 'Übersetzen' });
+    await waitFor(() => expect(run).toBeEnabled());
+    await userEvent.click(run);
+    const board = await canvas.findByRole('textbox', { name: 'Übersetzung' });
+    await waitFor(() => expect(board).toHaveTextContent('EN: Guten Morgen. EN: Bis bald.'));
+
+    // The caret goes into the second sentence, a few characters in.
+    board.focus();
+    const second = board.querySelectorAll('.sentence-item')[1] as HTMLElement;
+    const walker = document.createTreeWalker(second, NodeFilter.SHOW_TEXT);
+    let text = walker.nextNode() as Text;
+    while ((text.textContent?.length ?? 0) < 4) text = walker.nextNode() as Text;
+    window.getSelection()?.setBaseAndExtent(text, 3, text, 3);
+
+    await userEvent.keyboard('{Alt>}{Enter}{/Alt}');
+    const toolbar = await within(document.body).findByRole('toolbar', { name: 'Satz bearbeiten' });
+    // Focus is inside, on the first action that can be used (nothing to undo yet).
+    const rephrase = within(toolbar).getByRole('button', { name: 'Umformulieren' });
+    await waitFor(() => expect(rephrase).toHaveFocus());
+    await userEvent.keyboard('{ArrowRight}');
+    await expect(rephrase).not.toHaveFocus();
+    await expect(toolbar.contains(document.activeElement)).toBe(true);
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(within(document.body).queryByRole('toolbar')).toBeNull());
+    await expect(board).toHaveFocus();
+    // The caret is back in the sentence it was in.
+    const anchor = window.getSelection()?.anchorNode ?? null;
+    await expect(board.querySelectorAll('.sentence-item')[1]?.contains(anchor)).toBe(true);
+  },
+};
+
 /** The glossaries of the user are offered in the settings; the chosen ones go with the request. */
 export const WithGlossary: Story = {
   play: async ({ canvas, args }) => {
