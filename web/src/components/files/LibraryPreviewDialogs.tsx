@@ -6,9 +6,14 @@ const TablePreviewDialog = lazy(() => import('../tablePreview/TablePreviewDialog
 const TextSourceViewer = lazy(() => import('../sidebar/TextSourceModal').then(m => ({ default: m.TextSourceViewer })));
 
 export type LibraryPreviewTarget =
-    | { kind: 'pdf'; id: string; name: string }
-    | { kind: 'image' | 'audio' | 'video'; id: string; name: string }
-    | { kind: 'text'; id: string; name: string; content: string; format: 'markdown' | 'text'; extracted: boolean }
+    | { kind: 'pdf'; id: string; name: string; downloadPath?: string }
+    // `kbFile`: a topic's file (a synced source's entry), not a library file.
+    | { kind: 'image' | 'audio' | 'video'; id: string; name: string; kbFile?: boolean }
+    | {
+        kind: 'text'; id: string; name: string; content: string; format: 'markdown' | 'text'; extracted: boolean;
+        /** Where the original downloads from; the library row by default (a source's entry: its topic copy). */
+        downloadPath?: string;
+    }
     | { kind: 'sheet'; name: string; kbId: string; copyId: string };
 
 /**
@@ -20,15 +25,15 @@ export function LibraryPreviewDialogs({ open, onClose: close }: { open: LibraryP
         <Suspense fallback={null}>
         {open?.kind === 'pdf' && (
             <PdfPreviewModal show onClose={close} fileId={open.id} fileName={open.name} page={1}
-                downloadPath={`/api/library/files/${open.id}/download`} canDownload />
+                downloadPath={open.downloadPath ?? `/api/library/files/${open.id}/download`} canDownload />
         )}
         {(open?.kind === 'image' || open?.kind === 'audio' || open?.kind === 'video') && (
-            <MediaPreviewModal show onClose={close} fileId={open.id} fileName={open.name} kind={open.kind} userFileId={open.id} canDownload />
+            <MediaPreviewModal show onClose={close} fileId={open.id} fileName={open.name} kind={open.kind} userFileId={open.kbFile ? undefined : open.id} canDownload />
         )}
         {open?.kind === 'text' && (
             <TextSourceViewer show onClose={close} fileName={open.name} content={open.content} format={open.format}
                 extractedFrom={open.extracted ? open.id : undefined}
-                downloadPath={`/api/library/files/${open.id}/download`} canDownload />
+                downloadPath={open.downloadPath ?? `/api/library/files/${open.id}/download`} canDownload />
         )}
         {/* The topic's tables; the original downloads from the library row, not from here. */}
         {open?.kind === 'sheet' && (

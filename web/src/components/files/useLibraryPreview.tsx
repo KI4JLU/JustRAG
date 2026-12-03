@@ -9,6 +9,9 @@ import { withTruncationNote } from '../../utils/previewText';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
 import { LibraryPreviewDialogs, type LibraryPreviewTarget } from './LibraryPreviewDialogs';
 
+/** A topic's file without a library row (a synced source's entry). */
+export interface KbFileRef { id: string; name: string; mime: string; kbId: string }
+
 /** A topic copy whose tables are built (a spreadsheet's preview reads them). */
 const INDEXED = new Set(['completed', 'partial']);
 
@@ -26,7 +29,14 @@ export interface LibraryPreviewOptions {
     preferKb?: string;
 }
 
-export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOptions = {}): { openPreview: (file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>, returnFocus?: HTMLElement | null) => void; previewHost: ReactNode } {
+export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOptions = {}): {
+    openPreview: (file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>, returnFocus?: HTMLElement | null) => void;
+    /** Opens a file of a topic that has no library row (a synced source's entry), read from that copy. */
+    openKbFile: (file: KbFileRef, returnFocus?: HTMLElement | null) => void;
+    /** Drops the open preview and any load in flight, without moving focus (another preview opens). */
+    cancel: () => void;
+    previewHost: ReactNode;
+} {
     const { t } = useTheme();
     const toast = useToast();
     const [open, setOpen] = useState<LibraryPreviewTarget | null>(null);
@@ -43,6 +53,11 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
         if (back?.isConnected) requestAnimationFrame(() => back.focus());
     }, []);
     useEffect(() => () => { generation.current += 1; }, []);
+    const cancel = useCallback(() => {
+        generation.current += 1;
+        opener.current = null;
+        setOpen(null);
+    }, []);
 
     // `returnFocus` names the control to focus on close when the focused one
     // goes away on open, such as a menu item.
@@ -95,6 +110,49 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
         }
     }, [t, toast, canPreviewIn, preferKb]);
 
+    // The same kinds the topic's sources list previews, read through the
+    // topic file routes.
+    const openKbFile = useCallback((file: KbFileRef, returnFocus?: HTMLElement | null) => {
+        const { id, name, kbId } = file;
+        const kind = previewKindOf({ name, type: file.mime });
+        const downloadPath = `/api/files/${id}/download`;
+        const run = ++generation.current;
+        const current = () => run === generation.current;
+        const failed = (err: unknown) => { if (current()) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); };
+        opener.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+        switch (kind) {
+            case 'pdf':
+                setOpen({ kind: 'pdf', id, name, downloadPath });
+                return;
+            case 'image':
+            case 'audio':
+            case 'video':
+                setOpen({ kind, id, name, kbFile: true });
+                return;
+            case 'spreadsheet':
+                setOpen({ kind: 'sheet', name, kbId, copyId: id });
+                return;
+            case 'markdown':
+            case 'text':
+                axios.get<string>(`${API_BASE_URL}/api/files/${id}/preview`, { responseType: 'text' })
+                    .then(res => { if (current()) setOpen({ kind: 'text', id, name, content: String(res.data), format: kind, extracted: false, downloadPath }); })
+                    .catch(failed);
+                return;
+            case 'document':
+                axios.get<{ text: string; markdown: boolean; truncated?: boolean }>(`${API_BASE_URL}/api/files/${id}/text`)
+                    .then(res => {
+                        if (!current()) return;
+                        const content = withTruncationNote(res.data.text, res.data.truncated === true, res.data.markdown, t('previewTextTruncated'));
+                        setOpen({ kind: 'text', id, name, content, format: res.data.markdown ? 'markdown' : 'text', extracted: true, downloadPath });
+                    })
+                    .catch(failed);
+                return;
+            default:
+                opener.current = null;
+                toast.info(t('previewNotSupported'));
+        }
+    }, [t, toast]);
+
     const previewHost = <LibraryPreviewDialogs open={open} onClose={close} />;
-    return { openPreview, previewHost };
+    return { openPreview, openKbFile, cancel, previewHost };
 }

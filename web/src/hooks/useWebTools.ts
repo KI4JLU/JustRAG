@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import type { PreviewBack } from '../components/preview/PreviewHeader';
 import axios from 'axios';
 import type { FileEntry, KnowledgeBase } from '../types';
+import { crawlRecord } from '../utils/crawlRecord';
 import { API_BASE_URL, authFetch } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
@@ -32,6 +33,8 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   const [crawlMaxPages, setCrawlMaxPages] = useState(1);
   const [searchResultsCount, setSearchResultsCount] = useState(5);
   const [crawlResults, setCrawlResults] = useState<{ title: string; content: string; url: string; isEdited?: boolean }[]>([]);
+  // The crawl's start URL: its pages are recorded as one crawl (the library lists it as one entry).
+  const [crawlStartUrl, setCrawlStartUrl] = useState('');
   const [searchResults, setSearchResults] = useState<{ title: string; snippet: string; url: string; content?: string; isEdited?: boolean }[]>([]);
   const [selectedPages, setSelectedPages] = useState<Set<string>>(new Set());
   // `fileId`: the file shown, so the download can be tied to its topic.
@@ -221,6 +224,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
         }
 
         setCrawlResults(pages);
+        setCrawlStartUrl(input);
         setSelectedPages(new Set(pages.map(p => p.url)));
         setShowWebResults(true);
       }
@@ -269,7 +273,10 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
         setSearchResults([]);
       } else {
         const pagesToAdd = crawlResults.filter(p => selectedPages.has(p.url));
-        await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/add-sources`, { pages: pagesToAdd });
+        await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/add-sources`, {
+          pages: pagesToAdd,
+          ...crawlRecord(crawlStartUrl),
+        });
         setCrawlResults([]);
       }
       setSelectedPages(new Set());
@@ -287,7 +294,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     } finally {
       setToolLoading(false);
     }
-  }, [currentKb, selectedPages, toolTab, searchResults, crawlResults, fetchFiles, t, toast]);
+  }, [currentKb, selectedPages, toolTab, searchResults, crawlResults, crawlStartUrl, fetchFiles, t, toast]);
 
   const handleUpdateWebResult = useCallback(async (url: string, newContent: string) => {
     if (toolTab === 'websearch') {

@@ -87,6 +87,28 @@ function assertBreakpoint(canvasElement: HTMLElement) {
  * the CSSOM twin of `web/scripts/check-css-cascade.mjs`, run against the CSS
  * the DEV server produced rather than against the built bundle.
  */
+/**
+ * A selector list's selectors: split on top-level commas only, so
+ * `.x :is(h4,h5,h6)` stays one selector rather than yielding a bare `h5`.
+ */
+function splitSelectorList(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') i++;
+    else if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') depth--;
+    else if (c === ',' && depth === 0) {
+      out.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  out.push(text.slice(start).trim());
+  return out;
+}
+
 function findShadowedUtilities(): string[] {
   const layered = new Set<string>();
   const unlayered = new Set<string>();
@@ -98,7 +120,7 @@ function findShadowedUtilities(): string[] {
       } else if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule) {
         walk(rule.cssRules, layers);
       } else if (rule instanceof CSSStyleRule) {
-        const selectors = rule.selectorText.split(',').map((s) => s.trim());
+        const selectors = splitSelectorList(rule.selectorText);
         if (layers.includes('utilities')) {
           for (const s of selectors) layered.add(s);
         } else if (layers.length === 0) {

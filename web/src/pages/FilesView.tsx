@@ -1,10 +1,10 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { FolderInput, FolderPlus, LayoutGrid, List, Plus, Search, Trash2, Upload } from 'lucide-react';
 import {
     Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
     Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, Container,
     Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
-    FilterChips, InputGroup, InputGroupAddon, InputGroupInput, PageHeader, SegmentedControl, SelectionActionBar, Skeleton,
+    FilterChips, InputGroup, cn, InputGroupAddon, InputGroupInput, PageHeader, SegmentedControl, SelectionActionBar, Skeleton,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -13,13 +13,13 @@ import { useToast } from '../contexts/ToastContext';
 import { AppChrome } from '../components/shell/AppChrome';
 import { FilesTreeGrid } from '../components/files/FilesTreeGrid';
 import { FilesRaster } from '../components/files/FilesRaster';
-import { buildRows, buildTree, folderPaths, topicIndex, type FileRow, type FolderRow, type TopicInfo } from '../components/files/filesModel';
+import { DEFAULT_SORT, buildRows, buildSourceRows, buildTree, folderPaths, isSourceRowId, sortTree, sourceRowId, topicIndex, type FileRow, type FileSort, type FolderRow, type SourceRow, type TopicInfo } from '../components/files/filesModel';
 import { fileKindOf, type FileKindFilter } from '../components/files/fileKinds';
 import { useStoredFlag } from '../hooks/useStoredFlag';
 import {
     addLibraryFilesToKb, createLibraryFolder, deleteLibraryFile, deleteLibraryFolder, fetchLibraryUsage, moveLibraryFiles,
-    renameLibraryFolder, unlinkKbCopy, uploadLibraryFile, useLibraryFiles,
-    type LibraryFile,
+    moveLibrarySources, renameLibraryFolder, unlinkKbCopy, uploadLibraryFile, useLibraryFiles,
+    type LibraryFile, type LibrarySource,
 } from '../hooks/useLibraryFiles';
 import { API_BASE_URL } from '../api';
 import axios from 'axios';
@@ -27,6 +27,8 @@ import { userErrorMessage } from '../utils/userErrors';
 import { fillTemplate } from '../utils/sourceDisplay';
 import { offerVersion, openReplace } from '../components/files/versionStore';
 import { useLibraryPreview } from '../components/files/useLibraryPreview';
+import { useSourcePreview } from '../components/files/useSourcePreview';
+import { useDragging, useDropTarget, useFolderMoveDrag, type FolderMoveDrag } from '../components/files/useFolderMoveDrag';
 import type { KnowledgeBase } from '../types';
 
 /* ---------------------------------------------------------------------------
@@ -59,12 +61,18 @@ function chunks<T>(list: T[], size: number): T[][] {
     return out;
 }
 
+/** Folders the drag bar offers at most; deeper ones are reached on their rows and tiles. */
+const DROP_BAR_TARGETS = 6;
+
 /** Moves in batches the API accepts; the count of moved files. */
 async function moveAll(ids: string[], folderId: string | null): Promise<number> {
     let n = 0;
     for (const part of chunks(ids, MOVE_BATCH)) n += await moveLibraryFiles(part, folderId);
     return n;
 }
+
+/** Synced sources the „Web" chip lists (feeds, crawls, Confluence pages); a repository only under „Alle". */
+const WEB_SOURCES = new Set<LibrarySource['kind']>(['rss', 'crawl', 'confluence']);
 
 export interface FilesViewProps {
     /** Every topic the caller knows (own, shared, subscribed): names, colours, rights. */
@@ -77,11 +85,12 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const { user } = useAuth();
     const toast = useToast();
     const { showConfirm, showPrompt } = useModalContext();
-    const { files, folders, status, reload } = useLibraryFiles();
+    const { files, folders, sources, status, reload } = useLibraryFiles({ withSources: true });
     const [filter, setFilter] = useState<Filter>('all');
     const [query, setQuery] = useState('');
     const [raster, setRaster] = useStoredFlag('files.viewRaster', false);
     const [selected, setSelected] = useState<string[]>([]);
+    const [sort, setSort] = useState<FileSort>(DEFAULT_SORT);
     const [picking, setPicking] = useState(false);
     const [moving, setMoving] = useState(false);
     const [rasterFolder, setRasterFolder] = useState<string | undefined>(undefined);
@@ -92,18 +101,44 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
 
     const index = useMemo(() => topicIndex(kbs, user?.role, user?.id), [kbs, user?.role, user?.id]);
     const canPreviewIn = useCallback((kbId: string) => index.get(kbId)?.canPreview === true, [index]);
-    const { openPreview, previewHost } = useLibraryPreview({ canPreviewIn });
-    const noTopicCount = files.filter(f => f.kbs.length === 0).length;
-    const empty = files.length === 0 && folders.length === 0;
-    const q = query.trim().toLocaleLowerCase();
+    const library = useLibraryPreview({ canPreviewIn });
+    const synced = useSourcePreview({ files, openPreview: library.openPreview, openKbFile: library.openKbFile });
+    // One preview at a time: opening one drops the other and its load in flight.
+    const { cancel: cancelLibrary, openPreview: openLibrary } = library;
+    const { cancel: cancelSource, openSource: openSynced } = synced;
+    const openPreview = useCallback((file: LibraryFile, returnFocus?: HTMLElement | null) => {
+        cancelSource();
+        openLibrary(file, returnFocus);
+    }, [cancelSource, openLibrary]);
+    const openSource = useCallback((row: SourceRow, returnFocus?: HTMLElement | null) => {
+        cancelLibrary();
+        openSynced(row.source, row.name, returnFocus);
+    }, [cancelLibrary, openSynced]);
+    // A crawl's pages show only through their crawl.
+    const crawled = useMemo(() => new Set(sources.flatMap(x => x.fileIds ?? [])), [sources]);
+    const sourceById = useMemo(() => new Map(sources.map(x => [sourceRowId(x), x])), [sources]);
+    const noTopicCount = files.filter(f => f.kbs.length === 0 && !crawled.has(f.id)).length;
+    const empty = files.length === 0 && folders.length === 0 && sources.length === 0;
+    // The field updates at once; the list filters on the deferred value, so typing never waits for it.
+    const q = useDeferredValue(query).trim().toLocaleLowerCase();
     // A type filter or a name search lists the matches flat, without folders.
     const flat = filter !== 'all' || q !== '';
     const visible = useMemo(() => files.filter(f => (
-        (filter === 'all' ? true : filter === NO_TOPIC ? f.kbs.length === 0 : fileKindOf(f) === filter)
+        !crawled.has(f.id)
+        && (filter === 'all' ? true : filter === NO_TOPIC ? f.kbs.length === 0 : fileKindOf(f) === filter)
         && (!q || f.name.toLocaleLowerCase().includes(q))
-    )), [files, filter, q]);
+    )), [files, filter, q, crawled]);
     const fileRows = useMemo(() => buildRows(visible, index, t('filesUnknownTopic')), [visible, index, t]);
-    const tree = useMemo(() => (flat ? fileRows : buildTree(folders, fileRows)), [flat, folders, fileRows]);
+    // Synced sources: under „Alle", the web ones also under „Web"; a search matches their name.
+    const sourceRows = useMemo(() => {
+        if (filter !== 'all' && filter !== 'web') return [];
+        const rows = buildSourceRows(sources, index, t('filesUnknownTopic'), t('filesOlderCrawl'));
+        return rows.filter(r => (filter === 'all' || WEB_SOURCES.has(r.source.kind)) && (!q || r.name.toLocaleLowerCase().includes(q)));
+    }, [sources, filter, q, index, t]);
+    const tree = useMemo(
+        () => sortTree(flat ? [...fileRows, ...sourceRows] : buildTree(folders, fileRows, sourceRows), sort),
+        [flat, folders, fileRows, sourceRows, sort],
+    );
     const folderById = useMemo(() => new Map(folders.map(f => [f.id, f])), [folders]);
     // The Raster's level: the open folder's children (the top level when it is gone).
     const rasterRows = useMemo(() => {
@@ -135,8 +170,11 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const byId = useMemo(() => new Map(files.map(f => [f.id, f])), [files]);
     // The selection that counts: files that still exist (a reload may have
     // removed some). Every count, confirm and request uses this set.
-    const selectedFiles = selected.map(id => byId.get(id)).filter((f): f is LibraryFile => !!f);
-    const selectedIds = selectedFiles.map(f => f.id);
+    // Sources (by row id) are selected to move them; delete and „Zu Thema" are for files.
+    const selectedFiles = selected.map(id => byId.get(id)).filter((f): f is LibraryFile => !!f && !crawled.has(f.id));
+    const selectedSources = selected.filter(id => sourceById.has(id));
+    const selectedIds = [...selectedFiles.map(f => f.id), ...selectedSources];
+    const selectedCount = selectedIds.length;
     // Files a newer version replaces (some file's replacesId points at them).
     const replacedIds = useMemo(() => new Set(files.flatMap(f => (f.replacesId ? [f.replacesId] : []))), [files]);
     const addTargets = useMemo(() => [...index.values()].filter(x => x.canAdd), [index]);
@@ -193,7 +231,9 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         setBusy(true);
         try {
             let added = 0, already = 0, full = false;
-            for (const part of chunks(selectedIds, ADD_BATCH)) {
+            // Files only: a synced source is in its topics already.
+            const ids = selectedFiles.map(f => f.id);
+            for (const part of chunks(ids, ADD_BATCH)) {
                 const res = await addLibraryFilesToKb(topic.id, part);
                 added += res.added.length;
                 already += res.skipped.filter(s => s.reason === 'already_in_kb').length;
@@ -202,7 +242,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
             if (added) toast.success(fillTemplate(t('filesAddedToTopic'), { n: added, topic: topic.name }));
             if (already) toast.info(fillTemplate(t('filesAlreadyInTopic'), { n: already }));
             if (full) toast.error(t('filesTopicFull'));
-            setSelected([]);
+            setSelected(s => s.filter(id => !ids.includes(id)));
         } catch (err) { fail(err); }
         setBusy(false);
         void reload({ silent: true });
@@ -247,6 +287,22 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         void reload({ silent: true });
     };
 
+    /**
+     * „Neuer Ordner" as a drop target: name it, create it, move the dropped
+     * files in. It goes where the files are: the open Raster folder, else the
+     * folder they share, else the top level.
+     */
+    const newFolderWith = async (ids: string[]) => {
+        const name = (await showPrompt(t('filesFolderNamePrompt'), '', t('filesNewFolder')))?.trim();
+        if (!name) return;
+        const homes = new Set(ids.map(id => folderOf(id)));
+        const shared = homes.size === 1 ? [...homes][0] : null;
+        const parent = currentFolder ?? (shared && folders.some(f => f.id === shared) ? shared : undefined);
+        let folder;
+        try { folder = await createLibraryFolder(name, parent); } catch (err) { fail(err); return; }
+        await moveFiles(ids, folder.id, name);
+    };
+
     const renameFolder = async (row: FolderRow) => {
         const name = await showPrompt(t('filesFolderNamePrompt'), row.folder.name, t('filesRenameFolder'));
         if (!name?.trim() || name.trim() === row.folder.name) return;
@@ -266,17 +322,52 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         void reload({ silent: true });
     };
 
-    const moveTo = async (folderId: string | null, label: string) => {
-        setMoving(false);
+    // Files, then sources, batch by batch: a batch that moved leaves the
+    // selection, so after a failure only what is left stays selected to retry.
+    const moveFiles = async (ids: string[], folderId: string | null, label: string) => {
         setBusy(true);
+        let n = 0;
+        const moved = (part: string[]) => setSelected(s => s.filter(id => !part.includes(id)));
         try {
-            const n = await moveAll(selectedIds, folderId);
+            for (const part of chunks(ids.filter(id => !isSourceRowId(id)), MOVE_BATCH)) {
+                n += await moveLibraryFiles(part, folderId);
+                moved(part);
+            }
+            for (const part of chunks(ids.filter(id => sourceById.has(id)), MOVE_BATCH)) {
+                n += await moveLibrarySources(part.map(id => sourceById.get(id)!), folderId);
+                moved(part);
+            }
             toast.success(fillTemplate(t('filesMoved'), { n, folder: label }));
-            setSelected([]);
-        } catch (err) { fail(err); }
+        } catch (err) {
+            if (n) toast.success(fillTemplate(t('filesMoved'), { n, folder: label }));
+            fail(err);
+        }
         setBusy(false);
         void reload({ silent: true });
     };
+    const moveTo = (folderId: string | null, label: string) => {
+        setMoving(false);
+        return moveFiles(selectedIds, folderId, label);
+    };
+
+    const paths = useMemo(() => folderPaths(folders), [folders]);
+    const pathOf = useMemo(() => new Map(paths.map(f => [f.id, f.path])), [paths]);
+    const folderOf = useCallback((id: string) => {
+        const f = isSourceRowId(id) ? sourceById.get(id)?.folderId : byId.get(id)?.folderId;
+        return f && pathOf.has(f) ? f : null;
+    }, [byId, sourceById, pathOf]);
+    const drag = useFolderMoveDrag({
+        selected: selectedIds,
+        folderOf,
+        onMove: (ids, folderId) => { void moveFiles(ids, folderId, folderId ? pathOf.get(folderId) ?? '' : t('filesTopLevel')); },
+        onNewFolder: (ids) => { void newFolderWith(ids); },
+        countLabel: (n) => t('filesCount').replace('{n}', String(n)),
+    });
+    const dragging = useDragging(drag).length;
+    // The bar's drop targets while a drag runs: the top level, then the folders by path.
+    const dropTargets = [{ id: null as string | null, path: t('filesTopLevel') }, ...paths]
+        .filter(f => drag.canDropOn(f.id))
+        .slice(0, DROP_BAR_TARGETS);
 
     const kindLabel: Record<FileKindFilter, string> = {
         all: t('filterAll'), documents: t('filesKindDocuments'), web: t('filesKindWeb'),
@@ -311,39 +402,47 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             </>
                         )}
                     />
-                    <div className="flex flex-wrap items-center gap-stack-md md:flex-nowrap">
-                        <FilterChips
-                            className="min-w-0 basis-full md:basis-0 md:flex-1"
-                            aria-label={t('filesFilter')}
-                            value={filter}
-                            onValueChange={(next) => { setFilter((next === filter ? 'all' : next) as Filter); setSelected([]); }}
-                            options={[
-                                ...(Object.keys(kindLabel) as FileKindFilter[]).map(k => ({ value: k, label: kindLabel[k] })),
-                                { value: NO_TOPIC, label: `${t('filesNoTopicChip')} · ${noTopicCount}` },
-                            ]}
-                        />
-                        <InputGroup className="w-full md:w-64 md:shrink-0">
-                            <InputGroupAddon>
-                                <Search aria-hidden="true" />
-                            </InputGroupAddon>
-                            <InputGroupInput
-                                type="search"
-                                value={query}
-                                onChange={(e) => { setQuery(e.target.value); setSelected([]); }}
-                                placeholder={t('filesFilterName')}
-                                aria-label={t('filesFilterName')}
+                    {/* While a drag runs, the „Neuer Ordner" drop field takes the filter row's place,
+                        in the same cell, so the list below never moves under the cursor. */}
+                    <div className="grid">
+                        <div
+                            className={cn('col-start-1 row-start-1 flex flex-wrap items-center gap-stack-md md:flex-nowrap', dragging > 0 && 'invisible')}
+                            aria-hidden={dragging > 0 || undefined}
+                        >
+                            <FilterChips
+                                className="min-w-0 basis-full md:basis-0 md:flex-1"
+                                aria-label={t('filesFilter')}
+                                value={filter}
+                                onValueChange={(next) => { setFilter((next === filter ? 'all' : next) as Filter); setSelected([]); }}
+                                options={[
+                                    ...(Object.keys(kindLabel) as FileKindFilter[]).map(k => ({ value: k, label: kindLabel[k] })),
+                                    { value: NO_TOPIC, label: `${t('filesNoTopicChip')} · ${noTopicCount}` },
+                                ]}
                             />
-                        </InputGroup>
-                        <SegmentedControl
-                            className="ml-auto shrink-0"
-                            aria-label={t('viewMode')}
-                            value={raster ? 'grid' : 'list'}
-                            onValueChange={(v) => { setRaster(v === 'grid'); setSelected([]); }}
-                            options={[
-                                { value: 'list', label: t('viewModeList'), icon: <List className="h-4 w-4" aria-hidden="true" />, showLabel: true },
-                                { value: 'grid', label: t('filesViewGrid'), icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" />, showLabel: true },
-                            ]}
-                        />
+                            <InputGroup className="w-full md:w-64 md:shrink-0">
+                                <InputGroupAddon>
+                                    <Search aria-hidden="true" />
+                                </InputGroupAddon>
+                                <InputGroupInput
+                                    type="search"
+                                    value={query}
+                                    onChange={(e) => { setQuery(e.target.value); setSelected([]); }}
+                                    placeholder={t('filesFilterName')}
+                                    aria-label={t('filesFilterName')}
+                                />
+                            </InputGroup>
+                            <SegmentedControl
+                                className="ml-auto shrink-0"
+                                aria-label={t('viewMode')}
+                                value={raster ? 'grid' : 'list'}
+                                onValueChange={(v) => { setRaster(v === 'grid'); setSelected([]); }}
+                                options={[
+                                    { value: 'list', label: t('viewModeList'), icon: <List className="h-4 w-4" aria-hidden="true" />, showLabel: true },
+                                    { value: 'grid', label: t('filesViewGrid'), icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" />, showLabel: true },
+                                ]}
+                            />
+                        </div>
+                        {dragging > 0 && <NewFolderDropField drag={drag} label={t('filesDropNewFolder')} />}
                     </div>
 
                     {status === 'loading' ? (
@@ -388,13 +487,16 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                                 </Breadcrumb>
                             )}
                             {rows.length === 0 && <p className="text-on-surface-variant">{t('filesFolderEmpty')}</p>}
-                            <FilesRaster rows={rows} selected={selectedIds} onSelectedChange={setSelected} onOpenFolder={(id) => { setRasterFolder(id); setSelected([]); }} onPreview={openPreview} />
+                            <FilesRaster rows={rows} selected={selectedIds} onSelectedChange={setSelected} onOpenFolder={(id) => { setRasterFolder(id); setSelected([]); }} onPreview={openPreview} onPreviewSource={openSource} drag={drag} />
                         </>
                     ) : (
                         <FilesTreeGrid
                             rows={rows}
                             selected={selectedIds}
                             onSelectedChange={setSelected}
+                            drag={drag}
+                            sort={sort}
+                            onSortChange={setSort}
                             onOpenTopic={onOpenKbById}
                             onUnlink={(f, topic, kbFileId) => { void unlink(f, topic, kbFileId); }}
                             onDownload={(f) => { void download(f); }}
@@ -404,32 +506,46 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             replacedIds={replacedIds}
                             onRenameFolder={(f) => { void renameFolder(f); }}
                             onDeleteFolder={(f) => { void removeFolder(f); }}
+                            onPreviewSource={openSource}
                         />
                     )}
 
                     <SelectionActionBar
-                        count={selectedFiles.length}
-                        countLabel={fillTemplate(t('filesSelectedCount'), { n: selectedFiles.length })}
+                        count={dragging || selectedCount}
+                        countLabel={dragging
+                            ? fillTemplate(t('filesDropInto'), { n: dragging })
+                            : fillTemplate(t('filesSelectedCount'), { n: selectedCount })}
                         aria-label={t('filesSelectionActions')}
-                        onClear={() => setSelected([])}
+                        onClear={dragging ? undefined : () => setSelected([])}
                         clearLabel={t('filesClearSelection')}
                         emptyLabel={t('filesSelectionNone')}
                         returnFocusRef={focusBackRef}
                     >
-                        {addTargets.length > 0 && (
+                        {/* While a drag runs the bar offers the folders to drop on (also the folder rows and tiles are targets). */}
+                        {dragging > 0 && dropTargets.map(f => (
+                            <DropBarButton key={f.id ?? 'top'} drag={drag} target={{ folderId: f.id }} icon={FolderInput} label={f.path} />
+                        ))}
+                        {dragging > 0 && <DropBarButton drag={drag} target="new" icon={FolderPlus} label={t('filesNewFolder')} />}
+                        {!dragging && addTargets.length > 0 && selectedFiles.length > 0 && (
                             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setPicking(true)}>
                                 <Plus aria-hidden="true" className="size-4" />
                                 {t('filesAddToTopic')}
                             </Button>
                         )}
-                        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(true)}>
-                            <FolderInput aria-hidden="true" className="size-4" />
-                            {t('filesMove')}
-                        </Button>
-                        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { void remove(selectedFiles); }}>
-                            <Trash2 aria-hidden="true" className="size-4" />
-                            {t('delete')}
-                        </Button>
+                        {!dragging && (
+                            <>
+                                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(true)}>
+                                    <FolderInput aria-hidden="true" className="size-4" />
+                                    {t('filesMove')}
+                                </Button>
+                                {selectedFiles.length > 0 && (
+                                    <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { void remove(selectedFiles); }}>
+                                        <Trash2 aria-hidden="true" className="size-4" />
+                                        {t('delete')}
+                                    </Button>
+                                )}
+                            </>
+                        )}
                     </SelectionActionBar>
                 </Container>
             </section>
@@ -460,7 +576,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>{t('filesMove')}</DialogTitle>
-                        <DialogDescription>{fillTemplate(t('filesMoveTo'), { n: selectedFiles.length })}</DialogDescription>
+                        <DialogDescription>{fillTemplate(t('filesMoveTo'), { n: selectedCount })}</DialogDescription>
                     </DialogHeader>
                     <Command className="border border-outline-variant">
                         <CommandInput placeholder={t('filesPickFolder')} />
@@ -469,7 +585,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             <CommandItem value={`__top ${t('filesTopLevel')}`} onSelect={() => { void moveTo(null, t('filesTopLevel')); }}>
                                 {t('filesTopLevel')}
                             </CommandItem>
-                            {folderPaths(folders).map(f => (
+                            {paths.map(f => (
                                 <CommandItem key={f.id} value={`${f.path} ${f.id}`} onSelect={() => { void moveTo(f.id, f.path); }}>
                                     {f.path}
                                 </CommandItem>
@@ -478,8 +594,50 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                     </Command>
                 </DialogContent>
             </Dialog>
-            {previewHost}
+            {library.previewHost}
+            {synced.sourceHost}
         </AppChrome>
     );
 }
 
+
+/** A drop target in the drag bar: a folder, or „Neuer Ordner". */
+function DropBarButton({ drag, target, icon: Icon, label }: {
+    drag: FolderMoveDrag;
+    target: { folderId: string | null } | 'new';
+    icon: typeof FolderInput;
+    label: string;
+}) {
+    const props = useDropTarget(drag, target);
+    return (
+        <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            tabIndex={-1}
+            {...props}
+            className={cn(target !== 'new' && 'max-w-48', 'data-[drop-over]:bg-primary/10 data-[drop-over]:text-primary')}
+        >
+            <Icon aria-hidden="true" className="size-4" />
+            <span className="truncate">{label}</span>
+        </Button>
+    );
+}
+
+/** The „Neuer Ordner" drop field that takes the filter row's place while a drag runs. */
+function NewFolderDropField({ drag, label }: { drag: FolderMoveDrag; label: string }) {
+    const props = useDropTarget(drag, 'new');
+    return (
+        <div
+            {...props}
+            className={cn(
+                'col-start-1 row-start-1 flex min-h-12 items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-outline-variant',
+                'text-sm font-medium text-on-surface-variant transition-colors',
+                'data-[drop-over]:border-primary data-[drop-over]:bg-primary/10 data-[drop-over]:text-primary',
+            )}
+        >
+            <FolderPlus aria-hidden="true" className="size-4" />
+            {label}
+        </div>
+    );
+}

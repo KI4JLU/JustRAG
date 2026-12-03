@@ -1,7 +1,7 @@
-import { useMemo, useRef } from 'react';
-import { ChevronDown, Download, Ellipsis, Eye, Folder, Pencil, Replace, Trash2 } from 'lucide-react';
+import { createContext, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef } from 'react';
+import { ChevronDown, Download, Ellipsis, Eye, Folder, Pencil, Replace, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
 import {
-    TreeGrid, TreeGridCell, TreeGridCellButton, TreeGridCollection, TreeGridHeaderCell, TreeGridHeaderRow,
+    TreeGrid, TreeGridCell, TreeGridCellButton, TreeGridCollection, TreeGridHeaderCell, TreeGridHeaderCheckbox, TreeGridHeaderRow, TreeGridSortButton,
     TreeGridIndent, TreeGridRow, TreeGridRowCheckbox, TreeGridRowCheckboxSpacer, TreeGridRowExpansionSpacer, TreeGridRowExpansionTrigger,
     TreeGridStatus, TreeGridTable, createTreeGridItems, cn, type TreeGridStatusState,
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -10,18 +10,19 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { formatRelative } from '../../utils/dates';
 import { fillTemplate } from '../../utils/sourceDisplay';
 import { fileBadge } from './fileKinds';
-import { formatSize, type FileRow, type FolderRow, type TopicInfo } from './filesModel';
+import { SOURCE_BADGE, fileIds, formatSize, naturalDir, type FileRow, type FileSort, type FolderRow, type SortKey, type SourceRow, type TopicInfo } from './filesModel';
 import { TopicDots } from './TopicDots';
 import { InjectionBadge } from './InjectionBadge';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
+import { useDragSource, useDropTarget, type FolderMoveDrag } from './useFolderMoveDrag';
 
 /**
  * The Dateien list: a W3C treegrid (DS `TreeGrid`). Files are rows; a file's
  * linked topics fan out as rows under it from its Themen chip, which is the
  * row's expansion trigger (`bare`). A chevron would read as „contains files",
  * so files have none — it is reserved for folders, which expand to their
- * subfolders and files. Folders are not selectable; the batch actions are
- * for files. Topic rows hang off the
+ * subfolders, files and synced sources (one row each, no items). Folders
+ * are not selectable; files and sources are (a source only moves). Topic rows hang off the
  * chip: their content starts in the Themen column, in a tinted band, the
  * name cell stays empty, and they cannot be selected — so they never read as
  * more files. They keep one cell per column header, so a screen reader
@@ -31,6 +32,11 @@ export interface FilesTreeGridProps {
     rows: FileRow[];
     selected: string[];
     onSelectedChange: (ids: string[]) => void;
+    /** The list's order; the rows come sorted (`sortTree`), the header only shows and changes it. */
+    sort: FileSort;
+    onSortChange: (sort: FileSort) => void;
+    /** Files drag onto folder rows to move there (never to reorder). */
+    drag: FolderMoveDrag;
     onOpenTopic: (kbId: string) => void;
     onUnlink: (file: LibraryFile, topic: TopicInfo, kbFileId: string) => void;
     onDownload: (file: LibraryFile) => void;
@@ -44,15 +50,40 @@ export interface FilesTreeGridProps {
     replacedIds: Set<string>;
     onRenameFolder: (folder: FolderRow) => void;
     onDeleteFolder: (folder: FolderRow) => void;
+    /** Opens a synced source's preview (its details and entries). */
+    onPreviewSource: (row: SourceRow, trigger?: HTMLElement | null) => void;
 }
 
-export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, onUnlink, onDownload, onDelete, onReplace, onPreview, replacedIds, onRenameFolder, onDeleteFolder }: FilesTreeGridProps) {
+/** What every row needs; one stable object, so a row re-renders only when its own data changes. */
+interface RowEnv {
+    drag: FolderMoveDrag;
+    replacedIds: Set<string>;
+    language: ReturnType<typeof useTheme>['language'];
+    t: ReturnType<typeof useTheme>['t'];
+    act: {
+        openTopic: (kbId: string) => void;
+        unlink: (file: LibraryFile, topic: TopicInfo, kbFileId: string) => void;
+        download: (file: LibraryFile) => void;
+        preview: (file: LibraryFile, trigger?: HTMLElement | null) => void;
+        remove: (file: LibraryFile) => void;
+        replace: (file: LibraryFile) => void;
+        renameFolder: (folder: FolderRow) => void;
+        deleteFolder: (folder: FolderRow) => void;
+        previewSource: (row: SourceRow, trigger?: HTMLElement | null) => void;
+        fileOf: (id: string) => LibraryFile | undefined;
+    };
+}
+
+const RowEnvContext = createContext<RowEnv | null>(null);
+
+export function FilesTreeGrid(props: FilesTreeGridProps) {
+    const { rows, selected, onSelectedChange, sort, onSortChange, drag, replacedIds } = props;
     const { t, language } = useTheme();
     const items = useMemo(() => createTreeGridItems(rows, {
         getId: (r: FileRow) => r.id,
-        getLabel: (r: FileRow) => (r.kind === 'file' ? r.file.name : r.kind === 'folder' ? r.folder.name : r.topic.name),
-        getChildren: (r: FileRow) => (r.kind !== 'link' && r.children.length ? r.children : undefined),
-        isSelectionDisabled: (r: FileRow) => r.kind !== 'file',
+        getLabel: (r: FileRow) => labelOf(r),
+        getChildren: (r: FileRow) => ((r.kind === 'file' || r.kind === 'folder') && r.children.length ? r.children : undefined),
+        isSelectionDisabled: (r: FileRow) => r.kind !== 'file' && r.kind !== 'source',
     }), [rows]);
     const fileById = useMemo(() => {
         const map = new Map<string, LibraryFile>();
@@ -63,6 +94,45 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
         walk(rows);
         return map;
     }, [rows]);
+
+    // The rows call the latest handlers without taking them as props: the view
+    // passes new closures on every render, which would re-render every row.
+    const latest = useRef({ props, fileById });
+    useLayoutEffect(() => { latest.current = { props, fileById }; });
+    const act = useMemo<RowEnv['act']>(() => ({
+        openTopic: (kbId) => latest.current.props.onOpenTopic(kbId),
+        unlink: (file, topic, kbFileId) => latest.current.props.onUnlink(file, topic, kbFileId),
+        download: (file) => latest.current.props.onDownload(file),
+        preview: (file, trigger) => latest.current.props.onPreview(file, trigger),
+        remove: (file) => latest.current.props.onDelete(file),
+        replace: (file) => latest.current.props.onReplace(file),
+        renameFolder: (folder) => latest.current.props.onRenameFolder(folder),
+        deleteFolder: (folder) => latest.current.props.onDeleteFolder(folder),
+        previewSource: (row, trigger) => latest.current.props.onPreviewSource(row, trigger),
+        fileOf: (id) => latest.current.fileById.get(id),
+    }), []);
+    const env = useMemo<RowEnv>(() => ({ drag, replacedIds, language, t, act }), [drag, replacedIds, language, t, act]);
+    // Stable: the grid memoises each row on this function.
+    const renderRow = useCallback((row: FileRow) => <GridRow row={row} />, []);
+
+    const allIds = useMemo(() => fileIds(rows), [rows]);
+    const selectable = useMemo(() => new Set(allIds), [allIds]);
+    const selectedSet = new Set(selected);
+    const chosen = allIds.reduce((n, id) => n + (selectedSet.has(id) ? 1 : 0), 0);
+    const allState = chosen === 0 ? false : chosen === allIds.length ? true : 'indeterminate' as const;
+    // The active column flips; another one starts in its natural direction.
+    const sortBy = (key: SortKey) => onSortChange(
+        sort.key === key
+            ? { key, dir: sort.dir === 'ascending' ? 'descending' : 'ascending' }
+            : { key, dir: naturalDir(key) },
+    );
+    const sortHeader = (key: SortKey, label: string, align?: 'end') => (
+        <TreeGridHeaderCell align={align} sort={sort.key === key ? sort.dir : undefined}>
+            <TreeGridSortButton direction={sort.key === key && sort.dir} onClick={() => sortBy(key)}>
+                {label}
+            </TreeGridSortButton>
+        </TreeGridHeaderCell>
+    );
 
     const status = ({ change }: TreeGridStatusState): string => {
         if (change?.type !== 'selection') return '';
@@ -77,125 +147,258 @@ export function FilesTreeGrid({ rows, selected, onSelectedChange, onOpenTopic, o
         <TreeGrid
             items={items}
             multiple
+            // A click opens or closes a folder (folders can't be selected, so the click only expands).
+            expandOnClick
             selectedItems={selected}
-            onSelectedItemsChange={(ids) => onSelectedChange([...(ids ?? [])].filter(id => fileById.has(String(id))).map(String))}
+            onSelectedItemsChange={(ids) => onSelectedChange([...(ids ?? [])].map(String).filter(id => selectable.has(id)))}
         >
             <TreeGridTable
                 aria-label={t('filesNav')}
                 aria-description={t('filesGridDescription')}
                 // The name keeps at least 12rem; a narrow screen scrolls the table sideways.
-                columns="minmax(12rem,1fr) 12rem 8.5rem 5.5rem 9.5rem"
+                columns="minmax(12rem,1fr) 12rem 8.5rem 5.5rem 2.5rem"
             >
                 <TreeGridHeaderRow>
-                    <TreeGridHeaderCell className="ps-[96px]">{t('filesColName')}</TreeGridHeaderCell>
-                    <TreeGridHeaderCell>{t('filesColTopics')}</TreeGridHeaderCell>
-                    <TreeGridHeaderCell>{t('filesColUpdated')}</TreeGridHeaderCell>
-                    <TreeGridHeaderCell align="end">{t('filesColSize')}</TreeGridHeaderCell>
+                    <TreeGridHeaderCell sort={sort.key === 'name' ? sort.dir : undefined} className="flex items-center gap-2">
+                        {/* Lines the checkbox up with the rows' checkboxes, after the chevron's slot. */}
+                        <TreeGridRowExpansionSpacer />
+                        <TreeGridHeaderCheckbox
+                            aria-label={t('filesSelectAll')}
+                            checked={allState}
+                            disabled={allIds.length === 0}
+                            onCheckedChange={(on) => onSelectedChange(on ? allIds : [])}
+                        />
+                        {/* 24 slot + 8 + 18 checkbox + 8 + 34 + the button's 4px padding = 96, where the names start. */}
+                        <TreeGridSortButton className="ms-[34px]" direction={sort.key === 'name' && sort.dir} onClick={() => sortBy('name')}>
+                            {t('filesColName')}
+                        </TreeGridSortButton>
+                    </TreeGridHeaderCell>
+                    {sortHeader('topics', t('filesColTopics'))}
+                    {sortHeader('updated', t('filesColUpdated'))}
+                    {sortHeader('size', t('filesColSize'), 'end')}
                     <TreeGridHeaderCell><span className="sr-only">{t('filesColActions')}</span></TreeGridHeaderCell>
                 </TreeGridHeaderRow>
-                <TreeGridCollection>
-                    {(row: FileRow) => row.kind === 'folder' ? (
-                        <TreeGridRow itemId={row.id}>
-                            <TreeGridCell>
-                                <TreeGridRowCheckboxSpacer />
-                                <TreeGridIndent>
-                                    <TreeGridRowExpansionTrigger
-                                        labels={{
-                                            expand: t('filesFolderExpand').replace('{name}', row.folder.name),
-                                            collapse: t('filesFolderCollapse').replace('{name}', row.folder.name),
-                                        }}
-                                    />
-                                    <span
-                                        aria-hidden="true"
-                                        className="inline-flex h-5 min-w-[30px] shrink-0 items-center justify-center rounded-[5px] bg-surface-container text-on-surface-variant"
-                                    >
-                                        <Folder className="size-3.5" />
-                                    </span>
-                                    <span className="truncate font-medium">{row.folder.name}</span>
-                                </TreeGridIndent>
-                            </TreeGridCell>
-                            <TreeGridCell />
-                            <TreeGridCell muted>{formatRelative(row.folder.createdAt, language)}</TreeGridCell>
-                            <TreeGridCell muted align="end">
-                                {(row.fileCount === 1 ? t('filesOneFile') : t('filesCount')).replace('{n}', String(row.fileCount))}
-                            </TreeGridCell>
-                            <TreeGridCell align="end" className="gap-1">
-                                <TreeGridCellButton variant="icon" aria-label={`${t('filesRenameFolder')}: ${row.folder.name}`} onClick={() => onRenameFolder(row)}>
-                                    <Pencil />
-                                </TreeGridCellButton>
-                                <TreeGridCellButton variant="icon" aria-label={`${t('filesDeleteFolder')}: ${row.folder.name}`} onClick={() => onDeleteFolder(row)}>
-                                    <Trash2 />
-                                </TreeGridCellButton>
-                            </TreeGridCell>
-                        </TreeGridRow>
-                    ) : row.kind === 'link' ? (
-                        <TreeGridRow itemId={row.id} className="min-h-10 hover:bg-transparent">
-                            <TreeGridCell />
-                            <TreeGridCell className="self-stretch rounded-none border-s-2 border-primary/30 bg-primary/5 ps-3">
-                                <span className="inline-flex h-6 min-w-0 items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container-lowest px-2 text-xs font-medium">
-                                    <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ background: row.topic.color }} />
-                                    <span className="truncate">{row.topic.name}</span>
-                                </span>
-                            </TreeGridCell>
-                            <TreeGridCell className="self-stretch rounded-none bg-primary/5" />
-                            <TreeGridCell className="self-stretch rounded-none bg-primary/5" />
-                            <TreeGridCell align="end" className="gap-1 self-stretch rounded-none bg-primary/5 pe-1">
-                                <TreeGridCellButton
-                                    variant="primary"
-                                    aria-label={fillTemplate(t('filesOpenTopicAria'), { name: row.topic.name })}
-                                    onClick={() => onOpenTopic(row.topic.id)}
-                                >
-                                    {t('filesOpenTopic')}
-                                </TreeGridCellButton>
-                                {row.topic.canRemove && (
-                                    <TreeGridCellButton
-                                        aria-label={fillTemplate(t('filesUnlinkAria'), { name: row.topic.name })}
-                                        onClick={() => {
-                                            const file = fileById.get(row.id.split(':')[0]);
-                                            if (file) onUnlink(file, row.topic, row.kbFileId);
-                                        }}
-                                    >
-                                        {t('filesUnlink')}
-                                    </TreeGridCellButton>
-                                )}
-                            </TreeGridCell>
-                        </TreeGridRow>
-                    ) : (
-                        <TreeGridRow itemId={row.id}>
-                            <TreeGridCell>
-                                <TreeGridRowCheckbox aria-label={`${t('filesSelect')} ${row.file.name}`} />
-                                <TreeGridIndent>
-                                    <TreeGridRowExpansionSpacer />
-                                    <span
-                                        aria-hidden="true"
-                                        className="inline-flex h-5 min-w-[30px] shrink-0 items-center justify-center rounded-[5px] bg-surface-container px-1 text-[9px] font-semibold tracking-wide text-on-surface-variant"
-                                    >
-                                        {fileBadge(row.file)}
-                                    </span>
-                                    <span className="truncate font-medium">{row.file.name}</span>
-                                    {replacedIds.has(row.file.id) && (
-                                        <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-                                            {t('versionNewer')}
-                                        </span>
-                                    )}
-                                    {row.file.injectionFlag && <InjectionBadge detail={row.file.injectionDetail} />}
-                                </TreeGridIndent>
-                            </TreeGridCell>
-                            <TreeGridCell>
-                                <TopicsChip row={row} />
-                            </TreeGridCell>
-                            <TreeGridCell muted>{formatRelative(row.file.createdAt, language)}</TreeGridCell>
-                            <TreeGridCell muted align="end">{formatSize(row.file.size, language)}</TreeGridCell>
-                            <TreeGridCell align="end" className="gap-1">
-                                <RowActions file={row.file} onPreview={onPreview} onReplace={onReplace} onDownload={onDownload} onDelete={onDelete} />
-                            </TreeGridCell>
-                        </TreeGridRow>
-                    )}
-                </TreeGridCollection>
+                <RowEnvContext.Provider value={env}>
+                    <TreeGridCollection>{renderRow}</TreeGridCollection>
+                </RowEnvContext.Provider>
             </TreeGridTable>
             <TreeGridStatus>{status}</TreeGridStatus>
         </TreeGrid>
         </div>
+    );
+}
+
+function labelOf(r: FileRow): string {
+    switch (r.kind) {
+        case 'file': return r.file.name;
+        case 'folder': return r.folder.name;
+        case 'link': return r.topic.name;
+        case 'source': return r.name;
+    }
+}
+
+function useRowEnv(): RowEnv {
+    const env = useContext(RowEnvContext);
+    if (!env) throw new Error('FilesTreeGrid rows render inside FilesTreeGrid');
+    return env;
+}
+
+const GridRow = memo(function GridRow({ row }: { row: FileRow }) {
+    switch (row.kind) {
+        case 'folder': return <FolderGridRow row={row} />;
+        case 'link': return <LinkGridRow row={row} />;
+        case 'source': return <SourceGridRow row={row} />;
+        default: return <FileGridRow row={row} />;
+    }
+});
+
+/**
+ * A synced source (feed, space, repository, crawl): one entry, as in the
+ * sources list. It is selected and dragged into folders like a file; its
+ * menu previews it (its details and entries) or opens one of its topics.
+ */
+function SourceGridRow({ row }: { row: SourceRow }) {
+    const { drag, language, t, act } = useRowEnv();
+    const item = useMemo(() => ({ id: row.id, name: row.name }), [row.id, row.name]);
+    const source = useDragSource(drag, item);
+    const trigger = useRef<HTMLButtonElement>(null);
+    const n = row.source.entryCount;
+    return (
+        <TreeGridRow itemId={row.id} selectOnClick={false} {...source.props} className={source.dragged ? 'opacity-50' : undefined}>
+            <TreeGridCell>
+                <TreeGridIndent>
+                    <TreeGridRowExpansionSpacer />
+                    <TreeGridRowCheckbox aria-label={`${t('filesSelect')} ${row.name}`} />
+                    <span
+                        aria-hidden="true"
+                        className="inline-flex h-5 min-w-[30px] shrink-0 items-center justify-center rounded-[5px] bg-surface-container px-1 text-[9px] font-semibold tracking-wide text-on-surface-variant"
+                    >
+                        {SOURCE_BADGE[row.source.kind]}
+                    </span>
+                    <span className="truncate font-medium">{row.name}</span>
+                    <span className="shrink-0 text-[13px] text-on-surface-variant">
+                        {fillTemplate(n === 1 ? t('filesSourceOneEntry') : t('filesSourceEntries'), { n })}
+                    </span>
+                </TreeGridIndent>
+            </TreeGridCell>
+            <TreeGridCell>
+                <TopicsLabel topics={row.topics} />
+            </TreeGridCell>
+            <TreeGridCell muted>{formatRelative(row.source.updatedAt, language)}</TreeGridCell>
+            <TreeGridCell muted align="end">{formatSize(row.source.size, language)}</TreeGridCell>
+            <TreeGridCell align="end" className="gap-1">
+                <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                        <TreeGridCellButton ref={trigger} variant="icon" reveal="hover" aria-label={fillTemplate(t('filesRowActions'), { name: row.name })}>
+                            <Ellipsis />
+                        </TreeGridCellButton>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => act.previewSource(row, trigger.current)}>
+                            <Eye aria-hidden="true" />
+                            {t('filesPreview')}
+                        </DropdownMenuItem>
+                        {row.topics.map(topic => (
+                            <DropdownMenuItem key={topic.id} onSelect={() => act.openTopic(topic.id)}>
+                                <SquareArrowOutUpRight aria-hidden="true" />
+                                {fillTemplate(t('filesOpenTopicAria'), { name: topic.name })}
+                            </DropdownMenuItem>
+                        ))}
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </TreeGridCell>
+        </TreeGridRow>
+    );
+}
+
+/** A source's topics, as the Themen chip looks; it opens nothing (a source lists no copies). */
+function TopicsLabel({ topics }: { topics: TopicInfo[] }) {
+    const { t } = useTheme();
+    if (!topics.length) return <span className="text-[13px] text-on-surface-variant">{t('filesNoTopic')}</span>;
+    const label = topics.length === 1 ? topics[0].name : t('filesTopicsCount').replace('{n}', String(topics.length));
+    return (
+        <span className="inline-flex h-7 max-w-full items-center gap-2 rounded-full bg-surface-container-low px-2.5 text-[13px] font-medium text-on-surface">
+            <TopicDots topics={topics} />
+            <span className="truncate">{label}</span>
+        </span>
+    );
+}
+
+function FolderGridRow({ row }: { row: FolderRow }) {
+    const { drag, language, t, act } = useRowEnv();
+    const target = useDropTarget(drag, { folderId: row.id });
+    return (
+        <TreeGridRow itemId={row.id} {...target} className="data-[drop-ready]:outline-dashed data-[drop-ready]:outline-1 data-[drop-ready]:-outline-offset-1 data-[drop-ready]:outline-primary/50 data-[drop-over]:bg-primary/10 data-[drop-over]:outline-2 data-[drop-over]:outline-solid data-[drop-over]:outline-primary">
+            <TreeGridCell>
+                {/* Inside the indent: a nested row's checkbox moves in with its level. */}
+                <TreeGridIndent>
+                    <TreeGridRowCheckboxSpacer />
+                    <TreeGridRowExpansionTrigger
+                        labels={{
+                            expand: t('filesFolderExpand').replace('{name}', row.folder.name),
+                            collapse: t('filesFolderCollapse').replace('{name}', row.folder.name),
+                        }}
+                    />
+                    {/* As wide as a file's type badge, so the names line up. */}
+                    <span aria-hidden="true" className="inline-flex min-w-[30px] shrink-0 items-center justify-center text-on-surface-variant">
+                        <Folder className="size-4" />
+                    </span>
+                    <span className="truncate font-medium">{row.folder.name}</span>
+                </TreeGridIndent>
+            </TreeGridCell>
+            <TreeGridCell />
+            <TreeGridCell muted>{formatRelative(row.folder.createdAt, language)}</TreeGridCell>
+            <TreeGridCell muted align="end">
+                {(row.fileCount === 1 ? t('filesOneFile') : t('filesCount')).replace('{n}', String(row.fileCount))}
+            </TreeGridCell>
+            <TreeGridCell align="end" className="gap-1">
+                <FolderActions folder={row} onRename={act.renameFolder} onDelete={act.deleteFolder} />
+            </TreeGridCell>
+        </TreeGridRow>
+    );
+}
+
+function LinkGridRow({ row }: { row: Extract<FileRow, { kind: 'link' }> }) {
+    const { t, act } = useRowEnv();
+    return (
+        <TreeGridRow itemId={row.id} className="min-h-10">
+            <TreeGridCell />
+            <TreeGridCell className="self-stretch rounded-none border-s-2 border-primary/30 bg-primary/5 ps-3">
+                <span className="inline-flex h-6 min-w-0 items-center gap-1.5 rounded-full border border-outline-variant bg-surface-container-lowest px-2 text-xs font-medium">
+                    <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ background: row.topic.color }} />
+                    <span className="truncate">{row.topic.name}</span>
+                </span>
+            </TreeGridCell>
+            <TreeGridCell className="self-stretch rounded-none bg-primary/5" />
+            <TreeGridCell className="self-stretch rounded-none bg-primary/5" />
+            {/* The actions column fits only the „…" button: a topic row's two buttons reach
+                into its own empty date and size cells (a flex end overflows at the start). */}
+            <TreeGridCell align="end" className="gap-1 self-stretch rounded-none bg-primary/5 pe-1 [&>*]:shrink-0 [&>*]:whitespace-nowrap">
+                <TreeGridCellButton
+                    variant="primary"
+                    aria-label={fillTemplate(t('filesOpenTopicAria'), { name: row.topic.name })}
+                    onClick={() => act.openTopic(row.topic.id)}
+                >
+                    {t('filesOpenTopic')}
+                </TreeGridCellButton>
+                {row.topic.canRemove && (
+                    <TreeGridCellButton
+                        aria-label={fillTemplate(t('filesUnlinkAria'), { name: row.topic.name })}
+                        onClick={() => {
+                            const file = act.fileOf(row.id.split(':')[0]);
+                            if (file) act.unlink(file, row.topic, row.kbFileId);
+                        }}
+                    >
+                        {t('filesUnlink')}
+                    </TreeGridCellButton>
+                )}
+            </TreeGridCell>
+        </TreeGridRow>
+    );
+}
+
+function FileGridRow({ row }: { row: Extract<FileRow, { kind: 'file' }> }) {
+    const { drag, replacedIds, language, t, act } = useRowEnv();
+    const item = useMemo(() => ({ id: row.id, name: row.file.name, file: row.file }), [row.id, row.file]);
+    const source = useDragSource(drag, item);
+    return (
+        <TreeGridRow
+            itemId={row.id}
+            // Selection is the checkbox's (and Space's): a click on a file must not tick it,
+            // nor open its topics — those open from the Themen chip.
+            selectOnClick={false}
+            {...source.props}
+            className={source.dragged ? 'opacity-50' : undefined}
+        >
+            <TreeGridCell>
+                <TreeGridIndent>
+                    {/* The chevron's slot first: a file has none, and the checkbox stays next to its badge. */}
+                    <TreeGridRowExpansionSpacer />
+                    <TreeGridRowCheckbox aria-label={`${t('filesSelect')} ${row.file.name}`} />
+                    <span
+                        aria-hidden="true"
+                        className="inline-flex h-5 min-w-[30px] shrink-0 items-center justify-center rounded-[5px] bg-surface-container px-1 text-[9px] font-semibold tracking-wide text-on-surface-variant"
+                    >
+                        {fileBadge(row.file)}
+                    </span>
+                    <span className="truncate font-medium">{row.file.name}</span>
+                    {replacedIds.has(row.file.id) && (
+                        <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                            {t('versionNewer')}
+                        </span>
+                    )}
+                    {row.file.injectionFlag && <InjectionBadge detail={row.file.injectionDetail} />}
+                </TreeGridIndent>
+            </TreeGridCell>
+            <TreeGridCell>
+                <TopicsChip row={row} />
+            </TreeGridCell>
+            <TreeGridCell muted>{formatRelative(row.file.createdAt, language)}</TreeGridCell>
+            <TreeGridCell muted align="end">{formatSize(row.file.size, language)}</TreeGridCell>
+            <TreeGridCell align="end" className="gap-1">
+                <RowActions file={row.file} onPreview={act.preview} onReplace={act.replace} onDownload={act.download} onDelete={act.remove} />
+            </TreeGridCell>
+        </TreeGridRow>
     );
 }
 
@@ -213,7 +416,6 @@ function TopicsChip({ row }: { row: Extract<FileRow, { kind: 'file' }> }) {
                 expand: t('filesTopicsExpand').replace('{names}', names),
                 collapse: t('filesTopicsCollapse').replace('{names}', names),
             }}
-            title={names}
             className={cn(
                 'inline-flex h-7 max-w-full items-center gap-2 rounded-full bg-surface-container-low px-2.5 text-[13px] font-medium text-on-surface',
                 'outline-none hover:bg-surface-container focus-visible:ring-2 focus-visible:ring-focus-ring',
@@ -241,7 +443,7 @@ function RowActions({ file, onPreview, onReplace, onDownload, onDelete }: {
     return (
         <DropdownMenu>
             <DropdownMenuTrigger asChild>
-                <TreeGridCellButton ref={trigger} variant="icon" aria-label={fillTemplate(t('filesRowActions'), { name: file.name })}>
+                <TreeGridCellButton ref={trigger} variant="icon" reveal="hover" aria-label={fillTemplate(t('filesRowActions'), { name: file.name })}>
                     <Ellipsis />
                 </TreeGridCellButton>
             </DropdownMenuTrigger>
@@ -260,6 +462,35 @@ function RowActions({ file, onPreview, onReplace, onDownload, onDelete }: {
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem variant="destructive" onSelect={() => onDelete(file)}>
+                    <Trash2 aria-hidden="true" />
+                    {t('delete')}
+                </DropdownMenuItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
+    );
+}
+
+/** A folder row's actions behind one „…" button, like a file row's. */
+function FolderActions({ folder, onRename, onDelete }: {
+    folder: FolderRow;
+    onRename: (folder: FolderRow) => void;
+    onDelete: (folder: FolderRow) => void;
+}) {
+    const { t } = useTheme();
+    return (
+        <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+                <TreeGridCellButton variant="icon" reveal="hover" aria-label={fillTemplate(t('filesRowActions'), { name: folder.folder.name })}>
+                    <Ellipsis />
+                </TreeGridCellButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => onRename(folder)}>
+                    <Pencil aria-hidden="true" />
+                    {t('rename')}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => onDelete(folder)}>
                     <Trash2 aria-hidden="true" />
                     {t('delete')}
                 </DropdownMenuItem>

@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@ki4jlu/design-system';
 import type { KnowledgeBase, FileEntry, GlobalKbEditor, SafeAIConfig, RssFeed, ConfluenceSource, ConfluenceConnectionInfo, ConfluenceSpace, ConfluencePage, ConfluencePageWithPath, SyncSchedule } from '../types';
+import { crawlRecord } from '../utils/crawlRecord';
 import { API_BASE_URL } from '../api';
 import { MAX_FILES_PER_GLOBAL_KB } from '../constants';
 import { useTheme } from '../contexts/ThemeContext';
@@ -264,6 +265,7 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
             if (pages.length > 0) {
                 await axios.post(`${API_BASE_URL}/api/kb/${kb.id}/add-sources`, {
                     pages: pages.map(p => ({ title: p.title, content: p.content, url: p.url })),
+                    ...crawlRecord(crawlUrl),
                 });
             }
             setCrawlUrl('');

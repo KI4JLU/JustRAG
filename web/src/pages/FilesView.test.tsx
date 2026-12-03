@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider as DesignSystemThemeProvider } from '@ki4jlu/design-system';
 import axios from 'axios';
@@ -18,15 +18,27 @@ vi.mock('../components/shell/AppChrome', () => ({
     AppChrome: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
+// Stable like the real context's `t`: the rows are memoised on it.
+const t = (key: string) => {
+    const entry = translations[key as keyof typeof translations];
+    return entry ? entry.en : key;
+};
 vi.mock('../contexts/ThemeContext', () => ({
-    useTheme: () => ({
-        language: 'en',
-        t: (key: string) => {
-            const entry = translations[key as keyof typeof translations];
-            return entry ? entry.en : key;
-        },
-    }),
+    useTheme: () => ({ language: 'en', t }),
 }));
+
+// Every file and folder row formats its date once per render: the render counter.
+const dateRenders = vi.hoisted(() => ({ n: 0 }));
+vi.mock('../utils/dates', async (importOriginal) => {
+    const real = await importOriginal<typeof import('../utils/dates')>();
+    return {
+        ...real,
+        formatRelative: (...args: Parameters<typeof real.formatRelative>) => {
+            dateRenders.n++;
+            return real.formatRelative(...args);
+        },
+    };
+});
 
 vi.mock('../contexts/AuthContext', () => ({
     useAuth: () => ({ user: { id: 'u1', username: 'grace', role: 'user' }, siteConfigs: {} }),
@@ -63,6 +75,13 @@ const FILES = [
 
 const FOLDERS = [{ id: 'd1', name: 'Finanzen', createdAt: '2026-11-20T09:00:00Z' }];
 
+const SOURCES = [
+    { kind: 'rss', key: 'https://hrz/rss', title: 'Aktuelles (HRZ)', url: 'https://hrz/rss', createdAt: '2026-11-01T09:00:00Z', updatedAt: '2026-11-29T09:00:00Z',
+        entryCount: 39, size: 9000, kbs: [{ kbId: 'kb-b', sourceId: 'r1', status: 'active' }] },
+    { kind: 'crawl', key: 'c1', title: '', url: 'https://www.uni-giessen.de/', createdAt: '2026-11-02T09:00:00Z', updatedAt: '2026-11-02T09:00:00Z',
+        entryCount: 1, size: 4000, kbs: [{ kbId: 'kb-b', sourceId: 'c1' }], fileIds: ['f2'] },
+];
+
 function renderView() {
     return render(
         <DesignSystemThemeProvider>
@@ -84,6 +103,7 @@ beforeEach(() => {
     mockedAxios.get.mockImplementation(async (url: string) => {
         if (url.endsWith('/api/library/files')) return { data: { items: FILES, total: FILES.length } };
         if (url.endsWith('/api/library/folders')) return { data: { items: FOLDERS } };
+        if (url.endsWith('/api/library/sources')) return { data: { items: [] } };
         if (url.endsWith('/usage')) return { data: { kbs: [{ id: 'kb-a', name: 'Verwaltung', visibility: 'private', memberCount: 1 }] } };
         throw new Error(`unexpected GET ${url}`);
     });
@@ -185,6 +205,142 @@ describe('FilesView', () => {
         expect(within(bar).getByRole('button', { name: /Add to topic/ })).toBeInTheDocument();
     });
 
+    // Performance: the rows are memoised, so ticking one file re-renders no row.
+    it('re-renders no row when the selection changes', async () => {
+        renderView();
+        const box = await screen.findByRole('checkbox', { name: 'Select: Bericht.pdf' });
+        dateRenders.n = 0;
+        await userEvent.click(box);
+        await screen.findByRole('group', { name: 'Selected files' });
+        expect(box).toBeChecked();
+        expect(dateRenders.n).toBe(0);
+    });
+
+    // A click is for opening, not selecting: a file row stays unticked, a folder row opens.
+    it('neither selects a file nor opens its topics on a click, and opens a folder on a click', async () => {
+        renderView();
+        await userEvent.click(await screen.findByText('Bericht.pdf'));
+        expect(screen.getByRole('checkbox', { name: 'Select: Bericht.pdf' })).toHaveAttribute('aria-checked', 'false');
+        expect(screen.queryByRole('group', { name: 'Selected files' })).toBeNull();
+        expect(screen.queryByText('Plone')).toBeNull();
+        expect(screen.queryByText('Haushalt.xlsx')).toBeNull();
+        await userEvent.click(screen.getByText('Finanzen'));
+        expect(await screen.findByText('Haushalt.xlsx')).toBeInTheDocument();
+        await userEvent.click(screen.getByText('Finanzen'));
+        await waitFor(() => expect(screen.queryByText('Haushalt.xlsx')).toBeNull());
+    });
+
+    it('offers rename and delete for a folder in its „…" menu', async () => {
+        renderView();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Finanzen' }));
+        const menu = await screen.findByRole('menu');
+        expect(within(menu).getAllByRole('menuitem').map(i => i.textContent)).toEqual(['Rename', 'Delete']);
+        // The menu button doesn't open or close the folder.
+        expect(screen.queryByText('Haushalt.xlsx')).toBeNull();
+    });
+
+    // Select-all takes every file the list holds, folders' contents included;
+    // its state follows the rows' checkboxes (mixed once only some are chosen).
+    it('selects all files from the header checkbox, and clears them again', async () => {
+        renderView();
+        await screen.findByText('Bericht.pdf');
+        const all = screen.getByRole('checkbox', { name: 'Select all' });
+        await userEvent.click(all);
+        expect(await screen.findByRole('group', { name: 'Selected files' })).toHaveTextContent('3 selected');
+        expect(all).toHaveAttribute('aria-checked', 'true');
+        await userEvent.click(screen.getByRole('checkbox', { name: 'Select: Bericht.pdf' }));
+        expect(all).toHaveAttribute('aria-checked', 'mixed');
+        await userEvent.click(all);
+        await userEvent.click(all);
+        expect(all).toHaveAttribute('aria-checked', 'false');
+        expect(screen.queryByRole('group', { name: 'Selected files' })).toBeNull();
+    });
+
+    // Oracle: the rows' order in the DOM and `aria-sort` on the column header.
+    // Newest first by default; folders stay above files whatever the order.
+    it('sorts by a column header, newest first by default', async () => {
+        renderView();
+        await screen.findByText('Bericht.pdf');
+        const order = () => screen.getAllByRole('row').slice(1).map(r => (r.textContent ?? '').match(/Finanzen|Bericht\.pdf|Notizen\.txt/)?.[0]);
+        expect(screen.getByRole('columnheader', { name: /Updated/ })).toHaveAttribute('aria-sort', 'descending');
+        expect(order()).toEqual(['Finanzen', 'Bericht.pdf', 'Notizen.txt']);
+        await userEvent.click(screen.getByRole('button', { name: 'Size' }));
+        expect(screen.getByRole('columnheader', { name: /Size/ })).toHaveAttribute('aria-sort', 'descending');
+        expect(screen.getByRole('columnheader', { name: /Updated/ })).not.toHaveAttribute('aria-sort');
+        expect(order()).toEqual(['Finanzen', 'Bericht.pdf', 'Notizen.txt']);
+        await userEvent.click(screen.getByRole('button', { name: 'Size' }));
+        expect(order()).toEqual(['Finanzen', 'Notizen.txt', 'Bericht.pdf']);
+        await userEvent.click(screen.getByRole('button', { name: 'Name' }));
+        expect(screen.getByRole('columnheader', { name: /Name/ })).toHaveAttribute('aria-sort', 'ascending');
+        expect(order()).toEqual(['Finanzen', 'Bericht.pdf', 'Notizen.txt']);
+    });
+
+    // Decision: a synced source (feed, space, repository, crawl) is one library
+    // entry, as in the sources list: its items are not listed; a crawl's pages
+    // show only through it. It previews like a file and moves into folders.
+    it('lists synced sources as one entry each under Web, hides a crawl\'s pages and previews a feed', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => {
+            if (url.endsWith('/api/library/sources')) return { data: { items: SOURCES } };
+            if (url.endsWith('/api/kb/kb-b/rss')) return { data: [{ id: 'r1', kbId: 'kb-b', url: 'https://hrz/rss', title: 'Aktuelles (HRZ)', status: 'active', itemCount: 1, syncSchedule: 'manual' }] };
+            if (url.includes('/api/kb/kb-b/files')) return { data: [{ id: 'e1', name: 'Wartung.md', type: 'text/markdown', status: 'completed', rssFeedId: 'r1', createdAt: '2026-11-29T09:00:00Z' }] };
+            return base(url, ...rest as []);
+        });
+        renderView();
+        await screen.findByText('Bericht.pdf');
+        // The crawl's page (Notizen.txt) shows only through the crawl.
+        expect(screen.queryByText('Notizen.txt')).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: 'Web' }));
+        expect(await screen.findByText('Aktuelles (HRZ)')).toBeInTheDocument();
+        expect(screen.getByText('www.uni-giessen.de')).toBeInTheDocument();
+        expect(screen.queryByText('Bericht.pdf')).toBeNull();
+        // Selectable (to move), no expansion: its items are not listed.
+        expect(screen.getByRole('checkbox', { name: /Aktuelles \(HRZ\)/ })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^Expand Aktuelles/ })).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: 'Actions for Aktuelles (HRZ)' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }));
+        expect(await screen.findByText('Wartung.md')).toBeInTheDocument();
+    });
+
+    it('moves a selected source into a folder', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+            url.endsWith('/api/library/sources') ? { data: { items: SOURCES } } : base(url, ...rest as [])
+        ));
+        renderView();
+        await userEvent.click(await screen.findByRole('checkbox', { name: /Aktuelles \(HRZ\)/ }));
+        // A source is not deleted or added to a topic from here.
+        expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: 'Move' }));
+        await userEvent.click(await screen.findByRole('option', { name: 'Finanzen' }));
+        await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
+            expect.stringMatching(/\/api\/library\/sources\/move$/),
+            { sources: [{ kind: 'rss', key: 'https://hrz/rss' }], folderId: 'd1' },
+        ));
+        expect(mockedAxios.post).not.toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/files\/move$/), expect.anything());
+    });
+
+    // Oracle: from-library takes library file ids only — a selected source
+    // is in its topics already, so it is neither sent nor deselected.
+    it('adds only the selected files of a mixed selection to a topic', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+            url.endsWith('/api/library/sources') ? { data: { items: SOURCES } } : base(url, ...rest as [])
+        ));
+        mockedAxios.post.mockResolvedValue({ data: { added: [{ userFileId: 'f1' }], skipped: [] } });
+        renderView();
+        await userEvent.click(await screen.findByRole('checkbox', { name: /Bericht\.pdf/ }));
+        await userEvent.click(screen.getByRole('checkbox', { name: /Aktuelles \(HRZ\)/ }));
+        await userEvent.click(screen.getByRole('button', { name: 'Add to topic' }));
+        await userEvent.click(await screen.findByRole('option', { name: /Verwaltung/ }));
+        await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
+            expect.stringMatching(/\/api\/kb\/kb-a\/files\/from-library$/),
+            { userFileIds: ['f1'] },
+        ));
+        await waitFor(() => expect(screen.getByRole('checkbox', { name: /Bericht\.pdf/ })).not.toBeChecked());
+        expect(screen.getByRole('checkbox', { name: /Aktuelles \(HRZ\)/ })).toBeChecked();
+    });
+
     // Oracle: the #219 decision — the chevron is for folders only and opens
     // their files; a file's own row has none.
     it('shows folders with a chevron that opens their files', async () => {
@@ -204,6 +360,83 @@ describe('FilesView', () => {
         await userEvent.click(within(dialog).getByText('Finanzen'));
         await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
             expect.stringMatching(/\/api\/library\/files\/move$/), { ids: ['f1'], folderId: 'd1' },
+        ));
+    });
+
+    // Drag and drop moves, never reorders. jsdom has no DataTransfer, so a
+    // minimal one stands in; the oracle is the move request and the list order.
+    function dataTransfer() {
+        const data = new Map<string, string>();
+        return {
+            data, types: [] as string[], effectAllowed: 'all', dropEffect: 'none',
+            setData(type: string, value: string) { data.set(type, value); this.types.push(type); },
+            getData: (type: string) => data.get(type) ?? '',
+            setDragImage: vi.fn(),
+        };
+    }
+    const rowOf = (name: string) => screen.getAllByRole('row').find(r => r.textContent?.includes(name))!;
+
+    it('moves a file dragged onto a folder row', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        renderView();
+        await screen.findByText('Bericht.pdf');
+        const dt = dataTransfer();
+        fireEvent.dragStart(rowOf('Notizen.txt'), { dataTransfer: dt });
+        await act(async () => { vi.runAllTimers(); });
+        // The drag offers the folders in the bar; the file's own level is not offered.
+        const bar = screen.getByRole('group', { name: 'Selected files' });
+        expect(within(bar).getByText('Move 1 to')).toBeInTheDocument();
+        expect(within(bar).getByRole('button', { name: 'Finanzen' })).toBeInTheDocument();
+        expect(within(bar).queryByRole('button', { name: 'Top level' })).toBeNull();
+        const folder = rowOf('Finanzen');
+        expect(folder).toHaveAttribute('data-drop-ready');
+        fireEvent.dragOver(folder, { dataTransfer: dt });
+        expect(folder).toHaveAttribute('data-drop-over');
+        fireEvent.drop(folder, { dataTransfer: dt });
+        await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
+            expect.stringMatching(/\/api\/library\/files\/move$/), { ids: ['f2'], folderId: 'd1' },
+        ));
+        vi.useRealTimers();
+    });
+
+    it('drags the whole selection when the dragged file is selected', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        renderView();
+        await screen.findByText('Bericht.pdf');
+        await userEvent.click(screen.getByRole('checkbox', { name: 'Select: Bericht.pdf' }));
+        await userEvent.click(screen.getByRole('checkbox', { name: 'Select: Notizen.txt' }));
+        const dt = dataTransfer();
+        fireEvent.dragStart(rowOf('Bericht.pdf'), { dataTransfer: dt });
+        await act(async () => { vi.runAllTimers(); });
+        expect(dt.setDragImage).toHaveBeenCalled();
+        fireEvent.drop(within(screen.getByRole('group', { name: 'Selected files' })).getByRole('button', { name: 'Finanzen' }), { dataTransfer: dt });
+        await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
+            expect.stringMatching(/\/api\/library\/files\/move$/), { ids: ['f1', 'f2'], folderId: 'd1' },
+        ));
+        vi.useRealTimers();
+    });
+
+    it('creates a folder from the drop field above the list and moves the dropped file in', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        mockedAxios.post.mockImplementation(async (url: string) => (
+            url.endsWith('/folders') ? { data: { id: 'd2', name: 'Neu', createdAt: '2026-11-30T09:00:00Z' } } : { data: { moved: 1 } }
+        ));
+        renderView();
+        await screen.findByText('Bericht.pdf');
+        const dt = dataTransfer();
+        fireEvent.dragStart(rowOf('Notizen.txt'), { dataTransfer: dt });
+        await act(async () => { vi.runAllTimers(); });
+        // The field takes the filter row's place; the filters are hidden meanwhile.
+        const field = screen.getByText('Drop here for a new folder');
+        expect(screen.queryByRole('searchbox', { name: 'Filter by file name' })).toBeNull();
+        fireEvent.drop(field, { dataTransfer: dt });
+        vi.useRealTimers();
+        const dialog = await screen.findByRole('dialog');
+        await userEvent.type(within(dialog).getByRole('textbox'), 'Neu');
+        await userEvent.keyboard('{Enter}');
+        await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/folders$/), { name: 'Neu' }));
+        await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
+            expect.stringMatching(/\/api\/library\/files\/move$/), { ids: ['f2'], folderId: 'd2' },
         ));
     });
 });
