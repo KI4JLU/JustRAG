@@ -30,7 +30,9 @@ func TestEnsureGlossaryOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	tx, err := db.BeginTx(ctx, nil)
+	// One snapshot for the whole test: other packages' integration tests run alongside and create
+	// superadmins, which a fresh snapshot per statement would see after "no superadmin at all".
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		t.Fatal(err)
 	}
