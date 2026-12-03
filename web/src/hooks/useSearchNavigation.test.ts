@@ -18,7 +18,7 @@ describe('useSearchNavigation.openSource', () => {
   const run = async (opened: KnowledgeBase | null) => {
     const openKbById = vi.fn().mockResolvedValue(opened);
     const previewSource = vi.fn();
-    const { result } = renderHook(() => useSearchNavigation({ openKbById, previewSource, selectChat: vi.fn() }));
+    const { result } = renderHook(() => useSearchNavigation({ openKbById, previewSource, openChatRoute: vi.fn(), selectChat: vi.fn() }));
     await act(async () => { await result.current.openSource({ id: 'f-1', name: 'a.pdf', kbId: 'kb-1' }); });
     return { openKbById, previewSource };
   };

@@ -19,7 +19,7 @@ The member list sits behind `admin`, not `viewer`: on a `global` glossary every 
 
 ## Storage
 
-`glossary_members(glossary_id, user_id, role, created_at, created_by)` is the **sole authority** for roles (migration 0113). The creator's `owner` row is written in the same transaction as the glossary. There is no mirror column on `glossaries`.
+`glossary_members(glossary_id, user_id, role, created_at, created_by)` is the **sole authority** for roles (migration 0114). The creator's `owner` row is written in the same transaction as the glossary. There is no mirror column on `glossaries`.
 
 `glossaries.visibility` is `private` or `global`. There is no `organization` level: JLU RAG has no groups, a glossary's members are its group.
 

@@ -1,5 +1,6 @@
+import { createComposerDraft } from '../../hooks/composerDraft';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ChatView } from './ChatView';
 import type { Message, KnowledgeBase, KbCapabilities } from '../../types';
 import { UploadStorageNoticeDialog } from '../sources/UploadStorageNoticeDialog';
@@ -51,6 +52,7 @@ const currentKb = (): KnowledgeBase => ({
   capabilities,
 });
 const handlePdfSourceOpen = vi.fn();
+const handleSendMessage = vi.fn();
 
 vi.mock('../../contexts/KbCoreContext', () => ({
   useKbCore: () => ({
@@ -73,6 +75,7 @@ const answer: Message = {
 };
 let messages: Message[] = [answer];
 
+const draft = createComposerDraft();
 vi.mock('../../contexts/KbChatContext', () => ({
   useKbChat: () => ({
     chat: {
@@ -84,8 +87,8 @@ vi.mock('../../contexts/KbChatContext', () => ({
       editingMessageId: null,
       setEditingMessageId: vi.fn(),
       setForkPointId: vi.fn(),
-      userMessageInput: '',
-      setUserMessageInput: vi.fn(),
+      draft,
+      selectionGeneration: { current: 0 },
       loading: false,
       textareaRef: { current: null },
       handleFollowUpClick: vi.fn(),
@@ -94,7 +97,7 @@ vi.mock('../../contexts/KbChatContext', () => ({
       handleForkFromMessage: vi.fn(),
       handleRegenerate: vi.fn(),
       handleFeedback: vi.fn(),
-      handleSendMessage: (e: { preventDefault: () => void }) => e.preventDefault(),
+      handleSendMessage,
       fetchChats: vi.fn(),
       loadedResearchSession: null,
       setLoadedResearchSession: vi.fn(),
@@ -208,6 +211,22 @@ describe('ChatView — the storage notice before a composer upload', () => {
     await waitFor(() => expect(raised()).toBe(false));
     await waitFor(() => expect(chips()).not.toBeInTheDocument());
     expect(uploadChatAttachment).not.toHaveBeenCalled();
+  });
+
+  it('removes only the submitted chip when a new file is added before acceptance', async () => {
+    let accept!: () => void;
+    handleSendMessage.mockReturnValueOnce(new Promise(resolve => { accept = () => resolve(true); }));
+    render(<Shell />);
+    pick('submitted.pdf');
+    fireEvent.click(await screen.findByRole('button', { name: 'uploadStorageNoticeAccept' }));
+    await waitFor(() => expect(uploadChatAttachment).toHaveBeenCalledOnce());
+    fireEvent.submit(document.getElementById('chat-composer')!);
+    await waitFor(() => expect(handleSendMessage).toHaveBeenCalledOnce());
+    pick('later.pdf');
+    await waitFor(() => expect(chips()).toHaveTextContent('later.pdf'));
+    await act(async () => accept());
+    expect(chips()).toHaveTextContent('later.pdf');
+    expect(chips()).not.toHaveTextContent('submitted.pdf');
   });
 
   it('does not ask before a file is attached', () => {

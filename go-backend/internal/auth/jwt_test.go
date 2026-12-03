@@ -13,14 +13,18 @@ import (
 
 func makeToken(t *testing.T, secret string, claims auth.Claims) string {
 	t.Helper()
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+	m := jwt.MapClaims{
 		"id":       claims.ID,
 		"username": claims.Username,
 		"role":     claims.Role,
 		"jti":      claims.JTI,
 		"iat":      claims.IssuedAt,
 		"exp":      claims.ExpiresAt,
-	})
+	}
+	if claims.HasSessionVersion {
+		m[auth.ClaimSessionVersion] = claims.SessionVersion
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, m)
 	s, err := token.SignedString([]byte(secret))
 	if err != nil {
 		t.Fatalf("makeToken: %v", err)
@@ -203,5 +207,37 @@ func TestDecodeTokenUnverified(t *testing.T) {
 	}
 	if parsed.JTI != "jti-abc" {
 		t.Errorf("expected JTI jti-abc, got %s", parsed.JTI)
+	}
+}
+
+// TestParseToken_SessionVersion. Oracle: the "sv" claim is the generation
+// the token was issued under — absent for a token from before generations,
+// a non-negative integer otherwise; anything else is not a token we issued.
+func TestParseToken_SessionVersion(t *testing.T) {
+	now := time.Now()
+	sign := func(sv any) string {
+		t.Helper()
+		m := jwt.MapClaims{"id": "u", "role": "user", "jti": "j", "iat": now.Unix(), "exp": now.Add(time.Hour).Unix()}
+		if sv != nil {
+			m[auth.ClaimSessionVersion] = sv
+		}
+		s, err := jwt.NewWithClaims(jwt.SigningMethodHS256, m).SignedString([]byte(testSecret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	c, err := auth.ParseToken(sign(nil), testSecret)
+	if err != nil || c.HasSessionVersion || c.SessionVersion != 0 {
+		t.Errorf("absent: %+v, %v; want no generation", c, err)
+	}
+	c, err = auth.ParseToken(sign(7), testSecret)
+	if err != nil || !c.HasSessionVersion || c.SessionVersion != 7 {
+		t.Errorf("7: %+v, %v; want generation 7", c, err)
+	}
+	for _, bad := range []any{-1, 1.5, "3", true} {
+		if _, err := auth.ParseToken(sign(bad), testSecret); err == nil {
+			t.Errorf("sv %v accepted, want refused", bad)
+		}
 	}
 }

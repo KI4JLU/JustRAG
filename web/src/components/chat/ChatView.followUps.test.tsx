@@ -1,3 +1,4 @@
+import { createComposerDraft } from '../../hooks/composerDraft';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -58,6 +59,7 @@ const followUpMessage: Message = {
 };
 const handleFollowUpClick = vi.fn();
 
+const draft = createComposerDraft();
 vi.mock('../../contexts/KbChatContext', () => ({
   useKbChat: () => ({
     chat: {
@@ -69,8 +71,7 @@ vi.mock('../../contexts/KbChatContext', () => ({
       editingMessageId: null,
       setEditingMessageId: vi.fn(),
       setForkPointId: vi.fn(),
-      userMessageInput: '',
-      setUserMessageInput: vi.fn(),
+      draft,
       loading: false,
       textareaRef: { current: null },
       handleFollowUpClick,

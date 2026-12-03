@@ -1,4 +1,4 @@
-import type { ChatListEntry } from '../../types';
+import type { ChatEntry, ChatListEntry } from '../../types';
 import type { TopicSection } from '../../utils/topicSection';
 import { groupHistoryByDay, type HistoryGroup } from './historyGroups';
 import type { HistoryItem } from './historyItems';
@@ -69,36 +69,44 @@ export interface HistoryFilterContext {
   now?: Date;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** Local midnight, including weeks/months that span a clock change. */
+export function activitySince(activity: HistoryFilters['activity'], now = new Date()): number | null {
+  if (activity === 'all') return null;
+  const daysBack = activity === 'week' ? 6 : activity === 'month' ? 29 : 0;
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysBack).getTime();
+}
 
-/** The start of the activity window, or null for no limit. */
-function activitySince(activity: HistoryFilters['activity'], now: Date): number | null {
-  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  switch (activity) {
-    case 'today': return midnight;
-    // The last 7 / 30 calendar days, today included.
-    case 'week': return midnight - 6 * DAY_MS;
-    case 'month': return midnight - 29 * DAY_MS;
-    default: return null;
+export function isKeptChat(chat: Pick<ChatEntry, 'pinnedAt' | 'sectionId'>): boolean {
+  return !!(chat.pinnedAt || chat.sectionId);
+}
+
+/** The server orders by the timestamp (including Postgres microseconds), then UUID descending. */
+export function compareHistory(a: ChatListEntry, b: ChatListEntry, sort: HistoryFilters['sortBy']) {
+  const field = sort === 'created' ? 'createdAt' : 'updatedAt';
+  const x = a[field] ?? a.createdAt;
+  const y = b[field] ?? b.createdAt;
+  if (x !== y) {
+    const ms = Date.parse(y) - Date.parse(x);
+    if (ms) return ms;
+    const submillis = (date: string) => (date.match(/\.(\d+)/)?.[1] ?? '').slice(3).padEnd(6, '0');
+    const fraction = submillis(y).localeCompare(submillis(x));
+    if (fraction) return fraction;
   }
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
 }
 
 const sortDate = (filters: HistoryFilters) => (item: HistoryItem) =>
   (filters.sortBy === 'created' ? item.createdAt : item.updatedAt);
 
 /** The chats the filters let through, newest first by the chosen date. */
-export function filterHistory(items: HistoryItem[], filters: HistoryFilters, ctx: HistoryFilterContext): HistoryItem[] {
-  const since = activitySince(filters.activity, ctx.now ?? new Date());
-  const dateOf = sortDate(filters);
-  return items
-    .filter((item) => {
-      const chat = item.source as ChatListEntry;
-      if (filters.topic === 'open' && chat.kbId !== ctx.openTopicId) return false;
-      if (filters.section !== 'all' && ctx.sectionOf(chat) !== filters.section) return false;
-      if (since !== null && new Date(item.updatedAt).getTime() < since) return false;
-      return true;
-    })
-    .sort((a, b) => new Date(dateOf(b)).getTime() - new Date(dateOf(a)).getTime());
+export function filterHistory(chats: ChatListEntry[], filters: HistoryFilters, ctx: HistoryFilterContext, since = activitySince(filters.activity, ctx.now)): ChatListEntry[] {
+  return chats.filter(chat => matchesHistory(chat, filters, ctx, since)).sort((a, b) => compareHistory(a, b, filters.sortBy));
+}
+
+export function matchesHistory(chat: ChatListEntry, filters: HistoryFilters, ctx: HistoryFilterContext, since: number | null): boolean {
+  return (filters.topic !== 'open' || chat.kbId === ctx.openTopicId)
+    && (filters.section === 'all' || ctx.sectionOf(chat) === filters.section)
+    && (since === null || Date.parse(chat.updatedAt ?? chat.createdAt) >= since);
 }
 
 /**

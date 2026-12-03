@@ -1,6 +1,13 @@
 package migrate
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"golang.org/x/crypto/bcrypt"
+)
 
 // envFunc builds a getenv func over a fixed map so the cases below need no
 // t.Setenv and can run in parallel.
@@ -90,42 +97,54 @@ func TestSeedUsers(t *testing.T) {
 	})
 }
 
-func TestSeedUpsertSQL(t *testing.T) {
+// TestSeedChanges pins what a re-seed changes on an existing row. Oracle:
+// seedUser's flags and the stored state — the password only when the stored
+// hash does not match it, the role only for resetRole and a different role,
+// the enabled state only for reenable and a disabled row; nothing (and so no
+// new session generation) for a re-run that finds everything as configured.
+func TestSeedChanges(t *testing.T) {
 	t.Parallel()
-
-	reset := seedUpsertSQL(seedUser{role: "superadmin", resetRole: true})
-	if !umContains(reset, "ON CONFLICT") {
-		t.Errorf("upsert must be conflict-safe: %s", reset)
+	hash, err := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !umContains(reset, "role          = EXCLUDED.role") {
-		t.Errorf("resetRole upsert must overwrite the existing role: %s", reset)
+	admin := seedUser{role: "superadmin", password: "pw", resetRole: true, reenable: true}
+	service := seedUser{role: "api-user", password: "pw", resetRole: true}
+	row := func(role string, disabled bool, h string) seedRow {
+		return seedRow{id: "1", authMethod: "local", passwordHash: h, role: role, disabled: disabled}
 	}
-
-	if umContains(reset, "disabled_at") {
-		t.Errorf("upsert without reenable must not touch disabled_at: %s", reset)
-	}
-	enable := seedUpsertSQL(seedUser{role: "superadmin", resetRole: true, reenable: true})
-	if !umContains(enable, "disabled_at   = NULL") {
-		t.Errorf("reenable upsert must clear disabled_at: %s", enable)
-	}
-
-	keep := seedUpsertSQL(seedUser{role: "user", resetRole: false})
-	if !umContains(keep, "ON CONFLICT") {
-		t.Errorf("upsert must be conflict-safe: %s", keep)
-	}
-	if umContains(keep, "EXCLUDED.role") {
-		t.Errorf("non-resetRole upsert must not touch the existing role: %s", keep)
-	}
-	if !umContains(keep, "password_hash = EXCLUDED.password_hash") {
-		t.Errorf("every upsert must still refresh the password: %s", keep)
-	}
-	for _, q := range []string{reset, keep} {
-		if !umContains(q, "WHERE users.auth_method = 'local'") {
-			t.Errorf("upsert must never overwrite an LDAP or OIDC account: %s", q)
+	for _, tc := range []struct {
+		name string
+		u    seedUser
+		row  seedRow
+		want seedChange
+	}{
+		{"unchanged admin", admin, row("superadmin", false, string(hash)), seedChange{}},
+		{"rotated password", seedUser{role: "superadmin", password: "other", resetRole: true}, row("superadmin", false, string(hash)), seedChange{password: true}},
+		{"no password yet", admin, row("superadmin", false, ""), seedChange{password: true}},
+		{"demoted admin", admin, row("admin", false, string(hash)), seedChange{role: true}},
+		{"disabled admin", admin, row("superadmin", true, string(hash)), seedChange{enable: true}},
+		{"disabled service user stays disabled", service, row("api-user", true, string(hash)), seedChange{}},
+		{"role kept without resetRole", seedUser{role: "user", password: "pw"}, row("admin", false, string(hash)), seedChange{}},
+	} {
+		if got := seedChanges(tc.u, tc.row); got != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
-		if !umContains(q, "RETURNING id") {
-			t.Errorf("upsert must return the written row for the link spend: %s", q)
-		}
+	}
+}
+
+func TestSeedSQL(t *testing.T) {
+	t.Parallel()
+	if !umContains(seedInsertSQL, "ON CONFLICT (username) DO NOTHING") || !umContains(seedInsertSQL, "RETURNING id") {
+		t.Errorf("insert must be conflict-safe and return the new row: %s", seedInsertSQL)
+	}
+	if !umContains(seedLockSQL, "FOR UPDATE") {
+		t.Errorf("the compared row must be locked: %s", seedLockSQL)
+	}
+	// Oracle: an applied change ends the sessions issued before it, in the
+	// same statement.
+	if !umContains(seedUpdateSQL, "session_version = session_version + 1") {
+		t.Errorf("update must raise the session generation: %s", seedUpdateSQL)
 	}
 }
 
@@ -134,5 +153,16 @@ func TestSeedSpendLinksSQL(t *testing.T) {
 	if !umContains(seedSpendLinksSQL, "UPDATE user_password_tokens SET used_at = now()") ||
 		!umContains(seedSpendLinksSQL, "user_id = $1 AND used_at IS NULL") {
 		t.Errorf("seed must spend the account's open password links: %s", seedSpendLinksSQL)
+	}
+}
+
+// TestSeedOne_PasswordTooLong. Oracle: bcrypt's 72-byte limit — an oversized
+// password is an error before any database work (db is nil here), as hashing
+// it always was, never compared as its first 72 bytes.
+func TestSeedOne_PasswordTooLong(t *testing.T) {
+	t.Parallel()
+	u := seedUser{username: "admin", role: "superadmin", password: strings.Repeat("a", 73)}
+	if _, err := seedOne(context.Background(), nil, u); !errors.Is(err, bcrypt.ErrPasswordTooLong) {
+		t.Errorf("err = %v, want ErrPasswordTooLong", err)
 	}
 }

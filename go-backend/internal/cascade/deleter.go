@@ -719,7 +719,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// a KB delete leaves them; the views ignore ids they do not list.
 		txStep{`DELETE FROM kb_user_order WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM user_policy_acceptances WHERE user_id = $1`, []any{userID}},
-		// The user's notifications and delivery preferences (migration 0113);
+		// The user's notifications and delivery preferences (migration 0109);
 		// entries they caused elsewhere keep their text and lose the actor.
 		txStep{`DELETE FROM notifications WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notifications_withdrawn WHERE user_id = $1`, []any{userID}}, // migration 0110
@@ -740,7 +740,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// writer locks the user row before its links, and a step here would
 		// lock the links first and deadlock against a password setup.
 		// created_by is ON DELETE SET NULL, so links the user issued stay.
-		// Translator glossaries (migration 0113). The glossaries the user owns
+		// Translator glossaries (migration 0114). The glossaries the user owns
 		// go with their invite links and pending invites; the member rows of
 		// those glossaries follow with the glossary row. Then the user's own
 		// memberships in glossaries of others and their redemptions.

@@ -25,6 +25,18 @@ function chatKind(type: string | undefined): HistoryKind {
   return 'chat';
 }
 
+export function chatHistoryItem(c: ChatEntry): HistoryItem {
+  return {
+    id: c.id,
+    kind: chatKind(c.type),
+    title: c.title,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt ?? c.createdAt,
+    branched: !!c.branchedFromChatId,
+    source: c,
+  };
+}
+
 /**
  * Führt die vier Verlaufsquellen zu einer chronologischen Liste zusammen.
  *
@@ -38,15 +50,7 @@ export function buildHistoryItems(input: {
   generatedContent: GeneratedContent[];
 }): HistoryItem[] {
   const items: HistoryItem[] = [
-    ...input.chats.map(c => ({
-      id: c.id,
-      kind: chatKind((c as { type?: string }).type),
-      title: c.title,
-      createdAt: c.createdAt,
-      updatedAt: c.updatedAt ?? c.createdAt,
-      branched: !!c.branchedFromChatId,
-      source: c,
-    })),
+    ...input.chats.map(chatHistoryItem),
     ...input.generatedContent.map(g => ({
       id: g.id,
       kind: 'artifact' as const,
