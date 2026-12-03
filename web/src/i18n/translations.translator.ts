@@ -77,6 +77,10 @@ export const translatorTranslations = {
 
     // Sentence menu
     translatorSentenceMenu: { de: 'Satz bearbeiten', en: 'Edit sentence' },
+    translatorSentenceMenuHint: {
+      de: 'Alt+Eingabe oder Umschalt+F10 öffnet das Menü des Satzes, in dem der Cursor steht.',
+      en: 'Alt+Enter or Shift+F10 opens the menu of the sentence the cursor is in.',
+    },
     translatorSentenceUndo: { de: 'Änderung rückgängig machen', en: 'Undo change' },
     translatorSentencePushToSource: { de: 'In den Ausgangstext übernehmen', en: 'Add to the source text' },
     translatorSentenceRephrase: { de: 'Umformulieren', en: 'Rephrase' },

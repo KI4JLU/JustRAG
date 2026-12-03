@@ -173,6 +173,55 @@ describe('TranslatorView', () => {
     expect(screen.getByRole('button', { name: 'translatorTranslate' })).toBeDisabled();
   });
 
+  it('opens the sentence menu from the keyboard, on the sentence the caret is in', async () => {
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    await userEvent.type(await screen.findByLabelText('translatorText'), 'Guten Morgen. Bis bald.');
+    await userEvent.click(screen.getByRole('button', { name: 'translatorTranslate' }));
+    const board = await screen.findByRole('textbox', { name: 'translatorResult' });
+    await waitFor(() => expect(board).toHaveTextContent('EN:Guten Morgen. EN:Bis bald.'));
+    expect(board).toHaveAttribute('aria-keyshortcuts', 'Alt+Enter Shift+F10');
+    expect(board).toHaveAccessibleDescription('translatorSentenceMenuHint');
+
+    // The caret is in the second sentence.
+    const second = board.querySelectorAll('.sentence-item')[1] as HTMLElement;
+    const walker = document.createTreeWalker(second, NodeFilter.SHOW_TEXT);
+    let text = walker.nextNode() as Text;
+    while ((text.textContent?.length ?? 0) < 4) text = walker.nextNode() as Text;
+    board.focus();
+    window.getSelection()?.setBaseAndExtent(text, 3, text, 3);
+    fireEvent.keyDown(board, { key: 'Enter', altKey: true });
+
+    const toolbar = await screen.findByRole('toolbar', { name: 'translatorSentenceMenu' });
+    // Focus went into it, so the arrow keys work at once.
+    await waitFor(() => expect(toolbar.contains(document.activeElement)).toBe(true));
+    // On the first action that can be used: nothing was changed yet, so not the undo.
+    const rephrase = within(toolbar).getByRole('button', { name: 'translatorSentenceRephrase' });
+    expect(rephrase).toHaveFocus();
+    await userEvent.keyboard('{ArrowRight}');
+    expect(toolbar.contains(document.activeElement)).toBe(true);
+    expect(rephrase).not.toHaveFocus();
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(rephrase).toHaveFocus();
+
+    // Escape closes it and gives the focus back to the board.
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('toolbar')).toBeNull());
+    expect(board).toHaveFocus();
+  });
+
+  it('does not open the sentence menu from the keyboard without a caret in the result', async () => {
+    answer(CONFIG);
+    render(<TranslatorView api={makeApi()} />);
+    await userEvent.type(await screen.findByLabelText('translatorText'), 'Guten Morgen.');
+    await userEvent.click(screen.getByRole('button', { name: 'translatorTranslate' }));
+    const board = await screen.findByRole('textbox', { name: 'translatorResult' });
+    await waitFor(() => expect(board).toHaveTextContent('EN:Guten Morgen.'));
+    window.getSelection()?.removeAllRanges();
+    fireEvent.keyDown(board, { key: 'F10', shiftKey: true });
+    expect(screen.queryByRole('toolbar')).toBeNull();
+  });
+
   it('leaves the result board alone while it is typed in, and lays it out again once typing pauses', async () => {
     answer(CONFIG);
     render(<TranslatorView api={makeApi()} />);

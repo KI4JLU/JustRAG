@@ -36,6 +36,8 @@ interface SentenceMenuProps {
   anchor: MenuAnchor;
   /** The sentence the toolbar hangs on: measured when asked, so it follows the redrawn board. */
   place: FloatingToolbarAnchor;
+  /** Opened from the keyboard: focus goes into the toolbar and, from there, into the suggestions. */
+  keyboard?: boolean;
   onClose: () => void;
 }
 
@@ -45,7 +47,7 @@ interface SentenceMenuProps {
  * clicked word. It is the design system's `FloatingToolbar`; suggestions open in a `Popover` under
  * it, and picking one puts it in.
  */
-export function SentenceMenu({ store, anchor, place, onClose }: SentenceMenuProps) {
+export function SentenceMenu({ store, anchor, place, keyboard = false, onClose }: SentenceMenuProps) {
   const { t } = useTheme();
   const toolbar = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<SuggestionTarget['kind'] | null>(null);
@@ -98,6 +100,18 @@ export function SentenceMenu({ store, anchor, place, onClose }: SentenceMenuProp
     void store.applySuggestion(which, text);
   };
 
+  const moveInList = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled)'));
+    if (items.length === 0) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const last = items.length - 1;
+    const next =
+      event.key === 'Home' ? 0 : event.key === 'End' ? last : event.key === 'ArrowDown' ? (at < last ? at + 1 : 0) : at > 0 ? at - 1 : last;
+    event.preventDefault();
+    items[next]?.focus();
+  };
+
   const original = kind ? store.suggestionOriginal(target(kind)) : '';
   const options = suggestions?.filter((suggestion) => suggestion && suggestion !== original) ?? [];
 
@@ -109,6 +123,9 @@ export function SentenceMenu({ store, anchor, place, onClose }: SentenceMenuProp
         if (!open) onClose();
       }}
       anchor={place}
+      // Focus moves in only when the keyboard asked for the menu (Alt+Enter); a click leaves it.
+      // eslint-disable-next-line jsx-a11y/no-autofocus
+      autoFocus={keyboard}
       label={t('translatorSentenceMenu')}
     >
       {anchor.hasSource ? (
@@ -167,9 +184,15 @@ export function SentenceMenu({ store, anchor, place, onClose }: SentenceMenuProp
             aria-label={t(kind === 'word' ? 'translatorSentenceWords' : 'translatorSentenceAlternatives')}
             aria-busy={loading}
             align="start"
-            // Suggestions are picked by pointer or Tab; focus stays where it was, in the board.
-            onOpenAutoFocus={(event) => event.preventDefault()}
-            onCloseAutoFocus={(event) => event.preventDefault()}
+            // By pointer, focus stays where it was, in the board. From the keyboard it moves into
+            // the list (↑ ↓ move, Enter picks) and Escape gives it back to the toolbar.
+            onOpenAutoFocus={(event) => {
+              if (!keyboard) event.preventDefault();
+            }}
+            onCloseAutoFocus={(event) => {
+              if (!keyboard) event.preventDefault();
+            }}
+            onKeyDown={moveInList}
             className="flex w-auto max-w-lg flex-col overflow-hidden p-0 py-1"
           >
             <Proposal text={original} kind={kind} store={store} anchor={anchor} original onPick={() => apply(original)} />

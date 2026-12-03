@@ -54,7 +54,12 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
   const relayout = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The clicked sentence, and what the toolbar hangs on: the sentence is looked up when measured
   // (the board is redrawn from the state, so the element of the click may be gone by then).
-  const [menu, setMenu] = useState<{ anchor: MenuAnchor; place: FloatingToolbarAnchor } | null>(null);
+  const [menu, setMenu] = useState<{
+    anchor: MenuAnchor;
+    place: FloatingToolbarAnchor;
+    /** Opened from the keyboard: focus moves into the menu, so its arrow keys work at once. */
+    keyboard: boolean;
+  } | null>(null);
   const anchor = menu?.anchor ?? null;
 
   const target = buffer.targetSentences.join('');
@@ -147,9 +152,18 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
     if (caret !== null) restoreCaret(element, caret);
   };
 
+  // Where the caret was when the menu was opened from the keyboard.
+  const caretAtOpen = useRef<number | null>(null);
   const closeMenu = (): void => {
+    const fromKeyboard = menu?.keyboard === true;
     setMenu(null);
     onSourceActive(null);
+    // The toolbar has no trigger to give focus back to: the caret goes back to where it was.
+    const board = ref.current;
+    if (fromKeyboard && board && !board.contains(document.activeElement)) {
+      board.focus();
+      if (caretAtOpen.current !== null) restoreCaret(board, caretAtOpen.current);
+    }
   };
 
   // The sentence menu belongs to the editable board: formatting closes it, and it does not come
@@ -163,12 +177,8 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
     if (formatted) onSourceActive(null);
   }, [formatted, onSourceActive]);
 
-  const open = (event: React.MouseEvent<HTMLDivElement>): void => {
-    if (locked || state.loading) return;
-    const targetElement = event.target as HTMLElement;
-    const sentence = targetElement.closest<HTMLElement>('.sentence-item');
-    if (!sentence || !ref.current) return;
-    const word = targetElement.closest<HTMLElement>('.word-item');
+  const openFor = (sentence: HTMLElement, word: HTMLElement | null, keyboard: boolean): void => {
+    if (!ref.current) return;
     const index = Number(sentence.dataset.index);
     const source = sentence.dataset.sourceIndex;
     const board = ref.current;
@@ -183,8 +193,32 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
         getBoundingClientRect: () =>
           board.querySelector(`.sentence-item[data-index="${index}"]`)?.getBoundingClientRect() ?? new DOMRect(),
       },
+      keyboard,
     });
     onSourceActive(source !== undefined ? Number(source) : null);
+  };
+
+  const open = (event: React.MouseEvent<HTMLDivElement>): void => {
+    if (locked || state.loading) return;
+    const targetElement = event.target as HTMLElement;
+    const sentence = targetElement.closest<HTMLElement>('.sentence-item');
+    if (sentence) openFor(sentence, targetElement.closest<HTMLElement>('.word-item'), false);
+  };
+
+  // The menu from the keyboard: on the sentence (and word) the caret is in. The context-menu key
+  // and Shift+F10 are the platform's keys for it; Alt+Enter is the one a laptop has.
+  const openFromCaret = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    const asked =
+      event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey) || (event.key === 'Enter' && event.altKey);
+    if (!asked || locked || state.loading) return;
+    event.preventDefault();
+    const node = window.getSelection()?.anchorNode ?? null;
+    const element = node instanceof HTMLElement ? node : (node?.parentElement ?? null);
+    if (!element || !ref.current?.contains(element)) return;
+    const sentence = element.closest<HTMLElement>('.sentence-item');
+    if (!sentence) return;
+    caretAtOpen.current = caretOffset(ref.current);
+    openFor(sentence, element.closest<HTMLElement>('.word-item'), true);
   };
 
   const hover = (event: React.MouseEvent<HTMLDivElement>): void => {
@@ -223,6 +257,9 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
           changes={changes}
           small={small} language={language} aria-label={label} aria-busy={state.loading} />
       ) : null}
+      <span id={`${id}-menu-hint`} className="sr-only">
+        {t('translatorSentenceMenuHint')}
+      </span>
       <div
         ref={ref}
         id={id}
@@ -236,7 +273,10 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
         suppressContentEditableWarning
         spellCheck={false}
         tabIndex={0}
+        aria-keyshortcuts="Alt+Enter Shift+F10"
+        aria-describedby={`${id}-menu-hint`}
         onClick={open}
+        onKeyDown={openFromCaret}
         onMouseOver={hover}
         // The pointer's highlight of a source sentence gives way to the keyboard.
         onFocus={() => onSourceHover(null)}
@@ -281,6 +321,7 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
           store={store}
           anchor={menu.anchor}
           place={menu.place}
+          keyboard={menu.keyboard}
           onClose={closeMenu}
         />
       ) : null}
