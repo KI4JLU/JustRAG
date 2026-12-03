@@ -1,8 +1,8 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import axios from 'axios';
-import { Ban, Copy, Info, KeyRound, Lock, Pencil, Plus, Search, Trash2, UserCheck } from 'lucide-react';
+import { Ban, Copy, Info, KeyRound, Lock, Mail, Pencil, Plus, Search, Trash2, UserCheck } from 'lucide-react';
 import {
-    ActionMenu, Alert, AlertDescription, Badge, Button, Input, InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput,
+    ActionMenu, Alert, AlertDescription, Badge, Button, Input,
     Empty, EmptyHeader, EmptyTitle, ListToolbar, PersonList, PersonRow, SettingsRow, Spinner, Stack, SubViewHeader, useSettingsSearch,
     Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
     type ActionMenuItem, type BadgeProps,
@@ -18,7 +18,7 @@ import { copyToClipboard } from '../../utils/clipboard';
 import { errorInfo, userErrorMessage } from '../../utils/userErrors';
 import { Choice } from '../form/Choice';
 import { FooterActions } from './FooterActions';
-import { COMPACT_INPUT, FieldRow, SelectFieldRow } from '../form/SettingsFieldRow';
+import { CheckboxFieldRow, COMPACT_INPUT, FieldRow, SelectFieldRow } from '../form/SettingsFieldRow';
 import { ListPagination } from '../ui/ListPagination';
 
 // Role pill tones. Was raw hex per role (#6a1b9a, #2563eb); superadmin →
@@ -45,6 +45,35 @@ interface PasswordLinkState {
 interface IssuedLink extends PasswordLinkState {
     token: string;
 }
+
+/**
+ * Where mailing the link on screen stands: `to` is the address the server sent it to; a failure
+ * keeps the HTTP status (undefined: no answer) and the backend's `code`, which decide what the
+ * view still offers, and the message to show.
+ */
+type MailState =
+    | { status: 'sending' }
+    | { status: 'sent'; to: string }
+    | { status: 'failed'; httpStatus?: number; code?: string; message: string };
+
+/**
+ * What a failed mail means for the link on screen:
+ * - `stale`: the link is no longer open (used, replaced, expired) — nothing to copy or send;
+ * - `delivery`: the mail server did not take the mail — the link is fine, copy it;
+ * - `unknown`: no answer arrived — the mail may or may not have gone out, the link is fine;
+ * - `refused`: the request was refused (no permission, no address, …) — its message alone.
+ */
+type MailFailure = 'stale' | 'delivery' | 'unknown' | 'refused';
+
+function mailFailure(f: { httpStatus?: number; code?: string }): MailFailure {
+    if (f.code === 'password_link_stale') return 'stale';
+    if (f.code === 'email_send_failed') return 'delivery';
+    if (f.httpStatus === undefined) return 'unknown';
+    return 'refused';
+}
+
+/** Refusals after which sending again cannot work: the server says so about the account or itself. */
+const NO_RESEND_CODES = new Set(['password_link_stale', 'account_no_email', 'email_invalid', 'email_unavailable']);
 
 export interface AdminUser {
     id: string;
@@ -88,7 +117,8 @@ type Screen =
     | { kind: 'edit'; id: string }
     // `link` is missing while the link is being issued; `request` names that request.
     // `who` names the account with its name, so a dialog search for that name still finds the view.
-    | { kind: 'link'; who: string; link?: IssuedLink; request?: symbol };
+    // `email` is the account's address the link can be mailed to; `mail` the state of that mail.
+    | { kind: 'link'; who: string; userId: string; email?: string | null; link?: IssuedLink; request?: symbol; mail?: MailState };
 
 interface AccountForm {
     username: string;
@@ -96,6 +126,8 @@ interface AccountForm {
     lastName: string;
     email: string;
     role: string;
+    /** „Einladung per E-Mail senden“ as the admin set it; unset follows the default (on with an address). */
+    sendEmail?: boolean;
 }
 
 /** „Jane Doe (jdoe)“, or the username alone for an account without a name. */
@@ -123,6 +155,22 @@ function useLocalAuthEnabled(): boolean | null {
     return enabled;
 }
 
+/**
+ * Whether the server can mail setup and reset links (`GET /api/admin/users/mail-status`). Null
+ * while unknown or when it could not be read: the mail controls stay hidden then.
+ */
+function useLinkMailAvailable(): boolean | null {
+    const [available, setAvailable] = useState<boolean | null>(null);
+    useEffect(() => {
+        let cancelled = false;
+        axios.get<{ available?: boolean }>(`${API_BASE_URL}/api/admin/users/mail-status`)
+            .then(res => { if (!cancelled) setAvailable(res.data.available === true); })
+            .catch(() => { /* stays unknown: the mail controls stay hidden */ });
+        return () => { cancelled = true; };
+    }, []);
+    return available;
+}
+
 export default function AdminUsersTab({
     usersList, currentUser, handleRoleChange, handleDeleteUser, onChanged, loading, footerSlot,
 }: AdminUsersTabProps) {
@@ -134,12 +182,16 @@ export default function AdminUsersTab({
     // A sub-screen of the section (info, create, edit, a link just issued), as „Mitglieder
     // hinzufügen" is of the KB settings: it replaces the list and a breadcrumb leads back.
     const [screen, setScreen] = useState<Screen>({ kind: 'list' });
+    // The screen last shown, for a request that ends after the admin may have moved on.
+    const screenRef = useRef(screen);
+    useEffect(() => { screenRef.current = screen; }, [screen]);
     const [role, setRole] = useState<string>(ALL);
     const [page, setPage] = useState(0);
     const [form, setForm] = useState<AccountForm>(EMPTY_FORM);
     const [formError, setFormError] = useState<string | undefined>();
     const [busy, setBusy] = useState(false);
     const localAuthEnabled = useLocalAuthEnabled();
+    const mailAvailable = useLinkMailAvailable() === true;
     // One link request at a time: a second would spend the first, whose answer may arrive last.
     const [issuing, setIssuing] = useState(false);
 
@@ -202,21 +254,43 @@ export default function AdminUsersTab({
         setScreen({ kind: 'edit', id: u.id });
     };
 
+    // The invitation mail of the create form: offered while the server can send mail and an address
+    // is entered, and on by default then.
+    const hasFormEmail = form.email.trim() !== '';
+    const sendInvite = mailAvailable && hasFormEmail && (form.sendEmail ?? true);
+
     const submitCreate = async (e: React.FormEvent) => {
         e.preventDefault();
         const username = form.username.trim();
         if (!username) { setFormError(t('luUsernameRequired')); return; }
+        // This form, by identity: a late answer opens the link view only while it is still shown.
+        const formScreen = screenRef.current;
         setBusy(true);
         try {
-            const res = await axios.post<{ user: AdminUser; passwordLink: IssuedLink }>(`${API_BASE_URL}/api/admin/users`, {
+            const res = await axios.post<{ user: AdminUser; passwordLink: IssuedLink; email?: { sent: boolean; to?: string; code?: string } }>(`${API_BASE_URL}/api/admin/users`, {
                 username,
                 firstName: form.firstName.trim(),
                 lastName: form.lastName.trim(),
                 email: form.email.trim(),
                 role: form.role,
+                ...(sendInvite ? { sendEmail: true } : {}),
             });
-            toast.success(t('luCreated').replace('{username}', res.data.user.username));
-            setScreen({ kind: 'link', who: accountLabel(res.data.user), link: res.data.passwordLink });
+            const created = res.data.user;
+            toast.success(t('luCreated').replace('{username}', created.username));
+            // A failed mail keeps the account and its link: the link view shows why and the link to copy.
+            const sent = res.data.email;
+            const mail: MailState | undefined = !sent ? undefined : sent.sent
+                ? { status: 'sent', to: sent.to ?? '' }
+                : { status: 'failed', httpStatus: 502, code: sent.code, message: userErrorMessage({ status: 0, code: sent.code }, t, { fallbackKey: 'luMailError' }) };
+            if (screenRef.current === formScreen) {
+                const linkScreen: Screen = { kind: 'link', who: accountLabel(created), userId: created.id, email: created.email, link: res.data.passwordLink, mail };
+                setScreen(s => s === formScreen ? linkScreen : s);
+            } else if (mail?.status === 'sent') {
+                // The admin moved on: the result goes to a toast; the link itself is not shown again.
+                toast.success(t('luMailSent').replace('{email}', mail.to));
+            } else {
+                toast.info(t('luCreatedLinkLater').replace('{username}', created.username));
+            }
             onChanged();
         } catch (err: unknown) {
             reportFormError(err, 'luCreateError');
@@ -261,10 +335,10 @@ export default function AdminUsersTab({
         const request = Symbol('password-link');
         const stillWaiting = (s: Screen) => s.kind === 'link' && s.request === request;
         setIssuing(true);
-        setScreen({ kind: 'link', who: accountLabel(u), request });
+        setScreen({ kind: 'link', who: accountLabel(u), userId: u.id, email: u.email, request });
         try {
             const res = await axios.post<IssuedLink>(`${API_BASE_URL}/api/admin/users/${u.id}/password-link`);
-            setScreen(s => stillWaiting(s) ? { kind: 'link', who: accountLabel(u), link: res.data } : s);
+            setScreen(s => stillWaiting(s) ? { kind: 'link', who: accountLabel(u), userId: u.id, email: u.email, link: res.data } : s);
             onChanged();
         } catch (err: unknown) {
             setScreen(s => stillWaiting(s) ? { kind: 'list' } : s);
@@ -286,6 +360,21 @@ export default function AdminUsersTab({
             onChanged();
         } catch (err: unknown) {
             toast.error(userErrorMessage(err, t, { fallbackKey: disable ? 'luDisableError' : 'luEnableError' }));
+        }
+    };
+
+    // Mails the link on screen; nothing new is issued, so the link stays the one shown. The answer
+    // updates only the view of that same link.
+    const mailLink = async (userId: string, token: string) => {
+        const sameLink = (s: Screen): s is Extract<Screen, { kind: 'link' }> => s.kind === 'link' && s.link?.token === token;
+        const setMail = (mail: MailState) => setScreen(s => sameLink(s) ? { ...s, mail } : s);
+        setMail({ status: 'sending' });
+        try {
+            const res = await axios.post<{ to: string }>(`${API_BASE_URL}/api/admin/users/${userId}/password-link/email`, { token });
+            setMail({ status: 'sent', to: res.data.to });
+        } catch (err: unknown) {
+            const info = errorInfo(err);
+            setMail({ status: 'failed', httpStatus: info.status, code: info.code, message: userErrorMessage(err, t, { fallbackKey: 'luMailError' }) });
         }
     };
 
@@ -373,30 +462,67 @@ export default function AdminUsersTab({
     if (screen.kind === 'link' && screen.link) {
         const issued = screen.link;
         const url = passwordLinkUrl(issued.token);
+        const { mail, email, userId } = screen;
+        const failed = mail?.status === 'failed' ? mail : undefined;
+        const failure = failed ? mailFailure(failed) : undefined;
+        // A stale link is dead: the view says to create a new one and offers nothing else.
+        const stale = failure === 'stale';
+        const canMail = mailAvailable && !!email && !(failed?.code && NO_RESEND_CODES.has(failed.code));
+        const failureText = !failed ? '' : failure === 'delivery'
+            ? t('luMailFailed').replace('{reason}', failed.message)
+            : failure === 'unknown' ? t('luMailUnknown') : failed.message;
         return (
             // The whole view stays while the dialog's search filters the section: the link is shown only once.
             <Stack gap="gutter" data-search-keep="">
                 {subScreenHeader(t('luLinkTitle').replace('{purpose}', purposeLabel(issued.purpose)).replace('{username}', screen.who))}
-                <Alert tone="info">
-                    <AlertDescription>{t('luLinkOnce').replace('{date}', formatDate(issued.expiresAt))}</AlertDescription>
-                </Alert>
-                <SettingsRow label={t('luLinkField')} labelId={`${formId}-link`}>
-                    <InputGroup>
-                        <InputGroupInput
+                {!stale && (
+                    <Alert tone="info">
+                        <AlertDescription>{t('luLinkOnce').replace('{date}', formatDate(issued.expiresAt))}</AlertDescription>
+                    </Alert>
+                )}
+                {mail?.status === 'sent' && (
+                    <Alert tone="success">
+                        <AlertDescription>{t('luMailSent').replace('{email}', mail.to)}</AlertDescription>
+                    </Alert>
+                )}
+                {failed && (
+                    <Alert tone="error">
+                        <AlertDescription>{failureText}</AlertDescription>
+                    </Alert>
+                )}
+                {!stale && (
+                    <SettingsRow label={t('luLinkField')} labelId={`${formId}-link`}>
+                        <Input
                             readOnly
                             value={url}
                             aria-labelledby={`${formId}-link`}
                             onFocus={(e) => e.currentTarget.select()}
+                            className={COMPACT_INPUT}
                         />
-                        <InputGroupAddon align="inline-end">
-                            <InputGroupButton size="sm" onClick={() => { void copyLink(issued.token); }}>
+                    </SettingsRow>
+                )}
+                {renderActions(
+                    <>
+                        {!stale && (
+                            <Button type="button" variant="outline" onClick={() => { void copyLink(issued.token); }}>
                                 <Copy aria-hidden="true" />
                                 {t('luCopyLink')}
-                            </InputGroupButton>
-                        </InputGroupAddon>
-                    </InputGroup>
-                </SettingsRow>
-                {renderActions(<Button type="button" onClick={back}>{t('done')}</Button>)}
+                            </Button>
+                        )}
+                        {canMail && (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                disabled={mail?.status === 'sending'}
+                                onClick={() => { void mailLink(userId, issued.token); }}
+                            >
+                                <Mail aria-hidden="true" />
+                                {mail?.status === 'sending' ? t('luMailSending') : t('luMailLink')}
+                            </Button>
+                        )}
+                        <Button type="button" onClick={back}>{t('done')}</Button>
+                    </>,
+                )}
             </Stack>
         );
     }
@@ -436,7 +562,23 @@ export default function AdminUsersTab({
                     />
                     <FieldRow label={t('firstName')} value={form.firstName} onChange={setField('firstName')} autoComplete="off" />
                     <FieldRow label={t('lastName')} value={form.lastName} onChange={setField('lastName')} autoComplete="off" />
-                    <FieldRow label={t('emailAddress')} type="email" value={form.email} onChange={setField('email')} autoComplete="off" />
+                    <FieldRow
+                        label={t('emailAddress')}
+                        type="email"
+                        value={form.email}
+                        onChange={setField('email')}
+                        // The server spends the open link with a new address: it may have gone to the old one.
+                        help={editing?.passwordLink ? t('luEmailChangeSpendsLink') : undefined}
+                        autoComplete="off"
+                    />
+                    {!editing && mailAvailable && hasFormEmail && (
+                        <CheckboxFieldRow
+                            label={t('luSendInvite')}
+                            help={t('luSendInviteHelp')}
+                            checked={sendInvite}
+                            onCheckedChange={(next) => setForm(f => ({ ...f, sendEmail: next }))}
+                        />
+                    )}
                     {!editing && (
                         <SelectFieldRow
                             label={t('role')}
