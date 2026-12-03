@@ -35,6 +35,7 @@ const CODE_KEYS: Record<string, string> = {
   too_large_for_context: 'errorTooLongForContext',
   invalid_upload: 'errorUploadFailed',
   account_disabled: 'errorAccountDisabled',
+  ldap_id_attribute_in_use: 'errorLdapIdAttributeInUse',
   local_auth_disabled: 'errorLocalAuthDisabled',
   setup_link_invalid: 'errorSetupLinkInvalid',
   setup_link_used: 'errorSetupLinkUsed',
