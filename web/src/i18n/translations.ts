@@ -2,6 +2,7 @@ import { assistantTranslations } from './translations.assistant';
 import { adminTranslations } from './translations.admin';
 import { agentStepsTranslations } from './translations.agentSteps';
 import { workflowTranslations } from './translations.workflow';
+import { translatorTranslations } from './translations.translator';
 import { localAccountsTranslations } from './translations.localAccounts';
 import { notificationsTranslations } from './translations.notifications';
 
@@ -3162,6 +3163,8 @@ export const translations = {
     ...workflowTranslations,
     // Admin console strings that were hardcoded in the components (translations.admin.ts)
     ...adminTranslations,
+    // Translation extension: page, glossaries, invite link, admin section (translations.translator.ts)
+    ...translatorTranslations,
 
     // Local accounts: admin users panel, local-login switch, /setup-password, own password (translations.localAccounts.ts)
     ...localAccountsTranslations,

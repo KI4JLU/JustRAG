@@ -18,7 +18,7 @@ import {
 import { HistoryControls } from './HistoryControls';
 import {
   Home, Users,
-  LayoutGrid, Menu, Compass, FolderOpen, History, Lock, MessageSquare,
+  LayoutGrid, Menu, Compass, DraftingCompass, FolderOpen, History, Lock, MessageSquare,
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -29,6 +29,7 @@ import { KbDataProvider, type KbDataContextValue } from '../../contexts/KbDataCo
 import { KbLayoutProvider, type KbLayoutContextValue } from '../../contexts/KbLayoutContext';
 import { useAccountSearchGroup } from '../../hooks/useAccountSearchGroup';
 import { AppUserMenu } from './AppUserMenu';
+import { ChromeSheetContext, type ChromeSheetConfig } from './chromeSheetContext';
 import { AppLogo } from './AppLogo';
 import { SearchNavRow, SearchPalette } from '../search/SearchPalette';
 import { setSearchPaletteOpen } from '../../hooks/useSearchPalette';
@@ -47,6 +48,7 @@ import { SourcesPanel } from '../sources/SourcesPanel';
 import { HistoryPanel, NewChatButton } from '../history/HistoryPanel';
 import type { MobileTab } from '../../utils/activeMobileTab';
 import { canOpenKbTopicSettings, kbSourceRights, kbSuperadminElevated } from '../../utils/kbAccess';
+import { loadTranslatorConfig, resetTranslatorConfig, useTranslatorEnabled } from '../translator/translatorConfig';
 import { topicSection } from '../../utils/topicSection';
 import { visibilityState } from '../../utils/kbVisibility';
 import { useKbPreview } from '../../preview/kbPreview';
@@ -84,13 +86,14 @@ import '../topics/HomeView.css';
  * ------------------------------------------------------------------------- */
 
 /** Which top-level view is currently on screen. One row, one `aria-current`. */
-export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'notifications';
+export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'translator' | 'notifications';
 
 /** The skip link's target per overview page; each page puts the id on its content landmark. */
 const CONTENT_IDS: Record<AppChromeView, string> = {
   'my-topics': 'my-topics-content',
   'shared-topics': 'shared-topics-content',
   discover: 'discover-content',
+  translator: 'translator-content',
   notifications: 'notifications-content',
 };
 
@@ -159,7 +162,8 @@ export interface AppFrameProps {
 
 function FrameNavigation({ active, showContent }: { active: AppChromeView | null; showContent: () => void }) {
   const { t } = useTheme();
-  const { onViewMyTopics, onViewSharedTopics, onViewDiscover } = useAppNav();
+  const { onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewTranslator } = useAppNav();
+  const translatorEnabled = useTranslatorEnabled();
   /* A nav row jumps and, on a phone, switches back to the content. */
   const go = (jump: () => void) => () => {
     jump();
@@ -202,6 +206,17 @@ function FrameNavigation({ active, showContent }: { active: AppChromeView | null
         <Compass size={20} aria-hidden="true" />
         <span>{t('discoverTopics')}</span>
       </NavItem>
+      {translatorEnabled && (
+        <NavItem
+          type="button"
+          label={t('translatorNav')}
+          active={active === 'translator'}
+          onClick={go(onViewTranslator)}
+        >
+          <DraftingCompass size={20} aria-hidden="true" />
+          <span>{t('translatorNav')}</span>
+        </NavItem>
+      )}
     </>
   );
 
@@ -211,9 +226,18 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
   const { t } = useTheme();
   const { user, siteConfigs } = useAuth();
   const {
-    onViewMyTopics, onViewSharedTopics, onViewDiscover,
+    onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewTranslator,
     onOpenTopic, onOpenSource, onOpenChat,
   } = useAppNav();
+  // The translation extension's entry shows only while it is switched on for this user. What the
+  // server says belongs to the signed-in user, so it is read again when another one signs in.
+  const translatorEnabled = useTranslatorEnabled();
+  const userId = user?.id;
+  useEffect(() => {
+    void loadTranslatorConfig();
+    // Another user, or none: what was read is not theirs.
+    return resetTranslatorConfig;
+  }, [userId]);
   const accountSearchGroup = useAccountSearchGroup();
   const { query, setQuery, applyCatalogQuery, focusPendingFor, requestFocus, consumeFocus } = useKbSearch();
   const searchRef = useRef<HTMLInputElement>(null);
@@ -247,10 +271,30 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
    * chosen. */
   const [overviewTab, setOverviewTab] = useState('page');
   const showContent = useCallback(() => setOverviewTab('page'), []);
+  /* A page's settings as the right area on a phone (`ChromeSheet`): the sheet from the bottom
+     edge with the toggle at the top right, as the chat's sources. Wide screens never show it
+     (`showRight={false}`); the page lays its settings out itself there. */
+  const [sheet, setSheet] = useState<ChromeSheetConfig | null>(null);
+  const [sheetSlot, setSheetSlot] = useState<HTMLElement | null>(null);
+  const sheetOpen = overviewTab === 'settings';
+  const closeSheet = useCallback(() => setOverviewTab((tab) => (tab === 'settings' ? 'page' : tab)), []);
+  // A page that leaves takes its sheet with it, open or not.
+  const registerSheet = useCallback(
+    (config: ChromeSheetConfig | null) => {
+      setSheet(config);
+      if (!config) closeSheet();
+    },
+    [closeSheet],
+  );
+  const sheetContext = useMemo(
+    () => ({ register: registerSheet, slot: sheetSlot, close: closeSheet }),
+    [registerSheet, sheetSlot, closeSheet],
+  );
   const overviewTabs: MobilePaneTab[] = useMemo(() => [
     { id: 'nav', icon: <Menu aria-hidden="true" />, label: t('navigationTab'), pane: 'left' },
     { id: 'page', icon: <LayoutGrid aria-hidden="true" />, label: t('contentTab'), pane: 'main' },
-  ], [t]);
+    ...(sheet ? [{ id: 'settings', icon: sheet.icon, label: sheet.title, pane: 'right' as const }] : []),
+  ], [t, sheet]);
 
   /* ---- Topic view --------------------------------------------------------- */
   const currentKb = topic?.core.currentKb ?? null;
@@ -339,6 +383,9 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         { id: 'my-topics', label: t('myTopics'), icon: <Home aria-hidden="true" />, onSelect: onViewMyTopics },
         { id: 'shared-topics', label: t('sharedTopics'), icon: <Users aria-hidden="true" />, onSelect: onViewSharedTopics },
         { id: 'discover', label: t('discoverTopics'), icon: <Compass aria-hidden="true" />, onSelect: onViewDiscover },
+        ...(translatorEnabled
+          ? [{ id: 'translator', label: t('translatorNav'), icon: <DraftingCompass aria-hidden="true" />, onSelect: onViewTranslator }]
+          : []),
       ].filter((item) => item.id !== active),
     },
     accountSearchGroup,
@@ -418,7 +465,17 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
      toggle in its place, locked, with the reason in its tooltip — but gets no
      card and no mobile area: every other source right sits on top of
      seeSources, so nothing in the card could be used. */
-  const rightPanel = !topic ? undefined : seeSources ? {
+  const rightPanel = !topic ? (sheet ? {
+    content: <div ref={setSheetSlot} />,
+    header: <h2 className="m-0 truncate text-[15px] font-medium text-on-surface">{sheet.title}</h2>,
+    label: sheet.label,
+    isOpen: sheetOpen,
+    onOpenChange: (open: boolean) => setOverviewTab(open ? 'settings' : 'page'),
+    expandLabel: sheet.openLabel,
+    collapseLabel: sheet.closeLabel,
+    closeLabel: sheet.closeLabel,
+    toggleIcon: sheet.icon,
+  } : undefined) : seeSources ? {
     content: inTopic(<SourcesPanel />),
     // The column's title sits in its header row, beside the collapse toggle.
     header: (
@@ -457,6 +514,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
 
   return (
     <InsideFrameContext.Provider value={true}>
+      <ChromeSheetContext.Provider value={sheetContext}>
       {/* Outside the shell so it stays the document's first focusable element;
           it is absolutely positioned until focused, so it occupies no space. */}
       {topic
@@ -513,6 +571,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         collapseLabel={t('collapseNavigation')}
         expandLabel={t('expandNavigation')}
         rightPanel={rightPanel}
+        showRight={topic ? undefined : false}
         mobileTabs={topic ? topicTabs : overviewTabs}
         activeMobileTab={topic ? topicTab : overviewTab}
         onMobileTabChange={topic ? handleTopicTabChange : setOverviewTab}
@@ -529,6 +588,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         <SearchPalette>{topic ? inTopic(<TopicSearch />) : globalSearch}</SearchPalette>
         {topic && inTopic(<DesktopMenuCommands />)}
       </AppShellLayout>
+      </ChromeSheetContext.Provider>
     </InsideFrameContext.Provider>
   );
 }
