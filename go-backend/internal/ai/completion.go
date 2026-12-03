@@ -274,11 +274,20 @@ func generateCompletionStructuredInner(ctx context.Context, config *ResolvedConf
 					"model", model, "upstream_status", status)
 				req.ChatTemplateKwargs = nil
 				kwargsDropped, kwargsProbe, skipBackoff = true, true, true
+				// The probe does not use up an attempt: an endpoint that
+				// rejects both the field and strict json_schema still needs
+				// the schema downgrade and a probe after it.
+				attempt--
 				continue
 			case wasProbe && rejectedRequestParams(err):
 				// The request without the field failed the same way, so the
-				// field was not the cause (a rejected schema, say): put it back.
+				// field was not (only) the cause (a rejected schema, say): put
+				// it back. When the schema is downgraded below, the field may
+				// be dropped once more for the looser contract.
 				req.ChatTemplateKwargs = kwargsSaved
+				if req.ResponseFormat != nil && req.ResponseFormat.Type == "json_schema" {
+					kwargsDropped = false
+				}
 			}
 			// Some backends don't support strict json_schema — downgrade
 			// to the looser json_object contract for the remaining

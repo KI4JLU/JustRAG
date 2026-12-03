@@ -67,6 +67,7 @@ import (
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/kggraph"
 	"github.com/justrag/go-backend/internal/longmem"
+	"github.com/justrag/go-backend/internal/mailer"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/mcp/builtin"
 	"github.com/justrag/go-backend/internal/mcpserver"
@@ -596,13 +597,32 @@ func registerAdminRoutes(rc *routeCtx) {
 
 	// Admin Users
 	adminUsersHandler := adminusers.NewHandler(adminusers.NewStore(rc.infra.db.Main), rc.infra.blacklist, rc.cascadeDeleter)
-	adminUsersHandler.SetConfigReader(siteconfig.NewStore(rc.infra.db.Main))
+	adminUsersSiteConfig := siteconfig.NewStore(rc.infra.db.Main)
+	adminUsersHandler.SetConfigReader(adminUsersSiteConfig)
+	// Setup and reset links by mail: the notification mailer, links to
+	// APP_PUBLIC_URL, the expiry in the zone the chat uses for "today".
+	linkMail := adminusers.LinkMail{
+		PublicURL: rc.cfg.SMTP.PublicURL,
+		Zone: func(ctx context.Context) *time.Location {
+			loc, err := time.LoadLocation(chat.ChatDateTimezone(ctx, adminUsersSiteConfig))
+			if err != nil {
+				return time.UTC
+			}
+			return loc
+		},
+	}
+	if m := mailer.NewSMTP(rc.cfg.SMTP); m != nil {
+		linkMail.Mailer = m
+	}
+	adminUsersHandler.SetLinkMail(linkMail)
 	rc.mux.Handle("GET /api/admin/users", rc.adminChain(adminUsersHandler.ListUsers))
+	rc.mux.Handle("GET /api/admin/users/mail-status", rc.adminChain(adminUsersHandler.LinkMailStatus))
 	// Local accounts: the handlers keep admin and superadmin targets (and
 	// creating an admin) to superadmins.
 	rc.mux.Handle("POST /api/admin/users", rc.adminChain(adminUsersHandler.CreateUser))
 	rc.mux.Handle("PATCH /api/admin/users/{id}", rc.adminChain(adminUsersHandler.UpdateUser))
 	rc.mux.Handle("POST /api/admin/users/{id}/password-link", rc.adminChain(adminUsersHandler.IssuePasswordLink))
+	rc.mux.Handle("POST /api/admin/users/{id}/password-link/email", rc.adminChain(adminUsersHandler.MailPasswordLink))
 	rc.mux.Handle("POST /api/admin/users/{id}/disable", rc.adminChain(adminUsersHandler.DisableUser))
 	rc.mux.Handle("POST /api/admin/users/{id}/enable", rc.adminChain(adminUsersHandler.EnableUser))
 	rc.mux.Handle("PATCH /api/admin/users/{id}/role", rc.adminChain(adminUsersHandler.UpdateUserRole))

@@ -74,6 +74,18 @@ func (f *fakeOIDCStore) GetUserByExternalID(ctx context.Context, externalID stri
 	return f.byExternalID[externalID], nil
 }
 
+func (f *fakeOIDCStore) BindLDAPIdentity(context.Context, string, string) (*users.UserRow, error) {
+	return nil, errors.New("fakeOIDCStore: BindLDAPIdentity not expected on the OIDC path")
+}
+
+func (f *fakeOIDCStore) GetUsersByUsernames(context.Context, []string) ([]*users.UserRow, error) {
+	return nil, errors.New("fakeOIDCStore: GetUsersByUsernames not expected on the OIDC path")
+}
+
+func (f *fakeOIDCStore) CreateLDAPUser(context.Context, users.UserCreate) (*users.UserRow, error) {
+	return nil, errors.New("fakeOIDCStore: CreateLDAPUser not expected on the OIDC path")
+}
+
 func (f *fakeOIDCStore) GetUsersByUsername(ctx context.Context, username string) ([]*users.UserRow, error) {
 	if f.getUsernameErr != nil {
 		return nil, f.getUsernameErr
@@ -306,6 +318,42 @@ func TestResolveOIDCUser_FallsBackToEmailLocalPart(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// Oracle: an ldap row's directory id ("ldap:" + value) is no OIDC subject —
+// the LDAP→OIDC link replaces it like an empty external_id, while an oidc
+// row's sub still blocks the link.
+func TestResolveOIDCUser_LinksLDAPRowWithDirectoryID(t *testing.T) {
+	existing := &users.UserRow{ID: "u-42", Username: "alice", AuthMethod: "ldap", Role: "user", ExternalID: ptr("ldap:6e1b8f2c-0d3a-4c8e-9f11-2b7a3c4d5e6f")}
+	store := &fakeOIDCStore{
+		byExternalID: map[string]*users.UserRow{},
+		byUsername:   map[string][]*users.UserRow{"alice": {existing}},
+	}
+	got, err := resolveOIDCUser(context.Background(), store, sampleClaims())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.ID != "u-42" || got.ExternalID == nil || *got.ExternalID != "sub-123" || got.AuthMethod != "oidc" {
+		t.Fatalf("want u-42 linked to sub-123, got %+v", got)
+	}
+}
+
+// Oracle: external_id holds LDAP ids too; a subject equal to one must not
+// log in to that ldap account (nor create a second one).
+func TestResolveOIDCUser_SubMatchingLDAPIDIsRefused(t *testing.T) {
+	claims := sampleClaims()
+	claims.Sub = "ldap:6e1b8f2c-0d3a-4c8e-9f11-2b7a3c4d5e6f"
+	store := &fakeOIDCStore{
+		byExternalID: map[string]*users.UserRow{claims.Sub: {ID: "u-7", Username: "jdoe", AuthMethod: "ldap", Role: "user", ExternalID: &claims.Sub}},
+		byUsername:   map[string][]*users.UserRow{},
+	}
+	got, err := resolveOIDCUser(context.Background(), store, claims)
+	if !errors.Is(err, ErrOIDCLinkRefused) || got != nil {
+		t.Fatalf("want ErrOIDCLinkRefused, got user=%v err=%v", got, err)
+	}
+	if len(store.created) != 0 || len(store.linked) != 0 {
+		t.Fatalf("refusal must neither create nor link (created=%d linked=%d)", len(store.created), len(store.linked))
+	}
+}
 
 // Branch 2 must never hand an IdP identity an account it cannot prove it
 // owns. A preferred_username is chosen by whoever runs the IdP (or, with

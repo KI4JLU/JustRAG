@@ -42,6 +42,9 @@ const (
 	SuggestTextMax          = 2_000
 	GlossariesPerRequestMax = 20
 	SuggestExclusionsMax    = 50
+	// SuggestExclusionsRunesMax bounds all exclusions of one suggest call
+	// together; they go into the prompt.
+	SuggestExclusionsRunesMax = 10 * SuggestTextMax
 )
 
 // The glossary terms a request puts into the model call. Only terms that occur
@@ -471,7 +474,7 @@ func termsInLanguage(data []GlossaryData, language string, sentences []string) [
 }
 
 // GlossaryTermMaxRunes is the longest a glossary term may be, in characters.
-const GlossaryTermMaxRunes = 200
+const GlossaryTermMaxRunes = 500
 
 // validTerm reports whether s is a term the prompts may carry: not empty, at
 // most GlossaryTermMaxRunes characters, no control characters, line or
@@ -574,6 +577,11 @@ const segmentsRetryNote = ` Your previous answer had no usable "text" array. Ans
 // with empty strings.
 func (s *Service) completeSegments(ctx context.Context, system, user string, spec *ai.StructuredSpec, count int) (segmentsAnswer, []string, error) {
 	const attempts = 2
+	// One deadline over both attempts: each Complete bounds itself too, and a
+	// second full budget would run past the server's write timeout, so the
+	// client would get a dropped connection instead of the 504.
+	ctx, cancel := context.WithTimeout(ctx, completionTimeoutFor(user))
+	defer cancel()
 	for attempt := 1; ; attempt++ {
 		prompt := system
 		if attempt > 1 {
@@ -703,10 +711,16 @@ func (s *Service) Suggest(ctx context.Context, req SuggestRequest) (SuggestRespo
 	if len(req.Exclusions) > SuggestExclusionsMax {
 		return SuggestResponse{}, invalid("at most %d exclusions", SuggestExclusionsMax)
 	}
+	excluded := 0
 	for _, e := range req.Exclusions {
-		if utf8.RuneCountInString(e) > SuggestTextMax {
+		n := utf8.RuneCountInString(e)
+		if n > SuggestTextMax {
 			return SuggestResponse{}, invalid("an exclusion is too long")
 		}
+		excluded += n
+	}
+	if excluded > SuggestExclusionsRunesMax {
+		return SuggestResponse{}, invalid("the exclusions are too long together (max %d characters)", SuggestExclusionsRunesMax)
 	}
 	system := prompts.TranslatorSuggestSystem(req.Kind, language, around, req.Adjustments.prompt(), req.Exclusions)
 	var ans struct {

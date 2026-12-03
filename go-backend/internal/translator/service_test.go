@@ -477,6 +477,12 @@ func TestSuggest(t *testing.T) {
 		{Kind: "alternatives", Text: " "},
 		{Kind: "alternatives", Text: strings.Repeat("a", SuggestTextMax+1)},
 		{Kind: "alternatives", Text: "x", Exclusions: make([]string, SuggestExclusionsMax+1)},
+		{Kind: "alternatives", Text: "x", Exclusions: []string{
+			strings.Repeat("e", SuggestTextMax), strings.Repeat("e", SuggestTextMax), strings.Repeat("e", SuggestTextMax),
+			strings.Repeat("e", SuggestTextMax), strings.Repeat("e", SuggestTextMax), strings.Repeat("e", SuggestTextMax),
+			strings.Repeat("e", SuggestTextMax), strings.Repeat("e", SuggestTextMax), strings.Repeat("e", SuggestTextMax),
+			strings.Repeat("e", SuggestTextMax), "e",
+		}},
 		{Kind: "alternatives", Text: "x", Language: sp("xx")},
 	}
 	for i, req := range bad {

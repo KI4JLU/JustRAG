@@ -351,10 +351,24 @@ var csvHeaderWords = map[string]struct{}{
 	"quelle": {}, "ziel": {}, "begriff": {}, "übersetzung": {}, "uebersetzung": {},
 }
 
+// csvHeaderLanguages are the cells of a header that names the two languages (the JLU dictionary's
+// „DE,EN"), by the language they name. Two cells naming the same language ("Deutsch,German") are a
+// term pair, not a header; only two different languages are.
+var csvHeaderLanguages = map[string]string{
+	"de": "de", "deutsch": "de", "german": "de",
+	"en": "en", "englisch": "en", "english": "en",
+}
+
 func isCSVHeader(a, b string) bool {
-	_, okA := csvHeaderWords[strings.ToLower(strings.TrimSpace(a))]
-	_, okB := csvHeaderWords[strings.ToLower(strings.TrimSpace(b))]
-	return okA && okB
+	a, b = strings.ToLower(strings.TrimSpace(a)), strings.ToLower(strings.TrimSpace(b))
+	_, okA := csvHeaderWords[a]
+	_, okB := csvHeaderWords[b]
+	if okA && okB {
+		return true
+	}
+	langA, okA := csvHeaderLanguages[a]
+	langB, okB := csvHeaderLanguages[b]
+	return okA && okB && langA != langB
 }
 
 // detectCSVDelimiter decides the delimiter from the first record: the one of

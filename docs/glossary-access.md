@@ -41,10 +41,14 @@ An explicit row beats the implicit viewer of rule 2, so an editor on a global gl
 
 As for knowledge bases (`internal/kbmembers`, `internal/kbinvites`):
 
-- **By username, one or several** (`POST …/members/bulk`): a known account gets a membership row with the role (`shared`); someone who already is a member is reported (`alreadyHadAccess`) and left unchanged; an unknown username is parked in `glossary_pending_invites` (`pending`) and applied at their next login, by whatever method they sign in (local password, LDAP or OIDC; `authhandler.ApplyPendingInvites`, best-effort: a failure is logged and never blocks the login). Roles: `viewer`, `editor`, `admin`; at most 500 names per request.
+- **By username, one or several** (`POST …/members/bulk`): a known account gets a membership row with the role (`shared`); someone who already is a member is reported (`alreadyHadAccess`) and left unchanged; an unknown username is parked in `glossary_pending_invites` (`pending`) and applied at their next directory login (LDAP or OIDC; a local account of the same name does not claim them; `authhandler.ApplyPendingInvites`, best-effort: a failure is logged and never blocks the login). Roles: `viewer`, `editor`, `admin`; at most 500 names per request.
 - **Invite links**: a permanent, revocable link that grants the role it was created with. Revoking sets `revoked_at` (the token keeps resolving, existing members stay, the link leaves the admin list). `GET /glossary-invites/{token}` changes nothing and reports `invite`, `member` or `revoked`; `POST …/redeem` joins. A link never changes an existing membership, up or down. A revoked link is `410 invite_revoked`. `glossary_invite_redemptions` holds one row per link and person, so the count is the number of distinct people who joined.
 - **Ownership transfer**: the target must already be a member; the old owner becomes `admin`; one transaction that locks the glossary row and demotes only the acting user's own owner row. Of two concurrent transfers by the same owner the second one finds the row already demoted and is a `409`; it never demotes the new owner.
 - **Leaving**: the member removes their own row. The owner cannot leave.
+
+## The JLU dictionary's owner
+
+Migration 0115 seeds the JLU dictionary as a global glossary. A migration runs before the seed creates the admin account, so the glossary starts without a `glossary_members` row; everyone with the translation permission reads it as `viewer`. `migrate.Seed` (the end of every `cmd/migrate` run) then makes the oldest superadmin its `owner` while it has none (`internal/migrate`, `ensureGlossaryOwner`): on a fresh install at the first run after the admin exists, for a superadmin who signs in through LDAP or OIDC at the next run. A transfer sticks, because a glossary with an owner is left alone. The owner edits, shares and deletes it like any glossary; there is still no rung for system roles. Deleting the owner's account deletes the glossary with it (`internal/cascade`), so transfer it first.
 
 ## Deleting
 
