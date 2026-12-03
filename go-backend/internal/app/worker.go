@@ -38,6 +38,7 @@ import (
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/longmem"
+	"github.com/justrag/go-backend/internal/mailer"
 	"github.com/justrag/go-backend/internal/migrate"
 	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/observability"
@@ -512,7 +513,7 @@ func RunWorker(cfg *config.Config) error {
 	// Notification e-mail: one SMTP send per new entry whose recipient chose
 	// e-mail. Without SMTP the mailer is nil and the handler is a no-op.
 	var notificationMailer notifications.Mailer
-	if m := notifications.NewSMTPMailer(cfg.SMTP); m != nil {
+	if m := mailer.NewSMTP(cfg.SMTP); m != nil {
 		notificationMailer = m
 	}
 	notificationEmail := notifications.NewEmailHandler(notifications.NewStore(db.Main),

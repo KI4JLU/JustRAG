@@ -182,9 +182,12 @@ to the new address, so a mistyped address never becomes the account's.
   A new link replaces the previous one.
 - `POST /api/user/email/confirm` with `{ token }`: the web app calls it when a page opens with
   `#verifyEmail=`, then removes the parameter from the URL. 200: the GET body.
-  `400 verification_invalid` for an unknown, used, replaced or expired token.
+  `400 verification_invalid` for an unknown, used, replaced or expired token. A new address
+  (more than a letter-case change) spends the account's open setup and reset links in the same
+  statement: one mailed to the old address must not set the password afterwards.
 - `PATCH /api/users/{id}` no longer lets a non-admin change their own `email`
-  (`403 email_change_needs_confirmation`); an admin's change is trusted.
+  (`403 email_change_needs_confirmation`); an admin's change is trusted, and a new address
+  spends the account's open setup and reset links.
 
 The links live in `notification_email_verifications` (migration 0109): `email` is the pending
 address, `token_hash` the SHA-256 of the token, cleared once the link is used (or its mail could
@@ -235,4 +238,5 @@ does one whose recipient was disabled by then (the job checks the account when i
 best effort (sent after the entry is stored; a crash in between loses the mail, not the entry).
 Server env: `SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`, `SMTP_PASSWORD`,
 `SMTP_FROM`, `SMTP_TLS` (`starttls` default | `tls` | `none`), `APP_PUBLIC_URL` (base of the link;
-falls back to the first `ALLOWED_ORIGINS` entry). No `SMTP_HOST` = e-mail off.
+falls back to the first `ALLOWED_ORIGINS` entry). No `SMTP_HOST` = e-mail off. The SMTP sender lives
+in `internal/mailer`; the admin users panel mails setup and reset links through it too.

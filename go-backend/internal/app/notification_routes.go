@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/justrag/go-backend/internal/mailer"
 	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/siteconfig"
@@ -34,7 +35,7 @@ func registerNotificationRoutes(ctx context.Context, rc *routeCtx) (*notificatio
 
 	emailEnabled := rc.cfg.SMTP.MailReady()
 	opts := notifications.EmailOptions{PublicURL: rc.cfg.SMTP.PublicURL, AppName: rc.cfg.AppName()}
-	if m := notifications.NewSMTPMailer(rc.cfg.SMTP); m != nil {
+	if m := mailer.NewSMTP(rc.cfg.SMTP); m != nil {
 		opts.Mailer = m
 	}
 	h := notifications.NewHandler(store, pub, hub, opts)

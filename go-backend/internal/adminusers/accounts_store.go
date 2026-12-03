@@ -3,7 +3,9 @@ package adminusers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -170,6 +172,23 @@ func (s *PGStore) IssuePasswordLink(ctx context.Context, id, createdBy string,
 	return err
 }
 
+// OpenPasswordLink implements Store. token_hash is unique, so the lookup is
+// one index probe.
+func (s *PGStore) OpenPasswordLink(ctx context.Context, id, tokenHash string) (*PasswordLinkState, error) {
+	var out PasswordLinkState
+	err := s.pool.QueryRow(ctx, `
+		SELECT purpose, expires_at FROM user_password_tokens
+		 WHERE token_hash = $1 AND user_id = $2
+		   AND used_at IS NULL AND expires_at > now()`, tokenHash, id).Scan(&out.Purpose, &out.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open password link: %w", err)
+	}
+	return &out, nil
+}
+
 // UpdateAccount implements Store.
 func (s *PGStore) UpdateAccount(ctx context.Context, id string, upd AccountUpdate, operatorID string,
 	check func(*UserListRow) error,
@@ -206,8 +225,29 @@ func (s *PGStore) UpdateAccount(ctx context.Context, id string, upd AccountUpdat
 		if err != nil {
 			return fmt.Errorf("update account: %w", err)
 		}
+		// A link mailed to the old address must not set the password once the
+		// address is corrected: a new address spends the open links.
+		if upd.Email != nil && emailChanged(u.Email, nullIfEmpty(upd.Email)) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE user_password_tokens SET used_at = now()
+				 WHERE user_id = $1 AND used_at IS NULL`, id); err != nil {
+				return fmt.Errorf("spend open links: %w", err)
+			}
+		}
 		return auditTx(ctx, tx, operatorID, "user.update", id, upd.diff(u))
 	})
+}
+
+// emailChanged reports whether next is another address than before (nil is
+// none). Letter case does not count: it names the same mailbox in practice.
+func emailChanged(before, next *string) bool {
+	deref := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return strings.TrimSpace(*p)
+	}
+	return !strings.EqualFold(deref(before), deref(next))
 }
 
 // nullIfEmpty maps a cleared field ("") to NULL.
