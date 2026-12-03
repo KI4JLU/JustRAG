@@ -671,3 +671,69 @@ func TestDeleteUser_GlossaryCleanup(t *testing.T) {
 	assertCountOne(t, mainPool, `SELECT count(*) FROM glossaries WHERE id = $1::uuid`, others)
 	assertCountOne(t, mainPool, `SELECT count(*) FROM glossary_invite_links WHERE id = $1::uuid`, otherLink)
 }
+
+// A global glossary is everyone's reference: deleting its owner's account
+// hands it to its oldest other admin, else to the oldest active superadmin,
+// instead of deleting it with the account.
+func TestDeleteUser_GlobalGlossaryHandedOn(t *testing.T) {
+	mainPool, vectorPool := openTestPools(t)
+	ctx := context.Background()
+	_, kbID, _ := seedFixture(t, mainPool, false)
+
+	newUser := func(suffix, role string) string {
+		var id string
+		if err := mainPool.QueryRow(ctx, `
+			INSERT INTO users (username, password_hash, role) VALUES ($1, 'x', $2) RETURNING id::text`,
+			fmt.Sprintf("cascade-glg-%s-%d-%d", suffix, os.Getpid(), nextSerial()), role).Scan(&id); err != nil {
+			t.Fatalf("insert user: %v", err)
+		}
+		t.Cleanup(func() { mainPool.Exec(ctx, `DELETE FROM users WHERE id = $1::uuid`, id) }) //nolint:errcheck
+		return id
+	}
+	gone := newUser("gone", "superadmin")
+	admin, viewer := newUser("admin", "user"), newUser("viewer", "user")
+	newGlobal := func() string {
+		var id string
+		if err := mainPool.QueryRow(ctx, `INSERT INTO glossaries (name, visibility) VALUES ('cascade-global', 'global') RETURNING id::text`).Scan(&id); err != nil {
+			t.Fatalf("insert glossary: %v", err)
+		}
+		t.Cleanup(func() { mainPool.Exec(ctx, `DELETE FROM glossaries WHERE id = $1::uuid`, id) }) //nolint:errcheck
+		if _, err := mainPool.Exec(ctx, `INSERT INTO glossary_members (glossary_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'owner')`, id, gone); err != nil {
+			t.Fatalf("owner row: %v", err)
+		}
+		return id
+	}
+	withAdmin, withoutAdmin := newGlobal(), newGlobal()
+	if _, err := mainPool.Exec(ctx, `INSERT INTO glossary_members (glossary_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'admin'), ($1::uuid, $3::uuid, 'viewer')`, withAdmin, admin, viewer); err != nil {
+		t.Fatalf("members: %v", err)
+	}
+	if _, err := mainPool.Exec(ctx, `INSERT INTO glossary_members (glossary_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'viewer')`, withoutAdmin, viewer); err != nil {
+		t.Fatalf("members: %v", err)
+	}
+	var superadmins int
+	if err := mainPool.QueryRow(ctx, `SELECT count(*) FROM users WHERE role = 'superadmin' AND disabled_at IS NULL AND id <> $1::uuid`, gone).Scan(&superadmins); err != nil {
+		t.Fatal(err)
+	}
+
+	d := cascade.New(mainPool, vectorPool, localFS(t, mainPool, kbID))
+	if err := d.DeleteUser(ctx, gone); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+
+	assertCountOne(t, mainPool, `SELECT count(*) FROM glossaries WHERE id = $1::uuid`, withAdmin)
+	assertCountOne(t, mainPool, `SELECT count(*) FROM glossaries WHERE id = $1::uuid`, withoutAdmin)
+	var owner string
+	if err := mainPool.QueryRow(ctx, `SELECT user_id::text FROM glossary_members WHERE glossary_id = $1::uuid AND role = 'owner'`, withAdmin).Scan(&owner); err != nil || owner != admin {
+		t.Errorf("owner of the glossary with an admin = %q, %v; want the admin %q", owner, err, admin)
+	}
+	if superadmins > 0 {
+		var role string
+		if err := mainPool.QueryRow(ctx, `
+			SELECT u.role FROM glossary_members m JOIN users u ON u.id = m.user_id
+			WHERE m.glossary_id = $1::uuid AND m.role = 'owner'`, withoutAdmin).Scan(&role); err != nil || role != "superadmin" {
+			t.Errorf("owner of the glossary without an admin: role %q, %v; want a superadmin", role, err)
+		}
+	}
+	assertCountOne(t, mainPool, `SELECT count(*) FROM glossary_members WHERE glossary_id = $1::uuid AND user_id = $2::uuid AND role = 'viewer'`, withAdmin, viewer)
+	assertCountZero(t, mainPool, `SELECT count(*) FROM glossary_members WHERE user_id = $1::uuid`, gone)
+}
