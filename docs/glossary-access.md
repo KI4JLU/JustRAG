@@ -19,7 +19,7 @@ The member list sits behind `admin`, not `viewer`: on a `global` glossary every 
 
 ## Storage
 
-`glossary_members(glossary_id, user_id, role, created_at, created_by)` is the **sole authority** for roles (migration 0113). The creator's `owner` row is written in the same transaction as the glossary. There is no mirror column on `glossaries`.
+`glossary_members(glossary_id, user_id, role, created_at, created_by)` is the **sole authority** for roles (migration 0114). The creator's `owner` row is written in the same transaction as the glossary. There is no mirror column on `glossaries`.
 
 `glossaries.visibility` is `private` or `global`. There is no `organization` level: JLU RAG has no groups, a glossary's members are its group.
 
@@ -48,7 +48,7 @@ As for knowledge bases (`internal/kbmembers`, `internal/kbinvites`):
 
 ## The JLU dictionary's owner
 
-Migration 0114 seeds the JLU dictionary as a global glossary. A migration runs before the seed creates the admin account, so the glossary starts without a `glossary_members` row; everyone with the translation permission reads it as `viewer`. `migrate.Seed` (the end of every `cmd/migrate` run) then makes the oldest superadmin its `owner` while it has none (`internal/migrate`, `ensureGlossaryOwner`): on a fresh install at the first run after the admin exists, for a superadmin who signs in through LDAP or OIDC at the next run. A transfer sticks, because a glossary with an owner is left alone. The owner edits, shares and deletes it like any glossary; there is still no rung for system roles. Deleting the owner's account deletes the glossary with it (`internal/cascade`), so transfer it first.
+Migration 0115 seeds the JLU dictionary as a global glossary. A migration runs before the seed creates the admin account, so the glossary starts without a `glossary_members` row; everyone with the translation permission reads it as `viewer`. `migrate.Seed` (the end of every `cmd/migrate` run) then makes the oldest superadmin its `owner` while it has none (`internal/migrate`, `ensureGlossaryOwner`): on a fresh install at the first run after the admin exists, for a superadmin who signs in through LDAP or OIDC at the next run. A transfer sticks, because a glossary with an owner is left alone. The owner edits, shares and deletes it like any glossary; there is still no rung for system roles. Deleting the owner's account deletes the glossary with it (`internal/cascade`), so transfer it first.
 
 ## Deleting
 

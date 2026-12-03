@@ -1,7 +1,7 @@
 //go:build integration
 
 // Integration tests for the glossary sharing store against a live main
-// Postgres (migration 0113); skipped when DB_* env is unset.
+// Postgres (migration 0114); skipped when DB_* env is unset.
 
 package glossarymembers_test
 

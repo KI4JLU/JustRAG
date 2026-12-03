@@ -264,7 +264,7 @@ func TestLinkUserExternalID_Guard(t *testing.T) {
 	}
 }
 
-// A glossary invite parked for an unknown username (migration 0113) lands as
+// A glossary invite parked for an unknown username (migration 0114) lands as
 // a glossary_members row with its role on the person's first login, and the
 // invite is consumed. An existing owner row is never demoted.
 func TestApplyPendingInvites_GlossaryInvites(t *testing.T) {

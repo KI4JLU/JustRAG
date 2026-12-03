@@ -1,6 +1,6 @@
 //go:build integration
 
-// Integration tests for the glossary store (migration 0113) against a live
+// Integration tests for the glossary store (migration 0114) against a live
 // main Postgres; skipped when DB_* env is unset.
 
 package translator_test
@@ -224,13 +224,13 @@ func TestReadableGlossariesOldestFirst(t *testing.T) {
 	}
 }
 
-// The seed of migration 0114 is run in a transaction that is rolled back, so the test holds
+// The seed of migration 0115 is run in a transaction that is rolled back, so the test holds
 // whether or not the migration was applied to this database: the JLU dictionary is a global
 // glossary whose terms all pass the rules a glossary written through the app must pass.
 func TestJLUDictionarySeed(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	raw, err := os.ReadFile("../../migrations/main/0114_jlu_dictionary_glossary.sql")
+	raw, err := os.ReadFile("../../migrations/main/0115_jlu_dictionary_glossary.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

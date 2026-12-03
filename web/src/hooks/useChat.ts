@@ -1,13 +1,15 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import axios from 'axios';
-import type { Message, MessageSource, MessageVerification, StructuredTable, KnowledgeBase, FileEntry, ChatEntry, MessageConflict, MessageAttachment, TrajectoryEvent } from '../types';
+import type { Message, MessageSource, MessageVerification, StructuredTable, KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, MessageConflict, MessageAttachment, TrajectoryEvent } from '../types';
 import { API_BASE_URL } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
 
 import { useModalContext } from '../contexts/ModalContext';
 import { useToast } from '../contexts/ToastContext';
+import { nextChatRead } from '../utils/chatReadSequence';
 import { chatSourceSelection } from '../utils/kbAccess';
-import { buildMessageMap, findDefaultLeaf, isTempMessageId, nearestPersistedAncestorId } from '../utils/messageTree';
+import { addMessageToTree, updateMessageInTree, buildMessageMap, getPathToRoot, findDefaultLeaf, isTempMessageId, nearestPersistedAncestorId } from '../utils/messageTree';
+import { createComposerDraft } from './composerDraft';
 import { useMessageTree } from './useMessageTree';
 import { useChatStream } from './useChatStream';
 import { alignKbPreviewWithChat } from '../preview/kbPreview';
@@ -42,6 +44,31 @@ interface RawChatMessage {
   trajectory?: TrajectoryEvent[];
 }
 
+async function fetchChatMessages(chatId: string): Promise<Message[]> {
+  const res = await axios.get<RawChatMessage[]>(`${API_BASE_URL}/api/chats/${chatId}/messages`);
+  return res.data.map((m) => ({
+    id: m.id,
+    createdAt: m.createdAt,
+    parentMessageId: m.parentMessageId || undefined,
+    role: m.role,
+    content: m.content,
+    sources: typeof m.sources === 'string' ? (() => { try { return JSON.parse(m.sources as string); } catch { return []; } })() : m.sources,
+    isEnhanced: m.isEnhanced,
+    reasoning: m.reasoning,
+    feedback: m.feedback,
+    verification: m.verification ?? null,
+    traceId: m.traceId ?? null,
+    structured_table: m.structured_table ?? null,
+    conflicts: m.conflicts,
+    ...(m.trajectory?.length ? { trajectory: m.trajectory } : {}),
+    ...(m.attachments?.length ? { attachments: m.attachments } : {}),
+  }));
+}
+
+export type ChatRenameOutcome =
+  | { status: 'renamed'; title: string }
+  | { status: 'cancelled' | 'failed' };
+
 interface UseChatParams {
   currentKb: KnowledgeBase | null;
   files: FileEntry[];
@@ -50,13 +77,23 @@ interface UseChatParams {
   /** `undefined` omits `webSearch` from the chat request (gate closed). */
   webSearchEnabled: boolean | undefined;
   reasoningLevel: 'low' | 'medium' | 'high';
+  onInsert?: (row: ChatListEntry) => void;
   onResearchLoaded?: () => void;
+}
+
+interface ComposerSubmission {
+  text: string;
+  revision: number;
+  parentId?: string | null;
+  attachments?: MessageAttachment[];
+  /** The upload-only start sends an instruction supplied by the topic. */
+  uploadStart?: string | null;
 }
 
 export function useChat({
   currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
-  onResearchLoaded,
+  onResearchLoaded, onInsert,
 }: UseChatParams) {
   const { language, t } = useTheme();
 
@@ -73,8 +110,7 @@ export function useChat({
   // Editing state
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
 
-  // Input state
-  const [userMessageInput, setUserMessageInput] = useState('');
+  const [draft] = useState(createComposerDraft);
 
   // The role a NEW chat starts in (a role card on the start page). Sent
   // with the turn that opens the chat; the chat then carries it
@@ -86,6 +122,23 @@ export function useChat({
 
   // Chat history state
   const [chats, setChats] = useState<ChatEntry[]>([]);
+  const [historySnapshot, setHistorySnapshot] = useState({ rows: [] as ChatEntry[], revision: 0 });
+  const currentKbIdRef = useRef(currentKb?.id);
+  useEffect(() => { currentKbIdRef.current = currentKb?.id; }, [currentKb?.id]);
+  const addChat = useCallback((chat: ChatEntry) => {
+    // A stream or branch can finish after navigation. Only its originating
+    // topic owns the local row; the sidebar still gets the new chat.
+    if (currentKbIdRef.current === chat.kbId) {
+      setChats(prev => {
+        if (!chat.userId && prev.some(c => c.id === chat.id)) return prev;
+        return [chat, ...prev.filter(c => c.kbId === chat.kbId && c.id !== chat.id)];
+      });
+    }
+    if (currentKb && currentKb.id === chat.kbId) {
+      onInsert?.({ ...chat, kbName: currentKb.name, kbRole: currentKb.myRole ?? 'view',
+        kbVisibility: currentKb.visibility === 'public' || currentKb.isGlobal ? 'public' : 'private' });
+    }
+  }, [currentKb, onInsert]);
   const [activeChatId, setActiveChatIdState] = useState<string | null>(null);
   const activeChatIdRef = useRef<string | null>(null);
   const setActiveChatId = useCallback((id: string | null) => {
@@ -100,7 +153,10 @@ export function useChat({
 
   const fetchChats = useCallback(async (kbId: string, signal?: AbortSignal) => {
     try {
-      const res = await axios.get(`${API_BASE_URL}/api/kb/${kbId}/chats`, { signal });
+      const revision = nextChatRead();
+      const res = await axios.get<ChatEntry[]>(`${API_BASE_URL}/api/kb/${kbId}/chats`, { signal });
+      if (signal?.aborted || currentKbIdRef.current !== kbId) return;
+      setHistorySnapshot({ rows: res.data, revision });
       setChats(res.data);
     } catch (err: unknown) {
       if (axios.isCancel(err)) return;
@@ -116,25 +172,50 @@ export function useChat({
   // applied once, on mount). Keying it on activeChatId instead would remount
   // it on the previous chat's rows, before the fetch returns.
   const [transcriptKey, setTranscriptKey] = useState(0);
-  const pendingEditRef = useRef<string | null | undefined>(undefined);
-  // The edited question's attachments: an edit is a new question that keeps
-  // the files the original was asked about.
-  const pendingEditAttachmentsRef = useRef<MessageAttachment[]>([]);
-  const pendingFollowUpRef = useRef<string | null>(null);
   const fetchChatsTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const forkFocusTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const chatSwitchingRef = useRef(false);
+
+  const selectSeqRef = useRef(0);
+  const pendingTranscript = useRef<Promise<Message[]> | null>(null);
+  // A chat reopened mid-generation may have loaded only the question. Merge
+  // its saved answer after that load, preserving any newer local turn.
+  const reconcileAnswer = useCallback(async (chatId: string, answerId: string) => {
+    const selection = selectSeqRef.current;
+    try {
+      const [rows] = await Promise.all([fetchChatMessages(chatId), pendingTranscript.current]);
+      if (selection !== selectSeqRef.current || activeChatIdRef.current !== chatId || chatSwitchingRef.current) return;
+      const path = getPathToRoot(buildMessageMap(rows), answerId);
+      if (!path.length) return;
+      setMessageTree(prev => {
+        let next = prev;
+        for (const message of path) {
+          if (!next.has(message.id!)) next = addMessageToTree(next, message);
+          else if (message.id === answerId) next = updateMessageInTree(next, answerId, message);
+        }
+        return next;
+      });
+      // Reopening may have loaded only an earlier ancestor. A newer local
+      // turn has its own leaf outside this path and stays selected.
+      setActiveLeafId(leaf => !leaf || path.some(m => m.id === leaf) ? answerId : leaf);
+    } catch (err) {
+      if (selection === selectSeqRef.current) {
+        console.error('Failed to reload saved answer:', err);
+        toast.error(t('chatLoadError'));
+      }
+    }
+  }, [setMessageTree, setActiveLeafId, t, toast]);
 
   // Compose: SSE streaming
   const stream = useChatStream({
     currentKb, files, enhance,
     reasoningEnabled, webSearchEnabled, reasoningLevel, language,
     setMessageTree, messageTreeRef, setActiveLeafId,
-    activeChatIdRef, activeChatId, setActiveChatId, setChats,
-    fetchChats, fetchChatsTimerRef,
+    activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
+    fetchChats, fetchChatsTimerRef, reconcileAnswer,
     t,
   });
-  const { loading, chatAbortRef } = stream;
+  const { loading, chatAbortRef, leaveChat } = stream;
 
   // Cleanup timers and abort in-flight SSE on unmount. The ref *objects* are
   // captured locally so the cleanup reads their latest .current at unmount
@@ -170,10 +251,11 @@ export function useChat({
   // Resolves true once the chat's messages are on screen. False for a load
   // that failed, or that a later selection (or a new chat) overtook: its late
   // response must not install one chat's messages under another's id.
-  const selectSeqRef = useRef(0);
+  const selectedChat = useRef<ChatEntry | null>(null);
   // The active chat's messages could not be loaded: its screen is empty and
   // sending is locked; selecting it again retries.
-  const [chatLoadFailed, setChatLoadFailed] = useState(false);
+  const [chatLoadStatus, setChatLoadStatus] = useState<'idle' | 'loading' | 'failed' | 'missing'>('idle');
+  const chatLoadFailed = chatLoadStatus === 'failed' || chatLoadStatus === 'missing';
   const handleSelectChat = useCallback(async (chat: ChatEntry): Promise<boolean> => {
     alignKbPreviewWithChat(chat);
     if (chat.type === 'research') {
@@ -198,39 +280,24 @@ export function useChat({
       return false;
     }
 
+    leaveChat();
+    selectedChat.current = chat;
     setActiveChatId(chat.id);
     // The send lock covers the load; an earlier failure is no longer this chat's.
     chatSwitchingRef.current = true;
-    setChatLoadFailed(false);
+    setChatLoadStatus('loading');
     const seq = ++selectSeqRef.current;
     const overtaken = () => seq !== selectSeqRef.current || activeChatIdRef.current !== chat.id;
-    let loaded = false;
-    focusPrompt();
     try {
-      const res = await axios.get(`${API_BASE_URL}/api/chats/${chat.id}/messages`);
+      pendingTranscript.current = fetchChatMessages(chat.id);
+      const rawMessages = await pendingTranscript.current;
       if (overtaken()) return false;
-      const rawMessages: Message[] = (res.data as RawChatMessage[]).map((m) => ({
-        id: m.id,
-        createdAt: m.createdAt,
-        parentMessageId: m.parentMessageId || undefined,
-        role: m.role,
-        content: m.content,
-        sources: typeof m.sources === 'string' ? (() => { try { return JSON.parse(m.sources as string); } catch { return []; } })() : m.sources,
-        isEnhanced: m.isEnhanced,
-        reasoning: m.reasoning,
-        feedback: m.feedback,
-        verification: m.verification ?? null,
-        traceId: m.traceId ?? null,
-        structured_table: m.structured_table ?? null,
-        conflicts: m.conflicts,
-        ...(m.trajectory?.length ? { trajectory: m.trajectory } : {}),
-        ...(m.attachments?.length ? { attachments: m.attachments } : {}),
-      }));
       const newTree = buildMessageMap(rawMessages);
       setMessageTree(newTree);
       setTranscriptKey(k => k + 1);
       setActiveLeafId(findDefaultLeaf(newTree));
-      loaded = true;
+      setChatLoadStatus('idle');
+      chatSwitchingRef.current = false;
       return true;
     } catch (err: unknown) {
       if (overtaken()) return false;
@@ -243,19 +310,30 @@ export function useChat({
       setMessageTree(new Map());
       setTranscriptKey(k => k + 1);
       setActiveLeafId(null);
-      setChatLoadFailed(true);
+      setChatLoadStatus(axios.isAxiosError(err) && err.response?.status === 404 ? 'missing' : 'failed');
       return false;
     } finally {
-      if (seq === selectSeqRef.current && loaded) chatSwitchingRef.current = false;
+      if (seq === selectSeqRef.current) pendingTranscript.current = null;
     }
-  }, [onResearchLoaded, setActiveChatId, setMessageTree, setActiveLeafId, toast, t, focusPrompt]);
+  }, [onResearchLoaded, leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, toast, t]);
+
+  useEffect(() => {
+    if (transcriptKey && chatLoadStatus === 'idle' && selectedChat.current) focusPrompt();
+  }, [transcriptKey, chatLoadStatus, focusPrompt]);
+
+  const retryChatLoad = useCallback(() => {
+    if (selectedChat.current) void handleSelectChat(selectedChat.current);
+  }, [handleSelectChat]);
 
   const handleNewChat = useCallback(() => {
+    leaveChat();
+    selectedChat.current = null;
+    pendingTranscript.current = null;
     // Drops a chat still loading: its late messages must not fill the new
     // chat, and its send lock must not block it.
     selectSeqRef.current++;
     chatSwitchingRef.current = false;
-    setChatLoadFailed(false);
+    setChatLoadStatus('idle');
     setActiveChatId(null);
     setPendingRoleId(null);
     setRoleStart(null);
@@ -264,7 +342,7 @@ export function useChat({
     setEditingMessageId(null);
     setLoadedResearchSession(null);
     focusPrompt();
-  }, [setActiveChatId, setMessageTree, setActiveLeafId, focusPrompt]);
+  }, [leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, focusPrompt]);
 
   const handleDeleteChat = useCallback(async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -284,9 +362,10 @@ export function useChat({
 
   // Batch delete from the history selection mode: one confirmation, optimistic
   // removal, and only the chats whose DELETE failed come back.
-  const handleDeleteChats = useCallback(async (ids: string[]) => {
-    if (ids.length === 0) return false;
-    if (!await showConfirm(t('confirmDeleteChats').replace('{count}', String(ids.length)), undefined, { tone: 'destructive', confirmLabel: t('delete') })) return false;
+  const handleDeleteChats = useCallback(async (ids: string[], onPending?: (ids: string[]) => void) => {
+    if (ids.length === 0) return null;
+    if (!await showConfirm(t('confirmDeleteChats').replace('{count}', String(ids.length)), undefined, { tone: 'destructive', confirmLabel: t('delete') })) return null;
+    onPending?.(ids);
     let snapshot: ChatEntry[] = [];
     setChats(prev => { snapshot = prev; return prev.filter(c => !ids.includes(c.id)); });
     if (activeChatIdRef.current && ids.includes(activeChatIdRef.current)) handleNewChat();
@@ -297,24 +376,26 @@ export function useChat({
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
       toast.error(t('deleteChatError'));
     }
-    return true;
+    return ids.filter(id => !failed.has(id));
   }, [handleNewChat, showConfirm, t, toast]);
 
   // Rename from the history list: prompt with the current title, optimistic
   // update, roll back on a failed PATCH.
-  const handleRenameChat = useCallback(async (id: string, currentTitle: string) => {
+  const handleRenameChat = useCallback(async (id: string, currentTitle: string, onPending?: (title: string) => void): Promise<ChatRenameOutcome> => {
     const next = await showPrompt(t('renameChatPrompt'), currentTitle, t('renameChat'));
-    if (next === null) return;
+    if (next === null) return { status: 'cancelled' };
     const title = next.trim();
-    if (!title || title === currentTitle) return;
-    let snapshot: ChatEntry[] = [];
-    setChats(prev => { snapshot = prev; return prev.map(c => c.id === id ? { ...c, title } : c); });
+    if (!title || title === currentTitle) return { status: 'cancelled' };
+    onPending?.(title);
+    setChats(prev => prev.map(c => c.id === id ? { ...c, title } : c));
     try {
       await axios.patch(`${API_BASE_URL}/api/chats/${id}`, { title });
     } catch {
-      setChats(snapshot);
+      setChats(prev => prev.map(c => c.id === id && c.title === title ? { ...c, title: currentTitle } : c));
       toast.error(t('renameChatError'));
+      return { status: 'failed' };
     }
+    return { status: 'renamed', title };
   }, [showPrompt, t, toast]);
 
   // Orchestrating send: clears input, resets UI state, delegates to stream
@@ -322,8 +403,7 @@ export function useChat({
   // uploads (useComposerUploads) or an edited question's attachments. Resolves to whether the turn was sent, so the
   // composer keeps its files when it was not (PromptInput clears them only
   // after a send that did not throw).
-  // `text` replaces the input field's text (the upload start's first message).
-  const handleSendMessage = useCallback(async (e: React.FormEvent | React.KeyboardEvent, editParentId?: string | null, attachments: MessageAttachment[] = [], text?: string): Promise<boolean> => {
+  const handleSendMessage = useCallback(async (e: React.FormEvent | React.KeyboardEvent, submitted?: ComposerSubmission): Promise<boolean> => {
     e.preventDefault();
     if (chatLoadFailed) {
       // Otherwise the send would just do nothing: say why again.
@@ -332,7 +412,8 @@ export function useChat({
     }
     if (!currentKb || loading || chatSwitchingRef.current) return false;
 
-    const userMessage = (text ?? userMessageInput).trim();
+    const { text, revision, attachments = [], parentId, uploadStart } = submitted ?? { text: draft.get(), revision: draft.getRevision() };
+    const userMessage = (uploadStart ?? text).trim();
     if (!userMessage) return false;
 
     // Guard: require a sendable source selection before clearing input
@@ -344,7 +425,12 @@ export function useChat({
       ...(pendingRoleId ? { roleId: pendingRoleId } : {}),
     };
 
-    setUserMessageInput('');
+    // Both blob conversion and branch creation can finish after another edit.
+    let clearedRevision: number | undefined;
+    if (draft.getRevision() === revision && draft.get() === text) {
+      draft.set('');
+      clearedRevision = draft.getRevision();
+    }
     setEditingMessageId(null);
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
@@ -355,15 +441,17 @@ export function useChat({
     // composer keeps its attachments for a retry.
     // Resolves as soon as the server accepted the turn, not when the answer
     // has finished streaming: the composer clears its attachments on that.
+    const selection = selectSeqRef.current;
     return new Promise<boolean>(resolve => {
-      Promise.resolve(stream.handleSendMessage(e, userMessage, activeLeafId, editParentId, { ...sendOpts, onAccepted: () => resolve(true) }))
+      Promise.resolve(stream.handleSendMessage(e, userMessage, activeLeafId, parentId, { ...sendOpts, onAccepted: () => resolve(true) }))
         .then(accepted => {
-          // The question was not stored: give the user their text back too.
-          if (!accepted && text === undefined) setUserMessageInput(prev => prev || userMessage);
+          // The question was not stored: give the user their text back too —
+          // unless they moved to another chat or edited the draft meanwhile.
+          if (!accepted && uploadStart == null && selection === selectSeqRef.current && draft.getRevision() === clearedRevision) draft.set(text);
           resolve(accepted);
         }, () => resolve(false));
     });
-  }, [userMessageInput, currentKb, loading, files, activeLeafId, stream, pendingRoleId, chatLoadFailed, toast, t]);
+  }, [draft, currentKb, loading, files, activeLeafId, stream, pendingRoleId, chatLoadFailed, toast, t]);
 
   /**
    * A role card on the start page: a NEW chat in `start.roleId` (null = the
@@ -379,15 +467,16 @@ export function useChat({
     setRoleStart(start);
     const text = start.kind === 'task' ? start.text.trim() : '';
     if (!text || !start.send || !chatSourceSelection(currentKb, files).canSend) {
-      setUserMessageInput(text);
+      draft.set(text);
       if (start.kind !== 'file') requestAnimationFrame(() => textareaRef.current?.focus());
       return;
     }
     const e = { preventDefault: () => undefined } as unknown as React.FormEvent;
+    const selection = selectSeqRef.current;
     void Promise.resolve(stream.handleSendMessage(e, text, null, null, start.roleId ? { roleId: start.roleId } : {})).then(accepted => {
-      if (!accepted) setUserMessageInput(prev => prev || text);
+      if (!accepted && selection === selectSeqRef.current && !draft.get()) draft.set(text);
     });
-  }, [currentKb, loading, files, handleNewChat, stream]);
+  }, [currentKb, loading, files, handleNewChat, stream, draft]);
 
   // The role of the chat on screen: the open chat's, or the pending one of a new chat.
   const chatRoleId = activeChatId ? (chats.find(c => c.id === activeChatId)?.roleId ?? null) : pendingRoleId;
@@ -395,16 +484,6 @@ export function useChat({
   const handleStartEdit = useCallback((messageId: string) => {
     setEditingMessageId(messageId);
   }, []);
-
-  const handleEditSubmit = useCallback((messageId: string, newContent: string) => {
-    const msg = messageTreeRef.current.get(messageId);
-    if (!msg) return;
-    const parentId = msg.parentMessageId;
-    setEditingMessageId(null);
-    setUserMessageInput(newContent);
-    pendingEditRef.current = parentId || null;
-    pendingEditAttachmentsRef.current = msg.attachments ?? [];
-  }, [messageTreeRef]);
 
   /**
    * Every way of taking a conversation elsewhere opens a NEW chat (POST
@@ -415,8 +494,7 @@ export function useChat({
    *  - „Antwort neu generieren" — branched at the question, which the branch
    *    then answers (handleRegenerate);
    *  - editing a question — branched at the turn before it (an empty branch
-   *    for the first question), where the edit is then sent (the pending-edit
-   *    effect below).
+   *    for the first question), where the edit is then sent.
    * Resolves to the id of the copied message (undefined for an empty branch),
    * or null when branching failed (a toast says so).
    */
@@ -428,7 +506,7 @@ export function useChat({
     try {
       const res = await axios.post(`${API_BASE_URL}/api/chats/${chatId}/branch`, messageId ? { messageId } : {});
       const { copiedMessageId, ...branch } = res.data as ChatEntry & { copiedMessageId?: string };
-      setChats(prev => [branch, ...prev.filter(c => c.id !== branch.id)]);
+      addChat(branch);
       // The user went elsewhere while the branch was made: it joins the
       // history, but must not pull them back or send into it.
       if (activeChatIdRef.current !== chatId) return null;
@@ -441,7 +519,20 @@ export function useChat({
       toast.error(t('chatBranchFailed'));
       return null;
     }
-  }, [activeChatIdRef, handleSelectChat, toast, t]);
+  }, [activeChatIdRef, handleSelectChat, toast, t, addChat]);
+
+  const handleEditSubmit = useCallback(async (messageId: string, newContent: string) => {
+    const msg = messageTreeRef.current.get(messageId);
+    if (!msg || !newContent.trim()) return;
+    setEditingMessageId(null);
+    draft.set(newContent);
+    const revision = draft.getRevision();
+    const copied = await openBranch(msg.parentMessageId ?? null);
+    if (copied === null) return;
+    // The first question belongs at the root of its empty branch.
+    await handleSendMessage({ preventDefault() {} } as React.FormEvent,
+      { parentId: copied ?? null, text: newContent, revision, attachments: msg.attachments });
+  }, [messageTreeRef, draft, openBranch, handleSendMessage]);
 
   const handleForkFromMessage = useCallback(async (messageId: string) => {
     if (await openBranch(messageId) === null) return;
@@ -484,9 +575,9 @@ export function useChat({
   }, [messageTreeRef, stream, openBranch]);
 
   const handleFollowUpClick = useCallback((question: string) => {
-    pendingFollowUpRef.current = question;
-    setUserMessageInput(question);
-  }, []);
+    draft.set(question);
+    void handleSendMessage({ preventDefault() {} } as React.FormEvent);
+  }, [draft, handleSendMessage]);
 
   const handleFeedback = useCallback(async (messageId: string, feedback: 'positive' | 'negative' | null, comment?: string) => {
     if (!currentKb || !activeChatIdRef.current) return;
@@ -509,32 +600,6 @@ export function useChat({
     }
   }, [currentKb, setMessageTree, t, toast]);
 
-  // Auto-trigger for pending edits and follow-ups
-  useEffect(() => {
-    if (pendingFollowUpRef.current && userMessageInput === pendingFollowUpRef.current) {
-      pendingFollowUpRef.current = null;
-      const syntheticEvent = { preventDefault: () => { } } as React.FormEvent;
-      handleSendMessage(syntheticEvent);
-    } else if (pendingEditRef.current !== undefined && userMessageInput) {
-      const parentId = pendingEditRef.current;
-      const attachments = pendingEditAttachmentsRef.current;
-      pendingEditRef.current = undefined;
-      pendingEditAttachmentsRef.current = [];
-      const syntheticEvent = { preventDefault: () => { } } as React.FormEvent;
-      // An edited question is a new branch: copy the chat up to the turn
-      // before it (an empty branch for the first question) and send the
-      // edit there. `null` is passed through, not collapsed to undefined:
-      // the first question has no parent, and "no parent" must not be read
-      // as "no opinion" — that fell back to the active leaf and appended the
-      // edited question to the answer it was replacing.
-      void (async () => {
-        const copied = await openBranch(parentId);
-        if (copied === null) return;
-        await handleSendMessage(syntheticEvent, copied ?? null, attachments);
-      })();
-    }
-  }, [userMessageInput, handleSendMessage, openBranch]);
-
   return useMemo(() => ({
     // Message tree
     messageTree,
@@ -545,15 +610,15 @@ export function useChat({
     // Editing
     editingMessageId,
     setEditingMessageId,
-    // Fork
     // Input
-    userMessageInput,
-    setUserMessageInput,
+    draft,
     loading,
     // Chat history
     chats,
+    historySnapshot,
     setChats,
     activeChatId,
+    chatLoadStatus,
     chatLoadFailed,
     setActiveChatId,
     // Research
@@ -561,9 +626,11 @@ export function useChat({
     setLoadedResearchSession,
     // Refs
     textareaRef,
+    selectionGeneration: selectSeqRef,
     transcriptKey,
     // Handlers
     handleSelectChat,
+    retryChatLoad,
     handleNewChat,
     handleDeleteChat,
     handleRenameChat,
@@ -591,14 +658,17 @@ export function useChat({
     messages,
     setActiveChatId,
     editingMessageId,
-    userMessageInput,
+    draft,
     loading,
     chats,
+    historySnapshot,
     activeChatId,
+    chatLoadStatus,
     chatLoadFailed,
     loadedResearchSession,
     transcriptKey,
     handleSelectChat,
+    retryChatLoad,
     handleNewChat,
     handleDeleteChat,
     handleRenameChat,
