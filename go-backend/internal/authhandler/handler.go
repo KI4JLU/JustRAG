@@ -49,6 +49,8 @@ type Store interface {
 	// CreateLDAPUser provisions an ldap account; ErrUsernameTaken when the
 	// username exists in any letter case.
 	CreateLDAPUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error)
+	// CreateUser provisions an oidc account; ErrUsernameTaken when the
+	// username exists in any letter case.
 	CreateUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error)
 	GetActiveAuthProviders(ctx context.Context) ([]adminproviders.AuthProviderRow, error)
 

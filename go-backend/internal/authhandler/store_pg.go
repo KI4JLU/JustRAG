@@ -101,23 +101,9 @@ func (s *PGStore) GetUserByID(ctx context.Context, id string) (*users.UserRow, e
 	return toUserRow(*row), nil
 }
 
-// CreateUser inserts a new user and returns the stored row.
+// CreateUser provisions an OIDC account (see createProvisionedUser).
 func (s *PGStore) CreateUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error) {
-	const sql = `
-		INSERT INTO users (username, password_hash, auth_method, first_name, last_name, email, role, external_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING ` + userCols
-
-	row, err := pgxutil.QueryOne[userDBRow](ctx, s.pool, sql,
-		data.Username, data.PasswordHash, data.AuthMethod,
-		data.FirstName, data.LastName, data.Email, data.Role, data.ExternalID)
-	if err != nil {
-		return nil, err
-	}
-	if row == nil {
-		return nil, fmt.Errorf("CreateUser: no row returned")
-	}
-	return toUserRow(*row), nil
+	return s.createProvisionedUser(ctx, data)
 }
 
 // SyncProfile copies the name and e-mail the login provider sent into the
@@ -219,11 +205,17 @@ func (s *PGStore) GetUsersByUsernames(ctx context.Context, names []string) ([]*u
 	return out, nil
 }
 
-// CreateLDAPUser provisions an LDAP account. users.username is unique only
-// case-sensitively, so the insert is serialised per lower-cased name with the
-// transaction advisory lock the admin account routes take, and refused with
-// ErrUsernameTaken when a row of that name in any letter case exists by then.
+// CreateLDAPUser provisions an LDAP account (see createProvisionedUser).
 func (s *PGStore) CreateLDAPUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error) {
+	return s.createProvisionedUser(ctx, data)
+}
+
+// createProvisionedUser inserts the account a first provider login creates.
+// users.username is unique only case-sensitively, so the insert is
+// serialised per lower-cased name with the transaction advisory lock the
+// admin account routes take, and refused with ErrUsernameTaken when a row of
+// that name in any letter case exists by then.
+func (s *PGStore) createProvisionedUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error) {
 	var created *users.UserRow
 	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
@@ -245,10 +237,10 @@ func (s *PGStore) CreateLDAPUser(ctx context.Context, data users.UserCreate) (*u
 			data.Username, data.PasswordHash, data.AuthMethod,
 			data.FirstName, data.LastName, data.Email, data.Role, data.ExternalID)
 		if err != nil {
-			return fmt.Errorf("insert ldap user: %w", err)
+			return fmt.Errorf("insert %s user: %w", data.AuthMethod, err)
 		}
 		if row == nil {
-			return errors.New("insert ldap user: no row returned")
+			return fmt.Errorf("insert %s user: no row returned", data.AuthMethod)
 		}
 		created = toUserRow(*row)
 		return nil
