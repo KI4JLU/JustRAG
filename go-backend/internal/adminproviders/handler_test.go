@@ -513,3 +513,143 @@ func TestDeleteAuthProvider_Returns204(t *testing.T) {
 		t.Fatalf("expected 204, got %d: %s", rr.Code, rr.Body.String())
 	}
 }
+
+// patchOIDC sends PATCH /api/admin/auth-providers/oidc-1 with body against a
+// stored OIDC row (active as given) whose clientSecret is storedSecret.
+// conflict is the single-active checker's answer; checked counts its calls.
+func patchOIDC(t *testing.T, store *mockStore, storedSecret string, active, conflict bool, checked *int, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	existing := makeProvider("oidc-1", "oidc", "Campus SSO")
+	existing.IsActive = active
+	existing.Config = json.RawMessage(`{"issuerURL":"https://idp","clientID":"c","redirectURI":"https://app/cb","clientSecret":"` + storedSecret + `"}`)
+	updated := existing
+	store.fetched, store.updated = &existing, &updated
+	check := func(context.Context, string) (bool, error) { *checked++; return conflict, nil }
+	h := adminproviders.NewHandler(store).WithOIDCHooks(fakeWrap, check, nil)
+	req := httptest.NewRequest(http.MethodPatch, "/api/admin/auth-providers/oidc-1", bytes.NewBufferString(body))
+	req.SetPathValue("id", "oidc-1")
+	rr := httptest.NewRecorder()
+	h.UpdateAuthProvider(rr, req)
+	return rr
+}
+
+func clientSecret(t *testing.T, cfg json.RawMessage) (string, bool) {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(cfg, &m); err != nil {
+		t.Fatalf("unmarshal config: %v", err)
+	}
+	v, ok := m["clientSecret"].(string)
+	return v, ok
+}
+
+// Oracle: every config write to an OIDC row stores clientSecret encrypted,
+// with or without `type` in the body. The masked placeholder keeps the stored
+// secret (the write replaces the whole config, so dropping it would delete
+// the secret), and a stored plaintext secret is encrypted on that write.
+func TestUpdateOIDCProvider_SealsClientSecret(t *testing.T) {
+	const cfg = `"issuerURL":"https://idp","clientID":"c","redirectURI":"https://app/cb"`
+	cases := []struct {
+		name, stored, body, want string
+	}{
+		{"new secret without type", "enc:old", `{"config":{` + cfg + `,"clientSecret":"rotated"}}`, "enc:rotated"},
+		{"new secret with type", "enc:old", `{"type":"oidc","config":{` + cfg + `,"clientSecret":"rotated"}}`, "enc:rotated"},
+		{"masked without type", "enc:old", `{"config":{` + cfg + `,"clientSecret":"********"}}`, "enc:old"},
+		{"masked with type (admin form)", "enc:old", `{"type":"oidc","name":"Campus SSO","isActive":true,"config":{` + cfg + `,"clientSecret":"********"}}`, "enc:old"},
+		{"masked, stored plaintext", "legacy", `{"config":{` + cfg + `,"clientSecret":"********"}}`, "enc:legacy"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &mockStore{}
+			checked := 0
+			rr := patchOIDC(t, store, tc.stored, true, false, &checked, tc.body)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+			}
+			got, ok := clientSecret(t, *store.lastUpdate.Config)
+			if !ok || got != tc.want {
+				t.Fatalf("stored clientSecret = %q (present %v), want %q", got, ok, tc.want)
+			}
+		})
+	}
+}
+
+// Oracle: a PATCH without `type` to an OIDC row is still validated as OIDC.
+func TestUpdateOIDCProvider_WithoutTypeValidates(t *testing.T) {
+	store := &mockStore{}
+	checked := 0
+	rr := patchOIDC(t, store, "enc:old", true, false, &checked, `{"config":{"clientID":"c","redirectURI":"https://app/cb"}}`)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rr.Code, rr.Body.String())
+	}
+	if store.lastUpdate != nil {
+		t.Fatal("a refused config must not be stored")
+	}
+}
+
+// Oracle: activating an OIDC row while another one is active is refused, also
+// when the body carries only isActive; a rename or a deactivation never asks.
+func TestUpdateOIDCProvider_SingleActive(t *testing.T) {
+	cases := []struct {
+		name          string
+		storedActive  bool
+		body          string
+		status, calls int
+	}{
+		{"activate without type", false, `{"isActive":true}`, http.StatusBadRequest, 1},
+		{"type only, stored active", true, `{"type":"oidc"}`, http.StatusBadRequest, 1},
+		{"type only, stored inactive", false, `{"type":"oidc"}`, http.StatusOK, 0},
+		{"deactivate", true, `{"isActive":false}`, http.StatusOK, 0},
+		{"rename", true, `{"name":"SSO"}`, http.StatusOK, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &mockStore{}
+			checked := 0
+			rr := patchOIDC(t, store, "enc:old", tc.storedActive, true, &checked, tc.body)
+			if rr.Code != tc.status || checked != tc.calls {
+				t.Fatalf("status = %d (want %d), conflict checks = %d (want %d): %s", rr.Code, tc.status, checked, tc.calls, rr.Body.String())
+			}
+		})
+	}
+}
+
+// Oracle: a secret that is not a string can be neither encrypted nor masked,
+// so it is refused before anything is stored (LDAP and OIDC alike).
+func TestUpdateProvider_NonStringSecretRefused(t *testing.T) {
+	const oidcCfg = `"issuerURL":"https://idp","clientID":"c","redirectURI":"https://app/cb"`
+	t.Run("oidc", func(t *testing.T) {
+		store := &mockStore{}
+		checked := 0
+		rr := patchOIDC(t, store, "enc:old", true, false, &checked, `{"config":{`+oidcCfg+`,"clientSecret":["s3cr3t"]}}`)
+		if rr.Code != http.StatusBadRequest || store.lastUpdate != nil {
+			t.Fatalf("status = %d, stored = %v; want 400 and nothing stored", rr.Code, store.lastUpdate != nil)
+		}
+	})
+	t.Run("ldap", func(t *testing.T) {
+		store := &mockStore{}
+		rr := patchLDAP(t, store, `{"url":"ldap://x","bindCredentials":"enc:original"}`, `{"config":{"url":"ldap://x","bindCredentials":{"v":"s3cr3t"}}}`)
+		if rr.Code != http.StatusBadRequest || store.lastUpdate != nil {
+			t.Fatalf("status = %d, stored = %v; want 400 and nothing stored", rr.Code, store.lastUpdate != nil)
+		}
+	})
+}
+
+// Oracle: the stored config belongs to the stored protocol, so a type change
+// without a config is refused (it would leave e.g. an OIDC row with an LDAP
+// config); with a config for the new protocol it is saved.
+func TestUpdateProvider_TypeChangeNeedsConfig(t *testing.T) {
+	store := &mockStore{}
+	rr := patchLDAP(t, store, `{"url":"ldap://x"}`, `{"type":"oidc"}`)
+	if rr.Code != http.StatusBadRequest || store.lastUpdate != nil {
+		t.Fatalf("type only: status = %d, stored = %v; want 400 and nothing stored", rr.Code, store.lastUpdate != nil)
+	}
+	store = &mockStore{}
+	rr = patchLDAP(t, store, `{"url":"ldap://x"}`, `{"type":"oidc","config":{"issuerURL":"https://idp","clientID":"c","redirectURI":"https://app/cb","clientSecret":"s"}}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("type with config: status = %d: %s", rr.Code, rr.Body.String())
+	}
+	if got, _ := clientSecret(t, *store.lastUpdate.Config); got != "enc:s" {
+		t.Fatalf("stored clientSecret = %q, want enc:s", got)
+	}
+}
