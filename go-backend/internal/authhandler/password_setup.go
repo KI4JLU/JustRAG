@@ -39,11 +39,11 @@ type PasswordSetupStore interface {
 	GetPasswordToken(ctx context.Context, tokenHash string) (*PasswordToken, error)
 	// SetPasswordByToken, in one transaction: locks the link, passes it to
 	// check (whose error aborts and is returned as is), sets the user's
-	// password, spends every open link of the user, writes the audit row and
-	// runs beforeCommit. A missing link reaches check as nil.
+	// password and raises their session generation, spends every open link
+	// of the user and writes the audit row. A missing link reaches check as
+	// nil.
 	SetPasswordByToken(ctx context.Context, tokenHash, passwordHash string,
-		check func(*PasswordToken) error,
-		beforeCommit func(context.Context, *PasswordToken) error) error
+		check func(*PasswordToken) error) error
 }
 
 // setupLinkError is a refusal of a setup link, with its response.
@@ -222,43 +222,26 @@ func (h *Handler) CompletePasswordSetup(w http.ResponseWriter, r *http.Request) 
 		}
 		return nil
 	}
-	// Old sessions end before the new password exists: a failed revocation
-	// rolls the change back.
-	revoke := func(ctx context.Context, t *PasswordToken) error {
-		if h.blacklist == nil {
-			return nil
-		}
-		if err := h.blacklist.RevokeUserTokens(ctx, t.UserID); err != nil {
-			return fmt.Errorf("%w: %w", errRevokeSessions, err)
-		}
-		return nil
-	}
-	err = store.SetPasswordByToken(ctx, tokenHash, string(hashed), check, revoke)
+	// The new password raises the session generation in the same
+	// transaction, which ends every old session — also a token a login got
+	// from the old hash just before the commit.
+	err = store.SetPasswordByToken(ctx, tokenHash, string(hashed), check)
 	var linkErr *setupLinkError
 	switch {
 	case errors.As(err, &linkErr):
 		h.writeSetupLinkError(w, r, linkErr)
 		return
-	case errors.Is(err, errRevokeSessions):
-		logctx.From(ctx).ErrorContext(ctx, "auth: password setup: revoke sessions failed", "error", err)
-		httputil.WriteErrorCtx(ctx, w, http.StatusServiceUnavailable, "could not end the account's sessions, password not changed")
-		return
 	case err != nil:
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	// A login that read the old hash just before the commit may have got a
-	// token after the first cutoff; a second cutoff ends it too. Best effort:
-	// the password is set either way.
+	// Announce the revocation to every process. Best effort: the generation
+	// refuses the old tokens either way.
 	if h.blacklist != nil {
 		if err := h.blacklist.RevokeUserTokens(ctx, tok.UserID); err != nil {
-			logctx.From(ctx).WarnContext(ctx, "auth: password setup: post-commit revoke failed", "error", err)
+			logctx.From(ctx).WarnContext(ctx, "auth: password setup: announcing session revocation failed", "error", err)
 		}
 	}
 	logctx.From(ctx).Info("auth.password_set", "user_id", tok.UserID, "purpose", tok.Purpose)
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// errRevokeSessions marks a password setup rolled back because the account's
-// sessions could not be revoked.
-var errRevokeSessions = errors.New("revoke sessions")
