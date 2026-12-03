@@ -117,37 +117,21 @@ func writeAccountError(ctx context.Context, w http.ResponseWriter, err error) {
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "username_taken", "username is taken")
 	case errors.Is(err, ErrUsernameReserved):
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "username_reserved", "username is reserved")
-	case errors.Is(err, errRevokeSessions):
-		logctx.From(ctx).ErrorContext(ctx, "adminusers: revoke sessions failed", "error", err)
-		httputil.WriteErrorCtx(ctx, w, http.StatusServiceUnavailable, "could not end the account's sessions, nothing changed")
 	default:
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 	}
 }
 
-// errRevokeSessions marks a change rolled back because the account's
-// sessions could not be revoked.
-var errRevokeSessions = errors.New("revoke sessions")
-
-// revokeSessions ends every session of u; the error rolls the change back.
-func (h *Handler) revokeSessions(ctx context.Context, u *UserListRow) error {
-	if h.blacklist == nil {
-		return nil
-	}
-	if err := h.blacklist.RevokeUserTokens(ctx, u.ID); err != nil {
-		return fmt.Errorf("%w: %w", errRevokeSessions, err)
-	}
-	return nil
-}
-
-// revokeAgain repeats the revocation after the commit, for a login that read
-// the row just before it. Best effort: the change is committed either way.
-func (h *Handler) revokeAgain(ctx context.Context, id string) {
+// announceRevocation tells every process that id's sessions ended, after the
+// change that raised the session generation (or deleted the row) committed.
+// Best effort: the generation refuses the old tokens either way, a failure
+// only leaves other processes on their cached generation for a few seconds.
+func (h *Handler) announceRevocation(ctx context.Context, id string) {
 	if h.blacklist == nil {
 		return
 	}
 	if err := h.blacklist.RevokeUserTokens(ctx, id); err != nil {
-		logctx.From(ctx).WarnContext(ctx, "adminusers: post-commit revoke failed", "error", err, "user_id", id)
+		logctx.From(ctx).WarnContext(ctx, "adminusers: announcing session revocation failed", "error", err, "user_id", id)
 	}
 }
 
@@ -461,25 +445,19 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		if err := manage(u); err != nil {
 			return err
 		}
-		if upd.Username != nil && *upd.Username != u.Username && localauth.IsReservedUsername(*upd.Username) {
+		renamed = upd.Username != nil && *upd.Username != u.Username
+		if renamed && localauth.IsReservedUsername(*upd.Username) {
 			return ErrUsernameReserved
 		}
 		return nil
 	}
-	updated, err := h.store.UpdateAccount(ctx, id, upd, caller.ID, check,
-		func(ctx context.Context, u *UserListRow) error {
-			if upd.Username == nil || *upd.Username == u.Username {
-				return nil
-			}
-			renamed = true
-			return h.revokeSessions(ctx, u)
-		})
+	updated, err := h.store.UpdateAccount(ctx, id, upd, caller.ID, check)
 	if err != nil {
 		writeAccountError(ctx, w, err)
 		return
 	}
 	if renamed {
-		h.revokeAgain(ctx, id)
+		h.announceRevocation(ctx, id)
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, updated)
 }
@@ -512,19 +490,13 @@ func (h *Handler) setDisabled(w http.ResponseWriter, r *http.Request, disabled b
 	if disabled {
 		check = notSystem(check)
 	}
-	updated, err := h.store.SetDisabled(ctx, id, disabled, caller.ID, check,
-		func(ctx context.Context, u *UserListRow) error {
-			if !disabled {
-				return nil
-			}
-			return h.revokeSessions(ctx, u)
-		})
+	updated, err := h.store.SetDisabled(ctx, id, disabled, caller.ID, check)
 	if err != nil {
 		writeAccountError(ctx, w, err)
 		return
 	}
 	if disabled {
-		h.revokeAgain(ctx, id)
+		h.announceRevocation(ctx, id)
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, updated)
 }

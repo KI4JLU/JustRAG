@@ -354,7 +354,9 @@ func (s *PGStore) DeleteUnreadForKB(ctx context.Context, userID, kbID string) (i
 }
 
 // Create writes ev for every recipient whose delivery for ev.Type is not
-// off, in one statement. Unknown or deleted users are skipped. With a
+// off, in one statement. Unknown, deleted and disabled users are skipped:
+// every targeted fan-out goes through here, so this is where a disabled
+// account stops getting entries. With a
 // coalescing key, a recipient's unread entry with that key absorbs the event:
 // its count grows by the event's count (default 1), the other data keys take
 // the event's values (source fields are replaced, never carried over from an
@@ -383,7 +385,7 @@ func (s *PGStore) Create(ctx context.Context, ev Event, recipients []string) ([]
 			SELECT u.id AS user_id, COALESCE(p.delivery, $9) AS delivery
 			FROM users u
 			LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.type = $2
-			WHERE u.id = ANY($1::uuid[]) AND COALESCE(p.delivery, $9) <> 'off'
+			WHERE u.id = ANY($1::uuid[]) AND u.disabled_at IS NULL AND COALESCE(p.delivery, $9) <> 'off'
 		), ins AS (
 			INSERT INTO notifications AS n (user_id, type, kb_id, file_id, chat_id, actor_id, data, coalesce_key)
 			SELECT r.user_id, $2, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid, NULLIF($5, '')::uuid,
@@ -454,9 +456,9 @@ type BroadcastResult struct {
 	EmailNotificationIDs []string
 }
 
-// Broadcast writes one entry per user (all users, minus those with delivery
-// off) — once per key: a key seen before writes nothing, so two replicas
-// that see the same event fan it out only once.
+// Broadcast writes one entry per user (all users, minus disabled ones and
+// those with delivery off) — once per key: a key seen before writes nothing,
+// so two replicas that see the same event fan it out only once.
 func (s *PGStore) Broadcast(ctx context.Context, key string, t Type, data map[string]any) (BroadcastResult, error) {
 	if data == nil {
 		data = map[string]any{}
@@ -487,7 +489,7 @@ func (s *PGStore) Broadcast(ctx context.Context, key string, t Type, data map[st
 			SELECT u.id, $2, $3::jsonb, $1::uuid
 			FROM users u
 			LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.type = $2
-			WHERE COALESCE(p.delivery, $4) <> 'off'
+			WHERE u.disabled_at IS NULL AND COALESCE(p.delivery, $4) <> 'off'
 			RETURNING id, user_id
 		)
 		SELECT ins.id::text, COALESCE(p.delivery, $4) = 'email'
@@ -667,10 +669,14 @@ type EmailJob struct {
 	Notification
 	Email    string
 	Delivery Delivery
+	// Disabled: the recipient's account is disabled now (users.disabled_at),
+	// though it may not have been when the entry was written.
+	Disabled bool
 }
 
 // LoadEmailJob returns the entry with its recipient's account address
-// (users.email, "" when none) and current delivery for the type. An address
+// (users.email, "" when none), current delivery for the type and whether
+// the account is disabled. An address
 // the user set themselves is confirmed before it gets there (see
 // ConfirmEmailChange); one from the login provider or an admin is trusted.
 func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error) {
@@ -682,7 +688,8 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 	row := s.pool.QueryRow(ctx, `
 		SELECT `+selectCols+`,
 		       COALESCE(u.email, ''),
-		       COALESCE(p.delivery, '')
+		       COALESCE(p.delivery, ''),
+		       u.disabled_at IS NOT NULL
 		FROM notifications n
 		JOIN users u ON u.id = n.user_id
 		LEFT JOIN users a ON a.id = n.actor_id
@@ -695,7 +702,7 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 		data      []byte
 	)
 	err := row.Scan(&j.ID, &typ, &j.CreatedAt, &j.ReadAt, &j.KBID, &j.FileID, &j.ChatID,
-		&actorID, &actorName, &data, &email, &delivery)
+		&actorID, &actorName, &data, &email, &delivery, &j.Disabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return EmailJob{}, ErrNotFound
 	}

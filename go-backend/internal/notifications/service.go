@@ -34,7 +34,7 @@ func NewService(store *PGStore, pub *Publisher, enq Enqueuer, emailEnabled bool)
 // e-mail for each new entry whose recipient chose e-mail. Failures are
 // logged, never returned: a notification must not fail the action that
 // caused it. It returns the recipients who got (or had updated) an entry —
-// not those whose delivery for the type is off. The e-mail is best effort: it is enqueued after the entry is
+// not disabled accounts or those whose delivery for the type is off. The e-mail is best effort: it is enqueued after the entry is
 // committed, so a crash in between loses the mail, never the entry.
 func (s *Service) Notify(ctx context.Context, ev Event, recipients ...string) []string {
 	if s == nil || s.store == nil {
@@ -82,7 +82,7 @@ func (s *Service) DropUnreadForKB(ctx context.Context, userID, kbID string) {
 	}
 }
 
-// Broadcast writes one entry of type t for every user — once per key — and
+// Broadcast writes one entry of type t for every enabled user — once per key — and
 // tells every open stream. Logged, never returned, like Notify.
 func (s *Service) Broadcast(ctx context.Context, key string, t Type, data map[string]any) {
 	if s == nil || s.store == nil {

@@ -89,8 +89,8 @@ func (m *mockStore) OpenPasswordLink(_ context.Context, id, tokenHash string) (*
 	return &l, nil
 }
 
-func (m *mockStore) UpdateAccount(ctx context.Context, id string, upd adminusers.AccountUpdate, _ string,
-	check func(*adminusers.UserListRow) error, beforeCommit func(context.Context, *adminusers.UserListRow) error,
+func (m *mockStore) UpdateAccount(_ context.Context, id string, upd adminusers.AccountUpdate, _ string,
+	check func(*adminusers.UserListRow) error,
 ) (*adminusers.UserListRow, error) {
 	u := m.lockedUser(id)
 	if err := check(u); err != nil {
@@ -99,9 +99,6 @@ func (m *mockStore) UpdateAccount(ctx context.Context, id string, upd adminusers
 	if m.usernameTaken {
 		return nil, adminusers.ErrUsernameTaken
 	}
-	if err := beforeCommit(ctx, u); err != nil {
-		return nil, err
-	}
 	m.updates = append(m.updates, upd)
 	if upd.Username != nil {
 		u.Username = *upd.Username
@@ -109,14 +106,11 @@ func (m *mockStore) UpdateAccount(ctx context.Context, id string, upd adminusers
 	return u, nil
 }
 
-func (m *mockStore) SetDisabled(ctx context.Context, id string, disabled bool, _ string,
-	check func(*adminusers.UserListRow) error, beforeCommit func(context.Context, *adminusers.UserListRow) error,
+func (m *mockStore) SetDisabled(_ context.Context, id string, disabled bool, _ string,
+	check func(*adminusers.UserListRow) error,
 ) (*adminusers.UserListRow, error) {
 	u := m.lockedUser(id)
 	if err := check(u); err != nil {
-		return nil, err
-	}
-	if err := beforeCommit(ctx, u); err != nil {
 		return nil, err
 	}
 	m.disabledCalls = append(m.disabledCalls, disabled)
@@ -151,8 +145,8 @@ func (m *mockStore) GetUserByID(_ context.Context, id string) (*adminusers.UserL
 	return nil, nil
 }
 
-func (m *mockStore) UpdateRole(ctx context.Context, id, role, operatorID string,
-	check func(*adminusers.UserListRow) error, beforeCommit func(context.Context, *adminusers.UserListRow) error,
+func (m *mockStore) UpdateRole(_ context.Context, id, role, operatorID string,
+	check func(*adminusers.UserListRow) error,
 ) (*adminusers.UserListRow, error) {
 	u := m.lockedUser(id)
 	if err := check(u); err != nil {
@@ -160,9 +154,6 @@ func (m *mockStore) UpdateRole(ctx context.Context, id, role, operatorID string,
 	}
 	if m.updateErr != nil {
 		return nil, m.updateErr
-	}
-	if err := beforeCommit(ctx, u); err != nil {
-		return nil, err
 	}
 	m.lastUpdateID = id
 	m.lastUpdateRole = role

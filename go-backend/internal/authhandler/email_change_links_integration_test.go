@@ -71,14 +71,13 @@ func TestRedeemAfterEmailCorrection_PG(t *testing.T) {
 		}
 		return nil
 	}
-	noop := func(context.Context, *adminusers.UserListRow) error { return nil }
 	operator := insertUser(t, pool, fmt.Sprintf("mailfix-op-%d", time.Now().UnixNano()))
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM admin_audit_logs WHERE operator_id = $1::uuid`, operator) })
 
 	t.Run("admin users panel", func(t *testing.T) {
 		id, tok := newAccount(t)
 		addr := "new@example.org"
-		if _, err := adminusers.NewStore(pool).UpdateAccount(ctx, id, adminusers.AccountUpdate{Email: &addr}, operator, accept, noop); err != nil {
+		if _, err := adminusers.NewStore(pool).UpdateAccount(ctx, id, adminusers.AccountUpdate{Email: &addr}, operator, accept); err != nil {
 			t.Fatal(err)
 		}
 		wantSpent(t, tok)
@@ -87,7 +86,7 @@ func TestRedeemAfterEmailCorrection_PG(t *testing.T) {
 	t.Run("admin users panel, letter case only", func(t *testing.T) {
 		id, tok := newAccount(t)
 		addr := "Old@Example.org"
-		if _, err := adminusers.NewStore(pool).UpdateAccount(ctx, id, adminusers.AccountUpdate{Email: &addr}, operator, accept, noop); err != nil {
+		if _, err := adminusers.NewStore(pool).UpdateAccount(ctx, id, adminusers.AccountUpdate{Email: &addr}, operator, accept); err != nil {
 			t.Fatal(err)
 		}
 		if rr := redeem(t, false, tok); rr.Code != http.StatusNoContent {
@@ -99,8 +98,7 @@ func TestRedeemAfterEmailCorrection_PG(t *testing.T) {
 		id, tok := newAccount(t)
 		addr := "new@example.org"
 		got, err := users.NewStore(pool).UpdateUserGuarded(ctx, id, users.UserUpdate{Email: &addr},
-			users.UserGuard{PasswordHash: "", Role: "user", AuthMethod: "local"},
-			func(context.Context) error { return nil })
+			users.UserGuard{PasswordHash: "", Role: "user", AuthMethod: "local"})
 		if err != nil || got == nil {
 			t.Fatalf("UpdateUserGuarded = %+v, %v", got, err)
 		}

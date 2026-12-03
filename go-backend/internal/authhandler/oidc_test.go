@@ -81,6 +81,10 @@ func (f *fakeOIDCStore) GetUsersByUsername(ctx context.Context, username string)
 	return f.byUsername[strings.ToLower(username)], nil
 }
 
+func (f *fakeOIDCStore) EndSessions(ctx context.Context, userID string) error {
+	return nil
+}
+
 func (f *fakeOIDCStore) LinkUserExternalID(ctx context.Context, userID, externalID string) (*users.UserRow, error) {
 	if f.linkErr != nil {
 		return nil, f.linkErr
