@@ -54,8 +54,9 @@ type UserCreate struct {
 	LastName     *string
 	Email        *string
 	Role         string
-	// ExternalID stores the OIDC `sub` for users provisioned via OIDC.
-	// Nil for local / LDAP users.
+	// ExternalID stores the OIDC `sub` of an oidc account, or the stable
+	// directory id ("ldap:" + value) of an ldap account. Nil for local
+	// accounts and for ldap accounts that have not logged in since.
 	ExternalID *string
 }
 
@@ -119,6 +120,10 @@ func NewHandler(store Store, tokens TokenRevoker, failures ...FailureRecorder) *
 // AuthMethodLocal is users.auth_method for an account that logs in with its
 // own password (seeded or created in the app), as opposed to ldap or oidc.
 const AuthMethodLocal = "local"
+
+// AuthMethodLDAP is users.auth_method for an account that logs in at an LDAP
+// directory.
+const AuthMethodLDAP = "ldap"
 
 // fullUserResponse is the response shape for an admin or own-profile lookup.
 type fullUserResponse struct {

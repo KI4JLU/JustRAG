@@ -73,6 +73,34 @@ func (m *mockStore) GetUsersByUsername(_ context.Context, username string) ([]*u
 	return nil, nil
 }
 
+func (m *mockStore) GetUserByExternalID(_ context.Context, externalID string) (*users.UserRow, error) {
+	if m.user != nil && m.user.ExternalID != nil && *m.user.ExternalID == externalID {
+		return m.user, nil
+	}
+	return nil, nil
+}
+
+func (m *mockStore) BindLDAPIdentity(_ context.Context, userID, ldapID string) (*users.UserRow, error) {
+	if m.user != nil && m.user.ID == userID && m.user.ExternalID == nil {
+		m.user.ExternalID = &ldapID
+		return m.user, nil
+	}
+	return nil, nil
+}
+
+func (m *mockStore) GetUsersByUsernames(ctx context.Context, names []string) ([]*users.UserRow, error) {
+	for _, n := range names {
+		if rows, _ := m.GetUsersByUsername(ctx, n); len(rows) > 0 {
+			return rows, nil
+		}
+	}
+	return nil, nil
+}
+
+func (m *mockStore) CreateLDAPUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error) {
+	return m.CreateUser(ctx, data)
+}
+
 func (m *mockStore) CreateUser(_ context.Context, data users.UserCreate) (*users.UserRow, error) {
 	return &users.UserRow{
 		ID:       "new-user-id",
