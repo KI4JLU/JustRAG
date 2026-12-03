@@ -363,6 +363,16 @@ func (s *PGStore) DeleteUnreadForKB(ctx context.Context, userID, kbID string) (i
 // earlier source), "fileName" is dropped (it names one file only), and
 // created_at moves to now so the entry rises to the top.
 func (s *PGStore) Create(ctx context.Context, ev Event, recipients []string) ([]Created, error) {
+	var out []Created
+	err := retryConflicts(ctx, func() error {
+		var err error
+		out, err = s.create(ctx, ev, recipients)
+		return err
+	})
+	return out, err
+}
+
+func (s *PGStore) create(ctx context.Context, ev Event, recipients []string) ([]Created, error) {
 	if len(recipients) == 0 {
 		return nil, nil
 	}
@@ -460,6 +470,16 @@ type BroadcastResult struct {
 // those with delivery off) — once per key: a key seen before writes nothing,
 // so two replicas that see the same event fan it out only once.
 func (s *PGStore) Broadcast(ctx context.Context, key string, t Type, data map[string]any) (BroadcastResult, error) {
+	var out BroadcastResult
+	err := retryConflicts(ctx, func() error {
+		var err error
+		out, err = s.broadcast(ctx, key, t, data)
+		return err
+	})
+	return out, err
+}
+
+func (s *PGStore) broadcast(ctx context.Context, key string, t Type, data map[string]any) (BroadcastResult, error) {
 	if data == nil {
 		data = map[string]any{}
 	}
@@ -908,6 +928,10 @@ var ErrBroadcastNotEditable = errors.New("notifications: only announcements can 
 // and not be deleted (else ErrNotFound); it locks the record so two admins'
 // actions on it run one after the other.
 func (s *PGStore) broadcastTx(ctx context.Context, rawID string, fn func(tx pgx.Tx, id, typ string, withdrawn bool) error) error {
+	return retryConflicts(ctx, func() error { return s.broadcastTxOnce(ctx, rawID, fn) })
+}
+
+func (s *PGStore) broadcastTxOnce(ctx context.Context, rawID string, fn func(tx pgx.Tx, id, typ string, withdrawn bool) error) error {
 	parsed, err := uuid.Parse(rawID)
 	if err != nil {
 		return ErrNotFound
@@ -1048,4 +1072,35 @@ func (s *PGStore) DeleteBroadcast(ctx context.Context, id string) error {
 		}
 		return nil
 	})
+}
+
+// conflictAttempts bounds retryConflicts.
+const conflictAttempts = 3
+
+// retryConflicts runs fn again (up to conflictAttempts in all) when it failed
+// on a concurrent change rather than on its input: a recipient whose account
+// was deleted between the snapshot and the insert (23503 on the user FK), a
+// deadlock with an account delete (40P01), a serialization failure (40001).
+// Every fn here is one statement or one transaction that rolled back, so a
+// rerun starts clean and no longer sees the deleted account.
+func retryConflicts(ctx context.Context, fn func() error) error {
+	var err error
+	for attempt := 0; attempt < conflictAttempts; attempt++ {
+		if err = fn(); err == nil || !isConcurrentConflict(err) || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
+}
+
+func isConcurrentConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	switch pgErr.Code {
+	case "40P01", "40001", "23503":
+		return true
+	}
+	return false
 }

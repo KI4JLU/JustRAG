@@ -678,3 +678,50 @@ func TestBroadcastAdminActions(t *testing.T) {
 		t.Fatalf("release edited: %v", err)
 	}
 }
+
+// An account deleted while a broadcast fans out to everyone must not fail the
+// broadcast on the notifications FK: the fan-out is run again and leaves the
+// gone account out.
+func TestBroadcastSurvivesAConcurrentAccountDelete(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := notifications.NewStore(pool)
+	stays := makeUser(t, pool, "")
+	gone := makeUser(t, pool, "")
+	key := "announcement:test-" + uuid.NewString()
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM notifications WHERE broadcast_id IN (SELECT id FROM notification_broadcasts WHERE key = $1)`, key) //nolint:errcheck
+		pool.Exec(ctx, `DELETE FROM notification_broadcasts WHERE key = $1`, key)                                                      //nolint:errcheck
+	})
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, gone); err != nil {
+		t.Fatalf("delete in the open transaction: %v", err)
+	}
+
+	type result struct {
+		res notifications.BroadcastResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		res, err := s.Broadcast(ctx, key, notifications.TypeAnnouncement, map[string]any{"text": "race"})
+		done <- result{res, err}
+	}()
+	// Let the broadcast reach the deleted row (its FK check waits on it), then commit the delete.
+	time.Sleep(300 * time.Millisecond)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the delete: %v", err)
+	}
+	got := <-done
+	if got.err != nil {
+		t.Fatalf("broadcast failed on the concurrent delete: %v", got.err)
+	}
+	if rowCount(t, pool, stays) == 0 {
+		t.Error("the account that stays got no notification")
+	}
+}
