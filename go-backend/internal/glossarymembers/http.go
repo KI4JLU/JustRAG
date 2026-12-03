@@ -41,6 +41,10 @@ import (
 // MaxBulkUsernames caps one bulk-add request, like kbmembers.
 const MaxBulkUsernames = 500
 
+// MaxUsernameRunes caps one name in a bulk add: an unknown one is parked as a
+// pending invite, so an unbounded name would be stored as given.
+const MaxUsernameRunes = 255
+
 // MaxLabelLen caps the human-readable link label, in runes.
 const MaxLabelLen = 100
 
@@ -283,6 +287,13 @@ func (h *Handler) BulkAdd(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest,
 			fmt.Sprintf("too many usernames (max %d)", MaxBulkUsernames))
 		return
+	}
+	for _, name := range usernames {
+		if utf8.RuneCountInString(name) > MaxUsernameRunes {
+			httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest,
+				fmt.Sprintf("username too long (max %d characters)", MaxUsernameRunes))
+			return
+		}
 	}
 
 	id, ok := glossaryID(r)

@@ -190,6 +190,7 @@ func TestBulkAddRejects(t *testing.T) {
 		{"no usernames", `{"usernames":[" ",""],"role":"viewer"}`},
 		{"not json", `nope`},
 		{"too many", string(many)},
+		{"name too long", `{"usernames":["anna","` + strings.Repeat("n", MaxUsernameRunes+1) + `"],"role":"viewer"}`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

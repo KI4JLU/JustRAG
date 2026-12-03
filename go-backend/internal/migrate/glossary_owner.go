@@ -15,8 +15,9 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// The oldest superadmin: whoever the owner step picks. The same one for every concurrent run.
-const oldestSuperadminSQL = `SELECT id FROM users WHERE role = 'superadmin' ORDER BY created_at, id LIMIT 1`
+// The oldest active superadmin: whoever the owner step picks. The same one for every concurrent
+// run. A disabled account is passed over: it could neither manage the glossary nor hand it on.
+const oldestSuperadminSQL = `SELECT id FROM users WHERE role = 'superadmin' AND disabled_at IS NULL ORDER BY created_at, id LIMIT 1`
 
 // promoteMemberSQL makes the oldest superadmin the owner when they already are a member (a viewer
 // or editor the glossary was shared with) and the glossary has no owner.
@@ -43,7 +44,7 @@ ON CONFLICT DO NOTHING`
 // share or delete it. A glossary with an owner is left alone, so a transfer sticks; with no
 // superadmin yet (a fresh install before the first sign-in) nothing happens, and the next run
 // tries again. The migration cannot do this: it runs before the seed creates the admin account.
-// A database that has not reached migration 0109 (`--seed-only` on an old schema) has no
+// A database that has not reached migration 0114 (`--seed-only` on an old schema) has no
 // glossaries and nothing to do.
 func ensureGlossaryOwner(ctx context.Context, q queryer, id string) error {
 	var ready bool
