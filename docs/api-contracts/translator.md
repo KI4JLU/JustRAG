@@ -28,7 +28,7 @@ A text travels as its sentences, in order, each with the whitespace that follows
 | Sentences per request | 5,000 |
 | Detect sample | 500 characters |
 | Suggest text | 2,000 characters (context 4,000) |
-| Suggest exclusions | 50 |
+| Suggest exclusions | 50, at most 2,000 characters each and 20,000 together |
 | Glossaries per request | 20 |
 
 `formality` is `default`, `formal` or `informal`; `style` is `business`, `academic`, `casual` or `simple`; `tone` is `confident`, `diplomatic`, `enthusiastic` or `friendly`. The style panel sets one of them at most.
