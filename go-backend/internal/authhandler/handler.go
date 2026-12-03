@@ -70,6 +70,13 @@ type ProviderProfile struct {
 // syncProfile refreshes user from the provider on a login of an existing
 // account, so a changed name or address reaches the app. Best-effort: a
 // failure is logged and the login goes on with the stored row.
+//
+// Only the profile fields come from the written row. What decides the login
+// and the token — role, auth method, disabled state, session generation —
+// stays as the caller checked it: a change committed between that check and
+// this write (a disable, a role change) raised the generation, so the token
+// issued under the checked one is refused instead of carrying the new state
+// past the check.
 func syncProfile(ctx context.Context, store Store, user *users.UserRow, p ProviderProfile) *users.UserRow {
 	p.FirstName, p.LastName, p.Email = strings.TrimSpace(p.FirstName), strings.TrimSpace(p.LastName), strings.TrimSpace(p.Email)
 	updated, err := store.SyncProfile(ctx, user.ID, p)
@@ -80,7 +87,9 @@ func syncProfile(ctx context.Context, store Store, user *users.UserRow, p Provid
 	if updated == nil {
 		return user
 	}
-	return updated
+	out := *user
+	out.FirstName, out.LastName, out.Email = updated.FirstName, updated.LastName, updated.Email
+	return &out
 }
 
 // ---------------------------------------------------------------------------
@@ -416,22 +425,26 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A refresh must not outlive the account: the Redis invalidation marker
-	// that ends a disabled user's sessions can expire or be evicted, so the
-	// row is the authority here — a deleted or disabled account gets no new
-	// token.
+	// A refresh must not outlive the session: the row is the authority — a
+	// deleted or disabled account, or a session generation raised since the
+	// token was issued (the middleware may have read a cached one), gets no
+	// new token. A token from before generations existed is not renewed
+	// either: its holder logs in again and gets one that carries the
+	// generation.
 	user, err := h.store.GetUserByID(r.Context(), claims.ID)
 	if err != nil {
+		// The generation is unknown, as when the middleware cannot read it
+		// (it may have passed on a cached one): the same 503.
 		logctx.From(r.Context()).Error("auth.refresh_lookup_failed", "user_id", claims.ID, "error", err)
-		httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate token"})
+		auth.WriteSessionUnavailable(r.Context(), w)
 		return
 	}
-	if user == nil || user.DisabledAt != nil {
+	if user == nil || user.DisabledAt != nil || !claims.HasSessionVersion || claims.SessionVersion != user.SessionVersion {
 		httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Authentication required"})
 		return
 	}
 
-	tokenStr, err := h.signToken(claims.ID, claims.Username, claims.Role)
+	tokenStr, err := h.signToken(user)
 	if err != nil {
 		httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate token"})
 		return
@@ -445,9 +458,9 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, loginResponse{
 		Token: tokenStr,
 		User: userPayload{
-			ID:       claims.ID,
-			Username: claims.Username,
-			Role:     claims.Role,
+			ID:       user.ID,
+			Username: user.Username,
+			Role:     user.Role,
 		},
 	})
 }
@@ -469,7 +482,7 @@ func (h *Handler) respondWithToken(ctx context.Context, w http.ResponseWriter, u
 		}
 	}
 
-	tokenStr, err := h.signToken(user.ID, user.Username, user.Role)
+	tokenStr, err := h.signToken(user)
 	if err != nil {
 		logctx.From(ctx).Error("auth.login_token_error", "user_id", user.ID, "error", err.Error())
 		httputil.WriteJSONCtx(ctx, w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate token"})
@@ -490,18 +503,23 @@ func (h *Handler) respondWithToken(ctx context.Context, w http.ResponseWriter, u
 // tokenLifetime is how long a JustRAG token is valid.
 const tokenLifetime = 24 * time.Hour
 
-func (h *Handler) signToken(userID, username, role string) (string, error) {
+// signToken issues a token for user under the session generation read with
+// the row that authenticated it (users.session_version): a revocation
+// committed after that read raises the generation and so refuses the token,
+// however close the two happen.
+func (h *Handler) signToken(user *users.UserRow) (string, error) {
 	jti := uuid.NewString()
 	now := time.Now()
 	exp := now.Add(tokenLifetime)
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"id":       userID,
-		"username": username,
-		"role":     role,
-		"jti":      jti,
-		"iat":      now.Unix(),
-		"exp":      exp.Unix(),
+		"id":                     user.ID,
+		"username":               user.Username,
+		"role":                   user.Role,
+		"jti":                    jti,
+		"iat":                    now.Unix(),
+		"exp":                    exp.Unix(),
+		auth.ClaimSessionVersion: user.SessionVersion,
 	})
 
 	return token.SignedString([]byte(h.jwtSecret))

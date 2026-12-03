@@ -170,6 +170,9 @@ type OIDCStore interface {
 	// LinkUserExternalID returns (nil, nil) when its guard refuses the row.
 	LinkUserExternalID(ctx context.Context, userID, externalID string) (*users.UserRow, error)
 	ApplyPendingInvites(ctx context.Context, userID, username string) error
+	// EndSessions raises the user's session generation (back-channel
+	// logout), which ends every session the user holds.
+	EndSessions(ctx context.Context, userID string) error
 }
 
 // ---------------------------------------------------------------------------
@@ -460,7 +463,7 @@ func (h *Handler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 			"err", err, "user_id", user.ID, "username", user.Username)
 	}
 
-	tokenStr, err := h.signToken(user.ID, user.Username, user.Role)
+	tokenStr, err := h.signToken(user)
 	if err != nil {
 		oidcErrRedirect(w, r, "token_sign_failed")
 		return
@@ -612,8 +615,10 @@ func validateLogoutClaims(c logoutTokenClaims) error {
 // the browser-driven RP-initiated GET handler above.
 //
 // We verify the token against the OP's keyset, map its `sub` to a JustRAG user
-// via external_id, and revoke every JWT that user holds (InvalidateUserTokens —
-// the auth middleware already enforces the per-user invalidation timestamp).
+// via external_id, and end every session that user holds: the user's session
+// generation rises (the auth middleware refuses every token issued under the
+// old one) and the revocation is announced to every process
+// (InvalidateUserTokens).
 // Returns 200 + Cache-Control: no-store on success; 400 on an invalid
 // logout_token so the IdP can distinguish "rejected" from "delivered".
 func (h *Handler) OIDCBackchannelLogout(w http.ResponseWriter, r *http.Request) {
@@ -681,8 +686,6 @@ func (h *Handler) OIDCBackchannelLogout(w http.ResponseWriter, r *http.Request) 
 		// Still 200 per spec — the token was valid, we simply hold no matching
 		// session. Logged so this is not a silent no-op during debugging.
 		logctx.From(r.Context()).Warn("oidc backchannel logout: token has no sub (sid-only); nothing revoked", "sid", claims.Sid)
-	case h.blacklist == nil:
-		logctx.From(r.Context()).Error("oidc backchannel logout: blacklist not configured; cannot revoke", "sub", claims.Sub)
 	default:
 		user, err := oStore.GetUserByExternalID(r.Context(), claims.Sub)
 		if err != nil {
@@ -702,10 +705,17 @@ func (h *Handler) OIDCBackchannelLogout(w http.ResponseWriter, r *http.Request) 
 			// logged because this is the common "logged out elsewhere yet still
 			// logged in here" cause.
 			logctx.From(r.Context()).Warn("oidc backchannel logout: no JustRAG user for sub; nothing revoked", "sub", claims.Sub, "sid", claims.Sid)
-		} else {
-			h.blacklist.InvalidateUserTokens(r.Context(), user.ID)
-			logctx.From(r.Context()).Info("oidc backchannel logout: revoked user tokens", "userId", user.ID, "sub", claims.Sub)
+			break
 		}
+		if err := oStore.EndSessions(r.Context(), user.ID); err != nil {
+			logctx.From(r.Context()).Error("oidc backchannel logout: end sessions", "err", err, "userId", user.ID)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+			return
+		}
+		if h.blacklist != nil {
+			h.blacklist.InvalidateUserTokens(r.Context(), user.ID)
+		}
+		logctx.From(r.Context()).Info("oidc backchannel logout: revoked user tokens", "userId", user.ID, "sub", claims.Sub)
 	}
 
 	w.Header().Set("Cache-Control", "no-store")

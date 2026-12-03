@@ -136,8 +136,10 @@ this table only maps each code to the message the web client shows.
 | `not_local_account` | 409 | The admin route changes only local accounts | `errorNotLocalAccount` |
 | `system_account` | 409 | A link, disable, role change or delete for a system account (a local seed account) | `errorSystemAccount` |
 | `notification_superseded` | 409 | Marking a notification unread: a newer unread entry of the same topic exists | `notifSupersededHint`, shown as a hint (info toast); the entry stays read |
-| `email_unavailable` | 409 | Address change requested, but the server sends no mail | `notifEmailUnavailableError` |
-| `email_invalid` | 400 | The new account address is not one valid address | `notifEmailInvalid` |
+| `email_unavailable` | 409 | Address change requested, or a setup/reset link to be mailed, but the server sends no mail | `notifEmailUnavailableError` |
+| `email_invalid` | 400, 409 | The new account address, or the address a setup/reset link was to go to, is not one valid address | `notifEmailInvalid` |
+| `account_no_email` | 400, 409 | A setup/reset link was to be mailed to an account without an e-mail address | `errorAccountNoEmail` |
+| `password_link_stale` | 409 | The link to mail is no longer the account's open link (used, replaced or expired) | `errorPasswordLinkStale` |
 | `email_unchanged` | 400 | The new account address is the current one | `accountEmailUnchanged` |
 | `email_not_changeable` | 403 | An LDAP or SSO account asked to change its address | `accountEmailNotChangeable` |
 | `email_change_needs_confirmation` | 403 | `PATCH /api/users/{id}` changed the caller's own address (non-admin) | `accountEmailNeedsConfirmation` |
@@ -145,7 +147,7 @@ this table only maps each code to the message the web client shows.
 | `announcement_invalid` | 400 | An edited announcement breaks the system notice's rules (empty text, too long, bad tone or link) | `announcementInvalid` |
 | `announcement_not_editable` | 409 | A release entry was to be edited | `announcementNotEditable` |
 | `verification_too_soon` | 429 | A confirmation link was requested within a minute of the last one | `notifVerificationTooSoon` |
-| `email_send_failed` | 502 | The confirmation mail could not be sent | `notifEmailSendFailed` |
+| `email_send_failed` | 502; `email.code` in the `POST /api/admin/users` answer | The confirmation mail, or a setup/reset link mail, could not be sent | `notifEmailSendFailed` |
 | `verification_invalid` | 400 | The confirmation link is unknown, used, replaced or expired | `notifVerificationInvalid` |
 
 On a chat send, every file code other than `too_large_for_context` shows
@@ -318,6 +320,7 @@ providers, dashboards, evaluation, MCP servers, configurations. A topic admin
 | C32 | `components/admin/policyPreview.ts:80–270` → `AdminAgentTab.tsx:1044`, `:1080` | Orchestrator policy or tools-by-route JSON is invalid (one row for every validator message) | `rule 0: unknown field "foo"` (English only) | `policyError*` *(proposed)*, one key per message, e.g. `policyErrorUnknownField` | Regel {n}: unbekanntes Feld „{field}“. | Rule {n}: unknown field “{field}”. | open |
 | C33 | `components/admin/AdminUsersTab.tsx:171–172`, `:246`, `:261` | Creating, editing, issuing a link, disabling or enabling an account refused; a refused username shows at its field | The code's message, else the action's | `errorUsername*`, `errorLocalAuthDisabled`, `errorNotLocalAccount`, `errorSystemAccount`; else `luCreateError`, `luSaveError`, `luLinkError`, `luDisableError`, `luEnableError` + S12–S15 | Das Konto konnte nicht angelegt werden. | The account could not be created. | done |
 | C34 | `components/admin/LocalLoginSetting.tsx:48`, `:61` | Loading or saving the local-login switch fails | Die Einstellung zur lokalen Anmeldung konnte nicht geladen werden. | `luLocalLoginLoadError`; saving `settingsSaveError` + S12–S15 | (as shown) | The local sign-in setting could not be loaded. | done |
+| C35 | `components/admin/AdminUsersTab.tsx` (link view) | Mailing a setup/reset link failed: refused, or the create answer reports `email.sent: false` | The code's message in an error alert above the link; `email_send_failed` adds „Der Link gilt trotzdem …“; no response says the outcome is unknown (`luMailUnknown`); other refusals show their message alone, and `account_no_email` / `email_invalid` / `email_unavailable` remove the send action; `password_link_stale` hides link, copy and send | `luMailFailed` around `notifEmailSendFailed`; `luMailUnknown`; alone: `notifEmailUnavailableError`, `notifEmailInvalid`, `errorAccountNoEmail`, `errorPasswordLinkStale`, S12, S15; else `luMailError` | {reason} Der Link gilt trotzdem: Kopiere ihn und gib ihn selbst weiter. | {reason} The link still works: copy it and pass it on yourself. | done |
 
 ### D. Not user-visible
 
@@ -371,9 +374,9 @@ codes. A code in parentheses is the `code` the response now carries.
 |---|---|---|---|
 | A. Every user | 49 | 43 | 6 |
 | B. Topic editors and topic admins | 49 | 21 | 28 |
-| C. System administrators only | 35 | 24 | 11 |
+| C. System administrators only | 36 | 25 | 11 |
 | D. Not user-visible | 12 | 4 | 8 |
-| **Total** | **145** | **92** | **53** |
+| **Total** | **146** | **93** | **53** |
 
 C32 stands for every message of the two policy validators (about 27), counted as
 one row.
