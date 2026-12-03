@@ -157,6 +157,56 @@ export interface AppFrameProps {
   children: ReactNode;
 }
 
+function FrameNavigation({ active, showContent }: { active: AppChromeView | null; showContent: () => void }) {
+  const { t } = useTheme();
+  const { onViewMyTopics, onViewSharedTopics, onViewDiscover } = useAppNav();
+  /* A nav row jumps and, on a phone, switches back to the content. */
+  const go = (jump: () => void) => () => {
+    jump();
+    showContent();
+  };
+
+  /* The primary navigation, the same rows on every view.
+   *
+   * Every row carries `label` AND wraps its text in a `<span>`: `label` is
+   * what permits `NavItem` to collapse at all (it keeps full width rather than
+   * drop its accessible name), and the `<span>` is what the collapsed variant
+   * hides — CSS has no selector for a bare text node. */
+  return (
+    <>
+      <SearchNavRow />
+      <NavItem
+        type="button"
+        label={t('myTopics')}
+        active={active === 'my-topics'}
+        onClick={go(onViewMyTopics)}
+      >
+        <Home size={20} aria-hidden="true" />
+        <span>{t('myTopics')}</span>
+      </NavItem>
+      <NavItem
+        type="button"
+        label={t('sharedTopics')}
+        active={active === 'shared-topics'}
+        onClick={go(onViewSharedTopics)}
+      >
+        <Users size={20} aria-hidden="true" />
+        <span>{t('sharedTopics')}</span>
+      </NavItem>
+      <NavItem
+        type="button"
+        label={t('discoverTopics')}
+        active={active === 'discover'}
+        onClick={go(onViewDiscover)}
+      >
+        <Compass size={20} aria-hidden="true" />
+        <span>{t('discoverTopics')}</span>
+      </NavItem>
+    </>
+  );
+
+}
+
 export function AppFrame({ active, contentId, topic = null, children }: AppFrameProps) {
   const { t } = useTheme();
   const { user, siteConfigs } = useAuth();
@@ -196,7 +246,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
    * because on a phone the nav column is a menu you leave once you have
    * chosen. */
   const [overviewTab, setOverviewTab] = useState('page');
-  const showContent = () => setOverviewTab('page');
+  const showContent = useCallback(() => setOverviewTab('page'), []);
   const overviewTabs: MobilePaneTab[] = useMemo(() => [
     { id: 'nav', icon: <Menu aria-hidden="true" />, label: t('navigationTab'), pane: 'left' },
     { id: 'page', icon: <LayoutGrid aria-hidden="true" />, label: t('contentTab'), pane: 'main' },
@@ -277,50 +327,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
     </Button>
   ) : <AppLogo siteConfigs={siteConfigs} size="sm" />;
 
-  /* A nav row jumps and, on a phone, switches back to the content. */
-  const go = (jump: () => void) => () => {
-    jump();
-    showContent();
-  };
-
-  /* The primary navigation, the same rows on every view.
-   *
-   * Every row carries `label` AND wraps its text in a `<span>`: `label` is
-   * what permits `NavItem` to collapse at all (it keeps full width rather than
-   * drop its accessible name), and the `<span>` is what the collapsed variant
-   * hides — CSS has no selector for a bare text node. */
-  const nav = (
-    <>
-      <SearchNavRow />
-      <NavItem
-        type="button"
-        label={t('myTopics')}
-        active={active === 'my-topics'}
-        onClick={go(onViewMyTopics)}
-      >
-        <Home size={20} aria-hidden="true" />
-        <span>{t('myTopics')}</span>
-      </NavItem>
-      <NavItem
-        type="button"
-        label={t('sharedTopics')}
-        active={active === 'shared-topics'}
-        onClick={go(onViewSharedTopics)}
-      >
-        <Users size={20} aria-hidden="true" />
-        <span>{t('sharedTopics')}</span>
-      </NavItem>
-      <NavItem
-        type="button"
-        label={t('discoverTopics')}
-        active={active === 'discover'}
-        onClick={go(onViewDiscover)}
-      >
-        <Compass size={20} aria-hidden="true" />
-        <span>{t('discoverTopics')}</span>
-      </NavItem>
-    </>
-  );
+  const nav = useMemo(() => <FrameNavigation active={active} showContent={showContent} />, [active, showContent]);
 
   /* What the empty search field offers (the command-palette pattern): the
      sidebar's destinations and the user menu's entries, so ⌘K alone reaches

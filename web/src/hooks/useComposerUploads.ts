@@ -94,6 +94,7 @@ export function useComposerUploads(kbId: string | undefined, t: Translator, loca
     const { ids, byId } = uploadsRef.current;
     const states = ids.map(id => byId[id]);
     return {
+      ids,
       uploading: states.some(s => s?.status === 'uploading'),
       failed: states.some(s => s?.status === 'error'),
       uploaded: states.flatMap(s => (s?.status === 'done' ? [s.uploaded] : [])),
