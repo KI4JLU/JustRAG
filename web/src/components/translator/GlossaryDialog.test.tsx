@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useState } from 'react';
-import { cleanup, render, screen, within, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import { GlossaryDialog } from './GlossaryDialog';
@@ -515,6 +515,25 @@ describe('GlossaryDialog — actions', () => {
     await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryUpdate' }));
     await waitFor(() => expect(axios.put).toHaveBeenCalledWith('/api/glossaries/g-a', expect.objectContaining({ name: 'Admin-Glossar' })));
     expect(axios.put).not.toHaveBeenCalledWith('/api/glossaries/g-e', expect.anything());
+  });
+
+  it('keeps a new glossary open when an earlier one answers late, and frees that row again', async () => {
+    let answerEditor: (value: { data: GlossaryDetail }) => void = () => {};
+    vi.mocked(axios.get).mockImplementation(
+      () => new Promise((resolve) => { answerEditor = resolve as typeof answerEditor; }),
+    );
+    renderDialog();
+    await userEvent.click(within(row('g-e')).getByRole('button', { name: 'edit Editor-Glossar' }));
+    await userEvent.click(screen.getByRole('button', { name: 'translatorGlossaryNew' }));
+    await userEvent.type(await screen.findByLabelText('translatorGlossaryNameLabel'), 'Neu');
+    await act(async () => {
+      answerEditor({ data: detail(list.glossaries[1]) });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.getByLabelText('translatorGlossaryNameLabel')).toHaveValue('Neu');
+    // Back on the list, the row that was loading can be opened again.
+    await userEvent.click(screen.getByRole('button', { name: /translatorGlossariesTitle/ }));
+    expect(within(row('g-e')).getByRole('button', { name: 'edit Editor-Glossar' })).toBeEnabled();
   });
 
   it('does not save a half-filled pair away: it says so and sends nothing', async () => {
