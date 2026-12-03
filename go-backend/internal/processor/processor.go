@@ -1697,7 +1697,18 @@ func (p *Processor) kgCacheModel(ctx context.Context, kbID, model string) (strin
 	if err != nil {
 		return "", false
 	}
-	return rc.EffectiveChatModel(model), true
+	return kgCacheModelKey(rc, rc.EffectiveChatModel(model)), true
+}
+
+// kgCacheModelKey is the cache's model column for an effective model: the
+// extractor runs without thinking on a model flagged as reasoning, and those
+// extractions must not be served once the flag flips (or the other way round).
+// A model that is not flagged keeps its plain name, so its cache stays valid.
+func kgCacheModelKey(rc *ai.ResolvedConfig, model string) string {
+	if rc.ThinkingModeWhenOptedOut(model) == ai.ThinkingOff {
+		return model + "#thinking=off"
+	}
+	return model
 }
 
 // extractAndPersistKG extracts (cache first, for library files) per chunk in

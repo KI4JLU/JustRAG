@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chat"
 	"github.com/justrag/go-backend/internal/logctx"
 )
@@ -19,19 +20,24 @@ import (
 // encoding changes, so old fingerprints never match new ones — and whenever
 // the index the same inputs produce changes shape, so copy mode never hands
 // out an index built the old way. 2: markdown table headers repeated in
-// every chunk of a split table (KI-853). 3: contextual enrichment, KG
-// extraction and RAPTOR summaries run without thinking on a reasoning model
-// (ai.WithoutThinking), so their thinking mode is a fingerprint input.
-const fingerprintVersion = 3
+// every chunk of a split table (KI-853).
+const fingerprintVersion = 2
 
 // FingerprintInputs is the resolved, ordered input set (exported for tests/logs).
 type FingerprintInputs map[string]string
 
-// The *_thinking inputs record the mode an opted-in step (ai.WithoutThinking)
-// runs in on its resolved model: "off" for a model flagged as reasoning, else
-// "default". The same model name reads differently once the admin flips the
+// The *_thinking inputs record that an opted-in step (ai.WithoutThinking) runs
+// without thinking on its resolved model, i.e. the model is flagged as
+// reasoning. The same model name reads differently once the admin flips the
 // is_reasoning flag, and the index (enrichment prefixes, RAPTOR summaries, KG
-// extractions) then differs, so a copy must not cross that line.
+// extractions) then differs, so a copy must not cross that line. The input is
+// set only for "off": a model that is not flagged keeps the fingerprint it had
+// before the thinking switch existed, so those indexes stay reusable.
+func setThinkingInput(in FingerprintInputs, key, mode string) {
+	if mode == ai.ThinkingOff {
+		in[key] = mode
+	}
+}
 
 // Drift-guard scope: the guard test covers per-KB registry keys only
 // (siteconfig.All with RequiresReingest). Global-only ingest keys that shape
@@ -93,7 +99,7 @@ func (p *Processor) IndexFingerprintInputs(ctx context.Context, kbID string, chu
 	if enrich {
 		model := rc.EffectiveChatModel(resolveEnrichmentModel(ctx, r))
 		in["contextual_enrichment_model"] = model
-		in["contextual_enrichment_thinking"] = rc.ThinkingModeWhenOptedOut(model)
+		setThinkingInput(in, "contextual_enrichment_thinking", rc.ThinkingModeWhenOptedOut(model))
 	}
 	late := resolveLateChunkingEnabled(ctx, r)
 	in["late_chunking_enabled"] = b(late)
@@ -114,7 +120,7 @@ func (p *Processor) IndexFingerprintInputs(ctx context.Context, kbID string, chu
 		in["raptor_branching_factor"] = strconv.Itoa(chat.RaptorBranchingFactor(ctx, r))
 		model := rc.EffectiveChatModel(chat.RaptorSummaryModel(ctx, r))
 		in["raptor_summary_model"] = model
-		in["raptor_summary_thinking"] = rc.ThinkingModeWhenOptedOut(model)
+		setThinkingInput(in, "raptor_summary_thinking", rc.ThinkingModeWhenOptedOut(model))
 		in["raptor_clustering_algorithm"] = chat.RaptorClusteringAlgorithm(ctx, r)
 		in["raptor_leiden_resolution"] = strconv.FormatFloat(chat.RaptorLeidenResolution(ctx, r), 'g', -1, 64)
 	}
@@ -123,7 +129,7 @@ func (p *Processor) IndexFingerprintInputs(ctx context.Context, kbID string, chu
 	if kgOn {
 		model := rc.EffectiveChatModel(resolveKGExtractionModel(ctx, r))
 		in["kg_extraction_model"] = model
-		in["kg_extraction_thinking"] = rc.ThinkingModeWhenOptedOut(model)
+		setThinkingInput(in, "kg_extraction_thinking", rc.ThinkingModeWhenOptedOut(model))
 	}
 	return in, nil
 }

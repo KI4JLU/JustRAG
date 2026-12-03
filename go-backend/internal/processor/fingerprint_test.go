@@ -338,7 +338,18 @@ func TestIndexFingerprint_RecordsThinkingModeAndVersion(t *testing.T) {
 	if got := in["kg_extraction_thinking"]; got != ai.ThinkingOff {
 		t.Errorf("kg_extraction_thinking = %q, want %q", got, ai.ThinkingOff)
 	}
-	if got := in["fingerprint_version"]; got != "3" {
-		t.Errorf("fingerprint_version = %q, want 3 (thinking mode joined the inputs)", got)
+	if got := in["fingerprint_version"]; got != "2" {
+		t.Errorf("fingerprint_version = %q, want 2", got)
+	}
+
+	// A model that is not flagged as reasoning gets no thinking input, so the
+	// fingerprints of deployments without reasoning models do not change.
+	cfg["kg_extraction_model"] = "plain"
+	in, err = fpProcessor(cs, cfg, &mockStore{}).IndexFingerprintInputs(context.Background(), "kb-1", 512, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := in["kg_extraction_thinking"]; ok {
+		t.Errorf("kg_extraction_thinking = %q for a plain model, want no input", got)
 	}
 }
