@@ -41,6 +41,7 @@ const CODE_KEYS: Record<string, string> = {
   glossary_too_many_entries: 'errorGlossaryTooManyEntries',
   glossary_term_invalid: 'errorGlossaryTermInvalid',
   account_disabled: 'errorAccountDisabled',
+  ldap_id_attribute_in_use: 'errorLdapIdAttributeInUse',
   local_auth_disabled: 'errorLocalAuthDisabled',
   setup_link_invalid: 'errorSetupLinkInvalid',
   setup_link_used: 'errorSetupLinkUsed',
@@ -51,6 +52,8 @@ const CODE_KEYS: Record<string, string> = {
   username_reserved: 'errorUsernameReserved',
   not_local_account: 'errorNotLocalAccount',
   system_account: 'errorSystemAccount',
+  account_no_email: 'errorAccountNoEmail',
+  password_link_stale: 'errorPasswordLinkStale',
   // Notifications (docs/api-contracts/notifications.md)
   notification_superseded: 'notifSupersededHint',
   email_unavailable: 'notifEmailUnavailableError',

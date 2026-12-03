@@ -60,6 +60,31 @@ export const localAccountsTranslations = {
     luLinkField: { de: 'Link', en: 'Link' },
     luCopyLink: { de: 'Link kopieren', en: 'Copy link' },
     luLinkCopied: { de: 'Link kopiert', en: 'Link copied' },
+    luSendInvite: { de: 'Einladung per E-Mail senden', en: 'Send invitation by e-mail' },
+    luSendInviteHelp: {
+        de: 'Der Einrichtungslink geht an die E-Mail-Adresse. Kopieren kannst du ihn trotzdem.',
+        en: 'The setup link goes to the e-mail address. You can still copy it.',
+    },
+    luMailLink: { de: 'Per E-Mail senden', en: 'Send by e-mail' },
+    luMailSending: { de: 'Wird gesendet …', en: 'Sending…' },
+    luMailSent: { de: 'Link an {email} gesendet.', en: 'Link sent to {email}.' },
+    luMailFailed: {
+        de: '{reason} Der Link gilt trotzdem: Kopiere ihn und gib ihn selbst weiter.',
+        en: '{reason} The link still works: copy it and pass it on yourself.',
+    },
+    luEmailChangeSpendsLink: {
+        de: 'Eine neue Adresse macht den offenen Link ungültig.',
+        en: 'A new address makes the open link invalid.',
+    },
+    luMailUnknown: {
+        de: 'Der Server hat nicht geantwortet. Ob die E-Mail angekommen ist, ist unklar. Der Link gilt weiter: Kopiere ihn bei Bedarf und gib ihn selbst weiter.',
+        en: 'The server did not answer. It is unclear whether the e-mail arrived. The link still works: copy it and pass it on yourself if needed.',
+    },
+    luCreatedLinkLater: {
+        de: 'Den Einrichtungslink für {username} erstellst du über das Aktionsmenü des Kontos.',
+        en: 'Create the setup link for {username} from the account\'s action menu.',
+    },
+    luMailError: { de: 'Die E-Mail konnte nicht gesendet werden.', en: 'The e-mail could not be sent.' },
     luDisable: { de: 'Deaktivieren', en: 'Disable' },
     luEnable: { de: 'Aktivieren', en: 'Enable' },
     luConfirmDisable: {
@@ -173,6 +198,14 @@ export const localAccountsTranslations = {
         en: 'This is a system account. The installation manages it; this change is blocked.',
     },
     errorNotLocalAccount: { de: 'Das geht nur bei lokalen Konten.', en: 'This only works for local accounts.' },
+    errorAccountNoEmail: {
+        de: 'Das Konto hat keine E-Mail-Adresse. Trage eine ein oder gib den Link selbst weiter.',
+        en: 'The account has no e-mail address. Add one or pass the link on yourself.',
+    },
+    errorPasswordLinkStale: {
+        de: 'Dieser Link gilt nicht mehr: Er wurde verwendet oder ersetzt, oder er ist abgelaufen. Erstelle einen neuen.',
+        en: 'This link no longer works: it was used or replaced, or it expired. Create a new one.',
+    },
 
     // Profile settings: own password
     pwRowLabel: { de: 'Passwort', en: 'Password' },

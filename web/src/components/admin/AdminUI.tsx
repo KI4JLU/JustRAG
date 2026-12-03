@@ -69,12 +69,22 @@ interface User {
     createdAt?: string;
 }
 
+/**
+ * Whether `v` is empty or an LDAP attribute name the server accepts for
+ * `uniqueIdAttribute`: a descriptor, no numeric OID, no options.
+ */
+function isLdapAttributeName(v: string): boolean {
+    const name = v.trim();
+    return name === '' || /^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(name);
+}
+
 interface LdapConfig {
     url: string;
     bindDN: string;
     bindCredentials: string;
     searchBase: string;
     searchFilter: string;
+    uniqueIdAttribute?: string;
 }
 
 interface OidcConfig {
@@ -243,6 +253,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 name: (v) => !v.trim() && t('providerNameRequired'),
                 url: (v) => !v.trim() && t('ldapUrlRequired'),
                 searchBase: (v) => !v.trim() && t('searchBaseRequired'),
+                uniqueIdAttribute: (v) => !isLdapAttributeName(v) && t('ldapUniqueIdAttributeInvalid'),
             }
     );
 
@@ -468,6 +479,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 name: authFormData.name ?? '',
                 url: cfg.url ?? '',
                 searchBase: cfg.searchBase ?? '',
+                uniqueIdAttribute: cfg.uniqueIdAttribute ?? '',
             };
         if (!authValidation.validate(inputs)) return;
         try {
