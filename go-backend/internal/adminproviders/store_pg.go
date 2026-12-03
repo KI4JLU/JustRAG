@@ -170,6 +170,19 @@ func (s *PGStore) HasActiveOIDCProviderOtherThan(ctx context.Context, excludeID 
 	return len(rows) > 0, nil
 }
 
+// HasLDAPScopedUsers reports whether any user holds an LDAP id scoped to the
+// provider: external_id "ldap:<providerID>:…", read from the provider's
+// custom id attribute.
+func (s *PGStore) HasLDAPScopedUsers(ctx context.Context, providerID string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM users WHERE starts_with(external_id, 'ldap:' || $1 || ':'))`, providerID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("ldap-scoped users: %w", err)
+	}
+	return exists, nil
+}
+
 // DeleteAuthProvider removes the auth provider with the given ID.
 // Returns an error wrapping "not found" if no row was deleted.
 func (s *PGStore) DeleteAuthProvider(ctx context.Context, id string) error {
