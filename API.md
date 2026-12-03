@@ -893,7 +893,7 @@ Every route needs the **translation permission** (system roles `user`, `admin`, 
 | GET | `/glossaries/{id}/members` | admin — `{members[{userId,username,firstName,lastName,role,createdAt}], pending[{username,role,createdAt}]}` |
 | PUT | `/glossaries/{id}/members/{userId}` | admin — body `{role}` (`viewer`, `editor` or `admin`); `409` on the owner's row, `404` for a non-member |
 | DELETE | `/glossaries/{id}/members/{userId}` | admin — `204`; `409` on the owner's row |
-| POST | `/glossaries/{id}/members/bulk` | admin — body `{usernames[], role}` (up to 500): `{shared[], pending[], alreadyHadAccess[]}`. A known account becomes a member, an existing member is reported and left unchanged, an unknown username becomes a pending invite applied at their next login (password, LDAP or OIDC) |
+| POST | `/glossaries/{id}/members/bulk` | admin — body `{usernames[], role}` (up to 500): `{shared[], pending[], alreadyHadAccess[]}`. A known account becomes a member, an existing member is reported and left unchanged, an unknown username becomes a pending invite applied at their next LDAP or OIDC login (a local account of the same name does not claim it) |
 | DELETE | `/glossaries/{id}/members/pending/{username}` | admin — withdraws a pending invite; `204` |
 | GET | `/glossaries/{id}/invite-links` | admin — `{links[{id,glossaryId,token,role,label,createdByName,createdAt,redemptionCount,lastUsedAt}]}`; revoked links leave the list |
 | POST | `/glossaries/{id}/invite-links` | admin — body `{role, label?}` (label up to 100 characters); `201` with the link |

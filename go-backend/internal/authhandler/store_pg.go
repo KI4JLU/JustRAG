@@ -272,9 +272,9 @@ const authProviderSelectCols = `id, type, name, config, is_active, created_at`
 // the glossary statement is attempted even when the KB statement failed, and a
 // failure of either is returned, both joined when both failed (the caller logs
 // it and lets the login go on). Idempotent: a re-run finds nothing to move.
-// Called on every successful login, whatever the method — local password,
-// LDAP (authhandler.respondWithToken) and OIDC (oidc.go) — since the username
-// lookup is indexed and empty in the common case.
+// Called on every successful directory login — LDAP
+// (authhandler.respondWithToken) and OIDC (oidc.go), never for a local account,
+// which must not claim invites parked for a directory user of the same name.
 // The owner row wins: DO UPDATE skips rows that already carry ownership, so a
 // pending invite (view/edit/admin only — kbaccess.Assignable) can never
 // demote an owner.
