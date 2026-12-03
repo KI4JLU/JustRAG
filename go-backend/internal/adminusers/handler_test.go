@@ -43,6 +43,9 @@ type mockStore struct {
 	links         []adminusers.NewPasswordLink
 	updates       []adminusers.AccountUpdate
 	disabledCalls []bool
+	// openLinks are the open links by user id + ":" + token hash
+	// (link_mail_test.go).
+	openLinks map[string]adminusers.PasswordLinkState
 }
 
 // lockedUser returns a copy of the stored row the way the store hands it to
@@ -63,7 +66,10 @@ func (m *mockStore) CreateLocalUser(_ context.Context, data adminusers.NewLocalU
 	}
 	m.created = &data
 	m.links = append(m.links, link)
-	return &adminusers.UserListRow{ID: "11111111-1111-1111-1111-111111111111", Username: data.Username, Role: data.Role, AuthMethod: "local"}, nil
+	return &adminusers.UserListRow{
+		ID: "11111111-1111-1111-1111-111111111111", Username: data.Username, Role: data.Role, AuthMethod: "local",
+		FirstName: data.FirstName, LastName: data.LastName, Email: data.Email,
+	}, nil
 }
 
 func (m *mockStore) IssuePasswordLink(_ context.Context, id, _ string, linkFor func(*adminusers.UserListRow) (adminusers.NewPasswordLink, error)) error {
@@ -75,8 +81,16 @@ func (m *mockStore) IssuePasswordLink(_ context.Context, id, _ string, linkFor f
 	return nil
 }
 
-func (m *mockStore) UpdateAccount(ctx context.Context, id string, upd adminusers.AccountUpdate, _ string,
-	check func(*adminusers.UserListRow) error, beforeCommit func(context.Context, *adminusers.UserListRow) error,
+func (m *mockStore) OpenPasswordLink(_ context.Context, id, tokenHash string) (*adminusers.PasswordLinkState, error) {
+	l, ok := m.openLinks[id+":"+tokenHash]
+	if !ok {
+		return nil, nil
+	}
+	return &l, nil
+}
+
+func (m *mockStore) UpdateAccount(_ context.Context, id string, upd adminusers.AccountUpdate, _ string,
+	check func(*adminusers.UserListRow) error,
 ) (*adminusers.UserListRow, error) {
 	u := m.lockedUser(id)
 	if err := check(u); err != nil {
@@ -85,9 +99,6 @@ func (m *mockStore) UpdateAccount(ctx context.Context, id string, upd adminusers
 	if m.usernameTaken {
 		return nil, adminusers.ErrUsernameTaken
 	}
-	if err := beforeCommit(ctx, u); err != nil {
-		return nil, err
-	}
 	m.updates = append(m.updates, upd)
 	if upd.Username != nil {
 		u.Username = *upd.Username
@@ -95,14 +106,11 @@ func (m *mockStore) UpdateAccount(ctx context.Context, id string, upd adminusers
 	return u, nil
 }
 
-func (m *mockStore) SetDisabled(ctx context.Context, id string, disabled bool, _ string,
-	check func(*adminusers.UserListRow) error, beforeCommit func(context.Context, *adminusers.UserListRow) error,
+func (m *mockStore) SetDisabled(_ context.Context, id string, disabled bool, _ string,
+	check func(*adminusers.UserListRow) error,
 ) (*adminusers.UserListRow, error) {
 	u := m.lockedUser(id)
 	if err := check(u); err != nil {
-		return nil, err
-	}
-	if err := beforeCommit(ctx, u); err != nil {
 		return nil, err
 	}
 	m.disabledCalls = append(m.disabledCalls, disabled)
@@ -137,8 +145,8 @@ func (m *mockStore) GetUserByID(_ context.Context, id string) (*adminusers.UserL
 	return nil, nil
 }
 
-func (m *mockStore) UpdateRole(ctx context.Context, id, role, operatorID string,
-	check func(*adminusers.UserListRow) error, beforeCommit func(context.Context, *adminusers.UserListRow) error,
+func (m *mockStore) UpdateRole(_ context.Context, id, role, operatorID string,
+	check func(*adminusers.UserListRow) error,
 ) (*adminusers.UserListRow, error) {
 	u := m.lockedUser(id)
 	if err := check(u); err != nil {
@@ -146,9 +154,6 @@ func (m *mockStore) UpdateRole(ctx context.Context, id, role, operatorID string,
 	}
 	if m.updateErr != nil {
 		return nil, m.updateErr
-	}
-	if err := beforeCommit(ctx, u); err != nil {
-		return nil, err
 	}
 	m.lastUpdateID = id
 	m.lastUpdateRole = role
