@@ -200,6 +200,7 @@ export function GlossaryForm({ glossary, languages, readOnly = false, onDone, on
           value={description}
           readOnly={readOnly}
           placeholder={t('translatorGlossaryDescriptionPlaceholder')}
+          maxLength={GLOSSARY_LIMITS.descriptionMax}
           onChange={(event) => setDescription(event.target.value)}
           className="min-h-20"
         />

@@ -54,7 +54,8 @@ export function GlossaryImportForm({ languages, onDone, onSaved }: GlossaryImpor
     if (!picked) return;
     setFile(picked);
     // The file's name is a good first name for the glossary.
-    if (!name.trim()) setName(picked.name.replace(/\.[^/.]+$/, ''));
+    // The file's name, cut to the name limit the field itself enforces.
+    if (!name.trim()) setName([...picked.name.replace(/\.[^/.]+$/, '')].slice(0, GLOSSARY_LIMITS.nameMax).join(''));
   };
 
   const submit = async (): Promise<void> => {
