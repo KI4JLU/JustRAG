@@ -323,6 +323,8 @@ func (a *Adopter) copyIntoLibrary(ctx context.Context, lf *LegacyFile, owner, su
 	row, created, err := a.lib.Insert(ctx, NewUserFile{
 		ID: id, OwnerUserID: owner, Name: name, Mime: lf.Type,
 		Size: size, SHA256: sum, StoragePath: path,
+		// Adopt takes only upload, text, url and crawl copies: the origins a library file has.
+		Origin: lf.Origin,
 	})
 	if err != nil {
 		a.delBlob(ctx, path)

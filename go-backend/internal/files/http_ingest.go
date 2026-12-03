@@ -46,7 +46,18 @@ type addSourcePage struct {
 // addSourcesRequest is the JSON body for POST /api/kb/{id}/add-sources.
 type addSourcesRequest struct {
 	Pages []addSourcePage `json:"pages"`
+	// Crawl marks the pages as the result of one crawl (migration 0119):
+	// the topic records it, and the library lists its pages together.
+	Crawl *addSourcesCrawl `json:"crawl,omitempty"`
 }
+
+// addSourcesCrawl is the crawl the pages of an add-sources call came from.
+type addSourcesCrawl struct {
+	StartURL string `json:"startUrl"`
+}
+
+// maxCrawlURLBytes caps a crawl's start URL.
+const maxCrawlURLBytes = 2048
 
 // fetchURLRequest is the JSON body for POST /api/kb/{id}/fetch-url.
 // PreviewOnly returns the extracted content without storing a file or
@@ -662,6 +673,31 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 	created := []*FileRecord{}
 	skipped := []addSourcesSkipped{}
 
+	// A crawl is recorded once per call; its pages point at it. A call that
+	// adds no page (all skipped, or the first one failed) leaves no crawl.
+	crawlID := ""
+	if req.Crawl != nil && h.crawls != nil {
+		start := strings.TrimSpace(req.Crawl.StartURL)
+		if u, err := url.Parse(start); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(start) > maxCrawlURLBytes {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "crawl.startUrl must be an http(s) URL")
+			return
+		}
+		id, err := h.crawls.CreateWebCrawl(r.Context(), kbID, start, user.ID)
+		if err != nil {
+			httputil.WriteInternalErrorCtx(r.Context(), w, err)
+			return
+		}
+		crawlID = id
+		defer func() {
+			if len(created) > 0 {
+				return
+			}
+			if err := h.crawls.DeleteUnusedWebCrawl(context.WithoutCancel(r.Context()), crawlID); err != nil {
+				logctx.From(r.Context()).Warn("add-sources: could not remove an empty crawl", "crawlId", crawlID, "error", err)
+			}
+		}()
+	}
+
 	// 3. For each page: build markdown content, store, create record, enqueue job.
 	for i, page := range req.Pages {
 		title := strings.TrimSpace(page.Title)
@@ -706,6 +742,7 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 			rec, err := h.addLibrarySource(r.Context(), librarySource{
 				OwnerID: owner, UploaderID: user.ID, KBID: kbID,
 				LibName: filename, KBName: filename, Mime: "text/markdown", Origin: "crawl", Content: content,
+				WebCrawlID: crawlID,
 			})
 			var dup *alreadyInKBError
 			if errors.As(err, &dup) {
@@ -740,6 +777,7 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 			Size:        len(content),
 			Origin:      "crawl",
 			StoragePath: storagePath,
+			WebCrawlID:  crawlID,
 		})
 		if err != nil {
 			_ = h.storage.DeleteFile(r.Context(), storagePath)

@@ -30,7 +30,8 @@ type snapshotCopy struct {
 	Size        int64
 	SHA256      string
 	StoragePath string
-	Busy        bool // pending or processing: its ingest may still read the old blob
+	Origin      string // the KB copy's origin, url or crawl: the moved library file's origin
+	Busy        bool   // pending or processing: its ingest may still read the old blob
 }
 
 // errDuplicateInKB: the topic already holds the new owner's copy of the same
@@ -98,7 +99,7 @@ func (d *Deleter) rehome(ctx context.Context, kbID, from, to string, public bool
 
 func (d *Deleter) webSnapshotCopies(ctx context.Context, kbID, owner string) ([]snapshotCopy, error) {
 	rows, err := d.mainDB.Query(ctx, `
-		SELECT f.id::text, uf.id::text, f.name, f.type, uf.size, uf.sha256, uf.storage_path,
+		SELECT f.id::text, uf.id::text, f.name, f.type, uf.size, uf.sha256, uf.storage_path, f.origin,
 		       COALESCE(f.status, '') IN ('pending','processing')
 		FROM files f JOIN user_files uf ON uf.id = f.user_file_id
 		WHERE f.kb_id = $1::uuid AND uf.owner_user_id = $2::uuid AND f.origin IN `+webOriginsSQL,
@@ -108,7 +109,7 @@ func (d *Deleter) webSnapshotCopies(ctx context.Context, kbID, owner string) ([]
 	}
 	copies, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (snapshotCopy, error) {
 		var c snapshotCopy
-		err := r.Scan(&c.FileID, &c.UserFileID, &c.Name, &c.Mime, &c.Size, &c.SHA256, &c.StoragePath, &c.Busy)
+		err := r.Scan(&c.FileID, &c.UserFileID, &c.Name, &c.Mime, &c.Size, &c.SHA256, &c.StoragePath, &c.Origin, &c.Busy)
 		return c, err
 	})
 	if err != nil {
@@ -229,11 +230,11 @@ func (d *Deleter) targetFile(ctx context.Context, to string, c snapshotCopy) (re
 	// A concurrent insert of the same bytes (say a chat upload) wins the
 	// conflict: it is promoted and returned by the same statement.
 	err = d.mainDB.QueryRow(ctx, `
-		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, 'library')
+		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope, origin)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, 'library', $8)
 		ON CONFLICT ON CONSTRAINT user_files_owner_sha256_key DO UPDATE SET scope = 'library'
 		RETURNING id::text, storage_path`,
-		id, to, c.Name, c.Mime, c.Size, c.SHA256, path).Scan(&t.ID, &t.StoragePath)
+		id, to, c.Name, c.Mime, c.Size, c.SHA256, path, c.Origin).Scan(&t.ID, &t.StoragePath)
 	if err != nil {
 		d.deleteBlob(ctx, path)
 		return t, "", fmt.Errorf("insert target: %w", err)

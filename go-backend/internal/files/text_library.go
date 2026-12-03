@@ -35,6 +35,7 @@ type librarySource struct {
 	Mime       string
 	Origin     string
 	Content    []byte
+	WebCrawlID string // a crawled page's crawl (files.web_crawl_id); "" for none
 }
 
 // alreadyInKBError: the topic already holds a copy of the same library file.
@@ -51,7 +52,7 @@ func (h *Handler) addLibrarySource(ctx context.Context, s librarySource) (*FileR
 		Header:   &multipart.FileHeader{Filename: s.LibName, Size: int64(len(s.Content))},
 		MimeType: s.Mime,
 	}
-	uf, created, err := h.library.Ingest(ctx, s.OwnerID, up)
+	uf, created, err := h.library.IngestOrigin(ctx, s.OwnerID, up, s.Origin)
 	if err != nil {
 		return nil, err
 	}
@@ -81,6 +82,7 @@ func (h *Handler) addLibrarySource(ctx context.Context, s librarySource) (*FileR
 		Origin:      s.Origin,
 		StoragePath: uf.StoragePath,
 		UserFileID:  uf.ID,
+		WebCrawlID:  s.WebCrawlID,
 	})
 	if err != nil {
 		if pgxutil.IsUniqueViolation(err) {
