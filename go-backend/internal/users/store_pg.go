@@ -135,12 +135,34 @@ func (s *PGStore) UpdateUserGuarded(ctx context.Context, id string, data UserUpd
 	}
 	var out *UserRow
 	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		// The address before the change, read under the user row's lock (the
+		// lock order every writer of the links keeps: user, then links).
+		var oldEmail string
+		if data.Email != nil {
+			err := tx.QueryRow(ctx, `SELECT COALESCE(email, '') FROM users WHERE id = $1 FOR UPDATE`, id).Scan(&oldEmail)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("lock user: %w", err)
+			}
+		}
 		row, err := pgxutil.QueryOne[userDBRow](ctx, tx, updateSQL, args...)
 		if err != nil {
 			return err
 		}
 		if row == nil {
 			return nil
+		}
+		// A link mailed to the old address must not set the password once the
+		// address is corrected: a new address ends every open link. Letter
+		// case does not count, it names the same mailbox in practice.
+		if data.Email != nil && !strings.EqualFold(strings.TrimSpace(oldEmail), strings.TrimSpace(*data.Email)) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE user_password_tokens SET used_at = now()
+				 WHERE user_id = $1 AND used_at IS NULL`, row.ID); err != nil {
+				return fmt.Errorf("spend open links: %w", err)
+			}
 		}
 		// A new password ends every open setup or reset link: a link handed
 		// out earlier must not overwrite it (row lock order: user, then links).

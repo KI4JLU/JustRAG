@@ -27,6 +27,11 @@ type mockStore struct {
 	// persist so tests can assert on the (post-encryption) config.
 	lastCreate *adminproviders.AuthProviderCreate
 	lastUpdate *adminproviders.AuthProviderUpdate
+
+	// scopedUsers is HasLDAPScopedUsers' answer; scopedChecked records the
+	// provider ids it was asked about.
+	scopedUsers   bool
+	scopedChecked []string
 }
 
 var _ adminproviders.Store = (*mockStore)(nil)
@@ -51,6 +56,11 @@ func (m *mockStore) UpdateAuthProvider(_ context.Context, _ string, data adminpr
 
 func (m *mockStore) DeleteAuthProvider(_ context.Context, _ string) error {
 	return m.err
+}
+
+func (m *mockStore) HasLDAPScopedUsers(_ context.Context, providerID string) (bool, error) {
+	m.scopedChecked = append(m.scopedChecked, providerID)
+	return m.scopedUsers, nil
 }
 
 func (m *mockStore) LogAuditAction(_ context.Context, _, _, _, _ string, _ any) error {
@@ -279,6 +289,210 @@ func TestUpdateLDAPProvider_EncryptsNewBindCredentials(t *testing.T) {
 	if got != "enc:rotated" {
 		t.Errorf("expected newly encrypted value, got %q", got)
 	}
+}
+
+// Oracle: uniqueIdAttribute is an LDAP attribute name (a descriptor; no
+// numeric OID, no options). A valid one is stored trimmed, an empty one is
+// dropped (the login's defaults apply), anything else is a 400 that stores
+// nothing.
+func TestLDAPProvider_UniqueIDAttribute(t *testing.T) {
+	cases := []struct {
+		name    string
+		value   string // JSON value
+		status  int
+		stored  string
+		present bool
+	}{
+		{"descriptor", `" entryUUID "`, http.StatusCreated, "entryUUID", true},
+		{"numeric oid", `"1.3.6.1.1.16.4"`, http.StatusBadRequest, "", false},
+		{"empty", `""`, http.StatusCreated, "", false},
+		{"null", `null`, http.StatusCreated, "", false},
+		{"with option", `"objectGUID;binary"`, http.StatusBadRequest, "", false},
+		{"filter text", `"(uid=*)"`, http.StatusBadRequest, "", false},
+		{"not a string", `42`, http.StatusBadRequest, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := makeProvider("ldap-1", "ldap", "Corp LDAP")
+			store := &mockStore{created: &provider}
+			h := adminproviders.NewHandler(store).WithOIDCHooks(fakeWrap, nil, nil)
+			body := `{"type":"ldap","name":"Corp LDAP","config":{"url":"ldap://x","uniqueIdAttribute":` + tc.value + `}}`
+			rr := httptest.NewRecorder()
+			h.CreateAuthProvider(rr, httptest.NewRequest(http.MethodPost, "/api/admin/auth-providers", bytes.NewBufferString(body)))
+			if rr.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rr.Code, tc.status, rr.Body.String())
+			}
+			if tc.status != http.StatusCreated {
+				if store.lastCreate != nil {
+					t.Fatal("a refused config must not be stored")
+				}
+				return
+			}
+			var cfg map[string]any
+			if err := json.Unmarshal(store.lastCreate.Config, &cfg); err != nil {
+				t.Fatalf("unmarshal stored config: %v", err)
+			}
+			v, ok := cfg["uniqueIdAttribute"]
+			if ok != tc.present || (ok && v != tc.stored) {
+				t.Fatalf("stored uniqueIdAttribute = %v (present %v), want %q (present %v)", v, ok, tc.stored, tc.present)
+			}
+		})
+	}
+}
+
+// Oracle: a PATCH that omits `type` still writes an LDAP row's config, so
+// the stored row's type decides — the config is validated and a new
+// bindCredentials encrypted exactly as with `type: "ldap"`.
+func TestUpdateLDAPProvider_WithoutType(t *testing.T) {
+	cases := []struct {
+		name   string
+		config string
+		status int
+		creds  string
+	}{
+		{"encrypts", `{"url":"ldap://x","bindCredentials":"rotated"}`, http.StatusOK, "enc:rotated"},
+		{"keeps masked", `{"url":"ldap://x","bindCredentials":"********"}`, http.StatusOK, "enc:original"},
+		{"validates", `{"url":"ldap://x","uniqueIdAttribute":"objectGUID;binary"}`, http.StatusBadRequest, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := makeProvider("ldap-1", "ldap", "Corp LDAP")
+			existing.Config = json.RawMessage(`{"url":"ldap://x","bindCredentials":"enc:original"}`)
+			updated := existing
+			store := &mockStore{fetched: &existing, updated: &updated}
+			h := adminproviders.NewHandler(store).WithOIDCHooks(fakeWrap, nil, nil)
+
+			req := httptest.NewRequest(http.MethodPatch, "/api/admin/auth-providers/ldap-1",
+				bytes.NewBufferString(`{"config":`+tc.config+`}`))
+			req.SetPathValue("id", "ldap-1")
+			rr := httptest.NewRecorder()
+			h.UpdateAuthProvider(rr, req)
+
+			if rr.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rr.Code, tc.status, rr.Body.String())
+			}
+			if tc.status != http.StatusOK {
+				if store.lastUpdate != nil {
+					t.Fatal("a refused config must not be stored")
+				}
+				return
+			}
+			got, ok := bindCreds(t, *store.lastUpdate.Config)
+			if !ok || got != tc.creds {
+				t.Fatalf("stored bindCredentials = %q, want %q", got, tc.creds)
+			}
+		})
+	}
+}
+
+// patchLDAP sends PATCH /api/admin/auth-providers/ldap-1 with body against a
+// stored LDAP row with storedConfig.
+func patchLDAP(t *testing.T, store *mockStore, storedConfig, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	existing := makeProvider("ldap-1", "ldap", "Corp LDAP")
+	existing.Config = json.RawMessage(storedConfig)
+	updated := existing
+	store.fetched, store.updated = &existing, &updated
+	h := adminproviders.NewHandler(store).WithOIDCHooks(fakeWrap, nil, nil)
+	req := httptest.NewRequest(http.MethodPatch, "/api/admin/auth-providers/ldap-1", bytes.NewBufferString(body))
+	req.SetPathValue("id", "ldap-1")
+	rr := httptest.NewRecorder()
+	h.UpdateAuthProvider(rr, req)
+	return rr
+}
+
+// Oracle (review): accounts bound under a custom id attribute hold ids
+// scoped to the provider; changing the attribute (to another one or back to
+// the defaults) while any exist would lock them all out, so it is refused
+// with 400 ldap_id_attribute_in_use. Without such accounts, and when
+// switching from the defaults to a custom attribute (old ids are unscoped),
+// the change is saved.
+func TestUpdateLDAPProvider_IDAttributeChange(t *testing.T) {
+	cases := []struct {
+		name        string
+		stored, now string
+		scopedUsers bool
+		status      int
+		code        string
+	}{
+		{"custom to custom, accounts bound", "employeeNumber", "uidNumber", true, http.StatusBadRequest, "ldap_id_attribute_in_use"},
+		{"custom to defaults, accounts bound", "employeeNumber", "", true, http.StatusBadRequest, "ldap_id_attribute_in_use"},
+		{"custom to custom, none bound", "employeeNumber", "uidNumber", false, http.StatusOK, ""},
+		{"defaults to custom", "", "employeeNumber", false, http.StatusOK, ""},
+		{"same attribute, other letter case", "employeeNumber", "EmployeeNumber", true, http.StatusOK, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &mockStore{scopedUsers: tc.scopedUsers}
+			stored := `{"url":"ldap://x","uniqueIdAttribute":"` + tc.stored + `"}`
+			rr := patchLDAP(t, store, stored, `{"type":"ldap","config":{"url":"ldap://x","uniqueIdAttribute":"`+tc.now+`"}}`)
+			if rr.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rr.Code, tc.status, rr.Body.String())
+			}
+			var body struct {
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal(rr.Body.Bytes(), &body)
+			if body.Code != tc.code {
+				t.Fatalf("code = %q, want %q", body.Code, tc.code)
+			}
+			if tc.status != http.StatusOK && store.lastUpdate != nil {
+				t.Fatal("a refused change must not be stored")
+			}
+		})
+	}
+}
+
+// Oracle (review): re-saving an LDAP row whose bind password is still the
+// plaintext from before encryption (the form sends the mask) stores it
+// encrypted; an encrypted one is kept as it is.
+func TestUpdateLDAPProvider_EncryptsLegacyPlaintext(t *testing.T) {
+	for stored, want := range map[string]string{"legacy-plain": "enc:legacy-plain", "enc:already": "enc:already"} {
+		store := &mockStore{}
+		rr := patchLDAP(t, store, `{"url":"ldap://x","bindCredentials":"`+stored+`"}`,
+			`{"type":"ldap","config":{"url":"ldap://x","bindCredentials":"********"}}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+		}
+		if got, _ := bindCreds(t, *store.lastUpdate.Config); got != want {
+			t.Fatalf("stored %q → %q, want %q", stored, got, want)
+		}
+	}
+}
+
+// Oracle (review): the login decodes the config into a struct that matches
+// keys in any letter case, so a duplicate key, a letter-case variant of a
+// checked key, or the other protocol's credential would bypass validation or
+// encryption: each is refused with 400 and nothing is stored.
+func TestProviderConfig_RefusesAmbiguousKeys(t *testing.T) {
+	cases := []struct{ name, typ, config string }{
+		{"duplicate key", "ldap", `{"url":"ldap://x","bindCredentials":"a","bindCredentials":"b"}`},
+		{"case variant of a credential", "ldap", `{"url":"ldap://x","BindCredentials":"plain"}`},
+		{"case variant of the id attribute", "ldap", `{"url":"ldap://x","UniqueIdAttribute":"x;binary"}`},
+		{"case-insensitive duplicate", "ldap", `{"url":"ldap://x","URL":"ldap://y"}`},
+		{"oidc secret on ldap", "ldap", `{"url":"ldap://x","clientSecret":"s"}`},
+		{"ldap secret on oidc", "oidc", `{"issuerURL":"https://idp","clientID":"c","redirectURI":"https://app/cb","bindCredentials":"s"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := makeProvider("p-1", tc.typ, "P")
+			store := &mockStore{created: &provider}
+			h := adminproviders.NewHandler(store).WithOIDCHooks(fakeWrap, nil, nil)
+			body := `{"type":"` + tc.typ + `","name":"P","config":` + tc.config + `}`
+			rr := httptest.NewRecorder()
+			h.CreateAuthProvider(rr, httptest.NewRequest(http.MethodPost, "/api/admin/auth-providers", bytes.NewBufferString(body)))
+			if rr.Code != http.StatusBadRequest || store.lastCreate != nil {
+				t.Fatalf("create: status %d, stored %v; want 400 and nothing stored", rr.Code, store.lastCreate != nil)
+			}
+		})
+	}
+	t.Run("patch without type, by the stored type", func(t *testing.T) {
+		store := &mockStore{}
+		rr := patchLDAP(t, store, `{"url":"ldap://x"}`, `{"config":{"url":"ldap://x","ClientSecret":"s"}}`)
+		if rr.Code != http.StatusBadRequest || store.lastUpdate != nil {
+			t.Fatalf("patch: status %d; want 400 and nothing stored", rr.Code)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------

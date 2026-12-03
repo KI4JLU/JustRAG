@@ -148,7 +148,7 @@ Env (via `.env`):
 - **Auth:** `JWT_SECRET` (≥32 chars), `ALLOWED_ORIGINS` (required in production; set it on staging too), `AUTH_PROVIDER_SECRET_KEY` (encrypts OIDC/LDAP secrets). Login providers are superadmin-only.
 - **Storage:** `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION` (else local disk).
 - **Worker:** `WORKER_QUEUES`, `WORKER_MAINTENANCE` (maintenance loops, metrics ticks and sweeps need it), `WORKER_METRICS=true` (serves the worker's own `/metrics` on the health port 8081 — unauthenticated, keep the port internal; off by default).
-- **Mail:** `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TLS` (`starttls` | `tls` | `none`), `APP_PUBLIC_URL` (link base; falls back to the first `ALLOWED_ORIGINS`). No `SMTP_HOST` = notification e-mail off.
+- **Mail:** `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TLS` (`starttls` | `tls` | `none`), `APP_PUBLIC_URL` (link base; falls back to the first `ALLOWED_ORIGINS`). No `SMTP_HOST` = notification e-mail and mailed setup/reset links off.
 - **Tracing:** `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
 - **App name:** `APP_NAME_PREFIX`, `APP_NAME_PRODUCT` (default `JLU` / `RAG`) — the defaults of the admin settings `institution_name` / `system_name`, the app name's two parts: logo (DS `Logo`, institution as text, system in the badge), window title, installed app, legal pages, `{{institution_name}}` / `{{system_name}}`; API docs, BibTeX note and the Open WebUI model name use the env name. The server writes the name into the app shell per request and hands the env values out through `GET /api/site-config`. There is no logo upload.
 
@@ -176,7 +176,7 @@ Details: `docs/feature-reference.md` § Environment variables.
 | Eval / observability | `eval`, `observability`, `logctx`, `analytics`, `health`, `systemhealth`, `apidocs`, `usage`, `ragassamples`, `feedback`, `pipeline` |
 | Background workers | `worker`, `jobs`, `syncsched`, `syncwindow`, `fetcher`, `crawler`, `rss`, `widcert`, `research`, `confluence`, `gitrepo`, `gencontent`, `contentgen` |
 | External surfaces | `publicapi`, `openaicompat`, `owuicompat`, `mcpserver` |
-| Misc | `config`, `migrate`, `siteconfig`, `publicconfigs`, `proxy`, `httpclient`, `redisclient`, `safego`, `misc`, `websearch`, `redact` |
+| Misc | `config`, `migrate`, `siteconfig`, `publicconfigs`, `proxy`, `httpclient`, `redisclient`, `safego`, `misc`, `websearch`, `redact`, `mailer` |
 
 ## Agentic chat orchestration
 

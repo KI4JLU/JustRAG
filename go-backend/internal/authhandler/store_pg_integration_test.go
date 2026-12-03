@@ -14,6 +14,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -193,7 +194,8 @@ func TestApplyPendingInvites_PromotesViewAndEditRoles(t *testing.T) {
 }
 
 // TestLinkUserExternalID_Guard pins the SQL gate behind OIDC username
-// linking: only an unlinked ldap/oidc row with role user/api-user is linked.
+// linking: only an ldap/oidc row not yet linked to a subject (an ldap row's
+// directory id does not count) with role user/api-user is linked.
 // Every other row comes back (nil, nil) and is left untouched, so a
 // preferred_username chosen at the IdP can never take over a local account,
 // an admin/superadmin, or an account already bound to another subject.
@@ -225,6 +227,10 @@ func TestLinkUserExternalID_Guard(t *testing.T) {
 		return authMethod, externalID
 	}
 	prior := "sub-prior"
+	// An ldap row's directory id is no subject: the link replaces it. The
+	// same text on an oidc row is (by the guard) an ordinary subject.
+	dirID := authhandler.LDAPExternalIDPrefix + uuid.NewString()
+	oidcDirID := authhandler.LDAPExternalIDPrefix + uuid.NewString()
 
 	for _, tc := range []struct {
 		name       string
@@ -240,6 +246,8 @@ func TestLinkUserExternalID_Guard(t *testing.T) {
 		{"ldap admin", "ldap", "admin", nil, false},
 		{"ldap superadmin", "ldap", "superadmin", nil, false},
 		{"already linked", "oidc", "user", &prior, false},
+		{"ldap user with directory id", "ldap", "user", &dirID, true},
+		{"oidc with ldap-like id", "oidc", "user", &oidcDirID, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := mk(t, tc.authMethod, tc.role, tc.externalID)
