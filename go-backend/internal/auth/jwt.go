@@ -6,6 +6,10 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+// ClaimSessionVersion is the JWT claim that carries the session generation
+// (users.session_version) a token was issued under.
+const ClaimSessionVersion = "sv"
+
 type Claims struct {
 	ID        string
 	Username  string
@@ -13,6 +17,11 @@ type Claims struct {
 	JTI       string
 	IssuedAt  int64
 	ExpiresAt int64
+	// SessionVersion is the user's session generation at issue time.
+	// HasSessionVersion is false for a token issued before generations
+	// existed; such a token counts as generation 0.
+	SessionVersion    int64
+	HasSessionVersion bool
 }
 
 func ParseToken(tokenStr, secret string) (*Claims, error) {
@@ -80,6 +89,13 @@ func extractClaims(m jwt.MapClaims) (*Claims, error) {
 	}
 	if v, ok := m["exp"].(float64); ok {
 		c.ExpiresAt = int64(v)
+	}
+	if raw, present := m[ClaimSessionVersion]; present {
+		v, ok := raw.(float64)
+		if !ok || v < 0 || v != float64(int64(v)) {
+			return nil, fmt.Errorf("invalid token claims: malformed %s", ClaimSessionVersion)
+		}
+		c.SessionVersion, c.HasSessionVersion = int64(v), true
 	}
 
 	// Required fields. Without id the request has no subject to authorize;
