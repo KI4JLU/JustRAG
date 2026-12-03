@@ -232,6 +232,42 @@ func TestThinkingKwargsRejection_SchemaRejectionIsNotBlamedOnTheField(t *testing
 	}
 }
 
+// An endpoint that refuses both chat_template_kwargs and strict json_schema
+// must still answer: downgrade the schema, then drop the field for the looser
+// contract, and remember the endpoint. The probes do not use up the attempts.
+func TestThinkingKwargsRejection_FieldAndSchemaBothRejected(t *testing.T) {
+	var requests, withKw atomic.Int32
+	srv := buildChatServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, hasKw := body["chat_template_kwargs"]
+		if hasKw {
+			withKw.Add(1)
+		}
+		rf, _ := body["response_format"].(map[string]any)
+		if hasKw || (rf != nil && rf["type"] == "json_schema") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		writeChatJSON(w, chatResponse(`{"ok":true}`, ""))
+	})
+	resolver := resolverWithModel(srv.URL, "both-model", true)
+	ctx := WithoutThinking(context.Background())
+
+	res, err := GenerateCompletionStructured(ctx, resolver, "u", "s", "", "", testSpec)
+	if err != nil || res == nil || res.Content != `{"ok":true}` {
+		t.Fatalf("call = %+v, %v; want the answer without the field and with json_object", res, err)
+	}
+	// field+schema, schema, field+json_object, json_object.
+	if got := requests.Load(); got != 4 {
+		t.Errorf("requests = %d, want 4", got)
+	}
+	if !thinkingKwargsRejected.has(baseURLOf(t, resolver), "both-model") {
+		t.Error("the endpoint refuses the field and must be remembered")
+	}
+}
+
 func TestThinkingKwargsRejection_OtherModelsKeepTheirBytesAndTheirErrors(t *testing.T) {
 	var requests atomic.Int32
 	srv := buildChatServer(t, func(w http.ResponseWriter, r *http.Request) {
