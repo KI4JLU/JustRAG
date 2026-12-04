@@ -50,8 +50,11 @@ type UserFile struct {
 	CreatedAt time.Time `json:"createdAt"`
 	// FolderID is the library folder the file sits in (migration 0109);
 	// omitted at the top level.
-	FolderID *string  `json:"folderId,omitempty"`
-	KBs      []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
+	FolderID *string `json:"folderId,omitempty"`
+	// ReplacesID is the older library file this one replaces (migration
+	// 0110); omitted when it replaces none.
+	ReplacesID *string  `json:"replacesId,omitempty"`
+	KBs        []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
 }
 
 // IsLibrary reports whether f is a library file (not a chat attachment).
@@ -116,6 +119,10 @@ type Store interface {
 	UpdateFolder(ctx context.Context, ownerID, id string, upd FolderUpdate) (*Folder, error)
 	DeleteFolder(ctx context.Context, ownerID, id string) error
 	MoveFiles(ctx context.Context, ownerID string, ids []string, folderID *string) (int, error)
+
+	// Versions (migration 0110, versions.go).
+	SetReplaces(ctx context.Context, ownerID, id, replacesID string) error
+	VersionCandidates(ctx context.Context, ownerID, id string) ([]VersionCandidate, error)
 }
 
 // PGStore is the Postgres-backed Store.
@@ -128,11 +135,11 @@ func NewStore(pool *pgxpool.Pool) *PGStore { return &PGStore{pool: pool} }
 
 var _ Store = (*PGStore)(nil)
 
-const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, folder_id::text`
+const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, folder_id::text, replaces_id::text`
 
 func scanFile(row pgx.Row) (*UserFile, error) {
 	var f UserFile
-	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt, &f.FolderID); err != nil {
+	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt, &f.FolderID, &f.ReplacesID); err != nil {
 		return nil, err
 	}
 	f.KBs = []KBLink{}

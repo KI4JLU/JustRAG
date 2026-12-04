@@ -28,6 +28,8 @@ type fakeLibrary struct {
 	ingested  *userfiles.UserFile
 	getErr    error // returned by Get for every id when set
 	getUsers  []string
+	// candidates is what VersionCandidates returns.
+	candidates []userfiles.VersionCandidate
 }
 
 func (f *fakeLibrary) Ingest(_ context.Context, _ string, _ *uploadcheck.Upload) (*userfiles.UserFile, bool, error) {
@@ -46,6 +48,10 @@ func (f *fakeLibrary) Get(_ context.Context, userID, id string) (*userfiles.User
 		return uf, nil
 	}
 	return nil, userfiles.ErrNotFound
+}
+
+func (f *fakeLibrary) VersionCandidates(context.Context, string, string) ([]userfiles.VersionCandidate, error) {
+	return f.candidates, nil
 }
 
 func libFile(id string) *userfiles.UserFile {

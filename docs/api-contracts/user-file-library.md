@@ -21,7 +21,8 @@ UserFile = {
   size: number,          // bytes
   createdAt: string,     // RFC 3339
   kbs: KBLink[],         // always present, [] when in no KB
-  folderId?: string      // the library folder it sits in; omitted at the top level
+  folderId?: string,     // the library folder it sits in; omitted at the top level
+  replacesId?: string    // the older library file this one replaces (POST …/replace)
 }
 KBLink  = { kbId: string, fileId: string, status: string }
 Folder  = { id: string, name: string, parentId?: string, createdAt: string }
@@ -108,6 +109,14 @@ KBs currently holding a copy (impact preview for the delete dialog). `memberCoun
 ### GET /api/library/quota
 
 200: `{"usedBytes":1048576,"quotaBytes":0,"chatAttachmentBytes":0}`. `quotaBytes: 0` means **unlimited**. `usedBytes` sums the user's files' sizes; a file added to N KBs counts once. Chat attachments count too, but the library list does not show them: `chatAttachmentBytes` is their part of `usedBytes`, and it is freed by deleting the chats they were sent in. The `413 quota_exceeded` body carries the same `chatAttachmentBytes`.
+
+### Versions
+
+Library files are immutable: two versions are two files, so a diff between them stays possible.
+
+- `POST /api/library/files/{id}/replace` `{"withId": string, "deleteOld"?: boolean}` → 200 `{"relinked": [{"kbId", "done"}], "skipped": [{"kbId", "reason"}], "deleteOldScheduled": boolean}`. Every topic that holds `{id}` gets `withId` (`from-library` semantics: ingested, or the index copied where the fingerprint matches). `{id}`'s copy there stays searchable until the new copy is indexed; the worker then removes it (`done: true` when that happened already; a failed ingest keeps the old copy). `withId` records `replacesId = {id}` first, so the lineage holds whatever happens per topic; it is cleared if `{id}` is later deleted. `reason`: `forbidden` (the caller lacks `addSources` or `manageSources` there — the topic keeps the old file), `kb_full`, `not_found`, `busy` (the topic's copy of `withId` already takes another file's place in a pending replace), `error` (that topic failed; the others went ahead). `deleteOld` deletes `{id}` with the usual cascade once no topic holds it any more — the last swap checks, so never while a skipped topic still holds it; the intent is stored on this replace's swaps and lapses with them (`deleteOldScheduled` is false when a topic was skipped). `403` in a role preview; 400 `withId` = `{id}`; 404 either not the caller's library file.
+- Citations: earlier answers keep their quoted passages; opening the source from a citation needs a copy that still exists — the old `fileId` of a swapped topic copy no longer opens.
+- Upload suggestion (best effort): a 201 of `POST /api/library/files` or `POST /api/kb/{id}/files` may carry `versionCandidates: [{"id","name","createdAt"}]` — the caller's library files of the same extension whose name matches after normalising (case, separators, `v2`, `(1)`, `final`, `neu`, `Kopie`, `Entwurf`, dates, years); newest first, at most 5. Ask: "Ersetzt diese Datei" (→ replace) / "Als eigene Datei behalten" (default). A dedup hit never carries it.
 
 ### Folders
 

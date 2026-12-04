@@ -290,6 +290,13 @@ func RunWorker(cfg *config.Config) error {
 	// server-side instead of re-ingested. Only TypeFileProcessing gets it;
 	// re-embeds always run the full ingest. Both read the library link from
 	// the files row (Links), not the payload.
+	// Finishing a library replace deletes the old topic copy with the same
+	// per-file cleanup as an HTTP delete, KG cleanup and mindmap events
+	// included (Atlas#242).
+	swapDeleter := cascade.New(db.Main, db.Vector, stor)
+	swapDeleter.SetKGFileHook(kgevents.NewFileHook(kgevents.NewPublisher(rdb.Client), kg.NewPgStore(db.Main)))
+	swapDeleter.SetQueryCacheInvalidator(searchService)
+	swapFinalizer := files.NewSwapFinalizer(db.Main, swapDeleter)
 	fileHandler := worker.NewFileProcessingHandlerWithDeps(worker.FileProcessingDeps{
 		Proc:       proc,
 		KBStore:    kbStore,
@@ -302,6 +309,7 @@ func RunWorker(cfg *config.Config) error {
 			Index:  chunkService,
 			Reader: chatStore,
 		},
+		Replace: swapFinalizer,
 	})
 	fileHandler = worker.MarkErrorOnExhaustion(fileHandler, filesStore)
 	mux.HandleFunc(jobs.TypeFileProcessing, worker.Instrument(func(ctx context.Context, task *asynq.Task) error {
@@ -358,6 +366,8 @@ func RunWorker(cfg *config.Config) error {
 		QueryCache: searchService,
 		Links:      filesStore,
 		Storage:    stor,
+		// A retried new copy (retry runs as a re-embed) finishes its swap too.
+		Replace: swapFinalizer,
 	})
 	// Re-embedding: delete old chunks first, then re-process the file.
 	// Wrapped in MarkErrorOnExhaustion like file-processing so a failed

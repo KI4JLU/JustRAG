@@ -104,7 +104,7 @@ func kbFileLimitReached(limits *KBFileLimits, isGlobal bool, addSize int64) bool
 // that blob.
 func (h *Handler) uploadViaLibrary(w http.ResponseWriter, r *http.Request, user *auth.Claims, kbID string, up *uploadcheck.Upload) {
 	ctx := r.Context()
-	uf, _, err := h.library.Ingest(ctx, user.ID, up)
+	uf, created, err := h.library.Ingest(ctx, user.ID, up)
 	if err != nil {
 		var qe *userfiles.QuotaError
 		if errors.As(err, &qe) {
@@ -154,7 +154,22 @@ func (h *Handler) uploadViaLibrary(w http.ResponseWriter, r *http.Request, user 
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to queue file for processing")
 		return
 	}
-	httputil.WriteJSONCtx(ctx, w, http.StatusCreated, rec)
+	resp := uploadViaLibraryResponse{FileRecord: rec}
+	if created {
+		// Best effort: a failed lookup only loses the suggestion.
+		if c, err := h.library.VersionCandidates(ctx, user.ID, uf.ID); err == nil && len(c) > 0 {
+			resp.VersionCandidates = c
+		}
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusCreated, resp)
+}
+
+// uploadViaLibraryResponse is the 201 body of a library-backed KB upload:
+// the file record plus, for a new library file whose name looks like an
+// existing one's, the library files it may be a newer version of.
+type uploadViaLibraryResponse struct {
+	*FileRecord
+	VersionCandidates []userfiles.VersionCandidate `json:"versionCandidates,omitempty"`
 }
 
 // AddFromLibrary handles POST /api/kb/{id}/files/from-library: it adds the
