@@ -302,12 +302,12 @@ func (s *PGStore) Get(ctx context.Context, ownerID, id string) (*UserFile, error
 func (s *PGStore) List(ctx context.Context, ownerID string, limit, offset int) ([]UserFile, int, error) {
 	var total int
 	if err := s.pool.QueryRow(ctx,
-		`SELECT COUNT(*)::int FROM user_files WHERE owner_user_id = $1::uuid AND scope = 'library'`, ownerID).Scan(&total); err != nil {
+		`SELECT COUNT(*)::int FROM user_files uf WHERE uf.owner_user_id = $1::uuid AND uf.scope = 'library' AND `+listedFileSQL, ownerID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+fileCols+` FROM user_files
-		WHERE owner_user_id = $1::uuid AND scope = 'library'
-		ORDER BY created_at DESC, id LIMIT $2 OFFSET $3`, ownerID, limit, offset)
+	rows, err := s.pool.Query(ctx, `SELECT `+fileCols+` FROM user_files uf
+		WHERE uf.owner_user_id = $1::uuid AND uf.scope = 'library' AND `+listedFileSQL+`
+		ORDER BY uf.created_at DESC, uf.id LIMIT $2 OFFSET $3`, ownerID, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -329,6 +329,18 @@ func (s *PGStore) List(ctx context.Context, ownerID string, limit, offset int) (
 	}
 	return items, total, nil
 }
+
+// listedFileSQL keeps a library file (alias uf) in the caller's list unless
+// it is a web page (origin url or crawl) that is in topics, none of which the
+// caller owns: the library shows a page through its topics like a synced
+// source, only where the caller may remove it. Such a page (imported into a
+// public topic, or another person's) stays reachable by id but is not
+// listed. A page in no topic is listed, as a file of its own.
+const listedFileSQL = `NOT (uf.origin IN ('url', 'crawl')
+	AND EXISTS (SELECT 1 FROM files f WHERE f.user_file_id = uf.id)
+	AND NOT EXISTS (SELECT 1 FROM files f
+	                  JOIN kb_members m ON m.kb_id = f.kb_id AND m.user_id = uf.owner_user_id AND m.role = 'owner'
+	                 WHERE f.user_file_id = uf.id))`
 
 // fillKBs loads the KB copies of files with one query and calls add(index, link)
 // for each, in creation order.
