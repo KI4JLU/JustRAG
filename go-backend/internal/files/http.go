@@ -158,6 +158,7 @@ type Handler struct {
 	uploadLimits     UploadLimits
 	library          Library
 	crawls           CrawlRecorder
+	webSources       WebSourceStore
 	adopter          FileAdopter
 }
 
@@ -177,9 +178,16 @@ type Library interface {
 // stored per KB).
 func (h *Handler) SetLibrary(lib Library) { h.library = lib }
 
-// CrawlRecorder records a crawl a topic ran (web_crawls, migration 0119).
+// Web source kinds (web_crawls.kind, migration 0121).
+const (
+	WebSourceCrawl = "crawl" // the pages of one crawl
+	WebSourcePage  = "page"  // one fetched page (a web search result, an added URL)
+)
+
+// CrawlRecorder records a web source a topic added (web_crawls, migrations
+// 0119, 0121): a crawl, or one fetched page.
 type CrawlRecorder interface {
-	CreateWebCrawl(ctx context.Context, kbID, startURL, userID string) (string, error)
+	CreateWebCrawl(ctx context.Context, kbID, startURL, userID, kind string) (string, error)
 	// DeleteUnusedWebCrawl removes a crawl no file points at (a call that
 	// added no page).
 	DeleteUnusedWebCrawl(ctx context.Context, crawlID string) error

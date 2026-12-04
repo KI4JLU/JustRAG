@@ -870,8 +870,10 @@ func registerLibraryRoutes(rc *routeCtx) {
 	sources := userfiles.NewSourcesHandler(userfiles.NewSourceStore(rc.infra.db.Main))
 	rc.mux.Handle("GET /api/library/sources", wrap(sources.List))
 	rc.mux.Handle("POST /api/library/sources/move", wrap(sources.Move))
-	// Crawls are recorded in their topic, so the library can list each one.
+	// Crawls and fetched pages are recorded in their topic as web sources,
+	// so the library can list each one and they sync like a feed.
 	rc.filesHandler.SetCrawlRecorder(rc.filesStore)
+	rc.filesHandler.SetWebSources(rc.filesStore)
 }
 
 // libraryAdapter combines the userfiles ingester and store into the
@@ -1189,6 +1191,12 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// shared Fetcher when available (browser fallback + readability).
 	rc.mux.Handle("POST /api/kb/{id}/fetch-url", rc.kbAddSourcesChain(rc.filesHandler.FetchURL))
 	rc.mux.Handle("POST /api/kb/{id}/text", rc.kbAddSourcesChain(rc.filesHandler.AddTextSource))
+	// Web sources (crawls, fetched pages; migration 0121): listed like the
+	// topic's feeds, managed (schedule, pause, sync now, remove) like them.
+	rc.mux.Handle("GET /api/kb/{id}/web-sources", rc.kbSourceListChain(rc.filesHandler.ListWebSourcesHandler))
+	rc.mux.Handle("PATCH /api/kb/{id}/web-sources/{sourceId}", rc.kbManageSourcesChain(rc.filesHandler.UpdateWebSourceHandler))
+	rc.mux.Handle("DELETE /api/kb/{id}/web-sources/{sourceId}", rc.kbManageSourcesChain(rc.filesHandler.DeleteWebSourceHandler))
+	rc.mux.Handle("POST /api/kb/{id}/web-sources/{sourceId}/sync", rc.kbManageSourcesChain(rc.filesHandler.SyncWebSourceHandler))
 
 	// Crawl is async: the POST enqueues a TypeCrawl job onto rag-quick and
 	// returns a jobId immediately; the BFS crawl itself runs in a worker

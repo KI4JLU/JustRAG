@@ -3,6 +3,7 @@ package files_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,12 +38,13 @@ func TestAddSources_ViaLibrary_OwnedByTopicOwner(t *testing.T) {
 	if len(lib.ingestOwners) != 1 || lib.ingestOwners[0] != owner {
 		t.Fatalf("library owner = %v, want the topic owner", lib.ingestOwners)
 	}
-	// The library file records that it is a crawled page (the „Web" filter reads it).
-	if lib.ingestOrigins[0] != userfiles.OriginCrawl {
-		t.Fatalf("library origin = %v, want crawl", lib.ingestOrigins)
+	// A page sent without a crawl (a web search result) is a fetched page
+	// (the „Web" filter reads the origin).
+	if lib.ingestOrigins[0] != userfiles.OriginURL {
+		t.Fatalf("library origin = %v, want url", lib.ingestOrigins)
 	}
 	c := store.created[0]
-	if c.UserFileID != "uf-p" || c.Origin != "crawl" || c.UploadedBy != ingestUser().ID || c.Type != "text/markdown" {
+	if c.UserFileID != "uf-p" || c.Origin != "url" || c.UploadedBy != ingestUser().ID || c.Type != "text/markdown" {
 		t.Fatalf("CreateFile = %+v", c)
 	}
 
@@ -101,6 +103,7 @@ func TestAddSources_ViaLibrary_QuotaIsGenericForEditors(t *testing.T) {
 type fakeCrawls struct {
 	kbID, startURL, userID string
 	calls                  int
+	kinds                  []string
 	deleted                []string
 }
 
@@ -109,15 +112,20 @@ func (f *fakeCrawls) DeleteUnusedWebCrawl(_ context.Context, crawlID string) err
 	return nil
 }
 
-func (f *fakeCrawls) CreateWebCrawl(_ context.Context, kbID, startURL, userID string) (string, error) {
+func (f *fakeCrawls) CreateWebCrawl(_ context.Context, kbID, startURL, userID, kind string) (string, error) {
 	f.calls++
+	f.kinds = append(f.kinds, kind)
+	if kind == files.WebSourcePage {
+		return fmt.Sprintf("page-%d", f.calls), nil
+	}
 	f.kbID, f.startURL, f.userID = kbID, startURL, userID
 	return "crawl-1", nil
 }
 
 // Oracle: migration 0119's contract — the pages of one add-sources call with
 // a crawl are recorded as one crawl of the topic, and each copy points at it;
-// without a crawl nothing is recorded; a start URL that is not http(s) is a 400.
+// without a crawl each page is a web source of its own (0121); a start URL
+// that is not http(s) is a 400.
 func TestAddSources_RecordsTheCrawl(t *testing.T) {
 	owner := "kb-owner-1"
 	kb := &kbaccess.KnowledgeBase{ID: "kb-1", UserID: &owner}
@@ -151,9 +159,23 @@ func TestAddSources_RecordsTheCrawl(t *testing.T) {
 	}
 
 	rr, store, crawls = post(`{` + page + `}`)
-	if rr.Code != http.StatusCreated || crawls.calls != 0 || store.created[0].WebCrawlID != "" {
-		t.Fatalf("no crawl: %d, calls %d, copy crawl %q", rr.Code, crawls.calls, store.created[0].WebCrawlID)
+	if rr.Code != http.StatusCreated || crawls.calls != 1 || crawls.kinds[0] != files.WebSourcePage || store.created[0].WebCrawlID != "page-1" || store.created[0].Origin != "url" {
+		t.Fatalf("no crawl: %d, calls %d %v, copy %+v", rr.Code, crawls.calls, crawls.kinds, store.created[0])
 	}
+
+	// A page without an http(s) address stays a plain file.
+	rr, store, crawls = post(`{"pages":[{"title":"A","url":"","content":"one"}]}`)
+	if rr.Code != http.StatusCreated || crawls.calls != 0 || store.created[0].WebCrawlID != "" {
+		t.Fatalf("no address: %d, calls %d, copy crawl %q", rr.Code, crawls.calls, store.created[0].WebCrawlID)
+	}
+
+	// A page source whose page failed goes again.
+	ingestErr = &userfiles.QuotaError{UsedBytes: 900, QuotaBytes: 1000}
+	rr, _, crawls = post(`{` + page + `}`)
+	if rr.Code < 400 || len(crawls.deleted) != 1 || crawls.deleted[0] != "page-1" {
+		t.Fatalf("failed page: %d, deleted %v", rr.Code, crawls.deleted)
+	}
+	ingestErr = nil
 
 	rr, _, crawls = post(`{` + page + `,"crawl":{"startUrl":"javascript:alert(1)"}}`)
 	if rr.Code != http.StatusBadRequest || crawls.calls != 0 {

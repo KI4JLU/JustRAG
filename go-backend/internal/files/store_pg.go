@@ -693,13 +693,13 @@ func (s *PGStore) UserFileOwner(ctx context.Context, userFileID string) (string,
 	return owner, nil
 }
 
-// CreateWebCrawl records a crawl kbID ran (web_crawls, migration 0119) and
-// returns its id.
-func (s *PGStore) CreateWebCrawl(ctx context.Context, kbID, startURL, userID string) (string, error) {
+// CreateWebCrawl records a web source kbID added — a crawl or one page
+// (web_crawls, migrations 0119, 0121) — and returns its id.
+func (s *PGStore) CreateWebCrawl(ctx context.Context, kbID, startURL, userID, kind string) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO web_crawls (kb_id, start_url, created_by)
-		VALUES ($1::uuid, $2, NULLIF($3, '')::uuid) RETURNING id::text`, kbID, startURL, userID).Scan(&id)
+		INSERT INTO web_crawls (kb_id, start_url, created_by, kind)
+		VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, $4) RETURNING id::text`, kbID, startURL, userID, kind).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("CreateWebCrawl: %w", err)
 	}

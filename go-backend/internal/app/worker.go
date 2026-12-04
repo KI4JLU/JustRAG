@@ -324,6 +324,14 @@ func RunWorker(cfg *config.Config) error {
 	}))
 	textHandler := worker.MarkErrorOnExhaustion(worker.NewTextProcessingHandler(proc, kbStore, searchService), filesStore)
 	mux.HandleFunc(jobs.TypeTextProcessing, worker.Instrument(textHandler))
+	// Web sources (crawls, fetched pages): re-fetch the pages, a changed one
+	// replacing its copy through the library (internal/files/web_sync.go).
+	webSyncLibrary := userfiles.NewStore(db.Main)
+	mux.HandleFunc(jobs.TypeWebSourceSync, worker.Instrument(files.NewWebSourceSyncer(
+		db.Main, filesStore,
+		userfiles.NewIngester(webSyncLibrary, stor, userFileQuota{reader: chatStore}),
+		webSyncLibrary, swapFinalizer, stor, sharedFetcher, rssClient, swapDeleter,
+	).HandleTask))
 	urlHandler := worker.MarkErrorOnExhaustion(worker.NewURLProcessingHandler(proc, stor, kbStore, searchService), filesStore)
 	mux.HandleFunc(jobs.TypeURLProcessing, worker.Instrument(urlHandler))
 	mux.HandleFunc(jobs.TypeRSSPoll, worker.Instrument(worker.NewRSSPollHandler(worker.RSSPollDeps{
@@ -626,6 +634,7 @@ func RunWorker(cfg *config.Config) error {
 			StuckFileTimeout:      cfg.StuckFileTimeout,
 			TabularOrphanSweeper:  tabular.NewOrphanSweeper(db.Main),
 			UserFileOrphanSweeper: userFileSweeper,
+			LegacyCrawlBackfill:   files.NewLegacyCrawlBackfill(db.Main, stor),
 			AgentRunExpirer:       adkbridge.NewRunStore(db.Main, 24*time.Hour),
 			BM25StatsRefresher:    bm25Refresher,
 			RagasStore:            ragasStore,
