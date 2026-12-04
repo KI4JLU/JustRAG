@@ -158,8 +158,10 @@ func TestAddSources_RecordsTheCrawl(t *testing.T) {
 		t.Fatalf("a crawl with a page was deleted: %v", crawls.deleted)
 	}
 
+	// A web search result (no crawl) is no web source: its text may be
+	// edited, and a sync would replace it with the fetched page.
 	rr, store, crawls = post(`{` + page + `}`)
-	if rr.Code != http.StatusCreated || crawls.calls != 1 || crawls.kinds[0] != files.WebSourcePage || store.created[0].WebCrawlID != "page-1" || store.created[0].Origin != "url" {
+	if rr.Code != http.StatusCreated || crawls.calls != 0 || store.created[0].WebCrawlID != "" || store.created[0].Origin != "url" {
 		t.Fatalf("no crawl: %d, calls %d %v, copy %+v", rr.Code, crawls.calls, crawls.kinds, store.created[0])
 	}
 
@@ -168,14 +170,6 @@ func TestAddSources_RecordsTheCrawl(t *testing.T) {
 	if rr.Code != http.StatusCreated || crawls.calls != 0 || store.created[0].WebCrawlID != "" {
 		t.Fatalf("no address: %d, calls %d, copy crawl %q", rr.Code, crawls.calls, store.created[0].WebCrawlID)
 	}
-
-	// A page source whose page failed goes again.
-	ingestErr = &userfiles.QuotaError{UsedBytes: 900, QuotaBytes: 1000}
-	rr, _, crawls = post(`{` + page + `}`)
-	if rr.Code < 400 || len(crawls.deleted) != 1 || crawls.deleted[0] != "page-1" {
-		t.Fatalf("failed page: %d, deleted %v", rr.Code, crawls.deleted)
-	}
-	ingestErr = nil
 
 	rr, _, crawls = post(`{` + page + `,"crawl":{"startUrl":"javascript:alert(1)"}}`)
 	if rr.Code != http.StatusBadRequest || crawls.calls != 0 {

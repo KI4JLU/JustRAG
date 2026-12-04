@@ -181,7 +181,7 @@ func (h *Handler) SetLibrary(lib Library) { h.library = lib }
 // Web source kinds (web_crawls.kind, migration 0125).
 const (
 	WebSourceCrawl = "crawl" // the pages of one crawl
-	WebSourcePage  = "page"  // one fetched page (a web search result, an added URL)
+	WebSourcePage  = "page"  // one page fetch-url fetched (an added URL)
 )
 
 // CrawlRecorder records a web source a topic added (web_crawls, migrations

@@ -277,40 +277,58 @@ func (s *WebSourceSyncer) syncPage(ctx context.Context, kbID, sourceID, addr str
 			}
 		}
 	}
+	// The old library file goes with its last copy, unless a chat still
+	// uses it: a sync never takes a snapshot out of a conversation. (A chat
+	// that takes it later keeps it too: the delete re-checks.)
+	var inChat bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM message_attachments WHERE user_file_id = $1::uuid)
+		    OR EXISTS (SELECT 1 FROM chat_file_refs WHERE user_file_id = $1::uuid)`, p.UserFileID).Scan(&inChat); err != nil {
+		dropNew()
+		return false, fmt.Errorf("check chats: %w", err)
+	}
+
 	newCopy, err := s.files.GetKBCopy(ctx, kbID, uf.ID)
 	if err != nil {
 		dropNew()
 		return false, fmt.Errorf("find copy: %w", err)
 	}
-	fresh := newCopy == ""
-	if fresh {
+	// A copy this run creates is queued only once its swap is marked, so
+	// every failure before that drops a copy no ingest has touched: none is
+	// left next to the old one as a second version of the page.
+	var fresh *FileRecord
+	if newCopy == "" {
 		rec, err := s.files.CreateFile(ctx, CreateFileData{
 			KbID: kbID, UploadedBy: p.UploadedBy, Name: p.Name, Type: p.Mime, Size: len(body),
 			Origin: p.Origin, StoragePath: uf.StoragePath, UserFileID: uf.ID, WebCrawlID: sourceID,
 		})
-		if err != nil {
-			if !pgxutil.IsUniqueViolation(err) {
-				dropNew()
-				return false, fmt.Errorf("create copy: %w", err)
-			}
-			if newCopy, err = s.files.GetKBCopy(ctx, kbID, uf.ID); err != nil || newCopy == "" {
+		switch {
+		case err == nil:
+			fresh, newCopy = rec, rec.ID
+		case !pgxutil.IsUniqueViolation(err):
+			dropNew()
+			return false, fmt.Errorf("create copy: %w", err)
+		default:
+			if newCopy, err = s.files.GetKBCopy(ctx, kbID, uf.ID); err != nil {
 				return false, fmt.Errorf("find copy: %w", err)
 			}
-			fresh = false
-		} else {
-			newCopy = rec.ID
-			if err := s.enqueueIngest(rec, kbID, uf, p); err != nil {
-				if derr := s.files.DeleteFileRecord(context.WithoutCancel(ctx), rec.ID); derr != nil {
-					slog.Warn("web source sync: drop unqueued copy", "copyId", rec.ID, "error", derr)
-				}
-				dropNew()
-				return false, err
+			if newCopy == "" {
+				return false, errors.New("find copy: the copy that took its place is gone")
 			}
 		}
 	}
+	dropFresh := func() {
+		if fresh == nil {
+			return
+		}
+		if derr := s.files.DeleteFileRecord(context.WithoutCancel(ctx), fresh.ID); derr != nil {
+			slog.Warn("web source sync: drop unqueued copy", "copyId", fresh.ID, "error", derr)
+		}
+		dropNew()
+	}
 	// A copy the topic held already (the same bytes) must be this source's:
 	// swapping to another source's copy would drop the page from this one.
-	if !fresh {
+	if fresh == nil {
 		var owner *string
 		if err := s.pool.QueryRow(ctx, `SELECT web_crawl_id::text FROM files WHERE id = $1::uuid`, newCopy).Scan(&owner); err != nil {
 			return false, fmt.Errorf("check copy: %w", err)
@@ -319,27 +337,28 @@ func (s *WebSourceSyncer) syncPage(ctx context.Context, kbID, sourceID, addr str
 			return false, errors.New("the new text is already in this topic under another source")
 		}
 	}
-	// The lineage first, as the library's replace does: it holds whatever
-	// happens to the swap.
+	// The lineage before the swap, as the library's replace does: it holds
+	// whatever happens to the swap.
 	if s.versions != nil {
 		if err := s.versions.SetReplaces(ctx, p.OwnerID, uf.ID, p.UserFileID); err != nil {
+			dropFresh()
 			return false, fmt.Errorf("record version: %w", err)
 		}
 	}
-	// The old library file goes with its last copy, unless a chat still
-	// uses it: a sync never takes a snapshot out of a conversation.
-	var inChat bool
-	if err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM message_attachments WHERE user_file_id = $1::uuid)
-		    OR EXISTS (SELECT 1 FROM chat_file_refs WHERE user_file_id = $1::uuid)`, p.UserFileID).Scan(&inChat); err != nil {
-		return false, fmt.Errorf("check chats: %w", err)
-	}
 	marked, err := s.files.MarkPendingReplace(ctx, newCopy, p.CopyID, !inChat)
 	if err != nil {
+		dropFresh()
 		return false, fmt.Errorf("mark replace: %w", err)
 	}
 	if !marked {
+		dropFresh()
 		return false, errors.New("another replace of the page is under way")
+	}
+	if fresh != nil {
+		if err := s.enqueueIngest(fresh, kbID, uf, p); err != nil {
+			dropFresh() // its mark goes with the row
+			return false, err
+		}
 	}
 	// Swap now if the new copy is indexed already (it was there, or its
 	// ingest finished before the mark); otherwise its ingest's end does it.

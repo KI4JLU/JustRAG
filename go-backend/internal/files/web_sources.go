@@ -96,21 +96,40 @@ func (s *PGStore) GetWebSource(ctx context.Context, id string) (*WebSource, erro
 	return src, nil
 }
 
+// ErrWebSourceSyncing: a pause or resume was asked while the source syncs.
+var ErrWebSourceSyncing = errors.New("web source is syncing")
+
 // UpdateWebSource sets its schedule and/or pauses or resumes it. A new
 // schedule or a resume clears the stamped slot, so the sweeper stamps a
-// fresh one in the night window instead of firing a stale one now.
+// fresh one in the night window instead of firing a stale one now. A status
+// change while the source syncs is ErrWebSourceSyncing and changes nothing:
+// the sync's end would overwrite it.
 func (s *PGStore) UpdateWebSource(ctx context.Context, id string, schedule, status *string) (*WebSource, error) {
 	src, err := scanWebSource(s.pool.QueryRow(ctx, `
 		WITH u AS (
 			UPDATE web_crawls SET
 			       sync_schedule = COALESCE($2, sync_schedule),
-			       status = CASE WHEN $3::text IS NULL OR status = 'syncing' THEN status ELSE $3 END,
+			       status = COALESCE($3, status),
 			       next_sync_at = CASE WHEN $2::text IS NOT NULL OR $3::text = 'active' THEN NULL ELSE next_sync_at END
-			 WHERE id = $1::uuid
+			 WHERE id = $1::uuid AND ($3::text IS NULL OR status <> 'syncing')
 			RETURNING *)
 		SELECT `+webSourceColumns+` FROM u wc`, id, schedule, status))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		if status == nil {
+			return nil, nil
+		}
+		var cur *string
+		if err := s.pool.QueryRow(ctx, `SELECT (SELECT status FROM web_crawls WHERE id = $1::uuid)`, id).Scan(&cur); err != nil {
+			return nil, fmt.Errorf("UpdateWebSource: %w", err)
+		}
+		switch {
+		case cur == nil:
+			return nil, nil
+		case *cur == "syncing":
+			return nil, ErrWebSourceSyncing
+		default: // the sync ended between the two reads
+			return s.UpdateWebSource(ctx, id, schedule, status)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("UpdateWebSource: %w", err)
@@ -204,7 +223,8 @@ type updateWebSourceRequest struct {
 }
 
 // UpdateWebSourceHandler handles PATCH /api/kb/{id}/web-sources/{sourceId}
-// {"syncSchedule"?: manual|daily|weekly, "status"?: active|paused}.
+// {"syncSchedule"?: manual|daily|weekly, "status"?: active|paused}; a status
+// change while the source syncs is 409 source_syncing.
 func (h *Handler) UpdateWebSourceHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	src, ok := h.webSourceOf(w, r)
@@ -225,6 +245,11 @@ func (h *Handler) UpdateWebSourceHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	updated, err := h.webSources.UpdateWebSource(ctx, src.ID, body.SyncSchedule, body.Status)
+	if errors.Is(err, ErrWebSourceSyncing) {
+		// The running sync ends in active or error and would undo a pause.
+		httputil.WriteJSONCtx(ctx, w, http.StatusConflict, map[string]string{"error": "source_syncing", "code": "source_syncing"})
+		return
+	}
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return

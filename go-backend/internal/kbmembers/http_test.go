@@ -728,6 +728,7 @@ func TestTransferOwner_MovesWebSnapshots(t *testing.T) {
 		{"nothing on failure", kbmembers.ErrNotFound, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			defer kbmembers.RunRehomeInline()()
 			mover := &recordingMover{}
 			h := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleEdit, transferErr: tc.err}, &mockPending{})
 			h.SetSnapshotMover(mover)

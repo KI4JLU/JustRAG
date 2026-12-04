@@ -500,6 +500,7 @@ export const translations = {
     webSourceSyncTriggered: { de: 'Seiten werden neu abgerufen', en: 'Fetching the pages again' },
     webSourceSyncFailed: { de: 'Das Neu-Abrufen konnte nicht gestartet werden.', en: 'Could not start fetching the pages again.' },
     webSourceSyncNow: { de: 'Jetzt neu abrufen', en: 'Fetch again now' },
+    webSourceSyncing: { de: 'Die Webquelle wird gerade abgerufen. Pausiere oder setze sie fort, wenn der Abruf fertig ist.', en: 'The web source is being fetched right now. Pause or resume it once the fetch is done.' },
     webSourcePaused: { de: 'Die Webquelle ist pausiert. Setze sie fort, um ihre Seiten neu abzurufen.', en: 'The web source is paused. Resume it to fetch its pages again.' },
     entryStatusCompleted: { de: 'Verarbeitet', en: 'Processed' },
     entryStatusProcessing: { de: 'In Verarbeitung', en: 'Processing' },

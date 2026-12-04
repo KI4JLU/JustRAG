@@ -34,7 +34,9 @@ const legacyCrawlHeadBytes = 4096
 // common prefix of their own addresses ("Source:" in each page): the same
 // scheme and host, then the path segments they share. A group whose pages
 // span several hosts (a web search, not a crawl) or that has no address
-// stays unrecorded, as do pages without one.
+// stays unrecorded, as do pages without one. So does a group of one page: a
+// web search result, whose text the user may have edited, so a sync must not
+// replace it with the fetched page (add-sources records none either).
 type LegacyCrawlBackfill struct {
 	pool    *pgxpool.Pool
 	storage storage.Storage
@@ -104,13 +106,12 @@ func (b *LegacyCrawlBackfill) Backfill(ctx context.Context) (int, error) {
 			ids = append(ids, p.ID)
 			urls = append(urls, u)
 		}
+		if len(ids) < 2 {
+			continue
+		}
 		start := commonStartURL(urls)
 		if start == "" {
 			continue
-		}
-		// One page is named by its own full address (its query too).
-		if len(urls) == 1 && len(urls[0]) <= maxCrawlURLBytes {
-			start = urls[0]
 		}
 		ok, err := b.record(ctx, group[0], start, ids)
 		if err != nil {
@@ -206,11 +207,7 @@ func commonStartURL(raw []string) string {
 // older crawled pages in (key "topic:<kbId>") holds the new crawl too.
 func (b *LegacyCrawlBackfill) record(ctx context.Context, first legacyPage, startURL string, ids []string) (bool, error) {
 	var done bool
-	// One page on its own is a fetched page (a web search result), not a crawl.
 	kind := WebSourceCrawl
-	if len(ids) == 1 {
-		kind = WebSourcePage
-	}
 	err := pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		var free int
 		if err := tx.QueryRow(ctx, `

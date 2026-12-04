@@ -12,6 +12,7 @@ import (
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/safego"
 )
 
 // KBMeta is the minimal knowledge-base record the mutating admin actions need:
@@ -226,13 +227,19 @@ func (h *Handler) TransferOwner(w http.ResponseWriter, r *http.Request) {
 const rehomeTimeout = 2 * time.Minute
 
 // rehomeWebSnapshots moves the topic's web snapshots to the new owner after a
-// transfer, so they survive the previous owner's account deletion. The
-// transfer has committed by now; a failed move is logged, and account
-// deletion moves what is left before it deletes the library.
+// transfer, so they survive the previous owner's account deletion. It runs
+// in the background: it copies blobs, and the transfer has committed by now.
+// A failed move is logged, and account deletion moves what is left before
+// it deletes the library.
 func rehomeWebSnapshots(ctx context.Context, d CascadeDeleter, kbID, from, to string) {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rehomeTimeout)
-	defer cancel()
-	if n, err := d.RehomeWebSnapshots(rctx, kbID, from, to); err != nil {
-		logctx.From(ctx).Warn("adminkboverview.transfer_owner: web snapshots not all moved", "kb_id", kbID, "moved", n, "error", err)
-	}
+	runRehome(ctx, func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rehomeTimeout)
+		defer cancel()
+		if n, err := d.RehomeWebSnapshots(rctx, kbID, from, to); err != nil {
+			logctx.From(ctx).Warn("adminkboverview.transfer_owner: web snapshots not all moved", "kb_id", kbID, "moved", n, "error", err)
+		}
+	})
 }
+
+// runRehome starts the snapshot move; tests run it inline.
+var runRehome = safego.GoCtx

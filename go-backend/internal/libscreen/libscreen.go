@@ -90,6 +90,14 @@ func WindowRunes(ctx context.Context, reader SiteConfigReader) int {
 // version counts as none.
 const RulesVersion = 1
 
+// CurrentVerdictSQL is a SQL boolean over the injection_detail column col:
+// true when a verdict of the current RulesVersion is stored, as
+// LibraryVerdict reads it. Readers that skip screening on a stored verdict
+// select it, so a version bump screens their files again.
+func CurrentVerdictSQL(col string) string {
+	return fmt.Sprintf(`COALESCE(%s->'rules_version' = '%d'::jsonb, false)`, col, RulesVersion)
+}
+
 // hitDetail is the detail of a hit: the Finding, flat, plus screened_at and
 // the rules version.
 type hitDetail struct {

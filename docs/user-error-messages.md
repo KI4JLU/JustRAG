@@ -156,6 +156,7 @@ this table only maps each code to the message the web client shows.
 | `email_send_failed` | 502; `email.code` in the `POST /api/admin/users` answer | The confirmation mail, or a setup/reset link mail, could not be sent | `notifEmailSendFailed` |
 | `verification_invalid` | 400 | The confirmation link is unknown, used, replaced or expired | `notifVerificationInvalid` |
 | `source_paused` | 409 | `POST /kb/{id}/web-sources/{sourceId}/sync` on a paused web source | `webSourcePaused` (the row offers „Fortsetzen" instead) |
+| `source_syncing` | 409 | `PATCH /kb/{id}/web-sources/{sourceId}` with a `status` while the source syncs | `webSourceSyncing` |
 | `folder_name_taken` | 409 | A library folder of this name already exists at that level | `filesFolderNameTaken` (the folder-name prompt checks it as typed; this is the fallback) |
 
 On a chat send, every file code other than `too_large_for_context` shows

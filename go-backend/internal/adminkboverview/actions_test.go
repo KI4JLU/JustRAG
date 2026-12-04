@@ -172,6 +172,9 @@ func TestTransferOwner_Succeeds(t *testing.T) {
 	}
 	del := &fakeDeleter{}
 	h := NewHandlerWithActions(nil, store, del)
+	prevRun := runRehome
+	runRehome = func(_ context.Context, fn func()) { fn() }
+	defer func() { runRehome = prevRun }()
 
 	w := httptest.NewRecorder()
 	h.TransferOwner(w, patchOwnerRequest(testKBID, `{"userId":"`+testUserID+`"}`))

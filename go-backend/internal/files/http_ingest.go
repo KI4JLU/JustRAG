@@ -753,20 +753,14 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 		// is skipped; a full quota stops the batch.
 		if h.library != nil {
 			owner := webSourceOwner(r.Context(), user)
-			// A page without a crawl is a web source of its own (a web
-			// search result): it keeps its address and syncs alone.
-			source := crawlID
-			if req.Crawl == nil {
-				source = h.recordPageSource(r.Context(), kbID, page.URL, user.ID)
-			}
+			// A page without a crawl (a web search result) is no web source:
+			// the client sends its text, which the user may have edited, and
+			// a sync would replace that with the fetched page.
 			rec, err := h.addLibrarySource(r.Context(), librarySource{
 				OwnerID: owner, UploaderID: user.ID, KBID: kbID,
 				LibName: filename, KBName: filename, Mime: "text/markdown", Origin: origin, Content: content,
-				WebCrawlID: source,
+				WebCrawlID: crawlID,
 			})
-			if err != nil && source != crawlID {
-				h.dropPageSource(r.Context(), source)
-			}
 			var dup *alreadyInKBError
 			if errors.As(err, &dup) {
 				skipped = append(skipped, addSourcesSkipped{Title: title, Reason: skipAlreadyInKB})

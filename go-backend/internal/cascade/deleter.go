@@ -233,8 +233,9 @@ type DeletedFile struct {
 // deletes the rows: it sees exactly the rows this call removed (one an
 // ordinary removal took meanwhile is not among them, and an empty list is
 // passed too) and can write alongside them; its error rolls the row delete
-// back and is returned. The best-effort index and blob cleanup runs before,
-// as in DeleteFiles. A nil inTx is DeleteFiles.
+// back and is returned. The best-effort index and blob cleanup runs after
+// the commit and only for the rows removed, so a rolled-back delete leaves
+// the copy whole and searchable. A nil inTx is DeleteFiles.
 func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx func(ctx context.Context, tx pgx.Tx, deleted []DeletedFile) error) error {
 	if len(fileIDs) == 0 {
 		return nil
@@ -246,11 +247,6 @@ func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx fu
 	if len(files) == 0 && inTx == nil {
 		return nil
 	}
-
-	d.deleteVectorChunksForFiles(ctx, files)
-	d.deleteParentChunksForFiles(ctx, files)
-	d.dropTabularTablesForFiles(ctx, files)
-	d.deleteStorageForFiles(ctx, files)
 
 	ids := make([]string, len(files))
 	for i, f := range files {
@@ -279,6 +275,27 @@ func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx fu
 	if err != nil {
 		return fmt.Errorf("cascade DeleteFiles: %w", err)
 	}
+
+	// Index and blob go after the commit: run before it, a rolled-back row
+	// delete (inTx refused, or the delete failed) would leave a copy that
+	// still reads completed with nothing indexed. The row being gone is what
+	// retires it as a copy donor (FindCopyDonor / DonorStillValid read it).
+	// Detached so a client disconnect after the commit cannot skip it.
+	cctx := context.WithoutCancel(ctx)
+	gone := make(map[string]struct{}, len(removed))
+	for _, f := range removed {
+		gone[f.ID] = struct{}{}
+	}
+	cleanup := make([]fileRecord, 0, len(removed))
+	for _, f := range files {
+		if _, ok := gone[f.ID]; ok {
+			cleanup = append(cleanup, f)
+		}
+	}
+	d.deleteVectorChunksForFiles(cctx, cleanup)
+	d.deleteParentChunksForFiles(cctx, cleanup)
+	d.dropTabularTablesForFiles(cctx, cleanup)
+	d.deleteStorageForFiles(cctx, cleanup)
 
 	seen := make(map[string]struct{}, 1)
 	for _, f := range removed {
@@ -872,10 +889,14 @@ func globalKBDeleteSteps(kbID string) []txStep {
 }
 
 // DeleteUserFileIfUnused deletes a library file only when no topic holds a
-// copy of it, checked and deleted in one transaction: the row lock blocks a
-// concurrent add of a copy (its foreign key needs a share lock on the row),
-// so a topic that attaches the file meanwhile keeps it. Returns whether the
-// file was deleted; a missing file is not an error (false).
+// copy of it and no conversation uses it (a chat attachment, a library chat,
+// an Open WebUI handle), checked and deleted in one transaction: the row lock
+// blocks a concurrent add of a reference (its foreign key needs a share lock
+// on the row), so a topic or chat that takes the file meanwhile keeps it.
+// Unlike deleteUserFileIfUnreferenced it ignores the version lineage
+// (file_replacements, replaces_id): a finished replace deletes the old
+// version on purpose. Returns whether the file was deleted; a missing file
+// is not an error (false).
 func (d *Deleter) DeleteUserFileIfUnused(ctx context.Context, ownerID, userFileID string) (bool, error) {
 	if _, err := uuid.Parse(userFileID); err != nil {
 		return false, nil
@@ -894,15 +915,19 @@ func (d *Deleter) DeleteUserFileIfUnused(ctx context.Context, ownerID, userFileI
 		if err != nil {
 			return fmt.Errorf("lock: %w", err)
 		}
+		// A replace finishes long after its delete intent was set (the new
+		// copy's ingest runs in between), so a chat that took the file
+		// meanwhile is only seen here.
 		var used bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM files WHERE user_file_id = $1::uuid)`, userFileID).Scan(&used); err != nil {
-			return fmt.Errorf("check copies: %w", err)
+		if err := tx.QueryRow(ctx, `SELECT
+			EXISTS (SELECT 1 FROM files WHERE user_file_id = $1::uuid)
+			OR EXISTS (SELECT 1 FROM message_attachments WHERE user_file_id = $1::uuid)
+			OR EXISTS (SELECT 1 FROM chat_file_refs WHERE user_file_id = $1::uuid)
+			OR EXISTS (SELECT 1 FROM owui_files WHERE user_file_id = $1::uuid)`, userFileID).Scan(&used); err != nil {
+			return fmt.Errorf("check references: %w", err)
 		}
 		if used {
 			return nil
-		}
-		if _, err := tx.Exec(ctx, `DELETE FROM message_attachments WHERE user_file_id = $1::uuid`, userFileID); err != nil {
-			return fmt.Errorf("delete message links: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM user_files WHERE id = $1::uuid`, userFileID); err != nil {
 			return fmt.Errorf("delete row: %w", err)

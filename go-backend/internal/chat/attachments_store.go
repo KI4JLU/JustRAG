@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/userfiles"
 )
 
@@ -79,7 +80,7 @@ func (s *PGStore) MessageAttachments(ctx context.Context, messageIDs []string) (
 		       uf.id::text, uf.owner_user_id::text, uf.name, uf.mime, uf.size,
 		       uf.sha256::text, uf.storage_path, uf.scope, uf.created_at,
 		       uf.injection_flag, CASE WHEN uf.injection_flag THEN uf.injection_detail END,
-		       uf.injection_detail IS NOT NULL, uf.token_count
+		       `+libscreen.CurrentVerdictSQL("uf.injection_detail")+`, uf.token_count
 		  FROM message_attachments ma
 		  JOIN user_files uf ON uf.id = ma.user_file_id
 		  JOIN unnest($1::uuid[]) WITH ORDINALITY AS m(id, ord) ON m.id = ma.message_id

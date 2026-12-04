@@ -52,3 +52,25 @@ func TestLibraryVerdict_RecordedOnceAndListed(t *testing.T) {
 		t.Errorf("clean Get: flag=%v screened=%v detail=%s; want screened, no flag, no detail", got.InjectionFlag, got.InjectionScreened, got.InjectionDetail)
 	}
 }
+
+// Oracle: libscreen.RulesVersion's contract — a verdict of an older rules
+// version counts as none, so the chat path's ensureScreened screens again.
+func TestLibraryVerdict_OlderRulesVersionIsUnscreened(t *testing.T) {
+	pool := openMainPool(t)
+	st := userfiles.NewStore(pool)
+	ctx := context.Background()
+	owner := seedUser(t, pool)
+	old := mustInsert(t, st, newFile(owner, sha("g"), 5))
+	if _, err := pool.Exec(ctx, `UPDATE user_files SET injection_flag = false,
+		injection_detail = jsonb_build_object('screened_at', '2026-11-30T10:00:00Z', 'rules_version', $2::int - 1)
+		WHERE id = $1::uuid`, old.ID, libscreen.RulesVersion); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Get(ctx, owner, old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.InjectionScreened {
+		t.Error("an older rules version's verdict reads as screened")
+	}
+}

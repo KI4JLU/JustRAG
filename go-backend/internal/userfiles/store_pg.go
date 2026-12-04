@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/pgxutil"
 	"github.com/justrag/go-backend/internal/uploadcheck"
 )
@@ -64,7 +65,8 @@ type UserFile struct {
 	// screened_at}, untrusted document text), present only when flagged.
 	InjectionFlag   bool            `json:"injectionFlag,omitempty"`
 	InjectionDetail json.RawMessage `json:"injectionDetail,omitempty"`
-	// InjectionScreened: a verdict is stored, clean or flagged.
+	// InjectionScreened: a verdict of the current screen rules
+	// (libscreen.RulesVersion) is stored, clean or flagged.
 	InjectionScreened bool `json:"-"`
 	// Tokens, Pages and Summary are recorded when the file is parsed
 	// (migration 0121, Atlas#244): the cl100k estimate of its text, the page
@@ -170,8 +172,10 @@ func NewStore(pool *pgxpool.Pool) *PGStore { return &PGStore{pool: pool} }
 
 var _ Store = (*PGStore)(nil)
 
-const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, origin, folder_id::text, replaces_id::text,
-	injection_flag, CASE WHEN injection_flag THEN injection_detail END, injection_detail IS NOT NULL,
+// fileCols reads InjectionScreened as "a verdict of the current screen
+// rules", so a libscreen.RulesVersion bump screens the file again.
+var fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, origin, folder_id::text, replaces_id::text,
+	injection_flag, CASE WHEN injection_flag THEN injection_detail END, ` + libscreen.CurrentVerdictSQL("injection_detail") + `,
 	token_count, page_count, summary`
 
 func scanFile(row pgx.Row) (*UserFile, error) {

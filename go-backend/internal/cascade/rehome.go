@@ -179,6 +179,14 @@ func (d *Deleter) rehomeOne(ctx context.Context, kbID, from, to string, public b
 			return fmt.Errorf("relink: %w", err)
 		}
 		relinked = tag.RowsAffected() == 1
+		if !relinked {
+			return nil
+		}
+		// A KB copy depends on it now: a chat attachment becomes a library
+		// file — only here, so a relink that fails promotes nothing.
+		if _, err := tx.Exec(ctx, `UPDATE user_files SET scope = 'library' WHERE id = $1::uuid AND scope <> 'library'`, target.ID); err != nil {
+			return fmt.Errorf("promote target: %w", err)
+		}
 		return nil
 	})
 	if err != nil || !relinked {
@@ -199,16 +207,15 @@ func (d *Deleter) rehomeOne(ctx context.Context, kbID, from, to string, public b
 // rehomeTarget is the new owner's library file for a moved snapshot.
 type rehomeTarget struct{ ID, StoragePath string }
 
-// targetFile returns to's library file with c's bytes: an existing one, or a
-// new row over a copy of c's blob. Either way it is in the library scope (a
-// chat attachment is promoted, since a KB copy now depends on it). newBlob is
-// the path this call wrote and owns, "" when an existing row won.
+// targetFile returns to's file with c's bytes: an existing one, or a new
+// library row over a copy of c's blob. An existing chat attachment keeps its
+// scope here; rehomeOne promotes it with the relink. newBlob is the path this
+// call wrote and owns, "" when an existing row won.
 func (d *Deleter) targetFile(ctx context.Context, to string, c snapshotCopy) (rehomeTarget, string, error) {
 	var t rehomeTarget
 	err := d.mainDB.QueryRow(ctx, `
-		UPDATE user_files SET scope = 'library'
-		WHERE owner_user_id = $1::uuid AND sha256 = $2
-		RETURNING id::text, storage_path`, to, c.SHA256).Scan(&t.ID, &t.StoragePath)
+		SELECT id::text, storage_path FROM user_files
+		WHERE owner_user_id = $1::uuid AND sha256 = $2`, to, c.SHA256).Scan(&t.ID, &t.StoragePath)
 	if err == nil {
 		return t, "", nil
 	}
@@ -228,11 +235,12 @@ func (d *Deleter) targetFile(ctx context.Context, to string, c snapshotCopy) (re
 		return t, "", fmt.Errorf("copy blob: %w", err)
 	}
 	// A concurrent insert of the same bytes (say a chat upload) wins the
-	// conflict: it is promoted and returned by the same statement.
+	// conflict and is returned by the same statement (the no-op update makes
+	// RETURNING see it); rehomeOne promotes it with the relink.
 	err = d.mainDB.QueryRow(ctx, `
 		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope, origin)
 		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, 'library', $8)
-		ON CONFLICT ON CONSTRAINT user_files_owner_sha256_key DO UPDATE SET scope = 'library'
+		ON CONFLICT ON CONSTRAINT user_files_owner_sha256_key DO UPDATE SET scope = user_files.scope
 		RETURNING id::text, storage_path`,
 		id, to, c.Name, c.Mime, c.Size, c.SHA256, path, c.Origin).Scan(&t.ID, &t.StoragePath)
 	if err != nil {

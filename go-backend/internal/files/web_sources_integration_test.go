@@ -243,6 +243,22 @@ func TestWebSourceSync(t *testing.T) {
 		t.Fatalf("paused source synced: %s, %d ingests", st, len(enq.tasks))
 	}
 
+	// Syncing: a pause is refused (the sync's end would undo it), a new
+	// schedule is not.
+	if _, err := pool.Exec(ctx, `UPDATE web_crawls SET status = 'syncing', sync_started_at = now() WHERE id = $1::uuid`, broken); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateWebSource(ctx, broken, nil, &paused); !errors.Is(err, files.ErrWebSourceSyncing) {
+		t.Fatalf("pause while syncing: err = %v, want ErrWebSourceSyncing", err)
+	}
+	weekly := "weekly"
+	if src, err := store.UpdateWebSource(ctx, broken, &weekly, nil); err != nil || src == nil || src.Status != "syncing" {
+		t.Fatalf("schedule while syncing: %+v, %v", src, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE web_crawls SET status = 'error', sync_started_at = NULL WHERE id = $1::uuid`, broken); err != nil {
+		t.Fatal(err)
+	}
+
 	// The sweeper: the scheduled source is stamped, then due.
 	sched := files.NewWebSourceSchedule(pool)
 	un, err := sched.ListUnscheduled(ctx)

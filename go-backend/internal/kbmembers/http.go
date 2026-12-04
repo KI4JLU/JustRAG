@@ -28,6 +28,7 @@ import (
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/store"
 )
 
@@ -526,16 +527,24 @@ func (h *Handler) BulkInvite(w http.ResponseWriter, r *http.Request) {
 }
 
 // rehomeWebSnapshots moves the topic's web snapshots from the previous owner
-// (the KB's owner before the transfer) to the new one. The transfer has
-// committed; a failed move is logged, and account deletion moves what is
-// left before it deletes the library.
+// (the KB's owner before the transfer) to the new one, in the background:
+// it copies blobs, and the transfer has committed, so the response does not
+// wait for it (a proxy timeout would report a transfer that succeeded as
+// failed). A failed move is logged, and account deletion moves what is left
+// before it deletes the library.
 func (h *Handler) rehomeWebSnapshots(ctx context.Context, access *kbaccess.KBAccessResult, kbID, to string) {
 	if h.mover == nil || access.KB == nil || access.KB.UserID == nil || *access.KB.UserID == "" {
 		return
 	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rehomeTimeout)
-	defer cancel()
-	if n, err := h.mover.RehomeWebSnapshots(rctx, kbID, *access.KB.UserID, to); err != nil {
-		logctx.From(ctx).Warn("kbmembers: web snapshots not all moved after transfer", "kb_id", kbID, "moved", n, "error", err)
-	}
+	from := *access.KB.UserID
+	runRehome(ctx, func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rehomeTimeout)
+		defer cancel()
+		if n, err := h.mover.RehomeWebSnapshots(rctx, kbID, from, to); err != nil {
+			logctx.From(ctx).Warn("kbmembers: web snapshots not all moved after transfer", "kb_id", kbID, "moved", n, "error", err)
+		}
+	})
 }
+
+// runRehome starts the snapshot move; tests run it inline.
+var runRehome = safego.GoCtx

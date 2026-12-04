@@ -30,7 +30,8 @@ func (s pageStorage) ReadFileStream(_ context.Context, p string) (io.ReadCloser,
 
 // Oracle: migration 0123's contract for older pages — the pages of one
 // add-sources call become one crawl named by their common address; a web
-// search across hosts and a page without an address stay unrecorded; a run
+// search across hosts, a single page and a page without an address stay
+// unrecorded; a run
 // twice records nothing new; the topic's folder placement carries over.
 func TestLegacyCrawlBackfill(t *testing.T) {
 	pool := openMainPool(t)
@@ -77,8 +78,8 @@ func TestLegacyCrawlBackfill(t *testing.T) {
 
 	bf := files.NewLegacyCrawlBackfill(pool, pageStorage{pages: pages})
 	n, err := bf.Backfill(ctx)
-	if err != nil || n != 2 {
-		t.Fatalf("backfill = %d, %v; want a crawl and a page", n, err)
+	if err != nil || n != 1 {
+		t.Fatalf("backfill = %d, %v; want one crawl", n, err)
 	}
 	crawlOf := func(id string) (crawl, start string) {
 		t.Helper()
@@ -101,17 +102,12 @@ func TestLegacyCrawlBackfill(t *testing.T) {
 		}
 		return k
 	}
-	// A group of one page is a fetched page (0125), a group of several a crawl.
+	// A group of several pages is a crawl; a group of one (a web search
+	// result, its text perhaps edited) stays unrecorded, so no sync replaces it.
 	if k := kindOf(a); k != files.WebSourceCrawl {
 		t.Fatalf("crawl kind %q", k)
 	}
-	if k := kindOf(single); k != files.WebSourcePage {
-		t.Fatalf("single page kind %q", k)
-	}
-	if _, u := crawlOf(single); u != "https://example.com/one?id=7" {
-		t.Fatalf("single page named %q, want its full address", u)
-	}
-	for _, id := range []string{none, s1, s2} {
+	for _, id := range []string{none, s1, s2, single} {
 		if c, _ := crawlOf(id); c != "" {
 			t.Fatalf("file %s got crawl %s, want none", id, c)
 		}

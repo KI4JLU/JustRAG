@@ -68,6 +68,7 @@ const CODE_KEYS: Record<string, string> = {
   announcement_not_editable: 'announcementNotEditable',
   folder_name_taken: 'filesFolderNameTaken',
   source_paused: 'webSourcePaused',
+  source_syncing: 'webSourceSyncing',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */
