@@ -30,6 +30,7 @@ var sourceGateRoutes = map[string]string{
 	"GET /api/kb/{id}/rss":                  "kbSourceListChain",
 	"GET /api/kb/{id}/confluence-sources":   "kbSourceListChain",
 	"GET /api/kb/{id}/git-repos":            "kbSourceListChain",
+	"GET /api/kb/{id}/web-sources":          "kbSourceListChain",
 	"GET /api/kb/{id}/crawl/status/{jobId}": "kbSourceListChain",
 
 	"GET /api/kb/{id}/files/{fileId}/tabular":      "kbSourcePreviewChain",
@@ -56,6 +57,9 @@ var sourceGateRoutes = map[string]string{
 	"PATCH /api/kb/{id}/git-repos/{sourceId}":              "kbManageSourcesChain",
 	"DELETE /api/kb/{id}/git-repos/{sourceId}":             "kbManageSourcesChain",
 	"POST /api/kb/{id}/git-repos/{sourceId}/sync":          "kbManageSourcesChain",
+	"PATCH /api/kb/{id}/web-sources/{sourceId}":            "kbManageSourcesChain",
+	"DELETE /api/kb/{id}/web-sources/{sourceId}":           "kbManageSourcesChain",
+	"POST /api/kb/{id}/web-sources/{sourceId}/sync":        "kbManageSourcesChain",
 }
 
 // TestSourceRoutesAreOnTheirGateChain reads routes.go's actual registrations

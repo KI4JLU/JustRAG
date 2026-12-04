@@ -370,6 +370,9 @@ type fetchedContent struct {
 	Body     []byte // raw bytes to store / return
 	MimeType string // e.g. "text/markdown", "text/html"
 	Ext      string // filename extension including leading dot, e.g. ".md"
+	// Status is the page's final HTTP status (0 when unknown); a re-fetch
+	// replaces a page only on a success.
+	Status int
 }
 
 // fetchContentForIngest resolves req.URL into a fetchedContent. When a
@@ -380,8 +383,14 @@ type fetchedContent struct {
 // Fetcher is injected (tests, lightweight wiring) it uses the basic
 // streaming fetch helper and reports the server's Content-Type.
 func (h *Handler) fetchContentForIngest(ctx context.Context, req fetchURLRequest) (*fetchedContent, error) {
-	if h.fetcher != nil {
-		res, err := h.fetcher.Fetch(ctx, req.URL, fetcher.Options{Mode: fetcher.ModeAuto})
+	return fetchPageForIngest(ctx, h.fetcher, req)
+}
+
+// fetchPageForIngest is fetchContentForIngest with the fetcher passed in
+// (the web source sync re-fetches pages with it).
+func fetchPageForIngest(ctx context.Context, f *fetcher.Fetcher, req fetchURLRequest) (*fetchedContent, error) {
+	if f != nil {
+		res, err := f.Fetch(ctx, req.URL, fetcher.Options{Mode: fetcher.ModeAuto})
 		if err != nil {
 			return nil, err
 		}
@@ -408,6 +417,7 @@ func (h *Handler) fetchContentForIngest(ctx context.Context, req fetchURLRequest
 				Body:     []byte(res.Markdown),
 				MimeType: "text/markdown",
 				Ext:      ".md",
+				Status:   res.StatusCode,
 			}, nil
 		}
 		// Readability returned nothing — store the raw HTML as HTML so
@@ -418,6 +428,7 @@ func (h *Handler) fetchContentForIngest(ctx context.Context, req fetchURLRequest
 			Body:     []byte(res.HTML),
 			MimeType: "text/html",
 			Ext:      ".html",
+			Status:   res.StatusCode,
 		}, nil
 	}
 
@@ -524,6 +535,12 @@ func (h *Handler) FetchURL(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadGateway, "Failed to fetch URL")
 		return
 	}
+	// A text page keeps its address („Source:" under its title, as
+	// add-sources writes it): the preview links the original, the library
+	// can name it. HTML stays as fetched.
+	if fetched.MimeType == "text/markdown" || fetched.MimeType == "text/plain" {
+		fetched.Body = webPageMarkdown(fetched.Title, req.URL, fetched.Body)
+	}
 
 	// 5. Persist to storage with the correct MIME/extension.
 	//    Titles are not unique (many sites return "Home", "Index", or the
@@ -547,11 +564,14 @@ func (h *Handler) FetchURL(w http.ResponseWriter, r *http.Request) {
 	// is a dedup hit (409 already_in_kb in this topic).
 	if h.library != nil {
 		owner := webSourceOwner(r.Context(), user)
+		pageSource := h.recordPageSource(r.Context(), kbID, req.URL, user.ID)
 		rec, err := h.addLibrarySource(r.Context(), librarySource{
 			OwnerID: owner, UploaderID: user.ID, KBID: kbID,
 			LibName: filename, KBName: filename, Mime: fetched.MimeType, Origin: "url", Content: fetched.Body,
+			WebCrawlID: pageSource,
 		})
 		if err != nil {
+			h.dropPageSource(r.Context(), pageSource)
 			writeLibrarySourceError(r.Context(), w, err, "Failed to store fetched content", owner == user.ID)
 			return
 		}
@@ -671,6 +691,12 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 
 	username := user.Username
 	created := []*FileRecord{}
+	// A crawl's pages are crawled pages; pages sent without one (web search
+	// results the user edited) are single fetched pages, as fetch-url's.
+	origin := "url"
+	if req.Crawl != nil {
+		origin = "crawl"
+	}
 	skipped := []addSourcesSkipped{}
 
 	// A crawl is recorded once per call; its pages point at it. A call that
@@ -682,7 +708,7 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "crawl.startUrl must be an http(s) URL")
 			return
 		}
-		id, err := h.crawls.CreateWebCrawl(r.Context(), kbID, start, user.ID)
+		id, err := h.crawls.CreateWebCrawl(r.Context(), kbID, start, user.ID, WebSourceCrawl)
 		if err != nil {
 			httputil.WriteInternalErrorCtx(r.Context(), w, err)
 			return
@@ -705,19 +731,7 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 			title = "Untitled"
 		}
 
-		// Build markdown content.
-		var sb strings.Builder
-		sb.WriteString("# ")
-		sb.WriteString(title)
-		sb.WriteString("\n")
-		if strings.TrimSpace(page.URL) != "" {
-			sb.WriteString("Source: ")
-			sb.WriteString(page.URL)
-			sb.WriteString("\n")
-		}
-		sb.WriteString("\n")
-		sb.WriteString(page.Content)
-		content := []byte(sb.String())
+		content := webPageMarkdown(title, page.URL, []byte(page.Content))
 
 		// Derive safe filename with a URL-derived hash to avoid collisions
 		// when multiple pages share the same title.
@@ -739,11 +753,20 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 		// is skipped; a full quota stops the batch.
 		if h.library != nil {
 			owner := webSourceOwner(r.Context(), user)
+			// A page without a crawl is a web source of its own (a web
+			// search result): it keeps its address and syncs alone.
+			source := crawlID
+			if req.Crawl == nil {
+				source = h.recordPageSource(r.Context(), kbID, page.URL, user.ID)
+			}
 			rec, err := h.addLibrarySource(r.Context(), librarySource{
 				OwnerID: owner, UploaderID: user.ID, KBID: kbID,
-				LibName: filename, KBName: filename, Mime: "text/markdown", Origin: "crawl", Content: content,
-				WebCrawlID: crawlID,
+				LibName: filename, KBName: filename, Mime: "text/markdown", Origin: origin, Content: content,
+				WebCrawlID: source,
 			})
+			if err != nil && source != crawlID {
+				h.dropPageSource(r.Context(), source)
+			}
 			var dup *alreadyInKBError
 			if errors.As(err, &dup) {
 				skipped = append(skipped, addSourcesSkipped{Title: title, Reason: skipAlreadyInKB})
@@ -775,7 +798,7 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 			Name:        filename,
 			Type:        "text/markdown",
 			Size:        len(content),
-			Origin:      "crawl",
+			Origin:      origin,
 			StoragePath: storagePath,
 			WebCrawlID:  crawlID,
 		})
@@ -828,4 +851,53 @@ func (h *Handler) AddSources(w http.ResponseWriter, r *http.Request) {
 		Files:   created,
 		Skipped: skipped,
 	})
+}
+
+// webPageMarkdown is a stored web page: "# <title>", "Source: <url>" (when
+// known) and the page's text. Readers find the address in that line
+// (crawl backfill, the preview's „Original öffnen").
+func webPageMarkdown(title, pageURL string, body []byte) []byte {
+	var sb strings.Builder
+	sb.WriteString("# ")
+	sb.WriteString(title)
+	sb.WriteString("\n")
+	if u := strings.TrimSpace(pageURL); u != "" {
+		sb.WriteString("Source: ")
+		sb.WriteString(u)
+		sb.WriteString("\n")
+	}
+	sb.WriteString("\n")
+	sb.Write(body)
+	return []byte(sb.String())
+}
+
+// recordPageSource records one fetched page as a web source of its own
+// (web_crawls kind "page"), so the library lists it by its address and it
+// syncs like a feed. "" without a recorder or an http(s) address: the page
+// is then stored as a plain fetched file.
+func (h *Handler) recordPageSource(ctx context.Context, kbID, pageURL, userID string) string {
+	if h.crawls == nil {
+		return ""
+	}
+	addr := strings.TrimSpace(pageURL)
+	if u, err := url.Parse(addr); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || len(addr) > maxCrawlURLBytes {
+		return ""
+	}
+	id, err := h.crawls.CreateWebCrawl(ctx, kbID, addr, userID, WebSourcePage)
+	if err != nil {
+		logctx.From(ctx).Warn("web source: record page", "error", err)
+		return ""
+	}
+	return id
+}
+
+// dropPageSource removes a page's web source again when its page was not
+// added (a duplicate or a failure): no copy points at it.
+func (h *Handler) dropPageSource(ctx context.Context, id string) {
+	if id == "" || h.crawls == nil {
+		return
+	}
+	if err := h.crawls.DeleteUnusedWebCrawl(context.WithoutCancel(ctx), id); err != nil {
+		logctx.From(ctx).Warn("web source: remove unused page source", "sourceId", id, "error", err)
+	}
 }
