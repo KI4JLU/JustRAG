@@ -156,6 +156,18 @@ describe('FilesView', () => {
         expect(screen.getByText('Notizen.txt')).toBeInTheDocument();
     });
 
+    // A name search also finds files inside closed folders, listed flat.
+    it('filters by file name, case-insensitively and across folders', async () => {
+        renderView();
+        await screen.findByText('Bericht.pdf');
+        await userEvent.type(screen.getByRole('searchbox', { name: 'Filter by file name' }), 'HAUS');
+        expect(await screen.findByText('Haushalt.xlsx')).toBeInTheDocument();
+        expect(screen.queryByText('Bericht.pdf')).toBeNull();
+        expect(screen.queryByText('Finanzen')).toBeNull();
+        await userEvent.clear(screen.getByRole('searchbox', { name: 'Filter by file name' }));
+        expect(await screen.findByText('Bericht.pdf')).toBeInTheDocument();
+    });
+
     it('shows the selection bar once a file is selected', async () => {
         renderView();
         await userEvent.click(await screen.findByRole('checkbox', { name: 'Select: Bericht.pdf' }));

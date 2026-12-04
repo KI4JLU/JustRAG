@@ -104,6 +104,7 @@ export const filesTranslations = {
     filesFolderEmpty: { de: 'Dieser Ordner ist leer.', en: 'This folder is empty.' },
     sidePanelCloseFiles: { de: 'Dateien schließen', en: 'Close files' },
     filesSearch: { de: 'Dateien durchsuchen', en: 'Search files' },
+    filesFilterName: { de: 'Nach Dateiname filtern', en: 'Filter by file name' },
     filesDragHint: {
         de: 'In die Quellen ziehen, um sie hinzuzufügen, oder ins Eingabefeld, um sie anzuhängen.',
         en: 'Drag into the sources to add them, or into the input to attach them.',
