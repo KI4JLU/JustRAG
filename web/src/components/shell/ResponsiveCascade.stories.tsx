@@ -82,6 +82,27 @@ function assertBreakpoint(canvasElement: HTMLElement) {
 }
 
 /**
+ * A selector list as its selectors: split at the commas outside brackets, so the `:is(h4,h5,h6)` of a
+ * utility such as `[&_:is(h4,h5,h6)]:mt-1` is not read as the selectors `h5` and `h6)`.
+ */
+function splitSelectors(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') depth--;
+    else if (c === ',' && depth === 0) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start).trim());
+  return parts;
+}
+
+/**
  * Walks every same-origin stylesheet the page has loaded and returns each
  * unlayered rule whose selector is ALSO emitted inside `@layer utilities` —
  * the CSSOM twin of `web/scripts/check-css-cascade.mjs`, run against the CSS
@@ -98,7 +119,7 @@ function findShadowedUtilities(): string[] {
       } else if (rule instanceof CSSMediaRule || rule instanceof CSSSupportsRule) {
         walk(rule.cssRules, layers);
       } else if (rule instanceof CSSStyleRule) {
-        const selectors = rule.selectorText.split(',').map((s) => s.trim());
+        const selectors = splitSelectors(rule.selectorText);
         if (layers.includes('utilities')) {
           for (const s of selectors) layered.add(s);
         } else if (layers.length === 0) {

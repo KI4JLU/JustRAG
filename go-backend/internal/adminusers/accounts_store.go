@@ -3,7 +3,9 @@ package adminusers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -170,10 +172,26 @@ func (s *PGStore) IssuePasswordLink(ctx context.Context, id, createdBy string,
 	return err
 }
 
+// OpenPasswordLink implements Store. token_hash is unique, so the lookup is
+// one index probe.
+func (s *PGStore) OpenPasswordLink(ctx context.Context, id, tokenHash string) (*PasswordLinkState, error) {
+	var out PasswordLinkState
+	err := s.pool.QueryRow(ctx, `
+		SELECT purpose, expires_at FROM user_password_tokens
+		 WHERE token_hash = $1 AND user_id = $2
+		   AND used_at IS NULL AND expires_at > now()`, tokenHash, id).Scan(&out.Purpose, &out.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open password link: %w", err)
+	}
+	return &out, nil
+}
+
 // UpdateAccount implements Store.
 func (s *PGStore) UpdateAccount(ctx context.Context, id string, upd AccountUpdate, operatorID string,
 	check func(*UserListRow) error,
-	beforeCommit func(context.Context, *UserListRow) error,
 ) (*UserListRow, error) {
 	return s.withLockedUser(ctx, id, check, func(tx pgx.Tx, u *UserListRow) error {
 		if upd.Username != nil && *upd.Username != u.Username {
@@ -186,12 +204,16 @@ func (s *PGStore) UpdateAccount(ctx context.Context, id string, upd AccountUpdat
 				return err
 			}
 		}
+		// A new username ends every session (tokens carry it): the session
+		// generation rises in the same statement.
 		_, err := tx.Exec(ctx, `
 			UPDATE users SET
-			    username   = COALESCE($2, username),
-			    first_name = CASE WHEN $3 THEN $4 ELSE first_name END,
-			    last_name  = CASE WHEN $5 THEN $6 ELSE last_name END,
-			    email      = CASE WHEN $7 THEN $8 ELSE email END
+			    username        = COALESCE($2, username),
+			    first_name      = CASE WHEN $3 THEN $4 ELSE first_name END,
+			    last_name       = CASE WHEN $5 THEN $6 ELSE last_name END,
+			    email           = CASE WHEN $7 THEN $8 ELSE email END,
+			    session_version = session_version
+			                      + CASE WHEN COALESCE($2, username) <> username THEN 1 ELSE 0 END
 			 WHERE id = $1`,
 			id, upd.Username,
 			upd.FirstName != nil, nullIfEmpty(upd.FirstName),
@@ -203,11 +225,29 @@ func (s *PGStore) UpdateAccount(ctx context.Context, id string, upd AccountUpdat
 		if err != nil {
 			return fmt.Errorf("update account: %w", err)
 		}
-		if err := auditTx(ctx, tx, operatorID, "user.update", id, upd.diff(u)); err != nil {
-			return err
+		// A link mailed to the old address must not set the password once the
+		// address is corrected: a new address spends the open links.
+		if upd.Email != nil && emailChanged(u.Email, nullIfEmpty(upd.Email)) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE user_password_tokens SET used_at = now()
+				 WHERE user_id = $1 AND used_at IS NULL`, id); err != nil {
+				return fmt.Errorf("spend open links: %w", err)
+			}
 		}
-		return beforeCommit(ctx, u)
+		return auditTx(ctx, tx, operatorID, "user.update", id, upd.diff(u))
 	})
+}
+
+// emailChanged reports whether next is another address than before (nil is
+// none). Letter case does not count: it names the same mailbox in practice.
+func emailChanged(before, next *string) bool {
+	deref := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return strings.TrimSpace(*p)
+	}
+	return !strings.EqualFold(deref(before), deref(next))
 }
 
 // nullIfEmpty maps a cleared field ("") to NULL.
@@ -221,10 +261,11 @@ func nullIfEmpty(v *string) *string {
 // UpdateRole implements Store.
 func (s *PGStore) UpdateRole(ctx context.Context, id, role, operatorID string,
 	check func(*UserListRow) error,
-	beforeCommit func(context.Context, *UserListRow) error,
 ) (*UserListRow, error) {
 	return s.withLockedUser(ctx, id, check, func(tx pgx.Tx, u *UserListRow) error {
-		if _, err := tx.Exec(ctx, `UPDATE users SET role = $2 WHERE id = $1`, id, role); err != nil {
+		// Tokens carry the role: the session generation rises with it.
+		if _, err := tx.Exec(ctx,
+			`UPDATE users SET role = $2, session_version = session_version + 1 WHERE id = $1`, id, role); err != nil {
 			return fmt.Errorf("set role: %w", err)
 		}
 		// A link was issued under the old role's rules (an admin may reset a
@@ -234,20 +275,16 @@ func (s *PGStore) UpdateRole(ctx context.Context, id, role, operatorID string,
 			 WHERE user_id = $1 AND used_at IS NULL`, id); err != nil {
 			return fmt.Errorf("spend open links: %w", err)
 		}
-		if err := auditTx(ctx, tx, operatorID, "user.role_change", id,
-			map[string]string{"from": u.Role, "to": role}); err != nil {
-			return err
-		}
-		return beforeCommit(ctx, u)
+		return auditTx(ctx, tx, operatorID, "user.role_change", id,
+			map[string]string{"from": u.Role, "to": role})
 	})
 }
 
 // SetDisabled implements Store.
 func (s *PGStore) SetDisabled(ctx context.Context, id string, disabled bool, operatorID string,
 	check func(*UserListRow) error,
-	beforeCommit func(context.Context, *UserListRow) error,
 ) (*UserListRow, error) {
-	return s.withLockedUser(ctx, id, check, func(tx pgx.Tx, u *UserListRow) error {
+	return s.withLockedUser(ctx, id, check, func(tx pgx.Tx, _ *UserListRow) error {
 		action := "user.enable"
 		if disabled {
 			action = "user.disable"
@@ -258,15 +295,15 @@ func (s *PGStore) SetDisabled(ctx context.Context, id string, disabled bool, ope
 				return fmt.Errorf("spend open links: %w", err)
 			}
 		}
-		// Keep the first disable time on a repeated disable.
+		// Keep the first disable time on a repeated disable. A disable ends
+		// every session: the generation rises in the same statement (an
+		// enable leaves it, so no token from before the disable returns).
 		if _, err := tx.Exec(ctx, `
-			UPDATE users SET disabled_at = CASE WHEN $2 THEN COALESCE(disabled_at, $3) ELSE NULL END
+			UPDATE users SET disabled_at     = CASE WHEN $2 THEN COALESCE(disabled_at, $3) ELSE NULL END,
+			                 session_version = session_version + CASE WHEN $2 THEN 1 ELSE 0 END
 			 WHERE id = $1`, id, disabled, time.Now()); err != nil {
 			return fmt.Errorf("set disabled: %w", err)
 		}
-		if err := auditTx(ctx, tx, operatorID, action, id, nil); err != nil {
-			return err
-		}
-		return beforeCommit(ctx, u)
+		return auditTx(ctx, tx, operatorID, action, id, nil)
 	})
 }

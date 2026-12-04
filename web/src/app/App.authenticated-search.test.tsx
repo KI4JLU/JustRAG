@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import { stubViewport } from '../test/viewport';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import App from './App';
@@ -14,7 +14,7 @@ import { translations } from '../i18n/translations';
  * and opening a topic calls `useChat.handleNewChat` (`onKBSelected`), which
  * resets the chat state to a fresh, empty chat. Selected in the wrong order,
  * the chosen chat is overwritten and the user lands on an empty composer.
- * `useSearchNavigation` sequences it; this file proves the result on screen.
+ * The chat URL coordinates that selection; this file proves the result on screen.
  *
  * ONLY the network is stubbed (axios and `fetch`), plus what jsdom cannot do:
  * pointer capture and `scrollIntoView`. No provider, context or app hook is
@@ -39,6 +39,7 @@ vi.mock('axios', () => ({
     put: vi.fn(),
     patch: vi.fn(),
     delete: vi.fn(),
+    isAxiosError: (e: unknown) => !!e && typeof e === 'object' && 'isAxiosError' in e,
     defaults: { headers: { common: {} as Record<string, string> } },
     interceptors: { request: { use: vi.fn(() => 2), eject: vi.fn() }, response: { use: vi.fn(() => 1), eject: vi.fn() } },
   },
@@ -96,7 +97,6 @@ function routeGets() {
     if (/\/api\/kb\/11111111-1111-4111-8111-111111111111$/.test(u)) {
       return new Promise((resolve) => setTimeout(() => resolve({ data: KB }), 80));
     }
-    // A chat hit is re-read through GET /api/chats/{id}.
     if (u.endsWith('/api/kb/11111111-1111-4111-8111-111111111111/chats') || u.endsWith('/api/chats/77777777-7777-4777-8777-777777777777')) {
       const row = {
         id: '77777777-7777-4777-8777-777777777777', kbId: '11111111-1111-4111-8111-111111111111', userId: 'user-1', title: 'Prüfungsfragen', type: 'chat',
@@ -175,9 +175,37 @@ describe('App — the header global search on the authenticated route', () => {
     const urls = mockedGet.mock.calls.map(([u]) => String(u));
     const kbIdx = urls.findIndex((u) => /\/api\/kb\/11111111-1111-4111-8111-111111111111$/.test(u));
     const msgIdx = urls.findIndex((u) => u.endsWith('/api/chats/77777777-7777-4777-8777-777777777777/messages'));
+    const detailIdx = urls.findIndex(u => u.endsWith(`/api/chats/${SEARCH.chats[0].id}`));
+    expect(detailIdx).toBeGreaterThan(kbIdx);
+    expect(msgIdx).toBeGreaterThan(detailIdx);
     expect(kbIdx).toBeGreaterThanOrEqual(0);
     expect(msgIdx).toBeGreaterThan(kbIdx);
   }, 30000);
+
+  it('rechecks access before opening a search hit in a cached topic', async () => {
+    const gets = mockedGet.getMockImplementation()!;
+    let refuse!: () => void;
+    const access = new Promise((_, reject) => {
+      refuse = () => reject({ isAxiosError: true, response: { status: 403 } });
+    });
+    mockedGet.mockImplementation((url: string) => {
+      if (url.endsWith('/api/kb')) return Promise.resolve({ data: [KB] });
+      if (url.endsWith(`/api/kb/${KB.id}`)) return access;
+      return gets(url);
+    });
+    const { listbox } = await openDropdown();
+    const chats = within(listbox).getByRole('group', { name: translations.globalSearchGroupChats.de });
+    await userEvent.click(within(chats).getByRole('option'));
+    expect(mockedGet).not.toHaveBeenCalledWith(expect.stringContaining(`/chats/${SEARCH.chats[0].id}/messages`));
+    expect(await screen.findByTestId('chat-transcript-loading')).toBeVisible();
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(expect.stringContaining(`/api/kb/${KB.id}`)));
+    refuse();
+    expect(await screen.findByRole('heading', { name: translations.myTopics.de })).toBeVisible();
+    expect(mockedGet).not.toHaveBeenCalledWith(expect.stringContaining(`/chats/${SEARCH.chats[0].id}/messages`));
+    const toast = screen.getByRole('region', { name: `${translations.toastRegionLabel.de} alt+T` });
+    fireEvent.click(await within(toast).findByRole('button', { name: translations.close.de }));
+    await waitFor(() => expect(toast).toBeEmptyDOMElement());
+  });
 
   it('opens the chat of a message hit too, and renders its snippet highlight as text', async () => {
     const { listbox } = await openDropdown();

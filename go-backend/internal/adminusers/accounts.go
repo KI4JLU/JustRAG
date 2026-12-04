@@ -117,37 +117,21 @@ func writeAccountError(ctx context.Context, w http.ResponseWriter, err error) {
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "username_taken", "username is taken")
 	case errors.Is(err, ErrUsernameReserved):
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "username_reserved", "username is reserved")
-	case errors.Is(err, errRevokeSessions):
-		logctx.From(ctx).ErrorContext(ctx, "adminusers: revoke sessions failed", "error", err)
-		httputil.WriteErrorCtx(ctx, w, http.StatusServiceUnavailable, "could not end the account's sessions, nothing changed")
 	default:
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 	}
 }
 
-// errRevokeSessions marks a change rolled back because the account's
-// sessions could not be revoked.
-var errRevokeSessions = errors.New("revoke sessions")
-
-// revokeSessions ends every session of u; the error rolls the change back.
-func (h *Handler) revokeSessions(ctx context.Context, u *UserListRow) error {
-	if h.blacklist == nil {
-		return nil
-	}
-	if err := h.blacklist.RevokeUserTokens(ctx, u.ID); err != nil {
-		return fmt.Errorf("%w: %w", errRevokeSessions, err)
-	}
-	return nil
-}
-
-// revokeAgain repeats the revocation after the commit, for a login that read
-// the row just before it. Best effort: the change is committed either way.
-func (h *Handler) revokeAgain(ctx context.Context, id string) {
+// announceRevocation tells every process that id's sessions ended, after the
+// change that raised the session generation (or deleted the row) committed.
+// Best effort: the generation refuses the old tokens either way, a failure
+// only leaves other processes on their cached generation for a few seconds.
+func (h *Handler) announceRevocation(ctx context.Context, id string) {
 	if h.blacklist == nil {
 		return
 	}
 	if err := h.blacklist.RevokeUserTokens(ctx, id); err != nil {
-		logctx.From(ctx).WarnContext(ctx, "adminusers: post-commit revoke failed", "error", err, "user_id", id)
+		logctx.From(ctx).WarnContext(ctx, "adminusers: announcing session revocation failed", "error", err, "user_id", id)
 	}
 }
 
@@ -176,6 +160,26 @@ func notSystem(check func(*UserListRow) error) func(*UserListRow) error {
 		}
 		if localauth.IsSystemAccount(u.Username, u.AuthMethod) {
 			return errSystemAccount
+		}
+		return nil
+	}
+}
+
+// linkHolder is the check for an account that gets a setup or reset link
+// (issued or mailed): a local, non-system account the caller manages, not
+// disabled, while local login is on — a superadmin's account keeps local
+// login when it is switched off.
+func linkHolder(caller *auth.Claims, localOn bool) func(*UserListRow) error {
+	base := notSystem(managedTarget(caller, true))
+	return func(u *UserListRow) error {
+		if err := base(u); err != nil {
+			return err
+		}
+		if u.DisabledAt != nil {
+			return refuse(http.StatusConflict, "account_disabled", "enable the account first")
+		}
+		if !localOn && u.Role != auth.RoleSuperAdmin {
+			return errLocalOff
 		}
 		return nil
 	}
@@ -251,16 +255,24 @@ type createUserBody struct {
 	LastName  *string `json:"lastName"`
 	Email     *string `json:"email"`
 	Role      string  `json:"role"`
+	// SendEmail mails the setup link to email once the account exists.
+	SendEmail bool `json:"sendEmail"`
 }
 
 type createUserResponse struct {
 	User         *UserListRow         `json:"user"`
 	PasswordLink passwordLinkResponse `json:"passwordLink"`
+	// Email is the outcome of the mail sendEmail asked for; absent without.
+	Email *linkMailResult `json:"email,omitempty"`
 }
 
 // CreateUser handles POST /api/admin/users: a local account without a
 // password, and its setup link. Admins create users and api-users, a
-// superadmin admins too.
+// superadmin admins too. With sendEmail the link also goes to the account's
+// address; a failed delivery keeps the account and the link (the answer
+// carries both and reports the mail error), while a mail that cannot be
+// sent at all — no mail server, no or no valid address — is refused before
+// anything is created.
 func (h *Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller := auth.UserFromContext(ctx)
@@ -288,6 +300,21 @@ func (h *Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	first, last, email := trimOptional(body.FirstName), trimOptional(body.LastName), trimOptional(body.Email)
+	// The mail's own checks first: they answer with a code the form can show
+	// at the address, where the profile check below only has a message.
+	var mailTo string
+	if body.SendEmail {
+		if !h.mail.available() {
+			writeAccountError(ctx, w, errMailUnavailable)
+			return
+		}
+		addr, err := mailAddress(email, http.StatusBadRequest)
+		if err != nil {
+			writeAccountError(ctx, w, err)
+			return
+		}
+		mailTo = addr
+	}
 	if msg := validateProfile(first, last, email); msg != "" {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, msg)
 		return
@@ -318,10 +345,18 @@ func (h *Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		writeAccountError(ctx, w, err)
 		return
 	}
-	httputil.WriteJSONCtx(ctx, w, http.StatusCreated, createUserResponse{
+	resp := createUserResponse{
 		User:         created,
 		PasswordLink: passwordLinkResponse{Token: token, Purpose: link.Purpose, ExpiresAt: link.ExpiresAt},
-	})
+	}
+	if mailTo != "" {
+		resp.Email = &linkMailResult{Sent: true, To: mailTo}
+		state := PasswordLinkState{Purpose: link.Purpose, ExpiresAt: link.ExpiresAt}
+		if err := h.mailLink(ctx, caller.ID, created, mailTo, token, state); err != nil {
+			resp.Email = &linkMailResult{Code: errMailFailed.code}
+		}
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusCreated, resp)
 }
 
 // IssuePasswordLink handles POST /api/admin/users/{id}/password-link: a new
@@ -344,7 +379,7 @@ func (h *Handler) IssuePasswordLink(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	base := notSystem(managedTarget(caller, true))
+	holder := linkHolder(caller, localOn)
 	// The purpose depends on the locked row, the token does not: make the
 	// token first and fix the purpose inside the transaction.
 	token, link, err := newLink(localauth.PurposeReset)
@@ -353,15 +388,8 @@ func (h *Handler) IssuePasswordLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = h.store.IssuePasswordLink(ctx, id, caller.ID, func(u *UserListRow) (NewPasswordLink, error) {
-		if err := base(u); err != nil {
+		if err := holder(u); err != nil {
 			return NewPasswordLink{}, err
-		}
-		if u.DisabledAt != nil {
-			return NewPasswordLink{}, refuse(http.StatusConflict, "account_disabled", "enable the account first")
-		}
-		// Superadmins keep local login when it is switched off.
-		if !localOn && u.Role != auth.RoleSuperAdmin {
-			return NewPasswordLink{}, errLocalOff
 		}
 		link.Purpose = localauth.PurposeReset
 		if !u.HasPassword {
@@ -417,25 +445,19 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		if err := manage(u); err != nil {
 			return err
 		}
-		if upd.Username != nil && *upd.Username != u.Username && localauth.IsReservedUsername(*upd.Username) {
+		renamed = upd.Username != nil && *upd.Username != u.Username
+		if renamed && localauth.IsReservedUsername(*upd.Username) {
 			return ErrUsernameReserved
 		}
 		return nil
 	}
-	updated, err := h.store.UpdateAccount(ctx, id, upd, caller.ID, check,
-		func(ctx context.Context, u *UserListRow) error {
-			if upd.Username == nil || *upd.Username == u.Username {
-				return nil
-			}
-			renamed = true
-			return h.revokeSessions(ctx, u)
-		})
+	updated, err := h.store.UpdateAccount(ctx, id, upd, caller.ID, check)
 	if err != nil {
 		writeAccountError(ctx, w, err)
 		return
 	}
 	if renamed {
-		h.revokeAgain(ctx, id)
+		h.announceRevocation(ctx, id)
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, updated)
 }
@@ -468,19 +490,13 @@ func (h *Handler) setDisabled(w http.ResponseWriter, r *http.Request, disabled b
 	if disabled {
 		check = notSystem(check)
 	}
-	updated, err := h.store.SetDisabled(ctx, id, disabled, caller.ID, check,
-		func(ctx context.Context, u *UserListRow) error {
-			if !disabled {
-				return nil
-			}
-			return h.revokeSessions(ctx, u)
-		})
+	updated, err := h.store.SetDisabled(ctx, id, disabled, caller.ID, check)
 	if err != nil {
 		writeAccountError(ctx, w, err)
 		return
 	}
 	if disabled {
-		h.revokeAgain(ctx, id)
+		h.announceRevocation(ctx, id)
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, updated)
 }

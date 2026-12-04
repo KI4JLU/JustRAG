@@ -66,7 +66,10 @@ import (
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/kggraph"
+	"github.com/justrag/go-backend/internal/libfacts"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/longmem"
+	"github.com/justrag/go-backend/internal/mailer"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/mcp/builtin"
 	"github.com/justrag/go-backend/internal/mcpserver"
@@ -433,6 +436,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	registerFileRoutes(rc)
 	registerLibraryRoutes(rc)
 	registerContentGenRoutes(rc, generateRL)
+	wireTranslatorRoutes(rc, inviteRL)
 	registerRoleWriterRoutes(rc, generateRL)
 	registerResearchRoutes(rc, researchRL)
 	registerPublicAPIRoutes(rc, apiRL)
@@ -595,13 +599,32 @@ func registerAdminRoutes(rc *routeCtx) {
 
 	// Admin Users
 	adminUsersHandler := adminusers.NewHandler(adminusers.NewStore(rc.infra.db.Main), rc.infra.blacklist, rc.cascadeDeleter)
-	adminUsersHandler.SetConfigReader(siteconfig.NewStore(rc.infra.db.Main))
+	adminUsersSiteConfig := siteconfig.NewStore(rc.infra.db.Main)
+	adminUsersHandler.SetConfigReader(adminUsersSiteConfig)
+	// Setup and reset links by mail: the notification mailer, links to
+	// APP_PUBLIC_URL, the expiry in the zone the chat uses for "today".
+	linkMail := adminusers.LinkMail{
+		PublicURL: rc.cfg.SMTP.PublicURL,
+		Zone: func(ctx context.Context) *time.Location {
+			loc, err := time.LoadLocation(chat.ChatDateTimezone(ctx, adminUsersSiteConfig))
+			if err != nil {
+				return time.UTC
+			}
+			return loc
+		},
+	}
+	if m := mailer.NewSMTP(rc.cfg.SMTP); m != nil {
+		linkMail.Mailer = m
+	}
+	adminUsersHandler.SetLinkMail(linkMail)
 	rc.mux.Handle("GET /api/admin/users", rc.adminChain(adminUsersHandler.ListUsers))
+	rc.mux.Handle("GET /api/admin/users/mail-status", rc.adminChain(adminUsersHandler.LinkMailStatus))
 	// Local accounts: the handlers keep admin and superadmin targets (and
 	// creating an admin) to superadmins.
 	rc.mux.Handle("POST /api/admin/users", rc.adminChain(adminUsersHandler.CreateUser))
 	rc.mux.Handle("PATCH /api/admin/users/{id}", rc.adminChain(adminUsersHandler.UpdateUser))
 	rc.mux.Handle("POST /api/admin/users/{id}/password-link", rc.adminChain(adminUsersHandler.IssuePasswordLink))
+	rc.mux.Handle("POST /api/admin/users/{id}/password-link/email", rc.adminChain(adminUsersHandler.MailPasswordLink))
 	rc.mux.Handle("POST /api/admin/users/{id}/disable", rc.adminChain(adminUsersHandler.DisableUser))
 	rc.mux.Handle("POST /api/admin/users/{id}/enable", rc.adminChain(adminUsersHandler.EnableUser))
 	rc.mux.Handle("PATCH /api/admin/users/{id}/role", rc.adminChain(adminUsersHandler.UpdateUserRole))
@@ -856,8 +879,26 @@ func registerLibraryRoutes(rc *routeCtx) {
 	rc.mux.Handle("PATCH /api/library/files/{id}", wrap(h.Rename))
 	rc.mux.Handle("DELETE /api/library/files/{id}", wrap(h.Delete))
 	rc.mux.Handle("GET /api/library/files/{id}/download", wrap(h.Download))
+	rc.mux.Handle("GET /api/library/files/{id}/text", wrap(rc.filesHandler.LibraryText))
 	rc.mux.Handle("GET /api/library/files/{id}/usage", wrap(h.Usage))
 	rc.mux.Handle("GET /api/library/quota", wrap(h.Quota))
+	rc.mux.Handle("POST /api/library/files/move", wrap(h.MoveFiles))
+	// Replace = relink every topic from one library file to another (Atlas#242).
+	rc.filesHandler.SetLibraryReplace(store, rc.filesStore, files.NewSwapFinalizer(rc.infra.db.Main, rc.cascadeDeleter), rc.cascadeDeleter)
+	rc.mux.Handle("POST /api/library/files/{id}/replace", wrap(rc.filesHandler.ReplaceLibraryFile))
+	rc.mux.Handle("GET /api/library/folders", wrap(h.ListFolders))
+	rc.mux.Handle("POST /api/library/folders", wrap(h.CreateFolder))
+	rc.mux.Handle("PATCH /api/library/folders/{id}", wrap(h.UpdateFolder))
+	rc.mux.Handle("DELETE /api/library/folders/{id}", wrap(h.DeleteFolder))
+	// Synced sources (RSS feeds, Confluence spaces, git repositories, crawls):
+	// one library entry each, which a user can put in a folder.
+	sources := userfiles.NewSourcesHandler(userfiles.NewSourceStore(rc.infra.db.Main))
+	rc.mux.Handle("GET /api/library/sources", wrap(sources.List))
+	rc.mux.Handle("POST /api/library/sources/move", wrap(sources.Move))
+	// Crawls and fetched pages are recorded in their topic as web sources,
+	// so the library can list each one and they sync like a feed.
+	rc.filesHandler.SetCrawlRecorder(rc.filesStore)
+	rc.filesHandler.SetWebSources(rc.filesStore)
 }
 
 // libraryAdapter combines the userfiles ingester and store into the
@@ -869,6 +910,10 @@ type libraryAdapter struct {
 
 func (a libraryAdapter) Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error) {
 	return a.store.Get(ctx, ownerID, id)
+}
+
+func (a libraryAdapter) VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error) {
+	return a.store.VersionCandidates(ctx, ownerID, id)
 }
 
 func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
@@ -884,6 +929,7 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	kbMembersStore := kbmembers.NewStore(rc.infra.db.Main)
 	kbMembersHandler := kbmembers.NewHandler(kbMembersStore, pendingInviteAdapter{rc.kbStore})
 	kbMembersHandler.SetNotifier(rc.notify)
+	kbMembersHandler.SetSnapshotMover(rc.cascadeDeleter)
 
 	// Invite links. The audit logger is adminkboverview's store, which is the
 	// same LogAuditAction implementation internal/kbvisibility uses.
@@ -1171,6 +1217,12 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// shared Fetcher when available (browser fallback + readability).
 	rc.mux.Handle("POST /api/kb/{id}/fetch-url", rc.kbAddSourcesChain(rc.filesHandler.FetchURL))
 	rc.mux.Handle("POST /api/kb/{id}/text", rc.kbAddSourcesChain(rc.filesHandler.AddTextSource))
+	// Web sources (crawls, fetched pages; migration 0125): listed like the
+	// topic's feeds, managed (schedule, pause, sync now, remove) like them.
+	rc.mux.Handle("GET /api/kb/{id}/web-sources", rc.kbSourceListChain(rc.filesHandler.ListWebSourcesHandler))
+	rc.mux.Handle("PATCH /api/kb/{id}/web-sources/{sourceId}", rc.kbManageSourcesChain(rc.filesHandler.UpdateWebSourceHandler))
+	rc.mux.Handle("DELETE /api/kb/{id}/web-sources/{sourceId}", rc.kbManageSourcesChain(rc.filesHandler.DeleteWebSourceHandler))
+	rc.mux.Handle("POST /api/kb/{id}/web-sources/{sourceId}/sync", rc.kbManageSourcesChain(rc.filesHandler.SyncWebSourceHandler))
 
 	// Crawl is async: the POST enqueues a TypeCrawl job onto rag-quick and
 	// returns a jobId immediately; the BFS crawl itself runs in a worker
@@ -1382,7 +1434,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		chat.WithLibraryChat(
 			rc.chatStore,
 			userfiles.NewStore(rc.infra.db.Main),
-			chat.NewLibraryTextSource(rc.infra.stor, parser.DefaultFactoryWith(nil)),
+			libraryTextSource(rc),
 		),
 		// Chat attachments (migration 0090): chat-scoped user files stored
 		// through the library ingester (shared quota and dedup), read with the
@@ -1510,6 +1562,7 @@ func registerFileRoutes(rc *routeCtx) {
 	// the path), like download and text.
 	rc.mux.Handle("GET /api/files/{id}/preview", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Preview)))
 	rc.mux.Handle("GET /api/files/{id}/text", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Text)))
+	rc.mux.Handle("GET /api/files/{id}/version", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Version)))
 	rc.mux.Handle("DELETE /api/files/{id}", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Delete)))
 	rc.mux.Handle("POST /api/files/{id}/retry", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Retry)))
 	rc.mux.Handle("POST /api/kb/{id}/files", rc.kbAddSourcesChain(rc.filesHandler.Upload))
@@ -1879,7 +1932,7 @@ func (a *fileDatesAdapter) FileDatesByIDs(ctx context.Context, ids []string) (ma
 	}
 	out := make(map[string]chat.FileDates, len(rows))
 	for id, d := range rows {
-		out[id] = chat.FileDates{CreatedAt: d.CreatedAt, PublishedAt: d.PublishedAt}
+		out[id] = chat.FileDates{CreatedAt: d.CreatedAt, PublishedAt: d.PublishedAt, UserFileID: d.UserFileID}
 	}
 	return out, nil
 }
@@ -2032,4 +2085,14 @@ func registerOWUICompatRoutes(rc *routeCtx) {
 	rc.mux.Handle("POST /owui/api/v1/knowledge/{id}/file/add", data(h.AddToKnowledge))
 	rc.mux.Handle("POST /owui/api/v1/knowledge/{id}/file/remove", data(h.RemoveFromKnowledge))
 	rc.mux.Handle("DELETE /owui/api/v1/knowledge/{id}/delete", data(h.DeleteKnowledge))
+}
+
+// libraryTextSource is the text source of library chat and chat
+// attachments: the built-in parser factory, and screening each library file
+// once for prompt injection (Atlas#246).
+func libraryTextSource(rc *routeCtx) *chat.LibraryTextSource {
+	src := chat.NewLibraryTextSource(rc.infra.stor, parser.DefaultFactoryWith(nil))
+	src.SetScreening(libscreen.NewStore(rc.infra.db.Main), rc.chatStore)
+	src.SetFacts(libfacts.NewStore(rc.infra.db.Main))
+	return src
 }

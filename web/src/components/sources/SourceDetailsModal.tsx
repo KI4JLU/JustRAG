@@ -1,8 +1,8 @@
 import React, { createElement, useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, GitBranch, Maximize2, Minimize2, RefreshCw, Rss, Trash2 } from 'lucide-react';
+import { BookOpen, GitBranch, Globe, Maximize2, Minimize2, RefreshCw, Rss, Trash2 } from 'lucide-react';
 import { Button, Dialog, DialogContent, cn } from '@ki4jlu/design-system';
 import type { FileEntry } from '../../types';
-import { SOURCE_SYNC_ERROR_KEY, sourceDetailsTitle, type SourceDetailsTarget } from './sourceDetails';
+import { SOURCE_SYNC_ERROR_KEY, crawledPageTitle, sourceDetailsTitle, type SourceDetailsTarget } from './sourceDetails';
 import { useTheme } from '../../contexts/ThemeContext';
 import { IngestStageIndicator } from '../sidebar/IngestStageIndicator';
 import { PreviewHeaderBand } from '../preview/PreviewDialog';
@@ -27,10 +27,10 @@ interface SourceDetailsModalProps {
     onClose: () => void;
 }
 
-const KIND_ICON = { rss: Rss, confluence: BookOpen, git: GitBranch } as const;
+const KIND_ICON = { rss: Rss, confluence: BookOpen, git: GitBranch, web: Globe } as const;
 /**
  * Everything about a synced source (RSS feed, Confluence space, git
- * repository) that the source list does not show: a header with its kind,
+ * repository, web source: a crawl's pages or one fetched page) that the source list does not show: a header with its kind,
  * size and state, a strip with its schedule and its last and next sync, its
  * error, and — where the files can be attributed — its entries as a table
  * (entry, processing status, delete). The list row is the type chip and the
@@ -57,7 +57,6 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
         observerRef.current = ro;
     }, []);
     useEffect(() => () => observerRef.current?.disconnect(), []);
-    const s = target.source;
     const locale = language === 'en' ? 'en-GB' : 'de-DE';
     const day = (iso: string) => new Date(iso).toLocaleDateString(locale, { day: '2-digit', month: '2-digit', year: 'numeric' });
     const {
@@ -130,7 +129,7 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                 />
 
                 {/* The source's errorMessage is the remote system's text: never shown. */}
-                {s.status === 'error' && (
+                {target.source.status === 'error' && (
                     <p className="m-0 border-b border-outline-variant bg-error/10 px-6 py-2 text-sm text-error">{t(SOURCE_SYNC_ERROR_KEY[target.kind])}</p>
                 )}
 
@@ -151,6 +150,8 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                 )}
                                 {files.map(file => {
                                     const [label, tone] = entryStatus(file);
+                                    // A web page reads by its title, not its stored (hashed) file name.
+                                    const name = target.kind === 'web' ? crawledPageTitle(file.name) : file.name;
                                     return (
                                         <tr
                                             key={file.id}
@@ -167,13 +168,13 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                                     <button
                                                         type="button"
                                                         className="block max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-on-surface focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
-                                                        title={file.name}
+                                                        title={name}
                                                         onClick={(e) => { e.stopPropagation(); onOpenFile(file); }}
                                                     >
-                                                        {file.name}
+                                                        {name}
                                                     </button>
                                                 ) : (
-                                                    <span className="block truncate text-on-surface" title={file.name}>{file.name}</span>
+                                                    <span className="block truncate text-on-surface" title={name}>{name}</span>
                                                 )}
                                                 {file.currentStage && (
                                                     <IngestStageIndicator
@@ -196,7 +197,7 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                                         size="icon"
                                                         onClick={(e) => { e.stopPropagation(); onDeleteFile(file.id, e); }}
                                                         title={t('delete')}
-                                                        aria-label={`${t('delete')} ${file.name}`}
+                                                        aria-label={`${t('delete')} ${name}`}
                                                     >
                                                         <Trash2 className="size-4" aria-hidden="true" />
                                                     </Button>

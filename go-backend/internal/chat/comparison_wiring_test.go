@@ -249,6 +249,9 @@ func TestTryDeepChat_ComparisonPlainPath_IgnoresKbSystemPrompt(t *testing.T) {
 	}
 }
 
+func (s *wiringStore) GetChatHistoryPage(context.Context, string, string, HistoryPageParams) ([]ChatListRow, error) {
+	return nil, nil
+}
 func (s *wiringStore) GetAllChats(context.Context, string, string, int) ([]ChatListRow, error) {
 	return nil, nil
 }

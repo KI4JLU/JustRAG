@@ -354,13 +354,25 @@ func (s *PGStore) DeleteUnreadForKB(ctx context.Context, userID, kbID string) (i
 }
 
 // Create writes ev for every recipient whose delivery for ev.Type is not
-// off, in one statement. Unknown or deleted users are skipped. With a
+// off, in one statement. Unknown, deleted and disabled users are skipped:
+// every targeted fan-out goes through here, so this is where a disabled
+// account stops getting entries. With a
 // coalescing key, a recipient's unread entry with that key absorbs the event:
 // its count grows by the event's count (default 1), the other data keys take
 // the event's values (source fields are replaced, never carried over from an
 // earlier source), "fileName" is dropped (it names one file only), and
 // created_at moves to now so the entry rises to the top.
 func (s *PGStore) Create(ctx context.Context, ev Event, recipients []string) ([]Created, error) {
+	var out []Created
+	err := retryConflicts(ctx, func() error {
+		var err error
+		out, err = s.create(ctx, ev, recipients)
+		return err
+	})
+	return out, err
+}
+
+func (s *PGStore) create(ctx context.Context, ev Event, recipients []string) ([]Created, error) {
 	if len(recipients) == 0 {
 		return nil, nil
 	}
@@ -383,7 +395,7 @@ func (s *PGStore) Create(ctx context.Context, ev Event, recipients []string) ([]
 			SELECT u.id AS user_id, COALESCE(p.delivery, $9) AS delivery
 			FROM users u
 			LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.type = $2
-			WHERE u.id = ANY($1::uuid[]) AND COALESCE(p.delivery, $9) <> 'off'
+			WHERE u.id = ANY($1::uuid[]) AND u.disabled_at IS NULL AND COALESCE(p.delivery, $9) <> 'off'
 		), ins AS (
 			INSERT INTO notifications AS n (user_id, type, kb_id, file_id, chat_id, actor_id, data, coalesce_key)
 			SELECT r.user_id, $2, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid, NULLIF($5, '')::uuid,
@@ -454,10 +466,20 @@ type BroadcastResult struct {
 	EmailNotificationIDs []string
 }
 
-// Broadcast writes one entry per user (all users, minus those with delivery
-// off) — once per key: a key seen before writes nothing, so two replicas
-// that see the same event fan it out only once.
+// Broadcast writes one entry per user (all users, minus disabled ones and
+// those with delivery off) — once per key: a key seen before writes nothing,
+// so two replicas that see the same event fan it out only once.
 func (s *PGStore) Broadcast(ctx context.Context, key string, t Type, data map[string]any) (BroadcastResult, error) {
+	var out BroadcastResult
+	err := retryConflicts(ctx, func() error {
+		var err error
+		out, err = s.broadcast(ctx, key, t, data)
+		return err
+	})
+	return out, err
+}
+
+func (s *PGStore) broadcast(ctx context.Context, key string, t Type, data map[string]any) (BroadcastResult, error) {
 	if data == nil {
 		data = map[string]any{}
 	}
@@ -487,7 +509,7 @@ func (s *PGStore) Broadcast(ctx context.Context, key string, t Type, data map[st
 			SELECT u.id, $2, $3::jsonb, $1::uuid
 			FROM users u
 			LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.type = $2
-			WHERE COALESCE(p.delivery, $4) <> 'off'
+			WHERE u.disabled_at IS NULL AND COALESCE(p.delivery, $4) <> 'off'
 			RETURNING id, user_id
 		)
 		SELECT ins.id::text, COALESCE(p.delivery, $4) = 'email'
@@ -667,10 +689,14 @@ type EmailJob struct {
 	Notification
 	Email    string
 	Delivery Delivery
+	// Disabled: the recipient's account is disabled now (users.disabled_at),
+	// though it may not have been when the entry was written.
+	Disabled bool
 }
 
 // LoadEmailJob returns the entry with its recipient's account address
-// (users.email, "" when none) and current delivery for the type. An address
+// (users.email, "" when none), current delivery for the type and whether
+// the account is disabled. An address
 // the user set themselves is confirmed before it gets there (see
 // ConfirmEmailChange); one from the login provider or an admin is trusted.
 func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error) {
@@ -682,7 +708,8 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 	row := s.pool.QueryRow(ctx, `
 		SELECT `+selectCols+`,
 		       COALESCE(u.email, ''),
-		       COALESCE(p.delivery, '')
+		       COALESCE(p.delivery, ''),
+		       u.disabled_at IS NOT NULL
 		FROM notifications n
 		JOIN users u ON u.id = n.user_id
 		LEFT JOIN users a ON a.id = n.actor_id
@@ -695,7 +722,7 @@ func (s *PGStore) LoadEmailJob(ctx context.Context, id string) (EmailJob, error)
 		data      []byte
 	)
 	err := row.Scan(&j.ID, &typ, &j.CreatedAt, &j.ReadAt, &j.KBID, &j.FileID, &j.ChatID,
-		&actorID, &actorName, &data, &email, &delivery)
+		&actorID, &actorName, &data, &email, &delivery, &j.Disabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return EmailJob{}, ErrNotFound
 	}
@@ -789,24 +816,58 @@ func ttlInterval() string {
 // than its TTL and the account is local. The link is used up either way once
 // the token matched; the row stays (sent_at keeps the resend cooldown). It
 // reports whether the address changed.
+//
+// A new address also spends the account's open setup and reset links: one
+// mailed to the old address must not set the password afterwards. One
+// transaction: the user row is locked first (the order every writer of the
+// links keeps), and the links are spent by their own statement, whose fresh
+// snapshot sees a link a concurrent issuer committed while it held that lock.
+// Letter case does not count, as on the admin routes.
 func (s *PGStore) ConfirmEmailChange(ctx context.Context, userID, tokenHash string) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `
-		WITH v AS (
+	var changed bool
+	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var oldEmail, authMethod string
+		err := tx.QueryRow(ctx, `SELECT COALESCE(email, ''), auth_method FROM users WHERE id = $1::uuid FOR UPDATE`,
+			userID).Scan(&oldEmail, &authMethod)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock user: %w", err)
+		}
+		var newEmail string
+		err = tx.QueryRow(ctx, `
 			UPDATE notification_email_verifications
 			SET token_hash = NULL, verified_at = now()
 			WHERE user_id = $1::uuid
 			  AND token_hash = $2
 			  AND sent_at > now() - $3::interval
-			RETURNING email
-		)
-		UPDATE users u SET email = v.email
-		FROM v
-		WHERE u.id = $1::uuid AND u.auth_method = 'local'`,
-		userID, tokenHash, ttlInterval())
+			RETURNING email`, userID, tokenHash, ttlInterval()).Scan(&newEmail)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && authMethod != "local") {
+			// No such link, or not a local account: the link (if any) is used
+			// up and the address stays.
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("spend verification: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE users SET email = $2 WHERE id = $1::uuid`, userID, newEmail); err != nil {
+			return fmt.Errorf("set email: %w", err)
+		}
+		if !strings.EqualFold(strings.TrimSpace(oldEmail), strings.TrimSpace(newEmail)) {
+			if _, err := tx.Exec(ctx, `
+				UPDATE user_password_tokens SET used_at = now()
+				 WHERE user_id = $1::uuid AND used_at IS NULL`, userID); err != nil {
+				return fmt.Errorf("spend open links: %w", err)
+			}
+		}
+		changed = true
+		return nil
+	})
 	if err != nil {
 		return false, fmt.Errorf("notifications confirm email change: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return changed, nil
 }
 
 // DropVerification voids the link with tokenHash (its mail could not be
@@ -867,6 +928,10 @@ var ErrBroadcastNotEditable = errors.New("notifications: only announcements can 
 // and not be deleted (else ErrNotFound); it locks the record so two admins'
 // actions on it run one after the other.
 func (s *PGStore) broadcastTx(ctx context.Context, rawID string, fn func(tx pgx.Tx, id, typ string, withdrawn bool) error) error {
+	return retryConflicts(ctx, func() error { return s.broadcastTxOnce(ctx, rawID, fn) })
+}
+
+func (s *PGStore) broadcastTxOnce(ctx context.Context, rawID string, fn func(tx pgx.Tx, id, typ string, withdrawn bool) error) error {
 	parsed, err := uuid.Parse(rawID)
 	if err != nil {
 		return ErrNotFound
@@ -1007,4 +1072,35 @@ func (s *PGStore) DeleteBroadcast(ctx context.Context, id string) error {
 		}
 		return nil
 	})
+}
+
+// conflictAttempts bounds retryConflicts.
+const conflictAttempts = 3
+
+// retryConflicts runs fn again (up to conflictAttempts in all) when it failed
+// on a concurrent change rather than on its input: a recipient whose account
+// was deleted between the snapshot and the insert (23503 on the user FK), a
+// deadlock with an account delete (40P01), a serialization failure (40001).
+// Every fn here is one statement or one transaction that rolled back, so a
+// rerun starts clean and no longer sees the deleted account.
+func retryConflicts(ctx context.Context, fn func() error) error {
+	var err error
+	for attempt := 0; attempt < conflictAttempts; attempt++ {
+		if err = fn(); err == nil || !isConcurrentConflict(err) || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
+}
+
+func isConcurrentConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	switch pgErr.Code {
+	case "40P01", "40001", "23503":
+		return true
+	}
+	return false
 }

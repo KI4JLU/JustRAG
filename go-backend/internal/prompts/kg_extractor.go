@@ -8,6 +8,8 @@ import (
 
 // KGPromptVersion keys the per-library-file KG extraction cache. Bump it on
 // ANY change to the KG extractor prompts so stale cached extractions miss.
+// The thinking mode of the extractor call is part of the cache's model key
+// instead (processor.kgCacheModel), so it only splits reasoning models.
 const KGPromptVersion = 1
 
 // KGExtractorSystemPrompt is the AP-C1 entity + relation extractor.

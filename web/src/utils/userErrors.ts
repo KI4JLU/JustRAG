@@ -34,7 +34,14 @@ const CODE_KEYS: Record<string, string> = {
   already_in_kb: 'errorAlreadyInKb',
   too_large_for_context: 'errorTooLongForContext',
   invalid_upload: 'errorUploadFailed',
+  translator_model_failed: 'errorTranslatorModelFailed',
+  translator_model_timeout: 'errorTranslatorModelTimeout',
+  translator_model_unavailable: 'errorTranslatorModelUnavailable',
+  translator_disabled: 'errorTranslatorDisabled',
+  glossary_too_many_entries: 'errorGlossaryTooManyEntries',
+  glossary_term_invalid: 'errorGlossaryTermInvalid',
   account_disabled: 'errorAccountDisabled',
+  ldap_id_attribute_in_use: 'errorLdapIdAttributeInUse',
   local_auth_disabled: 'errorLocalAuthDisabled',
   setup_link_invalid: 'errorSetupLinkInvalid',
   setup_link_used: 'errorSetupLinkUsed',
@@ -45,6 +52,8 @@ const CODE_KEYS: Record<string, string> = {
   username_reserved: 'errorUsernameReserved',
   not_local_account: 'errorNotLocalAccount',
   system_account: 'errorSystemAccount',
+  account_no_email: 'errorAccountNoEmail',
+  password_link_stale: 'errorPasswordLinkStale',
   // Notifications (docs/api-contracts/notifications.md)
   notification_superseded: 'notifSupersededHint',
   email_unavailable: 'notifEmailUnavailableError',
@@ -57,6 +66,9 @@ const CODE_KEYS: Record<string, string> = {
   email_change_needs_confirmation: 'accountEmailNeedsConfirmation',
   announcement_invalid: 'announcementInvalid',
   announcement_not_editable: 'announcementNotEditable',
+  folder_name_taken: 'filesFolderNameTaken',
+  source_paused: 'webSourcePaused',
+  source_syncing: 'webSourceSyncing',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */

@@ -37,6 +37,20 @@ type Store interface {
 	// GetUsersByUsername returns every user whose username matches in any
 	// letter case.
 	GetUsersByUsername(ctx context.Context, username string) ([]*users.UserRow, error)
+	// GetUserByExternalID returns the user holding this external_id (an
+	// OIDC sub or a namespaced LDAP id), or (nil, nil) if none.
+	GetUserByExternalID(ctx context.Context, externalID string) (*users.UserRow, error)
+	// BindLDAPIdentity writes a stable LDAP id onto an ldap row without one;
+	// (nil, nil) when the row is no such row (any more).
+	BindLDAPIdentity(ctx context.Context, userID, ldapID string) (*users.UserRow, error)
+	// GetUsersByUsernames returns every user whose username matches one of
+	// names in any letter case.
+	GetUsersByUsernames(ctx context.Context, names []string) ([]*users.UserRow, error)
+	// CreateLDAPUser provisions an ldap account; ErrUsernameTaken when the
+	// username exists in any letter case.
+	CreateLDAPUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error)
+	// CreateUser provisions an oidc account; ErrUsernameTaken when the
+	// username exists in any letter case.
 	CreateUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error)
 	GetActiveAuthProviders(ctx context.Context) ([]adminproviders.AuthProviderRow, error)
 
@@ -58,6 +72,13 @@ type ProviderProfile struct {
 // syncProfile refreshes user from the provider on a login of an existing
 // account, so a changed name or address reaches the app. Best-effort: a
 // failure is logged and the login goes on with the stored row.
+//
+// Only the profile fields come from the written row. What decides the login
+// and the token — role, auth method, disabled state, session generation —
+// stays as the caller checked it: a change committed between that check and
+// this write (a disable, a role change) raised the generation, so the token
+// issued under the checked one is refused instead of carrying the new state
+// past the check.
 func syncProfile(ctx context.Context, store Store, user *users.UserRow, p ProviderProfile) *users.UserRow {
 	p.FirstName, p.LastName, p.Email = strings.TrimSpace(p.FirstName), strings.TrimSpace(p.LastName), strings.TrimSpace(p.Email)
 	updated, err := store.SyncProfile(ctx, user.ID, p)
@@ -68,7 +89,9 @@ func syncProfile(ctx context.Context, store Store, user *users.UserRow, p Provid
 	if updated == nil {
 		return user
 	}
-	return updated
+	out := *user
+	out.FirstName, out.LastName, out.Email = updated.FirstName, updated.LastName, updated.Email
+	return &out
 }
 
 // ---------------------------------------------------------------------------
@@ -90,6 +113,9 @@ type Handler struct {
 	// config reads the local-login switch (localauth.EnabledKey); nil reads
 	// as switched on.
 	config localauth.ConfigReader
+	// ldapAuth binds at the directory; nil = AuthenticateLDAP. Tests swap in
+	// a fake directory.
+	ldapAuth func(username, password string, cfg LDAPConfig) *LDAPResult
 }
 
 // NewHandler creates a new Handler.
@@ -241,7 +267,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 		var cfg LDAPConfig
 		if jsonErr := json.Unmarshal(p.Config, &cfg); jsonErr != nil {
-			slog.Warn("ldap config unmarshal failed", "id", p.ID, "err", jsonErr, "raw", string(p.Config))
+			// Never the raw config: it carries the (encrypted) bind credentials.
+			slog.Warn("ldap config unmarshal failed", "id", p.ID, "err", jsonErr)
 			continue
 		}
 		// Decrypt the service-account password. Values written before LDAP
@@ -253,6 +280,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		cfg.BindCredentials = decryptedCreds
+		cfg.ProviderID = p.ID
 		slog.Info("ldap config parsed",
 			"url", cfg.URL,
 			"bindDN", cfg.BindDN,
@@ -260,94 +288,15 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 			"searchBase", cfg.SearchBase,
 			"searchFilter", cfg.SearchFilter,
 		)
-		result := AuthenticateLDAP(req.Username, req.Password, cfg)
+		ldapAuth := h.ldapAuth
+		if ldapAuth == nil {
+			ldapAuth = AuthenticateLDAP
+		}
+		result := ldapAuth(req.Username, req.Password, cfg)
 		if result == nil || !result.Success {
 			continue
 		}
-
-		// LDAP succeeded. A directory usually matches uid case-insensitively,
-		// so "JDoe" reaches the entry of an existing "jdoe" row: use that row
-		// (its disabled flag and login method apply) instead of provisioning
-		// a second account. Two rows that differ only in case are ambiguous
-		// even when one matches exactly: disabling one must not leave the
-		// other open to the same directory identity.
-		{
-			matches, err := h.store.GetUsersByUsername(ctx, req.Username)
-			if err != nil {
-				httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})
-				return
-			}
-			if len(matches) > 1 {
-				logctx.From(r.Context()).Warn("auth.login_failed",
-					"username", req.Username, "method", "ldap", "reason", "username_ambiguous")
-				h.recordLoginFailure(r)
-				httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
-				return
-			}
-			user = nil
-			if len(matches) == 1 {
-				user = matches[0]
-			}
-		}
-
-		if user != nil && user.AuthMethod != "ldap" {
-			// A local account with the same username exists but wasn't created via LDAP.
-			// Reject the login to prevent an LDAP user from inheriting a privileged local account.
-			slog.Warn("ldap login rejected: existing local user with non-ldap auth_method",
-				"username", req.Username, "authMethod", user.AuthMethod)
-			logctx.From(r.Context()).Warn("auth.login_failed",
-				"username", req.Username,
-				"method", "ldap",
-				"reason", "auth_method_mismatch",
-			)
-			h.recordLoginFailure(r)
-			httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
-			return
-		}
-
-		if user != nil && user.DisabledAt != nil {
-			writeAccountDisabled(r, w, user, "ldap")
-			return
-		}
-
-		if user == nil {
-			// Auto-provision the user.
-			firstName := strings.TrimSpace(result.FirstName)
-			lastName := strings.TrimSpace(result.LastName)
-			email := strings.TrimSpace(result.Email)
-
-			var fn, ln, em *string
-			if firstName != "" {
-				fn = &firstName
-			}
-			if lastName != "" {
-				ln = &lastName
-			}
-			if email != "" {
-				em = &email
-			}
-
-			newUser, createErr := h.store.CreateUser(ctx, users.UserCreate{
-				Username:     req.Username,
-				PasswordHash: "$ldap$provisioned",
-				AuthMethod:   "ldap",
-				FirstName:    fn,
-				LastName:     ln,
-				Email:        em,
-				Role:         "user",
-			})
-			if createErr != nil {
-				httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Failed to provision user"})
-				return
-			}
-			user = newUser
-		} else {
-			user = syncProfile(ctx, h.store, user, ProviderProfile{
-				FirstName: result.FirstName, LastName: result.LastName, Email: result.Email,
-			})
-		}
-
-		h.respondWithToken(r.Context(), w, user)
+		h.finishLDAPLogin(w, r, p.ID, cfg.idAttributes(), req.Username, result)
 		return
 	}
 
@@ -358,6 +307,73 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	)
 	h.recordLoginFailure(r)
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
+}
+
+// finishLDAPLogin answers a login the directory accepted: it resolves the
+// account (resolveLDAPUser) and issues the token or the refusal.
+func (h *Handler) finishLDAPLogin(w http.ResponseWriter, r *http.Request, providerID string, idAttrs []string, username string, result *LDAPResult) {
+	ctx := r.Context()
+	if result.StableID == "" {
+		// No secrets and no entry values here: the provider and the
+		// attributes asked for are enough to fix the configuration.
+		detail := "the directory entry carries none of the id attributes; matching by username"
+		switch {
+		case result.StableIDErr != nil:
+			detail = "the id attribute is multi-valued; login refused"
+		case result.IDRequired:
+			detail = "the configured id attribute has no usable value; login refused"
+		}
+		logctx.From(ctx).Warn("auth.ldap_no_stable_id",
+			"provider_id", providerID, "username", username, "id_attributes", idAttrs, "detail", detail)
+	}
+	res, err := resolveLDAPUser(ctx, h.store, username, result)
+	if err != nil {
+		logctx.From(ctx).Error("auth.ldap_resolve_failed", "username", username, "error", err)
+		httputil.WriteJSONCtx(ctx, w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})
+		return
+	}
+	switch res.refusal {
+	case ldapRefusedDisabled:
+		writeAccountDisabled(r, w, res.user, "ldap")
+		return
+	case ldapRefusedGeneric, ldapRefusedQuiet:
+		// The response is the same for every reason (no account collision is
+		// disclosed); the log tells operators which one it was.
+		attrs := []any{"username", username, "method", "ldap", "reason", res.reason}
+		if res.user != nil {
+			attrs = append(attrs, "user_id", res.user.ID)
+		}
+		logctx.From(ctx).Warn("auth.login_failed", attrs...)
+		if res.refusal == ldapRefusedGeneric {
+			h.recordLoginFailure(r)
+		}
+		httputil.WriteJSONCtx(ctx, w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
+		return
+	}
+	if !res.provisioned {
+		syncProfile(ctx, h.store, res.user, ProviderProfile{
+			FirstName: result.FirstName, LastName: result.LastName, Email: result.Email,
+		})
+	}
+	// The final decision is made on a fresh read: an admin may have disabled
+	// (or deleted) the account since the lookup, whatever the sync did.
+	user, err := h.store.GetUserByID(ctx, res.user.ID)
+	if err != nil {
+		logctx.From(ctx).Error("auth.ldap_reread_failed", "user_id", res.user.ID, "error", err)
+		httputil.WriteJSONCtx(ctx, w, http.StatusInternalServerError, map[string]string{"error": "Internal server error"})
+		return
+	}
+	if user == nil {
+		logctx.From(ctx).Warn("auth.login_failed",
+			"username", username, "method", "ldap", "reason", "account_deleted_during_login")
+		httputil.WriteJSONCtx(ctx, w, http.StatusUnauthorized, map[string]string{"error": "Invalid username or password"})
+		return
+	}
+	if user.DisabledAt != nil {
+		writeAccountDisabled(r, w, user, "ldap")
+		return
+	}
+	h.respondWithToken(ctx, w, user)
 }
 
 // writeAccountDisabled refuses a login whose credentials were right but whose
@@ -411,22 +427,26 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A refresh must not outlive the account: the Redis invalidation marker
-	// that ends a disabled user's sessions can expire or be evicted, so the
-	// row is the authority here — a deleted or disabled account gets no new
-	// token.
+	// A refresh must not outlive the session: the row is the authority — a
+	// deleted or disabled account, or a session generation raised since the
+	// token was issued (the middleware may have read a cached one), gets no
+	// new token. A token from before generations existed is not renewed
+	// either: its holder logs in again and gets one that carries the
+	// generation.
 	user, err := h.store.GetUserByID(r.Context(), claims.ID)
 	if err != nil {
+		// The generation is unknown, as when the middleware cannot read it
+		// (it may have passed on a cached one): the same 503.
 		logctx.From(r.Context()).Error("auth.refresh_lookup_failed", "user_id", claims.ID, "error", err)
-		httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate token"})
+		auth.WriteSessionUnavailable(r.Context(), w)
 		return
 	}
-	if user == nil || user.DisabledAt != nil {
+	if user == nil || user.DisabledAt != nil || !claims.HasSessionVersion || claims.SessionVersion != user.SessionVersion {
 		httputil.WriteJSONCtx(r.Context(), w, http.StatusUnauthorized, map[string]string{"error": "Authentication required"})
 		return
 	}
 
-	tokenStr, err := h.signToken(claims.ID, claims.Username, claims.Role)
+	tokenStr, err := h.signToken(user)
 	if err != nil {
 		httputil.WriteJSONCtx(r.Context(), w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate token"})
 		return
@@ -440,9 +460,9 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, loginResponse{
 		Token: tokenStr,
 		User: userPayload{
-			ID:       claims.ID,
-			Username: claims.Username,
-			Role:     claims.Role,
+			ID:       user.ID,
+			Username: user.Username,
+			Role:     user.Role,
 		},
 	})
 }
@@ -464,7 +484,7 @@ func (h *Handler) respondWithToken(ctx context.Context, w http.ResponseWriter, u
 		}
 	}
 
-	tokenStr, err := h.signToken(user.ID, user.Username, user.Role)
+	tokenStr, err := h.signToken(user)
 	if err != nil {
 		logctx.From(ctx).Error("auth.login_token_error", "user_id", user.ID, "error", err.Error())
 		httputil.WriteJSONCtx(ctx, w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate token"})
@@ -485,18 +505,23 @@ func (h *Handler) respondWithToken(ctx context.Context, w http.ResponseWriter, u
 // tokenLifetime is how long a JustRAG token is valid.
 const tokenLifetime = 24 * time.Hour
 
-func (h *Handler) signToken(userID, username, role string) (string, error) {
+// signToken issues a token for user under the session generation read with
+// the row that authenticated it (users.session_version): a revocation
+// committed after that read raises the generation and so refuses the token,
+// however close the two happen.
+func (h *Handler) signToken(user *users.UserRow) (string, error) {
 	jti := uuid.NewString()
 	now := time.Now()
 	exp := now.Add(tokenLifetime)
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"id":       userID,
-		"username": username,
-		"role":     role,
-		"jti":      jti,
-		"iat":      now.Unix(),
-		"exp":      exp.Unix(),
+		"id":                     user.ID,
+		"username":               user.Username,
+		"role":                   user.Role,
+		"jti":                    jti,
+		"iat":                    now.Unix(),
+		"exp":                    exp.Unix(),
+		auth.ClaimSessionVersion: user.SessionVersion,
 	})
 
 	return token.SignedString([]byte(h.jwtSecret))

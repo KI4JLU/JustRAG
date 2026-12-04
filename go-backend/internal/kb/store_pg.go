@@ -15,6 +15,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/kbsubs"
 	"github.com/justrag/go-backend/internal/pgxutil"
 	"github.com/justrag/go-backend/internal/store"
 	"github.com/justrag/go-backend/internal/tabular"
@@ -459,32 +460,7 @@ func (s *PGStore) listGlobalKnowledgeBases(ctx context.Context, userID string, i
 			SELECT ` + kbSelectColsNoAlias + kbStatsCols + kbMembershipCols("$1") + filterCols + `
 			FROM knowledge_bases kb` + kbStatsJoins + `
 			WHERE visibility = 'public'
-			  -- An explicit opt-out hides the tile for everyone, members
-			  -- included. The Favoriten star is a pure favorites toggle: it
-			  -- writes this row and touches neither membership nor chats, so
-			  -- it has to win over both arms below — otherwise a curator (or
-			  -- the demoted ex-owner of a freshly published KB) could never
-			  -- take their own KB out of Favoriten. They find it again in the
-			  -- catalog, which lists staged KBs to their members for exactly
-			  -- this reason (kbsubs.PGStore.Catalog).
-			  AND NOT EXISTS (SELECT 1 FROM kb_subscriptions s
-			                  WHERE s.kb_id = kb.id AND s.user_id = $1 AND s.state = 'opted_out')
-			  AND (
-			        -- Members (incl. curators and the ex-owner of a freshly
-			        -- published KB) see the KB even while it is staged, i.e.
-			        -- not yet published. This is what makes staging usable:
-			        -- the people meant to fill and test it can actually
-			        -- reach it. Ordinary subscribers cannot.
-			        EXISTS (SELECT 1 FROM kb_members m
-			                WHERE m.kb_id = kb.id AND m.user_id = $1)
-			     OR (kb.is_published = true
-			         AND (
-			               EXISTS (SELECT 1 FROM kb_subscriptions s
-			                       WHERE s.kb_id = kb.id AND s.user_id = $1 AND s.state = 'subscribed')
-			            OR kb.auto_subscribe
-			             )
-			        )
-			      )
+			  AND ` + kbsubs.SubscribedSQL + `
 			ORDER BY created_at DESC
 			LIMIT $2`
 	}
@@ -731,6 +707,7 @@ type fileDBRow struct {
 	RSSFeedID          *string   `db:"rss_feed_id"`
 	ConfluenceSourceID *string   `db:"confluence_source_id"`
 	GitRepoSourceID    *string   `db:"git_repo_source_id"`
+	WebCrawlID         *string   `db:"web_crawl_id"`
 	CreatedAt          time.Time `db:"created_at"`
 	// Ingest prompt-injection screening verdict (migration 0072). The flag
 	// is NOT NULL DEFAULT false, so false covers both "screened and clean"
@@ -756,7 +733,7 @@ func (s *PGStore) ListFiles(ctx context.Context, kbID string, limit, offset int)
 	const listSQL = `
 		SELECT f.id, f.name, f.type, f.size, f.status, f.progress, f.origin,
 		       f.error_stage, f.error_message, f.current_stage, f.stage_index, f.stage_total, f.stage_detail,
-		       f.rss_feed_id, f.confluence_source_id, f.git_repo_source_id, f.created_at,
+		       f.rss_feed_id, f.confluence_source_id, f.git_repo_source_id, f.web_crawl_id::text AS web_crawl_id, f.created_at,
 		       f.injection_flag, f.injection_detail,
 		       u.id::text AS uploader_id,
 		       COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.username) AS uploader_display_name,
@@ -806,6 +783,7 @@ func (s *PGStore) ListFiles(ctx context.Context, kbID string, limit, offset int)
 			RSSFeedID:          r.RSSFeedID,
 			ConfluenceSourceID: r.ConfluenceSourceID,
 			GitRepoSourceID:    r.GitRepoSourceID,
+			WebSourceID:        r.WebCrawlID,
 			CreatedAt:          r.CreatedAt,
 			InjectionFlag:      r.InjectionFlag,
 			InjectionDetail:    r.InjectionDetail,

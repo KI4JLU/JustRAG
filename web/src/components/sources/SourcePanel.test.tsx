@@ -99,3 +99,25 @@ describe('SourcePanel (side panel tab)', () => {
     expect(screen.getByRole('region')).not.toHaveTextContent('Source: https');
   });
 });
+
+// Oracle: Atlas#142 — a cited chat attachment (userFileId, no KB file) opens
+// in the full preview from the reader's library, whatever the topic's source
+// rights; without the opener the panel stays the attachment's only view.
+describe('SourcePanel on a cited chat attachment', () => {
+  const attachment = buildCitationModel('A [1].', [
+    { index: 1, fileName: 'Vertrag.docx', userFileId: 'u9', content: 'Absatz.', score: 1 },
+  ]).cited[0];
+
+  it('opens the attachment through the library opener', () => {
+    const onPreviewUserFile = vi.fn();
+    render(<SourcePanel target={{ messageKey: 'm', source: attachment, passage: 0 }} onClose={vi.fn()} onPassage={vi.fn()} onNavigate={vi.fn()}
+      onPreviewUserFile={onPreviewUserFile} canPreview={false} canDownload={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'sourcePanelFullView' }));
+    expect(onPreviewUserFile).toHaveBeenCalledWith({ userFileId: 'u9', name: 'Vertrag.docx' });
+  });
+
+  it('offers no full view without the opener', () => {
+    render(<SourcePanel target={{ messageKey: 'm', source: attachment, passage: 0 }} onClose={vi.fn()} onPassage={vi.fn()} onNavigate={vi.fn()} canPreview={false} canDownload={false} />);
+    expect(screen.queryByRole('button', { name: 'sourcePanelFullView' })).toBeNull();
+  });
+});

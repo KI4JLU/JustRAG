@@ -55,9 +55,8 @@ func (m *mockStore) UpdateUser(_ context.Context, _ string, data users.UserUpdat
 
 // UpdateUserGuarded mirrors the PG store's contract: the guard is matched
 // against the row as it is at write time (rowNow, or byID when unset), no
-// match → nil; the hook runs before the "commit", and an error from it leaves
-// nothing written (lastUpdate stays nil).
-func (m *mockStore) UpdateUserGuarded(ctx context.Context, _ string, data users.UserUpdate, guard users.UserGuard, beforeCommit func(context.Context) error) (*users.UserRow, error) {
+// match → nil and nothing written (lastUpdate stays nil).
+func (m *mockStore) UpdateUserGuarded(_ context.Context, _ string, data users.UserUpdate, guard users.UserGuard) (*users.UserRow, error) {
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -67,9 +66,6 @@ func (m *mockStore) UpdateUserGuarded(ctx context.Context, _ string, data users.
 	}
 	if now == nil || now.PasswordHash != guard.PasswordHash || now.Role != guard.Role || now.AuthMethod != guard.AuthMethod {
 		return nil, nil
-	}
-	if err := beforeCommit(ctx); err != nil {
-		return nil, err
 	}
 	m.lastUpdate = &data
 	return m.updated, nil
@@ -304,8 +300,10 @@ func TestUpdateUser_UserNotFound_Returns404(t *testing.T) {
 
 // TestUpdateUser_Password pins who may set which password. Oracle: the rules
 // in the handler's doc comment — a local target only; self needs the current
-// password; only a superadmin sets a superadmin's; a set password revokes the
-// target's sessions and nothing is written or revoked when refused.
+// password; only a superadmin sets a superadmin's; a set password announces
+// the end of the target's sessions after the write (the write itself raises
+// the generation, pinned by the store's integration test) and nothing is
+// written or announced when refused.
 func TestUpdateUser_Password(t *testing.T) {
 	const (
 		selfID  = "11111111-1111-1111-1111-111111111111"
@@ -387,9 +385,9 @@ func TestUpdateUser_Password(t *testing.T) {
 			if bcrypt.CompareHashAndPassword([]byte(*store.lastUpdate.PasswordHash), []byte(tc.password)) != nil {
 				t.Error("stored hash does not match the new password")
 			}
-			// Revoked inside the transaction and once more after the commit.
-			if len(tokens.revoked) != 2 || tokens.revoked[0] != tc.target.ID || tokens.revoked[1] != tc.target.ID {
-				t.Errorf("revoked = %v, want [%s %s]", tokens.revoked, tc.target.ID, tc.target.ID)
+			// Announced once, after the commit.
+			if len(tokens.revoked) != 1 || tokens.revoked[0] != tc.target.ID {
+				t.Errorf("revoked = %v, want [%s]", tokens.revoked, tc.target.ID)
 			}
 		})
 	}
@@ -451,8 +449,8 @@ func TestUpdateUser_Password_RevokesStoredID(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d; body: %s", rec.Code, rec.Body.String())
 	}
-	if len(tokens.revoked) != 2 {
-		t.Fatalf("revoked %d times, want 2 (in the transaction and after it)", len(tokens.revoked))
+	if len(tokens.revoked) != 1 {
+		t.Fatalf("revoked %d times, want 1 (after the commit)", len(tokens.revoked))
 	}
 	for _, id := range tokens.revoked {
 		if id != stored {
@@ -461,19 +459,21 @@ func TestUpdateUser_Password_RevokesStoredID(t *testing.T) {
 	}
 }
 
-// TestUpdateUser_Password_RevokeFails_NothingWritten: when the sessions can't
-// be revoked the password is not changed either (503, store untouched).
-func TestUpdateUser_Password_RevokeFails_NothingWritten(t *testing.T) {
+// TestUpdateUser_Password_AnnounceFails_StillChanged: a failed Redis cutoff
+// no longer blocks the change. Oracle: the generation raised by the write is
+// what ends the sessions, so the cutoff is only a fast path — the password is
+// written and the request succeeds.
+func TestUpdateUser_Password_AnnounceFails_StillChanged(t *testing.T) {
 	id := "bbbbbbbb-1111-1111-1111-111111111111"
 	target := localTarget(id)
 	store := &mockStore{byID: target, updated: target}
 	rec := adminReset(users.NewHandler(store, &fakeTokens{err: errors.New("redis down")}), id)
 
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503; body: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
 	}
-	if store.lastUpdate != nil {
-		t.Error("password written although the sessions were not revoked")
+	if store.lastUpdate == nil || store.lastUpdate.PasswordHash == nil {
+		t.Error("password not written")
 	}
 }
 

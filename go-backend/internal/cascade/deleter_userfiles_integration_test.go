@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/justrag/go-backend/internal/cascade"
@@ -106,5 +107,70 @@ func TestDeleteUser_RemovesLibraryAndLeavesOtherOwnersKB(t *testing.T) {
 	}
 	if ok, _ := f.stor.FileExists(ctx, f.blob); ok {
 		t.Error("blob still exists")
+	}
+}
+
+// Oracle: DeleteUserFileIfUnused's contract — a file a topic still holds is
+// kept; one no topic holds is deleted, blob included.
+func TestDeleteUserFileIfUnused(t *testing.T) {
+	mp, vp := openTestPools(t)
+	f := seedCrossUser(t, mp, vp)
+	d := cascade.New(mp, vp, f.stor)
+	ctx := context.Background()
+	if deleted, err := d.DeleteUserFileIfUnused(ctx, f.userA, f.ufID); err != nil || deleted {
+		t.Fatalf("used file: deleted=%v err=%v", deleted, err)
+	}
+	if err := d.DeleteFiles(ctx, []string{f.fileA, f.fileB}); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := d.DeleteUserFileIfUnused(ctx, f.userB, f.ufID); err != nil || deleted {
+		t.Fatalf("foreign owner: deleted=%v err=%v", deleted, err)
+	}
+	if deleted, err := d.DeleteUserFileIfUnused(ctx, f.userA, f.ufID); err != nil || !deleted {
+		t.Fatalf("unused file: deleted=%v err=%v", deleted, err)
+	}
+	if ok, _ := f.stor.FileExists(ctx, f.blob); ok {
+		t.Fatal("blob of the deleted library file kept")
+	}
+}
+
+// Oracle: a file a chat message uses is kept — a replace's delete intent is
+// set before the new copy's ingest, so a chat can take the file meanwhile.
+func TestDeleteUserFileIfUnused_KeepsFileAChatUses(t *testing.T) {
+	mp, vp := openTestPools(t)
+	f := seedCrossUser(t, mp, vp)
+	d := cascade.New(mp, vp, f.stor)
+	ctx := context.Background()
+	if err := d.DeleteFiles(ctx, []string{f.fileA, f.fileB}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mp.Exec(ctx, `INSERT INTO message_attachments (message_id, user_file_id, position) VALUES ($1::uuid, $2::uuid, 0)`,
+		seedUserMessage(t, mp, f.userA), f.ufID); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := d.DeleteUserFileIfUnused(ctx, f.userA, f.ufID); err != nil || deleted {
+		t.Fatalf("file in a chat: deleted=%v err=%v, want kept", deleted, err)
+	}
+	assertCountOne(t, mp, `SELECT count(*) FROM message_attachments WHERE user_file_id = $1::uuid`, f.ufID)
+	if ok, _ := f.stor.FileExists(ctx, f.blob); !ok {
+		t.Fatal("blob of a file a chat uses deleted")
+	}
+}
+
+// Oracle: DeleteFilesWith's contract — an inTx error rolls the row delete
+// back, and the copy keeps its index (the cleanup runs only after a commit).
+func TestDeleteFilesWith_RolledBackKeepsIndex(t *testing.T) {
+	mp, vp := openTestPools(t)
+	f := seedCrossUser(t, mp, vp)
+	d := cascade.New(mp, vp, f.stor)
+	ctx := context.Background()
+	refuse := errors.New("refused")
+	err := d.DeleteFilesWith(ctx, []string{f.fileA}, func(context.Context, pgx.Tx, []cascade.DeletedFile) error { return refuse })
+	if !errors.Is(err, refuse) {
+		t.Fatalf("err = %v, want the inTx error", err)
+	}
+	assertCountOne(t, mp, `SELECT count(*) FROM files WHERE id = $1::uuid`, f.fileA)
+	if n := vectorCount(t, vp, "document_chunks_8", f.fileA); n == 0 {
+		t.Fatal("rolled-back delete removed the copy's chunks")
 	}
 }

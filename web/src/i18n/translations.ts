@@ -2,8 +2,10 @@ import { assistantTranslations } from './translations.assistant';
 import { adminTranslations } from './translations.admin';
 import { agentStepsTranslations } from './translations.agentSteps';
 import { workflowTranslations } from './translations.workflow';
+import { translatorTranslations } from './translations.translator';
 import { localAccountsTranslations } from './translations.localAccounts';
 import { notificationsTranslations } from './translations.notifications';
+import { filesTranslations } from './translations.files';
 
 export type Language = 'en' | 'de';
 
@@ -489,6 +491,17 @@ export const translations = {
     sourceKindRss: { de: 'RSS-Feed', en: 'RSS feed' },
     sourceKindConfluence: { de: 'Confluence-Bereich', en: 'Confluence space' },
     sourceKindGit: { de: 'Git-Repository', en: 'Git repository' },
+    sourceKindCrawl: { de: 'Web-Crawl', en: 'Web crawl' },
+    sourceKindWebPage: { de: 'Webseite', en: 'Web page' },
+    webSourceSyncError: { de: 'Die Seiten konnten nicht neu abgerufen werden.', en: 'The pages could not be fetched again.' },
+    webSourceUpdated: { de: 'Webquelle aktualisiert', en: 'Web source updated' },
+    webSourceUpdateFailed: { de: 'Die Webquelle konnte nicht geändert werden.', en: 'Could not update the web source.' },
+    webSourceDeleteFailed: { de: 'Die Webquelle konnte nicht entfernt werden.', en: 'Could not remove the web source.' },
+    webSourceSyncTriggered: { de: 'Seiten werden neu abgerufen', en: 'Fetching the pages again' },
+    webSourceSyncFailed: { de: 'Das Neu-Abrufen konnte nicht gestartet werden.', en: 'Could not start fetching the pages again.' },
+    webSourceSyncNow: { de: 'Jetzt neu abrufen', en: 'Fetch again now' },
+    webSourceSyncing: { de: 'Die Webquelle wird gerade abgerufen. Pausiere oder setze sie fort, wenn der Abruf fertig ist.', en: 'The web source is being fetched right now. Pause or resume it once the fetch is done.' },
+    webSourcePaused: { de: 'Die Webquelle ist pausiert. Setze sie fort, um ihre Seiten neu abzurufen.', en: 'The web source is paused. Resume it to fetch its pages again.' },
     entryStatusCompleted: { de: 'Verarbeitet', en: 'Processed' },
     entryStatusProcessing: { de: 'In Verarbeitung', en: 'Processing' },
     entryStatusPending: { de: 'Wartet', en: 'Waiting' },
@@ -588,6 +601,9 @@ export const translations = {
     // History
     history: { de: 'Verlauf', en: 'History' },
     noHistory: { de: 'Noch kein Verlauf vorhanden.', en: 'No history yet.' },
+    chatSwitchedAnnouncement: { de: 'Chat geöffnet: {title}', en: 'Chat opened: {title}' },
+    chatSwitchFirst: { de: 'Kein Chat weiter oben im Verlauf', en: 'No chat further up in the history' },
+    chatSwitchLast: { de: 'Kein Chat weiter unten im Verlauf', en: 'No chat further down in the history' },
     // Pinned chats: their own section at the top of the history.
     pinnedChats: { de: 'Angepinnt', en: 'Pinned' },
     pinChat: { de: 'Anpinnen', en: 'Pin' },
@@ -630,6 +646,11 @@ export const translations = {
     historySortBy: { de: 'Sortieren nach', en: 'Sort by' },
     historySortCreated: { de: 'Erstellt', en: 'Created' },
     historyFilterReset: { de: 'Filter zurücksetzen', en: 'Reset filters' },
+    historyLoading: { de: 'Chats werden geladen', en: 'Loading chats' },
+    historyLoadMore: { de: 'Weitere Chats laden', en: 'Load more chats' },
+    historyLoadMoreError: { de: 'Weitere Chats konnten nicht geladen werden.', en: 'Could not load more chats.' },
+    historyLoadError: { de: 'Der Verlauf konnte nicht geladen werden.', en: 'Could not load chat history.' },
+    historyRetry: { de: 'Erneut laden', en: 'Try again' },
     historyFilterEmpty: { de: 'Kein Chat passt zum Filter.', en: 'No chat matches the filter.' },
     chat: { de: 'Chat', en: 'Chat' },
     historyKindResearch: { de: 'Bericht', en: 'Report' },
@@ -1075,6 +1096,19 @@ export const translations = {
     sourcePanelFullView: { de: 'Vollansicht öffnen', en: 'Open full view' },
     sourcePanelBack: { de: 'Zur Antwort', en: 'Back to answer' },
     sourcePanelDownload: { de: 'Original herunterladen', en: 'Download original' },
+    sourceVersionOld: {
+        de: 'Diese Antwort zitiert eine ältere Fassung. Im Thema gilt inzwischen eine neuere.',
+        en: 'This answer cites an older version. The topic has a newer one now.',
+    },
+    sourceVersionReplaced: {
+        de: 'Die zitierte Fassung wurde ersetzt. Geöffnet wird die neue Fassung, Seiten und Stellen können abweichen.',
+        en: 'The cited version was replaced. The new version opens instead; pages and passages may differ.',
+    },
+    sourceVersionGone: {
+        de: 'Diese Quelle ist nicht mehr im Thema. Die zitierten Stellen bleiben hier lesbar.',
+        en: 'This source is no longer in the topic. The cited passages stay readable here.',
+    },
+    sourceVersionOpenNew: { de: 'Neue Fassung öffnen', en: 'Open the new version' },
     sourcePanelGap: { de: 'weitere Stellen', en: 'more content' },
     openInConfluence: { de: 'In Confluence öffnen', en: 'Open in Confluence' },
     previewWordCount: { de: '{count} Wörter', en: '{count} words' },
@@ -1294,6 +1328,9 @@ export const translations = {
     fieldRequired: { de: 'Dieses Feld ist erforderlich', en: 'This field is required' },
 
     // Chat errors
+    chatMessagesUnavailable: { de: 'Wir konnten die Nachrichten nicht laden.', en: 'We couldn’t load the messages.' },
+    chatReloadMessages: { de: 'Nachrichten erneut laden', en: 'Reload messages' },
+    chatLoadingMessages: { de: 'Nachrichten werden geladen.', en: 'Loading messages.' },
     chatLoadError: { de: 'Fehler beim Laden des Chat-Verlaufs', en: 'Error loading chat history' },
     chatSendError: { de: 'Fehler beim Senden der Nachricht', en: 'Error sending message' },
     noReaderError: { de: 'Kein Reader gefunden', en: 'No reader found' },
@@ -1820,6 +1857,16 @@ export const translations = {
     bindDn: { de: 'Bind-DN', en: 'Bind DN' },
     bindCredentials: { de: 'Bind-Anmeldedaten', en: 'Bind Credentials' },
     searchBaseDn: { de: 'Suchbasis (Search Base)', en: 'Search Base' },
+    ldapUniqueIdAttribute: { de: 'ID-Attribut (optional)', en: 'ID attribute (optional)' },
+    errorLdapIdAttributeInUse: {
+        de: 'Das ID-Attribut lässt sich nicht ändern, solange Konten daran gebunden sind. Löse die Bindungen zuerst (siehe Betriebsdokumentation).',
+        en: 'The ID attribute cannot change while accounts are bound to it. Clear those bindings first (see the operations docs).',
+    },
+    ldapUniqueIdAttributeInvalid: { de: 'Nur ein Attributname wie entryUUID, ohne Leerzeichen', en: 'Only an attribute name such as entryUUID, without spaces' },
+    ldapUniqueIdAttributeHelp: {
+        de: 'Attribut, das eine Person dauerhaft kennzeichnet, egal unter welchem Namen sie sich anmeldet. Leer lassen für entryUUID oder objectGUID. Ein eigenes Attribut muss eindeutig, unveränderlich und einwertig sein und von der Verwaltung gepflegt werden; wer es nicht hat, kann sich nicht anmelden. Nach den ersten Anmeldungen nicht mehr ändern.',
+        en: 'Attribute that identifies a person for good, whichever name they sign in with. Leave blank for entryUUID or objectGUID. A custom attribute must be unique, unchangeable, single-valued and maintained by the administrators; people without it cannot sign in. Do not change it once people have signed in.',
+    },
     saveProvider: { de: 'Anbieter speichern', en: 'Save Provider' },
     enabled: { de: 'Aktiviert', en: 'Enabled' },
     // OIDC
@@ -3142,8 +3189,11 @@ export const translations = {
 
     // Topic settings workflow view (translations.workflow.ts)
     ...workflowTranslations,
+    ...filesTranslations,
     // Admin console strings that were hardcoded in the components (translations.admin.ts)
     ...adminTranslations,
+    // Translation extension: page, glossaries, invite link, admin section (translations.translator.ts)
+    ...translatorTranslations,
 
     // Local accounts: admin users panel, local-login switch, /setup-password, own password (translations.localAccounts.ts)
     ...localAccountsTranslations,

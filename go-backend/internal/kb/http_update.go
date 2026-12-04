@@ -106,8 +106,11 @@ type FileRow struct {
 	// GitRepoSourceID names the git source a git file came from, as
 	// rssFeedId / confluenceSourceId do for theirs: the source list groups a
 	// source's files under its row (and includes or excludes them together).
-	GitRepoSourceID *string   `json:"gitRepoSourceId,omitempty" db:"git_repo_source_id"`
-	CreatedAt       time.Time `json:"createdAt"           db:"created_at"`
+	GitRepoSourceID *string `json:"gitRepoSourceId,omitempty" db:"git_repo_source_id"`
+	// WebSourceID names the web source (crawl or fetched page, migrations
+	// 0123, 0125) a page's copy belongs to, as rssFeedId does for a feed.
+	WebSourceID *string   `json:"webSourceId,omitempty" db:"web_crawl_id"`
+	CreatedAt   time.Time `json:"createdAt"           db:"created_at"`
 	// InjectionFlag / InjectionDetail carry the ingest-time prompt-injection
 	// screening verdict (migration 0072, W5-R8). The flag is advisory: it
 	// never affected what was ingested, chunked or retrieved, it only tells

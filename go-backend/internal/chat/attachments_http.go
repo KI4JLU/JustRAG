@@ -2,8 +2,11 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"time"
 
@@ -61,10 +64,15 @@ type chatAttachmentResponse struct {
 	Mime   string `json:"mime"`
 	Size   int64  `json:"size"`
 	Tokens int    `json:"tokens"`
+	// The library file's screening verdict (Atlas#246), read or recorded
+	// while the text was read; both omitted unless flagged.
+	InjectionFlag   bool            `json:"injectionFlag,omitempty"`
+	InjectionDetail json.RawMessage `json:"injectionDetail,omitempty"`
 }
 
 // UploadChatAttachment handles POST /api/kb/{id}/chat/attachments: one
-// multipart "file", stored as a chat-scoped user file (or the caller's
+// multipart "file" (or a JSON {"userFileId"} naming a file the caller already
+// has, see attachLibraryFile), stored as a chat-scoped user file (or the caller's
 // existing file with the same bytes), parsed and counted now, so a file the
 // chat cannot use is refused before the message is sent. KB-scoped because
 // the token budget is the KB answer model's; nothing KB-bound is stored.
@@ -87,6 +95,11 @@ func (h *Handler) UploadChatAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	kbID := parsed.String()
 	ctx = logctx.Attach(logctx.WithUser(logctx.WithKB(ctx, kbID), user.ID))
+
+	if isJSONRequest(r) {
+		h.attachLibraryFile(ctx, w, r, user.ID, kbID)
+		return
+	}
 
 	// The route is exempt from the global request-body cap; this is its own.
 	// The cap is on the file, so the body may exceed it by the multipart
@@ -158,6 +171,76 @@ func (h *Handler) UploadChatAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusCreated, chatAttachmentResponse{
 		ID: uf.ID, Name: uf.Name, Mime: uf.Mime, Size: uf.Size, Tokens: tokens,
+		InjectionFlag: uf.InjectionFlag, InjectionDetail: uf.InjectionDetail,
+	})
+}
+
+// attachLibraryRequestMaxBytes caps the JSON body of an attach by id.
+const attachLibraryRequestMaxBytes = 4 << 10
+
+type attachLibraryRequest struct {
+	UserFileID string `json:"userFileId"`
+}
+
+func isJSONRequest(r *http.Request) bool {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && mt == "application/json"
+}
+
+// attachLibraryFile attaches a file the caller already owns (a library file,
+// or an earlier attachment) by id: the same text and budget checks as an
+// upload. No file record and no KB copy are created (a cache miss may fill
+// the file's parsed-text cache, as any read does). Nothing is indexed and no KB copy is made, so
+// it needs no addSources; another user's id is 404 like a missing one.
+func (h *Handler) attachLibraryFile(ctx context.Context, w http.ResponseWriter, r *http.Request, userID, kbID string) {
+	// The whole body must be one JSON object within the cap: no trailing
+	// value, no padding past it.
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, attachLibraryRequestMaxBytes))
+	var body attachLibraryRequest
+	if err != nil || json.Unmarshal(raw, &body) != nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	parsed, err := uuid.Parse(body.UserFileID)
+	if err != nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "file not found")
+		return
+	}
+	uf, err := h.libraryFiles.Get(ctx, userID, parsed.String())
+	if errors.Is(err, userfiles.ErrNotFound) {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "file not found")
+		return
+	}
+	if err != nil {
+		logctx.From(ctx).Error("chat.attachments: get library file", "error", err, "user_file_id", parsed.String())
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
+	text, err := h.attachmentText(ctx, uf)
+	if err != nil {
+		status, code, msg := attachmentTextError(err, uf.Name)
+		if status == http.StatusInternalServerError {
+			logctx.From(ctx).Error("chat.attachments: read text", "error", err, "user_file_id", uf.ID)
+			httputil.WriteErrorCtx(ctx, w, status, msg)
+			return
+		}
+		httputil.WriteCodedErrorCtx(ctx, w, status, code, msg)
+		return
+	}
+	lim, err := h.resolveAttachmentLimits(ctx, kbID)
+	if err != nil {
+		logctx.From(ctx).Error("chat.attachments: resolve limits", "error", err)
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
+	tokens := h.attachTokens.count(ctx, lim, uf.ID, text)
+	if tokens > lim.budget {
+		writeTooLargeForContext(ctx, w, tokens, lim.budget)
+		return
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, chatAttachmentResponse{
+		ID: uf.ID, Name: uf.Name, Mime: uf.Mime, Size: uf.Size, Tokens: tokens,
+		InjectionFlag: uf.InjectionFlag, InjectionDetail: uf.InjectionDetail,
 	})
 }
 
@@ -388,6 +471,7 @@ func (h *Handler) fillMessageAttachments(ctx context.Context, rows []MessageRow)
 		}
 		rows[i].Attachments = append(rows[i].Attachments, MessageAttachment{
 			UserFileID: a.File.ID, Name: a.File.Name, Mime: a.File.Mime, Size: a.File.Size,
+			InjectionFlag: a.File.InjectionFlag, InjectionDetail: a.File.InjectionDetail,
 		})
 	}
 }

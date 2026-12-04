@@ -247,6 +247,24 @@ type allChatsDBRow struct {
 	KBRole       string `db:"kb_role"`
 }
 
+const visibleChatHistory = `
+	SELECT c.id, c.kb_id, c.user_id, c.title, c.type, c.created_at, c.updated_at,
+	       c.branched_from_chat_id, c.role_id, c.preview_role, c.pinned_at, c.pin_position, c.section_id,
+	       v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role
+	FROM chats c
+	JOIN visible_kbs v ON v.id = c.kb_id
+	WHERE c.user_id = $1::uuid AND v.role IS NOT NULL`
+
+const chatHistoryResult = `
+	SELECT r.*,
+	       EXISTS (
+	           SELECT 1 FROM messages m
+	           WHERE m.chat_id = r.id
+	           GROUP BY m.parent_message_id
+	           HAVING count(*) > 1
+	       ) AS has_branches
+	FROM recent r`
+
 // GetAllChats returns the user's chats across topics, ordered by updated_at
 // DESC: every chat the user keeps at hand (pinned or filed; at most
 // MaxPinnedOrder, the most recently active first), and of the rest the limit
@@ -262,27 +280,14 @@ func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit
 	const sql = `
 		WITH ` + kbaccess.VisibleKBsCTE + `,
 		mine AS (
-			SELECT c.id, c.kb_id::text AS kb_id, c.user_id, c.title, c.type,
-			       c.created_at, c.updated_at, c.branched_from_chat_id, c.role_id, c.preview_role, c.pinned_at, c.pin_position,
-			       c.section_id::text AS section_id,
-			       v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role
-			FROM chats c
-			JOIN visible_kbs v ON v.id = c.kb_id
-			WHERE c.user_id = $1::uuid AND v.role IS NOT NULL
+			` + visibleChatHistory + `
 		),
 		recent AS (
-			(SELECT * FROM mine WHERE pinned_at IS NOT NULL ORDER BY updated_at DESC LIMIT $5)
+			(SELECT * FROM mine WHERE ` + keptChat + ` ORDER BY updated_at DESC LIMIT $5)
 			UNION ALL
-			(SELECT * FROM mine WHERE pinned_at IS NULL ORDER BY updated_at DESC LIMIT $4)
+			(SELECT * FROM mine WHERE ` + plainChat + ` ORDER BY updated_at DESC LIMIT $4)
 		)
-		SELECT r.*,
-		       EXISTS (
-		           SELECT 1 FROM messages m
-		           WHERE m.chat_id = r.id
-		           GROUP BY m.parent_message_id
-		           HAVING count(*) > 1
-		       ) AS has_branches
-		FROM recent r
+		` + chatHistoryResult + `
 		ORDER BY r.updated_at DESC`
 
 	// $3 is the CTE's scoping topic: NULL lists every topic.
@@ -290,6 +295,10 @@ func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit
 	if err != nil {
 		return nil, fmt.Errorf("GetAllChats: %w", err)
 	}
+	return chatListRows(rows), nil
+}
+
+func chatListRows(rows []allChatsDBRow) []ChatListRow {
 	result := make([]ChatListRow, len(rows))
 	for i, r := range rows {
 		result[i] = ChatListRow{
@@ -303,7 +312,7 @@ func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit
 		result[i].PinPosition = r.PinPosition
 		result[i].SectionID = r.SectionID
 	}
-	return result, nil
+	return result
 }
 
 // GetChatByID returns the chat with the given ID, or nil if not found.

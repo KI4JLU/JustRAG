@@ -42,19 +42,25 @@ func TestEncryptDecryptRoundTrip(t *testing.T) {
 	}
 }
 
-func TestEncryptIsIdempotentOnAlreadyEncrypted(t *testing.T) {
+// Oracle: a secret that starts with the enc: prefix is still a secret — it
+// is encrypted and decrypts back to exactly itself, never stored verbatim.
+func TestEncryptPrefixedPlaintext(t *testing.T) {
 	t.Setenv(authProviderSecretEnvKey, genTestKey(t))
 
-	enc1, err := EncryptProviderSecret("hello")
+	const secret = "enc:campus-secret"
+	enc, err := EncryptProviderSecret(secret)
 	if err != nil {
 		t.Fatalf("encrypt: %v", err)
 	}
-	enc2, err := EncryptProviderSecret(enc1)
-	if err != nil {
-		t.Fatalf("re-encrypt: %v", err)
+	if enc == secret {
+		t.Fatal("a prefixed secret was stored verbatim")
 	}
-	if enc1 != enc2 {
-		t.Fatalf("re-encrypting an already-enc: value should be a no-op (got different ciphertext)")
+	dec, err := DecryptProviderSecret(enc)
+	if err != nil {
+		t.Fatalf("decrypt: %v", err)
+	}
+	if dec != secret {
+		t.Fatalf("round-trip = %q, want %q", dec, secret)
 	}
 }
 

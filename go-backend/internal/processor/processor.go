@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chat"
+	"github.com/justrag/go-backend/internal/libfacts"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
@@ -105,7 +107,8 @@ type ProcessorStore interface {
 	// never log it in full.
 	SetInjectionFlag(ctx context.Context, fileID string, detail []byte) error
 	// MarkInjectionScreenedClean records a pass that found nothing:
-	// injection_flag = false with a detail carrying only screened_at. A
+	// injection_flag = false with a detail carrying screened_at (and the rules
+	// version), no finding. A
 	// re-ingest therefore drops a stale flag rather than keeping it
 	// forever, and "screened, clean" stays distinguishable from "never
 	// screened" (a NULL detail).
@@ -229,6 +232,12 @@ type Processor struct {
 	largeGate *LargeFileGate
 	// parseCache serves/stores parses of library-backed files (P2-R1/R2).
 	parseCache *ParseCache
+	// libScreen keeps library files' screening verdicts (Atlas#246); nil
+	// screens every topic copy on its own, as before.
+	libScreen libscreen.Store
+	// libFacts keeps library files' token / page counts and summaries
+	// (Atlas#244); nil records none.
+	libFacts libfacts.Store
 }
 
 // indexedChunk pairs a chunk's text with its source page number.
@@ -711,6 +720,10 @@ type ProcessOutcome struct {
 // it.
 func (p *Processor) SetParseCache(c *ParseCache) { p.parseCache = c }
 
+// SetLibraryScreening attaches the library verdict store: a library copy's
+// screen then reads (or first records) its library file's verdict.
+func (p *Processor) SetLibraryScreening(s libscreen.Store) { p.libScreen = s }
+
 // setStage records the current ingestion stage for the upload spinner. The
 // stage must be present in plan; if not (indexOf returns 0) the call is skipped
 // so a flag/plan mismatch can never write a misleading 0/x. Best-effort: a
@@ -998,7 +1011,8 @@ func (p *Processor) ingestFile(ctx context.Context, in ProcessFileInput, outcome
 	// "text" is a generated key:value render of typed cells, and cell text
 	// already gets the equivalent check inside the sheet profiler.
 	if !isSpreadsheet {
-		p.screenIfEligible(ctx, fileID, result.Text)
+		p.screenIfEligible(ctx, fileID, result.Text, in.UserFileID, result.Degraded)
+		p.recordLibraryFacts(ctx, in, result)
 	}
 
 	// Parsing done — bump progress so the bar visibly advances before
@@ -1697,7 +1711,18 @@ func (p *Processor) kgCacheModel(ctx context.Context, kbID, model string) (strin
 	if err != nil {
 		return "", false
 	}
-	return rc.EffectiveChatModel(model), true
+	return kgCacheModelKey(rc, rc.EffectiveChatModel(model)), true
+}
+
+// kgCacheModelKey is the cache's model column for an effective model: the
+// extractor runs without thinking on a model flagged as reasoning, and those
+// extractions must not be served once the flag flips (or the other way round).
+// A model that is not flagged keeps its plain name, so its cache stays valid.
+func kgCacheModelKey(rc *ai.ResolvedConfig, model string) string {
+	if rc.ThinkingModeWhenOptedOut(model) == ai.ThinkingOff {
+		return model + "#thinking=off"
+	}
+	return model
 }
 
 // extractAndPersistKG extracts (cache first, for library files) per chunk in

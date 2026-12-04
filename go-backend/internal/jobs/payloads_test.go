@@ -86,6 +86,7 @@ func TestQueueAndTaskTypeConstants(t *testing.T) {
 		{TypeEvalRun, "eval-run"},
 		{TypeEvalScheduled, "eval-scheduled"},
 		{TypeNotificationEmail, "notification-email"},
+		{TypeWebSourceSync, "web-source-sync"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {

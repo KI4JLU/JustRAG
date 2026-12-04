@@ -16,6 +16,14 @@ type LDAPConfig struct {
 	BindCredentials string `json:"bindCredentials"`
 	SearchBase      string `json:"searchBase"`
 	SearchFilter    string `json:"searchFilter"`
+	// UniqueIDAttribute names the entry attribute that identifies the person
+	// for good (it survives renames and is the same under every alias the
+	// search filter accepts). Empty = the first of DefaultLDAPIDAttributes the
+	// entry carries. When set, an entry without a usable value cannot log in.
+	UniqueIDAttribute string `json:"uniqueIdAttribute,omitempty"`
+	// ProviderID is the auth_providers row's id (not stored in the config);
+	// it scopes the ids read from a custom UniqueIDAttribute.
+	ProviderID string `json:"-"`
 }
 
 // LDAPResult carries the outcome of an LDAP authentication attempt.
@@ -24,6 +32,20 @@ type LDAPResult struct {
 	FirstName string
 	LastName  string
 	Email     string
+	// StableID is the entry's stable identifier as users.external_id stores
+	// it (see stableID); empty when the entry carries none of the attributes
+	// asked for.
+	StableID string
+	// StableIDErr is set when the id attribute is unusable as an identity
+	// (multi-valued); the login is refused.
+	StableIDErr error
+	// IDRequired is set when the provider names its id attribute: an entry
+	// without a usable value is then refused instead of matched by username.
+	IDRequired bool
+	// Aliases are the names the entry carries that a search filter commonly
+	// accepts (aliasAttributes); a login reconciles accounts from before
+	// stable ids against every one of them.
+	Aliases []string
 }
 
 // AuthenticateLDAP authenticates username/password against an LDAP server
@@ -46,7 +68,9 @@ func AuthenticateLDAP(username, password string, config LDAPConfig) *LDAPResult 
 		return nil
 	}
 
-	// Search for the user entry.
+	// Search for the user entry, asking for the stable id attributes too:
+	// entryUUID is operational and only comes back when named.
+	idAttrs := config.idAttributes()
 	filter := strings.ReplaceAll(config.SearchFilter, "{{username}}", escapeLDAPFilter(username))
 	searchReq := ldap.NewSearchRequest(
 		config.SearchBase,
@@ -56,7 +80,7 @@ func AuthenticateLDAP(username, password string, config LDAPConfig) *LDAPResult 
 		0, // time limit
 		false,
 		filter,
-		[]string{"dn", "eduPersonNickname", "givenName", "cn", "sn", "mail"},
+		searchAttributes(idAttrs),
 		nil,
 	)
 
@@ -88,11 +112,16 @@ func AuthenticateLDAP(username, password string, config LDAPConfig) *LDAPResult 
 	lastName := entry.GetAttributeValue("sn")
 	email := entry.GetAttributeValue("mail")
 
+	id, idErr := stableID(entry, config)
 	return &LDAPResult{
-		Success:   true,
-		FirstName: firstName,
-		LastName:  lastName,
-		Email:     email,
+		Success:     true,
+		FirstName:   firstName,
+		LastName:    lastName,
+		Email:       email,
+		StableID:    id,
+		StableIDErr: idErr,
+		IDRequired:  strings.TrimSpace(config.UniqueIDAttribute) != "",
+		Aliases:     entryAliases(entry),
 	}
 }
 

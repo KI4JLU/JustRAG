@@ -42,13 +42,25 @@ func accept(u *UserListRow) error {
 	return nil
 }
 
-func noop(context.Context, *UserListRow) error { return nil }
+// sessionVersion reads users.session_version from another connection.
+func sessionVersion(t *testing.T, pool *pgxpool.Pool, id string) int64 {
+	t.Helper()
+	var v int64
+	if err := pool.QueryRow(context.Background(), `SELECT session_version FROM users WHERE id = $1`, id).Scan(&v); err != nil {
+		t.Fatalf("read session_version: %v", err)
+	}
+	return v
+}
 
 // TestAccountStore_PG checks the account transactions against Postgres.
 // Oracle: migration 0111 and the issue — a created account has no password
 // and one open setup link; usernames are unique in any letter case; a new
 // link spends the old one; disable spends links and enable clears the flag;
-// a failing pre-commit hook writes nothing; every change has an audit row.
+// a change that fails after its write rolls back whole; every change has an
+// audit row. Session generation (migration 0113, as another connection reads
+// it): a rename, a disable and a role change raise it by one in the change's
+// own transaction; a name-only edit, an enable and a rolled-back change leave
+// it.
 func TestAccountStore_PG(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
@@ -99,35 +111,55 @@ func TestAccountStore_PG(t *testing.T) {
 		t.Errorf("open links = %d, want 1", open)
 	}
 
-	// Rename: a hook failure rolls back; a username another user holds in
-	// another case is taken.
+	// Rename: a failure after the write (the audit row names an operator
+	// that does not exist) rolls back the name and its generation; a
+	// username another user holds in another case is taken.
 	newName := name + "-x"
-	hookErr := errors.New("redis down")
-	if _, err := s.UpdateAccount(ctx, u.ID, AccountUpdate{Username: &newName}, operator, accept,
-		func(context.Context, *UserListRow) error { return hookErr }); !errors.Is(err, hookErr) {
-		t.Fatalf("hook error = %v", err)
+	gen := sessionVersion(t, pool, u.ID)
+	if _, err := s.UpdateAccount(ctx, u.ID, AccountUpdate{Username: &newName}, "00000000-0000-0000-0000-00000000dead", accept); err == nil {
+		t.Fatal("rename with a missing operator committed")
 	}
 	if got, _ := s.GetUserByID(ctx, u.ID); got.Username != name {
 		t.Errorf("after rollback username = %q, want %q", got.Username, name)
 	}
+	if v := sessionVersion(t, pool, u.ID); v != gen {
+		t.Errorf("after rollback session_version = %d, want %d", v, gen)
+	}
 	upper := strings.ToUpper("op-" + suffix)
-	if _, err := s.UpdateAccount(ctx, u.ID, AccountUpdate{Username: &upper}, operator, accept, noop); !errors.Is(err, ErrUsernameTaken) {
+	if _, err := s.UpdateAccount(ctx, u.ID, AccountUpdate{Username: &upper}, operator, accept); !errors.Is(err, ErrUsernameTaken) {
 		t.Fatalf("rename onto another user = %v, want ErrUsernameTaken", err)
 	}
 	first, empty := "Ada", ""
-	got, err := s.UpdateAccount(ctx, u.ID, AccountUpdate{Username: &newName, FirstName: &first, Email: &empty}, operator, accept, noop)
+	got, err := s.UpdateAccount(ctx, u.ID, AccountUpdate{Username: &newName, FirstName: &first, Email: &empty}, operator, accept)
 	if err != nil || got.Username != newName || got.FirstName == nil || *got.FirstName != "Ada" || got.Email != nil {
 		t.Fatalf("UpdateAccount = %+v, %v", got, err)
 	}
+	if v := sessionVersion(t, pool, u.ID); v != gen+1 {
+		t.Errorf("after rename session_version = %d, want %d", v, gen+1)
+	}
+	second := "Grace"
+	if _, err := s.UpdateAccount(ctx, u.ID, AccountUpdate{Username: &newName, FirstName: &second}, operator, accept); err != nil {
+		t.Fatalf("name-only edit: %v", err)
+	}
+	if v := sessionVersion(t, pool, u.ID); v != gen+1 {
+		t.Errorf("after a name-only edit session_version = %d, want %d", v, gen+1)
+	}
 
-	// Disable spends the open link; enable clears the flag.
-	got, err = s.SetDisabled(ctx, u.ID, true, operator, accept, noop)
+	// Disable spends the open link and raises the generation; enable clears
+	// the flag and leaves it.
+	got, err = s.SetDisabled(ctx, u.ID, true, operator, accept)
 	if err != nil || got.DisabledAt == nil || got.PasswordLink != nil {
 		t.Fatalf("disable = %+v, %v; want disabled without open link", got, err)
 	}
-	got, err = s.SetDisabled(ctx, u.ID, false, operator, accept, noop)
+	if v := sessionVersion(t, pool, u.ID); v != gen+2 {
+		t.Errorf("after disable session_version = %d, want %d", v, gen+2)
+	}
+	got, err = s.SetDisabled(ctx, u.ID, false, operator, accept)
 	if err != nil || got.DisabledAt != nil {
 		t.Fatalf("enable = %+v, %v", got, err)
+	}
+	if v := sessionVersion(t, pool, u.ID); v != gen+2 {
+		t.Errorf("after enable session_version = %d, want %d", v, gen+2)
 	}
 
 	// A role change spends the open link (it was issued under the old
@@ -137,9 +169,18 @@ func TestAccountStore_PG(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("IssuePasswordLink: %v", err)
 	}
-	got, err = s.UpdateRole(ctx, u.ID, "admin", operator, accept, noop)
+	if _, err := s.UpdateRole(ctx, u.ID, "admin", "00000000-0000-0000-0000-00000000dead", accept); err == nil {
+		t.Fatal("role change with a missing operator committed")
+	}
+	if v := sessionVersion(t, pool, u.ID); v != gen+2 {
+		t.Errorf("after a rolled-back role change session_version = %d, want %d", v, gen+2)
+	}
+	got, err = s.UpdateRole(ctx, u.ID, "admin", operator, accept)
 	if err != nil || got.Role != "admin" || got.PasswordLink != nil {
 		t.Fatalf("UpdateRole = %+v, %v; want admin without open link", got, err)
+	}
+	if v := sessionVersion(t, pool, u.ID); v != gen+3 {
+		t.Errorf("after role change session_version = %d, want %d", v, gen+3)
 	}
 
 	// A seed account keeps its name.
@@ -152,7 +193,7 @@ func TestAccountStore_PG(t *testing.T) {
 		ids = append(ids, seedID)
 	}
 	other := "not-admin-" + suffix
-	if _, err := s.UpdateAccount(ctx, seedID, AccountUpdate{Username: &other}, operator, accept, noop); !errors.Is(err, ErrUsernameReserved) {
+	if _, err := s.UpdateAccount(ctx, seedID, AccountUpdate{Username: &other}, operator, accept); !errors.Is(err, ErrUsernameReserved) {
 		t.Fatalf("renaming the seed admin = %v, want ErrUsernameReserved", err)
 	}
 
@@ -167,7 +208,7 @@ func TestAccountStore_PG(t *testing.T) {
 		actions = append(actions, a)
 	}
 	rows.Close()
-	want := "user.create,user.password_link,user.update,user.disable,user.enable,user.password_link,user.role_change"
+	want := "user.create,user.password_link,user.update,user.update,user.disable,user.enable,user.password_link,user.role_change"
 	if strings.Join(actions, ",") != want {
 		t.Errorf("audit actions = %v, want %s", actions, want)
 	}
@@ -218,5 +259,72 @@ func TestCreateLocalUser_ConcurrentCaseVariants(t *testing.T) {
 		if created != 1 {
 			t.Fatalf("round %d: %d case variants created, want exactly 1", round, created)
 		}
+	}
+}
+
+// TestOpenPasswordLink_PG: the lookup behind mailing a link the admin
+// already holds. Oracle: migration 0111's meaning of "open" (used_at IS NULL
+// and expires_at in the future), as the admin list's userFromSQL reads it,
+// and the link must belong to the account asked about.
+func TestOpenPasswordLink_PG(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := NewStore(pool)
+	suffix := fmt.Sprint(time.Now().UnixNano())
+
+	var operator string
+	if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash, role)
+		VALUES ($1, 'x', 'superadmin') RETURNING id::text`, "op-mail-"+suffix).Scan(&operator); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	t.Cleanup(func() {
+		for _, id := range append(ids, operator) {
+			_, _ = pool.Exec(ctx, `DELETE FROM admin_audit_logs WHERE target_id = $1 OR operator_id = $1`, id)
+			_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, id)
+		}
+	})
+	a, err := s.CreateLocalUser(ctx, NewLocalUser{Username: "mail-a-" + suffix, Role: "user"}, link("ma1-"+suffix, "setup"), operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids = append(ids, a.ID)
+	b, err := s.CreateLocalUser(ctx, NewLocalUser{Username: "mail-b-" + suffix, Role: "user"}, link("mb1-"+suffix, "setup"), operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids = append(ids, b.ID)
+
+	got, err := s.OpenPasswordLink(ctx, a.ID, "ma1-"+suffix)
+	if err != nil || got == nil || got.Purpose != "setup" || time.Until(got.ExpiresAt) <= 0 {
+		t.Fatalf("open link = %+v, %v; want the open setup link", got, err)
+	}
+	if got, err := s.OpenPasswordLink(ctx, a.ID, "mb1-"+suffix); err != nil || got != nil {
+		t.Errorf("another account's link = %+v, %v; want nil", got, err)
+	}
+	if got, err := s.OpenPasswordLink(ctx, a.ID, "unknown-"+suffix); err != nil || got != nil {
+		t.Errorf("unknown hash = %+v, %v; want nil", got, err)
+	}
+
+	// A new link spends the old one.
+	if err := s.IssuePasswordLink(ctx, a.ID, operator, func(*UserListRow) (NewPasswordLink, error) {
+		return link("ma2-"+suffix, "reset"), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.OpenPasswordLink(ctx, a.ID, "ma1-"+suffix); err != nil || got != nil {
+		t.Errorf("replaced link = %+v, %v; want nil", got, err)
+	}
+	if got, err := s.OpenPasswordLink(ctx, a.ID, "ma2-"+suffix); err != nil || got == nil || got.Purpose != "reset" {
+		t.Errorf("new link = %+v, %v; want the open reset link", got, err)
+	}
+
+	// An expired link is not open.
+	if _, err := pool.Exec(ctx, `UPDATE user_password_tokens SET expires_at = now() - interval '1 minute'
+		WHERE token_hash = $1`, "mb1-"+suffix); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.OpenPasswordLink(ctx, b.ID, "mb1-"+suffix); err != nil || got != nil {
+		t.Errorf("expired link = %+v, %v; want nil", got, err)
 	}
 }

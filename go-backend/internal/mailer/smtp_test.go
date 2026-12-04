@@ -1,14 +1,16 @@
-package notifications
+package mailer
 
 import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"net/textproto"
 	"strings"
 	"testing"
 	"time"
@@ -66,10 +68,11 @@ func TestBuildMessage(t *testing.T) {
 // fakeSMTP is a minimal SMTP server for one session. It records the
 // commands and the DATA payload.
 type fakeSMTP struct {
-	ln       net.Listener
-	starttls bool
-	cmds     chan []string
-	data     chan string
+	ln         net.Listener
+	starttls   bool
+	rejectRcpt bool // answer RCPT with 550 and an echo of the command
+	cmds       chan []string
+	data       chan string
 }
 
 func newFakeSMTP(t *testing.T, starttls bool) *fakeSMTP {
@@ -113,6 +116,10 @@ func (s *fakeSMTP) serve() {
 			}
 			reply("250 AUTH PLAIN")
 		case "AUTH", "MAIL", "RCPT", "RSET", "NOOP":
+			if verb == "RCPT" && s.rejectRcpt {
+				reply("550 rejected " + line)
+				continue
+			}
 			if verb == "AUTH" {
 				reply("235 ok")
 			} else {
@@ -142,9 +149,9 @@ func (s *fakeSMTP) serve() {
 	}
 }
 
-func TestSMTPMailerSend(t *testing.T) {
+func TestSMTPSend(t *testing.T) {
 	srv := newFakeSMTP(t, false)
-	m := NewSMTPMailer(config.SMTPConfig{
+	m := NewSMTP(config.SMTPConfig{
 		Host: "127.0.0.1", Port: srv.port(), From: "JLU RAG <rag@example.org>",
 		Username: "rag", Password: "secret", TLS: "none",
 	})
@@ -166,9 +173,9 @@ func TestSMTPMailerSend(t *testing.T) {
 	}
 }
 
-func TestSMTPMailerRequiresStartTLS(t *testing.T) {
+func TestSMTPRequiresStartTLS(t *testing.T) {
 	srv := newFakeSMTP(t, false)
-	m := NewSMTPMailer(config.SMTPConfig{
+	m := NewSMTP(config.SMTPConfig{
 		Host: "127.0.0.1", Port: srv.port(), From: "rag@example.org", TLS: "starttls",
 	})
 	err := m.Send(context.Background(), "jane@example.org", "Hallo", "Text")
@@ -180,9 +187,62 @@ func TestSMTPMailerRequiresStartTLS(t *testing.T) {
 	}
 }
 
-func TestSMTPMailerRejectsBadAddress(t *testing.T) {
-	m := NewSMTPMailer(config.SMTPConfig{Host: "127.0.0.1", Port: 1, From: "rag@example.org", TLS: "none"})
+func TestSMTPRejectsBadAddress(t *testing.T) {
+	m := NewSMTP(config.SMTPConfig{Host: "127.0.0.1", Port: 1, From: "rag@example.org", TLS: "none"})
 	if err := m.Send(context.Background(), "jane@example.org\r\nRCPT TO:<x@y>", "s", "b"); err == nil {
 		t.Fatal("want an error for an address with a line break")
+	}
+}
+
+// Oracle: Diagnose's contract — the stage and the numeric reply code of a
+// failed Send, never the reply text a relay may fill with the message.
+func TestDiagnose(t *testing.T) {
+	echo := &textproto.Error{Code: 550, Msg: "rejected https://rag.example/setup-password#token=secret"}
+	cases := []struct {
+		name      string
+		err       error
+		wantStage string
+		wantCode  int
+	}{
+		{"server reply", stageError("rcpt to", echo), "rcpt to", 550},
+		{"wrapped again", fmt.Errorf("outer: %w", stageError("data", echo)), "data", 550},
+		{"no reply", stageError("dial", errors.New("connection refused")), "dial", 0},
+		{"not a send error", errors.New("other"), "", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stage, code := Diagnose(tc.err)
+			if stage != tc.wantStage || code != tc.wantCode {
+				t.Errorf("Diagnose = %q, %d; want %q, %d", stage, code, tc.wantStage, tc.wantCode)
+			}
+		})
+	}
+}
+
+// Oracle: Error's contract — its text names the stage and the reply code
+// and never the reply text, while the cause stays reachable.
+func TestErrorTextIsSafe(t *testing.T) {
+	echo := &textproto.Error{Code: 550, Msg: "rejected https://rag.example/setup-password#token=secret"}
+	err := fmt.Errorf("deliver: %w", stageError("rcpt to", echo))
+	if got := err.Error(); got != "deliver: smtp rcpt to: reply 550" {
+		t.Errorf("text = %q", got)
+	}
+	var te *textproto.Error
+	if !errors.As(err, &te) || te != echo {
+		t.Error("the cause must stay reachable through Unwrap")
+	}
+	if got := stageError("dial", errors.New("dial tcp 10.0.0.1:25: refused")).Error(); got != "smtp dial failed" {
+		t.Errorf("text without a reply = %q", got)
+	}
+}
+
+// Oracle: a server refusal arrives as a stage error carrying the reply code.
+func TestSMTPSendRefusalHasStageAndCode(t *testing.T) {
+	srv := newFakeSMTP(t, false)
+	srv.rejectRcpt = true
+	m := NewSMTP(config.SMTPConfig{Host: "127.0.0.1", Port: srv.port(), From: "rag@example.org", TLS: "none"})
+	err := m.Send(context.Background(), "jane@example.org", "s", "b")
+	if stage, code := Diagnose(err); stage != "rcpt to" || code != 550 {
+		t.Fatalf("Diagnose(%v) = %q, %d; want rcpt to, 550", err, stage, code)
 	}
 }

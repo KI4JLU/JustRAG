@@ -34,6 +34,10 @@ export interface AppNavContextValue {
   onViewSharedTopics: () => void;
   /** „Entdecken" — the catalog of global topics not held yet. */
   onViewDiscover: () => void;
+  /** „Übersetzung" — the translation extension; the entry shows only while it is switched on. */
+  onViewTranslator: () => void;
+  /** Dateien, the user's file store. */
+  onViewFiles: () => void;
   /** „Mein Profil" — the settings window on its Profil tab. */
   onViewProfile: () => void;
   /**

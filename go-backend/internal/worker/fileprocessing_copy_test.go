@@ -30,7 +30,7 @@ type fakeCopyProc struct {
 	cacheArgs [5]string // kbID, owner, userFileID, mime, name
 }
 
-func (f *fakeCopyProc) IndexFingerprint(context.Context, string, int, int) (string, error) {
+func (f *fakeCopyProc) IndexFingerprint(context.Context, string, int, int, string) (string, error) {
 	f.fpCalls++
 	return f.fp, f.fpErr
 }

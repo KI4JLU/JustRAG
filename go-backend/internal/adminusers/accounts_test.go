@@ -368,19 +368,21 @@ func TestSetDisabled(t *testing.T) {
 	}
 }
 
-// Oracle: no disable or rename without ending the sessions — a failed
-// revocation answers 503 and the store never commits.
-func TestRevokeFailure_NothingCommitted(t *testing.T) {
+// Oracle: the session generation the store raises in the change's own
+// transaction ends the sessions (pinned by TestSessionVersion_PG); the Redis
+// cutoff after the commit is only the fast path. So a failed cutoff no
+// longer blocks a disable or rename: both commit and answer 200.
+func TestRevokeFailure_StillCommitted(t *testing.T) {
 	store := &mockStore{users: accountUsers()}
 	h := adminusers.NewHandler(store, auth.NewBlacklist(&failingBlacklistStore{*newMockBlacklistStore()}, false), &mockCascadeDeleter{})
 
 	rr := do(h.DisableUser, http.MethodPost, "/x", userID, callerSuperID, auth.RoleSuperAdmin, "")
-	if rr.Code != http.StatusServiceUnavailable || len(store.disabledCalls) != 0 {
-		t.Errorf("disable: status %d, commits %d; want 503 and none", rr.Code, len(store.disabledCalls))
+	if rr.Code != http.StatusOK || len(store.disabledCalls) != 1 {
+		t.Errorf("disable: status %d, commits %d; want 200 and one", rr.Code, len(store.disabledCalls))
 	}
 	rr = do(h.UpdateUser, http.MethodPatch, "/x", userID, callerSuperID, auth.RoleSuperAdmin, `{"username":"alice2"}`)
-	if rr.Code != http.StatusServiceUnavailable || len(store.updates) != 0 {
-		t.Errorf("rename: status %d, commits %d; want 503 and none", rr.Code, len(store.updates))
+	if rr.Code != http.StatusOK || len(store.updates) != 1 {
+		t.Errorf("rename: status %d, commits %d; want 200 and one", rr.Code, len(store.updates))
 	}
 }
 

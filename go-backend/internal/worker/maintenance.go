@@ -59,6 +59,10 @@ type MaintenanceConfig struct {
 	// under users/ (P4-R3). Nil disables the loop.
 	UserFileOrphanSweeper *userfiles.OrphanSweeper
 
+	// LegacyCrawlBackfill records the crawls of pages added before crawls
+	// were recorded (migration 0123), once per start. Nil disables it.
+	LegacyCrawlBackfill interface{ Run(ctx context.Context) }
+
 	// TabularOrphanInterval is how often the tabular orphan-table sweep
 	// runs. Default: 6 hours.
 	TabularOrphanInterval time.Duration
@@ -393,6 +397,12 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 	if cfg.UserFileOrphanSweeper != nil {
 		launch("userfiles_orphan_sweep", func() {
 			cfg.UserFileOrphanSweeper.Run(ctx)
+		})
+	}
+
+	if cfg.LegacyCrawlBackfill != nil {
+		launch("legacy_crawl_backfill", func() {
+			cfg.LegacyCrawlBackfill.Run(ctx)
 		})
 	}
 

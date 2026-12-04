@@ -37,6 +37,7 @@ export function TopicModals() {
           extractedFrom={webTools.previewPage.extractedFrom}
           origin={webTools.previewPage.origin}
           canDownload={webTools.previewPage.ownFile === true || mayDownload(webTools.previewPage.fileId)}
+          downloadPath={webTools.previewPage.downloadPath}
           back={webTools.previewPage.back && {
             trail: webTools.previewPage.back.trail,
             onBack: () => { webTools.setShowPreviewModal(false); webTools.previewPage?.back?.onBack(); },

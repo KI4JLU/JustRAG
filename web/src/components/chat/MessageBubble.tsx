@@ -7,7 +7,7 @@ import {
 } from '@ki4jlu/design-system';
 import type { Message, MessageAttachment, MessageVerification, MessageConflict } from '../../types';
 import { flaggedClaimsFor } from '../../utils/verification';
-import { useReducedMotion, getMotionProps } from '../../hooks/useReducedMotion';
+import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { MessageActions } from './MessageActions';
 import { MessageContextMenu } from './MessageContextMenu';
 import { InlineMessageEditor } from './InlineMessageEditor';
@@ -26,6 +26,7 @@ import { useSourcePanel } from '../../contexts/SourcePanelContext';
 import { formatMessageTime } from '../../utils/chatDates';
 import { previewKindOf } from '../../utils/previewKind';
 import { AttachmentChipItem } from './AttachmentChipItem';
+import { InjectionBadge } from '../files/InjectionBadge';
 
 interface MessageBubbleProps {
     message: Message;
@@ -43,7 +44,6 @@ interface MessageBubbleProps {
     /** Opens a chat attachment (the user's own file) in the preview window. */
     onPreviewAttachment?: (attachment: MessageAttachment) => void;
     onViewGraph?: (messageId: string) => void;
-    animationDelay?: number;
     kbId?: string;
     questionText?: string;
     // Expand state for the height-changing answer sections. Owned by the chat
@@ -217,7 +217,7 @@ function ConflictsDetails({ conflicts, t }: { conflicts: MessageConflict[]; t: (
     );
 }
 
-function MessageBubble({ message: rawMessage, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, animationDelay, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
+function MessageBubble({ message: rawMessage, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
     const { t, language } = useTheme();
     // An answer without its citations for a caller who may not see them.
     // Everything below — rendering, copy and export — reads this one object.
@@ -363,8 +363,9 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
             {/* One preview card for the message's chips: it moves from chip to chip. */}
             <HoverPreviewGroup>
                 {message.attachments.map(a => (
-                    <li key={a.userFileId} className="min-w-0 max-w-full">
+                    <li key={a.userFileId} className="flex min-w-0 max-w-full flex-col items-end gap-0.5">
                         <AttachmentChipItem attachment={a} onOpen={onPreviewAttachment} />
+                        {a.injectionFlag && <InjectionBadge detail={a.injectionDetail} />}
                     </li>
                 ))}
             </HoverPreviewGroup>
@@ -394,10 +395,10 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
         >
             <motion.div
                 ref={bubbleRef}
-                {...getMotionProps(reducedMotion)}
-                initial={{ opacity: 0, y: 10, scale: 0.99 }}
+                // Only a new turn enters. Saved rows replace the transcript skeleton at full opacity.
+                initial={!reducedMotion && isTempMessageId(message.renderKey ?? message.id ?? '') && { opacity: 0, y: 10, scale: 0.99 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ duration: 0.3, ease: "easeOut", delay: animationDelay ?? 0 }}
+                transition={{ duration: 0.3, ease: "easeOut" }}
                 className={`${isQuestion
                     ? 'message-question flex min-w-0 max-w-full flex-col items-end self-end'
                     : `message-bubble ${message.role === 'user' ? 'message-user' : 'message-ai'}`}${isMobile ? ' select-none' : ''}`}

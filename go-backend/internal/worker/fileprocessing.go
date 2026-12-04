@@ -95,6 +95,9 @@ type FileProcessingDeps struct {
 	Links   LibraryLinkLookup
 	Storage storage.Storage
 	Copy    *CopyDeps
+	// Replace finishes a library replace once the new copy is indexed
+	// (optional).
+	Replace ReplaceFinalizer
 }
 
 // LibraryLinkLookup reads a KB file's library link from its files row: the
@@ -234,6 +237,7 @@ func NewFileProcessingHandlerWithDeps(deps FileProcessingDeps) asynq.HandlerFunc
 				return cerr
 			}
 			if copied {
+				finishReplace(ctx, deps.Replace, payload.FileID)
 				invalidateKBQueryCache(ctx, queryCache, payload.KbID, "file_added")
 				slog.Info("file processing completed", "fileId", payload.FileID, "mode", "copy")
 				return nil
@@ -285,9 +289,29 @@ func NewFileProcessingHandlerWithDeps(deps FileProcessingDeps) asynq.HandlerFunc
 		// Ingestion success — nuke any cached SearchResults for this KB so
 		// freshly embedded chunks are visible to subsequent searches without
 		// waiting for the cache TTL. Best-effort: failures log and continue.
+		finishReplace(ctx, deps.Replace, payload.FileID)
 		invalidateKBQueryCache(ctx, queryCache, payload.KbID, "file_added")
 
 		slog.Info("file processing completed", "fileId", payload.FileID)
 		return nil
+	}
+}
+
+// ReplaceFinalizer finishes a library replace pending on a file once it is
+// indexed (implemented by *files.SwapFinalizer).
+type ReplaceFinalizer interface {
+	FinalizeReplace(ctx context.Context, fileID string) error
+}
+
+// finishReplace removes the old copy a just-indexed copy takes the place of
+// (Atlas#242). Best effort: the ingest succeeded, so a failure here is
+// logged, not retried — the old copy simply stays until the next ingest of
+// this file.
+func finishReplace(ctx context.Context, f ReplaceFinalizer, fileID string) {
+	if f == nil || fileID == "" {
+		return
+	}
+	if err := f.FinalizeReplace(ctx, fileID); err != nil {
+		slog.Warn("finish library replace failed", "fileId", fileID, "error", err)
 	}
 }

@@ -20,9 +20,17 @@ UserFile = {
   mime: string,
   size: number,          // bytes
   createdAt: string,     // RFC 3339
-  kbs: KBLink[]          // always present, [] when in no KB
+  origin: "upload" | "text" | "url" | "crawl",
+                         // where it came from, set at creation (a dedup hit keeps the first):
+                         // upload (also chat attachments, Open WebUI files), a text source,
+                         // a fetched (url) or crawled/searched (crawl) web page — stored as
+                         // Markdown, so origin, not name or mime, marks it as a web page
+  kbs: KBLink[],         // always present, [] when in no KB
+  folderId?: string,     // the library folder it sits in; omitted at the top level
+  replacesId?: string    // the older library file this one replaces (POST …/replace)
 }
 KBLink  = { kbId: string, fileId: string, status: string }
+Folder  = { id: string, name: string, parentId?: string, createdAt: string }
           // fileId = the KB's indexed copy (files row); status = that copy's ingest
           // status (pending | processing | completed | partial | error).
           // partial = ingested, but some optional stages failed; the file is searchable, treat like completed
@@ -49,6 +57,10 @@ Query: `limit` (default 50, clamped 1..500), `offset` (default 0, negatives igno
 }
 ```
 `items` is `[]` when empty. `total` is the unpaged count.
+
+Facts recorded when the file is parsed (migration 0121, Atlas#244), each omitted while unknown: `tokens` (cl100k estimate of the parsed text, as the chat budget counts it), `pages` (paginated formats such as PDF only: the highest page number the parser reports, so trailing blank pages may be missing), `summary` (two or three sentences from the start of the document, written by the fast tier — `model_tier_fast` — in the background after a topic ingest parsed the file; never without a fast tier or with a fast model the provider lacks, never on the chat path; a summary skipped while two are already running, or cut off by a worker restart, is written on the next parse). A chat attachment or library chat records `tokens` and `pages` too. A degraded parse records nothing; a file parsed before gets its facts on its next parse (no bulk backfill). Spreadsheets get none. The same fields are on `GET /api/library/files/{id}`.
+
+A file the prompt-injection screen flagged also carries `"injectionFlag": true` and `"injectionDetail": {"rule","position","snippet","screened_at"}` (`snippet` is untrusted document text: show it as data). The screen runs **once per library file** (migration 0120), when the file is first parsed — for a topic, a chat attachment or a library chat, under the `ingest_screening_enabled` switch; spreadsheets are left out, as at topic ingest. A degraded parse, chunk text or a blank text never sets it, and a verdict from an older screen rule set (`rules_version`) counts as none, so the file is screened again on its next read. Every path reads that verdict: a topic copy gets it where the topic screen applies (an external origin, or a public topic) instead of being screened again, and the publish screen reuses it. A flag, never a filter. Both fields are omitted for a clean or not yet screened file; the same fields are on `GET /api/library/files/{id}` and on chat attachments.
 
 ### POST /api/library/files
 
@@ -93,9 +105,15 @@ UI: before calling this, fetch `GET .../usage` and confirm with the user, listin
 
 200 with the raw bytes, `Content-Disposition: attachment; filename="..."; filename*=UTF-8''...`, `Content-Type` = the file's mime. 404 `{"error":"File not found"}` (or `"File has no storage path"`). 500 `{"error":"Failed to read file"}`.
 
+### GET /api/library/files/{id}/text
+
+The text the preview shows for a Word, PowerPoint, ODT, EPUB or TeX file: the twin of `GET /api/files/{id}/text` for the owner's own file (the Dateien preview, a chat attachment). Owner-only. It also reads spreadsheets (CSV, XLSX, XLS, ODS), as the markdown the ingest renders (`markdown: true`): a library file outside every topic and a chat attachment have no tabular tables to preview from. A spreadsheet past 5 MiB is `413 file_too_large` (download it). The KB route keeps refusing spreadsheets and answers documents in full.
+
+200 `{"text":"...","markdown":false}`; `"truncated":true` when the text was cut at 1 MiB (a large sheet). 400 for a malformed id, 404 `{"error":"File not found"}` for a missing or foreign id, 415 `{"code":"unsupported_file_type"}` for a format without a text preview, and the same 413 / 422 refusals as the KB route (`file_too_large`, `parse_timeout`, `file_unreadable`).
+
 ### GET /api/library/files/{id}/usage
 
-KBs currently holding a copy (impact preview for the delete dialog). `memberCount` is the number of members of that KB.
+KBs currently holding a copy (impact preview for the delete dialog), then KBs that hold none but whose answers cite a copy a replace removed and open this file as that old version (`citedOnly: true`; deleting the file makes those citations open the copy that took their place, while it is still in the topic). `memberCount` is the number of members of that KB.
 
 200:
 ```json
@@ -107,7 +125,60 @@ KBs currently holding a copy (impact preview for the delete dialog). `memberCoun
 
 200: `{"usedBytes":1048576,"quotaBytes":0,"chatAttachmentBytes":0}`. `quotaBytes: 0` means **unlimited**. `usedBytes` sums the user's files' sizes; a file added to N KBs counts once. Chat attachments count too, but the library list does not show them: `chatAttachmentBytes` is their part of `usedBytes`, and it is freed by deleting the chats they were sent in. The `413 quota_exceeded` body carries the same `chatAttachmentBytes`.
 
+### Versions
+
+Library files are immutable: two versions are two files, so a diff between them stays possible.
+
+- `POST /api/library/files/{id}/replace` `{"withId": string, "deleteOld"?: boolean}` → 200 `{"relinked": [{"kbId", "done"}], "skipped": [{"kbId", "reason"}], "deleteOldScheduled": boolean}`. Every topic that holds `{id}` gets `withId` (`from-library` semantics: ingested, or the index copied where the fingerprint matches). `{id}`'s copy there stays searchable until the new copy is indexed; the worker then removes it (`done: true` when that happened already; a failed ingest keeps the old copy). `withId` records `replacesId = {id}` first, so the lineage holds whatever happens per topic; it is cleared if `{id}` is later deleted. `reason`: `forbidden` (the caller lacks `addSources` or `manageSources` there — the topic keeps the old file), `kb_full`, `not_found`, `busy` (a pending replace is in the way: the topic's copy of `withId` already takes another file's place, another replace of `{id}` there is still finishing, or `{id}`'s copy there is itself still taking an older copy's place; nothing is added to that topic — repeating the same replace finishes a swap of its own that did not complete), `error` (that topic failed; the others went ahead). `deleteOld` deletes `{id}` with the usual cascade once no topic holds it any more — the last swap checks, so never while a skipped topic still holds it; the intent is stored on this replace's swaps and lapses with them (`deleteOldScheduled` is false when a topic was skipped). `403` in a role preview; 400 `withId` = `{id}`; 404 either not the caller's library file.
+- Citations: answers given before a replace keep their quoted passages and the old copy's `fileId`. The swap records which copy took its place (migration 0118; swaps finished before it were not recorded and their old ids read as deleted). `GET /api/files/{fileId}/version` says what such an id is. While `{id}` exists (the replace ran without `deleteOld`), `/api/files/{fileId}/preview`, `/download` and `/text` serve that old version under the old id; once it is deleted they answer `404 source_replaced` with `replacedBy`, and the client opens that copy itself. Full rules: API.md (Files and source ingestion). The replace dialog presents `deleteOld` as this choice.
+- Upload suggestion (best effort): a 201 of `POST /api/library/files` or `POST /api/kb/{id}/files` may carry `versionCandidates: [{"id","name","createdAt"}]` — the caller's library files of the same extension whose name matches after normalising (case, separators, `v2`, `(1)`, `final`, `neu`, `Kopie`, `Entwurf`, dates, years); newest first, at most 5. Ask: "Ersetzt diese Datei" (→ replace) / "Als eigene Datei behalten" (default). A dedup hit never carries it.
+
+### Folders
+
+Folders only organise the library: KB copies, quota and dedup ignore them. A folder belongs to its user and may sit in another of theirs. Names: one line, 1..255 characters after trimming, unique per level case-insensitively. Another owner's folder and a malformed id are `404 {"error":"Folder not found"}`.
+
+- `GET /api/library/folders` → 200 `{"items": Folder[]}` (all of the caller's folders, by name; build the tree from `parentId`).
+- `POST /api/library/folders` `{"name", "parentId"?}` → 201 `Folder`. 400 `{"error":"invalid name"}`, 404 (parent), 409 `{"error":"…","code":"folder_name_taken"}`.
+- `PATCH /api/library/folders/{id}` `{"name"?, "parentId"?}` → 200 `Folder`. A present `parentId` moves the folder (`null` = top level); absent leaves it. 400 for an empty patch, an invalid name, or a move into the folder itself or one of its subfolders; 404; 409 `folder_name_taken`.
+- `DELETE /api/library/folders/{id}` → 204. Its files and subfolders move up to its parent; nothing is deleted. 409 `folder_name_taken` when a subfolder's name already exists one level up (nothing changes).
+- `POST /api/library/files/move` `{"ids": string[1..500], "folderId": string|null}` → 200 `{"moved": n}`. Ids that are not the caller's library files are skipped; `folderId: null` moves to the top level. 400 for 0 or more than 500 ids or a missing `folderId` (send `null` for the top level), 404 for a folder that is not the caller's.
+
+### Synced sources
+
+`GET /api/library/sources` → 200 `{"items": Source[]}`, newest first: the RSS feeds, Confluence spaces and git repositories of the topics the caller owns (role `owner`; a public topic has none), and the crawls of the caller's library files: every recorded crawl a topic copy of a file came from (a file can be in several), whatever the file's first origin; a crawled file with no recorded copy goes under the topic of its first crawled copy; a page whose crawled copies are all gone belongs to no crawl and is listed as a file. The library shows each as one entry, as the sources list does, and lists none of its items. Feeds, spaces and repositories stay in their topics (`rss_feeds`, `confluence_sources`, `git_repo_sources` and their files), outside quota and dedup; a crawl's pages are the caller's library files (quota-charged), shown only through their crawl.
+
+```jsonc
+Source {
+  "kind": "rss",              // rss | confluence | git | crawl
+  "key": "https://…",         // rss: feed URL; confluence: "<connection>/<space>/<root page>";
+                              // git: "<repository URL>@<branch>"; crawl: its id, or "topic:<kbId>"
+                              // for pages a topic crawled before crawls were recorded (migration 0123)
+  "title": "Aktuelles (HRZ)", // feed title or "<space> / <root page>"; empty for git and crawl
+  "url": "https://…",         // feed, repository or crawl start URL; absent where none
+  "createdAt": "…",           // the earliest subscription (crawl, page)
+  "updatedAt": "…",           // the newest item (createdAt while there is none)
+  "entryCount": 39, "size": 51234,  // one subscription's: most items, then most bytes (a crawl: its pages)
+  "folderId": "uuid",         // absent at the top level
+  "kbs": [{ "kbId": "uuid", "sourceId": "uuid", "status": "active" }],  // one per subscribing topic
+  "fileIds": ["uuid"]         // crawl only: its pages (library files)
+}
+```
+
+Topics that subscribe to the same feed, space or repository share one entry. Its preview reads a subscription through the topic's own routes (`GET /api/kb/{kbId}/rss`, `/confluence-sources`, `/git-repos`, `/files`).
+
+`POST /api/library/sources/move` `{"sources": [{"kind","key"}] (1..500), "folderId": string|null}` → 200 `{"moved": n}` (distinct sources): the folder the caller keeps each source in (`user_source_folders`); `null` = the top level. A key need not name a current source. 400 for an unknown kind, an empty key, one over 2048 bytes or holding NUL, 0 or more than 500 sources or a missing `folderId`; 404 for another owner's folder. Deleting a folder moves its sources up, like its files.
+
 ## KB endpoints
+
+### POST /api/kb/{id}/text (changed)
+
+A text source is a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown` — the same rule for adoption; deduplicated by content per author, a dedup hit keeping the existing name; quota-charged before hashing) and the KB row is its copy (`origin: "text"`, `userFileId` set, `name` = the title). Same refusals as before, plus `409 {"error":"already_in_kb","code":"already_in_kb","fileId"}` for the same text twice in one KB and `413 quota_exceeded`.
+
+### POST /api/kb/{id}/fetch-url, POST /api/kb/{id}/add-sources (changed)
+
+Each fetched, crawled or searched page is a library file of the topic's owner (on a public topic, which has no owner, of the importer), quota-charged to that owner; the KB row is its copy (`origin` `url` / `crawl`, `uploadedBy` = importer, `userFileId`). Every import is a snapshot: changed content makes a new library file, unchanged content is a dedup hit — `fetch-url` answers `409 already_in_kb`, `add-sources` reports the page under `skipped: [{"title","reason":"already_in_kb"}]` and adds the others. `413 quota_exceeded` stops the request (usage numbers only when the caller is the owner; pages before it stay added — re-read the list). A library file created by a failed import is removed again. `add-sources` takes an optional `"crawl": {"startUrl"}`: the topic records the call as one crawl (`web_crawls`) and its page copies point at it, so the library lists the crawl as one entry (see Synced sources). A call that adds no page (all skipped, or the first one failed) leaves no crawl. Every `fetch-url` page with an http(s) address is a web source of its own (`kind: page`, migration 0125), with `origin: url`. A page `add-sources` adds without a crawl (a web search result, `origin: url`) is not: the client sends its text, which the user may have edited, and a sync would replace it with the fetched page; every stored text page starts with `# <title>` and `Source: <url>`. A topic's web sources are managed like its RSS feeds (`/api/kb/{id}/web-sources`: schedule, pause, sync now, remove; API.md "Web sources"): a sync re-fetches each page, and a changed page becomes a new library file of its owner that replaces the old one in that topic (as `POST /api/library/files/{id}/replace` with `deleteOld`). In the library a web source is one entry like a crawl (its `kbs[].sourceId` is the web source id). Pages added before crawls were recorded get theirs from the worker's maintenance (once per start, `files.LegacyCrawlBackfill`): the pages of one topic and importer added within two minutes of each other are one crawl, named by the common prefix of their addresses (the `Source:` line of each page: scheme, host and the path segments they share); a group of one page (a web search result), a group across several hosts (a web search) or a page without an address stays under its topic.
+
+The pages follow the topic, not the person: a **transfer** (`POST /api/kb/{id}/transfer-owner`, `PATCH /api/admin/kbs/{id}/owner`) moves the topic's web pages from the previous owner's library to the new owner's — relinked to the new owner's file with the same bytes, or to a copy of it named after the topic's copy, without the quota check. A relink lands only while the new owner still owns the topic; after a later transfer it follows the current owner. The previous owner's file leaves their library once nothing references it (no other topic, replacement citation, newer library version, chat attachment, library chat or Open WebUI handle) and the copy is not still being ingested. A page whose bytes the topic already holds in the new owner's library stays where it is. **Deleting an account** first moves the account's web pages in topics that survive it the same way: to the topic's owner, on a public topic to its longest-standing admin, then editor, else the longest-standing superadmin. A page that cannot be moved, or one of them still being ingested, stops the deletion (`500`, retry). The KB copy keeps its `files.id` and its index.
 
 ### POST /api/kb/{id}/files (changed)
 
@@ -144,6 +215,12 @@ Both arrays are always present (possibly empty). `reason`:
 
 Errors: 400 `{"error":"userFileIds must contain 1-100 ids"}`, 401, 403 (no `edit` role on the KB), 404 (unknown KB), 500 (`"failed to queue file for processing"`, `"Failed to create file record"`, `"Failed to check KB limits"`).
 
+### POST /api/kb/{id}/chat/attachments with `{"userFileId"}` (attach by id)
+
+Attaches one of the caller's library files to the composer without a re-upload (drag from Dateien into the prompt input). Body `{"userFileId": string}`, `Content-Type: application/json`. Owner-only like the library routes. No file record or KB copy is created and nothing is indexed (a first read may fill the file's parsed-text cache), so it is **not** gated by `addSources`; it works wherever chat attachments are on. `{id}` only decides the token budget (the KB answer model's).
+
+200: `{"id","name","mime","size","tokens"}` — the same body as the multipart upload; send `id` in `attachmentIds` of `POST /api/kb/{id}/chat`. Errors: `400 {"error":"invalid request body"}` (not exactly one JSON object, or over 4 KiB); `404 {"error":"file not found"}` for a malformed, missing or foreign id; `415 unsupported_file_type`, `422 file_unreadable` / `no_text` / `parse_timeout` / `too_large_for_context` (with `tokens`, `limit`), `503` when chat attachments are not wired — as for an upload (API.md, "Chat attachments as context").
+
 ### Deleting a KB copy
 
 `DELETE /api/files/{fileId}` (existing) removes only the KB copy; the library file stays. The KB file's `userFileId` links back to it: `GET /api/kb/{id}/files` rows carry `"userFileId": "<uuid>"` for library-backed copies (key omitted otherwise), visible to every role that can list files.
@@ -152,7 +229,7 @@ The 200 response of a deduplicated `POST /api/library/files` (bytes already in t
 
 ### Adopting legacy uploads
 
-`POST /api/kb/{id}/files/adopt` moves uploads made before the library existed (`origin = "upload"`, no `userFileId`) into their uploader's library. The KB copy keeps its `files.id`, its chunks, graph and tabular data: the **index is untouched**; only the file's blob moves to `users/<uid>/<userFileId>` and the row gains `userFileId`.
+`POST /api/kb/{id}/files/adopt` moves uploads, text sources and web pages made before the library existed (`origin` `upload`, `text`, `url` or `crawl`, no `userFileId`) into the library: uploads and texts into their uploader's, web pages into the topic owner's (the importer's on a public topic). A text source's library name follows the rule under `POST /api/kb/{id}/text`. The KB copy keeps its `files.id`, its chunks, graph and tabular data: the **index is untouched**; only the file's blob moves to `users/<uid>/<userFileId>` and the row gains `userFileId`.
 
 Authorization (stricter than the route's KB-admin gate):
 
@@ -176,7 +253,7 @@ Both arrays are always present (possibly empty). Per-file problems never fail th
 | `reason` | Meaning |
 |---|---|
 | `not_found` | no such file in this KB (also: malformed id, file of another KB) |
-| `not_upload` | `origin` is not `upload` (RSS, Confluence, repository, crawl, text, URL, and the removed academic import) |
+| `not_upload` | `origin` is none of `upload`, `text`, `url`, `crawl` (RSS, Confluence, repository) |
 | `already_library` | already library-backed, or a concurrent adoption / an existing copy of the same library file in this KB won |
 | `quota_exceeded` | the target user would exceed their quota (nothing is written) |
 | `blob_missing` | the stored object is gone, or the row has no storage path |

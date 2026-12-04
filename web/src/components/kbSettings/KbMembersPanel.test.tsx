@@ -215,7 +215,7 @@ describe('KbMembersPanel — member list', () => {
     vi.mocked(axios.delete).mockRejectedValue(new Error('boom'));
     renderPanel();
     const row = await screen.findByTestId('pending-row-bob');
-    await userEvent.click(within(row).getByRole('button', { name: 'revokeInvite' }));
+    await userEvent.click(within(row).getByRole('button', { name: 'revokeInvite: @bob' }));
     expect(axios.delete).toHaveBeenCalledWith(expect.stringContaining('/members/pending/bob'));
     // Optimistically removed, back after the failure.
     await waitFor(() => expect(screen.getByTestId('pending-row-bob')).toBeInTheDocument());
