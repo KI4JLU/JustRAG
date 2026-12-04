@@ -79,20 +79,16 @@ export function useRssFeeds({ currentKb, fetchFiles }: UseRssFeedsParams) {
             const res = await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/rss`, { url, syncSchedule, fetchFullText });
             setRssFeeds(prev => [res.data, ...prev]);
             toast.success(t('rssFeedAdded'));
-            // Poll for updates: the worker processes the initial feed asynchronously.
-            // Refresh both the feed list (for itemCount) and files at 3s, 8s, 15s.
-            for (const delay of [3000, 8000, 15000]) {
-                setTimeout(() => {
-                    fetchRssFeeds();
-                    fetchFiles(currentKb.id);
-                }, delay);
-            }
+            // The worker reads the new feed asynchronously: it counts as polling
+            // until the feed reports a poll time, and its items are re-read meanwhile.
+            const added: RssFeed | undefined = res.data;
+            if (added?.id) setPolling(prev => ({ ...prev, [added.id]: { since: added.lastPolledAt ?? null, until: Date.now() + POLL_WAIT_MS } }));
         } catch (err: unknown) {
             toast.error(userErrorMessage(err, t, { fallbackKey: 'rssFeedAddFailed' }));
         } finally {
             setRssLoading(false);
         }
-    }, [currentKb, fetchFiles, fetchRssFeeds, t, toast]);
+    }, [currentKb, t, toast]);
 
     const updateRssFeed = useCallback(async (feedId: string, updates: { syncSchedule?: SyncSchedule; status?: 'active' | 'paused'; fetchFullText?: boolean }) => {
         if (!currentKb) return;

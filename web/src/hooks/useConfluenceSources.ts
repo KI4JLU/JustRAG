@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback } from 'react';
 import axios from 'axios';
 import type { KnowledgeBase, ConfluenceSource, ConfluenceConnectionInfo, ConfluenceSpace, ConfluencePage, ConfluencePageWithPath, SyncSchedule } from '../types';
 import { API_BASE_URL } from '../api';
@@ -7,23 +7,19 @@ import { useToast } from '../contexts/ToastContext';
 import { isForbidden } from '../utils/apiError';
 import { userErrorMessage } from '../utils/userErrors';
 import { unlistableKbId } from '../utils/kbAccess';
+import { useSyncedSourcePolling } from './useSyncedSourcePolling';
 
 interface UseConfluenceSourcesParams {
     currentKb: KnowledgeBase | null;
     fetchFiles: (kbId: string) => Promise<void>;
 }
 
-const POLL_INTERVAL_MS = 3000;
-
 export function useConfluenceSources({ currentKb, fetchFiles }: UseConfluenceSourcesParams) {
     const { t } = useTheme();
     const toast = useToast();
-    const [confluenceSources, setConfluenceSources] = useState<ConfluenceSource[]>([]);
+    const [rawSources, setConfluenceSources] = useState<ConfluenceSource[]>([]);
     const [confluenceConnection, setConfluenceConnection] = useState<ConfluenceConnectionInfo | null>(null);
     const [confluenceLoading, setConfluenceLoading] = useState(false);
-    const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-    const wasSyncingRef = useRef(false);
-    const pendingSourceIdsRef = useRef<Set<string>>(new Set());
 
     const fetchConnectionInfo = useCallback(async () => {
         try {
@@ -82,52 +78,9 @@ export function useConfluenceSources({ currentKb, fetchFiles }: UseConfluenceSou
         }
     }, [currentKb?.id, unlistable]);
 
-    // Poll while any source is syncing or recently added (waiting for worker to start)
-    useEffect(() => {
-        const isSyncing = confluenceSources.some(s => s.status === 'syncing');
-
-        // Remove pending IDs for sources that have completed (went through syncing and back to active with data)
-        if (pendingSourceIdsRef.current.size > 0) {
-            for (const id of pendingSourceIdsRef.current) {
-                const source = confluenceSources.find(s => s.id === id);
-                if (source && source.status !== 'syncing' && (source.pageCount > 0 || source.lastSyncedAt || source.status === 'error' || source.status === 'paused')) {
-                    pendingSourceIdsRef.current.delete(id);
-                }
-            }
-        }
-
-        const hasPending = pendingSourceIdsRef.current.size > 0;
-        const needsPolling = isSyncing || hasPending;
-
-        if (needsPolling && !pollRef.current) {
-            if (isSyncing) wasSyncingRef.current = true;
-            pollRef.current = setInterval(() => {
-                fetchSources();
-                // Also refresh files while syncing so new sources appear incrementally
-                if (wasSyncingRef.current && currentKb) {
-                    fetchFiles(currentKb.id);
-                }
-            }, POLL_INTERVAL_MS);
-        } else if (!needsPolling && pollRef.current) {
-            clearInterval(pollRef.current);
-            pollRef.current = null;
-            // Sync/pending just finished — refresh files to pick up new sources
-            if (currentKb) {
-                wasSyncingRef.current = false;
-                fetchFiles(currentKb.id);
-            }
-        }
-
-        // Track syncing state even when polling was already started for pending sources
-        if (isSyncing) wasSyncingRef.current = true;
-
-        return () => {
-            if (pollRef.current) {
-                clearInterval(pollRef.current);
-                pollRef.current = null;
-            }
-        };
-    }, [confluenceSources, fetchSources, fetchFiles, currentKb]);
+    const { sources: confluenceSources, awaitSync, forget } = useSyncedSourcePolling({
+        sources: rawSources, kbId: currentKb?.id, fetchSources, fetchFiles,
+    });
 
     const addSource = useCallback(async (data: { spaceKey: string; rootPageId?: string; rootPageTitle?: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule }) => {
         const connectionId = confluenceConnection?.connection?.id;
@@ -135,8 +88,8 @@ export function useConfluenceSources({ currentKb, fetchFiles }: UseConfluenceSou
         setConfluenceLoading(true);
         try {
             const res = await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/confluence-sources`, { ...data, connectionId });
-            // Track as pending so polling starts immediately (worker hasn't set 'syncing' yet)
-            pendingSourceIdsRef.current.add(res.data.id);
+            // Reads "syncing" until the worker's sync has landed (it sets the status only when it starts).
+            awaitSync(res.data.id, res.data.lastSyncedAt ?? null);
             setConfluenceSources(prev => [res.data, ...prev]);
             toast.success(t('confluenceSourceAdded'));
         } catch (err: unknown) {
@@ -144,7 +97,7 @@ export function useConfluenceSources({ currentKb, fetchFiles }: UseConfluenceSou
         } finally {
             setConfluenceLoading(false);
         }
-    }, [currentKb, confluenceConnection, t, toast]);
+    }, [currentKb, confluenceConnection, awaitSync, t, toast]);
 
     const updateSource = useCallback(async (sourceId: string, updates: { syncSchedule?: SyncSchedule; status?: 'active' | 'paused'; includeAttachments?: boolean }) => {
         if (!currentKb) return;
@@ -164,7 +117,7 @@ export function useConfluenceSources({ currentKb, fetchFiles }: UseConfluenceSou
     const deleteSources = useCallback(async (sourceIds: string[]) => {
         if (!currentKb || sourceIds.length === 0) return;
         const ids = new Set(sourceIds);
-        for (const id of sourceIds) pendingSourceIdsRef.current.delete(id);
+        forget(sourceIds);
         setConfluenceSources(prev => prev.filter(s => !ids.has(s.id)));
         const results = await Promise.allSettled(sourceIds.map(id => axios.delete(`${API_BASE_URL}/api/kb/${currentKb.id}/confluence-sources/${id}`)));
         const failure = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
@@ -175,20 +128,19 @@ export function useConfluenceSources({ currentKb, fetchFiles }: UseConfluenceSou
             toast.success(t('confluenceSourceDeleted'));
         }
         await fetchFiles(currentKb.id);
-    }, [currentKb, fetchFiles, fetchSources, t, toast]);
+    }, [currentKb, fetchFiles, fetchSources, forget, t, toast]);
 
     const syncNow = useCallback(async (sourceId: string) => {
         if (!currentKb) return;
         try {
             await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/confluence-sources/${sourceId}/sync`);
             toast.success(t('confluenceSyncTriggered'));
-            // Track as pending so polling starts immediately
-            pendingSourceIdsRef.current.add(sourceId);
+            awaitSync(sourceId);
             await fetchSources();
         } catch (err: unknown) {
             toast.error(userErrorMessage(err, t, { fallbackKey: 'confluenceSyncFailed' }));
         }
-    }, [currentKb, fetchSources, t, toast]);
+    }, [currentKb, awaitSync, fetchSources, t, toast]);
 
     // fetchSpaces/fetchSpacePages let errors propagate so the modal can render
     // an inline "reconnect" failsafe. Returning [] on error (the old behaviour)

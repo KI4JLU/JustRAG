@@ -85,7 +85,9 @@ const SourcesPanelComp: React.FC = () => {
         if (!detailsRef) return null;
         if (detailsRef.kind === 'rss') {
             const source = rssFeeds.find(f => f.id === detailsRef.id);
-            return source ? { kind: 'rss', source } : null;
+            if (!source) return null;
+            // A poll in flight reads "syncing" in the dialog, as a running git or Confluence sync does.
+            return { kind: 'rss', source: pollingFeedIds.has(source.id) && source.status === 'active' ? { ...source, status: 'syncing' } : source };
         }
         if (detailsRef.kind === 'confluence') {
             const source = confluenceSources.find(c => c.id === detailsRef.id);
@@ -343,6 +345,12 @@ const SourcesPanelComp: React.FC = () => {
                     onDeleteFile={canManage ? handleDeleteFile : undefined}
                     // Like a file row in the list: the preview needs the download right.
                     onOpenFile={canPreview ? (file) => { closeSourceDetails(); openSyncedEntry(file, viewingSource); } : undefined}
+                    onSync={canManage ? () => {
+                        const id = viewingSource.source.id;
+                        if (viewingSource.kind === 'rss') pollFeedNow(id);
+                        else if (viewingSource.kind === 'confluence') syncConfluenceNow(id);
+                        else syncGitRepoNow(id);
+                    } : undefined}
                     onClose={closeSourceDetails}
                 />
             )}

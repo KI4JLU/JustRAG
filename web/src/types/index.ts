@@ -691,7 +691,8 @@ export interface RssFeed {
     title: string | null;
     syncSchedule: SyncSchedule;
     nextSyncAt: string | null;
-    status: 'active' | 'paused' | 'error';
+    /** `syncing` is never sent by the backend: the client sets it while a poll it asked for is running. */
+    status: 'active' | 'syncing' | 'paused' | 'error';
     errorMessage: string | null;
     consecutiveFailures: number;
     lastPolledAt: string | null;
