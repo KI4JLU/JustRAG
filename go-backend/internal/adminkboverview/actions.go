@@ -6,11 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/safego"
 )
 
 // KBMeta is the minimal knowledge-base record the mutating admin actions need:
@@ -53,6 +55,9 @@ type ActionStore interface {
 type CascadeDeleter interface {
 	DeleteKB(ctx context.Context, kbID string) error
 	DeleteGlobalKB(ctx context.Context, kbID string) error
+	// RehomeWebSnapshots moves the topic's web snapshots from the previous
+	// owner's library to the new owner's (Atlas#249).
+	RehomeWebSnapshots(ctx context.Context, kbID, from, to string) (int, error)
 }
 
 // operatorID returns the acting superadmin's user id for audit logging, or ""
@@ -205,6 +210,7 @@ func (h *Handler) TransferOwner(w http.ResponseWriter, r *http.Request) {
 	var from any
 	if kb.OwnerID != nil {
 		from = *kb.OwnerID
+		rehomeWebSnapshots(ctx, h.deleter, id, *kb.OwnerID, owner.ID)
 	}
 	_ = h.store.LogAuditAction(ctx, operatorID(r), "kb.owner_change", "knowledge_base", id,
 		map[string]any{"from": from, "to": owner.ID, "name": kb.Name})
@@ -216,3 +222,24 @@ func (h *Handler) TransferOwner(w http.ResponseWriter, r *http.Request) {
 		OwnerUsername: owner.Username,
 	})
 }
+
+// rehomeTimeout bounds the snapshot move after a transfer; it copies blobs.
+const rehomeTimeout = 2 * time.Minute
+
+// rehomeWebSnapshots moves the topic's web snapshots to the new owner after a
+// transfer, so they survive the previous owner's account deletion. It runs
+// in the background: it copies blobs, and the transfer has committed by now.
+// A failed move is logged, and account deletion moves what is left before
+// it deletes the library.
+func rehomeWebSnapshots(ctx context.Context, d CascadeDeleter, kbID, from, to string) {
+	runRehome(ctx, func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rehomeTimeout)
+		defer cancel()
+		if n, err := d.RehomeWebSnapshots(rctx, kbID, from, to); err != nil {
+			logctx.From(ctx).Warn("adminkboverview.transfer_owner: web snapshots not all moved", "kb_id", kbID, "moved", n, "error", err)
+		}
+	})
+}
+
+// runRehome starts the snapshot move; tests run it inline.
+var runRehome = safego.GoCtx

@@ -18,7 +18,7 @@ import {
 import { HistoryControls } from './HistoryControls';
 import {
   Home, Users,
-  LayoutGrid, Menu, Compass, DraftingCompass, FolderOpen, History, Lock, MessageSquare,
+  LayoutGrid, Menu, Compass, DraftingCompass, Files, FolderOpen, History, Lock, MessageSquare,
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -55,6 +55,7 @@ import { useKbPreview } from '../../preview/kbPreview';
 import { KbAccessChip } from '../topics/KbAccessChip';
 import { KbPreviewBanner } from '../topics/KbPreviewBanner';
 import { NotificationBell } from '../notifications/NotificationBell';
+import { FILE_AND_LIBRARY_DRAG_TYPES } from '../files/libraryDrag';
 // `home-view__imprint` and `home-view__grid` below. The stylesheet is shared
 // with `KbCard.tsx` and `MyTopicsView.tsx` rather than split —
 // see KbCard.tsx's header for why the `home-view__` block name outlived the
@@ -86,7 +87,7 @@ import '../topics/HomeView.css';
  * ------------------------------------------------------------------------- */
 
 /** Which top-level view is currently on screen. One row, one `aria-current`. */
-export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'translator' | 'notifications';
+export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'files' | 'translator' | 'notifications';
 
 /** The skip link's target per overview page; each page puts the id on its content landmark. */
 const CONTENT_IDS: Record<AppChromeView, string> = {
@@ -95,6 +96,7 @@ const CONTENT_IDS: Record<AppChromeView, string> = {
   discover: 'discover-content',
   translator: 'translator-content',
   notifications: 'notifications-content',
+  files: 'files-content',
 };
 
 /** What the frame needs to show a topic: the four topic contexts and the narrow-screen area. */
@@ -162,7 +164,7 @@ export interface AppFrameProps {
 
 function FrameNavigation({ active, showContent }: { active: AppChromeView | null; showContent: () => void }) {
   const { t } = useTheme();
-  const { onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewTranslator } = useAppNav();
+  const { onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewFiles, onViewTranslator } = useAppNav();
   const translatorEnabled = useTranslatorEnabled();
   /* A nav row jumps and, on a phone, switches back to the content. */
   const go = (jump: () => void) => () => {
@@ -206,6 +208,15 @@ function FrameNavigation({ active, showContent }: { active: AppChromeView | null
         <Compass size={20} aria-hidden="true" />
         <span>{t('discoverTopics')}</span>
       </NavItem>
+      <NavItem
+        type="button"
+        label={t('filesNav')}
+        active={active === 'files'}
+        onClick={go(onViewFiles)}
+      >
+        <Files size={20} aria-hidden="true" />
+        <span>{t('filesNav')}</span>
+      </NavItem>
       {translatorEnabled && (
         <NavItem
           type="button"
@@ -226,7 +237,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
   const { t } = useTheme();
   const { user, siteConfigs } = useAuth();
   const {
-    onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewTranslator,
+    onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewFiles, onViewTranslator,
     onOpenTopic, onOpenSource, onOpenChat,
   } = useAppNav();
   // The translation extension's entry shows only while it is switched on for this user. What the
@@ -323,10 +334,11 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
   const mobileTab: MobileTab = topic?.mobileTab ?? 'chat';
   const topicTab: MobileTab = !seeSources && mobileTab === 'files' ? 'chat' : mobileTab;
 
-  // Files dragged into the window bring the sources card up, so its dropzone
+  // Files dragged into the window (or a library file from the Dateien side
+  // panel) bring the sources card up, so its dropzone
   // is there to drop on — also after the card closed by itself on a narrow
   // frame. In the narrow shell the card is the „files" area.
-  const fileDragActive = useWindowFileDrag(topic !== null && addSources);
+  const fileDragActive = useWindowFileDrag(topic !== null && addSources, FILE_AND_LIBRARY_DRAG_TYPES);
   const openSources = topic?.layout.sidebar.setIsRightSidebarOpen;
   useEffect(() => {
     if (!fileDragActive || !openSources) return;
@@ -383,6 +395,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         { id: 'my-topics', label: t('myTopics'), icon: <Home aria-hidden="true" />, onSelect: onViewMyTopics },
         { id: 'shared-topics', label: t('sharedTopics'), icon: <Users aria-hidden="true" />, onSelect: onViewSharedTopics },
         { id: 'discover', label: t('discoverTopics'), icon: <Compass aria-hidden="true" />, onSelect: onViewDiscover },
+        { id: 'files', label: t('filesNav'), icon: <Files aria-hidden="true" />, onSelect: onViewFiles },
         ...(translatorEnabled
           ? [{ id: 'translator', label: t('translatorNav'), icon: <DraftingCompass aria-hidden="true" />, onSelect: onViewTranslator }]
           : []),

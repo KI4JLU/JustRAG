@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { SourcesPanel } from './SourcesPanel';
 
+// The library drop toasts its result; the toast itself is not under test here.
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }) }));
 vi.mock('../sidebar/SourcesGrid', () => ({ SourcesGrid: () => <div data-testid="sources-grid" /> }));
 // The stub records its props so the manage gate handed to the list is visible.
 let sectionProps: Record<string, unknown> = {};
@@ -23,6 +25,8 @@ const deleteFiles = vi.fn(async () => undefined);
 const deleteRssFeeds = vi.fn(async () => undefined);
 const deleteConfluenceSources = vi.fn(async () => undefined);
 const deleteGitRepoSources = vi.fn(async () => undefined);
+const deleteWebSources = vi.fn(async () => undefined);
+let webSources: Array<Record<string, unknown>> = [];
 let rssFeeds: Array<Record<string, unknown>> = [];
 let confluenceSources: Array<Record<string, unknown>> = [];
 let gitRepoSources: Array<Record<string, unknown>> = [];
@@ -41,6 +45,7 @@ vi.mock('../../contexts/KbDataContext', () => ({
     fileMgmt: { files, filesLoaded: true, retryAllFailed: vi.fn(), fileInputRef: { current: null }, handleToggleFilesSelection, deleteFiles },
     webTools: { setToolTab: vi.fn(), searchResults: [], crawlResults: [], sourcesAddedCount: 0, setShowWebResults: vi.fn() },
     rssFeeds, deleteRssFeeds, confluenceSources, deleteConfluenceSources, gitRepoSources, deleteGitRepoSources,
+    webSources, deleteWebSources,
   }),
 }));
 
@@ -180,7 +185,8 @@ describe('SourcesPanel modes', () => {
       { id: 'c1', name: 'page', status: 'completed', origin: 'confluence', selected: false },
     ];
     rssFeeds = [{ id: 'feed-1', title: 'Feed', url: 'https://x/feed' }];
-    confluenceSources = []; gitRepoSources = [];
+    confluenceSources = []; gitRepoSources = []; webSources = [];
+    deleteWebSources.mockClear();
     handleToggleFilesSelection.mockClear(); deleteFiles.mockClear(); deleteRssFeeds.mockClear(); showConfirm.mockClear();
     deleteConfluenceSources.mockClear(); deleteGitRepoSources.mockClear();
   });
@@ -351,6 +357,37 @@ describe('SourcesPanel modes', () => {
       expect(deleteConfluenceSources).toHaveBeenCalledWith(['conf-1']);
       expect(deleteGitRepoSources).toHaveBeenCalledWith(['git-1']);
       expect(deleteFiles.mock.invocationCallOrder[0]).toBeLessThan(deleteConfluenceSources.mock.invocationCallOrder[0]);
+    });
+  });
+
+  // Oracle: the decision that a web source (a crawl, a fetched page) is a
+  // row like an RSS feed — its pages fold into it, it takes part in both
+  // modes, and removing it removes the source (its pages with it).
+  describe('web source rows', () => {
+    beforeEach(() => {
+      webSources = [{ id: 'web-1', kind: 'page', url: 'https://example.org/a', syncSchedule: 'manual', status: 'active' }];
+      files = [
+        { id: 'f1', name: 'a.pdf', status: 'completed', origin: 'upload', selected: true },
+        { id: 'w1', name: 'A_9e33e985.md', status: 'completed', origin: 'url', webSourceId: 'web-1', selected: false },
+      ];
+      rssFeeds = [];
+    });
+
+    it('folds the page into its source row, in the filter mode too', async () => {
+      render(<SourcesPanel />);
+      startFilter();
+      expect(keys()).toEqual(['file:f1']);
+      tick('web:web-1', true);
+      await userEvent.click(screen.getByRole('button', { name: 'confirmSourceSelection' }));
+      expect(handleToggleFilesSelection).toHaveBeenCalledWith(['f1', 'w1'], true);
+    });
+
+    it('the remove mode removes the ticked web source', async () => {
+      render(<SourcesPanel />);
+      startRemoval('web:web-1');
+      await userEvent.click(screen.getByRole('button', { name: 'removeSelected' }));
+      expect(deleteWebSources).toHaveBeenCalledWith(['web-1']);
+      expect(deleteFiles).toHaveBeenCalledWith([]);
     });
   });
 });

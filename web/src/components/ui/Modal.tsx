@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useId, useRef } from 'react';
 import {
     Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input,
 } from '@ki4jlu/design-system';
@@ -16,6 +16,8 @@ export interface ModalState {
     tone?: 'default' | 'destructive';
     onConfirm: (value?: string) => void;
     onCancel: () => void;
+    /** A prompt's check: the message for an unusable value, else null. */
+    validate?: (value: string) => string | null;
 }
 
 export interface CustomModalProps {
@@ -39,6 +41,10 @@ export const Modal: React.FC<CustomModalProps> = ({ modal, setModal }) => {
     const { t } = useTheme();
     const confirmRef = useRef<HTMLButtonElement>(null);
     const inputRef = useRef<HTMLInputElement>(null);
+    const errorId = useId();
+    // Checked as typed: the message shows at once and the value can't be confirmed.
+    const error = modal.type === 'prompt' ? modal.validate?.(modal.value ?? '') ?? null : null;
+    const confirm = () => { if (!error) modal.onConfirm(modal.value); };
 
     return (
         <Dialog open={modal.show} onOpenChange={(open) => { if (!open) modal.onCancel(); }}>
@@ -57,14 +63,17 @@ export const Modal: React.FC<CustomModalProps> = ({ modal, setModal }) => {
                 </DialogHeader>
 
                 {modal.type === 'prompt' && (
-                    <form onSubmit={(e) => { e.preventDefault(); modal.onConfirm(modal.value); }}>
+                    <form className="flex flex-col gap-1.5" onSubmit={(e) => { e.preventDefault(); confirm(); }}>
                         <Input
                             ref={inputRef}
                             aria-label={modal.message}
                             value={modal.value ?? ''}
                             onChange={e => setModal(prev => ({ ...prev, value: e.target.value }))}
                             placeholder={t('inputPlaceholder')}
+                            aria-invalid={error ? true : undefined}
+                            aria-describedby={error ? errorId : undefined}
                         />
+                        {error && <p id={errorId} role="alert" className="m-0 text-sm text-error">{error}</p>}
                     </form>
                 )}
 
@@ -75,7 +84,8 @@ export const Modal: React.FC<CustomModalProps> = ({ modal, setModal }) => {
                     <Button
                         ref={confirmRef}
                         variant={modal.tone === 'destructive' ? 'destructive' : 'default'}
-                        onClick={() => modal.onConfirm(modal.value)}
+                        disabled={!!error}
+                        onClick={confirm}
                     >
                         {modal.confirmLabel ?? (modal.type === 'alert' ? t('ok') : t('confirm'))}
                     </Button>

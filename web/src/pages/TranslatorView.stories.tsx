@@ -98,6 +98,7 @@ function Harness({ translate, rephrase, translateDelay = 0 }: HarnessArgs) {
             onViewMyTopics: fn(),
             onViewSharedTopics: fn(),
             onViewDiscover: fn(),
+            onViewFiles: fn(),
             onViewTranslator: fn(),
             onViewProfile: fn(),
             onEditGlobalKb: fn(),

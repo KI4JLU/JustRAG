@@ -23,6 +23,7 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/translator` | `translator` | `pages/TranslatorView.tsx` | `AppFrame` |
 | `/join-glossary/<token>` | `join-glossary` | Nothing: the token goes to the glossary join dialog (see signed out), the URL is replaced with `/` | — |
 | `/notifications` | `notifications` | `pages/NotificationsView.tsx` | `AppFrame` |
+| `/files` | `files` | `pages/FilesView.tsx` | `AppFrame` |
 | `/kb/<id>` | `kb` | `components/chat/ChatView.tsx` on a new chat | `AppFrame` with a topic |
 | `/c/<id>` | `chat` | `components/chat/ChatView.tsx` on that chat; the chat names its topic | `AppFrame` with a topic |
 | `/kb/<id>/admin` | `global-kb-settings` | `pages/GlobalKbSettings.tsx` | Full page |
@@ -69,7 +70,7 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 |---|---|
 | Logo | The configured app name. Inside a topic it is a button to `/`. |
 | Bell | `components/notifications/NotificationBell.tsx`, between the logo and the collapse button (DS `sidebarHeaderActions`); in the collapsed rail directly under the expand button. See „Notifications" below |
-| Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`), „Übersetzung" (`/translator`; only while the extension is on for the user: `GET /api/translator/config` answers `enabled`) |
+| Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`), „Dateien" (`/files`), „Übersetzung" (`/translator`; only while the extension is on for the user: `GET /api/translator/config` answers `enabled`) |
 | Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename. The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. |
 | Footer | The user menu (`components/shell/AppUserMenu.tsx`); it also hosts the `?settings=` and `?admin=` dialogs |
 
@@ -122,6 +123,7 @@ The copy of every entry is rendered client-side from its `type` and `data`
 | `MyTopicsView` | Topics the user owns | `PrivateKbCard` (`KbCard.tsx`); card or list layout | „Alle", „Favoriten", „Privat", „Geteilt", categories, „+" |
 | `SharedTopicsView` | Private shares plus the public topics in the user's overview | `PrivateKbCard`; card or list layout | „Alle", „Favoriten", categories, „+" |
 | `DiscoverView` | The catalog (`KbCatalogPanel`): published public topics, plus staged ones the user is a member of | Catalog cards and rows | „Alle", categories, „+" |
+| `FilesView` | The user's file library (`/api/library`) with folders and the topics each file is a source in | DS `TreeGrid` list (folders → files → linked topics from the Themen chip) or „Raster" of `FileTile`s with previews, one folder level at a time | „Alle", „Dokumente", „Web", „Präsentationen", „Tabellen", „Bilder", „Ohne Thema · n" |
 
 Categories are the platform's; each user chooses which chips show.
 
@@ -131,6 +133,14 @@ Categories are the platform's; each user chooses which chips show.
 - Card actions, for users with topic-settings rights: „Einstellungen" opens the topic's settings
   on `start`, „Teilen" on `members`.
 - Creating and renaming a topic use a text-entry dialog.
+- „Dateien": upload and „Neuer Ordner" in the header; a selection (checkbox) brings the
+  `SelectionActionBar` with „Zu Thema hinzufügen" (topics with `addSources`), „Verschieben" and
+  „Löschen". Deleting a file confirms with the topics that lose it; „Entfernen" on a topic row
+  deletes only that topic's copy (`manageSources` there). Deleting a folder moves its contents up.
+  „Vorschau" (the eye on a row, a click on a Raster tile, the eye in the side panel's „Dateien")
+  opens the sources list's preview dialogs on the library routes; a spreadsheet shows the tables of a
+  topic copy that finished embedding, else a hint. Dropping a file that already is a source on the
+  sources list marks its row for a moment instead of adding it again.
 - Access rules: `docs/kb-access.md`.
 
 ## Topic view
@@ -169,7 +179,7 @@ action needs the site flag `chat_web_search_enabled`.
 | Overlay | Opened from |
 |---|---|
 | Citation popover (pointer) or bottom sheet (touch) | A citation chip (`sources/CitationChip.tsx`); needs `seeCitations` |
-| Citations and source side panel | The citations launcher opens the `citations` list; a chip's source action, an answer's source list or a list entry opens the `citation` tab |
+| Citations and source side panel | The citations launcher opens the `citations` list; a chip's source action, an answer's source list or a list entry opens the `citation` tab. A source a replace removed since the answer (`GET /api/files/{id}/version`) shows a notice in the tab: it still opens as the cited version while the older library file exists (with „Neue Fassung öffnen“), else the full view and download open the copy that took its place, without marks; with no copy left there is neither |
 | Table preview (`LocalTablePreviewDialog`) | „Maximize" on a Markdown table |
 | Feedback comment popover | Rating an answer |
 | Upload storage notice (`UploadStorageNoticeDialog`) | The first source upload and the first chat upload, each until accepted (stored per user and browser) |

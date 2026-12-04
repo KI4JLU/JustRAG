@@ -150,3 +150,22 @@ describe('sourceForCitation', () => {
     expect(sourceForCitation(sources, 3)).toBeUndefined();
   });
 });
+
+// Oracle: Atlas#245 — a KB source of a library copy carries userFileId next
+// to fileId; without the citation right it goes like any KB source, while
+// the reader's own attachment (userFileId alone) stays.
+describe('withoutCitations with library copies', () => {
+  it('keeps only the attachment', () => {
+    const message = {
+      role: 'ai', content: 'A [1]. B [2].',
+      sources: [
+        { index: 1, fileName: 'kopie.pdf', fileId: 'copy-1', userFileId: 'lib-1', content: 'x', score: 1 },
+        { index: 2, fileName: 'anhang.txt', userFileId: 'att-1', content: 'y', score: 1 },
+      ],
+    } as unknown as Message;
+    const out = withoutCitations(message);
+    expect(out.sources?.map(s => s.userFileId)).toEqual(['att-1']);
+    expect(out.content).not.toContain('[1]');
+    expect(out.content).toContain('[2]');
+  });
+});

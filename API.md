@@ -345,12 +345,17 @@ for the current reader, so when a KB admin turns `viewerSeeCitations` on,
 the existing history shows its citations again, and turning it off hides
 them on the next read.
 
-**The reader's own chat attachments stay.** A source with a `userFileId` is a
-file the reader attached to the chat themselves (§ Chat, chat attachments),
-not a KB source: it stays in `sources`, its `[n]` markers stay (a marker citing
+**The reader's own chat attachments stay.** A source with a `userFileId` and
+no `fileId` is a file the reader attached to the chat themselves (§ Chat, chat
+attachments), not a KB source: it stays in `sources`, its `[n]` markers stay (a marker citing
 KB sources too keeps only the attachment numbers, `[1, 5]` → `[5]`), and its
 `verification.citations` entries stay. Everything below applies to the KB
 sources only.
+
+**One citation shape (Atlas#245).** A KB source whose copy belongs to a library
+file carries that file's `userFileId` next to its `fileId`, so a KB chat and a
+library chat citing the same file and page name the same file id and page
+(`pages`). Such a source is a KB source: `seeCitations` applies to it.
 
 What is withheld, per surface:
 
@@ -925,6 +930,7 @@ Errors: `400` for a refused request (limits, unknown language, unreadable glossa
 | GET | `/files/{id}/download` |
 | GET | `/files/{id}/preview` |
 | GET | `/files/{id}/text` |
+| GET | `/files/{id}/version` |
 | DELETE | `/files/{id}` |
 | POST | `/files/{id}/retry` |
 | POST | `/kb/{id}/files/retry-failed` |
@@ -936,8 +942,11 @@ Errors: `400` for a refused request (limits, unknown language, unreadable glossa
 
 - Source permissions (see Knowledge bases): every adding route here — `POST /kb/{id}/files`, `/text`, `/add-sources`, `/fetch-url`, `/crawl`, `/files/from-library` — needs KB edit and `addSources` (`editorAddSources` plus `editorSeeSources`; never a viewer). Deleting and retrying — `DELETE /files/{id}`, `POST /files/{id}/retry`, `POST /kb/{id}/files/retry-failed` — needs `manageSources` (edit role and above with `seeSources`, never a viewer). `GET /kb/{id}/crawl/status/{jobId}` needs KB view and `seeSources`; `GET /files/{id}/download` needs KB view and `downloadSources`; `GET /files/{id}/preview`, `GET /files/{id}/text` and both `…/tabular` routes need KB view and `previewSources`. `POST /kb/{id}/websearch` only searches (KB view); adding a hit goes through `/add-sources`. The `/files/{id}` routes check this in the handler (their path has no KB), the others in the route's middleware.
 - `POST /kb/{id}/files` refusals carry a `code` (see "Error codes"): the upload checks as on `/library/files`, `400 kb_full` when the KB holds its maximum number of files (500, 1 000 for a public KB) or would exceed 500 MB, and the library's `413 quota_exceeded` / `409 already_in_kb`.
+- Web pages become library files too (Atlas#241): `POST /kb/{id}/fetch-url` (the fetched snapshot) and `POST /kb/{id}/add-sources` (crawled or searched pages) store each page as a library file of the **topic's owner** — the importer on a public topic, which has no owner — counted against that owner's quota, and add the topic's copy (`origin` `url` / `crawl`, `uploadedBy` = the importer, `userFileId` set). Each import is its own snapshot: fetching a page again with changed content makes a new library file, unchanged content is a dedup hit (`fetch-url`: `409 already_in_kb`; `add-sources` lists such pages under `skipped: [{title, reason: "already_in_kb"}]` and adds the rest). `413 quota_exceeded` stops the request — with the owner's usage numbers only for the owner, a bare `{"error","code":"quota_exceeded"}` for an editor; pages before the failing one stay added (re-read the list). A fetched URL keeps the heavy queue and the URL job's timeout. `add-sources` takes an optional `"crawl": {"startUrl"}` (http(s), ≤2048 bytes, else `400`): the topic records one crawl for the call and its page copies point at it (`files.web_crawl_id`, migration 0123), so the library lists the crawl as one entry. Without a crawl, each page with an http(s) `url` — and a `fetch-url` page — is a web source of its own (kind `page`, migration 0125; see Web sources), and its `origin` is `url`. Every stored text page starts with `# <title>`, `Source: <url>` and a blank line (`fetch-url` too; an HTML page that readability could not extract is stored as fetched).
+- `POST /kb/{id}/text` `{"title", "content"}` stores the text as a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown`; deduplicated by content per author — a dedup hit keeps the existing file's name — and counted against the library quota) and adds the topic's copy (`origin: "text"`, the KB keeps the title, `userFileId` set). It is listed in `GET /library/files`, can be added to other topics, and removing it from a topic keeps the library file. The same text twice from the same author in one topic is `409 already_in_kb` (with `fileId`, except after a concurrent add); another author's identical text is their own file. `413 quota_exceeded` as for an upload — checked before the content is hashed, so an author at their quota gets it even for text they already have.
 - `GET /files/{id}/preview` (KB view + `previewSources`, checked in the handler) serves the same bytes as `/download` with `Content-Disposition: inline`, for the in-app preview (PDF viewer, image, audio and video players, text and Markdown sources). Same refusals as the download: `400` invalid id, `404` file / KB / blob missing, `403`.
 - `GET /files/{id}/text` (KB view + `previewSources`, checked in the handler like the preview) serves the source preview of a document the browser cannot render: Word (`.docx`), PowerPoint (`.pptx`), ODT, EPUB and TeX, matched by MIME type or extension. Response `{"text": "…", "markdown": false}`, the text the built-in parsers extract on demand (not cached; a Docling ingest may have read more layout than this). Refusals carry a `code`: `400` invalid id, `404` file / KB / blob missing, `403`, `415 unsupported_file_type` for any other format (PDF, spreadsheets, images, audio and plain text are previewed from `/preview`), `413 file_too_large` past 100 MiB, `422 file_unreadable`, `422 parse_timeout` (30 s).
+- Citations of a replaced source (Atlas#242, migration 0118): a replace removes the topic's old copy once the new one is indexed, but older answers keep citing the old copy's id. `GET /files/{id}/version` (KB view plus `seeSources` or `seeCitations`, checked in the handler; honours `X-KB-Preview-Role`) tells the source panel what such an id is: `{"state":"current"}` for a copy the topic holds, `{"state":"replaced","oldVersion":true|false,"replacedBy":"<id>","replacedByName":"…","replacedByMime":"…"}` for a copy a replace removed (swaps finished before migration 0118 were not recorded) — `oldVersion` (always present here) true while the older library file still exists (the replace did not delete it), `replacedBy` the copy that holds its place now, with its name and type (a replace may change the format; later replaces followed; all three omitted once that copy was removed from the topic), `404` for any other id. While `oldVersion` is true, `/download`, `/preview` and `/text` serve the old version under the old id with the gates of the topic it was in; once it is gone they answer `404 {"error","code":"source_replaced","replacedBy"}` (after those gates).
 - `POST /files/{id}/retry` (`manageSources` on the file's KB, checked in the handler) re-queues one file in status `error`; `409` if it is not, or another retry won. `POST /kb/{id}/files/retry-failed` (`manageSources`) does it for every failed file: `{"retried": N}`.
 - `POST /kb/{id}/files/from-library` (KB edit + `addSources`) adds files from the caller's user file library; `POST /kb/{id}/files/adopt` (KB admin; private KB: owner only, public KB: system admin) moves legacy uploads into the uploader's library. Contract: [`docs/api-contracts/user-file-library.md`](docs/api-contracts/user-file-library.md).
 - `GET /kb/{id}/files/{fileId}/tabular` (KB view + `previewSources`) serves the file's "Tabellen" panel (parse report + materialised tables; `{"report":null,"tables":[]}` for a non-spreadsheet). A column the ingest linked to a lookup table of the same file carries `lookup: {table, key, label, via?, source, compare?}`: without `via` its values are codes whose name is `label` where `key` equals the code; with `via` it holds an already looked-up value keyed by that column. `source` is `formula`, `validation` or `heuristic` (inferred; may be wrong). A `validation` link has `key == label`: the column holds the listed value itself, so there is no name to show. `compare` is present when the two columns have different types: `numeric` means match the values as numbers (a code `5` against a key `"05"` or `"5.0"`), `text` as strings. `GET /kb/{id}/files/{fileId}/tabular/rows?table=<table_name>` (KB view + `previewSources`) returns one page of a materialised table for the source preview. Parameters: `offset` (default 0), `limit` 1–500 (default 100), `q` (search, ≤200 characters, case-insensitive substring over all columns; a decimal comma also matches), `sort` (a column of that table) with `dir=asc|desc` (NULL last), `show_empty=true` (include empty template rows, which are hidden by default: every cell after the first is NULL, empty, or 0). Response: `{"table_name","sheet_name","columns":[…],"rows":[{"id","empty","cells":[…]}],"row_count","matched","offset","limit"}`, columns by SQL name, cells as SQL text (`null` for NULL), `id` = `_rowid` (ingest order, not the Excel row). The first page (`offset=0`) also carries `empty_rows` and `empty_columns`. `table` must be one of the file's own tables (`404` otherwise). `POST /kb/{id}/tabular/rematerialize` (KB admin) re-ingests every spreadsheet of the KB after `tabular_*` setting changes.
@@ -954,13 +963,26 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | PATCH | `/library/files/{id}` | authenticated (owner) |
 | DELETE | `/library/files/{id}` | authenticated (owner) |
 | GET | `/library/files/{id}/download` | authenticated (owner) |
+| GET | `/library/files/{id}/text` | authenticated (owner) |
 | GET | `/library/files/{id}/usage` | authenticated (owner) |
 | GET | `/library/quota` | authenticated |
+| POST | `/library/files/move` | authenticated (owner) |
+| POST | `/library/files/{id}/replace` | authenticated (owner; per topic `addSources` + `manageSources`) |
+| GET | `/library/folders` | authenticated (own folders) |
+| POST | `/library/folders` | authenticated |
+| PATCH | `/library/folders/{id}` | authenticated (owner) |
+| DELETE | `/library/folders/{id}` | authenticated (owner) |
+| GET | `/library/sources` | authenticated (sources of topics the caller owns, own crawled pages) |
+| POST | `/library/sources/move` | authenticated (owner) |
 | POST | `/library/chat` | authenticated (owner of the files) |
 | GET | `/library/chats` | authenticated |
 | GET | `/library/chats/{id}` | authenticated (owner) |
 
 - `DELETE /library/files/{id}` removes the file from every KB that uses it. `GET …/usage` lists those KBs.
+- Every library file carries `origin`: `upload` (an upload, a chat attachment, an Open WebUI file), `text` (`POST /kb/{id}/text`), `url` (`POST /kb/{id}/fetch-url`, `add-sources` without a crawl) or `crawl` (`add-sources` with a crawl). Set when the file is created; a dedup hit keeps the first origin. A fetched page is stored as Markdown, so `origin` — not the name or type — tells it from an uploaded `.md`.
+- Versions: library files are immutable, and two versions are two files (hash dedup stays). `POST /library/files/{id}/replace` `{"withId", "deleteOld"?}` relinks every topic that uses `{id}` to `withId`: `withId` is added there (ingested, or its index copied where the fingerprint matches), and `{id}`'s copy stays searchable until the new copy is indexed, then the worker removes it (a failed ingest keeps it). The newer file records `replacesId` (cleared if the older file is deleted). A topic where the caller lacks `addSources` or `manageSources`, that is full, or whose copy of the new file already takes another file's place (`busy`) is skipped and keeps the old file; a topic that fails is reported as `error` and the others go ahead. `deleteOld` deletes the old file once no topic holds it any more (the last swap checks), so never while a skipped topic still holds it; the intent belongs to this replace's swaps and lapses with them. Not available in a role preview (`403`). `200 {"relinked": [{kbId, done}], "skipped": [{kbId, reason: forbidden|kb_full|not_found|busy|error}], "deleteOldScheduled"}` (`done`: the old copy is gone already); `400` for `withId` = `{id}`; `404` when either is not the caller's library file. Earlier answers keep their quoted passages; opening a citation that points at a removed copy finds nothing (the copy is gone). A new upload (`POST /library/files`, `POST /kb/{id}/files`) whose name looks like an existing file's — same extension, same name after removing case, separators, `v2`, `(1)`, `final`/`neu`/`Kopie`, dates and years — may carry `versionCandidates: [{id, name, createdAt}]` (best effort; newest first, at most 5); identical bytes are a dedup hit and get none.
+- Folders organise the library only (KB copies, quota and dedup ignore them): a file carries `folderId` when it sits in one. `POST /library/folders` `{"name", "parentId"?}` creates one, `PATCH /library/folders/{id}` `{"name"?, "parentId"?}` renames or moves it (`parentId: null` = top level), `DELETE` removes it and moves its files and subfolders up to its parent. `POST /library/files/move` `{"ids": [1..500], "folderId": string|null}` moves files. A name is one line of 1–255 characters, unique per level (case-insensitive, `409 folder_name_taken`); a move into the folder itself or below it is `400`; another owner's folder is `404`.
+- Synced sources (migration 0123): `GET /library/sources` lists, as one entry each, the RSS feeds, Confluence spaces and git repositories of the topics the caller owns (`kb_members` role `owner`, the rule a fetched web page's library file follows; topics subscribing to the same feed, space or repository share an entry) and the crawls of the caller's library files (every recorded crawl a topic copy came from, `add-sources` with `crawl.startUrl`; a page crawled before crawls were recorded is grouped under the topic of its first crawled copy, key `topic:<kbId>`; a page without crawled copies is listed as a file only). `{"items": [{kind: rss|confluence|git|crawl, key, title, url?, createdAt, updatedAt, entryCount, size, folderId?, kbs: [{kbId, sourceId?, status?}], fileIds?}]}` — items are not listed; a crawl's `fileIds` are its pages (the caller's library files). Feeds, spaces and repositories stay in their topics (no library row, no quota); crawled pages are library files of their owner and count against the quota. Only the folder is the library's: `POST /library/sources/move` `{"sources": [{kind, key}] (1..500), "folderId": string|null}` → `{"moved": n}` (distinct sources; a key is at most 2048 bytes; `400` invalid source, `404` another owner's folder). Deleting a folder moves its sources up like its files.
 - `POST /library/chat[?stream=true]` answers from 1–20 of the caller's library files without a KB; it uses the `chat` rate limit. Messages and deletion reuse `GET /chats/{id}/messages` and `DELETE /chats/{id}`.
 
 ### Chat
@@ -1021,6 +1043,15 @@ budget (the KB's answer model); nothing about the KB is stored with the file.
 | `422` | `file_unreadable`: the format is supported but parsing failed (corrupt file, image without OCR); `no_text`: no extractable text; `parse_timeout`: took too long to read; or `{"error": "too_large_for_context", "code": "too_large_for_context", "tokens", "limit"}`: it alone exceeds the attachment budget |
 | `503` | Chat attachments are not wired on this server |
 
+**Attach a file the user already has.** The same route with a JSON body `{"userFileId"}` instead
+of the multipart upload attaches one of the caller's own files (a library file, or an earlier
+attachment) by id — the web UI sends it when a file is dragged from Dateien into the composer.
+No file record and no KB copy are created and nothing is indexed (a first read may fill the
+file's parsed-text cache), so it needs no `addSources`; it is available
+wherever chat attachments are. It runs the upload's text and budget checks and answers `200` with
+the same body as the upload; `id` goes into `attachmentIds`. `400` for a malformed body, `404` when
+the id is malformed or not the caller's file; `415` / `422` / `503` as above.
+
 The budget is `chat_attachments_context_share` (default 0.5) of the KB answer model's context
 window: `ai_models.context_window` (set per model in the admin provider panel), else the window the
 provider reports (vLLM `max_model_len` in `GET /models`, a LiteLLM proxy's `GET /model/info`
@@ -1053,7 +1084,8 @@ documents skips factcheck, the factuality verifier / Self-RAG, the refine gate a
 validator still runs. A reader without the citation right on the KB (`seeCitations`) still sees
 their own attachments among the sources, with their `[n]` markers and citation results; only the KB
 attribution is removed (§ Citations). `GET /chats/{id}/messages` returns `attachments: [{userFileId,
-name, mime, size}]` on user messages that have any. `DELETE /chats/{id}` also deletes the chat's own attachments
+name, mime, size}]` on user messages that have any, plus `injectionFlag: true` and `injectionDetail`
+when the prompt-injection screen flagged the file (once per library file, see the user file library contract). `DELETE /chats/{id}` also deletes the chat's own attachments
 that nothing else references; attachments left by a KB or account deletion and uploads never sent
 are removed by the worker's `userfiles_orphan_sweep` after 24 h. The file itself downloads through
 `GET /library/files/{id}/download`.
@@ -1207,6 +1239,17 @@ All `generate/*` routes need KB view and use the `generate` rate limit. `briefin
 | POST | `/kb/{id}/rss/{feedId}/poll` |
 
 `GET` needs KB view and `seeSources`; `POST` (create a feed) needs KB edit and `addSources`; `PATCH`, `DELETE` and `…/poll` need `manageSources` (see Source permissions).
+
+### Web sources
+
+| Method | Path |
+|---|---|
+| GET | `/kb/{id}/web-sources` |
+| PATCH | `/kb/{id}/web-sources/{sourceId}` |
+| DELETE | `/kb/{id}/web-sources/{sourceId}` |
+| POST | `/kb/{id}/web-sources/{sourceId}/sync` |
+
+A page `add-sources` adds without a crawl (a web search result) is no web source: its text comes from the client and may be edited, so a sync must not replace it. A topic's crawls (`add-sources` with `crawl.startUrl`) and fetched pages (`fetch-url`) are web sources (`web_crawls`, migrations 0123, 0125), managed like an RSS feed. `GET` → `[{id, kbId, kind: crawl|page, url, syncSchedule: manual|daily|weekly, status: active|paused|syncing|error, lastSyncedAt, nextSyncAt, createdAt, pageCount}]`, newest first, only sources that still hold a page; a page's copy names its source in `GET /kb/{id}/files` (`webSourceId`). `PATCH` `{"syncSchedule"?, "status"?: active|paused}` → the source (`400` invalid value; `409 source_syncing` for a `status` while the source syncs, nothing changed; a new schedule or a resume clears `nextSyncAt`, the night window stamps it again). `POST …/sync` → `202` and queues the `web-source-sync` job (one per source at a time; `409 source_paused` while paused); a scheduled source syncs in the night window (`internal/syncsched`, kind `web`). A sync re-fetches each page from its address (a page's own; a crawl's pages from their `Source:` line — a crawl is not crawled again): an unchanged page stays, a changed one becomes a new library file of the page's owner that replaces the old one in this topic like `POST /library/files/{id}/replace` with `deleteOld` (the old copy stays searchable until the new one is indexed; other topics holding the old file keep it). A page whose type changed (Markdown ↔ HTML) or that cannot be fetched keeps its copy; a sync where every page failed leaves the source in `error` (it stays on its schedule). `DELETE` → `204`: removes the source's page copies from the topic (their library files stay) and the source. `GET` needs KB view and `seeSources`; `PATCH`, `DELETE` and `…/sync` need `manageSources`.
 
 ### Confluence
 

@@ -34,6 +34,7 @@ const (
 	TypeGitRepoSync          = "git-repo-sync"
 	TypeEvalScheduled        = "eval-scheduled"
 	TypeNotificationEmail    = "notification-email"
+	TypeWebSourceSync        = "web-source-sync"
 )
 
 // taskTimeouts maps each task type to a generous per-task asynq.Timeout.
@@ -62,6 +63,7 @@ var taskTimeouts = map[string]time.Duration{
 	TypeGitRepoSync:          1 * time.Hour,
 	TypeNotificationEmail:    2 * time.Minute,  // one SMTP send
 	TypeEvalScheduled:        10 * time.Minute, // creates a run row + enqueues TypeEvalRun; the run itself has its own 2 h timeout
+	TypeWebSourceSync:        1 * time.Hour,    // re-fetches a crawl's pages one by one
 }
 
 // TimeoutFor returns the asynq.Timeout duration for taskType. Unknown task
