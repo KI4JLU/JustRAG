@@ -98,3 +98,18 @@ describe('useWebTools web research', () => {
     expect(toast.error).toHaveBeenCalledWith('errorServiceUnavailable');
   });
 });
+
+// Oracle: the add-sources contract — a batch that fails midway (413 quota)
+// keeps the pages before it, so the source list is read again.
+describe('useWebTools add sources failing midway', () => {
+  it('re-reads the topic files after the failure', async () => {
+    const fetchFiles = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: { results: [{ title: 'T', url: 'https://x', snippet: 's', content: 'c' }] } });
+    const { result } = renderHook(() => useWebTools({ currentKb: kb, fetchFiles }));
+    await act(async () => { await result.current.handleToolSubmit('websearch', 'query'); });
+    vi.mocked(axios.post).mockRejectedValue(refusal(413));
+    await act(async () => { await result.current.handleAddSources(); });
+    expect(toast.error).toHaveBeenCalled();
+    expect(fetchFiles).toHaveBeenCalledWith('kb-1');
+  });
+});

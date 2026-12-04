@@ -49,6 +49,7 @@ type fakeDeleter struct {
 	deletedKB       string
 	deletedGlobalKB string
 	err             error
+	rehomed         [3]string // kbID, from, to of the last RehomeWebSnapshots
 }
 
 func (f *fakeDeleter) DeleteKB(_ context.Context, kbID string) error {
@@ -58,6 +59,10 @@ func (f *fakeDeleter) DeleteKB(_ context.Context, kbID string) error {
 func (f *fakeDeleter) DeleteGlobalKB(_ context.Context, kbID string) error {
 	f.deletedGlobalKB = kbID
 	return f.err
+}
+func (f *fakeDeleter) RehomeWebSnapshots(_ context.Context, kbID, from, to string) (int, error) {
+	f.rehomed = [3]string{kbID, from, to}
+	return 0, nil
 }
 
 // withSuperadmin attaches claims so operatorID() finds an acting user.
@@ -165,13 +170,18 @@ func TestTransferOwner_Succeeds(t *testing.T) {
 		kb:    &KBMeta{ID: testKBID, Name: "Alpha", IsGlobal: false, OwnerID: &prev},
 		owner: &OwnerInfo{ID: testUserID, Username: "ada", DisplayName: "Ada Lovelace"},
 	}
-	h := NewHandlerWithActions(nil, store, &fakeDeleter{})
+	del := &fakeDeleter{}
+	h := NewHandlerWithActions(nil, store, del)
 
 	w := httptest.NewRecorder()
 	h.TransferOwner(w, patchOwnerRequest(testKBID, `{"userId":"`+testUserID+`"}`))
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body: %s)", w.Code, w.Body.String())
+	}
+	// Atlas#249: the topic's web snapshots follow it to the new owner.
+	if del.rehomed != [3]string{testKBID, prev, testUserID} {
+		t.Errorf("rehomed = %v, want [%s %s %s]", del.rehomed, testKBID, prev, testUserID)
 	}
 	var resp TransferOwnerResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
