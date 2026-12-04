@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/hibiken/asynq"
 
@@ -50,6 +51,13 @@ type fromLibrarySkipped struct {
 // enqueueFileProcessing queues the ingest job for a freshly created row.
 // A nil asynq client (unit tests) is a no-op, as in the other ingest paths.
 func (h *Handler) enqueueFileProcessing(rec *FileRecord, kbID, path, name, mimeType, userFileID string) error {
+	return h.enqueueFileProcessingOn(jobs.QueueQuick, jobs.TimeoutFor(jobs.TypeFileProcessing), rec, kbID, path, name, mimeType, userFileID)
+}
+
+// enqueueFileProcessingOn is enqueueFileProcessing on a given queue and
+// timeout: a fetched URL keeps the heavy queue and the URL job's timeout it
+// had before it became a library file.
+func (h *Handler) enqueueFileProcessingOn(queue string, timeout time.Duration, rec *FileRecord, kbID, path, name, mimeType, userFileID string) error {
 	if h.asynqClient == nil {
 		return nil
 	}
@@ -66,9 +74,9 @@ func (h *Handler) enqueueFileProcessing(rec *FileRecord, kbID, path, name, mimeT
 	}
 	_, err = h.asynqClient.Enqueue(
 		asynq.NewTask(jobs.TypeFileProcessing, payload),
-		asynq.Queue(jobs.QueueQuick),
+		asynq.Queue(queue),
 		asynq.MaxRetry(3),
-		asynq.Timeout(jobs.TimeoutFor(jobs.TypeFileProcessing)),
+		asynq.Timeout(timeout),
 	)
 	return err
 }

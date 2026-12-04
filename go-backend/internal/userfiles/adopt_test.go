@@ -476,3 +476,21 @@ func TestAdoptTextSource(t *testing.T) {
 		t.Fatalf("library name %q", uf.Name)
 	}
 }
+
+// Oracle: the #241 decision — an adopted web page belongs to the topic's
+// owner, not to its importer; on a public topic (no owner) the importer.
+func TestAdoptWebPageGoesToTopicOwner(t *testing.T) {
+	e := newAdoptEnv(0)
+	e.addLegacy("w1", "u/kb/w1", "page")
+	e.as.files["w1"].Origin = "crawl"
+	e.as.files["w1"].UploadedBy = "importer"
+	e.as.files["w1"].KBOwner = "kb-owner"
+	e.as.users["importer"] = true
+	res := e.adopt(t, "caller", "w1")
+	if len(res.Adopted) != 1 {
+		t.Fatalf("res = %+v", res)
+	}
+	if _, err := e.lib.Get(context.Background(), "kb-owner", res.Adopted[0].UserFileID); err != nil {
+		t.Fatalf("not owned by the topic owner: %v", err)
+	}
+}
