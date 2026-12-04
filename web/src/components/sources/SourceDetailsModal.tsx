@@ -193,6 +193,9 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                 ))}
                                 {files.map(file => {
                                     const [label, tone] = entryStatus(file);
+                                    // Only an entry still being worked on spins: the source syncing does not make
+                                    // the entries that are already done read "syncing".
+                                    const busy = tone === 'busy';
                                     // A web page reads by its title, not its stored (hashed) file name.
                                     const name = target.kind === 'web' ? crawledPageTitle(file.name) : file.name;
                                     return (
@@ -232,8 +235,8 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                                 <span className={cn('flex h-4 items-center gap-1 text-xs whitespace-nowrap', tone === 'error' ? 'text-error' : 'text-on-surface-variant')}>
                                                     {/* A flex row, not an inline one: an inline row sits on the cell's text baseline,
                                                         which differs between the dot and the spinner and shifts the text. */}
-                                                    <StatusIndicator tone={tone === 'ok' ? 'success' : tone === 'error' ? 'error' : 'warning'} busy={syncing} busyLabel={t('syncing')} />
-                                                    {syncing ? t('syncing') : `${label} · ${day(file.createdAt)}`}
+                                                    <StatusIndicator tone={tone === 'ok' ? 'success' : tone === 'error' ? 'error' : 'warning'} busy={busy} busyLabel={t('syncing')} />
+                                                    {busy && syncing ? t('syncing') : `${label} · ${day(file.createdAt)}`}
                                                 </span>
                                             </td>
                                             <td className="py-2 pr-[calc(var(--dialog-close-inset)_-_var(--scrollbar-w,0px))] text-right align-middle">
