@@ -9,6 +9,8 @@ import { HISTORY_FILTERS_KEY } from '../../hooks/useHistoryFilters';
 const openChat = vi.fn<(chat: { id: string }) => void>();
 let activeChatId: string | null = null;
 let openTopicId: string | null = 'kb1';
+let hasMore = false;
+const loadMore = vi.fn();
 
 // The sidebar's order: p1 is pinned (kept, above „Verlauf"); then „Verlauf"
 // newest first: c3 (kb2), c2, c1. `$$` in c1's title must stay literal.
@@ -28,7 +30,7 @@ const TEXTS: Record<string, string> = {
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string) => TEXTS[k] ?? k, language: 'en' }) }));
 vi.mock('../../contexts/ChatHistoryContext', () => ({
   useChatHistory: () => ({
-    chats: CHATS, sections: [], activeChatId, openTopicId, sectionOf: () => 'my-topics', openChat,
+    chats: CHATS, sections: [], activeChatId, openTopicId, sectionOf: () => 'my-topics', openChat, hasMore, loadMore,
   }),
 }));
 
@@ -59,6 +61,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   activeChatId = null;
   openTopicId = 'kb1';
+  hasMore = false;
   composer = add(document.createElement('textarea'));
   composerRef.current = composer;
 });
@@ -181,6 +184,35 @@ describe('ChatSwitchShortcut', () => {
     await press('{Alt>}{ArrowDown}{/Alt}');
     expect(opened()).toEqual([]);
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('No chat further down'));
+  });
+
+  it('at the end of the loaded page loads the next one and moves on once it is in', async () => {
+    activeChatId = 'c1';
+    hasMore = true;
+    const { rerender } = render(shortcut());
+    await press('{Alt>}{ArrowDown}{/Alt}');
+    expect(loadMore).toHaveBeenCalledTimes(1);
+    expect(opened()).toEqual([]);
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    // The page arrives: an older chat joins the list.
+    CHATS.push({ id: 'c0', kbId: 'kb1', kbName: 'Haushalt', title: 'Null', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
+    try {
+      rerender(shortcut());
+      await waitFor(() => expect(opened()).toEqual(['c0']));
+    } finally {
+      CHATS.pop();
+    }
+  });
+
+  it('says it is the end once the server has nothing more', async () => {
+    activeChatId = 'c1';
+    hasMore = true;
+    const { rerender } = render(shortcut());
+    await press('{Alt>}{ArrowDown}{/Alt}');
+    hasMore = false;
+    rerender(shortcut());
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('No chat further down'));
+    expect(opened()).toEqual([]);
   });
 
   it('ignores key repeat, other modifiers and plain arrows', async () => {

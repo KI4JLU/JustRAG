@@ -28,7 +28,7 @@ interface ChatSwitchShortcutProps {
  */
 export function ChatSwitchShortcut({ composer, busy, transcriptKey, loadFailed }: ChatSwitchShortcutProps) {
     const { t, language } = useTheme();
-    const { chats, sections, activeChatId, openTopicId, sectionOf, openChat } = useChatHistory();
+    const { chats, sections, activeChatId, openTopicId, sectionOf, openChat, hasMore, loadMore } = useChatHistory();
 
     // The filters are the panel's, read when the key is pressed: the panel
     // may not be mounted, and it stores every change.
@@ -74,20 +74,44 @@ export function ChatSwitchShortcut({ composer, busy, transcriptKey, loadFailed }
         announce(t('chatSwitchedAnnouncement').replace('{title}', () => wanted.title));
     }, [transcriptKey, activeChatId, loadFailed, composer, announce, later, t]);
 
+    // ↓ at the end of the loaded page while more is on the server: load it,
+    // then move on from the chat we stood on ('' = from the top).
+    const awaitingMore = useRef<string | null>(null);
+
     const switchTo = useCallback((id: string) => {
         const chat = chats.find(c => c.id === id);
         if (!chat) return;
+        awaitingMore.current = null;
         cancelPending();
         pending.current = { id, from: activeChatId, title: chat.title, key: latestKey.current };
         openChat(chat);
     }, [chats, activeChatId, cancelPending, openChat]);
 
+    const ids = useCallback(() => order().map(chat => chat.id), [order]);
+
     const atEnd = useCallback((dir: ChatSwitchDirection) => {
         cancelPending();
+        if (dir === 'down' && hasMore) {
+            awaitingMore.current = activeChatId ?? '';
+            loadMore();
+            return;
+        }
+        awaitingMore.current = null;
         announce(t(dir === 'up' ? 'chatSwitchFirst' : 'chatSwitchLast'));
-    }, [announce, cancelPending, t]);
+    }, [announce, cancelPending, t, hasMore, loadMore, activeChatId]);
 
-    const ids = useCallback(() => order().map(chat => chat.id), [order]);
+    useEffect(() => {
+        const from = awaitingMore.current;
+        if (from === null) return;
+        const list = ids();
+        const next = list[list.indexOf(from) + 1];
+        if (next) switchTo(next);
+        else if (hasMore) loadMore();
+        else {
+            awaitingMore.current = null;
+            later(() => announce(t('chatSwitchLast')), 0);
+        }
+    }, [chats, hasMore, ids, switchTo, loadMore, announce, later, t]);
     // On every view: with no chat open (an overview page, a topic's start
     // page) ↓ opens the first chat of the list, like a new chat above it.
     useChatSwitchShortcut(ids, activeChatId, composer, switchTo, atEnd, !busy);

@@ -1,5 +1,5 @@
 import type { ChatListEntry, ChatSection } from '../../types';
-import { buildHistoryItems, type HistoryItem } from './historyItems';
+import { chatHistoryItem, type HistoryItem } from './historyItems';
 import { filterHistory, groupHistory, isKeptChat, type HistoryFilterContext, type HistoryFilters } from './historyFilters';
 
 /** The fold key of the built-in „Angepinnt"; a section of the user's own folds under its id. */
@@ -72,7 +72,8 @@ export function sidebarChatOrder(input: {
     language?: string;
 }): ChatListEntry[] {
     const { chats, sections, filters, ctx, t, language } = input;
-    const itemsOf = (list: ChatListEntry[]) => buildHistoryItems({ chats: list, generatedContent: [] }).filter(item => item.kind === 'chat');
+    // In the order given: `buildHistoryItems` would re-sort by creation date, after the filters sorted by their key.
+    const itemsOf = (list: ChatListEntry[]) => list.map(chatHistoryItem).filter(item => item.kind === 'chat');
     const kept = buildKeptSections(itemsOf(chats), sections, '').flatMap(section => section.items);
     const recent = groupHistory(itemsOf(filterHistory(chats.filter(chat => !isKeptChat(chat)), filters, ctx)), filters, t, language)
         .flatMap(group => group.items);
