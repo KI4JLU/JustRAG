@@ -513,6 +513,9 @@ type UnscreenedFile struct {
 	Name   string `db:"name"`
 	Type   string `db:"type"`
 	Origin string `db:"origin"`
+	// UserFileID is the library file a copy belongs to ("" for a file that
+	// is not a library copy).
+	UserFileID string `db:"user_file_id"`
 }
 
 // ListUnscreenedUserFiles returns the KB's files whose origin is in origins
@@ -522,7 +525,7 @@ type UnscreenedFile struct {
 // files went in while it was private, where user content is not screened.
 func (s *PGStore) ListUnscreenedUserFiles(ctx context.Context, kbID string, origins []string) ([]UnscreenedFile, error) {
 	const sql = `
-		SELECT id::text, name, type, origin
+		SELECT id::text, name, type, origin, COALESCE(user_file_id::text, '') AS user_file_id
 		  FROM files
 		 WHERE kb_id = $1
 		   AND origin = ANY($2::text[])
@@ -537,7 +540,8 @@ func (s *PGStore) ListUnscreenedUserFiles(ctx context.Context, kbID string, orig
 }
 
 // MarkInjectionScreenedClean records a screening pass that found nothing:
-// injection_flag = false with a detail carrying ONLY {"screened_at": …} —
+// injection_flag = false with a detail carrying {"screened_at": …} (and the
+// screen's rules_version) —
 // no rule, no position, no snippet. That is what makes the three states of
 // these two columns distinguishable:
 //

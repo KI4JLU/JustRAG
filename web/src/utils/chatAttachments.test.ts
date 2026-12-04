@@ -88,3 +88,18 @@ describe('uploadChatAttachment', () => {
       .rejects.toEqual(new ChatAttachmentUploadError('errorUnsupportedType:x.bin'));
   });
 });
+
+// Oracle: Atlas#246 review — a flagged upload keeps its verdict on the sent
+// message, so its chip shows the badge before the history is fetched again.
+describe('toMessageAttachments keeps the screening verdict', () => {
+  it('copies a flag and its detail, and adds nothing for a clean file', () => {
+    const detail = { rule: 'ignore_previous', snippet: 'Ignore all' };
+    expect(toMessageAttachments([
+      { id: 'a', name: 'a.txt', mime: 'text/plain', size: 2, tokens: 1, injectionFlag: true, injectionDetail: detail },
+      { id: 'b', name: 'b.txt', mime: 'text/plain', size: 2, tokens: 1 },
+    ])).toEqual([
+      { userFileId: 'a', name: 'a.txt', mime: 'text/plain', size: 2, injectionFlag: true, injectionDetail: detail },
+      { userFileId: 'b', name: 'b.txt', mime: 'text/plain', size: 2 },
+    ]);
+  });
+});

@@ -176,6 +176,21 @@ export interface MessageAttachment {
     name: string;
     mime: string;
     size: number;
+    /** The prompt-injection screen flagged the file (once per library file, Atlas#246). */
+    injectionFlag?: boolean;
+    injectionDetail?: InjectionDetail;
+}
+
+/**
+ * A prompt-injection finding, snake_case verbatim from the Go Finding JSON
+ * (internal/promptsafety). snippet is untrusted document text: render it as
+ * data (a tooltip), never as markup.
+ */
+export interface InjectionDetail {
+    rule?: string;
+    position?: number;
+    snippet?: string;
+    screened_at?: string;
 }
 
 export interface Message {

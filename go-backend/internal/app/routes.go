@@ -67,6 +67,7 @@ import (
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/kggraph"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/mcp/builtin"
@@ -1416,7 +1417,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		chat.WithLibraryChat(
 			rc.chatStore,
 			userfiles.NewStore(rc.infra.db.Main),
-			chat.NewLibraryTextSource(rc.infra.stor, parser.DefaultFactoryWith(nil)),
+			libraryTextSource(rc),
 		),
 		// Chat attachments (migration 0090): chat-scoped user files stored
 		// through the library ingester (shared quota and dedup), read with the
@@ -2120,4 +2121,13 @@ func registerOWUICompatRoutes(rc *routeCtx) {
 	rc.mux.Handle("POST /owui/api/v1/knowledge/{id}/file/add", data(h.AddToKnowledge))
 	rc.mux.Handle("POST /owui/api/v1/knowledge/{id}/file/remove", data(h.RemoveFromKnowledge))
 	rc.mux.Handle("DELETE /owui/api/v1/knowledge/{id}/delete", data(h.DeleteKnowledge))
+}
+
+// libraryTextSource is the text source of library chat and chat
+// attachments: the built-in parser factory, and screening each library file
+// once for prompt injection (Atlas#246).
+func libraryTextSource(rc *routeCtx) *chat.LibraryTextSource {
+	src := chat.NewLibraryTextSource(rc.infra.stor, parser.DefaultFactoryWith(nil))
+	src.SetScreening(libscreen.NewStore(rc.infra.db.Main), rc.chatStore)
+	return src
 }

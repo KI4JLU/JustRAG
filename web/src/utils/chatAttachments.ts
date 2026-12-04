@@ -2,7 +2,7 @@ import axios from 'axios';
 import type { PromptInputMessage } from '@ki4jlu/design-system';
 import { API_BASE_URL } from '../api';
 import { userErrorMessage } from './userErrors';
-import type { MessageAttachment } from '../types';
+import type { MessageAttachment, InjectionDetail } from '../types';
 
 /**
  * Chat attachments as context (backend: POST /api/kb/{id}/chat/attachments,
@@ -21,6 +21,9 @@ export interface UploadedChatAttachment {
   mime: string;
   size: number;
   tokens: number;
+  /** The library file's screening verdict, as on the message history (Atlas#246). */
+  injectionFlag?: boolean;
+  injectionDetail?: InjectionDetail;
 }
 
 type Translator = (key: string) => string;
@@ -98,5 +101,8 @@ export async function uploadChatAttachment(kbId: string, part: ComposerFile, t: 
 
 /** The chip data of a message for the uploaded files. */
 export function toMessageAttachments(uploaded: UploadedChatAttachment[]): MessageAttachment[] {
-  return uploaded.map(u => ({ userFileId: u.id, name: u.name, mime: u.mime, size: u.size }));
+  return uploaded.map(u => ({
+    userFileId: u.id, name: u.name, mime: u.mime, size: u.size,
+    ...(u.injectionFlag ? { injectionFlag: true, injectionDetail: u.injectionDetail } : {}),
+  }));
 }
