@@ -3,6 +3,7 @@ package confluence
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -104,8 +105,10 @@ func syncConfluenceSource(ctx context.Context, deps SyncDeps, sourceID string) e
 		return nil
 	}
 
-	// Create an authenticated client.
-	client, err := createClientForSync(ctx, deps, source.ConnectionID)
+	// Create an authenticated client. A source without a usable credential
+	// reports it and keeps its files: nothing below runs, so nothing is
+	// deleted on the strength of a connection that is gone.
+	client, conn, err := createClientForSync(ctx, deps, source)
 	if err != nil {
 		return recordSyncFailure(ctx, deps.Store, source, err)
 	}
@@ -115,6 +118,18 @@ func syncConfluenceSource(ctx context.Context, deps SyncDeps, sourceID string) e
 	// Fetch current pages from Confluence.
 	currentPages, err := fetchPages(ctx, client, source)
 	if err != nil {
+		if errors.Is(err, errScopeInaccessible) && client.VerifyConnection(ctx) == nil {
+			// The token works, but the root page / space does not answer for
+			// it any more: the user lost the right to read it. What they can
+			// no longer see must not stay searchable in this KB.
+			return handleScopeInaccessible(ctx, deps, source, err)
+		}
+		if errors.Is(err, ErrConfluenceAuthFailed) {
+			// Rejected token (or a 403 whose token check failed too): show it
+			// on the connection so the profile page and the source list say
+			// "reconnect". The files stay.
+			markConnectionRejected(ctx, deps.Store, conn, err)
+		}
 		return recordSyncFailure(ctx, deps.Store, source, err)
 	}
 
@@ -363,30 +378,108 @@ dispatch:
 	return nil
 }
 
-// createClientForSync creates an authenticated ConfluenceClient from a connection ID.
-func createClientForSync(ctx context.Context, deps SyncDeps, connectionID string) (*ConfluenceClient, error) {
-	conn, err := deps.Store.GetConfluenceConnectionByID(ctx, connectionID)
+// Sync error classes for a missing or unusable credential. Both are
+// reported on the source (status 'error') but never count towards the
+// auto-pause after repeated failures and never retry: nothing is wrong with
+// the source, and a new connection of its owner re-attaches it.
+var (
+	// errConnectionMissing: the source has no connection (removed, or its
+	// user deleted).
+	errConnectionMissing = errors.New("confluence connection missing")
+	// errConnectionUnusable: the connection exists but is not active, or its
+	// token cannot be decrypted / has no base URL to talk to.
+	errConnectionUnusable = errors.New("confluence connection unusable")
+	// errScopeInaccessible wraps a fetch error for the source's own scope (its
+	// root page or its space), as opposed to a page somewhere in the tree.
+	errScopeInaccessible = errors.New("confluence source scope not accessible")
+)
+
+// Stored in confluence_sources.error_message when the owner's token works but
+// the source's root page / space no longer answers for it. The web app
+// translates it; keep it stable.
+const errMsgScopeInaccessible = "scope_inaccessible"
+
+// createClientForSync creates an authenticated ConfluenceClient from the
+// source's connection, and returns that connection for status updates.
+func createClientForSync(ctx context.Context, deps SyncDeps, source *ConfluenceSourceRow) (*ConfluenceClient, *ConfluenceConnectionRow, error) {
+	if source.ConnectionID == nil {
+		return nil, nil, errConnectionMissing
+	}
+	conn, err := deps.Store.GetConfluenceConnectionByID(ctx, *source.ConnectionID)
 	if err != nil {
-		return nil, fmt.Errorf("get connection: %w", err)
+		return nil, nil, fmt.Errorf("get connection: %w", err)
 	}
 	if conn == nil {
-		return nil, fmt.Errorf("confluence connection %s not found", connectionID)
+		return nil, nil, errConnectionMissing
 	}
 	if conn.Status != "active" {
-		return nil, fmt.Errorf("confluence connection %s is %s", connectionID, conn.Status)
+		return nil, conn, fmt.Errorf("%w: connection is %s", errConnectionUnusable, conn.Status)
 	}
 
 	plaintext, err := DecryptToken(conn.Token, deps.JWTSecret)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt token: %w", err)
+		return nil, conn, fmt.Errorf("%w: decrypt token: %v", errConnectionUnusable, err)
 	}
 
 	baseURL, err := deps.Store.GetSiteConfigValue(ctx, "confluence_base_url")
 	if err != nil || baseURL == nil || *baseURL == "" {
-		return nil, fmt.Errorf("confluence_base_url not configured")
+		return nil, conn, fmt.Errorf("%w: confluence_base_url not configured", errConnectionUnusable)
 	}
 
-	return NewConfluenceClient(*baseURL, plaintext), nil
+	return NewConfluenceClient(*baseURL, plaintext), conn, nil
+}
+
+// markConnectionRejected flips a connection to 'error' after Confluence
+// rejected its token during a sync — the same state the interactive calls
+// set, so sources and the profile page agree.
+func markConnectionRejected(ctx context.Context, store ConfluenceStore, conn *ConfluenceConnectionRow, cause error) {
+	if conn == nil {
+		return
+	}
+	status := "error"
+	msg := cause.Error()
+	if _, err := store.UpdateConfluenceConnection(ctx, conn.ID, ConfluenceConnectionUpdate{
+		Status:       &status,
+		ErrorMessage: &msg,
+	}); err != nil {
+		slog.Warn("failed to mark confluence connection as error after sync auth failure",
+			"connectionId", conn.ID, "error", err)
+	}
+}
+
+// handleScopeInaccessible removes the files of a source whose root page or
+// space the (still valid) token can no longer read, and reports it on the
+// source. The caller has already checked that the token itself works —
+// without that check a broken credential would wipe the KB. The source stays,
+// on its schedule: when access comes back the next sync imports everything
+// again.
+func handleScopeInaccessible(ctx context.Context, deps SyncDeps, source *ConfluenceSourceRow, cause error) error {
+	existing, err := deps.Store.GetFilesByConfluenceSourceID(ctx, source.ID)
+	if err != nil {
+		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("list files of inaccessible source: %w", err))
+	}
+	if err := deleteConfluenceFiles(ctx, deps, existing); err != nil {
+		slog.Warn("failed to delete files of inaccessible confluence source",
+			"sourceId", source.ID, "error", err)
+	}
+	slog.Warn("confluence source scope no longer accessible, files removed",
+		"sourceId", source.ID, "spaceKey", source.SpaceKey, "removedFiles", len(existing), "error", cause)
+
+	status := "error"
+	msg := errMsgScopeInaccessible
+	failures := source.ConsecutiveFailures + 1
+	zero := 0
+	now := time.Now().UTC()
+	_, _ = deps.Store.UpdateConfluenceSource(ctx, source.ID, ConfluenceSourceUpdate{
+		Status:              &status,
+		ErrorMessage:        &msg,
+		ConsecutiveFailures: &failures,
+		PageCount:           &zero,
+		SyncProgress:        &zero,
+		SyncTotal:           &zero,
+		LastSyncedAt:        &now,
+	})
+	return fmt.Errorf("%w: %w", asynq.SkipRetry, cause)
 }
 
 // getBaseURL retrieves the Confluence base URL from site config (non-critical).
@@ -404,6 +497,9 @@ func fetchPages(ctx context.Context, client *ConfluenceClient, source *Confluenc
 		// Subtree: include root page + descendants.
 		rootPage, err := client.GetPageContent(ctx, *source.RootPageID)
 		if err != nil {
+			if errors.Is(err, ErrConfluenceNotAccessible) {
+				err = fmt.Errorf("%w: %w", errScopeInaccessible, err)
+			}
 			return nil, fmt.Errorf("get root page: %w", err)
 		}
 		descendants, err := client.GetPageTree(ctx, *source.RootPageID)
@@ -416,6 +512,9 @@ func fetchPages(ctx context.Context, client *ConfluenceClient, source *Confluenc
 	// Whole space.
 	pages, err := client.GetAllSpacePages(ctx, source.SpaceKey)
 	if err != nil {
+		if errors.Is(err, ErrConfluenceNotAccessible) {
+			err = fmt.Errorf("%w: %w", errScopeInaccessible, err)
+		}
 		return nil, fmt.Errorf("get space pages: %w", err)
 	}
 	return pages, nil
@@ -681,18 +780,30 @@ func deleteConfluenceFiles(ctx context.Context, deps SyncDeps, rows []Confluence
 func recordSyncFailure(ctx context.Context, store ConfluenceStore, source *ConfluenceSourceRow, syncErr error) error {
 	failures := source.ConsecutiveFailures + 1
 	status := "error"
-	if failures >= 5 {
+	// A credential problem is not the source's fault and heals itself when the
+	// owner reconnects: keep the source on its schedule ('error' stays in
+	// ListDue) instead of pausing it after five nights, and do not retry.
+	credentialProblem := errors.Is(syncErr, errConnectionMissing) ||
+		errors.Is(syncErr, errConnectionUnusable) ||
+		errors.Is(syncErr, ErrConfluenceAuthFailed)
+	if failures >= 5 && !credentialProblem {
 		status = "paused"
 	}
 	errMsg := syncErr.Error()
 	zero := 0
 	now := time.Now().UTC()
+	// The files are still there after a credential problem, so the page count
+	// stays what it was; any other failure resets it as before.
+	pageCount := &zero
+	if credentialProblem {
+		pageCount = nil
+	}
 
 	_, _ = store.UpdateConfluenceSource(ctx, source.ID, ConfluenceSourceUpdate{
 		Status:              &status,
 		ErrorMessage:        &errMsg,
 		ConsecutiveFailures: &failures,
-		PageCount:           &zero,
+		PageCount:           pageCount,
 		SyncProgress:        &zero,
 		SyncTotal:           &zero,
 		LastSyncedAt:        &now,
@@ -704,6 +815,9 @@ func recordSyncFailure(ctx context.Context, store ConfluenceStore, source *Confl
 		"failures", failures,
 		"newStatus", status,
 	)
+	if credentialProblem {
+		return fmt.Errorf("%w: %w", asynq.SkipRetry, syncErr)
+	}
 	return syncErr
 }
 

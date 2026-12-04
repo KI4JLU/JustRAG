@@ -1,0 +1,267 @@
+package confluence
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hibiken/asynq"
+)
+
+// The credential half of the sync contract (Atlas#289): a source without a
+// usable connection reports it and keeps its files; a source whose scope the
+// user lost the right to read loses its files, but only when the token itself
+// is still good.
+
+const (
+	credTestSecret   = "0123456789abcdef0123456789abcdef"
+	credTestSourceID = "src-1"
+	credTestConnID   = "conn-1"
+)
+
+// credStore is a ConfluenceStore with just enough behaviour for
+// syncConfluenceSource's early paths. It embeds the no-op fake and overrides
+// what the sync reads and writes.
+type credStore struct {
+	fakeConfluenceStore
+
+	mu          sync.Mutex
+	source      *ConfluenceSourceRow
+	conn        *ConfluenceConnectionRow
+	files       []ConfluenceFileRow
+	baseURL     string
+	sourceEdits []ConfluenceSourceUpdate
+	connEdits   []ConfluenceConnectionUpdate
+}
+
+func (s *credStore) GetConfluenceSourceByID(context.Context, string) (*ConfluenceSourceRow, error) {
+	c := *s.source
+	return &c, nil
+}
+func (s *credStore) GetConfluenceConnectionByID(context.Context, string) (*ConfluenceConnectionRow, error) {
+	if s.conn == nil {
+		return nil, nil
+	}
+	c := *s.conn
+	return &c, nil
+}
+func (s *credStore) UpdateConfluenceConnection(_ context.Context, _ string, u ConfluenceConnectionUpdate) (*ConfluenceConnectionRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.connEdits = append(s.connEdits, u)
+	return s.conn, nil
+}
+func (s *credStore) UpdateConfluenceSource(_ context.Context, _ string, u ConfluenceSourceUpdate) (*ConfluenceSourceRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sourceEdits = append(s.sourceEdits, u)
+	return s.source, nil
+}
+func (s *credStore) GetFilesByConfluenceSourceID(context.Context, string) ([]ConfluenceFileRow, error) {
+	return s.files, nil
+}
+func (s *credStore) GetSiteConfigValue(_ context.Context, key string) (*string, error) {
+	if key == "confluence_base_url" {
+		return &s.baseURL, nil
+	}
+	return nil, nil
+}
+
+// lastStatus / lastMessage report the final status and error text the sync
+// wrote to the source ("" when it wrote none).
+func (s *credStore) lastStatus() string {
+	for i := len(s.sourceEdits) - 1; i >= 0; i-- {
+		if s.sourceEdits[i].Status != nil {
+			return *s.sourceEdits[i].Status
+		}
+	}
+	return ""
+}
+func (s *credStore) lastMessage() string {
+	for i := len(s.sourceEdits) - 1; i >= 0; i-- {
+		if s.sourceEdits[i].ErrorMessage != nil {
+			return *s.sourceEdits[i].ErrorMessage
+		}
+	}
+	return ""
+}
+
+// confluenceStub answers the three endpoints a sync touches before it imports
+// anything: the token check, the root page and the space listing.
+func confluenceStub(t *testing.T, userStatus, contentStatus int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/rest/api/user/current":
+			w.WriteHeader(userStatus)
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasPrefix(r.URL.Path, "/rest/api/content"):
+			w.WriteHeader(contentStatus)
+			_, _ = w.Write([]byte(`{"results":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func newCredStore(t *testing.T, srv *httptest.Server, root *string) *credStore {
+	t.Helper()
+	enc, err := EncryptToken("pat", credTestSecret)
+	if err != nil {
+		t.Fatalf("EncryptToken: %v", err)
+	}
+	connID := credTestConnID
+	return &credStore{
+		baseURL: srv.URL,
+		conn:    &ConfluenceConnectionRow{ID: connID, UserID: "u1", Token: enc, Status: "active"},
+		source: &ConfluenceSourceRow{
+			ID: credTestSourceID, KbID: "kb-1", ConnectionID: &connID, SpaceKey: "ENG",
+			RootPageID: root, Status: "active", ConsecutiveFailures: 4,
+		},
+		files: []ConfluenceFileRow{{ID: "f1"}, {ID: "f2"}},
+	}
+}
+
+func syncDeps(store *credStore) SyncDeps {
+	return SyncDeps{Store: store, JWTSecret: credTestSecret, Storage: fakeStorage{}, ChunkService: fakeChunkDeleter{}}
+}
+
+func TestSync_NoConnectionKeepsFilesAndReportsError(t *testing.T) {
+	srv := confluenceStub(t, 200, 200)
+	root := "123"
+	for name, mutate := range map[string]func(*credStore){
+		"connection removed (NULL)": func(s *credStore) { s.source.ConnectionID = nil },
+		"connection row gone":       func(s *credStore) { s.conn = nil },
+		"connection not active":     func(s *credStore) { s.conn.Status = "error" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := newCredStore(t, srv, &root)
+			mutate(store)
+
+			err := syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID)
+
+			if err == nil || !errors.Is(err, asynq.SkipRetry) {
+				t.Fatalf("err = %v, want a failure that skips retries", err)
+			}
+			if len(store.deletedIDs) != 0 {
+				t.Errorf("deleted %v: a missing credential must never delete files", store.deletedIDs)
+			}
+			if last := store.sourceEdits[len(store.sourceEdits)-1]; last.PageCount != nil {
+				t.Errorf("page count reset to %d: the files are still there", *last.PageCount)
+			}
+			// ConsecutiveFailures was 4: a fifth credential failure must not pause.
+			if got := store.lastStatus(); got != "error" {
+				t.Errorf("status = %q, want error (a credential problem never auto-pauses)", got)
+			}
+		})
+	}
+}
+
+func TestSync_RootPageGoneWithValidTokenDeletesFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{{"404", http.StatusNotFound}, {"403", http.StatusForbidden}} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := confluenceStub(t, 200, tc.status)
+			root := "123"
+			store := newCredStore(t, srv, &root)
+
+			err := syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID)
+
+			if err == nil || !errors.Is(err, asynq.SkipRetry) {
+				t.Fatalf("err = %v, want a failure that skips retries", err)
+			}
+			if want := []string{"f1", "f2"}; !reflect.DeepEqual(store.deletedIDs, want) {
+				t.Errorf("deleted %v, want %v: access lost means the files go", store.deletedIDs, want)
+			}
+			if store.lastStatus() != "error" || store.lastMessage() != errMsgScopeInaccessible {
+				t.Errorf("source = %q / %q, want error / %q", store.lastStatus(), store.lastMessage(), errMsgScopeInaccessible)
+			}
+			if len(store.connEdits) != 0 {
+				t.Errorf("connection edited %v: the token is fine", store.connEdits)
+			}
+		})
+	}
+}
+
+func TestSync_WholeSpaceGoneWithValidTokenDeletesFiles(t *testing.T) {
+	srv := confluenceStub(t, 200, http.StatusNotFound)
+	store := newCredStore(t, srv, nil) // no root page: the whole space
+
+	if err := syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID); err == nil {
+		t.Fatal("want an error")
+	}
+	if want := []string{"f1", "f2"}; !reflect.DeepEqual(store.deletedIDs, want) {
+		t.Errorf("deleted %v, want %v", store.deletedIDs, want)
+	}
+}
+
+// The guard that keeps this feature from becoming the original incident
+// again: when the token itself is rejected, a 403 on the root page proves
+// nothing about the page.
+func TestSync_ForbiddenWithBrokenTokenKeepsFiles(t *testing.T) {
+	srv := confluenceStub(t, http.StatusUnauthorized, http.StatusForbidden)
+	root := "123"
+	store := newCredStore(t, srv, &root)
+
+	err := syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID)
+
+	if err == nil || !errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("err = %v, want a failure that skips retries", err)
+	}
+	if len(store.deletedIDs) != 0 {
+		t.Errorf("deleted %v: a broken token must not delete files", store.deletedIDs)
+	}
+	if len(store.connEdits) != 1 || store.connEdits[0].Status == nil || *store.connEdits[0].Status != "error" {
+		t.Errorf("connection edits = %+v, want one flip to error", store.connEdits)
+	}
+	if got := store.lastStatus(); got != "error" {
+		t.Errorf("status = %q, want error (not paused after the fifth failure)", got)
+	}
+}
+
+func TestSync_RejectedTokenFlagsConnectionAndKeepsFiles(t *testing.T) {
+	srv := confluenceStub(t, 200, http.StatusUnauthorized)
+	root := "123"
+	store := newCredStore(t, srv, &root)
+
+	err := syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID)
+
+	if err == nil || !errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("err = %v, want a failure that skips retries", err)
+	}
+	if len(store.deletedIDs) != 0 {
+		t.Errorf("deleted %v on a 401", store.deletedIDs)
+	}
+	if len(store.connEdits) != 1 {
+		t.Errorf("connection edits = %+v, want the connection flagged", store.connEdits)
+	}
+}
+
+// Failures that are not about the credential keep their old behaviour: the
+// fifth in a row pauses the source and the task is retried.
+func TestSync_OtherFailuresStillPauseAfterFive(t *testing.T) {
+	srv := confluenceStub(t, 200, http.StatusInternalServerError)
+	root := "123"
+	store := newCredStore(t, srv, &root)
+
+	err := syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID)
+
+	if err == nil || errors.Is(err, asynq.SkipRetry) {
+		t.Fatalf("err = %v, want a retryable failure", err)
+	}
+	if got := store.lastStatus(); got != "paused" {
+		t.Errorf("status = %q, want paused", got)
+	}
+	if len(store.deletedIDs) != 0 {
+		t.Errorf("deleted %v on a 500", store.deletedIDs)
+	}
+}

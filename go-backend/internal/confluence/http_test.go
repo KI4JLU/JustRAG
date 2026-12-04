@@ -197,7 +197,7 @@ func makeSource() *confluence.ConfluenceSourceRow {
 	return &confluence.ConfluenceSourceRow{
 		ID:                  testSourceID,
 		KbID:                testKBID,
-		ConnectionID:        testConnID,
+		ConnectionID:        strPtr(testConnID),
 		SpaceKey:            "ENG",
 		IncludeAttachments:  false,
 		Status:              "active",

@@ -37,9 +37,11 @@ type ConfluenceConnectionRow struct {
 
 // ConfluenceSourceRow is the full source shape returned to API consumers.
 type ConfluenceSourceRow struct {
-	ID                  string     `json:"id"                  db:"id"`
-	KbID                string     `json:"kbId"                db:"kb_id"`
-	ConnectionID        string     `json:"connectionId"        db:"connection_id"`
+	ID   string `json:"id"                  db:"id"`
+	KbID string `json:"kbId"                db:"kb_id"`
+	// ConnectionID is nil once the connection was removed (or its user
+	// deleted): the source keeps its files and reports Issue instead.
+	ConnectionID        *string    `json:"connectionId"        db:"connection_id"`
 	SpaceKey            string     `json:"spaceKey"            db:"space_key"`
 	RootPageID          *string    `json:"rootPageId"          db:"root_page_id"`
 	RootPageTitle       *string    `json:"rootPageTitle"       db:"root_page_title"`
@@ -54,7 +56,20 @@ type ConfluenceSourceRow struct {
 	SyncProgress        int        `json:"syncProgress"        db:"sync_progress"`
 	SyncTotal           int        `json:"syncTotal"           db:"sync_total"`
 	CreatedAt           time.Time  `json:"createdAt"           db:"created_at"`
+	// Issue is derived on every read, never stored: IssueConnectionMissing
+	// when the source has no connection, IssueConnectionError when its
+	// connection is not active (token rejected, undecryptable, failed
+	// verification). nil = the credential is fine; a sync failure is then
+	// reported through Status/ErrorMessage as before.
+	Issue *string `json:"issue" db:"issue"`
 }
+
+// Source issue codes (ConfluenceSourceRow.Issue). The web app maps them to
+// translated text; keep them stable.
+const (
+	IssueConnectionMissing = "connection_missing"
+	IssueConnectionError   = "connection_error"
+)
 
 // ConfluenceSourceUpdate carries optional fields for a PATCH update.
 // NextSyncAt is a double pointer so "leave untouched" (nil) and "set to
