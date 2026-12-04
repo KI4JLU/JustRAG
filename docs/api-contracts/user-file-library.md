@@ -98,9 +98,9 @@ UI: before calling this, fetch `GET .../usage` and confirm with the user, listin
 
 ### GET /api/library/files/{id}/text
 
-The text the preview shows for a Word, PowerPoint, ODT, EPUB or TeX file: the twin of `GET /api/files/{id}/text` for the owner's own file (the Dateien preview, a chat attachment). Owner-only.
+The text the preview shows for a Word, PowerPoint, ODT, EPUB or TeX file: the twin of `GET /api/files/{id}/text` for the owner's own file (the Dateien preview, a chat attachment). Owner-only. It also reads spreadsheets (CSV, XLSX, XLS, ODS), as the markdown the ingest renders (`markdown: true`): a library file outside every topic and a chat attachment have no tabular tables to preview from. A spreadsheet past 5 MiB is `413 file_too_large` (download it). The KB route keeps refusing spreadsheets and answers documents in full.
 
-200 `{"text":"...","markdown":false}`. 400 for a malformed id, 404 `{"error":"File not found"}` for a missing or foreign id, 415 `{"code":"unsupported_file_type"}` for a format without a text preview, and the same 413 / 422 refusals as the KB route (`file_too_large`, `parse_timeout`, `file_unreadable`).
+200 `{"text":"...","markdown":false}`; `"truncated":true` when the text was cut at 1 MiB (a large sheet). 400 for a malformed id, 404 `{"error":"File not found"}` for a missing or foreign id, 415 `{"code":"unsupported_file_type"}` for a format without a text preview, and the same 413 / 422 refusals as the KB route (`file_too_large`, `parse_timeout`, `file_unreadable`).
 
 ### GET /api/library/files/{id}/usage
 

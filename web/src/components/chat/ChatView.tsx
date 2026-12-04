@@ -982,6 +982,7 @@ const ChatViewComp = () => {
                       fileType={sourcePanelFile?.type}
                       onPdfOpen={handlePdfSourceOpen}
                       onPreviewSource={handlePreviewSource}
+                      onPreviewUserFile={webTools.handlePreviewUserFile}
                       canPreview={sourceRights.previewSources}
                       canDownload={sourceRights.downloadSources}
                     />

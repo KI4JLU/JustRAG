@@ -113,3 +113,36 @@ describe('useWebTools add sources failing midway', () => {
     expect(fetchFiles).toHaveBeenCalledWith('kb-1');
   });
 });
+
+// Oracle: Atlas#142 — a Word or spreadsheet attachment has no KB file: its
+// preview is the text the library route extracts, with the original
+// downloading from the library.
+describe('useWebTools previewing an attachment', () => {
+  it('reads a document attachment through the library text route', async () => {
+    vi.mocked(axios.get).mockResolvedValue({ data: { text: '| A | 1 |', markdown: true } });
+    const { result } = setup();
+    act(() => { result.current.handlePreviewUserFile({ userFileId: 'u7', name: 'Haushalt.xlsx' }); });
+    await vi.waitFor(() => expect(result.current.showPreviewModal).toBe(true));
+    expect(vi.mocked(axios.get).mock.calls[0][0]).toMatch(/\/api\/library\/files\/u7\/text$/);
+    expect(result.current.previewPage).toMatchObject({
+      content: '| A | 1 |', format: 'markdown', ownFile: true, downloadPath: '/api/library/files/u7/download',
+    });
+  });
+});
+
+// Oracle: Atlas#142 review — a slow attachment preview that finishes after
+// a newer one was opened does not replace it.
+describe('useWebTools attachment previews out of order', () => {
+  it('keeps the newer preview', async () => {
+    let finishSlow: (v: unknown) => void = () => {};
+    vi.mocked(axios.get)
+      .mockImplementationOnce(() => new Promise(resolve => { finishSlow = resolve; }))
+      .mockResolvedValueOnce({ data: { text: 'neu', markdown: false } });
+    const { result } = setup();
+    act(() => { result.current.handlePreviewUserFile({ userFileId: 'u1', name: 'alt.xlsx' }); });
+    act(() => { result.current.handlePreviewUserFile({ userFileId: 'u2', name: 'neu.docx' }); });
+    await vi.waitFor(() => expect(result.current.previewPage?.content).toBe('neu'));
+    await act(async () => { finishSlow({ data: { text: 'alt', markdown: false } }); });
+    expect(result.current.previewPage?.content).toBe('neu');
+  });
+});

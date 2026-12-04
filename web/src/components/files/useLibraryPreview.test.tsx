@@ -45,10 +45,18 @@ describe('useLibraryPreview', () => {
         expect(target()).toMatchObject({ content: 'Hallo', format: 'text', extracted: true });
     });
 
-    it('shows a spreadsheet through a topic copy that finished embedding, else explains', () => {
+    // Oracle: Atlas#142 — a spreadsheet opens through a topic copy whose
+    // tables are built; without one (outside every topic, still embedding)
+    // its sheets open as the text the library route renders, with a note
+    // when the server cut it.
+    it('shows a spreadsheet through a built topic copy, else as library text', async () => {
+        vi.mocked(axios.get).mockResolvedValue({ data: { text: '| Miete | 1200 |', markdown: true, truncated: true } });
         render(<Host />);
         act(() => opener(file('d.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', [{ kbId: 'k1', fileId: 'c1', status: 'processing' }])));
-        expect(toast.info).toHaveBeenCalledWith('filesSheetPreviewNeedsTopic');
+        await waitFor(() => expect(target()?.kind).toBe('text'));
+        expect(vi.mocked(axios.get).mock.calls[0][0]).toMatch(/\/api\/library\/files\/u1\/text$/);
+        expect(target()).toMatchObject({ format: 'markdown', extracted: true });
+        expect((target() as { content: string }).content).toContain('previewTextTruncated');
         act(() => opener(file('d.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', [
             { kbId: 'k1', fileId: 'c1', status: 'processing' }, { kbId: 'k2', fileId: 'c2', status: 'completed' },
         ])));
