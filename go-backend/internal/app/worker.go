@@ -38,6 +38,7 @@ import (
 	"github.com/justrag/go-backend/internal/kbconfig"
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
+	"github.com/justrag/go-backend/internal/libfacts"
 	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/migrate"
@@ -338,6 +339,7 @@ func RunWorker(cfg *config.Config) error {
 	proc.SetSiteConfigReader(chatStore)
 	proc.SetParseCache(processor.NewParseCache(stor, parseIdentity))
 	proc.SetLibraryScreening(libScreen)
+	proc.SetLibraryFacts(libfacts.NewStore(db.Main))
 	proc.SetKBOverrideLister(kbconfig.NewStore(db.Main))
 	proc.SetMainDB(db.Main)
 	proc.SetVectorPool(db.Vector)

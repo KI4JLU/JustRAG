@@ -67,6 +67,7 @@ import (
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/kggraph"
+	"github.com/justrag/go-backend/internal/libfacts"
 	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/mcp"
@@ -1959,7 +1960,7 @@ func (a *fileDatesAdapter) FileDatesByIDs(ctx context.Context, ids []string) (ma
 	}
 	out := make(map[string]chat.FileDates, len(rows))
 	for id, d := range rows {
-		out[id] = chat.FileDates{CreatedAt: d.CreatedAt, PublishedAt: d.PublishedAt}
+		out[id] = chat.FileDates{CreatedAt: d.CreatedAt, PublishedAt: d.PublishedAt, UserFileID: d.UserFileID}
 	}
 	return out, nil
 }
@@ -2129,5 +2130,6 @@ func registerOWUICompatRoutes(rc *routeCtx) {
 func libraryTextSource(rc *routeCtx) *chat.LibraryTextSource {
 	src := chat.NewLibraryTextSource(rc.infra.stor, parser.DefaultFactoryWith(nil))
 	src.SetScreening(libscreen.NewStore(rc.infra.db.Main), rc.chatStore)
+	src.SetFacts(libfacts.NewStore(rc.infra.db.Main))
 	return src
 }

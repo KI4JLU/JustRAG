@@ -392,3 +392,65 @@ func (c siteCfg) GetSiteConfigValue(_ context.Context, key string) (*string, err
 	}
 	return nil, nil
 }
+
+type pagedParser struct{}
+
+func (pagedParser) Name() string              { return "paged" }
+func (pagedParser) CanParse(_, f string) bool { return f == "p.paged" }
+func (pagedParser) Parse(context.Context, parser.ParseContext) (*parser.ParseResult, error) {
+	return &parser.ParseResult{Pages: []parser.PageText{
+		{PageNumber: 1, Text: "eins"}, {PageNumber: 2, Text: "zwei"}, {PageNumber: 4, Text: "vier"},
+	}}, nil
+}
+
+// Oracle: Atlas#245 — read_file's path returns the asked pages with their
+// numbers, from the cache after the first read; an unpaginated file is page
+// 1; a range outside the file is ErrPageRange.
+func TestLibraryTextSource_ReadPages(t *testing.T) {
+	ctx := context.Background()
+	stor, _ := storage.New(storage.Config{DataDir: t.TempDir()})
+	s := NewLibraryTextSource(stor, parser.DefaultFactoryWith(nil, pagedParser{}))
+	uf := &userfiles.UserFile{ID: "uf9", OwnerUserID: "u1", Name: "p.paged", StoragePath: "users/u1/p"}
+	if err := stor.StoreFile(ctx, uf.StoragePath, []byte("x"), "application/octet-stream"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ReadPages(ctx, uf, 2, 4)
+	if err != nil || len(got) != 2 || got[0].PageNumber != 2 || got[1].Text != "vier" {
+		t.Fatalf("pages 2-4 = %+v, %v; want pages 2 and 4", got, err)
+	}
+	if _, err := s.ReadPages(ctx, uf, 5, 9); !errors.Is(err, ErrPageRange) {
+		t.Errorf("pages 5-9: err = %v, want ErrPageRange", err)
+	}
+	if _, err := s.ReadPages(ctx, uf, 3, 2); !errors.Is(err, ErrPageRange) {
+		t.Errorf("inverted range: err = %v, want ErrPageRange", err)
+	}
+
+	plain, _, puf := libFixture(t, "a.txt", "ganzer Text")
+	got, err = plain.ReadPages(ctx, puf, 1, 1)
+	if err != nil || len(got) != 1 || got[0].PageNumber != 1 || got[0].Text == "" {
+		t.Errorf("unpaginated page 1 = %+v, %v", got, err)
+	}
+}
+
+type ownLib map[string]*userfiles.UserFile
+
+func (o ownLib) Get(_ context.Context, ownerID, id string) (*userfiles.UserFile, error) {
+	if uf, ok := o[id]; ok && uf.OwnerUserID == ownerID {
+		return uf, nil
+	}
+	return nil, userfiles.ErrNotFound
+}
+
+// Oracle: Atlas#245 review — read_file's entry point reads the caller's own
+// file only; another user's id is not found.
+func TestLibraryTextSource_ReadOwnPages(t *testing.T) {
+	ctx := context.Background()
+	s, _, uf := libFixture(t, "a.txt", "ganzer Text")
+	lib := ownLib{uf.ID: uf}
+	if got, err := s.ReadOwnPages(ctx, lib, "u1", uf.ID, 1, 1); err != nil || len(got) != 1 {
+		t.Fatalf("own file: %+v, %v", got, err)
+	}
+	if _, err := s.ReadOwnPages(ctx, lib, "someone-else", uf.ID, 1, 1); !errors.Is(err, userfiles.ErrNotFound) {
+		t.Errorf("foreign file: err = %v, want ErrNotFound", err)
+	}
+}

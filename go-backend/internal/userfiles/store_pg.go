@@ -62,8 +62,15 @@ type UserFile struct {
 	InjectionFlag   bool            `json:"injectionFlag,omitempty"`
 	InjectionDetail json.RawMessage `json:"injectionDetail,omitempty"`
 	// InjectionScreened: a verdict is stored, clean or flagged.
-	InjectionScreened bool     `json:"-"`
-	KBs               []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
+	InjectionScreened bool `json:"-"`
+	// Tokens, Pages and Summary are recorded when the file is parsed
+	// (migration 0115, Atlas#244): the cl100k estimate of its text, the page
+	// count of a paginated format, a short fast-tier summary. Omitted while
+	// unknown.
+	Tokens  *int     `json:"tokens,omitempty"`
+	Pages   *int     `json:"pages,omitempty"`
+	Summary *string  `json:"summary,omitempty"`
+	KBs     []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
 }
 
 // IsLibrary reports whether f is a library file (not a chat attachment).
@@ -149,12 +156,14 @@ func NewStore(pool *pgxpool.Pool) *PGStore { return &PGStore{pool: pool} }
 var _ Store = (*PGStore)(nil)
 
 const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, folder_id::text, replaces_id::text,
-	injection_flag, CASE WHEN injection_flag THEN injection_detail END, injection_detail IS NOT NULL`
+	injection_flag, CASE WHEN injection_flag THEN injection_detail END, injection_detail IS NOT NULL,
+	token_count, page_count, summary`
 
 func scanFile(row pgx.Row) (*UserFile, error) {
 	var f UserFile
 	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt, &f.FolderID, &f.ReplacesID,
-		&f.InjectionFlag, &f.InjectionDetail, &f.InjectionScreened); err != nil {
+		&f.InjectionFlag, &f.InjectionDetail, &f.InjectionScreened,
+		&f.Tokens, &f.Pages, &f.Summary); err != nil {
 		return nil, err
 	}
 	f.KBs = []KBLink{}
