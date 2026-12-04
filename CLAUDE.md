@@ -12,7 +12,7 @@ one before changing a feature**:
 | `docs/glossary-access.md` | Translator glossary roles + resolution ladder, visibility (private / global), adding people (bulk, pending invites, invite links), ownership transfer |
 | `docs/ui-views.md` | Every view of the web app: URL, component, shell, URL dialogs and their sections, gates |
 | `docs/eval-cli.md` | Every `cmd/eval` / `cmd/eval-gen` flag and mode (judge, pairwise, production-context overlays, trajectory, multi-turn, policy) |
-| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0115**) |
+| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0125**) |
 | `docs/feature-recipes.md` | Enablement toggle blocks per gated feature (flag order, SQL grants, ops sequences) |
 | `docs/retrieval.md` / `docs/agent-orchestration.md` | Mechanism + rationale for the retrieval pipeline / orchestrators and chat features |
 | `docs/api-contracts/` | Frontend contracts (agent chat, SSE early open, user file library, owui compat, translator, …) |
@@ -62,10 +62,10 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 
 **Ingestion & sources**
 - `contextual_enrichment*`, `parent_child_*`, `late_chunking_*`, `raptor_*`, `hype_*`, `docling_*`, `embedding_batch_size`, `ingest_enrich_concurrency`, `kg_extraction_concurrency`.
-- `ingest_screening_*` (**on**) — prompt-injection screening; a flag, never a filter. Rule names are a persisted contract.
+- `ingest_screening_*` (**on**) — prompt-injection screening; a flag, never a filter. Rule names are a persisted contract. A library file is screened once and keeps the verdict (`user_files.injection_*`, mig 0120, `internal/libscreen`); topic copies, attachments and library chat read it.
 - `sync_window_*` + per-source `sync_schedule` — nightly sync sweeper (`internal/syncsched`); also fires scheduled evals.
 - `rss_wid_enrichment_enabled` (**on**), `git_repo_enabled` (off).
-- **User file library** (no gate) — `user_files`, `/api/library/...`, index copy reuse, library chat, adoption, orphan sweep. **Only `cascade.DeleteUserFile` may delete a blob of a row with `user_file_id`.** Bump `parseCacheVersion` on parser output changes, `fingerprintVersion` on index-shaping changes, `prompts.KGPromptVersion` on KG prompt changes. Contract `docs/api-contracts/user-file-library.md`.
+- **User file library** (no gate) — `user_files`, `/api/library/...`, index copy reuse, library chat, adoption, orphan sweep, folders (mig 0116), versions/replace (mig 0117), citations of replaced copies (mig 0118, 0119), per-file token/page counts and summary at parse time (mig 0121, `internal/libfacts`), the file's `origin` upload/text/url/crawl (mig 0122), synced sources — feeds, spaces, repositories, crawls — as one library entry each with a folder (`/api/library/sources`, mig 0123, 0124), crawls and fetched pages as web sources synced like RSS (`/api/kb/{id}/web-sources`, job `web-source-sync`, sweeper kind `web`, mig 0125). **Only `cascade.DeleteUserFile` may delete a blob of a row with `user_file_id`.** Bump `parseCacheVersion` on parser output changes, `fingerprintVersion` on index-shaping changes, `prompts.KGPromptVersion` on KG prompt changes. Contract `docs/api-contracts/user-file-library.md`.
 
 **Agents, validation, ops**
 - `agents_allow_privileged_tools` (global-only, off) — lets the agent chat (`chat_agent_chat_enabled`) offer `code_exec`/`sql_query`/`web_search`. The user-created agents and teams are removed from the code; their tables stay until a follow-up migration drops them.
@@ -166,10 +166,10 @@ Details: `docs/feature-reference.md` § Environment variables.
 |---|---|
 | Wire / HTTP | `app`, `httputil`, `middleware`, `auth`, `authhandler`, `localauth`, `apikeyauth`, `sserelay`, `requestid` |
 | Chat orchestration | `chat` (orchestrators, trajectory, gates, post-response), `chatpolicy`, `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
-| Retrieval / ingest | `vector`, `ai`, `splitter`, `processor` (incl. KG write path), `parser` (+ `parser/docling`), `pptx`, `sheetsource`, `tabular` (+ `profile`, `render`, `ingest`, `sqlcheck`, `sqlexec`), `promptsafety` |
+| Retrieval / ingest | `vector`, `ai`, `splitter`, `processor` (incl. KG write path), `parser` (+ `parser/docling`), `pptx`, `sheetsource`, `tabular` (+ `profile`, `render`, `ingest`, `sqlcheck`, `sqlexec`), `promptsafety`, `libscreen`, `libfacts` |
 | Tools (MCP) | `mcp`, `mcp/builtin`, `sessionmem`, `aibudget` |
 | Knowledge graph | `kg` (read path), `kggraph`, `kgevents`, `canonicalize`, `community` |
-| Storage / data | `database`, `store`, `storage`, `pgxutil`, `files`, `userfiles`, `uploadcheck`, `libpaths`, `kbaccess`, `kbvisibility`, `kbsubs`, `kbcategories`, `kbfilters`, `kbmembers`, `kbinvites`, `kbconfig`, `memory`, `policyaccept`, `notifications`, `cascade` |
+| Storage / data | `database`, `store`, `storage`, `pgxutil`, `files`, `userfiles`, `uploadcheck`, `libpaths`, `libaccess`, `kbaccess`, `kbvisibility`, `kbsubs`, `kbcategories`, `kbfilters`, `kbmembers`, `kbinvites`, `kbconfig`, `memory`, `policyaccept`, `notifications`, `cascade` |
 | Extensions | `translator` (text routes, glossary content and CSV import), `translatorlang` (leaf: languages and the site_config keys), `glossaryaccess` (glossary roles, ladder, gate, SQL mirror), `glossarymembers` (members, bulk add, pending invites, invite links, transfer) |
 | Search | `globalsearch` |
 | Admin | `adminagentmetrics`, `adminconfigs`, `adminfeedback`, `admineval`, `adminglobalkbs`, `adminkboverview`, `adminmaintenance`, `adminmcp`, `adminproviders`, `adminusers`, `kb`, `users`, `apikeys`, `auditlogs` |

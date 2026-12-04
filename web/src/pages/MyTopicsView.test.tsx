@@ -90,6 +90,7 @@ const NAV = {
   onViewSharedTopics: vi.fn(),
   onViewDiscover: vi.fn(),
   onViewTranslator: vi.fn(),
+  onViewFiles: () => {},
   onViewProfile: vi.fn(),
   onEditGlobalKb: vi.fn(),
   onViewLegal: vi.fn(),

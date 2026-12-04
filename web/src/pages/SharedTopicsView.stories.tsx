@@ -182,6 +182,7 @@ function SharedKbsHarness(args: SharedKbsStoryArgs) {
             onViewSharedTopics: args.onViewSharedKbs,
             onViewDiscover: args.onViewDiscover,
             onViewTranslator: () => {},
+            onViewFiles: () => {},
             onViewProfile: idle(),
             onEditGlobalKb: idle(),
             onViewLegal: idle(),

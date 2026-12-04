@@ -2,11 +2,13 @@ import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import type { PreviewBack } from '../components/preview/PreviewHeader';
 import axios from 'axios';
 import type { FileEntry, KnowledgeBase } from '../types';
+import { crawlRecord } from '../utils/crawlRecord';
 import { API_BASE_URL, authFetch } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { parseSseStream } from '../utils/sseParser';
 import { previewKindOf } from '../utils/previewKind';
+import { withTruncationNote } from '../utils/previewText';
 import { httpErrorFrom, userErrorMessage } from '../utils/userErrors';
 import type { MediaKind } from '../components/preview/MediaPreviewModal';
 import type { PdfFocus } from '../utils/passageMarks';
@@ -31,11 +33,13 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   const [crawlMaxPages, setCrawlMaxPages] = useState(1);
   const [searchResultsCount, setSearchResultsCount] = useState(5);
   const [crawlResults, setCrawlResults] = useState<{ title: string; content: string; url: string; isEdited?: boolean }[]>([]);
+  // The crawl's start URL: its pages are recorded as one crawl (the library lists it as one entry).
+  const [crawlStartUrl, setCrawlStartUrl] = useState('');
   const [searchResults, setSearchResults] = useState<{ title: string; snippet: string; url: string; content?: string; isEdited?: boolean }[]>([]);
   const [selectedPages, setSelectedPages] = useState<Set<string>>(new Set());
   // `fileId`: the file shown, so the download can be tied to its topic.
   // `ownFile`: the caller's own library file (a chat attachment), which they may always download.
-  const [previewPage, setPreviewPage] = useState<{ title: string; content: string; url: string; format?: 'markdown' | 'text'; back?: PreviewBack; extractedFrom?: string; origin?: string; fileId?: string; ownFile?: boolean } | null>(null);
+  const [previewPage, setPreviewPage] = useState<{ title: string; content: string; url: string; format?: 'markdown' | 'text'; back?: PreviewBack; extractedFrom?: string; origin?: string; fileId?: string; ownFile?: boolean; downloadPath?: string } | null>(null);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [pdfPreview, setPdfPreview] = useState<{ fileId: string; fileName: string; page: number; back?: PreviewBack; downloadPath?: string; focus?: PdfFocus } | null>(null);
   const [showPdfPreview, setShowPdfPreview] = useState(false);
@@ -220,6 +224,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
         }
 
         setCrawlResults(pages);
+        setCrawlStartUrl(input);
         setSelectedPages(new Set(pages.map(p => p.url)));
         setShowWebResults(true);
       }
@@ -268,7 +273,10 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
         setSearchResults([]);
       } else {
         const pagesToAdd = crawlResults.filter(p => selectedPages.has(p.url));
-        await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/add-sources`, { pages: pagesToAdd });
+        await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/add-sources`, {
+          pages: pagesToAdd,
+          ...crawlRecord(crawlStartUrl),
+        });
         setCrawlResults([]);
       }
       setSelectedPages(new Set());
@@ -280,10 +288,13 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     } catch (err: unknown) {
       console.error('Add sources failed:', err);
       toast.error(userErrorMessage(err, t, { fallbackKey: 'addSourcesFailed' }));
+      // Pages before the failing one stay added (e.g. a full quota stops the
+      // batch midway): show them.
+      fetchFiles(currentKb.id);
     } finally {
       setToolLoading(false);
     }
-  }, [currentKb, selectedPages, toolTab, searchResults, crawlResults, fetchFiles, t, toast]);
+  }, [currentKb, selectedPages, toolTab, searchResults, crawlResults, crawlStartUrl, fetchFiles, t, toast]);
 
   const handleUpdateWebResult = useCallback(async (url: string, newContent: string) => {
     if (toolTab === 'websearch') {
@@ -333,7 +344,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
       const res = await axios.get(`${API_BASE_URL}${downloadPath ?? `/api/files/${fileId}/preview`}`, {
         responseType: 'text'
       });
-      setPreviewPage({ title: fileName, content: res.data, url: '', format, back, origin, fileId, ownFile: downloadPath != null });
+      setPreviewPage({ title: fileName, content: res.data, url: '', format, back, origin, fileId, ownFile: downloadPath != null, downloadPath });
       setShowPreviewModal(true);
     } catch (err: unknown) {
       console.error('Failed to fetch file content:', err);
@@ -399,9 +410,32 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   // file id), so it loads from the owner-only library route. Its kind is the
   // same decision; Word-type documents and spreadsheets have no
   // library-side extraction yet and get the "no preview" toast.
+  // Every attachment preview starts a new request generation: a slow text
+  // fetch that finishes after a newer preview was asked for is dropped.
+  const userFileRun = useRef(0);
+
+  // The reader's own file (a chat attachment, a library file) as text the
+  // server extracts: a document's text, a spreadsheet's rendered sheets.
+  const fetchLibraryText = useCallback(async (id: string, name: string, downloadPath: string, run: number) => {
+    try {
+      const res = await axios.get<{ text: string; markdown: boolean; truncated?: boolean }>(`${API_BASE_URL}/api/library/files/${id}/text`);
+      if (run !== userFileRun.current) return;
+      setPreviewPage({
+        title: name, content: withTruncationNote(res.data.text, res.data.truncated === true, res.data.markdown, t('previewTextTruncated')), url: '',
+        format: res.data.markdown ? 'markdown' : 'text', extractedFrom: id, fileId: id, ownFile: true, downloadPath,
+      });
+      setShowPreviewModal(true);
+    } catch (err: unknown) {
+      if (run !== userFileRun.current) return;
+      console.error('Failed to fetch library text:', err);
+      toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' }));
+    }
+  }, [t, toast]);
+
   const handlePreviewUserFile = useCallback((file: { userFileId: string; name: string; mime?: string }) => {
     const { userFileId: id, name } = file;
     const downloadPath = `/api/library/files/${id}/download`;
+    const run = ++userFileRun.current;
     const kind = previewKindOf({ name, type: file.mime });
     switch (kind) {
       case 'pdf':
@@ -417,10 +451,16 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
       case 'video':
         setMediaPreview({ fileId: id, fileName: name, kind, userFileId: id });
         break;
+      case 'document':
+      case 'spreadsheet':
+        // No KB copy to read from (a chat attachment has none): the server
+        // extracts the text from the library file.
+        void fetchLibraryText(id, name, downloadPath, run);
+        break;
       default:
         toast.info(t('previewNotSupported'));
     }
-  }, [fetchFileContent, t, toast]);
+  }, [fetchFileContent, fetchLibraryText, t, toast]);
 
   const closeMediaPreview = useCallback(() => setMediaPreview(null), []);
 

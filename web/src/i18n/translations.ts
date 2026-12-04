@@ -5,6 +5,7 @@ import { workflowTranslations } from './translations.workflow';
 import { translatorTranslations } from './translations.translator';
 import { localAccountsTranslations } from './translations.localAccounts';
 import { notificationsTranslations } from './translations.notifications';
+import { filesTranslations } from './translations.files';
 
 export type Language = 'en' | 'de';
 
@@ -490,6 +491,17 @@ export const translations = {
     sourceKindRss: { de: 'RSS-Feed', en: 'RSS feed' },
     sourceKindConfluence: { de: 'Confluence-Bereich', en: 'Confluence space' },
     sourceKindGit: { de: 'Git-Repository', en: 'Git repository' },
+    sourceKindCrawl: { de: 'Web-Crawl', en: 'Web crawl' },
+    sourceKindWebPage: { de: 'Webseite', en: 'Web page' },
+    webSourceSyncError: { de: 'Die Seiten konnten nicht neu abgerufen werden.', en: 'The pages could not be fetched again.' },
+    webSourceUpdated: { de: 'Webquelle aktualisiert', en: 'Web source updated' },
+    webSourceUpdateFailed: { de: 'Die Webquelle konnte nicht geändert werden.', en: 'Could not update the web source.' },
+    webSourceDeleteFailed: { de: 'Die Webquelle konnte nicht entfernt werden.', en: 'Could not remove the web source.' },
+    webSourceSyncTriggered: { de: 'Seiten werden neu abgerufen', en: 'Fetching the pages again' },
+    webSourceSyncFailed: { de: 'Das Neu-Abrufen konnte nicht gestartet werden.', en: 'Could not start fetching the pages again.' },
+    webSourceSyncNow: { de: 'Jetzt neu abrufen', en: 'Fetch again now' },
+    webSourceSyncing: { de: 'Die Webquelle wird gerade abgerufen. Pausiere oder setze sie fort, wenn der Abruf fertig ist.', en: 'The web source is being fetched right now. Pause or resume it once the fetch is done.' },
+    webSourcePaused: { de: 'Die Webquelle ist pausiert. Setze sie fort, um ihre Seiten neu abzurufen.', en: 'The web source is paused. Resume it to fetch its pages again.' },
     entryStatusCompleted: { de: 'Verarbeitet', en: 'Processed' },
     entryStatusProcessing: { de: 'In Verarbeitung', en: 'Processing' },
     entryStatusPending: { de: 'Wartet', en: 'Waiting' },
@@ -1084,6 +1096,19 @@ export const translations = {
     sourcePanelFullView: { de: 'Vollansicht öffnen', en: 'Open full view' },
     sourcePanelBack: { de: 'Zur Antwort', en: 'Back to answer' },
     sourcePanelDownload: { de: 'Original herunterladen', en: 'Download original' },
+    sourceVersionOld: {
+        de: 'Diese Antwort zitiert eine ältere Fassung. Im Thema gilt inzwischen eine neuere.',
+        en: 'This answer cites an older version. The topic has a newer one now.',
+    },
+    sourceVersionReplaced: {
+        de: 'Die zitierte Fassung wurde ersetzt. Geöffnet wird die neue Fassung, Seiten und Stellen können abweichen.',
+        en: 'The cited version was replaced. The new version opens instead; pages and passages may differ.',
+    },
+    sourceVersionGone: {
+        de: 'Diese Quelle ist nicht mehr im Thema. Die zitierten Stellen bleiben hier lesbar.',
+        en: 'This source is no longer in the topic. The cited passages stay readable here.',
+    },
+    sourceVersionOpenNew: { de: 'Neue Fassung öffnen', en: 'Open the new version' },
     sourcePanelGap: { de: 'weitere Stellen', en: 'more content' },
     openInConfluence: { de: 'In Confluence öffnen', en: 'Open in Confluence' },
     previewWordCount: { de: '{count} Wörter', en: '{count} words' },
@@ -3164,6 +3189,7 @@ export const translations = {
 
     // Topic settings workflow view (translations.workflow.ts)
     ...workflowTranslations,
+    ...filesTranslations,
     // Admin console strings that were hardcoded in the components (translations.admin.ts)
     ...adminTranslations,
     // Translation extension: page, glossaries, invite link, admin section (translations.translator.ts)

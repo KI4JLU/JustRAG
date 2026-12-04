@@ -41,6 +41,12 @@ type RSSPollPayload struct {
 	FeedID string `json:"feedId"`
 }
 
+// WebSourceSyncPayload is the task payload for a web source sync job (a
+// crawl's or a single page's re-fetch, web_crawls).
+type WebSourceSyncPayload struct {
+	SourceID string `json:"sourceId"`
+}
+
 // ConfluenceSyncPayload is the task payload for a Confluence source sync job.
 type ConfluenceSyncPayload struct {
 	SourceID string `json:"sourceId"`

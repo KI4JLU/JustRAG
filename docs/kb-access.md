@@ -320,3 +320,7 @@ access grant. The web app's chip row filters by favorite and by the topic's plat
 - `GET /api/kb/{id}` (`kbViewChain`) serves the catalog: a public KB that is not in the user's
   overview is absent from `GET /api/kb/global`, so opening one fetches the full row. Access is
   decided by `RequireKBRole(view)` alone.
+
+## Agent library tools (Atlas#247)
+
+The agent library tools of the agents release (`list_library`, `read_file`, `search_files`) decide access through `internal/libaccess` only: a library file through its owner (`userfiles.Store.Get`, owner-scoped), a topic copy through `kbaccess.ResolvePreviewCapabilities` — `seeSources` to list it, `previewSources` to read it, lowered by a preview chat's role. It holds no ladder of its own; `TestTopicCopyAgreesWithEffectiveRole` uses `EffectiveRole` + `CapabilitiesFor` as its oracle. Anything the caller may not reach is not found. `search_files` searches only topic copies the caller may list (`SearchableKBs`); there is no user-level index.
