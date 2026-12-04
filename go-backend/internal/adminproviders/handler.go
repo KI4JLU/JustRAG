@@ -293,9 +293,8 @@ func (h *Handler) writeLDAPConfig(w http.ResponseWriter, r *http.Request, raw, e
 
 // prepareLDAPConfig checks uniqueIdAttribute and seals bindCredentials (see
 // sealSecret). existingConfig is the currently stored config JSON (nil on
-// create). Returns the rewritten
-// config to persist, or a non-empty badField naming what the caller got
-// wrong.
+// create). Returns the rewritten config to persist, or a non-empty badField
+// naming what the caller got wrong.
 func (h *Handler) prepareLDAPConfig(raw json.RawMessage, existingConfig json.RawMessage) (json.RawMessage, string, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(raw, &cfg); err != nil {
