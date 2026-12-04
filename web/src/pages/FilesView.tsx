@@ -4,7 +4,7 @@ import {
     Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
     Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, Container,
     Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
-    FilterChips, InputGroup, cn, InputGroupAddon, InputGroupInput, PageHeader, SegmentedControl, SelectionActionBar, Skeleton,
+    FileDropzone, FilterChips, InputGroup, cn, InputGroupAddon, InputGroupInput, PageHeader, SegmentedControl, SelectionActionBar, Skeleton,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -14,10 +14,10 @@ import { AppChrome } from '../components/shell/AppChrome';
 import { FilesTreeGrid } from '../components/files/FilesTreeGrid';
 import { FilesRaster } from '../components/files/FilesRaster';
 import { DEFAULT_SORT, buildRows, buildSourceRows, buildTree, folderPaths, isSourceRowId, sortTree, sourceRowId, topicIndex, type FileRow, type FileSort, type FolderRow, type SourceRow, type TopicInfo } from '../components/files/filesModel';
-import { fileKindOf, type FileKindFilter } from '../components/files/fileKinds';
+import { fileKindOf, fileTitle, type FileKindFilter } from '../components/files/fileKinds';
 import { useStoredFlag } from '../hooks/useStoredFlag';
 import {
-    addLibraryFilesToKb, createLibraryFolder, deleteLibraryFile, deleteLibraryFolder, fetchLibraryUsage, moveLibraryFiles,
+    addLibraryFilesToKb, createLibraryFolder, deleteLibraryFile, deleteLibraryFolder, deleteLibrarySource, fetchLibraryUsage, moveLibraryFiles,
     moveLibrarySources, renameLibraryFolder, unlinkKbCopy, uploadLibraryFile, useLibraryFiles,
     type LibraryFile, type LibrarySource,
 } from '../hooks/useLibraryFiles';
@@ -181,40 +181,96 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
 
     const fail = (err: unknown) => { toast.error(userErrorMessage(err, t)); };
 
-    /** Deletes files everywhere, after a confirm naming every topic that loses them. */
-    const remove = async (targets: LibraryFile[]) => {
-        if (!targets.length) return;
+    // A source row's name as the list shows it, for the confirm.
+    const sourceNames = useMemo(() => {
+        const names = new Map<string, string>();
+        const walk = (list: FileRow[]) => list.forEach(r => {
+            if (r.kind === 'source') names.set(r.id, r.name);
+            if (r.kind === 'folder') walk(r.children);
+        });
+        walk(tree);
+        return names;
+    }, [tree]);
+
+    /**
+     * Deletes library entries everywhere, files and synced sources of every
+     * kind alike, after one confirm naming every topic that loses them. The
+     * library lists a source only through topics the caller owns, so every
+     * listed entry can be deleted completely.
+     */
+    const remove = async (targets: LibraryFile[], sourceIds: string[] = []) => {
+        const sources = sourceIds.flatMap(id => {
+            const source = sourceById.get(id);
+            return source ? [{ id, source }] : [];
+        });
+        if (!targets.length && !sources.length) return;
+        const topicName = (kbId: string) => index.get(kbId)?.name;
+        const sourceKbs = [...new Set(sources.flatMap(({ source }) => source.kbs.map(k => k.kbId)))];
+        // A crawl's pages go with it, once each, unless another listed source
+        // (one not deleted now) holds the page too: that one keeps it.
+        const deleting = new Set(sources.map(x => x.id));
+        const keptByOthers = new Set([...sourceById].flatMap(([id, x]) => (deleting.has(id) ? [] : x.fileIds ?? [])));
+        const targetIds = new Set(targets.map(f => f.id));
+        const pageIds = [...new Set(sources.flatMap(({ source }) => source.fileIds ?? []))]
+            .filter(id => !keptByOthers.has(id) && !targetIds.has(id));
         let usage: string[];
         let cited: string[];
         try {
-            const lists = (await Promise.all(targets.map(f => fetchLibraryUsage(f.id)))).flat();
+            const lists = (await Promise.all([...targetIds, ...pageIds].map(fetchLibraryUsage))).flat();
             // One entry per topic (by id); two topics of the same name both show.
             const byKb = new Map(lists.filter(k => !k.citedOnly).map(k => [k.id, k.name]));
+            for (const id of sourceKbs) {
+                const name = topicName(id);
+                if (name) byKb.set(id, name);
+            }
             usage = [...byKb.values()];
             // Topics whose earlier answers open one of these files as the version they cite.
             // Kept even where the topic also holds another selected file: deleting both can leave the citation nothing to open.
             cited = [...new Map(lists.filter(k => k.citedOnly).map(k => [k.id, k.name])).values()];
         } catch (err) { fail(err); return; }
-        const what = targets.length === 1 ? `„${targets[0].name}"` : fillTemplate(t('filesCount'), { n: targets.length });
+        const total = targets.length + sources.length;
+        const many = total > 1;
+        const count = (n: number, one: string, more: string) => (n === 1 ? t(one) : fillTemplate(t(more), { n }));
+        const what = total === 1
+            ? `„${(targets[0] && fileTitle(targets[0])) ?? sourceNames.get(sources[0].id) ?? ''}"`
+            : targets.length && sources.length
+                ? fillTemplate(t('filesAndSources'), {
+                    files: count(targets.length, 'filesCountOne', 'filesCount'),
+                    sources: count(sources.length, 'filesSourceCountOne', 'filesSourceCount'),
+                })
+                : targets.length ? fillTemplate(t('filesCount'), { n: targets.length }) : fillTemplate(t('filesSourceCount'), { n: sources.length });
         const message = [
             usage.length
-                ? fillTemplate(t('filesDeleteConfirmUsed'), { what, topics: usage.join(', ') })
-                : fillTemplate(t('filesDeleteConfirm'), { what }),
+                ? fillTemplate(t(many ? 'filesDeleteConfirmUsedMany' : 'filesDeleteConfirmUsed'), { what, topics: usage.join(', ') })
+                : fillTemplate(t(many ? 'filesDeleteConfirmMany' : 'filesDeleteConfirm'), { what }),
             ...(cited.length ? [fillTemplate(t('filesDeleteConfirmCited'), { topics: cited.join(', ') })] : []),
         ].join(' ');
         if (!await showConfirm(message, t('filesDeleteTitle'), { tone: 'destructive', confirmLabel: t('delete') })) return;
         setBusy(true);
-        const results = await Promise.allSettled(targets.map(f => deleteLibraryFile(f.id)));
+        // Sources first: a page goes only once every selected source holding it left its topics.
+        const removed = await Promise.allSettled(sources.map(({ source }) => deleteLibrarySource(source)));
+        const failedSources = new Set(sources.filter((_, i) => removed[i].status === 'rejected').map(x => x.id));
+        const blocked = new Set(sources.flatMap(({ id, source }) => (failedSources.has(id) ? source.fileIds ?? [] : [])));
+        const files = [...targetIds, ...pageIds.filter(id => !blocked.has(id))];
+        const deleted = await Promise.allSettled(files.map(deleteLibraryFile));
         setBusy(false);
-        const failed = results.find(r => r.status === 'rejected');
+        const failed = [...removed, ...deleted].find(r => r.status === 'rejected');
         if (failed) fail((failed as PromiseRejectedResult).reason);
-        setSelected(s => s.filter(id => !targets.some(f => f.id === id)));
+        // Only what is gone leaves the selection, so a failed entry can be
+        // retried: a page whose crawl left but whose delete failed is listed
+        // as a file after the reload, and stays selected as one.
+        const failedFiles = files.filter((_, i) => deleted[i].status === 'rejected');
+        const gone = new Set([
+            ...targets.map(f => f.id).filter(id => !failedFiles.includes(id)),
+            ...sources.filter(({ id }) => !failedSources.has(id)).map(x => x.id),
+        ]);
+        setSelected(s => [...new Set([...s.filter(id => !gone.has(id)), ...failedFiles])]);
         void reload({ silent: true });
     };
 
     const unlink = async (file: LibraryFile, topic: TopicInfo, kbFileId: string) => {
         const ok = await showConfirm(
-            fillTemplate(t('filesUnlinkConfirm'), { file: file.name, topic: topic.name }),
+            fillTemplate(t('filesUnlinkConfirm'), { file: fileTitle(file), topic: topic.name }),
             t('filesUnlinkTitle'),
             { tone: 'destructive', confirmLabel: t('filesUnlink') },
         );
@@ -415,7 +471,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                         )}
                     />
                     {/* While a drag runs, the „Neuer Ordner" drop field takes the filter row's place,
-                        in the same cell, so the list below never moves under the cursor. */}
+                        in the same cell and at its height (no min height of its own), so the list below never moves under the cursor. */}
                     <div className="grid">
                         <div
                             className={cn('col-start-1 row-start-1 flex flex-wrap items-center gap-stack-md md:flex-nowrap', dragging > 0 && 'invisible')}
@@ -518,6 +574,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             replacedIds={replacedIds}
                             onRenameFolder={(f) => { void renameFolder(f); }}
                             onDeleteFolder={(f) => { void removeFolder(f); }}
+                            onDeleteSource={(row) => { void remove([], [row.id]); }}
                             onPreviewSource={openSource}
                         />
                     )}
@@ -550,8 +607,8 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                                     <FolderInput aria-hidden="true" className="size-4" />
                                     {t('filesMove')}
                                 </Button>
-                                {selectedFiles.length > 0 && (
-                                    <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { void remove(selectedFiles); }}>
+                                {selectedCount > 0 && (
+                                    <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { void remove(selectedFiles, selectedSources); }}>
                                         <Trash2 aria-hidden="true" className="size-4" />
                                         {t('delete')}
                                     </Button>
@@ -628,7 +685,7 @@ function DropBarButton({ drag, target, icon: Icon, label }: {
             variant="ghost"
             tabIndex={-1}
             {...props}
-            className={cn(target !== 'new' && 'max-w-48', 'data-[drop-over]:bg-primary/10 data-[drop-over]:text-primary')}
+            className={cn(target !== 'new' && 'max-w-48', 'data-[drop-over]:bg-inverse-primary/20 data-[drop-over]:text-inverse-primary')}
         >
             <Icon aria-hidden="true" className="size-4" />
             <span className="truncate">{label}</span>
@@ -638,18 +695,15 @@ function DropBarButton({ drag, target, icon: Icon, label }: {
 
 /** The „Neuer Ordner" drop field that takes the filter row's place while a drag runs. */
 function NewFolderDropField({ drag, label }: { drag: FolderMoveDrag; label: string }) {
-    const props = useDropTarget(drag, 'new');
+    const { 'data-drop-over': over, ...handlers } = useDropTarget(drag, 'new');
     return (
-        <div
-            {...props}
-            className={cn(
-                'col-start-1 row-start-1 flex min-h-12 items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-outline-variant',
-                'text-sm font-medium text-on-surface-variant transition-colors',
-                'data-[drop-over]:border-primary data-[drop-over]:bg-primary/10 data-[drop-over]:text-primary',
-            )}
-        >
-            <FolderPlus aria-hidden="true" className="size-4" />
-            {label}
-        </div>
+        <FileDropzone
+            {...handlers}
+            layout="inline"
+            over={over !== undefined}
+            title={label}
+            icon={<FolderPlus />}
+            className="col-start-1 row-start-1"
+        />
     );
 }

@@ -7,7 +7,7 @@ import { addLibraryFilesToKb, useLibraryFiles, type LibraryFile } from '../../ho
 import { sourceIconFor } from '../sidebar/sourceIconFor';
 import { fillTemplate } from '../../utils/sourceDisplay';
 import { userErrorMessage } from '../../utils/userErrors';
-import { fileBadge } from './fileKinds';
+import { fileBadge, fileTitle } from './fileKinds';
 import { startLibraryDrag } from './libraryDrag';
 import { buildRows, buildTree, type FileRow } from './filesModel';
 import { useLibraryPreview } from './useLibraryPreview';
@@ -56,8 +56,8 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
         setBusy(file.id);
         try {
             const res = await addLibraryFilesToKb(kbId, [file.id]);
-            if (res.added.length) toast.success(fillTemplate(t('filesAddedAsSource'), { name: file.name }));
-            else if (res.skipped.some(s => s.reason === 'already_in_kb')) toast.info(fillTemplate(t('filesAlreadySource'), { name: file.name }));
+            if (res.added.length) toast.success(fillTemplate(t('filesAddedAsSource'), { name: fileTitle(file) }));
+            else if (res.skipped.some(s => s.reason === 'already_in_kb')) toast.info(fillTemplate(t('filesAlreadySource'), { name: fileTitle(file) }));
             else toast.error(t('filesTopicFull'));
             onSourcesChanged();
             void reload({ silent: true });
@@ -76,50 +76,21 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
                 onDragStart={(e) => startLibraryDrag(e, row.file)}
                 icon={createElement(sourceIconFor({ name: row.file.name, type: row.file.mime, origin: 'upload' }), { 'aria-hidden': true })}
                 iconText={fileBadge(row.file)}
-                title={row.file.name}
+                title={fileTitle(row.file)}
                 meta={row.file.injectionFlag ? <InjectionBadge detail={row.file.injectionDetail} /> : undefined}
-                extra={(
-                    <span className="flex items-center">
-                        {/* SidebarCard shows no indicator beside extras, so the mark sits here. */}
-                        {linked && <Check role="img" aria-label={t('filesIsSource')} className="mx-1.5 size-4 text-primary" />}
-                        <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            aria-label={`${t('filesPreview')}: ${row.file.name}`}
-                            title={t('filesPreview')}
-                            onClick={() => openPreview(row.file)}
-                        >
-                            <Eye className="size-4" aria-hidden="true" />
-                        </Button>
-                        {canAttach && <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="size-7"
-                            aria-label={fillTemplate(t('filesAttachToMessage'), { name: row.file.name })}
-                            title={t('filesAttach')}
-                            onClick={() => onAttach(row.file)}
-                        >
-                            <Paperclip className="size-4" aria-hidden="true" />
-                        </Button>}
-                        {canAdd && !linked && (
-                            <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="size-7"
-                                aria-label={fillTemplate(t('filesAddAsSourceAria'), { name: row.file.name })}
-                                title={t('filesAddAsSource')}
-                                disabled={busy === row.id}
-                                onClick={() => { void add(row.file); }}
-                            >
-                                <Plus className="size-4" aria-hidden="true" />
-                            </Button>
-                        )}
-                    </span>
-                )}
+                onOpen={() => openPreview(row.file)}
+                // Already a source of this topic: a check, which yields to the ⋯ on hover.
+                indicator={linked ? <Check role="img" aria-label={t('filesIsSource')} className="size-4 text-primary" /> : undefined}
+                actionsLabel={t('sourceActions')}
+                actions={[
+                    { label: t('filesPreview'), icon: <Eye className="size-4" aria-hidden="true" />, onSelect: () => openPreview(row.file) },
+                    ...(canAttach ? [
+                        { label: t('filesAttach'), icon: <Paperclip className="size-4" aria-hidden="true" />, onSelect: () => onAttach(row.file) },
+                    ] : []),
+                    ...(canAdd && !linked ? [
+                        { label: t('filesAddAsSource'), icon: <Plus className="size-4" aria-hidden="true" />, disabled: busy === row.id, onSelect: () => { void add(row.file); } },
+                    ] : []),
+                ]}
             />
         );
     };

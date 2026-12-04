@@ -238,3 +238,9 @@ export function sortTree(rows: FileRow[], sort: FileSort): FileRow[] {
 export function fileIds(rows: FileRow[]): string[] {
     return rows.flatMap(r => (r.kind === 'file' || r.kind === 'source' ? [r.id] : r.kind === 'folder' ? fileIds(r.children) : []));
 }
+
+/** The selectable ids anywhere inside the given folders (at any depth). */
+export function folderFileIds(rows: FileRow[], folders: ReadonlySet<string>): string[] {
+    return rows.flatMap(r => (r.kind !== 'folder' ? []
+        : folders.has(r.id) ? fileIds(r.children) : folderFileIds(r.children, folders)));
+}

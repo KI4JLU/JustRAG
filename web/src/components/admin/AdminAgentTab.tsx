@@ -38,9 +38,8 @@ function attachmentMaxFileBytes(mb: string): string {
 
 /**
  * One collapsible group of settings: the DS `Collapsible` (a disclosure: the trigger carries
- * `aria-expanded` and `aria-controls`) in a DS `Card`. The header is a `NavItem` row, not a
- * `Button`: a Button shrinks while it is pressed (`active:scale-95`), which makes a full-width
- * header feel squishy. Nothing here animates: the body is simply there or not. The header is
+ * `aria-expanded` and `aria-controls`) in a DS `Card`. The header is a `NavItem` row (a full-width
+ * row, not a `Button`). Nothing here animates: the body is simply there or not. The header is
  * square (`rounded-none`): the card clips its hover fill to the card's own corners, so the fill
  * meets the open body in a straight line instead of leaving notches.
  */

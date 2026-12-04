@@ -220,17 +220,17 @@ describe('AdminEvalTab — control census', () => {
         // the DS, observable as a class from the DS Button's base recipe or as a
         // Radix control's role.
         //
-        // The marker is `active:scale-95`, NOT the `rounded-action` that
+        // The marker is `disabled:opacity-60`, NOT the `rounded-action` that
         // AdminAgentTab.test.tsx uses: this tab is full of icon-only buttons,
         // and `size="icon"` adds `rounded-full`, which tailwind-merge resolves
-        // by DROPPING `rounded-action` from the class list. `active:scale-95`
-        // has no conflicting utility and therefore survives every variant.
+        // by DROPPING `rounded-action` from the class list. `disabled:opacity-60`
+        // (DS Button base) has no conflicting utility and survives every variant.
         const { container } = await renderTab();
 
         const strays = Array.from(container.querySelectorAll('button')).filter(b => {
             if (b.getAttribute('role') === 'checkbox') return false; // DS Checkbox
             if (b.getAttribute('role') === 'combobox') return false; // DS SelectTrigger
-            return !b.className.split(/\s+/).includes('active:scale-95'); // DS Button
+            return !b.className.split(/\s+/).includes('disabled:opacity-60'); // DS Button
         });
 
         expect(strays.map(b => b.getAttribute('aria-label') || b.textContent?.trim())).toEqual([]);

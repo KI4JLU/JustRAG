@@ -1081,6 +1081,7 @@ export const translations = {
     sidePanelMaximize: { de: 'Seitenbereich maximieren', en: 'Maximise side panel' },
     sidePanelRestore: { de: 'Seitenbereich verkleinern', en: 'Restore side panel' },
     sidePanelCitationsKey: { de: 'Q', en: 'C' },
+    sidePanelFilesKey: { de: 'D', en: 'F' },
     sidePanelCitations: { de: 'Quellenangaben', en: 'Citations' },
     sidePanelCloseCitations: { de: 'Quellenangaben schließen', en: 'Close citations' },
     sidePanelCitationsQuestion: { de: 'Frage', en: 'Question' },
