@@ -10,8 +10,8 @@ import (
 	"github.com/justrag/go-backend/internal/users"
 )
 
-// ErrUsernameTaken is CreateLDAPUser's refusal: the username exists already
-// in some letter case.
+// ErrUsernameTaken is CreateLDAPUser's and CreateUser's refusal: the
+// username exists already in some letter case.
 var ErrUsernameTaken = errors.New("username taken")
 
 // ldapRefusal is why an LDAP login with valid credentials gets no session.

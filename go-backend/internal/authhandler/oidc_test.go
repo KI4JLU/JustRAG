@@ -29,6 +29,13 @@ type fakeOIDCStore struct {
 	linkErr        error
 	linkGuarded    bool // LinkUserExternalID reports the guarded UPDATE matching no row
 	createErr      error
+	// raceCreate, when set, runs on each CreateUser call before it inserts;
+	// a non-nil error is returned instead (a concurrent login won).
+	raceCreate func(f *fakeOIDCStore, data users.UserCreate) error
+	// lateExternal joins byExternalID after the first lookup by subject (a
+	// concurrent login committing in between).
+	lateExternal    map[string]*users.UserRow
+	externalLookups int
 
 	appliedInvitesFor string
 	synced            []ProviderProfile
@@ -44,6 +51,11 @@ func (f *fakeOIDCStore) GetUserByUsername(ctx context.Context, username string) 
 func (f *fakeOIDCStore) CreateUser(ctx context.Context, data users.UserCreate) (*users.UserRow, error) {
 	if f.createErr != nil {
 		return nil, f.createErr
+	}
+	if f.raceCreate != nil {
+		if err := f.raceCreate(f, data); err != nil {
+			return nil, err
+		}
 	}
 	f.created = append(f.created, data)
 	f.nextID++
@@ -70,6 +82,9 @@ func (f *fakeOIDCStore) GetActiveOIDCProvider(ctx context.Context) (*adminprovid
 func (f *fakeOIDCStore) GetUserByExternalID(ctx context.Context, externalID string) (*users.UserRow, error) {
 	if f.getExternalErr != nil {
 		return nil, f.getExternalErr
+	}
+	if f.externalLookups++; f.externalLookups > 1 && f.lateExternal[externalID] != nil {
+		return f.lateExternal[externalID], nil
 	}
 	return f.byExternalID[externalID], nil
 }
@@ -491,4 +506,117 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// Oracle: a login that loses to a concurrent write accepts only its own
+// subject's row. The same person gets the row the other login created; a
+// row that just appeared under the name (another person's case variant, an
+// LDAP first login) is refused and never linked.
+func TestResolveOIDCUser_LostProvisioningRace(t *testing.T) {
+	t.Run("same subject", func(t *testing.T) {
+		winner := &users.UserRow{ID: "u-w", Username: "alice", AuthMethod: "oidc", ExternalID: ptr("sub-123")}
+		store := &fakeOIDCStore{byExternalID: map[string]*users.UserRow{}, byUsername: map[string][]*users.UserRow{}}
+		store.raceCreate = func(f *fakeOIDCStore, _ users.UserCreate) error {
+			f.byExternalID["sub-123"], f.byUsername["alice"] = winner, []*users.UserRow{winner}
+			return ErrUsernameTaken
+		}
+		got, err := resolveOIDCUser(context.Background(), store, sampleClaims())
+		if err != nil || got.ID != "u-w" {
+			t.Fatalf("got %v, %v; want the winner's row", got, err)
+		}
+		if len(store.created) != 0 {
+			t.Fatalf("created %d rows, want 0", len(store.created))
+		}
+	})
+	for _, other := range []*users.UserRow{
+		{ID: "u-o", Username: "Alice", AuthMethod: "oidc", Role: "user", ExternalID: ptr("sub-other")},
+		{ID: "u-l", Username: "alice", AuthMethod: "ldap", Role: "user", ExternalID: ptr("ldap:0a1b")},
+	} {
+		t.Run("name taken by "+other.AuthMethod+" row", func(t *testing.T) {
+			store := &fakeOIDCStore{byExternalID: map[string]*users.UserRow{}, byUsername: map[string][]*users.UserRow{}}
+			store.raceCreate = func(f *fakeOIDCStore, _ users.UserCreate) error {
+				f.byUsername["alice"] = []*users.UserRow{other}
+				return ErrUsernameTaken
+			}
+			_, err := resolveOIDCUser(context.Background(), store, sampleClaims())
+			if !errors.Is(err, ErrOIDCLinkRefused) {
+				t.Fatalf("err = %v, want ErrOIDCLinkRefused", err)
+			}
+			if len(store.created) != 0 || len(store.linked) != 0 {
+				t.Fatalf("created %d, linked %d; want neither", len(store.created), len(store.linked))
+			}
+		})
+	}
+}
+
+// Oracle: when this subject's row commits between the lookup by subject and
+// the lookup by username, the login gets that row instead of a refusal for
+// an account "already linked to another subject".
+func TestResolveOIDCUser_SubjectRowAppearsBetweenLookups(t *testing.T) {
+	winner := &users.UserRow{ID: "u-w", Username: "alice", AuthMethod: "oidc", Role: "user", ExternalID: ptr("sub-123")}
+	store := &fakeOIDCStore{
+		byExternalID: map[string]*users.UserRow{},
+		lateExternal: map[string]*users.UserRow{"sub-123": winner},
+		byUsername:   map[string][]*users.UserRow{"alice": {winner}},
+	}
+	got, err := resolveOIDCUser(context.Background(), store, sampleClaims())
+	if err != nil || got.ID != "u-w" {
+		t.Fatalf("got %v, %v; want the subject's row", got, err)
+	}
+	if len(store.created) != 0 || len(store.linked) != 0 {
+		t.Fatalf("created %d, linked %d; want neither", len(store.created), len(store.linked))
+	}
+}
+
+// Oracle: when two logins of one subject link the same legacy row, the one
+// whose guarded link matches no row gets the row the other one linked.
+func TestResolveOIDCUser_LostLinkRace(t *testing.T) {
+	legacy := &users.UserRow{ID: "u-42", Username: "alice", AuthMethod: "ldap", Role: "user"}
+	linked := &users.UserRow{ID: "u-42", Username: "alice", AuthMethod: "oidc", Role: "user", ExternalID: ptr("sub-123")}
+	store := &fakeOIDCStore{
+		byExternalID: map[string]*users.UserRow{},
+		lateExternal: map[string]*users.UserRow{"sub-123": linked},
+		byUsername:   map[string][]*users.UserRow{"alice": {legacy}},
+		linkGuarded:  true,
+	}
+	got, err := resolveOIDCUser(context.Background(), store, sampleClaims())
+	if err != nil || got.ID != "u-42" || got.AuthMethod != "oidc" {
+		t.Fatalf("got %v, %v; want the row the other login linked", got, err)
+	}
+}
+
+// Oracle: an ordinary refusal (not a lost race) is final: the subject is not
+// looked up again, so a row of that subject appearing meanwhile does not
+// turn the refusal into a login.
+func TestResolveOIDCUser_RefusalIsNotRetried(t *testing.T) {
+	admin := &users.UserRow{ID: "u-a", Username: "alice", AuthMethod: "ldap", Role: "admin"}
+	store := &fakeOIDCStore{
+		byExternalID: map[string]*users.UserRow{},
+		lateExternal: map[string]*users.UserRow{"sub-123": {ID: "u-w", Username: "alice2", AuthMethod: "oidc", ExternalID: ptr("sub-123")}},
+		byUsername:   map[string][]*users.UserRow{"alice": {admin}},
+	}
+	got, err := resolveOIDCUser(context.Background(), store, sampleClaims())
+	if !errors.Is(err, ErrOIDCLinkRefused) || got != nil {
+		t.Fatalf("got %v, %v; want a refusal", got, err)
+	}
+	if store.externalLookups != 1 {
+		t.Fatalf("%d lookups by subject, want 1", store.externalLookups)
+	}
+}
+
+// Oracle: every refusal carries ErrOIDCLinkRefused, also an ambiguous
+// username and a subject row that vanished again before the re-read.
+func TestResolveOIDCUser_RefusalsCarrySentinel(t *testing.T) {
+	ambiguous := &fakeOIDCStore{byExternalID: map[string]*users.UserRow{}, byUsername: map[string][]*users.UserRow{
+		"alice": {{ID: "u-1", Username: "alice"}, {ID: "u-2", Username: "Alice"}},
+	}}
+	if _, err := resolveOIDCUser(context.Background(), ambiguous, sampleClaims()); !errors.Is(err, ErrOIDCLinkRefused) {
+		t.Fatalf("ambiguous username: err = %v, want ErrOIDCLinkRefused", err)
+	}
+	vanished := &fakeOIDCStore{byExternalID: map[string]*users.UserRow{}, byUsername: map[string][]*users.UserRow{
+		"alice": {{ID: "u-w", Username: "alice", AuthMethod: "oidc", ExternalID: ptr("sub-123")}},
+	}}
+	if _, err := resolveOIDCUser(context.Background(), vanished, sampleClaims()); !errors.Is(err, ErrOIDCLinkRefused) {
+		t.Fatalf("vanished subject row: err = %v, want ErrOIDCLinkRefused", err)
+	}
 }

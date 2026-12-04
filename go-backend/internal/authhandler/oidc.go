@@ -20,6 +20,7 @@ import (
 	"github.com/justrag/go-backend/internal/adminproviders"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/pgxutil"
 	"github.com/justrag/go-backend/internal/users"
 )
 
@@ -822,7 +823,13 @@ func oidcLinkRefusal(u *users.UserRow) string {
 //     are stable across an employee's lifecycle; emails change. Only rows
 //     oidcLinkRefusal accepts are linked; any other match fails the login
 //     (ErrOIDCLinkRefused) rather than falling through to create.
-//  3. no match → create new OIDC-provisioned user.
+//  3. no match → create new OIDC-provisioned user. The insert refuses a
+//     username taken in any letter case (ErrUsernameTaken).
+//
+// A pass that loses to a concurrent write (the insert refused, the link's
+// guard matching no row, the subject's row appearing between the lookups)
+// re-reads the subject's row and accepts only that: a row that just appeared
+// under the name is never linked.
 //
 // Fails closed if the username matches >1 rows. users.username has a unique
 // constraint, but it is case-sensitive in Postgres, so legacy mixed-case
@@ -832,15 +839,54 @@ func oidcLinkRefusal(u *users.UserRow) string {
 // fallback to email — that would defeat the point of switching). The create
 // branch still derives a username from email-local-part / sub as last resort.
 func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*users.UserRow, error) {
-	if existing, err := store.GetUserByExternalID(ctx, claims.Sub); err != nil {
+	u, err := resolveOIDCUserOnce(ctx, store, claims)
+	taken := errors.Is(err, ErrUsernameTaken) || pgxutil.IsUniqueViolation(err)
+	if !taken && !errors.Is(err, errOIDCRaced) {
+		return u, err
+	}
+	// A concurrent login wrote first. Only this subject's own row is
+	// accepted now: a row that just appeared under the name may belong to
+	// someone else (an LDAP first login, a case variant) and is never linked.
+	won, rerr := oidcUserBySubject(ctx, store, claims)
+	if rerr != nil || won != nil {
+		return won, rerr
+	}
+	if taken {
+		return nil, fmt.Errorf("%w: username taken in some letter case: %w", ErrOIDCLinkRefused, err)
+	}
+	if !errors.Is(err, ErrOIDCLinkRefused) {
+		// The subject's row was gone again by the re-read.
+		return nil, fmt.Errorf("%w: %w", ErrOIDCLinkRefused, err)
+	}
+	return nil, err
+}
+
+// errOIDCRaced marks a resolution step that saw a concurrent write;
+// resolveOIDCUser then re-reads the subject's row.
+var errOIDCRaced = errors.New("oidc login raced")
+
+// oidcUserBySubject is branch 1: the row holding the subject, (nil, nil)
+// when none does.
+func oidcUserBySubject(ctx context.Context, store OIDCStore, claims oidcClaims) (*users.UserRow, error) {
+	existing, err := store.GetUserByExternalID(ctx, claims.Sub)
+	if err != nil {
 		return nil, fmt.Errorf("lookup by external_id: %w", err)
-	} else if existing != nil {
-		if existing.AuthMethod == users.AuthMethodLDAP {
-			// external_id also holds LDAP entry ids; a sub equal to one never
-			// logs in to that LDAP account.
-			return nil, fmt.Errorf("%w: subject matches an ldap account's directory id (user %s)", ErrOIDCLinkRefused, existing.ID)
-		}
-		return syncProfile(ctx, store, existing, claims.profile()), nil
+	}
+	if existing == nil {
+		return nil, nil
+	}
+	if existing.AuthMethod == users.AuthMethodLDAP {
+		// external_id also holds LDAP entry ids; a sub equal to one never
+		// logs in to that LDAP account.
+		return nil, fmt.Errorf("%w: subject matches an ldap account's directory id (user %s)", ErrOIDCLinkRefused, existing.ID)
+	}
+	return syncProfile(ctx, store, existing, claims.profile()), nil
+}
+
+// resolveOIDCUserOnce is one pass of resolveOIDCUser's three branches.
+func resolveOIDCUserOnce(ctx context.Context, store OIDCStore, claims oidcClaims) (*users.UserRow, error) {
+	if existing, err := oidcUserBySubject(ctx, store, claims); err != nil || existing != nil {
+		return existing, err
 	}
 
 	email := strings.TrimSpace(claims.Email)
@@ -852,10 +898,15 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 			return nil, fmt.Errorf("lookup by username: %w", err)
 		}
 		if len(matches) > 1 {
-			return nil, fmt.Errorf("oidc_username_conflict: %d users share username %q", len(matches), preferredUN)
+			return nil, fmt.Errorf("%w: oidc_username_conflict: %d users share username %q", ErrOIDCLinkRefused, len(matches), preferredUN)
 		}
 		if len(matches) == 1 {
 			m := matches[0]
+			if m.ExternalID != nil && *m.ExternalID == claims.Sub {
+				// A concurrent login of this subject committed after the
+				// lookup by subject.
+				return nil, errOIDCRaced
+			}
 			if reason := oidcLinkRefusal(m); reason != "" {
 				return nil, fmt.Errorf("%w: %s (user %s)", ErrOIDCLinkRefused, reason, m.ID)
 			}
@@ -864,7 +915,7 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 				return nil, err
 			}
 			if linked == nil {
-				return nil, fmt.Errorf("%w: account changed before the link (user %s)", ErrOIDCLinkRefused, m.ID)
+				return nil, fmt.Errorf("%w: account changed before the link (user %s): %w", ErrOIDCLinkRefused, m.ID, errOIDCRaced)
 			}
 			return syncProfile(ctx, store, linked, claims.profile()), nil
 		}
