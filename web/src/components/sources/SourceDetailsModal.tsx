@@ -2,7 +2,7 @@ import React, { createElement, useCallback, useEffect, useRef, useState } from '
 import { BookOpen, GitBranch, Globe, Maximize2, Minimize2, RefreshCw, Rss, Trash2 } from 'lucide-react';
 import { Button, Dialog, DialogContent, cn } from '@ki4jlu/design-system';
 import type { FileEntry } from '../../types';
-import { SOURCE_SYNC_ERROR_KEY, crawledPageTitle, sourceDetailsTitle, type SourceDetailsTarget } from './sourceDetails';
+import { crawledPageTitle, sourceDetailsTitle, syncedSourceErrorKey, type SourceDetailsTarget } from './sourceDetails';
 import { useTheme } from '../../contexts/ThemeContext';
 import { IngestStageIndicator } from '../sidebar/IngestStageIndicator';
 import { PreviewHeaderBand } from '../preview/PreviewDialog';
@@ -129,8 +129,8 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                 />
 
                 {/* The source's errorMessage is the remote system's text: never shown. */}
-                {target.source.status === 'error' && (
-                    <p className="m-0 border-b border-outline-variant bg-error/10 px-6 py-2 text-sm text-error">{t(SOURCE_SYNC_ERROR_KEY[target.kind])}</p>
+                {syncedSourceErrorKey(target) && (
+                    <p className="m-0 border-b border-outline-variant bg-error/10 px-6 py-2 text-sm text-error">{t(syncedSourceErrorKey(target)!)}</p>
                 )}
 
                 {files && (
