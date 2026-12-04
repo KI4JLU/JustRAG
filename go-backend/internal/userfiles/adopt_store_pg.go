@@ -23,11 +23,13 @@ func (s *PGAdoptStore) GetLegacy(ctx context.Context, fileID, kbID string) (*Leg
 	}
 	var f LegacyFile
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, kb_id::text, name, COALESCE(type,''), COALESCE(size,0)::bigint,
-		       COALESCE(origin,''), COALESCE(status,''), COALESCE(storage_path,''),
-		       COALESCE(user_file_id::text,''), COALESCE(uploaded_by::text,'')
-		  FROM files WHERE id = $1::uuid AND kb_id = $2::uuid`, fileID, kbID).
-		Scan(&f.ID, &f.KBID, &f.Name, &f.Type, &f.Size, &f.Origin, &f.Status, &f.StoragePath, &f.UserFileID, &f.UploadedBy)
+		SELECT f.id::text, f.kb_id::text, f.name, COALESCE(f.type,''), COALESCE(f.size,0)::bigint,
+		       COALESCE(f.origin,''), COALESCE(f.status,''), COALESCE(f.storage_path,''),
+		       COALESCE(f.user_file_id::text,''), COALESCE(f.uploaded_by::text,''),
+		       COALESCE(kb.user_id::text,'')
+		  FROM files f JOIN knowledge_bases kb ON kb.id = f.kb_id
+		 WHERE f.id = $1::uuid AND f.kb_id = $2::uuid`, fileID, kbID).
+		Scan(&f.ID, &f.KBID, &f.Name, &f.Type, &f.Size, &f.Origin, &f.Status, &f.StoragePath, &f.UserFileID, &f.UploadedBy, &f.KBOwner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

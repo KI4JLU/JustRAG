@@ -28,6 +28,9 @@ import { FILE_AND_LIBRARY_DRAG_TYPES, LIBRARY_DRAG_TYPE, parseLibraryDrag } from
 import { fillTemplate } from '../../utils/sourceDisplay';
 import { userErrorMessage } from '../../utils/userErrors';
 
+/** How long the row of a dropped, already-added source stays marked. */
+const SOURCE_HIGHLIGHT_MS = 2400;
+
 const SourcesPanelComp: React.FC = () => {
     const { t } = useTheme();
     const { currentKb } = useKbCore();
@@ -75,6 +78,14 @@ const SourcesPanelComp: React.FC = () => {
     // file from the Dateien side panel — turn the source list into a dropzone.
     const fileDragActive = useWindowFileDrag(canAdd, FILE_AND_LIBRARY_DRAG_TYPES);
     const toast = useToast();
+    // The row a drop of an existing source points at, marked for a moment
+    // (`at` restarts the mark when the same file is dropped again).
+    const [highlighted, setHighlighted] = useState<{ id: string; at: number } | null>(null);
+    useEffect(() => {
+        if (!highlighted) return;
+        const timer = setTimeout(() => setHighlighted(null), SOURCE_HIGHLIGHT_MS);
+        return () => clearTimeout(timer);
+    }, [highlighted]);
     // A library file dropped here becomes a source without a re-upload; one
     // that already is a source adds nothing.
     const addLibraryFile = useCallback(async (data: string) => {
@@ -83,7 +94,12 @@ const SourcesPanelComp: React.FC = () => {
         try {
             const res = await addLibraryFilesToKb(currentKb.id, [file.id]);
             if (res.added.length) toast.success(fillTemplate(t('filesAddedAsSource'), { name: file.name }));
-            else if (res.skipped.some(sk => sk.reason === 'already_in_kb')) toast.info(fillTemplate(t('filesAlreadySource'), { name: file.name }));
+            else if (res.skipped.some(sk => sk.reason === 'already_in_kb')) {
+                toast.info(fillTemplate(t('filesAlreadySource'), { name: file.name }));
+                // No duplicate: the row it already has is marked instead.
+                const existing = fileMgmt.files.find(f => f.userFileId === file.id);
+                if (existing) setHighlighted({ id: existing.id, at: Date.now() });
+            }
             else toast.error(t('filesTopicFull'));
             void fileMgmt.fetchFiles(currentKb.id);
             notifyLibraryChanged();
@@ -332,6 +348,7 @@ const SourcesPanelComp: React.FC = () => {
                 ) : (
                 <SourcesSection
                     files={files}
+                    highlightedFileId={highlighted?.id}
                     uploads={uploads}
                     onPreviewSource={handlePreviewSource}
                     selection={mode?.keys ?? null}
