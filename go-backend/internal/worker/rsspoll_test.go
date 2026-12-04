@@ -224,6 +224,9 @@ var _ files.Store = (*fakeFileStore)(nil)
 func (f *fakeFileStore) GetFileByID(context.Context, string) (*files.FileInfo, error) {
 	return nil, nil
 }
+func (f *fakeFileStore) ResolveReplaced(context.Context, string) (*files.Replacement, error) {
+	return nil, nil
+}
 func (f *fakeFileStore) DeleteFileRecord(_ context.Context, id string) error {
 	if f.events != nil {
 		*f.events = append(*f.events, "delete-record:"+id)

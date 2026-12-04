@@ -29,6 +29,10 @@ type UnusedUserFileDeleter interface {
 // ReplaceStore is the files-side state of a replace (implemented by *PGStore).
 type ReplaceStore interface {
 	MarkPendingReplace(ctx context.Context, newCopy, oldCopy string, deleteOld bool) (bool, error)
+	// PendingReplace reports the copy pending to take oldCopy's place
+	// ("" for none), and whether oldCopy itself is still pending to take
+	// another copy's place (an earlier replace not finished yet).
+	PendingReplace(ctx context.Context, oldCopy string) (successor string, replacing bool, err error)
 }
 
 // ReplaceFinalizer finishes a pending replace once the new copy is indexed
@@ -190,6 +194,29 @@ func (h *Handler) relinkOne(ctx context.Context, user *auth.Claims, link userfil
 	if !caps.AddSources || !caps.ManageSources {
 		return false, replaceSkipForbidden
 	}
+	// Busy before the new file is added here, so a refused replace leaves
+	// the topic as it was: another replace of the same copy is under way,
+	// or the copy is still taking an older one's place (replacing it now
+	// would leave that older copy behind). A repeat of the very same
+	// replace — its swap failed to finish — goes on to finish it.
+	successor, replacing, err := h.replaceStore.PendingReplace(ctx, link.FileID)
+	if err != nil {
+		log.Error("replace: check pending", "error", err)
+		return false, replaceSkipError
+	}
+	if replacing {
+		return false, replaceSkipBusy
+	}
+	if successor != "" {
+		mine, err := h.store.GetKBCopy(ctx, link.KBID, newID)
+		if err != nil {
+			log.Error("replace: find new copy", "error", err)
+			return false, replaceSkipError
+		}
+		if mine != successor {
+			return false, replaceSkipBusy
+		}
+	}
 	res, err := h.AddLibraryFiles(ctx, user.ID, link.KBID, kb.IsGlobal, []string{newID})
 	if err != nil {
 		log.Error("replace: add new copy", "error", err)
@@ -214,6 +241,8 @@ func (h *Handler) relinkOne(ctx context.Context, user *auth.Claims, link userfil
 		return false, replaceSkipError
 	}
 	if !marked {
+		// Lost a race with another replace after the check. The copy added
+		// here stays: another replace may have adopted it meanwhile.
 		return false, replaceSkipBusy
 	}
 	// B already indexed in this topic (it was there before): swap now.

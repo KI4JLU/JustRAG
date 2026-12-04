@@ -73,6 +73,10 @@ type KBUsage struct {
 	Name        string `json:"name"`
 	Visibility  string `json:"visibility"`
 	MemberCount int    `json:"memberCount"`
+	// CitedOnly: the KB holds no copy, but answers in it cite a copy a
+	// replace removed, and they open this file as that old version
+	// (migration 0111). Deleting it makes them open the newer copy.
+	CitedOnly bool `json:"citedOnly,omitempty"`
 }
 
 // NewUserFile is the insert payload.
@@ -354,20 +358,29 @@ type usageRow struct {
 	Name        string `db:"name"`
 	Visibility  string `db:"visibility"`
 	MemberCount int    `db:"member_count"`
+	CitedOnly   bool   `db:"cited_only"`
 }
 
 func (s *PGStore) Usage(ctx context.Context, ownerID, id string) ([]KBUsage, error) {
 	if _, err := s.Get(ctx, ownerID, id); err != nil {
 		return nil, err
 	}
+	// The KBs holding a copy, then those that only cite a removed copy
+	// whose old version is this file (file_replacements).
 	rows, err := pgxutil.QueryRows[usageRow](ctx, s.pool, `
 		SELECT kb.id::text AS id, kb.name AS name, kb.visibility::text AS visibility,
-		       (SELECT COUNT(*)::int FROM kb_members m WHERE m.kb_id = kb.id) AS member_count
-		  FROM files f
-		  JOIN user_files uf ON uf.id = f.user_file_id
-		  JOIN knowledge_bases kb ON kb.id = f.kb_id
-		 WHERE uf.id = $2::uuid AND uf.owner_user_id = $1::uuid
-		 ORDER BY kb.name`, ownerID, id)
+		       (SELECT COUNT(*)::int FROM kb_members m WHERE m.kb_id = kb.id) AS member_count,
+		       u.cited_only
+		  FROM (
+		        SELECT f.kb_id, false AS cited_only FROM files f WHERE f.user_file_id = $2::uuid
+		        UNION
+		        SELECT r.kb_id, true FROM file_replacements r
+		         WHERE r.old_user_file_id = $2::uuid
+		           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.user_file_id = $2::uuid AND f.kb_id = r.kb_id)
+		       ) u
+		  JOIN knowledge_bases kb ON kb.id = u.kb_id
+		  JOIN user_files uf ON uf.id = $2::uuid AND uf.owner_user_id = $1::uuid
+		 ORDER BY u.cited_only, kb.name`, ownerID, id)
 	if err != nil {
 		return nil, err
 	}

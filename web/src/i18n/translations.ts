@@ -1088,6 +1088,19 @@ export const translations = {
     sourcePanelFullView: { de: 'Vollansicht öffnen', en: 'Open full view' },
     sourcePanelBack: { de: 'Zur Antwort', en: 'Back to answer' },
     sourcePanelDownload: { de: 'Original herunterladen', en: 'Download original' },
+    sourceVersionOld: {
+        de: 'Diese Antwort zitiert eine ältere Fassung. Im Thema gilt inzwischen eine neuere.',
+        en: 'This answer cites an older version. The topic has a newer one now.',
+    },
+    sourceVersionReplaced: {
+        de: 'Die zitierte Fassung wurde ersetzt. Geöffnet wird die neue Fassung, Seiten und Stellen können abweichen.',
+        en: 'The cited version was replaced. The new version opens instead; pages and passages may differ.',
+    },
+    sourceVersionGone: {
+        de: 'Diese Quelle ist nicht mehr im Thema. Die zitierten Stellen bleiben hier lesbar.',
+        en: 'This source is no longer in the topic. The cited passages stay readable here.',
+    },
+    sourceVersionOpenNew: { de: 'Neue Fassung öffnen', en: 'Open the new version' },
     sourcePanelGap: { de: 'weitere Stellen', en: 'more content' },
     openInConfluence: { de: 'In Confluence öffnen', en: 'Open in Confluence' },
     previewWordCount: { de: '{count} Wörter', en: '{count} words' },

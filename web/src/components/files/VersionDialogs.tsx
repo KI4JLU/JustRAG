@@ -97,10 +97,7 @@ function UploadSuggestion({ offer }: { offer: VersionOffer }) {
                         </Select>
                     </div>
                 )}
-                <div className="flex items-center gap-2">
-                    <Checkbox id="version-offer-delete" checked={deleteOld} onCheckedChange={(v) => setDeleteOld(v === true)} />
-                    <Label htmlFor="version-offer-delete">{fillTemplate(t('versionDeleteOld'), { name: older.name })}</Label>
-                </div>
+                <DeleteOldChoice id="version-offer-delete" name={older.name} checked={deleteOld} onCheckedChange={setDeleteOld} />
                 <DialogFooter>
                     <Button type="button" variant="outline" disabled={busy} onClick={() => { void doReplace(); }}>
                         {t('versionReplaceThis')}
@@ -198,10 +195,7 @@ function ReplaceDialog() {
                     <Upload aria-hidden="true" className="size-4" />
                     {t('versionUploadNew')}
                 </Button>
-                <div className="flex items-center gap-2">
-                    <Checkbox id="version-replace-delete" checked={deleteOld} onCheckedChange={(v) => setDeleteOld(v === true)} />
-                    <Label htmlFor="version-replace-delete">{fillTemplate(t('versionDeleteOld'), { name: old.name })}</Label>
-                </div>
+                <DeleteOldChoice id="version-replace-delete" name={old.name} checked={deleteOld} onCheckedChange={setDeleteOld} />
                 {/* The committed choice, spelled out: the list's highlight follows the keyboard. */}
                 <p className="m-0 text-sm text-on-surface-variant" aria-live="polite">
                     {chosenFile ? fillTemplate(t('versionChosen'), { name: chosenFile.name }) : t('versionChooseHint')}
@@ -212,5 +206,30 @@ function ReplaceDialog() {
                 </DialogFooter>
             </DialogContent>
         </Dialog>
+    );
+}
+
+/**
+ * „Danach löschen" with what it means for answers that cite the old file:
+ * kept, they open the version they cited; deleted, they open the new one
+ * (the swap records which copy took the old one's place).
+ */
+function DeleteOldChoice({ id, name, checked, onCheckedChange }: {
+    id: string;
+    name: string;
+    checked: boolean;
+    onCheckedChange: (checked: boolean) => void;
+}) {
+    const { t } = useTheme();
+    return (
+        <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+                <Checkbox id={id} checked={checked} onCheckedChange={(v) => onCheckedChange(v === true)} aria-describedby={`${id}-hint`} />
+                <Label htmlFor={id}>{fillTemplate(t('versionDeleteOld'), { name })}</Label>
+            </div>
+            <p id={`${id}-hint`} className="m-0 ps-6 text-sm text-on-surface-variant" aria-live="polite">
+                {t(checked ? 'versionDeleteOldCitations' : 'versionKeepOldCitations')}
+            </p>
+        </div>
     );
 }

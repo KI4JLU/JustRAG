@@ -58,6 +58,8 @@ export interface LibraryUsageKb {
     name: string;
     visibility: 'private' | 'public';
     memberCount: number;
+    /** No copy there: answers in it cite an older copy and open this file as that version. */
+    citedOnly?: boolean;
 }
 
 export interface AddToKbResult {
