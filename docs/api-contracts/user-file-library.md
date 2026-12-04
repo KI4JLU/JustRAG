@@ -96,6 +96,12 @@ UI: before calling this, fetch `GET .../usage` and confirm with the user, listin
 
 200 with the raw bytes, `Content-Disposition: attachment; filename="..."; filename*=UTF-8''...`, `Content-Type` = the file's mime. 404 `{"error":"File not found"}` (or `"File has no storage path"`). 500 `{"error":"Failed to read file"}`.
 
+### GET /api/library/files/{id}/text
+
+The text the preview shows for a Word, PowerPoint, ODT, EPUB or TeX file: the twin of `GET /api/files/{id}/text` for the owner's own file (the Dateien preview, a chat attachment). Owner-only.
+
+200 `{"text":"...","markdown":false}`. 400 for a malformed id, 404 `{"error":"File not found"}` for a missing or foreign id, 415 `{"code":"unsupported_file_type"}` for a format without a text preview, and the same 413 / 422 refusals as the KB route (`file_too_large`, `parse_timeout`, `file_unreadable`).
+
 ### GET /api/library/files/{id}/usage
 
 KBs currently holding a copy (impact preview for the delete dialog). `memberCount` is the number of members of that KB.
