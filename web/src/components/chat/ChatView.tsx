@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Brain, ArrowUp, ArrowLeft,
   X, Check, Pencil,
-  Globe, WandSparkles, Loader2, FileText, Quote,
+  Globe, WandSparkles, Loader2, FileText, Quote, Files,
 } from 'lucide-react';
 import type { Message } from '../../types';
 import { chatPlaceholderFor } from '../../utils/systemNames';
@@ -23,7 +23,9 @@ import { useUploadStorageNotice } from '../../hooks/useUploadStorageNotice';
 import { useKbStartPage } from '../../hooks/useKbStartPage';
 import { RoleStartCards, START_SKELETON_DELAY, StartBlockSkeleton, StartGlow, TitleCard, UploadStart } from '../kbSettings/assistant/StartPageParts';
 import { activeTaskStart, pageMode, pageQuestions, showsGeneratedQuestions, soleRoleName, startEntries, startOf, suggestionQuestions, taskModeEntry } from '../kbSettings/assistant/startPageModel';
-import { toMessageAttachments } from '../../utils/chatAttachments';
+import { libraryRefFile, toMessageAttachments } from '../../utils/chatAttachments';
+import { LibrarySidePanel } from '../files/LibrarySidePanel';
+import { LIBRARY_DRAG_TYPE, isLibraryDrag, parseLibraryDrag } from '../files/libraryDrag';
 import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { useToast } from '../../contexts/ToastContext';
 import { STORAGE_NAMESPACE } from '../../hooks/useStoredFlag';
@@ -63,6 +65,8 @@ function attachHookRef<T>(target: unknown, el: T | null) {
 // remembered per device, like the navigation's (useSidebarResize).
 const CITATION_TAB = 'citation';
 const CITATIONS_TAB = 'citations';
+// The user's file library (Dateien), to drag into Quellen or the composer.
+const FILES_TAB = 'files';
 const SIDE_PANEL_CHORD = IS_APPLE ? 'Meta+Alt' : 'Control+Alt';
 const isSidePanelChord = (e: KeyboardEvent) =>
   e.altKey && !e.shiftKey && (IS_APPLE ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
@@ -268,6 +272,12 @@ const ChatViewComp = () => {
   const { questions: generatedPrompts, loading: generatedLoading } = useStarterQuestions(currentKb?.id, language, suggestionsEnabled && wantsGenerated && chat.messages.length === 0 && hasFiles, chat.roleStart?.roleId ?? undefined);
   const [composerFileCount, setComposerFileCount] = useState(0);
   const composerAddRef = useRef<((files: File[]) => void) | null>(null);
+  // A library file dragged over the composer: it lights up and takes the drop
+  // (attached by id, never re-uploaded — chatAttachments.libraryRefFile).
+  // dragenter/dragleave are counted, so moving between the composer's own
+  // controls does not flicker the ring.
+  const [libraryDragOver, setLibraryDragOver] = useState(false);
+  const libraryDragDepth = useRef(0);
   // While the start is pending none of its gates is up: the skeleton stands alone.
   const emptyChat = chat.messages.length === 0 && !noSources && !startPending;
   // „Rollenauswahl": the role cards stand in for the composer until one is picked.
@@ -290,6 +300,12 @@ const ChatViewComp = () => {
       }
         : null;
   const uploadGate = !!uploadStart;
+  // A library file attached from the side panel goes the way of a file put
+  // into the composer: through the upload area when it stands in for the
+  // composer (sent at once with its first message), else as a chip. Not
+  // while a role or task must be chosen first: the composer is hidden then.
+  const canAttachLibrary = !startPending && !rolesGate && !taskGate;
+
   // A file attached through the upload area goes out at once with the
   // instruction (or the default text) as the first message, once uploaded.
   // `autoSendRef` holds that message until then; the submit handler takes it.
@@ -467,7 +483,37 @@ const ChatViewComp = () => {
                   // The stage sizes it: on the start page as wide as the title card —
                   // composer, role cards and dropzone alike; with messages the
                   // transcript's column.
-                  <div className="input-container" aria-busy={startPending || undefined}>
+                  <div
+                    className="input-container"
+                    aria-busy={startPending || undefined}
+                    // A library file dragged from the Dateien side panel: the
+                    // composer (or the upload area standing in for it) takes it.
+                    onDragEnter={(e) => {
+                      if (!isLibraryDrag(e) || !canAttachLibrary) return;
+                      libraryDragDepth.current += 1;
+                      setLibraryDragOver(true);
+                    }}
+                    onDragOver={(e) => {
+                      if (!isLibraryDrag(e) || !canAttachLibrary) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'copy';
+                    }}
+                    onDragLeave={(e) => {
+                      if (!isLibraryDrag(e)) return;
+                      libraryDragDepth.current = Math.max(0, libraryDragDepth.current - 1);
+                      if (libraryDragDepth.current === 0) setLibraryDragOver(false);
+                    }}
+                    onDrop={(e) => {
+                      if (!isLibraryDrag(e) || !canAttachLibrary) return;
+                      e.preventDefault();
+                      libraryDragDepth.current = 0;
+                      setLibraryDragOver(false);
+                      const file = parseLibraryDrag(e.dataTransfer.getData(LIBRARY_DRAG_TYPE));
+                      if (!file) return;
+                      if (uploadStart) autoSendRef.current = uploadStart.message;
+                      composerAddRef.current?.([libraryRefFile(file)]);
+                    }}
+                  >
                     {(rolesGate || taskGate) && startPage && (
                       <div>
                       <RoleStartCards
@@ -514,7 +560,7 @@ const ChatViewComp = () => {
                       </div>
                     )}
                     {/* The composer's box: while the start is pending, a skeleton lies over it. */}
-                    <div className="relative" inert={startPending}>
+                    <div className={libraryDragOver ? 'relative rounded-3xl ring-2 ring-primary' : 'relative'} inert={startPending}>
                     {pendingBlock && <StartBlockSkeleton kind={pendingBlock.kind as 'cards' | 'prompt' | 'upload'} cards={pendingBlock.cards} />}
                     {startPending && !pendingBlock && <Skeleton shimmer delay={START_SKELETON_DELAY} className="absolute inset-0 rounded-full" />}
                     <PromptInput
@@ -953,6 +999,11 @@ const ChatViewComp = () => {
                           title: t('sidePanelCitations'),
                           icon: <Quote aria-hidden="true" />,
                           closeLabel: t('sidePanelCloseCitations'),
+                        }] : id === FILES_TAB ? [{
+                          id,
+                          title: t('filesNav'),
+                          icon: <Files aria-hidden="true" />,
+                          closeLabel: t('sidePanelCloseFiles'),
                         }] : sourcePanelTarget ? [{
                           id,
                           title: sourcePanelTarget.source.title,
@@ -966,9 +1017,12 @@ const ChatViewComp = () => {
                       tabListLabel={t('sidePanelTabs')}
                       // What the panel can open: the chat's citations. One cited
                       // source opens from that list or from its chip in an answer.
-                      launchers={sourceRights.seeCitations ? [
-                        { id: CITATIONS_TAB, label: t('sidePanelCitations'), icon: <Quote aria-hidden="true" />, shortcut: t('sidePanelCitationsKey') },
-                      ] : undefined}
+                      launchers={[
+                        ...(sourceRights.seeCitations ? [
+                          { id: CITATIONS_TAB, label: t('sidePanelCitations'), icon: <Quote aria-hidden="true" />, shortcut: t('sidePanelCitationsKey') },
+                        ] : []),
+                        { id: FILES_TAB, label: t('filesNav'), icon: <Files aria-hidden="true" /> },
+                      ]}
                       onLaunch={showSideTab}
                       addLabel={t('sidePanelAdd')}
                       maximizeLabel={t('sidePanelMaximize')}
@@ -985,7 +1039,18 @@ const ChatViewComp = () => {
                         label: t('sidePanelResize'),
                       }}
                     >
-                      {activeSideTab === CITATIONS_TAB ? (
+                      {activeSideTab === FILES_TAB && currentKb ? (
+                        <LibrarySidePanel
+                          kbId={currentKb.id}
+                          canAdd={sourceRights.addSources}
+                          onSourcesChanged={() => { void fileMgmt.fetchFiles(currentKb.id); }}
+                          canAttach={canAttachLibrary}
+                          onAttach={(f) => {
+                            if (uploadStart) autoSendRef.current = uploadStart.message;
+                            composerAddRef.current?.([libraryRefFile(f)]);
+                          }}
+                        />
+                      ) : activeSideTab === CITATIONS_TAB ? (
                         <CitationsPanel
                           messages={chat.messages}
                           target={sourcePanelTarget}

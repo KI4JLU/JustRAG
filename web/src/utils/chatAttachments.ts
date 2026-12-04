@@ -41,6 +41,33 @@ export function chatAttachmentErrorMessage(err: unknown, name: string, t: Transl
   return userErrorMessage(err, t, { name, fallbackKey: 'errorUploadFailed', locale });
 }
 
+/*
+ * A library file dropped into the composer becomes a chip like any file, but
+ * its bytes are a short reference instead of the file: uploading it would
+ * copy bytes the user already has (and could hit the quota, which is checked
+ * before the content hash). The upload step sees the reference and attaches
+ * the library file by id (`{"userFileId"}` on the same route) instead.
+ */
+// A per-page-load secret in the reference: a real file the user picks can
+// never be mistaken for one, whatever it contains.
+const LIBRARY_REF_PREFIX = `JLU-LIBRARY-REF ${crypto.randomUUID()}\n`;
+const LIBRARY_REF_MAX_BYTES = 160;
+// The chip's type: a generic file, so the composer previews no picture or
+// PDF from the reference bytes (the sent message shows the real type).
+const LIBRARY_REF_TYPE = 'application/octet-stream';
+
+/** A File that stands for the caller's library file `id` in the composer. */
+export function libraryRefFile(file: { id: string; name: string }): File {
+    return new File([LIBRARY_REF_PREFIX + file.id], file.name, { type: LIBRARY_REF_TYPE });
+}
+
+/** The library file id a composer chip stands for, or null for a real file. */
+async function libraryRefOf(blob: Blob): Promise<string | null> {
+    if (blob.size > LIBRARY_REF_MAX_BYTES) return null;
+    const text = await blob.text();
+    return text.startsWith(LIBRARY_REF_PREFIX) ? text.slice(LIBRARY_REF_PREFIX.length).trim() : null;
+}
+
 /** Turns a composer file (a data or blob URL) back into a File to upload. */
 async function partToFile(part: ComposerFile): Promise<File> {
   const blob = await (await fetch(part.url)).blob();
@@ -54,8 +81,14 @@ async function partToFile(part: ComposerFile): Promise<File> {
 export async function uploadChatAttachment(kbId: string, part: ComposerFile, t: Translator, locale = 'de'): Promise<UploadedChatAttachment> {
   const name = part.filename || 'attachment';
   try {
+    const file = await partToFile(part);
+    const libraryId = await libraryRefOf(file);
+    if (libraryId) {
+      const res = await axios.post<UploadedChatAttachment>(`${API_BASE_URL}/api/kb/${kbId}/chat/attachments`, { userFileId: libraryId });
+      return res.data;
+    }
     const fd = new FormData();
-    fd.append('file', await partToFile(part), name);
+    fd.append('file', file, name);
     const res = await axios.post<UploadedChatAttachment>(`${API_BASE_URL}/api/kb/${kbId}/chat/attachments`, fd);
     return res.data;
   } catch (err) {
