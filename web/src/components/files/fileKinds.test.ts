@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fileKindOf } from './fileKinds';
+import { fileKindOf, fileBadge } from './fileKinds';
 
 // Oracle: a fetched or crawled page is stored as Markdown (API `origin`
 // url/crawl); the „Web" chip lists it, an uploaded .md stays a document.
@@ -17,5 +17,14 @@ describe('fileKindOf', () => {
 
     it('still files an HTML upload under Web', () => {
         expect(fileKindOf({ name: 'page.html', mime: 'text/html', origin: 'upload' })).toBe('web');
+    });
+});
+
+// Oracle: a fetched or crawled page is a web page, whatever its stored type.
+describe('fileBadge', () => {
+    it('marks a web page as WEB and anything else by its type', () => {
+        expect(fileBadge({ name: 'Tetris _ Wikipedia_aeb7d175.md', mime: 'text/markdown', origin: 'url' })).toBe('WEB');
+        expect(fileBadge({ name: 'Seite_1.md', mime: 'text/markdown', origin: 'crawl' })).toBe('WEB');
+        expect(fileBadge({ name: 'Notizen.md', mime: 'text/markdown', origin: 'upload' })).not.toBe('WEB');
     });
 });

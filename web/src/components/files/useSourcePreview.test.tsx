@@ -63,6 +63,6 @@ describe('useSourcePreview', () => {
         await release();
         render(<>{result.current.sourceHost}</>);
         (await screen.findByText('Wartung.md')).click();
-        expect(openKbFile).toHaveBeenCalledWith({ id: 'e1', name: 'Wartung.md', mime: 'text/markdown', kbId: 'kb-b' }, opener);
+        expect(openKbFile).toHaveBeenCalledWith({ id: 'e1', name: 'Wartung.md', mime: 'text/markdown', kbId: 'kb-b' }, opener, expect.objectContaining({ trail: ['Aktuelles'] }));
     });
 });

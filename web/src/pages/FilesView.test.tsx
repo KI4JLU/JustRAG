@@ -82,12 +82,12 @@ const SOURCES = [
         entryCount: 1, size: 4000, kbs: [{ kbId: 'kb-b', sourceId: 'c1' }], fileIds: ['f2'] },
 ];
 
-function renderView() {
+function renderView(onOpenKbById = vi.fn()) {
     return render(
         <DesignSystemThemeProvider>
             <ToastProvider>
                 <ModalProvider>
-                    <FilesView kbs={KBS} onOpenKbById={vi.fn()} />
+                    <FilesView kbs={KBS} onOpenKbById={onOpenKbById} />
                 </ModalProvider>
             </ToastProvider>
         </DesignSystemThemeProvider>,
@@ -302,6 +302,61 @@ describe('FilesView', () => {
         expect(await screen.findByText('Wartung.md')).toBeInTheDocument();
     });
 
+    // Oracle: a source's Themen chip opens like a file's — a menu with one
+    // „Open topic" per topic, which opens that topic.
+    it('opens a source\'s topic from its Themen chip', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+            url.endsWith('/api/library/sources') ? { data: { items: SOURCES } } : base(url, ...rest as [])
+        ));
+        const open = vi.fn();
+        renderView(open);
+        await userEvent.click(await screen.findByRole('button', { name: /^Topics of Aktuelles \(HRZ\)/ }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /^Open topic / }));
+        expect(open).toHaveBeenCalledWith('kb-b');
+    });
+
+    // Oracle: the decision that every Themen chip is one DS cell chip — a
+    // file's (fans out rows) and a source's (opens a menu) look the same.
+    it('draws a file\'s and a source\'s Themen chip alike', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+            url.endsWith('/api/library/sources') ? { data: { items: SOURCES } } : base(url, ...rest as [])
+        ));
+        renderView();
+        const source = await screen.findByRole('button', { name: /^Topics of Aktuelles \(HRZ\)/ });
+        const file = screen.getByRole('button', { name: 'Show linked topics: Verwaltung, Plone' });
+        expect(source.className).toBe(file.className);
+        // Same parts in the same order: topic dots, label, the DS chevron.
+        const parts = (el: HTMLElement) => [...el.children].map(c => c.getAttribute('data-slot') ?? c.className.split(' ')[0]);
+        expect(parts(source)).toEqual(parts(file));
+    });
+
+    // Oracle: the sources list's way back — a page opened from its crawl
+    // carries „‹ <crawl>" and goes back to the crawl's pages.
+    it('leads from a crawled page back to its crawl', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => {
+            if (url.endsWith('/api/library/sources')) return { data: { items: SOURCES } };
+            // A crawl reads as a feed does: the topic's web source and its pages.
+            if (url.endsWith('/api/kb/kb-b/web-sources')) return { data: [{ id: 'c1', kbId: 'kb-b', kind: 'crawl', url: 'https://www.uni-giessen.de/', syncSchedule: 'weekly', status: 'active', lastSyncedAt: null, nextSyncAt: null, createdAt: '2026-11-02T09:00:00Z', pageCount: 1 }] };
+            if (url.includes('/api/kb/kb-b/files')) return { data: [{ id: 'k2', name: 'Notizen_9e33e985.md', type: 'text/markdown', status: 'completed', origin: 'crawl', webSourceId: 'c1', createdAt: '2026-11-02T09:00:00Z' }] };
+            if (url.endsWith('/api/files/k2/preview')) return { data: 'Hallo' };
+            return base(url, ...rest as []);
+        });
+        renderView();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for www.uni-giessen.de' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }));
+        // A crawl opens as a feed does: the details dialog with its schedule, its pages by title.
+        expect(await screen.findByTestId('source-details-summary')).toHaveTextContent('Web crawl');
+        expect(screen.getByTestId('source-details-sync')).toHaveTextContent('Weekly');
+        await userEvent.click(await screen.findByRole('button', { name: 'Notizen' }));
+        expect(await screen.findByText('Hallo')).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', { name: /www\.uni-giessen\.de/ }));
+        expect(await screen.findByRole('button', { name: 'Notizen' })).toBeInTheDocument();
+        expect(screen.queryByText('Hallo')).toBeNull();
+    });
+
     it('moves a selected source into a folder', async () => {
         const base = mockedAxios.get.getMockImplementation()!;
         mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
@@ -339,6 +394,28 @@ describe('FilesView', () => {
         ));
         await waitFor(() => expect(screen.getByRole('checkbox', { name: /Bericht\.pdf/ })).not.toBeChecked());
         expect(screen.getByRole('checkbox', { name: /Aktuelles \(HRZ\)/ })).toBeChecked();
+    });
+
+    // Oracle: the server's unique index (one name per level, case-insensitive,
+    // 409 folder_name_taken) — the prompt refuses a taken name as typed.
+    it('refuses a folder name the level already has, as it is typed', async () => {
+        mockedAxios.post.mockResolvedValue({ data: { id: 'd2', name: 'Finanzen 2', createdAt: '2026-11-30T09:00:00Z' } });
+        renderView();
+        await screen.findByText('Bericht.pdf');
+        await userEvent.click(screen.getByRole('button', { name: 'New folder' }));
+        const dialog = await screen.findByRole('dialog');
+        const field = within(dialog).getByRole('textbox');
+        await userEvent.type(field, ' finanzen ');
+        expect(within(dialog).getByRole('alert')).toHaveTextContent('A folder with this name already exists here.');
+        expect(field).toHaveAttribute('aria-invalid', 'true');
+        expect(within(dialog).getByRole('button', { name: 'Confirm' })).toBeDisabled();
+        await userEvent.keyboard('{Enter}');
+        expect(mockedAxios.post).not.toHaveBeenCalled();
+        await userEvent.clear(field);
+        await userEvent.type(field, 'Finanzen 2');
+        expect(within(dialog).queryByRole('alert')).toBeNull();
+        await userEvent.keyboard('{Enter}');
+        await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/folders$/), { name: 'Finanzen 2' }));
     });
 
     // Oracle: the #219 decision — the chevron is for folders only and opens

@@ -1,9 +1,9 @@
 import { createContext, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef } from 'react';
-import { ChevronDown, Download, Ellipsis, Eye, Folder, Pencil, Replace, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
+import { Download, Ellipsis, Eye, Folder, Pencil, Replace, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
 import {
     TreeGrid, TreeGridCell, TreeGridCellButton, TreeGridCollection, TreeGridHeaderCell, TreeGridHeaderCheckbox, TreeGridHeaderRow, TreeGridSortButton,
     TreeGridIndent, TreeGridRow, TreeGridRowCheckbox, TreeGridRowCheckboxSpacer, TreeGridRowExpansionSpacer, TreeGridRowExpansionTrigger,
-    TreeGridStatus, TreeGridTable, createTreeGridItems, cn, type TreeGridStatusState,
+    TreeGridStatus, TreeGridTable, createTreeGridItems, type TreeGridStatusState,
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -242,7 +242,7 @@ function SourceGridRow({ row }: { row: SourceRow }) {
                 </TreeGridIndent>
             </TreeGridCell>
             <TreeGridCell>
-                <TopicsLabel topics={row.topics} />
+                <TopicsChip topics={row.topics} opens={{ kind: 'menu', owner: row.name, onOpen: act.openTopic }} />
             </TreeGridCell>
             <TreeGridCell muted>{formatRelative(row.source.updatedAt, language)}</TreeGridCell>
             <TreeGridCell muted align="end">{formatSize(row.source.size, language)}</TreeGridCell>
@@ -258,29 +258,10 @@ function SourceGridRow({ row }: { row: SourceRow }) {
                             <Eye aria-hidden="true" />
                             {t('filesPreview')}
                         </DropdownMenuItem>
-                        {row.topics.map(topic => (
-                            <DropdownMenuItem key={topic.id} onSelect={() => act.openTopic(topic.id)}>
-                                <SquareArrowOutUpRight aria-hidden="true" />
-                                {fillTemplate(t('filesOpenTopicAria'), { name: topic.name })}
-                            </DropdownMenuItem>
-                        ))}
                     </DropdownMenuContent>
                 </DropdownMenu>
             </TreeGridCell>
         </TreeGridRow>
-    );
-}
-
-/** A source's topics, as the Themen chip looks; it opens nothing (a source lists no copies). */
-function TopicsLabel({ topics }: { topics: TopicInfo[] }) {
-    const { t } = useTheme();
-    if (!topics.length) return <span className="text-[13px] text-on-surface-variant">{t('filesNoTopic')}</span>;
-    const label = topics.length === 1 ? topics[0].name : t('filesTopicsCount').replace('{n}', String(topics.length));
-    return (
-        <span className="inline-flex h-7 max-w-full items-center gap-2 rounded-full bg-surface-container-low px-2.5 text-[13px] font-medium text-on-surface">
-            <TopicDots topics={topics} />
-            <span className="truncate">{label}</span>
-        </span>
     );
 }
 
@@ -357,6 +338,13 @@ function LinkGridRow({ row }: { row: Extract<FileRow, { kind: 'link' }> }) {
     );
 }
 
+const ROWS = { kind: 'rows' } as const;
+
+/** A file's linked topics: its topic rows. */
+function fileTopics(row: Extract<FileRow, { kind: 'file' }>): TopicInfo[] {
+    return row.children.map(c => (c.kind === 'link' ? c.topic : null)).filter((x): x is TopicInfo => x !== null);
+}
+
 function FileGridRow({ row }: { row: Extract<FileRow, { kind: 'file' }> }) {
     const { drag, replacedIds, language, t, act } = useRowEnv();
     const item = useMemo(() => ({ id: row.id, name: row.file.name, file: row.file }), [row.id, row.file]);
@@ -391,7 +379,7 @@ function FileGridRow({ row }: { row: Extract<FileRow, { kind: 'file' }> }) {
                 </TreeGridIndent>
             </TreeGridCell>
             <TreeGridCell>
-                <TopicsChip row={row} />
+                <TopicsChip topics={fileTopics(row)} opens={ROWS} />
             </TreeGridCell>
             <TreeGridCell muted>{formatRelative(row.file.createdAt, language)}</TreeGridCell>
             <TreeGridCell muted align="end">{formatSize(row.file.size, language)}</TreeGridCell>
@@ -402,31 +390,55 @@ function FileGridRow({ row }: { row: Extract<FileRow, { kind: 'file' }> }) {
     );
 }
 
-/** The Themen cell: the linked topics' chip (the expansion trigger), or „Kein Thema". */
-function TopicsChip({ row }: { row: Extract<FileRow, { kind: 'file' }> }) {
+/**
+ * The Themen cell of every row kind: „Kein Thema", or the topics' chip (DS
+ * cell chip). On a file it fans out the topic rows under it; on a synced
+ * source (no copies to fan out) it opens a menu with one „Thema öffnen" per
+ * topic. One component, so the two can't look apart.
+ */
+function TopicsChip({ topics, opens }: {
+    topics: TopicInfo[];
+    opens: { kind: 'rows' } | { kind: 'menu'; owner: string; onOpen: (kbId: string) => void };
+}) {
     const { t } = useTheme();
-    const topics = row.children.map(c => (c.kind === 'link' ? c.topic : null)).filter((x): x is TopicInfo => x !== null);
     if (!topics.length) return <span className="text-[13px] text-on-surface-variant">{t('filesNoTopic')}</span>;
     const label = topics.length === 1 ? topics[0].name : t('filesTopicsCount').replace('{n}', String(topics.length));
     const names = topics.map(x => x.name).join(', ');
-    return (
-        <TreeGridRowExpansionTrigger
-            bare
-            labels={{
-                expand: t('filesTopicsExpand').replace('{names}', names),
-                collapse: t('filesTopicsCollapse').replace('{names}', names),
-            }}
-            className={cn(
-                'inline-flex h-7 max-w-full items-center gap-2 rounded-full bg-surface-container-low px-2.5 text-[13px] font-medium text-on-surface',
-                'outline-none hover:bg-surface-container focus-visible:ring-2 focus-visible:ring-focus-ring',
-                'data-expanded:bg-primary/10 data-expanded:text-primary',
-                '[&_[data-chev]]:transition-transform data-expanded:[&_[data-chev]]:rotate-180 motion-reduce:[&_[data-chev]]:transition-none',
-            )}
-        >
+    const content = (
+        <>
             <TopicDots topics={topics} />
             <span className="truncate">{label}</span>
-            <ChevronDown data-chev="" aria-hidden="true" className="size-3.5 shrink-0 text-on-surface-variant" />
-        </TreeGridRowExpansionTrigger>
+        </>
+    );
+    if (opens.kind === 'rows') {
+        return (
+            <TreeGridRowExpansionTrigger
+                variant="chip"
+                labels={{
+                    expand: t('filesTopicsExpand').replace('{names}', names),
+                    collapse: t('filesTopicsCollapse').replace('{names}', names),
+                }}
+            >
+                {content}
+            </TreeGridRowExpansionTrigger>
+        );
+    }
+    return (
+        <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+                <TreeGridCellButton variant="chip" aria-label={fillTemplate(t('filesSourceTopicsAria'), { name: opens.owner, topics: names })}>
+                    {content}
+                </TreeGridCellButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+                {topics.map(topic => (
+                    <DropdownMenuItem key={topic.id} onSelect={() => opens.onOpen(topic.id)}>
+                        <SquareArrowOutUpRight aria-hidden="true" />
+                        {fillTemplate(t('filesOpenTopicAria'), { name: topic.name })}
+                    </DropdownMenuItem>
+                ))}
+            </DropdownMenuContent>
+        </DropdownMenu>
     );
 }
 

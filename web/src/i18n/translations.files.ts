@@ -44,6 +44,7 @@ export const filesTranslations = {
     filesTopicsCollapse: { de: 'Verknüpfte Themen ausblenden: {names}', en: 'Hide linked topics: {names}' },
     filesOpenTopic: { de: 'Öffnen', en: 'Open' },
     filesOpenTopicAria: { de: 'Thema {name} öffnen', en: 'Open topic {name}' },
+    filesSourceTopicsAria: { de: 'Themen von {name}: {topics}', en: 'Topics of {name}: {topics}' },
     filesUnlink: { de: 'Entfernen', en: 'Remove' },
     filesUnlinkAria: { de: 'Aus Thema {name} entfernen', en: 'Remove from topic {name}' },
     filesUnlinkTitle: { de: 'Aus Thema entfernen?', en: 'Remove from topic?' },
@@ -82,6 +83,7 @@ export const filesTranslations = {
     },
     filesNewFolder: { de: 'Neuer Ordner', en: 'New folder' },
     filesFolderNamePrompt: { de: 'Name des Ordners', en: 'Folder name' },
+    filesFolderNameTaken: { de: 'Hier gibt es schon einen Ordner mit diesem Namen.', en: 'A folder with this name already exists here.' },
     filesRenameFolder: { de: 'Ordner umbenennen', en: 'Rename folder' },
     filesDeleteFolder: { de: 'Ordner löschen', en: 'Delete folder' },
     filesDeleteFolderConfirm: {

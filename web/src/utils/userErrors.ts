@@ -34,6 +34,8 @@ const CODE_KEYS: Record<string, string> = {
   already_in_kb: 'errorAlreadyInKb',
   too_large_for_context: 'errorTooLongForContext',
   invalid_upload: 'errorUploadFailed',
+  folder_name_taken: 'filesFolderNameTaken',
+  source_paused: 'webSourcePaused',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */

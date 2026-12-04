@@ -124,6 +124,8 @@ this table only maps each code to the message the web client shows.
 | `parse_timeout` | 422 | Reading the file took longer than the server allows | `errorParseTimeout` ([S8](#2-shared-messages)) |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
+| `source_paused` | 409 | `POST /kb/{id}/web-sources/{sourceId}/sync` on a paused web source | `webSourcePaused` (the row offers „Fortsetzen" instead) |
+| `folder_name_taken` | 409 | A library folder of this name already exists at that level | `filesFolderNameTaken` (the folder-name prompt checks it as typed; this is the fallback) |
 
 On a chat send, every file code other than `too_large_for_context` shows
 `chatAttachmentsUnusable`, because the send knows no file name.

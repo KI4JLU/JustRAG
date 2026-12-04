@@ -30,6 +30,7 @@ import { useSearchNavigation } from '../hooks/useSearchNavigation';
 import { useRssFeeds } from '../hooks/useRssFeeds';
 import { useConfluenceSources } from '../hooks/useConfluenceSources';
 import { useGitRepoSources } from '../hooks/useGitRepoSources';
+import { useWebSources } from '../hooks/useWebSources';
 import { useViewState } from '../hooks/useViewState';
 import { useLocation, useRouter } from '@tanstack/react-router';
 import { useAppNavigate, useAppRoute } from '../routing/navigation';
@@ -204,6 +205,12 @@ function AuthenticatedAppInner() {
 
   const gitRepoHook = useGitRepoSources({
     currentKb,
+    fetchFiles: fileMgmt.fetchFiles,
+  });
+
+  const webSourcesHook = useWebSources({
+    currentKb,
+    files: fileMgmt.files,
     fetchFiles: fileMgmt.fetchFiles,
   });
 
@@ -512,6 +519,11 @@ function AuthenticatedAppInner() {
       updateGitRepoSource: gitRepoHook.updateGitRepoSource,
       deleteGitRepoSources: gitRepoHook.deleteGitRepoSources,
       syncGitRepoNow: gitRepoHook.syncGitRepoNow,
+      webSources: webSourcesHook.webSources,
+      updateWebSource: webSourcesHook.updateWebSource,
+      deleteWebSources: webSourcesHook.deleteWebSources,
+      syncWebSourceNow: webSourcesHook.syncWebSourceNow,
+      syncingWebSourceIds: webSourcesHook.syncingWebSourceIds,
     };
 
     const layoutValue: KbLayoutContextValue = {

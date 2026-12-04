@@ -21,7 +21,9 @@ export function fileKindOf(file: Pick<LibraryFile, 'name' | 'mime' | 'origin'>):
 }
 
 /** The grey badge text: the extension label, else the MIME subtype, else „FILE". */
-export function fileBadge(file: Pick<LibraryFile, 'name' | 'mime'>): string {
+export function fileBadge(file: Pick<LibraryFile, 'name' | 'mime' | 'origin'>): string {
+    // A fetched or crawled page is stored as Markdown; it reads as a web page.
+    if (file.origin === 'url' || file.origin === 'crawl') return 'WEB';
     return sourceTypeLabel({ name: file.name })
         ?? (file.mime.split('/').pop()?.replace(/^x-/, '').split(/[.+;]/)[0].toUpperCase().slice(0, 4) || 'FILE');
 }

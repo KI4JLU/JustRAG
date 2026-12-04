@@ -8,7 +8,7 @@ import { Button, FileDropzone, SidebarPanel, SidebarSelectionBar, useWindowFileD
 import { useModalContext } from '../../contexts/ModalContext';
 import '../shell/sidebar-primitives.css';
 import { SourceDetailsModal } from './SourceDetailsModal';
-import { sourceDetailsTitle, type SourceDetailsTarget } from './sourceDetails';
+import { sourceDetailsTitle, type SyncedSourceTarget } from './sourceDetails';
 import { closeSourceDetails, openSourceDetails, useSourceDetails } from '../../hooks/sourceDetails';
 import { SourcesSection } from '../sidebar/SourcesSection';
 import { SourcesHeader } from './SourcesHeader';
@@ -41,6 +41,7 @@ const SourcesPanelComp: React.FC = () => {
         confluenceSources, updateConfluenceSource, deleteConfluenceSources, syncConfluenceNow,
         confluenceConnection, confluenceLoading,
         gitRepoSources, gitRepoLoading, addGitRepoSource, updateGitRepoSource, deleteGitRepoSources, syncGitRepoNow,
+        webSources, updateWebSource, deleteWebSources, syncWebSourceNow, syncingWebSourceIds,
         saveConfluenceConnection, addConfluenceSource,
         fetchConfluenceSpaces, fetchConfluenceSpacePages, fetchConfluencePageChildren, fetchConfluenceAllSpacePages,
     } = useKbData();
@@ -119,7 +120,7 @@ const SourcesPanelComp: React.FC = () => {
     // A KB with no sources at all keeps the dropzone as its list (the empty
     // topic view placeholder); it opens the file picker on click / Enter too.
     const noSourcesYet = canAdd && filesLoaded && files.length === 0 && uploads.length === 0
-        && rssFeeds.length === 0 && confluenceSources.length === 0 && gitRepoSources.length === 0;
+        && rssFeeds.length === 0 && confluenceSources.length === 0 && gitRepoSources.length === 0 && webSources.length === 0;
     const handleOpenWebResults = useCallback(() => setShowWebResults(true), [setShowWebResults]);
 
     const [activeSourceModal, setActiveSourceModal] = useState<SourceType | null>(null);
@@ -128,7 +129,7 @@ const SourcesPanelComp: React.FC = () => {
     const detailsRef = useSourceDetails();
     // A dialog left open must not reappear when the user comes back to this KB.
     useEffect(() => closeSourceDetails, []);
-    const viewingSource: SourceDetailsTarget | null = (() => {
+    const viewingSource: SyncedSourceTarget | null = (() => {
         if (!detailsRef) return null;
         if (detailsRef.kind === 'rss') {
             const source = rssFeeds.find(f => f.id === detailsRef.id);
@@ -138,21 +139,26 @@ const SourcesPanelComp: React.FC = () => {
             const source = confluenceSources.find(c => c.id === detailsRef.id);
             return source ? { kind: 'confluence', source } : null;
         }
+        if (detailsRef.kind === 'web') {
+            const source = webSources.find(w => w.id === detailsRef.id);
+            return source ? { kind: 'web', source } : null;
+        }
         const source = gitRepoSources.find(g => g.id === detailsRef.id);
         return source ? { kind: 'git', source } : null;
     })();
     // The entries of a source: its files name the source they came from
-    // (rssFeedId, confluenceSourceId, gitRepoSourceId).
-    const sourceFiles = (target: SourceDetailsTarget): FileEntry[] =>
+    // (rssFeedId, confluenceSourceId, gitRepoSourceId, webSourceId).
+    const sourceFiles = (target: SyncedSourceTarget): FileEntry[] =>
         target.kind === 'rss' ? files.filter(f => f.rssFeedId === target.source.id)
         : target.kind === 'confluence' ? files.filter(f => f.confluenceSourceId === target.source.id)
+        : target.kind === 'web' ? files.filter(f => f.webSourceId === target.source.id)
         : files.filter(f => f.gitRepoSourceId === target.source.id);
 
     // A synced entry opens in its preview like any source (the stored copy:
     // RSS items and Confluence pages as Markdown, git files as text whatever
     // their extension, a Confluence attachment by its type), with a link back
     // to the source's entry list.
-    const openSyncedEntry = (file: FileEntry, from: SourceDetailsTarget) => {
+    const openSyncedEntry = (file: FileEntry, from: SyncedSourceTarget) => {
         const ref = { kind: from.kind, id: from.source.id };
         handlePreviewSource(file, undefined, { back: { trail: [sourceDetailsTitle(from)], onBack: () => openSourceDetails(ref) } });
     };
@@ -193,7 +199,7 @@ const SourcesPanelComp: React.FC = () => {
         setMode(null);
     }
     // Every row of the list, synced sources included, in both modes.
-    const synced = useMemo(() => ({ confluence: confluenceSources, git: gitRepoSources }), [confluenceSources, gitRepoSources]);
+    const synced = useMemo(() => ({ confluence: confluenceSources, git: gitRepoSources, web: webSources }), [confluenceSources, gitRepoSources, webSources]);
     const startSelection = useCallback(
         () => setMode({ kind: 'filter', keys: new Set(filterKeys(files, rssFeeds, synced)) }),
         [files, rssFeeds, synced],
@@ -221,10 +227,10 @@ const SourcesPanelComp: React.FC = () => {
     }, [mode, files, rssFeeds, synced, handleToggleFilesSelection]);
     const removeSelected = useCallback(async () => {
         if (mode?.kind !== 'remove') return;
-        const { fileIds, feedIds, confluenceIds, gitIds } = deleteTargets(
+        const { fileIds, feedIds, confluenceIds, gitIds, webIds } = deleteTargets(
             mode.keys, files, rssFeeds, synced,
         );
-        const count = fileIds.length + feedIds.length + confluenceIds.length + gitIds.length;
+        const count = fileIds.length + feedIds.length + confluenceIds.length + gitIds.length + webIds.length;
         if (count === 0) return;
         const message = t('confirmRemoveSources').replace('{count}', String(count))
             + (feedIds.length > 0 ? ` ${t('deleteRssFeedConfirm')}` : '')
@@ -237,7 +243,8 @@ const SourcesPanelComp: React.FC = () => {
         await deleteRssFeeds(feedIds);
         await deleteConfluenceSources(confluenceIds);
         await deleteGitRepoSources(gitIds);
-    }, [mode, files, rssFeeds, synced, showConfirm, t, deleteFiles, deleteRssFeeds, deleteConfluenceSources, deleteGitRepoSources]);
+        await deleteWebSources(webIds);
+    }, [mode, files, rssFeeds, synced, showConfirm, t, deleteFiles, deleteRssFeeds, deleteConfluenceSources, deleteGitRepoSources, deleteWebSources]);
 
     // Close modal when sources are successfully added.
     // Adjust-state-during-render pattern (react.dev "You Might Not Need an Effect"):
@@ -373,6 +380,10 @@ const SourcesPanelComp: React.FC = () => {
                     gitRepoSources={gitRepoSources}
                     onUpdateGitRepoSource={updateGitRepoSource}
                     onSyncGitRepoNow={syncGitRepoNow}
+                    webSources={webSources}
+                    syncingWebSourceIds={syncingWebSourceIds}
+                    onUpdateWebSource={updateWebSource}
+                    onSyncWebSourceNow={syncWebSourceNow}
                 />
                 )}
             </SidebarPanel>

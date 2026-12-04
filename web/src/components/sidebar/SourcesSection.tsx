@@ -4,13 +4,13 @@ import {
     RefreshCw, Pause, Play, Info, ShieldAlert, CalendarClock, Replace,
 } from 'lucide-react';
 import { Button, HoverPreviewGroup, SidebarCard, SidebarCardList, type ActionMenuItem } from '@ki4jlu/design-system';
-import type { FileEntry, RssFeed, ConfluenceSource, GitRepoSource, SyncSchedule } from '../../types';
+import type { FileEntry, RssFeed, ConfluenceSource, GitRepoSource, SyncSchedule, WebSource } from '../../types';
 import { useTheme } from '../../contexts/ThemeContext';
 import { sourceIconFor, sourceTypeLabel } from './sourceIconFor';
 import { SourceHoverPreview, SyncedSourceHoverPreview } from './SourceHoverPreview';
 import { useSourcePreviews } from '../../hooks/sourcePreviews';
-import { cardFiles, confluenceKey, feedExcluded, feedKey, fileKey, gitKey, syncedExcluded, type SourceKey } from './sourceSelection';
-import { SOURCE_SYNC_ERROR_KEY, SOURCE_TYPE_CHIP, sourceDetailsTitle, type SourceDetailsTarget } from '../sources/sourceDetails';
+import { cardFiles, confluenceKey, feedExcluded, feedKey, fileKey, gitKey, syncedExcluded, webKey, type SourceKey } from './sourceSelection';
+import { SOURCE_SYNC_ERROR_KEY, SOURCE_TYPE_CHIP, sourceDetailsTitle, type SyncedSourceTarget } from '../sources/sourceDetails';
 import { INGEST_STAGE_LABEL_KEYS } from '../../utils/ingestStages';
 import type { PendingUpload } from '../../hooks/useFileManagement';
 import { fillTemplate } from '../../utils/sourceDisplay';
@@ -58,18 +58,25 @@ interface SourcesSectionProps {
     onUpdateRssFeed: (feedId: string, updates: { syncSchedule?: SyncSchedule; status?: 'active' | 'paused' }) => void;
     onPollFeedNow: (feedId: string) => void;
     /** Opens a synced source's details (state, counts, sync times, entries). */
-    onViewSource: (target: SourceDetailsTarget) => void;
+    onViewSource: (target: SyncedSourceTarget) => void;
     confluenceSources: ConfluenceSource[];
     onUpdateConfluenceSource: (sourceId: string, updates: { includeAttachments?: boolean; syncSchedule?: SyncSchedule; status?: 'active' | 'paused' }) => void;
     onSyncConfluenceNow: (sourceId: string) => void;
     gitRepoSources: GitRepoSource[];
     onUpdateGitRepoSource: (sourceId: string, updates: { syncSchedule?: SyncSchedule; status?: 'active' | 'paused' }) => void;
     onSyncGitRepoNow: (sourceId: string) => void;
+    /** Crawls and fetched pages: one row each, their pages fold into it. */
+    webSources?: WebSource[];
+    /** Web sources whose "fetch again" is still running. */
+    syncingWebSourceIds?: Set<string>;
+    onUpdateWebSource?: (sourceId: string, updates: { syncSchedule?: SyncSchedule; status?: 'active' | 'paused' }) => void;
+    onSyncWebSourceNow?: (sourceId: string) => void;
     onRetryFile: (id: string) => void;
 }
 
 // Stable empty list for useSourcePreviews when nothing may be previewed.
 const NO_FILES: FileEntry[] = [];
+const NO_WEB: WebSource[] = [];
 
 // Maps files.error_stage values (backend vocabulary, see
 // files.PGStore.MarkFileError) to translation keys. An unknown stage shows
@@ -94,6 +101,7 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
     rssFeeds, pollingFeedIds, onUpdateRssFeed, onPollFeedNow, onViewSource,
     confluenceSources, onUpdateConfluenceSource, onSyncConfluenceNow,
     gitRepoSources, onUpdateGitRepoSource, onSyncGitRepoNow,
+    webSources = NO_WEB, syncingWebSourceIds, onUpdateWebSource, onSyncWebSourceNow,
     onRetryFile
 }) => {
     const { t } = useTheme();
@@ -106,7 +114,7 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
         row?.scrollIntoView?.({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
     }, [highlightedFileId]);
 
-    const nonRssFiles = cardFiles(files);
+    const nonRssFiles = cardFiles(files, { confluence: confluenceSources, git: gitRepoSources, web: webSources });
     // Hover previews are prepared ahead of the hover (see sourcePreviews.ts) —
     // only for a caller who may open the preview, since it reads the file.
     useSourcePreviews(canPreview ? nonRssFiles : NO_FILES);
@@ -157,7 +165,7 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
         return n > 0 ? fillTemplate(t('sourceEntriesProcessing'), { count: n }) : undefined;
     };
     // A source's errorMessage is the remote system's text: never shown.
-    const errorOf = (kind: SourceDetailsTarget['kind'], source: { status: string }) => (source.status === 'error'
+    const errorOf = (kind: SyncedSourceTarget['kind'], source: { status: string }) => (source.status === 'error'
         ? t(SOURCE_SYNC_ERROR_KEY[kind])
         : undefined);
 
@@ -284,7 +292,7 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                 })}
 
                 {rssFeeds.map(feed => {
-                    const target: SourceDetailsTarget = { kind: 'rss', source: feed };
+                    const target: SyncedSourceTarget = { kind: 'rss', source: feed };
                     return (
                         <SyncedSourceHoverPreview key={`rss-${feed.id}`} target={target}>
                         <SidebarCard
@@ -322,7 +330,7 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                 })}
 
                 {confluenceSources.map(source => {
-                    const target: SourceDetailsTarget = { kind: 'confluence', source };
+                    const target: SyncedSourceTarget = { kind: 'confluence', source };
                     return (
                         <SyncedSourceHoverPreview key={`confluence-${source.id}`} target={target}>
                         <SidebarCard
@@ -355,7 +363,7 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                 })}
 
                 {gitRepoSources.map(source => {
-                    const target: SourceDetailsTarget = { kind: 'git', source };
+                    const target: SyncedSourceTarget = { kind: 'git', source };
                     return (
                         <SyncedSourceHoverPreview key={`gitrepo-${source.id}`} target={target}>
                         <SidebarCard
@@ -386,7 +394,38 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                         </SyncedSourceHoverPreview>
                     );
                 })}
-            {uploads.length === 0 && nonRssFiles.length === 0 && rssFeeds.length === 0 && confluenceSources.length === 0 && gitRepoSources.length === 0 && (
+                {webSources.map(source => {
+                    const target: SyncedSourceTarget = { kind: 'web', source };
+                    return (
+                        <SyncedSourceHoverPreview key={`web-${source.id}`} target={target}>
+                        <SidebarCard
+                            iconText={SOURCE_TYPE_CHIP.web}
+                            title={sourceDetailsTitle(target)}
+                            onOpen={() => onViewSource(target)}
+                            error={errorOf('web', source)}
+                            busy={errorOf('web', source) ? undefined : syncedBusy(source.status === 'syncing' || (syncingWebSourceIds?.has(source.id) ?? false), files.filter(f => f.webSourceId === source.id))}
+                            actionsLabel={t('sourceActions')}
+                            actions={[
+                                { label: t('sourceDetails'), icon: <Info size={16} aria-hidden="true" />, onSelect: () => onViewSource(target) },
+                                { label: t('selectSources'), icon: <ListChecks size={16} aria-hidden="true" />, onSelect: onStartSelection },
+                                ...(canManage && onUpdateWebSource && onSyncWebSourceNow ? manageActions({
+                                    status: source.status,
+                                    schedule: source.syncSchedule,
+                                    onSync: () => onSyncWebSourceNow(source.id),
+                                    syncLabel: t('webSourceSyncNow'),
+                                    toggleDisabled: source.status === 'syncing',
+                                    onToggle: () => onUpdateWebSource(source.id, { status: source.status === 'active' ? 'paused' : 'active' }),
+                                    onSchedule: (syncSchedule) => onUpdateWebSource(source.id, { syncSchedule }),
+                                    onRemove: () => onStartRemoval(webKey(source.id)),
+                                }) : []),
+                            ]}
+                            muted={!selecting && syncedExcluded('web', source.id, files)}
+                            {...selectableRow(webKey(source.id))}
+                        />
+                        </SyncedSourceHoverPreview>
+                    );
+                })}
+            {uploads.length === 0 && nonRssFiles.length === 0 && rssFeeds.length === 0 && confluenceSources.length === 0 && gitRepoSources.length === 0 && webSources.length === 0 && (
                 <li className="sidebar-left__empty sidebar-ui__empty">{t('noSources')}</li>
             )}
         </SidebarCardList>

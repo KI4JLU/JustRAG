@@ -455,6 +455,8 @@ export interface FileEntry {
     rssFeedId?: string;
     confluenceSourceId?: string | null;
     gitRepoSourceId?: string | null;
+    /** The web source (a crawl or one fetched page) a page's copy belongs to. */
+    webSourceId?: string | null;
     errorStage?: string;
     errorMessage?: string;
     currentStage?: string;
@@ -769,6 +771,24 @@ export interface GitRepoSource {
     syncProgress: number;
     syncTotal: number;
     createdAt: string;
+}
+
+/**
+ * A topic's web source (`GET /api/kb/{id}/web-sources`): a crawl's pages or
+ * one fetched page (a web search result, an added URL), synced like a feed.
+ */
+export interface WebSource {
+    id: string;
+    kbId: string;
+    kind: 'crawl' | 'page';
+    /** The crawl's start address, or the page's own. */
+    url: string;
+    syncSchedule: SyncSchedule;
+    status: 'active' | 'syncing' | 'error' | 'paused';
+    lastSyncedAt: string | null;
+    nextSyncAt: string | null;
+    createdAt: string;
+    pageCount: number;
 }
 
 export interface ConfluenceSpace {

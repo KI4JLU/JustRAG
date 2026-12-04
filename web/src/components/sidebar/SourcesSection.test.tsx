@@ -259,6 +259,29 @@ describe('SourcesSection schedule in the row menu', () => {
   });
 });
 
+// Oracle: a web source (a fetched page, a crawl) is a row like a feed:
+// named by its address, its page folded into it, fetched again, scheduled
+// and paused from its ⋯ menu.
+describe('SourcesSection web source rows', () => {
+  it('lists the page under its address and syncs and schedules it', async () => {
+    const onSyncWebSourceNow = vi.fn();
+    const onUpdateWebSource = vi.fn();
+    const web = { id: 'web-1', kbId: 'kb1', kind: 'page' as const, url: 'https://example.org/a/', syncSchedule: 'manual' as const,
+      status: 'active' as const, lastSyncedAt: null, nextSyncAt: null, createdAt: '2026-12-01T00:00:00Z', pageCount: 1 };
+    render(<SourcesSection {...baseProps} files={[makeFile({ id: 'w1', name: 'A_9e33e985.md', origin: 'url', webSourceId: 'web-1' })]}
+      webSources={[web]} onSyncWebSourceNow={onSyncWebSourceNow} onUpdateWebSource={onUpdateWebSource} />);
+    expect(screen.getByText('example.org/a')).toBeInTheDocument();
+    expect(screen.queryByText('A_9e33e985.md')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'sourceActions example.org/a' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'webSourceSyncNow' }));
+    expect(onSyncWebSourceNow).toHaveBeenCalledWith('web-1');
+    await userEvent.click(screen.getByRole('button', { name: 'sourceActions example.org/a' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'syncScheduleLabel' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'syncScheduleWeekly' }));
+    expect(onUpdateWebSource).toHaveBeenCalledWith('web-1', { syncSchedule: 'weekly' });
+  });
+});
+
 // Sync now and pause/resume, also from the ⋯ menu.
 describe('SourcesSection sync and pause in the row menu', () => {
   it('syncs and pauses an active RSS feed', async () => {

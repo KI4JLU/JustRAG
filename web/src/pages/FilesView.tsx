@@ -280,8 +280,20 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         void reload({ silent: true });
     };
 
+    /**
+     * The folder-name prompt's check: a name another folder at that level
+     * already has (case-insensitively, as the server's unique index compares)
+     * is refused as typed. `except`: the folder being renamed.
+     */
+    const nameCheck = (parentId: string | undefined, except?: string) => {
+        const taken = new Set(folders
+            .filter(f => (f.parentId ?? undefined) === parentId && f.id !== except)
+            .map(f => f.name.trim().toLowerCase()));
+        return { validate: (value: string) => (taken.has(value.trim().toLowerCase()) ? t('filesFolderNameTaken') : null) };
+    };
+
     const newFolder = async () => {
-        const name = await showPrompt(t('filesFolderNamePrompt'), '', t('filesNewFolder'));
+        const name = await showPrompt(t('filesFolderNamePrompt'), '', t('filesNewFolder'), nameCheck(currentFolder));
         if (!name?.trim()) return;
         try { await createLibraryFolder(name, currentFolder); } catch (err) { fail(err); }
         void reload({ silent: true });
@@ -293,18 +305,18 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
      * folder they share, else the top level.
      */
     const newFolderWith = async (ids: string[]) => {
-        const name = (await showPrompt(t('filesFolderNamePrompt'), '', t('filesNewFolder')))?.trim();
-        if (!name) return;
         const homes = new Set(ids.map(id => folderOf(id)));
         const shared = homes.size === 1 ? [...homes][0] : null;
         const parent = currentFolder ?? (shared && folders.some(f => f.id === shared) ? shared : undefined);
+        const name = (await showPrompt(t('filesFolderNamePrompt'), '', t('filesNewFolder'), nameCheck(parent)))?.trim();
+        if (!name) return;
         let folder;
         try { folder = await createLibraryFolder(name, parent); } catch (err) { fail(err); return; }
         await moveFiles(ids, folder.id, name);
     };
 
     const renameFolder = async (row: FolderRow) => {
-        const name = await showPrompt(t('filesFolderNamePrompt'), row.folder.name, t('filesRenameFolder'));
+        const name = await showPrompt(t('filesFolderNamePrompt'), row.folder.name, t('filesRenameFolder'), nameCheck(row.folder.parentId ?? undefined, row.id));
         if (!name?.trim() || name.trim() === row.folder.name) return;
         try { await renameLibraryFolder(row.id, name); } catch (err) { fail(err); }
         void reload({ silent: true });

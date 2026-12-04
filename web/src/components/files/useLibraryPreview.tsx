@@ -8,9 +8,10 @@ import { userErrorMessage } from '../../utils/userErrors';
 import { withTruncationNote } from '../../utils/previewText';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
 import { LibraryPreviewDialogs, type LibraryPreviewTarget } from './LibraryPreviewDialogs';
+import type { PreviewBack } from '../preview/PreviewHeader';
 
 /** A topic's file without a library row (a synced source's entry). */
-export interface KbFileRef { id: string; name: string; mime: string; kbId: string }
+export interface KbFileRef { id: string; name: string; mime: string; kbId: string; origin?: string }
 
 /** A topic copy whose tables are built (a spreadsheet's preview reads them). */
 const INDEXED = new Set(['completed', 'partial']);
@@ -30,9 +31,10 @@ export interface LibraryPreviewOptions {
 }
 
 export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOptions = {}): {
-    openPreview: (file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>, returnFocus?: HTMLElement | null) => void;
+    /** `back`: the way back to the list the file was opened from („‹ crawl"). */
+    openPreview: (file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>, returnFocus?: HTMLElement | null, back?: PreviewBack) => void;
     /** Opens a file of a topic that has no library row (a synced source's entry), read from that copy. */
-    openKbFile: (file: KbFileRef, returnFocus?: HTMLElement | null) => void;
+    openKbFile: (file: KbFileRef, returnFocus?: HTMLElement | null, back?: PreviewBack) => void;
     /** Drops the open preview and any load in flight, without moving focus (another preview opens). */
     cancel: () => void;
     previewHost: ReactNode;
@@ -61,8 +63,9 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
 
     // `returnFocus` names the control to focus on close when the focused one
     // goes away on open, such as a menu item.
-    const openPreview = useCallback((file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>, returnFocus?: HTMLElement | null) => {
-        const { id, name } = file;
+    const openPreview = useCallback((file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs' | 'origin'>, returnFocus?: HTMLElement | null, back?: PreviewBack) => {
+        const show = (target: LibraryPreviewTarget) => setOpen(back ? { ...target, back } : target);
+        const { id, name, origin } = file;
         const download = `/api/library/files/${id}/download`;
         const run = ++generation.current;
         const current = () => run === generation.current;
@@ -74,23 +77,23 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
                 .then(res => {
                     if (!current()) return;
                     const content = withTruncationNote(res.data.text, res.data.truncated === true, res.data.markdown, t('previewTextTruncated'));
-                    setOpen({ kind: 'text', id, name, content, format: res.data.markdown ? 'markdown' : 'text', extracted: true });
+                    show({ kind: 'text', id, name, content, format: res.data.markdown ? 'markdown' : 'text', extracted: true });
                 })
                 .catch(err => { if (current()) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
         };
         switch (kind) {
             case 'pdf':
-                setOpen({ kind: 'pdf', id, name });
+                show({ kind: 'pdf', id, name });
                 return;
             case 'image':
             case 'audio':
             case 'video':
-                setOpen({ kind, id, name });
+                show({ kind, id, name });
                 return;
             case 'markdown':
             case 'text':
                 axios.get<string>(`${API_BASE_URL}${download}`, { responseType: 'text' })
-                    .then(res => { if (current()) setOpen({ kind: 'text', id, name, content: String(res.data), format: kind, extracted: false }); })
+                    .then(res => { if (current()) show({ kind: 'text', id, name, content: String(res.data), format: kind, extracted: false, origin }); })
                     .catch(err => { if (current()) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
                 return;
             case 'document':
@@ -101,7 +104,7 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
                 // preview; without one, the sheets as text (Atlas#142).
                 const eligible = file.kbs.filter(k => INDEXED.has(k.status) && (canPreviewIn?.(k.kbId) ?? true));
                 const copy = eligible.find(k => k.kbId === preferKb) ?? eligible[0];
-                if (copy) setOpen({ kind: 'sheet', name, kbId: copy.kbId, copyId: copy.fileId });
+                if (copy) show({ kind: 'sheet', name, kbId: copy.kbId, copyId: copy.fileId });
                 else readText();
                 return;
             }
@@ -112,8 +115,9 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
 
     // The same kinds the topic's sources list previews, read through the
     // topic file routes.
-    const openKbFile = useCallback((file: KbFileRef, returnFocus?: HTMLElement | null) => {
-        const { id, name, kbId } = file;
+    const openKbFile = useCallback((file: KbFileRef, returnFocus?: HTMLElement | null, back?: PreviewBack) => {
+        const show = (target: LibraryPreviewTarget) => setOpen(back ? { ...target, back } : target);
+        const { id, name, kbId, origin } = file;
         const kind = previewKindOf({ name, type: file.mime });
         const downloadPath = `/api/files/${id}/download`;
         const run = ++generation.current;
@@ -122,20 +126,20 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
         opener.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
         switch (kind) {
             case 'pdf':
-                setOpen({ kind: 'pdf', id, name, downloadPath });
+                show({ kind: 'pdf', id, name, downloadPath });
                 return;
             case 'image':
             case 'audio':
             case 'video':
-                setOpen({ kind, id, name, kbFile: true });
+                show({ kind, id, name, kbFile: true });
                 return;
             case 'spreadsheet':
-                setOpen({ kind: 'sheet', name, kbId, copyId: id });
+                show({ kind: 'sheet', name, kbId, copyId: id });
                 return;
             case 'markdown':
             case 'text':
                 axios.get<string>(`${API_BASE_URL}/api/files/${id}/preview`, { responseType: 'text' })
-                    .then(res => { if (current()) setOpen({ kind: 'text', id, name, content: String(res.data), format: kind, extracted: false, downloadPath }); })
+                    .then(res => { if (current()) show({ kind: 'text', id, name, content: String(res.data), format: kind, extracted: false, downloadPath, origin }); })
                     .catch(failed);
                 return;
             case 'document':
@@ -143,7 +147,7 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
                     .then(res => {
                         if (!current()) return;
                         const content = withTruncationNote(res.data.text, res.data.truncated === true, res.data.markdown, t('previewTextTruncated'));
-                        setOpen({ kind: 'text', id, name, content, format: res.data.markdown ? 'markdown' : 'text', extracted: true, downloadPath });
+                        show({ kind: 'text', id, name, content, format: res.data.markdown ? 'markdown' : 'text', extracted: true, downloadPath });
                     })
                     .catch(failed);
                 return;
@@ -153,6 +157,6 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
         }
     }, [t, toast]);
 
-    const previewHost = <LibraryPreviewDialogs open={open} onClose={close} />;
+    const previewHost = <LibraryPreviewDialogs open={open} onClose={close} onLeave={cancel} />;
     return { openPreview, openKbFile, cancel, previewHost };
 }
