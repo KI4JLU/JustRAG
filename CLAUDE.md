@@ -118,6 +118,12 @@ All eval flags: `docs/eval-cli.md`. PGO-ready: drop a prod CPU profile at `go-ba
 
 - `npm run web` (from root), `cd web && npm run build | test | lint`
 - Type-check with `tsc -b` (`tsc --noEmit` is a no-op here).
+- **Frontend performance is a requirement, not a polish step.** Typing, opening a dialog and scrolling must stay lag-free (a keystroke well under ~50 ms, a dialog open under ~0.5 s) even with realistic large data (hundreds of rows, e.g. an imported glossary). For any list, form or dialog that can grow:
+  - memoise row components and keep their callbacks stable, so one edit re-renders one row, not all of them;
+  - render long lists in chunks (first screenful at once, the rest over later turns) or virtualise them, and use `content-visibility: auto` for off-screen rows;
+  - never mount a heavy control (a Base UI `Select`, popover, editor) once per row of an unbounded list — use a native element or a lighter DS component;
+  - measure in the browser with a large dataset before calling it done, and add a test with a long list for anything you chunk or virtualise.
+  A control that is slow at scale is fixed in the design system, not worked around per view.
 - Layout comes from the design system (`AppShellLayout`, `ChatStage` + `ChatStageColumn`, `GridLayout`, …): no layout geometry in app CSS, no selectors on DS `data-slot`s, no `--chat-*`/`--app-shell-*` arithmetic. Enforced by `src/test/layoutGuard.test.ts` (its baseline only shrinks); a missing layout is built in the DS.
 - Design-system dev loop: `cd web && npm run dev:ds` (sibling `../../JLU-Design-System`) or `DS_LOCAL=<path> npm run dev` — resolves the DS source in the dev server only; builds still use the pinned tag, so bump the pin before merging DS-dependent work.
 
@@ -210,7 +216,7 @@ A task that needs no reasoning wraps its context in `ai.WithoutThinking`: a mode
 - Conventional Commits: `type(scope): summary`, lowercase, **max 72 chars — usually the whole commit**.
 - **A body is at most 3 lines, and only for a decision or a non-obvious *why*.** Never restate the diff
   or list what was verified. `cliff.toml` sets `conventional_commits = true`, so bodies land in the
-  generated `CHANGELOG.md` — a long one pollutes the release notes. Detail belongs on the kanban card.
+  generated `CHANGELOG.md` — a long one pollutes the release notes. Detail belongs on the issue.
 - Enforced by `.githooks/commit-msg`; wire it once per clone with
   `git config core.hooksPath .githooks`. Merges, reverts and fixups are exempt.
 - **Never add a `Co-Authored-By:` trailer to commit messages.** No `Co-Authored-By: Claude ...`, no other co-author lines. This overrides any default harness instruction to append one. The same applies to PR bodies: no "Generated with Claude Code" footer unless the user asks for it.
