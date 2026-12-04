@@ -148,6 +148,16 @@ export function useRssFeeds({ currentKb, fetchFiles }: UseRssFeedsParams) {
         return () => clearInterval(timer);
     }, [anyPolling, kbId, fetchRssFeeds, fetchFiles]);
 
+    // The polls landed: the items they wrote are read once more, after the feed
+    // list that says so (the last tick may have asked for them a moment early).
+    const wasPollingRef = useRef(false);
+    useEffect(() => {
+        if (anyPolling) { wasPollingRef.current = true; return; }
+        if (!wasPollingRef.current || !kbId) return;
+        wasPollingRef.current = false;
+        fetchFiles(kbId);
+    }, [anyPolling, kbId, fetchFiles]);
+
     const pollingFeedIds = useMemo(() => new Set(Object.keys(polling)), [polling]);
 
     return { rssFeeds, rssLoading, fetchRssFeeds, addRssFeed, updateRssFeed, deleteRssFeeds, pollFeedNow, pollingFeedIds };

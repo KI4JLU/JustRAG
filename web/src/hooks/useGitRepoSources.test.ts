@@ -25,10 +25,10 @@ function listing(status: string) {
 
 /** The list for a source that was just added and has not synced yet. */
 function unsynced() {
-  return { data: [{ id: 'g1', status: 'active', lastSyncedAt: null }] };
+  return { data: [{ id: 'g1', status: 'active', lastSyncedAt: null, consecutiveFailures: 0 }] };
 }
 function synced() {
-  return { data: [{ id: 'g1', status: 'active', lastSyncedAt: '2026-12-04T09:00:00Z' }] };
+  return { data: [{ id: 'g1', status: 'active', lastSyncedAt: '2026-12-04T09:00:00Z', consecutiveFailures: 0 }] };
 }
 
 /** Lets the pending requests and the state updates they cause settle. */
@@ -87,7 +87,7 @@ describe('useGitRepoSources file refresh', () => {
     // The worker flips the status to "syncing" only after the request is answered,
     // and a small repository is done within a second: the list says "active" with
     // no sync stamp before, and "active" with a stamp after.
-    vi.mocked(axios.post).mockResolvedValue({ data: { id: 'g1', status: 'active', lastSyncedAt: null } });
+    vi.mocked(axios.post).mockResolvedValue({ data: { id: 'g1', status: 'active', lastSyncedAt: null, consecutiveFailures: 0 } });
     vi.mocked(axios.get).mockResolvedValue(unsynced());
     const { result } = renderHook(() => useGitRepoSources({ currentKb: kb, fetchFiles }));
     await act(async () => {
@@ -113,26 +113,56 @@ describe('useGitRepoSources file refresh', () => {
   });
 
   it('stops reading "syncing" when no sync ever shows up', async () => {
-    vi.mocked(axios.post).mockResolvedValue({ data: { id: 'g1', status: 'active', lastSyncedAt: null } });
+    vi.mocked(axios.post).mockResolvedValue({ data: { id: 'g1', status: 'active', lastSyncedAt: null, consecutiveFailures: 0 } });
     vi.mocked(axios.get).mockResolvedValue(unsynced());
     const { result } = renderHook(() => useGitRepoSources({ currentKb: kb, fetchFiles }));
     await act(async () => {
       await result.current.addGitRepoSource({ repoUrl: 'https://x/r.git', isPrivate: false });
     });
-    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(130_000); });
     expect(result.current.gitRepoSources[0].status).toBe('active');
   });
 
   it('reads "syncing" after "sync now" until the sync stamp moves', async () => {
-    vi.mocked(axios.get).mockResolvedValue({ data: [{ id: 'g1', status: 'active', lastSyncedAt: '2026-12-01T10:00:00Z' }] });
+    vi.mocked(axios.get).mockResolvedValue({ data: [{ id: 'g1', status: 'active', lastSyncedAt: '2026-12-01T10:00:00Z', consecutiveFailures: 0 }] });
     const { result } = renderHook(() => useGitRepoSources({ currentKb: kb, fetchFiles }));
     await act(async () => { await result.current.fetchGitRepoSources(kb.id); });
     await act(async () => { await result.current.syncGitRepoNow('g1'); });
     expect(result.current.gitRepoSources[0].status).toBe('syncing');
 
-    vi.mocked(axios.get).mockResolvedValue({ data: [{ id: 'g1', status: 'active', lastSyncedAt: '2026-12-04T09:00:00Z' }] });
+    vi.mocked(axios.get).mockResolvedValue({ data: [{ id: 'g1', status: 'active', lastSyncedAt: '2026-12-04T09:00:00Z', consecutiveFailures: 0 }] });
     await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
     await settle();
     expect(result.current.gitRepoSources[0].status).toBe('active');
+  });
+
+  it('reads "syncing" after a retry of a failed source, and stops when the retry fails again', async () => {
+    const failed = (failures: number) => ({ data: [{ id: 'g1', status: 'error', lastSyncedAt: null, consecutiveFailures: failures }] });
+    vi.mocked(axios.get).mockResolvedValue(failed(1));
+    const { result } = renderHook(() => useGitRepoSources({ currentKb: kb, fetchFiles }));
+    await act(async () => { await result.current.fetchGitRepoSources(kb.id); });
+    expect(result.current.gitRepoSources[0].status).toBe('error');
+
+    await act(async () => { await result.current.syncGitRepoNow('g1'); });
+    // The list still says "error" until the worker starts: it reads "syncing" and is polled.
+    expect(result.current.gitRepoSources[0].status).toBe('syncing');
+    fetchFiles.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+    expect(fetchFiles).toHaveBeenCalledWith(kb.id);
+
+    // The retry failed again: the failure count rose, the source is "error" again.
+    vi.mocked(axios.get).mockResolvedValue(failed(2));
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+    await settle();
+    expect(result.current.gitRepoSources[0].status).toBe('error');
+  });
+
+  it('keeps awaiting a slow first import beyond 30 seconds', async () => {
+    vi.mocked(axios.post).mockResolvedValue({ data: { id: 'g1', status: 'active', lastSyncedAt: null, consecutiveFailures: 0 } });
+    vi.mocked(axios.get).mockResolvedValue(unsynced());
+    const { result } = renderHook(() => useGitRepoSources({ currentKb: kb, fetchFiles }));
+    await act(async () => { await result.current.addGitRepoSource({ repoUrl: 'https://x/r.git', isPrivate: false }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+    expect(result.current.gitRepoSources[0].status).toBe('syncing');
   });
 });

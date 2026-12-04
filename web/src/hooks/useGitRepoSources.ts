@@ -58,7 +58,7 @@ export function useGitRepoSources({ currentKb, fetchFiles }: UseGitRepoSourcesPa
         try {
             const res = await axios.post<GitRepoSource | undefined>(`${API_BASE_URL}/api/kb/${currentKb.id}/git-repos`, data);
             toast.success(t('gitRepoSourceAdded'));
-            if (res.data?.id) awaitSync(res.data.id, res.data.lastSyncedAt ?? null);
+            if (res.data?.id) awaitSync(res.data.id, res.data);
             await fetchGitRepoSources(currentKb.id);
             await fetchFiles(currentKb.id);
         } catch (err: unknown) {

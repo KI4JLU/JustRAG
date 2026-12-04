@@ -2,16 +2,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const POLL_INTERVAL_MS = 3000;
 /** How long a freshly triggered sync is awaited. The worker sets "syncing" a
- *  moment after the request is answered and a small source is done within a
- *  second, so the list can go from "active" (before) to "active" (after)
- *  without ever saying "syncing". */
-const AWAIT_SYNC_MS = 30_000;
+ *  moment after the request is answered (a Confluence space lists its page
+ *  tree first) and a small source is done within a second, so the list can go
+ *  from "active" (before) to "active" (after) without ever saying "syncing". */
+const AWAIT_SYNC_MS = 120_000;
 
 interface SyncedSource {
     id: string;
     status: string;
     lastSyncedAt: string | null;
+    consecutiveFailures: number;
 }
+
+/** What a finished sync changes: a success moves the stamp, a failure counts up. */
+const markerOf = (src: SyncedSource) => `${src.lastSyncedAt ?? ''}|${src.consecutiveFailures}`;
+
+interface Awaited { marker: string; until: number }
 
 interface Params<T extends SyncedSource> {
     sources: T[];
@@ -29,26 +35,29 @@ interface Params<T extends SyncedSource> {
  *
  * The backend sets "syncing" only when the worker picks the job up, and a
  * small source is done within a second, so the list read right after the
- * request still says "active". `awaitSync(id, lastSyncedAt)` marks the source
- * as syncing until its `lastSyncedAt` moves past the value it had then (or
- * AWAIT_SYNC_MS pass, so a sync that never starts does not spin forever).
+ * request still says "active" (or, for a retry, still "error").
+ * `awaitSync(source)` marks the source as syncing until its sync stamp moves or
+ * its failure count rises (a success or a failure of that sync), or until its
+ * own AWAIT_SYNC_MS deadline passes, so a sync that never starts does not spin
+ * forever.
  *
  * The effects key on booleans, not on the list: every poll replaces the list,
  * and an effect keyed on it would tear down its own timer (and its "sync
  * ended" branch) on each answer.
  */
 export function useSyncedSourcePolling<T extends SyncedSource>({ sources, kbId, fetchSources, fetchFiles }: Params<T>) {
-    // id → the source's lastSyncedAt when its sync was asked for.
-    const [awaiting, setAwaiting] = useState<Record<string, string | null>>({});
+    // id → what the source looked like when its sync was asked for, and when to give up.
+    const [awaiting, setAwaiting] = useState<Record<string, Awaited>>({});
     const wasPollingRef = useRef(false);
     const sourcesRef = useRef(sources);
     useEffect(() => { sourcesRef.current = sources; });
 
-    const synced = useMemo(() => sources.map(src => (
-        src.status === 'active' && src.id in awaiting && src.lastSyncedAt === awaiting[src.id]
-            ? { ...src, status: 'syncing' as const }
-            : src
-    )), [sources, awaiting]);
+    const synced = useMemo(() => sources.map(src => {
+        const wait = awaiting[src.id];
+        if (!wait || (src.status !== 'active' && src.status !== 'error') || markerOf(src) !== wait.marker) return src;
+        // The previous run's counters (N/N files) do not belong to the new one.
+        return { ...src, status: 'syncing' as const, ...('syncProgress' in src ? { syncProgress: 0, syncTotal: 0 } : {}) };
+    }), [sources, awaiting]);
     const polling = synced.some(src => src.status === 'syncing');
 
     const fetchSourcesRef = useRef(fetchSources);
@@ -65,10 +74,14 @@ export function useSyncedSourcePolling<T extends SyncedSource>({ sources, kbId, 
         return () => clearInterval(timer);
     }, [polling, kbId]);
 
-    // The wait for a triggered sync is bounded.
+    // The wait for a triggered sync is bounded, each by its own deadline.
     useEffect(() => {
-        if (Object.keys(awaiting).length === 0) return;
-        const timer = setTimeout(() => setAwaiting({}), AWAIT_SYNC_MS);
+        const deadlines = Object.values(awaiting).map(w => w.until);
+        if (deadlines.length === 0) return;
+        const timer = setTimeout(() => {
+            const now = Date.now();
+            setAwaiting(prev => Object.fromEntries(Object.entries(prev).filter(([, w]) => w.until > now)));
+        }, Math.max(0, Math.min(...deadlines) - Date.now()) + 50);
         return () => clearTimeout(timer);
     }, [awaiting]);
 
@@ -80,10 +93,11 @@ export function useSyncedSourcePolling<T extends SyncedSource>({ sources, kbId, 
         fetchFilesRef.current(kbId);
     }, [polling, kbId]);
 
-    /** Marks the source as syncing until its sync stamp moves. Without a stamp, the one it has now is used. */
-    const awaitSync = useCallback((id: string, lastSyncedAt?: string | null) => {
-        const before = lastSyncedAt !== undefined ? lastSyncedAt : (sourcesRef.current.find(src => src.id === id)?.lastSyncedAt ?? null);
-        setAwaiting(prev => ({ ...prev, [id]: before }));
+    /** Marks the source as syncing until its sync lands. `source` is the list's entry at that moment; omitted, the one the hook holds for `id`. */
+    const awaitSync = useCallback((id: string, source?: SyncedSource) => {
+        const entry = source ?? sourcesRef.current.find(src => src.id === id);
+        if (!entry) return;
+        setAwaiting(prev => ({ ...prev, [id]: { marker: markerOf(entry), until: Date.now() + AWAIT_SYNC_MS } }));
     }, []);
 
     const forget = useCallback((ids: string[]) => {

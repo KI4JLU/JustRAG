@@ -30,7 +30,7 @@ afterEach(() => { vi.useRealTimers(); });
 describe('synced sources read "syncing" until the sync has landed', () => {
   it('Confluence: after "sync now"', async () => {
     const fetchFiles = vi.fn().mockResolvedValue(undefined);
-    vi.mocked(axios.get).mockResolvedValue({ data: [{ id: 'c1', status: 'active', lastSyncedAt: '2026-12-01T10:00:00Z', pageCount: 3 }] });
+    vi.mocked(axios.get).mockResolvedValue({ data: [{ id: 'c1', status: 'active', lastSyncedAt: '2026-12-01T10:00:00Z', consecutiveFailures: 0, pageCount: 3 }] });
     vi.mocked(axios.post).mockResolvedValue({ data: {} });
     const { result } = renderHook(() => useConfluenceSources({ currentKb: kb, fetchFiles }));
     await act(async () => { await result.current.fetchSources(); });
@@ -41,7 +41,7 @@ describe('synced sources read "syncing" until the sync has landed', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
     expect(fetchFiles).toHaveBeenCalledWith(kb.id);
 
-    vi.mocked(axios.get).mockResolvedValue({ data: [{ id: 'c1', status: 'active', lastSyncedAt: '2026-12-04T09:00:00Z', pageCount: 5 }] });
+    vi.mocked(axios.get).mockResolvedValue({ data: [{ id: 'c1', status: 'active', lastSyncedAt: '2026-12-04T09:00:00Z', consecutiveFailures: 0, pageCount: 5 }] });
     await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(result.current.confluenceSources[0].status).toBe('active');

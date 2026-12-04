@@ -25,7 +25,7 @@ interface SourceDetailsModalProps {
      *  capabilities.previewSources (rows are then display-only). */
     onOpenFile?: (file: FileEntry) => void;
     /** Starts a sync of the source now; absent without capabilities.manageSources: no button. */
-    onSync?: () => void;
+    onSync?: () => void | Promise<void>;
     onClose: () => void;
 }
 
@@ -73,6 +73,14 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
         : [t('entryStatusPending'), 'busy'];
 
     const syncing = s.status === 'syncing';
+    // The button is locked from the click until the request is answered, so a
+    // double click on a slow connection does not queue two syncs.
+    const [starting, setStarting] = useState(false);
+    const startSync = () => {
+        if (!onSync || starting) return;
+        setStarting(true);
+        Promise.resolve(onSync()).finally(() => setStarting(false));
+    };
     const Icon = KIND_ICON[target.kind];
     const sep = <span aria-hidden="true" className="h-5 w-px shrink-0 bg-outline-variant" />;
 
@@ -119,8 +127,8 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                         size="icon"
                                         // The expand button's padding (size icon), pulled left so the icon keeps its place.
                                         className="-ml-2 gap-2 text-on-surface"
-                                        disabled={syncing || s.status === 'paused'}
-                                        onClick={onSync}
+                                        disabled={syncing || starting || s.status === 'paused'}
+                                        onClick={startSync}
                                     >
                                         <RefreshCw className={cn('size-4 text-on-surface-variant', syncing && 'animate-spin')} aria-hidden="true" />
                                         {t('syncNow')}

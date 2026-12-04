@@ -89,7 +89,7 @@ export function useConfluenceSources({ currentKb, fetchFiles }: UseConfluenceSou
         try {
             const res = await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/confluence-sources`, { ...data, connectionId });
             // Reads "syncing" until the worker's sync has landed (it sets the status only when it starts).
-            awaitSync(res.data.id, res.data.lastSyncedAt ?? null);
+            awaitSync(res.data.id, res.data);
             setConfluenceSources(prev => [res.data, ...prev]);
             toast.success(t('confluenceSourceAdded'));
         } catch (err: unknown) {

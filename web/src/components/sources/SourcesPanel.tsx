@@ -347,9 +347,11 @@ const SourcesPanelComp: React.FC = () => {
                     onOpenFile={canPreview ? (file) => { closeSourceDetails(); openSyncedEntry(file, viewingSource); } : undefined}
                     onSync={canManage ? () => {
                         const id = viewingSource.source.id;
-                        if (viewingSource.kind === 'rss') pollFeedNow(id);
-                        else if (viewingSource.kind === 'confluence') syncConfluenceNow(id);
-                        else syncGitRepoNow(id);
+                        return Promise.resolve(
+                            viewingSource.kind === 'rss' ? pollFeedNow(id)
+                            : viewingSource.kind === 'confluence' ? syncConfluenceNow(id)
+                            : syncGitRepoNow(id),
+                        );
                     } : undefined}
                     onClose={closeSourceDetails}
                 />
