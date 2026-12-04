@@ -8,7 +8,7 @@ import { Button, FileDropzone, SidebarPanel, SidebarSelectionBar, useWindowFileD
 import { useModalContext } from '../../contexts/ModalContext';
 import '../shell/sidebar-primitives.css';
 import { SourceDetailsModal } from './SourceDetailsModal';
-import { sourceDetailsTitle, type SourceDetailsTarget } from './sourceDetails';
+import { displayedRssFeed, sourceDetailsTitle, type SourceDetailsTarget } from './sourceDetails';
 import { closeSourceDetails, openSourceDetails, useSourceDetails } from '../../hooks/sourceDetails';
 import { SourcesSection } from '../sidebar/SourcesSection';
 import { SourcesHeader } from './SourcesHeader';
@@ -85,9 +85,7 @@ const SourcesPanelComp: React.FC = () => {
         if (!detailsRef) return null;
         if (detailsRef.kind === 'rss') {
             const source = rssFeeds.find(f => f.id === detailsRef.id);
-            if (!source) return null;
-            // A poll in flight reads "syncing" in the dialog, as a running git or Confluence sync does.
-            return { kind: 'rss', source: pollingFeedIds.has(source.id) && source.status === 'active' ? { ...source, status: 'syncing' } : source };
+            return source ? { kind: 'rss', source: displayedRssFeed(source, pollingFeedIds.has(source.id)) } : null;
         }
         if (detailsRef.kind === 'confluence') {
             const source = confluenceSources.find(c => c.id === detailsRef.id);

@@ -33,3 +33,12 @@ export function sourceDetailsTitle(target: SourceDetailsTarget): string {
         }
     }
 }
+
+/**
+ * An RSS feed as the dialog and the hover card show it: a poll in flight reads
+ * "syncing", as a running git or Confluence sync does. The backend never says
+ * so for a feed, which is why the list row's menu keeps reading the raw feed.
+ */
+export function displayedRssFeed(feed: RssFeed, polling: boolean): RssFeed {
+    return polling && feed.status === 'active' ? { ...feed, status: 'syncing' } : feed;
+}
