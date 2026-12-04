@@ -46,32 +46,46 @@ beforeEach(() => {
     mockedAxios.post.mockResolvedValue({ data: { added: [{ fileId: 'c2', userFileId: 'f2' }], skipped: [] } });
 });
 
+const openMenu = async (name: string) => userEvent.click(await screen.findByRole('button', { name: `Actions for ${name}` }));
+
 // Oracle: the #219 sidebar scope — a check mark on files already in the
-// topic, a „+" keyboard alternative to the drag (only with addSources), and
-// the drag carries the library file under its own type.
+// topic, "Add as source" in the row's menu as the keyboard alternative to the
+// drag (only with addSources), and the drag carries the library file under its
+// own type. A row has no buttons of its own beside its ⋯ menu.
 describe('LibrarySidePanel', () => {
-    it('marks files that are already sources and offers „+" only for the others', async () => {
+    it('marks files that are already sources and offers "Add as source" only for the others', async () => {
         renderPanel();
         await screen.findByText('Bericht.pdf');
         expect(screen.getByRole('img', { name: 'Already a source in this topic' })).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'Add Bericht.pdf as a source' })).toBeNull();
-        expect(screen.getByRole('button', { name: 'Add Notizen.txt as a source' })).toBeInTheDocument();
+        await openMenu('Bericht.pdf');
+        expect(screen.getByRole('menuitem', { name: 'Preview' })).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', { name: 'Add as source' })).toBeNull();
+        await userEvent.keyboard('{Escape}');
+        await openMenu('Notizen.txt');
+        expect(screen.getByRole('menuitem', { name: 'Add as source' })).toBeInTheDocument();
     });
 
-    it('adds a file as a source with „+" and refreshes the topic', async () => {
+    it('keeps no row buttons beside the menu', async () => {
+        renderPanel();
+        await screen.findByText('Notizen.txt');
+        expect(screen.queryByRole('button', { name: /^(Preview|Attach to message|Add as source)/ })).toBeNull();
+    });
+
+    it('adds a file as a source from the menu and refreshes the topic', async () => {
         const { onSourcesChanged } = renderPanel();
-        await userEvent.click(await screen.findByRole('button', { name: 'Add Notizen.txt as a source' }));
+        await openMenu('Notizen.txt');
+        await userEvent.click(screen.getByRole('menuitem', { name: 'Add as source' }));
         await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
             expect.stringMatching(/\/api\/kb\/kb1\/files\/from-library$/), { userFileIds: ['f2'] },
         ));
         expect(onSourcesChanged).toHaveBeenCalled();
     });
 
-    it('offers no „+" without addSources, but still attaching', async () => {
+    it('offers no "Add as source" without addSources, but still attaching', async () => {
         const { onAttach } = renderPanel({ canAdd: false });
-        await screen.findByText('Notizen.txt');
-        expect(screen.queryByRole('button', { name: 'Add Notizen.txt as a source' })).toBeNull();
-        await userEvent.click(screen.getByRole('button', { name: 'Attach Notizen.txt to the message' }));
+        await openMenu('Notizen.txt');
+        expect(screen.queryByRole('menuitem', { name: 'Add as source' })).toBeNull();
+        await userEvent.click(screen.getByRole('menuitem', { name: 'Attach to message' }));
         expect(onAttach).toHaveBeenCalledWith(expect.objectContaining({ id: 'f2' }));
     });
 
@@ -81,5 +95,15 @@ describe('LibrarySidePanel', () => {
         const data: Record<string, string> = {};
         fireEvent.dragStart(row, { dataTransfer: { setData: (k: string, v: string) => { data[k] = v; }, effectAllowed: 'none' } });
         expect(JSON.parse(data[LIBRARY_DRAG_TYPE])).toMatchObject({ id: 'f2', name: 'Notizen.txt' });
+    });
+
+    it('drags a chip with the type badge and file name, not the full-width row', async () => {
+        renderPanel();
+        const row = (await screen.findByText('Notizen.txt')).closest('li')!;
+        let image: HTMLElement | null = null;
+        fireEvent.dragStart(row, { dataTransfer: { setData: () => {}, effectAllowed: 'none', setDragImage: (el: HTMLElement) => { image = el; } } });
+        expect(image).not.toBe(row);
+        expect(image!.textContent).toBe('TXTNotizen.txt');
+        expect(image!.style.borderRadius).toBe('var(--ui-radius-row)');
     });
 });

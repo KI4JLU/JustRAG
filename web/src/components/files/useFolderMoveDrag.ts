@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
-import { startLibraryDrag } from './libraryDrag';
+import { setDragChip, startLibraryDrag } from './libraryDrag';
 
 /**
  * Moving files into a folder by drag and drop in the Dateien view. Dragging a
@@ -122,7 +122,8 @@ function createDrag(initial: Options): { drag: FolderMoveDrag; setOptions: (next
                 const ids = selected.includes(item.id) ? selected : [item.id];
                 if (item.file) startLibraryDrag(e, item.file);
                 e.dataTransfer.effectAllowed = item.file ? 'copyMove' : 'move';
-                setDragChip(e, ids.length > 1 ? countLabel(ids.length) : item.name);
+                if (ids.length > 1) setDragChip(e, countLabel(ids.length));
+                else if (!item.file) setDragChip(e, item.name);
                 active = ids;
                 timer = window.setTimeout(() => { shown = ids; emit(); }, 0);
             },
@@ -193,22 +194,4 @@ export function useDropTarget(drag: FolderMoveDrag, target: DropTarget): DropTar
         'data-drop-over': state === 'over' ? '' : undefined,
         'data-drop-ready': state !== '' ? '' : undefined,
     };
-}
-
-/**
- * The drag image: a small chip with the file's name, or the count for a
- * selection. Always set, never the row itself: Chromium snapshots a grid row
- * from its composited layer, and the ghost then carries the page above it.
- */
-function setDragChip(e: React.DragEvent, text: string) {
-    if (typeof e.dataTransfer.setDragImage !== 'function') return;
-    const chip = document.createElement('div');
-    chip.textContent = text;
-    // Off screen, painted once for the drag image, removed right after.
-    chip.style.cssText = 'position:fixed;top:-200px;left:-200px;max-width:280px;overflow:hidden;text-overflow:ellipsis;'
-        + 'white-space:nowrap;padding:6px 12px;border-radius:9999px;border:1px solid var(--color-outline-variant);'
-        + 'background:var(--color-surface-container-high);color:var(--color-on-surface);font:500 13px/1.3 Inter,sans-serif';
-    document.body.appendChild(chip);
-    e.dataTransfer.setDragImage(chip, 16, 16);
-    window.setTimeout(() => chip.remove(), 0);
 }

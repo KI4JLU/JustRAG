@@ -334,7 +334,7 @@ export function TextBoard({ id, store }: TextBoardProps) {
           disabled={!canRun}
           aria-keyshortcuts="Control+Enter Meta+Enter"
           onClick={run}
-          className="min-h-14 w-full rounded-none shadow-none active:scale-100"
+          className="min-h-14 w-full rounded-none shadow-none"
         >
           {t(translating ? 'translatorTranslate' : 'translatorRephrase')}
         </Button>

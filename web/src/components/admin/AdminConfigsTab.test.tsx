@@ -273,14 +273,14 @@ describe('AdminConfigsTab — control census', () => {
         // entries leave web/eslint-suppressions.json, which only holds if no raw
         // <button> survives.
         //
-        // The marker is `active:scale-95`, not `rounded-action`: `size="icon"`
+        // The marker is `disabled:opacity-60` (DS Button base), not `rounded-action`: `size="icon"`
         // adds `rounded-full`, and tailwind-merge resolves that conflict by
         // dropping `rounded-action` from the class list.
         const strays = renderBothScreens().flatMap(c => Array.from(c.querySelectorAll('button'))).filter(b => {
             if (b.getAttribute('role') === 'checkbox') return false; // DS Checkbox
             if (b.getAttribute('role') === 'combobox') return false; // DS SelectTrigger
             if (b.closest('[data-slot="breadcrumb"]')) return false; // DS BreadcrumbBack
-            return !b.className.split(/\s+/).includes('active:scale-95'); // DS Button
+            return !b.className.split(/\s+/).includes('disabled:opacity-60'); // DS Button
         });
 
         expect(strays.map(b => b.getAttribute('aria-label') || b.textContent?.trim())).toEqual([]);

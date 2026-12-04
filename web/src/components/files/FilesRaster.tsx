@@ -2,7 +2,7 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { FileTile, Grid } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { formatRelative } from '../../utils/dates';
-import { fileBadge } from './fileKinds';
+import { fileBadge, fileTitle } from './fileKinds';
 import { SOURCE_BADGE, type FileItemRow, type FileRow, type SourceRow, type TopicInfo } from './filesModel';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
 import { fillTemplate } from '../../utils/sourceDisplay';
@@ -116,7 +116,7 @@ const FileTileItem = memo(function FileTileItem({ row, drag, selected, selection
     onToggle: (id: string, on: boolean) => void;
     onOpen: (file: LibraryFile) => void;
 }) {
-    const item = useMemo(() => ({ id: row.id, name: row.file.name, file: row.file }), [row.id, row.file]);
+    const item = useMemo(() => ({ id: row.id, name: fileTitle(row.file), file: row.file }), [row.id, row.file]);
     const source = useDragSource(drag, item);
     return (
         <div role="listitem" {...source.props} className={source.dragged ? 'opacity-50' : undefined}>
@@ -139,7 +139,7 @@ function Tile({ row, selected, selectionMode, onToggle, onOpen }: {
     return (
         <FileTile
             ref={ref}
-            title={row.file.name}
+            title={fileTitle(row.file)}
             meta={`${where} · ${formatRelative(row.file.createdAt, language)}`}
             badge={fileBadge(row.file)}
             imageUrl={thumb?.url}
