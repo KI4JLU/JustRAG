@@ -66,6 +66,8 @@ const CODE_KEYS: Record<string, string> = {
   email_change_needs_confirmation: 'accountEmailNeedsConfirmation',
   announcement_invalid: 'announcementInvalid',
   announcement_not_editable: 'announcementNotEditable',
+  folder_name_taken: 'filesFolderNameTaken',
+  source_paused: 'webSourcePaused',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */

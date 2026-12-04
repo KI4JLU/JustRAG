@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react';
-import { useModal, type ConfirmOptions } from '../hooks/useModal';
+import { useModal, type ConfirmOptions, type PromptOptions } from '../hooks/useModal';
 import { Modal } from '../components/ui/Modal';
 import type { ModalState } from '../components/ui/Modal';
 
@@ -9,7 +9,8 @@ interface ModalContextValue {
   showAlert: (message: string, title?: string) => Promise<void>;
   /** Resolves true on confirm. Destructive actions pass `{ tone: 'destructive', confirmLabel }`. */
   showConfirm: (message: string, title?: string, options?: ConfirmOptions) => Promise<boolean>;
-  showPrompt: (message: string, defaultValue?: string, title?: string) => Promise<string | null>;
+  /** `validate` shows its message under the field as the user types and blocks confirming. */
+  showPrompt: (message: string, defaultValue?: string, title?: string, options?: PromptOptions) => Promise<string | null>;
 }
 
 const ModalContext = createContext<ModalContextValue | null>(null);

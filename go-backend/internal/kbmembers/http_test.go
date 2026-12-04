@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -704,5 +705,45 @@ func TestShareNotifications(t *testing.T) {
 	h.BulkInvite(httptest.NewRecorder(), req)
 	if len(n.calls) != 1 || n.calls[0] != "kb-1/user-alice/owner-1/view" {
 		t.Fatalf("bulk invite calls = %v, want only alice", n.calls)
+	}
+}
+
+type recordingMover struct{ calls [][3]string }
+
+func (m *recordingMover) RehomeWebSnapshots(_ context.Context, kbID, from, to string) (int, error) {
+	m.calls = append(m.calls, [3]string{kbID, from, to})
+	return 0, nil
+}
+
+// Oracle: Atlas#249 — after a transfer the topic's web snapshots move from
+// the owner before the transfer (the KB's owner) to the new owner; a failed
+// transfer moves nothing.
+func TestTransferOwner_MovesWebSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want [][3]string
+	}{
+		{"moved after success", nil, [][3]string{{"kb-1", "owner-1", "user-2"}}},
+		{"nothing on failure", kbmembers.ErrNotFound, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mover := &recordingMover{}
+			h := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleEdit, transferErr: tc.err}, &mockPending{})
+			h.SetSnapshotMover(mover)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/transfer-owner", strings.NewReader(`{"userId":"user-2"}`))
+			req.SetPathValue("id", "kb-1")
+			owner := "owner-1"
+			ctx := kbaccess.WithAccess(req.Context(), &kbaccess.KBAccessResult{
+				KB:   &kbaccess.KnowledgeBase{ID: "kb-1", UserID: &owner},
+				Role: kbaccess.RoleOwner, IsOwner: true,
+			})
+			h.TransferOwner(httptest.NewRecorder(), req.WithContext(ctx))
+
+			if !reflect.DeepEqual(mover.calls, tc.want) {
+				t.Fatalf("moves = %v, want %v", mover.calls, tc.want)
+			}
+		})
 	}
 }

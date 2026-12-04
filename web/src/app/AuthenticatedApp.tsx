@@ -31,6 +31,7 @@ import { useSearchNavigation } from '../hooks/useSearchNavigation';
 import { useRssFeeds } from '../hooks/useRssFeeds';
 import { useConfluenceSources } from '../hooks/useConfluenceSources';
 import { useGitRepoSources } from '../hooks/useGitRepoSources';
+import { useWebSources } from '../hooks/useWebSources';
 import { useViewState } from '../hooks/useViewState';
 import { useLocation, useRouter } from '@tanstack/react-router';
 import { useAppNavigate, useAppRoute } from '../routing/navigation';
@@ -47,6 +48,8 @@ import { DiscoverView } from '../pages/DiscoverView';
 import { TranslatorView } from '../pages/TranslatorView';
 import { NotificationsView } from '../pages/NotificationsView';
 import { NotificationsProvider } from '../notifications/NotificationsContext';
+import { FilesView } from '../pages/FilesView';
+import { VersionDialogs } from '../components/files/VersionDialogs';
 import { AppFrame, TopicProviders, type AppChromeView, type TopicFrame } from '../components/shell/AppChrome';
 import { ChatLoadingStage, ChatLoadingStatus } from '../components/chat/ChatTranscriptSkeleton';
 import { ChatView } from '../components/chat/ChatView';
@@ -103,6 +106,8 @@ export default function AuthenticatedApp() {
         </NotificationsProvider>
       </PolicyAcceptanceGate>
       <UploadStorageNoticeDialog />
+      {/* „Neue Version?" after an upload, „Durch neuere Version ersetzen" (Atlas#242). */}
+      <VersionDialogs />
     </ModalProvider>
   );
 }
@@ -161,7 +166,7 @@ function AuthenticatedAppInner() {
   // Existing hooks
   // A user's first source upload raises the notice on how long uploads are kept.
   const { confirm: confirmStorageNotice } = useUploadStorageNotice(user.id, 'source');
-  const fileMgmt = useFileManagement({ currentKb, confirmUpload: confirmStorageNotice });
+  const fileMgmt = useFileManagement({ currentKb, confirmUpload: confirmStorageNotice, userId: user?.id });
 
   const historyWrites = useRef<ChatHistoryWrites>(null);
   const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
@@ -219,6 +224,12 @@ function AuthenticatedAppInner() {
   });
 
   const removeTopicChats = useCallback((kbId: string) => historyWrites.current?.removeTopicChats(kbId), []);
+  const webSourcesHook = useWebSources({
+    currentKb,
+    files: fileMgmt.files,
+    fetchFiles: fileMgmt.fetchFiles,
+  });
+
   const kbMgmt = useKnowledgeBases({
     onTopicChatsRemoved: removeTopicChats,
     onKBSelected: chat.handleNewChat,
@@ -385,7 +396,7 @@ function AuthenticatedAppInner() {
     // Every view that renders `kbs`/`globalKbs`: a topic shared or published
     // while the user was elsewhere in the session would otherwise be missing
     // from the very view that exists to show it, until a full page reload.
-    if (view === 'my-topics' || view === 'shared-topics' || view === 'discover') {
+    if (view === 'my-topics' || view === 'shared-topics' || view === 'discover' || view === 'files') {
       void fetchKBs({ silent: true });
     }
   }, [view, fetchKBs]);
@@ -429,6 +440,7 @@ function AuthenticatedAppInner() {
     onViewTranslator: () => navigateTo({ view: 'translator' }),
     onViewNotifications: () => navigateTo({ view: 'notifications' }),
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
+    onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
     onEditGlobalKb: (kb) => kbMgmt.handleOpenGlobalKbSettings(kb.id),
     onViewLegal: (page) => navigateTo({ view: page }),
@@ -605,6 +617,11 @@ function AuthenticatedAppInner() {
       updateGitRepoSource: gitRepoHook.updateGitRepoSource,
       deleteGitRepoSources: gitRepoHook.deleteGitRepoSources,
       syncGitRepoNow: gitRepoHook.syncGitRepoNow,
+      webSources: webSourcesHook.webSources,
+      updateWebSource: webSourcesHook.updateWebSource,
+      deleteWebSources: webSourcesHook.deleteWebSources,
+      syncWebSourceNow: webSourcesHook.syncWebSourceNow,
+      syncingWebSourceIds: webSourcesHook.syncingWebSourceIds,
     };
 
     const layoutValue: KbLayoutContextValue = {
@@ -628,6 +645,14 @@ function AuthenticatedAppInner() {
   if (view === 'notifications') {
     active = 'notifications';
     main = <NotificationsView />;
+  } else if (view === 'files') {
+    active = 'files';
+    main = (
+      <FilesView
+        kbs={[...kbMgmt.kbs, ...kbMgmt.globalKbs]}
+        onOpenKbById={kbMgmt.handleOpenKbById}
+      />
+    );
   } else if (view === 'discover') {
     active = 'discover';
     main = (

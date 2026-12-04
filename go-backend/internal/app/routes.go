@@ -66,6 +66,8 @@ import (
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/kggraph"
+	"github.com/justrag/go-backend/internal/libfacts"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/mailer"
 	"github.com/justrag/go-backend/internal/mcp"
@@ -877,8 +879,26 @@ func registerLibraryRoutes(rc *routeCtx) {
 	rc.mux.Handle("PATCH /api/library/files/{id}", wrap(h.Rename))
 	rc.mux.Handle("DELETE /api/library/files/{id}", wrap(h.Delete))
 	rc.mux.Handle("GET /api/library/files/{id}/download", wrap(h.Download))
+	rc.mux.Handle("GET /api/library/files/{id}/text", wrap(rc.filesHandler.LibraryText))
 	rc.mux.Handle("GET /api/library/files/{id}/usage", wrap(h.Usage))
 	rc.mux.Handle("GET /api/library/quota", wrap(h.Quota))
+	rc.mux.Handle("POST /api/library/files/move", wrap(h.MoveFiles))
+	// Replace = relink every topic from one library file to another (Atlas#242).
+	rc.filesHandler.SetLibraryReplace(store, rc.filesStore, files.NewSwapFinalizer(rc.infra.db.Main, rc.cascadeDeleter), rc.cascadeDeleter)
+	rc.mux.Handle("POST /api/library/files/{id}/replace", wrap(rc.filesHandler.ReplaceLibraryFile))
+	rc.mux.Handle("GET /api/library/folders", wrap(h.ListFolders))
+	rc.mux.Handle("POST /api/library/folders", wrap(h.CreateFolder))
+	rc.mux.Handle("PATCH /api/library/folders/{id}", wrap(h.UpdateFolder))
+	rc.mux.Handle("DELETE /api/library/folders/{id}", wrap(h.DeleteFolder))
+	// Synced sources (RSS feeds, Confluence spaces, git repositories, crawls):
+	// one library entry each, which a user can put in a folder.
+	sources := userfiles.NewSourcesHandler(userfiles.NewSourceStore(rc.infra.db.Main))
+	rc.mux.Handle("GET /api/library/sources", wrap(sources.List))
+	rc.mux.Handle("POST /api/library/sources/move", wrap(sources.Move))
+	// Crawls and fetched pages are recorded in their topic as web sources,
+	// so the library can list each one and they sync like a feed.
+	rc.filesHandler.SetCrawlRecorder(rc.filesStore)
+	rc.filesHandler.SetWebSources(rc.filesStore)
 }
 
 // libraryAdapter combines the userfiles ingester and store into the
@@ -890,6 +910,10 @@ type libraryAdapter struct {
 
 func (a libraryAdapter) Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error) {
 	return a.store.Get(ctx, ownerID, id)
+}
+
+func (a libraryAdapter) VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error) {
+	return a.store.VersionCandidates(ctx, ownerID, id)
 }
 
 func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
@@ -905,6 +929,7 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	kbMembersStore := kbmembers.NewStore(rc.infra.db.Main)
 	kbMembersHandler := kbmembers.NewHandler(kbMembersStore, pendingInviteAdapter{rc.kbStore})
 	kbMembersHandler.SetNotifier(rc.notify)
+	kbMembersHandler.SetSnapshotMover(rc.cascadeDeleter)
 
 	// Invite links. The audit logger is adminkboverview's store, which is the
 	// same LogAuditAction implementation internal/kbvisibility uses.
@@ -1192,6 +1217,12 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// shared Fetcher when available (browser fallback + readability).
 	rc.mux.Handle("POST /api/kb/{id}/fetch-url", rc.kbAddSourcesChain(rc.filesHandler.FetchURL))
 	rc.mux.Handle("POST /api/kb/{id}/text", rc.kbAddSourcesChain(rc.filesHandler.AddTextSource))
+	// Web sources (crawls, fetched pages; migration 0125): listed like the
+	// topic's feeds, managed (schedule, pause, sync now, remove) like them.
+	rc.mux.Handle("GET /api/kb/{id}/web-sources", rc.kbSourceListChain(rc.filesHandler.ListWebSourcesHandler))
+	rc.mux.Handle("PATCH /api/kb/{id}/web-sources/{sourceId}", rc.kbManageSourcesChain(rc.filesHandler.UpdateWebSourceHandler))
+	rc.mux.Handle("DELETE /api/kb/{id}/web-sources/{sourceId}", rc.kbManageSourcesChain(rc.filesHandler.DeleteWebSourceHandler))
+	rc.mux.Handle("POST /api/kb/{id}/web-sources/{sourceId}/sync", rc.kbManageSourcesChain(rc.filesHandler.SyncWebSourceHandler))
 
 	// Crawl is async: the POST enqueues a TypeCrawl job onto rag-quick and
 	// returns a jobId immediately; the BFS crawl itself runs in a worker
@@ -1403,7 +1434,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		chat.WithLibraryChat(
 			rc.chatStore,
 			userfiles.NewStore(rc.infra.db.Main),
-			chat.NewLibraryTextSource(rc.infra.stor, parser.DefaultFactoryWith(nil)),
+			libraryTextSource(rc),
 		),
 		// Chat attachments (migration 0090): chat-scoped user files stored
 		// through the library ingester (shared quota and dedup), read with the
@@ -1531,6 +1562,7 @@ func registerFileRoutes(rc *routeCtx) {
 	// the path), like download and text.
 	rc.mux.Handle("GET /api/files/{id}/preview", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Preview)))
 	rc.mux.Handle("GET /api/files/{id}/text", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Text)))
+	rc.mux.Handle("GET /api/files/{id}/version", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Version)))
 	rc.mux.Handle("DELETE /api/files/{id}", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Delete)))
 	rc.mux.Handle("POST /api/files/{id}/retry", rc.authMw.Authenticate(http.HandlerFunc(rc.filesHandler.Retry)))
 	rc.mux.Handle("POST /api/kb/{id}/files", rc.kbAddSourcesChain(rc.filesHandler.Upload))
@@ -1900,7 +1932,7 @@ func (a *fileDatesAdapter) FileDatesByIDs(ctx context.Context, ids []string) (ma
 	}
 	out := make(map[string]chat.FileDates, len(rows))
 	for id, d := range rows {
-		out[id] = chat.FileDates{CreatedAt: d.CreatedAt, PublishedAt: d.PublishedAt}
+		out[id] = chat.FileDates{CreatedAt: d.CreatedAt, PublishedAt: d.PublishedAt, UserFileID: d.UserFileID}
 	}
 	return out, nil
 }
@@ -2053,4 +2085,14 @@ func registerOWUICompatRoutes(rc *routeCtx) {
 	rc.mux.Handle("POST /owui/api/v1/knowledge/{id}/file/add", data(h.AddToKnowledge))
 	rc.mux.Handle("POST /owui/api/v1/knowledge/{id}/file/remove", data(h.RemoveFromKnowledge))
 	rc.mux.Handle("DELETE /owui/api/v1/knowledge/{id}/delete", data(h.DeleteKnowledge))
+}
+
+// libraryTextSource is the text source of library chat and chat
+// attachments: the built-in parser factory, and screening each library file
+// once for prompt injection (Atlas#246).
+func libraryTextSource(rc *routeCtx) *chat.LibraryTextSource {
+	src := chat.NewLibraryTextSource(rc.infra.stor, parser.DefaultFactoryWith(nil))
+	src.SetScreening(libscreen.NewStore(rc.infra.db.Main), rc.chatStore)
+	src.SetFacts(libfacts.NewStore(rc.infra.db.Main))
+	return src
 }

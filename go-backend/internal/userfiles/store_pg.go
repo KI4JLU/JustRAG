@@ -2,6 +2,7 @@ package userfiles
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -48,7 +49,31 @@ type UserFile struct {
 	// ever lists library files.
 	Scope     string    `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
-	KBs       []KBLink  `json:"kbs"` // always non-nil ([]), filled by Get/List
+	// Origin is where the file came from (migration 0122): OriginUpload,
+	// OriginText, OriginURL or OriginCrawl. Set when the row is created.
+	Origin string `json:"origin"`
+	// FolderID is the library folder the file sits in (migration 0116);
+	// omitted at the top level.
+	FolderID *string `json:"folderId,omitempty"`
+	// ReplacesID is the older library file this one replaces (migration
+	// 0117); omitted when it replaces none.
+	ReplacesID *string `json:"replacesId,omitempty"`
+	// InjectionFlag: the prompt-injection screen, run once per library file
+	// (migration 0120, Atlas#246), found instruction-shaped text. Advisory
+	// only. InjectionDetail is the finding ({rule, position, snippet,
+	// screened_at}, untrusted document text), present only when flagged.
+	InjectionFlag   bool            `json:"injectionFlag,omitempty"`
+	InjectionDetail json.RawMessage `json:"injectionDetail,omitempty"`
+	// InjectionScreened: a verdict is stored, clean or flagged.
+	InjectionScreened bool `json:"-"`
+	// Tokens, Pages and Summary are recorded when the file is parsed
+	// (migration 0121, Atlas#244): the cl100k estimate of its text, the page
+	// count of a paginated format, a short fast-tier summary. Omitted while
+	// unknown.
+	Tokens  *int     `json:"tokens,omitempty"`
+	Pages   *int     `json:"pages,omitempty"`
+	Summary *string  `json:"summary,omitempty"`
+	KBs     []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
 }
 
 // IsLibrary reports whether f is a library file (not a chat attachment).
@@ -67,6 +92,10 @@ type KBUsage struct {
 	Name        string `json:"name"`
 	Visibility  string `json:"visibility"`
 	MemberCount int    `json:"memberCount"`
+	// CitedOnly: the KB holds no copy, but answers in it cite a copy a
+	// replace removed, and they open this file as that old version
+	// (migration 0118). Deleting it makes them open the newer copy.
+	CitedOnly bool `json:"citedOnly,omitempty"`
 }
 
 // NewUserFile is the insert payload.
@@ -79,7 +108,19 @@ type NewUserFile struct {
 	StoragePath string
 	// Scope is ScopeLibrary (the default when empty) or ScopeChat.
 	Scope string
+	// Origin is OriginUpload (the default when empty), OriginText, OriginURL
+	// or OriginCrawl. A dedup hit keeps the existing row's origin.
+	Origin string
 }
+
+// Origins of a library file (user_files.origin), the files.origin values of
+// the imports that create one.
+const (
+	OriginUpload = "upload"
+	OriginText   = "text"
+	OriginURL    = "url"
+	OriginCrawl  = "crawl"
+)
 
 // Store is the library data layer. PGStore is its only implementation.
 type Store interface {
@@ -106,6 +147,17 @@ type Store interface {
 	// Promote turns the owner's chat attachment into a library file. A no-op
 	// for a library file; ErrNotFound for a missing or foreign id.
 	Promote(ctx context.Context, ownerID, id string) error
+
+	// Folders (migration 0116, folders.go).
+	ListFolders(ctx context.Context, ownerID string) ([]Folder, error)
+	CreateFolder(ctx context.Context, ownerID, name string, parentID *string) (*Folder, error)
+	UpdateFolder(ctx context.Context, ownerID, id string, upd FolderUpdate) (*Folder, error)
+	DeleteFolder(ctx context.Context, ownerID, id string) error
+	MoveFiles(ctx context.Context, ownerID string, ids []string, folderID *string) (int, error)
+
+	// Versions (migration 0117, versions.go).
+	SetReplaces(ctx context.Context, ownerID, id, replacesID string) error
+	VersionCandidates(ctx context.Context, ownerID, id string) ([]VersionCandidate, error)
 }
 
 // PGStore is the Postgres-backed Store.
@@ -118,11 +170,15 @@ func NewStore(pool *pgxpool.Pool) *PGStore { return &PGStore{pool: pool} }
 
 var _ Store = (*PGStore)(nil)
 
-const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at`
+const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, origin, folder_id::text, replaces_id::text,
+	injection_flag, CASE WHEN injection_flag THEN injection_detail END, injection_detail IS NOT NULL,
+	token_count, page_count, summary`
 
 func scanFile(row pgx.Row) (*UserFile, error) {
 	var f UserFile
-	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt); err != nil {
+	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt, &f.Origin, &f.FolderID, &f.ReplacesID,
+		&f.InjectionFlag, &f.InjectionDetail, &f.InjectionScreened,
+		&f.Tokens, &f.Pages, &f.Summary); err != nil {
 		return nil, err
 	}
 	f.KBs = []KBLink{}
@@ -140,6 +196,9 @@ func (s *PGStore) Insert(ctx context.Context, f NewUserFile) (*UserFile, bool, e
 	scope := f.Scope
 	if scope == "" {
 		scope = ScopeLibrary
+	}
+	if f.Origin == "" {
+		f.Origin = OriginUpload
 	}
 	// A second pass covers a dedup hit whose chat-scoped row the pending sweep
 	// deleted between the lookup and the refresh/promotion below: the INSERT
@@ -162,11 +221,11 @@ var errDedupRowVanished = errors.New("user file dedup row vanished")
 
 func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (*UserFile, bool, error) {
 	row, err := scanFile(s.pool.QueryRow(ctx, `
-		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8)
+		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope, origin)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT ON CONSTRAINT user_files_owner_sha256_key DO NOTHING
 		RETURNING `+fileCols,
-		f.ID, f.OwnerUserID, f.Name, f.Mime, f.Size, f.SHA256, f.StoragePath, scope))
+		f.ID, f.OwnerUserID, f.Name, f.Mime, f.Size, f.SHA256, f.StoragePath, scope, f.Origin))
 	if err == nil {
 		return row, true, nil
 	}
@@ -337,20 +396,29 @@ type usageRow struct {
 	Name        string `db:"name"`
 	Visibility  string `db:"visibility"`
 	MemberCount int    `db:"member_count"`
+	CitedOnly   bool   `db:"cited_only"`
 }
 
 func (s *PGStore) Usage(ctx context.Context, ownerID, id string) ([]KBUsage, error) {
 	if _, err := s.Get(ctx, ownerID, id); err != nil {
 		return nil, err
 	}
+	// The KBs holding a copy, then those that only cite a removed copy
+	// whose old version is this file (file_replacements).
 	rows, err := pgxutil.QueryRows[usageRow](ctx, s.pool, `
 		SELECT kb.id::text AS id, kb.name AS name, kb.visibility::text AS visibility,
-		       (SELECT COUNT(*)::int FROM kb_members m WHERE m.kb_id = kb.id) AS member_count
-		  FROM files f
-		  JOIN user_files uf ON uf.id = f.user_file_id
-		  JOIN knowledge_bases kb ON kb.id = f.kb_id
-		 WHERE uf.id = $2::uuid AND uf.owner_user_id = $1::uuid
-		 ORDER BY kb.name`, ownerID, id)
+		       (SELECT COUNT(*)::int FROM kb_members m WHERE m.kb_id = kb.id) AS member_count,
+		       u.cited_only
+		  FROM (
+		        SELECT f.kb_id, false AS cited_only FROM files f WHERE f.user_file_id = $2::uuid
+		        UNION
+		        SELECT r.kb_id, true FROM file_replacements r
+		         WHERE r.old_user_file_id = $2::uuid
+		           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.user_file_id = $2::uuid AND f.kb_id = r.kb_id)
+		       ) u
+		  JOIN knowledge_bases kb ON kb.id = u.kb_id
+		  JOIN user_files uf ON uf.id = $2::uuid AND uf.owner_user_id = $1::uuid
+		 ORDER BY u.cited_only, kb.name`, ownerID, id)
 	if err != nil {
 		return nil, err
 	}

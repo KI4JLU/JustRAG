@@ -232,6 +232,7 @@ function MyTopicsViewHarness(args: MyTopicsViewStoryArgs) {
             onViewSharedTopics: args.onViewSharedKbs,
             onViewDiscover: idle(),
             onViewTranslator: idle(),
+            onViewFiles: () => {},
             onViewProfile: args.onViewProfile,
             onEditGlobalKb: idle(),
             onViewLegal: idle(),

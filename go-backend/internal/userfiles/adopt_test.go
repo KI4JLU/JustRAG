@@ -455,3 +455,42 @@ func TestAdoptEmptyNameFallsBackToFile(t *testing.T) {
 		t.Errorf("name = %q", got)
 	}
 }
+
+// Oracle: KI4JLU/Atlas#241 — text sources are adopted like uploads, and the
+// library name gets a text extension (the parser keys on it); a "/" in the
+// title is text, not a path.
+func TestAdoptTextSource(t *testing.T) {
+	e := newAdoptEnv(0)
+	e.addLegacy("t1", "u/kb/t1", "Ablauf in drei Schritten")
+	e.as.files["t1"].Origin = "text"
+	e.as.files["t1"].Name = "Reise/Antrag"
+	res := e.adopt(t, "caller", "t1")
+	if len(res.Adopted) != 1 || len(res.Skipped) != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+	uf, err := e.lib.Get(context.Background(), "caller", res.Adopted[0].UserFileID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if uf.Name != "Reise-Antrag.txt" {
+		t.Fatalf("library name %q", uf.Name)
+	}
+}
+
+// Oracle: the #241 decision — an adopted web page belongs to the topic's
+// owner, not to its importer; on a public topic (no owner) the importer.
+func TestAdoptWebPageGoesToTopicOwner(t *testing.T) {
+	e := newAdoptEnv(0)
+	e.addLegacy("w1", "u/kb/w1", "page")
+	e.as.files["w1"].Origin = "crawl"
+	e.as.files["w1"].UploadedBy = "importer"
+	e.as.files["w1"].KBOwner = "kb-owner"
+	e.as.users["importer"] = true
+	res := e.adopt(t, "caller", "w1")
+	if len(res.Adopted) != 1 {
+		t.Fatalf("res = %+v", res)
+	}
+	if _, err := e.lib.Get(context.Background(), "kb-owner", res.Adopted[0].UserFileID); err != nil {
+		t.Fatalf("not owned by the topic owner: %v", err)
+	}
+}

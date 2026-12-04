@@ -176,6 +176,21 @@ export interface MessageAttachment {
     name: string;
     mime: string;
     size: number;
+    /** The prompt-injection screen flagged the file (once per library file, Atlas#246). */
+    injectionFlag?: boolean;
+    injectionDetail?: InjectionDetail;
+}
+
+/**
+ * A prompt-injection finding, snake_case verbatim from the Go Finding JSON
+ * (internal/promptsafety). snippet is untrusted document text: render it as
+ * data (a tooltip), never as markup.
+ */
+export interface InjectionDetail {
+    rule?: string;
+    position?: number;
+    snippet?: string;
+    screened_at?: string;
 }
 
 export interface Message {
@@ -436,10 +451,14 @@ export interface FileEntry {
     progress: number;
     origin: string;
     createdAt: string;
+    /** The library file this KB copy belongs to (library-backed rows only). */
+    userFileId?: string;
     selected?: boolean;
     rssFeedId?: string;
     confluenceSourceId?: string | null;
     gitRepoSourceId?: string | null;
+    /** The web source (a crawl or one fetched page) a page's copy belongs to. */
+    webSourceId?: string | null;
     errorStage?: string;
     errorMessage?: string;
     currentStage?: string;
@@ -753,6 +772,24 @@ export interface GitRepoSource {
     syncProgress: number;
     syncTotal: number;
     createdAt: string;
+}
+
+/**
+ * A topic's web source (`GET /api/kb/{id}/web-sources`): a crawl's pages or
+ * one fetched page (a web search result, an added URL), synced like a feed.
+ */
+export interface WebSource {
+    id: string;
+    kbId: string;
+    kind: 'crawl' | 'page';
+    /** The crawl's start address, or the page's own. */
+    url: string;
+    syncSchedule: SyncSchedule;
+    status: 'active' | 'syncing' | 'error' | 'paused';
+    lastSyncedAt: string | null;
+    nextSyncAt: string | null;
+    createdAt: string;
+    pageCount: number;
 }
 
 export interface ConfluenceSpace {

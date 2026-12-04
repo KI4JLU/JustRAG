@@ -135,6 +135,12 @@ func (d *Deleter) DeleteKB(ctx context.Context, kbID string) error {
 // Returns an error only if the DB transaction fails.
 // ---------------------------------------------------------------------------
 func (d *Deleter) DeleteUser(ctx context.Context, userID string) error {
+	// Web snapshots in topics that outlive the account change hands first
+	// (Atlas#249), so deleting the library below does not take them along.
+	if err := d.rehomeSurvivingWebSnapshots(ctx, userID); err != nil {
+		return fmt.Errorf("cascade DeleteUser: rehome web snapshots: %w", err)
+	}
+
 	// Library files first: user_files.owner_user_id is RESTRICT, and their
 	// copies live in KBs this user may not own.
 	ufIDs, err := d.userFileIDsByOwner(ctx, userID)
@@ -214,6 +220,22 @@ func (d *Deleter) DeleteGlobalKB(ctx context.Context, kbID string) error {
 // record load or the row delete fails. Unknown ids are skipped silently.
 // ---------------------------------------------------------------------------
 func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
+	return d.DeleteFilesWith(ctx, fileIDs, nil)
+}
+
+// DeletedFile is a files row DeleteFilesWith removed.
+type DeletedFile struct {
+	ID, KbID, Name, Mime string
+	UserFileID           *string
+}
+
+// DeleteFilesWith is DeleteFiles with inTx run in the transaction that
+// deletes the rows: it sees exactly the rows this call removed (one an
+// ordinary removal took meanwhile is not among them, and an empty list is
+// passed too) and can write alongside them; its error rolls the row delete
+// back and is returned. The best-effort index and blob cleanup runs before,
+// as in DeleteFiles. A nil inTx is DeleteFiles.
+func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx func(ctx context.Context, tx pgx.Tx, deleted []DeletedFile) error) error {
 	if len(fileIDs) == 0 {
 		return nil
 	}
@@ -221,7 +243,7 @@ func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
 	if err != nil {
 		return fmt.Errorf("cascade DeleteFiles: load files: %w", err)
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && inTx == nil {
 		return nil
 	}
 
@@ -234,12 +256,32 @@ func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
 	for i, f := range files {
 		ids[i] = f.ID
 	}
-	if _, err := d.mainDB.Exec(ctx, `DELETE FROM files WHERE id = ANY($1::uuid[])`, ids); err != nil {
-		return fmt.Errorf("cascade DeleteFiles: delete rows: %w", err)
+	var removed []DeletedFile
+	err = pgx.BeginFunc(ctx, d.mainDB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `DELETE FROM files WHERE id = ANY($1::uuid[])
+			RETURNING id::text, kb_id::text, name, COALESCE(type, ''), user_file_id::text`, ids)
+		if err != nil {
+			return fmt.Errorf("delete rows: %w", err)
+		}
+		removed, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (DeletedFile, error) {
+			var f DeletedFile
+			err := row.Scan(&f.ID, &f.KbID, &f.Name, &f.Mime, &f.UserFileID)
+			return f, err
+		})
+		if err != nil {
+			return fmt.Errorf("delete rows: %w", err)
+		}
+		if inTx != nil {
+			return inTx(ctx, tx, removed)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("cascade DeleteFiles: %w", err)
 	}
 
 	seen := make(map[string]struct{}, 1)
-	for _, f := range files {
+	for _, f := range removed {
 		if d.kgHook != nil {
 			d.kgHook.OnFileDeleted(ctx, f.KbID, f.ID)
 		}
@@ -682,6 +724,7 @@ func (d *Deleter) deleteKBTransaction(ctx context.Context, kbID string) error {
 func kbDeleteSteps(kbID string) []txStep {
 	return []txStep{
 		{`DELETE FROM files WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM file_replacements WHERE kb_id = $1`, []any{kbID}},
 		// Agent chat (app 'agentchat'): its ADK session id and its runs'
 		// thread_id are the chat id; adk_events cascade from adk_sessions.
 		// Neither has a chats FK, so they go before the chats.
@@ -716,6 +759,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 	if len(kbIDs) > 0 {
 		steps = append(steps,
 			txStep{`DELETE FROM files WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM file_replacements WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{adkSessionsOfKBsChats, []any{kbIDs}},
 			txStep{agentRunsOfKBsChats, []any{kbIDs}},
 			txStep{attachmentsOfKBsChats, []any{kbIDs}},
@@ -788,6 +832,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		txStep{`DELETE FROM glossaries WHERE id IN (SELECT glossary_id FROM glossary_members WHERE user_id = $1 AND role = 'owner')`, []any{userID}},
 		txStep{`DELETE FROM glossary_invite_redemptions WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM glossary_members WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM user_file_folders WHERE owner_user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM users WHERE id = $1`, []any{userID}},
 	)
 	return steps
@@ -813,6 +858,7 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM files WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM file_replacements WHERE kb_id = $1`, []any{kbID}},
 		// Agent chat (app 'agentchat'): its ADK session id and its runs'
 		// thread_id are the chat id; adk_events cascade from adk_sessions.
 		// Neither has a chats FK, so they go before the chats.
@@ -823,4 +869,52 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM generated_content WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_bases WHERE id = $1 AND visibility = 'public'`, []any{kbID}},
 	}
+}
+
+// DeleteUserFileIfUnused deletes a library file only when no topic holds a
+// copy of it, checked and deleted in one transaction: the row lock blocks a
+// concurrent add of a copy (its foreign key needs a share lock on the row),
+// so a topic that attaches the file meanwhile keeps it. Returns whether the
+// file was deleted; a missing file is not an error (false).
+func (d *Deleter) DeleteUserFileIfUnused(ctx context.Context, ownerID, userFileID string) (bool, error) {
+	if _, err := uuid.Parse(userFileID); err != nil {
+		return false, nil
+	}
+	if _, err := uuid.Parse(ownerID); err != nil {
+		return false, nil
+	}
+	var storagePath string
+	deleted := false
+	err := pgx.BeginFunc(ctx, d.mainDB, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT storage_path FROM user_files
+			WHERE id = $1::uuid AND owner_user_id = $2::uuid FOR UPDATE`, userFileID, ownerID).Scan(&storagePath)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		var used bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM files WHERE user_file_id = $1::uuid)`, userFileID).Scan(&used); err != nil {
+			return fmt.Errorf("check copies: %w", err)
+		}
+		if used {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM message_attachments WHERE user_file_id = $1::uuid`, userFileID); err != nil {
+			return fmt.Errorf("delete message links: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM user_files WHERE id = $1::uuid`, userFileID); err != nil {
+			return fmt.Errorf("delete row: %w", err)
+		}
+		deleted = true
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("cascade DeleteUserFileIfUnused: %w", err)
+	}
+	if deleted {
+		d.deleteUserFileObjects(ctx, ownerID, userFileID, storagePath)
+	}
+	return deleted, nil
 }

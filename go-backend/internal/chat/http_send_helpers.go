@@ -723,7 +723,7 @@ func (p chatResponseParams) wireSources() []ChatSource {
 func capWireSources(sources []ChatSource) []ChatSource {
 	capped := false
 	for _, s := range sources {
-		if s.UserFileID != "" {
+		if s.IsOwnFile() {
 			capped = true
 			break
 		}
@@ -734,7 +734,7 @@ func capWireSources(sources []ChatSource) []ChatSource {
 	out := make([]ChatSource, len(sources))
 	copy(out, sources)
 	for i := range out {
-		if out[i].UserFileID != "" {
+		if out[i].IsOwnFile() {
 			out[i].Content = truncateRunes(out[i].Content, librarySourceSnippetRunes)
 		}
 	}

@@ -29,7 +29,7 @@ const TickInterval = 5 * time.Minute
 // SourceStore is the per-kind contract implemented by the rss, confluence and
 // gitrepo stores.
 type SourceStore interface {
-	// Kind is one of "rss", "confluence", "git_repo", "eval".
+	// Kind is one of "rss", "confluence", "git_repo", "eval", "web".
 	Kind() string
 	// ListDue returns non-manual, active sources whose stamped slot is at or
 	// before now, each carrying its own schedule.
@@ -176,6 +176,9 @@ func (s *Sweeper) enqueue(kind, id string) {
 	case "eval":
 		payload, _ := json.Marshal(jobs.EvalScheduledPayload{GoldenSetID: id})
 		task = asynq.NewTask(jobs.TypeEvalScheduled, payload)
+	case "web":
+		payload, _ := json.Marshal(jobs.WebSourceSyncPayload{SourceID: id})
+		task = asynq.NewTask(jobs.TypeWebSourceSync, payload)
 	default:
 		slog.Warn("sync sweeper: unknown source kind", "kind", kind, "id", id)
 		return

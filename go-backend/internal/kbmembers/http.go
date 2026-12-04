@@ -27,6 +27,7 @@ import (
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/store"
 )
 
@@ -72,6 +73,7 @@ type PendingInviteStore interface {
 type Handler struct {
 	store   Store
 	pending PendingInviteStore
+	mover   SnapshotMover // nil: a transfer leaves web snapshots where they are
 	notify  ShareNotifier
 }
 
@@ -104,6 +106,19 @@ func (h *Handler) shared(ctx context.Context, kbID, userID, actorID, role string
 		h.notify.KBShared(ctx, kbID, userID, actorID, role)
 	}
 }
+
+// SnapshotMover moves a topic's web snapshots from the previous owner's
+// library to the new owner's after a transfer (Atlas#249).
+// cascade.Deleter implements it.
+type SnapshotMover interface {
+	RehomeWebSnapshots(ctx context.Context, kbID, from, to string) (int, error)
+}
+
+// SetSnapshotMover wires the web snapshot move into TransferOwner.
+func (h *Handler) SetSnapshotMover(m SnapshotMover) { h.mover = m }
+
+// rehomeTimeout bounds the snapshot move after a transfer; it copies blobs.
+const rehomeTimeout = 2 * time.Minute
 
 // NewHandler creates a Handler backed by store for member rows and pending
 // for not-yet-registered invitees.
@@ -318,6 +333,7 @@ func (h *Handler) TransferOwner(w http.ResponseWriter, r *http.Request) {
 				h.notify.KBRoleChanged(ctx, kbID, *access.KB.UserID, actor, kbaccess.RoleOwner, kbaccess.RoleAdmin)
 			}
 		}
+		h.rehomeWebSnapshots(ctx, access, kbID, body.UserID)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -507,4 +523,19 @@ func (h *Handler) BulkInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, result)
+}
+
+// rehomeWebSnapshots moves the topic's web snapshots from the previous owner
+// (the KB's owner before the transfer) to the new one. The transfer has
+// committed; a failed move is logged, and account deletion moves what is
+// left before it deletes the library.
+func (h *Handler) rehomeWebSnapshots(ctx context.Context, access *kbaccess.KBAccessResult, kbID, to string) {
+	if h.mover == nil || access.KB == nil || access.KB.UserID == nil || *access.KB.UserID == "" {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rehomeTimeout)
+	defer cancel()
+	if n, err := h.mover.RehomeWebSnapshots(rctx, kbID, *access.KB.UserID, to); err != nil {
+		logctx.From(ctx).Warn("kbmembers: web snapshots not all moved after transfer", "kb_id", kbID, "moved", n, "error", err)
+	}
 }
