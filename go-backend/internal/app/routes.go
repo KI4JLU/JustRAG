@@ -892,6 +892,7 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// grant path.
 	kbMembersStore := kbmembers.NewStore(rc.infra.db.Main)
 	kbMembersHandler := kbmembers.NewHandler(kbMembersStore, pendingInviteAdapter{rc.kbStore})
+	kbMembersHandler.SetSnapshotMover(rc.cascadeDeleter)
 
 	// Invite links. The audit logger is adminkboverview's store, which is the
 	// same LogAuditAction implementation internal/kbvisibility uses.
