@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chat"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
@@ -105,7 +106,8 @@ type ProcessorStore interface {
 	// never log it in full.
 	SetInjectionFlag(ctx context.Context, fileID string, detail []byte) error
 	// MarkInjectionScreenedClean records a pass that found nothing:
-	// injection_flag = false with a detail carrying only screened_at. A
+	// injection_flag = false with a detail carrying screened_at (and the rules
+	// version), no finding. A
 	// re-ingest therefore drops a stale flag rather than keeping it
 	// forever, and "screened, clean" stays distinguishable from "never
 	// screened" (a NULL detail).
@@ -229,6 +231,9 @@ type Processor struct {
 	largeGate *LargeFileGate
 	// parseCache serves/stores parses of library-backed files (P2-R1/R2).
 	parseCache *ParseCache
+	// libScreen keeps library files' screening verdicts (Atlas#246); nil
+	// screens every topic copy on its own, as before.
+	libScreen libscreen.Store
 }
 
 // indexedChunk pairs a chunk's text with its source page number.
@@ -711,6 +716,10 @@ type ProcessOutcome struct {
 // it.
 func (p *Processor) SetParseCache(c *ParseCache) { p.parseCache = c }
 
+// SetLibraryScreening attaches the library verdict store: a library copy's
+// screen then reads (or first records) its library file's verdict.
+func (p *Processor) SetLibraryScreening(s libscreen.Store) { p.libScreen = s }
+
 // setStage records the current ingestion stage for the upload spinner. The
 // stage must be present in plan; if not (indexOf returns 0) the call is skipped
 // so a flag/plan mismatch can never write a misleading 0/x. Best-effort: a
@@ -998,7 +1007,7 @@ func (p *Processor) ingestFile(ctx context.Context, in ProcessFileInput, outcome
 	// "text" is a generated key:value render of typed cells, and cell text
 	// already gets the equivalent check inside the sheet profiler.
 	if !isSpreadsheet {
-		p.screenIfEligible(ctx, fileID, result.Text)
+		p.screenIfEligible(ctx, fileID, result.Text, in.UserFileID, result.Degraded)
 	}
 
 	// Parsing done — bump progress so the bar visibly advances before

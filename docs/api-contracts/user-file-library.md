@@ -53,6 +53,8 @@ Query: `limit` (default 50, clamped 1..500), `offset` (default 0, negatives igno
 ```
 `items` is `[]` when empty. `total` is the unpaged count.
 
+A file the prompt-injection screen flagged also carries `"injectionFlag": true` and `"injectionDetail": {"rule","position","snippet","screened_at"}` (`snippet` is untrusted document text: show it as data). The screen runs **once per library file** (migration 0114), when the file is first parsed — for a topic, a chat attachment or a library chat, under the `ingest_screening_enabled` switch; spreadsheets are left out, as at topic ingest. A degraded parse, chunk text or a blank text never sets it, and a verdict from an older screen rule set (`rules_version`) counts as none, so the file is screened again on its next read. Every path reads that verdict: a topic copy gets it where the topic screen applies (an external origin, or a public topic) instead of being screened again, and the publish screen reuses it. A flag, never a filter. Both fields are omitted for a clean or not yet screened file; the same fields are on `GET /api/library/files/{id}` and on chat attachments.
+
 ### POST /api/library/files
 
 `multipart/form-data`, field `file`. Transport cap 500 MiB. Uploads into the library only (no KB, no indexing).

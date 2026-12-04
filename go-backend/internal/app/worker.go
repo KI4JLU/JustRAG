@@ -38,6 +38,7 @@ import (
 	"github.com/justrag/go-backend/internal/kbconfig"
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/migrate"
 	"github.com/justrag/go-backend/internal/observability"
@@ -147,6 +148,7 @@ func RunWorker(cfg *config.Config) error {
 
 	kbStore := kb.NewStore(db.Main)
 	filesStore := files.NewStore(db.Main)
+	libScreen := libscreen.NewStore(db.Main)
 	aiResolver := ai.NewConfigResolver(ai.NewStore(db.Main))
 	chatStore := chat.NewStore(db.Main)
 	chunkService := vector.NewChunkService(db.Vector)
@@ -304,10 +306,11 @@ func RunWorker(cfg *config.Config) error {
 		Links:      filesStore,
 		Storage:    stor,
 		Copy: &worker.CopyDeps{
-			Proc:   proc,
-			Store:  filesStore,
-			Index:  chunkService,
-			Reader: chatStore,
+			Proc:      proc,
+			Store:     filesStore,
+			Index:     chunkService,
+			Reader:    chatStore,
+			LibScreen: libScreen,
 		},
 		Replace: swapFinalizer,
 	})
@@ -334,6 +337,7 @@ func RunWorker(cfg *config.Config) error {
 	})))
 	proc.SetSiteConfigReader(chatStore)
 	proc.SetParseCache(processor.NewParseCache(stor, parseIdentity))
+	proc.SetLibraryScreening(libScreen)
 	proc.SetKBOverrideLister(kbconfig.NewStore(db.Main))
 	proc.SetMainDB(db.Main)
 	proc.SetVectorPool(db.Vector)
@@ -427,9 +431,10 @@ func RunWorker(cfg *config.Config) error {
 	})
 	mux.HandleFunc(jobs.TypeReEmbedding, worker.Instrument(worker.MarkErrorOnExhaustion(reembedHandler, filesStore)))
 	mux.HandleFunc(jobs.TypeKBScreening, worker.Instrument(worker.NewKBScreeningHandler(worker.KBScreeningDeps{
-		Files:  filesStore,
-		Text:   chunkService.GetFileLeafTextAllDims,
-		Reader: chatStore,
+		Files:     filesStore,
+		Text:      chunkService.GetFileLeafTextAllDims,
+		Reader:    chatStore,
+		LibScreen: libScreen,
 	})))
 
 	// Confluence sync: fetch pages, convert to markdown, enqueue file processing.

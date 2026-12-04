@@ -1020,7 +1020,8 @@ documents skips factcheck, the factuality verifier / Self-RAG, the refine gate a
 validator still runs. A reader without the citation right on the KB (`seeCitations`) still sees
 their own attachments among the sources, with their `[n]` markers and citation results; only the KB
 attribution is removed (§ Citations). `GET /chats/{id}/messages` returns `attachments: [{userFileId,
-name, mime, size}]` on user messages that have any. `DELETE /chats/{id}` also deletes the chat's own attachments
+name, mime, size}]` on user messages that have any, plus `injectionFlag: true` and `injectionDetail`
+when the prompt-injection screen flagged the file (once per library file, see the user file library contract). `DELETE /chats/{id}` also deletes the chat's own attachments
 that nothing else references; attachments left by a KB or account deletion and uploads never sent
 are removed by the worker's `userfiles_orphan_sweep` after 24 h. The file itself downloads through
 `GET /library/files/{id}/download`.
