@@ -852,7 +852,7 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 		return won, rerr
 	}
 	if taken {
-		return nil, fmt.Errorf("%w: username taken concurrently: %w", ErrOIDCLinkRefused, err)
+		return nil, fmt.Errorf("%w: username taken in some letter case: %w", ErrOIDCLinkRefused, err)
 	}
 	if !errors.Is(err, ErrOIDCLinkRefused) {
 		// The subject's row was gone again by the re-read.
