@@ -3,8 +3,6 @@ package users
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -34,6 +32,9 @@ type UserRow struct {
 	CreatedAt    time.Time `json:"createdAt" db:"created_at"`
 	// DisabledAt is set while an admin has disabled the account.
 	DisabledAt *time.Time `json:"-" db:"disabled_at"`
+	// SessionVersion is the generation of the user's sessions: a token is
+	// valid only while it carries the current one (auth.SessionVersions).
+	SessionVersion int64 `json:"-" db:"session_version"`
 }
 
 // UserUpdate carries the fields to update for a user. Only non-nil fields are applied.
@@ -53,8 +54,9 @@ type UserCreate struct {
 	LastName     *string
 	Email        *string
 	Role         string
-	// ExternalID stores the OIDC `sub` for users provisioned via OIDC.
-	// Nil for local / LDAP users.
+	// ExternalID stores the OIDC `sub` of an oidc account, or the stable
+	// directory id ("ldap:" + value) of an ldap account. Nil for local
+	// accounts and for ldap accounts that have not logged in since.
 	ExternalID *string
 }
 
@@ -64,9 +66,10 @@ type Store interface {
 	GetUserByUsername(ctx context.Context, username string) (*UserRow, error)
 	SearchUserByTerm(ctx context.Context, term string) (*UserRow, error)
 	UpdateUser(ctx context.Context, id string, data UserUpdate) (*UserRow, error)
-	// UpdateUserGuarded applies data only while the row still matches guard
-	// and runs beforeCommit before committing; nil when nothing matched.
-	UpdateUserGuarded(ctx context.Context, id string, data UserUpdate, guard UserGuard, beforeCommit func(context.Context) error) (*UserRow, error)
+	// UpdateUserGuarded applies data only while the row still matches guard;
+	// nil when nothing matched. A new password raises the user's session
+	// generation in the same statement.
+	UpdateUserGuarded(ctx context.Context, id string, data UserUpdate, guard UserGuard) (*UserRow, error)
 }
 
 // UserGuard is the state a guarded update was decided on: the write only
@@ -84,8 +87,8 @@ type FailureRecorder interface {
 	RecordFailure(r *http.Request)
 }
 
-// TokenRevoker revokes every token issued to a user so far
-// (*auth.Blacklist implements it).
+// TokenRevoker announces that a user's sessions ended, after the change that
+// raised their session generation committed (*auth.Blacklist implements it).
 type TokenRevoker interface {
 	RevokeUserTokens(ctx context.Context, userID string) error
 }
@@ -107,8 +110,8 @@ func (h *Handler) SetSelfPasswordLimit(mw func(http.Handler) http.Handler) {
 	h.selfPasswordLimit = mw
 }
 
-// NewHandler creates a new Handler backed by store; tokens revokes a user's
-// sessions after their password changes, and a wrong current password counts
+// NewHandler creates a new Handler backed by store; tokens announces the end
+// of a user's sessions after their password changes, and a wrong current password counts
 // toward each of failures (the login limiters), like a failed login.
 func NewHandler(store Store, tokens TokenRevoker, failures ...FailureRecorder) *Handler {
 	return &Handler{store: store, tokens: tokens, failures: failures}
@@ -117,6 +120,10 @@ func NewHandler(store Store, tokens TokenRevoker, failures ...FailureRecorder) *
 // AuthMethodLocal is users.auth_method for an account that logs in with its
 // own password (seeded or created in the app), as opposed to ldap or oidc.
 const AuthMethodLocal = "local"
+
+// AuthMethodLDAP is users.auth_method for an account that logs in at an LDAP
+// directory.
+const AuthMethodLDAP = "ldap"
 
 // fullUserResponse is the response shape for an admin or own-profile lookup.
 type fullUserResponse struct {
@@ -360,24 +367,20 @@ func (h *Handler) applyUpdate(w http.ResponseWriter, r *http.Request, viewer *au
 	)
 	// Another account's profile is written only while it still has the role
 	// the permission check saw: a promotion in between must not let an admin
-	// edit a now-privileged account.
+	// edit a now-privileged account. A new address takes the guarded path
+	// too: its transaction spends the open setup and reset links.
 	empty := update.FirstName == nil && update.LastName == nil && update.Email == nil && update.PasswordHash == nil
-	guarded := update.PasswordHash != nil || (viewer.ID != existing.ID && !empty)
+	guarded := update.PasswordHash != nil || update.Email != nil || (viewer.ID != existing.ID && !empty)
 	switch {
 	case update.PasswordHash != nil:
 		updated, err = h.updatePassword(ctx, existing, update)
 	case guarded:
 		updated, err = h.store.UpdateUserGuarded(ctx, existing.ID, update,
-			UserGuard{PasswordHash: existing.PasswordHash, Role: existing.Role, AuthMethod: existing.AuthMethod},
-			func(context.Context) error { return nil })
+			UserGuard{PasswordHash: existing.PasswordHash, Role: existing.Role, AuthMethod: existing.AuthMethod})
 	default:
 		updated, err = h.store.UpdateUser(ctx, existing.ID, update)
 	}
 	switch {
-	case errors.Is(err, errRevokeSessions):
-		logctx.From(ctx).ErrorContext(ctx, "users: password unchanged, sessions could not be revoked", "userId", existing.ID, "error", err)
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusServiceUnavailable, "password unchanged: sessions could not be revoked, try again")
-		return
 	case err != nil:
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to update user")
 		return
@@ -431,30 +434,21 @@ func checkPasswordChange(viewer *auth.Claims, target *UserRow, next string, curr
 	return 0, ""
 }
 
-// errRevokeSessions marks a password change rolled back because the old
-// sessions could not be revoked.
-var errRevokeSessions = errors.New("revoke sessions")
-
 // updatePassword writes update (which sets a password) only while target is
-// still as checked (password, role, auth method) and revokes target's
-// sessions inside the transaction, before the commit: no new password without
-// the revocation. The revocation lives in Redis, so a rollback after it still
-// logs the target out with the old password kept. A login in the moment
-// before the commit could mint a token under the old password, so the
-// sessions are revoked once more after it.
+// still as checked (password, role, auth method). The same statement raises
+// target's session generation, which ends every session: a token issued
+// under the old password — even by a login that read the old hash just
+// before the commit — carries the old generation. After the commit the
+// revocation is announced to every process (best effort: the generation
+// refuses the old tokens either way).
 func (h *Handler) updatePassword(ctx context.Context, target *UserRow, update UserUpdate) (*UserRow, error) {
 	guard := UserGuard{PasswordHash: target.PasswordHash, Role: target.Role, AuthMethod: target.AuthMethod}
-	updated, err := h.store.UpdateUserGuarded(ctx, target.ID, update, guard, func(ctx context.Context) error {
-		if err := h.tokens.RevokeUserTokens(ctx, target.ID); err != nil {
-			return fmt.Errorf("%w: %w", errRevokeSessions, err)
-		}
-		return nil
-	})
+	updated, err := h.store.UpdateUserGuarded(ctx, target.ID, update, guard)
 	if err != nil || updated == nil {
 		return updated, err
 	}
 	if err := h.tokens.RevokeUserTokens(ctx, target.ID); err != nil {
-		logctx.From(ctx).WarnContext(ctx, "users: second session revocation after password change failed", "userId", target.ID, "error", err)
+		logctx.From(ctx).WarnContext(ctx, "users: announcing session revocation after password change failed", "userId", target.ID, "error", err)
 	}
 	return updated, nil
 }

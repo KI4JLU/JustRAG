@@ -189,9 +189,8 @@ func (s *setupStore) GetPasswordToken(_ context.Context, hash string) (*authhand
 	return s.tok, nil
 }
 
-func (s *setupStore) SetPasswordByToken(ctx context.Context, hash, passwordHash string,
+func (s *setupStore) SetPasswordByToken(_ context.Context, hash, passwordHash string,
 	check func(*authhandler.PasswordToken) error,
-	beforeCommit func(context.Context, *authhandler.PasswordToken) error,
 ) error {
 	s.setCalls++
 	t := s.tok
@@ -202,9 +201,6 @@ func (s *setupStore) SetPasswordByToken(ctx context.Context, hash, passwordHash 
 		t = nil
 	}
 	if err := check(t); err != nil {
-		return err
-	}
-	if err := beforeCommit(ctx, t); err != nil {
 		return err
 	}
 	s.setHash = passwordHash
@@ -363,14 +359,16 @@ func (failingBlacklist) Set(context.Context, string, any, time.Duration) error {
 	return errors.New("redis down")
 }
 
-// Oracle: no new password while old sessions could live on.
+// Oracle: the store raises the session generation with the password
+// (TestSetPasswordByToken_PG), which ends the old sessions; the Redis cutoff
+// is only the fast path, so its failure no longer blocks the password.
 func TestCompletePasswordSetup_RevokeFails(t *testing.T) {
 	store := &setupStore{tok: validToken(auth.RoleUser)}
 	h, _ := setupHandler(store, nil, &failingBlacklist{*newMockBlacklistStore()})
 	rr := httptest.NewRecorder()
 	h.CompletePasswordSetup(rr, makeRequest(http.MethodPost, "/x",
 		`{"token":"`+setupToken+`","password":"new-password"}`, ""))
-	if rr.Code != http.StatusServiceUnavailable || store.setHash != "" {
-		t.Fatalf("got %d (set %v), want 503 and nothing set", rr.Code, store.setHash != "")
+	if rr.Code != http.StatusNoContent || store.setHash == "" {
+		t.Fatalf("got %d (set %v), want 204 and the password set", rr.Code, store.setHash != "")
 	}
 }

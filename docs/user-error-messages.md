@@ -124,6 +124,12 @@ this table only maps each code to the message the web client shows.
 | `parse_timeout` | 422 | Reading the file took longer than the server allows | `errorParseTimeout` ([S8](#2-shared-messages)) |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
+| `translator_model_failed` | 502 | The translation model could not answer, or answered with no usable result | `errorTranslatorModelFailed`: Das Sprachmodell konnte nicht antworten. Bitte versuche es erneut. / The language model could not answer. Please try again. |
+| `translator_model_timeout` | 504 | The model did not answer in time (30 seconds plus 10 ms per character sent, at most 110 s) | `errorTranslatorModelTimeout`: Das Sprachmodell hat zu lange gebraucht. Bitte versuche es gleich noch einmal. / The language model took too long. Please try again in a moment. |
+| `translator_model_unavailable` | 503 | No model provider is active, or it rejects the credentials; only an administrator can fix that | `errorTranslatorModelUnavailable`: Die Übersetzung ist gerade nicht verfügbar. Bitte wende dich an die Administration. / Translation is not available right now. Please contact the administration. |
+| `glossary_too_many_entries` | 400 | A translator glossary (create, update or CSV import) has more than 5,000 entries; the limit is `config.limits.glossaryEntriesMax` | *(frontend key to add; until then the glossary form's own fallback shows)* |
+| `glossary_term_invalid` | 400 | A glossary term is longer than 500 characters (`config.limits.glossaryTermMaxRunes`) or holds a control character or line break | *(frontend key to add; until then the glossary form's own fallback shows)* |
+| `translator_disabled` | 403 | The translation extension is switched off (`translator_enabled`) | `errorTranslatorDisabled`: Die Übersetzung ist nicht aktiviert. / Translation is not switched on. |
 | `account_disabled` | 403 at login, 409 | An admin disabled the account | `errorAccountDisabled` |
 | `local_auth_disabled` | 409 | Local login is switched off (`local_auth_enabled`) | `errorLocalAuthDisabled` |
 | `setup_link_invalid` | 404 | Unknown setup/reset link, or its account is disabled or no longer local | `errorSetupLinkInvalid` |
@@ -136,15 +142,18 @@ this table only maps each code to the message the web client shows.
 | `not_local_account` | 409 | The admin route changes only local accounts | `errorNotLocalAccount` |
 | `system_account` | 409 | A link, disable, role change or delete for a system account (a local seed account) | `errorSystemAccount` |
 | `notification_superseded` | 409 | Marking a notification unread: a newer unread entry of the same topic exists | `notifSupersededHint`, shown as a hint (info toast); the entry stays read |
-| `email_unavailable` | 409 | Address change requested, but the server sends no mail | `notifEmailUnavailableError` |
-| `email_invalid` | 400 | The new account address is not one valid address | `notifEmailInvalid` |
+| `email_unavailable` | 409 | Address change requested, or a setup/reset link to be mailed, but the server sends no mail | `notifEmailUnavailableError` |
+| `email_invalid` | 400, 409 | The new account address, or the address a setup/reset link was to go to, is not one valid address | `notifEmailInvalid` |
+| `account_no_email` | 400, 409 | A setup/reset link was to be mailed to an account without an e-mail address | `errorAccountNoEmail` |
+| `password_link_stale` | 409 | The link to mail is no longer the account's open link (used, replaced or expired) | `errorPasswordLinkStale` |
 | `email_unchanged` | 400 | The new account address is the current one | `accountEmailUnchanged` |
 | `email_not_changeable` | 403 | An LDAP or SSO account asked to change its address | `accountEmailNotChangeable` |
 | `email_change_needs_confirmation` | 403 | `PATCH /api/users/{id}` changed the caller's own address (non-admin) | `accountEmailNeedsConfirmation` |
+| `ldap_id_attribute_in_use` | 400 | An LDAP provider's `uniqueIdAttribute` changed while accounts are bound under it (admin login-providers form) | `errorLdapIdAttributeInUse` |
 | `announcement_invalid` | 400 | An edited announcement breaks the system notice's rules (empty text, too long, bad tone or link) | `announcementInvalid` |
 | `announcement_not_editable` | 409 | A release entry was to be edited | `announcementNotEditable` |
 | `verification_too_soon` | 429 | A confirmation link was requested within a minute of the last one | `notifVerificationTooSoon` |
-| `email_send_failed` | 502 | The confirmation mail could not be sent | `notifEmailSendFailed` |
+| `email_send_failed` | 502; `email.code` in the `POST /api/admin/users` answer | The confirmation mail, or a setup/reset link mail, could not be sent | `notifEmailSendFailed` |
 | `verification_invalid` | 400 | The confirmation link is unknown, used, replaced or expired | `notifVerificationInvalid` |
 
 On a chat send, every file code other than `too_large_for_context` shows
@@ -317,6 +326,7 @@ providers, dashboards, evaluation, MCP servers, configurations. A topic admin
 | C32 | `components/admin/policyPreview.ts:80–270` → `AdminAgentTab.tsx:1044`, `:1080` | Orchestrator policy or tools-by-route JSON is invalid (one row for every validator message) | `rule 0: unknown field "foo"` (English only) | `policyError*` *(proposed)*, one key per message, e.g. `policyErrorUnknownField` | Regel {n}: unbekanntes Feld „{field}“. | Rule {n}: unknown field “{field}”. | open |
 | C33 | `components/admin/AdminUsersTab.tsx:171–172`, `:246`, `:261` | Creating, editing, issuing a link, disabling or enabling an account refused; a refused username shows at its field | The code's message, else the action's | `errorUsername*`, `errorLocalAuthDisabled`, `errorNotLocalAccount`, `errorSystemAccount`; else `luCreateError`, `luSaveError`, `luLinkError`, `luDisableError`, `luEnableError` + S12–S15 | Das Konto konnte nicht angelegt werden. | The account could not be created. | done |
 | C34 | `components/admin/LocalLoginSetting.tsx:48`, `:61` | Loading or saving the local-login switch fails | Die Einstellung zur lokalen Anmeldung konnte nicht geladen werden. | `luLocalLoginLoadError`; saving `settingsSaveError` + S12–S15 | (as shown) | The local sign-in setting could not be loaded. | done |
+| C35 | `components/admin/AdminUsersTab.tsx` (link view) | Mailing a setup/reset link failed: refused, or the create answer reports `email.sent: false` | The code's message in an error alert above the link; `email_send_failed` adds „Der Link gilt trotzdem …“; no response says the outcome is unknown (`luMailUnknown`); other refusals show their message alone, and `account_no_email` / `email_invalid` / `email_unavailable` remove the send action; `password_link_stale` hides link, copy and send | `luMailFailed` around `notifEmailSendFailed`; `luMailUnknown`; alone: `notifEmailUnavailableError`, `notifEmailInvalid`, `errorAccountNoEmail`, `errorPasswordLinkStale`, S12, S15; else `luMailError` | {reason} Der Link gilt trotzdem: Kopiere ihn und gib ihn selbst weiter. | {reason} The link still works: copy it and pass it on yourself. | done |
 
 ### D. Not user-visible
 
@@ -370,9 +380,9 @@ codes. A code in parentheses is the `code` the response now carries.
 |---|---|---|---|
 | A. Every user | 49 | 43 | 6 |
 | B. Topic editors and topic admins | 49 | 21 | 28 |
-| C. System administrators only | 35 | 24 | 11 |
+| C. System administrators only | 36 | 25 | 11 |
 | D. Not user-visible | 12 | 4 | 8 |
-| **Total** | **145** | **92** | **53** |
+| **Total** | **146** | **93** | **53** |
 
 C32 stands for every message of the two policy validators (about 27), counted as
 one row.

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import AdminUsersTab, { type AdminUser } from './AdminUsersTab';
@@ -35,10 +35,12 @@ const ME = { id: 'me', username: 'root', role: 'superadmin' };
 
 /** GET /api/auth/providers: whether local login is on. */
 let localAuthEnabled = true;
+/** GET /api/admin/users/mail-status: whether links can be mailed. */
+let mailAvailable = false;
 
-function renderTab(users: AdminUser[], currentUser = ME) {
+function renderTab(users: AdminUser[], currentUser = ME, footerSlot?: HTMLElement) {
     return render(
-        <AdminUsersTab usersList={users} currentUser={currentUser} handleRoleChange={handleRoleChange} handleDeleteUser={handleDeleteUser} onChanged={onChanged} loading={false} />,
+        <AdminUsersTab usersList={users} currentUser={currentUser} handleRoleChange={handleRoleChange} handleDeleteUser={handleDeleteUser} onChanged={onChanged} loading={false} footerSlot={footerSlot} />,
     );
 }
 
@@ -53,8 +55,11 @@ function refusal(status: number, code?: string) {
 beforeEach(() => {
     vi.clearAllMocks();
     localAuthEnabled = true;
+    mailAvailable = false;
     modalMock.showConfirm.mockResolvedValue(true);
-    mockedAxios.get.mockImplementation(async () => ({ data: { providers: [], localAuthEnabled } }));
+    mockedAxios.get.mockImplementation(async (url: string) => (url.endsWith('/api/admin/users/mail-status')
+        ? { data: { available: mailAvailable } }
+        : { data: { providers: [], localAuthEnabled } }));
     // Radix's Select trigger measures and captures pointers; jsdom implements neither.
     Element.prototype.hasPointerCapture = vi.fn(() => false);
     Element.prototype.setPointerCapture = vi.fn();
@@ -482,5 +487,254 @@ describe('AdminUsersTab — local accounts', () => {
         expect(screen.getByText(t('luLoginMethodLocal'))).toBeInTheDocument();
         expect(screen.getByText('Setup pending')).toBeInTheDocument();
         expect(screen.getByText(/^Setup link, valid until/)).toBeInTheDocument();
+    });
+});
+
+/* ORACLE for the mail cases: the issue and API.md („Links by e-mail“) — the invitation checkbox shows
+ * only while GET /api/admin/users/mail-status says mail can be sent and an address is entered, is on by
+ * default then and sends `sendEmail: true`; a link on screen can be mailed with its token
+ * (POST …/password-link/email); the confirmation names the address the server reports (`to`); a
+ * delivery failure keeps the link to copy, a stale link (`password_link_stale`) offers nothing but a
+ * new one; the view's actions are dialog actions in the footer. */
+describe('AdminUsersTab — links by e-mail', () => {
+    const local = (n: number, over: Partial<AdminUser> = {}) => user(n, { authMethod: 'local', hasPassword: true, ...over });
+    const INVITE = { name: 'Send invitation by e-mail' };
+    const STILL_WORKS = 'The link still works: copy it and pass it on yourself.';
+    const openCreate = async () => {
+        renderTab([user(1)]);
+        await userEvent.click(await screen.findByRole('button', { name: 'Add account' }));
+        // The mail status has answered once the request went out and the next turn ran.
+        await waitFor(() => expect(mockedAxios.get).toHaveBeenCalledWith(expect.stringMatching(/\/api\/admin\/users\/mail-status$/)));
+        await act(async () => {});
+    };
+    const created = (email: unknown) => ({
+        data: {
+            user: { id: 'n', username: 'jdoe', role: 'user', email: 'jane@example.org' },
+            passwordLink: { token: 'tok-1', purpose: 'setup', expiresAt: '2026-12-03T12:00:00Z' },
+            email,
+        },
+    });
+    const RESET = { data: { token: 'r-1', purpose: 'reset', expiresAt: '2026-12-03T12:00:00Z' } };
+    const openReset = async (u: AdminUser, footerSlot?: HTMLElement) => {
+        renderTab([u], ME, footerSlot);
+        await waitFor(() => expect(mockedAxios.get).toHaveBeenCalledTimes(2));
+        await act(async () => {});
+        await userEvent.click(screen.getByRole('button', { name: `Actions for ${u.username}` }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Reset password' }));
+        await screen.findByRole('button', { name: 'Done' });
+    };
+
+    it('offers no invitation mail while the server cannot send mail', async () => {
+        await openCreate();
+        await userEvent.type(screen.getByRole('textbox', { name: 'Email address' }), 'jane@example.org');
+        expect(screen.queryByRole('checkbox', INVITE)).toBeNull();
+    });
+
+    it('shows the invitation, checked, only while an address is entered', async () => {
+        mailAvailable = true;
+        await openCreate();
+        expect(screen.queryByRole('checkbox', INVITE)).toBeNull();
+
+        const address = screen.getByRole('textbox', { name: 'Email address' });
+        await userEvent.type(address, 'jane@example.org');
+        expect(screen.getByRole('checkbox', INVITE)).toBeChecked();
+
+        await userEvent.clear(address);
+        expect(screen.queryByRole('checkbox', INVITE)).toBeNull();
+    });
+
+    it('sends no invitation once the admin turns it off', async () => {
+        mailAvailable = true;
+        mockedAxios.post.mockResolvedValueOnce(created(undefined));
+        await openCreate();
+        await userEvent.type(screen.getByRole('textbox', { name: 'Username' }), 'jdoe');
+        await userEvent.type(screen.getByRole('textbox', { name: 'Email address' }), 'jane@example.org');
+        await userEvent.click(screen.getByRole('checkbox', INVITE));
+        expect(screen.getByRole('checkbox', INVITE)).not.toBeChecked();
+        await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+        expect(mockedAxios.post).toHaveBeenCalledWith(expect.stringMatching(/\/api\/admin\/users$/),
+            expect.not.objectContaining({ sendEmail: expect.anything() }));
+    });
+
+    it('sends the invitation with the account and names the address the server sent it to', async () => {
+        mailAvailable = true;
+        mockedAxios.post.mockResolvedValueOnce(created({ sent: true, to: 'jane@mail.example.org' }));
+        await openCreate();
+        await userEvent.type(screen.getByRole('textbox', { name: 'Username' }), 'jdoe');
+        await userEvent.type(screen.getByRole('textbox', { name: 'Email address' }), 'jane@example.org');
+        await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+
+        expect(mockedAxios.post).toHaveBeenCalledWith(expect.stringMatching(/\/api\/admin\/users$/),
+            expect.objectContaining({ email: 'jane@example.org', sendEmail: true }));
+        // The server's recipient, not the form's copy.
+        expect(await screen.findByText('Link sent to jane@mail.example.org.')).toBeInTheDocument();
+        expect(screen.getByRole('textbox', { name: 'Link' })).toHaveValue(`${window.location.origin}/setup-password#token=tok-1`);
+    });
+
+    it('keeps the link to copy and shows why when the invitation was not delivered', async () => {
+        mailAvailable = true;
+        mockedAxios.post.mockResolvedValueOnce(created({ sent: false, code: 'email_send_failed' }));
+        await openCreate();
+        await userEvent.type(screen.getByRole('textbox', { name: 'Username' }), 'jdoe');
+        await userEvent.type(screen.getByRole('textbox', { name: 'Email address' }), 'jane@example.org');
+        await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+
+        expect(await screen.findByText(`${t('notifEmailSendFailed')} ${STILL_WORKS}`)).toBeInTheDocument();
+        expect(screen.getByRole('textbox', { name: 'Link' })).toHaveValue(`${window.location.origin}/setup-password#token=tok-1`);
+        await userEvent.click(screen.getByRole('button', { name: 'Copy link' }));
+        expect(copyMock).toHaveBeenCalledWith(`${window.location.origin}/setup-password#token=tok-1`);
+    });
+
+    it('puts copy, send and done in the dialog footer, the link in the body', async () => {
+        mailAvailable = true;
+        mockedAxios.post.mockResolvedValueOnce(RESET);
+        const slot = document.createElement('div');
+        document.body.appendChild(slot);
+        await openReset(local(1, { email: 'alice@example.org' }), slot);
+
+        const footer = within(slot);
+        expect(footer.getAllByRole('button').map(b => b.textContent)).toEqual(['Copy link', 'Send by e-mail', 'Done']);
+        expect(footer.queryByRole('textbox')).toBeNull();
+        expect(screen.getByRole('textbox', { name: 'Link' })).toHaveAttribute('readonly');
+        slot.remove();
+    });
+
+    it('mails a reset link on screen with its token', async () => {
+        mailAvailable = true;
+        mockedAxios.post.mockResolvedValueOnce(RESET).mockResolvedValueOnce({ data: { to: 'alice@example.org' } });
+        await openReset(local(1, { email: 'alice@example.org' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Send by e-mail' }));
+
+        expect(mockedAxios.post).toHaveBeenLastCalledWith(expect.stringMatching(/\/api\/admin\/users\/id-1\/password-link\/email$/), { token: 'r-1' });
+        expect(await screen.findByText('Link sent to alice@example.org.')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Copy link' })).toBeInTheDocument();
+    });
+
+    it('keeps the link to copy and lets the admin retry after a delivery failure', async () => {
+        mailAvailable = true;
+        mockedAxios.post.mockResolvedValueOnce(RESET).mockRejectedValueOnce(refusal(502, 'email_send_failed'));
+        await openReset(local(1, { email: 'alice@example.org' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Send by e-mail' }));
+
+        expect(await screen.findByText(`${t('notifEmailSendFailed')} ${STILL_WORKS}`)).toBeInTheDocument();
+        expect(screen.getByRole('textbox', { name: 'Link' })).toHaveValue(`${window.location.origin}/setup-password#token=r-1`);
+        expect(screen.getByRole('button', { name: 'Copy link' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Send by e-mail' })).toBeEnabled();
+    });
+
+    it('says the outcome is unknown when no answer arrived, and keeps the link', async () => {
+        mailAvailable = true;
+        mockedAxios.post.mockResolvedValueOnce(RESET).mockRejectedValueOnce(new AxiosError('Network Error', 'ERR_NETWORK'));
+        await openReset(local(1, { email: 'alice@example.org' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Send by e-mail' }));
+
+        expect(await screen.findByText(t('luMailUnknown'))).toBeInTheDocument();
+        expect(screen.queryByText(new RegExp(`^${t('notifEmailSendFailed')}`))).toBeNull();
+        expect(screen.getByRole('button', { name: 'Copy link' })).toBeInTheDocument();
+    });
+
+    it('shows a refusal by its message alone, without the copy reassurance', async () => {
+        mailAvailable = true;
+        mockedAxios.post.mockResolvedValueOnce(RESET).mockRejectedValueOnce(refusal(403));
+        await openReset(local(1, { email: 'alice@example.org' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Send by e-mail' }));
+
+        expect(await screen.findByText(t('errorForbidden'))).toBeInTheDocument();
+        expect(screen.queryByText(new RegExp(STILL_WORKS))).toBeNull();
+    });
+
+    it('stops offering to send when the server reports no address or no mail', async () => {
+        mailAvailable = true;
+        for (const [code, key] of [['account_no_email', 'errorAccountNoEmail'], ['email_unavailable', 'notifEmailUnavailableError']] as const) {
+            mockedAxios.post.mockResolvedValueOnce(RESET).mockRejectedValueOnce(refusal(409, code));
+            mockedAxios.get.mockClear();
+            await openReset(local(1, { email: 'alice@example.org' }));
+            await userEvent.click(screen.getByRole('button', { name: 'Send by e-mail' }));
+
+            expect(await screen.findByText(t(key))).toBeInTheDocument();
+            expect(screen.queryByText(new RegExp(STILL_WORKS))).toBeNull();
+            expect(screen.queryByRole('button', { name: 'Send by e-mail' })).toBeNull();
+            // The link itself is still open: it can be handed on.
+            expect(screen.getByRole('button', { name: 'Copy link' })).toBeInTheDocument();
+            cleanup();
+        }
+    });
+
+    it('never lets a late create answer replace a view opened after it, and reports the result', async () => {
+        mailAvailable = true;
+        let answer: (v: unknown) => void = () => {};
+        mockedAxios.post.mockImplementationOnce(() => new Promise(r => { answer = r; }));
+        renderTab([user(1), local(2)]);
+        await userEvent.click(await screen.findByRole('button', { name: 'Add account' }));
+        await act(async () => {});
+        await userEvent.type(screen.getByRole('textbox', { name: 'Username' }), 'jdoe');
+        await userEvent.type(screen.getByRole('textbox', { name: 'Email address' }), 'jane@example.org');
+        await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+        // The admin moves on to editing another account while the create is pending.
+        await userEvent.click(screen.getByRole('button', { name: /Back to.*Users/ }));
+        await userEvent.click(screen.getByRole('button', { name: 'Actions for user2' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+        await userEvent.type(screen.getByRole('textbox', { name: 'First name' }), 'Bo');
+
+        await act(async () => { answer(created({ sent: true, to: 'jane@example.org' })); });
+        expect(screen.queryByRole('textbox', { name: 'Link' })).toBeNull();
+        expect(screen.getByRole('textbox', { name: 'First name' })).toHaveValue('First2Bo');
+        expect(toastMock.success).toHaveBeenCalledWith('Link sent to jane@example.org.');
+    });
+
+    it('points to the account\'s link action when a late create sent no mail', async () => {
+        let answer: (v: unknown) => void = () => {};
+        mockedAxios.post.mockImplementationOnce(() => new Promise(r => { answer = r; }));
+        renderTab([user(1)]);
+        await userEvent.click(await screen.findByRole('button', { name: 'Add account' }));
+        await userEvent.type(screen.getByRole('textbox', { name: 'Username' }), 'jdoe');
+        await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+        await userEvent.click(screen.getByRole('button', { name: /Back to.*Users/ }));
+
+        await act(async () => { answer(created(undefined)); });
+        expect(screen.queryByRole('textbox', { name: 'Link' })).toBeNull();
+        expect(toastMock.info).toHaveBeenCalledWith(t('luCreatedLinkLater').replace('{username}', 'jdoe'));
+    });
+
+    it('offers nothing but a new link once the link is stale', async () => {
+        mailAvailable = true;
+        mockedAxios.post.mockResolvedValueOnce(RESET).mockRejectedValueOnce(refusal(409, 'password_link_stale'));
+        await openReset(local(1, { email: 'alice@example.org' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Send by e-mail' }));
+
+        expect(await screen.findByText(t('errorPasswordLinkStale'))).toBeInTheDocument();
+        expect(screen.queryByText(new RegExp(STILL_WORKS))).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Send by e-mail' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Copy link' })).toBeNull();
+        expect(screen.queryByRole('textbox', { name: 'Link' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+    });
+
+    it('warns in the edit form that a new address ends the open link', async () => {
+        const { unmount } = renderTab([local(1, { email: 'a@b.de', hasPassword: false, passwordLink: { purpose: 'setup', expiresAt: '2026-12-03T12:00:00Z' } })]);
+        await userEvent.click(screen.getByRole('button', { name: 'Actions for user1' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+        expect(screen.getByText(t('luEmailChangeSpendsLink'))).toBeInTheDocument();
+        unmount();
+        // Without an open link there is nothing to warn about.
+        renderTab([local(2, { email: 'a@b.de' })]);
+        await userEvent.click(screen.getByRole('button', { name: 'Actions for user2' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }));
+        expect(screen.queryByText(t('luEmailChangeSpendsLink'))).toBeNull();
+    });
+
+    it('offers no mail button for an account without an address, or while mail is off', async () => {
+        mailAvailable = true;
+        mockedAxios.post.mockResolvedValue(RESET);
+        await openReset(local(1));
+        expect(screen.getByRole('button', { name: 'Copy link' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Send by e-mail' })).toBeNull();
+        cleanup();
+
+        mailAvailable = false;
+        mockedAxios.get.mockClear();
+        await openReset(local(2, { email: 'bob@example.org' }));
+        expect(screen.getByRole('button', { name: 'Copy link' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Send by e-mail' })).toBeNull();
     });
 });

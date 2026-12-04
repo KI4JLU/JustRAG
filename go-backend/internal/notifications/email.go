@@ -66,10 +66,11 @@ func NewEmailHandler(store *PGStore, mailer Mailer, publicURL, appName string) *
 var errNoMailer = errors.New("notification email: SMTP is not configured on this worker")
 
 // ProcessTask implements asynq.Handler. It sends nothing — and returns nil,
-// as these are final — when the entry is gone, the user switched the type
-// away from e-mail, has no confirmed address, or already read the entry
-// in the app before the job ran (the mail would tell them what they have
-// already seen).
+// as these are final — when the entry is gone, the recipient's account is
+// disabled when the job runs, the user switched the type away
+// from e-mail, has no confirmed address, or already read the entry in the
+// app before the job ran (the mail would tell them what they have already
+// seen).
 func (h *EmailHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	if h.mailer == nil {
 		return errNoMailer
@@ -85,7 +86,7 @@ func (h *EmailHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	if err != nil {
 		return err
 	}
-	if j.ReadAt != nil || j.Delivery != DeliveryEmail || j.Email == "" {
+	if j.Disabled || j.ReadAt != nil || j.Delivery != DeliveryEmail || j.Email == "" {
 		return nil
 	}
 	subject, body := RenderEmail(j.Notification, h.appName, h.publicURL)

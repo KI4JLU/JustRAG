@@ -17,6 +17,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/mailer"
 )
 
 // Changing a local account's e-mail address. The account address is where
@@ -162,7 +163,10 @@ func (h *Handler) RequestEmailChange(w http.ResponseWriter, r *http.Request) {
 	b.WriteString("\n\nDer Link ist 24 Stunden gültig. Öffne ihn im Browser, in dem du angemeldet bist.\n")
 	b.WriteString("Wenn du das nicht angefordert hast, ignoriere diese E-Mail; die Adresse deines Kontos bleibt dann unverändert.\n")
 	if err := h.email.Mailer.Send(ctx, to, subject, b.String()); err != nil {
-		logctx.From(ctx).Warn("notifications.verification_mail_failed", "error", err)
+		// Stage and SMTP code only: a relay may echo the message, and with
+		// it the confirmation link, in its reply text.
+		stage, code := mailer.Diagnose(err)
+		logctx.From(ctx).Warn("notifications.verification_mail_failed", "smtp_stage", stage, "smtp_code", code)
 		// No link reached the address: the profile must not say one did. On
 		// its own deadline: the request may be what was cancelled.
 		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
