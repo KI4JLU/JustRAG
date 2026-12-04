@@ -18,9 +18,10 @@
 export type SystemRole = 'superadmin' | 'admin' | 'api-user' | 'user';
 
 export type SystemRight =
-    // GET /api/admin/users, PATCH /api/admin/users/{id}/role (adminChain).
-    // adminusers.UpdateUserRole narrows an admin: assigns only user/api-user
-    // and cannot change an admin's or superadmin's role.
+    // GET/POST /api/admin/users, PATCH /api/admin/users/{id}[/role],
+    // POST …/{id}/password-link|disable|enable (adminChain).
+    // auth.CanManageAccount narrows an admin: assigns only user/api-user and
+    // cannot touch an admin's or superadmin's account.
     | 'manageUsers'
     // PATCH /api/admin/users/{id}/role with role=admin: only a superadmin's
     // assignable set contains it. No caller can assign superadmin.
@@ -32,8 +33,8 @@ export type SystemRight =
     // /api/admin/global-kbs…, POST /api/admin/kb/{id}/publish|unpublish,
     // GET …/unpublish-impact, /api/admin/kb-categories… (adminChain).
     | 'manageGlobalTopics'
-    // kbAdvancedChain: /api/kb/{id}/settings…, /agents/{agentId},
-    // /teams/{teamId}, /eval/…, /workflow…, POST /reembed — system role
+    // kbAdvancedChain: /api/kb/{id}/settings…, /eval/…, /workflow…,
+    // POST /reembed — system role
     // api-user/admin AND KB role admin; superadmin is owner of every topic,
     // so it always passes.
     | 'advancedTopicSettings'
@@ -57,15 +58,20 @@ export type SystemRight =
     // (superadminChain); the Suchanbieter / Agenten / Einstellungen tabs.
     | 'systemSettings'
     // GET /api/admin/audit-logs (superadminChain).
-    | 'auditLogs';
+    | 'auditLogs'
+    // /api/translator/…, /api/glossaries…: the translation permission, fixed in code for user,
+    // admin, superadmin and api-user; while translator_enabled is off every route but
+    // GET /api/translator/config answers 403.
+    | 'useTranslation';
 
-export type SystemRightGroupId = 'users' | 'topics' | 'system';
+export type SystemRightGroupId = 'users' | 'topics' | 'system' | 'extensions';
 
 /** Row groups as rendered. */
 export const SYSTEM_RIGHT_GROUPS: readonly { id: SystemRightGroupId; rights: readonly SystemRight[] }[] = [
     { id: 'users', rights: ['manageUsers', 'appointAdmins', 'deleteUsers'] },
     { id: 'topics', rights: ['createPrivateTopic', 'manageGlobalTopics', 'advancedTopicSettings', 'manageAnyTopic'] },
     { id: 'system', rights: ['apiAccess', 'aiModels', 'authProviders', 'monitoring', 'systemSettings', 'auditLogs'] },
+    { id: 'extensions', rights: ['useTranslation'] },
 ];
 
 export const SYSTEM_RIGHTS: readonly SystemRight[] = SYSTEM_RIGHT_GROUPS.flatMap(g => g.rights);
@@ -81,12 +87,15 @@ export const SYSTEM_ALWAYS_ALL_ROLE: SystemRole = 'superadmin';
  * these are the literal routes in routes.go.
  */
 export const SYSTEM_RIGHT_ROUTES: Record<SystemRight, readonly string[]> = {
-    manageUsers: ['GET /api/admin/users', 'PATCH /api/admin/users/{id}/role'],
+    manageUsers: [
+        'GET /api/admin/users', 'POST /api/admin/users', 'PATCH /api/admin/users/{id}', 'PATCH /api/admin/users/{id}/role',
+        'POST /api/admin/users/{id}/password-link', 'POST /api/admin/users/{id}/disable', 'POST /api/admin/users/{id}/enable',
+    ],
     appointAdmins: ['PATCH /api/admin/users/{id}/role (role: admin)'],
     deleteUsers: ['DELETE /api/admin/users/{id}'],
     createPrivateTopic: ['POST /api/kb'],
     manageGlobalTopics: ['/api/admin/global-kbs', '/api/admin/kb/{id}/publish', '/api/admin/kb/{id}/unpublish', '/api/admin/kb-categories'],
-    advancedTopicSettings: ['/api/kb/{id}/settings', '/api/kb/{id}/agents/{agentId}', '/api/kb/{id}/teams/{teamId}', '/api/kb/{id}/eval', '/api/kb/{id}/workflow', 'POST /api/kb/{id}/reembed'],
+    advancedTopicSettings: ['/api/kb/{id}/settings', '/api/kb/{id}/eval', '/api/kb/{id}/workflow', 'POST /api/kb/{id}/reembed'],
     manageAnyTopic: ['DELETE /api/admin/kbs/{id}', 'PATCH /api/admin/kbs/{id}/owner'],
     apiAccess: ['/api/api-keys'],
     aiModels: ['/api/admin/configs'],
@@ -94,6 +103,7 @@ export const SYSTEM_RIGHT_ROUTES: Record<SystemRight, readonly string[]> = {
     monitoring: ['/api/admin/kb-overview', '/api/system-health', '/metrics', '/api/admin/agent-metrics'],
     systemSettings: ['POST /api/site-config', '/api/admin/reembed-all'],
     auditLogs: ['GET /api/admin/audit-logs'],
+    useTranslation: ['/api/translator', '/api/glossaries', '/api/glossary-invites'],
 };
 
 /**
@@ -114,21 +124,25 @@ const MATRIX: Record<SystemRole, Record<SystemRight, SystemRightCell>> = {
         manageUsers: yes(), appointAdmins: yes(), deleteUsers: yes(),
         createPrivateTopic: yes(), manageGlobalTopics: yes(), advancedTopicSettings: yes(), manageAnyTopic: yes(),
         apiAccess: yes(), aiModels: yes(), authProviders: yes(), monitoring: yes(), systemSettings: yes(), auditLogs: yes(),
+        useTranslation: yes(),
     },
     admin: {
         manageUsers: yes('arScopeUpToApiUser'), appointAdmins: no, deleteUsers: no,
         createPrivateTopic: yes(), manageGlobalTopics: yes(), advancedTopicSettings: yes('arScopeAsTopicAdmin'), manageAnyTopic: no,
         apiAccess: yes(), aiModels: yes(), authProviders: no, monitoring: yes(), systemSettings: no, auditLogs: no,
+        useTranslation: yes(),
     },
     'api-user': {
         manageUsers: no, appointAdmins: no, deleteUsers: no,
         createPrivateTopic: yes(), manageGlobalTopics: no, advancedTopicSettings: yes('arScopeAsTopicAdmin'), manageAnyTopic: no,
         apiAccess: yes(), aiModels: no, authProviders: no, monitoring: no, systemSettings: no, auditLogs: no,
+        useTranslation: yes(),
     },
     user: {
         manageUsers: no, appointAdmins: no, deleteUsers: no,
         createPrivateTopic: yes(), manageGlobalTopics: no, advancedTopicSettings: no, manageAnyTopic: no,
         apiAccess: no, aiModels: no, authProviders: no, monitoring: no, systemSettings: no, auditLogs: no,
+        useTranslation: yes(),
     },
 };
 

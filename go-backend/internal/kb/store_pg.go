@@ -15,6 +15,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/kbsubs"
 	"github.com/justrag/go-backend/internal/pgxutil"
 	"github.com/justrag/go-backend/internal/store"
 	"github.com/justrag/go-backend/internal/tabular"
@@ -459,32 +460,7 @@ func (s *PGStore) listGlobalKnowledgeBases(ctx context.Context, userID string, i
 			SELECT ` + kbSelectColsNoAlias + kbStatsCols + kbMembershipCols("$1") + filterCols + `
 			FROM knowledge_bases kb` + kbStatsJoins + `
 			WHERE visibility = 'public'
-			  -- An explicit opt-out hides the tile for everyone, members
-			  -- included. The Favoriten star is a pure favorites toggle: it
-			  -- writes this row and touches neither membership nor chats, so
-			  -- it has to win over both arms below — otherwise a curator (or
-			  -- the demoted ex-owner of a freshly published KB) could never
-			  -- take their own KB out of Favoriten. They find it again in the
-			  -- catalog, which lists staged KBs to their members for exactly
-			  -- this reason (kbsubs.PGStore.Catalog).
-			  AND NOT EXISTS (SELECT 1 FROM kb_subscriptions s
-			                  WHERE s.kb_id = kb.id AND s.user_id = $1 AND s.state = 'opted_out')
-			  AND (
-			        -- Members (incl. curators and the ex-owner of a freshly
-			        -- published KB) see the KB even while it is staged, i.e.
-			        -- not yet published. This is what makes staging usable:
-			        -- the people meant to fill and test it can actually
-			        -- reach it. Ordinary subscribers cannot.
-			        EXISTS (SELECT 1 FROM kb_members m
-			                WHERE m.kb_id = kb.id AND m.user_id = $1)
-			     OR (kb.is_published = true
-			         AND (
-			               EXISTS (SELECT 1 FROM kb_subscriptions s
-			                       WHERE s.kb_id = kb.id AND s.user_id = $1 AND s.state = 'subscribed')
-			            OR kb.auto_subscribe
-			             )
-			        )
-			      )
+			  AND ` + kbsubs.SubscribedSQL + `
 			ORDER BY created_at DESC
 			LIMIT $2`
 	}

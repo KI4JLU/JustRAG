@@ -1,6 +1,6 @@
 import type { ChatEntry, GeneratedContent } from '../../types';
 
-export type HistoryKind = 'chat' | 'artifact' | 'research' | 'academic';
+export type HistoryKind = 'chat' | 'artifact' | 'research';
 
 export interface HistoryItem {
   id: string;
@@ -18,9 +18,23 @@ export interface HistoryItem {
 }
 
 function chatKind(type: string | undefined): HistoryKind {
-  if (type === 'research') return 'research';
-  if (type === 'academic_research') return 'academic';
+  // A chat of the removed academic import counts as research: not a chat.
+  // The backend stores 'academic-research' (hyphen); the underscore is kept
+  // for any client-side value that still uses it.
+  if (type === 'research' || type === 'academic-research' || type === 'academic_research') return 'research';
   return 'chat';
+}
+
+export function chatHistoryItem(c: ChatEntry): HistoryItem {
+  return {
+    id: c.id,
+    kind: chatKind(c.type),
+    title: c.title,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt ?? c.createdAt,
+    branched: !!c.branchedFromChatId,
+    source: c,
+  };
 }
 
 /**
@@ -36,15 +50,7 @@ export function buildHistoryItems(input: {
   generatedContent: GeneratedContent[];
 }): HistoryItem[] {
   const items: HistoryItem[] = [
-    ...input.chats.map(c => ({
-      id: c.id,
-      kind: chatKind((c as { type?: string }).type),
-      title: c.title,
-      createdAt: c.createdAt,
-      updatedAt: c.updatedAt ?? c.createdAt,
-      branched: !!c.branchedFromChatId,
-      source: c,
-    })),
+    ...input.chats.map(chatHistoryItem),
     ...input.generatedContent.map(g => ({
       id: g.id,
       kind: 'artifact' as const,

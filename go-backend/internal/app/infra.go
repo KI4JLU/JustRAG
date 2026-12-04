@@ -11,31 +11,13 @@ import (
 	"github.com/justrag/go-backend/internal/chat"
 	"github.com/justrag/go-backend/internal/config"
 	"github.com/justrag/go-backend/internal/database"
-	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/kb"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/redisclient"
 	"github.com/justrag/go-backend/internal/storage"
+	"github.com/justrag/go-backend/internal/users"
 )
-
-// academicDeps composes chat.PGStore + files.PGStore to satisfy academic.AcademicStore.
-type academicDeps struct {
-	*chat.PGStore
-	filesStore *files.PGStore
-}
-
-func (d *academicDeps) CreateFile(ctx context.Context, data files.CreateFileData) (*files.FileRecord, error) {
-	return d.filesStore.CreateFile(ctx, data)
-}
-
-func (d *academicDeps) GetKBByID(ctx context.Context, id string) (*kbaccess.KnowledgeBase, error) {
-	return d.filesStore.GetKBByID(ctx, id)
-}
-
-func (d *academicDeps) GetKBRole(ctx context.Context, kbID, userID string) (string, error) {
-	return d.filesStore.GetKBRole(ctx, kbID, userID)
-}
 
 // publicAPIDeps composes chat.PGStore + kb.PGStore to satisfy publicapi.Store.
 type publicAPIDeps struct {
@@ -77,6 +59,10 @@ type serverInfra struct {
 	// tool is then registered in a disabled state rather than falling back to
 	// the read/write main pool.
 	sqlToolDB *pgxpool.Pool
+	// onShutdown are run when the HTTP server starts shutting down
+	// (http.Server.RegisterOnShutdown): long-lived streams end there instead
+	// of holding the graceful shutdown until its timeout.
+	onShutdown []func()
 }
 
 // setupServerInfra creates database, Redis, storage, and asynq client connections.
@@ -146,6 +132,9 @@ func setupServerInfra(ctx context.Context, cfg *config.Config) (*serverInfra, fu
 	})
 
 	blacklist := auth.NewBlacklist(rdb.NewBlacklistAdapter(), cfg.IsProduction())
+	// The users' session generations decide which tokens are still valid;
+	// the Redis cutoff only tells this process when to read them again.
+	blacklist.SetSessionVersions(auth.NewSessionVersions(users.NewStore(db.Main)))
 	blacklist.RecordServerBoot(ctx)
 
 	// Dedicated SELECT-only pool for the sql_query MCP tool. A bad or

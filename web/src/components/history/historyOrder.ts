@@ -1,6 +1,6 @@
 import type { ChatListEntry, ChatSection } from '../../types';
 import { buildHistoryItems, type HistoryItem } from './historyItems';
-import { filterHistory, groupHistory, type HistoryFilterContext, type HistoryFilters } from './historyFilters';
+import { filterHistory, groupHistory, isKeptChat, type HistoryFilterContext, type HistoryFilters } from './historyFilters';
 
 /** The fold key of the built-in „Angepinnt"; a section of the user's own folds under its id. */
 const PINNED_KEY = 'pinned';
@@ -18,7 +18,8 @@ export interface KeptSection {
 }
 
 const pinnedAt = (item: HistoryItem) => (item.source as ChatListEntry).pinnedAt;
-export const isPinned = (item: HistoryItem) => !!pinnedAt(item);
+/** Kept: pinned, or filed in one of the user's sections. */
+export const isKept = (item: HistoryItem) => isKeptChat(item.source as ChatListEntry);
 const pinTime = (item: HistoryItem) => new Date(pinnedAt(item) ?? 0).getTime();
 const pinPosition = (item: HistoryItem) => (item.source as ChatListEntry).pinPosition ?? null;
 const sectionIdOf = (item: HistoryItem) => (item.source as ChatListEntry).sectionId ?? null;
@@ -42,7 +43,7 @@ function byPinOrder(a: HistoryItem, b: HistoryItem): number {
 export function buildKeptSections(allItems: HistoryItem[], sections: ChatSection[], pinnedLabel: string): KeptSection[] {
     const known = new Set(sections.map(section => section.id));
     const bySection = new Map<string | null, HistoryItem[]>();
-    for (const item of allItems.filter(isPinned)) {
+    for (const item of allItems.filter(isKept)) {
         const id = sectionIdOf(item);
         const key = id !== null && known.has(id) ? id : null;
         bySection.set(key, [...(bySection.get(key) ?? []), item]);
@@ -71,9 +72,9 @@ export function sidebarChatOrder(input: {
     language?: string;
 }): ChatListEntry[] {
     const { chats, sections, filters, ctx, t, language } = input;
-    const allItems = buildHistoryItems({ chats, generatedContent: [] }).filter(item => item.kind === 'chat');
-    const kept = buildKeptSections(allItems, sections, '').flatMap(section => section.items);
-    const recent = groupHistory(filterHistory(allItems.filter(item => !isPinned(item)), filters, ctx), filters, t, language)
+    const itemsOf = (list: ChatListEntry[]) => buildHistoryItems({ chats: list, generatedContent: [] }).filter(item => item.kind === 'chat');
+    const kept = buildKeptSections(itemsOf(chats), sections, '').flatMap(section => section.items);
+    const recent = groupHistory(itemsOf(filterHistory(chats.filter(chat => !isKeptChat(chat)), filters, ctx)), filters, t, language)
         .flatMap(group => group.items);
     return [...kept, ...recent].map(item => item.source as ChatListEntry);
 }

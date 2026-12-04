@@ -101,7 +101,7 @@ func NewMiddleware(store KBStore) *Middleware {
 // This is the single source of truth for resolving a caller's KB role.
 // RequireKBRole calls it for the standard middleware chain; packages that
 // need a second, handler-internal permission check (internal/files,
-// internal/openaicompat, internal/academic) call it directly instead of
+// internal/openaicompat) call it directly instead of
 // hand-rolling their own owner/IsGlobal/superadmin special-cases — those
 // would drift from this ladder.
 //
@@ -158,7 +158,7 @@ type Capabilities struct {
 	SeeSources bool `json:"seeSources"`
 	// AddSources: add sources — upload, text, URL, crawl, add from the
 	// library, create an RSS feed / Confluence source / git repository,
-	// add academic papers, and the agent chat's KB-writing actions. Edit
+	// and the agent chat's KB-writing actions. Edit
 	// role and above only (a viewer never adds); requires SeeSources.
 	AddSources bool `json:"addSources"`
 	// PreviewSources: open a source file in the in-app preview (PDF, media,
@@ -246,7 +246,7 @@ func (c Capabilities) Has(capability Capability) bool {
 //   - anything else (no access): nothing.
 //
 // Every caller of this function — the route gates (RequireCapability), the
-// handler-internal checks in internal/files and internal/academic, the agent
+// handler-internal checks in internal/files, the agent
 // chat's run scope (adkbridge.Scope.Capabilities), the KB list and detail
 // responses — goes through here; none restates the table or the pyramid.
 //
@@ -334,7 +334,7 @@ const SharedSQL = `EXISTS (SELECT 1 FROM kb_members sm WHERE sm.kb_id = kb.id AN
 
 // SystemAdminMayOperate reports whether a system admin whose kb_members role
 // on kb is memberRole ("" for none) may operate its advanced settings (RAG
-// settings, agents and teams, evals, workflow): on a global KB, a shared one,
+// settings, evals, workflow): on a global KB, a shared one,
 // or their own. Somebody else's private KB nobody shares stays its owner's
 // alone — evals read its content. memberRole is the raw row, not the
 // effective role, which makes a superadmin the owner of every KB.
@@ -378,14 +378,6 @@ func (m *Middleware) RequireKBUse() func(http.Handler) http.Handler {
 func (m *Middleware) RequireOperableKB() func(http.Handler) http.Handler {
 	return m.resolveKB(false, func(sysRole string, kb *KnowledgeBase, memberRole, _ string) bool {
 		return isSystemAdmin(sysRole) && SystemAdminMayOperate(kb, memberRole)
-	})
-}
-
-// RequireKBRoleOrOperable is RequireKBRole(required) that also admits a system
-// admin to a KB they may operate (RequireOperableKB).
-func (m *Middleware) RequireKBRoleOrOperable(required string) func(http.Handler) http.Handler {
-	return m.resolveKB(false, func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool {
-		return AtLeast(role, required) || (isSystemAdmin(sysRole) && SystemAdminMayOperate(kb, memberRole))
 	})
 }
 

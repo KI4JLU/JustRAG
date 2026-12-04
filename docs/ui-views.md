@@ -20,10 +20,14 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/` | `my-topics` | `pages/MyTopicsView.tsx` | `AppFrame` |
 | `/shared` | `shared-topics` | `pages/SharedTopicsView.tsx` | `AppFrame` |
 | `/discover` | `discover` | `pages/DiscoverView.tsx` | `AppFrame` |
+| `/translator` | `translator` | `pages/TranslatorView.tsx` | `AppFrame` |
+| `/join-glossary/<token>` | `join-glossary` | Nothing: the token goes to the glossary join dialog (see signed out), the URL is replaced with `/` | — |
+| `/notifications` | `notifications` | `pages/NotificationsView.tsx` | `AppFrame` |
 | `/kb/<id>` | `kb` | `components/chat/ChatView.tsx` on a new chat | `AppFrame` with a topic |
 | `/c/<id>` | `chat` | `components/chat/ChatView.tsx` on that chat; the chat names its topic | `AppFrame` with a topic |
 | `/kb/<id>/admin` | `global-kb-settings` | `pages/GlobalKbSettings.tsx` | Full page |
 | `/terms`, `/privacy`, `/accessibility` | same as path | `pages/LegalPage.tsx` | Full page |
+| `/setup-password#token=…` | — (`AppRoot` renders it before the route table, signed in or not) | `pages/SetupPassword.tsx` | Full page |
 | Anything else, or an id segment that is no id | `not-found` | See redirects | — |
 
 **Redirects** (signed in; the URL is replaced, so back does not return to it)
@@ -49,7 +53,9 @@ a join link is replaced with `/`.
 | Login | `pages/Login.tsx` | Password form when local auth or LDAP is enabled (also the fallback when provider discovery fails); SSO button when OIDC is configured. Variants: session expired, pending invite. |
 | Password login | `pages/Login.tsx` on `/admin` | Forces the password form and hides SSO; the same login endpoint. Replaces the URL with `/` on success. Signed in, `/admin` is an unknown path. |
 | Legal pages | `pages/LegalPage.tsx` | `/terms`, `/privacy`, `/accessibility`, linked from the login footer (`components/shell/Footer.tsx`). |
+| Password setup | `pages/SetupPassword.tsx` | `/setup-password#token=…`, the setup or reset link an admin copies in the users panel. Reads the token from the fragment and clears it from the address bar, checks it (`POST /api/auth/password-setup/check`), shows whose account it is in a card (name with @username, e-mail, „Neues Konto" or „Konto aktualisieren", link expiry), then sets the password once (`POST /api/auth/password-setup`) and offers „Zur Anmeldung" (the password login on `/admin`, which shows the form also while local login is off). A second link opened in the same tab starts the page over. A missing, unknown, used or expired link, or local login switched off, shows the reason and no form; a check that got no answer (network, 429, 5xx) offers „Erneut versuchen“ with the same link. The legal links open in a new tab, so the form keeps its link. Also shown signed in: an admin may open a link in their own browser, and the page then leads back to the app („Zurück zur App“); signed in as the link's own account, that session ends with the password change and the login follows. |
 | Join link | — | `/join/<token>` is captured before the router starts, kept in `sessionStorage`, and the URL replaced with `/`. After sign-in (and the AI-use notice) `useJoinInvite` resolves it and `JoinInviteDialog` (`components/shell/`) shows one of three states: invitation (Beitreten / Ablehnen), already a member (Als Favorit speichern / Thema öffnen), link revoked. Only „Beitreten" joins. |
+| Glossary join link | — | `/join-glossary/<token>` is handled the same way, with its own parked token (`hooks/useJoinLink.ts`). `useJoinGlossary` calls `GET /api/glossary-invites/{token}` and `JoinGlossaryDialog` (`components/shell/`) shows the same three states: invitation with the role the link grants (Beitreten / Ablehnen), already a member (Zur Übersetzung), link revoked. Only „Beitreten" calls `POST …/redeem`; joined, it opens the translator page. |
 
 ## The shell (`AppFrame`)
 
@@ -62,8 +68,9 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 | Part | Content |
 |---|---|
 | Logo | The configured app name. Inside a topic it is a button to `/`. |
-| Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`) |
-| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename |
+| Bell | `components/notifications/NotificationBell.tsx`, between the logo and the collapse button (DS `sidebarHeaderActions`); in the collapsed rail directly under the expand button. See „Notifications" below |
+| Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`), „Übersetzung" (`/translator`; only while the extension is on for the user: `GET /api/translator/config` answers `enabled`) |
+| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename. The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. |
 | Footer | The user menu (`components/shell/AppUserMenu.tsx`); it also hosts the `?settings=` and `?admin=` dialogs |
 
 **User menu**
@@ -71,6 +78,7 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 | Item | Opens |
 |---|---|
 | Profil | User settings, tab `profile` |
+| Benachrichtigungen | `/notifications`; shows the unread count (without announcements) |
 | Admin-Einstellungen | Admin console; roles `admin` and `superadmin` only |
 | Einstellungen | User settings |
 | Hilfe | Imprint (external link), terms, privacy, accessibility |
@@ -94,6 +102,19 @@ The palette has loading, empty, error, rate-limited and unavailable states.
 
 Inside a topic a swipe moves between the tabs (`hooks/useViewState.ts`).
 
+**Notifications** (`notifications/`, `components/notifications/`; API `docs/api-contracts/notifications.md`)
+
+| Part | Content |
+|---|---|
+| Bell | DS `CountBadge` in error red: nothing at 0, the unread count from 1, „99+" from 100. Announcements and release entries never count: alone they show a dot. Name „Benachrichtigungen, n ungelesen". Active (popover open or on `/notifications`): the nav row's active tint |
+| Popover | A dialog (DS `Popover`): title, „Alle als gelesen markieren", settings (user settings, tab `notifications`), the five newest **unread** entries — read ones only on the page (a row runs its action — open the topic, the file or the chat — and marks it read; without an action, or when the action is a link (an announcement's link), it opens the page), footer „Alle Benachrichtigungen anzeigen". Skeleton while loading; empty and error states |
+| Page | `pages/NotificationsView.tsx` on `/notifications`, laid out like „Entdecken": title, description, „Alle als gelesen markieren", settings; „Alle \| Ungelesen", type chips with counts (Alle Typen, Themen, Freigaben, Verarbeitung, Ankündigungen); entries grouped by day (Heute, Gestern, a date), each with its type's icon tile, title, body, topic chip, optional action (Thema öffnen, Datei ersetzen, Chat öffnen, an announcement's link), time, unread dot, mark read/unread and „more" (Entfernen); „Ältere laden" pages by cursor; empty state „Du bist auf dem neuesten Stand"; the 90-day retention note |
+| Live | One stream per tab (`NotificationsProvider` over the authenticated app): `fetch` + `eventsource-parser` on `GET /api/notifications/stream`, reconnecting with backoff and a fresh token; lists refetch after every (re)connect and when the tab becomes visible. New entries are announced in a polite live region |
+| Outside the app | „(n) " before the window title, a dot on the favicon, `navigator.setAppBadge(n)` (no number for announcements alone); all cleared at 0 and on sign-out |
+
+The copy of every entry is rendered client-side from its `type` and `data`
+(`notifications/notificationCopy.ts`, strings in `i18n/translations.notifications.ts`).
+
 ## Overview pages
 
 | View | Shows | Cards | Filter chips |
@@ -114,7 +135,7 @@ Categories are the platform's; each user chooses which chips show.
 
 ## Topic view
 
-Rendered for `/kb/<id>` and `/c/<id>`. While the topic resolves, the main area shows a spinner.
+Rendered for `/kb/<id>` and `/c/<id>`. While the topic resolves, the main area shows a spinner for a new chat or a transcript skeleton for a saved chat.
 
 | Area | Component | Shown |
 |---|---|---|
@@ -132,6 +153,8 @@ All inside `ChatView`.
 
 | State | When |
 |---|---|
+| Opening a saved chat | The transcript skeleton occupies the conversation column until the requested messages arrive. |
+| Saved messages unavailable | The chat URL stays open with a retry action. An empty saved chat shows the transcript and composer. |
 | Start loading | A chat with no messages, no chosen role and no id, while the start page or the file availability is not known yet: skeleton and inert composer |
 | Start page | A new chat: the topic's configured start — role entries, starter questions, an instruction card, input or upload-only; plain input when nothing is configured. Choosing a role can open an input, task or file step, or send its instruction at once; a file step sends after the upload. |
 | No sources | A non-public topic whose file list is loaded, visible to the user and holds no completed file: sending is blocked. With `addSources` and an empty chat, the first-source prompt shows; its pencil opens the topic settings. |
@@ -173,6 +196,21 @@ search leaves such hits out. The previews' download action needs `downloadSource
 file's own topic (a library attachment is always downloadable). Attachments preview as PDF,
 text, Markdown, image, audio or video; Word files and spreadsheets do not.
 
+## Extension: translation
+
+`pages/TranslatorView.tsx`, components in `components/translator/`. Reached from the „Übersetzung" nav row; while `translator_enabled` is
+off the row is hidden and a direct visit says so. Texts only pass through the server; the tab's `sessionStorage` keeps the page's text, settings and what the last request was made with, for the signed-in user only (`translatorSessionStorage.ts`: another user's session is deleted unread; logout and a 401 clear it; a closed page writes nothing more).
+
+| Part | Component | Content |
+|---|---|---|
+| Mode | `SegmentedControl` in the page | „Text übersetzen" (translate) and „Text überarbeiten" (rephrase); each mode keeps its own text and result |
+| Text board | `TextBoard`, `OutputBoard`, `LanguageMenu` | Source and editable result side by side (DS `SplitBoard`), languages on top (swap, detected source), counts, copy, the main button (Ctrl/Cmd+Enter); a click on a result sentence opens `SentenceMenu`, a DS `FloatingToolbar` (undo, other wordings, other words, into the source); from the keyboard, Alt+Enter or Shift+F10 (or the context-menu key) opens it on the sentence the caret is in with focus inside (← → between actions, ↓ into the suggestions, Escape back to the text) |
+| Settings card | `TranslatorSettings` | Live editing and „Formatierung" (both on by default), „Änderungen anzeigen" (rephrase; the changes are marked in the formatted result too, `old → new`, and on the plain text when formatting is off), „Formatierung" (the source is written formatted in the DS `MarkdownField`, a Tiptap field without toolbar, and the result is shown formatted, read-only, in `Markdown` inside `SplitBoardContent`; the toggle alone switches between formatted and the plain text field, and what is sent and copied is markdown; the sentence menu belongs to the plain board; kept in the tab's session, a stored session without the switch starts on). From 768px a button („Einstellungen") at the end of the row of the modes shows the settings: from 1280px wide as a column beside the board (open to start with, level with the board; the button hides it), below that as a card under the button, the sources card's pattern (DS `InlineCitationCard` with `asChild`: it opens when the pointer rests on the button, a click or Enter pins it and takes the focus in, Escape closes), lying over the page; below 768px they are the frame's right-area bottom sheet („Einstellungen", toggle top right). Both hold glossaries (choose, „Glossare verwalten"), style, tone and formality (one of them at most) |
+| Glossary dialog | `GlossaryDialog` | List with each glossary's owner, size and the caller's role; every view below the list (new, edit or details, import, sharing) has the DS `BreadcrumbBack` („‹ Glossare") above its title in the header, back to the list, and ✕ closes the dialog; the header and the footer stay in view while a long view (a glossary of hundreds of pairs) scrolls between them (DS `DialogContent scrollable="body"` and `DialogBody`); a row offers what the flags `canEdit`, `canManage`, `canDelete` allow: view or edit (`GlossaryForm`: from 8 pairs on a search field shows only the pairs with the text in either term, in any case, with their numbers kept and a count; Enter in it does not save; adding a pair ends the search), „Freigabe" (`GlossarySharing`: visibility `private`/`global` and the shared `people/SharingPanel` — members, bulk add by username, pending invites, invite links opening `/join-glossary/<token>`, ownership transfer), delete (owner), leave (everyone else); new glossary and CSV import (`GlossaryImportForm`, 5 MiB), both off until the list (with the languages a term can be in) is read; a failed read shows „Erneut versuchen"; the sharing view re-reads the glossary from the list after a transfer or a visibility change |
+
+Errors: `translator_model_failed` (502) and `translator_disabled` (403) have their own messages, a 429 the shared one
+(`docs/user-error-messages.md`). Roles and rights: `docs/glossary-access.md`.
+
 ## URL dialogs
 
 - Opening adds a history entry, switching sections replaces it, closing goes back.
@@ -189,8 +227,9 @@ text, Markdown, image, audio or video; Word files and spreadsheets do not.
 |---|---|
 | `general` | Theme, contrast, accent colour, colours, language |
 | `chat` | Prompt suggestions, follow-up questions, auto-scroll, chat width |
-| `profile` | Username, first name, last name, e-mail, role; read-only, with the LDAP notice |
+| `profile` | Username, first name, last name, e-mail, role; read-only. For LDAP and SSO accounts name and e-mail come from the login provider (refreshed at every login, loaded again on app start) with a note saying so; for a local account the admins change name and role. E-mail (`AccountEmailRow`, `GET /api/user/email`): a local account changes it with „Ändern“ → new address → „Link senden“; it stays until the link mailed to the new address is opened (`/notifications?settings=profile#verifyEmail=<token>` confirms, toasts and clears the fragment); while a link is out the row says so. A local account gets „Passwort ändern": a sub-screen with current, new and repeated password, actions in the footer; a success signs the user out everywhere, here too. A system account (`admin`, `ilias-lfassistant`) gets a note instead: the installation sets its password |
 | `connectors` | API keys (roles `api-user`, `admin`, `superadmin`), Confluence token (site flag `confluence_enabled`); an unavailable connector shows disabled |
+| `notifications` | Per notification type: In-App, E-Mail or Aus, saved on change. E-Mail is hidden when the server reports `emailAvailable: false`. When it is available, a row says where mail goes (the profile address, or that there is none) with „Zum Profil“; no address input here |
 
 ### `?topic=` — topic settings
 
@@ -216,16 +255,17 @@ A section the user may not see falls back to `configs`.
 | Section | Component | Visible to | Sub-screens |
 |---|---|---|---|
 | `configs` | `admin/AdminConfigsTab` (AI models) | Admin | Create and edit form |
-| `auth` | `admin/AdminAuthTab` | Superadmin | Create and edit form |
+| `auth` | `admin/AdminAuthTab` | Superadmin | Create and edit form; the local-login switch (`admin/LocalLoginSetting`, `local_auth_enabled`) above the providers, locked off while `DISABLE_LOCAL_AUTH` is set |
 | `search` | `admin/AdminSearchTab` | Superadmin | — |
 | `agent` | `admin/AdminAgentTab` | Superadmin | — |
 | `site` | `admin/AdminSiteTab` | Superadmin | — |
+| `extensions` | `admin/AdminExtensionsTab` | Superadmin | One block per extension; „Übersetzung": on/off (`translator_enabled`), default target language (`translator_default_target_lang`), the Fast Tier model in use (read-only) |
 | `notice` | `admin/AdminSystemNoticeTab` | Admin | — |
 | `kb-overview` | `components/admin/KBOverviewDashboard.tsx` | Admin | Publish (non-public topics), transfer ownership and delete by typed name (both superadmin), „RAG-Settings" (deprecated) |
 | `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with impact and owner picker; opens the public-topic editor |
 | `templates` | `admin/AdminTemplatesTab` | Admin | Tabs `roles` and `categories`; role-template editor |
-| `users` | `admin/AdminUsersTab` | Admin | Read-only user details |
-| `roles` | `admin/AdminRolesTab` | Admin | — |
+| `users` | `admin/AdminUsersTab` | Admin | User details (sign-in method, status, open link); „Konto anlegen" (footer, while local login is on) → create form → the setup link, shown once; edit a local account; setup/reset link; disable/enable. While the server can send mail (`GET /api/admin/users/mail-status`) the create form shows „Einladung per E-Mail senden“ once an e-mail address is entered (on by default), and the link view a „Per E-Mail senden“ footer action next to „Link kopieren“ and „Fertig“ for an account with an address (mails the link on screen, nothing new is issued). The link itself sits read-only in the body. A sent mail shows as an alert naming the address the server sent it to; a delivery failure (`email_send_failed`) shows why and that the link still works; no answer at all says the outcome is unknown and the link still works; any other refusal shows its message alone, and after `account_no_email`, `email_invalid` or `email_unavailable` the send action goes away; a link that is no longer open (`password_link_stale`) leaves only the hint to create a new one and „Fertig“. A create answer that arrives after the admin left the form opens no link view: a toast says where the invitation went, or that the setup link is in the account's action menu. Editing the address of an account with an open link says that a new address makes that link invalid (the server spends it). Admins manage users and api-users, admin and superadmin accounts only a superadmin (`utils/accountManagement.ts`). The seed accounts (`admin`, `ilias-lfassistant`) are marked „Systemkonto“ and offer only details and editing name and e-mail (enable, if one was disabled before) |
+| `roles` | `admin/AdminRolesTab` | Admin | System roles, topic roles and glossary roles (read-only tables) |
 | `health` | `components/admin/SystemHealthDashboard.tsx` | Admin | `ReembedSection` (superadmin) |
 | `eval` | `admin/AdminEvalTab` | Superadmin | Run comparison panel |
 

@@ -24,7 +24,11 @@ vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toastMock }));
 const modalMock = { showConfirm: vi.fn(), showAlert: vi.fn(), showPrompt: vi.fn() };
 vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => modalMock }));
 const authMock = { user: { id: 'op-1', role: 'admin' } };
-vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => authMock }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => authMock, useOptionalSiteConfigs: () => undefined }));
+vi.mock('../../notifications/api', async (orig) => ({
+    ...(await orig<object>()),
+    fetchAnnouncementHistory: vi.fn(async () => ({ items: [] })),
+}));
 vi.mock('../../hooks/useReducedMotion', () => ({ useReducedMotion: () => false, getMotionProps: () => ({}) }));
 
 const STORED = {

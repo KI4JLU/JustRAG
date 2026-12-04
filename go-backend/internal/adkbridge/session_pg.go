@@ -96,6 +96,30 @@ func (s *PGSessionService) Get(ctx context.Context, req *session.GetRequest) (*s
 		return nil, err
 	}
 
+	var evs []*session.Event
+	if !req.ExcludeEvents {
+		if evs, err = s.loadEvents(ctx, req); err != nil {
+			return nil, err
+		}
+	}
+
+	appState, err := fetchAppState(ctx, s.pool, req.AppName)
+	if err != nil {
+		return nil, err
+	}
+	userState, err := fetchUserState(ctx, s.pool, req.AppName, req.UserID)
+	if err != nil {
+		return nil, err
+	}
+	return &session.GetResponse{Session: &pgSession{
+		appName: req.AppName, userID: req.UserID, id: req.SessionID,
+		state: mergeStates(appState, userState, sessState), events: evs, updatedAt: updated,
+	}}, nil
+}
+
+// loadEvents reads the session's events oldest first, honouring After and
+// NumRecentEvents.
+func (s *PGSessionService) loadEvents(ctx context.Context, req *session.GetRequest) ([]*session.Event, error) {
 	q := `SELECT body FROM adk_events WHERE app_name=$1 AND user_id=$2 AND session_id=$3`
 	args := []any{req.AppName, req.UserID, req.SessionID}
 	if !req.After.IsZero() {
@@ -129,19 +153,7 @@ func (s *PGSessionService) Get(ctx context.Context, req *session.GetRequest) (*s
 		return nil, err
 	}
 	slices.Reverse(evs)
-
-	appState, err := fetchAppState(ctx, s.pool, req.AppName)
-	if err != nil {
-		return nil, err
-	}
-	userState, err := fetchUserState(ctx, s.pool, req.AppName, req.UserID)
-	if err != nil {
-		return nil, err
-	}
-	return &session.GetResponse{Session: &pgSession{
-		appName: req.AppName, userID: req.UserID, id: req.SessionID,
-		state: mergeStates(appState, userState, sessState), events: evs, updatedAt: updated,
-	}}, nil
+	return evs, nil
 }
 
 // List implements session.Service. Events are not loaded.

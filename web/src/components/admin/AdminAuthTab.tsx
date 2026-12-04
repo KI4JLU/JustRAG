@@ -1,16 +1,17 @@
 import { useId, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Trash2, Pencil, Save } from 'lucide-react';
-import { Badge, BreadcrumbBack, Button } from '@ki4jlu/design-system';
+import { Badge, BreadcrumbBack, Button, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { FieldRow, SelectFieldRow } from '../form/SettingsFieldRow';
 import { AdminListCard } from './AdminListCard';
+import { LocalLoginSetting } from './LocalLoginSetting';
 import { useSearchMatches, useSearchRevealForm } from '../../hooks/useSearchReveal';
 
 /** Labels of the form's own fields (translation keys), for the settings search. */
 // The protocol names (not translated) count for their type: „OIDC" opens an OIDC form.
 const COMMON_FORM_KEYS = ['providerName', 'providerType'];
-const LDAP_FORM_KEYS = ['LDAP', 'ldapUrl', 'bindDn', 'bindCredentials', 'searchBaseDn'];
+const LDAP_FORM_KEYS = ['LDAP', 'ldapUrl', 'bindDn', 'bindCredentials', 'searchBaseDn', 'ldapUniqueIdAttribute'];
 const OIDC_FORM_KEYS = ['OIDC', 'oidcIssuerUrl', 'oidcClientId', 'oidcClientSecret', 'oidcRedirectUri', 'oidcScopes', 'oidcSuccessRedirect', 'oidcPostLogoutRedirect'];
 
 interface LdapConfig {
@@ -19,6 +20,8 @@ interface LdapConfig {
     bindCredentials: string;
     searchBase: string;
     searchFilter: string;
+    /** Entry attribute that identifies a person across aliases; empty = the server's defaults. */
+    uniqueIdAttribute?: string;
 }
 
 interface OidcConfig {
@@ -82,6 +85,7 @@ function asLdap(c: ProviderConfig | undefined): LdapConfig {
         bindCredentials: o.bindCredentials ?? '',
         searchBase: o.searchBase ?? '',
         searchFilter: o.searchFilter ?? '(uid={{username}})',
+        uniqueIdAttribute: o.uniqueIdAttribute ?? '',
     };
 }
 
@@ -98,8 +102,16 @@ function asOidc(c: ProviderConfig | undefined): OidcConfig {
     };
 }
 
+/**
+ * The stored config with the form's fields filled in: edits merge into it, so
+ * keys the form does not show (set through the API) survive a save.
+ */
+function mergedConfig<C>(config: ProviderConfig | undefined, fields: C): C {
+    return { ...config, ...fields };
+}
+
 function renderLdapFields(form: FormData, setForm: SetForm, v: AuthValidation, t: T) {
-    const cfg = asLdap(form.config);
+    const cfg = mergedConfig(form.config, asLdap(form.config));
     return (
         <>
             <FieldRow
@@ -128,12 +140,20 @@ function renderLdapFields(form: FormData, setForm: SetForm, v: AuthValidation, t
                 error={v.errors.searchBase}
                 onChange={e => { setForm({ ...form, config: { ...cfg, searchBase: e.target.value } }); v.clearError('searchBase'); }}
             />
+            <FieldRow
+                label={t('ldapUniqueIdAttribute')}
+                value={cfg.uniqueIdAttribute ?? ''}
+                placeholder="entryUUID"
+                help={t('ldapUniqueIdAttributeHelp')}
+                error={v.errors.uniqueIdAttribute}
+                onChange={e => { setForm({ ...form, config: { ...cfg, uniqueIdAttribute: e.target.value } }); v.clearError('uniqueIdAttribute'); }}
+            />
         </>
     );
 }
 
 function renderOidcFields(form: FormData, setForm: SetForm, v: AuthValidation, t: T) {
-    const cfg = asOidc(form.config);
+    const cfg = mergedConfig(form.config, asOidc(form.config));
     const scopesText = (cfg.scopes ?? []).join(', ');
     return (
         <>
@@ -259,7 +279,11 @@ export default function AdminAuthTab({
                     <SelectFieldRow
                         label={t('providerType')}
                         value={authFormData.type ?? 'ldap'}
-                        onValueChange={type => setAuthFormData({ ...authFormData, type })}
+                        onValueChange={type => setAuthFormData(type === authFormData.type
+                            ? authFormData
+                            // Another protocol: its own empty fields, nothing of the old config
+                            // (the server refuses the other protocol's credentials).
+                            : { ...authFormData, type, config: type === 'oidc' ? asOidc(undefined) : asLdap(undefined) })}
                         options={PROVIDER_TYPES}
                     />
                     {authFormData.type === 'oidc' ? renderOidcFields(authFormData, setAuthFormData, authValidation, t) : renderLdapFields(authFormData, setAuthFormData, authValidation, t)}
@@ -275,7 +299,8 @@ export default function AdminAuthTab({
     }
 
     return (
-        <>
+        <Stack gap="gutter">
+            <LocalLoginSetting />
 
             <div className="flex flex-col gap-3">
                 {loading ? (
@@ -307,6 +332,6 @@ export default function AdminAuthTab({
                     ))
                 )}
             </div>
-        </>
+        </Stack>
     );
 }

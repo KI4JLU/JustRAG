@@ -32,6 +32,7 @@ func (h *Handler) enqueueRetry(file *FileInfo) error {
 		FilePath:     *file.StoragePath,
 		OriginalName: file.Name,
 		MimeType:     file.Type,
+		NotifyUser:   true,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal retry payload: %w", err)

@@ -29,10 +29,11 @@ const DIALOGS: Dialog[] = [
         keys: ADMIN_SEARCH_KEYS,
         files: {
             configs: ['admin/AdminConfigsTab.tsx'],
-            auth: ['admin/AdminAuthTab.tsx'],
+            auth: ['admin/AdminAuthTab.tsx', 'admin/LocalLoginSetting.tsx'],
             search: ['admin/AdminSearchTab.tsx'],
             agent: ['admin/AdminAgentTab.tsx', 'admin/AdminMCPSection.tsx'],
             site: ['admin/AdminSiteTab.tsx'],
+            extensions: ['admin/AdminExtensionsTab.tsx'],
             notice: ['admin/AdminSystemNoticeTab.tsx', 'admin/SystemNoticeEditorParts.tsx'],
             templates: ['admin/AdminTemplatesTab.tsx', 'admin/AdminCategoriesSection.tsx'],
             users: ['admin/AdminUsersTab.tsx'],
@@ -44,8 +45,9 @@ const DIALOGS: Dialog[] = [
         name: 'user settings (settings/userSettingsSearchKeywords.ts)',
         keys: USER_SETTINGS_SEARCH_KEYS,
         files: {
-            general: ['settings/UserSettingsModal.tsx'],
+            general: ['settings/UserSettingsModal.tsx', 'settings/OwnPasswordForm.tsx'],
             connectors: ['apiKeys/ApiKeyManager.tsx', 'settings/ConfluenceTokenManager.tsx'],
+            notifications: ['settings/NotificationPreferencesSection.tsx'],
         },
     },
     {
@@ -58,7 +60,7 @@ const DIALOGS: Dialog[] = [
             ],
             behavior: ['kbSettings/assistant/BehaviorSection.tsx', 'kbSettings/assistant/SystemPromptPanel.tsx', 'kbSettings/assistant/RoleEditorView.tsx'],
             roles: ['kbSettings/KbRolesRightsTab.tsx'],
-            members: ['kbSettings/KbMembersPanel.tsx'],
+            members: ['kbSettings/KbMembersPanel.tsx', 'people/SharingPanel.tsx'],
             versions: ['kbSettings/assistant/VersionHistorySection.tsx'],
         },
     },

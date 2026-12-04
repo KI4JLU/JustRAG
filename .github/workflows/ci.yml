@@ -19,7 +19,7 @@ jobs:
       # Pinned to the same pgvector build and Postgres major as the compose
       # files so CI cannot pass against a different engine than production.
       postgres:
-        image: pgvector/pgvector:0.8.6-pg18
+        image: pgvector/pgvector:0.8.7-pg18
         env:
           POSTGRES_USER: justrag
           POSTGRES_PASSWORD: justrag
@@ -91,7 +91,11 @@ jobs:
           psql -h localhost -U justrag -d justrag -c "CREATE DATABASE justrag_vector OWNER justrag"
           go run ./cmd/migrate
       - name: test (integration, DB-backed)
-        run: go test -tags integration -race -count=1 ./internal/cascade/... ./internal/vector/... ./internal/kg/... ./internal/tabular/... ./internal/processor/... ./internal/adminkboverview/... ./internal/adminglobalkbs/... ./internal/kbmembers/... ./internal/kb/... ./internal/authhandler/... ./internal/kbvisibility/... ./internal/kbsubs/... ./internal/agentteams/... ./internal/usage/... ./internal/kbinvites/... ./internal/syncsched/... ./internal/sheetsource/... ./internal/files/... ./internal/eval/... ./internal/chat/... ./internal/ragassamples/... ./internal/adminagentmetrics/... ./internal/userfiles/... ./internal/adkbridge/... ./internal/agui/... ./internal/globalsearch/... ./internal/kbfilters/... ./internal/owuicompat/... ./internal/adminconfigs/...
+        run: go test -tags integration -race -count=1 ./internal/cascade/... ./internal/vector/... ./internal/kg/... ./internal/tabular/... ./internal/processor/... ./internal/adminkboverview/... ./internal/adminglobalkbs/... ./internal/kbmembers/... ./internal/kb/... ./internal/authhandler/... ./internal/kbvisibility/... ./internal/kbsubs/... ./internal/usage/... ./internal/kbinvites/... ./internal/syncsched/... ./internal/sheetsource/... ./internal/files/... ./internal/eval/... ./internal/chat/... ./internal/ragassamples/... ./internal/adminagentmetrics/... ./internal/userfiles/... ./internal/adkbridge/... ./internal/agui/... ./internal/globalsearch/... ./internal/kbfilters/... ./internal/owuicompat/... ./internal/adminconfigs/... ./internal/glossaryaccess/... ./internal/glossarymembers/... ./internal/translator/... ./internal/adminusers/... ./internal/users/... ./internal/migrate/...
+      # On its own: a broadcast fans out over the whole users table, which
+      # the packages above create and delete rows in concurrently.
+      - name: test (integration, notifications)
+        run: go test -tags integration -race -count=1 ./internal/notifications/...
       - name: benchmark smoke
         run: go test -run='^$' -bench=. -benchtime=1x -benchmem ./...
 
@@ -104,7 +108,7 @@ jobs:
       # with and is independent of the action's own runtime.
       - uses: actions/setup-node@v5
         with:
-          node-version: "24.22.1"
+          node-version: "24.23.0"
           cache: npm
       - run: npm ci --workspace=web
       - name: lint

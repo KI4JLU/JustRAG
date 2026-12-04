@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/admineval"
-	"github.com/justrag/go-backend/internal/agentteams"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/canonicalize"
 	"github.com/justrag/go-backend/internal/cascade"
@@ -39,7 +38,9 @@ import (
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/longmem"
+	"github.com/justrag/go-backend/internal/mailer"
 	"github.com/justrag/go-backend/internal/migrate"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/parser/docling"
@@ -235,15 +236,13 @@ func RunWorker(cfg *config.Config) error {
 		return fmt.Errorf("initialize storage: %w", err)
 	}
 
-	// Shared Fetcher used by academic research worker (JustFind Tier 3).
-	// JustFindUserDataDir is mounted as a volume in Docker for persistent Anubis cookies.
+	// Shared Fetcher used by the research worker and the crawler.
 	//
 	// AllowNoSandbox is gated on FETCHER_ALLOW_NO_SANDBOX. The Dockerfile
 	// sets it to true in the image entrypoint because /app/worker runs as
 	// root inside the container; a bare-metal `go run ./cmd/worker` keeps
 	// Chromium's OS sandbox enabled.
 	fetcherCfg := fetcher.DefaultConfig()
-	fetcherCfg.JustFindUserDataDir = cfg.JustFindUserDataDir
 	fetcherCfg.AllowNoSandbox = cfg.FetcherAllowNoSandbox
 	sharedFetcher := fetcher.New(ctx, fetcherCfg)
 	defer func() {
@@ -306,15 +305,21 @@ func RunWorker(cfg *config.Config) error {
 		},
 	})
 	fileHandler = worker.MarkErrorOnExhaustion(fileHandler, filesStore)
+	// Ingest notifications: the uploader (done / failed), the topic's admins
+	// for sync sources, and its subscribers. Outside MarkErrorOnExhaustion so
+	// the final error status is written before it is read.
+	notifyProducers := notifications.NewProducers(db.Main, notifications.NewService(
+		notifications.NewStore(db.Main), notifications.NewPublisher(rdb.Client), rssClient, cfg.SMTP.MailReady()))
+	fileHandler = worker.NotifyOnFinish(fileHandler, notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeFileProcessing, worker.Instrument(func(ctx context.Context, task *asynq.Task) error {
 		err := fileHandler(ctx, task)
 		// After processing, update confluence source progress if applicable.
 		confluence.UpdateSourceProgressAfterFile(ctx, confStore, task.Payload())
 		return err
 	}))
-	textHandler := worker.MarkErrorOnExhaustion(worker.NewTextProcessingHandler(proc, kbStore, searchService), filesStore)
+	textHandler := worker.NotifyOnFinish(worker.MarkErrorOnExhaustion(worker.NewTextProcessingHandler(proc, kbStore, searchService), filesStore), notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeTextProcessing, worker.Instrument(textHandler))
-	urlHandler := worker.MarkErrorOnExhaustion(worker.NewURLProcessingHandler(proc, stor, kbStore, searchService), filesStore)
+	urlHandler := worker.NotifyOnFinish(worker.MarkErrorOnExhaustion(worker.NewURLProcessingHandler(proc, stor, kbStore, searchService), filesStore), notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeURLProcessing, worker.Instrument(urlHandler))
 	mux.HandleFunc(jobs.TypeRSSPoll, worker.Instrument(worker.NewRSSPollHandler(worker.RSSPollDeps{
 		RSSStore:     rss.NewStore(db.Main),
@@ -341,7 +346,6 @@ func RunWorker(cfg *config.Config) error {
 	proc.SetKGDeleter(kg.NewPgStore(db.Main))
 	proc.SetKGCache(processor.NewKGCache(db.Main))
 	mux.HandleFunc(jobs.TypeResearchExecution, worker.Instrument(worker.NewResearchExecutionHandler(aiResolver, searchService, rdb.Client, chatStore, sharedFetcher)))
-	mux.HandleFunc(jobs.TypeAcademicResearchExecution, worker.Instrument(worker.NewAcademicResearchHandler(aiResolver, rdb.Client, chatStore, sharedFetcher)))
 	// RAGAS sampling persists each judged sample to ragas_samples (migration
 	// 0072) in addition to the Prometheus histograms, so a score can be
 	// attributed to a KB, a message and a judge model after the fact.
@@ -418,7 +422,9 @@ func RunWorker(cfg *config.Config) error {
 		// (P2-R6: a re-embed always ingests).
 		return reembedFileHandler(ctx, task)
 	})
-	mux.HandleFunc(jobs.TypeReEmbedding, worker.Instrument(worker.MarkErrorOnExhaustion(reembedHandler, filesStore)))
+	// The retry button enqueues this task too: a user's retry is told how
+	// it ended, a bulk re-embed is not (see NotifyOnUserRetry).
+	mux.HandleFunc(jobs.TypeReEmbedding, worker.Instrument(worker.NotifyOnUserRetry(worker.MarkErrorOnExhaustion(reembedHandler, filesStore), notifyProducers.FileFinished)))
 	mux.HandleFunc(jobs.TypeKBScreening, worker.Instrument(worker.NewKBScreeningHandler(worker.KBScreeningDeps{
 		Files:  filesStore,
 		Text:   chunkService.GetFileLeafTextAllDims,
@@ -486,7 +492,6 @@ func RunWorker(cfg *config.Config) error {
 			}
 			return ""
 		},
-		AgentTeams: agentteams.NewStore(db.Main),
 	}
 	evalWorker := admineval.NewWorker(db.Main, evalStore, func(ctx context.Context, r eval.Run) (json.RawMessage, error) {
 		return eval.RunInProcessFromRecord(ctx, r, evalDeps)
@@ -504,6 +509,16 @@ func RunWorker(cfg *config.Config) error {
 		rssClient,
 	)
 	mux.HandleFunc(jobs.TypeEvalScheduled, worker.Instrument(scheduledEval.HandleScheduled))
+
+	// Notification e-mail: one SMTP send per new entry whose recipient chose
+	// e-mail. Without SMTP the mailer is nil and the handler is a no-op.
+	var notificationMailer notifications.Mailer
+	if m := mailer.NewSMTP(cfg.SMTP); m != nil {
+		notificationMailer = m
+	}
+	notificationEmail := notifications.NewEmailHandler(notifications.NewStore(db.Main),
+		notificationMailer, cfg.SMTP.PublicURL, cfg.AppName())
+	mux.HandleFunc(jobs.TypeNotificationEmail, worker.Instrument(notificationEmail.ProcessTask))
 
 	// Corpus-based golden-set generation.
 	genJobStore := eval.NewGenJobStore(db.Main)
@@ -615,6 +630,8 @@ func RunWorker(cfg *config.Config) error {
 			AgentRunExpirer:       adkbridge.NewRunStore(db.Main, 24*time.Hour),
 			BM25StatsRefresher:    bm25Refresher,
 			RagasStore:            ragasStore,
+			NotificationPruner:    notifications.NewStore(db.Main),
+			FileFinished:          notifyProducers.FileFinished,
 			// Read per pass, not once here: retention is a knob an operator
 			// may want to lower after noticing the table's size, and a
 			// worker restart should not be the price of that.

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chat"
 	"github.com/justrag/go-backend/internal/logctx"
 )
@@ -24,6 +25,19 @@ const fingerprintVersion = 2
 
 // FingerprintInputs is the resolved, ordered input set (exported for tests/logs).
 type FingerprintInputs map[string]string
+
+// The *_thinking inputs record that an opted-in step (ai.WithoutThinking) runs
+// without thinking on its resolved model, i.e. the model is flagged as
+// reasoning. The same model name reads differently once the admin flips the
+// is_reasoning flag, and the index (enrichment prefixes, RAPTOR summaries, KG
+// extractions) then differs, so a copy must not cross that line. The input is
+// set only for "off": a model that is not flagged keeps the fingerprint it had
+// before the thinking switch existed, so those indexes stay reusable.
+func setThinkingInput(in FingerprintInputs, key, mode string) {
+	if mode == ai.ThinkingOff {
+		in[key] = mode
+	}
+}
 
 // Drift-guard scope: the guard test covers per-KB registry keys only
 // (siteconfig.All with RequiresReingest). Global-only ingest keys that shape
@@ -83,7 +97,9 @@ func (p *Processor) IndexFingerprintInputs(ctx context.Context, kbID string, chu
 	enrich := resolveEnrichmentEnabled(ctx, r)
 	in["contextual_enrichment"] = b(enrich)
 	if enrich {
-		in["contextual_enrichment_model"] = rc.EffectiveChatModel(resolveEnrichmentModel(ctx, r))
+		model := rc.EffectiveChatModel(resolveEnrichmentModel(ctx, r))
+		in["contextual_enrichment_model"] = model
+		setThinkingInput(in, "contextual_enrichment_thinking", rc.ThinkingModeWhenOptedOut(model))
 	}
 	late := resolveLateChunkingEnabled(ctx, r)
 	in["late_chunking_enabled"] = b(late)
@@ -102,14 +118,18 @@ func (p *Processor) IndexFingerprintInputs(ctx context.Context, kbID string, chu
 		in["raptor_min_chunks"] = strconv.Itoa(chat.RaptorMinChunks(ctx, r))
 		in["raptor_max_levels"] = strconv.Itoa(chat.RaptorMaxLevels(ctx, r))
 		in["raptor_branching_factor"] = strconv.Itoa(chat.RaptorBranchingFactor(ctx, r))
-		in["raptor_summary_model"] = rc.EffectiveChatModel(chat.RaptorSummaryModel(ctx, r))
+		model := rc.EffectiveChatModel(chat.RaptorSummaryModel(ctx, r))
+		in["raptor_summary_model"] = model
+		setThinkingInput(in, "raptor_summary_thinking", rc.ThinkingModeWhenOptedOut(model))
 		in["raptor_clustering_algorithm"] = chat.RaptorClusteringAlgorithm(ctx, r)
 		in["raptor_leiden_resolution"] = strconv.FormatFloat(chat.RaptorLeidenResolution(ctx, r), 'g', -1, 64)
 	}
 	kgOn := resolveKGExtractionEnabled(ctx, r)
 	in["kg_extraction_enabled"] = b(kgOn)
 	if kgOn {
-		in["kg_extraction_model"] = rc.EffectiveChatModel(resolveKGExtractionModel(ctx, r))
+		model := rc.EffectiveChatModel(resolveKGExtractionModel(ctx, r))
+		in["kg_extraction_model"] = model
+		setThinkingInput(in, "kg_extraction_thinking", rc.ThinkingModeWhenOptedOut(model))
 	}
 	return in, nil
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -193,7 +194,8 @@ func TestApplyPendingInvites_PromotesViewAndEditRoles(t *testing.T) {
 }
 
 // TestLinkUserExternalID_Guard pins the SQL gate behind OIDC username
-// linking: only an unlinked ldap/oidc row with role user/api-user is linked.
+// linking: only an ldap/oidc row not yet linked to a subject (an ldap row's
+// directory id does not count) with role user/api-user is linked.
 // Every other row comes back (nil, nil) and is left untouched, so a
 // preferred_username chosen at the IdP can never take over a local account,
 // an admin/superadmin, or an account already bound to another subject.
@@ -225,6 +227,10 @@ func TestLinkUserExternalID_Guard(t *testing.T) {
 		return authMethod, externalID
 	}
 	prior := "sub-prior"
+	// An ldap row's directory id is no subject: the link replaces it. The
+	// same text on an oidc row is (by the guard) an ordinary subject.
+	dirID := authhandler.LDAPExternalIDPrefix + uuid.NewString()
+	oidcDirID := authhandler.LDAPExternalIDPrefix + uuid.NewString()
 
 	for _, tc := range []struct {
 		name       string
@@ -240,6 +246,8 @@ func TestLinkUserExternalID_Guard(t *testing.T) {
 		{"ldap admin", "ldap", "admin", nil, false},
 		{"ldap superadmin", "ldap", "superadmin", nil, false},
 		{"already linked", "oidc", "user", &prior, false},
+		{"ldap user with directory id", "ldap", "user", &dirID, true},
+		{"oidc with ldap-like id", "oidc", "user", &oidcDirID, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := mk(t, tc.authMethod, tc.role, tc.externalID)
@@ -261,5 +269,72 @@ func TestLinkUserExternalID_Guard(t *testing.T) {
 				t.Fatalf("refused row was modified: auth_method=%s external_id=%v", method, ext)
 			}
 		})
+	}
+}
+
+// A glossary invite parked for an unknown username (migration 0114) lands as
+// a glossary_members row with its role on the person's first login, and the
+// invite is consumed. An existing owner row is never demoted.
+func TestApplyPendingInvites_GlossaryInvites(t *testing.T) {
+	pool := testPool(t)
+	store := authhandler.NewStore(pool)
+	ctx := context.Background()
+
+	owner := insertUser(t, pool, "gl-owner")
+	invitee := insertUser(t, pool, "gl-invitee")
+	var g string
+	if err := pool.QueryRow(ctx, `INSERT INTO glossaries (name) VALUES ('pending-test') RETURNING id::text`).Scan(&g); err != nil {
+		t.Fatalf("insert glossary: %v", err)
+	}
+	t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM glossaries WHERE id = $1::uuid`, g) }) //nolint:errcheck
+	mustExec(t, pool, `INSERT INTO glossary_members (glossary_id, user_id, role) VALUES ($1, $2, 'owner')`, g, owner)
+	mustExec(t, pool, `
+		INSERT INTO glossary_pending_invites (glossary_id, username, role, invited_by)
+		VALUES ($1, 'gl-invitee', 'editor', $2), ($1, 'gl-owner', 'viewer', $2)`, g, owner)
+
+	if err := store.ApplyPendingInvites(ctx, invitee, "GL-Invitee"); err != nil {
+		t.Fatalf("ApplyPendingInvites: %v", err)
+	}
+	var role string
+	if err := pool.QueryRow(ctx, `SELECT role FROM glossary_members WHERE glossary_id = $1::uuid AND user_id = $2::uuid`, g, invitee).Scan(&role); err != nil || role != "editor" {
+		t.Fatalf("promoted role = %q, %v; want editor", role, err)
+	}
+	var left int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM glossary_pending_invites WHERE glossary_id = $1::uuid AND username = 'gl-invitee'`, g).Scan(&left)
+	if left != 0 {
+		t.Errorf("the applied invite must be consumed, %d left", left)
+	}
+
+	// An invite for the owner's own name must not demote the owner row.
+	if err := store.ApplyPendingInvites(ctx, owner, "gl-owner"); err != nil {
+		t.Fatalf("ApplyPendingInvites (owner): %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT role FROM glossary_members WHERE glossary_id = $1::uuid AND user_id = $2::uuid`, g, owner).Scan(&role); err != nil || role != "owner" {
+		t.Errorf("owner role = %q, %v; an invite must never demote the owner", role, err)
+	}
+}
+
+// Oracle: SyncProfile writes the provider's non-empty values, keeps a field
+// the provider left empty, and reports "unchanged" as (nil, nil).
+func TestSyncProfile(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := authhandler.NewStore(pool)
+	id := insertUser(t, pool, fmt.Sprintf("sync-%d", os.Getpid()))
+
+	got, err := s.SyncProfile(ctx, id, authhandler.ProviderProfile{FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org"})
+	if err != nil || got == nil {
+		t.Fatalf("first sync: %+v %v", got, err)
+	}
+	if *got.FirstName != "Ada" || *got.LastName != "Lovelace" || *got.Email != "ada@example.org" {
+		t.Fatalf("first sync wrote %+v", got)
+	}
+	again, err := s.SyncProfile(ctx, id, authhandler.ProviderProfile{FirstName: "Ada", LastName: "Lovelace", Email: "ada@example.org"})
+	if err != nil || again != nil {
+		t.Fatalf("unchanged sync: %+v %v", again, err)
+	}
+	got, err = s.SyncProfile(ctx, id, authhandler.ProviderProfile{Email: "ada@uni.example"})
+	if err != nil || got == nil || *got.FirstName != "Ada" || *got.Email != "ada@uni.example" {
+		t.Fatalf("partial sync: %+v %v", got, err)
 	}
 }

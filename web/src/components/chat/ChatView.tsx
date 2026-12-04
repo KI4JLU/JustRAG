@@ -1,8 +1,8 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Brain, ArrowUp, ArrowLeft,
   X, Check, Pencil,
-  Globe, WandSparkles, Loader2, FileText, Quote,
+  Globe, FileText, Quote,
 } from 'lucide-react';
 import type { Message } from '../../types';
 import { chatPlaceholderFor } from '../../utils/systemNames';
@@ -29,34 +29,26 @@ import { useToast } from '../../contexts/ToastContext';
 import { STORAGE_NAMESPACE } from '../../hooks/useStoredFlag';
 import {
   InputGroupAddon,
-  ChatStage, ChatStageColumn, Skeleton, SkeletonText, PromptInput, PromptInputAdaptiveTextarea, PromptSuggestions, PromptInputButton, PromptInputSubmit,
+  ChatStage, ChatStageColumn, Skeleton, SkeletonText, PromptInput, PromptSuggestions, PromptInputButton, PromptInputSubmit,
   PromptInputActionMenu, PromptInputActionMenuTrigger, PromptInputActionMenuContent, PromptInputActionMenuItem, PromptInputActionAddAttachments,
   PromptInputAttachments, PromptInputAttachment, usePromptInputAttachments, Badge, Notice,
   DropdownMenuLabel, DropdownMenuSeparator, Tooltip, TooltipTrigger, TooltipContent,
-  Spinner, Button, AppShellSidePanel, usePersistedWidth,
+  Alert, AlertDescription, AlertAction, Spinner, Button, AppShellSidePanel, usePersistedWidth,
   MessageScrollerProvider, MessageScroller, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem, MessageScrollerButton,
 } from '@ki4jlu/design-system';
 import MessageBubble from './MessageBubble';
+import { ChatTranscriptSkeleton } from './ChatTranscriptSkeleton';
 import { HAPTIC_PATTERNS, triggerHaptic } from '../../utils/haptics';
 import { canOpenKbTopicSettings, chatSourceSelection, kbSourceRights } from '../../utils/kbAccess';
 import { sourceFlagsOf, sourceFlagsPatch } from '../../utils/kbRoleRights';
 import { isChatWebSearchAvailable } from '../../utils/chatWebSearch';
-import { API_BASE_URL, authFetch } from '../../api';
+import { DraftTextarea, EnhanceDraftMenu, DraftSubmit } from './ComposerDraftControls';
 import { SourcePanel } from '../sources/SourcePanel';
 import { CitationsPanel } from '../sources/CitationsPanel';
 import { SourcePanelContext, type SourcePanelApi, type SourcePanelTarget } from '../../contexts/SourcePanelContext';
 import { formatDaySeparator, sameLocalDay } from '../../utils/chatDates';
 import type { PdfFocus } from '../../utils/passageMarks';
 
-
-// Attaches a DOM element to a ref owned by useChat (textareaRef). Done in a module-level helper so the `.current` write — and
-// the ref-typed property itself — stay opaque to the React Compiler lint:
-// a direct `ref={chat.xRef}` makes it treat the whole `chat` hook result as
-// ref-carrying and flag every render-time `chat.*` read.
-function attachHookRef<T>(target: unknown, el: T | null) {
-  if (!target) return;
-  (target as React.MutableRefObject<T | null>).current = el;
-}
 
 // The chat's side panel. Its tab kinds: the source list and a cited source
 // (a browser is to follow). Its width is
@@ -76,14 +68,19 @@ const SIDE_PANEL_BOUNDS = { min: 360, max: 900, default: 480 } as const;
  * the composer) can attach the first file to it. Newly attached files go to
  * `onAdded` with a way to take them out again (the storage notice declined).
  */
-function ComposerAttachmentsBridge({ addRef, onCount, onAdded }: {
-  addRef: React.MutableRefObject<((files: File[]) => void) | null>;
+type ComposerAttachments = Pick<ReturnType<typeof usePromptInputAttachments>, 'files' | 'add' | 'remove'>;
+
+function ComposerAttachmentsBridge({ attachmentsRef, onCount, onAdded }: {
+  attachmentsRef: React.RefObject<ComposerAttachments | null>;
   onCount: (n: number) => void;
   onAdded: (drop: () => void) => void;
 }) {
   const { files, add, remove } = usePromptInputAttachments();
   const seen = useRef<ReadonlySet<string>>(new Set());
-  useEffect(() => { addRef.current = (f) => add(f); }, [add, addRef]);
+  useLayoutEffect(() => {
+    attachmentsRef.current = { files, add, remove };
+    return () => { attachmentsRef.current = null; };
+  }, [attachmentsRef, files, add, remove]);
   useEffect(() => { onCount(files.length); }, [files.length, onCount]);
   useEffect(() => {
     const added = files.filter(f => !seen.current.has(f.id)).map(f => f.id);
@@ -105,7 +102,7 @@ const ChatViewComp = () => {
     currentKb, availableConfigs, handleUpdateKBSettings,
   } = useKbCore();
   const {
-    chat, reasoningEnabled, setReasoningEnabled,
+    chat, openingChat, routeChatId, reasoningEnabled, setReasoningEnabled,
     webSearchEnabled: webSearch, setWebSearchEnabled: setWebSearch,
   } = useKbChat();
   const { fileMgmt, webTools } = useKbData();
@@ -118,34 +115,6 @@ const ChatViewComp = () => {
   const webSearchAvailable = isChatWebSearchAvailable(siteConfigs);
   const webSearchOn = webSearchAvailable && webSearch;
   const { systemPromptOpen: showSystemPrompt, setSystemPromptOpen: setShowSystemPrompt, systemPromptSection, setSystemPromptSection } = useKbLayout();
-
-  // Improve the UNSENT draft in place (rewrite / expand / spell) via
-  // POST /api/enhance, so the user can revise before sending. The old
-  // behaviour — flagging the message and letting the chat stream enhance it
-  // after send — is no longer driven from the composer; `enhance` in
-  // KbChatContext stays null and the stream sends it as such.
-  const [enhancing, setEnhancing] = useState<'rewrite' | 'expand' | 'spell' | null>(null);
-  const handleEnhanceDraft = useCallback(async (mode: 'rewrite' | 'expand' | 'spell') => {
-    const kbId = currentKb?.id;
-    const draft = chat.userMessageInput.trim();
-    if (!draft || enhancing) return;
-    setEnhancing(mode);
-    try {
-      const res = await authFetch(`${API_BASE_URL}/api/enhance`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: draft, type: mode, kbId, language }),
-      });
-      if (!res.ok) throw new Error(`enhance failed: ${res.status}`);
-      const data = await res.json() as { enhanced?: string };
-      if (data.enhanced?.trim()) chat.setUserMessageInput(data.enhanced.trim());
-      chat.textareaRef.current?.focus();
-    } catch (err) {
-      console.error('Draft enhancement failed:', err);
-    } finally {
-      setEnhancing(null);
-    }
-  }, [chat, currentKb, enhancing, language]);
 
   // The composer's notch around its two control groups (useComposerNotch).
   const { notch, observeNotch } = useComposerNotch();
@@ -209,15 +178,17 @@ const ChatViewComp = () => {
   // User settings (Einstellungen → Chat): suggestions, follow-ups and autoscroll on/off.
   const [suggestionsEnabled] = usePromptSuggestionsEnabled();
   const [followUpsEnabled] = useFollowUpsEnabled();
+  const composerLocked = openingChat || chat.chatLoadFailed;
+  const showStart = !routeChatId && !openingChat && chat.messages.length === 0;
   // The latest answer's follow-up questions sit on the composer, not under
   // the answer.
-  const lastMessage = chat.messages[chat.messages.length - 1];
+  const lastMessage = openingChat ? undefined : chat.messages[chat.messages.length - 1];
   const followUps = followUpsEnabled && !chat.loading && lastMessage?.role === 'ai' ? lastMessage.followUpQuestions ?? [] : [];
   const [autoScrollEnabled] = useAutoScrollEnabled();
   const [chatWidth] = useChatWidth();
   // The line under the title: the topic's own description, else the default line.
   const shownDescription = currentKb?.description?.trim() || t('kbHeaderDefault');
-  // The assistant settings' start page; re-read whenever the settings dialog closes.
+  // The role badge also reads the start page's roles in a saved conversation.
   const { startPage, loading: startPageLoading, shape: startShape } = useKbStartPage(currentKb?.id, showSystemPrompt);
   const configuredStart = startPage?.configured ? startPage : null;
   // How an empty chat starts — the input field, role cards, an upload area or
@@ -231,8 +202,7 @@ const ChatViewComp = () => {
   // topic) or the topic is listed with finished documents.
   const listedReady = (currentKb?.fileCount ?? 0) - (currentKb?.failedFileCount ?? 0) - (currentKb?.processingFileCount ?? 0);
   const sourcesKnown = filesLoaded || !sourceRights.seeSources || !!currentKb?.isGlobal || listedReady > 0;
-  // Not a chat being opened (it has its id before its messages): that is no start page.
-  const startPending = !!currentKb && chat.messages.length === 0 && !chat.roleStart && !chat.activeChatId && (startPageLoading || !sourcesKnown);
+  const startPending = !!currentKb && showStart && !chat.activeChatId && !chat.roleStart && (startPageLoading || !sourcesKnown);
   // The pending composer takes no input, so the caret an opened chat puts
   // there is set once the start is known and the input field is what it shows.
   const wasPendingRef = useRef(false);
@@ -265,11 +235,11 @@ const ChatViewComp = () => {
   // dynamic questions on.
   const wantsGenerated = !!startPage && (configuredStart || chat.roleStart ? showsGeneratedQuestions(chat.roleStart, activeStart) : true);
   // For the role the chat starts in: a role card's, else the active role.
-  const { questions: generatedPrompts, loading: generatedLoading } = useStarterQuestions(currentKb?.id, language, suggestionsEnabled && wantsGenerated && chat.messages.length === 0 && hasFiles, chat.roleStart?.roleId ?? undefined);
+  const { questions: generatedPrompts, loading: generatedLoading } = useStarterQuestions(currentKb?.id, language, suggestionsEnabled && wantsGenerated && showStart && hasFiles, chat.roleStart?.roleId ?? undefined);
   const [composerFileCount, setComposerFileCount] = useState(0);
-  const composerAddRef = useRef<((files: File[]) => void) | null>(null);
+  const attachmentsRef = useRef<ComposerAttachments | null>(null);
   // While the start is pending none of its gates is up: the skeleton stands alone.
-  const emptyChat = chat.messages.length === 0 && !noSources && !startPending;
+  const emptyChat = showStart && !noSources && !startPending;
   // „Rollenauswahl": the role cards stand in for the composer until one is picked.
   const rolesGate = startMode === 'roles' && emptyChat && !chat.roleStart;
   // „Anweisung": its card stands in for the composer the same way.
@@ -296,6 +266,14 @@ const ChatViewComp = () => {
   const autoSendRef = useRef<string | null>(null);
   const autoSendNowRef = useRef<string | null>(null);
   const { uploads: composerUploadStates, readiness: composerReadiness } = composerUploads;
+  // PromptInput converts blobs before onSubmit. Pair the event with the
+  // original draft and files, and discard it if that composer is left.
+  const submissions = useRef(new WeakMap<Event, {
+    selection: number; revision: number; uploadStart: string | null; ready: ReturnType<typeof composerReadiness>;
+  }>());
+  useLayoutEffect(() => () => {
+    submissions.current = new WeakMap();
+  }, [currentKb?.id, routeChatId, chat.activeChatId, composerLocked]);
   // Until the user has accepted the notice on how long uploads are kept, a
   // file attached to the composer (picked, dropped, or put in the upload area)
   // waits on it: nothing goes to the server, and closing the notice without
@@ -347,12 +325,6 @@ const ChatViewComp = () => {
     const seen = new Set(configured.map(p => p.trim().toLowerCase()));
     return [...configured, ...generatedPrompts.filter(q => !seen.has(q.trim().toLowerCase()))];
   }, [startPending, chat.roleStart, configuredStart, currentKb?.isGlobal, currentKb?.examplePrompts, currentKb?.name, generatedPrompts]);
-
-  const [initialRender, setInitialRender] = useState(true);
-  useEffect(() => {
-    const timer = setTimeout(() => setInitialRender(false), 1000);
-    return () => clearTimeout(timer);
-  }, []);
 
   // Expand state for the height-changing answer sections, held above the
   // transcript so it survives the scroller remount on chat switch.
@@ -441,17 +413,18 @@ const ChatViewComp = () => {
                 <ChatStage
                   // relative isolate: the start page's glow fills the stage, behind the content.
                   className="relative isolate"
+                  aria-busy={openingChat}
                   width={chatWidth}
-                  empty={chat.messages.length === 0}
+                  empty={showStart}
                   footerId="chat-disclaimer"
                   footer={t('chatFooter')}
                   // The chat's role — for the whole chat, also when reopened from the history.
                   // The start page itself names it in its title block (a single role) or on its
                   // cards. The stage's header row: it stays on the column's centre axis when the
                   // sources card opens.
-                  header={((startPage && (chat.chatRoleId || (chat.roleStart && chat.messages.length === 0))) || (chat.messages.length > 0 && chatRoleName)) ? (
+                  header={!openingChat && ((startPage && (chat.chatRoleId || (chat.roleStart && showStart))) || (chat.messages.length > 0 && chatRoleName)) ? (
                     <>
-                      {chat.roleStart && chat.messages.length === 0 && (
+                      {chat.roleStart && showStart && (
                         <Button variant="ghost" size="sm" onClick={chat.handleNewChat}>
                           <ArrowLeft className="size-4" aria-hidden="true" /> {t('asstBackToStart')}
                         </Button>
@@ -485,7 +458,7 @@ const ChatViewComp = () => {
                         // Any file the composer takes; the attachment upload refuses the rest.
                         onFiles={(files) => {
                           autoSendRef.current = uploadStart.message;
-                          composerAddRef.current?.(files);
+                          attachmentsRef.current?.add(files);
                         }}
                         onBrowse={() => {
                           const input = document.createElement('input');
@@ -494,7 +467,7 @@ const ChatViewComp = () => {
                           input.onchange = () => {
                             if (!input.files?.length) return;
                             autoSendRef.current = uploadStart.message;
-                            composerAddRef.current?.(Array.from(input.files));
+                            attachmentsRef.current?.add(Array.from(input.files));
                           };
                           input.click();
                         }}
@@ -514,7 +487,7 @@ const ChatViewComp = () => {
                       </div>
                     )}
                     {/* The composer's box: while the start is pending, a skeleton lies over it. */}
-                    <div className="relative" inert={startPending}>
+                    <div className="relative" inert={startPending || composerLocked}>
                     {pendingBlock && <StartBlockSkeleton kind={pendingBlock.kind as 'cards' | 'prompt' | 'upload'} cards={pendingBlock.cards} />}
                     {startPending && !pendingBlock && <Skeleton shimmer delay={START_SKELETON_DELAY} className="absolute inset-0 rounded-full" />}
                     <PromptInput
@@ -528,26 +501,46 @@ const ChatViewComp = () => {
                       // that does not happen throws, so PromptInput keeps the
                       // files (it clears them only after a submit that
                       // resolved): one still uploading or refused holds it.
-                      onSubmit={async (_message, e) => {
+                      onSubmitCapture={e => {
+                        submissions.current.set(e.nativeEvent, {
+                          selection: chat.selectionGeneration.current,
+                          revision: chat.draft.getRevision(),
+                          uploadStart: autoSendNowRef.current,
+                          ready: composerReadiness(),
+                        });
+                        autoSendNowRef.current = null;
+                      }}
+                      onSubmit={async (message, e) => {
                         // How this topic starts is not known yet: nothing is sent past it.
+                        const submitted = submissions.current.get(e.nativeEvent);
+                        if (composerLocked || !submitted || submitted.selection !== chat.selectionGeneration.current) throw new Error('chat unavailable');
                         if (startPending) throw new Error('start page pending');
-                        const ready = composerUploads.readiness();
+                        const { ready } = submitted;
                         if (ready.uploading || ready.failed) {
                           toast.error(t(ready.uploading ? 'chatAttachmentsStillUploading' : 'chatAttachmentsRemoveFailed'));
                           throw new Error('attachments not ready');
                         }
-                        // The upload start's first message, when the file was attached there.
-                        const text = autoSendNowRef.current ?? undefined;
-                        autoSendNowRef.current = null;
-                        if (!(await chat.handleSendMessage(e, undefined, toMessageAttachments(ready.uploaded), text))) {
+                        if (!(await chat.handleSendMessage(e, {
+                          text: message.text,
+                          revision: submitted.revision,
+                          uploadStart: submitted.uploadStart,
+                          attachments: toMessageAttachments(ready.uploaded),
+                        }))) {
                           throw new Error('message not sent');
+                        }
+                        const submittedIds = new Set(ready.ids);
+                        const current = attachmentsRef.current;
+                        if (current?.files.some(file => !submittedIds.has(file.id))) {
+                          submittedIds.forEach(current.remove);
+                          // PromptInput clears *all* chips on fulfillment.
+                          throw new Error('new draft attachments');
                         }
                       }}
                       // Pending: unseen and out of reach (the wrapper is inert), but in place.
                       className={pendingBlock ? 'hidden' : startPending ? 'opacity-0' : noSources ? 'pointer-events-none opacity-55' : uploadGate || rolesGate || taskGate ? 'hidden' : undefined}
                       aria-disabled={(noSources && !startPending) || undefined}
                     >
-                      <ComposerAttachmentsBridge addRef={composerAddRef} onCount={setComposerFileCount} onAdded={onComposerFilesAdded} />
+                      <ComposerAttachmentsBridge attachmentsRef={attachmentsRef} onCount={setComposerFileCount} onAdded={onComposerFilesAdded} />
                       {/* Attached files: a header row above the input line, present only while files are attached.
                           Each is uploaded as it is attached; the chip shows the upload and a refusal. */}
                       <ComposerUploadSync onFiles={syncComposerUploads} />
@@ -622,21 +615,7 @@ const ChatViewComp = () => {
                           </Tooltip>
                         )}
                       </InputGroupAddon>
-                      <PromptInputAdaptiveTextarea
-                        id="chat-message-input"
-                        ref={(el: HTMLTextAreaElement | null) => { attachHookRef(chat.textareaRef, el); }}
-                        aria-label={chatPlaceholder}
-                        className="px-4 text-base leading-normal"
-                        enterKeyHint="send"
-                        placeholder={chatPlaceholder}
-                        value={chat.userMessageInput}
-                        onChange={(e) => chat.setUserMessageInput(e.target.value)}
-                        rows={1}
-                        inlineLeft={notch.left}
-                        inlineRight={notch.right}
-                        laneHeight={48}
-                        maxHeight={240}
-                      />
+                      <DraftTextarea placeholder={chatPlaceholder} notch={notch} />
                       <InputGroupAddon id="chat-composer-tools" align="inline-end" ref={observeNotch('right')} className="absolute right-3 bottom-1 gap-1 p-0">
                         {(() => {
                           const selectedConfig = availableConfigs.find(c => c.id === currentKb?.aiConfigId) || availableConfigs.find(c => c.is_active);
@@ -658,31 +637,7 @@ const ChatViewComp = () => {
                             </PromptInputButton>
                           );
                         })()}
-                        {/* ✦ Improve the draft in place — rewrite / expand / spell; needs a draft */}
-                        <PromptInputActionMenu>
-                          <PromptInputActionMenuTrigger
-                            id="chat-composer-enhance-trigger"
-                            disabled={!chat.userMessageInput.trim() || enhancing !== null}
-                            title={chat.userMessageInput.trim() ? t('enhanceTooltip') : t('enhanceNeedsDraft')}
-                            aria-label={t('enhanceTooltip')}
-                            aria-busy={enhancing !== null || undefined}
-                          >
-                            {enhancing
-                              ? <Loader2 className="animate-spin" aria-hidden="true" />
-                              : <WandSparkles aria-hidden="true" />}
-                          </PromptInputActionMenuTrigger>
-                          <PromptInputActionMenuContent id="chat-composer-enhance-menu" align="end">
-                            {(['rewrite', 'expand', 'spell'] as const).map(m => (
-                              <PromptInputActionMenuItem
-                                key={m}
-                                id={`chat-composer-enhance-${m}`}
-                                onSelect={() => { void handleEnhanceDraft(m); }}
-                              >
-                                {m === 'rewrite' ? t('rewrite') : m === 'expand' ? t('expand') : t('spell')}
-                              </PromptInputActionMenuItem>
-                            ))}
-                          </PromptInputActionMenuContent>
-                        </PromptInputActionMenu>
+                        <EnhanceDraftMenu />
                         {/* N sources active — a label, not a control. Absent when the
                             caller cannot see the source list (seeSources): the
                             answer then uses the whole KB. */}
@@ -715,20 +670,12 @@ const ChatViewComp = () => {
                             <TooltipContent>{t('chatDisabledNoSources')}</TooltipContent>
                           </Tooltip>
                         ) : (
-                          <PromptInputSubmit
-                            id="chat-composer-submit"
-                            className="size-10"
-                            status={chat.loading ? 'submitted' : undefined}
-                            disabled={chat.loading || !sourceSelection.canSend || !chat.userMessageInput.trim()}
-                            aria-label={t('sendMessage')}
-                          >
-                            <ArrowUp aria-hidden="true" />
-                          </PromptInputSubmit>
+                          <DraftSubmit canSend={sourceSelection.canSend && !composerLocked} />
                         )}
                       </InputGroupAddon>
                     </PromptInput>
                     </div>
-                    {suggestionsEnabled && chat.messages.length === 0 && !noSources && !uploadGate && !rolesGate && !taskGate && !pendingBlock && !pendingEmpty && (
+                    {suggestionsEnabled && showStart && !noSources && !uploadGate && !rolesGate && !taskGate && !pendingBlock && !pendingEmpty && (
                       <PromptSuggestions
                         // Lines up with the composer's text start on the left (the
                         // measured + group, `notch.left`) and with the send button on
@@ -753,7 +700,7 @@ const ChatViewComp = () => {
                         loadingLabel={t('promptSuggestionsLoading')}
                         disabled={!hasFiles}
                         onSelect={(prompt) => {
-                          chat.setUserMessageInput(prompt);
+                          chat.draft.set(prompt);
                           chat.textareaRef.current?.focus();
                         }}
                         className="mt-4"
@@ -762,12 +709,21 @@ const ChatViewComp = () => {
                   </div>
                   )}
                 >
-                  {chat.messages.length === 0 && startPage && !chat.roleStart && !(noSources && sourceRights.addSources) && (
+                  {showStart && startPage && !chat.roleStart && !(noSources && sourceRights.addSources) && (
                     <StartGlow category={startPage.category} />
                   )}
-                  {chat.messages.length === 0 ? (
+                  {openingChat ? <ChatTranscriptSkeleton /> : routeChatId && chat.chatLoadStatus === 'failed' ? (
+                    <ChatStageColumn>
+                      <Alert tone="warning">
+                        <AlertDescription>{t('chatMessagesUnavailable')}</AlertDescription>
+                        <AlertAction>
+                          <Button variant="outline" onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button>
+                        </AlertAction>
+                      </Alert>
+                    </ChatStageColumn>
+                  ) : showStart ? (
                     // No entrance animation: the start page stands from the first paint.
-                    <ChatStageColumn className="empty-state" aria-busy={startPending || undefined}>
+                    <ChatStageColumn data-testid="chat-start-page" className="empty-state" aria-busy={startPending || undefined}>
                         {startPending && pendingEmpty && sourceRights.addSources ? (
                           // The first-source prompt that will load, as bars of its text.
                           <SkeletonText shimmer delay={START_SKELETON_DELAY} align="center" className="px-12">
@@ -873,7 +829,6 @@ const ChatViewComp = () => {
                                     isStreaming={chat.loading && index === chat.messages.length - 1}
                                     isLatest={index === chat.messages.length - 1}
                                     onPdfOpen={handlePdfSourceOpen}
-                                    animationDelay={initialRender ? Math.min(index * 0.05, 0.3) : 0}
                                     onEdit={msg.role === 'user' && !msg.isEnhanced ? (chat.editingMessageId === msg.id ? chat.handleEditSubmit : chat.handleStartEdit) : undefined}
                                     onFork={msg.role === 'ai' ? chat.handleForkFromMessage : undefined}
                                     onRegenerate={msg.role === 'ai' ? chat.handleRegenerate : undefined}

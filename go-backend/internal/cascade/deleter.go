@@ -602,10 +602,48 @@ func (d *Deleter) deleteStorageForFiles(ctx context.Context, files []fileRecord)
 // FK to chats; these delete it for the chats a transaction is about to
 // delete. The chat store and kbmembers.LeaveKB carry their own variants.
 const (
-	adkSessionsOfKBChats  = `DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id IN (SELECT id::text FROM chats WHERE kb_id = $1)`
-	agentRunsOfKBChats    = `DELETE FROM agent_runs WHERE app_name = 'agentchat' AND thread_id IN (SELECT id::text FROM chats WHERE kb_id = $1)`
-	adkSessionsOfKBsChats = `DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id IN (SELECT id::text FROM chats WHERE kb_id = ANY($1::uuid[]))`
-	agentRunsOfKBsChats   = `DELETE FROM agent_runs WHERE app_name = 'agentchat' AND thread_id IN (SELECT id::text FROM chats WHERE kb_id = ANY($1::uuid[]))`
+	// Children of the glossaries a user owns, selected through the owner row,
+	// so they must run before that row (and the glossary) is deleted.
+	// A global glossary is everyone's reference (the JLU dictionary is one), so
+	// deleting its owner's account hands it on instead of deleting it: the
+	// owner row is demoted to admin (the row goes with the user's memberships
+	// below), then the glossary's oldest other admin becomes owner, else the
+	// oldest active superadmin. Without either it stays owner-less: readable
+	// by everyone, and migrate.Seed names an owner for the JLU dictionary.
+	// The owned-glossary steps that follow then no longer see it.
+	globalGlossaryOwnerDemote  = `UPDATE glossary_members SET role = 'admin' WHERE user_id = $1 AND role = 'owner' AND glossary_id IN (SELECT id FROM glossaries WHERE visibility = 'global')`
+	globalGlossaryAdminPromote = `
+UPDATE glossary_members m SET role = 'owner'
+FROM (
+  SELECT DISTINCT ON (a.glossary_id) a.glossary_id, a.user_id
+  FROM glossary_members a
+  JOIN glossaries g ON g.id = a.glossary_id AND g.visibility = 'global'
+  WHERE a.role = 'admin' AND a.user_id <> $1
+    AND EXISTS (SELECT 1 FROM glossary_members me WHERE me.glossary_id = a.glossary_id AND me.user_id = $1)
+    AND NOT EXISTS (SELECT 1 FROM glossary_members o WHERE o.glossary_id = a.glossary_id AND o.role = 'owner')
+  ORDER BY a.glossary_id, a.created_at, a.user_id
+) s
+WHERE m.glossary_id = s.glossary_id AND m.user_id = s.user_id`
+	globalGlossarySuperadminOwner = `
+INSERT INTO glossary_members (glossary_id, user_id, role)
+SELECT g.id, u.id, 'owner'
+FROM glossaries g
+CROSS JOIN LATERAL (
+  SELECT id FROM users
+  WHERE role = 'superadmin' AND disabled_at IS NULL AND id <> $1
+  ORDER BY created_at, id LIMIT 1
+) u
+WHERE g.visibility = 'global'
+  AND EXISTS (SELECT 1 FROM glossary_members me WHERE me.glossary_id = g.id AND me.user_id = $1)
+  AND NOT EXISTS (SELECT 1 FROM glossary_members o WHERE o.glossary_id = g.id AND o.role = 'owner')
+ON CONFLICT (glossary_id, user_id) DO UPDATE SET role = 'owner'`
+	ownedGlossaryRedemptions    = `DELETE FROM glossary_invite_redemptions WHERE link_id IN (SELECT l.id FROM glossary_invite_links l JOIN glossary_members m ON m.glossary_id = l.glossary_id AND m.user_id = $1 AND m.role = 'owner')`
+	ownedGlossaryLinks          = `DELETE FROM glossary_invite_links WHERE glossary_id IN (SELECT glossary_id FROM glossary_members WHERE user_id = $1 AND role = 'owner')`
+	ownedGlossaryPendingInvites = `DELETE FROM glossary_pending_invites WHERE glossary_id IN (SELECT glossary_id FROM glossary_members WHERE user_id = $1 AND role = 'owner')`
+	adkSessionsOfKBChats        = `DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id IN (SELECT id::text FROM chats WHERE kb_id = $1)`
+	agentRunsOfKBChats          = `DELETE FROM agent_runs WHERE app_name = 'agentchat' AND thread_id IN (SELECT id::text FROM chats WHERE kb_id = $1)`
+	adkSessionsOfKBsChats       = `DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id IN (SELECT id::text FROM chats WHERE kb_id = ANY($1::uuid[]))`
+	agentRunsOfKBsChats         = `DELETE FROM agent_runs WHERE app_name = 'agentchat' AND thread_id IN (SELECT id::text FROM chats WHERE kb_id = ANY($1::uuid[]))`
 
 	// Chat attachment links (migration 0090) of the KB's chats. They would
 	// also go with the messages (ON DELETE CASCADE); listed so the delete
@@ -660,6 +698,7 @@ func kbDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_subscriptions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_settings_versions WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM notifications WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_bases WHERE id = $1`, []any{kbID}},
@@ -673,7 +712,7 @@ func (d *Deleter) deleteUserTransaction(ctx context.Context, userID string, kbID
 // userDeleteSteps lists the statements of the user-delete transaction, in
 // execution order.
 func userDeleteSteps(userID string, kbIDs []string) []txStep {
-	steps := make([]txStep, 0, 23)
+	steps := make([]txStep, 0, 30)
 	if len(kbIDs) > 0 {
 		steps = append(steps,
 			txStep{`DELETE FROM files WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
@@ -690,6 +729,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 			txStep{`DELETE FROM kb_subscriptions WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_category_links WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_settings_versions WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM notifications WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_favorites WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_user_category_links WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM knowledge_bases WHERE user_id = $1`, []any{userID}},
@@ -712,6 +752,13 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// a KB delete leaves them; the views ignore ids they do not list.
 		txStep{`DELETE FROM kb_user_order WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM user_policy_acceptances WHERE user_id = $1`, []any{userID}},
+		// The user's notifications and delivery preferences (migration 0109);
+		// entries they caused elsewhere keep their text and lose the actor.
+		txStep{`DELETE FROM notifications WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM notifications_withdrawn WHERE user_id = $1`, []any{userID}}, // migration 0110
+		txStep{`UPDATE notifications SET actor_id = NULL WHERE actor_id = $1`, []any{userID}},
+		txStep{`DELETE FROM notification_preferences WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM notification_email_verifications WHERE user_id = $1`, []any{userID}},
 		// The user's sections of the chat history (migration 0105). Their
 		// chats go with the user elsewhere in this transaction; a chat's
 		// section_id is ON DELETE SET NULL either way.
@@ -721,6 +768,26 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// adk_app_states is app-wide and untouched.
 		txStep{`DELETE FROM adk_sessions WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM adk_user_states WHERE user_id = $1`, []any{userID}},
+		// Password setup links (migration 0111) go with the users row through
+		// ON DELETE CASCADE, deliberately without a step of their own: every
+		// writer locks the user row before its links, and a step here would
+		// lock the links first and deadlock against a password setup.
+		// created_by is ON DELETE SET NULL, so links the user issued stay.
+		// Translator glossaries (migration 0114). A global glossary the user
+		// owns is handed on (see globalGlossaryOwnerDemote). The private ones
+		// the user owns go with their invite links and pending invites; the
+		// member rows of those glossaries follow with the glossary row. Then
+		// the user's own memberships in glossaries of others and their
+		// redemptions.
+		txStep{globalGlossaryOwnerDemote, []any{userID}},
+		txStep{globalGlossaryAdminPromote, []any{userID}},
+		txStep{globalGlossarySuperadminOwner, []any{userID}},
+		txStep{ownedGlossaryRedemptions, []any{userID}},
+		txStep{ownedGlossaryLinks, []any{userID}},
+		txStep{ownedGlossaryPendingInvites, []any{userID}},
+		txStep{`DELETE FROM glossaries WHERE id IN (SELECT glossary_id FROM glossary_members WHERE user_id = $1 AND role = 'owner')`, []any{userID}},
+		txStep{`DELETE FROM glossary_invite_redemptions WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM glossary_members WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM users WHERE id = $1`, []any{userID}},
 	)
 	return steps
@@ -742,6 +809,7 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_subscriptions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_settings_versions WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM notifications WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM files WHERE kb_id = $1`, []any{kbID}},

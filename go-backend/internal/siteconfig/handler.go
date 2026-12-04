@@ -15,8 +15,6 @@ var publicConfigKeys = map[string]bool{
 	"confluence_enabled":      true,
 	"web_search_enabled":      true,
 	"chat_web_search_enabled": true, // per-turn web-search gate: the UI hides its toggle when off
-	"academic_search_enabled": true,
-	"academic_search_name":    true,
 	"git_repo_enabled":        true,
 	// Branding: the app name's two parts (logo, window title — before login
 	// too), and the names a prompt preview resolves its placeholders to.
@@ -79,6 +77,9 @@ type Handler struct {
 	store          Store
 	appNamePrefix  string
 	appNameProduct string
+	// noticeSaved is told the stored system notice after every successful
+	// save through the notice routes (the notification feed mirrors it).
+	noticeSaved func(ctx context.Context, n SystemNoticeState)
 }
 
 // Option configures a Handler.
@@ -91,6 +92,14 @@ func WithAppName(prefix, product string) Option {
 		h.appNamePrefix = prefix
 		h.appNameProduct = product
 	}
+}
+
+// WithNoticeSaved sets a hook told the stored system notice after every
+// successful save that wrote one of its content keys (noticeContentKeys),
+// through PUT /api/admin/system-notice, PUT /api/v1/system-notice or the
+// superadmin's POST /api/site-config.
+func WithNoticeSaved(fn func(ctx context.Context, n SystemNoticeState)) Option {
+	return func(h *Handler) { h.noticeSaved = fn }
 }
 
 func NewHandler(store Store, opts ...Option) *Handler {
@@ -238,6 +247,12 @@ func (h *Handler) UpdateSiteConfig(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Failed to update site config")
 		return
+	}
+	// The admin UI posts the whole settings map here, so a notice key being
+	// present says nothing: mirror only when a notice value really changed.
+	// Without the stored values to compare against, nothing is mirrored.
+	if existingErr == nil && changesNoticeContent(existingMap, kvs) {
+		h.afterNoticeSave(r)
 	}
 
 	result := make(map[string]string, len(rows))

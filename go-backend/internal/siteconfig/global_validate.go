@@ -7,14 +7,15 @@ import (
 
 	"github.com/justrag/go-backend/internal/chatpolicy"
 	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/localauth"
 	"github.com/justrag/go-backend/internal/policyaccept"
+	"github.com/justrag/go-backend/internal/translatorlang"
 )
 
 // globalValidators maps a GLOBAL-ONLY site_config key to the validator its
 // stored value must pass at save time (W6-R14). These keys carry JSON
 // documents rather than scalars, and they have no kbConfigRegistry row (like
-// kb_stale_days), so the registry's own FieldJSON validation — which is
-// hard-wired to the workflow-preset shape — never sees them.
+// kb_stale_days), so the registry's per-KB validation never sees them.
 //
 // The readers on the answer path fall back to the default on an unparseable
 // value, so this hook is not the only line of defence; it is the one that
@@ -43,6 +44,14 @@ var globalValidators = map[string]func(string) error{
 	"system_notice_templates":   validateSystemNoticeTemplates,
 
 	policyaccept.VersionKey: policyaccept.ValidateVersion,
+
+	// The translation extension: its switch and the target language users
+	// start with.
+	translatorlang.KeyEnabled:       validateBool,
+	translatorlang.KeyDefaultTarget: translatorlang.ValidateCode,
+
+	// The local-login switch; the reader treats anything but "false" as on.
+	localauth.EnabledKey: validateBool,
 
 	// The names role prompts resolve {{assistant_name}} / {{institution_name}}
 	// / {{system_name}} to; the reader falls back to the default on anything

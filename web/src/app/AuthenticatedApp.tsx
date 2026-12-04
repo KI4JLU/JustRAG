@@ -1,7 +1,7 @@
-import { useState, lazy, Suspense, useCallback, useEffect, useRef, type ReactNode } from 'react';
+import { useState, lazy, Suspense, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import { BreadcrumbBack } from '@ki4jlu/design-system';
-import type { KnowledgeBase } from '../types';
+import type { ChatEntry, KnowledgeBase } from '../types';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
 import { ModalProvider, useModalContext } from '../contexts/ModalContext';
@@ -12,7 +12,7 @@ import type { KbDataContextValue } from '../contexts/KbDataContext';
 import type { KbLayoutContextValue } from '../contexts/KbLayoutContext';
 import { AppNavProvider, type AppNavContextValue } from '../contexts/AppNavContext';
 import { KbSearchProvider } from '../contexts/KbSearchContext';
-import { ChatHistoryStore, type ChatHistoryHost } from '../components/history/ChatHistoryStore';
+import { ChatHistoryStore, type ChatHistoryHost, type ChatHistoryWrites } from '../components/history/ChatHistoryStore';
 import { ChatSwitchShortcut } from '../components/history/ChatSwitchShortcut';
 import { topicSection } from '../utils/topicSection';
 
@@ -26,6 +26,7 @@ import { useWebTools } from '../hooks/useWebTools';
 import { useKbPreviewSync } from '../preview/useKbPreviewSync';
 import { useKnowledgeBases } from '../hooks/useKnowledgeBases';
 import { useJoinInvite } from '../hooks/useJoinInvite';
+import { useJoinGlossary } from '../hooks/useJoinGlossary';
 import { useKbSearchState } from '../hooks/useKbSearchState';
 import { useSearchNavigation } from '../hooks/useSearchNavigation';
 import { useRssFeeds } from '../hooks/useRssFeeds';
@@ -44,7 +45,11 @@ import { useChatRoute, useChatTopic } from '../hooks/useChatRoute';
 import { MyTopicsView } from '../pages/MyTopicsView';
 import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
+import { TranslatorView } from '../pages/TranslatorView';
+import { NotificationsView } from '../pages/NotificationsView';
+import { NotificationsProvider } from '../notifications/NotificationsContext';
 import { AppFrame, TopicProviders, type AppChromeView, type TopicFrame } from '../components/shell/AppChrome';
+import { ChatLoadingStage, ChatLoadingStatus } from '../components/chat/ChatTranscriptSkeleton';
 import { ChatView } from '../components/chat/ChatView';
 import { TopicModals } from '../components/topics/TopicModals';
 
@@ -55,6 +60,7 @@ const KbSettingsPanel = lazy(() => import('../components/kbSettings/KbSettingsPa
 import { LegalPage } from '../pages/LegalPage';
 import { PolicyAcceptanceGate } from '../components/shell/PolicyAcceptanceDialog';
 import { JoinInviteDialog } from '../components/shell/JoinInviteDialog';
+import { JoinGlossaryDialog } from '../components/shell/JoinGlossaryDialog';
 import { viewportHeight } from '../utils/viewport';
 import { chatWebSearchRequestField } from '../utils/chatWebSearch';
 import { kbSourceRights } from '../utils/kbAccess';
@@ -92,7 +98,10 @@ export default function AuthenticatedApp() {
     <ModalProvider>
       {/* Over every view: the AI-use notice until the user accepted it. */}
       <PolicyAcceptanceGate>
-        <AuthenticatedAppInner />
+        {/* One notification stream per tab, for every authenticated view. */}
+        <NotificationsProvider>
+          <AuthenticatedAppInner />
+        </NotificationsProvider>
       </PolicyAcceptanceGate>
       <UploadStorageNoticeDialog />
     </ModalProvider>
@@ -155,7 +164,10 @@ function AuthenticatedAppInner() {
   const { confirm: confirmStorageNotice } = useUploadStorageNotice(user.id, 'source');
   const fileMgmt = useFileManagement({ currentKb, confirmUpload: confirmStorageNotice });
 
+  const historyWrites = useRef<ChatHistoryWrites>(null);
+  const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
   const chat = useChat({
+    onInsert: insertChat,
     currentKb, files: fileMgmt.files, enhance: kbSettings.enhance,
     reasoningEnabled: kbSettings.reasoningEnabled,
     // Gate open: the toggle's value. Gate closed: undefined, so `webSearch` is
@@ -179,7 +191,10 @@ function AuthenticatedAppInner() {
     : routeChatId && routeChatId === chat.activeChatId && currentKb ? currentKb.id
     : chatTopic.topic?.status === 'found' ? chatTopic.topic.kbId
     : null;
-  const routeKb = currentKb && currentKb.id === routeKbId ? currentKb : null;
+  // A search result can outlive membership, including in the currently open topic.
+  const { remember } = chatTopic;
+  const searchEntry = chatTopic.topic?.status === 'found' && chatTopic.topic.verifyAccess ? chatTopic.topic.entry : null;
+  const routeKb = !searchEntry && currentKb && currentKb.id === routeKbId ? currentKb : null;
   // Thema-Einstellungen: open for one topic at a time (see useTopicSettings).
   const topicSettings = useTopicSettings(onTopic && routeKb !== null);
 
@@ -204,7 +219,9 @@ function AuthenticatedAppInner() {
     fetchFiles: fileMgmt.fetchFiles,
   });
 
+  const removeTopicChats = useCallback((kbId: string) => historyWrites.current?.removeTopicChats(kbId), []);
   const kbMgmt = useKnowledgeBases({
+    onTopicChatsRemoved: removeTopicChats,
     onKBSelected: chat.handleNewChat,
     handleGoHome: goHome,
     setCurrentKb, setIsPro: kbSettings.setIsPro, navigateTo,
@@ -218,27 +235,39 @@ function AuthenticatedAppInner() {
    * without navigating (the URL is already right). A topic opened by a click
    * sets `currentKb` before it navigates, so this finds nothing to do.
    *
-   * Keyed on the two ids alone; the callbacks are read from a ref so a list
+   * A search hit requests a fresh access check even for the open topic.
+   * The callbacks are read from a ref so a list
    * refresh or a new callback identity mid-request does not cancel and
    * repeat the request. */
   const routeSync = useRef({ route, resolveKbForRoute: kbMgmt.resolveKbForRoute, applyKbSelection: kbMgmt.applyKbSelection, navigateTo });
   useEffect(() => {
     routeSync.current = { route, resolveKbForRoute: kbMgmt.resolveKbForRoute, applyKbSelection: kbMgmt.applyKbSelection, navigateTo };
   });
+  const { handleNewChat: resetChat, setChats } = chat;
+  const { isKbDenied } = kbMgmt;
   const currentKbId = currentKb?.id ?? null;
   useEffect(() => {
-    if (!routeKbId || routeKbId === currentKbId) return;
+    if (!routeKbId || (routeKbId === currentKbId && !searchEntry)) return;
     let cancelled = false;
     const sync = routeSync.current;
-    void sync.resolveKbForRoute(routeKbId).then((kb) => {
+    void sync.resolveKbForRoute(routeKbId, !!searchEntry).then((kb) => {
       if (cancelled) return;
       if (!kb) {
+        if (routeKbId === currentKbId && isKbDenied(routeKbId)) {
+          setCurrentKb(null);
+          resetChat();
+          setChats([]);
+        }
         // Gone, hidden or malformed — already toasted. Replace, so back does
         // not return to the same dead URL.
         sync.navigateTo({ view: 'my-topics' }, { replace: true });
         return;
       }
-      sync.applyKbSelection(kb);
+      // A search hit names a chat but lacks its persisted preview role. Let
+      // useChatRoute take the topic list row or read GET /api/chats/{id}.
+      if (searchEntry) remember(searchEntry.id, kb.id);
+      if (kb.id === currentKbId) setCurrentKb(kb);
+      else sync.applyKbSelection(kb);
       // The server's spelling of the id (e.g. an upper-case UUID typed into
       // the URL) — otherwise the two ids never agree and this runs forever.
       const r = sync.route;
@@ -247,7 +276,7 @@ function AuthenticatedAppInner() {
       }
     });
     return () => { cancelled = true; };
-  }, [routeKbId, currentKbId]);
+  }, [routeKbId, currentKbId, searchEntry, remember, isKbDenied, resetChat, setChats]);
 
   /* URLs the signed-in user may not open land somewhere they may, by
    * replacing the URL: an unknown path, and the public-topic editor for anyone
@@ -259,7 +288,10 @@ function AuthenticatedAppInner() {
   const redirect: Parameters<typeof navigateTo>[0] | null =
     view === 'not-found' ? { view: 'my-topics' }
     // A chat that is not the caller's, gone, a library chat, or whose lookup failed (already toasted).
-    : view === 'chat' && (chatTopic.topic?.status === 'missing' || chatTopic.topic?.status === 'failed') ? { view: 'my-topics' }
+    : view === 'chat' && (chatTopic.topic?.status === 'missing' || chatTopic.topic?.status === 'failed'
+      || (routeChatId === chat.activeChatId && chat.chatLoadStatus === 'missing')) ? { view: 'my-topics' }
+    // A glossary invite link reached inside the running app: its token goes to the join dialog (below).
+    : view === 'join-glossary' ? { view: 'my-topics' }
     : view === 'global-kb-settings' && !isSystemAdmin ? { view: 'my-topics' }
     : view === 'global-kb-settings' && routeKb && !routeKb.isGlobal ? { view: 'kb', kbId: routeKb.id }
     : null;
@@ -278,7 +310,7 @@ function AuthenticatedAppInner() {
   }, [redirectKey, navigateTo]);
 
   // The chat on screen and the chat in the URL (/c/<id>, or /kb/<id> for a new chat).
-  useChatRoute({
+  const routeChatPending = useChatRoute({
     kbId: onTopic && routeKb ? routeKb.id : null,
     routeChatId,
     routeChatEntry: chatTopic.topic?.status === 'found' ? chatTopic.topic.entry : null,
@@ -292,11 +324,22 @@ function AuthenticatedAppInner() {
     navigateTo,
   });
 
+  const openChatRoute = useCallback((entry: ChatEntry, verifyAccess = false) => {
+    remember(entry.id, entry.kbId, entry, verifyAccess);
+    navigateTo({ view: 'chat', chatId: entry.id });
+  }, [remember, navigateTo]);
+
   // The invite link the user arrived with, resolved once they are signed in;
   // the join dialog below asks before anything is joined.
   const joinInvite = useJoinInvite({
     openKbById: kbMgmt.handleOpenKbById,
     refreshKbs: () => kbMgmt.fetchKBs({ silent: true }),
+  });
+
+  // The glossary invite link, the same way: resolved once signed in, joined only on accept.
+  const joinGlossary = useJoinGlossary({
+    openTranslator: () => navigateTo({ view: 'translator' }),
+    routeToken: route.view === 'join-glossary' ? route.token : null,
   });
 
   /* The header search's state (cards KI-787, KI-837). Held HERE rather than
@@ -307,13 +350,11 @@ function AuthenticatedAppInner() {
      sibling branches. See `useKbSearchState`. */
   const kbSearch = useKbSearchState();
 
-  /* Where a search hit takes you (card KI-837): the topic first, then the
-     source or chat inside it — `useSearchNavigation` says why that order is
-     the only one that works. Published through `appNav` below, because the
-     field is chrome and the chrome takes no props from the page. */
+  // Sources open in their topic. Ordinary chats go straight to their own URL.
   const searchNav = useSearchNavigation({
     openKbById: kbMgmt.handleOpenKbById,
     previewSource: webTools.handlePreviewSource,
+    openChatRoute,
     selectChat: chat.handleSelectChat,
   });
 
@@ -386,6 +427,9 @@ function AuthenticatedAppInner() {
     onViewMyTopics: goHome,
     onViewSharedTopics: () => navigateTo({ view: 'shared-topics' }),
     onViewDiscover: () => navigateTo({ view: 'discover' }),
+    onViewTranslator: () => navigateTo({ view: 'translator' }),
+    onViewNotifications: () => navigateTo({ view: 'notifications' }),
+    onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewProfile: () => openSettingsDialog('profile'),
     onEditGlobalKb: (kb) => kbMgmt.handleOpenGlobalKbSettings(kb.id),
     onViewLegal: (page) => navigateTo({ view: page }),
@@ -400,6 +444,58 @@ function AuthenticatedAppInner() {
     },
     onOpenRagSettings: openAdvancedSettings,
   };
+
+  const subscribedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
+  const sectionOf = useMemo<ChatHistoryHost['sectionOf']>(() => {
+    const ids = new Set(subscribedKey.split(','));
+    return c => topicSection({
+      isPublic: c.kbVisibility === 'public',
+      isOwner: c.kbRole === 'owner',
+      isSubscribed: ids.has(c.kbId),
+    });
+  }, [subscribedKey]);
+
+  /* The sidebar's chat history: every topic's chats in one list, on every
+   * view. A chat of the open topic is selected in place; any other is opened
+   * by its URL, which brings its topic along (useChatRoute). */
+  const { handleSelectChat, handleDeleteChats, handleRenameChat, handleNewChat } = chat;
+  const openingChat = !!searchEntry || routeChatPending || chat.chatLoadStatus === 'loading';
+  const verifyingActiveChat = searchEntry && routeChatId === chat.activeChatId && searchEntry.kbId === currentKbId;
+  const topicKb = onTopic ? (verifyingActiveChat ? currentKb : routeKb) : null;
+  const hostActions = {
+    openChat: (c) => {
+      if (topicKb && !searchEntry && c.kbId === topicKb.id) {
+        // The chat already on screen is not loaded again: that would replace
+        // the local state of a running answer. Unless its load failed: then
+        // it is empty, and selecting it again retries.
+        remember(c.id, c.kbId, c);
+        if (c.id !== chat.activeChatId || chat.chatLoadFailed) void handleSelectChat(c);
+        return;
+      }
+      openChatRoute(c, !!searchEntry && c.kbId === searchEntry.kbId);
+    },
+    deleteChats: handleDeleteChats,
+    renameChat: handleRenameChat,
+    newChat: handleNewChat,
+    newTopic: () => { void kbMgmt.handleCreateKB(); },
+  } satisfies Pick<ChatHistoryHost, 'openChat' | 'deleteChats' | 'renameChat' | 'newChat' | 'newTopic'>;
+  const latestActions = useRef(hostActions);
+  useEffect(() => { latestActions.current = hostActions; });
+  const actions = useMemo(() => ({
+    openChat: (c) => latestActions.current.openChat(c),
+    deleteChats: (ids, pending) => latestActions.current.deleteChats(ids, pending),
+    renameChat: (id, title, pending) => latestActions.current.renameChat(id, title, pending),
+    newChat: () => latestActions.current.newChat(),
+    newTopic: () => latestActions.current.newTopic(),
+  }) satisfies Partial<ChatHistoryHost>, []);
+  const activeChatId = topicKb ? chat.activeChatId : null;
+  const openTopicId = onTopic ? routeKbId : null;
+  const openTopicPending = onTopic && routeKbId === null;
+  const hasTopic = topicKb !== null;
+  const chatHistory = useMemo<ChatHistoryHost>(() => ({
+    ...actions, sectionOf, activeChatId, openTopicId, openTopicPending,
+    newChat: hasTopic ? actions.newChat : null,
+  }), [actions, sectionOf, activeChatId, openTopicId, openTopicPending, hasTopic]);
 
   // Until the redirect effect has replaced the URL.
   if (redirect) return <LoadingFallback />;
@@ -454,7 +550,6 @@ function AuthenticatedAppInner() {
   /* The overview pages and the topic view share ONE shell (`AppFrame`),
    * returned from this one place, so the sidebar stays mounted when the main
    * area changes. Everything below builds what goes into it. */
-  const topicKb = onTopic ? routeKb : null;
   let topic: TopicFrame | null = null;
   if (topicKb) {
   const coreValue: KbCoreContextValue = {
@@ -467,6 +562,8 @@ function AuthenticatedAppInner() {
 
     const chatValue: KbChatContextValue = {
       chat,
+      openingChat,
+      routeChatId,
       enhance: kbSettings.enhance,
       setEnhance: kbSettings.setEnhance,
       reasoningEnabled: kbSettings.reasoningEnabled,
@@ -527,42 +624,12 @@ function AuthenticatedAppInner() {
     };
   }
 
-  /* The sidebar's chat history: every topic's chats in one list, on every
-   * view. A chat of the open topic is selected in place; any other is opened
-   * by its URL, which brings its topic along (useChatRoute). */
-  const { handleSelectChat, handleDeleteChats, handleRenameChat, handleNewChat } = chat;
-  const subscribedIds = new Set(kbMgmt.globalKbs.map(kb => kb.id));
-  const chatHistory: ChatHistoryHost = {
-    activeChatId: topic ? chat.activeChatId : null,
-    // From the URL, not the loaded topic: after back/forward the record of
-    // the next topic arrives a moment later, and „only the open topic" would
-    // hide its chats meanwhile.
-    openTopicId: onTopic ? routeKbId : null,
-    openTopicPending: onTopic && routeKbId === null,
-    sectionOf: (c) => topicSection({
-      isPublic: c.kbVisibility === 'public',
-      isOwner: c.kbRole === 'owner',
-      isSubscribed: subscribedIds.has(c.kbId),
-    }),
-    openChat: (c) => {
-      if (topic && c.kbId === topic.core.currentKb.id) {
-        // The chat already on screen is not loaded again: that would replace
-        // the local state of a running answer. Unless its load failed: then
-        // it is empty, and selecting it again retries.
-        if (c.id !== chat.activeChatId || chat.chatLoadFailed) void handleSelectChat(c);
-        return;
-      }
-      navigateTo({ view: 'chat', chatId: c.id });
-    },
-    deleteChats: handleDeleteChats,
-    renameChat: handleRenameChat,
-    newChat: topic ? handleNewChat : null,
-    newTopic: () => { void kbMgmt.handleCreateKB(); },
-  };
-
   let active: AppChromeView | null = null;
   let main: ReactNode;
-  if (view === 'discover') {
+  if (view === 'notifications') {
+    active = 'notifications';
+    main = <NotificationsView />;
+  } else if (view === 'discover') {
     active = 'discover';
     main = (
       <DiscoverView
@@ -570,6 +637,9 @@ function AuthenticatedAppInner() {
         onOpenKbById={kbMgmt.handleOpenKbById}
       />
     );
+  } else if (view === 'translator') {
+    active = 'translator';
+    main = <TranslatorView />;
   } else if (view === 'shared-topics') {
     active = 'shared-topics';
     main = (
@@ -604,6 +674,8 @@ function AuthenticatedAppInner() {
     );
   } else if (topic) {
     main = <ChatView />;
+  } else if (routeChatId) {
+    main = <ChatLoadingStage />;
   } else {
     // A topic URL whose topic is still loading: the spinner, in the main area.
     main = (
@@ -618,13 +690,14 @@ function AuthenticatedAppInner() {
        rows and user menu, `useKbSearch` for the search palette. */
     <AppNavProvider value={appNav}>
       <KbSearchProvider value={kbSearch}>
-        {/* Every topic's chats, for the sidebar history; read again when the
-            view or the open topic changes, and when the open topic's own list does. */}
+        <ChatLoadingStatus loading={onTopic && openingChat} />
         <ChatHistoryStore
           host={chatHistory}
-          liveChats={chat.chats}
+          liveChats={chat.historySnapshot.rows}
+          topicRevision={chat.historySnapshot.revision}
           currentKb={currentKb}
-          refreshKey={`${view}:${currentKb?.id ?? ''}:${chat.chats.length}`}
+          ref={historyWrites}
+          subscribedKey={subscribedKey}
         >
           <AppFrame active={active} topic={topic}>
             {main}
@@ -651,6 +724,13 @@ function AuthenticatedAppInner() {
           onClose={joinInvite.close}
           onAddFavorite={() => void joinInvite.addFavorite()}
           onOpenKb={() => void joinInvite.openKb()}
+        />
+        <JoinGlossaryDialog
+          invite={joinGlossary.invite}
+          busy={joinGlossary.busy}
+          onAccept={() => void joinGlossary.accept()}
+          onClose={joinGlossary.close}
+          onOpen={joinGlossary.open}
         />
       </KbSearchProvider>
     </AppNavProvider>

@@ -1,10 +1,11 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import axios from 'axios';
-import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone } from 'lucide-react';
+import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone, Puzzle } from 'lucide-react';
 import { Button, SettingsDialog, type SettingsSection } from '@ki4jlu/design-system';
 import { userErrorMessage } from '../../utils/userErrors';
 import { API_BASE_URL } from '../../api';
 import { SITE_CONFIG_UPDATED_EVENT } from '../../utils/siteConfigEvents';
+import { bulkSiteConfigPayload } from '../../utils/siteConfigPayload';
 
 /** The public name keys an admin save hands to the app shell. */
 const APP_NAME_KEYS = ['institution_name', 'system_name', 'assistant_name'] as const;
@@ -18,9 +19,11 @@ import SystemHealthDashboard from './SystemHealthDashboard';
 import KBOverviewDashboard from './KBOverviewDashboard';
 import AdminConfigsTab from './AdminConfigsTab';
 import AdminAuthTab from './AdminAuthTab';
-import AdminUsersTab from './AdminUsersTab';
+import AdminUsersTab, { type AdminUser } from './AdminUsersTab';
 import AdminRolesTab from './AdminRolesTab';
 import AdminSiteTab from './AdminSiteTab';
+import AdminExtensionsTab from './AdminExtensionsTab';
+import { loadTranslatorConfig } from '../translator/translatorConfig';
 import AdminSystemNoticeTab from './AdminSystemNoticeTab';
 import type { SystemNoticeTemplate } from '../../utils/systemNoticeTemplates';
 import AdminSearchTab from './AdminSearchTab';
@@ -66,12 +69,22 @@ interface User {
     createdAt?: string;
 }
 
+/**
+ * Whether `v` is empty or an LDAP attribute name the server accepts for
+ * `uniqueIdAttribute`: a descriptor, no numeric OID, no options.
+ */
+function isLdapAttributeName(v: string): boolean {
+    const name = v.trim();
+    return name === '' || /^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(name);
+}
+
 interface LdapConfig {
     url: string;
     bindDN: string;
     bindCredentials: string;
     searchBase: string;
     searchFilter: string;
+    uniqueIdAttribute?: string;
 }
 
 interface OidcConfig {
@@ -138,7 +151,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     const isAdmin = isSuperadmin || user.role === 'admin';
     const visibleTabs: AdminTab[] = [
         'configs',
-        ...(isSuperadmin ? ['auth', 'search', 'agent', 'site'] as const : []),
+        ...(isSuperadmin ? ['auth', 'search', 'agent', 'site', 'extensions'] as const : []),
         // The system notice is the one site setting admins edit (PUT /api/admin/system-notice).
         ...(isAdmin ? ['notice', 'kb-overview'] as const : []),
         'global-kbs',
@@ -157,7 +170,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     // useSearchRevealForm), and `loading` is shared with the other requests of the section.
     const [configsFetched, setConfigsFetched] = useState(false);
     const [providersFetched, setProvidersFetched] = useState(false);
-    const [usersList, setUsersList] = useState<User[]>([]);
+    const [usersList, setUsersList] = useState<AdminUser[]>([]);
     // Set when the last users fetch failed, so the Rollen tab shows no counts
     // instead of reading the empty list as "0 users" per role.
     const [usersFetchFailed, setUsersFetchFailed] = useState(false);
@@ -240,6 +253,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 name: (v) => !v.trim() && t('providerNameRequired'),
                 url: (v) => !v.trim() && t('ldapUrlRequired'),
                 searchBase: (v) => !v.trim() && t('searchBaseRequired'),
+                uniqueIdAttribute: (v) => !isLdapAttributeName(v) && t('ldapUniqueIdAttributeInvalid'),
             }
     );
 
@@ -261,13 +275,16 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         e.preventDefault();
         const prev = { ...siteConfigs };
         try {
-            await axios.post(`${API_BASE_URL}/api/site-config`, { configs: siteConfigs });
+            // The local-login switch saves itself; a stale copy here must not overwrite it.
+            await axios.post(`${API_BASE_URL}/api/site-config`, { configs: bulkSiteConfigPayload(siteConfigs) });
             // AppRoot's copy feeds the shell: hand it the saved names, so the
             // app name (logo, tab title) changes without a reload. Only the
             // names: AppRoot's copy is the PUBLIC site config, and this map
             // also holds the admin-only keys.
             const names = Object.fromEntries(APP_NAME_KEYS.map(key => [key, siteConfigs[key] ?? '']));
             window.dispatchEvent(new CustomEvent(SITE_CONFIG_UPDATED_EVENT, { detail: names }));
+            // The navigation's Übersetzung entry follows `translator_enabled`.
+            void loadTranslatorConfig(true);
             toast.success(t('settingsSaved'));
         } catch {
             setSiteConfigs(prev);
@@ -368,7 +385,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
             fetchSiteConfigs();
         } else if (activeTab === 'auth') fetchAuthProviders();
         else if (activeTab === 'users' || activeTab === 'roles') fetchUsers();
-        else if (activeTab === 'site' || activeTab === 'search' || activeTab === 'agent' || activeTab === 'notice') fetchSiteConfigs();
+        else if (activeTab === 'site' || activeTab === 'extensions' || activeTab === 'search' || activeTab === 'agent' || activeTab === 'notice') fetchSiteConfigs();
     }, [activeTab, fetchConfigs, fetchSiteConfigs, fetchAuthProviders, fetchUsers]);
 
     const handleRoleChange = async (id: string, newRole: string) => {
@@ -462,6 +479,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 name: authFormData.name ?? '',
                 url: cfg.url ?? '',
                 searchBase: cfg.searchBase ?? '',
+                uniqueIdAttribute: cfg.uniqueIdAttribute ?? '',
             };
         if (!authValidation.validate(inputs)) return;
         try {
@@ -606,13 +624,17 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                         currentUser={user}
                         handleRoleChange={handleRoleChange}
                         handleDeleteUser={handleDeleteUser}
+                        onChanged={fetchUsers}
                         loading={loading}
+                        footerSlot={footerSlot}
                     />
                 );
             case 'roles':
                 return <AdminRolesTab users={loading || usersFetchFailed ? null : usersList} />;
             case 'site':
                 return <AdminSiteTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSiteConfigSubmit} footerSlot={footerSlot} />;
+            case 'extensions':
+                return <AdminExtensionsTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSiteConfigSubmit} footerSlot={footerSlot} />;
             case 'notice':
                 return <AdminSystemNoticeTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSystemNoticeSubmit} footerSlot={footerSlot} onSaveTemplates={handleSaveSystemNoticeTemplates} />;
             case 'search':
@@ -653,6 +675,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         search: { icon: Search, label: t('adminTabSearch'), group: t('adminNavGroupConfig') },
         agent: { icon: FileText, label: t('adminTabAgents'), group: t('adminNavGroupConfig') },
         site: { icon: Settings, label: t('adminTabSettings'), group: t('adminNavGroupConfig') },
+        extensions: { icon: Puzzle, label: t('adminTabExtensions'), group: t('adminNavGroupConfig') },
         notice: { icon: Megaphone, label: t('systemNotice'), group: t('adminNavGroupConfig') },
         'kb-overview': { icon: Database, label: t('adminTabKbOverview'), group: t('adminNavGroupKbs') },
         'global-kbs': { icon: Globe, label: t('adminTabGlobalKbs'), group: t('adminNavGroupKbs') },
@@ -680,9 +703,10 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
 
     // Every action of a section is a dialog action and sits in the footer, never in the section.
     // The tabs portal their own into `footerSlot` (Speichern, or the open form's Abbrechen and
-    // Speichern); AdminUI adds „hinzufügen" to the two sections that list things.
+    // Speichern; the users section its „Konto anlegen"); AdminUI adds „hinzufügen" to the
+    // two sections that list configurations.
     const addLabel = activeTab === 'configs' ? t('addConfig') : activeTab === 'auth' ? t('addProvider') : null;
-    const hasFooterActions = addLabel !== null || activeTab === 'templates' || activeTab === 'site' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent';
+    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent';
     const footerSlotElement = (
         <div ref={setFooterSlot} className="ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end" />
     );
