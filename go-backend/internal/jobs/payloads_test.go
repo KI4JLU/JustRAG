@@ -85,6 +85,7 @@ func TestQueueAndTaskTypeConstants(t *testing.T) {
 		{TypeCrawl, "crawl"},
 		{TypeEvalRun, "eval-run"},
 		{TypeEvalScheduled, "eval-scheduled"},
+		{TypeWebSourceSync, "web-source-sync"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {

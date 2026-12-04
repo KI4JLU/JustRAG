@@ -49,6 +49,9 @@ type UserFile struct {
 	// ever lists library files.
 	Scope     string    `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Origin is where the file came from (migration 0118): OriginUpload,
+	// OriginText, OriginURL or OriginCrawl. Set when the row is created.
+	Origin string `json:"origin"`
 	// FolderID is the library folder the file sits in (migration 0109);
 	// omitted at the top level.
 	FolderID *string `json:"folderId,omitempty"`
@@ -105,7 +108,19 @@ type NewUserFile struct {
 	StoragePath string
 	// Scope is ScopeLibrary (the default when empty) or ScopeChat.
 	Scope string
+	// Origin is OriginUpload (the default when empty), OriginText, OriginURL
+	// or OriginCrawl. A dedup hit keeps the existing row's origin.
+	Origin string
 }
+
+// Origins of a library file (user_files.origin), the files.origin values of
+// the imports that create one.
+const (
+	OriginUpload = "upload"
+	OriginText   = "text"
+	OriginURL    = "url"
+	OriginCrawl  = "crawl"
+)
 
 // Store is the library data layer. PGStore is its only implementation.
 type Store interface {
@@ -155,13 +170,13 @@ func NewStore(pool *pgxpool.Pool) *PGStore { return &PGStore{pool: pool} }
 
 var _ Store = (*PGStore)(nil)
 
-const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, folder_id::text, replaces_id::text,
+const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, origin, folder_id::text, replaces_id::text,
 	injection_flag, CASE WHEN injection_flag THEN injection_detail END, injection_detail IS NOT NULL,
 	token_count, page_count, summary`
 
 func scanFile(row pgx.Row) (*UserFile, error) {
 	var f UserFile
-	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt, &f.FolderID, &f.ReplacesID,
+	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt, &f.Origin, &f.FolderID, &f.ReplacesID,
 		&f.InjectionFlag, &f.InjectionDetail, &f.InjectionScreened,
 		&f.Tokens, &f.Pages, &f.Summary); err != nil {
 		return nil, err
@@ -181,6 +196,9 @@ func (s *PGStore) Insert(ctx context.Context, f NewUserFile) (*UserFile, bool, e
 	scope := f.Scope
 	if scope == "" {
 		scope = ScopeLibrary
+	}
+	if f.Origin == "" {
+		f.Origin = OriginUpload
 	}
 	// A second pass covers a dedup hit whose chat-scoped row the pending sweep
 	// deleted between the lookup and the refresh/promotion below: the INSERT
@@ -203,11 +221,11 @@ var errDedupRowVanished = errors.New("user file dedup row vanished")
 
 func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (*UserFile, bool, error) {
 	row, err := scanFile(s.pool.QueryRow(ctx, `
-		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8)
+		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope, origin)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT ON CONSTRAINT user_files_owner_sha256_key DO NOTHING
 		RETURNING `+fileCols,
-		f.ID, f.OwnerUserID, f.Name, f.Mime, f.Size, f.SHA256, f.StoragePath, scope))
+		f.ID, f.OwnerUserID, f.Name, f.Mime, f.Size, f.SHA256, f.StoragePath, scope, f.Origin))
 	if err == nil {
 		return row, true, nil
 	}

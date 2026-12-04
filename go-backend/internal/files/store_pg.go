@@ -133,16 +133,16 @@ func (s *PGStore) CreateFile(ctx context.Context, data CreateFileData) (*FileRec
 	// created_at) falls back to the ingest timestamp at every read site.
 	if data.RSSFeedID != "" {
 		sqlStr = `
-			INSERT INTO files (kb_id, name, type, size, status, origin, storage_path, rss_feed_id, published_at, uploaded_by, user_file_id)
-			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, '')::uuid)
+			INSERT INTO files (kb_id, name, type, size, status, origin, storage_path, rss_feed_id, published_at, uploaded_by, user_file_id, web_crawl_id)
+			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, NULLIF($9, '')::uuid, NULLIF($10, '')::uuid, NULLIF($11, '')::uuid)
 			RETURNING id, kb_id, name, type, size, status, progress, origin, storage_path, created_at`
-		args = []any{data.KbID, data.Name, data.Type, data.Size, data.Origin, data.StoragePath, data.RSSFeedID, data.PublishedAt, data.UploadedBy, data.UserFileID}
+		args = []any{data.KbID, data.Name, data.Type, data.Size, data.Origin, data.StoragePath, data.RSSFeedID, data.PublishedAt, data.UploadedBy, data.UserFileID, data.WebCrawlID}
 	} else {
 		sqlStr = `
-			INSERT INTO files (kb_id, name, type, size, status, origin, storage_path, published_at, uploaded_by, user_file_id)
-			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, NULLIF($8, '')::uuid, NULLIF($9, '')::uuid)
+			INSERT INTO files (kb_id, name, type, size, status, origin, storage_path, published_at, uploaded_by, user_file_id, web_crawl_id)
+			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, NULLIF($8, '')::uuid, NULLIF($9, '')::uuid, NULLIF($10, '')::uuid)
 			RETURNING id, kb_id, name, type, size, status, progress, origin, storage_path, created_at`
-		args = []any{data.KbID, data.Name, data.Type, data.Size, data.Origin, data.StoragePath, data.PublishedAt, data.UploadedBy, data.UserFileID}
+		args = []any{data.KbID, data.Name, data.Type, data.Size, data.Origin, data.StoragePath, data.PublishedAt, data.UploadedBy, data.UserFileID, data.WebCrawlID}
 	}
 
 	rows, err := pgxutil.QueryRows[createFileDBRow](ctx, s.pool, sqlStr, args...)
@@ -691,4 +691,28 @@ func (s *PGStore) UserFileOwner(ctx context.Context, userFileID string) (string,
 		return "", fmt.Errorf("files: user file owner: %w", err)
 	}
 	return owner, nil
+}
+
+// CreateWebCrawl records a web source kbID added — a crawl or one page
+// (web_crawls, migrations 0119, 0121) — and returns its id.
+func (s *PGStore) CreateWebCrawl(ctx context.Context, kbID, startURL, userID, kind string) (string, error) {
+	var id string
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO web_crawls (kb_id, start_url, created_by, kind)
+		VALUES ($1::uuid, $2, NULLIF($3, '')::uuid, $4) RETURNING id::text`, kbID, startURL, userID, kind).Scan(&id)
+	if err != nil {
+		return "", fmt.Errorf("CreateWebCrawl: %w", err)
+	}
+	return id, nil
+}
+
+// DeleteUnusedWebCrawl deletes the crawl crawlID unless a file points at it.
+func (s *PGStore) DeleteUnusedWebCrawl(ctx context.Context, crawlID string) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM web_crawls c WHERE c.id = $1::uuid
+		   AND NOT EXISTS (SELECT 1 FROM files f WHERE f.web_crawl_id = c.id)`, crawlID)
+	if err != nil {
+		return fmt.Errorf("DeleteUnusedWebCrawl: %w", err)
+	}
+	return nil
 }

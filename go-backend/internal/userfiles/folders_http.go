@@ -15,6 +15,11 @@ const folderBodyMaxBytes = 16 << 10
 const moveBodyMaxBytes = 64 << 10
 
 func (h *Handler) folderFail(w http.ResponseWriter, r *http.Request, err error) {
+	writeFolderError(w, r, err)
+}
+
+// writeFolderError answers a folder store error (also for source moves).
+func writeFolderError(w http.ResponseWriter, r *http.Request, err error) {
 	ctx := r.Context()
 	switch {
 	case errors.Is(err, ErrFolderNotFound):

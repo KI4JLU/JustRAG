@@ -280,6 +280,15 @@ func (s *PGStore) DeleteFolder(ctx context.Context, ownerID, id string) error {
 			WHERE parent_id = $1::uuid AND owner_user_id = $3::uuid`, id, parent, ownerID); err != nil {
 			return fmt.Errorf("move folders up: %w", err)
 		}
+		// Synced sources move up too; at the top level a source has no row.
+		if parent == nil {
+			_, err = tx.Exec(ctx, `DELETE FROM user_source_folders WHERE folder_id = $1::uuid`, id)
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE user_source_folders SET folder_id = $2::uuid WHERE folder_id = $1::uuid`, id, *parent)
+		}
+		if err != nil {
+			return fmt.Errorf("move sources up: %w", err)
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM user_file_folders WHERE id = $1::uuid`, id); err != nil {
 			return fmt.Errorf("delete folder: %w", err)
 		}
