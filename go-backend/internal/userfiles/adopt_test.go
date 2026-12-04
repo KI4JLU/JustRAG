@@ -455,3 +455,24 @@ func TestAdoptEmptyNameFallsBackToFile(t *testing.T) {
 		t.Errorf("name = %q", got)
 	}
 }
+
+// Oracle: KI4JLU/Atlas#241 — text sources are adopted like uploads, and the
+// library name gets a text extension (the parser keys on it); a "/" in the
+// title is text, not a path.
+func TestAdoptTextSource(t *testing.T) {
+	e := newAdoptEnv(0)
+	e.addLegacy("t1", "u/kb/t1", "Ablauf in drei Schritten")
+	e.as.files["t1"].Origin = "text"
+	e.as.files["t1"].Name = "Reise/Antrag"
+	res := e.adopt(t, "caller", "t1")
+	if len(res.Adopted) != 1 || len(res.Skipped) != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+	uf, err := e.lib.Get(context.Background(), "caller", res.Adopted[0].UserFileID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if uf.Name != "Reise-Antrag.txt" {
+		t.Fatalf("library name %q", uf.Name)
+	}
+}

@@ -44,6 +44,7 @@ import { MyTopicsView } from '../pages/MyTopicsView';
 import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
 import { FilesView } from '../pages/FilesView';
+import { VersionDialogs } from '../components/files/VersionDialogs';
 import { AppFrame, TopicProviders, type AppChromeView, type TopicFrame } from '../components/shell/AppChrome';
 import { ChatView } from '../components/chat/ChatView';
 import { TopicModals } from '../components/topics/TopicModals';
@@ -95,6 +96,8 @@ export default function AuthenticatedApp() {
         <AuthenticatedAppInner />
       </PolicyAcceptanceGate>
       <UploadStorageNoticeDialog />
+      {/* „Neue Version?" after an upload, „Durch neuere Version ersetzen" (Atlas#242). */}
+      <VersionDialogs />
     </ModalProvider>
   );
 }
@@ -153,7 +156,7 @@ function AuthenticatedAppInner() {
   // Existing hooks
   // A user's first source upload raises the notice on how long uploads are kept.
   const { confirm: confirmStorageNotice } = useUploadStorageNotice(user.id, 'source');
-  const fileMgmt = useFileManagement({ currentKb, confirmUpload: confirmStorageNotice });
+  const fileMgmt = useFileManagement({ currentKb, confirmUpload: confirmStorageNotice, userId: user?.id });
 
   const chat = useChat({
     currentKb, files: fileMgmt.files, enhance: kbSettings.enhance,

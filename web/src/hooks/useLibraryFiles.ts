@@ -24,7 +24,27 @@ export interface LibraryFile {
     kbs: LibraryKbLink[];
     /** The folder the file sits in; absent at the top level. */
     folderId?: string;
+    /** The older library file this one replaces. */
+    replacesId?: string;
 }
+
+/** A library file whose name looks like an earlier version of a new upload. */
+export interface VersionCandidate {
+    id: string;
+    name: string;
+    createdAt: string;
+}
+
+export interface ReplaceResult {
+    /** Topics that get the new file; `done` = the old copy is gone already (else once the new one is indexed). */
+    relinked: { kbId: string; done: boolean }[];
+    skipped: { kbId: string; reason: 'forbidden' | 'kb_full' | 'not_found' | 'error' | string }[];
+    deleteOldScheduled: boolean;
+}
+
+/** Moves every topic from library file `oldId` to `newId` (POST …/replace). */
+export const replaceLibraryFile = async (oldId: string, newId: string, deleteOld: boolean): Promise<ReplaceResult> =>
+    (await axios.post<ReplaceResult>(`${API_BASE_URL}/api/library/files/${oldId}/replace`, { withId: newId, deleteOld })).data;
 
 export interface LibraryFolder {
     id: string;
@@ -83,10 +103,10 @@ export const unlinkKbCopy = (fileId: string) => axios.delete(`${API_BASE_URL}/ap
 export const addLibraryFilesToKb = async (kbId: string, userFileIds: string[]): Promise<AddToKbResult> =>
     (await axios.post<AddToKbResult>(`${API_BASE_URL}/api/kb/${kbId}/files/from-library`, { userFileIds })).data;
 
-export async function uploadLibraryFile(file: File): Promise<LibraryFile> {
+export async function uploadLibraryFile(file: File): Promise<LibraryFile & { versionCandidates?: VersionCandidate[] }> {
     const form = new FormData();
     form.append('file', file);
-    return (await axios.post<LibraryFile>(`${base}/files`, form)).data;
+    return (await axios.post<LibraryFile & { versionCandidates?: VersionCandidate[] }>(`${base}/files`, form)).data;
 }
 
 export type LibraryStatus = 'loading' | 'ready' | 'failed';
