@@ -1,6 +1,11 @@
 import { useState, useCallback } from 'react';
 import type { ModalState } from '../components/ui/Modal';
 
+/** A prompt's check: the message for an unusable value (shown under the field as typed), else null. */
+export interface PromptOptions {
+  validate?: (value: string) => string | null;
+}
+
 /** How a confirmation reads: its button label, and whether the action is destructive. */
 export interface ConfirmOptions {
   confirmLabel?: string;
@@ -58,7 +63,7 @@ export function useModal() {
     });
   }, []);
 
-  const showPrompt = useCallback((message: string, defaultValue = '', title = 'Eingabe') => {
+  const showPrompt = useCallback((message: string, defaultValue = '', title = 'Eingabe', options: PromptOptions = {}) => {
     return new Promise<string | null>((resolve) => {
       setModal({
         show: true,
@@ -66,6 +71,7 @@ export function useModal() {
         title,
         message,
         value: defaultValue,
+        validate: options.validate,
         onConfirm: (val) => {
           setModal(m => ({ ...m, show: false }));
           resolve(val || '');

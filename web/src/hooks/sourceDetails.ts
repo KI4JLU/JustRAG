@@ -8,7 +8,7 @@ import { useSyncExternalStore } from 'react';
  * renderer looks the source up
  * in the live lists, so the dialog follows a sync that lands while it is open.
  */
-export type SourceDetailsRef = { kind: 'rss' | 'confluence' | 'git'; id: string };
+export type SourceDetailsRef = { kind: 'rss' | 'confluence' | 'git' | 'web'; id: string };
 
 let state: SourceDetailsRef | null = null;
 const listeners = new Set<() => void>();

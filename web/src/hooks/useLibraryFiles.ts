@@ -22,6 +22,12 @@ export interface LibraryFile {
     mime: string;
     size: number;
     createdAt: string;
+    /**
+     * Where the file came from: an upload, a pasted text, a fetched (`url`) or
+     * crawled (`crawl`) web page. A web page is stored as Markdown, so only
+     * this marks it. Optional: an older server does not send it.
+     */
+    origin?: 'upload' | 'text' | 'url' | 'crawl';
     kbs: LibraryKbLink[];
     /** The folder the file sits in; absent at the top level. */
     folderId?: string;
@@ -30,6 +36,34 @@ export interface LibraryFile {
     /** The prompt-injection screen flagged the file (screened once, Atlas#246). */
     injectionFlag?: boolean;
     injectionDetail?: InjectionDetail;
+}
+
+/**
+ * A synced source in the library (`GET /api/library/sources`): an RSS feed,
+ * a Confluence space or a git repository of a topic the caller owns, or a
+ * crawl of the caller's pages. One entry, as the sources list shows it; its
+ * items are not listed. Topics that subscribe to the same feed, space or
+ * repository share one entry.
+ */
+export type LibrarySourceKind = 'rss' | 'confluence' | 'git' | 'crawl';
+
+export interface LibrarySource {
+    kind: LibrarySourceKind;
+    /** Names the source within its kind (feed URL, `<repo>@<branch>`, a crawl's id, `topic:<kbId>` for older crawled pages). */
+    key: string;
+    /** Feed title or `<space> / <root page>`; empty for git and crawl. */
+    title: string;
+    url?: string;
+    createdAt: string;
+    /** The newest item's time. */
+    updatedAt: string;
+    entryCount: number;
+    size: number;
+    /** The folder the caller put it in; absent at the top level. */
+    folderId?: string;
+    kbs: { kbId: string; sourceId?: string; status?: string }[];
+    /** A crawl's pages: the caller's library files, shown only through the crawl. */
+    fileIds?: string[];
 }
 
 /** A library file whose name looks like an earlier version of a new upload. */
@@ -83,6 +117,20 @@ export async function fetchAllLibraryFiles(): Promise<LibraryFile[]> {
     }
 }
 
+/** The synced sources; an older server without the route lists none. */
+export async function fetchLibrarySources(): Promise<LibrarySource[]> {
+    try {
+        return (await axios.get<{ items: LibrarySource[] }>(`${base}/sources`)).data.items ?? [];
+    } catch (err) {
+        if (axios.isAxiosError(err) && err.response?.status === 404) return [];
+        throw err;
+    }
+}
+
+/** Puts synced sources in a folder; `null` = the top level. */
+export const moveLibrarySources = async (sources: Pick<LibrarySource, 'kind' | 'key'>[], folderId: string | null): Promise<number> =>
+    (await axios.post<{ moved: number }>(`${base}/sources/move`, { sources: sources.map(({ kind, key }) => ({ kind, key })), folderId })).data.moved;
+
 export const fetchLibraryFolders = async (): Promise<LibraryFolder[]> =>
     (await axios.get<{ items: LibraryFolder[] }>(`${base}/folders`)).data.items;
 
@@ -123,9 +171,11 @@ export function notifyLibraryChanged() {
     window.dispatchEvent(new Event(LIBRARY_CHANGED));
 }
 
-export function useLibraryFiles() {
+/** `withSources`: also read the synced sources (the Dateien view). */
+export function useLibraryFiles({ withSources = false }: { withSources?: boolean } = {}) {
     const [files, setFiles] = useState<LibraryFile[]>([]);
     const [folders, setFolders] = useState<LibraryFolder[]>([]);
+    const [sources, setSources] = useState<LibrarySource[]>([]);
     const [status, setStatus] = useState<LibraryStatus>('loading');
     const seq = useRef(0);
 
@@ -138,18 +188,23 @@ export function useLibraryFiles() {
     const load = useCallback(async (silent: boolean) => {
         const mine = ++seq.current;
         try {
-            const [next, dirs] = await Promise.all([fetchAllLibraryFiles(), fetchLibraryFolders()]);
+            const [next, dirs, subs] = await Promise.all([
+                fetchAllLibraryFiles(),
+                fetchLibraryFolders(),
+                withSources ? fetchLibrarySources() : Promise.resolve([]),
+            ]);
             if (mine < applied.current) return;
             applied.current = mine;
             loaded.current = true;
             setFiles(next);
             setFolders(dirs);
+            setSources(subs);
             setStatus('ready');
         } catch {
             // Without any list yet, a failed refresh shows the retry state too.
             if (mine === seq.current && (!silent || !loaded.current)) setStatus('failed');
         }
-    }, []);
+    }, [withSources]);
 
     const reload = useCallback((opts?: { silent?: boolean }) => {
         if (!opts?.silent) setStatus('loading');
@@ -164,5 +219,5 @@ export function useLibraryFiles() {
         return () => window.removeEventListener(LIBRARY_CHANGED, onChange);
     }, [load]);
 
-    return { files, folders, status, reload };
+    return { files, folders, sources, status, reload };
 }

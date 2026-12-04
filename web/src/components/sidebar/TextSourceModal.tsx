@@ -241,7 +241,7 @@ const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, 
             actions={originUrl && (
                 <a href={originUrl} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
                     <ExternalLink size={14} aria-hidden="true" />
-                    {CONFLUENCE_URL_RE.test(originUrl) ? t('openInConfluence') : t('openOriginal')}
+                    {webKind === 'confluence' ? t('openInConfluence') : t('openOriginal')}
                 </a>
             )}
         >

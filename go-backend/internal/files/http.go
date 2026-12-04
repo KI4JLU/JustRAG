@@ -65,6 +65,9 @@ type CreateFileData struct {
 	// shares the library's blob, so its storage_path is never deleted by a
 	// files-row cleanup.
 	UserFileID string
+	// WebCrawlID links a crawled page's copy to its crawl (files.web_crawl_id,
+	// migration 0119); empty writes NULL.
+	WebCrawlID string
 }
 
 // FileRecord is the full file row returned after creation.
@@ -154,12 +157,16 @@ type Handler struct {
 	userFileDeleter  UnusedUserFileDeleter
 	uploadLimits     UploadLimits
 	library          Library
+	crawls           CrawlRecorder
+	webSources       WebSourceStore
 	adopter          FileAdopter
 }
 
 // Library is the userfiles surface the files handler needs.
 type Library interface {
 	Ingest(ctx context.Context, ownerID string, up *uploadcheck.Upload) (*userfiles.UserFile, bool, error)
+	// IngestOrigin is Ingest for a text or web source (origin text, url or crawl).
+	IngestOrigin(ctx context.Context, ownerID string, up *uploadcheck.Upload, origin string) (*userfiles.UserFile, bool, error)
 	Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error)
 	// VersionCandidates lists library files that look like earlier versions
 	// of id (Atlas#242), for the upload response.
@@ -170,6 +177,25 @@ type Library interface {
 // AddFromLibrary. When nil, Upload keeps its pre-library behaviour (blob
 // stored per KB).
 func (h *Handler) SetLibrary(lib Library) { h.library = lib }
+
+// Web source kinds (web_crawls.kind, migration 0121).
+const (
+	WebSourceCrawl = "crawl" // the pages of one crawl
+	WebSourcePage  = "page"  // one fetched page (a web search result, an added URL)
+)
+
+// CrawlRecorder records a web source a topic added (web_crawls, migrations
+// 0119, 0121): a crawl, or one fetched page.
+type CrawlRecorder interface {
+	CreateWebCrawl(ctx context.Context, kbID, startURL, userID, kind string) (string, error)
+	// DeleteUnusedWebCrawl removes a crawl no file points at (a call that
+	// added no page).
+	DeleteUnusedWebCrawl(ctx context.Context, crawlID string) error
+}
+
+// SetCrawlRecorder enables recording crawls in AddSources. Optional — when
+// nil, crawled pages are stored without a crawl.
+func (h *Handler) SetCrawlRecorder(c CrawlRecorder) { h.crawls = c }
 
 // UploadLimits resolves ingest/upload sizing knobs for the upload handler.
 // Narrow by design: internal/files must not import internal/chat (the

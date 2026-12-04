@@ -2,11 +2,13 @@ import { previewKindOf } from '../../utils/previewKind';
 import { sourceTypeLabel } from '../sidebar/sourceIconFor';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
 
-/** The type filter chips of the Dateien view. „Web" lists text, URL and crawl sources once they are library files. */
+/** The type filter chips of the Dateien view. „Web" lists fetched and crawled pages (and HTML files). */
 export type FileKindFilter = 'all' | 'documents' | 'web' | 'slides' | 'sheets' | 'images';
 
 /** The filter chip a file belongs to; null = only under „Alle". */
-export function fileKindOf(file: Pick<LibraryFile, 'name' | 'mime'>): Exclude<FileKindFilter, 'all'> | null {
+export function fileKindOf(file: Pick<LibraryFile, 'name' | 'mime' | 'origin'>): Exclude<FileKindFilter, 'all'> | null {
+    // A fetched page is a Markdown file: its origin, not its name, makes it web.
+    if (file.origin === 'url' || file.origin === 'crawl') return 'web';
     const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : '';
     const mime = file.mime.toLowerCase();
     if (mime === 'text/html' || ext === 'html' || ext === 'htm') return 'web';
@@ -19,7 +21,9 @@ export function fileKindOf(file: Pick<LibraryFile, 'name' | 'mime'>): Exclude<Fi
 }
 
 /** The grey badge text: the extension label, else the MIME subtype, else „FILE". */
-export function fileBadge(file: Pick<LibraryFile, 'name' | 'mime'>): string {
+export function fileBadge(file: Pick<LibraryFile, 'name' | 'mime' | 'origin'>): string {
+    // A fetched or crawled page is stored as Markdown; it reads as a web page.
+    if (file.origin === 'url' || file.origin === 'crawl') return 'WEB';
     return sourceTypeLabel({ name: file.name })
         ?? (file.mime.split('/').pop()?.replace(/^x-/, '').split(/[.+;]/)[0].toUpperCase().slice(0, 4) || 'FILE');
 }
