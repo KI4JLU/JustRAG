@@ -45,14 +45,12 @@ func secretEncryptionKey() ([]byte, error) {
 
 // EncryptProviderSecret wraps a plaintext secret with AES-256-GCM, returning
 // the `enc:` prefix + base64 ciphertext form persisted in auth_providers.config.
-// If plaintext already carries the prefix it is returned unchanged so PATCH
-// requests that omit the field don't re-encrypt the masked placeholder.
+// Every value is encrypted, also one that happens to start with the prefix:
+// it comes from an admin, and the stored ciphertext never leaves the server
+// (adminproviders carries it forward itself for the masked placeholder).
 func EncryptProviderSecret(plaintext string) (string, error) {
 	if plaintext == "" {
 		return "", nil
-	}
-	if strings.HasPrefix(plaintext, secretEncryptedPrefix) {
-		return plaintext, nil
 	}
 	key, err := secretEncryptionKey()
 	if err != nil {

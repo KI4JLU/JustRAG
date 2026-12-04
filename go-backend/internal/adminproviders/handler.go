@@ -134,12 +134,11 @@ func (h *Handler) WithOIDCHooks(wrap ProviderSecretWrapper, conflict OIDCConflic
 	return h
 }
 
-// prepareOIDCConfig validates an OIDC config blob, encrypts clientSecret, and
-// returns the rewritten JSON. Called on create/update before the row hits
-// the DB. If the caller PATCHed without clientSecret (i.e. left the masked
-// placeholder in the field), we preserve the existing encrypted value by
-// returning a "skip" sentinel — see UpdateAuthProvider for the merge logic.
-func (h *Handler) prepareOIDCConfig(raw json.RawMessage) (json.RawMessage, string, error) {
+// prepareOIDCConfig validates an OIDC config blob and seals clientSecret
+// (see sealSecret). existingConfig is the stored config (nil on create).
+// Returns the rewritten config to persist, or a non-empty badField naming
+// what the caller got wrong.
+func (h *Handler) prepareOIDCConfig(raw, existingConfig json.RawMessage) (json.RawMessage, string, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, "", errors.New("config must be a valid JSON object")
@@ -154,27 +153,55 @@ func (h *Handler) prepareOIDCConfig(raw json.RawMessage) (json.RawMessage, strin
 			return nil, "missing " + k, nil
 		}
 	}
-	if secretRaw, ok := cfg["clientSecret"]; ok {
-		if secretStr, isStr := secretRaw.(string); isStr && secretStr != "" && secretStr != "********" {
-			if h.wrapSecret == nil {
-				return nil, "", errors.New("OIDC clientSecret cannot be stored: encryption helper not configured")
-			}
-			encrypted, err := h.wrapSecret(secretStr)
-			if err != nil {
-				return nil, "", fmt.Errorf("encrypt clientSecret: %w", err)
-			}
-			cfg["clientSecret"] = encrypted
-		} else if secretStr == "********" {
-			// Caller submitted the masked placeholder — strip it so the
-			// existing encrypted value persists (handled by the update path).
-			delete(cfg, "clientSecret")
+	if bad, err := h.sealSecret(cfg, "clientSecret", existingConfig); bad != "" || err != nil {
+		if err != nil {
+			err = fmt.Errorf("OIDC %w", err)
 		}
+		return nil, bad, err
 	}
 	out, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, "", err
 	}
 	return out, "", nil
+}
+
+// sealSecret makes cfg[key] safe to store. A new plaintext value is
+// encrypted. The masked placeholder means "unchanged": the stored value is
+// carried forward (a config write replaces the whole blob), encrypted first
+// if it predates encryption, or dropped when nothing is stored. An absent,
+// null or empty value is left as it is; any other non-string is refused
+// (badField), since it could be neither encrypted nor masked.
+func (h *Handler) sealSecret(cfg map[string]any, key string, existingConfig json.RawMessage) (badField string, err error) {
+	v, present := cfg[key]
+	s, isStr := v.(string)
+	switch {
+	case present && v != nil && !isStr:
+		return key + " must be a string", nil
+	case !isStr || s == "":
+		return "", nil
+	}
+	if s == providerSecretMask {
+		prev, had := existingSensitiveValue(existingConfig, key)
+		if !had {
+			delete(cfg, key)
+			return "", nil
+		}
+		if strings.HasPrefix(prev, encryptedSecretPrefix) {
+			cfg[key] = prev
+			return "", nil
+		}
+		s = prev
+	}
+	if h.wrapSecret == nil {
+		return "", fmt.Errorf("%s cannot be stored: encryption helper not configured", key)
+	}
+	encrypted, err := h.wrapSecret(s)
+	if err != nil {
+		return "", fmt.Errorf("encrypt %s: %w", key, err)
+	}
+	cfg[key] = encrypted
+	return "", nil
 }
 
 // ldapAttributeName is an LDAP attribute name: a descriptor (RFC 4512
@@ -264,13 +291,10 @@ func (h *Handler) writeLDAPConfig(w http.ResponseWriter, r *http.Request, raw, e
 	return nil
 }
 
-// prepareLDAPConfig checks uniqueIdAttribute and encrypts a newly supplied
-// bindCredentials with the secret wrapper, or preserves the existing
-// encrypted value when the caller submitted the masked placeholder (i.e.
-// edited an LDAP provider without re-typing the password). existingConfig is
-// the currently stored config JSON (nil on create). Returns the rewritten
-// config to persist, or a non-empty badField naming what the caller got
-// wrong.
+// prepareLDAPConfig checks uniqueIdAttribute and seals bindCredentials (see
+// sealSecret). existingConfig is the currently stored config JSON (nil on
+// create). Returns the rewritten config to persist, or a non-empty badField
+// naming what the caller got wrong.
 func (h *Handler) prepareLDAPConfig(raw json.RawMessage, existingConfig json.RawMessage) (json.RawMessage, string, error) {
 	var cfg map[string]any
 	if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -295,40 +319,11 @@ func (h *Handler) prepareLDAPConfig(raw json.RawMessage, existingConfig json.Raw
 		}
 	}
 
-	const key = "bindCredentials"
-	v, ok := cfg[key]
-	s, isStr := v.(string)
-	switch {
-	case ok && isStr && s == providerSecretMask:
-		// Unchanged — carry the existing value forward so we never persist
-		// the literal mask (which would break the LDAP service bind). A value
-		// from before LDAP encryption is still plaintext: encrypt it now.
-		prev, had := existingSensitiveValue(existingConfig, key)
-		switch {
-		case !had:
-			delete(cfg, key)
-		case strings.HasPrefix(prev, encryptedSecretPrefix):
-			cfg[key] = prev
-		default:
-			if h.wrapSecret == nil {
-				return nil, "", errors.New("LDAP bindCredentials cannot be stored: encryption helper not configured")
-			}
-			encrypted, err := h.wrapSecret(prev)
-			if err != nil {
-				return nil, "", fmt.Errorf("encrypt stored bindCredentials: %w", err)
-			}
-			cfg[key] = encrypted
-		}
-	case ok && isStr && s != "":
-		// New plaintext secret — encrypt at rest.
-		if h.wrapSecret == nil {
-			return nil, "", errors.New("LDAP bindCredentials cannot be stored: encryption helper not configured")
-		}
-		encrypted, err := h.wrapSecret(s)
+	if bad, err := h.sealSecret(cfg, "bindCredentials", existingConfig); bad != "" || err != nil {
 		if err != nil {
-			return nil, "", fmt.Errorf("encrypt bindCredentials: %w", err)
+			err = fmt.Errorf("LDAP %w", err)
 		}
-		cfg[key] = encrypted
+		return nil, bad, err
 	}
 
 	out, err := json.Marshal(cfg)
@@ -445,7 +440,7 @@ func (h *Handler) CreateAuthProvider(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		prepared, badField, err := h.prepareOIDCConfig(body.Config)
+		prepared, badField, err := h.prepareOIDCConfig(body.Config, nil)
 		if err != nil {
 			httputil.WriteInternalErrorCtx(r.Context(), w, err)
 			return
@@ -512,15 +507,18 @@ func (h *Handler) UpdateAuthProvider(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "type must be one of: ldap, oidc, oauth2, saml")
 		return
 	}
-	// A config write is checked by the provider's effective type: the
-	// body's, else the stored row's.
+	// The provider's effective type (the body's, else the stored row's)
+	// decides how a config write is checked and whether the change can make
+	// a second OIDC provider active. A rename alone needs neither.
 	var existing *AuthProviderRow
 	effectiveType := ""
-	if body.Config != nil {
-		var configObj map[string]any
-		if err := json.Unmarshal(*body.Config, &configObj); err != nil {
-			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "config must be a valid JSON object")
-			return
+	if body.Config != nil || body.Type != nil || body.IsActive != nil {
+		if body.Config != nil {
+			var configObj map[string]any
+			if err := json.Unmarshal(*body.Config, &configObj); err != nil {
+				httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "config must be a valid JSON object")
+				return
+			}
 		}
 		var getErr error
 		existing, getErr = h.store.GetAuthProvider(r.Context(), id)
@@ -536,22 +534,29 @@ func (h *Handler) UpdateAuthProvider(w http.ResponseWriter, r *http.Request) {
 		if body.Type != nil {
 			effectiveType = *body.Type
 		}
-		if bad := checkConfigKeys(*body.Config, effectiveType); bad != "" {
-			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "config: "+bad)
+		if effectiveType != existing.Type && body.Config == nil {
+			// The stored config belongs to the old protocol.
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "config is required when type changes")
 			return
+		}
+		if body.Config != nil {
+			if bad := checkConfigKeys(*body.Config, effectiveType); bad != "" {
+				httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "config: "+bad)
+				return
+			}
 		}
 	}
 
-	// OIDC-specific: enforce single-active and encrypt clientSecret on update.
+	// OIDC-specific: enforce single-active and seal clientSecret. Every
+	// config write to an OIDC row goes through this, also a PATCH without
+	// `type`.
 	cfgForStore := body.Config
-	isOIDCUpdate := (body.Type != nil && *body.Type == "oidc")
-	if isOIDCUpdate {
-		// We only know the existing type when body.Type is unset — for that
-		// branch the conflict check is skipped (toggling is_active on a row
-		// whose type is unchanged can't create a new conflict that wasn't
-		// already there). For explicit type=oidc PATCHes we re-check.
-		wantActive := body.IsActive == nil || *body.IsActive
-		if wantActive && h.checkOIDCConflict != nil {
+	if effectiveType == "oidc" {
+		active := existing.IsActive
+		if body.IsActive != nil {
+			active = *body.IsActive
+		}
+		if active && (body.Type != nil || body.IsActive != nil) && h.checkOIDCConflict != nil {
 			conflict, err := h.checkOIDCConflict(r.Context(), id)
 			if err != nil {
 				httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to check OIDC conflict")
@@ -563,7 +568,7 @@ func (h *Handler) UpdateAuthProvider(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if body.Config != nil {
-			prepared, badField, err := h.prepareOIDCConfig(*body.Config)
+			prepared, badField, err := h.prepareOIDCConfig(*body.Config, existing.Config)
 			if err != nil {
 				httputil.WriteInternalErrorCtx(r.Context(), w, err)
 				return
