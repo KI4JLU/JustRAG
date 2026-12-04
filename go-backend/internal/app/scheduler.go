@@ -10,6 +10,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/confluence"
 	"github.com/justrag/go-backend/internal/eval"
+	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/gitrepo"
 	"github.com/justrag/go-backend/internal/rss"
 	"github.com/justrag/go-backend/internal/safego"
@@ -108,6 +109,7 @@ func runAsLeader(ctx context.Context, infra *serverInfra, mutex *redsync.Mutex) 
 		confluence.NewStore(infra.db.Main),
 		gitrepo.NewStore(infra.db.Main),
 		eval.NewGoldenSetStore(infra.db.Main),
+		files.NewWebSourceSchedule(infra.db.Main),
 	)
 	safego.Go(func() {
 		defer close(sweeperDone)

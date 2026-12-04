@@ -39,3 +39,19 @@ func SetTextPreviewMaxExpanded(n uint64) func() {
 	textPreviewMaxExpanded = n
 	return func() { textPreviewMaxExpanded = prev }
 }
+
+// SetTextPreviewMaxSheetBytes lowers the spreadsheet size limit of the
+// library text preview for a test and returns the restore func.
+func SetTextPreviewMaxSheetBytes(n int64) func() {
+	old := textPreviewMaxSheetBytes
+	textPreviewMaxSheetBytes = n
+	return func() { textPreviewMaxSheetBytes = old }
+}
+
+// SetTextPreviewMaxText lowers the library preview's text cap for a test and
+// returns the restore func.
+func SetTextPreviewMaxText(n int) func() {
+	old := textPreviewMaxText
+	textPreviewMaxText = n
+	return func() { textPreviewMaxText = old }
+}

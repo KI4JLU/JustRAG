@@ -5,7 +5,7 @@ import { fromShortId, toShortId } from './shortId';
 
 /** Views with no parameter of their own. */
 export type PageView =
-  | 'my-topics' | 'shared-topics' | 'discover' | 'translator'
+  | 'my-topics' | 'shared-topics' | 'discover' | 'files' | 'translator'
   | 'terms' | 'privacy' | 'accessibility'
   | 'notifications';
 
@@ -69,6 +69,7 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/translator': return { view: 'translator' };
     case '/join-glossary/$token': return { view: 'join-glossary', token: params.token };
     case '/notifications': return { view: 'notifications' };
+    case '/files': return { view: 'files' };
     case '/terms': return { view: 'terms' };
     case '/privacy': return { view: 'privacy' };
     case '/accessibility': return { view: 'accessibility' };
@@ -120,6 +121,7 @@ export function useAppNavigate(): AppNavigate {
       case 'discover': void navigate({ to: '/discover', replace }); return;
       case 'translator': void navigate({ to: '/translator', replace }); return;
       case 'notifications': void navigate({ to: '/notifications', replace }); return;
+      case 'files': void navigate({ to: '/files', replace }); return;
       case 'terms': void navigate({ to: '/terms', replace }); return;
       case 'privacy': void navigate({ to: '/privacy', replace }); return;
       case 'accessibility': void navigate({ to: '/accessibility', replace }); return;

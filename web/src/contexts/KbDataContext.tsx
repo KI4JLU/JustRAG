@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react';
-import type { RssFeed, ConfluenceSource, ConfluenceConnectionInfo, ConfluenceSpace, ConfluencePage, ConfluencePageWithPath, GitRepoSource, SyncSchedule } from '../types';
+import type { RssFeed, ConfluenceSource, ConfluenceConnectionInfo, ConfluenceSpace, ConfluencePage, ConfluencePageWithPath, GitRepoSource, SyncSchedule, WebSource } from '../types';
 import type { useFileManagement } from '../hooks/useFileManagement';
 import type { useWebTools } from '../hooks/useWebTools';
 
@@ -40,6 +40,13 @@ export interface KbDataContextValue {
   updateGitRepoSource: (sourceId: string, updates: { syncSchedule?: SyncSchedule; status?: 'active' | 'paused' }) => void;
   deleteGitRepoSources: (sourceIds: string[]) => Promise<void>;
   syncGitRepoNow: (sourceId: string) => void;
+  // Web sources (crawls, fetched pages)
+  webSources: WebSource[];
+  updateWebSource: (sourceId: string, updates: { syncSchedule?: SyncSchedule; status?: 'active' | 'paused' }) => void;
+  deleteWebSources: (sourceIds: string[]) => Promise<void>;
+  syncWebSourceNow: (sourceId: string) => void;
+  /** Web sources whose "sync now" is still running in the worker. */
+  syncingWebSourceIds: Set<string>;
 }
 
 const KbDataContext = createContext<KbDataContextValue | null>(null);

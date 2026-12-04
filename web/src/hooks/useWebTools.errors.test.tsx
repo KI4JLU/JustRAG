@@ -98,3 +98,51 @@ describe('useWebTools web research', () => {
     expect(toast.error).toHaveBeenCalledWith('errorServiceUnavailable');
   });
 });
+
+// Oracle: the add-sources contract — a batch that fails midway (413 quota)
+// keeps the pages before it, so the source list is read again.
+describe('useWebTools add sources failing midway', () => {
+  it('re-reads the topic files after the failure', async () => {
+    const fetchFiles = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: { results: [{ title: 'T', url: 'https://x', snippet: 's', content: 'c' }] } });
+    const { result } = renderHook(() => useWebTools({ currentKb: kb, fetchFiles }));
+    await act(async () => { await result.current.handleToolSubmit('websearch', 'query'); });
+    vi.mocked(axios.post).mockRejectedValue(refusal(413));
+    await act(async () => { await result.current.handleAddSources(); });
+    expect(toast.error).toHaveBeenCalled();
+    expect(fetchFiles).toHaveBeenCalledWith('kb-1');
+  });
+});
+
+// Oracle: Atlas#142 — a Word or spreadsheet attachment has no KB file: its
+// preview is the text the library route extracts, with the original
+// downloading from the library.
+describe('useWebTools previewing an attachment', () => {
+  it('reads a document attachment through the library text route', async () => {
+    vi.mocked(axios.get).mockResolvedValue({ data: { text: '| A | 1 |', markdown: true } });
+    const { result } = setup();
+    act(() => { result.current.handlePreviewUserFile({ userFileId: 'u7', name: 'Haushalt.xlsx' }); });
+    await vi.waitFor(() => expect(result.current.showPreviewModal).toBe(true));
+    expect(vi.mocked(axios.get).mock.calls[0][0]).toMatch(/\/api\/library\/files\/u7\/text$/);
+    expect(result.current.previewPage).toMatchObject({
+      content: '| A | 1 |', format: 'markdown', ownFile: true, downloadPath: '/api/library/files/u7/download',
+    });
+  });
+});
+
+// Oracle: Atlas#142 review — a slow attachment preview that finishes after
+// a newer one was opened does not replace it.
+describe('useWebTools attachment previews out of order', () => {
+  it('keeps the newer preview', async () => {
+    let finishSlow: (v: unknown) => void = () => {};
+    vi.mocked(axios.get)
+      .mockImplementationOnce(() => new Promise(resolve => { finishSlow = resolve; }))
+      .mockResolvedValueOnce({ data: { text: 'neu', markdown: false } });
+    const { result } = setup();
+    act(() => { result.current.handlePreviewUserFile({ userFileId: 'u1', name: 'alt.xlsx' }); });
+    act(() => { result.current.handlePreviewUserFile({ userFileId: 'u2', name: 'neu.docx' }); });
+    await vi.waitFor(() => expect(result.current.previewPage?.content).toBe('neu'));
+    await act(async () => { finishSlow({ data: { text: 'alt', markdown: false } }); });
+    expect(result.current.previewPage?.content).toBe('neu');
+  });
+});

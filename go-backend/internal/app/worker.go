@@ -37,6 +37,8 @@ import (
 	"github.com/justrag/go-backend/internal/kbconfig"
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
+	"github.com/justrag/go-backend/internal/libfacts"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/mailer"
 	"github.com/justrag/go-backend/internal/migrate"
@@ -148,6 +150,7 @@ func RunWorker(cfg *config.Config) error {
 
 	kbStore := kb.NewStore(db.Main)
 	filesStore := files.NewStore(db.Main)
+	libScreen := libscreen.NewStore(db.Main)
 	aiResolver := ai.NewConfigResolver(ai.NewStore(db.Main))
 	chatStore := chat.NewStore(db.Main)
 	chunkService := vector.NewChunkService(db.Vector)
@@ -291,6 +294,13 @@ func RunWorker(cfg *config.Config) error {
 	// server-side instead of re-ingested. Only TypeFileProcessing gets it;
 	// re-embeds always run the full ingest. Both read the library link from
 	// the files row (Links), not the payload.
+	// Finishing a library replace deletes the old topic copy with the same
+	// per-file cleanup as an HTTP delete, KG cleanup and mindmap events
+	// included (Atlas#242).
+	swapDeleter := cascade.New(db.Main, db.Vector, stor)
+	swapDeleter.SetKGFileHook(kgevents.NewFileHook(kgevents.NewPublisher(rdb.Client), kg.NewPgStore(db.Main)))
+	swapDeleter.SetQueryCacheInvalidator(searchService)
+	swapFinalizer := files.NewSwapFinalizer(db.Main, swapDeleter)
 	fileHandler := worker.NewFileProcessingHandlerWithDeps(worker.FileProcessingDeps{
 		Proc:       proc,
 		KBStore:    kbStore,
@@ -298,11 +308,13 @@ func RunWorker(cfg *config.Config) error {
 		Links:      filesStore,
 		Storage:    stor,
 		Copy: &worker.CopyDeps{
-			Proc:   proc,
-			Store:  filesStore,
-			Index:  chunkService,
-			Reader: chatStore,
+			Proc:      proc,
+			Store:     filesStore,
+			Index:     chunkService,
+			Reader:    chatStore,
+			LibScreen: libScreen,
 		},
+		Replace: swapFinalizer,
 	})
 	fileHandler = worker.MarkErrorOnExhaustion(fileHandler, filesStore)
 	// Ingest notifications: the uploader (done / failed), the topic's admins
@@ -319,6 +331,14 @@ func RunWorker(cfg *config.Config) error {
 	}))
 	textHandler := worker.NotifyOnFinish(worker.MarkErrorOnExhaustion(worker.NewTextProcessingHandler(proc, kbStore, searchService), filesStore), notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeTextProcessing, worker.Instrument(textHandler))
+	// Web sources (crawls, fetched pages): re-fetch the pages, a changed one
+	// replacing its copy through the library (internal/files/web_sync.go).
+	webSyncLibrary := userfiles.NewStore(db.Main)
+	mux.HandleFunc(jobs.TypeWebSourceSync, worker.Instrument(files.NewWebSourceSyncer(
+		db.Main, filesStore,
+		userfiles.NewIngester(webSyncLibrary, stor, userFileQuota{reader: chatStore}),
+		webSyncLibrary, swapFinalizer, stor, sharedFetcher, rssClient, swapDeleter,
+	).HandleTask))
 	urlHandler := worker.NotifyOnFinish(worker.MarkErrorOnExhaustion(worker.NewURLProcessingHandler(proc, stor, kbStore, searchService), filesStore), notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeURLProcessing, worker.Instrument(urlHandler))
 	mux.HandleFunc(jobs.TypeRSSPoll, worker.Instrument(worker.NewRSSPollHandler(worker.RSSPollDeps{
@@ -333,6 +353,8 @@ func RunWorker(cfg *config.Config) error {
 	})))
 	proc.SetSiteConfigReader(chatStore)
 	proc.SetParseCache(processor.NewParseCache(stor, parseIdentity))
+	proc.SetLibraryScreening(libScreen)
+	proc.SetLibraryFacts(libfacts.NewStore(db.Main))
 	proc.SetKBOverrideLister(kbconfig.NewStore(db.Main))
 	proc.SetMainDB(db.Main)
 	proc.SetVectorPool(db.Vector)
@@ -365,6 +387,8 @@ func RunWorker(cfg *config.Config) error {
 		QueryCache: searchService,
 		Links:      filesStore,
 		Storage:    stor,
+		// A retried new copy (retry runs as a re-embed) finishes its swap too.
+		Replace: swapFinalizer,
 	})
 	// Re-embedding: delete old chunks first, then re-process the file.
 	// Wrapped in MarkErrorOnExhaustion like file-processing so a failed
@@ -426,9 +450,10 @@ func RunWorker(cfg *config.Config) error {
 	// it ended, a bulk re-embed is not (see NotifyOnUserRetry).
 	mux.HandleFunc(jobs.TypeReEmbedding, worker.Instrument(worker.NotifyOnUserRetry(worker.MarkErrorOnExhaustion(reembedHandler, filesStore), notifyProducers.FileFinished)))
 	mux.HandleFunc(jobs.TypeKBScreening, worker.Instrument(worker.NewKBScreeningHandler(worker.KBScreeningDeps{
-		Files:  filesStore,
-		Text:   chunkService.GetFileLeafTextAllDims,
-		Reader: chatStore,
+		Files:     filesStore,
+		Text:      chunkService.GetFileLeafTextAllDims,
+		Reader:    chatStore,
+		LibScreen: libScreen,
 	})))
 
 	// Confluence sync: fetch pages, convert to markdown, enqueue file processing.
@@ -627,6 +652,7 @@ func RunWorker(cfg *config.Config) error {
 			StuckFileTimeout:      cfg.StuckFileTimeout,
 			TabularOrphanSweeper:  tabular.NewOrphanSweeper(db.Main),
 			UserFileOrphanSweeper: userFileSweeper,
+			LegacyCrawlBackfill:   files.NewLegacyCrawlBackfill(db.Main, stor),
 			AgentRunExpirer:       adkbridge.NewRunStore(db.Main, 24*time.Hour),
 			BM25StatsRefresher:    bm25Refresher,
 			RagasStore:            ragasStore,

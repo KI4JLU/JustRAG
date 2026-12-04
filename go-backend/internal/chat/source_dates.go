@@ -18,6 +18,10 @@ import (
 type FileDates struct {
 	CreatedAt   time.Time
 	PublishedAt *time.Time
+	// UserFileID is the library file a KB copy belongs to ("" for a source
+	// that is no library copy). enrichSourceDates puts it on the source, so a
+	// KB citation names the same file a library chat would (Atlas#245).
+	UserFileID string
 }
 
 // FileDateLookup resolves file ids to their dates in one batch query. The
@@ -107,6 +111,9 @@ func enrichSourceDates(ctx context.Context, l FileDateLookup, sources []ChatSour
 		// normalising a timezone, say — would silently change the other.
 		created := d.CreatedAt
 		sources[i].CreatedAt = &created
+		if d.UserFileID != "" {
+			sources[i].UserFileID = d.UserFileID
+		}
 		if d.PublishedAt != nil {
 			published := *d.PublishedAt
 			sources[i].PublishedAt = &published
