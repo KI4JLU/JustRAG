@@ -27,3 +27,13 @@ export function fileBadge(file: Pick<LibraryFile, 'name' | 'mime' | 'origin'>): 
     return sourceTypeLabel({ name: file.name })
         ?? (file.mime.split('/').pop()?.replace(/^x-/, '').split(/[.+;]/)[0].toUpperCase().slice(0, 4) || 'FILE');
 }
+
+/**
+ * The name a file shows. A fetched or crawled page is stored as
+ * „<title>_<8 hex of the URL hash>.md" (the hash keeps same-titled pages'
+ * blobs apart); it shows as its title.
+ */
+export function fileTitle(file: Pick<LibraryFile, 'name' | 'origin'>): string {
+    if (file.origin !== 'url' && file.origin !== 'crawl') return file.name;
+    return file.name.replace(/_[0-9a-f]{8}(?=\.[^.]+$|$)/, '').replace(/\.md$/i, '');
+}

@@ -148,8 +148,7 @@ export function TemplatePicker({ id, templates, draft, onApply, onSaveTemplates 
                     type="button"
                     variant="outline"
                     size="sm"
-                    // No press shrink (`active:scale-95`): on a full-width field it reads as a squish.
-                    className="h-9 w-full justify-between font-normal text-on-surface-variant active:scale-100"
+                    className="h-9 w-full justify-between font-normal text-on-surface-variant"
                 >
                     <span className="truncate text-sm">{t('systemNoticeTemplatePick')}</span>
                     <ChevronDown size={16} aria-hidden="true" />
@@ -170,7 +169,7 @@ export function TemplatePicker({ id, templates, draft, onApply, onSaveTemplates 
                                     type="button"
                                     variant="ghost"
                                     size="sm"
-                                    className="h-auto min-w-0 flex-1 justify-start gap-3 text-left font-normal active:scale-100"
+                                    className="h-auto min-w-0 flex-1 justify-start gap-3 text-left font-normal"
                                     onClick={() => { onApply(tpl); setOpen(false); }}
                                 >
                                     <ToneDot tone={tpl.tone} />

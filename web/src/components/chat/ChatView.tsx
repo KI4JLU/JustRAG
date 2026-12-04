@@ -977,7 +977,7 @@ const ChatViewComp = () => {
                         ...(sourceRights.seeCitations ? [
                           { id: CITATIONS_TAB, label: t('sidePanelCitations'), icon: <Quote aria-hidden="true" />, shortcut: t('sidePanelCitationsKey') },
                         ] : []),
-                        { id: FILES_TAB, label: t('filesNav'), icon: <Files aria-hidden="true" /> },
+                        { id: FILES_TAB, label: t('filesNav'), icon: <Files aria-hidden="true" />, shortcut: t('sidePanelFilesKey') },
                       ]}
                       onLaunch={showSideTab}
                       addLabel={t('sidePanelAdd')}

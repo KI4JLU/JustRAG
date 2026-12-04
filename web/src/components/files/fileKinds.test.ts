@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fileKindOf, fileBadge } from './fileKinds';
+import { fileKindOf, fileBadge, fileTitle } from './fileKinds';
 
 // Oracle: a fetched or crawled page is stored as Markdown (API `origin`
 // url/crawl); the „Web" chip lists it, an uploaded .md stays a document.
@@ -26,5 +26,15 @@ describe('fileBadge', () => {
         expect(fileBadge({ name: 'Tetris _ Wikipedia_aeb7d175.md', mime: 'text/markdown', origin: 'url' })).toBe('WEB');
         expect(fileBadge({ name: 'Seite_1.md', mime: 'text/markdown', origin: 'crawl' })).toBe('WEB');
         expect(fileBadge({ name: 'Notizen.md', mime: 'text/markdown', origin: 'upload' })).not.toBe('WEB');
+    });
+});
+
+describe('fileTitle', () => {
+    it('drops the URL hash and .md from fetched and crawled pages only', () => {
+        expect(fileTitle({ name: 'Tetris__App _ App Store_6f666a11.md', origin: 'crawl' })).toBe('Tetris__App _ App Store');
+        expect(fileTitle({ name: 'Seite.md', origin: 'url' })).toBe('Seite');
+        expect(fileTitle({ name: 'Bericht_0a1b2c3d.pdf', origin: 'url' })).toBe('Bericht.pdf');
+        expect(fileTitle({ name: 'Notizen_6f666a11.md', origin: 'upload' })).toBe('Notizen_6f666a11.md');
+        expect(fileTitle({ name: 'Notizen.md', origin: 'upload' })).toBe('Notizen.md');
     });
 });

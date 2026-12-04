@@ -109,7 +109,7 @@ function suspectCitations(v: MessageVerification | null | undefined): Map<number
 // The footer's toggles (confidence, conflicts) read like the „Quellen" trigger
 // beside them: text with a chevron, no grey box on hover — the hover is a
 // slight fade, the open state the rotated chevron.
-const footerChipClass = 'group h-8 gap-1 px-1 py-0 hover:bg-transparent hover:opacity-80 active:scale-100';
+const footerChipClass = 'group h-8 gap-1 px-1 py-0 hover:bg-transparent hover:opacity-80';
 
 const chevronClass = 'size-3.5 transition-transform motion-reduce:transition-none group-aria-expanded:rotate-180';
 
