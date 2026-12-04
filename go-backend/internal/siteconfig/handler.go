@@ -16,6 +16,8 @@ var publicConfigKeys = map[string]bool{
 	"web_search_enabled":      true,
 	"chat_web_search_enabled": true, // per-turn web-search gate: the UI hides its toggle when off
 	"git_repo_enabled":        true,
+	// The base URL tells the viewer which links are Confluence pages (not a secret: it is in every link).
+	"confluence_base_url": true,
 	// Branding: the app name's two parts (logo, window title — before login
 	// too), and the names a prompt preview resolves its placeholders to.
 	"institution_name": true,
