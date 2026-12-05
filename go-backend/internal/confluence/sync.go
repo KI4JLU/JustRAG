@@ -188,8 +188,7 @@ func syncConfluenceSource(ctx context.Context, deps SyncDeps, sourceID string) e
 		// on the strength of what the listing omits.
 		if verr := client.VerifyConnection(ctx); verr != nil {
 			if errors.Is(verr, ErrConfluenceAuthFailed) {
-				markConnectionRejected(ctx, deps.Store, conn, verr)
-				return recordSyncFailure(ctx, deps.Store, source, verr)
+				return rejectCredential(ctx, deps.Store, conn, source, verr)
 			}
 			return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("could not check the token before removing pages: %v", verr))
 		}
@@ -464,14 +463,14 @@ func createClientForSync(ctx context.Context, deps SyncDeps, source *ConfluenceS
 // markConnectionRejected flips a connection to 'error' after Confluence
 // rejected its token during a sync — the same state the interactive calls
 // set, so sources and the profile page agree.
-func markConnectionRejected(ctx context.Context, store ConfluenceStore, conn *ConfluenceConnectionRow, cause error) {
+func markConnectionRejected(ctx context.Context, store ConfluenceStore, conn *ConfluenceConnectionRow, cause error) bool {
 	if conn == nil {
-		return
+		return true
 	}
 	// A rejection reached with an old token says nothing about a token the
 	// owner has just renewed: only flag the connection that still holds it.
 	if cur, err := store.GetConfluenceConnectionByID(ctx, conn.ID); err != nil || cur == nil || cur.Token != conn.Token {
-		return
+		return false
 	}
 	status := "error"
 	msg := cause.Error()
@@ -482,6 +481,19 @@ func markConnectionRejected(ctx context.Context, store ConfluenceStore, conn *Co
 		slog.Warn("failed to mark confluence connection as error after sync auth failure",
 			"connectionId", conn.ID, "error", err)
 	}
+	return true
+}
+
+// rejectCredential records that Confluence rejected the connection's token:
+// the connection is flagged and the failure lands on the source. When the
+// owner has renewed the token since this run started, the rejection is about
+// the old token — nothing is written (the re-attach/renewal just cleaned the
+// source) and the retry sees the new one.
+func rejectCredential(ctx context.Context, store ConfluenceStore, conn *ConfluenceConnectionRow, source *ConfluenceSourceRow, cause error) error {
+	if !markConnectionRejected(ctx, store, conn, cause) {
+		return fmt.Errorf("confluence token was renewed during the sync: %v", cause)
+	}
+	return recordSyncFailure(ctx, store, source, cause)
 }
 
 // handleFetchFailure classifies a failed page fetch. Only a 403/404 needs a
@@ -496,8 +508,7 @@ func markConnectionRejected(ctx context.Context, store ConfluenceStore, conn *Co
 func handleFetchFailure(ctx context.Context, deps SyncDeps, client *ConfluenceClient, conn *ConfluenceConnectionRow, source *ConfluenceSourceRow, err error) error {
 	if errors.Is(err, ErrConfluenceAuthFailed) && !errors.Is(err, ErrConfluenceNotAccessible) {
 		// A plain 401: Confluence rejected the token itself.
-		markConnectionRejected(ctx, deps.Store, conn, err)
-		return recordSyncFailure(ctx, deps.Store, source, err)
+		return rejectCredential(ctx, deps.Store, conn, source, err)
 	}
 	if !errors.Is(err, ErrConfluenceNotAccessible) {
 		return recordSyncFailure(ctx, deps.Store, source, err)
@@ -512,8 +523,7 @@ func handleFetchFailure(ctx context.Context, deps SyncDeps, client *ConfluenceCl
 		// %v, not %w: this is not a credential problem.
 		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("confluence refused a page for a working token: %v", err))
 	case errors.Is(verr, ErrConfluenceAuthFailed):
-		markConnectionRejected(ctx, deps.Store, conn, verr)
-		return recordSyncFailure(ctx, deps.Store, source, verr)
+		return rejectCredential(ctx, deps.Store, conn, source, verr)
 	default:
 		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("could not check the token after %v: %v", err, verr))
 	}
@@ -551,7 +561,7 @@ func handleScopeInaccessible(ctx context.Context, deps SyncDeps, source *Conflue
 	}
 	existing, err := deps.Store.GetFilesByConfluenceSourceID(ctx, source.ID)
 	if err != nil {
-		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("list files of inaccessible source: %w", err))
+		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("%w: list files: %w", errCleanupIncomplete, err))
 	}
 	if err := deleteConfluenceFiles(ctx, deps, existing, true); err != nil {
 		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("%w: %w", errCleanupIncomplete, err))

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -490,8 +491,10 @@ func TestSync_ListingWithProvenTokenDeletesMissingPages(t *testing.T) {
 
 	_ = syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID)
 
-	if want := []string{"f1", "f2"}; !reflect.DeepEqual(store.deletedIDs, want) {
-		t.Errorf("deleted %v, want %v", store.deletedIDs, want)
+	got := append([]string(nil), store.deletedIDs...)
+	sort.Strings(got)
+	if want := []string{"f1", "f2"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("deleted %v, want %v", got, want)
 	}
 }
 
