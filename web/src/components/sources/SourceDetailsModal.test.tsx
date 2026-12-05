@@ -141,13 +141,19 @@ describe('SourceDetailsModal facts and entries', () => {
     expect(document.querySelectorAll('tbody tr[aria-busy="true"]')).toHaveLength(3);
   });
 
-  it('puts a spinner on every entry while the source syncs', () => {
-    const files = [makeFile({ id: 'f-1', name: 'a.md', origin: 'git' }), makeFile({ id: 'f-2', name: 'b.md', origin: 'git' })];
+  it('spins only the entries still being worked on while the source syncs', () => {
+    const files = [
+      makeFile({ id: 'f-1', name: 'a.md', origin: 'git', status: 'completed' }),
+      makeFile({ id: 'f-2', name: 'b.md', origin: 'git', status: 'completed' }),
+      makeFile({ id: 'f-3', name: 'c.md', origin: 'git', status: 'processing' }),
+    ];
     const { rerender } = render(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource({ status: 'syncing' }) }} files={files} onClose={vi.fn()} />);
-    expect(screen.getAllByRole('status').length).toBeGreaterThanOrEqual(2);
-    // The date text gives way to the state while it runs.
-    expect(screen.queryByText(/entryStatusCompleted/)).not.toBeInTheDocument();
-    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource() }} files={files} onClose={vi.fn()} />);
+    // Done entries keep their state and date; only the running one reads "syncing".
+    expect(screen.getAllByText(/entryStatusCompleted/)).toHaveLength(2);
+    const rows = document.querySelectorAll('tbody tr');
+    expect(rows[2].querySelector('[role="status"]')).not.toBeNull();
+    expect(rows[0].querySelector('[role="status"]')).toBeNull();
+    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource() }} files={files.slice(0, 2)} onClose={vi.fn()} />);
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
