@@ -16,6 +16,7 @@ import { useUploadStorageNotice } from '../hooks/useUploadStorageNotice';
 import { useToast } from '../contexts/ToastContext';
 import { ConfluenceModal } from '../components/sidebar/ConfluenceModal';
 import { SyncScheduleSelect } from '../components/sidebar/SyncScheduleSelect';
+import { syncedSourceErrorKey } from '../components/sources/sourceDetails';
 import { errorInfo, uploadFailureMessage, userErrorMessage } from '../utils/userErrors';
 
 interface GlobalKbSettingsProps {
@@ -811,6 +812,11 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
                                                     {source.spaceKey}{source.rootPageTitle ? ` / ${source.rootPageTitle}` : ''}
                                                 </div>
                                                 <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>{source.status} · {source.pageCount} {t('pages')}</div>
+                                                {syncedSourceErrorKey({ kind: 'confluence', source }) && (
+                                                    <div style={{ fontSize: '0.7rem', color: 'var(--error-text)' }}>
+                                                        {t(syncedSourceErrorKey({ kind: 'confluence', source })!)}
+                                                    </div>
+                                                )}
                                             </div>
                                             <div style={{ display: 'flex', gap: '4px' }}>
                                                 <button
