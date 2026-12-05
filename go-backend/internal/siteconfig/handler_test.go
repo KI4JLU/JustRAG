@@ -45,7 +45,7 @@ func makeRows() []siteconfig.SiteConfigRow {
 		{Key: "web_search_enabled", Value: strPtr("true")},
 		{Key: "chat_web_search_enabled", Value: strPtr("false")},
 		{Key: "git_repo_enabled", Value: strPtr("false")},
-		{Key: "confluence_base_url", Value: strPtr("https://wiki.example.org/confluence")},
+		{Key: "confluence_base_url", Value: strPtr("https://confluence.example.com")},
 		{Key: "institution_name", Value: strPtr("Scholar")},
 		{Key: "google_search_api_key", Value: strPtr("secret-api-key")},
 		{Key: "openai_api_key", Value: strPtr("sk-secret")},
@@ -433,7 +433,7 @@ func TestGetSiteConfig_ConfluenceBaseURLNeedsASession(t *testing.T) {
 	}
 	for _, role := range []string{"user", "admin"} {
 		got := get(&auth.Claims{ID: "7", Role: role})["confluence_base_url"]
-		if got != "https://wiki.example.org/confluence" {
+		if got != "https://confluence.example.com" {
 			t.Errorf("role %q: confluence_base_url = %q", role, got)
 		}
 	}
