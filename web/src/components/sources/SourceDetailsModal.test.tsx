@@ -16,7 +16,7 @@ const makeRssFeed = (over: Partial<RssFeed> = {}): RssFeed => ({
 });
 
 const makeConfluenceSource = (over: Partial<ConfluenceSource> = {}): ConfluenceSource => ({
-  id: 'conf-1', kbId: 'kb-1', connectionId: 'conn-1', spaceKey: 'ENG', rootPageId: null,
+  id: 'conf-1', kbId: 'kb-1', connectionId: 'conn-1', issue: null, spaceKey: 'ENG', rootPageId: null,
   rootPageTitle: null, includeAttachments: false, syncSchedule: 'manual', nextSyncAt: null,
   status: 'active', errorMessage: null, consecutiveFailures: 0, lastSyncedAt: null,
   pageCount: 0, syncProgress: 0, syncTotal: 0, createdAt: '2026-06-12T00:00:00Z',

@@ -29,6 +29,24 @@ export const SOURCE_SYNC_ERROR_KEY: Record<SyncedSourceTarget['kind'], string> =
     web: 'webSourceSyncError',
 };
 
+/**
+ * The message key of a synced source that cannot sync, or undefined when it is
+ * fine. A Confluence source can also fail without status `error`: its
+ * connection was removed or rejected (`issue`), which the source reports even
+ * while it is idle. `scope_inaccessible` is the one errorMessage the backend
+ * sets as a code: the token works but the user lost access to the space or
+ * page, so its pages were removed. Any other errorMessage stays unshown.
+ */
+export function syncedSourceErrorKey(target: SyncedSourceTarget): string | undefined {
+    if (target.kind === 'confluence') {
+        const { issue, status, errorMessage } = target.source;
+        if (issue === 'connection_missing') return 'confluenceSourceConnectionMissing';
+        if (issue === 'connection_error') return 'confluenceSourceConnectionError';
+        if (status === 'error' && errorMessage === 'scope_inaccessible') return 'confluenceSourceScopeInaccessible';
+    }
+    return target.source.status === 'error' ? SOURCE_SYNC_ERROR_KEY[target.kind] : undefined;
+}
+
 export function sourceDetailsTitle(target: SourceDetailsTarget): string {
     switch (target.kind) {
         case 'rss': return target.source.title || target.source.url;
