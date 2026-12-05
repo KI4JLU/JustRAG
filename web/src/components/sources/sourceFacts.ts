@@ -22,6 +22,11 @@ export function useSourceFacts(target: SourceDetailsTarget) {
         daily: t('syncScheduleDaily'),
         weekly: t('syncScheduleWeekly'),
     };
+    const scheduleMode: Record<SyncSchedule, string> = {
+        manual: t('syncModeManual'),
+        daily: t('syncModeDaily'),
+        weekly: t('syncModeWeekly'),
+    };
     const s = target.source;
     const statusLabel = s.status === 'active' ? t('active')
         : s.status === 'paused' ? t('paused')
@@ -50,6 +55,7 @@ export function useSourceFacts(target: SourceDetailsTarget) {
         count, countLabel,
         statusLabel, statusTone, progress,
         schedule: scheduleLabel[s.syncSchedule],
+        scheduleMode: scheduleMode[s.syncSchedule],
         lastLabel, lastAt, nextAt,
         dateTime,
     };
