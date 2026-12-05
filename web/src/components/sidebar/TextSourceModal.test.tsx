@@ -103,6 +103,12 @@ describe('TextSourceViewer origin link', () => {
     expect(screen.getByRole('link', { name: 'openInConfluence' })).toBeInTheDocument();
   });
 
+  it('lets a crawl origin win over a link under the Confluence base URL', () => {
+    viewer('crawl', 'https://wiki.example.org/confluence/display/A/B');
+    expect(screen.getByRole('link', { name: 'openOriginal' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'openInConfluence' })).not.toBeInTheDocument();
+  });
+
   it('names Confluence for a Confluence file', () => {
     viewer('confluence', 'https://elsewhere.example.org/x');
     expect(screen.getByRole('link', { name: 'openInConfluence' })).toBeInTheDocument();

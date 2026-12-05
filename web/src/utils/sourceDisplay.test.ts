@@ -84,5 +84,10 @@ describe('isConfluenceUrl', () => {
   it('is false without a usable base URL', () => {
     expect(isConfluenceUrl('https://x.atlassian.net/wiki/spaces/A', undefined)).toBe(false);
     expect(isConfluenceUrl('https://x.org/a', 'not a url')).toBe(false);
+    // An address that is no web address cannot be the base.
+    expect(isConfluenceUrl('https://wiki.example.org/docs/page', 'ftp://wiki.example.org/docs')).toBe(false);
+    expect(isConfluenceUrl('ftp://wiki.example.org/docs/page', 'https://wiki.example.org/docs')).toBe(false);
+    // http and https of one host are the same system.
+    expect(isConfluenceUrl('http://wiki.example.org/docs/page', 'https://wiki.example.org/docs')).toBe(true);
   });
 });
