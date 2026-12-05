@@ -1863,6 +1863,59 @@ export default function AdminAgentTab({ siteConfigs, setSiteConfigs, onSubmit, f
                     />
                 </Section>
 
+                <Section title={t('agentSectionPublication')} {...sectionState('publication')}>
+                    <FieldRow
+                        label={t('pubCfgMinRatings')}
+                        help={t('pubCfgMinRatingsHelp')}
+                        type="number"
+                        min={1}
+                        max={1000}
+                        step={1}
+                        value={siteConfigs.publication_min_ratings ?? '15'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_min_ratings: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgMinAverage')}
+                        help={t('pubCfgMinAverageHelp')}
+                        type="number"
+                        min={1}
+                        max={5}
+                        step={0.1}
+                        value={siteConfigs.publication_min_rating_avg ?? '4.0'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_min_rating_avg: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgMaxOpenDays')}
+                        help={t('pubCfgMaxOpenDaysHelp')}
+                        type="number"
+                        min={1}
+                        max={365}
+                        step={1}
+                        value={siteConfigs.publication_feedback_max_open_days ?? '14'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_feedback_max_open_days: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgRatingMaxAge')}
+                        help={t('pubCfgRatingMaxAgeHelp')}
+                        type="number"
+                        min={30}
+                        max={3650}
+                        step={1}
+                        value={siteConfigs.publication_rating_max_age_days ?? '365'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_rating_max_age_days: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgReviewDays')}
+                        help={t('pubCfgReviewDaysHelp')}
+                        type="number"
+                        min={1}
+                        max={90}
+                        step={1}
+                        value={siteConfigs.publication_review_days ?? '14'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_review_days: e.target.value }))}
+                    />
+                </Section>
+
                 <Section title={t('agentSectionTools')} {...sectionState('tools')}>
                     <AdminMCPSection siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} />
 

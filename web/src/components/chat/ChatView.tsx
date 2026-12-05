@@ -21,6 +21,10 @@ import { hasAgentSteps } from '../agentSteps/buildSteps';
 import { ComposerUploadSync, useComposerUploads } from '../../hooks/useComposerUploads';
 import { useUploadStorageNotice } from '../../hooks/useUploadStorageNotice';
 import { useKbStartPage } from '../../hooks/useKbStartPage';
+import { ReviewRequestBanner } from '../publication/ReviewRequestBanner';
+import { useOpenReview } from '../../publication/useOpenReview';
+import { useOptionalAppNav } from '../../contexts/AppNavContext';
+import { TopicRatingCard } from '../publication/TopicRatingCard';
 import { RoleStartCards, START_SKELETON_DELAY, StartBlockSkeleton, StartGlow, TitleCard, UploadStart } from '../kbSettings/assistant/StartPageParts';
 import { activeTaskStart, pageMode, pageQuestions, showsGeneratedQuestions, soleRoleName, startEntries, startOf, suggestionQuestions, taskModeEntry } from '../kbSettings/assistant/startPageModel';
 import { libraryRefFile, toMessageAttachments } from '../../utils/chatAttachments';
@@ -194,6 +198,9 @@ const ChatViewComp = () => {
   const shownDescription = currentKb?.description?.trim() || t('kbHeaderDefault');
   // The role badge also reads the start page's roles in a saved conversation.
   const { startPage, loading: startPageLoading, shape: startShape } = useKbStartPage(currentKb?.id, showSystemPrompt);
+  // The review's read access ends with the recommendation: back to the topics.
+  const appNav = useOptionalAppNav();
+  const [openReview, clearOpenReview] = useOpenReview(currentKb && !currentKb.previewRole ? currentKb.id : undefined);
   const configuredStart = startPage?.configured ? startPage : null;
   // How an empty chat starts — the input field, role cards, an upload area or
   // the first-source prompt — is known only once the start page and the file
@@ -322,6 +329,8 @@ const ChatViewComp = () => {
   const chatRoleName = chat.chatRoleId
     ? chatRole?.name
     : startPage?.roles.find(r => r.id === startPage.activeRoleId)?.name;
+  // The stage's header row shows the chat's role (and the way back from a role start).
+  const roleHeader = !!((startPage && (chat.chatRoleId || (chat.roleStart && showStart))) || (chat.messages.length > 0 && chatRoleName));
   const examplePrompts = useMemo(() => {
     // A chat started from a role card that opens the input field: that card's suggestions.
     if (chat.roleStart) return chat.roleStart.kind === 'input' ? suggestionQuestions(chat.roleStart.suggestions, generatedPrompts) : [];
@@ -438,18 +447,22 @@ const ChatViewComp = () => {
                   // The start page itself names it in its title block (a single role) or on its
                   // cards. The stage's header row: it stays on the column's centre axis when the
                   // sources card opens.
-                  header={!openingChat && ((startPage && (chat.chatRoleId || (chat.roleStart && showStart))) || (chat.messages.length > 0 && chatRoleName)) ? (
+                  header={!openingChat && (openReview || roleHeader) ? (
                     <>
-                      {chat.roleStart && showStart && (
+                      {openReview && currentKb && (
+                        // An expert review the system admins asked this person for (kbpublication).
+                        <ReviewRequestBanner kbId={currentKb.id} kbName={currentKb.name} review={openReview} onDone={() => { clearOpenReview(); appNav?.onViewSharedTopics(); }} />
+                      )}
+                      {roleHeader && chat.roleStart && showStart && (
                         <Button variant="ghost" size="sm" onClick={chat.handleNewChat}>
                           <ArrowLeft className="size-4" aria-hidden="true" /> {t('asstBackToStart')}
                         </Button>
                       )}
-                      {chatRoleName ? (
+                      {roleHeader && (chatRoleName ? (
                         <Badge tone="primary">{t('asstRoleBadge').replace('{role}', chatRoleName)}</Badge>
                       ) : chat.chatRoleId ? (
                         <Notice tone="neutral" className="max-w-xl">{t('asstRoleDeleted')}</Notice>
-                      ) : null}
+                      ) : null)}
                     </>
                   ) : undefined}
                   composer={(
@@ -917,6 +930,10 @@ const ChatViewComp = () => {
                                 </div>
                               );
                             })()}
+                            {!chat.loading && currentKb && chat.messages.length >= 2 && !currentKb.previewRole && (
+                              // Asks a member who has used the topic a few times to rate it (kbfeedback).
+                              <TopicRatingCard kbId={currentKb.id} kbName={currentKb.name} />
+                            )}
                           </MessageScrollerContent>
                           </ChatStageColumn>
                         </MessageScrollerViewport>

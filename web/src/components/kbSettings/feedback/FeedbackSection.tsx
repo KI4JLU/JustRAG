@@ -1,0 +1,267 @@
+import { useCallback, useEffect, useState } from 'react';
+import { FileText, Info, Lock, MessageSquare, Search, Star, ThumbsDown, ThumbsUp } from 'lucide-react';
+import {
+    Badge, Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, FilterChips, IconTile, Item, ItemActions,
+    ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSkeleton, ItemTitle, Alert,
+} from '@ki4jlu/design-system';
+import { useTheme } from '../../../contexts/ThemeContext';
+import { useToast } from '../../../contexts/ToastContext';
+import { FooterActions } from '../../admin/FooterActions';
+import type { KbSettingsSection } from '../../../types';
+import {
+    fetchFeedbackItems, fetchFeedbackSummary, resolveFeedback,
+    type FeedbackItem, type FeedbackState, type FeedbackSummary,
+} from '../../../publication/api';
+import { RatingBars, Stars } from '../../publication/parts';
+import { fill, formatAverage, formatDate } from '../../../publication/format';
+import { FeedbackDetail } from './FeedbackDetail';
+
+interface Props {
+    kbId: string;
+    footerSlot: HTMLElement | null;
+    onOpenSection: (s: KbSettingsSection) => void;
+    onClose: () => void;
+}
+
+/**
+ * Thema-Einstellungen › Feedback: how the topic's group rated it and what
+ * their feedback says, so the owner and KB admins can act on it. The head sums
+ * up (rating, answer feedback, open items) and names the sources that keep
+ * showing up in negatively rated answers; the list below is worked off item by
+ * item (FeedbackDetail). Nobody here learns who gave a feedback.
+ */
+export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Props) {
+    const { t, language } = useTheme();
+    const toast = useToast();
+    const [summary, setSummary] = useState<FeedbackSummary | null>(null);
+    const [state, setState] = useState<FeedbackState>('open');
+    const [items, setItems] = useState<FeedbackItem[] | null>(null);
+    const [more, setMore] = useState(false);
+    const [failed, setFailed] = useState(false);
+    const [openItem, setOpenItem] = useState<string | null>(null);
+
+    const load = useCallback(() => {
+        setFailed(false);
+        setItems(null);
+        Promise.all([fetchFeedbackSummary(kbId), fetchFeedbackItems(kbId, state)]).then(([s, list]) => {
+            setSummary(s);
+            setItems(list);
+            setMore(list.length === 50);
+        }, () => setFailed(true));
+    }, [kbId, state]);
+    useEffect(load, [load]);
+
+    const loadMore = () => {
+        if (!items?.length) return;
+        fetchFeedbackItems(kbId, state, items[items.length - 1].createdAt).then((next) => {
+            setItems([...items, ...next]);
+            setMore(next.length === 50);
+        }, () => toast.error(t('fbLoadFailed')));
+    };
+
+    if (openItem) {
+        return (
+            <FeedbackDetail
+                kbId={kbId}
+                itemId={openItem}
+                footerSlot={footerSlot}
+                onBack={() => { setOpenItem(null); load(); }}
+                onOpenSection={onOpenSection}
+            />
+        );
+    }
+
+    if (failed) {
+        return (
+            <div className="pt-6">
+                <Alert tone="warning" icon={<Info />}>
+                    <span className="flex flex-wrap items-center gap-x-3">
+                        {t('fbLoadFailed')}
+                        <Button variant="link" size="sm" className="px-0" onClick={load}>{t('asstRetry')}</Button>
+                    </span>
+                </Alert>
+            </div>
+        );
+    }
+
+    const answersTotal = summary ? summary.answers.positive + summary.answers.negative : 0;
+    const positiveShare = summary && answersTotal > 0 ? Math.round((summary.answers.positive / answersTotal) * 100) : null;
+
+    const quickDismiss = async (item: FeedbackItem) => {
+        try {
+            await resolveFeedback(kbId, { itemIds: [item.id], action: 'no_change', note: '', notify: false });
+            load();
+        } catch {
+            toast.error(t('fbResolveFailed'));
+        }
+    };
+
+    return (
+        <div className="@container flex flex-col gap-6 pt-6">
+            <div className="grid grid-cols-1 gap-3 @2xl:grid-cols-[1.2fr_1fr_1fr]" aria-busy={!summary}>
+                <Card className="flex items-center gap-4 p-4">
+                    <div className="flex flex-col gap-1">
+                        <span className="text-sm text-on-surface-variant">{t('fbTopicRating')}</span>
+                        {summary && summary.rating.count > 0 ? (
+                            <>
+                                <span className="text-stat-lg text-on-surface">
+                                    {formatAverage(summary.rating.average, language)}
+                                    <span className="ml-1 text-sm font-medium text-on-surface-variant">{t('fbOfFive')}</span>
+                                </span>
+                                <Stars value={summary.rating.average} />
+                                <span className="text-label-sm text-on-surface-variant">{fill(t(summary.rating.count === 1 ? 'fbRatingsOne' : 'fbRatingsMany'), { n: summary.rating.count })}</span>
+                            </>
+                        ) : (
+                            <span className="text-sm text-on-surface">{summary ? t('fbNoRatings') : '…'}</span>
+                        )}
+                    </div>
+                    {summary && summary.rating.count > 0 && <RatingBars rating={summary.rating} />}
+                </Card>
+                <Card className="flex flex-col gap-1 p-4">
+                    <span className="text-sm text-on-surface-variant">{t('fbAnswerFeedback')}</span>
+                    <span className="text-stat-lg text-on-surface">
+                        {positiveShare === null ? '–' : `${positiveShare} %`}
+                        {positiveShare !== null && <span className="ml-1 text-sm font-medium text-on-surface-variant">{t('fbPositive')}</span>}
+                    </span>
+                    {summary && (
+                        <span className="text-label-sm text-on-surface-variant">
+                            {fill(t('fbAnswerCounts'), { pos: summary.answers.positive, neg: summary.answers.negative, c: summary.answers.withComment })}
+                        </span>
+                    )}
+                </Card>
+                <Card className="flex flex-col gap-1 p-4">
+                    <span className="text-sm text-on-surface-variant">{t('fbOpenItems')}</span>
+                    <span className="text-stat-lg text-on-surface">{summary?.open ?? '–'}</span>
+                    {summary && summary.overdue > 0 && (
+                        <span className="text-label-sm text-error">{fill(t('fbOverdue'), { n: summary.overdue, days: summary.thresholds.maxOpenDays })}</span>
+                    )}
+                </Card>
+            </div>
+
+            {summary && (summary.causes.length > 0 || summary.unsupported > 0) && (
+                <section className="flex flex-col gap-2" aria-labelledby="fb-causes">
+                    <h3 id="fb-causes" className="m-0 flex flex-wrap items-baseline gap-x-2 text-base font-semibold text-on-surface">
+                        {t('fbCauses')}
+                        <span className="text-sm font-normal text-on-surface-variant">{t('fbCausesHint')}</span>
+                    </h3>
+                    <ItemGroup variant="card">
+                        {summary.causes.map((c) => (
+                            <Item key={c.fileId} size="sm">
+                                <ItemMedia><IconTile tone="warning" size="sm"><FileText aria-hidden="true" /></IconTile></ItemMedia>
+                                <ItemContent>
+                                    <ItemTitle>{c.fileName || t('fbUnknownSource')}</ItemTitle>
+                                    <ItemDescription>
+                                        {[
+                                            fill(t('fbCauseNegative'), { n: c.negative }),
+                                            c.outdated > 0 ? fill(t('fbCauseOutdated'), { n: c.outdated }) : null,
+                                            c.importedAt ? fill(t('fbCauseImported'), { date: formatDate(c.importedAt, language) }) : null,
+                                        ].filter(Boolean).join(' · ')}
+                                    </ItemDescription>
+                                </ItemContent>
+                            </Item>
+                        ))}
+                        {summary.unsupported > 0 && (
+                            <Item size="sm">
+                                <ItemMedia><IconTile tone="warning" size="sm"><Search aria-hidden="true" /></IconTile></ItemMedia>
+                                <ItemContent>
+                                    <ItemTitle>{t('fbUnsupported')}</ItemTitle>
+                                    <ItemDescription>{fill(t(summary.unsupported === 1 ? 'fbUnsupportedOne' : 'fbUnsupportedMany'), { n: summary.unsupported })}</ItemDescription>
+                                </ItemContent>
+                            </Item>
+                        )}
+                    </ItemGroup>
+                    <p className="m-0 text-sm text-on-surface-variant">{t('fbCausesFix')}</p>
+                </section>
+            )}
+
+            <section className="flex flex-col gap-2" aria-labelledby="fb-items">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 id="fb-items" className="m-0 text-base font-semibold text-on-surface">{t('fbItems')}</h3>
+                    <FilterChips
+                        aria-label={t('fbItemsFilter')}
+                        value={state}
+                        onValueChange={(v) => setState(v as FeedbackState)}
+                        options={[
+                            { value: 'open', label: t('fbStateOpen'), count: summary?.open },
+                            { value: 'resolved', label: t('fbStateResolved') },
+                            { value: 'positive', label: t('fbStatePositive') },
+                            { value: 'all', label: t('fbStateAll') },
+                        ]}
+                    />
+                </div>
+                {items === null ? (
+                    <ItemGroup variant="card" aria-busy="true">{[0, 1, 2].map((i) => <ItemSkeleton key={i} media lines={2} />)}</ItemGroup>
+                ) : items.length === 0 ? (
+                    <Empty>
+                        <EmptyHeader>
+                            <EmptyMedia variant="icon"><MessageSquare aria-hidden="true" /></EmptyMedia>
+                            <EmptyTitle>{t(state === 'open' ? 'fbEmptyOpenTitle' : 'fbEmptyTitle')}</EmptyTitle>
+                            <EmptyDescription>{t(state === 'open' ? 'fbEmptyOpen' : 'fbEmpty')}</EmptyDescription>
+                        </EmptyHeader>
+                    </Empty>
+                ) : (
+                    <>
+                        <ItemGroup variant="card" role="list">
+                            {items.map((item) => (
+                                <FeedbackRow key={item.id} item={item} onOpen={() => setOpenItem(item.id)} onDismiss={() => void quickDismiss(item)} />
+                            ))}
+                        </ItemGroup>
+                        {more && <Button variant="outline" className="self-start" onClick={loadMore}>{t('fbLoadMore')}</Button>}
+                    </>
+                )}
+            </section>
+
+            <FooterActions slot={footerSlot}>
+                <span className="mr-auto self-center text-sm text-on-surface-variant">{t('fbFooterPrivacy')}</span>
+                <Button variant="outline" onClick={onClose}>{t('close')}</Button>
+            </FooterActions>
+        </div>
+    );
+}
+
+function FeedbackRow({ item, onOpen, onDismiss }: { item: FeedbackItem; onOpen: () => void; onDismiss: () => void }) {
+    const { t, language } = useTheme();
+    const icon = item.kind === 'rating'
+        ? <IconTile tone="warning" size="sm"><Star aria-hidden="true" /></IconTile>
+        : item.rating === 'positive'
+            ? <IconTile tone="success" size="sm"><ThumbsUp aria-hidden="true" /></IconTile>
+            : <IconTile tone="error" size="sm"><ThumbsDown aria-hidden="true" /></IconTile>;
+    const title = item.comment
+        ? `„${item.comment}“`
+        : item.kind === 'rating' ? fill(t('fbRatingNoComment'), { n: item.stars ?? 0 }) : t(item.rating === 'positive' ? 'fbHelpfulNoComment' : 'fbUnhelpfulNoComment');
+    return (
+        <Item role="listitem" size="sm">
+            <ItemMedia>{icon}</ItemMedia>
+            <ItemContent>
+                <ItemTitle className="w-full">
+                    <span className="line-clamp-2 min-w-0">{title}</span>
+                </ItemTitle>
+                <ItemDescription className="flex flex-wrap items-center gap-1.5">
+                    {item.kind === 'rating' && item.stars !== undefined && (
+                        <>
+                            <Stars value={item.stars} size={12} />
+                            <span className="sr-only">{fill(t('fbStarsSr'), { n: item.stars })}</span>
+                            <Badge tone="neutral">{t('fbTopicRatingBadge')}</Badge>
+                        </>
+                    )}
+                    {item.reason && <Badge tone="warning">{t(`feedbackReason_${item.reason}`)}</Badge>}
+                    {item.kind === 'answer' && !item.shared && (
+                        <Badge tone="neutral"><Lock className="size-3" aria-hidden="true" />{t('fbNotShared')}</Badge>
+                    )}
+                    {item.resolution && <Badge tone="success">{t(`fbAction_${item.resolution}`)}</Badge>}
+                    <span>
+                        {[
+                            item.question ? fill(t('fbQuestionPrefix'), { q: item.question.length > 80 ? `${item.question.slice(0, 80)}…` : item.question }) : null,
+                            formatDate(item.createdAt, language),
+                            item.overdue ? t('fbOverdueShort') : null,
+                        ].filter(Boolean).join(' · ')}
+                    </span>
+                </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+                {item.open && <Button variant="ghost" size="sm" onClick={onDismiss}>{t('fbDismiss')}</Button>}
+                <Button variant="outline" size="sm" onClick={onOpen}>{t('fbOpen')}</Button>
+            </ItemActions>
+        </Item>
+    );
+}

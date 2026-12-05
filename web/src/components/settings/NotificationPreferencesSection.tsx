@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, SettingsRow, Skeleton } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
+import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { Choice } from '../form/Choice';
 import {
-  NOTIFICATION_TYPES, fetchNotificationPreferences, saveNotificationPreferences,
+  ADMIN_NOTIFICATION_TYPES, NOTIFICATION_TYPES, fetchNotificationPreferences, saveNotificationPreferences,
   type NotificationDelivery, type NotificationPreferences, type NotificationType,
 } from '../../notifications/api';
 import { TYPE_PREF_LABEL_KEYS, fill } from '../../notifications/notificationCopy';
@@ -21,6 +22,8 @@ import { setSettingsDialogTab } from '../../hooks/settingsDialog';
  */
 export function NotificationPreferencesSection() {
   const { t } = useTheme();
+  const { user } = useAuth();
+  const isSystemAdmin = user.role === 'admin' || user.role === 'superadmin';
   const toast = useToast();
   const [prefs, setPrefs] = useState<NotificationPreferences | null>(null);
   const [failed, setFailed] = useState(false);
@@ -103,7 +106,7 @@ export function NotificationPreferencesSection() {
           )}
         />
       )}
-      {NOTIFICATION_TYPES.map((type) => {
+      {NOTIFICATION_TYPES.filter((type) => isSystemAdmin || !ADMIN_NOTIFICATION_TYPES.has(type)).map((type) => {
         const labelId = `settings-notif-${type}`;
         return (
           <SettingsRow

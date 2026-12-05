@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import axios from 'axios';
 import { API_BASE_URL } from '../../api';
 import { LeaveGuard } from '../ui/LeaveGuard';
-import { Check, History, House, Info, Loader2, Shield, SlidersHorizontal, Trash2, Users } from 'lucide-react';
+import { Check, Globe, History, House, Info, Loader2, MessageSquare, Shield, SlidersHorizontal, Trash2, Users } from 'lucide-react';
 import { Button, Notice, SettingsDialog } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useModalContext } from '../../contexts/ModalContext';
@@ -18,7 +18,9 @@ import { allRoles } from '../kbSettings/assistant/roleModel';
 import { VersionHistorySection } from '../kbSettings/assistant/VersionHistorySection';
 import { AssistantSettingsContext, useAssistantSettingsStore, type AssistantSettings } from '../kbSettings/assistant/useAssistantSettings';
 
-// Only loaded when the Mitglieder section is opened.
+// Only loaded when their section is opened.
+const FeedbackSection = lazy(() => import('../kbSettings/feedback/FeedbackSection').then(m => ({ default: m.FeedbackSection })));
+const PublicationSection = lazy(() => import('../kbSettings/publication/PublicationSection').then(m => ({ default: m.PublicationSection })));
 const KbMembersPanel = lazy(() => import('../kbSettings/KbMembersPanel').then(m => ({ default: m.KbMembersPanel })));
 
 interface KbSettingsDialogProps {
@@ -131,6 +133,8 @@ export function KbSettingsDialog({
     const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
     const addingMembers = section === 'members' && membersView === 'add';
     const editingRole = section === 'behavior' && roleEditorOpen;
+    // Feedback and Veröffentlichung hold no drafts: their own actions take the footer.
+    const ownFooter = section === 'feedback' || section === 'publication';
     const [membersRevision, setMembersRevision] = useState(0);
     const setRoleDraft = (userId: string, role: KbAssignableRole | null) => setRoleDrafts(prev => {
         const next = { ...prev };
@@ -292,6 +296,28 @@ export function KbSettingsDialog({
                         ),
                     },
                     {
+                        value: 'feedback',
+                        label: t('fbTitle'),
+                        icon: <MessageSquare aria-hidden="true" />,
+                        keywords: kbSettingsKeywords('feedback', t),
+                        content: (
+                            <Suspense fallback={<Loader2 className="mt-6 size-5 animate-spin text-on-surface-variant" aria-hidden="true" />}>
+                                <FeedbackSection kbId={kb.id} footerSlot={footerSlot} onOpenSection={openSection} onClose={() => void requestClose()} />
+                            </Suspense>
+                        ),
+                    },
+                    {
+                        value: 'publication',
+                        label: t('pubTitle'),
+                        icon: <Globe aria-hidden="true" />,
+                        keywords: kbSettingsKeywords('publication', t),
+                        content: (
+                            <Suspense fallback={<Loader2 className="mt-6 size-5 animate-spin text-on-surface-variant" aria-hidden="true" />}>
+                                <PublicationSection kbId={kb.id} footerSlot={footerSlot} onOpenSection={openSection} onClose={() => void requestClose()} />
+                            </Suspense>
+                        ),
+                    },
+                    {
                         value: 'versions',
                         label: t('asstVersions'),
                         icon: <History aria-hidden="true" />,
@@ -301,8 +327,8 @@ export function KbSettingsDialog({
                     },
                 ]}
                 // Versionsverlauf has no footer: nothing there is a draft.
-                footer={section === 'versions' ? undefined : addingMembers || editingRole ? (
-                    <div ref={setFooterSlot} className={editingRole ? 'flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between' : 'ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end'} />
+                footer={section === 'versions' ? undefined : addingMembers || editingRole || ownFooter ? (
+                    <div ref={setFooterSlot} className={editingRole ? 'flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between' : ownFooter ? 'flex w-full flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end' : 'ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end'} />
                 ) : (
                     <>
                         <div className="flex items-center gap-3">

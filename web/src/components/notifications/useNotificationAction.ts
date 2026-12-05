@@ -8,6 +8,8 @@ import type { NotificationAction } from '../../notifications/notificationCopy';
 import { openExternal } from '../../utils/openExternal';
 import { isExternalNoticeHref } from '../../utils/systemNotice';
 import { notificationFailure } from './notificationFailure';
+import { openTopicSettings } from '../../hooks/useTopicSettings';
+import { openAdminDialog } from '../../hooks/adminDialog';
 
 /**
  * Runs a notification's action (open its topic, its file, its chat, its link)
@@ -30,6 +32,12 @@ export function useNotificationAction() {
     void read(n);
     switch (target.kind) {
       case 'open-topic': onOpenTopic(target.kbId); return;
+      case 'open-topic-settings':
+        // Settings belong to the topic's URL: open the topic first, then the section.
+        onOpenTopic(target.kbId);
+        queueMicrotask(() => openTopicSettings(target.section));
+        return;
+      case 'open-admin': openAdminDialog(target.section); return;
       case 'open-chat': onOpenChatById?.(target.chatId); return;
       case 'link':
         if (isExternalNoticeHref(target.href)) openExternal(target.href);

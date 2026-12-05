@@ -84,6 +84,11 @@ export function AppNavProvider({ value, children }: { value: AppNavContextValue;
   return <AppNavContext.Provider value={value}>{children}</AppNavContext.Provider>;
 }
 
+/** useAppNav for a component that also renders outside the app shell (tests, stories): null there. */
+export function useOptionalAppNav(): AppNavContextValue | null {
+  return useContext(AppNavContext);
+}
+
 export function useAppNav(): AppNavContextValue {
   const ctx = useContext(AppNavContext);
   if (!ctx) throw new Error('useAppNav must be used within AppNavProvider');

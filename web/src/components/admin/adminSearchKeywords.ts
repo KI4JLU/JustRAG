@@ -26,6 +26,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'webSearchEnabled',
     ],
     agent: [...AGENT_SEARCH_KEYS],
+    approvals: ['apprOpen', 'apprDecided', 'apprAccept', 'apprDecline', 'apprRequestReview', 'apprKeywords'],
     site: [
         'namesSection', 'institutionNameLabel', 'systemNameLabel', 'assistantNameLabel',
         'confluenceSettings', 'confluenceEnabled', 'confluenceBaseUrl', 'gitRepoSettings', 'gitRepoEnabled',

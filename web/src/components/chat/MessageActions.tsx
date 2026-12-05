@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Copy, Pencil, GitBranch, RefreshCw, ThumbsUp, ThumbsDown, ExternalLink, Network } from 'lucide-react';
-import { Button, MessageAction, MessageActions as DsMessageActions, Textarea } from '@ki4jlu/design-system';
-import type { Message } from '../../types';
+import { Button, Checkbox, MessageAction, MessageActions as DsMessageActions, Textarea, filterChipVariants } from '@ki4jlu/design-system';
+import { FEEDBACK_REASONS, type FeedbackDetails, type FeedbackReason, type Message } from '../../types';
 import { HAPTIC_PATTERNS, triggerHaptic } from '../../utils/haptics';
 import { openExternal } from '../../utils/openExternal';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -14,7 +14,7 @@ interface MessageActionsProps {
     onEdit?: () => void;
     onFork?: () => void;
     onRegenerate?: () => void;
-    onFeedback?: (feedback: 'positive' | 'negative' | null, comment?: string) => void;
+    onFeedback?: (feedback: 'positive' | 'negative' | null, comment?: string, details?: FeedbackDetails) => void;
     onViewGraph?: () => void;
     /** Offers copying the message text (the question row). */
     canCopy?: boolean;
@@ -34,7 +34,7 @@ const MAX_COMMENT_LEN = 2000;
 
 interface FeedbackThumbsProps {
     message: Message;
-    onFeedback: (feedback: 'positive' | 'negative' | null, comment?: string) => void;
+    onFeedback: (feedback: 'positive' | 'negative' | null, comment?: string, details?: FeedbackDetails) => void;
     onOpenChange: (open: boolean) => void;
     t: (key: string) => string;
 }
@@ -42,6 +42,10 @@ interface FeedbackThumbsProps {
 function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbsProps) {
     const [pendingRating, setPendingRating] = useState<'positive' | 'negative' | null>(null);
     const [comment, setComment] = useState('');
+    const [reason, setReason] = useState<FeedbackReason | null>(null);
+    // Ticked by default to encourage sharing (the owners can only act on what they see); the
+    // giver can untick it. Sent only with a comment, so a bare thumb shares nothing.
+    const [shared, setShared] = useState(true);
     const positiveRef = useRef<HTMLButtonElement>(null);
     const negativeRef = useRef<HTMLButtonElement>(null);
     // Anchor the comment popover to whichever thumb opened it (§6: open from the thumb).
@@ -55,12 +59,17 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
         activeTriggerRef.current?.focus();
         setPendingRating(null);
         setComment('');
+        setReason(null);
+        setShared(true);
     };
 
     const submitWithComment = () => {
         if (pendingRating === null) return;
         const trimmed = comment.trim();
-        onFeedback(pendingRating, trimmed.length > 0 ? trimmed : undefined);
+        // The extras only when there are any: a plain comment stays a plain comment.
+        const details: FeedbackDetails = { ...(pendingRating === 'negative' && reason ? { reason } : {}), ...(shared ? { shared } : {}) };
+        if (Object.keys(details).length) onFeedback(pendingRating, trimmed.length > 0 ? trimmed : undefined, details);
+        else onFeedback(pendingRating, trimmed.length > 0 ? trimmed : undefined);
         closePopover();
     };
 
@@ -77,6 +86,8 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
         onFeedback(rating);
         setPendingRating(rating);
         setComment('');
+        setReason(null);
+        setShared(true);
     };
 
     return (
@@ -103,7 +114,7 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
                 triggerRef={activeTriggerRef}
                 onClose={closePopover}
                 align="start"
-                width={280}
+                width={pendingRating === 'negative' ? 360 : 300}
                 role="dialog"
                 ariaLabel={pendingRating === 'negative' ? t('feedbackTitleNegative') : t('feedbackTitlePositive')}
             >
@@ -111,6 +122,22 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
                     <p className="m-0 text-sm font-semibold text-on-surface">
                         {pendingRating === 'negative' ? t('feedbackTitleNegative') : t('feedbackTitlePositive')}
                     </p>
+                    {pendingRating === 'negative' && (
+                        <div role="group" aria-label={t('feedbackReasonGroup')} className="flex flex-wrap gap-1.5">
+                            {FEEDBACK_REASONS.map((r) => (
+                                // eslint-disable-next-line design-system/no-raw-ui-elements -- optional pick: FilterChips always has one chip on
+                                <button
+                                    key={r}
+                                    type="button"
+                                    aria-pressed={reason === r}
+                                    className={filterChipVariants({ active: reason === r })}
+                                    onClick={() => setReason(reason === r ? null : r)}
+                                >
+                                    {t(`feedbackReason_${r}`)}
+                                </button>
+                            ))}
+                        </div>
+                    )}
                     {/* eslint-disable-next-line jsx-a11y/no-autofocus */}
                     <Textarea autoFocus
                         value={comment}
@@ -118,6 +145,13 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
                         placeholder={t('feedbackCommentPlaceholder')}
                         rows={3}
                     />
+                    <label className="flex items-start gap-2 text-sm text-on-surface">
+                        <Checkbox checked={shared} onCheckedChange={(v) => setShared(v === true)} className="mt-0.5" />
+                        <span className="flex flex-col gap-0.5">
+                            {t('feedbackShareLabel')}
+                            <span className="text-xs text-on-surface-variant">{t('feedbackShareHint')}</span>
+                        </span>
+                    </label>
                     <div className="flex items-center justify-between gap-2">
                         <span className="text-xs text-on-surface-variant">
                             {comment.length} / {MAX_COMMENT_LEN}

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import axios from 'axios';
-import type { Message, MessageSource, MessageVerification, StructuredTable, KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, MessageConflict, MessageAttachment, TrajectoryEvent } from '../types';
+import type { Message, MessageSource, MessageVerification, StructuredTable, KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, MessageConflict, MessageAttachment, TrajectoryEvent, FeedbackDetails } from '../types';
 import { API_BASE_URL } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
 
@@ -36,6 +36,8 @@ interface RawChatMessage {
   isEnhanced?: boolean;
   reasoning?: string;
   feedback?: 'positive' | 'negative' | null;
+  feedbackReason?: FeedbackDetails['reason'];
+  feedbackShared?: boolean;
   verification?: MessageVerification | null;
   traceId?: string | null;
   structured_table?: StructuredTable | null;
@@ -56,6 +58,8 @@ async function fetchChatMessages(chatId: string): Promise<Message[]> {
     isEnhanced: m.isEnhanced,
     reasoning: m.reasoning,
     feedback: m.feedback,
+    ...(m.feedbackReason ? { feedbackReason: m.feedbackReason } : {}),
+    ...(m.feedbackShared ? { feedbackShared: true } : {}),
     verification: m.verification ?? null,
     traceId: m.traceId ?? null,
     structured_table: m.structured_table ?? null,
@@ -579,18 +583,23 @@ export function useChat({
     void handleSendMessage({ preventDefault() {} } as React.FormEvent);
   }, [draft, handleSendMessage]);
 
-  const handleFeedback = useCallback(async (messageId: string, feedback: 'positive' | 'negative' | null, comment?: string) => {
+  const handleFeedback = useCallback(async (messageId: string, feedback: 'positive' | 'negative' | null, comment?: string, details?: FeedbackDetails) => {
     if (!currentKb || !activeChatIdRef.current) return;
     try {
       await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/chats/${activeChatIdRef.current}/messages/${messageId}/feedback`,
-        { feedback, ...(comment !== undefined ? { comment } : {}) }
+        {
+          feedback,
+          ...(comment !== undefined ? { comment } : {}),
+          ...(details?.reason ? { reason: details.reason } : {}),
+          ...(details?.shared ? { shared: true } : {}),
+        }
       );
       // Update local message tree
       setMessageTree(prev => {
         const updated = new Map(prev);
         const msg = updated.get(messageId);
         if (msg) {
-          updated.set(messageId, { ...msg, feedback, feedbackComment: comment });
+          updated.set(messageId, { ...msg, feedback, feedbackComment: comment, feedbackReason: details?.reason, feedbackShared: details?.shared });
         }
         return updated;
       });

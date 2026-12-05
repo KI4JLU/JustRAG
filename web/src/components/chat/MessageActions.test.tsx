@@ -25,6 +25,9 @@ vi.mock('../../contexts/ThemeContext', () => ({
         answerCopied: 'Copied',
         exportFailed: 'Export failed',
         sourcesHeading: 'Sources',
+        feedbackTitleNegative: 'What could be better?',
+        feedbackReason_outdated: 'Outdated',
+        feedbackShareLabel: 'Include question and answer',
       };
       return translations[key] || key;
     }
@@ -145,6 +148,31 @@ describe('MessageActions feedback flow', () => {
     const textarea = screen.getByPlaceholderText('Optional comment (max 2000 chars)');
     await user.type(textarea, 'great answer');
     await user.click(screen.getByRole('button', { name: 'Send' }));
-    expect(onFeedback).toHaveBeenLastCalledWith('positive', 'great answer');
+    expect(onFeedback).toHaveBeenLastCalledWith('positive', 'great answer', { shared: true });
+  });
+
+  // Oracle: the feedback contract (API.md § Group feedback) — a negative
+  // feedback may carry one reason and the opt-in to share question and answer;
+  // both reach the handler only when chosen.
+  it('sends the chosen reason and the share opt-in with a negative feedback', async () => {
+    const user = userEvent.setup();
+    const onFeedback = vi.fn();
+    render(<MessageActions message={aiMessage} onFeedback={onFeedback} />);
+    await user.click(screen.getByRole('button', { name: 'Unhelpful answer' }));
+    expect(onFeedback).toHaveBeenLastCalledWith('negative');
+    await user.click(screen.getByRole('button', { name: 'Outdated' }));
+    expect(screen.getByRole('checkbox', { name: /Include question and answer/ })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(onFeedback).toHaveBeenLastCalledWith('negative', undefined, { reason: 'outdated', shared: true });
+  });
+
+  it('shares nothing when the person unticks it', async () => {
+    const user = userEvent.setup();
+    const onFeedback = vi.fn();
+    render(<MessageActions message={aiMessage} onFeedback={onFeedback} />);
+    await user.click(screen.getByRole('button', { name: 'Unhelpful answer' }));
+    await user.click(screen.getByRole('checkbox', { name: /Include question and answer/ }));
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(onFeedback).toHaveBeenLastCalledWith('negative', undefined);
   });
 });

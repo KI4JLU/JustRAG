@@ -1,4 +1,5 @@
 import { assistantTranslations } from './translations.assistant';
+import { publicationTranslations } from './translations.publication';
 import { adminTranslations } from './translations.admin';
 import { agentStepsTranslations } from './translations.agentSteps';
 import { workflowTranslations } from './translations.workflow';
@@ -1701,12 +1702,6 @@ export const translations = {
     kbActionPublishLive: { de: 'Veröffentlichen', en: 'Publish' },
     kbStagedBadge: { de: 'Nicht live', en: 'Not live' },
     kbStagedHint: { de: 'Öffentlich, aber noch nicht freigeschaltet: sichtbar nur für Thema-Admins und Systemadmins.', en: 'Public, but not live yet: visible only to topic admins and system admins.' },
-    globalKbCardIncompleteNotice: { de: '{n} von {total} globalen Themen zeigen in „Entdecken“ eine unvollständige Karte. Die fehlenden Angaben stehen am jeweiligen Thema: Kategorie im ⋮-Menü, Beschreibung in den Thema-Einstellungen unter Startseite, Dokumente und Stand nach dem ersten erfolgreich verarbeiteten Dokument.', en: '{n} of {total} global topics show an incomplete card in Discover. The missing fields are listed at each topic: category in the ⋮ menu, description in the topic settings under Start page, documents and date after the first successfully processed document.' },
-    globalKbCardMissing: { de: 'Fehlt: {fields}', en: 'Missing: {fields}' },
-    globalKbMissingCategory: { de: 'Kategorie', en: 'Category' },
-    globalKbMissingDescription: { de: 'eigene Beschreibung (es steht der Standardtext)', en: 'own description (the default text shows)' },
-    globalKbMissingDocuments: { de: 'Dokumente', en: 'Documents' },
-    globalKbMissingAsOf: { de: 'Stand', en: 'Date' },
     colProcessing: { de: 'In Bearbeitung', en: 'Processing' },
     colChats: { de: 'Chats', en: 'Chats' },
     colCreated: { de: 'Erstellt', en: 'Created' },
@@ -3207,4 +3202,7 @@ export const translations = {
 
     // In-app notifications: bell, page, preferences, copy (translations.notifications.ts)
     ...notificationsTranslations,
+
+    // Group feedback and publication: rating, feedback, Veröffentlichung, Freigaben (translations.publication.ts)
+    ...publicationTranslations,
 };

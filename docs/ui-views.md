@@ -174,6 +174,19 @@ All inside `ChatView`.
 The composer blocks sending while an attachment is uploading or has failed. Its web-search
 action needs the site flag `chat_web_search_enabled`.
 
+Two prompts of the publication process sit in the chat (`components/publication`):
+
+- **Expert review** (`ReviewRequestBanner`, in the stage's header row on start page and transcript):
+  for a person the system admins asked for an expert review of the topic (`GET
+  /api/kb/{id}/publication/review`). „Empfehlung abgeben" opens the recommendation dialog; after it the
+  read access ends and the app goes to „Geteiltes Wissen".
+- **Topic rating** (`TopicRatingCard`, under the last answer): asks a member whose rating counts
+  (not owner or KB admin, no preview) after their third chat in the topic, until they rated it.
+  „Später" hides it for seven days, ✕ for good (per browser).
+
+The answer feedback popover (thumbs) offers reason chips on a negative feedback and the opt-in
+„Frage und Antwort mitsenden" (ticked by default, to encourage sharing; the giver can untick it).
+
 ### Overlays in the chat
 
 | Overlay | Opened from |
@@ -252,6 +265,8 @@ and the user has topic-settings rights. Navigating to another topic drops the pa
 | `behavior` | `kbSettings/assistant/BehaviorSection` | Role editor, role preview, template details with copy |
 | `roles` | `kbSettings/KbRolesRightsTab` (source permissions per role) | — |
 | `members` | `kbSettings/KbMembersPanel` | „Add members" with tabs `usernames` and `links` |
+| `feedback` | `kbSettings/feedback/FeedbackSection` | Rating and answer-feedback summary, „Häufige Ursachen", item list (`Offen`/`Erledigt`/`Positiv`/`Alle`) → item detail (`FeedbackDetail`, breadcrumb „Feedback · Rückmeldung vom …") → „Rückmeldung erledigen" dialog. Owns the footer; givers stay anonymous |
+| `publication` | `kbSettings/publication/PublicationSection` | Readiness checkup (content + group test), category input, note, „Zur Veröffentlichung vorschlagen"; an open proposal shows its progress and „Vorschlag zurückziehen"; a public topic its state. Owns the footer |
 | `versions` | `kbSettings/assistant/VersionHistorySection` | Expandable version details |
 
 `start`, `behavior` and `versions` wait for the assistant settings to load and offer a retry on
@@ -272,7 +287,8 @@ A section the user may not see falls back to `configs`.
 | `extensions` | `admin/AdminExtensionsTab` | Superadmin | One block per extension; „Übersetzung": on/off (`translator_enabled`), default target language (`translator_default_target_lang`), the Fast Tier model in use (read-only) |
 | `notice` | `admin/AdminSystemNoticeTab` | Admin | — |
 | `kb-overview` | `components/admin/KBOverviewDashboard.tsx` | Admin | Publish (non-public topics), transfer ownership and delete by typed name (both superadmin), „RAG-Settings" (deprecated) |
-| `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with impact and owner picker; opens the public-topic editor |
+| `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with impact and owner picker; opens the public-topic editor. Each row shows the publication checkup (`GET /api/admin/global-kbs/checkup`), a notice counts the topics that no longer meet it |
+| `approvals` | `admin/approvals/ApprovalsSection` | Admin | Publication proposals (`Offen`/`Entschieden`), the nav row counts the open ones; a row opens `ProposalDetail` (breadcrumb „Freigaben · <Thema>"; opening a submitted one takes it into review) with „Ablehnen" (reason dialog), „Fach-Review anfordern" (people picker, deadline, note) and „Annehmen und veröffentlichen" in the footer |
 | `templates` | `admin/AdminTemplatesTab` | Admin | Tabs `roles` and `categories`; role-template editor |
 | `users` | `admin/AdminUsersTab` | Admin | User details (sign-in method, status, open link); „Konto anlegen" (footer, while local login is on) → create form → the setup link, shown once; edit a local account; setup/reset link; disable/enable. While the server can send mail (`GET /api/admin/users/mail-status`) the create form shows „Einladung per E-Mail senden“ once an e-mail address is entered (on by default), and the link view a „Per E-Mail senden“ footer action next to „Link kopieren“ and „Fertig“ for an account with an address (mails the link on screen, nothing new is issued). The link itself sits read-only in the body. A sent mail shows as an alert naming the address the server sent it to; a delivery failure (`email_send_failed`) shows why and that the link still works; no answer at all says the outcome is unknown and the link still works; any other refusal shows its message alone, and after `account_no_email`, `email_invalid` or `email_unavailable` the send action goes away; a link that is no longer open (`password_link_stale`) leaves only the hint to create a new one and „Fertig“. A create answer that arrives after the admin left the form opens no link view: a toast says where the invitation went, or that the setup link is in the account's action menu. Editing the address of an account with an open link says that a new address makes that link invalid (the server spends it). Admins manage users and api-users, admin and superadmin accounts only a superadmin (`utils/accountManagement.ts`). The seed accounts (`admin`, `ilias-lfassistant`) are marked „Systemkonto“ and offer only details and editing name and e-mail (enable, if one was disabled before) |
 | `roles` | `admin/AdminRolesTab` | Admin | System roles, topic roles and glossary roles (read-only tables) |

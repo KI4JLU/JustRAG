@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import axios from 'axios';
-import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone, Puzzle } from 'lucide-react';
+import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone, Puzzle, Inbox } from 'lucide-react';
 import { Button, SettingsDialog, type SettingsSection } from '@ki4jlu/design-system';
 import { userErrorMessage } from '../../utils/userErrors';
 import { API_BASE_URL } from '../../api';
@@ -31,6 +31,8 @@ import AdminAgentTab from './AdminAgentTab';
 import AdminEvalTab from './AdminEvalTab';
 import AdminGlobalKbsTab from './AdminGlobalKbsTab';
 import AdminTemplatesTab from './AdminTemplatesTab';
+import { ApprovalsSection } from './approvals/ApprovalsSection';
+import { fetchOpenCount } from '../../publication/api';
 import ReembedSection from './ReembedSection';
 
 interface AIModel {
@@ -155,7 +157,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         // The system notice is the one site setting admins edit (PUT /api/admin/system-notice).
         ...(isAdmin ? ['notice', 'kb-overview'] as const : []),
         'global-kbs',
-        ...(isAdmin ? ['templates', 'users', 'roles', 'health'] as const : []),
+        ...(isAdmin ? ['approvals', 'templates', 'users', 'roles', 'health'] as const : []),
         ...(isSuperadmin ? ['eval'] as const : []),
     ];
     const activeTab: AdminTab = visibleTabs.includes(section) ? section : 'configs';
@@ -181,6 +183,15 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     const [showForm, setShowForm] = useState(false);
     // The dialog's footer, where an open add/edit form puts its actions (see KbSettingsDialog).
     const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
+    // Open publication proposals: the count at the end of „Freigaben" in the nav.
+    const [openProposals, setOpenProposals] = useState(0);
+    // Freigaben has footer actions only while a proposal is open.
+    const [proposalOpen, setProposalOpen] = useState(false);
+    const refreshProposalCount = useCallback(() => {
+        if (!isAdmin) return;
+        fetchOpenCount().then(setOpenProposals, () => setOpenProposals(0));
+    }, [isAdmin]);
+    useEffect(() => { if (open) refreshProposalCount(); }, [open, refreshProposalCount]);
     const [editingId, setEditingId] = useState<string | null>(null);
     const [connectionTest, setConnectionTest] = useState<{
         configId: string;
@@ -661,6 +672,8 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                         onEditGlobalKb={onEditGlobalKb && ((kb) => { onOpenChange(false); onEditGlobalKb(kb); })}
                     />
                 );
+            case 'approvals':
+                return <ApprovalsSection footerSlot={footerSlot} onCountChange={refreshProposalCount} onDetailChange={setProposalOpen} />;
             case 'templates':
                 return <AdminTemplatesTab footerSlot={footerSlot} />;
             case 'eval':
@@ -679,6 +692,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         notice: { icon: Megaphone, label: t('systemNotice'), group: t('adminNavGroupConfig') },
         'kb-overview': { icon: Database, label: t('adminTabKbOverview'), group: t('adminNavGroupKbs') },
         'global-kbs': { icon: Globe, label: t('adminTabGlobalKbs'), group: t('adminNavGroupKbs') },
+        approvals: { icon: Inbox, label: t('apprTitle'), group: t('adminNavGroupKbs') },
         templates: { icon: Blocks, label: t('adminTabTemplates'), group: t('adminNavGroupKbs') },
         users: { icon: UserPlus, label: t('adminTabUsers'), group: t('adminNavGroupUsers') },
         roles: { icon: ShieldUser, label: t('adminTabRoles'), group: t('adminNavGroupUsers') },
@@ -697,6 +711,9 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
             group,
             keywords: keywords[tab],
             icon: <Icon aria-hidden="true" />,
+            ...(tab === 'approvals' && openProposals > 0
+                ? { count: openProposals, countLabel: t('apprCountLabel').replace('{n}', String(openProposals)) }
+                : {}),
             content: <div className="admin-section pt-6">{content(tab)}</div>,
         };
     });
@@ -706,7 +723,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     // Speichern; the users section its „Konto anlegen"); AdminUI adds „hinzufügen" to the
     // two sections that list configurations.
     const addLabel = activeTab === 'configs' ? t('addConfig') : activeTab === 'auth' ? t('addProvider') : null;
-    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent';
+    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent' || (activeTab === 'approvals' && proposalOpen);
     const footerSlotElement = (
         <div ref={setFooterSlot} className="ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end" />
     );

@@ -1,5 +1,5 @@
 import {
-  CircleCheck, FolderSync, Megaphone, MessageSquareShare, Rss, Sparkles, TriangleAlert, UserCog, UserMinus, UserPlus, Bell,
+  CircleCheck, CircleX, ClipboardCheck, FolderSync, Globe, Inbox, MessageSquare, Star, Megaphone, MessageSquareShare, Rss, Sparkles, TriangleAlert, UserCog, UserMinus, UserPlus, Bell,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { NotificationCategory } from '../../notifications/api';
@@ -17,6 +17,15 @@ const VISUALS: Record<string, { icon: ReactNode; tone: Tone }> = {
   chat_shared: { icon: <MessageSquareShare aria-hidden="true" />, tone: 'info' },
   ingest_completed: { icon: <CircleCheck aria-hidden="true" />, tone: 'success' },
   ingest_failed: { icon: <TriangleAlert aria-hidden="true" />, tone: 'error' },
+  feedback_received: { icon: <MessageSquare aria-hidden="true" />, tone: 'primary' },
+  feedback_resolved: { icon: <CircleCheck aria-hidden="true" />, tone: 'success' },
+  rating_requested: { icon: <Star aria-hidden="true" />, tone: 'warning' },
+  publication_proposed: { icon: <Inbox aria-hidden="true" />, tone: 'info' },
+  publication_review_requested: { icon: <ClipboardCheck aria-hidden="true" />, tone: 'info' },
+  publication_recommendation: { icon: <MessageSquare aria-hidden="true" />, tone: 'neutral' },
+  publication_review_due: { icon: <ClipboardCheck aria-hidden="true" />, tone: 'warning' },
+  publication_accepted: { icon: <Globe aria-hidden="true" />, tone: 'success' },
+  publication_declined: { icon: <CircleX aria-hidden="true" />, tone: 'error' },
   announcement: { icon: <Megaphone aria-hidden="true" />, tone: 'warning' },
   release: { icon: <Sparkles aria-hidden="true" />, tone: 'warning' },
 };
