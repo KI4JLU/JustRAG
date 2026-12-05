@@ -9,7 +9,7 @@ vi.mock('../../contexts/ThemeContext', () => ({
 }));
 
 vi.mock('../../contexts/AuthContext', () => ({
-  useOptionalSiteConfigs: () => ({ confluence_base_url: 'https://wiki.example.org/confluence' }),
+  useOptionalSiteConfigs: () => ({ confluence_base_url: 'https://confluence.example.com/confluence' }),
 }));
 vi.mock('../../contexts/ToastContext', () => ({
   useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }),
@@ -99,12 +99,12 @@ describe('TextSourceViewer origin link', () => {
     const { unmount } = viewer(undefined, 'https://en.wikipedia.org/wiki/Tetris');
     expect(screen.getByRole('link', { name: 'openOriginal' })).toBeInTheDocument();
     unmount();
-    viewer(undefined, 'https://wiki.example.org/confluence/display/A/B');
+    viewer(undefined, 'https://confluence.example.com/confluence/display/A/B');
     expect(screen.getByRole('link', { name: 'openInConfluence' })).toBeInTheDocument();
   });
 
   it('lets a crawl origin win over a link under the Confluence base URL', () => {
-    viewer('crawl', 'https://wiki.example.org/confluence/display/A/B');
+    viewer('crawl', 'https://confluence.example.com/confluence/display/A/B');
     expect(screen.getByRole('link', { name: 'openOriginal' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'openInConfluence' })).not.toBeInTheDocument();
   });

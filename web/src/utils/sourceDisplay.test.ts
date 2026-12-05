@@ -74,20 +74,20 @@ describe('origin line', () => {
 
 describe('isConfluenceUrl', () => {
   it('matches links under the base URL only', () => {
-    const base = 'https://wiki.example.org/confluence/';
-    expect(isConfluenceUrl('https://wiki.example.org/confluence/display/A/B', base)).toBe(true);
-    expect(isConfluenceUrl('https://wiki.example.org/confluence', base)).toBe(true);
+    const base = 'https://confluence.example.com/confluence/';
+    expect(isConfluenceUrl('https://confluence.example.com/confluence/display/A/B', base)).toBe(true);
+    expect(isConfluenceUrl('https://confluence.example.com/confluence', base)).toBe(true);
     expect(isConfluenceUrl('https://en.wikipedia.org/wiki/Tetris', base)).toBe(false);
-    expect(isConfluenceUrl('https://wiki.example.org/confluence-old/x', base)).toBe(false);
+    expect(isConfluenceUrl('https://confluence.example.com/confluence-old/x', base)).toBe(false);
     expect(isConfluenceUrl('https://other.org/confluence/x', base)).toBe(false);
   });
   it('is false without a usable base URL', () => {
     expect(isConfluenceUrl('https://x.atlassian.net/wiki/spaces/A', undefined)).toBe(false);
     expect(isConfluenceUrl('https://x.org/a', 'not a url')).toBe(false);
     // An address that is no web address cannot be the base.
-    expect(isConfluenceUrl('https://wiki.example.org/docs/page', 'ftp://wiki.example.org/docs')).toBe(false);
-    expect(isConfluenceUrl('ftp://wiki.example.org/docs/page', 'https://wiki.example.org/docs')).toBe(false);
+    expect(isConfluenceUrl('https://confluence.example.com/docs/page', 'ftp://confluence.example.com/docs')).toBe(false);
+    expect(isConfluenceUrl('ftp://confluence.example.com/docs/page', 'https://confluence.example.com/docs')).toBe(false);
     // http and https of one host are the same system.
-    expect(isConfluenceUrl('http://wiki.example.org/docs/page', 'https://wiki.example.org/docs')).toBe(true);
+    expect(isConfluenceUrl('http://confluence.example.com/docs/page', 'https://confluence.example.com/docs')).toBe(true);
   });
 });
