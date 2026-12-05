@@ -40,10 +40,13 @@ type mockStore struct {
 	branchCalled                          bool
 
 	// captured args from the most recent UpdateMessageFeedback call
-	lastChatID   string
-	lastUserID   string
-	lastFeedback *string
-	lastComment  *string
+	lastChatID    string
+	lastUserID    string
+	lastFeedback  *string
+	lastComment   *string
+	lastReason    *string
+	lastShared    bool
+	feedbackCalls int
 }
 
 func (m *mockStore) GetChats(_ context.Context, _, _ string) ([]chat.ChatRow, error) {
@@ -78,10 +81,13 @@ func (m *mockStore) AddMessage(_ context.Context, _ chat.AddMessageParams) (*cha
 	return &m.messages[0], m.err
 }
 
-func (m *mockStore) UpdateMessageFeedback(_ context.Context, _, _, userID string, feedback *string, comment *string) error {
+func (m *mockStore) UpdateMessageFeedback(_ context.Context, _, _, userID string, in chat.FeedbackInput) error {
 	m.lastUserID = userID
-	m.lastFeedback = feedback
-	m.lastComment = comment
+	m.lastFeedback = in.Rating
+	m.lastComment = in.Comment
+	m.lastReason = in.Reason
+	m.lastShared = in.Shared
+	m.feedbackCalls++
 	return m.err
 }
 
@@ -680,3 +686,57 @@ func (m *mockStore) GetAllChats(context.Context, string, string, int) ([]chat.Ch
 func (m *mockStore) SetChatPinned(context.Context, string, string, bool, *string) error { return nil }
 
 func (m *mockStore) SetPinnedOrder(context.Context, string, *string, []string) error { return nil }
+
+// Oracle: the feedback contract — a reason only on a negative feedback and
+// only from chat.FeedbackReasons; the consent flag reaches the store.
+func TestSubmitFeedback_Reason(t *testing.T) {
+	cases := []struct {
+		name string
+		body map[string]any
+		want int
+	}{
+		{"negative with reason", map[string]any{"feedback": "negative", "reason": "outdated", "shared": true}, http.StatusOK},
+		{"positive with reason", map[string]any{"feedback": "positive", "reason": "outdated"}, http.StatusBadRequest},
+		{"unknown reason", map[string]any{"feedback": "negative", "reason": "boring"}, http.StatusBadRequest},
+		{"unknown rating", map[string]any{"feedback": "meh"}, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			chatRow := makeChat("chat-1", "kb-1", "user-1")
+			store := &mockStore{chat: &chatRow}
+			h := chat.NewHandler(store, nil, nil)
+			req := withUser(newRequest(http.MethodPost, "/api/kb/kb-1/chats/chat-1/messages/msg-1/feedback", tc.body), testUser())
+			req = withKBAccess(req, "kb-1")
+			rr := httptest.NewRecorder()
+			h.SubmitFeedback(rr, req)
+			if rr.Code != tc.want {
+				t.Fatalf("got %d, want %d (%s)", rr.Code, tc.want, rr.Body.String())
+			}
+			if tc.want == http.StatusOK && (store.lastReason == nil || *store.lastReason != "outdated" || !store.lastShared) {
+				t.Errorf("store got reason %v shared %v", store.lastReason, store.lastShared)
+			}
+			if tc.want != http.StatusOK && store.feedbackCalls != 0 {
+				t.Error("a refused feedback reached the store")
+			}
+		})
+	}
+}
+
+// Oracle: the hook sees every stored feedback with its rating and whether
+// the chat was a preview.
+func TestSubmitFeedback_Hook(t *testing.T) {
+	chatRow := makeChat("chat-1", "kb-1", "user-1")
+	store := &mockStore{chat: &chatRow}
+	var got []chat.FeedbackEvent
+	h := chat.NewHandler(store, nil, nil, chat.WithFeedbackHook(func(_ context.Context, ev chat.FeedbackEvent) {
+		got = append(got, ev)
+	}))
+	req := withUser(newRequest(http.MethodPost, "/api/kb/kb-1/chats/chat-1/messages/msg-1/feedback",
+		map[string]any{"feedback": "negative"}), testUser())
+	req = withKBAccess(req, "kb-1")
+	rr := httptest.NewRecorder()
+	h.SubmitFeedback(rr, req)
+	if rr.Code != http.StatusOK || len(got) != 1 || got[0].Rating != "negative" || got[0].KBID != "kb-1" || got[0].Preview {
+		t.Fatalf("code %d, hook events %+v", rr.Code, got)
+	}
+}

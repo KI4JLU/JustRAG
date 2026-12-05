@@ -211,6 +211,19 @@ KB-Übersicht)
   the catalog toggle in the global-KB admin tab.
 - `is_published` defaults to true (migration 0012), hence the explicit write.
 
+**Publication proposal** (`internal/kbpublication`, API.md § Group feedback and publication)
+
+- The owner or a KB admin proposes a private topic once the shared checkup is met (content rules plus
+  the group test from `internal/kbfeedback`). One open proposal per topic.
+- Accepting (system admin) runs the publish transaction above inside the proposal's transaction, but
+  **live**: `kbvisibility.PublishTx(…, live=true)` sets `is_published = true`. The reviewed proposal
+  replaces the staged proof-reading step, so there is no staged state on this path. The admin
+  publish endpoint stays staged.
+- An expert review gives the reviewer a `kb_members` `view` row when they had none
+  (`kb_publication_reviews.granted_access`). It is removed when the review ends (submitted,
+  deadline, decision, withdrawal), only while it is still `view` — a role someone changed meanwhile
+  stays. Removing it also drops the reviewer's topic filters (`kbfilters.ForgetKB`).
+
 **Unpublish**
 
 - Requires an explicit new owner.

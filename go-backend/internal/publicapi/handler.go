@@ -164,7 +164,7 @@ func (a chatStoreAdapter) GetChatHistoryPage(context.Context, string, string, ch
 func (a chatStoreAdapter) GetAllChats(_ context.Context, _, _ string, _ int) ([]chat.ChatListRow, error) {
 	return nil, nil
 }
-func (a chatStoreAdapter) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ *string, _ *string) error {
+func (a chatStoreAdapter) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ chat.FeedbackInput) error {
 	return nil
 }
 func (a chatStoreAdapter) UpdateMessageVerification(_ context.Context, _ string, _ *chat.MessageVerification) error {

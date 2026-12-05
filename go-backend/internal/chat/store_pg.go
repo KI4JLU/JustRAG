@@ -101,6 +101,8 @@ type messageDBRow struct {
 	Feedback          *string         `db:"feedback"`
 	FeedbackComment   *string         `db:"feedback_comment"`
 	FeedbackUpdatedAt *time.Time      `db:"feedback_updated_at"`
+	FeedbackReason    *string         `db:"feedback_reason"`
+	FeedbackShared    bool            `db:"feedback_shared"`
 	Verification      json.RawMessage `db:"verification"`
 	TraceID           *string         `db:"trace_id"`
 	StructuredTable   json.RawMessage `db:"structured_table"`
@@ -146,6 +148,8 @@ func toMessageRow(r messageDBRow) (MessageRow, error) {
 		Feedback:          r.Feedback,
 		FeedbackComment:   r.FeedbackComment,
 		FeedbackUpdatedAt: r.FeedbackUpdatedAt,
+		FeedbackReason:    r.FeedbackReason,
+		FeedbackShared:    r.FeedbackShared,
 		TraceID:           r.TraceID,
 		CreatedAt:         r.CreatedAt,
 	}
@@ -751,7 +755,7 @@ func branchPath(ctx context.Context, tx pgx.Tx, chatID, messageID string) ([]str
 func (s *PGStore) GetChatMessages(ctx context.Context, chatID string) ([]MessageRow, error) {
 	const sql = `
 		SELECT id, chat_id, parent_message_id, role, content, sources,
-		       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
+		       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared,
 		       verification, trace_id, structured_table, conflicts, trajectory, created_at
 		FROM messages
 		WHERE chat_id = $1
@@ -778,13 +782,13 @@ func (s *PGStore) GetMessageAncestors(ctx context.Context, messageID, chatID str
 	const sql = `
 		WITH RECURSIVE message_tree AS (
 			SELECT id, chat_id, parent_message_id, role, content, sources,
-			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
+			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared,
 			       verification, trace_id, structured_table, conflicts, trajectory, created_at
 			FROM messages
 			WHERE id = $1 AND chat_id = $2
 			UNION ALL
 			SELECT p.id, p.chat_id, p.parent_message_id, p.role, p.content, p.sources,
-			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at,
+			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at, p.feedback_reason, p.feedback_shared,
 			       p.verification, p.trace_id, p.structured_table, p.conflicts, p.trajectory, p.created_at
 			FROM messages p
 			INNER JOIN message_tree mt ON mt.parent_message_id = p.id
@@ -868,7 +872,7 @@ func (s *PGStore) AddMessage(ctx context.Context, p AddMessageParams) (*MessageR
 		        (SELECT pm.id FROM messages pm WHERE pm.id = $8::uuid AND pm.chat_id = $1::uuid),
 		        $9::jsonb, $10::jsonb, $11::jsonb)
 		RETURNING id, chat_id, parent_message_id, role, content, sources,
-		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
+		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared,
 		          verification, trace_id, structured_table, conflicts, trajectory, created_at`
 	const updateChatSQL = `UPDATE chats SET updated_at = NOW() WHERE id = $1`
 
@@ -922,24 +926,34 @@ func (s *PGStore) AddMessage(ctx context.Context, p AddMessageParams) (*MessageR
 // AND updates the denormalized columns on messages, in one transaction.
 //
 // feedback semantics:
-//   - non-nil "positive" / "negative": writes a rating event, optionally with comment.
-//   - nil ("cleared"): writes a "cleared" event with NULL comment, sets
-//     messages.feedback to NULL, clears feedback_comment and updates
-//     feedback_updated_at.
+//   - in.Rating "positive" / "negative": writes a rating event, optionally
+//     with comment, reason (negative only) and the giver's consent to show
+//     question and answer to the topic's owners (in.Shared).
+//   - in.Rating nil ("cleared"): writes a "cleared" event with NULL comment,
+//     sets messages.feedback to NULL, clears comment, reason and consent and
+//     updates feedback_updated_at.
+//
+// Any change reopens the feedback for the topic's owners: the resolution
+// that closed the previous feedback no longer describes this one.
 //
 // userID may be empty; in that case the event row stores user_id = NULL.
-func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, userID string, feedback *string, comment *string) error {
+func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, userID string, in FeedbackInput) error {
 	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		// Denormalized columns on messages.
-		var feedbackArg, commentArg any = nil, nil
-		if feedback != nil {
-			feedbackArg = *feedback
-			if comment != nil && *comment != "" {
-				commentArg = *comment
+		var feedbackArg, commentArg, reasonArg any
+		shared := false
+		if in.Rating != nil {
+			feedbackArg = *in.Rating
+			if in.Comment != nil && *in.Comment != "" {
+				commentArg = *in.Comment
 			}
+			if in.Reason != nil && *in.Reason != "" {
+				reasonArg = *in.Reason
+			}
+			shared = in.Shared
 		}
 
-		// Single UPDATE doubles as the auth check: WHERE id=$3 AND chat_id=$4
+		// Single UPDATE doubles as the auth check: WHERE id=$5 AND chat_id=$6
 		// enforces "message belongs to chat" via RowsAffected, avoiding a
 		// separate EXISTS round-trip and the TOCTOU window between them. The
 		// FK on message_feedback_events.message_id (cascade) makes the
@@ -947,9 +961,11 @@ func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, 
 		// sole source of truth for the (message, chat) invariant.
 		ct, err := tx.Exec(ctx,
 			`UPDATE messages
-			 SET feedback = $1, feedback_comment = $2, feedback_updated_at = now()
-			 WHERE id = $3 AND chat_id = $4`,
-			feedbackArg, commentArg, messageID, chatID,
+			 SET feedback = $1, feedback_comment = $2, feedback_reason = $3,
+			     feedback_shared = $4, feedback_resolution_id = NULL,
+			     feedback_updated_at = now()
+			 WHERE id = $5 AND chat_id = $6`,
+			feedbackArg, commentArg, reasonArg, shared, messageID, chatID,
 		)
 		if err != nil {
 			return fmt.Errorf("UpdateMessageFeedback update: %w", err)
@@ -959,26 +975,22 @@ func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, 
 		}
 
 		// Determine event rating string. NULL feedback = "cleared".
-		var eventRating string
-		var eventComment any = nil
-		if feedback == nil {
-			eventRating = "cleared"
-		} else {
-			eventRating = *feedback
-			if comment != nil && *comment != "" {
-				eventComment = *comment
-			}
+		eventRating := "cleared"
+		var sharedArg any
+		if in.Rating != nil {
+			eventRating = *in.Rating
+			sharedArg = shared
 		}
 
-		var userIDArg any = nil
+		var userIDArg any
 		if userID != "" {
 			userIDArg = userID
 		}
 
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO message_feedback_events (message_id, user_id, rating, comment)
-			 VALUES ($1::uuid, $2, $3, $4)`,
-			messageID, userIDArg, eventRating, eventComment,
+			`INSERT INTO message_feedback_events (message_id, user_id, rating, comment, reason, shared)
+			 VALUES ($1::uuid, $2, $3, $4, $5, $6)`,
+			messageID, userIDArg, eventRating, commentArg, reasonArg, sharedArg,
 		); err != nil {
 			return fmt.Errorf("UpdateMessageFeedback insert event: %w", err)
 		}

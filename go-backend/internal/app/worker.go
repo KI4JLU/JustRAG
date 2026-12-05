@@ -35,6 +35,8 @@ import (
 	"github.com/justrag/go-backend/internal/kb"
 	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/kbconfig"
+	"github.com/justrag/go-backend/internal/kbfeedback"
+	"github.com/justrag/go-backend/internal/kbpublication"
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
 	"github.com/justrag/go-backend/internal/libfacts"
@@ -657,7 +659,11 @@ func RunWorker(cfg *config.Config) error {
 			BM25StatsRefresher:    bm25Refresher,
 			RagasStore:            ragasStore,
 			NotificationPruner:    notifications.NewStore(db.Main),
-			FileFinished:          notifyProducers.FileFinished,
+			PublicationSweeper: kbpublication.NewHandler(
+				kbpublication.NewStore(db.Main),
+				kbpublication.NewChecker(db.Main, kbfeedback.NewStore(db.Main)),
+				chatStore, notifyProducers, nil),
+			FileFinished: notifyProducers.FileFinished,
 			// Read per pass, not once here: retention is a knob an operator
 			// may want to lower after noticing the table's size, and a
 			// worker restart should not be the price of that.

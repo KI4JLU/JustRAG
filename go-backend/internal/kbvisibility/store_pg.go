@@ -91,28 +91,36 @@ var _ Store = (*PGStore)(nil)
 // owner-display joins would name a person who no longer owns the KB.
 func (s *PGStore) Publish(ctx context.Context, kbID string) error {
 	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			UPDATE knowledge_bases SET visibility = 'public', is_published = false
-			WHERE id = $1::uuid AND visibility = 'private'`, kbID)
-		if err != nil {
-			return fmt.Errorf("Publish: set visibility: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			return classifyMissing(ctx, tx, kbID, ErrAlreadyPublic)
-		}
-
-		if _, err := tx.Exec(ctx, `
-			UPDATE kb_members SET role = 'admin'
-			WHERE kb_id = $1::uuid AND role = 'owner'`, kbID); err != nil {
-			return fmt.Errorf("Publish: demote owner: %w", err)
-		}
-
-		if _, err := tx.Exec(ctx,
-			`UPDATE knowledge_bases SET user_id = NULL WHERE id = $1::uuid`, kbID); err != nil {
-			return fmt.Errorf("Publish: clear owner mirror: %w", err)
-		}
-		return nil
+		return PublishTx(ctx, tx, kbID, false)
 	})
+}
+
+// PublishTx is Publish inside the caller's transaction. live publishes in
+// one step (is_published = true): an accepted publication proposal
+// (internal/kbpublication) went through its review already, so there is no
+// staged state to proof-read in. live = false is Publish's staged state.
+func PublishTx(ctx context.Context, tx pgx.Tx, kbID string, live bool) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE knowledge_bases SET visibility = 'public', is_published = $2
+		WHERE id = $1::uuid AND visibility = 'private'`, kbID, live)
+	if err != nil {
+		return fmt.Errorf("Publish: set visibility: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return classifyMissing(ctx, tx, kbID, ErrAlreadyPublic)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE kb_members SET role = 'admin'
+		WHERE kb_id = $1::uuid AND role = 'owner'`, kbID); err != nil {
+		return fmt.Errorf("Publish: demote owner: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx,
+		`UPDATE knowledge_bases SET user_id = NULL WHERE id = $1::uuid`, kbID); err != nil {
+		return fmt.Errorf("Publish: clear owner mirror: %w", err)
+	}
+	return nil
 }
 
 // Unpublish turns a public KB back into a private one owned by newOwnerID.

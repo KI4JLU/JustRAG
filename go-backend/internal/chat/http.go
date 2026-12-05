@@ -117,6 +117,29 @@ type Handler struct {
 	// messages and on KB-router turns, citation_visibility.go). Optional —
 	// when nil, citations are hidden on exactly those reads (fail closed).
 	kbAccess kbaccess.KBStore
+	// feedbackHook is told about every stored answer feedback (WithFeedbackHook).
+	// Optional — the notifications to the topic's owners hang off it.
+	feedbackHook FeedbackHook
+}
+
+// FeedbackHook is called after an answer feedback was stored. It must not
+// block for long and never fails the request.
+type FeedbackHook func(ctx context.Context, ev FeedbackEvent)
+
+// FeedbackEvent is one stored answer feedback.
+type FeedbackEvent struct {
+	KBID, ChatID, MessageID, UserID string
+	// Rating is "positive", "negative" or "" for a cleared feedback.
+	Rating string
+	// Preview is set for a chat started while previewing a role: its
+	// feedback never counts.
+	Preview bool
+}
+
+// WithFeedbackHook installs the hook SubmitFeedback calls after a stored
+// feedback.
+func WithFeedbackHook(fn FeedbackHook) HandlerOption {
+	return func(h *Handler) { h.feedbackHook = fn }
 }
 
 // TabularQueryLogger is the persistence surface the chat handler uses to
@@ -885,6 +908,11 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 type feedbackRequest struct {
 	Feedback *string `json:"feedback"`
 	Comment  *string `json:"comment,omitempty"`
+	// Reason is one of FeedbackReasons; only a negative feedback carries one.
+	Reason *string `json:"reason,omitempty"`
+	// Shared is the giver's consent to show question and answer to the
+	// topic's owners and KB admins.
+	Shared bool `json:"shared,omitempty"`
 }
 
 const maxFeedbackCommentLen = 2000
@@ -923,8 +951,13 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validation: comment length cap.
-	if body.Comment != nil && len(*body.Comment) > maxFeedbackCommentLen {
+	if body.Feedback != nil && *body.Feedback != "positive" && *body.Feedback != "negative" {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest,
+			`feedback must be "positive", "negative" or null`)
+		return
+	}
+	// Validation: comment length cap, counted in characters.
+	if body.Comment != nil && utf8.RuneCountInString(*body.Comment) > maxFeedbackCommentLen {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest,
 			fmt.Sprintf("comment too long (max %d chars)", maxFeedbackCommentLen))
 		return
@@ -935,8 +968,20 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 			"cannot clear feedback with a comment")
 		return
 	}
+	if body.Reason != nil && *body.Reason != "" {
+		if body.Feedback == nil || *body.Feedback != "negative" {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest,
+				"only a negative feedback carries a reason")
+			return
+		}
+		if !FeedbackReasons[*body.Reason] {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "unknown feedback reason")
+			return
+		}
+	}
 
-	if err := h.store.UpdateMessageFeedback(r.Context(), messageID, chatID, user.ID, body.Feedback, body.Comment); err != nil {
+	in := FeedbackInput{Rating: body.Feedback, Comment: body.Comment, Reason: body.Reason, Shared: body.Shared}
+	if err := h.store.UpdateMessageFeedback(r.Context(), messageID, chatID, user.ID, in); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "message not found")
 		} else {
@@ -952,12 +997,22 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		rating = *body.Feedback
 	}
 	observability.RecordChatFeedback(rating)
+	if h.feedbackHook != nil {
+		ev := FeedbackEvent{
+			KBID: chat.KbID, ChatID: chatID, MessageID: messageID, UserID: user.ID,
+			Preview: chat.PreviewRole != nil,
+		}
+		if body.Feedback != nil {
+			ev.Rating = *body.Feedback
+		}
+		h.feedbackHook(r.Context(), ev)
+	}
 
 	// Structured log carries the high-cardinality fields.
 	hasComment := body.Comment != nil && *body.Comment != ""
 	commentLen := 0
 	if hasComment {
-		commentLen = len(*body.Comment)
+		commentLen = utf8.RuneCountInString(*body.Comment)
 	}
 	logctx.From(r.Context()).Info("chat.feedback.submitted",
 		"message_id", messageID,

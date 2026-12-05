@@ -7,6 +7,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/chatpolicy"
 	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/kbfeedback"
 	"github.com/justrag/go-backend/internal/localauth"
 	"github.com/justrag/go-backend/internal/policyaccept"
 	"github.com/justrag/go-backend/internal/translatorlang"
@@ -49,6 +50,14 @@ var globalValidators = map[string]func(string) error{
 	// start with.
 	translatorlang.KeyEnabled:       validateBool,
 	translatorlang.KeyDefaultTarget: translatorlang.ValidateCode,
+
+	// The publication thresholds (internal/kbfeedback, internal/kbpublication);
+	// the reader clamps to the same bounds.
+	kbfeedback.KeyMinRatings:       validateIntRange(kbfeedback.MinRatingsLo, kbfeedback.MinRatingsHi),
+	kbfeedback.KeyMinAverage:       validateFloatRange(kbfeedback.MinAverageLo, kbfeedback.MinAverageHi),
+	kbfeedback.KeyMaxOpenDays:      validateIntRange(kbfeedback.MaxOpenDaysLo, kbfeedback.MaxOpenDaysHi),
+	kbfeedback.KeyRatingMaxAgeDays: validateIntRange(kbfeedback.RatingMaxAgeDaysLo, kbfeedback.RatingMaxAgeDaysHi),
+	kbfeedback.KeyReviewDays:       validateIntRange(kbfeedback.ReviewDaysLo, kbfeedback.ReviewDaysHi),
 
 	// The local-login switch; the reader treats anything but "false" as on.
 	localauth.EnabledKey: validateBool,

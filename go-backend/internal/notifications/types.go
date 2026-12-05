@@ -34,6 +34,19 @@ const (
 	TypeIngestFailed    Type = "ingest_failed"    // the user's upload failed
 	TypeAnnouncement    Type = "announcement"     // the system notice, mirrored into the feed
 	TypeRelease         Type = "release"          // a new version was deployed
+
+	// Publishing a topic for everyone (internal/kbpublication).
+	TypePublicationProposed       Type = "publication_proposed"         // a topic was proposed (system admins)
+	TypePublicationReviewRequest  Type = "publication_review_requested" // the user is asked for an expert review
+	TypePublicationRecommendation Type = "publication_recommendation"   // an expert review came in (system admins)
+	TypePublicationReviewDue      Type = "publication_review_due"       // the user's expert review ends soon
+	TypePublicationAccepted       Type = "publication_accepted"         // the user's topic was published
+	TypePublicationDeclined       Type = "publication_declined"         // the proposal for the user's topic was declined
+
+	// Group feedback on a topic (internal/kbfeedback).
+	TypeFeedbackReceived Type = "feedback_received" // new feedback on a topic the user owns or administers
+	TypeFeedbackResolved Type = "feedback_resolved" // the user's feedback was worked on
+	TypeRatingRequested  Type = "rating_requested"  // the topic's owners ask the user to rate it
 )
 
 // AllTypes lists every Type in the order the preferences are shown.
@@ -41,6 +54,9 @@ var AllTypes = []Type{
 	TypeKBUpdated, TypeSourceUpdated,
 	TypeKBShared, TypeKBRoleChanged, TypeKBRemoved, TypeChatShared,
 	TypeIngestCompleted, TypeIngestFailed,
+	TypeFeedbackReceived, TypeFeedbackResolved, TypeRatingRequested,
+	TypePublicationProposed, TypePublicationReviewRequest, TypePublicationRecommendation,
+	TypePublicationReviewDue, TypePublicationAccepted, TypePublicationDeclined,
 	TypeAnnouncement, TypeRelease,
 }
 
@@ -69,6 +85,17 @@ var typeCategory = map[Type]Category{
 	TypeIngestFailed:    CategoryProcessing,
 	TypeAnnouncement:    CategoryAnnouncements,
 	TypeRelease:         CategoryAnnouncements,
+
+	TypeFeedbackReceived: CategoryTopics,
+	TypeFeedbackResolved: CategoryTopics,
+	TypeRatingRequested:  CategoryTopics,
+
+	TypePublicationProposed:       CategoryTopics,
+	TypePublicationReviewRequest:  CategoryTopics,
+	TypePublicationRecommendation: CategoryTopics,
+	TypePublicationReviewDue:      CategoryTopics,
+	TypePublicationAccepted:       CategoryTopics,
+	TypePublicationDeclined:       CategoryTopics,
 }
 
 // Valid reports whether t is a known type.

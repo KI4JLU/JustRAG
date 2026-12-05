@@ -22,6 +22,10 @@ func TestTypeCategories(t *testing.T) {
 		TypeKBShared: CategoryShares, TypeKBRemoved: CategoryShares, TypeKBRoleChanged: CategoryShares, TypeChatShared: CategoryShares,
 		TypeIngestCompleted: CategoryProcessing, TypeIngestFailed: CategoryProcessing,
 		TypeAnnouncement: CategoryAnnouncements, TypeRelease: CategoryAnnouncements,
+		TypeFeedbackReceived: CategoryTopics, TypeFeedbackResolved: CategoryTopics, TypeRatingRequested: CategoryTopics,
+		TypePublicationProposed: CategoryTopics, TypePublicationReviewRequest: CategoryTopics,
+		TypePublicationRecommendation: CategoryTopics, TypePublicationReviewDue: CategoryTopics,
+		TypePublicationAccepted: CategoryTopics, TypePublicationDeclined: CategoryTopics,
 	}
 	if len(AllTypes) != len(want) {
 		t.Fatalf("AllTypes has %d types, contract lists %d", len(AllTypes), len(want))

@@ -87,7 +87,7 @@ func (m *mockStore) AddMessage(_ context.Context, p AddMessageParams) (*MessageR
 	return msg, nil
 }
 
-func (m *mockStore) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ *string, _ *string) error {
+func (m *mockStore) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ FeedbackInput) error {
 	return nil
 }
 

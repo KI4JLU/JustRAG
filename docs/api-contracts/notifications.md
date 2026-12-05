@@ -53,6 +53,15 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 | `ingest_failed` | processing | `kbTitle`, `fileName?`, `reason?` (server error text) | no |
 | `announcement` | announcements | `title?`, `text`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
 | `release` | announcements | `version` (e.g. `v26.12.1`) | no |
+| `feedback_received` | topics | `kbTitle`, `count` (new feedback items: negative answer feedback, ratings with a comment); to the topic's owner and KB admins | yes, one unread entry per topic |
+| `feedback_resolved` | topics | `kbTitle`, `note?` (what the owner wrote), `action` (`source_updated` \| `rule_added` \| `start_page_changed` \| `no_change` \| `other`); to the person who gave the feedback | no |
+| `rating_requested` | topics | `kbTitle`; to members who used the topic and have not rated it | no |
+| `publication_proposed` | topics | `kbTitle`, `proposalId`; actor = proposer; to every system admin | no |
+| `publication_review_requested` | topics | `kbTitle`, `proposalId`, `dueAt` (RFC 3339), `note?`; to the reviewer | no |
+| `publication_recommendation` | topics | `kbTitle`, `proposalId`, `recommendation` (`recommend` \| `recommend_with_changes` \| `not_recommend`); actor = reviewer; to every system admin | no |
+| `publication_review_due` | topics | `kbTitle`, `proposalId`, `dueAt`; to a reviewer two days before the deadline | no |
+| `publication_accepted` | topics | `kbTitle`; to the proposer and the topic's KB admins | no |
+| `publication_declined` | topics | `kbTitle`, `reason`; to the proposer and the topic's KB admins | no |
 
 `fileName`, `reason` and `fileId` are left out when the uploader's current role may not see the
 topic's sources; render a generic text then ("Eine Datei …"). An uploader who lost access to the

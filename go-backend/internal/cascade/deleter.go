@@ -761,6 +761,12 @@ func kbDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM notifications WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = $1)`, []any{kbID}}, // migration 0127
+		{`DELETE FROM kb_publication_proposals WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM kb_ratings WHERE kb_id = $1`, []any{kbID}},
+		// After the chats: a resolution still referenced by a message would
+		// be set NULL there first.
+		{`DELETE FROM kb_feedback_resolutions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_bases WHERE id = $1`, []any{kbID}},
 	}
 }
@@ -793,6 +799,10 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 			txStep{`DELETE FROM notifications WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_favorites WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_user_category_links WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
+			txStep{`DELETE FROM kb_publication_proposals WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM kb_ratings WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM kb_feedback_resolutions WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM knowledge_bases WHERE user_id = $1`, []any{userID}},
 		)
 	}
@@ -813,6 +823,17 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// a KB delete leaves them; the views ignore ids they do not list.
 		txStep{`DELETE FROM kb_user_order WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM user_policy_acceptances WHERE user_id = $1`, []any{userID}},
+		// Topic publication and group feedback (migration 0127): the user's
+		// ratings and expert reviews go; proposals, decisions and
+		// resolutions they made stay without the person (the FKs are
+		// ON DELETE SET NULL, written out here as for every user FK).
+		txStep{`DELETE FROM kb_ratings WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM kb_publication_reviews WHERE reviewer_id = $1`, []any{userID}},
+		txStep{`UPDATE kb_publication_reviews SET requested_by = NULL WHERE requested_by = $1`, []any{userID}},
+		txStep{`UPDATE kb_publication_proposals SET proposed_by = NULL WHERE proposed_by = $1`, []any{userID}},
+		txStep{`UPDATE kb_publication_proposals SET assigned_admin = NULL WHERE assigned_admin = $1`, []any{userID}},
+		txStep{`UPDATE kb_publication_proposals SET decided_by = NULL WHERE decided_by = $1`, []any{userID}},
+		txStep{`UPDATE kb_feedback_resolutions SET resolved_by = NULL WHERE resolved_by = $1`, []any{userID}},
 		// The user's notifications and delivery preferences (migration 0109);
 		// entries they caused elsewhere keep their text and lose the actor.
 		txStep{`DELETE FROM notifications WHERE user_id = $1`, []any{userID}},
@@ -884,6 +905,12 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{attachmentsOfKBChats, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM generated_content WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = $1)`, []any{kbID}}, // migration 0127
+		{`DELETE FROM kb_publication_proposals WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM kb_ratings WHERE kb_id = $1`, []any{kbID}},
+		// After the chats: a resolution still referenced by a message would
+		// be set NULL there first.
+		{`DELETE FROM kb_feedback_resolutions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_bases WHERE id = $1 AND visibility = 'public'`, []any{kbID}},
 	}
 }
