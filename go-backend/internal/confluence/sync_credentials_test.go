@@ -378,6 +378,14 @@ func TestSync_FailedCleanupIsNotReportedAsRemoved(t *testing.T) {
 	if store.lastMessage() == errMsgScopeInaccessible {
 		t.Errorf("source says %q although nothing was removed", errMsgScopeInaccessible)
 	}
+	// Four failures came before: this fifth one must not pause the source, or
+	// the next run would skip it and the revoked pages would stay searchable.
+	if got := store.lastStatus(); got != "error" {
+		t.Errorf("status = %q, want error (a paused source is never retried)", got)
+	}
+	if last := store.sourceEdits[len(store.sourceEdits)-1]; last.PageCount != nil {
+		t.Errorf("page count reset to %d: the files are still there", *last.PageCount)
+	}
 }
 
 // Disconnect + reconnect while the sync runs: a verdict reached with the old
@@ -403,13 +411,14 @@ func TestSync_SupersededCredentialDoesNotDelete(t *testing.T) {
 type swapStore struct {
 	*credStore
 	reads int
+	from  int // reads after the first `from` see the newer token (default 1)
 }
 
 func (s *swapStore) GetConfluenceConnectionByID(ctx context.Context, id string) (*ConfluenceConnectionRow, error) {
 	c, err := s.credStore.GetConfluenceConnectionByID(ctx, id)
 	if c != nil {
 		s.reads++
-		if s.reads > 1 {
+		if s.reads > max(s.from, 1) {
 			c.Token = "a-newer-token"
 		}
 	}
@@ -436,5 +445,67 @@ func TestSync_UndecryptableTokenFlagsConnection(t *testing.T) {
 	}
 	if len(store.deletedIDs) != 0 {
 		t.Errorf("deleted %v", store.deletedIDs)
+	}
+}
+
+func pagedFiles() []ConfluenceFileRow {
+	p1, p2 := "p1", "p2"
+	return []ConfluenceFileRow{{ID: "f1", KbID: "kb-1", ConfluencePageID: &p1}, {ID: "f2", KbID: "kb-1", ConfluencePageID: &p2}}
+}
+
+// Pages missing from a successful listing are deleted — but only when the
+// token behind that listing is proven. A proxy that drops the token gets a 200
+// with the public pages only, and every private page would look "removed".
+func TestSync_ListingWithoutProvenTokenDeletesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		userStatus int
+		userBody   string
+	}{
+		"anonymous":    {200, `{"type":"anonymous"}`},
+		"check failed": {http.StatusBadGateway, `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := confluenceStubUser(t, tc.userStatus, tc.userBody, 200)
+			store := newCredStore(t, srv, nil)
+			store.files = pagedFiles()
+
+			err := syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID)
+
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if len(store.deletedIDs) != 0 {
+				t.Errorf("deleted %v on the word of an unproven listing", store.deletedIDs)
+			}
+		})
+	}
+}
+
+// Control for the test above: with a proven token the same empty listing does
+// remove the pages (a page deleted in Confluence goes from the KB).
+func TestSync_ListingWithProvenTokenDeletesMissingPages(t *testing.T) {
+	srv := confluenceStub(t, 200, 200)
+	store := newCredStore(t, srv, nil)
+	store.files = pagedFiles()
+
+	_ = syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID)
+
+	if want := []string{"f1", "f2"}; !reflect.DeepEqual(store.deletedIDs, want) {
+		t.Errorf("deleted %v, want %v", store.deletedIDs, want)
+	}
+}
+
+// A rejection reached with an old token must not disable the token the owner
+// has just put in its place.
+func TestSync_StaleRejectionDoesNotFlagRenewedConnection(t *testing.T) {
+	srv := confluenceStub(t, http.StatusUnauthorized, http.StatusUnauthorized)
+	root := "123"
+	store := newCredStore(t, srv, &root)
+	swapped := &swapStore{credStore: store, from: 1}
+
+	_ = syncConfluenceSource(context.Background(), syncDeps2(swapped), credTestSourceID)
+
+	if len(store.connEdits) != 0 {
+		t.Errorf("connection edits %+v: the renewed token was never rejected", store.connEdits)
 	}
 }

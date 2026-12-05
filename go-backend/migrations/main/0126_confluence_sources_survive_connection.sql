@@ -68,7 +68,12 @@ UPDATE user_source_folders f
  WHERE f.kind = 'confluence'
    AND s.owner_user_id IS NOT NULL
    AND s.connection_id IS NOT NULL
-   AND f.source_key = s.connection_id::text || '/' || s.space_key || '/' || COALESCE(s.root_page_id, '');
+   AND f.source_key = s.connection_id::text || '/' || s.space_key || '/' || COALESCE(s.root_page_id, '')
+   -- re-running Up after a Down (which keeps owner-keyed rows) must not collide
+   AND NOT EXISTS (
+        SELECT 1 FROM user_source_folders g
+         WHERE g.owner_user_id = f.owner_user_id AND g.kind = 'confluence'
+           AND g.source_key = s.owner_user_id::text || '/' || s.space_key || '/' || COALESCE(s.root_page_id, ''));
 
 -- Orphans of one user, looked up when that user creates a connection.
 CREATE INDEX IF NOT EXISTS confluence_sources_orphans_idx

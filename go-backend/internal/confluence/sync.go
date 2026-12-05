@@ -121,7 +121,8 @@ func syncConfluenceSource(ctx context.Context, deps SyncDeps, sourceID string) e
 			// The owner may have reconnected since this run read the source;
 			// writing "connection missing" now would overwrite the clean
 			// state the re-attach just set. Let the retry see the new one.
-			if cur, gerr := deps.Store.GetConfluenceSourceByID(ctx, sourceID); gerr == nil && cur != nil && cur.ConnectionID != nil && source.ConnectionID == nil {
+			if cur, gerr := deps.Store.GetConfluenceSourceByID(ctx, sourceID); gerr == nil && cur != nil && cur.ConnectionID != nil &&
+				(source.ConnectionID == nil || *cur.ConnectionID != *source.ConnectionID) {
 				return fmt.Errorf("confluence connection was re-attached during the sync: %w", err)
 			}
 		}
@@ -180,6 +181,21 @@ func syncConfluenceSource(ctx context.Context, deps SyncDeps, sourceID string) e
 		}
 	}
 	if len(filesToDelete) > 0 {
+		// A listing that is complete for the token that fetched it proves
+		// pages are gone; one fetched without the token (a proxy that dropped
+		// it answers 200 with only the public pages) proves nothing. Check the
+		// token, and that it is still the connection's token, before deleting
+		// on the strength of what the listing omits.
+		if verr := client.VerifyConnection(ctx); verr != nil {
+			if errors.Is(verr, ErrConfluenceAuthFailed) {
+				markConnectionRejected(ctx, deps.Store, conn, verr)
+				return recordSyncFailure(ctx, deps.Store, source, verr)
+			}
+			return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("could not check the token before removing pages: %v", verr))
+		}
+		if credentialSuperseded(ctx, deps.Store, sourceID, conn) {
+			return errors.New("confluence credential changed during the sync, not removing pages")
+		}
 		if err := deleteConfluenceFiles(ctx, deps, filesToDelete, false); err != nil {
 			slog.Warn("failed to delete removed page files", "sourceId", sourceID, "error", err)
 		}
@@ -401,6 +417,10 @@ var (
 	// errTokenUndecryptable is an errConnectionUnusable whose stored token can
 	// no longer be decrypted (the signing secret changed).
 	errTokenUndecryptable = errors.New("confluence token cannot be decrypted")
+	// errCleanupIncomplete: access was lost but removing the files failed. The
+	// source must stay on its schedule ('error', never paused) so the next run
+	// retries the removal; a paused source would keep the content searchable.
+	errCleanupIncomplete = errors.New("removing the files of an inaccessible source failed")
 	// errScopeInaccessible wraps a fetch error for the source's own scope (its
 	// root page or its space), as opposed to a page somewhere in the tree.
 	errScopeInaccessible = errors.New("confluence source scope not accessible")
@@ -446,6 +466,11 @@ func createClientForSync(ctx context.Context, deps SyncDeps, source *ConfluenceS
 // set, so sources and the profile page agree.
 func markConnectionRejected(ctx context.Context, store ConfluenceStore, conn *ConfluenceConnectionRow, cause error) {
 	if conn == nil {
+		return
+	}
+	// A rejection reached with an old token says nothing about a token the
+	// owner has just renewed: only flag the connection that still holds it.
+	if cur, err := store.GetConfluenceConnectionByID(ctx, conn.ID); err != nil || cur == nil || cur.Token != conn.Token {
 		return
 	}
 	status := "error"
@@ -529,7 +554,7 @@ func handleScopeInaccessible(ctx context.Context, deps SyncDeps, source *Conflue
 		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("list files of inaccessible source: %w", err))
 	}
 	if err := deleteConfluenceFiles(ctx, deps, existing, true); err != nil {
-		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("remove files of inaccessible source: %w", err))
+		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("%w: %w", errCleanupIncomplete, err))
 	}
 	slog.Warn("confluence source scope no longer accessible, files removed",
 		"sourceId", source.ID, "spaceKey", source.SpaceKey, "removedFiles", len(existing), "error", cause)
@@ -834,7 +859,9 @@ func deleteConfluenceFiles(ctx context.Context, deps SyncDeps, rows []Confluence
 		}
 	}
 	if len(paths) > 0 {
-		_ = deps.Storage.DeleteFiles(ctx, paths)
+		if err := deps.Storage.DeleteFiles(ctx, paths); err != nil && strict {
+			return fmt.Errorf("delete stored files: %w", err)
+		}
 	}
 
 	// Drop any materialised spreadsheet tables BEFORE the files rows go
@@ -848,6 +875,9 @@ func deleteConfluenceFiles(ctx context.Context, deps SyncDeps, rows []Confluence
 			if err := deps.TableDropper.DropTablesForFile(ctx, id); err != nil {
 				slog.Warn("tabular: drop tables for deleted confluence file failed",
 					"fileId", id, "error", err)
+				if strict {
+					return fmt.Errorf("drop tables of file %s: %w", id, err)
+				}
 			}
 		}
 	}
@@ -885,7 +915,8 @@ func recordSyncFailure(ctx context.Context, store ConfluenceStore, source *Confl
 	credentialProblem := errors.Is(syncErr, errConnectionMissing) ||
 		errors.Is(syncErr, errConnectionUnusable) ||
 		errors.Is(syncErr, ErrConfluenceAuthFailed)
-	if failures >= 5 && !credentialProblem {
+	keepScheduled := credentialProblem || errors.Is(syncErr, errCleanupIncomplete)
+	if failures >= 5 && !keepScheduled {
 		status = "paused"
 	}
 	errMsg := syncErr.Error()
@@ -894,7 +925,7 @@ func recordSyncFailure(ctx context.Context, store ConfluenceStore, source *Confl
 	// The files are still there after a credential problem, so the page count
 	// stays what it was; any other failure resets it as before.
 	pageCount := &zero
-	if credentialProblem {
+	if keepScheduled {
 		pageCount = nil
 	}
 
