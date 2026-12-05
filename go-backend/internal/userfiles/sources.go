@@ -123,7 +123,9 @@ func (s *PGSourceStore) ListSources(ctx context.Context, ownerID string) ([]Sour
 	kinds := []struct{ kind, table, col, key, title, url string }{
 		{SourceRSS, "rss_feeds", "rss_feed_id", "s.url", "COALESCE(s.title, '')", "s.url"},
 		{SourceConfluence, "confluence_sources", "confluence_source_id",
-			"s.connection_id::text || '/' || s.space_key || '/' || COALESCE(s.root_page_id, '')",
+			// Keyed by the owner, not the connection: the connection goes away and
+			// comes back (Atlas#289) and the source must keep its folder.
+			"COALESCE(s.owner_user_id, s.kb_id)::text || '/' || s.space_key || '/' || COALESCE(s.root_page_id, '')",
 			"s.space_key || COALESCE(' / ' || NULLIF(s.root_page_title, ''), '')", "''"},
 		{SourceGit, "git_repo_sources", "git_repo_source_id",
 			"s.repo_url || '@' || COALESCE(s.branch, '')", "''", "s.repo_url"},

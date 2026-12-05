@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -197,7 +198,7 @@ func makeSource() *confluence.ConfluenceSourceRow {
 	return &confluence.ConfluenceSourceRow{
 		ID:                  testSourceID,
 		KbID:                testKBID,
-		ConnectionID:        testConnID,
+		ConnectionID:        strPtr(testConnID),
 		SpaceKey:            "ENG",
 		IncludeAttachments:  false,
 		Status:              "active",
@@ -1180,5 +1181,57 @@ func TestListAllSpacePages_EmptyReturnsArrayNotNull(t *testing.T) {
 	body = strings.TrimRight(body, "\n")
 	if body != "[]" {
 		t.Errorf("expected response body %q, got %q", "[]", body)
+	}
+}
+
+func TestVerifyConnection_AnonymousIsRejected(t *testing.T) {
+	for name, body := range map[string]string{
+		"anonymous type": `{"type":"anonymous","displayName":"Anonymous"}`,
+		"no identifier":  `{}`,
+		"empty username": `{"username":""}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			err := confluence.NewConfluenceClient(srv.URL, "t").VerifyConnection(context.Background())
+			if !errors.Is(err, confluence.ErrConfluenceAuthFailed) {
+				t.Errorf("err = %v, want ErrConfluenceAuthFailed", err)
+			}
+		})
+	}
+}
+
+// Renewing the token of a connection flagged 'error' makes it usable again:
+// the sync refuses every non-active connection, so without this the new token
+// would sit unused until the user also pressed Verify.
+func TestUpdateConnection_NewTokenRestoresActive(t *testing.T) {
+	fakeCF := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"username":"alice"}`))
+	}))
+	defer fakeCF.Close()
+
+	conn := makeEncryptedConn(t)
+	conn.Status = "error"
+	store := &mockStore{
+		conn:        conn,
+		updatedConn: conn,
+		siteConfigs: map[string]*string{
+			"confluence_enabled":  strPtr("true"),
+			"confluence_base_url": strPtr(fakeCF.URL),
+		},
+	}
+	h := confluence.NewHandler(store, testJWTSecret)
+
+	req := withUser(newRequest(http.MethodPut, "/api/confluence/connections/"+testConnID, map[string]any{"token": "fresh-token"}), testUserID)
+	rr := serveConnID(testConnID, h.UpdateConnection, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	u := store.lastConnUpdate
+	if u == nil || u.Status == nil || *u.Status != "active" || u.ErrorMessage == nil || *u.ErrorMessage != "" {
+		t.Errorf("update = %+v, want status active and the error cleared", u)
 	}
 }

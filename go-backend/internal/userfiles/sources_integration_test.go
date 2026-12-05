@@ -154,3 +154,64 @@ func TestSources_ListMoveAndFolderDelete(t *testing.T) {
 		t.Fatalf("move to the top level = %d, %v; want 1", n, err)
 	}
 }
+
+// Atlas#289: a Confluence source outlives its connection. The library lists
+// it under the same key before the disconnect, while it is an orphan and
+// after a new connection — a NULL connection must not break the endpoint
+// (it hid every other source of the owner) and the folder placement, which
+// is keyed by it, must not be lost.
+func TestSources_ConfluenceKeySurvivesDisconnect(t *testing.T) {
+	pool := openMainPool(t)
+	ctx := context.Background()
+	owner := seedUser(t, pool)
+	kb := seedKB(t, pool)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'owner')`, kb, owner)
+	t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM kb_members WHERE kb_id = $1::uuid`, kb) }) //nolint:errcheck
+	exec(`INSERT INTO rss_feeds (kb_id, url, title) VALUES ($1::uuid, 'https://example.org/rss', 'Feed')`, kb)
+
+	var conn string
+	if err := pool.QueryRow(ctx, `INSERT INTO confluence_connections (user_id, token) VALUES ($1::uuid, 'enc') RETURNING id::text`, owner).Scan(&conn); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO confluence_sources (kb_id, connection_id, space_key, owner_user_id) VALUES ($1::uuid, $2::uuid, 'ENG', $3::uuid)`, kb, conn, owner)
+
+	src := userfiles.NewSourceStore(pool)
+	confluenceKey := func() string {
+		t.Helper()
+		list, err := src.ListSources(ctx, owner)
+		if err != nil {
+			t.Fatalf("ListSources: %v", err)
+		}
+		var key string
+		var rss bool
+		for _, s := range list {
+			switch s.Kind {
+			case userfiles.SourceConfluence:
+				key = s.Key
+			case userfiles.SourceRSS:
+				rss = true
+			}
+		}
+		if key == "" || !rss {
+			t.Fatalf("sources = %+v, want the Confluence source and the feed", list)
+		}
+		return key
+	}
+
+	before := confluenceKey()
+	exec(`DELETE FROM confluence_connections WHERE id = $1::uuid`, conn)
+	if orphan := confluenceKey(); orphan != before {
+		t.Errorf("key changed to %q after the disconnect, want %q", orphan, before)
+	}
+	exec(`INSERT INTO confluence_connections (user_id, token) VALUES ($1::uuid, 'enc2')`, owner)
+	exec(`UPDATE confluence_sources SET connection_id = (SELECT id FROM confluence_connections WHERE user_id = $1::uuid) WHERE owner_user_id = $1::uuid`, owner)
+	if after := confluenceKey(); after != before {
+		t.Errorf("key changed to %q after the reconnect, want %q", after, before)
+	}
+}

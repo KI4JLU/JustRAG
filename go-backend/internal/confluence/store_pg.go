@@ -58,7 +58,7 @@ func toConfluenceConnectionRow(r confluenceConnectionRow) ConfluenceConnectionRo
 type confluenceSourceRow struct {
 	ID                  string     `db:"id"`
 	KbID                string     `db:"kb_id"`
-	ConnectionID        string     `db:"connection_id"`
+	ConnectionID        *string    `db:"connection_id"`
 	SpaceKey            string     `db:"space_key"`
 	RootPageID          *string    `db:"root_page_id"`
 	RootPageTitle       *string    `db:"root_page_title"`
@@ -73,6 +73,7 @@ type confluenceSourceRow struct {
 	SyncProgress        int        `db:"sync_progress"`
 	SyncTotal           int        `db:"sync_total"`
 	CreatedAt           time.Time  `db:"created_at"`
+	Issue               *string    `db:"issue"`
 }
 
 // toConfluenceSourceRow converts an internal row to the exported type.
@@ -83,7 +84,19 @@ func toConfluenceSourceRow(r confluenceSourceRow) ConfluenceSourceRow {
 const confluenceSourceColumns = `
 	id, kb_id, connection_id, space_key, root_page_id, root_page_title,
 	include_attachments, sync_schedule, next_sync_at, status, error_message,
-	consecutive_failures, last_synced_at, page_count, sync_progress, sync_total, created_at`
+	consecutive_failures, last_synced_at, page_count, sync_progress, sync_total, created_at,
+	` + confluenceSourceIssueSQL
+
+// confluenceSourceIssueSQL derives ConfluenceSourceRow.Issue from the source's
+// credential. A scalar subquery rather than a join so the same column list
+// works in SELECT and in INSERT/UPDATE ... RETURNING. Connection status is
+// the one the profile page shows: 'active', or 'error' after a rejected token
+// or a failed verification.
+const confluenceSourceIssueSQL = `(CASE
+		WHEN connection_id IS NULL THEN '` + IssueConnectionMissing + `'
+		WHEN (SELECT c.status FROM confluence_connections c WHERE c.id = connection_id) <> 'active'
+		     THEN '` + IssueConnectionError + `'
+	END) AS issue`
 
 // ---------------------------------------------------------------------------
 // Connection CRUD
@@ -120,20 +133,47 @@ func (s *PGStore) DeleteConfluenceConnection(ctx context.Context, id string) err
 }
 
 // CreateConfluenceConnection inserts a new Confluence connection and returns the
-// stored row.
+// stored row. In the same transaction the user's orphaned sources (their
+// previous connection was removed, or its credential replaced by remove +
+// add) are attached to it and their connection error is cleared, so
+// re-entering a token brings the sources back without touching their files.
+// Nothing is enqueued: the sources stay on their schedule or on the manual
+// sync button, and a sync only imports what changed since the last one.
 func (s *PGStore) CreateConfluenceConnection(ctx context.Context, userID, encryptedToken string, displayName *string) (*ConfluenceConnectionRow, error) {
-	const sql = `
+	const insertSQL = `
 		INSERT INTO confluence_connections (user_id, token, display_name)
 		VALUES ($1, $2, $3)
 		RETURNING id, user_id, display_name, token, status, error_message,
 		          last_verified_at, created_at`
+	// status 'error' sources whose only fault was the missing credential go
+	// back to 'active'; a source that was paused or is mid-sync keeps its state.
+	const reattachSQL = `
+		UPDATE confluence_sources
+		   SET connection_id = $2,
+		       status = CASE WHEN status = 'error' THEN 'active' ELSE status END,
+		       error_message = CASE WHEN status = 'error' THEN NULL ELSE error_message END,
+		       consecutive_failures = CASE WHEN status = 'error' THEN 0 ELSE consecutive_failures END
+		 WHERE owner_user_id = $1
+		   AND connection_id IS NULL`
 
-	rows, err := pgxutil.QueryRows[confluenceConnectionRow](ctx, s.pool, sql, userID, encryptedToken, displayName)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("CreateConfluenceConnection: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := pgxutil.QueryRows[confluenceConnectionRow](ctx, tx, insertSQL, userID, encryptedToken, displayName)
 	if err != nil {
 		return nil, fmt.Errorf("CreateConfluenceConnection: %w", err)
 	}
 	if len(rows) == 0 {
 		return nil, fmt.Errorf("CreateConfluenceConnection: no row returned")
+	}
+	if _, err := tx.Exec(ctx, reattachSQL, userID, rows[0].ID); err != nil {
+		return nil, fmt.Errorf("CreateConfluenceConnection: reattach sources: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("CreateConfluenceConnection: commit: %w", err)
 	}
 	r := toConfluenceConnectionRow(rows[0])
 	return &r, nil
@@ -218,9 +258,10 @@ func (s *PGStore) UpdateConfluenceConnection(ctx context.Context, id string, upd
 func (s *PGStore) CreateConfluenceSource(ctx context.Context, kbID, connectionID, spaceKey string, rootPageID, rootPageTitle *string, includeAttachments bool, syncSchedule string) (*ConfluenceSourceRow, error) {
 	const sql = `
 		INSERT INTO confluence_sources
-		  (kb_id, connection_id, space_key, root_page_id, root_page_title,
+		  (kb_id, connection_id, owner_user_id, space_key, root_page_id, root_page_title,
 		   include_attachments, sync_schedule, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'active')
+		VALUES ($1, $2::uuid, (SELECT user_id FROM confluence_connections WHERE id = $2::uuid),
+		        $3, $4, $5, $6, $7, 'active')
 		RETURNING ` + confluenceSourceColumns
 
 	rows, err := pgxutil.QueryRows[confluenceSourceRow](ctx, s.pool, sql,

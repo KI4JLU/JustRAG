@@ -1272,6 +1272,8 @@ A page `add-sources` adds without a crawl (a web search result) is no web source
 
 `GET /confluence/spaces/{spaceKey}/pages/all` returns every page of a space with its ancestor titles, for the import dialog's client-side search.
 
+A source outlives its connection. `DELETE /confluence/connections/{id}` (and deleting the user) only detaches the connection: the sources keep their pages and files, `connectionId` becomes `null`, and creating a new connection for the same user re-attaches them (clearing a connection error, keeping a paused state; no sync is queued, the next scheduled or manual sync imports only what changed). Every source in `GET /kb/{id}/confluence-sources` carries `issue`: `"connection_missing"` (no connection), `"connection_error"` (the connection is not `active`: token rejected, undecryptable, failed verification) or `null`. A source whose connection is unusable stays on its schedule with `status: "error"` and is never auto-paused for it. When the token still works but the source's root page or space answers 403/404 (the user lost the right to read it in Confluence), the next sync deletes the source's files and sets `status: "error"`, `errorMessage: "scope_inaccessible"`; if the token itself is rejected the files stay.
+
 `GET /kb/{id}/confluence-sources` needs KB view and `seeSources`; `POST /kb/{id}/confluence-sources` (create) needs KB edit and `addSources`; `PATCH`, `DELETE` and `…/sync` need `manageSources` (see Source permissions).
 
 ### Git repositories
