@@ -45,6 +45,7 @@ func makeRows() []siteconfig.SiteConfigRow {
 		{Key: "web_search_enabled", Value: strPtr("true")},
 		{Key: "chat_web_search_enabled", Value: strPtr("false")},
 		{Key: "git_repo_enabled", Value: strPtr("false")},
+		{Key: "confluence_base_url", Value: strPtr("https://wiki.example.org/confluence")},
 		{Key: "institution_name", Value: strPtr("Scholar")},
 		{Key: "google_search_api_key", Value: strPtr("secret-api-key")},
 		{Key: "openai_api_key", Value: strPtr("sk-secret")},
@@ -406,5 +407,34 @@ func TestUpdateSiteConfig_AppNameIsNotStored(t *testing.T) {
 	}
 	if len(store.lastBatch) != 1 || store.lastBatch[0].Key != "institution_name" {
 		t.Errorf("expected only institution_name to be written, got %+v", store.lastBatch)
+	}
+}
+
+// The Confluence base URL names an internal system: a signed-in user gets it
+// (the web app labels links with it), a visitor of the login page does not.
+func TestGetSiteConfig_ConfluenceBaseURLNeedsASession(t *testing.T) {
+	get := func(user *auth.Claims) map[string]string {
+		h := siteconfig.NewHandler(&mockStore{rows: makeRows()})
+		req := httptest.NewRequest(http.MethodGet, "/api/site-config", nil)
+		if user != nil {
+			req = req.WithContext(auth.WithUser(req.Context(), user))
+		}
+		rec := httptest.NewRecorder()
+		h.GetSiteConfig(rec, req)
+		var body map[string]string
+		if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return body
+	}
+
+	if _, ok := get(nil)["confluence_base_url"]; ok {
+		t.Error("a visitor without a session must not get confluence_base_url")
+	}
+	for _, role := range []string{"user", "admin"} {
+		got := get(&auth.Claims{ID: "7", Role: role})["confluence_base_url"]
+		if got != "https://wiki.example.org/confluence" {
+			t.Errorf("role %q: confluence_base_url = %q", role, got)
+		}
 	}
 }
