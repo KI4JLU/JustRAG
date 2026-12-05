@@ -2,10 +2,17 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { TextSourceModal } from './TextSourceModal';
+import { TextSourceModal, TextSourceViewer } from './TextSourceModal';
 
 vi.mock('../../contexts/ThemeContext', () => ({
   useTheme: () => ({ t: (key: string) => key, language: 'de' }),
+}));
+
+vi.mock('../../contexts/AuthContext', () => ({
+  useOptionalSiteConfigs: () => ({ confluence_base_url: 'https://confluence.example.com/confluence' }),
+}));
+vi.mock('../../contexts/ToastContext', () => ({
+  useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }),
 }));
 
 // The editor is a Tiptap surface the jsdom suite cannot drive (and the pinned
@@ -74,5 +81,36 @@ describe('TextSourceModal — required fields', () => {
     expect(screen.getByRole('textbox', { name: 'textTitle' })).not.toHaveAttribute('aria-invalid');
     await userEvent.click(screen.getByRole('button', { name: 'addTextSource' }));
     expect(onAdd).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('TextSourceViewer origin link', () => {
+  const viewer = (origin: string | undefined, url: string) => render(
+    <TextSourceViewer show onClose={() => {}} fileName="p.md" format="markdown" canDownload={false} origin={origin} content={`# Tetris\n\nSource: ${url}\n\nBody`} />,
+  );
+
+  it('labels a Wikipedia page "open original", not Confluence', () => {
+    viewer('crawl', 'https://en.wikipedia.org/wiki/Tetris');
+    expect(screen.getByRole('link', { name: 'openOriginal' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'openInConfluence' })).not.toBeInTheDocument();
+  });
+
+  it('does so without an origin too, and names a link under the Confluence base URL', () => {
+    const { unmount } = viewer(undefined, 'https://en.wikipedia.org/wiki/Tetris');
+    expect(screen.getByRole('link', { name: 'openOriginal' })).toBeInTheDocument();
+    unmount();
+    viewer(undefined, 'https://confluence.example.com/confluence/display/A/B');
+    expect(screen.getByRole('link', { name: 'openInConfluence' })).toBeInTheDocument();
+  });
+
+  it('lets a crawl origin win over a link under the Confluence base URL', () => {
+    viewer('crawl', 'https://confluence.example.com/confluence/display/A/B');
+    expect(screen.getByRole('link', { name: 'openOriginal' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'openInConfluence' })).not.toBeInTheDocument();
+  });
+
+  it('names Confluence for a Confluence file', () => {
+    viewer('confluence', 'https://elsewhere.example.org/x');
+    expect(screen.getByRole('link', { name: 'openInConfluence' })).toBeInTheDocument();
   });
 });
