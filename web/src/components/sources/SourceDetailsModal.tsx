@@ -235,7 +235,8 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                                 <span className={cn('flex h-4 items-center gap-1 text-xs whitespace-nowrap', tone === 'error' ? 'text-error' : 'text-on-surface-variant')}>
                                                     {/* A flex row, not an inline one: an inline row sits on the cell's text baseline,
                                                         which differs between the dot and the spinner and shifts the text. */}
-                                                    <StatusIndicator tone={tone === 'ok' ? 'success' : tone === 'error' ? 'error' : 'warning'} busy={busy} busyLabel={t('syncing')} />
+                                                    {/* Decorative: the text beside it says the state. A spinner per row would announce "syncing" once for every pending entry. */}
+                                                    <StatusIndicator aria-hidden="true" tone={tone === 'ok' ? 'success' : tone === 'error' ? 'error' : 'warning'} busy={busy} />
                                                     {busy && syncing ? t('syncing') : `${label} · ${day(file.createdAt)}`}
                                                 </span>
                                             </td>

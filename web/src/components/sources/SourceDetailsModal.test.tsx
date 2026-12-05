@@ -141,19 +141,32 @@ describe('SourceDetailsModal facts and entries', () => {
     expect(document.querySelectorAll('tbody tr[aria-busy="true"]')).toHaveLength(3);
   });
 
-  it('spins only the entries still being worked on while the source syncs', () => {
+  it('spins only the entries still being worked on, and reads the state in text', () => {
     const files = [
       makeFile({ id: 'f-1', name: 'a.md', origin: 'git', status: 'completed' }),
-      makeFile({ id: 'f-2', name: 'b.md', origin: 'git', status: 'completed' }),
-      makeFile({ id: 'f-3', name: 'c.md', origin: 'git', status: 'processing' }),
+      makeFile({ id: 'f-2', name: 'b.md', origin: 'git', status: 'error' }),
+      makeFile({ id: 'f-3', name: 'c.md', origin: 'git', status: 'pending' }),
+      makeFile({ id: 'f-4', name: 'd.md', origin: 'git', status: 'processing' }),
     ];
+    const cell = (name: string) => screen.getByText(name).closest('tr')!.querySelector('td:nth-child(3)')!;
+    const spins = (name: string) => cell(name).querySelector('[data-slot="status-indicator"][data-busy]') !== null;
     const { rerender } = render(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource({ status: 'syncing' }) }} files={files} onClose={vi.fn()} />);
-    // Done entries keep their state and date; only the running one reads "syncing".
-    expect(screen.getAllByText(/entryStatusCompleted/)).toHaveLength(2);
-    const rows = document.querySelectorAll('tbody tr');
-    expect(rows[2].querySelector('[role="status"]')).not.toBeNull();
-    expect(rows[0].querySelector('[role="status"]')).toBeNull();
-    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource() }} files={files.slice(0, 2)} onClose={vi.fn()} />);
+
+    // While the source syncs: done and failed entries keep their state (and date), the others read "syncing".
+    expect(cell('a.md').textContent).toMatch(/^entryStatusCompleted · \d/);
+    expect(cell('b.md').textContent).toMatch(/^entryStatusError · \d/);
+    // (the spinner carries its own hidden label, so the visible text is matched at the end)
+    expect(cell('c.md').textContent).toMatch(/syncing$/);
+    expect(cell('d.md').textContent).toMatch(/syncing$/);
+    expect(['a.md', 'b.md', 'c.md', 'd.md'].map(spins)).toEqual([false, false, true, true]);
+
+    // The source is done but two entries still are not: they keep spinning, under their own label.
+    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource() }} files={files} onClose={vi.fn()} />);
+    expect(cell('c.md').textContent).toMatch(/entryStatusPending · \d/);
+    expect(cell('d.md').textContent).toMatch(/entryStatusProcessing · \d/);
+    expect(['a.md', 'b.md', 'c.md', 'd.md'].map(spins)).toEqual([false, false, true, true]);
+
+    // The spinners are decorative: no live region per row.
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
