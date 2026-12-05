@@ -73,9 +73,10 @@ Thumbs.db
 *.p12
 *.pfx
 
-# Claude Code local files
-.claude/*
-!.claude/skills/
+# Claude Code: .claude/ is tracked (skills, shared settings); only the
+# per-machine files stay out.
+.claude/settings.local.json
+.claude/worktrees/
 .claude/skills/jlurag-preview/local.env
 
 # Git worktrees
