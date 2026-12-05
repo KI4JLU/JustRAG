@@ -84,9 +84,36 @@ func (c *ConfluenceClient) get(ctx context.Context, path string) (map[string]any
 
 // VerifyConnection calls GET /rest/api/user/current and returns an error if the
 // token is invalid or the request fails.
+//
+// A 200 is not enough: when the token stops reaching Confluence (a proxy
+// that drops it, a deployment that falls back to anonymous access) the
+// endpoint still answers 200 with an anonymous user. That is not a working
+// credential, and the sync deletes files on the strength of this check, so
+// an anonymous answer is reported as ErrConfluenceAuthFailed.
 func (c *ConfluenceClient) VerifyConnection(ctx context.Context) error {
-	_, err := c.get(ctx, "/rest/api/user/current")
-	return err
+	body, err := c.get(ctx, "/rest/api/user/current")
+	if err != nil {
+		return err
+	}
+	if !isAuthenticatedUser(body) {
+		return fmt.Errorf("confluence answered as an anonymous user: %w", ErrConfluenceAuthFailed)
+	}
+	return nil
+}
+
+// isAuthenticatedUser reports whether a /rest/api/user/current body names a
+// real user: not type "anonymous", and at least one identifier (Data Center
+// username / userKey, Cloud accountId).
+func isAuthenticatedUser(body map[string]any) bool {
+	if t, _ := body["type"].(string); t == "anonymous" {
+		return false
+	}
+	for _, k := range []string{"username", "userKey", "accountId"} {
+		if v, _ := body[k].(string); v != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // LookupUser resolves a ri:userkey (Data Center/Server) or ri:account-id

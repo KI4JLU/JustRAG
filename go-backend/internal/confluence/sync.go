@@ -66,7 +66,14 @@ type SyncDeps struct {
 	AsynqClient  *asynq.Client
 	Storage      storage.Storage
 	ChunkService ChunkDeleter
-	TableDropper TableDropper // optional; nil leaves materialised tables in place
+	TableDropper TableDropper          // optional; nil leaves materialised tables in place
+	QueryCache   QueryCacheInvalidator // optional; nil leaves cached search results to the TTL
+}
+
+// QueryCacheInvalidator drops a KB's cached search results; satisfied by
+// *vector.SearchService. Optional, like in the file-processing worker.
+type QueryCacheInvalidator interface {
+	InvalidateQueryCache(ctx context.Context, kbID string) error
 }
 
 // NewSyncHandler returns an asynq.HandlerFunc that processes confluence-sync jobs.
@@ -110,6 +117,20 @@ func syncConfluenceSource(ctx context.Context, deps SyncDeps, sourceID string) e
 	// deleted on the strength of a connection that is gone.
 	client, conn, err := createClientForSync(ctx, deps, source)
 	if err != nil {
+		if errors.Is(err, errConnectionMissing) {
+			// The owner may have reconnected since this run read the source;
+			// writing "connection missing" now would overwrite the clean
+			// state the re-attach just set. Let the retry see the new one.
+			if cur, gerr := deps.Store.GetConfluenceSourceByID(ctx, sourceID); gerr == nil && cur != nil && cur.ConnectionID != nil && source.ConnectionID == nil {
+				return fmt.Errorf("confluence connection was re-attached during the sync: %w", err)
+			}
+		}
+		if errors.Is(err, errTokenUndecryptable) {
+			// A rotated secret leaves the stored token unreadable; show it on
+			// the connection like a rejected one, so the source list says
+			// "reconnect" instead of a bare sync error.
+			markConnectionRejected(ctx, deps.Store, conn, err)
+		}
 		return recordSyncFailure(ctx, deps.Store, source, err)
 	}
 
@@ -118,19 +139,7 @@ func syncConfluenceSource(ctx context.Context, deps SyncDeps, sourceID string) e
 	// Fetch current pages from Confluence.
 	currentPages, err := fetchPages(ctx, client, source)
 	if err != nil {
-		if errors.Is(err, errScopeInaccessible) && client.VerifyConnection(ctx) == nil {
-			// The token works, but the root page / space does not answer for
-			// it any more: the user lost the right to read it. What they can
-			// no longer see must not stay searchable in this KB.
-			return handleScopeInaccessible(ctx, deps, source, err)
-		}
-		if errors.Is(err, ErrConfluenceAuthFailed) {
-			// Rejected token (or a 403 whose token check failed too): show it
-			// on the connection so the profile page and the source list say
-			// "reconnect". The files stay.
-			markConnectionRejected(ctx, deps.Store, conn, err)
-		}
-		return recordSyncFailure(ctx, deps.Store, source, err)
+		return handleFetchFailure(ctx, deps, client, conn, source, err)
 	}
 
 	slog.Info("confluence pages fetched",
@@ -171,7 +180,7 @@ func syncConfluenceSource(ctx context.Context, deps SyncDeps, sourceID string) e
 		}
 	}
 	if len(filesToDelete) > 0 {
-		if err := deleteConfluenceFiles(ctx, deps, filesToDelete); err != nil {
+		if err := deleteConfluenceFiles(ctx, deps, filesToDelete, false); err != nil {
 			slog.Warn("failed to delete removed page files", "sourceId", sourceID, "error", err)
 		}
 		hasChanges.Store(true)
@@ -285,7 +294,7 @@ dispatch:
 				bumpSuccess()
 
 			case "updated":
-				if err := deleteConfluenceFiles(ctx, deps, j.existing); err != nil {
+				if err := deleteConfluenceFiles(ctx, deps, j.existing, false); err != nil {
 					slog.Warn("failed to delete old page files", "pageId", j.pageID, "error", err)
 				}
 				if err := importPage(ctx, deps, source, client, j.pageMeta, baseURL); err != nil {
@@ -389,6 +398,9 @@ var (
 	// errConnectionUnusable: the connection exists but is not active, or its
 	// token cannot be decrypted / has no base URL to talk to.
 	errConnectionUnusable = errors.New("confluence connection unusable")
+	// errTokenUndecryptable is an errConnectionUnusable whose stored token can
+	// no longer be decrypted (the signing secret changed).
+	errTokenUndecryptable = errors.New("confluence token cannot be decrypted")
 	// errScopeInaccessible wraps a fetch error for the source's own scope (its
 	// root page or its space), as opposed to a page somewhere in the tree.
 	errScopeInaccessible = errors.New("confluence source scope not accessible")
@@ -418,7 +430,7 @@ func createClientForSync(ctx context.Context, deps SyncDeps, source *ConfluenceS
 
 	plaintext, err := DecryptToken(conn.Token, deps.JWTSecret)
 	if err != nil {
-		return nil, conn, fmt.Errorf("%w: decrypt token: %v", errConnectionUnusable, err)
+		return nil, conn, fmt.Errorf("%w: %w: %v", errConnectionUnusable, errTokenUndecryptable, err)
 	}
 
 	baseURL, err := deps.Store.GetSiteConfigValue(ctx, "confluence_base_url")
@@ -447,20 +459,77 @@ func markConnectionRejected(ctx context.Context, store ConfluenceStore, conn *Co
 	}
 }
 
+// handleFetchFailure classifies a failed page fetch. Only a 403/404 needs a
+// second opinion: it means "this scope is gone for the user" or "the token is
+// broken" and Confluence answers both the same way, so the token is checked
+// with a call that does not depend on the scope.
+//
+//   - token works, root page / space refused  → the user lost access: files go
+//   - token works, a page below refused       → an ordinary failure, nothing deleted
+//   - token rejected (or anonymous)           → credential problem, files stay
+//   - the check itself failed (network, 5xx)  → cannot tell, files stay
+func handleFetchFailure(ctx context.Context, deps SyncDeps, client *ConfluenceClient, conn *ConfluenceConnectionRow, source *ConfluenceSourceRow, err error) error {
+	if errors.Is(err, ErrConfluenceAuthFailed) && !errors.Is(err, ErrConfluenceNotAccessible) {
+		// A plain 401: Confluence rejected the token itself.
+		markConnectionRejected(ctx, deps.Store, conn, err)
+		return recordSyncFailure(ctx, deps.Store, source, err)
+	}
+	if !errors.Is(err, ErrConfluenceNotAccessible) {
+		return recordSyncFailure(ctx, deps.Store, source, err)
+	}
+
+	verr := client.VerifyConnection(ctx)
+	switch {
+	case verr == nil && errors.Is(err, errScopeInaccessible):
+		// What the user can no longer see must not stay searchable in this KB.
+		return handleScopeInaccessible(ctx, deps, source, conn, err)
+	case verr == nil:
+		// %v, not %w: this is not a credential problem.
+		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("confluence refused a page for a working token: %v", err))
+	case errors.Is(verr, ErrConfluenceAuthFailed):
+		markConnectionRejected(ctx, deps.Store, conn, verr)
+		return recordSyncFailure(ctx, deps.Store, source, verr)
+	default:
+		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("could not check the token after %v: %v", err, verr))
+	}
+}
+
+// credentialSuperseded reports whether the source's connection or token is no
+// longer the one this run started with (disconnect + reconnect while the sync
+// ran). A decision to delete made with the old token says nothing about the
+// new one, so a changed or unreadable state counts as superseded.
+func credentialSuperseded(ctx context.Context, store ConfluenceStore, sourceID string, used *ConfluenceConnectionRow) bool {
+	if used == nil {
+		return true
+	}
+	cur, err := store.GetConfluenceSourceByID(ctx, sourceID)
+	if err != nil || cur == nil || cur.ConnectionID == nil || *cur.ConnectionID != used.ID {
+		return true
+	}
+	c, err := store.GetConfluenceConnectionByID(ctx, used.ID)
+	return err != nil || c == nil || c.Token != used.Token
+}
+
 // handleScopeInaccessible removes the files of a source whose root page or
 // space the (still valid) token can no longer read, and reports it on the
 // source. The caller has already checked that the token itself works —
 // without that check a broken credential would wipe the KB. The source stays,
 // on its schedule: when access comes back the next sync imports everything
 // again.
-func handleScopeInaccessible(ctx context.Context, deps SyncDeps, source *ConfluenceSourceRow, cause error) error {
+//
+// Nothing is reported as removed unless it is: a failed cleanup is an
+// ordinary (retried) failure, so the source never claims "pages removed"
+// while their rows are still there.
+func handleScopeInaccessible(ctx context.Context, deps SyncDeps, source *ConfluenceSourceRow, conn *ConfluenceConnectionRow, cause error) error {
+	if credentialSuperseded(ctx, deps.Store, source.ID, conn) {
+		return fmt.Errorf("confluence credential changed during the sync, not deleting: %v", cause)
+	}
 	existing, err := deps.Store.GetFilesByConfluenceSourceID(ctx, source.ID)
 	if err != nil {
 		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("list files of inaccessible source: %w", err))
 	}
-	if err := deleteConfluenceFiles(ctx, deps, existing); err != nil {
-		slog.Warn("failed to delete files of inaccessible confluence source",
-			"sourceId", source.ID, "error", err)
+	if err := deleteConfluenceFiles(ctx, deps, existing, true); err != nil {
+		return recordSyncFailure(ctx, deps.Store, source, fmt.Errorf("remove files of inaccessible source: %w", err))
 	}
 	slog.Warn("confluence source scope no longer accessible, files removed",
 		"sourceId", source.ID, "spaceKey", source.SpaceKey, "removedFiles", len(existing), "error", cause)
@@ -732,10 +801,17 @@ func importPageAttachments(
 
 // deleteConfluenceFiles removes vector chunks, storage files, and DB records
 // for the given file rows.
-func deleteConfluenceFiles(ctx context.Context, deps SyncDeps, rows []ConfluenceFileRow) error {
+//
+// strict makes a failed chunk deletion fatal before any row is dropped, so a
+// retry still knows the file ids; the sync's routine cleanup keeps its
+// best-effort behaviour.
+func deleteConfluenceFiles(ctx context.Context, deps SyncDeps, rows []ConfluenceFileRow, strict bool) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	// Whatever happens below, cached search results for these KBs may name the
+	// files; drop them once the deletion is through.
+	defer invalidateQueryCaches(ctx, deps, rows)
 
 	ids := make([]string, len(rows))
 	for i, f := range rows {
@@ -743,7 +819,12 @@ func deleteConfluenceFiles(ctx context.Context, deps SyncDeps, rows []Confluence
 	}
 
 	// Delete vector chunks across every existing chunk table (best effort).
-	_ = deps.ChunkService.DeleteChunksByFileIDsAllDims(ctx, ids)
+	if err := deps.ChunkService.DeleteChunksByFileIDsAllDims(ctx, ids); err != nil {
+		if strict {
+			return fmt.Errorf("delete vector chunks: %w", err)
+		}
+		slog.Warn("failed to delete vector chunks of confluence files", "error", err)
+	}
 
 	// Delete storage files in one batched call (S3 DeleteObjects under the hood).
 	paths := make([]string, 0, len(rows))
@@ -773,6 +854,24 @@ func deleteConfluenceFiles(ctx context.Context, deps SyncDeps, rows []Confluence
 
 	// Delete DB records.
 	return deps.Store.DeleteFilesByIDs(ctx, ids)
+}
+
+// invalidateQueryCaches drops the cached search results of every KB the
+// deleted files belonged to (best effort, like ordinary file deletion).
+func invalidateQueryCaches(ctx context.Context, deps SyncDeps, rows []ConfluenceFileRow) {
+	if deps.QueryCache == nil {
+		return
+	}
+	seen := map[string]struct{}{}
+	for _, f := range rows {
+		if _, ok := seen[f.KbID]; ok || f.KbID == "" {
+			continue
+		}
+		seen[f.KbID] = struct{}{}
+		if err := deps.QueryCache.InvalidateQueryCache(ctx, f.KbID); err != nil {
+			slog.Warn("query_cache: invalidate failed after confluence file deletion", "kb_id", f.KbID, "error", err)
+		}
+	}
 }
 
 // recordSyncFailure updates the source with error status and increments the

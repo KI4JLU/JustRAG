@@ -855,6 +855,11 @@ func (h *Handler) UpdateConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		updates.Token = &encrypted
+		// The new token was just verified: a connection flagged 'error' for the
+		// old one is healthy again. Without this every sync keeps refusing
+		// (the connection is not active) until the user also presses Verify.
+		active, noError, now := "active", "", time.Now().UTC()
+		updates.Status, updates.ErrorMessage, updates.LastVerifiedAt = &active, &noError, &now
 	}
 
 	conn, err := h.store.UpdateConfluenceConnection(ctx, connectionID, updates)

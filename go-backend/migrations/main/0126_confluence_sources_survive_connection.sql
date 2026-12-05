@@ -39,12 +39,45 @@ ALTER TABLE confluence_sources
     ADD CONSTRAINT confluence_sources_owner_user_id_users_id_fk
         FOREIGN KEY (owner_user_id) REFERENCES users (id) ON DELETE SET NULL;
 
+-- A replica still running the old binary inserts sources without an owner
+-- while a rolling upgrade is in flight; fill it from the connection so those
+-- sources can be re-attached too.
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION confluence_sources_fill_owner() RETURNS trigger AS $$
+BEGIN
+    IF NEW.owner_user_id IS NULL AND NEW.connection_id IS NOT NULL THEN
+        SELECT user_id INTO NEW.owner_user_id FROM confluence_connections WHERE id = NEW.connection_id;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+-- +goose StatementEnd
+
+DROP TRIGGER IF EXISTS confluence_sources_fill_owner ON confluence_sources;
+CREATE TRIGGER confluence_sources_fill_owner
+    BEFORE INSERT ON confluence_sources
+    FOR EACH ROW EXECUTE FUNCTION confluence_sources_fill_owner();
+
+-- The library keys a Confluence source by owner + space + root page (it used
+-- to be connection + space + root page, which changes when the connection is
+-- re-created and is NULL once it is gone). Move the folder placements over;
+-- a user has exactly one connection, so old and new keys map one to one.
+UPDATE user_source_folders f
+   SET source_key = s.owner_user_id::text || '/' || s.space_key || '/' || COALESCE(s.root_page_id, '')
+  FROM confluence_sources s
+ WHERE f.kind = 'confluence'
+   AND s.owner_user_id IS NOT NULL
+   AND s.connection_id IS NOT NULL
+   AND f.source_key = s.connection_id::text || '/' || s.space_key || '/' || COALESCE(s.root_page_id, '');
+
 -- Orphans of one user, looked up when that user creates a connection.
 CREATE INDEX IF NOT EXISTS confluence_sources_orphans_idx
     ON confluence_sources (owner_user_id)
  WHERE connection_id IS NULL;
 
 -- +goose Down
+DROP TRIGGER IF EXISTS confluence_sources_fill_owner ON confluence_sources;
+DROP FUNCTION IF EXISTS confluence_sources_fill_owner();
 DROP INDEX IF EXISTS confluence_sources_orphans_idx;
 ALTER TABLE confluence_sources
     DROP CONSTRAINT IF EXISTS confluence_sources_owner_user_id_users_id_fk;
