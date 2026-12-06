@@ -109,6 +109,23 @@ const ChatViewComp = () => {
     chat, openingChat, routeChatId, reasoningEnabled, setReasoningEnabled,
     webSearchEnabled: webSearch, setWebSearchEnabled: setWebSearch,
   } = useKbChat();
+  const markShownTurnRead = chat.markShownTurnRead;
+  useEffect(() => {
+    if (openingChat || !markShownTurnRead) return;
+    let controller: AbortController | undefined;
+    const updateRead = () => {
+      controller?.abort();
+      if (document.visibilityState === 'hidden') return;
+      controller = new AbortController();
+      markShownTurnRead(controller.signal);
+    };
+    updateRead();
+    document.addEventListener('visibilitychange', updateRead);
+    return () => {
+      document.removeEventListener('visibilitychange', updateRead);
+      controller?.abort();
+    };
+  }, [openingChat, markShownTurnRead]);
   const { fileMgmt, webTools } = useKbData();
   const toast = useToast();
   // Composer files are uploaded as chat attachments as soon as they are attached.
@@ -583,8 +600,8 @@ const ChatViewComp = () => {
                         }
                       }}
                       // Pending: unseen and out of reach (the wrapper is inert), but in place.
-                      className={pendingBlock ? 'hidden' : startPending ? 'opacity-0' : noSources ? 'pointer-events-none opacity-55' : uploadGate || rolesGate || taskGate ? 'hidden' : undefined}
-                      aria-disabled={(noSources && !startPending) || undefined}
+                      className={pendingBlock ? 'hidden' : startPending ? 'opacity-0' : noSources && !chat.canStopTurn ? 'pointer-events-none opacity-55' : uploadGate || rolesGate || taskGate ? 'hidden' : undefined}
+                      aria-disabled={(noSources && !startPending && !chat.canStopTurn) || undefined}
                     >
                       <ComposerAttachmentsBridge attachmentsRef={attachmentsRef} onCount={setComposerFileCount} onAdded={onComposerFilesAdded} />
                       {/* Attached files: a header row above the input line, present only while files are attached.
@@ -696,7 +713,7 @@ const ChatViewComp = () => {
                           <FileText size={16} aria-hidden="true" />
                           <span aria-hidden="true">{selectedFileCount}</span>
                         </span>}
-                        {noSources ? (
+                        {noSources && !chat.canStopTurn ? (
                           // Why sending is off, on the send button. aria-disabled, not
                           // disabled: a disabled button takes no hover or focus, so the
                           // tooltip could never open. type="button" keeps it from submitting;
@@ -877,7 +894,9 @@ const ChatViewComp = () => {
                                     onPdfOpen={handlePdfSourceOpen}
                                     onEdit={msg.role === 'user' && !msg.isEnhanced ? (chat.editingMessageId === msg.id ? chat.handleEditSubmit : chat.handleStartEdit) : undefined}
                                     onFork={msg.role === 'ai' ? chat.handleForkFromMessage : undefined}
-                                    onRegenerate={msg.role === 'ai' ? chat.handleRegenerate : undefined}
+                                    onRegenerate={msg.role === 'ai' && !chat.detachedTurnPending ? chat.handleRegenerate : undefined}
+                                    onRetrySend={msg.retryRegenerate && !chat.detachedTurnPending && !chat.loading ? chat.handleRegenerate : undefined}
+                                    onContinue={msg.role === 'ai' && !chat.loading ? chat.handleContinue : undefined}
                                     onFeedback={msg.role === 'ai' ? chat.handleFeedback : undefined}
                                     isEditing={chat.editingMessageId === msg.id}
                                     onEditCancel={handleEditCancel}

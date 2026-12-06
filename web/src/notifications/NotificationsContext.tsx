@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTheme } from '../contexts/ThemeContext';
+import { useChatTurns } from '../chatTurns/context';
 import { useAuth } from '../contexts/AuthContext';
 import { appNameFrom } from '../utils/appName';
 import {
@@ -39,6 +40,7 @@ const ECHO_MS = 5_000;
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
   const { t } = useTheme();
+  const turns = useChatTurns();
   const { siteConfigs, token, user } = useAuth();
   const userId = user?.id;
   const [unread, setUnread] = useState<UnreadState | null>(null);
@@ -92,7 +94,11 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     const ctrl = new AbortController();
     void refreshUnread();
     void runSharedNotificationStream(streamKey(userId), {
-      onOpen: () => setSyncKey((k) => k + 1),
+      onOpen: () => {
+        setSyncKey((k) => k + 1);
+        turns?.notificationStreamOpened();
+      },
+      onChatTurn: (event) => turns?.receive(event),
       onUnread: (state) => {
         streamVersion.current += 1;
         applyUnread(state);
@@ -110,7 +116,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       },
     }, ctrl.signal, wake, token);
     return () => ctrl.abort();
-  }, [applyUnread, emit, expectEcho, refreshUnread, token, userId]);
+  }, [applyUnread, emit, expectEcho, refreshUnread, token, userId, turns]);
 
   // Back to a visible tab: refetch, and cut a running reconnect backoff short.
   useEffect(() => {

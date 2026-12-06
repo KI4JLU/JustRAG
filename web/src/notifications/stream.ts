@@ -1,4 +1,5 @@
 import { createParser } from 'eventsource-parser';
+import type { ChatTurnEvent } from '../types';
 import { authFetch } from '../api';
 import { NOTIFICATION_STREAM_URL, type AppNotification, type UnreadState } from './api';
 
@@ -19,6 +20,7 @@ export interface StreamHandlers {
   onOpen: () => void;
   onUnread: (state: UnreadState) => void;
   onNotification: (n: AppNotification) => void;
+  onChatTurn?: (state: ChatTurnEvent) => void;
 }
 
 /** No bytes (not even a ping) for this long: reconnect. */
@@ -99,6 +101,12 @@ export async function readNotificationStream(
         } else if (event.event === 'notification') {
           const n = parseJson<AppNotification>(event.data);
           if (n && typeof n.id === 'string') handlers.onNotification(n);
+        } else if (event.event === 'chat.turn') {
+          const state = parseJson<ChatTurnEvent>(event.data);
+          if (state && typeof state.chatId === 'string' && typeof state.unread === 'boolean'
+            && (state.turn === null || (typeof state.turn?.id === 'string' && typeof state.turn.revision === 'number'))) {
+            handlers.onChatTurn?.(state);
+          }
         } else if (event.event === 'refresh') {
           // An admin changed entries everyone has (an announcement withdrawn,
           // published again, edited or deleted): refetch like after a (re)open.

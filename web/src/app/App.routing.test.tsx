@@ -573,6 +573,45 @@ describe('App routing — chats', () => {
     await waitFor(() => expect(screen.queryByText(ANSWERS[C8])).not.toBeInTheDocument());
   });
 
+  it('acknowledges a retained chat explicitly reopened from history on the topics overview', async () => {
+    const row = { ...CHATS[0], kbName: KB1.name, kbVisibility: 'private', kbRole: 'owner',
+      turn: null, unread: false, manualUnread: false, seq: 0 };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url: string, config: unknown) => {
+      if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [row], kept: [], nextCursor: null } });
+      return gets(url, config);
+    });
+    const fetch = vi.mocked(globalThis.fetch);
+    fetch.mockImplementation(async url => {
+      if (String(url).endsWith('/unread')) {
+        return new Response(null, { status: 204, headers: { 'X-Chat-Manual-Unread-Revision': '1' } });
+      }
+      if (String(url).endsWith('/read')) {
+        return new Response(null, { status: 204, headers: { 'X-Chat-Manual-Unread-Revision': '2' } });
+      }
+      return new Response(null, { status: 503 });
+    });
+    const acks = () => fetch.mock.calls.filter(([url]) => String(url).endsWith(`/chats/${C7}/read`));
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    await answer(C7);
+    const title = await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' });
+    const item = title.closest('li')!;
+    await userEvent.click(within(item).getByRole('button', { name: `${translations.chatActions.de} ${row.title}` }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: translations.markChatUnread.de }));
+    expect(item.querySelector('[data-slot=sidebar-card-icon]')).toHaveAttribute('data-status', 'unread');
+    expect(within(item).getByTestId('history-item-title')).toHaveAccessibleDescription(translations.chatMarkedUnread.de);
+
+    await userEvent.click(screen.getByRole('button', { name: translations.myTopics.de }));
+    await heading('myTopics');
+    expect(acks()).toHaveLength(0);
+    await userEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' }));
+    await answer(C7);
+    await waitFor(() => expect(acks()).toHaveLength(1));
+    expect(acks()[0][1]?.body).toBe('{"revision":0,"manual_unread_revision":1}');
+    expect(mockedGet.mock.calls.filter(([url]) => String(url).endsWith(`/chats/${C7}/messages`))).toHaveLength(1);
+  });
+
   // Oracle: DOM node identity. A remount anywhere above the question replays
   // its entrance animation (the slide-in seen when the server confirmed it).
   // Control acceptance independently of the first id, saved answer and EOF.

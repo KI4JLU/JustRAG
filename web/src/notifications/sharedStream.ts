@@ -1,3 +1,4 @@
+import type { ChatTurnEvent } from '../types';
 import type { AppNotification, UnreadState } from './api';
 import { runNotificationStream, type StreamHandlers } from './stream';
 
@@ -21,6 +22,7 @@ type Message =
   | { kind: 'open' }
   | { kind: 'unread'; state: UnreadState }
   | { kind: 'notification'; notification: AppNotification }
+  | { kind: 'chat.turn'; state: ChatTurnEvent }
   | { kind: 'wake' };
 
 /** The lock and channel name for one user's tabs. */
@@ -58,6 +60,7 @@ export async function runSharedNotificationStream(
     if (m.kind === 'open') handlers.onOpen();
     else if (m.kind === 'unread') handlers.onUnread(m.state);
     else if (m.kind === 'notification') handlers.onNotification(m.notification);
+    else if (m.kind === 'chat.turn') handlers.onChatTurn?.(m.state);
   };
   wake.current = () => {
     if (holder) ownWake.current?.();
@@ -72,6 +75,7 @@ export async function runSharedNotificationStream(
         onOpen: () => { handlers.onOpen(); post({ kind: 'open' }); },
         onUnread: (state) => { handlers.onUnread(state); post({ kind: 'unread', state }); },
         onNotification: (n) => { handlers.onNotification(n); post({ kind: 'notification', notification: n }); },
+        onChatTurn: (state) => { handlers.onChatTurn?.(state); post({ kind: 'chat.turn', state }); },
       }, signal, ownWake, token);
     });
   } catch {
