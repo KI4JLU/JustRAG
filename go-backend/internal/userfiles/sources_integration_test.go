@@ -26,7 +26,9 @@ func TestSources_ListMoveAndFolderDelete(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM kb_members WHERE kb_id = ANY($1::uuid[])`, []string{mine, second, theirs}) }) //nolint:errcheck
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM kb_members WHERE kb_id = ANY($1::uuid[])`, []string{mine, second, theirs}) //nolint:errcheck
+	})
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, sql, args...); err != nil {

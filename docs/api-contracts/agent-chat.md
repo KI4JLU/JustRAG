@@ -1,7 +1,7 @@
 # Agent chat API contract (AG-UI, ADK phase 2)
 
 Backend: `go-backend/internal/chat/agentchat_*.go` (flow, handler, hooks, dead-end actions), `internal/agui` (AG-UI wire: request decoding, event translation, status codes), `internal/adkbridge` (tool policy, run lifecycle, sessions).
-The frontend builds against this document. Everything here matches the code at the commit that adds this file, and the event sequences below were recorded from a live server.
+The event sequences below describe the request-bound stream. The async section describes the additional admission and replay behavior when the global flag is enabled.
 
 Protocol: [AG-UI](https://docs.ag-ui.com). Any AG-UI client (for example `@ag-ui/client`'s `HttpAgent`) can drive this endpoint. This document describes only what this server sends and accepts.
 
@@ -21,7 +21,7 @@ Protocol: [AG-UI](https://docs.ag-ui.com). Any AG-UI client (for example `@ag-ui
 - New conversation: send `threadId: ""` (or omit it). The server mints a chat id and creates the chat (title = the first 50 characters of the question) only once the turn actually starts. `RUN_STARTED.threadId` carries the new id. Keep it and send it on every later turn and resume.
 - Continuing: send the chat id. It must be a chat the caller owns **in this KB** (a chat started in the legacy chat qualifies too; its earlier legacy turns are not part of the agent's history). Anything else (a non-UUID, an unknown id, another user's chat, a chat of another KB) answers `404 {"error":"thread_not_found"}`.
 - History: the server keeps the conversation (ADK session + `messages`). It never trusts history from the client (see Request).
-- Reload: read the transcript through the existing `GET /api/chats/{id}/messages`. Agent turns are ordinary messages: the user message (`role: "user"`) and, for a completed turn, the answer (`role: "ai"`, with `sources` and `reasoning`). A turn that paused at a dead end stored only the user message; the pause itself is not a message (see "Open interrupts after a reload").
+- Reload: read the transcript through the existing `GET /api/chats/{id}/messages`. Agent turns are ordinary messages: the user message (`role: "user"`) and, for a completed turn, the answer (`role: "ai"`, with `sources` and `reasoning`). A request-bound turn stores only its question if it pauses. An async turn also creates an answer placeholder and records the pause in its turn snapshot.
 
 ## Request: `RunAgentInput`
 
@@ -71,6 +71,7 @@ Body cap 1 MiB. `Content-Type: application/json`.
 | 404 | `no_open_interrupt` | `resume` on a thread with nothing open. Also the answer to a **second** resume of the same interrupt: the first resume won, nothing is open any more (exactly-once) |
 | 409 | `thread_has_open_interrupt` | a new message on a thread that is paused at a dead end. Resume (or cancel) the interrupt first, or start a new chat |
 | 409 | `interrupt_expired` | the interrupt is older than 24 h. The server then closes it; a retry answers `404 no_open_interrupt`, and a new message on the thread works again |
+| 409 | `paused_question_unresolved` | async admission could not identify the original question for an older inline pause. The approval is not executed and the pause stays open |
 | 409 | `interrupt_mismatch` | `resume` does not answer exactly the set of open interrupts. Unreachable with this flow (one interrupt per pause); listed for completeness |
 | 409 | `thread_kb_mismatch` | defensive: a thread bound to another KB. In practice a foreign-KB thread is already refused as `404 thread_not_found` |
 | 429 | `Too many requests from this IP, please try again later.` | rate limit |
@@ -79,9 +80,62 @@ Body cap 1 MiB. `Content-Type: application/json`.
 
 Only `POST` is routed. Other methods do not reach this handler.
 
+## Async execution and replay
+
+With global `chat_async_turns_enabled` on, the same POST admits an agent turn
+and attaches to it. The model runs under the API process's deadline
+`chat_turn_max_runtime_agent_seconds` (default 1,200 seconds). The POST exposes
+`X-Chat-Id` and `X-Chat-Turn-Id`. Send an optional quoted `Idempotency-Key`
+as described in the [async turns contract](async-chat-turns.md). Retrying
+with the same key reattaches to the admitted turn, including a resume whose
+approval was already claimed. A new question counts once at admission.
+
+Before opening SSE, this path can return 409 `chat_turn_busy` with
+`runningTurnId`, 429 `chat_turn_limit`, or 503 while admission is unavailable.
+A failed global flag read returns 503 `chat_turn_config_unavailable`.
+The POST is the first attachment. Closing it leaves generation running.
+Work events carry decimal SSE IDs. Reconnect to
+`GET /api/chats/{id}/turns/{turnId}/stream` with `Last-Event-ID` to replay
+strictly after the last applied event. Treat IDs as opaque strings. The
+committed AG-UI terminal suffix has its own ID range.
+
+When the stream sends a named `gap` control, close it and load
+`GET /api/chats/{id}/turns?turnId={turnId}`. Replace the turn's assistant
+text with snapshot `content`, using `answerMessageId` as its AG-UI message
+ID. Apply the snapshot's `stateSnapshot` as a replacement for run state.
+It is an AG-UI `STATE_SNAPSHOT` containing `runId`, `status`, the
+`parentRunId` for an approval resume, and any currently claimable interrupts.
+For a running turn, `started` reports whether `RUN_STARTED` was checkpointed.
+`step` and `reasoningId` name the active step and reasoning stream when set.
+`reasoningOpen` and `textOpen` report whether their message streams are open.
+`openToolCallIds` lists calls waiting for results, and `openToolArgs` lists
+the calls whose argument streams are still open. A stopped or failed
+snapshot can include `cancelledToolCallIds`.
+Resume a running snapshot with `?after=<cursor>`. Use the transcript
+endpoint for the full conversation. An AG-UI `MESSAGES_SNAPSHOT` replaces
+a complete conversation, so the turn-scoped endpoint supplies its answer
+directly.
+
+To stop, call `POST /api/chats/{id}/turns/{turnId}/cancel`. The async stream
+ends with `RUN_FINISHED` after a successful completion or pause commits, or
+`RUN_ERROR` with a code for a stopped or failed turn. Pending tools on a
+stopped or failed run receive `TOOL_CALL_RESULT` with content
+`{"error":"cancelled"}`. Stopped text enters later model history as incomplete.
+Failed text stays visible in the transcript. The question stays in model
+history in both cases. The async agent stream ends on its AG-UI terminal
+event.
+
+A pause settles the turn as `finished` with its open interrupts. Submit the
+answer to the interrupt through the usual AG-UI `resume` input. This creates
+a new turn under the original question with no additional usage event.
+`RUN_STARTED.parentRunId` names the claimed run even if settlement precedes
+the first streamed frame. A replay of the old run can
+still carry its original interrupt outcome. Use the current snapshot's
+`approvalPending` to decide whether it can still be answered.
+
 ## The stream
 
-`200`, `Content-Type: text/event-stream`, `Cache-Control: no-cache`. Each event is one SSE frame: `id: <TYPE>_<unix-ms>` and `data: <json>`. Every JSON object carries `type` and `timestamp` (unix ms). The examples below omit `id:` lines and `timestamp`.
+`200`, `Content-Type: text/event-stream`, `Cache-Control: no-cache`. On the request-bound path each event is one SSE frame with `id: <TYPE>_<unix-ms>` and `data: <json>`. Every JSON object carries `type` and `timestamp` (unix ms). The examples below omit `id:` lines and `timestamp`.
 
 While the run is silent (model reasoning, tool calls), the stream carries keep-alive comment lines `: ping` — a line starting with `:` that the WHATWG SSE spec says clients ignore, with no `data:` payload and no `id:`. A stream silent for at least 15 s gets one (checked once per 15 s). Clients must not treat comment lines as events.
 
@@ -100,7 +154,7 @@ Event types this server sends:
 | `RUN_FINISHED` | `outcome: {"type":"success"}`, or `outcome: {"type":"interrupt","interrupts":[...]}` at a dead end |
 | `RUN_ERROR` | `{"type":"RUN_ERROR","message":"run failed"}`. Ends the stream instead of `RUN_FINISHED` |
 
-Not sent in this phase: `MESSAGES_SNAPSHOT`, `STATE_SNAPSHOT`/`STATE_DELTA`, and no follow-up-question, verification or confidence events: the legacy chat's post-response tasks do not run on this endpoint.
+The request-bound stream has no snapshot or state events. The async snapshot endpoint carries `STATE_SNAPSHOT`. This endpoint runs no follow-up, verification or confidence work.
 
 ### 1. Normal answer
 
@@ -207,7 +261,9 @@ Which actions are offered (display them in this order):
 | `library`, `upload` | yes | yes | KB role `edit` and up holding `addSources` (they write to the KB; for an editor the KB's `editorAddSources` and `editorSeeSources`, KB admin and above always, a viewer never — see API.md § Source permissions) |
 | `confluence` | yes | yes | KB role `edit` and up holding `addSources`, only if Confluence is switched on (`confluence_enabled`) **and** the user has a Confluence connection |
 
-The server checks availability when it pauses and again when the resume arrives. If an action stopped being available in between (web search switched off, connection deleted), choosing it answers "Diese Aktion kann ich hier leider nicht ausführen." ("Sorry, I can't run this action here.") like any action that was not offered.
+The server checks availability when it pauses and again when the resume arrives.
+Immediately before a KB write, it revalidates the authenticated session and reloads
+the user's effective KB role and the KB's current source permissions. If an action stopped being available in between (web search switched off, connection deleted), choosing it answers "Diese Aktion kann ich hier leider nicht ausführen." ("Sorry, I can't run this action here.") like any action that was not offered.
 
 When nothing is left to offer, there is **no pause**: the turn completes with the plain dead-end text. Recorded for a `view` member on an empty KB:
 
@@ -328,7 +384,7 @@ Two kinds:
 
 - **Time budget**: when the deployment or KB sets `chat_turn_budget_seconds` (> 0), a turn that runs longer is stopped server-side and ends with `RUN_ERROR` (`"run failed"`); nothing more than the user message is stored, as for any failed run.
 
-- **Stop a running answer**: abort the HTTP request (close the `EventSource`/`fetch`). The server stops the model, records the run as cancelled and stores **no** AI message; the user message stays. No `RUN_FINISHED` or `RUN_ERROR` reaches the client (the connection is gone). Recorded: a turn aborted after 1.5 s left the user message and a `cancelled` run, no answer. The thread accepts new messages immediately.
+- **Stop a request-bound answer**: abort the HTTP request (close the `EventSource`/`fetch`). The server stops the model, records the run as cancelled and stores **no** AI message; the user message stays. No `RUN_FINISHED` or `RUN_ERROR` reaches the client (the connection is gone). Recorded: a turn aborted after 1.5 s left the user message and a `cancelled` run, no answer. The thread accepts new messages immediately.
 
 ### 5. Error
 
@@ -406,7 +462,7 @@ source list.
 
 ## Open interrupts after a reload
 
-An open interrupt cannot be fetched again: there is no endpoint that lists a thread's open interrupts, and `GET /api/chats/{id}/messages` shows only the question. A thread whose pause is lost to the client (reload, lost `RUN_FINISHED`) answers `409 thread_has_open_interrupt` to new messages until the interrupt expires (24 h). Until that escape exists, keep the last `RUN_FINISHED` interrupt of a thread client-side (for example in `sessionStorage`, keyed by chat id) so the suggestions can be shown again or cancelled, and offer "start a new chat" on `409 thread_has_open_interrupt`.
+For an async pause, reload the turn snapshot and check `approvalPending` and `stateSnapshot.snapshot.interrupts`. For a request-bound pause, `GET /api/chats/{id}/messages` shows only the question. A thread whose pause is lost to the client (reload, lost `RUN_FINISHED`) answers `409 thread_has_open_interrupt` to new messages until the interrupt expires (24 h). Until that escape exists, keep the last `RUN_FINISHED` interrupt of a thread client-side (for example in `sessionStorage`, keyed by chat id) so the suggestions can be shown again or cancelled, and offer "start a new chat" on `409 thread_has_open_interrupt`.
 
 ## Interrupt expiry
 
@@ -421,5 +477,5 @@ An open interrupt cannot be fetched again: there is no endpoint that lists a thr
 - Retrieval quality has not been evaluated against the legacy chat yet (eval gate deferred), and the sources carry no file dates.
 - Retrieval: every search runs the production pipeline (`PrepareChatContext`) with the KB's configured system prompt, the current-date line (when `chat_date_awareness_enabled` is on) and the source-date lookup, and a follow-up's first search uses the standalone rewrite of the question over the chat's stored history (as the legacy chat does). **Not applied on this path yet:** knowledge-graph routing, the tabular (spreadsheet SQL) router, the recency lister ("Welche neuen Meldungen gibt es?"), query classification (so no HyDE / multi-query, no per-query-type tuning) and the session-memory / long-term-memory / tabular-guidance blocks the legacy chat adds to the system prompt. Answers on KBs that rely on those can differ from the legacy chat.
 - Deleting the chat (`DELETE /api/chats/{id}`), leaving the KB, or deleting the KB also deletes the agent's stored conversation state for those chats.
-- No listing of open interrupts (see above).
+- Request-bound pauses can be restored from the client's stored interrupt event.
 - Usage: each new question counts once in the usage ledger (`surface: web`); resumes do not count.

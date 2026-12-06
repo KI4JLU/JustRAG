@@ -18,8 +18,9 @@ func TestSSETurn_OpensWithHeadersAndComment(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rec := httptest.NewRecorder()
-	sw, _ := openSSETurn(ctx, rec)
-	sw.Stop()
+	stream := &chatStream{w: rec}
+	stream.openEarly(ctx)
+	stream.stop()
 	if ct := rec.Header().Get("Content-Type"); ct != "text/event-stream" {
 		t.Fatalf("Content-Type = %q", ct)
 	}
@@ -44,16 +45,17 @@ func TestSSETurn_EmitWritesFrames(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	rec := httptest.NewRecorder()
-	sw, turn := openSSETurn(ctx, rec)
+	stream := &chatStream{w: rec}
+	stream.openEarly(ctx)
 	for i := range 100 {
-		turn.emit(map[string]any{"stage": "x", "i": i})
+		stream.emit(ctx, map[string]any{"stage": "x", "i": i})
 		// A pause longer than the interval, so the heartbeat fires while
 		// the stream is open and its pings race the frame writes.
 		if i%25 == 24 {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	sw.Stop() // no ping may follow; the body read below is then race-free
+	stream.stop() // no ping may follow; the body read below is then race-free
 	body := rec.Body.String()
 	if strings.Count(body, `data: {"i":`) != 100 {
 		t.Fatal("lost emitted frames")
@@ -61,10 +63,4 @@ func TestSSETurn_EmitWritesFrames(t *testing.T) {
 	if !strings.Contains(body, ": ping\n\n") {
 		t.Fatal("no heartbeat ping observed during the pauses")
 	}
-}
-
-// TestSSETurn_NilIsNoOp: a nil turn (flag off) never touches the writer.
-func TestSSETurn_NilIsNoOp(t *testing.T) {
-	var turn *sseTurn
-	turn.emit(map[string]any{"x": 1})
 }

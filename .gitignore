@@ -35,6 +35,7 @@ e2e/.auth/
 # The frontend developer builds against these API contracts.
 !/docs/api-contracts/
 /docs/api-contracts/*
+!/docs/api-contracts/async-chat-turns.md
 !/docs/api-contracts/user-file-library.md
 !/docs/api-contracts/agent-chat.md
 !/docs/api-contracts/chat-sse-early-open.md

@@ -126,6 +126,12 @@ with `fetch` (not `EventSource`). Events:
   unread, read-all, delete), from any device.
 - `event: notification` · `data: Notification` — a new entry or a coalesced update; precedes the
   `unread` event it causes. Used to prepend the entry and announce it politely.
+- `event: chat.turn` · `data: { chatId, kbId, seq, turn, unread, manualUnread, manualUnreadRevision }` — the caller's latest
+  committed chat history state, including manual read and unread changes. `turn` is
+  `null` on chats without turns. `seq` strictly increases as the chat's state advances.
+  Ignore events whose `seq` is less than or equal to the last applied sequence for that chat.
+  These events leave the notification list, count and email untouched.
+  See [Turn state in the history](async-chat-turns.md#turn-state-in-the-history).
 - `event: evicted` · `data: {}` — the last event of a stream a newer one replaced (see below).
 - `: ping` comments keep the connection alive (about every 15 s).
 

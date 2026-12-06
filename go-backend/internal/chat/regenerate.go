@@ -128,6 +128,10 @@ type turnAnchor struct {
 	// Regenerate, when non-nil, means the question already exists: the new
 	// answer hangs under it as a sibling and no question row is written.
 	Regenerate *regenerateTurn
+	// An admitted turn already has a question. Admission itself supplies
+	// a transaction-bound writer so both paths use the same insertion seam.
+	admitted       *asyncChatStream
+	insertQuestion func(context.Context, AddMessageParams) (*MessageRow, error)
 }
 
 // messageChatChecker is the optional store surface parentInChat uses.
@@ -172,7 +176,14 @@ func (h *Handler) resolveTurnUserMessage(ctx context.Context, p AddMessageParams
 		msg := a.Regenerate.UserMsg
 		return &msg, nil
 	}
+	if a.admitted != nil {
+		a.admitted.enhanced = p.EnhancedQuery
+		return &MessageRow{ID: a.admitted.turn.QuestionMessageID}, nil
+	}
 	p.ParentMessageID = a.ParentMessageID
+	if a.insertQuestion != nil {
+		return a.insertQuestion(ctx, p)
+	}
 	return h.store.AddMessage(ctx, p)
 }
 

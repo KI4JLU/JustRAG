@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
@@ -562,10 +563,9 @@ func (h *Handler) resolveGraphRouting(ctx context.Context, kbID, searchQuery, qu
 // the alternative — a 12-argument function — obscures the per-call
 // pipeline data the writers need.
 type chatResponseParams struct {
-	// turn is the early-opened SSE stream (chat_sse_early_open_enabled), nil
-	// otherwise. writeStreamingResponse hands it off before its first write
-	// and skips the bufferedTrajectory replay, which already went out live.
-	turn               *sseTurn
+	// The orchestrator is non-nil on the multi-step path, including the
+	// default two-step research run whose orchestrator value is empty.
+	deepOrchestrator   *Orchestrator
 	span               trace.Span
 	chatID             string
 	kbID               string
@@ -626,16 +626,17 @@ type chatResponseParams struct {
 func (h *Handler) handleTransformFollowUp(
 	ctx context.Context,
 	w http.ResponseWriter,
-	span trace.Span,
 	body sendMessageRequest,
 	chatID, kbID, lang, userID string,
 	anchor turnAnchor,
 	prev *MessageRow,
 	convRows []MessageRow,
-	streamMode bool,
-) {
+	stream *chatStream,
+) error {
 	ctx, kbSystemPrompt := h.assembleSystemPrompt(ctx, chatID, kbID, userID, lang, body.Message)
-	chatCtx := BuildTransformChatContext(*prev, kbSystemPrompt, lang)
+	prior := *prev
+	prior.Content = promptHistoryContent(prior)
+	chatCtx := BuildTransformChatContext(prior, kbSystemPrompt, lang)
 
 	logctx.From(ctx).Info("rag.transform_followup.dispatch",
 		"prev_message_id", prev.ID,
@@ -649,12 +650,11 @@ func (h *Handler) handleTransformFollowUp(
 	}, anchor)
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: save user message (transform)", "error", err, "chat_id", chatID, "kb_id", kbID)
-		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to save user message")
-		return
+		return stream.pipelineError(ctx, w, "failed to save user message", err)
 	}
 
 	var bufferedTrajectory []map[string]any
-	if streamMode {
+	if stream != nil {
 		emitTrajectory(func(d map[string]any) { bufferedTrajectory = append(bufferedTrajectory, d) },
 			TrajectoryEvent{
 				Stage:    "decision",
@@ -664,7 +664,7 @@ func (h *Handler) handleTransformFollowUp(
 	}
 
 	rp := chatResponseParams{
-		span:               span,
+		span:               trace.SpanFromContext(ctx),
 		chatID:             chatID,
 		kbID:               kbID,
 		lang:               lang,
@@ -678,11 +678,11 @@ func (h *Handler) handleTransformFollowUp(
 		history:            h.answerHistory(ctx, historyRowsExcluding(convRows, prev.ID)),
 		agentMode:          "transform_followup",
 	}
-	if streamMode {
-		h.writeStreamingResponse(ctx, w, rp)
-		return
+	if stream != nil {
+		return h.executeStreamingAnswer(ctx, stream, rp)
 	}
 	h.writeJSONResponse(ctx, w, rp)
+	return nil
 }
 
 // lowConfidence is the "fewer than 3 sources" retrieval signal. A library turn
@@ -762,25 +762,29 @@ func (h *Handler) runResponsePostTasks(ctx context.Context, p chatResponseParams
 	return h.runPostResponseTasks(ctx, p.userMessage, answer, p.chatCtx.Context, p.kbID, p.lang, aiMsgID, p.chatCtx.Sources, emit, p.chatCtx.TabularTrace)
 }
 
-// writeStreamingResponse handles the SSE branch of SendMessage: sets
-// headers, streams the AI response, persists the AI message, runs
-// post-response tasks, and records the final agent_decision row.
-// Caller has already saved the user message; ctx already carries the
-// turn budget + tool-call recorder.
+// writeStreamingResponse attaches a request-bound HTTP stream for library chat.
 func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWriter, p chatResponseParams) {
-	// StartSSE is a no-op on an early-opened stream (returns the existing
-	// wrapper, so no second heartbeat starts) and sets the SSE headers +
-	// stream heartbeat otherwise. The deferred Stop (idempotent on an
-	// early-opened stream, whose own defer runs later in the handler) is
-	// what guarantees no ping outlives this function's writes.
-	sw := httputil.StartSSE(ctx, w)
-	defer sw.Stop()
-	w = sw
+	_ = h.executeStreamingAnswer(ctx, &chatStream{w: w}, p)
+}
 
-	// Freshness dates for the cited files (one batch query, fail-soft).
-	// Runs before the `sources` frame below AND before the AddMessage that
-	// persists the same slice, so the SSE payload and messages.sources agree.
-	h.enrichResponseSources(ctx, p)
+// executeStreamingAnswer shares answer generation, the guard, persistence
+// and post-response work across the standard and orchestrator paths.
+func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream, p chatResponseParams) error {
+	stream.start(ctx)
+	defer stream.stop()
+	defer stream.done(ctx)
+	deep := p.deepOrchestrator != nil
+
+	// Legacy deep chat replays its progress before opening metadata. The
+	// standard path has always replayed it after the opening frames.
+	if deep && !stream.live {
+		for _, evt := range p.bufferedTrajectory {
+			stream.emit(ctx, evt)
+		}
+	}
+	if !deep {
+		h.enrichResponseSources(ctx, p)
+	}
 	// Attached documents join the sources before they go out (attachments.go).
 	var attachmentEvents []map[string]any
 	turnDocumentsFrom(ctx).ensureSources(ctx, p.chatCtx, p.history, p.userMessage,
@@ -789,25 +793,18 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 	enhancedQuery := p.chatCtx.EnhancedQuery
 	systemPrompt := p.chatCtx.SystemPrompt
 
-	sseFinished := false
-	defer func() {
-		if !sseFinished {
-			writeSSEDone(ctx, w)
-		}
-	}()
-
-	writeOpeningFrames(ctx, w, sources, enhancedQuery, p.chatID, p.userMsgID, p.chatCtx.Conflicts)
+	stream.writeOpeningFrames(ctx, sources, enhancedQuery, p.chatID, p.userMsgID, p.chatCtx.Conflicts)
 	for _, evt := range attachmentEvents {
-		writeSSE(ctx, w, evt)
+		stream.emit(ctx, evt)
 	}
 
 	// Replay any trajectory events that were buffered during
 	// PrepareChatContext (CRAG branch decisions, etc.) so the
 	// frontend's reasoning panel sees them in order. An early-opened turn
 	// already streamed them live.
-	if p.turn == nil {
+	if !deep && !stream.live {
 		for _, evt := range p.bufferedTrajectory {
-			writeSSE(ctx, w, evt)
+			stream.emit(ctx, evt)
 		}
 	}
 
@@ -824,10 +821,14 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 	genCtx, cancelGen := context.WithCancel(ctx)
 	defer cancelGen()
 	guard := newAnswerGuard(ChatAnswerDegenerateRunLimit(ctx, h.siteConfigReader), p.lang, "web", cancelGen)
-	ttft := newTTFTRecorder(ctx, ttftPathForResponse(p), streamStart)
+	path := ttftPathForResponse(p)
+	if deep {
+		path = ttftPathForOrchestrator(*p.deepOrchestrator)
+	}
+	ttft := newTTFTRecorder(ctx, path, streamStart)
 	streamEmit := newGuardedEmit(guard, &responseBuf, &reasoningBuf,
-		func(s string) { ttft.mark(); writeSSE(ctx, w, map[string]string{"content": s}) },
-		func(s string) { ttft.mark(); writeSSE(ctx, w, map[string]string{"reasoning": s}) },
+		func(s string) { ttft.mark(); stream.emit(ctx, map[string]string{"content": s}) },
+		func(s string) { ttft.mark(); stream.emit(ctx, map[string]string{"reasoning": s}) },
 	)
 	// A library turn never gets answer-time tools (P3-R5): every catalog tool
 	// is KB-scoped, and kbID is "" there; answerToolsForTurn enforces it.
@@ -842,14 +843,14 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 		isGlobalSynthesis: p.isGlobalSynthesis,
 		webSearch:         p.webSearch,
 		library:           p.library,
-	}, func(pl map[string]any) { writeSSE(ctx, w, pl) })
+	}, func(pl map[string]any) { stream.emit(ctx, pl) })
 	catalog := answerTools.catalog
 	// A route restriction can filter the catalog down to empty; running the
 	// tool loop with zero tools would be pointless scaffolding, so that case
 	// falls through to the plain streaming answer below instead.
 	runAnswerTools := shouldRunAnswerToolsLoop(useAnswerTools, catalog)
 	if runAnswerTools {
-		answerTrace := answerToolSteps(func(pl map[string]any) { writeSSE(ctx, w, pl) })
+		answerTrace := answerToolSteps(func(pl map[string]any) { stream.emit(ctx, pl) })
 		shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, answerTools.systemPrompt(systemPrompt), p.history, p.userMessage)
 		err := RunAnswerWithTools(genCtx, AnswerToolsParams{
 			AIResolver:      h.aiResolver,
@@ -869,20 +870,14 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 		// not a stream failure. Only a real error bails.
 		if err != nil && !guard.tripped() {
 			logctx.From(ctx).Error("chat.send: run answer-tools", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
-			writeSSE(ctx, w, map[string]string{"error": "failed to run AI stream"})
-			writeSSEDone(ctx, w)
-			sseFinished = true
-			return
+			return stream.fail(ctx, "failed to run AI stream", err)
 		}
 	} else {
 		shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, systemPrompt, p.history, p.userMessage)
 		events, err := ai.StreamCompletionWithHistory(genCtx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel, ChatAnswerTemperature(ctx, h.siteConfigReader))
 		if err != nil {
 			logctx.From(ctx).Error("chat.send: start AI stream", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
-			writeSSE(ctx, w, map[string]string{"error": "failed to start AI stream"})
-			writeSSEDone(ctx, w)
-			sseFinished = true
-			return
+			return stream.fail(ctx, "failed to start AI stream", err)
 		}
 		var streamErr error
 		for event := range events {
@@ -903,10 +898,7 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 			// buffered content is truncated. Surface the error and bail
 			// instead of persisting it as a complete AI message.
 			logctx.From(ctx).Error("chat.send: AI stream aborted mid-answer", "error", streamErr, "chat_id", p.chatID, "kb_id", p.kbID)
-			writeSSE(ctx, w, map[string]string{"error": "AI stream interrupted"})
-			writeSSEDone(ctx, w)
-			sseFinished = true
-			return
+			return stream.fail(ctx, "AI stream interrupted", streamErr)
 		}
 	}
 
@@ -917,8 +909,12 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 		// the answer stops. The turn completes normally from here.
 		guarded, appended := guard.finish(fullResponse)
 		fullResponse = guarded
-		writeSSE(ctx, w, map[string]string{"content": appended})
-		guard.recordTrajectory(func(pl map[string]any) { writeSSE(ctx, w, pl) })
+		if stream.async != nil {
+			stream.emit(ctx, map[string]string{"replaceText": fullResponse})
+		} else {
+			stream.emit(ctx, map[string]string{"content": appended})
+		}
+		guard.recordTrajectory(func(pl map[string]any) { stream.emit(ctx, pl) })
 		logctx.From(ctx).Warn("chat.send: degenerate answer run truncated",
 			"chat_id", p.chatID, "kb_id", p.kbID,
 			"limit", guard.tracker.Limit(), "run_length", guard.tracker.RunLength())
@@ -928,7 +924,7 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 	if rec := ToolCallRecorderFromContext(ctx); rec != nil {
 		toolCallsThisTurn = len(rec.Snapshot())
 	}
-	logctx.From(ctx).Info("rag.completion", append([]any{
+	completionFields := []any{
 		"stage", "llm_completion",
 		"answer_len", len(fullResponse),
 		"reasoning_len", reasoningBuf.Len(),
@@ -943,12 +939,13 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 		"answer_tools_path", runAnswerTools,
 		"web_search_requested", webSearchLogValue(p.webSearch),
 		"tool_calls", toolCallsThisTurn,
-	}, ttft.logFields()...)...,
-	)
-	p.span.SetAttributes(
-		attribute.Int("chat.source_count", len(sources)),
-		attribute.Int("chat.answer_len", len(fullResponse)),
-	)
+	}
+	if deep {
+		completionFields = append(completionFields, "deep_chat", true)
+	} else {
+		p.span.SetAttributes(attribute.Int("chat.source_count", len(sources)), attribute.Int("chat.answer_len", len(fullResponse)))
+	}
+	logctx.From(ctx).Info("rag.completion", append(completionFields, ttft.logFields()...)...)
 	observability.RecordCompletion(true, time.Since(streamStart).Seconds())
 	if p.lowConfidence(len(sources)) {
 		observability.RecordLowConfidence()
@@ -961,7 +958,7 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 	}
 	steps := trajectoryRecorderFrom(ctx)
 	savedSteps := steps.count()
-	aiMsg, err := h.store.AddMessage(ctx, AddMessageParams{
+	answer := AddMessageParams{
 		ChatID:          p.chatID,
 		Role:            "ai",
 		Content:         fullResponse,
@@ -970,53 +967,55 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 		ParentMessageID: &p.userMsgID,
 		Conflicts:       ConflictsForWire(p.chatCtx.Conflicts),
 		Trajectory:      steps.stored(),
-	})
+	}
+	if deep || stream.async != nil {
+		answer.StructuredTable = p.chatCtx.StructuredTable
+	}
+	postCtx, answerID, err := stream.saveAnswer(ctx, h.store, answer)
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: save AI message (stream)", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
-		writeSSE(ctx, w, map[string]string{"error": "failed to save AI message"})
-		writeSSEDone(ctx, w)
-		sseFinished = true
-		return
+		return stream.fail(ctx, "failed to save AI message", err)
 	}
 
-	writeSSE(ctx, w, map[string]string{"aiMessageId": aiMsg.ID})
+	stream.emit(postCtx, map[string]string{"aiMessageId": answerID})
+	if answer.StructuredTable != nil {
+		stream.emit(postCtx, map[string]any{"structuredTable": answer.StructuredTable})
+	}
 
-	// Follow-ups + factcheck have no data dependency on each other; run
-	// them concurrently so the user sees verification as soon as the
-	// slower of the two finishes instead of both serially.
-	// refinedAnswer (AP-A1) is intentionally discarded here: AP-A2
-	// streams the diff via the emit callback below, so the frontend
-	// mutates the painted answer in place. The full refined text
-	// is still persisted to DB by runPostResponseTasks.
-	emit := func(pl map[string]any) { writeSSE(ctx, w, pl) }
-	followUps, verification, _ := h.runResponsePostTasks(ctx, p, fullResponse, aiMsg.ID, emit)
-	// A KB turn's runPostResponseTasks already emitted the follow-ups
-	// through emit; the library pipeline takes no emit, so write them here.
+	// Follow-ups, verification and refinement use the existing post-response
+	// budget, with the same sink as generation.
+	emit := func(pl map[string]any) { stream.emit(postCtx, pl) }
+	followUps, verification, _ := h.runResponsePostTasks(postCtx, p, fullResponse, answerID, emit)
 	if p.library && len(followUps) > 0 {
-		writeSSE(ctx, w, map[string]any{"followUpQuestions": followUps})
+		stream.emit(postCtx, map[string]any{"followUpQuestions": followUps})
 	}
 	if verification != nil {
-		writeSSE(ctx, w, map[string]any{"verification": verification})
+		stream.emit(postCtx, map[string]any{"verification": verification})
 	}
-	h.persistLateTrajectory(ctx, aiMsg.ID, savedSteps)
-
-	if sc := trace.SpanFromContext(ctx).SpanContext(); sc.IsValid() {
-		if err := h.store.UpdateMessageTraceID(ctx, aiMsg.ID, sc.TraceID().String()); err != nil {
-			logctx.From(ctx).Warn("failed to persist message trace_id", "messageId", aiMsg.ID, "error", err)
+	if stream.async == nil {
+		h.persistLateTrajectory(postCtx, answerID, savedSteps)
+		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+			if err := h.store.UpdateMessageTraceID(ctx, answerID, sc.TraceID().String()); err != nil {
+				logctx.From(ctx).Warn("failed to persist message trace_id", "messageId", answerID, "error", err)
+			}
+		}
+	} else {
+		var late []TrajectoryEvent
+		if steps.count() > savedSteps {
+			late = steps.stored()
+		}
+		if late != nil || verification != nil {
+			stream.async.sink.SetPostAnswerWriter(func(ctx context.Context, tx pgx.Tx, id string) error {
+				return stream.async.messages.SettleTurnMetadata(ctx, tx, id, verification, late)
+			})
 		}
 	}
-
-	// Standard streaming path always exercises CRAG (via
-	// PrepareChatContext) and never the orchestrators. The CRAG
-	// outcome is recorded in the global metrics; per-chat logging
-	// for the admin panel uses mode=crag with outcome derived from
-	// the buffered trajectory's final decision event (when present).
-	// Shared with writeJSONResponse via recordStandardPathDecision
-	// (W7-R3) so the two cannot drift.
-	h.recordStandardPathDecision(ctx, p, p.bufferedTrajectory)
-
-	writeSSEDone(ctx, w)
-	sseFinished = true
+	if deep {
+		h.recordDeepPathDecision(postCtx, p, streamStart)
+	} else {
+		h.recordStandardPathDecision(postCtx, p, p.bufferedTrajectory)
+	}
+	return nil
 }
 
 // writeJSONResponse handles the non-streaming JSON branch of

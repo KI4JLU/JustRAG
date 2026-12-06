@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/justrag/go-backend/internal/chatturn"
 )
 
 // MessageVerification is the JSON blob persisted on `messages.verification`
@@ -154,6 +156,8 @@ type ChatRow struct {
 	// chat is filed in (chat_sections, migration 0105), nil and omitted for
 	// one in the built-in "Angepinnt" and for a chat that is not kept.
 	SectionID *string `json:"sectionId,omitempty" db:"-"`
+	// HistoryState is set by chat lookups and history lists, including when there are no turns.
+	*chatturn.HistoryState `db:"-"`
 }
 
 // MaxPinnedOrder caps the ids of one PUT /api/chats/pin-order, and the kept
@@ -219,6 +223,8 @@ type MessageRow struct {
 	FeedbackUpdatedAt *time.Time           `json:"feedbackUpdatedAt,omitempty" db:"feedback_updated_at"`
 	Verification      *MessageVerification `json:"verification" db:"verification"`
 	TraceID           *string              `json:"traceId,omitempty" db:"trace_id"`
+	TurnStatus        *string              `json:"turnStatus,omitempty"`
+	TurnReason        *string              `json:"turnReason,omitempty"`
 	StructuredTable   *StructuredTable     `json:"structured_table,omitempty" db:"structured_table"`
 	// Conflicts is the W5-R7 conflict / supersession list, computed at
 	// answer time (unlike Verification, which is a post-response update),

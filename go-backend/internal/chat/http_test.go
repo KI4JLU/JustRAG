@@ -230,8 +230,9 @@ func TestListChats_OK(t *testing.T) {
 // Tests: GetMessages
 // ---------------------------------------------------------------------------
 
-func TestGetMessages_OwnChat_OK(t *testing.T) {
-	chatRow := makeChat("chat-1", "kb-1", "user-1")
+func TestGetMessages_OwnLibraryChat_OK(t *testing.T) {
+	// Oracle: a library chat with a NULL KB remains readable by its owner.
+	chatRow := makeChat("chat-1", "", "user-1")
 	msg := makeMessage("msg-1", "chat-1")
 	store := &mockStore{
 		chat:     &chatRow,

@@ -68,6 +68,8 @@ type Translator struct {
 	emit            Emit
 
 	textID      string // open TEXT_MESSAGE, "" if none
+	messageID   string // stable answer ID for detached runs
+	textStarted bool
 	reasoningID string // open REASONING message, "" if none
 	streamed    bool   // partial text was streamed for the current message
 	step        string // current workflow node
@@ -99,8 +101,23 @@ func (t *Translator) SetInterruptExpiry(at time.Time) {
 
 // NewTranslator starts a run: it emits RUN_STARTED.
 func NewTranslator(threadID, runID string, emit Emit) (*Translator, error) {
-	t := &Translator{threadID: threadID, runID: runID, emit: emit}
-	return t, emit(events.NewRunStartedEvent(threadID, runID))
+	return newTranslator(threadID, runID, nil, "", emit)
+}
+
+func newTranslator(threadID, runID string, parentRunID *string, messageID string, emit Emit) (*Translator, error) {
+	t := &Translator{threadID: threadID, runID: runID, messageID: messageID, emit: emit}
+	return t, emit(runStartedEvent(threadID, runID, parentRunID))
+}
+
+func runStartedEvent(threadID, runID string, parentRunID *string) events.Event {
+	start := events.NewRunStartedEvent(threadID, runID)
+	if parentRunID == nil {
+		return start
+	}
+	return &struct {
+		*events.RunStartedEvent
+		ParentRunID string `json:"parentRunId"`
+	}{start, *parentRunID}
 }
 
 // Event translates one ADK event.
@@ -309,12 +326,22 @@ func (t *Translator) text(s string, partial bool) error {
 		return err
 	}
 	if t.textID == "" {
-		t.textID = uuid.NewString()
-		if t.outText.Len() > 0 {
-			t.outText.WriteString("\n\n")
+		t.textID = t.messageID
+		if t.textID == "" {
+			t.textID = uuid.NewString()
 		}
-		if err := t.emit(events.NewTextMessageStartEvent(t.textID, events.WithRole("assistant"))); err != nil {
-			return err
+		if t.outText.Len() > 0 {
+			if t.messageID != "" {
+				s = "\n\n" + s
+			} else {
+				t.outText.WriteString("\n\n")
+			}
+		}
+		if t.messageID == "" || !t.textStarted {
+			if err := t.emit(events.NewTextMessageStartEvent(t.textID, events.WithRole("assistant"))); err != nil {
+				return err
+			}
+			t.textStarted = true
 		}
 	}
 	if partial {
@@ -338,6 +365,9 @@ func (t *Translator) closeText() error {
 	}
 	id := t.textID
 	t.textID = ""
+	if t.messageID != "" {
+		return nil
+	}
 	return t.emit(events.NewTextMessageEndEvent(id))
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/justrag/go-backend/internal/mcp"
 )
@@ -71,7 +72,19 @@ func ExecuteAction(ctx context.Context, offered []Action, choice ActionChoice, d
 	if fn == nil {
 		return mcp.ToolResult{}, ErrUnknownAction
 	}
-	sc, err := checkScopePolicy(ctx, act.Tool, PolicyFor(act.Tool))
+	policy := PolicyFor(act.Tool)
+	if sc, ok := ScopeFrom(ctx); ok && policy.SideEffect == SideEffectKBWrite && sc.RefreshKBAccess != nil {
+		access, err := sc.RefreshKBAccess(ctx)
+		if err != nil {
+			return mcp.ToolResult{}, fmt.Errorf("%w: reload access for %s: %w", ErrForbiddenTool, act.Tool, err)
+		}
+		if access == nil || access.KB == nil {
+			return mcp.ToolResult{}, fmt.Errorf("%w: knowledge base unavailable for %s", ErrForbiddenTool, act.Tool)
+		}
+		sc.Role, sc.Capabilities, sc.IsGlobal = access.Role, access.Capabilities(), access.KB.IsGlobal
+		ctx = WithScope(ctx, sc)
+	}
+	sc, err := checkScopePolicy(ctx, act.Tool, policy)
 	if err != nil {
 		return mcp.ToolResult{}, err
 	}

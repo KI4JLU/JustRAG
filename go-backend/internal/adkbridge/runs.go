@@ -93,7 +93,13 @@ func (s *RunStore) Interrupt(ctx context.Context, runID string, in []OpenInterru
 	if err != nil {
 		return err
 	}
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return s.interruptTx(ctx, tx, runID, body)
+	})
+}
+
+func (s *RunStore) interruptTx(ctx context.Context, tx pgx.Tx, runID string, body []byte) error {
+	err := func() error {
 		var app, user, thread string
 		err := tx.QueryRow(ctx, `SELECT app_name, user_id::text, thread_id FROM agent_runs
 			WHERE id=$1 AND status='running' FOR UPDATE`, runID).Scan(&app, &user, &thread)
@@ -112,7 +118,8 @@ func (s *RunStore) Interrupt(ctx context.Context, runID string, in []OpenInterru
 			expires_at = now() + make_interval(secs => $3), updated_at=now() WHERE id=$1`,
 			runID, body, s.ttl.Seconds())
 		return err
-	})
+	}()
+
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "agent_runs_one_open_per_thread" {
 		return ErrThreadHasOpenInterrupt
@@ -129,12 +136,20 @@ func (s *RunStore) Interrupt(ctx context.Context, runID string, in []OpenInterru
 // Finish records a terminal status (completed, failed or cancelled) on a
 // run that is still running.
 func (s *RunStore) Finish(ctx context.Context, runID string, status RunStatus, errMsg string) error {
+	return finishRun(ctx, s.pool, runID, status, errMsg)
+}
+
+type runExecer interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func finishRun(ctx context.Context, db runExecer, runID string, status RunStatus, errMsg string) error {
 	switch status {
 	case RunCompleted, RunFailed, RunCancelled:
 	default:
 		return fmt.Errorf("adkbridge: finish status %q is not terminal", status)
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE agent_runs SET status=$2, error=$3, updated_at=now()
+	tag, err := db.Exec(ctx, `UPDATE agent_runs SET status=$2, error=$3, updated_at=now()
 		WHERE id=$1 AND status='running'`, runID, string(status), nullable(errMsg))
 	if err != nil {
 		return fmt.Errorf("agent_runs finish: %w", err)
@@ -153,11 +168,24 @@ func (s *RunStore) Finish(ctx context.Context, runID string, status RunStatus, e
 // run is a new run row), so a second claim finds nothing: exactly-once. An
 // expired run is marked abandoned.
 func (s *RunStore) ClaimResume(ctx context.Context, appName, userID, threadID, kbID string, interruptIDs []string) (Run, error) {
-	var (
-		out     Run
-		expired bool
-	)
+	var out Run
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		out, err = s.ClaimResumeTx(ctx, tx, appName, userID, threadID, kbID, interruptIDs)
+		return err
+	})
+	if errors.Is(err, ErrInterruptExpired) {
+		if expireErr := s.ExpireThreadPause(ctx, appName, userID, threadID, kbID); expireErr != nil {
+			return Run{}, expireErr
+		}
+	}
+	return out, err
+}
+
+// ClaimResumeTx claims a pause in the same transaction as admission.
+func (s *RunStore) ClaimResumeTx(ctx context.Context, tx pgx.Tx, appName, userID, threadID, kbID string, interruptIDs []string) (Run, error) {
+	var out Run
+	err := func() error {
 		var (
 			raw     []byte
 			expires *time.Time
@@ -176,8 +204,7 @@ func (s *RunStore) ClaimResume(ctx context.Context, appName, userID, threadID, k
 			return err
 		}
 		if expires != nil && time.Now().After(*expires) {
-			expired = true
-			return nil // abandoned below, outside this transaction
+			return ErrInterruptExpired
 		}
 		if err := json.Unmarshal(raw, &out.Interrupts); err != nil {
 			return err
@@ -200,18 +227,22 @@ func (s *RunStore) ClaimResume(ctx context.Context, appName, userID, threadID, k
 			out.KBID = *kb
 		}
 		return nil
-	})
+	}()
 	if err != nil {
 		return Run{}, err
 	}
-	if expired {
-		if _, err := s.pool.Exec(ctx, `UPDATE agent_runs SET status='abandoned', updated_at=now()
-			WHERE id=$1 AND status='interrupted'`, out.ID); err != nil {
-			return Run{}, err
-		}
-		return Run{}, ErrInterruptExpired
-	}
 	return out, nil
+}
+
+// ExpireThreadPause closes an expired pause in this scope after a refused claim.
+func (s *RunStore) ExpireThreadPause(ctx context.Context, appName, userID, threadID, kbID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE agent_runs SET status='abandoned', updated_at=now()
+		WHERE app_name=$1 AND user_id=$2 AND thread_id=$3 AND kb_id IS NOT DISTINCT FROM $4::uuid
+		AND status='interrupted' AND expires_at <= now()`, appName, userID, threadID, nullable(kbID))
+	if err != nil {
+		return fmt.Errorf("expire thread pause: %w", err)
+	}
+	return nil
 }
 
 // ThreadKB returns the KB the thread is bound to: the kb_id of userID's
@@ -236,8 +267,12 @@ func (s *RunStore) ThreadKB(ctx context.Context, appName, userID, threadID strin
 
 // HasOpen reports whether the thread has an unexpired paused run for userID.
 func (s *RunStore) HasOpen(ctx context.Context, appName, userID, threadID string) (bool, error) {
+	return hasOpenRun(ctx, s.pool, appName, userID, threadID)
+}
+
+func hasOpenRun(ctx context.Context, db querier, appName, userID, threadID string) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_runs WHERE app_name=$1 AND user_id=$2
+	err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_runs WHERE app_name=$1 AND user_id=$2
 		AND thread_id=$3 AND status='interrupted' AND expires_at > now())`, appName, userID, threadID).Scan(&ok)
 	return ok, err
 }

@@ -302,22 +302,30 @@ func ResolveCapabilities(ctx context.Context, store KBStore, kbID, userID, sysRo
 // the chat never shows more than it did when it was started, nor more than
 // the user holds now. An invalid preview fails closed (no capability).
 func ResolvePreviewCapabilities(ctx context.Context, store KBStore, kbID, userID, sysRole, preview string) (Capabilities, error) {
+	access, err := ResolveChatAccess(ctx, store, kbID, userID, sysRole, preview)
+	return access.Capabilities(), err
+}
+
+// ResolveChatAccess loads current KB access with the chat's saved preview cap.
+// A nil result without an error means the KB is missing.
+func ResolveChatAccess(ctx context.Context, store KBStore, kbID, userID, sysRole, preview string) (*KBAccessResult, error) {
 	preview, err := ParsePreviewRole(preview)
 	if err != nil {
-		return Capabilities{}, err
+		return nil, err
 	}
 	kb, err := store.GetKBByID(ctx, kbID)
 	if err != nil {
-		return Capabilities{}, fmt.Errorf("kbaccess: load kb: %w", err)
+		return nil, fmt.Errorf("kbaccess: load kb: %w", err)
 	}
 	if kb == nil {
-		return Capabilities{}, nil
+		return nil, nil
 	}
 	memberRole, err := store.GetKBRole(ctx, kbID, userID)
 	if err != nil {
-		return Capabilities{}, fmt.Errorf("kbaccess: load kb role: %w", err)
+		return nil, fmt.Errorf("kbaccess: load kb role: %w", err)
 	}
-	return CapabilitiesFor(kb, StoredPreviewRole(EffectiveRole(kb, sysRole, memberRole), preview)), nil
+	role := EffectiveRole(kb, sysRole, memberRole)
+	return (&KBAccessResult{KB: kb, Role: role, IsOwner: role == RoleOwner}).WithPreview(preview), nil
 }
 
 // HasCapability reports whether the KBAccessResult in ctx grants c. False
