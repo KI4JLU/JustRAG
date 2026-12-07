@@ -31,7 +31,7 @@ const DIALOGS: Dialog[] = [
             configs: ['admin/AdminConfigsTab.tsx'],
             auth: ['admin/AdminAuthTab.tsx', 'admin/LocalLoginSetting.tsx'],
             search: ['admin/AdminSearchTab.tsx'],
-            agents: ['admin/AdminAgentsTab.tsx'],
+            agents: ['admin/AdminAgentsTab.tsx', 'admin/plugins/PluginCatalog.tsx', 'admin/plugins/PluginEditor.tsx', 'admin/plugins/PluginSnapshotView.tsx'],
             mcp: ['admin/AdminMCPSection.tsx', 'admin/McpServerForm.tsx'],
             agent: ['admin/AdminAgentTab.tsx'],
             site: ['admin/AdminSiteTab.tsx'],
@@ -48,6 +48,7 @@ const DIALOGS: Dialog[] = [
         keys: USER_SETTINGS_SEARCH_KEYS,
         files: {
             general: ['settings/UserSettingsModal.tsx', 'settings/OwnPasswordForm.tsx'],
+            chat: ['settings/UserPluginCapabilities.tsx'],
             connectors: ['apiKeys/ApiKeyManager.tsx', 'settings/ConfluenceTokenManager.tsx'],
             notifications: ['settings/NotificationPreferencesSection.tsx'],
         },

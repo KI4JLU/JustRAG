@@ -14,6 +14,7 @@ import ConfluenceTokenManager from './ConfluenceTokenManager';
 import { AccountEmailRow } from './AccountEmailRow';
 import { NotificationPreferencesSection } from './NotificationPreferencesSection';
 import { OwnPasswordForm } from './OwnPasswordForm';
+import { UserPluginCapabilities } from './UserPluginCapabilities';
 import { userSettingsKeywords } from './userSettingsSearchKeywords';
 import type { Language } from '../../i18n/translations';
 import { roleLabel } from '../../utils/roleLabel';
@@ -23,6 +24,7 @@ import { useAutoScrollEnabled, useChatWidth, useFollowUpsEnabled, usePromptSugge
 export type SettingsTab = 'general' | 'chat' | 'profile' | 'connectors' | 'notifications';
 
 interface UserSettingsModalProps {
+    agentChatEnabled?: boolean;
     open: boolean;
     onOpenChange: (open: boolean) => void;
     tab: SettingsTab;
@@ -38,7 +40,7 @@ interface UserSettingsModalProps {
  * refreshed on every login; a local account changes its own password here. Connectors: the API-key
  * and Confluence-token managers, each disabled with its reason where it does not apply.
  */
-export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: UserSettingsModalProps) {
+export function UserSettingsModal({ agentChatEnabled, open, onOpenChange, tab, onTabChange }: UserSettingsModalProps) {
     const { t, theme, setTheme, language, setLanguage } = useTheme();
     const [suggestionsEnabled, setSuggestionsEnabled] = usePromptSuggestionsEnabled();
     const [followUpsEnabled, setFollowUpsEnabled] = useFollowUpsEnabled();
@@ -186,6 +188,7 @@ export function UserSettingsModal({ open, onOpenChange, tab, onTabChange }: User
                                     />
                                 )}
                             />
+                            {open && agentChatEnabled && <UserPluginCapabilities key={user.id} />}
                         </>
                     ),
                 },

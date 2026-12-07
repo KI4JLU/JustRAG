@@ -152,7 +152,7 @@ The transcript uses the shared turn reader for streaming, stop, and recovery aft
 
 A question can include file uploads from the composer. Uploads go into the caller’s library and the question carries their IDs. A pending tool call locks the composer until the user reviews the Python source (or another tool’s arguments) and allows it once, allows it in this chat when offered, or denies it. The server restores pending and automatic approvals. For a completed manual approval the tab keeps a receipt scoped to the signed-in user and chat. Generated files download from the owner’s library route. Only PNG and JPEG outputs have inline image previews.
 
-The step-limit warning keeps the transcript readable and offers “Start a new chat”. System admins can open **Agent-Protokoll** (P) in the content panel of a saved agent chat. The log shows step counts per agent and chronological, filterable events, including model names and token counts. It loads 50 events per page and refreshes when a turn settles.
+The step-limit warning keeps the transcript readable and offers “Start a new chat”. System admins can open **Agent-Protokoll** (P) in the content panel of a saved agent chat. The log shows step counts per agent and chronological, filterable events, including model names and token counts. It loads 50 events per page and refreshes when a turn settles. Plugin subagent calls group the start, skill loads and completion by their plugin-scoped actor. Step badges identify each subagent. During a live tool call, the transcript’s typing indicator can name the active subagent, skill or connector tool.
 
 For saved agent chats, the composer shows a context ring above 30% usage when summarization is enabled. Its popover shows the percentages by category, the configured threshold and the action to summarize older messages. The transcript announces summarization in progress, including on reconnect. Each saved summary follows the last covered message, with its local time and an expandable card. Restricted cards omit the summary text and retained file/source counts. Context refreshes on open, completed compaction and turn settlement. See the [context contract](api-contracts/agent-context.md).
 
@@ -256,7 +256,7 @@ Errors: `translator_model_failed` (502) and `translator_disabled` (403) have the
 | Tab | Content |
 |---|---|
 | `general` | Theme, contrast, accent colour, colours, language |
-| `chat` | Prompt suggestions, follow-up questions, auto-scroll, chat width |
+| `chat` | Prompt suggestions, follow-up questions, auto-scroll, chat width. **Fähigkeiten** shows a personal switch per available plugin when Atlas Agent is available and the catalog contains entries. Changes apply immediately. |
 | `profile` | Username, first name, last name, e-mail, role; read-only. For LDAP and SSO accounts name and e-mail come from the login provider (refreshed at every login, loaded again on app start) with a note saying so; for a local account the admins change name and role. E-mail (`AccountEmailRow`, `GET /api/user/email`): a local account changes it with „Ändern“ → new address → „Link senden“; it stays until the link mailed to the new address is opened (`/notifications?settings=profile#verifyEmail=<token>` confirms, toasts and clears the fragment); while a link is out the row says so. A local account gets „Passwort ändern": a sub-screen with current, new and repeated password, actions in the footer; a success signs the user out everywhere, here too. A system account (`admin`, `ilias-lfassistant`) gets a note instead: the installation sets its password |
 | `connectors` | API keys (roles `api-user`, `admin`, `superadmin`), Confluence token (site flag `confluence_enabled`); an unavailable connector shows disabled |
 | `notifications` | Per notification type: In-App, E-Mail or Aus, saved on change. E-Mail is hidden when the server reports `emailAvailable: false`. When it is available, a row says where mail goes (the profile address, or that there is none) with „Zum Profil“; no address input here |
@@ -287,7 +287,7 @@ A section the user may not see falls back to `configs`.
 | `configs` | `admin/AdminConfigsTab` (AI models) | Admin | Create and edit form |
 | `auth` | `admin/AdminAuthTab` | Superadmin | Create and edit form; the local-login switch (`admin/LocalLoginSetting`, `local_auth_enabled`) above the providers, locked off while `DISABLE_LOCAL_AUTH` is set |
 | `search` | `admin/AdminSearchTab` | Superadmin | — |
-| `agents` | `admin/AdminAgentsTab` (Agenten, `?admin=agents`) | Superadmin | Global agent chat and chat-wide tool approval switches. Once agent chat is enabled, edit the Atlas Agent’s name, description, step limit and availability, inspect its model and tools, or restore its defaults. |
+| `agents` | `admin/AdminAgentsTab` (Agenten, `?admin=agents`) | Superadmin; admins with agent chat enabled | Superadmins edit the global agent chat and chat-wide tool approval switches, Atlas Agent settings and allowed Git source prefixes. With agent chat enabled, system admins can add and manage plugins below Atlas Agent. |
 | `mcp` | `admin/AdminMCPSection` (Werkzeuge (MCP), `?admin=mcp`) | Superadmin | Internal tools, external MCP server list and connection status, add-server form and JSON editor. |
 | `agent` | `admin/AdminAgentTab` (Agenten (legacy), `?admin=agent`) | Superadmin | Legacy RAG pipeline settings. |
 | `site` | `admin/AdminSiteTab` | Superadmin | — |
@@ -302,6 +302,12 @@ A section the user may not see falls back to `configs`.
 | `eval` | `admin/AdminEvalTab` | Superadmin | Run comparison panel |
 
 "Admin" includes superadmin.
+
+### Plugin management in Agenten
+
+In `?admin=agents`, **Plugin hinzufügen** registers the display name, HTTPS repository URL and branch. **Bearbeiten** opens a plugin inside the same dialog. The breadcrumb, Cancel and Done return to the catalog. Sync records a draft for review. **Aktivieren** publishes that SHA, and the revision history can reactivate an older commit. Enabling the plugin and choosing its audience are separate settings.
+
+The Agenten, Skills, Konnektoren and Inhalt tabs show the selected draft or live snapshot. Instruction bodies and resource files open as plain text. Connector settings belong to a name and exact URL. The token field accepts a replacement; a separate switch clears a stored token. Save applies staged settings from all tabs. Deletion requires confirmation. The user-facing catalog under `?settings=chat` contains only the plugins available to the caller. See the [plugin API contract](api-contracts/agent-plugins.md).
 
 ## Full pages
 

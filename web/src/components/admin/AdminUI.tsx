@@ -127,6 +127,7 @@ interface AdminUIProps {
     section: AdminSection;
     onSectionChange: (section: AdminSection) => void;
     user: User;
+    pluginManagementAvailable?: boolean;
     onEditGlobalKb?: (kb: { id: string; name: string }) => void;
     /** „RAG-Settings" in the KB-Übersicht: a topic's RAG configuration page. */
     onOpenRagSettings?: (kb: { id: string; name: string }) => void;
@@ -142,7 +143,7 @@ interface AdminUIProps {
  *
  * Mount it only while open: it fetches the open section's data on mount.
  */
-export default function AdminUI({ open, onOpenChange, section, onSectionChange, user, onEditGlobalKb, onOpenRagSettings }: AdminUIProps) {
+export default function AdminUI({ open, onOpenChange, section, onSectionChange, user, pluginManagementAvailable, onEditGlobalKb, onOpenRagSettings }: AdminUIProps) {
     // Opens filling the window (1rem inside it); the toggle restores the plain `xl` window.
     const [maximized, setMaximized] = useState(true);
     const [agentEditState, setAgentEditState] = useState<AgentEditState>('clean');
@@ -152,13 +153,17 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     const { t } = useTheme();
     const { showConfirm } = useModalContext();
 
-    // Authentication, search, agents, settings and eval are superadmin-only
+    // Authentication, search, global settings, legacy agents and eval are superadmin-only
     // (their routes sit on superadminChain); an admin would only collect 403s.
     const isSuperadmin = user.role === 'superadmin';
     const isAdmin = isSuperadmin || user.role === 'admin';
+    // A direct link can open before the shell has read site config. The section
+    // itself verifies the saved gate before loading any plugin data.
+    const showPlugins = pluginManagementAvailable ?? section === 'agents';
     const visibleTabs: AdminTab[] = [
         'configs',
         ...(isSuperadmin ? ['auth', 'search', 'agents', 'mcp', 'agent', 'site', 'extensions'] as const : []),
+        ...(isAdmin && !isSuperadmin && showPlugins ? ['agents'] as const : []),
         // The system notice is the one site setting admins edit (PUT /api/admin/system-notice).
         ...(isAdmin ? ['notice', 'kb-overview'] as const : []),
         'global-kbs',
@@ -647,7 +652,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
             case 'search':
                 return <AdminSearchTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSiteConfigSubmit} footerSlot={footerSlot} />;
             case 'agents':
-                return <AdminAgentsTab footerSlot={footerSlot} />;
+                return <AdminAgentsTab canWriteGlobal={isSuperadmin} footerSlot={footerSlot} />;
             case 'mcp':
                 return <AdminMCPSection footerSlot={footerSlot} />;
             case 'agent':

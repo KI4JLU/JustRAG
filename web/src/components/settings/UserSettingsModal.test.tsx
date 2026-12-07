@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import axios from 'axios';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { UserSettingsModal, type SettingsTab } from './UserSettingsModal';
+
+vi.mock('axios');
 
 // Translation keys stand in for the labels, so the assertions name the setting, not its wording.
 const themeMock = { t: (k: string) => k, theme: 'light', setTheme: vi.fn(), language: 'de', setLanguage: vi.fn() };
@@ -29,6 +32,8 @@ function renderTab(tab: SettingsTab) {
 }
 
 beforeEach(() => {
+  vi.mocked(axios.get).mockReset();
+  vi.mocked(axios.put).mockReset();
   vi.stubGlobal('localStorage', memoryStorage());
   authMock.user = null;
 });
@@ -84,4 +89,26 @@ describe('UserSettingsModal — Chat section', () => {
     renderTab('chat');
     expect(screen.getByRole('switch', { name: 'autoScrollLabel' })).toBeChecked();
   });
+});
+
+it('requests capabilities only for available agent chat and persists the caller’s individual switch', async () => {
+  authMock.user = { id: 'u', role: 'user' };
+  const props = { open: true, onOpenChange: vi.fn(), tab: 'chat' as const, onTabChange: vi.fn() };
+  const view = render(<UserSettingsModal {...props} agentChatEnabled={false} />);
+  expect(axios.get).not.toHaveBeenCalled();
+  vi.mocked(axios.get).mockResolvedValue({ data: [{ id: 'p1', name: 'Kalender', enabled: true, description: 'Berechnet Fristen' }] });
+  view.rerender(<UserSettingsModal {...props} agentChatEnabled />);
+  const toggle = await screen.findByRole('switch', { name: 'Kalender' });
+  expect(toggle).toBeChecked();
+  await userEvent.click(toggle);
+  await waitFor(() => expect(toggle).not.toBeChecked());
+  expect(axios.put).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/agents\/atlas\/plugins$/), { id: 'p1', enabled: false });
+});
+
+it('omits the capabilities section when the caller has no available plugins', async () => {
+  vi.mocked(axios.get).mockResolvedValueOnce({ data: [] });
+  authMock.user = { id: 'u', role: 'user' };
+  render(<UserSettingsModal open tab="chat" agentChatEnabled onOpenChange={vi.fn()} onTabChange={vi.fn()} />);
+  await waitFor(() => expect(screen.queryByLabelText('loading')).toBeNull());
+  expect(screen.queryByText('pluginCapabilities')).toBeNull();
 });

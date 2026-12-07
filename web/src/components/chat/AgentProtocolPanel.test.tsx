@@ -4,7 +4,7 @@ import axios from 'axios';
 import { AgentProtocolPanel } from './AgentProtocolPanel';
 
 vi.mock('axios');
-vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ language: 'en', t: (key: string) => key }) }));
+vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ language: 'en', t: (key: string) => key === 'agentStepsCount' ? 'Steps: {n}' : key }) }));
 
 it('pages with opaque cursors, renders all 150 events in order, and filters reserved event types', async () => {
   const events = Array.from({ length: 150 }, (_, n) => ({
@@ -28,9 +28,28 @@ it('pages with opaque cursors, renders all 150 events in order, and filters rese
   expect([...list.children].map(row => row.querySelector('dd')?.textContent)).toEqual(events.map(e => e.details.preview));
   expect(screen.queryByRole('button', { name: 'agentLogMore' })).toBeNull();
   expect(within(list).queryByRole('button')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'agent.skill_load' }));
+  fireEvent.click(screen.getByRole('button', { name: 'pluginSkillLoad' }));
   await waitFor(() => expect(list.children).toHaveLength(75));
   expect(within(list).queryByText('event-0')).toBeNull();
   expect(within(list).getByText('event-149')).toBeVisible();
   expect(axios.get).toHaveBeenCalledTimes(3);
+});
+
+it('groups a subagent run with its skill, end status and plugin-scoped step count', async () => {
+  const actor = 'plugin-id/rechner';
+  const base = { actor, timestamp: '2026-12-07T10:42:00Z' };
+  vi.mocked(axios.get).mockResolvedValue({ data: { chat_id: 'chat', steps: { atlas: 1, [actor]: 3 }, events: [
+    { ...base, id: 'a', type: 'agent.subagent_start', details: { agent: 'rechner' } },
+    { ...base, id: 'b', type: 'agent.skill_load', details: { skill: 'werktage', resource: 'beispiel.txt' } },
+    { ...base, id: 'c', type: 'agent.subagent_end', details: { status: 'step_limit_reached' } },
+    { ...base, id: 'd', actor: 'atlas', type: 'agent.skill_load', details: { skill: 'other' } },
+  ] } });
+  render(<AgentProtocolPanel chatId="chat" />);
+  const group = within(await screen.findByRole('list', { name: actor }));
+  expect(group.getAllByRole('listitem')).toHaveLength(3);
+  for (const text of ['pluginSubagentStart', 'werktage', 'beispiel.txt', 'pluginSubagentEnd', 'step_limit_reached']) {
+    expect(group.getByText(text)).toBeVisible();
+  }
+  expect(group.queryByText('other')).toBeNull();
+  expect(screen.getAllByTitle(actor).some(el => el.textContent?.includes('Steps: 3'))).toBe(true);
 });

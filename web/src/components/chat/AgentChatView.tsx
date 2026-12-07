@@ -14,7 +14,7 @@ import { AgentInterruptCard } from './AgentInterruptCard';
 import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, Notice, PromptInputSubmit, PromptInputTextarea,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
-  MessageScrollerButton, Skeleton, Spinner } from '@ki4jlu/design-system';
+  MessageScrollerButton, Skeleton, Spinner, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useChat } from '../../hooks/useChat';
 import { fetchChat } from '../../hooks/useChatRoute';
@@ -45,6 +45,7 @@ interface Props {
 }
 
 const NO_FILES: FileEntry[] = [];
+const pluginActivityLabels = { skill: 'pluginLoadingSkill', subagent: 'pluginRunningAgent', connector: 'pluginRunningConnector' };
 
 function AgentComposer({ chat, paused, stepLimitReached, contextIndicator }: { chat: ReturnType<typeof useChat>; paused: boolean; stepLimitReached: boolean; contextIndicator: ReactNode }) {
   const { t } = useTheme();
@@ -156,10 +157,14 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
                       {summaryAt(0)}
                       {chat.messages.map((message, index) => {
                         const id = messageSectionKey(message);
+                        const activity = message.pluginActivity;
                         const latest = index === chat.messages.length - 1;
                         return <Fragment key={id}><MessageScrollerItem messageId={id} scrollAnchor={message.role === 'user'} className="transcript-row">
                           {latest && chat.loading && message.role === 'ai' && !message.content && !message.turnQueued ?
-                            <Spinner variant="dots" label={t('preparingAnswer')} /> :
+                            <Stack direction="row" gap="sm" align="center">
+                              <Spinner variant="dots" label={t('preparingAnswer')} />
+                              {activity && <span role="status">{t(pluginActivityLabels[activity.kind])}{activity.name && ' · ' + activity.name}</span>}
+                            </Stack> :
                             <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
                               kbId={kbId} showCitations={!!kb && rights.seeCitations} onPdfOpen={preview} onPreviewSource={preview}
                               sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />}

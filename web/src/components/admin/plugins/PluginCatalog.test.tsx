@@ -1,0 +1,213 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axios from 'axios';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { translations } from '../../../i18n/translations';
+import { AdminHarness } from '../../../test/AdminHarness';
+import type { PluginDetail, PluginSnapshot } from '../../../hooks/useAgentPlugins';
+import { adminPluginsUrl } from '../../../hooks/useAgentPlugins';
+import AdminUI from '../AdminUI';
+
+vi.mock('axios', async original => {
+    const { default: actual } = await original<typeof import('axios')>();
+    return { default: { get: vi.fn(), put: vi.fn(), post: vi.fn(), delete: vi.fn(), isAxiosError: actual.isAxiosError } };
+});
+const theme = { language: 'de', t: (key: string) => translations[key as keyof typeof translations]?.de ?? key };
+vi.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => theme }));
+const toast = { success: vi.fn(), error: vi.fn() };
+vi.mock('../../../contexts/ToastContext', () => ({ useToast: () => toast }));
+const modal = { showConfirm: vi.fn() };
+vi.mock('../../../contexts/ModalContext', () => ({ useModalContext: () => modal }));
+
+const first = '1'.repeat(40);
+const next = '2'.repeat(40);
+const itemUrl = adminPluginsUrl + '/p1';
+const markup = '<img alt="Repository example" src="fixture.png">';
+const snapshot: PluginSnapshot = {
+    manifest: { name: 'Kalender', description: 'Fristen', version: '2' }, instruction: 'Shared ' + markup,
+    agents: [{ name: 'rechner', description: 'Berechnet Fristen', max_steps: 7, body: 'Agent ' + markup, path: 'agents/rechner.md' }],
+    skills: [{ name: 'tage', description: 'Zählt Tage', body: 'Skill ' + markup, files: { 'scripts/tage.py': 'Script ' + markup } }],
+    connectors: { wiki: { type: 'http', url: 'https://wiki.example/new' } }, warnings: ['Warnung ' + markup],
+};
+function plugin(): PluginDetail {
+    return { id: 'p1', name: 'Studienhilfe', description: 'Fristen', repository_url: 'https://git.example/study', branch: 'main',
+        enabled: false, available_to: 'all', live_commit: first, newest_commit: first, state: 'synced', agent_count: 1,
+        skill_count: 1, connector_count: 1, live: snapshot, draft: null, revisions: [{ commit: first, fetched_at: '2026-12-01T10:00:00Z' }],
+        connector_settings: [{ name: 'wiki', url: 'https://wiki.example/new', enabled: false, policy: 'always_ask', has_secret: true }] };
+}
+let detail: PluginDetail;
+let catalog: PluginDetail[];
+beforeEach(() => {
+    vi.resetAllMocks();
+    detail = plugin();
+    catalog = [detail];
+    Element.prototype.scrollIntoView = vi.fn();
+    vi.mocked(axios.get).mockImplementation(async url => {
+        if (url === adminPluginsUrl) return { data: catalog };
+        if (url === itemUrl) return { data: detail };
+        if (url.endsWith('/site-config')) return { data: { agent_chat_enabled: 'true', agent_plugin_allowed_sources: '["https://git.example"]' } };
+        if (url.endsWith('/admin/agents')) return { data: [{ id: 'atlas', model: 'admin-only', tools: [],
+            defaults: {}, settings: { name: 'Atlas', description: '', availability: 'all', max_steps: null } }] };
+        throw new Error('Unexpected read: ' + url);
+    });
+});
+const open = () => render(<AdminHarness section="agents" userRole="superadmin" />);
+const footer = () => within(document.querySelector<HTMLElement>('[data-slot="settings-dialog-footer"]')!);
+const click = (name: string) => userEvent.click(screen.getByRole('button', { name }));
+const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+async function openEditor() {
+    open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' }));
+    await screen.findByRole('button', { name: 'Jetzt synchronisieren' });
+}
+async function tab(name: string) { await userEvent.click(screen.getByRole('tab', { name })); }
+async function select(label: string, option: string) {
+    fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
+    await userEvent.click(screen.getByRole('option', { name: option }));
+}
+
+it('opens an empty catalog, saves only source prefixes and explains a source refusal on add', async () => {
+    catalog = [];
+    open();
+    expect(await screen.findByText(/Noch keine Plugins/)).toBeVisible();
+    change('Freigegebene Git-Quellen', 'https://git.example\n https://other.example/team ');
+    await userEvent.click(footer().getByRole('button', { name: 'Einstellungen speichern' }));
+    expect(axios.post).toHaveBeenLastCalledWith(expect.stringMatching(/site-config$/),
+        { configs: { agent_plugin_allowed_sources: '["https://git.example","https://other.example/team"]' } });
+    await userEvent.click(footer().getByRole('button', { name: 'Plugin hinzufügen' }));
+    change('Name', 'Studienhilfe');
+    change('Repository-URL', 'https://unlisted.example/study');
+    vi.mocked(axios.post).mockRejectedValueOnce({ isAxiosError: true, response: { status: 403, data: { error: 'agent_plugin_source_denied' } } });
+    await userEvent.click(footer().getByRole('button', { name: 'Plugin hinzufügen' }));
+    expect(await screen.findByText(theme.t('pluginSourceDenied'))).toBeVisible();
+    change('Repository-URL', detail.repository_url);
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: { id: detail.id } });
+    await userEvent.click(footer().getByRole('button', { name: 'Plugin hinzufügen' }));
+    expect(await screen.findByRole('button', { name: 'Jetzt synchronisieren' })).toBeVisible();
+    expect(axios.post).toHaveBeenLastCalledWith(adminPluginsUrl, { name: detail.name, repository_url: detail.repository_url, branch: 'main' });
+});
+
+it('renders a large catalog, with source, counts, state and a lightweight edit action per plugin', async () => {
+    catalog = Array.from({ length: 110 }, (_, n) => ({ ...detail, id: 'p' + n, name: 'Plugin ' + n }));
+    open();
+    const last = await screen.findByRole('button', { name: 'Bearbeiten · Plugin 109' });
+    const row = within(last.closest<HTMLElement>('[data-slot="settings-row"]')!);
+    expect(row.getByText('Synchronisiert')).toBeVisible();
+    expect(row.getByText('https://git.example/study · main')).toBeVisible();
+    expect(row.getByText('1 Agent · 1 Skill · 1 Konnektor')).toBeVisible();
+    expect(row.queryByRole('combobox')).toBeNull();
+});
+
+it('lets an admin manage plugins and reserves global configuration edits for superadmins', async () => {
+    render(<AdminUI open section="agents" onOpenChange={vi.fn()} onSectionChange={vi.fn()}
+        pluginManagementAvailable user={{ id: 'a', username: 'admin', role: 'admin' }} />);
+    expect(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' })).toBeVisible();
+    expect(screen.queryByLabelText('Freigegebene Git-Quellen')).toBeNull();
+    expect(screen.queryByRole('switch', { name: 'Agenten-Chat aktivieren' })).toBeNull();
+});
+
+it('syncs a draft, reviews escaped files and warnings, activates the reviewed SHA and rolls back', async () => {
+    vi.mocked(axios.post).mockImplementation(async (url, body) => {
+        if (url === itemUrl + '/sync') {
+            detail = { ...detail, newest_commit: next, state: 'draft', draft: snapshot,
+                revisions: [{ commit: next, fetched_at: '2026-12-02T10:00:00Z' }, ...detail.revisions] };
+            return { data: { commit: next } };
+        }
+        const { commit } = body as { commit: string };
+        detail = { ...detail, live_commit: commit, draft: commit === next ? null : snapshot, state: commit === next ? 'synced' : 'draft' };
+        return { data: null };
+    });
+    await openEditor();
+    await click('Jetzt synchronisieren');
+    expect(await screen.findByText(theme.t('pluginWaiting'))).toBeVisible();
+    expect(screen.getByText('Warnung ' + markup)).toBeVisible();
+    expect(screen.getByText('7')).toBeVisible();
+    await click('agents/rechner.md');
+    expect(screen.getByText('Agent ' + markup)).toBeVisible();
+    await tab('Skills');
+    await click('skills/tage/SKILL.md');
+    await click('skills/tage/scripts/tage.py');
+    expect(screen.getByText('Skill ' + markup)).toBeVisible();
+    expect(screen.getByText('Script ' + markup)).toBeVisible();
+    expect(screen.getByText(theme.t('pluginScriptNote'))).toBeVisible();
+    await tab('Inhalt');
+    await click('AGENTS.md');
+    expect(screen.getByText('Shared ' + markup)).toBeVisible();
+    expect(screen.queryByRole('img', { name: 'Repository example' })).toBeNull();
+    await click('Aktivieren');
+    const rollback = await screen.findByRole('button', { name: 'Diese Version aktivieren' });
+    expect(axios.post).toHaveBeenLastCalledWith(itemUrl + '/activate', { commit: next });
+    expect(screen.queryByText(theme.t('pluginWaiting'))).toBeNull();
+    await userEvent.click(rollback);
+    expect(await screen.findByText(theme.t('pluginWaiting'))).toBeVisible();
+    expect(axios.post).toHaveBeenLastCalledWith(itemUrl + '/activate', { commit: first });
+    await click('Fertig');
+    expect(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' })).toBeVisible();
+});
+
+it.each(['keep', 'replace', 'clear'])('saves availability and connector changes with %s token semantics', async mode => {
+    await openEditor();
+    await userEvent.click(screen.getByRole('switch', { name: 'Plugin aktivieren' }));
+    await select('Verfügbar für', 'Nur Admins');
+    await tab('Konnektoren');
+    await select('Freigabe', 'Immer erlauben');
+    await userEvent.click(screen.getByRole('switch', { name: 'Aktiviert' }));
+    expect(screen.getByLabelText('Bearer-Token')).toHaveValue('');
+    expect(screen.getByText(theme.t('pluginStored'))).toBeVisible();
+    if (mode === 'replace') change('Bearer-Token', 'new-write-only-value');
+    if (mode === 'clear') await userEvent.click(screen.getByRole('switch', { name: theme.t('pluginClear') }));
+    await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { enabled: true, available_to: 'admins', connectors: [
+        { name: 'wiki', url: 'https://wiki.example/new', enabled: true, policy: 'always_allow',
+            ...(mode === 'clear' && { bearer_token: '' }), ...(mode === 'replace' && { bearer_token: 'new-write-only-value' }) },
+    ] });
+    expect(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' })).toBeVisible();
+});
+
+it('retains a staged connector change when settings search temporarily shows another section', async () => {
+    await openEditor();
+    await tab('Konnektoren');
+    change('Bearer-Token', 'pending-value');
+    const search = screen.getByRole('searchbox');
+    await userEvent.type(search, 'API-Schlüssel');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Jetzt synchronisieren' })).toBeNull());
+    await userEvent.clear(search);
+    await click('Agenten');
+    await screen.findByRole('button', { name: 'Jetzt synchronisieren' });
+    await tab('Konnektoren');
+    expect(screen.getByLabelText('Bearer-Token')).toHaveValue('pending-value');
+    expect(footer().getByRole('button', { name: 'Speichern' })).toBeEnabled();
+});
+
+it('omits unchanged connectors from an availability-only save', async () => {
+    await openEditor();
+    await select('Verfügbar für', 'Nur Admins');
+    await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { enabled: false, available_to: 'admins' });
+});
+
+it('isolates credentials by endpoint and discards local changes on cancel', async () => {
+    detail.connector_settings![0].url = 'https://wiki.example/old';
+    await openEditor();
+    await tab('Konnektoren');
+    expect(screen.queryByText(theme.t('pluginStored'))).toBeNull();
+    expect(screen.queryByRole('switch', { name: theme.t('pluginClear') })).toBeNull();
+    change('Bearer-Token', 'unsaved');
+    await click('Abbrechen');
+    expect(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' })).toBeVisible();
+    expect(axios.put).not.toHaveBeenCalled();
+});
+
+it('returns through the breadcrumb and deletes only after confirmation', async () => {
+    await openEditor();
+    await userEvent.click(within(screen.getByRole('navigation', { name: 'Navigationspfad' })).getByRole('button'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' }));
+    await screen.findByRole('button', { name: 'Plugin löschen' });
+    modal.showConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    vi.mocked(axios.delete).mockImplementation(async () => { catalog = []; return { data: null }; });
+    await click('Plugin löschen');
+    expect(axios.delete).not.toHaveBeenCalled();
+    await click('Plugin löschen');
+    await waitFor(() => expect(axios.delete).toHaveBeenCalledExactlyOnceWith(itemUrl));
+    expect(await screen.findByText(/Noch keine Plugins/)).toBeVisible();
+});

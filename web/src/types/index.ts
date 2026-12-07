@@ -217,6 +217,8 @@ export interface ChatTurnEvent {
 }
 
 export interface Message {
+    /** Ephemeral label for the agent chat's existing typing indicator. */
+    pluginActivity?: import('../chatTurns/pluginActivity').PluginActivity;
     /** Client-only action on a branch whose regenerate send failed. */
     retryRegenerate?: boolean;
     id?: string;              // DB UUID, undefined during streaming

@@ -1,23 +1,40 @@
-import { useId } from 'react';
+import { useCallback, useId, useState } from 'react';
 import { Alert, AlertDescription, Button, PanelSection, SettingsRow, Skeleton, Stack, Switch } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { userErrorMessage } from '../../utils/userErrors';
 import { FieldRow, SelectFieldRow, TextareaFieldRow } from '../form/SettingsFieldRow';
-import { useAdminAgentSettings } from '../../contexts/AdminAgentSettingsContext';
+import { useAdminAgentSettings, type PluginSelection } from '../../contexts/AdminAgentSettingsContext';
 import type { AgentSettings } from './agentSettings';
+import { AddPlugin, PluginCatalog } from './plugins/PluginCatalog';
+import { PluginEditor } from './plugins/PluginEditor';
 import { FooterActions } from './FooterActions';
 
 function LoadingRows() {
     return <Stack aria-busy="true"><Skeleton className="h-12" /><Skeleton className="h-16" /></Stack>;
 }
 
-export default function AdminAgentsTab({ footerSlot }: { footerSlot?: HTMLElement | null }) {
+export default function AdminAgentsTab({ footerSlot, canWriteGlobal }: {
+    footerSlot?: HTMLElement | null; canWriteGlobal: boolean;
+}) {
     const { t } = useTheme();
     const id = useId();
-    const { flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry } = useAdminAgentSettings();
+    const { pluginForm, setPluginForm, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry } = useAdminAgentSettings();
+    const [returnTo, setReturnTo] = useState<string>();
+    const openEdit = useCallback((item: PluginSelection) => {
+        setPluginForm({ kind: 'edit', item, generation: 0, connectors: {} });
+    }, [setPluginForm]);
+    const back = () => {
+        setReturnTo(pluginForm?.kind === 'edit' ? pluginForm.item.id : 'add');
+        setPluginForm(null);
+    };
+    if (enabled && pluginForm) {
+        return pluginForm.kind === 'add'
+            ? <AddPlugin form={pluginForm} onBack={back} onCreated={openEdit} footerSlot={footerSlot} />
+            : <PluginEditor form={pluginForm} key={pluginForm.item.id + '/' + pluginForm.generation} onBack={back} footerSlot={footerSlot} />;
+    }
     return (
         <Stack>
-            <form id={id} noValidate onSubmit={save}>
+            {canWriteGlobal ? <form id={id} noValidate onSubmit={save}>
                 <Stack>
                     <PanelSection title={t('admAgentChat')}>
                         {flags ? <Stack>
@@ -61,6 +78,9 @@ export default function AdminAgentsTab({ footerSlot }: { footerSlot?: HTMLElemen
                                     ]} onValueChange={v => edit('availability', v as AgentSettings['availability'])} />
                             </Stack> : !loadError && <LoadingRows />}
                     </PanelSection>}
+                    {enabled && flags && <TextareaFieldRow label={t('pluginSources')} help={t('pluginSourcesHelp')}
+                        value={flags.agent_plugin_allowed_sources} disabled={saving} rows={3}
+                        onChange={event => setFlags({ ...flags, agent_plugin_allowed_sources: event.target.value })} />}
                     {loadError != null && <Alert tone="error"><AlertDescription>
                         {userErrorMessage(loadError, t, { fallbackKey: 'siteConfigFetchError' })}
                     </AlertDescription></Alert>}
@@ -70,8 +90,12 @@ export default function AdminAgentsTab({ footerSlot }: { footerSlot?: HTMLElemen
                     {agent && <Button type="button" variant="outline" disabled={saving} onClick={restore}>{t('admAgentRestore')}</Button>}
                     <Button type="submit" form={id} disabled={!dirty || saving}>{t('saveSettings')}</Button>
                 </FooterActions>
-            </form>
-            {/* Plugin management belongs below the main agent form and has its own save lifecycle. */}
+            </form> : <PanelSection title={t('adminAtlasAgent')}>
+                {loadError ? <Alert tone="error">{userErrorMessage(loadError, t)} <Button onClick={retry}>{t('refresh')}</Button></Alert>
+                    : agent ? <SettingsRow label={agent.settings.name} description={agent.settings.description} />
+                    : enabled === false ? <p>{t('admAgentChatOff')}</p> : <LoadingRows />}
+            </PanelSection>}
+            {enabled && <PluginCatalog returnTo={returnTo} onAdd={() => setPluginForm({ kind: 'add', name: '', branch: 'main', repository: '' })} onEdit={openEdit} footerSlot={footerSlot} />}
         </Stack>
     );
 }

@@ -21,6 +21,7 @@ interface ProtocolPage {
 }
 
 const detailLabels: Record<string, string> = {
+  plugin_id: 'pluginId', agent: 'pluginSubagent', skill: 'pluginSkill', resource: 'pluginResource',
   model: 'agentLogModel', prompt_tokens: 'agentLogInput', cached_tokens: 'agentLogCached', completion_tokens: 'agentLogOutput',
   approved: 'agentLogApproved', scope: 'agentLogScope', automatic: 'agentLogAutomatic', tool: 'agentLogTool',
   status: 'agentLogStatus', size_bytes: 'agentLogBytes', truncated: 'agentLogTruncated', preview: 'agentLogPreview',
@@ -28,15 +29,36 @@ const detailLabels: Record<string, string> = {
   requires_action: 'agentLogWaiting', redacted: 'agentLogRedacted',
 };
 
+const eventLabels: Record<string, string> = {
+  'agent.subagent_start': 'pluginSubagentStart', 'agent.subagent_end': 'pluginSubagentEnd', 'agent.skill_load': 'pluginSkillLoad',
+};
+
+function actorLabel(actor: string, t: (key: string) => string) {
+  return actor.includes('/') ? t('pluginSubagent') + ' · ' + actor.slice(actor.indexOf('/') + 1) : actor;
+}
+
+// Keep chronological order, including interleaved calls and pages that cut through a run.
+function groupEvents(events: ProtocolEvent[]) {
+  const groups: ProtocolEvent[][] = [];
+  for (const event of events) {
+    const previous = groups.at(-1);
+    if (event.actor.includes('/') && previous?.[0].actor === event.actor && event.type !== 'agent.subagent_start'
+      && previous.at(-1)?.type !== 'agent.subagent_end') previous.push(event);
+    else groups.push([event]);
+  }
+  return groups;
+}
+
 const EventRow = memo(function EventRow({ event, clock }: { event: ProtocolEvent; clock: Intl.DateTimeFormat }) {
   const { t } = useTheme();
   return <li className="break-words [content-visibility:auto] [contain-intrinsic-size:auto_5rem]">
     <Stack gap="sm">
       <Stack direction="row" gap="sm" wrap align="baseline">
         <time dateTime={event.timestamp}>{clock.format(new Date(event.timestamp))}</time>
-        <strong>{event.type}</strong><Badge>{event.actor}</Badge>
+        <strong title={event.type}>{eventLabels[event.type] ? t(eventLabels[event.type]) : event.type}</strong>
+        <Badge title={event.actor}>{actorLabel(event.actor, t)}</Badge>
       </Stack>
-      <dl>{Object.entries(event.details ?? {}).map(([key, value]) => <div key={key}>
+      <dl>{Object.entries(event.details ?? {}).filter(([key, value]) => key !== 'resource' || value !== '').map(([key, value]) => <div key={key}>
         <dt className="inline">{detailLabels[key] ? t(detailLabels[key]) : key}</dt>{' · '}
         <dd className="inline whitespace-pre-wrap">{typeof value === 'boolean' ? t(value ? 'agentYes' : 'agentNo')
           : typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd>
@@ -72,7 +94,7 @@ export function AgentProtocolPanel({ chatId }: { chatId: string }) {
     return () => controller.abort();
   }, [chatId, request]);
   const options = useMemo(() => [{ value: '', label: t('agentLogAll') },
-    ...Array.from(new Set(page?.events.map(event => event.type)), type => ({ value: type, label: type }))], [page, t]);
+    ...Array.from(new Set(page?.events.map(event => event.type)), type => ({ value: type, label: eventLabels[type] ? t(eventLabels[type]) : type }))], [page, t]);
   const rows = useMemo(() => filter ? page?.events.filter(event => event.type === filter) : page?.events, [page, filter]);
   const count = rows?.length ?? 0;
   useEffect(() => {
@@ -80,6 +102,11 @@ export function AgentProtocolPanel({ chatId }: { chatId: string }) {
     const timer = setTimeout(() => setShown(n => n + CHUNK), 0);
     return () => clearTimeout(timer);
   }, [shown, count]);
+  const groups = useMemo(() => {
+    const visible = rows?.slice(0, shown) ?? [];
+    // Filtering may hide the start/end boundaries between calls to the same subagent.
+    return filter ? visible.map(event => [event]) : groupEvents(visible);
+  }, [rows, shown, filter]);
   const clock = useMemo(() => new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'medium' }), [language]);
 
   return <SidebarScrollArea><PanelSection title={t('agentProtocol')} aside={<Badge>Admin</Badge>}>
@@ -87,11 +114,14 @@ export function AgentProtocolPanel({ chatId }: { chatId: string }) {
       {page && <>
         <small>{t('agentLogChat')} · {page.chat_id}</small>
         <Stack direction="row" gap="sm" wrap>{Object.entries(page.steps).map(([agent, steps]) =>
-          <Badge key={agent}>{agent} · {t('agentStepsCount').replace('{n}', String(steps))}</Badge>)}</Stack>
+          <Badge key={agent} title={agent}>{actorLabel(agent, t)} · {t('agentStepsCount').replace('{n}', String(steps))}</Badge>)}</Stack>
         <FilterChips aria-label={t('agentLogFilter')} options={options} value={filter}
           onValueChange={value => { setFilter(value); setShown(CHUNK); }} />
         {count ? <Stack asChild gap="md"><ol aria-label={t('agentLogEvents')}>
-          {rows?.slice(0, shown).map(event => <EventRow key={event.id} event={event} clock={clock} />)}
+          {groups.map(group => group.length === 1 ? <EventRow key={group[0].id} event={group[0]} clock={clock} />
+            : <li key={group[0].id}><PanelSection title={actorLabel(group[0].actor, t)}>
+              <Stack asChild gap="sm"><ol aria-label={group[0].actor}>{group.map(event => <EventRow key={event.id} event={event} clock={clock} />)}</ol></Stack>
+            </PanelSection></li>)}
         </ol></Stack> : <p>{t('agentLogEmpty')}</p>}
       </>}
       {loading && <Skeleton aria-label={t('loading')} className="h-20" />}

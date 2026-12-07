@@ -1,0 +1,100 @@
+import { memo, useId, useState } from 'react';
+import { Alert, Button, PanelSection, SettingsRow, Stack, Switch, SwitchRow, Tabs, TabsContent, TabsList, TabsTrigger } from '@ki4jlu/design-system';
+import { useTheme } from '../../../contexts/ThemeContext';
+import { connectorKey, usePluginRowCount, type ConnectorEdit, type PluginSnapshot, type ConnectorSetting } from '../../../hooks/useAgentPlugins';
+import { FieldRow, SelectFieldRow } from '../../form/SettingsFieldRow';
+
+const TextFile = memo(function TextFile({ path, body }: { path: string; body: string }) {
+    const [expanded, setExpanded] = useState(false);
+    const id = useId();
+    return <Stack gap="sm" align="start">
+        <Button variant="link" aria-expanded={expanded} aria-controls={expanded ? id : undefined}
+            onClick={() => setExpanded(!expanded)}><span className="whitespace-normal break-all text-start">{path}</span></Button>
+        {expanded && <pre id={id} className="whitespace-pre-wrap break-all">{body}</pre>}
+    </Stack>;
+});
+
+function SkillFiles({ skill }: { skill: NonNullable<PluginSnapshot['skills']>[number] }) {
+    const { t } = useTheme();
+    const files = Object.entries(skill.files ?? {});
+    const count = usePluginRowCount(files.length);
+    const base = 'skills/' + skill.name + '/';
+    return <PanelSection title={skill.name} hint={skill.description}>
+        <TextFile path={base + 'SKILL.md'} body={skill.body} />
+        {files.length > 0 && <p>{t('pluginScriptNote')}</p>}
+        {files.slice(0, count).map(([path, body]) => <TextFile key={path} path={base + path} body={body} />)}
+    </PanelSection>;
+}
+
+function ConnectorEditor({ saved, value, disabled, onChange }: {
+    saved: ConnectorSetting; value: ConnectorEdit; disabled: boolean; onChange: (edit: ConnectorEdit) => void;
+}) {
+    const { t } = useTheme();
+    const id = useId();
+    const clear = value.bearer_token === '';
+    return <PanelSection title={saved.name} hint={<span className="break-all">{saved.url}</span>}>
+        <SettingsRow label={t('enabled')} labelId={id} control={<Switch aria-labelledby={id} checked={value.enabled}
+            disabled={disabled} onCheckedChange={enabled => onChange({ ...value, enabled })} />} />
+        <SelectFieldRow stacked label={t('pluginPolicy')} value={value.policy} disabled={disabled}
+            options={[{ value: 'always_ask', label: t('pluginAsk') }, { value: 'always_allow', label: t('pluginAllow') }]}
+            onValueChange={policy => onChange({ ...value, policy: policy as ConnectorEdit['policy'] })} />
+        <FieldRow type="password" autoComplete="new-password" label={t('pluginToken')} disabled={disabled || clear}
+            help={saved.has_secret && t('pluginStored')} value={value.bearer_token ?? ''}
+            onChange={e => onChange({ ...value, bearer_token: e.target.value || undefined })} />
+        {saved.has_secret && <SwitchRow label={t('pluginClear')} disabled={disabled} checked={clear}
+            onCheckedChange={remove => onChange({ ...value, bearer_token: remove ? '' : undefined })} />}
+    </PanelSection>;
+}
+
+export function PluginSnapshotView({ snapshot, settings, edits, onChange, disabled }: {
+    snapshot: PluginSnapshot; settings: Map<string, ConnectorSetting>; edits: Record<string, ConnectorEdit>;
+    onChange: (saved: ConnectorSetting, edit: ConnectorEdit) => void; disabled: boolean;
+}) {
+    const { t } = useTheme();
+    const connectors = Object.entries(snapshot.connectors ?? {});
+    return <Stack className="break-words">
+        {!!snapshot.warnings?.length && <Alert tone="warning"><strong>{t('pluginWarnings')}</strong>
+            <ul>{snapshot.warnings.map((w, index) => <li key={index}>{w}</li>)}</ul></Alert>}
+        <Tabs defaultValue="agents">
+            <TabsList aria-label={t('pluginContent')} className="overflow-x-auto overflow-y-hidden">
+                <TabsTrigger value="agents">{t('pluginAgents')}</TabsTrigger>
+                <TabsTrigger value="skills">{t('pluginSkills')}</TabsTrigger>
+                <TabsTrigger value="connectors">{t('pluginConnectors')}</TabsTrigger>
+                <TabsTrigger value="content">{t('pluginContent')}</TabsTrigger>
+            </TabsList>
+            <TabsContent value="agents">
+                {snapshot.agents?.length ? snapshot.agents.map(agent => <PanelSection key={agent.name} title={agent.name} hint={agent.description}>
+                    <SettingsRow label={t('admAgentSteps')}>{agent.max_steps ?? t('admAgentUnlimited')}</SettingsRow>
+                    <TextFile path={agent.path} body={agent.body} />
+                </PanelSection>) : <p>{t('pluginNoAgents')}</p>}
+            </TabsContent>
+            <TabsContent value="skills">
+                {snapshot.skills?.length ? snapshot.skills.map(skill => <SkillFiles key={skill.name} skill={skill} />) : <p>{t('pluginNoSkills')}</p>}
+            </TabsContent>
+            <TabsContent value="connectors">
+                {connectors.length ? connectors.map(([name, { url }]) => {
+                    const key = connectorKey(name, url);
+                    const saved = settings.get(key) ?? { name, url, enabled: false, policy: 'always_ask', has_secret: false };
+                    return <ConnectorEditor key={key} saved={saved} value={edits[key] ?? saved} disabled={disabled}
+                        onChange={edit => onChange(saved, edit)} />;
+                }) : <p>{t('pluginNoConnectors')}</p>}
+            </TabsContent>
+            <TabsContent value="content">
+                <Stack>
+                    {snapshot.manifest.name && <SettingsRow label="Manifest" description={snapshot.manifest.description}>
+                        {[snapshot.manifest.name, snapshot.manifest.version].filter(Boolean).join(' · ')}
+                    </SettingsRow>}
+                    {snapshot.instruction && <TextFile path="AGENTS.md" body={snapshot.instruction} />}
+                    {snapshot.agents?.map(agent => <span key={agent.path}>{agent.path}</span>)}
+                    {snapshot.skills?.map(skill => <SkillPaths key={skill.name} skill={skill} />)}
+                    {connectors.length > 0 && <span>.mcp.json</span>}
+                </Stack>
+            </TabsContent>
+        </Tabs>
+    </Stack>;
+}
+
+const SkillPaths = memo(function SkillPaths({ skill }: { skill: NonNullable<PluginSnapshot['skills']>[number] }) {
+    const base = 'skills/' + skill.name + '/';
+    return <ul className="break-all">{['SKILL.md', ...Object.keys(skill.files ?? {})].map(path => <li key={path}>{base + path}</li>)}</ul>;
+});

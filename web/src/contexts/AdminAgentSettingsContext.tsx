@@ -8,12 +8,19 @@ import {
     agentDraft, sameDraft, trimSetting, validAgentText, validStepLimit,
     type AdminAgent, type AgentDraft, type AgentSettings,
 } from '../components/admin/agentSettings';
+import type { ConnectorEdit, PluginSummary } from '../hooks/useAgentPlugins';
 import { userErrorMessage } from '../utils/userErrors';
 
 const configUrl = API_BASE_URL + '/api/site-config';
 const agentsUrl = API_BASE_URL + '/api/admin/agents';
 
-interface Flags { agent_chat_enabled: boolean; agent_chat_allow_chat_approval: boolean }
+interface Flags { agent_chat_enabled: boolean; agent_chat_allow_chat_approval: boolean; agent_plugin_allowed_sources: string }
+
+export type PluginSelection = Pick<PluginSummary, 'id' | 'name'>;
+export type PluginForm =
+    | { kind: 'add'; name: string; repository: string; branch: string }
+    | { kind: 'edit'; item: PluginSelection; generation: number; enabled?: boolean; availability?: PluginSummary['available_to'];
+        connectors: Record<string, ConnectorEdit & { name: string; url: string }> };
 
 function configFlag(raw: string | undefined, fallback: boolean) {
     switch (raw?.trim().toLowerCase()) {
@@ -35,6 +42,12 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
     const [loadError, setLoadError] = useState<unknown>(null);
     const [attempt, setAttempt] = useState(0);
     const [saving, setSaving] = useState(false);
+    const [pluginForm, setPluginForm] = useState<PluginForm | null>(null);
+    const [pluginBusy, setPluginBusy] = useState(false);
+    const pluginDirty = pluginForm?.kind === 'add'
+        ? Boolean(pluginForm.name || pluginForm.repository || pluginForm.branch !== 'main')
+        : !!pluginForm && (pluginForm.enabled !== undefined || pluginForm.availability !== undefined
+            || Object.keys(pluginForm.connectors).length > 0);
     const rules = {
         name: (v: string) => !validAgentText(v, 1, 100) && t('admAgentNameError'),
         description: (v: string) => !validAgentText(v, 0, 1000) && t('admAgentDescriptionError'),
@@ -48,7 +61,9 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
         const abort = new AbortController();
         axios.get<Record<string, string>>(configUrl, { signal: abort.signal }).then(({ data }) => {
             if (abort.signal.aborted) return;
+            const prefixes: string[] = JSON.parse(data.agent_plugin_allowed_sources || '[]');
             const loaded = {
+                agent_plugin_allowed_sources: prefixes.join('\n'),
                 agent_chat_enabled: configFlag(data.agent_chat_enabled, false),
                 agent_chat_allow_chat_approval: configFlag(data.agent_chat_allow_chat_approval, true),
             };
@@ -75,15 +90,17 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
 
     const agentDirty = !!(agent && draft && !sameDraft(draft, agentDraft(agent.settings)));
     const dirty = agentDirty || flags?.agent_chat_enabled !== enabled
+        || flags?.agent_plugin_allowed_sources !== savedFlags?.agent_plugin_allowed_sources
         || flags?.agent_chat_allow_chat_approval !== savedFlags?.agent_chat_allow_chat_approval;
     useEffect(() => {
-        onEditStateChange(saving ? 'saving' : dirty ? 'dirty' : 'clean');
-    }, [dirty, saving, onEditStateChange]);
+        onEditStateChange(saving || pluginBusy ? 'saving' : dirty || pluginDirty ? 'dirty' : 'clean');
+    }, [dirty, saving, pluginDirty, pluginBusy, onEditStateChange]);
 
     // A clean revisit reads current capabilities (e.g. after enabling code execution in MCP).
     // Dirty sections keep their form in the dialog while search or navigation shows another tab.
     const releaseCleanForm = useEffectEvent(() => {
-        if (dirty || saving || (!savedFlags && !loadError)) return;
+        if (dirty || saving || pluginDirty || pluginBusy || (!savedFlags && !loadError)) return;
+        setPluginForm(null);
         setSavedFlags(null);
         setFlags(null);
         setAgent(null);
@@ -121,7 +138,10 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
             }
             const patch: Record<string, string> = {};
             for (const key of Object.keys(flags) as (keyof Flags)[]) {
-                if (flags[key] !== savedFlags[key]) patch[key] = String(flags[key]);
+                if (flags[key] === savedFlags[key]) continue;
+                patch[key] = key === 'agent_plugin_allowed_sources'
+                    ? JSON.stringify(flags[key].split('\n').map(line => line.trim()).filter(Boolean))
+                    : String(flags[key]);
             }
             if (Object.keys(patch).length) {
                 await axios.post(configUrl, { configs: patch });
@@ -148,7 +168,8 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
         if (agent) setDraft(agentDraft(agent.defaults));
         clearAll();
     }
-    return { flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry };
+    return { flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry,
+        pluginForm, setPluginForm, pluginBusy, setPluginBusy, pluginDirty };
 }
 
 const AgentSettingsContext = createContext<ReturnType<typeof useAgentSettings> | null>(null);

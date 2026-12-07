@@ -1,3 +1,4 @@
+import { PluginActivityTracker } from './pluginActivity';
 import type { AgentActivity, AgentCheckpoint, ApprovalReceipt } from './agent';
 import { API_BASE_URL, authFetch } from '../api';
 import type { ChatEntry, ChatTurnEvent, ChatTurnReason, ChatTurnStatus, ChatTurnSummary, Message } from '../types';
@@ -541,6 +542,7 @@ export class ChatTurnStore {
       turnStatus: snapshot.status,
       turnReason: snapshot.reason ?? null,
       turnQueued: snapshot.status === 'running' && snapshot.queued === true,
+      pluginActivity: undefined,
       // Reset fields from discarded frames when replacing a checkpoint.
       ...savedAnswerMetadata(last), isDeepSearch: last?.isDeepSearch,
     };
@@ -579,6 +581,7 @@ export class ChatTurnStore {
     const { signal } = attachment.controller;
     const path = turnPath(chatId, turnId);
     let response = first;
+    let plugins = new PluginActivityTracker();
     // AG-UI POSTs carry the chat and turn IDs in headers, but no admitted
     // frame. Match the optimistic bubbles to the stored IDs at the checkpoint.
     let reload = !!first && !!attachment.agui;
@@ -594,6 +597,7 @@ export class ChatTurnStore {
             await response?.body?.cancel();
             return;
           }
+          plugins = new PluginActivityTracker();
           await this.applySnapshot(chatId, snapshot, attachment);
           if (snapshot.status !== 'running' && !snapshot.postResponsePending) {
             await response?.body?.cancel();
@@ -686,6 +690,11 @@ export class ChatTurnStore {
               if (approval?.automatic && approval.toolCallId && approval.tool && answer.questionId) {
                 this.updateAgentActivity(chatId, [{ id: `${turnId}/${approval.toolCallId}`, tool: approval.tool, questionId: answer.questionId,
                   decision: { approved: true, scope: 'chat' } }]);
+              }
+            } else if (typeof event.type === 'string' && event.type.startsWith('TOOL_CALL_') && !answer.reconciled) {
+              const pluginActivity = plugins.receive(event);
+              if (pluginActivity !== answer.patch.pluginActivity) {
+                this.publish(chatId, { ...answer, patch: { ...answer.patch, pluginActivity } });
               }
             } else if (event.type === 'REASONING_MESSAGE_CONTENT') {
               this.publish(chatId, applyAnswerFrame(answer, { reasoning: event.delta }));

@@ -12,7 +12,7 @@ describe('bulkSiteConfigPayload', () => {
 
     it('leaves both agent chat switches to the Agenten page', () => {
         expect(bulkSiteConfigPayload({
-            agent_chat_enabled: 'false', agent_chat_allow_chat_approval: 'true', default_top_k: '8',
+            agent_chat_enabled: 'false', agent_chat_allow_chat_approval: 'true', agent_plugin_allowed_sources: '[]', default_top_k: '8',
         })).toEqual({ default_top_k: '8' });
     });
 
