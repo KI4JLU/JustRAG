@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/adk/v2/session"
 )
 
@@ -16,6 +17,16 @@ type SessionHistory interface {
 // WithHistory returns a session service using the given transcript projection.
 func (s *PGSessionService) WithHistory(history SessionHistory) *PGSessionService {
 	return &PGSessionService{pool: s.pool, history: history}
+}
+
+// WithFullHistory keeps previous detached invocations available to ADK tail
+// retention. A transaction binds all reads and writes to a locked chat.
+func (s *PGSessionService) WithFullHistory(history SessionHistory, tx pgx.Tx) *PGSessionService {
+	out := &PGSessionService{pool: s.pool, fullHistory: true, history: history}
+	if tx != nil {
+		out.pool = tx
+	}
+	return out
 }
 
 type sessionRunKey struct{}

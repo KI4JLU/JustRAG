@@ -424,6 +424,9 @@ func agentActNode(o actionOffer) workflow.Node {
 			if err := emit(ev); err != nil {
 				return nil, err
 			}
+			if sc, _ := adkbridge.ScopeFrom(ctx); sc.AgentID != "" {
+				res.Text = boundedToolText("web_search", res.Text)
+			}
 			return webAnswerInput(q, res.Text), nil
 		}, workflow.NodeConfig{})
 }
