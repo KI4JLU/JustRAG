@@ -366,6 +366,24 @@ func TestChatCompletions_PublicNotJoined_403(t *testing.T) {
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d: %s", rr.Code, rr.Body.String())
 	}
+	// Oracle: the web API's code for the same refusal (kbaccess.JoinRequiredCode).
+	if code := apiErrorCode(t, rr); code != kbaccess.JoinRequiredCode {
+		t.Errorf("error.code = %q, want %q", code, kbaccess.JoinRequiredCode)
+	}
+}
+
+// apiErrorCode decodes the OpenAI error envelope's error.code.
+func apiErrorCode(t *testing.T, rr *httptest.ResponseRecorder) string {
+	t.Helper()
+	var resp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode error envelope: %v (%s)", err, rr.Body)
+	}
+	return resp.Error.Code
 }
 
 func TestChatCompletions_Unauthenticated_401(t *testing.T) {
@@ -526,6 +544,12 @@ func TestChatCompletions_StagedSelfJoinReadOnly(t *testing.T) {
 			if rr.Code != tc.wantCode || len(rec.snapshot()) != tc.wantEvents {
 				t.Fatalf("got %d with %d usage events, want %d with %d: %s",
 					rr.Code, len(rec.snapshot()), tc.wantCode, tc.wantEvents, rr.Body.String())
+			}
+			// The refusal carries the web API's code, not invalid_request.
+			if tc.wantCode == http.StatusForbidden {
+				if code := apiErrorCode(t, rr); code != kbaccess.NotPublishedReadOnlyCode {
+					t.Errorf("error.code = %q, want %q", code, kbaccess.NotPublishedReadOnlyCode)
+				}
 			}
 		})
 	}

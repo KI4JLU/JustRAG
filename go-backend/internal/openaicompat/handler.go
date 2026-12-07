@@ -213,13 +213,36 @@ type apiError struct {
 // ---------------------------------------------------------------------------
 
 func writeAPIError(ctx context.Context, w http.ResponseWriter, status int, message string) {
+	writeAPIErrorCode(ctx, w, status, "invalid_request", message)
+}
+
+// writeAPIErrorCode is writeAPIError with a specific error.code — the
+// web API's code for a refusal a client can act on (kbaccess.JoinRequiredCode,
+// kbaccess.NotPublishedReadOnlyCode), so integrations can tell them apart.
+func writeAPIErrorCode(ctx context.Context, w http.ResponseWriter, status int, code, message string) {
 	httputil.WriteJSONCtx(ctx, w, status, apiError{
 		Error: apiErrorDetail{
 			Message: message,
 			Type:    "invalid_request_error",
-			Code:    "invalid_request",
+			Code:    code,
 		},
 	})
+}
+
+// kbAccessError is a refusal of checkKBAccess: the HTTP status, the
+// error.code and the message. A zero Status means access is granted.
+type kbAccessError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e kbAccessError) write(ctx context.Context, w http.ResponseWriter) {
+	code := e.Code
+	if code == "" {
+		code = "invalid_request"
+	}
+	writeAPIErrorCode(ctx, w, e.Status, code, e.Message)
 }
 
 // randomBytes returns n cryptographically random bytes.
@@ -249,45 +272,47 @@ func extractKBID(model string) (string, error) {
 
 // checkKBAccess verifies that the authenticated user has at least view access
 // to kbID, using the same role ladder (kbaccess.EffectiveRole) the in-app
-// kbaccess middleware enforces. Returns a non-nil error string when access
-// should be denied, along with the appropriate HTTP status code. On success
+// kbaccess middleware enforces. Returns a refusal (non-zero Status, with
+// the web API's error code where it has one) when access should be denied. On success
 // it also returns the user's capabilities on the KB (kbaccess.CapabilitiesFor
 // on that role), which decide whether the response carries citations.
-func (h *Handler) checkKBAccess(ctx context.Context, kbID, userID, userRole string) (int, string, kbaccess.Capabilities) {
+func (h *Handler) checkKBAccess(ctx context.Context, kbID, userID, userRole string) (kbAccessError, kbaccess.Capabilities) {
 	kbRow, err := h.store.GetKBByID(ctx, kbID)
 	if err != nil {
-		return http.StatusInternalServerError, "internal server error", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusInternalServerError, Message: "internal server error"}, kbaccess.Capabilities{}
 	}
 	if kbRow == nil {
-		return http.StatusNotFound, "knowledge base not found", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusNotFound, Message: "knowledge base not found"}, kbaccess.Capabilities{}
 	}
 
 	memberRole, err := h.store.GetKBRole(ctx, kbID, userID)
 	if err != nil {
-		return http.StatusInternalServerError, "internal server error", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusInternalServerError, Message: "internal server error"}, kbaccess.Capabilities{}
 	}
 
 	role := kbaccess.EffectiveRole(kbRow, userRole, memberRole)
 	if !kbaccess.AtLeast(role, kbaccess.RoleView) {
-		return http.StatusForbidden, "access denied", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusForbidden, Message: "access denied"}, kbaccess.Capabilities{}
 	}
 	// A chat surface: a published public KB needs a membership here, as on
 	// the web chat (kbaccess.RequireKBUse). Only /api/v1 and MCP serve the
 	// implicit public view (Atlas#145).
 	if kbaccess.RequiresJoin(kbRow, userRole, memberRole) {
-		return http.StatusForbidden, "join this topic in the web app to chat with it", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusForbidden, Code: kbaccess.JoinRequiredCode,
+			Message: "join this topic in the web app to chat with it"}, kbaccess.Capabilities{}
 	}
 	// A self-joined reader of a staged topic keeps reading it, not chatting
 	// (kbaccess.StagedReadOnly, as on the web chat).
 	readOnly, err := kbaccess.LookupStagedReadOnly(ctx, h.store, kbRow, userRole, memberRole, userID)
 	if err != nil {
-		return http.StatusInternalServerError, "internal server error", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusInternalServerError, Message: "internal server error"}, kbaccess.Capabilities{}
 	}
 	if readOnly {
-		return http.StatusForbidden, "this topic is not published at the moment; chatting with it is paused", kbaccess.Capabilities{}
+		return kbAccessError{Status: http.StatusForbidden, Code: kbaccess.NotPublishedReadOnlyCode,
+			Message: "this topic is not published at the moment; chatting with it is paused"}, kbaccess.Capabilities{}
 	}
 
-	return 0, "", kbaccess.CapabilitiesFor(kbRow, role)
+	return kbAccessError{}, kbaccess.CapabilitiesFor(kbRow, role)
 }
 
 // ---------------------------------------------------------------------------
@@ -416,9 +441,9 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// ------------------------------------------------------------------
 	// 4. Check user has access to the KB.
 	// ------------------------------------------------------------------
-	status, msg, caps := h.checkKBAccess(ctx, kbID, user.ID, user.Role)
-	if status != 0 {
-		writeAPIError(ctx, w, status, msg)
+	refusal, caps := h.checkKBAccess(ctx, kbID, user.ID, user.Role)
+	if refusal.Status != 0 {
+		refusal.write(ctx, w)
 		return
 	}
 

@@ -1571,8 +1571,11 @@ Model IDs are exposed as `kb-{uuid}` and map directly to knowledge bases.
 `GET /openai/v1/models` lists the key owner’s memberships. System admins also
 receive all public KBs, including staged ones. Chat completions on a public
 topic require membership for ordinary callers. Implicit public view alone
-returns 403 with an instruction to join in the web app; a self-joined reader
-of a staged topic gets 403 too until it is published again.
+returns 403 with an instruction to join in the web app
+(`error.code = "kb_join_required"`); a self-joined reader of a staged topic
+gets 403 too until it is published again (`error.code =
+"kb_not_published_readonly"`). Other errors carry `error.code =
+"invalid_request"`.
 
 ### Source attribution
 
