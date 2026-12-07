@@ -29,9 +29,12 @@ import "github.com/justrag/go-backend/internal/auth"
 // every (caller, KB) pair. It lives in that package because
 // internal/globalsearch is in CI's integration package list.
 //
-// Columns: id, name, description, header_text, visibility, role, and the
-// raw flags viewer_see_sources and editor_see_sources (read by SeeSourcesSQL
-// below — the CTE itself never filters on them).
+// Columns: id, name, description, header_text, visibility, role, the raw
+// flags viewer_see_sources and editor_see_sources (read by SeeSourcesSQL
+// below — the CTE itself never filters on them), and the raw facts
+// StagedReadOnly decides on: is_published and joined_public (the caller's
+// row's kb_members.joined_public, false without a row). The rule itself stays
+// in Go — a consumer calls StagedReadOnly with them.
 //
 // Parameters: $1 caller user id, $2 caller system role (from the auth claims,
 // as RequireKBRole passes it), $3 scoping kb id or NULL for all KBs. A
@@ -62,6 +65,7 @@ const VisibleKBsCTE = `
 	visible_kbs AS (
 		SELECT kb.id, kb.name, kb.description, kb.header_text, kb.visibility,
 		       kb.viewer_see_sources, kb.editor_see_sources,
+		       kb.is_published, COALESCE(m.joined_public, false) AS joined_public,
 		       CASE
 		         WHEN $2 = '` + auth.RoleSuperAdmin + `' THEN '` + RoleOwner + `'
 		         WHEN m.role IN ('` + RoleView + `', '` + RoleEdit + `', '` +

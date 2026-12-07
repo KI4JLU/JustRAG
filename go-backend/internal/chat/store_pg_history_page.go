@@ -20,7 +20,7 @@ func (s *PGStore) GetChatHistoryPage(ctx context.Context, userID, sysRole string
 	if err != nil {
 		return nil, fmt.Errorf("GetChatHistoryPage: %w", err)
 	}
-	return chatListRows(rows), nil
+	return chatListRows(rows, sysRole), nil
 }
 
 func historyPageQuery(userID, sysRole string, p HistoryPageParams) (string, []any) {

@@ -251,12 +251,15 @@ type allChatsDBRow struct {
 	KBName       string `db:"kb_name"`
 	KBVisibility string `db:"kb_visibility"`
 	KBRole       string `db:"kb_role"`
+	KBPublished  bool   `db:"kb_published"`
+	JoinedPublic bool   `db:"joined_public"`
 }
 
 const visibleChatHistory = `
 	SELECT c.id, c.kb_id, c.user_id, c.title, c.type, c.created_at, c.updated_at,
 	       c.branched_from_chat_id, c.role_id, c.preview_role, c.pinned_at, c.pin_position, c.section_id,
-	       v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role
+	       v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role,
+	       v.is_published AS kb_published, v.joined_public
 	FROM chats c
 	JOIN visible_kbs v ON v.id = c.kb_id
 	WHERE c.user_id = $1::uuid AND v.role IS NOT NULL`
@@ -301,17 +304,24 @@ func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit
 	if err != nil {
 		return nil, fmt.Errorf("GetAllChats: %w", err)
 	}
-	return chatListRows(rows), nil
+	return chatListRows(rows, sysRole), nil
 }
 
-func chatListRows(rows []allChatsDBRow) []ChatListRow {
+// chatListRows builds the history rows for a caller with system role
+// sysRole. ChatReadOnly is kbaccess.StagedReadOnly over the row's raw facts;
+// the member role it takes is kb_role, which is the kb_members role whenever
+// the rule can hold (a self-join exists and the caller is no superadmin). A
+// chat started in a preview is never read-only, as on the KB payload.
+func chatListRows(rows []allChatsDBRow, sysRole string) []ChatListRow {
 	result := make([]ChatListRow, len(rows))
 	for i, r := range rows {
+		kb := &kbaccess.KnowledgeBase{IsGlobal: r.KBVisibility == "public", IsPublished: r.KBPublished}
 		result[i] = ChatListRow{
 			ChatRow:      toChatRow(r.chatDBRow),
 			KBName:       r.KBName,
 			KBVisibility: r.KBVisibility,
 			KBRole:       r.KBRole,
+			ChatReadOnly: r.PreviewRole == nil && kbaccess.StagedReadOnly(kb, sysRole, r.KBRole, r.JoinedPublic),
 		}
 		result[i].HasBranches = r.HasBranches
 		result[i].PinnedAt = r.PinnedAt
