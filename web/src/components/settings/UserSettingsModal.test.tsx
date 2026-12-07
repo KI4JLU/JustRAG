@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import axios from 'axios';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { translations } from '../../i18n/translations';
 import { UserSettingsModal, type SettingsTab } from './UserSettingsModal';
 
 vi.mock('axios');
@@ -89,6 +90,22 @@ describe('UserSettingsModal — Chat section', () => {
     renderTab('chat');
     expect(screen.getByRole('switch', { name: 'autoScrollLabel' })).toBeChecked();
   });
+});
+
+it.each(['Fähigkeiten', 'Plugins'])('finds Chat for %s only when agent chat is available', async keyword => {
+  const language = vi.spyOn(themeMock, 't').mockImplementation(key => translations[key as keyof typeof translations]?.de ?? key);
+  try {
+    authMock.user = { id: 'u', role: 'user' };
+    vi.mocked(axios.get).mockResolvedValue({ data: [] });
+    const props = { open: true, onOpenChange: vi.fn(), tab: 'general' as const, onTabChange: vi.fn() };
+    const view = render(<UserSettingsModal {...props} agentChatEnabled={false} />);
+    await userEvent.type(screen.getByRole('searchbox'), keyword);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Chat' })).toBeNull());
+    view.rerender(<UserSettingsModal {...props} agentChatEnabled />);
+    expect(await screen.findByRole('button', { name: 'Chat' })).toBeVisible();
+  } finally {
+    language.mockRestore();
+  }
 });
 
 it('requests capabilities only for available agent chat and persists the caller’s individual switch', async () => {

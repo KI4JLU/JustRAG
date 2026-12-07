@@ -53,6 +53,7 @@ export function UserSettingsModal({ agentChatEnabled, open, onOpenChange, tab, o
 
     const readOnly = (value?: string) => <span className="text-on-surface-variant">{value || '–'}</span>;
     const canUseApiKeys = !!user && ['api-user', 'admin', 'superadmin'].includes(user.role);
+    const showCapabilities = open && !!agentChatEnabled && !!user;
     const disabled = readOnly(t('connectorDisabled'));
     const isLocal = user?.authMethod === 'local';
     // Changing the own password is a sub-screen of the profile; its actions take the footer.
@@ -154,7 +155,7 @@ export function UserSettingsModal({ agentChatEnabled, open, onOpenChange, tab, o
                     value: 'chat',
                     label: t('settingsChat'),
                     icon: <MessageSquare aria-hidden="true" />,
-                    keywords: userSettingsKeywords('chat', t),
+                    keywords: userSettingsKeywords('chat', t, showCapabilities),
                     content: (
                         <>
                             <SettingsRow
@@ -188,7 +189,7 @@ export function UserSettingsModal({ agentChatEnabled, open, onOpenChange, tab, o
                                     />
                                 )}
                             />
-                            {open && agentChatEnabled && <UserPluginCapabilities key={user.id} />}
+                            {showCapabilities && <UserPluginCapabilities key={user.id} />}
                         </>
                     ),
                 },
