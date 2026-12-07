@@ -63,7 +63,7 @@ SSE `{"error"}` frame) also carries a stable `code`. Clients map the code, never
 | `code` | Status | Meaning |
 |---|---|---|
 | `chat_turn_busy` | 409 | Async chat admission found a running turn in this chat. The body includes `runningTurnId`. |
-| `chat_turn_limit` | 429 | Async chat admission found all of the user's turn slots occupied. |
+| `chat_turn_limit` | 429 | Async chat admission found the user's turn queue full (10 waiting turns). |
 | `chat_turn_config_unavailable` | 503 | The async admission flag could not be read. Retry the streaming send with the same `Idempotency-Key`. |
 | `file_too_large` | `413` | The file exceeds an upload size limit; `limitBytes` names the limit |
 | `quota_exceeded` | `413` | The user's file library quota is full (also in `error`, see "User file library") |
@@ -1025,8 +1025,9 @@ Every user's personal file library; a KB's indexed copy references a library fil
   send or regenerate and attaches to its SSE stream. An optional quoted
   `Idempotency-Key` lets the user retry the same turn. The POST returns
   `X-Chat-Id` and `X-Chat-Turn-Id` and sends an unnumbered `admitted` event
-  before reading from the replay buffer. The initial status is `running`. A busy chat returns 409
-  `chat_turn_busy` with `runningTurnId`. A full user limit returns 429
+  before reading from the replay buffer. The initial status is `running`. A send over the
+  user's concurrency limit is queued (`queued: true`) and starts when a slot frees. A busy
+  chat returns 409 `chat_turn_busy` with `runningTurnId`. A full queue returns 429
   `chat_turn_limit`. Both refusals precede message and usage writes.
 - `GET /chats/{id}/messages` includes `turnStatus` and optional `turnReason`
   on AI messages from async turns. Stopped and failed replies retain their

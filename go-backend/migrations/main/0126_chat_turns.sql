@@ -14,6 +14,11 @@ CREATE TABLE IF NOT EXISTS chat_turns (
     client_request_id text NOT NULL CHECK (length(client_request_id) BETWEEN 1 AND 128),
     kind text NOT NULL CHECK (kind IN ('rag', 'agent')),
     status text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'finished', 'stopped', 'failed')),
+    -- A running turn over the user's concurrency limit waits here; its owner
+    -- starts it in admission order. started_at stays the admission time (the
+    -- prompt-history cutoff); dequeued_at is the start the deadlines count from.
+    queued boolean NOT NULL DEFAULT false,
+    dequeued_at timestamptz,
     reason text CHECK (reason IN ('error', 'timeout', 'interrupted')),
     owner_token uuid NOT NULL,
     started_at timestamptz NOT NULL,
@@ -27,12 +32,14 @@ CREATE TABLE IF NOT EXISTS chat_turns (
     completion_revision bigint NOT NULL DEFAULT 0,
     UNIQUE (user_id, client_request_id),
     CHECK ((status = 'failed') = (reason IS NOT NULL)),
+    CHECK (status = 'running' OR NOT queued),
     CHECK ((status = 'running' AND finished_at IS NULL AND completion_revision = 0)
         OR (status <> 'running' AND finished_at IS NOT NULL AND completion_revision > 0))
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS chat_turns_running_chat_idx ON chat_turns (chat_id) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS chat_turns_running_user_idx ON chat_turns (user_id) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS chat_turns_queue_idx ON chat_turns (user_id, started_at, id) WHERE status = 'running' AND queued;
 CREATE INDEX IF NOT EXISTS chat_turns_expired_idx ON chat_turns (lease_until, id) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS chat_turns_chat_history_idx ON chat_turns (chat_id, started_at DESC, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS chat_turns_completion_idx ON chat_turns (chat_id, completion_revision) WHERE completion_revision > 0;
@@ -41,7 +48,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS chat_turns_answer_idx ON chat_turns (answer_me
 
 INSERT INTO site_configs (key, value) VALUES
     ('chat_async_turns_enabled', 'false'),
-    ('chat_turn_max_concurrent_per_user', '2'),
+    ('chat_turn_max_concurrent_per_user', '5'),
     ('chat_turn_max_runtime_seconds', '300'),
     ('chat_turn_max_runtime_agent_seconds', '1200')
 ON CONFLICT (key) DO NOTHING;

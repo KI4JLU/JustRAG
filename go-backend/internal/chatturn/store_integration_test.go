@@ -86,7 +86,8 @@ func storedAdmission(userID, chatID, requestID string) Admission {
 
 func TestPGAdmissionConcurrency(t *testing.T) {
 	// Oracle: racing connections produce one pair of messages per new
-	// turn, enforce each limit, and return the same ID for a replayed token.
+	// turn, keep one turn per chat, queue turns over the user's limit, and
+	// return the same ID for a replayed token.
 	pool := integrationPool(t)
 	store := NewStore(pool, testMessages{}, nil)
 	for _, tc := range []struct {
@@ -95,9 +96,10 @@ func TestPGAdmissionConcurrency(t *testing.T) {
 		sameToken bool
 		limit     int
 		created   int
+		queued    int
 	}{
 		{name: "one turn per chat", sameChat: true, limit: 3, created: 1},
-		{name: "two turns per user", limit: 2, created: 2},
+		{name: "two turns per user, the rest queued", limit: 2, created: 8, queued: 6},
 		{name: "dedupe before either limit", sameChat: true, sameToken: true, limit: 1, created: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,7 +134,7 @@ func TestPGAdmissionConcurrency(t *testing.T) {
 			close(start)
 			created := make(map[string]bool)
 			var busy, deduped []string
-			limited := 0
+			limited, queued := 0, 0
 			for range callers {
 				res := getWithin(t, results)
 				var chatBusy *BusyError
@@ -146,6 +148,9 @@ func TestPGAdmissionConcurrency(t *testing.T) {
 					require.NoError(t, res.err)
 					if res.owner.id != "" {
 						created[res.turn.ID] = true
+						if res.turn.Queued {
+							queued++
+						}
 						require.Equal(t, time.Minute, res.turn.DeadlineAt.Sub(res.turn.StartedAt))
 					} else {
 						deduped = append(deduped, res.turn.ID)
@@ -161,9 +166,9 @@ func TestPGAdmissionConcurrency(t *testing.T) {
 				require.Len(t, deduped, callers-1)
 			case tc.sameChat:
 				require.Len(t, busy, callers-1)
-			default:
-				require.Equal(t, callers-tc.created, limited)
 			}
+			require.Zero(t, limited)
+			require.Equal(t, tc.queued, queued)
 			var messages int
 			err := pool.QueryRow(t.Context(), `SELECT count(*) FROM messages m JOIN chats c ON c.id = m.chat_id
 				WHERE c.user_id = $1`, user).Scan(&messages)
@@ -552,4 +557,91 @@ func TestPGPostWriteRollbackClosesOriginalCursor(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(wire), "event: gap")
 	require.NotContains(t, string(wire), "[DONE]")
+}
+
+func TestPGQueuedTurnsStartInOrder(t *testing.T) {
+	// Oracle: with one slot, queued turns start only after the running one
+	// settles and then in admission order; a full queue refuses the send
+	// before any write; a cancelled queued turn reports it instead of starting.
+	pool := integrationPool(t)
+	store := NewStore(pool, testMessages{}, nil)
+	ctx := t.Context()
+	user := seedUser(t, pool)
+	admit := func(token string) (Snapshot, lease) {
+		t.Helper()
+		turn, owner, err := store.admit(ctx, storedAdmission(user, seedChat(t, pool, user), token), 1, time.Minute)
+		require.NoError(t, err)
+		return turn, owner
+	}
+	running, runningOwner := admit("running")
+	require.False(t, running.Queued)
+	first, firstOwner := admit("first")
+	second, secondOwner := admit("second")
+	require.True(t, first.Queued)
+	require.True(t, second.Queued)
+
+	res, err := store.startQueued(ctx, firstOwner, user, 1, time.Hour)
+	require.NoError(t, err)
+	require.False(t, res.started)
+
+	_, err = store.settle(ctx, runningOwner, progress{}, ending{status: Finished})
+	require.NoError(t, err)
+	res, err = store.startQueued(ctx, secondOwner, user, 1, time.Hour)
+	require.NoError(t, err)
+	require.False(t, res.started, "the older queued turn goes first")
+	res, err = store.startQueued(ctx, firstOwner, user, 1, time.Hour)
+	require.NoError(t, err)
+	require.True(t, res.started)
+	require.Equal(t, time.Hour, res.deadline.Sub(res.startedAt))
+	got, err := store.get(ctx, user, first.ChatID, first.ID)
+	require.NoError(t, err)
+	require.False(t, got.Queued)
+	require.WithinDuration(t, res.deadline, got.DeadlineAt, time.Millisecond)
+	// started_at stays the admission time: the agent's prompt-history cutoff.
+	require.True(t, got.StartedAt.Equal(first.StartedAt))
+	require.True(t, res.startedAt.After(first.StartedAt))
+	// The agent deadline counts from the start, not from admission.
+	agentDeadline, err := store.promote(ctx, firstOwner, 2*time.Hour)
+	require.NoError(t, err)
+	require.WithinDuration(t, res.startedAt.Add(2*time.Hour), agentDeadline, time.Millisecond)
+	require.WithinDuration(t, res.startedAt.Add(leaseDuration), res.leaseUntil, time.Second)
+	// A retried start renews the lease and hands the worker the new expiry.
+	retried, err := store.startQueued(ctx, firstOwner, user, 1, time.Hour)
+	require.NoError(t, err)
+	require.True(t, retried.started)
+	require.True(t, retried.startedAt.Equal(res.startedAt), "a retry does not move the start")
+	require.False(t, retried.leaseUntil.Before(res.leaseUntil))
+	var stored time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT lease_until FROM chat_turns WHERE id = $1`, first.ID).Scan(&stored))
+	require.WithinDuration(t, stored, retried.leaseUntil, time.Millisecond)
+	// A retried start after a committed one, then cancelled: the cancel wins.
+	_, err = store.cancel(ctx, user, first.ChatID, first.ID)
+	require.NoError(t, err)
+	res, err = store.startQueued(ctx, firstOwner, user, 1, time.Hour)
+	require.NoError(t, err)
+	require.True(t, res.cancelled)
+	require.False(t, res.started)
+
+	_, err = store.cancel(ctx, user, second.ChatID, second.ID)
+	require.NoError(t, err)
+	res, err = store.startQueued(ctx, secondOwner, user, 1, time.Hour)
+	require.NoError(t, err)
+	require.True(t, res.cancelled)
+	require.False(t, res.started)
+
+	for i := range MaxQueuedPerUser - 1 {
+		admit(fmt.Sprintf("fill-%d", i))
+	}
+	before := countRows(t, pool, `SELECT count(*) FROM chats WHERE user_id = $1`, user)
+	_, _, err = store.admit(ctx, storedAdmission(user, "", "over"), 1, time.Minute)
+	var full *LimitError
+	require.ErrorAs(t, err, &full)
+	require.Equal(t, before, countRows(t, pool, `SELECT count(*) FROM chats WHERE user_id = $1`, user))
+}
+
+func countRows(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {
+	t.Helper()
+	var n int
+	require.NoError(t, pool.QueryRow(t.Context(), sql, args...).Scan(&n))
+	return n
 }

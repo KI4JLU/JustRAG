@@ -269,8 +269,11 @@ func (h *Handler) attach(ctx context.Context, w http.ResponseWriter, scope strea
 	if initial != nil {
 		w.Header().Set("X-Chat-Id", initial.ChatID)
 		w.Header().Set("X-Chat-Turn-Id", initial.ID)
+		if initial.Queued {
+			w.Header().Set("X-Chat-Turn-Queued", "true")
+		}
 		if w.Header().Get("Access-Control-Allow-Origin") != "" {
-			w.Header().Add("Access-Control-Expose-Headers", "X-Chat-Id, X-Chat-Turn-Id")
+			w.Header().Add("Access-Control-Expose-Headers", "X-Chat-Id, X-Chat-Turn-Id, X-Chat-Turn-Queued")
 		}
 		stream = httputil.StartSSEWithInterval(ctx, w, 0)
 		defer stream.Stop()
@@ -309,7 +312,7 @@ func (h *Handler) attach(ctx context.Context, w http.ResponseWriter, scope strea
 		defer stream.Stop()
 		stream.Flush()
 	}
-	err = h.tail(ctx, stream, scope, state, cursor, citations, nextPermission)
+	err = h.tail(ctx, stream, scope, state, cursor, citations, nextPermission, initial != nil && initial.Queued)
 	if errors.Is(err, errCitationVisibilityChanged) {
 		err = sendGap(stream)
 	}
@@ -339,7 +342,8 @@ func (h *Handler) state(ctx context.Context, scope streamScope) (Snapshot, error
 	return h.store.state(ctx, scope.user.ID, scope.chatID, scope.turnID)
 }
 
-func (h *Handler) tail(ctx context.Context, w *httputil.SSEStream, scope streamScope, state Snapshot, cursor int64, citations bool, nextPermission time.Time) error {
+// admittedQueued reports that the admitted event already announced the queue.
+func (h *Handler) tail(ctx context.Context, w *httputil.SSEStream, scope streamScope, state Snapshot, cursor int64, citations bool, nextPermission time.Time, admittedQueued bool) error {
 	poll := time.NewTicker(streamPoll)
 	defer poll.Stop()
 	nextState := time.Now().Add(streamStatePoll)
@@ -357,6 +361,27 @@ func (h *Handler) tail(ctx context.Context, w *httputil.SSEStream, scope streamS
 		}
 		nextPermission = now.Add(streamPermissionPoll)
 		return nil
+	}
+	// AG-UI clients reject any event before RUN_STARTED, so only the chat
+	// wire announces the queue; agent clients read the snapshot or header.
+	announced := (state.Queued || admittedQueued) && state.AGUI == nil
+	if announced && state.Queued {
+		if err := sendQueued(w, true); err != nil {
+			return err
+		}
+	}
+	announceStart := func() error {
+		if !announced {
+			return nil
+		}
+		announced = false
+		return sendQueued(w, false)
+	}
+	// The turn may have started between admission and this first read.
+	if !state.Queued && state.Status == Running {
+		if err := announceStart(); err != nil {
+			return err
+		}
 	}
 	for {
 		select {
@@ -376,6 +401,12 @@ func (h *Handler) tail(ctx context.Context, w *httputil.SSEStream, scope streamS
 			state, err = h.state(ctx, scope)
 			if err != nil {
 				return err
+			}
+			// A queued turn that settles without starting gets no start event.
+			if !state.Queued && state.Status == Running {
+				if err := announceStart(); err != nil {
+					return err
+				}
 			}
 			nextState = now.Add(streamStatePoll)
 		}
@@ -412,6 +443,10 @@ func (h *Handler) tail(ctx context.Context, w *httputil.SSEStream, scope streamS
 				return sendGap(w)
 			}
 			if err := checkPermission(time.Now()); err != nil {
+				return err
+			}
+			// Work frames prove the start even before the next state poll.
+			if err := announceStart(); err != nil {
 				return err
 			}
 			if err := sendFrame(w, f, citations); err != nil {
@@ -476,11 +511,18 @@ func sendAdmission(w *httputil.SSEStream, turn Snapshot) error {
 		QuestionMessageID string `json:"questionMessageId"`
 		AnswerMessageID   string `json:"answerMessageId"`
 		Status            Status `json:"status"`
-	}{turn.ChatID, turn.ID, turn.QuestionMessageID, turn.AnswerMessageID, turn.Status})
+		Queued            bool   `json:"queued,omitempty"`
+	}{turn.ChatID, turn.ID, turn.QuestionMessageID, turn.AnswerMessageID, turn.Status, turn.Queued})
 	if err != nil {
 		return fmt.Errorf("encode chat turn admission: %w", err)
 	}
 	return writeSSE(w, ": open\n\nevent: admitted\ndata: "+string(data)+"\n\n")
+}
+
+// sendQueued reports a queued chat turn and, before its first work frame,
+// its start. Only the chat wire sends it; see tail.
+func sendQueued(w *httputil.SSEStream, queued bool) error {
+	return writeSSE(w, "event: queued\ndata: {\"queued\":"+strconv.FormatBool(queued)+"}\n\n")
 }
 
 func sendGap(w *httputil.SSEStream) error {

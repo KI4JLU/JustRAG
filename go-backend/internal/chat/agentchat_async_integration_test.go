@@ -275,9 +275,7 @@ func TestAsyncAgentDisconnectReplayAndFinalSave(t *testing.T) {
 	busy := f.sendAgent(t, agentUserMsg(f.chatID, "Another question"), "busy")
 	require.Equal(t, http.StatusConflict, busy.StatusCode)
 	require.Contains(t, readAsyncHTTP(t, busy), turnID)
-	full := f.sendAgent(t, agentUserMsg("", "Another chat"), "full")
-	require.Equal(t, http.StatusTooManyRequests, full.StatusCode)
-	require.Contains(t, readAsyncHTTP(t, full), "chat_turn_limit")
+	stopQueuedTurn(t, f.pool, f.sendAgent(t, agentUserMsg("", "Another chat"), "full"))
 	require.EqualValues(t, 1, f.builds.Load())
 	close(release)
 	wire := readAsyncHTTP(t, resp)
@@ -296,14 +294,15 @@ func TestAsyncAgentDisconnectReplayAndFinalSave(t *testing.T) {
 	require.Equal(t, turnID, retry.Header.Get("X-Chat-Turn-Id"))
 	require.Contains(t, readAsyncHTTP(t, retry), `"type":"RUN_FINISHED"`)
 	require.EqualValues(t, 1, f.builds.Load())
-	require.Equal(t, 1, f.count(t, "SELECT count(*) FROM usage_events WHERE user_id = $1", f.userID))
+	// The queued and stopped turn was admitted, so it counts as well.
+	require.Equal(t, 2, f.count(t, "SELECT count(*) FROM usage_events WHERE user_id = $1", f.userID))
 	require.NoError(t, f.redis.FlushAll(t.Context()).Err())
 	require.Contains(t, readAsyncHTTP(t, f.replay(t, turnID, "0")), "event: gap")
 	require.Equal(t, saved.Content, f.snapshots(t, f.server)[0].Content)
 	f.runner.BeginDrain()
 	refused := f.sendAgent(t, agentUserMsg("", "During drain"), "draining")
 	require.Equal(t, http.StatusServiceUnavailable, refused.StatusCode)
-	require.Equal(t, 1, f.count(t, "SELECT count(*) FROM chat_turns WHERE user_id = $1", f.userID))
+	require.Equal(t, 2, f.count(t, "SELECT count(*) FROM chat_turns WHERE user_id = $1", f.userID))
 }
 
 func TestAsyncAgentCancelWinsAndStoppedTextEntersHistory(t *testing.T) {

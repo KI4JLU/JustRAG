@@ -28,11 +28,13 @@ visibility and source permissions: `docs/kb-access.md`.
   | Key | Default | Accepted values |
   |---|---:|---|
   | `chat_async_turns_enabled` | `false` | `true`, `false` |
-  | `chat_turn_max_concurrent_per_user` | 2 | 1–10 running turns |
+  | `chat_turn_max_concurrent_per_user` | 5 | 1–10 running turns |
   | `chat_turn_max_runtime_seconds` | 300 | 30–1800 seconds for RAG |
   | `chat_turn_max_runtime_agent_seconds` | 1200 | 60–3600 seconds for multi-step and agent turns |
 
   One running turn per chat is enforced independently of the per-user cap.
+  A send over the cap is queued and starts in admission order when a slot
+  frees; up to 10 turns per user can wait (`chatturn.MaxQueuedPerUser`).
   Values are validated when saved. Admission reads the user cap and RAG
   deadline. The multi-step path reads the agent deadline before dispatch
   and measures it from the original start time. AG-UI turns use the agent

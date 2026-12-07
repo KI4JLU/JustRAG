@@ -20,6 +20,9 @@ import (
 	"github.com/justrag/go-backend/internal/siteconfig"
 )
 
+// defaultMaxConcurrent is chat_turn_max_concurrent_per_user when unset.
+const defaultMaxConcurrent = 5
+
 const (
 	admissionTimeout    = 5 * time.Second
 	databaseTimeout     = 2 * time.Second
@@ -38,6 +41,7 @@ var (
 type runnerStore interface {
 	preflight(ctx context.Context, userID, chatID, requestID string, limit int) (Snapshot, error)
 	admit(ctx context.Context, in Admission, maxConcurrent int, runtime time.Duration) (Snapshot, lease, error)
+	startQueued(ctx context.Context, owner lease, userID string, limit int, runtime time.Duration) (startResult, error)
 	checkpoint(ctx context.Context, owner lease, p progress) (bool, error)
 	settle(ctx context.Context, owner lease, p progress, end ending) (Status, error)
 	cancel(ctx context.Context, userID, chatID, turnID string) (cancelState, error)
@@ -60,6 +64,7 @@ type Work func(ctx context.Context, turn Snapshot, sink *Sink) error
 type localTurn struct {
 	cancel context.CancelCauseFunc
 	nudge  chan struct{}
+	user   string
 }
 
 // Runner owns local work and its lease maintenance. Other replicas can read or
@@ -72,6 +77,7 @@ type Runner struct {
 
 	mu       sync.Mutex
 	active   map[string]localTurn
+	waiting  map[string]struct{}
 	count    int
 	forced   bool
 	draining chan struct{}
@@ -83,7 +89,7 @@ type Runner struct {
 func NewRunner(ctx context.Context, store runnerStore, relay runnerRelay, cfg siteconfig.Reader) *Runner {
 	return &Runner{
 		base: context.WithoutCancel(ctx), store: store, relay: relay, cfg: cfg,
-		active: make(map[string]localTurn), draining: make(chan struct{}), idle: make(chan struct{}),
+		active: make(map[string]localTurn), waiting: make(map[string]struct{}), draining: make(chan struct{}), idle: make(chan struct{}),
 	}
 }
 
@@ -123,15 +129,25 @@ func (r *Runner) Preflight(ctx context.Context, userID, chatID, requestID string
 	}
 	ctx, cancel := context.WithTimeout(ctx, databaseTimeout)
 	defer cancel()
-	limit := 0
+	limit := 0 // 0 skips the capacity check; Start repeats it.
 	if checkSlots {
 		limit = r.maxConcurrent(ctx)
 	}
 	return r.store.preflight(ctx, userID, chatID, requestID, limit)
 }
 
+// maxConcurrent reads the per-user limit. An unreadable setting gives 0: no
+// turn starts against a guessed limit, admission queues and a queued turn waits.
 func (r *Runner) maxConcurrent(ctx context.Context) int {
-	return siteconfig.ReadInt(ctx, r.cfg, "chat_turn_max_concurrent_per_user", 2, 1, 10)
+	if r.cfg == nil {
+		return defaultMaxConcurrent
+	}
+	value, err := r.cfg.GetSiteConfigValue(ctx, "chat_turn_max_concurrent_per_user")
+	if err != nil {
+		logctx.From(ctx).Warn("chatturn: read concurrency limit", "error", err)
+		return 0
+	}
+	return siteconfig.ParseInt(value, defaultMaxConcurrent, 1, 10)
 }
 
 // Start atomically admits a turn and starts work only for a new admission.
@@ -172,19 +188,26 @@ func (r *Runner) Start(ctx context.Context, in Admission, work Work) (Snapshot, 
 	base = requestid.NewContext(base, requestid.FromContext(ctx))
 	base, span := otel.Tracer("justrag/chatturn").Start(base, "chatturn.run", trace.WithLinks(trace.LinkFromContext(ctx)))
 	turnCtx, cancelTurn := context.WithCancelCause(base)
-	local := localTurn{cancel: cancelTurn, nudge: make(chan struct{}, 1)}
+	local := localTurn{cancel: cancelTurn, nudge: make(chan struct{}, 1), user: in.UserID}
 	r.mu.Lock()
 	r.active[turn.ID] = local
+	if turn.Queued {
+		r.waiting[turn.ID] = struct{}{}
+	}
 	if r.forced {
 		cancelTurn(errShutdown)
 	}
 	r.mu.Unlock()
 	launched = true
+	job := turn // the worker's own copy; wait updates it at the start
 	safego.GoCtx(base, func() {
-		defer r.done(turn.ID)
+		defer r.done(job.ID)
 		defer span.End()
 		defer cancelTurn(nil)
-		r.run(base, turnCtx, local, owner, turn, in, work)
+		if job.Queued && !r.wait(base, turnCtx, local, owner, &job, in) {
+			return
+		}
+		r.run(base, turnCtx, local, owner, job, in, work)
 	})
 	return turn, true, nil
 }
@@ -229,8 +252,22 @@ func (r *Runner) begin() bool {
 func (r *Runner) done(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	finished, ok := r.active[id]
 	delete(r.active, id)
+	delete(r.waiting, id)
 	r.count--
+	if ok {
+		// The freed slot may start a local queued turn of the same user right
+		// away; turns owned by other replicas notice on their next poll.
+		for waiting := range r.waiting {
+			if turn := r.active[waiting]; turn.user == finished.user {
+				select {
+				case turn.nudge <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}
 	select {
 	case <-r.draining:
 		if r.count == 0 {
@@ -409,7 +446,8 @@ func (r *Runner) run(base, turnCtx context.Context, local localTurn, owner lease
 	ctx.at.Store(&turn.DeadlineAt)
 	deadline := time.NewTimer(time.Until(turn.DeadlineAt))
 	defer deadline.Stop()
-	if turn.AGUI != nil && in.CheckAccess != nil && ctx.Err() == nil {
+	// A queued turn may have waited long enough for its owner to lose access.
+	if (turn.AGUI != nil || !turn.dequeuedAt.IsZero()) && in.CheckAccess != nil && ctx.Err() == nil {
 		if err := in.CheckAccess(ctx, turn); err != nil {
 			if ctx.Err() == nil {
 				local.cancel(errStop)
@@ -453,7 +491,10 @@ func (r *Runner) run(base, turnCtx context.Context, local localTurn, owner lease
 		checkAccess = func(ctx context.Context) error { return in.CheckAccess(ctx, turn) }
 	}
 
-	leaseUntil := turn.StartedAt.Add(leaseDuration)
+	leaseUntil := turn.runFrom().Add(leaseDuration)
+	if !turn.leaseUntil.IsZero() {
+		leaseUntil = turn.leaseUntil // a retried start renewed the lease
+	}
 	var end ending
 	for end.status == "" {
 		select {
@@ -509,6 +550,60 @@ func (r *Runner) run(base, turnCtx context.Context, local localTurn, owner lease
 	if _, err := r.finish(base, owner, out.snapshot(), end); err != nil {
 		logSettlementError(base, owner.id, err)
 	}
+}
+
+// wait holds a queued turn until its owner can start it, renewing the lease
+// on every poll. It reports false when the turn settled or lost its lease.
+func (r *Runner) wait(base, turnCtx context.Context, local localTurn, owner lease, turn *Snapshot, in Admission) bool {
+	poll := time.NewTicker(checkpointInterval)
+	defer poll.Stop()
+	defer func() {
+		r.mu.Lock()
+		delete(r.waiting, owner.id)
+		r.mu.Unlock()
+	}()
+	leaseUntil := turn.StartedAt.Add(leaseDuration)
+	for {
+		attempt := time.Now()
+		res, err := r.startQueued(base, owner, in)
+		switch {
+		case errors.Is(err, errLeaseLost):
+			return false
+		case err != nil:
+			logctx.From(base).Warn("chatturn: start queued turn", "turn_id", owner.id, "error", err)
+			if !attempt.Before(leaseUntil) {
+				return false
+			}
+		case res.cancelled:
+			local.cancel(errStop)
+		case res.started:
+			turn.Queued, turn.dequeuedAt, turn.DeadlineAt, turn.leaseUntil = false, res.startedAt, res.deadline, res.leaseUntil
+			r.refresh(base, owner.id)
+			return true
+		default:
+			leaseUntil = attempt.Add(leaseDuration)
+			r.refresh(base, owner.id)
+		}
+		select {
+		case <-turnCtx.Done():
+			_, err := r.finish(base, owner, progress{agent: turn.AGUI}, classifyEnding(turnCtx, context.Cause(turnCtx)))
+			logSettlementError(base, owner.id, err)
+			return false
+		case <-poll.C:
+		case <-local.nudge:
+		}
+	}
+}
+
+func (r *Runner) startQueued(base context.Context, owner lease, in Admission) (startResult, error) {
+	// The settings get their own budget, so a slow config read cannot spend
+	// the lease renewal's. An unreadable limit (0) only renews the lease.
+	cfgCtx, cancelCfg := context.WithTimeout(base, databaseTimeout)
+	limit, runtime := r.maxConcurrent(cfgCtx), r.runtime(cfgCtx, in.Kind)
+	cancelCfg()
+	ctx, cancel := context.WithTimeout(base, databaseTimeout)
+	defer cancel()
+	return r.store.startQueued(ctx, owner, in.UserID, limit, runtime)
 }
 
 func (r *Runner) recordAccessStop(ctx context.Context, userID string, turn Snapshot) {

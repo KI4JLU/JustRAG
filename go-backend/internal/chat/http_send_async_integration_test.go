@@ -154,6 +154,32 @@ func readAsyncHTTP(t *testing.T, resp *http.Response) string {
 	return string(body)
 }
 
+// stopQueuedTurn checks that an over-limit send was admitted as a queued
+// turn, stops it before it can start, and waits for the stopped settlement.
+func stopQueuedTurn(t *testing.T, pool *pgxpool.Pool, resp *http.Response) {
+	t.Helper()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	turnID := resp.Header.Get("X-Chat-Turn-Id")
+	var queued bool
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT queued FROM chat_turns WHERE id = $1`, turnID).Scan(&queued))
+	require.True(t, queued)
+	require.Equal(t, "true", resp.Header.Get("X-Chat-Turn-Queued"))
+	_, err := pool.Exec(t.Context(), `UPDATE chat_turns SET cancel_requested_at = clock_timestamp() WHERE id = $1`, turnID)
+	require.NoError(t, err)
+	wire := readAsyncHTTP(t, resp)
+	if strings.Contains(wire, "event: admitted") {
+		// The chat wire announces the queue and never a start that did not happen.
+		require.Contains(t, wire, "event: queued\ndata: {\"queued\":true}")
+		require.NotContains(t, wire, `{"queued":false}`)
+	} else {
+		// AG-UI clients reject any event before RUN_STARTED.
+		require.NotContains(t, wire, "event: queued")
+	}
+	var status string
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT status FROM chat_turns WHERE id = $1`, turnID).Scan(&status))
+	require.Equal(t, "stopped", status)
+}
+
 func (f asyncChatFixture) snapshots(t *testing.T, srv *httptest.Server) []chatturn.Snapshot {
 	t.Helper()
 	resp, err := srv.Client().Get(srv.URL + "/api/chats/" + f.chatID + "/turns")
@@ -240,15 +266,14 @@ func TestAsyncKBChatDisconnectRetryAndResume(t *testing.T) {
 	busy := f.send(t, srv, body, "second", false)
 	require.Equal(t, http.StatusConflict, busy.StatusCode)
 	require.JSONEq(t, `{"error":"a turn is already running in this chat","code":"chat_turn_busy","runningTurnId":"`+id+`"}`, readAsyncHTTP(t, busy))
-	limit := f.send(t, srv, sendMessageRequest{Message: "new chat"}, "third", false)
-	require.Equal(t, http.StatusTooManyRequests, limit.StatusCode)
-	require.Contains(t, readAsyncHTTP(t, limit), `"code":"chat_turn_limit"`)
+	// Over the user's limit the send queues instead of being refused.
+	stopQueuedTurn(t, f.pool, f.send(t, srv, sendMessageRequest{Message: "new chat"}, "third", false))
 	var chats, usageCount int
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT
 		(SELECT count(*) FROM chats WHERE user_id = $1), (SELECT count(*) FROM usage_events WHERE user_id = $1)`,
 		f.userID).Scan(&chats, &usageCount))
-	require.Equal(t, 1, chats)
-	require.Equal(t, 1, usageCount)
+	require.Equal(t, 2, chats)
+	require.Equal(t, 2, usageCount)
 	invalid := f.send(t, srv, sendMessageRequest{
 		Message: "hello", ChatID: f.chatID, RegenerateOfMessageID: uuid.NewString(),
 	}, "invalid", false)
@@ -698,7 +723,7 @@ func (c fixedRouterCandidates) ListKBRouterCandidates(context.Context, string) (
 func TestAsyncKBRetryAndCapsSkipPaidRouter(t *testing.T) {
 	// Oracle: exactly one paid classification for the admitted new chat.
 	// An authorized retry returns its IDs, and both busy/full rejections
-	// happen without a second call even though auto-routing was requested.
+	// happen without another call even though auto-routing was requested.
 	f := newAsyncChatFixture(t)
 	settings := asyncSettings()
 	settings["chat_kb_router_enabled"] = strPtr("true")
@@ -736,16 +761,25 @@ func TestAsyncKBRetryAndCapsSkipPaidRouter(t *testing.T) {
 	retry := send("", "admit")
 	require.Equal(t, id, retry.Header.Get("X-Chat-Turn-Id"))
 	require.NoError(t, retry.Body.Close())
+	// Over the limit sends queue, each routed once; a full queue refuses
+	// the next send before routing.
+	for i := range chatturn.MaxQueuedPerUser {
+		queued := send("", fmt.Sprintf("queued-%d", i))
+		require.Equal(t, http.StatusOK, queued.StatusCode)
+		require.NoError(t, queued.Body.Close())
+	}
+	routed := 1 + chatturn.MaxQueuedPerUser
+	require.EqualValues(t, routed, routerCalls.Load())
 	rejected := send("", "at-cap")
 	require.Equal(t, http.StatusTooManyRequests, rejected.StatusCode, readAsyncHTTP(t, rejected))
-	require.EqualValues(t, 1, routerCalls.Load())
+	require.EqualValues(t, routed, routerCalls.Load())
 	// Get the admitted chat from Postgres here so the paid-router oracle
 	// is independent of the attachment's identity headers.
 	var chatID string
 	require.NoError(t, f.pool.QueryRow(t.Context(), "SELECT chat_id::text FROM chat_turns WHERE id = $1", id).Scan(&chatID))
 	busy := send(chatID, "busy")
 	require.Equal(t, http.StatusConflict, busy.StatusCode, readAsyncHTTP(t, busy))
-	require.EqualValues(t, 1, routerCalls.Load())
+	require.EqualValues(t, routed, routerCalls.Load())
 }
 
 func TestAsyncRefinementMetadataCommitsWithText(t *testing.T) {

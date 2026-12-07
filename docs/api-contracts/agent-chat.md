@@ -91,7 +91,10 @@ with the same key reattaches to the admitted turn, including a resume whose
 approval was already claimed. A new question counts once at admission.
 
 Before opening SSE, this path can return 409 `chat_turn_busy` with
-`runningTurnId`, 429 `chat_turn_limit`, or 503 while admission is unavailable.
+`runningTurnId`, 429 `chat_turn_limit` when the user's queue is full, or 503
+while admission is unavailable. Over the concurrency limit the turn is queued:
+the POST carries `X-Chat-Turn-Queued: true` and the snapshot `queued: true`,
+and the stream stays silent until `RUN_STARTED`.
 A failed global flag read returns 503 `chat_turn_config_unavailable`.
 The POST is the first attachment. Closing it leaves generation running.
 Work events carry decimal SSE IDs. Reconnect to

@@ -19,8 +19,8 @@ the reader's current permissions and the saved preview role.
 With `chat_async_turns_enabled` on, `POST /api/kb/{id}/chat?stream=true` admits a
 send or regenerate and attaches to its stream. The response includes
 `X-Chat-Id` and `X-Chat-Turn-Id`. After `: open`, an unnumbered `admitted`
-event carries `chatId`, `turnId`, `questionMessageId`, `answerMessageId` and
-`status` from the committed turn row. These identifiers are available even
+event carries `chatId`, `turnId`, `questionMessageId`, `answerMessageId`,
+`status` and, for a queued turn, `queued: true` from the committed turn row. These identifiers are available even
 when the first Redis batch is missing or the server starts draining after
 admission. During drain the attachment can end after `admitted`. This control
 does not set the replay cursor. The first numbered work frames carry
@@ -36,7 +36,7 @@ The server generates a key for a request without one. A retry with the same
 key attaches to the existing turn for that user, subject to current chat and
 topic permissions. If a chat ID is supplied, it must match the admitted turn.
 Reuse a key only to retry the same send or regenerate. Retries and requests
-already at a concurrency limit skip paid topic routing. Admission repeats
+refused because the queue is full skip paid topic routing. Admission repeats
 these checks inside the transaction. [IETF Idempotency-Key draft](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header)
 
 Validation and authorization precede admission. Admission saves the chat
@@ -45,7 +45,36 @@ the turn and one usage event in a transaction. Disconnecting stops the
 attachment. Use the cancel route to stop generation. A KB turn starts with
 the RAG deadline. The executor updates the kind and replaces the deadline
 before dispatching the multi-step path, including comparison and any fallback
-from that dispatch. Both deadlines are measured from admission.
+from that dispatch. Both deadlines are measured from admission, or from the
+start of a queued turn.
+
+## Queued turns
+
+A send over the user's concurrency limit is admitted as a queued turn instead
+of being refused. Admission writes the same rows, so the question, placeholder
+and usage event exist at once. The turn has `status: "running"` and
+`queued: true` on its snapshot, and the first attachment carries the header
+`X-Chat-Turn-Queued: true`. It starts in admission order once one of the
+user's turns settles and no older turn of the user still waits. `startedAt`
+stays the admission time; the start replaces `deadlineAt`, and the runtime
+limits count from the start. The owner's access is checked again before the
+work runs. On the chat wire a stream attached to a queued turn sends this
+event, and the same event with `false` before the first work frame:
+
+```
+event: queued
+data: {"queued":true}
+```
+
+A queued turn that settles without starting gets no `false` event. AG-UI
+streams send neither, because AG-UI clients reject any event before
+`RUN_STARTED`; agent clients read the header or the snapshot. Cancel works as for a running turn and settles a
+queued turn as `stopped` with empty content. Its server keeps the queued
+work in memory and renews the lease while it waits. If that server stops, the
+turn fails as `interrupted`. At most 10 turns per user can wait; the next
+send returns 429 `chat_turn_limit` before any write. While the limit setting
+cannot be read, a send is queued and a queued turn keeps waiting; nothing
+starts against the default.
 
 Disabling the flag restores the request-bound stream. A failed flag read returns
 503 with `code: "chat_turn_config_unavailable"`. Retry with the same
@@ -177,7 +206,7 @@ and 503 for a stream attach during server shutdown. Once SSE is open, close or
 reconnect on transport loss and use a snapshot to recover from `gap`.
 
 The chat limit returns
-409 with `code: "chat_turn_busy"` and `runningTurnId`. The user limit returns
+409 with `code: "chat_turn_busy"` and `runningTurnId`. A full queue returns
 429 with `code: "chat_turn_limit"`. Disabling async admission leaves snapshot,
 attach and cancel available for existing turns.
 

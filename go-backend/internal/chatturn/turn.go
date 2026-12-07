@@ -60,7 +60,21 @@ type Snapshot struct {
 	AGUI                *agui.ReplayState          `json:"-"`
 	StateSnapshot       *events.StateSnapshotEvent `json:"stateSnapshot,omitempty"`
 	ApprovalPending     bool                       `json:"approvalPending,omitempty"`
-	projectedContent    *string
+	// Queued marks a running turn that waits for one of the user's slots.
+	Queued           bool `json:"queued,omitempty"`
+	projectedContent *string
+	// dequeuedAt is when a queued turn started; zero for a turn that never waited.
+	dequeuedAt time.Time
+	// leaseUntil is the lease a queued turn's start left; zero means runFrom plus the lease.
+	leaseUntil time.Time
+}
+
+// runFrom is when work started: admission, or the start of a queued turn.
+func (t Snapshot) runFrom() time.Time {
+	if t.dequeuedAt.IsZero() {
+		return t.StartedAt
+	}
+	return t.dequeuedAt
 }
 
 // Admission describes a validated send. InsertQuestion writes a new question
@@ -88,10 +102,13 @@ type BusyError struct{ TurnID string }
 
 func (e *BusyError) Error() string { return "a turn is already running in this chat" }
 
-// LimitError reports that the user has filled all available turn slots.
+// LimitError reports that the user has filled all turn slots and the queue.
 type LimitError struct{}
 
-func (*LimitError) Error() string { return "too many chat turns are running; wait for one to finish" }
+func (*LimitError) Error() string { return "too many chat turns are waiting; wait for one to finish" }
+
+// MaxQueuedPerUser bounds the turns one user can have waiting for a slot.
+const MaxQueuedPerUser = 10
 
 var (
 	// ErrDisabled means global configuration forbids new asynchronous turns.
