@@ -4,7 +4,7 @@ import { Button, Card, IconAction, Textarea, cn } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { fetchMyRating, saveRating, type MyRating } from '../../publication/api';
-import { fill } from '../../publication/format';
+import { fill, formatDate } from '../../publication/format';
 
 /** Chats in a topic before the card asks for a rating. */
 const RATING_PROMPT_AFTER_CHATS = 3;
@@ -38,11 +38,13 @@ function dismiss(kbId: string, value: 'never' | 'later') {
  * Asks a member who has used the topic a few times how helpful it is: one
  * rating of 1–5 stars per person, with an optional comment, anonymous to the
  * topic's owners (PUT /api/kb/{id}/rating). The ratings decide whether the
- * topic may be proposed for publication. Not shown to the owner and KB admins
- * (their rating does not count), nor to someone who rated or dismissed it.
+ * topic may be proposed for publication. Not shown to the people who run the
+ * topic (their rating does not count), nor to someone with a current rating or
+ * who dismissed it. A rating too old to count (`current` false) is asked for
+ * again, prefilled with the old stars and comment, so renewing is one click.
  */
 export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string }) {
-    const { t } = useTheme();
+    const { t, language } = useTheme();
     const toast = useToast();
     const [mine, setMine] = useState<MyRating | null>(null);
     const [hidden, setHidden] = useState(() => dismissed(kbId));
@@ -55,11 +57,20 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
     useEffect(() => {
         if (hidden) return;
         let alive = true;
-        fetchMyRating(kbId).then((r) => { if (alive) setMine(r); }, () => {});
+        fetchMyRating(kbId).then((r) => {
+            if (!alive) return;
+            setMine(r);
+            // An expired rating is the starting point of its renewal.
+            if (r.stars !== undefined && !r.current) {
+                setStars(r.stars);
+                setComment(r.comment ?? '');
+            }
+        }, () => {});
         return () => { alive = false; };
     }, [kbId, hidden]);
 
-    if (hidden || !mine || !mine.counts || mine.stars !== undefined || mine.chatCount < RATING_PROMPT_AFTER_CHATS) return null;
+    if (hidden || !mine || !mine.counts || mine.current || mine.chatCount < RATING_PROMPT_AFTER_CHATS) return null;
+    const renewal = mine.stars !== undefined;
 
     const close = (how: 'never' | 'later') => { dismiss(kbId, how); setHidden(true); };
     const submit = async () => {
@@ -80,8 +91,10 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
         <Card role="region" aria-labelledby="topic-rate-title" className="mt-4 flex flex-col gap-3 p-4">
             <div className="flex items-start justify-between gap-3">
                 <div className="flex flex-col gap-0.5">
-                    <h2 id="topic-rate-title" className="m-0 text-base font-semibold text-on-surface">{fill(t('rateTitle'), { kb: kbName })}</h2>
-                    <p className="m-0 text-sm text-on-surface-variant">{fill(t('rateIntro'), { n: mine.chatCount })}</p>
+                    <h2 id="topic-rate-title" className="m-0 text-base font-semibold text-on-surface">{fill(t(renewal ? 'rateRenewTitle' : 'rateTitle'), { kb: kbName })}</h2>
+                    <p className="m-0 text-sm text-on-surface-variant">
+                        {renewal ? fill(t('rateRenewIntro'), { date: formatDate(mine.updatedAt, language) }) : fill(t('rateIntro'), { n: mine.chatCount })}
+                    </p>
                 </div>
                 <IconAction label={t('rateNever')} onClick={() => close('never')}><X aria-hidden="true" /></IconAction>
             </div>

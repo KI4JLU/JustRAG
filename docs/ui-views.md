@@ -181,8 +181,10 @@ Two prompts of the publication process sit in the chat (`components/publication`
   /api/kb/{id}/publication/review`). „Empfehlung abgeben" opens the recommendation dialog; after it the
   read access ends and the app goes to „Geteiltes Wissen".
 - **Topic rating** (`TopicRatingCard`, under the last answer): asks a member whose rating counts
-  (not owner or KB admin, no preview) after their third chat in the topic, until they rated it.
-  „Später" hides it for seven days, ✕ for good (per browser).
+  (not someone who runs the topic — owner, KB admin, superadmin, system admin on a public topic —
+  no preview) after their third chat in the topic, until they have a current rating. A rating too
+  old to count is asked for again („Ist … noch so hilfreich …?"), prefilled with the old stars and
+  comment. „Später" hides it for seven days, ✕ for good (per browser).
 
 The negative answer feedback popover offers reason chips, „Kopie dieses Chats mitsenden“ (on by default) and „Namen mitsenden“ (off by default). „Technisches Problem“ adds a kind selector, includes a read-only copy and sends the report to system admins.
 

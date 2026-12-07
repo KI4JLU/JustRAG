@@ -94,8 +94,10 @@ export interface MyRating {
     stars?: number;
     comment?: string;
     updatedAt?: string;
+    /** False without a rating or when it is too old to count: the card asks to renew it. */
+    current: boolean;
     chatCount: number;
-    /** False for the owner and KB admins: their rating does not count. */
+    /** False for the people who run the topic (effective role admin or owner): their rating does not count. */
     counts: boolean;
 }
 

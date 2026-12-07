@@ -26,6 +26,11 @@ export const publicationTranslations = {
         de: 'Du hast das Thema in {n} Chats genutzt. Deine Bewertung hilft, es zu verbessern und für alle freizugeben.',
         en: 'You used this topic in {n} chats. Your rating helps improve it and release it to everyone.',
     },
+    rateRenewTitle: { de: 'Ist „{kb}“ noch so hilfreich wie bei deiner letzten Bewertung?', en: 'Is “{kb}” still as helpful as when you last rated it?' },
+    rateRenewIntro: {
+        de: 'Deine Bewertung vom {date} ist zu alt und zählt nicht mehr. Bestätige oder ändere sie, damit sie wieder zählt.',
+        en: 'Your rating from {date} is too old and no longer counts. Confirm or change it so it counts again.',
+    },
     rateStarsLabel: { de: 'Bewertung', en: 'Rating' },
     rateStarOne: { de: '{n} Stern', en: '{n} star' },
     rateStarMany: { de: '{n} Sterne', en: '{n} stars' },

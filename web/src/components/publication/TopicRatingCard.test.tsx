@@ -30,15 +30,31 @@ beforeEach(() => {
 // rating counts, after three chats, until they rated or dismissed it.
 describe('TopicRatingCard', () => {
     it('asks a member who chatted three times and has not rated', async () => {
-        mocked.fetchMyRating.mockResolvedValue({ chatCount: 3, counts: true });
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 3, counts: true, current: false });
         render(<TopicRatingCard kbId="kb1" kbName="Plone" />);
         expect(await screen.findByRole('region', { name: 'rateTitle' })).toBeInTheDocument();
     });
 
+    // Oracle: MyRating.current — a rating too old to count is asked for again,
+    // prefilled, and sending it unchanged renews it.
+    it('asks to renew an expired rating, prefilled with the old one', async () => {
+        mocked.fetchMyRating.mockResolvedValue({
+            chatCount: 9, counts: true, current: false, stars: 4, comment: 'Gut', updatedAt: '2025-01-02T10:00:00Z',
+        });
+        mocked.saveRating.mockResolvedValue({ chatCount: 9, counts: true, current: true, stars: 4 });
+        const user = userEvent.setup();
+        render(<TopicRatingCard kbId="kb1" kbName="Plone" />);
+        expect(await screen.findByRole('region', { name: 'rateRenewTitle' })).toBeInTheDocument();
+        expect(screen.getAllByRole('radio')[3]).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('textbox')).toHaveValue('Gut');
+        await user.click(screen.getByRole('button', { name: 'rateSubmit' }));
+        expect(mocked.saveRating).toHaveBeenCalledWith('kb1', 4, 'Gut');
+    });
+
     it.each([
-        ['the owner or a KB admin', { chatCount: 9, counts: false }],
-        ['someone who rated', { chatCount: 9, counts: true, stars: 4 }],
-        ['someone with fewer chats', { chatCount: 2, counts: true }],
+        ['the owner or a KB admin', { chatCount: 9, counts: false, current: false }],
+        ['someone with a current rating', { chatCount: 9, counts: true, current: true, stars: 4 }],
+        ['someone with fewer chats', { chatCount: 2, counts: true, current: false }],
     ])('does not ask %s', async (_label, mine) => {
         mocked.fetchMyRating.mockResolvedValue(mine);
         render(<TopicRatingCard kbId="kb1" kbName="Plone" />);
@@ -47,8 +63,8 @@ describe('TopicRatingCard', () => {
     });
 
     it('sends the stars and comment and goes away', async () => {
-        mocked.fetchMyRating.mockResolvedValue({ chatCount: 3, counts: true });
-        mocked.saveRating.mockResolvedValue({ chatCount: 3, counts: true, stars: 4 });
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 3, counts: true, current: false });
+        mocked.saveRating.mockResolvedValue({ chatCount: 3, counts: true, current: true, stars: 4 });
         const user = userEvent.setup();
         render(<TopicRatingCard kbId="kb1" kbName="Plone" />);
         const submit = await screen.findByRole('button', { name: 'rateSubmit' });
@@ -61,7 +77,7 @@ describe('TopicRatingCard', () => {
     });
 
     it('stays away after „Später"', async () => {
-        mocked.fetchMyRating.mockResolvedValue({ chatCount: 3, counts: true });
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 3, counts: true, current: false });
         const user = userEvent.setup();
         const { unmount } = render(<TopicRatingCard kbId="kb1" kbName="Plone" />);
         await user.click(await screen.findByRole('button', { name: 'rateLater' }));
