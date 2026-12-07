@@ -19,6 +19,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/httpclient"
 	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/observability"
 )
 
 // streamScannerBufPool recycles the 64 KB initial buffer that bufio.Scanner
@@ -355,6 +356,8 @@ type StreamChunk struct {
 	ReasoningContent string
 	Reasoning        string
 	Done             bool
+	// Usage is the last provider-reported token snapshot, delivered on completion.
+	Usage *ChatUsage
 
 	// ToolCallDeltas is the per-chunk slice of tool-call fragments. Empty
 	// on chunks that carry plain content. Order within the slice follows
@@ -381,7 +384,10 @@ type StreamChunk struct {
 // for serialisation without modifying the ChatRequest type itself.
 type streamChatRequest struct {
 	ChatRequest
-	Stream bool `json:"stream"`
+	Stream        bool `json:"stream"`
+	StreamOptions struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options"`
 }
 
 // streamDelta is the delta object inside a streaming choice.
@@ -410,6 +416,7 @@ type streamChoice struct {
 // streamResponse is the JSON payload for each SSE data line.
 type streamResponse struct {
 	Choices []streamChoice `json:"choices"`
+	Usage   *ChatUsage     `json:"usage"`
 }
 
 // EmbeddingRequest is the request body for the embeddings endpoint.
@@ -496,6 +503,9 @@ func (c *Client) ChatCompletion(ctx context.Context, req *ChatRequest) (*ChatRes
 	if err := c.doJSON(ctx, http.MethodPost, "chat/completions", req, &resp); err != nil {
 		return nil, err
 	}
+	if req != nil {
+		observability.RecordPromptTokens(req.Model, "completion", resp.Usage.PromptTokens, resp.Usage.CachedTokens())
+	}
 	return &resp, nil
 }
 
@@ -507,6 +517,7 @@ func (c *Client) ChatCompletion(ctx context.Context, req *ChatRequest) (*ChatRes
 func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-chan StreamChunk, error) {
 	CallCounterFrom(ctx).Inc()
 	body := streamChatRequest{ChatRequest: req, Stream: true}
+	body.StreamOptions.IncludeUsage = true
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("ai: marshal stream request: %w", err)
@@ -546,7 +557,7 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 	// panic-recovery can forward a terminal chunk while `ch` is still open. A
 	// safego.Go wrapper would add an outer recovery layer that fires after
 	// close(ch), unable to guarantee that ordering.
-	go func() {
+	go func(modelName string) {
 		// Defers execute LIFO. Registration order below is intentional and must
 		// not be changed:
 		//   1. close(ch)        — registered first, runs last
@@ -571,6 +582,13 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 			}
 		}()
 
+		// Some gateways repeat cumulative usage. Count only the last snapshot,
+		// including a usage-only frame after the final choice.
+		terminal := StreamChunk{Done: true}
+		var usage ChatUsage
+		defer func() {
+			observability.RecordPromptTokens(modelName, "stream", usage.PromptTokens, usage.CachedTokens())
+		}()
 		scanner := bufio.NewScanner(resp.Body)
 		// Increase scanner buffer to 1 MB — the default 64 KB limit silently
 		// truncates SSE frames with large reasoning/content deltas. Initial
@@ -616,12 +634,12 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 				// when ctx has ended, so the select below cannot drop it by
 				// picking ctx.Done() while both cases are ready.
 				select {
-				case ch <- StreamChunk{Done: true}:
+				case ch <- terminal:
 					return
 				default:
 				}
 				select {
-				case ch <- StreamChunk{Done: true}:
+				case ch <- terminal:
 				case <-ctx.Done():
 				}
 				return
@@ -633,6 +651,10 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 				continue
 			}
 
+			if sr.Usage != nil {
+				terminal.Usage = sr.Usage
+				usage = *sr.Usage
+			}
 			if len(sr.Choices) == 0 {
 				continue
 			}
@@ -717,10 +739,10 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 
 		// Scanner exhausted without [DONE] — send Done anyway.
 		select {
-		case ch <- StreamChunk{Done: true}:
+		case ch <- terminal:
 		case <-ctx.Done():
 		}
-	}()
+	}(req.Model)
 
 	return ch, nil
 }

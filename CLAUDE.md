@@ -110,6 +110,7 @@ go run ./cmd/migrate                # apply pending migrations (idempotent, up-o
 go run ./cmd/migrate --status       # applied version per DB (main + vector)
 go run ./cmd/server                 # HTTP server on :3000
 go run ./cmd/worker                 # Asynq worker
+go run ./cmd/cacheprobe             # opt-in gateway prompt-cache probe (docs/feature-reference.md)
 go test ./...                       # add -race for the race detector
 go test ./internal/chat -run TestNeedsGraphTraversal -v
 ./cmd/eval/eval --golden ../eval/golden/<set>.jsonl [--production-context] [--judge]
@@ -212,7 +213,7 @@ A task that needs no reasoning wraps its context in `ai.WithoutThinking`: a mode
 ## Observability
 
 - Every request carries `X-Request-Id` through `context.Context`; log with `logctx.From(ctx)` (adds `request_id`, `user_id`, `kb_id`). Trace one request: `docker compose logs go-server go-worker | jq 'select(.request_id == "<id>")'`.
-- Prometheus metrics prefixed `rag_` at admin-protected `GET /metrics` (`internal/observability/metrics.go`). Changing a metric's label set breaks dashboards — call it out in the upgrade notes.
+- Prometheus metrics prefixed `rag_` at admin-protected `GET /metrics` (`internal/observability/metrics.go`). Prompt-cache usage is recorded in `rag_llm_prompt_tokens_total{model,path}` and `rag_llm_cached_prompt_tokens_total{model,path}`. Changing a metric's label set breaks dashboards — call it out in the upgrade notes.
 - OpenTelemetry is opt-in via `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`; `trace_id` is persisted per AI message for the Langfuse deep link (`langfuse_base_url`).
 
 ## Git Policy
