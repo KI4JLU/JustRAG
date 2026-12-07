@@ -31,6 +31,8 @@ const snapshot: PluginSnapshot = {
 };
 function plugin(): PluginDetail {
     return { id: 'p1', name: 'Studienhilfe', description: 'Fristen', repository_url: 'https://git.example/study', branch: 'main',
+        has_credential: false, sync_schedule: 'manual', auto_activate: false, webhook_enabled: false,
+        webhook_path: '/api/webhooks/agent-plugins/p1', last_sync_at: null, last_sync_trigger: null, last_sync_status: null, last_sync_error: null,
         enabled: false, available_to: 'all', live_commit: first, newest_commit: first, state: 'synced', agent_count: 1,
         skill_count: 1, connector_count: 1, live: snapshot, draft: null, revisions: [{ commit: first, fetched_at: '2026-12-01T10:00:00Z' }],
         connector_settings: [{ name: 'wiki', url: 'https://wiki.example/new', enabled: false, policy: 'always_ask', has_secret: true }] };
@@ -199,7 +201,7 @@ it('retains policy edits and discards a pending token when settings search leave
     await tab('Konnektoren');
     expect(screen.getByLabelText('Bearer-Token')).toHaveValue('');
     await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
-    expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { enabled: false, available_to: 'all', connectors: [
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { connectors: [
         { name: 'wiki', url: 'https://wiki.example/new', enabled: false, policy: 'always_allow' },
     ] });
 });
@@ -226,7 +228,7 @@ it('omits unchanged connectors from an availability-only save', async () => {
     await openEditor();
     await select('Verfügbar für', 'Nur Admins');
     await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
-    expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { enabled: false, available_to: 'admins' });
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { available_to: 'admins' });
 });
 
 it('isolates credentials by endpoint and discards local changes on cancel', async () => {
@@ -253,4 +255,130 @@ it('returns through the breadcrumb and deletes only after confirmation', async (
     await click('Plugin löschen');
     await waitFor(() => expect(axios.delete).toHaveBeenCalledExactlyOnceWith(itemUrl));
     expect(await screen.findByText(/Noch keine Plugins/)).toBeVisible();
+});
+
+it('creates a private plugin with nightly sync and auto-activation; a failed add forgets the token', async () => {
+    open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Plugin hinzufügen' }));
+    change('Name', 'Private');
+    change('Repository-URL', detail.repository_url);
+    change('Git-Benutzername (optional)', 'reader');
+    change('Repository-Token', 'one-attempt');
+    await select('Zeitplan', 'Nächtlich');
+    await userEvent.click(screen.getByRole('switch', { name: 'Automatisch aktivieren' }));
+    vi.mocked(axios.post).mockRejectedValueOnce({ isAxiosError: true, config: { data: 'one-attempt' },
+        response: { status: 422, data: { error: 'agent_plugin_auth_failed' } } });
+    await userEvent.click(footer().getByRole('button', { name: 'Plugin hinzufügen' }));
+    expect(await screen.findByText(theme.t('pluginAuthFailed'))).toBeVisible();
+    const settings = { name: 'Private', repository_url: detail.repository_url, branch: 'main', sync_schedule: 'nightly', auto_activate: true };
+    expect(axios.post).toHaveBeenLastCalledWith(adminPluginsUrl, { ...settings, credential: { username: 'reader', token: 'one-attempt' } });
+    expect(screen.getByLabelText('Repository-Token')).toHaveValue('');
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: { id: detail.id } });
+    await userEvent.click(footer().getByRole('button', { name: 'Plugin hinzufügen' }));
+    expect(axios.post).toHaveBeenLastCalledWith(adminPluginsUrl, settings);
+});
+
+it.each(['keep', 'clear', 'replace'])('updates the branch and schedule with %s repository credential semantics', async mode => {
+    detail.has_credential = true;
+    await openEditor();
+    expect(screen.getByText(theme.t('pluginStored'))).toBeVisible();
+    change('Branch', 'stable');
+    await select('Zeitplan', 'Nächtlich');
+    await userEvent.click(screen.getByRole('switch', { name: 'Automatisch aktivieren' }));
+    if (mode === 'replace') change('Repository-Token', 'replacement');
+    if (mode === 'clear') await userEvent.click(screen.getByRole('switch', { name: theme.t('pluginClearGitToken') }));
+    await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { branch: 'stable', sync_schedule: 'nightly', auto_activate: true,
+        ...(mode !== 'keep' && { credential: { token: mode === 'clear' ? '' : 'replacement' } }) });
+    expect(modal.showConfirm).not.toHaveBeenCalled();
+});
+
+it('forgets a repository token across settings navigation and after a failed save', async () => {
+    await openEditor();
+    change('Branch', 'stable');
+    change('Repository-Token', 'before-leaving');
+    const search = screen.getByRole('searchbox');
+    await userEvent.type(search, 'API-Schlüssel');
+    await waitFor(() => expect(screen.queryByLabelText('Repository-Token')).toBeNull());
+    await userEvent.clear(search);
+    await click('Agenten');
+    expect(await screen.findByLabelText('Repository-Token')).toHaveValue('');
+    change('Repository-Token', 'before-failure');
+    vi.mocked(axios.put).mockRejectedValueOnce({ isAxiosError: true, config: { data: 'before-failure' },
+        response: { status: 503, data: { error: 'agent_plugin_secret_unavailable' } } });
+    await click('Speichern');
+    expect(await screen.findByText(theme.t('pluginSecretError'))).toBeVisible();
+    expect(screen.getByLabelText('Repository-Token')).toHaveValue('');
+    await click('Speichern');
+    expect(axios.put).toHaveBeenLastCalledWith(itemUrl, { branch: 'stable' });
+});
+
+it('confirms moving repositories before saving and never transfers credentials or connector settings', async () => {
+    await openEditor();
+    change('Repository-Token', 'original-source');
+    await tab('Konnektoren');
+    await select('Freigabe', 'Immer erlauben');
+    change('Bearer-Token', 'original-endpoint');
+    change('Repository-URL', 'https://git.example/other');
+    expect(screen.getByLabelText('Repository-Token')).toBeDisabled();
+    modal.showConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await click('Speichern');
+    expect(modal.showConfirm).toHaveBeenLastCalledWith(theme.t('pluginMoveWarning'), theme.t('pluginMoveTitle'), expect.objectContaining({ tone: 'destructive' }));
+    expect(axios.put).not.toHaveBeenCalled();
+    await click('Speichern');
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { repository_url: 'https://git.example/other' });
+});
+
+it('shows the webhook secret only on creation or rotation and confirms disabling it', async () => {
+    vi.mocked(axios.post).mockImplementation(async () => {
+        detail.webhook_enabled = true;
+        return { data: { secret: 'first-secret' } };
+    });
+    await openEditor();
+    await click('Webhook aktivieren');
+    expect(await screen.findByLabelText('Webhook-Geheimnis')).toHaveValue('first-secret');
+    expect(screen.getByText(theme.t('pluginWebhookOnce'))).toBeVisible();
+    expect(screen.getByLabelText('Webhook-URL')).toHaveValue(window.location.origin + detail.webhook_path);
+    expect(screen.getByText(/X-Gitlab-Token/)).toBeVisible();
+    expect(screen.getByText(/X-Hub-Signature-256/)).toBeVisible();
+    expect(axios.post).toHaveBeenCalledExactlyOnceWith(itemUrl + '/webhook-secret');
+    await click('Fertig');
+    await userEvent.click(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' }));
+    await screen.findByRole('button', { name: 'Geheimnis ersetzen' });
+    expect(screen.queryByLabelText('Webhook-Geheimnis')).toBeNull();
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: { secret: 'rotated-secret' } });
+    await click('Geheimnis ersetzen');
+    expect(await screen.findByLabelText('Webhook-Geheimnis')).toHaveValue('rotated-secret');
+    expect(axios.post).toHaveBeenLastCalledWith(itemUrl + '/webhook-secret');
+    modal.showConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await click('Webhook deaktivieren');
+    expect(axios.delete).not.toHaveBeenCalled();
+    await click('Webhook deaktivieren');
+    expect(axios.delete).toHaveBeenCalledExactlyOnceWith(itemUrl + '/webhook-secret');
+    expect(await screen.findByRole('button', { name: 'Webhook aktivieren' })).toBeVisible();
+    expect(screen.queryByLabelText('Webhook-Geheimnis')).toBeNull();
+});
+
+it('shows a failed sync independently of an outstanding draft in the catalog and editor', async () => {
+    Object.assign(detail, { newest_commit: next, state: 'draft', draft: snapshot, last_sync_trigger: 'webhook',
+        last_sync_status: 'failed', last_sync_error: 'agent_plugin_queue_unavailable', last_sync_at: '2026-12-07T06:00:00Z' });
+    open();
+    expect(await screen.findByText('Prüfung ausstehend')).toBeVisible();
+    expect(screen.getByText(/Webhook · Fehlgeschlagen/)).toBeVisible();
+    expect(screen.getByText(theme.t('pluginQueueUnavailable'))).toBeVisible();
+    await click('Bearbeiten · Studienhilfe');
+    expect(await screen.findByText(/Webhook · Fehlgeschlagen/)).toBeVisible();
+    expect(screen.getByText(theme.t('pluginQueueUnavailable'))).toBeVisible();
+});
+
+it('refreshes the last sync after a failed manual fetch', async () => {
+    await openEditor();
+    vi.mocked(axios.post).mockImplementationOnce(async () => {
+        Object.assign(detail, { last_sync_trigger: 'manual', last_sync_status: 'failed',
+            last_sync_error: 'agent_plugin_repository_not_found', last_sync_at: '2026-12-07T06:00:00Z' });
+        throw { isAxiosError: true, response: { status: 422, data: { error: detail.last_sync_error } } };
+    });
+    await click('Jetzt synchronisieren');
+    expect(await screen.findByText(/Manuell · Fehlgeschlagen/)).toBeVisible();
+    expect(screen.getByText(theme.t('pluginRepoMissing'))).toBeVisible();
 });

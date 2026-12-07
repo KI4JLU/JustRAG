@@ -21,7 +21,7 @@ interface ProtocolPage {
 }
 
 const detailLabels: Record<string, string> = {
-  plugin_id: 'pluginId', connector: 'pluginConnector', agent: 'pluginSubagent', skill: 'pluginSkill', resource: 'pluginResource',
+  path: 'pluginScriptPath', plugin_id: 'pluginId', connector: 'pluginConnector', agent: 'pluginSubagent', skill: 'pluginSkill', resource: 'pluginResource',
   model: 'agentLogModel', prompt_tokens: 'agentLogInput', cached_tokens: 'agentLogCached', completion_tokens: 'agentLogOutput',
   approved: 'agentLogApproved', scope: 'agentLogScope', automatic: 'agentLogAutomatic', tool: 'agentLogTool',
   status: 'agentLogStatus', size_bytes: 'agentLogBytes', truncated: 'agentLogTruncated', preview: 'agentLogPreview',
@@ -50,6 +50,20 @@ function groupEvents(events: ProtocolEvent[]) {
   return groups;
 }
 
+function protocolDetails(event: ProtocolEvent, t: (key: string) => string) {
+  const details = event.details ?? {};
+  if (details.tool !== 'run_skill_script') return details;
+  const script = { ...details, tool: t('pluginScriptTool') };
+  if (typeof details.arguments === 'string') {
+    try {
+      const args = JSON.parse(details.arguments);
+      return { ...script, ...(typeof args?.skill === 'string' && { skill: args.skill }),
+        ...(typeof args?.path === 'string' && { path: args.path }) };
+    } catch { /* The protocol may truncate the arguments preview. Its separate path remains readable. */ }
+  }
+  return script;
+}
+
 const EventRow = memo(function EventRow({ event, clock }: { event: ProtocolEvent; clock: Intl.DateTimeFormat }) {
   const { t } = useTheme();
   return <li className="break-words [content-visibility:auto] [contain-intrinsic-size:auto_5rem]">
@@ -59,7 +73,7 @@ const EventRow = memo(function EventRow({ event, clock }: { event: ProtocolEvent
         <strong title={event.type}>{eventLabels[event.type] ? t(eventLabels[event.type]) : event.type}</strong>
         <Badge title={event.actor}>{actorLabel(event.actor, t)}</Badge>
       </Stack>
-      <dl>{Object.entries(event.details ?? {}).filter(([key, value]) => key !== 'resource' || value !== '').map(([key, value]) => <div key={key}>
+      <dl>{Object.entries(protocolDetails(event, t)).filter(([key, value]) => key !== 'resource' || value !== '').map(([key, value]) => <div key={key}>
         <dt className="inline">{detailLabels[key] ? t(detailLabels[key]) : key}</dt>{' · '}
         <dd className="inline whitespace-pre-wrap">{typeof value === 'boolean' ? t(value ? 'agentYes' : 'agentNo')
           : typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd>

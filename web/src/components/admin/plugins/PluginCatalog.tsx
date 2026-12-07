@@ -6,6 +6,8 @@ import { useTheme } from '../../../contexts/ThemeContext';
 import { adminPluginsUrl, usePluginRead, usePluginRowCount, type PluginSummary } from '../../../hooks/useAgentPlugins';
 import { userErrorMessage } from '../../../utils/userErrors';
 import { FieldRow } from '../../form/SettingsFieldRow';
+import { useRepositoryCredential } from '../../../hooks/useRepositoryCredential';
+import { PluginSourceFields, PluginSyncStatus } from './PluginSourceFields';
 import { FooterActions } from '../FooterActions';
 
 export interface PluginPageProps {
@@ -30,9 +32,11 @@ const PluginRow = memo(function PluginRow({ item, onEdit, restoreFocus }: { item
             <span>{item.repository_url} · {item.branch}</span>
             <Stack direction="row" gap="sm" wrap>
                 <Badge>{t(item.state === 'synced' ? 'pluginSynced' : 'pluginDraft')}</Badge>
+                {item.newest_commit && item.newest_commit !== item.live_commit && <Badge>{t('pluginNeedsReview')}</Badge>}
                 <Button variant="outline" size="sm" ref={restoreFocus ? focusTitle : undefined} aria-label={t('edit') + ' · ' + item.name} onClick={() => onEdit(item)}>{t('edit')}</Button>
                 <span>{t(item.enabled ? 'enabled' : 'pluginOff')} · {t(item.available_to === 'admins' ? 'admAgentAdmins' : 'admAgentAll')}</span>
             </Stack>
+            <PluginSyncStatus item={item} />
             <small>{item.agent_count} {t(item.agent_count === 1 ? 'pluginAgent' : 'pluginAgents')} ·{' '}
                 {item.skill_count} {t(item.skill_count === 1 ? 'pluginSkill' : 'pluginSkills')} ·{' '}
                 {item.connector_count} {t(item.connector_count === 1 ? 'pluginConnector' : 'pluginConnectors')}</small>
@@ -64,28 +68,32 @@ export function AddPlugin({ onBack, onCreated, footerSlot, form }: PluginPagePro
     const id = useId();
     const { pluginBusy: busy, setPluginBusy: setBusy, setPluginForm } = useAdminAgentSettings();
     const { name, repository, branch } = form;
-    const [error, setError] = useState<unknown>(null);
-    return <Stack asChild><form id={id} onSubmit={async e => {
+    const credential = useRepositoryCredential();
+    const [error, setError] = useState('');
+    return <Stack asChild><form id={id} method="post" noValidate onSubmit={async e => {
         e.preventDefault();
         if (busy) return;
+        const auth = credential.take();
+        if (!e.currentTarget.reportValidity()) return;
         setBusy(true);
-        setError(null);
+        setError('');
         try {
             const { data } = await axios.post<{ id: string }>(adminPluginsUrl, {
                 name: name.trim(), repository_url: repository.trim(), branch: branch.trim(),
+                ...(auth && { credential: auth }), ...(form.schedule && { sync_schedule: form.schedule }),
+                ...(form.autoActivate !== undefined && { auto_activate: form.autoActivate }),
             });
             setBusy(false);
             onCreated({ id: data.id, name: name.trim() });
         } catch (failure) {
-            setError(failure);
+            setError(userErrorMessage(failure, t));
             setBusy(false);
         }
     }}>
         <PluginHeader title={t('pluginAdd')} onBack={onBack} busy={busy} />
         <FieldRow required label={t('asstName')} value={name} disabled={busy} onChange={e => setPluginForm({ ...form, name: e.target.value })} />
-        <FieldRow required type="url" label={t('pluginRepo')} value={repository} disabled={busy} onChange={e => setPluginForm({ ...form, repository: e.target.value })} />
-        <FieldRow required label={t('pluginBranch')} value={branch} disabled={busy} onChange={e => setPluginForm({ ...form, branch: e.target.value })} />
-        {error != null && <Alert tone="error">{userErrorMessage(error, t)}</Alert>}
+        <PluginSourceFields form={form} busy={busy} credential={credential} />
+        {error && <Alert tone="error">{error}</Alert>}
         <FooterActions slot={footerSlot}>
             <Button type="button" variant="outline" onClick={onBack} disabled={busy}>{t('cancel')}</Button>
             <Button type="submit" form={id} disabled={busy || !name.trim() || !repository.trim() || !branch.trim()}>{t('pluginAdd')}</Button>

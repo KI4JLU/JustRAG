@@ -60,3 +60,16 @@ it('groups a subagent run with its skill, end status and plugin-scoped step coun
   }
   expect(screen.getAllByTitle(actor).some(el => el.textContent?.includes('Steps: 3'))).toBe(true);
 });
+
+it('labels script runs and extracts the skill from complete arguments, keeping the path for truncated ones', async () => {
+  const base = { actor: 'atlas', timestamp: '2026-12-07T10:42:00Z', type: 'agent.tool_use' };
+  vi.mocked(axios.get).mockResolvedValue({ data: { chat_id: 'chat', steps: {}, events: [
+    { ...base, id: 'a', details: { tool: 'run_skill_script', path: 'scripts/day.py', arguments: '{"skill":"workdays","path":"scripts/day.py"}' } },
+    { ...base, id: 'b', details: { tool: 'run_skill_script', path: 'scripts/other.py', arguments: '{"args":["truncated' } },
+  ] } });
+  render(<AgentProtocolPanel chatId="chat" />);
+  expect(await screen.findByText('workdays')).toBeVisible();
+  expect(screen.getAllByText('pluginScriptTool')).toHaveLength(2);
+  expect(screen.getByText('scripts/day.py')).toBeVisible();
+  expect(screen.getByText('scripts/other.py')).toBeVisible();
+});

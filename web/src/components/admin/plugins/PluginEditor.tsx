@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { Alert, Badge, Button, PanelSection, SettingsRow, Skeleton, Stack, SwitchRow } from '@ki4jlu/design-system';
 import { useAdminAgentSettings, type PluginForm } from '../../../contexts/AdminAgentSettingsContext';
@@ -9,6 +9,9 @@ import { errorInfo, type ErrorInfo, userErrorMessage } from '../../../utils/user
 import { SelectFieldRow } from '../../form/SettingsFieldRow';
 import { FooterActions } from '../FooterActions';
 import { PluginHeader, type PluginPageProps } from './PluginCatalog';
+import { useRepositoryCredential } from '../../../hooks/useRepositoryCredential';
+import { PluginSourceFields, PluginSyncStatus } from './PluginSourceFields';
+import { PluginWebhook } from './PluginWebhook';
 import { PluginSnapshotView } from './PluginSnapshotView';
 
 interface EditorProps extends PluginPageProps {
@@ -17,10 +20,24 @@ interface EditorProps extends PluginPageProps {
 
 export function PluginEditor(props: EditorProps) {
     const { t } = useTheme();
-    const { pluginBusy } = useAdminAgentSettings();
+    const { pluginBusy, setPluginBusy } = useAdminAgentSettings();
+    const [syncError, setSyncError] = useState<ErrorInfo | null>(null);
     const url = adminPluginsUrl + '/' + encodeURIComponent(props.form.item.id);
     const { data, error, reload } = usePluginRead<PluginDetail>(url);
-    if (data) return <Editor {...props} detail={data} url={url} />;
+    async function sync() {
+        setPluginBusy(true);
+        setSyncError(null);
+        try {
+            await axios.post(url + '/sync');
+        } catch (failure) {
+            setSyncError(errorInfo(failure));
+        } finally {
+            // A failed manual sync also updates the persisted timestamp, result and error.
+            reload();
+            setPluginBusy(false);
+        }
+    }
+    if (data) return <Editor {...props} detail={data} url={url} onSync={sync} syncError={syncError} />;
     return <Stack>
         <PluginHeader title={props.form.item.name} busy={pluginBusy} onBack={props.onBack} />
         {error ? <Alert tone="error">{userErrorMessage(error, t)}</Alert> : <Skeleton aria-label={t('loading')} className="h-20" />}
@@ -42,7 +59,9 @@ const RevisionRow = memo(function RevisionRow({ revision, live, newest, blocked,
     </SettingsRow>;
 });
 
-function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detail: PluginDetail; url: string }) {
+function Editor({ detail, url, onBack, form, footerSlot, onSync, syncError }: EditorProps & {
+    detail: PluginDetail; url: string; onSync: () => void; syncError: ErrorInfo | null;
+}) {
     const { t } = useTheme();
     const { showConfirm } = useModalContext();
     const { pluginBusy: busy, setPluginBusy: setBusy, setPluginForm, pluginDirty } = useAdminAgentSettings();
@@ -51,7 +70,13 @@ function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detai
     const edits = form.connectors;
     const credentialForm = useRef<HTMLFormElement | null>(null);
     const [hasPendingToken, setHasPendingToken] = useState(false);
-    const dirty = pluginDirty || hasPendingToken;
+    const id = useId();
+    const sourceForm = useRef<HTMLFormElement>(null);
+    const credential = useRepositoryCredential();
+    const dirty = pluginDirty || hasPendingToken || credential.pending;
+    const repository = (form.repository ?? detail.repository_url).trim();
+    const branch = (form.branch ?? detail.branch).trim();
+    const changingSource = repository !== detail.repository_url;
     const [error, setError] = useState<ErrorInfo | null>(null);
     const bindCredentialForm = useCallback((node: HTMLFormElement | null) => {
         credentialForm.current = node;
@@ -98,8 +123,9 @@ function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detai
         void run(() => axios.post(url + '/activate', { commit }), refreshDetail);
     }, [run, url, refreshDetail]);
 
-    function save() {
-        if (busy || !dirty) return;
+    async function save() {
+        if (busy || !dirty || !repository || !branch) return;
+        const auth = credential.take();
         const changes = { ...edits };
         for (const [name, { url }] of Object.entries(snapshot?.connectors ?? {})) {
             const key = connectorKey(name, url);
@@ -112,7 +138,19 @@ function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detai
         }
         setHasPendingToken(false);
         const connectors = Object.values(changes);
-        void run(() => axios.put(url, { enabled, available_to: availability, ...(connectors.length > 0 && { connectors }) }), onBack);
+        if (!sourceForm.current?.reportValidity()) return;
+        if (changingSource && !await showConfirm(t('pluginMoveWarning'), t('pluginMoveTitle'),
+            { tone: 'destructive', confirmLabel: t('save') })) return;
+        void run(() => axios.put(url, {
+            ...(form.enabled !== undefined && { enabled }),
+            ...(form.availability !== undefined && { available_to: availability }),
+            ...(changingSource && { repository_url: repository }),
+            ...(branch !== detail.branch && { branch }),
+            ...(form.schedule !== undefined && { sync_schedule: form.schedule }),
+            ...(form.autoActivate !== undefined && { auto_activate: form.autoActivate }),
+            ...(!changingSource && auth && { credential: auth }),
+            ...(!changingSource && connectors.length > 0 && { connectors }),
+        }), onBack);
     }
 
     async function remove() {
@@ -123,12 +161,17 @@ function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detai
     return <Stack className="break-words">
         <PluginHeader title={detail.name} onBack={onBack} busy={busy} />
         {detail.description && <p>{detail.description}</p>}
-        <SettingsRow label={t('pluginRepo')} description={<span className="break-all">{detail.repository_url} · {detail.branch}</span>}>
-            <Stack align="start"><Button variant="outline" disabled={busy || dirty}
-                onClick={() => void run(() => axios.post(url + '/sync'), refreshDetail)}>
-                <span className="whitespace-normal break-all">{t('pluginSync')}</span>
-            </Button></Stack>
-        </SettingsRow>
+        <form id={id} method="post" noValidate ref={sourceForm} onSubmit={event => { event.preventDefault(); void save(); }}>
+            <PluginSourceFields form={form} detail={detail} busy={busy} credential={credential} />
+        </form>
+        <PluginWebhook item={detail} url={url} changingSource={changingSource} />
+        <PluginSyncStatus item={detail} />
+        {syncError && (!detail.last_sync_error || detail.last_sync_error !== syncError.code) &&
+            <Alert tone="error">{userErrorMessage(syncError, t)}</Alert>}
+        <Stack align="start"><Button variant="outline" disabled={busy || dirty}
+            onClick={onSync}>
+            <span className="whitespace-normal break-all">{t('pluginSync')}</span>
+        </Button></Stack>
         <SettingsRow label={t('pluginLive')}><code className="break-all">{detail.live_commit ?? t('pluginNoCommit')}</code></SettingsRow>
         <SettingsRow label={t('pluginNewest')}><code className="break-all">{detail.newest_commit ?? t('pluginNoCommit')}</code></SettingsRow>
         <SwitchRow label={t('pluginEnabled')} checked={enabled} onCheckedChange={next => setPluginForm({ ...form, enabled: next === detail.enabled ? undefined : next })} disabled={busy} />
@@ -136,20 +179,20 @@ function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detai
             options={[{ value: 'all', label: t('admAgentAll') }, { value: 'admins', label: t('admAgentAdmins') }]}
             onValueChange={value => setPluginForm({ ...form, availability: value === detail.available_to ? undefined : value as PluginDetail['available_to'] })} />
         {detail.draft && detail.newest_commit && <SettingsRow label={t('pluginDraft')} description={t('pluginWaiting')}>
-            <Stack align="start"><Button disabled={busy || dirty || review !== 'draft'} onClick={() => activate(detail.newest_commit!)}>{t('pluginActivate')}</Button></Stack></SettingsRow>}
+            <Stack align="start"><Button disabled={busy || dirty || review !== 'draft' || !!revisions.find(r => r.commit === detail.newest_commit)?.validation_error} onClick={() => activate(detail.newest_commit!)}>{t('pluginActivate')}</Button></Stack></SettingsRow>}
         {detail.draft && detail.live && <SelectFieldRow stacked label={t('pluginReview')} value={review} onValueChange={setReview}
             options={[{ value: 'draft', label: t('pluginDraft') }, { value: 'live', label: t('pluginLive') }]} />}
-        {snapshot && <PluginSnapshotView key={review} snapshot={snapshot} settings={settings} edits={edits} onChange={editConnector} disabled={busy}
+        {snapshot && <PluginSnapshotView key={review} snapshot={snapshot} settings={settings} edits={edits} onChange={editConnector} disabled={busy || changingSource}
             otherSnapshot={review === 'draft' ? detail.live : detail.draft} otherLabel={t(review === 'draft' ? 'pluginLive' : 'pluginDraft')}
             credentialFormRef={bindCredentialForm} onTokenChange={updatePendingTokens} onSave={save} />}
         {!!revisions.length && <PanelSection title={t('pluginHistory')}>{revisions.slice(0, count).map(revision =>
             <RevisionRow key={revision.commit} revision={revision} live={revision.commit === detail.live_commit}
-                newest={revision.commit === detail.newest_commit} blocked={busy || dirty} onActivate={activate} />)}</PanelSection>}
+                newest={revision.commit === detail.newest_commit} blocked={busy || dirty || !!revision.validation_error} onActivate={activate} />)}</PanelSection>}
         {error != null && <Alert tone="error">{userErrorMessage(error, t)}</Alert>}
         <FooterActions slot={footerSlot}>
             <Button variant="destructive" onClick={remove} disabled={busy}>{t('pluginDelete')}</Button>
             <Button variant="outline" onClick={onBack} disabled={busy}>{t(dirty ? 'cancel' : 'done')}</Button>
-            <Button onClick={save} disabled={!dirty || busy}>{t('save')}</Button>
+            <Button type="submit" form={id} disabled={!dirty || busy || !repository || !branch}>{t('save')}</Button>
         </FooterActions>
     </Stack>;
 }

@@ -81,7 +81,7 @@ export function PluginSnapshotView({ snapshot, otherSnapshot, otherLabel, settin
     const connectors = Object.entries(snapshot.connectors ?? {});
     return <Stack className="break-words">
         {!!snapshot.warnings?.length && <Alert tone="warning"><strong>{t('pluginWarnings')}</strong>
-            <ul>{snapshot.warnings.map((w, index) => <li key={index}>{w}</li>)}</ul></Alert>}
+            <ul>{snapshot.warnings.map((w, index) => <li key={index}>{w === 'agent_plugin_invalid_snapshot' ? t('pluginInvalid') : w}</li>)}</ul></Alert>}
         <Tabs defaultValue="agents">
             <TabsList aria-label={t('pluginContent')} className="overflow-x-auto overflow-y-hidden">
                 <TabsTrigger value="agents">{t('pluginAgents')}</TabsTrigger>

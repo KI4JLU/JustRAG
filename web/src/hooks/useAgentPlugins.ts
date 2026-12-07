@@ -12,7 +12,18 @@ export interface UserPlugin {
     enabled: boolean;
 }
 
+export type SyncSchedule = 'manual' | 'nightly';
+
 export interface PluginSummary extends UserPlugin {
+    has_credential: boolean;
+    sync_schedule: SyncSchedule;
+    auto_activate: boolean;
+    webhook_enabled: boolean;
+    webhook_path: string;
+    last_sync_at: string | null;
+    last_sync_trigger: 'manual' | 'nightly' | 'webhook' | null;
+    last_sync_status: 'draft' | 'activated' | 'unchanged' | 'failed' | null;
+    last_sync_error: string | null;
     repository_url: string;
     branch: string;
     available_to: 'all' | 'admins';
@@ -47,7 +58,7 @@ export function connectorKey(name: string, url: string) { return JSON.stringify(
 export interface PluginDetail extends PluginSummary {
     live: PluginSnapshot | null;
     draft: PluginSnapshot | null;
-    revisions: { commit: string; fetched_at: string }[];
+    revisions: { commit: string; fetched_at: string; validation_error?: string | null }[];
     connector_settings: ConnectorSetting[] | null;
 }
 

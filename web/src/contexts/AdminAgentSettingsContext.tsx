@@ -17,10 +17,17 @@ const agentsUrl = API_BASE_URL + '/api/admin/agents';
 interface Flags { agent_chat_enabled: boolean; agent_chat_allow_chat_approval: boolean; agent_plugin_allowed_sources: string }
 
 export type PluginSelection = Pick<PluginSummary, 'id' | 'name'>;
-export type PluginForm =
+interface SourceEdits {
+    repository?: string;
+    branch?: string;
+    schedule?: PluginSummary['sync_schedule'];
+    autoActivate?: boolean;
+}
+
+export type PluginForm = SourceEdits & (
     | { kind: 'add'; name: string; repository: string; branch: string }
     | { kind: 'edit'; item: PluginSelection; generation: number; enabled?: boolean; availability?: PluginSummary['available_to'];
-        connectors: Record<string, ConnectorEdit & { name: string; url: string }> };
+        connectors: Record<string, ConnectorEdit & { name: string; url: string }> });
 
 function configFlag(raw: string | undefined, fallback: boolean) {
     switch (raw?.trim().toLowerCase()) {
@@ -46,9 +53,10 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
     const [pluginForm, setPluginForm] = useState<PluginForm | null>(null);
     const [pluginBusy, setPluginBusy] = useState(false);
     const pluginDirty = pluginForm?.kind === 'add'
-        ? Boolean(pluginForm.name || pluginForm.repository || pluginForm.branch !== 'main')
+        ? Boolean(pluginForm.name || pluginForm.repository || pluginForm.branch !== 'main' || pluginForm.schedule === 'nightly' || pluginForm.autoActivate)
         : !!pluginForm && (pluginForm.enabled !== undefined || pluginForm.availability !== undefined
-            || Object.keys(pluginForm.connectors).length > 0);
+            || pluginForm.repository !== undefined || pluginForm.branch !== undefined
+            || pluginForm.schedule !== undefined || pluginForm.autoActivate !== undefined || Object.keys(pluginForm.connectors).length > 0);
     const rules = {
         name: (v: string) => !validAgentText(v, 1, 100) && t('admAgentNameError'),
         description: (v: string) => !validAgentText(v, 0, 1000) && t('admAgentDescriptionError'),

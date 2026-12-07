@@ -32,7 +32,7 @@ const DIALOGS: Dialog[] = [
             configs: ['admin/AdminConfigsTab.tsx'],
             auth: ['admin/AdminAuthTab.tsx', 'admin/LocalLoginSetting.tsx'],
             search: ['admin/AdminSearchTab.tsx'],
-            agents: ['admin/AdminAgentsTab.tsx', 'admin/plugins/PluginCatalog.tsx', 'admin/plugins/PluginEditor.tsx', 'admin/plugins/PluginSnapshotView.tsx'],
+            agents: ['admin/AdminAgentsTab.tsx', 'admin/plugins/PluginCatalog.tsx', 'admin/plugins/PluginSourceFields.tsx', 'admin/plugins/PluginWebhook.tsx', 'admin/plugins/PluginEditor.tsx', 'admin/plugins/PluginSnapshotView.tsx'],
             mcp: ['admin/AdminMCPSection.tsx', 'admin/McpServerForm.tsx'],
             agent: ['admin/AdminAgentTab.tsx'],
             site: ['admin/AdminSiteTab.tsx'],
