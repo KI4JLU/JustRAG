@@ -86,7 +86,7 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 		require.NoError(t, sandbox.Write(mw, "result", sandbox.RunResult{Outcome: sandbox.OutcomeOK, Files: []sandbox.FileInfo{out.FileInfo}}, []sandbox.File{out}))
 	}))
 	t.Cleanup(srv.Close)
-	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("c1"), codeCall("c2"), codeCall("c3"), agentTextTurn("42"), codeCall("next-question"), agentTextTurn("again"), codeCall("new-chat")}}
+	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("c1"), codeCall("c2"), codeCall("c3"), agentTextTurn("42"), codeCall("next-question"), agentTextTurn("again"), codeCall("new-chat"), codeCall("after-disable"), agentTextTurn("unexpected execution")}}
 	var ing *userfiles.Ingester
 	var library *userfiles.Handler
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
@@ -145,6 +145,19 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	require.EqualValues(t, 4, calls.Load())
 	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "different chat"))
 	require.Contains(t, wire, `"reason":"tool_approval"`)
+	require.EqualValues(t, 4, calls.Load())
+
+	// The worker still offers chat approval from its old settings snapshot.
+	// Dispatch must see the committed switch on the very next call.
+	_, err = f.pool.Exec(t.Context(), `UPDATE site_configs SET value='false' WHERE key=$1`, chatApprovalKey)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := f.pool.Exec(context.Background(), `UPDATE site_configs SET value='true' WHERE key=$1`, chatApprovalKey)
+		require.NoError(t, err)
+	})
+	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(f.chatID, "after disable"))
+	pendingCode(t, f, wire)
+	require.NotContains(t, wire, `"automatic":true`)
 	require.EqualValues(t, 4, calls.Load())
 }
 

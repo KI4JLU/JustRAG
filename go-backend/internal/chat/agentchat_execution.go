@@ -39,12 +39,14 @@ func (h *AgentChatHandler) offersChatApproval(ctx context.Context) bool {
 
 func (h *AgentChatHandler) chatApproval(sc adkbridge.Scope, sink *chatturn.Sink) func(context.Context, string, string) (bool, error) {
 	return func(ctx context.Context, name, callID string) (bool, error) {
-		if name != "code_exec" || !h.offersChatApproval(ctx) {
+		if name != "code_exec" {
 			return false, nil
 		}
 		var allowed bool
-		err := h.d.Store.pool.QueryRow(ctx, `SELECT $4=ANY(harness_allowed_tools) FROM chats
-            WHERE id=$1 AND user_id=$2 AND harness_agent_id=$3`, sc.ChatID, sc.UserID, sc.AgentID, name).Scan(&allowed)
+		err := h.d.Store.pool.QueryRow(ctx, `SELECT $4=ANY(harness_allowed_tools)
+			AND COALESCE((SELECT NULLIF(btrim(value),'') FROM site_configs WHERE key=$5),'true')='true'
+			FROM chats WHERE id=$1 AND user_id=$2 AND harness_agent_id=$3`,
+			sc.ChatID, sc.UserID, sc.AgentID, name, chatApprovalKey).Scan(&allowed)
 		if err != nil || !allowed {
 			return false, err
 		}
