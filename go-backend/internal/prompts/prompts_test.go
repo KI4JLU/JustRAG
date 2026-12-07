@@ -327,6 +327,9 @@ func TestTabularChartGuidance(t *testing.T) {
 				t.Fatalf("%s: guidance missing %q", lang, want)
 			}
 		}
+		if strings.Contains(g, "code_exec") {
+			t.Errorf("%s: guidance names code_exec, which topic chats cannot call", lang)
+		}
 	}
 }
 

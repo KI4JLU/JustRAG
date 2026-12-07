@@ -17,6 +17,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"time"
 )
 
 // Tool is the registry entry the orchestrator works with. Every tool —
@@ -42,7 +43,20 @@ type Tool struct {
 	// must NOT call this directly — they go through Registry.Dispatch
 	// so timeouts, validation, and telemetry are applied uniformly.
 	Handler ToolHandler `json:"-"`
+	// Timeout bounds one call; 0 means DefaultToolCallTimeout.
+	Timeout time.Duration `json:"-"`
 }
+
+// VisibleError is a tool error whose Msg is safe to show the model and the
+// client. Err keeps the cause for logs and errors.Is (a wrapped
+// context.DeadlineExceeded still counts as a timeout).
+type VisibleError struct {
+	Msg string
+	Err error
+}
+
+func (e *VisibleError) Error() string { return e.Msg }
+func (e *VisibleError) Unwrap() error { return e.Err }
 
 // ToolHandler is the in-process invocation point. Built-in tools
 // implement it directly with a closure; remote tools wrap an MCP client

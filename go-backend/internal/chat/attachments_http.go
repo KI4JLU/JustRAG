@@ -442,8 +442,9 @@ func (h *Handler) cleanupChatAttachments(ctx context.Context, refs []userFileRef
 	}
 }
 
-// fillMessageAttachments sets Attachments on the user messages of rows with
-// one batched query. Fail-soft: an error leaves the history without chips.
+// fillMessageAttachments sets Attachments on rows with one batched query: the
+// files of a question, and those code_exec wrote for an answer. Fail-soft: an
+// error leaves the history without chips.
 func (h *Handler) fillMessageAttachments(ctx context.Context, rows []MessageRow) {
 	if h.attachmentFiles == nil || len(rows) == 0 {
 		return
@@ -451,13 +452,8 @@ func (h *Handler) fillMessageAttachments(ctx context.Context, rows []MessageRow)
 	ids := make([]string, 0, len(rows))
 	byID := make(map[string]int, len(rows))
 	for i, r := range rows {
-		if r.Role == "user" {
-			ids = append(ids, r.ID)
-			byID[r.ID] = i
-		}
-	}
-	if len(ids) == 0 {
-		return
+		ids = append(ids, r.ID)
+		byID[r.ID] = i
 	}
 	atts, err := h.attachmentFiles.MessageAttachments(ctx, ids)
 	if err != nil {

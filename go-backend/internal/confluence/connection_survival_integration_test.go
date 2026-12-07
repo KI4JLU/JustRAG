@@ -1,7 +1,7 @@
 //go:build integration
 
-// Sources outlive their connection (Atlas#289, migration 0126). Requires a
-// live main Postgres with 0126 applied; skipped when DB_* env is unset (see
+// Sources outlive their connection (Atlas#289, migration 0130). Requires a
+// live main Postgres with 0130 applied; skipped when DB_* env is unset (see
 // published_at_integration_test.go for the env note).
 
 package confluence_test

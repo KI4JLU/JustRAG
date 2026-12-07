@@ -12,14 +12,14 @@ one before changing a feature**:
 | `docs/glossary-access.md` | Translator glossary roles + resolution ladder, visibility (private / global), adding people (bulk, pending invites, invite links), ownership transfer |
 | `docs/ui-views.md` | Every view of the web app: URL, component, shell, URL dialogs and their sections, gates |
 | `docs/eval-cli.md` | Every `cmd/eval` / `cmd/eval-gen` flag and mode (judge, pairwise, production-context overlays, trajectory, multi-turn, policy) |
-| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0125**) |
+| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0129**) |
 | `docs/feature-recipes.md` | Enablement toggle blocks per gated feature (flag order, SQL grants, ops sequences) |
 | `docs/retrieval.md` / `docs/agent-orchestration.md` | Mechanism + rationale for the retrieval pipeline / orchestrators and chat features |
 | `docs/api-contracts/` | Frontend contracts (agent chat, SSE early open, user file library, owui compat, translator, …) |
 | `docs/user-error-messages.md` | Backend error `code` → translation key; mapper `web/src/utils/userErrors.ts` |
 | `docs/presentation/tuning-knobs.md` | Admin-UI knob reference (ops-oriented) |
 | `docs/observability/docling.md` | Docling sidecar (layout-aware PDF parsing, captioning) |
-| `docs/runbooks/` | `release.md`, `migration-rollback.md`, `hnsw-reindex.md`, `spreadsheet-ingest-ops.md`, `stuck-quick-jobs.md` |
+| `docs/runbooks/` | `release.md`, `migration-rollback.md`, `hnsw-reindex.md`, `spreadsheet-ingest-ops.md`, `stuck-quick-jobs.md`, `code-exec-sandbox.md` |
 
 ## Feature index (`site_config` namespaces)
 
@@ -27,6 +27,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 `docs/feature-reference.md`.
 
 **Chat**
+- `chat_async_turns_enabled` (global-only, off) — resumable chat turns with durable checkpoints, explicit cancel and per-user limits. Mig 0126, `internal/chatturn`, contract `docs/api-contracts/async-chat-turns.md`.
 - `chat_agent_chat_enabled` (off, per-KB) — AG-UI agent chat `POST /api/kb/{id}/agui/chat` on ADK (`internal/chat/agentchat_*.go`, `internal/adkbridge`, `internal/agui`; the last two must not import `chat`). Contract `docs/api-contracts/agent-chat.md`. Mig 0082/0083.
 - `chat_sse_early_open_enabled` (off, per-KB) — opens SSE before retrieval, pings, late errors become an error frame. `internal/chat/sse_turn.go`.
 - `chat_answer_history_*`, `chat_transform_followup_enabled` (both **on**, kill switches) — answer-time history; retrieval-free reformat follow-ups.
@@ -39,6 +40,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `chat_answer_tools_by_route` (global-only, `{}`) — per-route answer-tool allowlists, enforced at catalog AND dispatch; an unclassified turn gets no tools once any route is configured.
 - `chat_web_search_enabled` (global-only, off) — per-turn `webSearch` opt-in.
 - `chat_sql_query_enabled` (global-only, off) — `sql_query` tool; **not a security boundary** (see Local dev setup).
+- `chat_code_exec_enabled` (global-only, off) — `code_exec` tool: Python in a one-run gVisor pod without network; needs `SANDBOX_URL` + `SANDBOX_TOKEN` and a chat that attaches a `codeexec.Turn` (topic chats and planners do not). Contract `docs/api-contracts/code-exec.md`, runbook `docs/runbooks/code-exec-sandbox.md`. `internal/codeexec`, `internal/sandbox`.
 - `chat_answer_degenerate_run_limit` (global-only, 400 runes, `0` = off) — guard against degenerate repeated output on every answer surface. `internal/chat/degenerate_guard.go`.
 - `chat_compare_*` (off) — in-chat single-file comparison (`internal/chatattach`).
 - `chat_condense_keep_raw_enabled` (off — stays off, measured no gain).
@@ -68,7 +70,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - **User file library** (no gate) — `user_files`, `/api/library/...`, index copy reuse, library chat, adoption, orphan sweep, folders (mig 0116), versions/replace (mig 0117), citations of replaced copies (mig 0118, 0119), per-file token/page counts and summary at parse time (mig 0121, `internal/libfacts`), the file's `origin` upload/text/url/crawl (mig 0122), synced sources — feeds, spaces, repositories, crawls — as one library entry each with a folder (`/api/library/sources`, mig 0123, 0124), crawls and fetched pages as web sources synced like RSS (`/api/kb/{id}/web-sources`, job `web-source-sync`, sweeper kind `web`, mig 0125). **Only `cascade.DeleteUserFile` may delete a blob of a row with `user_file_id`.** Bump `parseCacheVersion` on parser output changes, `fingerprintVersion` on index-shaping changes, `prompts.KGPromptVersion` on KG prompt changes. Contract `docs/api-contracts/user-file-library.md`.
 
 **Agents, validation, ops**
-- `agents_allow_privileged_tools` (global-only, off) — lets the agent chat (`chat_agent_chat_enabled`) offer `code_exec`/`sql_query`/`web_search`. The user-created agents and teams are removed from the code; their tables stay until a follow-up migration drops them.
+- `agents_allow_privileged_tools` (global-only, off) — lets the agent chat (`chat_agent_chat_enabled`) offer `sql_query`/`web_search`. The user-created agents and teams are removed from the code; their tables stay until a follow-up migration drops them.
 - `ragas_*`, `factcheck_*`, `citation_validation_*`, `langfuse_*` — validation + observability (RAGAS samples persisted, mig 0072).
 - `kb_stale_days` (global-only, 180) — freshness surface on the admin KB overview.
 - `system_notice_*` (global-only, off) — admin-set system message for every user; `system_notice_placement` (`banner` above the app | `inline` pill over the main area | `toast` top right, in the toast pile) or empty = by tone (`error` = banner, other tones = inline); public keys, validated at save time, admins edit them via `PUT /api/admin/system-notice`, automation via `GET`/`PUT /api/v1/system-notice` with an admin's API key (`internal/siteconfig/system_notice*.go`).
@@ -155,6 +157,7 @@ Env (via `.env`):
 - **Storage:** `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `S3_REGION` (else local disk).
 - **Worker:** `WORKER_QUEUES`, `WORKER_MAINTENANCE` (maintenance loops, metrics ticks and sweeps need it), `WORKER_METRICS=true` (serves the worker's own `/metrics` on the health port 8081 — unauthenticated, keep the port internal; off by default).
 - **Mail:** `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_TLS` (`starttls` | `tls` | `none`), `APP_PUBLIC_URL` (link base; falls back to the first `ALLOWED_ORIGINS`). No `SMTP_HOST` = notification e-mail and mailed setup/reset links off.
+- **Code sandbox:** `SANDBOX_URL`, `SANDBOX_TOKEN` (app server; `code_exec` needs both). Locally: `docker-compose.sandbox.yml`.
 - **Tracing:** `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
 - **App name:** `APP_NAME_PREFIX`, `APP_NAME_PRODUCT` (default `JLU` / `RAG`) — the defaults of the admin settings `institution_name` / `system_name`, the app name's two parts: logo (DS `Logo`, institution as text, system in the badge), window title, installed app, legal pages, `{{institution_name}}` / `{{system_name}}`; API docs, BibTeX note and the Open WebUI model name use the env name. The server writes the name into the app shell per request and hands the env values out through `GET /api/site-config`. There is no logo upload.
 
@@ -162,7 +165,7 @@ Details: `docs/feature-reference.md` § Environment variables.
 
 ## Architecture
 
-- `go-backend/` (Go-only runtime; entrypoints `cmd/server`, `cmd/worker`, `cmd/migrate`; wiring `internal/app/`; config `internal/config/`; migrations `migrations/main/` + `migrations/vector/`), `web/` (React 19 + Vite, built into `web/dist`; TanStack Router — every view and chat is a URL (`/kb/<id>`, `/c/<chat>`, ids as 22-char base64url via `routing/shortId.ts`), table in `web/src/routing/routes.ts`; dialogs live in URL parameters `?admin=`, `?settings=`, `?topic=` via `web/src/routing/urlDialog.ts`).
+- `go-backend/` (Go-only runtime; entrypoints `cmd/server`, `cmd/worker`, `cmd/migrate`, `cmd/sandbox-*`; wiring `internal/app/`; config `internal/config/`; migrations `migrations/main/` + `migrations/vector/`), `web/` (React 19 + Vite, built into `web/dist`; TanStack Router — every view and chat is a URL (`/kb/<id>`, `/c/<chat>`, ids as 22-char base64url via `routing/shortId.ts`), table in `web/src/routing/routes.ts`; dialogs live in URL parameters `?admin=`, `?settings=`, `?topic=` via `web/src/routing/urlDialog.ts`).
 - `desktop/` — the desktop app: an Electron host (electron-vite, electron-builder) that loads the deployment's web app by URL; no UI of its own. Not in the root npm workspace (own lockfile), versioned with the web app. The host/page contract is the design system's Storybook page "Native shell". See `desktop/README.md`.
 - Storage: main Postgres, vector Postgres (dim-keyed tables `document_chunks_<dim>`; switching the embedder needs a re-ingest), Redis, filesystem or S3.
 
@@ -171,9 +174,9 @@ Details: `docs/feature-reference.md` § Environment variables.
 | Cluster | Packages |
 |---|---|
 | Wire / HTTP | `app`, `httputil`, `middleware`, `auth`, `authhandler`, `localauth`, `apikeyauth`, `sserelay`, `requestid` |
-| Chat orchestration | `chat` (orchestrators, trajectory, gates, post-response), `chatpolicy`, `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
+| Chat orchestration | `chat` (orchestrators, trajectory, gates, post-response), `chatturn` (admission, checkpoints, replay and cancellation), `chatpolicy`, `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
 | Retrieval / ingest | `vector`, `ai`, `splitter`, `processor` (incl. KG write path), `parser` (+ `parser/docling`), `pptx`, `sheetsource`, `tabular` (+ `profile`, `render`, `ingest`, `sqlcheck`, `sqlexec`), `promptsafety`, `libscreen`, `libfacts` |
-| Tools (MCP) | `mcp`, `mcp/builtin`, `sessionmem`, `aibudget` |
+| Tools (MCP) | `mcp`, `mcp/builtin`, `codeexec`, `sandbox` (+ `runner`, `manager`), `sessionmem`, `aibudget` |
 | Knowledge graph | `kg` (read path), `kggraph`, `kgevents`, `canonicalize`, `community` |
 | Storage / data | `database`, `store`, `storage`, `pgxutil`, `files`, `userfiles`, `uploadcheck`, `libpaths`, `libaccess`, `kbaccess`, `kbvisibility`, `kbsubs`, `kbcategories`, `kbfilters`, `kbmembers`, `kbinvites`, `kbconfig`, `memory`, `policyaccept`, `notifications`, `cascade` |
 | Extensions | `translator` (text routes, glossary content and CSV import), `translatorlang` (leaf: languages and the site_config keys), `glossaryaccess` (glossary roles, ladder, gate, SQL mirror), `glossarymembers` (members, bulk add, pending invites, invite links, transfer) |

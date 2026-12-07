@@ -175,7 +175,7 @@ Registered alongside `kb_search` in the MCP registry. **Why:** the dense+sparse+
 
 ### Non-retrieval tools (`calculator`, `sql_query`, `code_exec`)
 
-`code_exec` is gated behind `chat_code_exec_enabled` and requires gVisor; `sql_query` is gated behind the **global-only** `chat_sql_query_enabled` (default off; while off it is also kept out of the planner and answer-tool catalogs) and needs `JUSTRAG_DB_URL_READONLY`; `calculator` is always available. **Why:** numeric or tabular queries should not be answered by an LLM doing mental arithmetic over retrieved text. The calculator is cheap insurance; `sql_query` lets the model run aggregations over structured KB metadata; `code_exec` is the escape hatch for queries needing arbitrary computation.
+`code_exec` (gated by `chat_code_exec_enabled`) runs Python in the sandbox service and only works in a chat that attaches a `codeexec.Turn`, so neither the planner nor the answer-time tools can use it (`docs/api-contracts/code-exec.md`); `sql_query` is gated behind the **global-only** `chat_sql_query_enabled` (default off; while off it is also kept out of the planner and answer-tool catalogs) and needs `JUSTRAG_DB_URL_READONLY`; `calculator` is always available. **Why:** numeric or tabular queries should not be answered by an LLM doing mental arithmetic over retrieved text. The calculator is cheap insurance; `sql_query` lets the model run aggregations over structured KB metadata; `code_exec` is for calculations over the files of a general chat.
 
 **`sql_query` is not scoped per user or KB.** Its allowlisted tables carry every user's and KB's rows, so a plain `SELECT content FROM messages` already reads everyone's messages. On top of that, its validator is a regex over `FROM`/`JOIN` names with no function allowlist, so `SELECT query_to_xml('sel'||'ect …', …) FROM files` runs arbitrary SQL with the read-only role's grants — other users' `messages`/`chats`, every KB's `files`, and every KB's spreadsheet tables in `tabular` (which the Structured spreadsheet Q&A recipe grants). The table allowlist is not a boundary; a prompt-injected chunk can steer the call. Enable the flag only where every user may see everything that role can SELECT. (`table_query` and the tabular router are not affected: they go through the AST validator in `internal/tabular/sqlcheck`, which has a function allowlist.)
 
@@ -187,7 +187,7 @@ Implementation: `internal/chat/dag_executor.go` (executor handles both retrieval
 
 ### Tool-mix telemetry
 
-Every `MCPDispatcher.Dispatch` call records into `agent_decisions.tool_calls` JSONB (migration 0043). **Why:** without per-tool dispatch counts, you can't tell whether `code_exec` is being called productively or whether the model is spamming `calculator` for trivial arithmetic. The JSONB shape supports admin-panel pivots by tool name.
+Every `MCPDispatcher.Dispatch` call records into `agent_decisions.tool_calls` JSONB (migration 0043). **Why:** without per-tool dispatch counts, you can't tell whether `sql_query` is being called productively or whether the model is spamming `calculator` for trivial arithmetic. The JSONB shape supports admin-panel pivots by tool name.
 
 ### Answer-time tool calling (`chat_answer_tools_enabled` + `chat_answer_tools_max_rounds`)
 
@@ -388,11 +388,12 @@ A policy may also name a `RequiresCapability` (a kbaccess source capability the 
 | Tool | Side effect | Min role | Capability | Approval |
 |---|---|---|---|---|
 | `kb_search`, `keyword_search`, `graph_search`, `chunk_read`, `document_outline`, `table_query`, `calculator`, `count_mentions`, `recent_documents`, `memory_read`, `memory_write` | none | view | — | never |
-| `sql_query`, `code_exec` | none (privileged, gated separately) | view | — | never |
+| `sql_query` | none (privileged, gated separately) | view | — | never |
+| `code_exec` | none (own switch `chat_code_exec_enabled`, needs a `codeexec.Turn`) | none (`RoleNone`) | — | never |
 | `web_search` | external_read | view | — | always |
 | `confluence_import`, `library_add_to_kb` (bridge dispatchers only, never in the MCP registry) | kb_write | edit | `addSources` | always |
 
-`web_search` is in `mcp.PrivilegedTools`, but the ADK bridge exempts it (`privilegedInBridge`, decision 2026-10-08): it is offered and executable without `Scope.AllowPrivileged`, and stays approval-always. The legacy paths still treat it as privileged.
+`web_search` and `code_exec` are in `mcp.PrivilegedTools`, but the ADK bridge exempts both (`privilegedInBridge`). For `web_search` (decision 2026-10-08): it is offered and executable without `Scope.AllowPrivileged`, and stays approval-always. The legacy paths still treat it as privileged.
 
 `memory_read`/`memory_write` are chat-**session** memory (`internal/sessionmem`: a Redis scratchpad keyed by `chat_id`, which dispatch injects from `Scope.ChatID`), not the per-user long-term memory of `chat_longmem_*` (Ruling R6, amended).
 

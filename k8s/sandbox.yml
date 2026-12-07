@@ -1,0 +1,213 @@
+# Code execution sandbox: runs the Python code of the code_exec tool, each run
+# in a fresh gVisor pod that is deleted afterwards.
+#
+# Follow docs/runbooks/code-exec-sandbox.md. Before applying:
+#   - the nodes need runsc and its containerd handler,
+#   - the Secret sandbox-token must exist in this namespace,
+#   - replace both REPLACE_ME digests below.
+# The network policies only work if the cluster's CNI enforces them;
+# scripts/sandbox-acceptance.sh tests that.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: justrag-sandbox
+  labels:
+    # The manager may create pods. This keeps anyone who takes it over from
+    # creating a privileged one. The manager and the runner pods comply.
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor
+handler: runsc
+# If only some nodes have runsc, label them and uncomment:
+# scheduling:
+#   nodeSelector:
+#     sandbox.gvisor.dev/runtime: runsc
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sandbox-manager
+  namespace: justrag-sandbox
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sandbox-manager
+  namespace: justrag-sandbox
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sandbox-manager
+  namespace: justrag-sandbox
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sandbox-manager
+subjects:
+  - kind: ServiceAccount
+    name: sandbox-manager
+    namespace: justrag-sandbox
+---
+# Up to 6 runner pods (SANDBOX_MAX) and the manager, plus one spare. Raise it
+# together with SANDBOX_MAX.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: sandbox
+  namespace: justrag-sandbox
+spec:
+  hard:
+    pods: "8"
+---
+# Runner pods: no outgoing traffic at all, DNS included; only the manager may
+# connect.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-runner
+  namespace: justrag-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app: sandbox-runner
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: sandbox-manager
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress: []
+---
+# OPTIONAL, recommended: the manager may only reach the runner pods and the API
+# server. Off by default because the API server's address differs per cluster;
+# a wrong one stops the manager from creating pods. The runbook says how to
+# find it (section "Limit the manager's network"). Uncomment and replace
+# API_SERVER_IP.
+#
+# apiVersion: networking.k8s.io/v1
+# kind: NetworkPolicy
+# metadata:
+#   name: sandbox-manager-egress
+#   namespace: justrag-sandbox
+# spec:
+#   podSelector:
+#     matchLabels:
+#       app: sandbox-manager
+#   policyTypes: ["Egress"]
+#   egress:
+#     - to:
+#         - podSelector:
+#             matchLabels:
+#               app: sandbox-runner
+#       ports:
+#         - protocol: TCP
+#           port: 8080
+#     - to: # one entry per API server
+#         - ipBlock:
+#             cidr: API_SERVER_IP/32
+#       ports:
+#         - protocol: TCP
+#           port: 6443
+# ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sandbox-manager
+  namespace: justrag-sandbox
+  labels:
+    app: sandbox-manager
+spec:
+  # Never more than one: a manager deletes every runner pod it did not create.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sandbox-manager
+  template:
+    metadata:
+      labels:
+        app: sandbox-manager
+    spec:
+      serviceAccountName: sandbox-manager
+      # Runs in progress may finish (up to 135 s) and their pods are deleted.
+      terminationGracePeriodSeconds: 180
+      # Private registry: create ghcr-secret in this namespace (as in
+      # k8s/secrets.yml), uncomment this and SANDBOX_PULL_SECRET below.
+      # imagePullSecrets:
+      #   - name: ghcr-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          # The app image. Not :stable: manager and runner must come from the
+          # same release, so update both digests together.
+          image: ghcr.io/ki4jlu/justrag@sha256:REPLACE_ME
+          imagePullPolicy: IfNotPresent
+          command: ["/app/sandbox-manager"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: SANDBOX_RUNNER_IMAGE
+              value: ghcr.io/ki4jlu/justrag-sandbox@sha256:REPLACE_ME
+            - name: SANDBOX_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: sandbox-token
+                  key: token
+            # - name: SANDBOX_PULL_SECRET
+            #   value: ghcr-secret
+            # Defaults: 3 unused pods, 6 in total, 1 GiB and 1 CPU each.
+            # - name: SANDBOX_IDLE
+            #   value: "3"
+            # - name: SANDBOX_MAX
+            #   value: "6"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          # Not /readyz: while no runner is ready, callers should wait and get
+          # "busy" instead of a refused connection.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 5
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sandbox-manager
+  namespace: justrag-sandbox
+spec:
+  type: ClusterIP
+  selector:
+    app: sandbox-manager
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

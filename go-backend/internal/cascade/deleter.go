@@ -748,6 +748,8 @@ func kbDeleteSteps(kbID string) []txStep {
 		{adkSessionsOfKBChats, []any{kbID}},
 		{agentRunsOfKBChats, []any{kbID}},
 		{attachmentsOfKBChats, []any{kbID}},
+		{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
+		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM generated_content WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_base_shares WHERE kb_id = $1`, []any{kbID}},
@@ -780,6 +782,8 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 			txStep{adkSessionsOfKBsChats, []any{kbIDs}},
 			txStep{agentRunsOfKBsChats, []any{kbIDs}},
 			txStep{attachmentsOfKBsChats, []any{kbIDs}},
+			txStep{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
+			txStep{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
 			txStep{`DELETE FROM chats WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM generated_content WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM knowledge_base_shares WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
@@ -820,6 +824,8 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		txStep{`UPDATE notifications SET actor_id = NULL WHERE actor_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notification_preferences WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notification_email_verifications WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM chat_read_state WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM chat_turns WHERE user_id = $1`, []any{userID}},
 		// The user's sections of the chat history (migration 0105). Their
 		// chats go with the user elsewhere in this transaction; a chat's
 		// section_id is ON DELETE SET NULL either way.
@@ -882,6 +888,8 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{adkSessionsOfKBChats, []any{kbID}},
 		{agentRunsOfKBChats, []any{kbID}},
 		{attachmentsOfKBChats, []any{kbID}},
+		{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
+		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM generated_content WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_bases WHERE id = $1 AND visibility = 'public'`, []any{kbID}},

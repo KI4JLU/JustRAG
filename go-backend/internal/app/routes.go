@@ -36,6 +36,7 @@ import (
 	"github.com/justrag/go-backend/internal/cascade"
 	"github.com/justrag/go-backend/internal/chat"
 	"github.com/justrag/go-backend/internal/chatattach"
+	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/community"
 	"github.com/justrag/go-backend/internal/config"
 	"github.com/justrag/go-backend/internal/confluence"
@@ -68,6 +69,7 @@ import (
 	"github.com/justrag/go-backend/internal/kggraph"
 	"github.com/justrag/go-backend/internal/libfacts"
 	"github.com/justrag/go-backend/internal/libscreen"
+	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/mailer"
 	"github.com/justrag/go-backend/internal/mcp"
@@ -423,7 +425,8 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	searchRL := newSearchRateLimiter(infra.rdb.Client)
 
 	// First: the other route groups report events through rc.notify.
-	notifySvc, stopNotifications := registerNotificationRoutes(ctx, rc)
+	notificationPub := notifications.NewPublisher(infra.rdb.Client)
+	notifySvc, stopNotifications := registerNotificationRoutes(ctx, rc, notificationPub)
 	rc.notify = notifications.NewProducers(infra.db.Main, notifySvc)
 	announceRelease(ctx, rc.notify, buildVersion)
 
@@ -432,7 +435,8 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	registerAdminRoutes(rc)
 	registerKBRoutes(rc, inviteRL)
 	registerSearchRoutes(rc, searchRL, globalsearch.NewStore(infra.db.Main))
-	registerChatRoutes(ctx, rc, chatRL, starterRL, generateRL)
+	stopChatTurns, turnRunner, turnReader := registerChatTurnRoutes(ctx, rc, notificationPub)
+	registerChatRoutes(ctx, rc, chatRL, starterRL, generateRL, turnRunner, turnReader)
 	registerFileRoutes(rc)
 	registerLibraryRoutes(rc)
 	registerContentGenRoutes(rc, generateRL)
@@ -456,6 +460,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 		sweeperCancel()
 		sweeperWg.Wait()
 		stopTemplateRefresher()
+		stopChatTurns()
 		stopNotifications()
 		loginLimiter.Shutdown()
 	}
@@ -1234,7 +1239,40 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	rc.mux.Handle("GET /api/kb/{id}/crawl/status/{jobId}", rc.kbSourceListChain(crawlerHandler.GetCrawlStatus))
 }
 
-func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, generateRL *middleware.RedisRateLimiter) {
+func registerChatTurnRoutes(ctx context.Context, rc *routeCtx, hook chatturn.StateChangeHook) (func(), *chatturn.Runner, *chatturn.Handler) {
+	store := chatturn.NewStore(rc.infra.db.Main, rc.chatStore, hook)
+	relay := chatturn.NewRelay(rc.infra.rdb.Client)
+	runner := chatturn.NewRunner(ctx, store, relay, siteconfig.NewStore(rc.infra.db.Main))
+	h := chatturn.NewHandler(store, relay, runner, rc.kbAccessStore, rc.authMw, chat.StripCitationMarkers)
+
+	rc.mux.Handle("POST /api/chats/{id}/read", rc.authMw.Authenticate(http.HandlerFunc(h.MarkRead)))
+	rc.mux.Handle("POST /api/chats/{id}/unread", rc.authMw.Authenticate(http.HandlerFunc(h.MarkUnread)))
+	rc.mux.Handle("GET /api/chats/{id}/turns", rc.authMw.Authenticate(http.HandlerFunc(h.List)))
+	rc.mux.Handle("GET /api/chats/{id}/turns/{turnId}/stream", rc.authMw.Authenticate(http.HandlerFunc(h.Stream)))
+	rc.mux.Handle("POST /api/chats/{id}/turns/{turnId}/cancel", rc.authMw.Authenticate(http.HandlerFunc(h.Cancel)))
+
+	maintenanceCtx, cancelMaintenance := context.WithCancel(ctx)
+	maintenanceDone := make(chan struct{})
+	safego.GoCtx(maintenanceCtx, func() {
+		defer close(maintenanceDone)
+		runner.Maintain(maintenanceCtx)
+	})
+	// Drain in parallel with HTTP shutdown so live attachments can reconnect
+	// and the grace window fits inside the server's shutdown budget.
+	stop := sync.OnceFunc(func() {
+		drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := runner.Shutdown(drainCtx); err != nil {
+			logctx.From(ctx).Warn("chatturn: shutdown", "error", err)
+		}
+		cancelMaintenance()
+		<-maintenanceDone
+	})
+	rc.infra.onShutdown = append(rc.infra.onShutdown, stop)
+	return stop, runner, h
+}
+
+func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, generateRL *middleware.RedisRateLimiter, turnRunner *chatturn.Runner, turnReader *chatturn.Handler) {
 	// Phase 2 §2.1: build the MCP registry and register the in-process
 	// built-in tools (kb_search, web_search). Per-KB remote MCP servers
 	// (if any) are added via Registry.Configure on demand from the chat
@@ -1267,7 +1305,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 
 	// AP-B2 non-retrieval tools: calculator (in-process arithmetic),
 	// sql_query (read-only SELECT against allowlisted tables),
-	// code_exec (gVisor-sandboxed Python). The sql_query tool MUST run
+	// code_exec (Python in the sandbox service). The sql_query tool MUST run
 	// against a SELECT-only role — operators configure it via
 	// JUSTRAG_DB_URL_READONLY. Fail closed: when that role is unset or
 	// unreachable (sqlToolDB == nil) we register a disabled stub rather
@@ -1290,7 +1328,16 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	codeExecEnabled := func(ctx context.Context) bool {
 		return chat.ChatCodeExecEnabled(ctx, rc.chatStore)
 	}
-	mcpRegistry.RegisterBuiltin(builtin.NewCodeExec(builtin.DefaultCodeExecConfig(), nil, codeExecEnabled))
+	userFileStore := userfiles.NewStore(rc.infra.db.Main)
+	// A chat that offers code_exec asks chat.ChatCodeExecAvailable first and
+	// attaches a codeexec.Turn; without one the tool refuses.
+	codeExecutor := newCodeExecutor(rc.cfg, userFileStore, rc.infra.stor,
+		userfiles.NewIngester(userFileStore, rc.infra.stor, userFileQuota{reader: rc.chatStore}))
+	var runCode func(context.Context, string) (string, error)
+	if codeExecutor != nil {
+		runCode = codeExecutor.Run
+	}
+	mcpRegistry.RegisterBuiltin(builtin.NewCodeExec(runCode, codeExecEnabled))
 
 	tabularEnabled := func(ctx context.Context) bool {
 		return chat.ChatTabularQueryEnabled(ctx, rc.chatStore)
@@ -1374,6 +1421,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	}
 
 	chatOpts := []chat.HandlerOption{
+		chat.WithAsyncTurns(turnRunner, turnReader, rc.chatStore),
 		chat.WithRedis(rc.infra.rdb.Client),
 		chat.WithSiteConfigReader(rc.chatStore),
 		chat.WithKBConfigStore(rc.kbConfigStore),
@@ -1459,8 +1507,11 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		Search:        rc.searchService,
 		Registry:      mcpRegistry,
 		Sessions:      adkbridge.NewPGSessionService(rc.infra.db.Main),
+		Auth:          rc.authMw,
 		Runs:          adkbridge.NewRunStore(rc.infra.db.Main, 24*time.Hour),
 		Usage:         usage.NewRecorder(rc.infra.db.Main),
+		TurnRunner:    turnRunner,
+		TurnReader:    turnReader,
 		SessionMemory: sessionMemoryStore,
 		// Bridge-only write tools (never registered in mcpRegistry).
 		Importer:        confluence.NewImporter(agentChatConfluence, rc.infra.asynqClient),

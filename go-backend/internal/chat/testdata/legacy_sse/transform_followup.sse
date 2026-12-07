@@ -1,0 +1,12 @@
+data: {"chatId":"chat1","enhancedQuery":"","sources":null,"userMessageId":"user-msg-id"}
+
+data: {"agentTrajectory":{"stage":"decision","decision":"transform_followup","reason":"reformat previous answer; retrieval skipped"}}
+
+data: {"reasoning":"Thought"}
+
+data: {"content":"Cited answer [1]. "}
+
+data: {"aiMessageId":"ai-msg-id"}
+
+data: [DONE]
+

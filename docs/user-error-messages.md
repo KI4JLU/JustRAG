@@ -105,13 +105,31 @@ context window), and attachments may use at most half of it
 as an attachment. Added to the topic as a source, it is split into passages and
 searched instead, so there is no such limit.
 
+### Answer notices
+
+The answer and its history preview use the same translated notice. The answer
+keeps its saved partial text and offers **Continue** after a stop or **Retry**
+after a failure.
+
+| Outcome | Translation key | German | English |
+|---|---|---|---|
+| Stopped | `chatTurnStopped` | Die Antwort wurde gestoppt. | The answer was stopped. |
+| Interrupted | `chatTurnInterrupted` | Die Antwort wurde unterbrochen, weil die Verbindung zum Server unterbrochen wurde. | The answer was interrupted because the connection to the server was lost. |
+| Timed out | `chatTurnTimeout` | Die Antwort wurde abgebrochen, weil das Zeitlimit erreicht wurde. | The answer was cut short because it reached the time limit. |
+| Error | `chatTurnError` | Die Antwort konnte wegen eines Fehlers nicht vollständig erstellt werden. | An error prevented the answer from being completed. |
+
 ## 3. Error codes
 
 `API.md` § "Error codes" holds the API contract (which route sends which code);
-this table only maps each code to the message the web client shows.
+this table maps codes to client messages. Async KB chat checks the running-chat
+and per-user limits before writing a chat, a message or a usage event. The
+three chat turn translations below are implemented in the web app.
 
 | `code` | Status | Meaning | Message |
 |---|---|---|---|
+| `chat_turn_busy` | 409 | The chat has a running turn. `runningTurnId` identifies it. | `chatTurnBusy` — In diesem Chat läuft bereits eine Antwort. / An answer is already running in this chat. |
+| `chat_turn_limit` | 429 | All of the user's turn slots are in use. | `chatTurnLimit` — Du hast zu viele laufende Antworten. Warte, bis eine fertig ist. / You have too many answers running. Wait for one to finish. |
+| `chat_turn_config_unavailable` | 503 | The async turn setting could not be read. Retry with the same `Idempotency-Key`. | `chatTurnConfigUnavailable` — Der Chat ist vorübergehend nicht verfügbar. Versuche es erneut. / Chat is temporarily unavailable. Try again. |
 | `file_too_large` | 413 | The file exceeds an upload size limit; `limitBytes` names the limit | `errorFileTooLargeLimit`, without a limit `errorFileTooLarge` ([S1](#2-shared-messages)) |
 | `quota_exceeded` | 413 | The user's file library quota is full | `errorQuotaExceeded` ([S2](#2-shared-messages)) |
 | `kb_full` | 400 | The topic has reached its file count or total size limit | `errorKbFull` ([S3](#2-shared-messages)) |

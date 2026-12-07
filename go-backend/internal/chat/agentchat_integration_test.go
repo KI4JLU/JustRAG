@@ -19,16 +19,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/mcp"
+	"github.com/justrag/go-backend/internal/redisclient"
 	"github.com/justrag/go-backend/internal/usage"
+	"github.com/justrag/go-backend/internal/users"
 	"github.com/justrag/go-backend/internal/vector"
 )
 
@@ -92,12 +96,13 @@ CREATE TABLE messages (
     is_enhanced boolean NOT NULL DEFAULT false, enhanced_query text, reasoning text,
     feedback text, feedback_comment text, feedback_updated_at timestamptz,
     verification jsonb, trace_id text, structured_table jsonb, conflicts jsonb,
-    team_id uuid, agent_id uuid, trajectory jsonb,
+    team_id uuid, agent_id uuid, trajectory jsonb, turn_status text, turn_reason text,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp());
 CREATE TABLE message_chunks (
     message_id uuid NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     chunk_id uuid NOT NULL, kb_id uuid, position int,
     PRIMARY KEY (message_id, chunk_id));
+CREATE TABLE site_configs (key text PRIMARY KEY, value text NOT NULL);
 CREATE TABLE usage_events (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     kb_id uuid, user_id uuid, api_key_id uuid, surface text NOT NULL,
@@ -105,7 +110,7 @@ CREATE TABLE usage_events (
 	if _, err := pool.Exec(ctx, stubs); err != nil {
 		t.Fatalf("create stubs: %v", err)
 	}
-	for _, m := range []string{"0082_adk_sessions.sql", "0083_agent_runs.sql"} {
+	for _, m := range []string{"0082_adk_sessions.sql", "0083_agent_runs.sql", "0126_chat_turns.sql", "0127_async_agent_runs.sql", "0129_inline_agent_question.sql"} {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "migrations", "main", m))
 		if err != nil {
 			t.Fatalf("read %s: %v", m, err)
@@ -172,6 +177,21 @@ type agentChatFixture struct {
 	flags kbaccess.SourcePermissions
 }
 
+func agentChatTestAuth(pool *pgxpool.Pool, rdb *redis.Client) *auth.Middleware {
+	bl := auth.NewBlacklist((&redisclient.Client{Client: rdb}).NewBlacklistAdapter(), false)
+	bl.SetSessionVersions(auth.NewSessionVersions(users.NewStore(pool)))
+	return auth.NewMiddleware("", bl)
+}
+
+func agentChatTestClaims(ctx context.Context, pool *pgxpool.Pool, userID string) (*auth.Claims, error) {
+	now := time.Now()
+	claims := &auth.Claims{ID: userID, JTI: uuid.NewString(), IssuedAt: now.Unix(),
+		ExpiresAt: now.Add(time.Hour).Unix(), HasSessionVersion: true}
+	err := pool.QueryRow(ctx, `SELECT role, session_version FROM users WHERE id = $1`, userID).
+		Scan(&claims.Role, &claims.SessionVersion)
+	return claims, err
+}
+
 func newAgentChatFixture(t *testing.T, flagOn bool, opts ...func(*AgentChatDeps)) *agentChatFixture {
 	t.Helper()
 	pool := agentChatPool(t)
@@ -187,7 +207,11 @@ func newAgentChatFixture(t *testing.T, flagOn bool, opts ...func(*AgentChatDeps)
 		on := "true"
 		overrides[f.kbID] = map[string]*string{"chat_agent_chat_enabled": &on}
 	}
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
 	deps := AgentChatDeps{
+		Auth:       agentChatTestAuth(pool, rdb),
+		kbAccess:   f,
 		Store:      f.store,
 		SiteConfig: mapReader{},
 		KBConfig:   overrides,
@@ -209,12 +233,25 @@ func newAgentChatFixture(t *testing.T, flagOn bool, opts ...func(*AgentChatDeps)
 	h := NewAgentChatHandler(deps)
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Stands in for authMw + kbaccess.RequireKBRole(view).
-		ctx := auth.WithUser(r.Context(), &auth.Claims{ID: r.Header.Get("X-Test-User")})
+		claims, err := agentChatTestClaims(r.Context(), pool, r.Header.Get("X-Test-User"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		ctx := auth.WithUser(r.Context(), claims)
 		ctx = kbaccess.WithAccess(ctx, &kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: f.kbID, Sources: f.flags}, Role: f.role})
 		h.ServeHTTP(w, r.WithContext(ctx))
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+func (f *agentChatFixture) GetKBByID(context.Context, string) (*kbaccess.KnowledgeBase, error) {
+	return &kbaccess.KnowledgeBase{ID: f.kbID, Sources: f.flags}, nil
+}
+
+func (f *agentChatFixture) GetKBRole(context.Context, string, string) (string, error) {
+	return f.role, nil
 }
 
 // post sends body as user and returns the status and the SSE data events.

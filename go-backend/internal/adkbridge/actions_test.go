@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -166,5 +167,16 @@ func TestVisibleActionsFollowAddSources(t *testing.T) {
 				t.Errorf("%s: %s carries requiresCapability %q", tc.name, a.ID, a.RequiresCapability)
 			}
 		}
+	}
+}
+
+func TestExecuteActionVisibleErrorShowsOnlyMsg(t *testing.T) {
+	ctx := WithScope(context.Background(), Scope{UserID: "u", KBID: "kb", Role: "edit", Capabilities: kbaccess.Capabilities{SeeSources: true, AddSources: true}})
+	d := func(context.Context, string, string, json.RawMessage) (mcp.ToolResult, error) {
+		return mcp.ToolResult{}, fmt.Errorf("mcp: web_search: %w", &mcp.VisibleError{Msg: "sandbox busy", Err: errors.New("pod x")})
+	}
+	_, err := ExecuteAction(ctx, offered(), ActionChoice{ActionID: "web"}, map[string]DispatchFunc{"web_search": d})
+	if err == nil || err.Error() != "sandbox busy" {
+		t.Fatalf("err = %v", err)
 	}
 }

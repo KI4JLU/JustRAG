@@ -7,6 +7,7 @@ It provides:
 - an HTTP API server in [`cmd/server`](cmd/server/main.go)
 - an Asynq worker in [`cmd/worker`](cmd/worker/main.go)
 - a migration/bootstrap binary in [`cmd/migrate`](cmd/migrate/main.go)
+- the code execution sandbox in [`cmd/sandbox-manager`](cmd/sandbox-manager/main.go) and [`cmd/sandbox-runner`](cmd/sandbox-runner/main.go) (see [`../docs/runbooks/code-exec-sandbox.md`](../docs/runbooks/code-exec-sandbox.md))
 - a retrieval evaluation harness in [`cmd/eval`](cmd/eval) (see [`../eval/golden/README.md`](../eval/golden/README.md))
 
 ## Runtime Shape
@@ -26,6 +27,7 @@ Chat orchestration and retrieval:
 Tools and knowledge graph:
 
 - `internal/mcp/`, `internal/mcp/builtin/`: MCP registry + dispatcher and built-in tools (kb_search, keyword_search, chunk_read, document_outline, calculator, sql_query, code_exec, graph_search, web_search, memory_*)
+- `internal/codeexec/`, `internal/sandbox/`: `code_exec` with the files of a chat turn; wire format, runner and pod manager of the sandbox
 - `internal/kg/`, `internal/sessionmem/`, `internal/longmem/`, `internal/aibudget/`: knowledge graph read path, session and long-term memory, per-turn token budget
 
 Storage / data:
@@ -121,6 +123,7 @@ go tool pprof http://127.0.0.1:6060/debug/pprof/heap
 - [`../docker-compose.production.yml`](../docker-compose.production.yml) adds specialized worker pools
 - [`../docker-compose.local.yml`](../docker-compose.local.yml) bring-up tailored for local development
 - [`../docker-compose.k8s.yml`](../docker-compose.k8s.yml) Kubernetes-friendly variant
+- [`../docker-compose.sandbox.yml`](../docker-compose.sandbox.yml) code execution sandbox for local development only
 - [`../docker-compose.docling.yml`](../docker-compose.docling.yml) opt-in Docling sidecar for layout-aware PDF/DOCX/PPTX parsing (see [`../docs/observability/docling.md`](../docs/observability/docling.md))
 
 ## Current Runtime Gaps
