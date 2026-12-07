@@ -3,7 +3,6 @@ package main
 
 import (
 	"log/slog"
-	"net/http"
 	"os"
 	"strconv"
 	"time"
@@ -31,17 +30,9 @@ func main() {
 		}
 		cfg.Reuse = b
 	}
+	cfg.Token = os.Getenv("SANDBOX_TOKEN")
 
-	// Both deadlines cover the whole request, including the run: net/http
-	// cancels a running handler when ReadTimeout passes, so it cannot be short.
-	whole := cfg.MaxRun + 30*time.Second
-	srv := &http.Server{
-		Addr:              ":8080",
-		Handler:           runner.NewHandler(cfg),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       whole,
-		WriteTimeout:      whole,
-	}
+	srv := runner.NewServer(cfg)
 	slog.Info("sandbox runner listening", "addr", srv.Addr, "max_run", cfg.MaxRun.String(), "reuse", cfg.Reuse)
 	if err := srv.ListenAndServe(); err != nil {
 		slog.Error("sandbox runner stopped", "error", err)

@@ -8,6 +8,7 @@
 package runner
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -41,7 +42,12 @@ type Config struct {
 	MaxOutput       int64 // all output files together
 	MaxStream       int64 // stdout and stderr each
 	MaxOutputFiles  int
-	Reuse           bool // serve more than one run, one after the other (development)
+	// Reuse serves one run after the other and empties WorkDir before each
+	// (development).
+	Reuse bool
+	// Token, if set, is required as a bearer token (development; runner pods
+	// hold no secrets).
+	Token string
 }
 
 // DefaultConfig returns the production limits.
@@ -75,6 +81,11 @@ func NewHandler(cfg Config) http.Handler {
 }
 
 func (h *handler) run(w http.ResponseWriter, r *http.Request) {
+	if status, code := h.authorize(r); status != 0 {
+		logctx.From(r.Context()).Warn("sandbox.run.refused", "code", code)
+		writeError(w, status, code)
+		return
+	}
 	// Claimed before the body is read, so two requests never share a work dir.
 	if !h.claimed.CompareAndSwap(false, true) {
 		writeError(w, http.StatusConflict, "already_used")
@@ -85,7 +96,7 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request) {
 	}
 	log := logctx.From(r.Context())
 
-	if err := resetWorkDir(h.cfg.WorkDir); err != nil {
+	if err := prepareWorkDir(h.cfg.WorkDir, h.cfg.Reuse); err != nil {
 		log.Error("sandbox.run.setup_failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal")
 		return
@@ -123,6 +134,22 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request) {
 		"code_bytes", len(meta.Code), "input_files", len(meta.Files), "input_bytes", inputBytes,
 		"output_files", len(outputs), "output_bytes", outputBytes, "skipped_files", len(skipped))
 	writeResult(w, res, outputs)
+}
+
+// authorize returns the refusal of a request, or 0. A web page in a
+// developer's browser can post a form to a local runner: the custom header
+// forces a CORS preflight, which fails, and the token stops DNS rebinding.
+func (h *handler) authorize(r *http.Request) (status int, code string) {
+	if h.cfg.Token != "" {
+		got, want := []byte(r.Header.Get("Authorization")), []byte("Bearer "+h.cfg.Token)
+		if subtle.ConstantTimeCompare(got, want) != 1 {
+			return http.StatusUnauthorized, "unauthorized"
+		}
+	}
+	if r.Header.Get(sandbox.OwnerHeader) == "" {
+		return http.StatusBadRequest, "bad_request"
+	}
+	return 0, ""
 }
 
 var errBadName = errors.New("bad input name")
@@ -195,11 +222,16 @@ func writeResult(w http.ResponseWriter, res sandbox.RunResult, files []sandbox.F
 	}
 }
 
-// resetWorkDir empties dir (a mount point, so it stays) and creates in/ and out/.
-func resetWorkDir(dir string) error {
+// prepareWorkDir creates in/ and out/ in dir, which must be empty. Only with
+// empty set does it delete what is there: a runner started by hand must not
+// wipe somebody's real /work. dir itself is a mount point and stays.
+func prepareWorkDir(dir string, empty bool) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
+	}
+	if len(entries) > 0 && !empty {
+		return errors.New("the work dir is not empty")
 	}
 	for _, e := range entries {
 		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
@@ -222,4 +254,22 @@ func writeNew(name string, src io.Reader) (int64, error) {
 	}
 	n, err := io.Copy(f, src)
 	return n, errors.Join(err, f.Close())
+}
+
+// NewServer returns the runner's HTTP server on port 8080.
+func NewServer(cfg Config) *http.Server {
+	// Cleanup: the open pipes of a finished run, then its leftover processes.
+	return newServer(cfg, 30*time.Second, 2*waitDelay, 30*time.Second)
+}
+
+// newServer gives each phase of a request its own time. net/http lifts the
+// read deadline once the body was read, so it only limits the upload. The
+// write deadline starts with the request and has to cover every phase.
+func newServer(cfg Config, upload, cleanup, respond time.Duration) *http.Server {
+	return &http.Server{
+		Addr:         ":8080",
+		Handler:      NewHandler(cfg),
+		ReadTimeout:  upload,
+		WriteTimeout: upload + cfg.MaxRun + cleanup + respond,
+	}
 }

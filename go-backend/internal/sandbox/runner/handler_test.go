@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,10 +66,18 @@ func encode(t *testing.T, meta sandbox.RunMeta, inputs []input) (contentType str
 	return w.FormDataContentType(), body
 }
 
+func newRequest(url, contentType string, body io.Reader) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, url+"/v1/runs", body)
+	req.RequestURI = "" // makes it a client request
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set(sandbox.OwnerHeader, "u1")
+	return req
+}
+
 func post(t *testing.T, url string, meta sandbox.RunMeta, inputs ...input) *http.Response {
 	t.Helper()
 	ct, body := encode(t, meta, inputs)
-	resp, err := http.Post(url+"/v1/runs", ct, body)
+	resp, err := http.DefaultClient.Do(newRequest(url, ct, body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,9 +222,22 @@ func TestLeftoverInGroupIsKilled(t *testing.T) {
 // waitGone fails unless pid is dead (a zombie counts) within two seconds.
 func waitGone(t *testing.T, pid int) {
 	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("needs /proc")
+	}
+	if _, err := os.Stat("/proc/self/stat"); err != nil {
+		t.Fatal(err)
+	}
 	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		state, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
-		if s := strings.TrimSpace(string(state)); s == "" || s[0] == 'Z' {
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		// "pid (name) state …"; the name may contain anything.
+		if i := bytes.LastIndex(stat, []byte(") ")); i >= 0 && stat[i+2] == 'Z' {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -237,11 +260,7 @@ func TestDisconnectKillsRun(t *testing.T) {
 	body.Write(make([]byte, 64<<10))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serve(t, cfg)+"/v1/runs", body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", ct)
+	req := newRequest(serve(t, cfg), ct, body).WithContext(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -422,7 +441,7 @@ func TestReuseRunsDoNotOverlap(t *testing.T) {
 	ct, body := encode(t, code("print(1)"), nil)
 	first := make(chan error, 1)
 	go func() {
-		resp, err := http.Post(url+"/v1/runs", ct, pr)
+		resp, err := http.DefaultClient.Do(newRequest(url, ct, pr))
 		if err == nil {
 			_, _, err = decode(resp)
 			resp.Body.Close()
@@ -433,18 +452,14 @@ func TestReuseRunsDoNotOverlap(t *testing.T) {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		resp, err := http.Post(url+"/v1/runs", "text/plain", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusConflict {
+		if _, err := os.Stat(filepath.Join(cfg.WorkDir, "in")); err == nil {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("second request was never refused")
+			t.Fatal("first request did not arrive")
 		}
 	}
+	wantError(t, post(t, url, code("print(2)")), 409, "already_used")
 	if _, err := io.Copy(pw, body); err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +488,7 @@ func TestMalformed(t *testing.T) {
 	cfg.Reuse = true
 	url := serve(t, cfg)
 	for _, ct := range []string{"application/json", "multipart/form-data; boundary=b"} {
-		resp, err := http.Post(url+"/v1/runs", ct, strings.NewReader("{}"))
+		resp, err := http.DefaultClient.Do(newRequest(url, ct, strings.NewReader("{}")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -497,11 +512,90 @@ func (l *lines) Read(b []byte) (int, error) {
 
 // Called directly: over a socket the early answer races the upload.
 func TestEndlessPreamble(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "/v1/runs", &lines{})
-	req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	req := newRequest("", "multipart/form-data; boundary=b", &lines{})
 	rec := httptest.NewRecorder()
 	cfg := testConfig(t)
 	cfg.MaxCode, cfg.MaxInput = 1<<10, 1<<10
 	NewHandler(cfg).ServeHTTP(rec, req)
 	wantError(t, rec.Result(), 413, "too_large")
+}
+
+func TestRefusedBeforeClaim(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Token = "right"
+	url := serve(t, cfg) // single use: a refusal that claims breaks the last step
+	send := func(owner, authorization string) *http.Response {
+		ct, body := encode(t, code("import os", "print('right' in os.environ.values())"), nil)
+		req := newRequest(url, ct, body)
+		req.Header.Set(sandbox.OwnerHeader, owner)
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+	for _, auth := range []string{"", "Bearer wrong", "Bearer ", "right"} {
+		wantError(t, send("u1", auth), 401, "unauthorized")
+	}
+	wantError(t, send("", "Bearer right"), 400, "bad_request")
+	res, _, err := decode(send("u1", "Bearer right"))
+	if err != nil || res.Stdout != "False\n" {
+		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+func TestWorkDirIsOnlyEmptiedWithReuse(t *testing.T) {
+	for _, reuse := range []bool{false, true} {
+		cfg := testConfig(t)
+		cfg.Reuse = reuse
+		precious := filepath.Join(cfg.WorkDir, "precious.txt")
+		if err := os.WriteFile(precious, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		resp := post(t, serve(t, cfg), code("print(1)"))
+		_, err := os.Stat(precious)
+		if reuse {
+			if resp.StatusCode != http.StatusOK || err == nil {
+				t.Errorf("reuse: status %d, stat %v", resp.StatusCode, err)
+			}
+			continue
+		}
+		wantError(t, resp, 500, "internal")
+		if err != nil {
+			t.Errorf("single use deleted a file: %v", err)
+		}
+	}
+}
+
+// A slow upload must not eat the time of the run: the result still arrives
+// although the read deadline passes while the code is running.
+func TestSlowUploadKeepsResult(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.MaxRun = time.Second
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config = newServer(cfg, 2*time.Second, 0, 500*time.Millisecond)
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	ct, body := encode(t, code("print('started')", "while True: pass"), nil)
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write(body.Next(10))
+		time.Sleep(1500 * time.Millisecond)
+		_, err := io.Copy(pw, body)
+		pw.CloseWithError(err)
+	}()
+	resp, err := http.DefaultClient.Do(newRequest(srv.URL, ct, pr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	res, _, err := decode(resp)
+	if err != nil || res.Outcome != sandbox.OutcomeTimeout || res.Stdout != "started\n" {
+		t.Fatalf("%+v, %v", res, err)
+	}
 }

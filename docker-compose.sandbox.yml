@@ -3,7 +3,12 @@
 # the other (SANDBOX_REUSE). Production runs every request in a fresh gVisor
 # pod without network.
 #
+# /tmp is not cleaned between runs: a run can read what an earlier one left
+# there. The code can also read the token from the runner's environment, so use
+# one that opens nothing else.
+#
 # Usage:
+#   export SANDBOX_TOKEN=$(openssl rand -hex 32)   # the app needs the same one
 #   docker compose -f docker-compose.sandbox.yml up -d --build
 
 services:
@@ -17,6 +22,8 @@ services:
       - "127.0.0.1:8090:8080"
     environment:
       SANDBOX_REUSE: "true"
+      # Keeps web pages in the developer's browser away from the runner.
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:?set a random token}
     read_only: true
     tmpfs:
       - /work:mode=1777,size=512m
