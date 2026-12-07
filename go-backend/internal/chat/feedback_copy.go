@@ -86,35 +86,95 @@ func saveFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, 
 	return nil
 }
 
-func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, redact bool) (feedbackCopy, error) {
-	// Follow the rated branch, as the conversation renderer does. Older
-	// unthreaded messages have no parent pointer. For those, preserve the
-	// original chronological prefix.
-	const transcript = `
-		WITH RECURSIVE path AS (
-			SELECT id, parent_message_id, role, content, created_at, sources, structured_table, 0 AS depth
-			FROM messages WHERE id = $1 AND chat_id = $2
-			UNION ALL
-			SELECT m.id, m.parent_message_id, m.role, m.content, m.created_at, m.sources, m.structured_table, p.depth + 1
-			FROM messages m JOIN path p ON m.id = p.parent_message_id WHERE m.chat_id = $2
-		)
-		SELECT role, content, created_at, sources, structured_table FROM (
-			SELECT * FROM path
-			UNION ALL
-			SELECT m.id, m.parent_message_id, m.role, m.content, m.created_at, m.sources, m.structured_table, 1
-			FROM messages m WHERE m.chat_id = $2 AND m.created_at < (SELECT created_at FROM path WHERE depth = 0)
-			   AND (SELECT count(*) FROM path) = 1
-		) t WHERE role IN ('user', 'ai') ORDER BY depth DESC, created_at, id`
-	type transcriptRow struct {
-		Role            string          `db:"role"`
-		Content         string          `db:"content"`
-		CreatedAt       time.Time       `db:"created_at"`
-		Sources         json.RawMessage `db:"sources"`
-		StructuredTable json.RawMessage `db:"structured_table"`
-	}
-	rows, err := pgxutil.QueryRows[transcriptRow](ctx, tx, transcript, messageID, chatID)
+// transcriptRow is one message of a frozen copy as the queries read it.
+type transcriptRow struct {
+	Role            string          `db:"role"`
+	Content         string          `db:"content"`
+	CreatedAt       time.Time       `db:"created_at"`
+	Sources         json.RawMessage `db:"sources"`
+	StructuredTable json.RawMessage `db:"structured_table"`
+}
+
+// feedbackAncestry is the rated message and its ancestors, root first: the
+// branch the conversation view shows for it (getPathToRoot in
+// web/src/utils/messageTree.ts follows the same parent pointers). Siblings —
+// other versions of a turn — are never on it.
+const feedbackAncestry = `
+	WITH RECURSIVE path AS (
+		SELECT id, parent_message_id, role, content, created_at, sources, structured_table, 0 AS depth
+		FROM messages WHERE id = $1 AND chat_id = $2
+		UNION ALL
+		SELECT m.id, m.parent_message_id, m.role, m.content, m.created_at, m.sources, m.structured_table, p.depth + 1
+		FROM messages m JOIN path p ON m.id = p.parent_message_id WHERE m.chat_id = $2
+	)
+	SELECT role, content, created_at, sources, structured_table FROM path
+	WHERE role IN ('user', 'ai') ORDER BY depth DESC`
+
+// legacyTranscript reads an unthreaded chat up to the rated message, oldest
+// first, when the whole chat has no parent pointer at all; otherwise it
+// returns no rows.
+const legacyTranscript = `
+	SELECT m.role, m.content, m.created_at, m.sources, m.structured_table
+	FROM messages m, (SELECT created_at, id FROM messages WHERE id = $1 AND chat_id = $2) rated
+	WHERE m.chat_id = $2 AND (m.created_at, m.id) <= (rated.created_at, rated.id)
+	  AND NOT EXISTS (SELECT 1 FROM messages t WHERE t.chat_id = $2 AND t.parent_message_id IS NOT NULL)
+	ORDER BY m.created_at, m.id`
+
+// feedbackTranscript returns the messages a frozen copy of messageID holds.
+//
+// The rule is the conversation view's: the rated message and its ancestors
+// (feedbackAncestry). An answer without a parent is a root, and its copy is
+// the answer alone — anything earlier in the chat may belong to another
+// branch the person never saw next to it.
+//
+// The one exception is a positively identified legacy chat: no message of
+// the chat has a parent pointer (written before branching or by a client
+// that sends none), and the messages up to the rated one alternate question
+// and answer, beginning with a question and ending with the rated answer.
+// Such a transcript is unambiguous: there are no versions, so the
+// chronological prefix is the conversation. Any other shape — one parent
+// pointer anywhere, two questions or answers in a row, another role —
+// keeps the answer alone.
+func feedbackTranscript(ctx context.Context, tx pgx.Tx, messageID, chatID string) ([]transcriptRow, error) {
+	path, err := pgxutil.QueryRows[transcriptRow](ctx, tx, feedbackAncestry, messageID, chatID)
 	if err != nil {
-		return feedbackCopy{}, fmt.Errorf("load feedback transcript: %w", err)
+		return nil, fmt.Errorf("load feedback transcript: %w", err)
+	}
+	if len(path) != 1 {
+		return path, nil
+	}
+	legacy, err := pgxutil.QueryRows[transcriptRow](ctx, tx, legacyTranscript, messageID, chatID)
+	if err != nil {
+		return nil, fmt.Errorf("load legacy feedback transcript: %w", err)
+	}
+	if unambiguousLegacy(legacy) {
+		return legacy, nil
+	}
+	return path, nil
+}
+
+// unambiguousLegacy reports whether rows (oldest first, ending with the rated
+// answer) alternate user and ai strictly, starting with user.
+func unambiguousLegacy(rows []transcriptRow) bool {
+	if len(rows) < 2 || len(rows)%2 != 0 {
+		return false
+	}
+	for i, r := range rows {
+		want := "user"
+		if i%2 == 1 {
+			want = "ai"
+		}
+		if r.Role != want {
+			return false
+		}
+	}
+	return true
+}
+
+func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, redact bool) (feedbackCopy, error) {
+	rows, err := feedbackTranscript(ctx, tx, messageID, chatID)
+	if err != nil {
+		return feedbackCopy{}, err
 	}
 	messages := make([]MessageRow, 0, len(rows))
 	for _, row := range rows {
