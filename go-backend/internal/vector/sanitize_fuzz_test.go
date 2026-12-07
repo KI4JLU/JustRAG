@@ -7,7 +7,7 @@ import (
 )
 
 // FuzzSanitizeUTF8 verifies that sanitizeUTF8 always produces valid UTF-8
-// regardless of input, and never panics.
+// without NUL bytes, regardless of input, and never panics.
 func FuzzSanitizeUTF8(f *testing.F) {
 	f.Add("valid ascii")
 	f.Add("Hallo \xc3\xa4\xc3\xb6\xc3\xbc") // valid UTF-8 umlauts
@@ -25,5 +25,17 @@ func FuzzSanitizeUTF8(f *testing.F) {
 		if !utf8.ValidString(result) {
 			t.Errorf("sanitizeUTF8 produced invalid UTF-8 for input %q", input)
 		}
+		if strings.ContainsRune(result, 0) {
+			t.Errorf("sanitizeUTF8 kept a NUL byte for input %q", input)
+		}
 	})
+}
+
+// PostgreSQL rejects 0x00 in text columns although it is valid UTF-8.
+func TestSanitizeUTF8ReplacesNUL(t *testing.T) {
+	for in, want := range map[string]string{"a\x00b": "a b", "\xa0\x00ä": "  ä"} {
+		if got := sanitizeUTF8(in); got != want {
+			t.Errorf("sanitizeUTF8(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

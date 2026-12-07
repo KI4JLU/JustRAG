@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf16"
 )
 
 // TextParser handles plain text and markdown files, and acts as a catch-all
@@ -39,7 +40,8 @@ func (p *TextParser) CanParse(mimeType, fileName string) bool {
 // Parse reads the file at pctx.FilePath and returns its content as text.
 // Reads at most TextMaxChars bytes so a huge file (URL ingest and crawler
 // paths allow up to 100 MB on disk) never gets buffered whole just to be
-// truncated — same pattern as the PDF parser's stdout LimitReader.
+// truncated — same pattern as the PDF parser's stdout LimitReader. Binary
+// content is ErrBinaryContent; UTF-16 with a byte order mark becomes UTF-8.
 func (p *TextParser) Parse(ctx context.Context, pctx ParseContext) (*ParseResult, error) {
 	f, err := os.Open(pctx.FilePath)
 	if err != nil {
@@ -49,6 +51,12 @@ func (p *TextParser) Parse(ctx context.Context, pctx ParseContext) (*ParseResult
 	data, err := io.ReadAll(io.LimitReader(f, int64(TextMaxChars)))
 	if err != nil {
 		return nil, err
+	}
+	if LooksBinary(data) {
+		return nil, ErrBinaryContent
+	}
+	if isUTF16(data) {
+		return &ParseResult{Text: string(utf16.Decode(utf16Units(data)))}, nil
 	}
 	return &ParseResult{Text: string(data)}, nil
 }

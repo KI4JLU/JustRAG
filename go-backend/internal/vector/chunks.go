@@ -279,17 +279,18 @@ func (s *ChunkService) insertBatch(ctx context.Context, table string, chunks []C
 }
 
 // sanitizeUTF8 replaces invalid UTF-8 byte sequences (e.g. Latin-1 0xa0
-// non-breaking spaces from Confluence) with regular spaces so PostgreSQL
-// accepts the content.
+// non-breaking spaces from Confluence) and NUL bytes (valid UTF-8, but not
+// allowed in text columns) with regular spaces so PostgreSQL accepts the
+// content.
 func sanitizeUTF8(s string) string {
-	if utf8.ValidString(s) {
+	if utf8.ValidString(s) && strings.IndexByte(s, 0) < 0 {
 		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
+		if r == 0 || (r == utf8.RuneError && size == 1) {
 			b.WriteByte(' ')
 			i++
 		} else {

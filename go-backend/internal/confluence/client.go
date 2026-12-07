@@ -391,6 +391,9 @@ type ConfluenceAttachment struct {
 	MediaType    string
 	FileSize     int
 	DownloadLink string // _links.download (relative path)
+	// ModifiedAt is the date of the current version, nil when the API sent
+	// none or an unparseable one.
+	ModifiedAt *time.Time
 }
 
 // GetPageAttachments fetches attachments for a page with pagination.
@@ -400,7 +403,7 @@ func (c *ConfluenceClient) GetPageAttachments(ctx context.Context, pageID string
 	const limit = 50
 
 	for {
-		path := fmt.Sprintf("/rest/api/content/%s/child/attachment?start=%d&limit=%d",
+		path := fmt.Sprintf("/rest/api/content/%s/child/attachment?start=%d&limit=%d&expand=version",
 			pageID, start, limit)
 		body, err := c.get(ctx, path)
 		if err != nil {
@@ -440,6 +443,13 @@ func (c *ConfluenceClient) GetPageAttachments(ctx context.Context, pageID string
 			if links, ok := m["_links"].(map[string]any); ok {
 				if dl, ok := links["download"].(string); ok {
 					att.DownloadLink = dl
+				}
+			}
+			if v, ok := m["version"].(map[string]any); ok {
+				if when, ok := v["when"].(string); ok {
+					if t, err := time.Parse(time.RFC3339, when); err == nil {
+						att.ModifiedAt = &t
+					}
 				}
 			}
 			attachments = append(attachments, att)

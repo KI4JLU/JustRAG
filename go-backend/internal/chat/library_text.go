@@ -21,7 +21,8 @@ import (
 	"github.com/justrag/go-backend/internal/userfiles"
 )
 
-// ErrUnsupportedType means no parser handles the library file's format.
+// ErrUnsupportedType means no parser handles the library file's format,
+// including a binary file only the catch-all text parser claims.
 var ErrUnsupportedType = errors.New("library file type is not supported")
 
 // ErrUnparseable means a parser handles the format but failed on the file's
@@ -161,11 +162,12 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("library text %s: %w", uf.ID, err)
 	}
+	p := s.factory.GetParser(uf.Mime, uf.Name)
 	key := libpaths.ChatTextKey(uf.OwnerUserID, uf.ID)
 	if ok, err := s.stor.FileExists(ctx, key); err == nil && ok {
 		if raw, rerr := s.stor.ReadFile(ctx, key); rerr == nil {
 			var cached parser.ParseResult
-			if json.Unmarshal(raw, &cached) == nil {
+			if json.Unmarshal(raw, &cached) == nil && !parser.IsStaleBinaryText(p, &cached) {
 				s.ensureScreened(ctx, uf, &cached)
 				s.ensureCounts(ctx, uf, &cached)
 				return &cached, nil
@@ -173,7 +175,6 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 		}
 	}
 
-	p := s.factory.GetParser(uf.Mime, uf.Name)
 	if p == nil {
 		return nil, ErrUnsupportedType
 	}
@@ -200,6 +201,9 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 		var pe *parseFailure
 		if errors.As(err, &pe) {
 			logctx.From(ctx).Warn("library text: parse failed", "user_file_id", uf.ID, "error", pe.err)
+			if errors.Is(pe.err, parser.ErrBinaryContent) {
+				return nil, ErrUnsupportedType
+			}
 			return nil, ErrUnparseable
 		}
 		return nil, fmt.Errorf("library text %s: %w", uf.ID, err)
