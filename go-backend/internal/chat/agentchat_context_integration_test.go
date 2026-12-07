@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/agui"
@@ -268,4 +270,60 @@ func TestManualContextBusyAndDisabled(t *testing.T) {
 	disabled, body := surfaceRequest(t, f.server, path, f.userID, map[string]any{})
 	require.Equal(t, 409, disabled.StatusCode, body)
 	require.Contains(t, body, "context_compaction_disabled")
+}
+
+func TestContextSnapshotLoadsOnlyUncoveredResults(t *testing.T) {
+	f := newAsyncChatFixture(t)
+	sc := adkbridge.Scope{UserID: f.userID, ChatID: f.chatID}
+	svc := adkbridge.NewPGSessionService(f.pool)
+	ctx := t.Context()
+	_, err := svc.Create(ctx, &session.CreateRequest{AppName: agentChatApp, UserID: sc.UserID, SessionID: sc.ChatID})
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, svc.Delete(ctx, &session.DeleteRequest{AppName: agentChatApp, UserID: sc.UserID, SessionID: sc.ChatID}))
+	}()
+	base := time.Now().UTC().Truncate(time.Second)
+	// Row 3 is an unresolved call. A covered result from a different
+	// invocation shares its timestamp. Only the open call may be loaded.
+	_, err = f.pool.Exec(ctx, `INSERT INTO adk_events(app_name,user_id,session_id,id,ts,body)
+  SELECT $1,$2,$3,i::text,ts,jsonb_build_object('id',i::text,'timestamp',ts,'invocationId',CASE WHEN i=303 THEN 'other' ELSE 'turn' END,'author','answer',
+   'content',jsonb_build_object('parts',jsonb_build_array(
+    CASE WHEN i=3 THEN '{"functionCall":{"id":"pending","name":"code_exec"}}'::jsonb
+    ELSE jsonb_build_object('functionResponse',jsonb_build_object('id',i::text,'name','kb_search','response',jsonb_build_object('result',repeat('x',4096)))) END)))
+  FROM generate_series(1,303) i CROSS JOIN LATERAL (SELECT $4::timestamptz + (CASE WHEN i=303 THEN 3 ELSE i END) * interval '1 second' AS ts) t`, agentChatApp, sc.UserID, sc.ChatID, base)
+	require.NoError(t, err)
+	req := &session.GetRequest{AppName: agentChatApp, UserID: sc.UserID, SessionID: sc.ChatID}
+	all, err := svc.Get(ctx, req)
+	require.NoError(t, err)
+	c := agentCompactor{Service: svc}
+	for i := 1; i <= 3; i++ {
+		through := base.Add(time.Duration(i*100) * time.Second)
+		ev := &session.Event{Timestamp: through.Add(time.Millisecond), Actions: session.EventActions{Compaction: &session.EventCompaction{
+			StartTimestamp: base, EndTimestamp: through, CompactedContent: genai.NewContentFromText(fmt.Sprintf("Summary %d", i), genai.RoleModel),
+			ExcludedEvents: []session.EventRef{{InvocationID: "turn", Timestamp: base.Add(3 * time.Second)}},
+		}}}
+		require.NoError(t, c.AppendEvent(ctx, all.Session, ev))
+		require.NotEmpty(t, ev.ID)
+	}
+	for _, format := range []string{"indexed", "legacy"} {
+		t.Run(format, func(t *testing.T) {
+			if format == "legacy" {
+				_, err = f.pool.Exec(ctx, `UPDATE adk_sessions SET state='{}' WHERE app_name=$1 AND user_id=$2 AND id=$3`, agentChatApp, sc.UserID, sc.ChatID)
+				require.NoError(t, err)
+			}
+			snap, err := f.messages.contextSnapshot(ctx, sc)
+			require.NoError(t, err)
+			var ids []string
+			for _, e := range snap.events {
+				ids = append(ids, e.ID)
+			}
+			require.ElementsMatch(t, []string{"3", "301", "302"}, ids)
+			require.Len(t, snap.latest, 1)
+			view := buildContextView(snap, contextSettings{window: 4096}, "", true)
+			require.Len(t, view.Compactions, 3)
+			require.Equal(t, "Summary 1", view.Compactions[0].Summary)
+			require.Equal(t, "Summary 3", view.Compactions[2].Summary)
+			require.Equal(t, 2, view.Calls)
+		})
+	}
 }

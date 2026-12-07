@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
 	"google.golang.org/adk/v2/agent"
+	"google.golang.org/adk/v2/platform"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/adk/v2/session/compaction"
@@ -340,12 +342,34 @@ func (c *agentCompactor) AppendEvent(ctx context.Context, s session.Session, ev 
 		attachSearchSources(s, ev)
 		return c.Service.AppendEvent(ctx, s, ev)
 	}
+	// ADK repairs copy the previous record and leave the new ID to storage.
+	// Assign it before indexing and keep the previous record's maps intact.
+	if ev.ID == "" {
+		ev.ID = platform.NewUUID(ctx)
+	}
+	ev.CustomMetadata = maps.Clone(ev.CustomMetadata)
+	ev.Actions.StateDelta = maps.Clone(ev.Actions.StateDelta)
 	ev.ModelVersion = c.settings.model
 	if ev.CustomMetadata == nil {
 		ev.CustomMetadata = map[string]any{}
 	}
 	ev.CustomMetadata["eventType"] = contextCompactionType
-	card := compactionCard(ev, slices.Collect(s.Events().All()))
+	prior := slices.Collect(s.Events().All())
+	card := compactionCard(ev, prior)
+	// Index card IDs alongside the event in the same session transaction. On
+	// the first write to an older session, include its existing cards too.
+	if ev.Actions.StateDelta == nil {
+		ev.Actions.StateDelta = map[string]any{}
+	}
+	if _, err := s.State().Get(contextCardIndex); err != nil {
+		for _, e := range prior {
+			if e.Actions.Compaction != nil {
+				ev.Actions.StateDelta[contextCardPrefix+e.ID] = true
+			}
+		}
+		ev.Actions.StateDelta[contextCardIndex] = true
+	}
+	ev.Actions.StateDelta[contextCardPrefix+ev.ID] = true
 	ev.CustomMetadata["justrag.contextCounts"] = card.Counts
 	if err := c.Service.AppendEvent(ctx, s, ev); err != nil {
 		c.unfinished(ctx)

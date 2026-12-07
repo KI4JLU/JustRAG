@@ -82,20 +82,15 @@ func (h *AgentChatHandler) GetAgentContext(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *AgentChatHandler) writeContext(w http.ResponseWriter, r *http.Request, c *agentCompactor, sc adkbridge.Scope, def *AgentDefinition, show bool) {
-	resp, err := c.Get(r.Context(), &session.GetRequest{AppName: agentChatApp, UserID: sc.UserID, SessionID: sc.ChatID})
-	var s session.Session
-	switch {
-	case err == nil:
-		s = resp.Session
-	case errors.Is(err, session.ErrNotFound): // admitted thread before its first ADK event
-	default:
+	snap, err := h.d.Store.contextSnapshot(r.Context(), sc)
+	if err != nil {
 		writeAsyncAgentError(r.Context(), w, err)
 		return
 	}
 	// The initial authorization can race the thread's one allowed attachment
 	// (no topic -> one topic). Never return topic-derived prose authorized
 	// against the earlier, topic-less binding.
-	if sc.KBID == "" && s != nil {
+	if sc.KBID == "" {
 		bound, err := agentThreadKB(r.Context(), h.d.Store.pool, sc.UserID, sc.AgentID, sc.ChatID)
 		if err != nil {
 			writeAsyncAgentError(r.Context(), w, err)
@@ -107,7 +102,7 @@ func (h *AgentChatHandler) writeContext(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	httputil.WriteJSONCtx(r.Context(), w, 200, buildContextView(s, c.settings, def.Instruction, show))
+	httputil.WriteJSONCtx(r.Context(), w, 200, buildContextView(snap, c.settings, def.Instruction, show))
 }
 
 var errManualModelBoundary = errors.New("manual compaction reached the answer model")
