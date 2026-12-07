@@ -43,6 +43,8 @@ type Pod struct {
 	Ready    bool
 	Failed   bool      // ended or being deleted: never usable again
 	Created  time.Time // by the cluster's clock
+	// Token opens the runner. Only a pod returned by Acquire has it.
+	Token string
 	// Phase and Reason are for the log.
 	Phase, Reason string
 }
@@ -50,7 +52,8 @@ type Pod struct {
 // Kube manages the runner pods of one namespace.
 type Kube interface {
 	List(ctx context.Context) ([]Pod, error)
-	Create(ctx context.Context) (Pod, error)
+	// Create starts a runner that accepts only the token with this hash.
+	Create(ctx context.Context, tokenSHA256 string) (Pod, error)
 	// Delete asks for the deletion; a pod that does not exist is no error.
 	Delete(ctx context.Context, name string) error
 }
@@ -70,7 +73,7 @@ type kubeClient struct {
 	http      *http.Client
 	podsURL   string
 	tokenFile string
-	podJSON   []byte
+	cfg       KubeConfig
 }
 
 // NewKube returns a client that uses the pod's service account.
@@ -96,10 +99,6 @@ func NewKube(cfg KubeConfig) (Kube, error) {
 	if !roots.AppendCertsFromPEM(ca) {
 		return nil, errors.New("no certificate in the service account's ca.crt")
 	}
-	podJSON, err := json.Marshal(podManifest(cfg))
-	if err != nil {
-		return nil, err
-	}
 	return &kubeClient{
 		http: &http.Client{
 			Timeout:   10 * time.Second,
@@ -107,14 +106,14 @@ func NewKube(cfg KubeConfig) (Kube, error) {
 		},
 		podsURL:   server + "/api/v1/namespaces/" + url.PathEscape(strings.TrimSpace(string(namespace))) + "/pods",
 		tokenFile: filepath.Join(dir, "token"),
-		podJSON:   podJSON,
+		cfg:       cfg,
 	}, nil
 }
 
 // podManifest describes a runner pod. It sets no command and no
 // shareProcessNamespace: the runner must be PID 1 to kill what a run leaves
-// behind. The pod must hold no secrets.
-func podManifest(cfg KubeConfig) any {
+// behind. The pod must hold no secrets, so it only gets the hash of its token.
+func podManifest(cfg KubeConfig, tokenSHA256 string) any {
 	type obj = map[string]any
 	type list = []any
 	spec := obj{
@@ -132,7 +131,10 @@ func podManifest(cfg KubeConfig) any {
 			"image":           cfg.Image,
 			"imagePullPolicy": "IfNotPresent",
 			"ports":           list{obj{"containerPort": runnerPort}},
-			"env":             list{obj{"name": "SANDBOX_MAX_SECONDS", "value": strconv.Itoa(cfg.MaxSeconds)}},
+			"env": list{
+				obj{"name": "SANDBOX_MAX_SECONDS", "value": strconv.Itoa(cfg.MaxSeconds)},
+				obj{"name": "SANDBOX_TOKEN_SHA256", "value": tokenSHA256},
+			},
 			"readinessProbe": obj{
 				"httpGet":       obj{"path": "/healthz", "port": runnerPort},
 				"periodSeconds": 1,
@@ -241,11 +243,15 @@ func (k *kubeClient) List(ctx context.Context) ([]Pod, error) {
 	return pods, nil
 }
 
-func (k *kubeClient) Create(ctx context.Context) (Pod, error) {
+func (k *kubeClient) Create(ctx context.Context, tokenSHA256 string) (Pod, error) {
+	manifest, err := json.Marshal(podManifest(k.cfg, tokenSHA256))
+	if err != nil {
+		return Pod{}, err
+	}
 	var answer apiPod
 	// The server gives up before the client does, so a failed call does not
 	// create a pod later on.
-	if _, err := k.call(ctx, http.MethodPost, "", url.Values{"timeout": {"8s"}}, k.podJSON, &answer); err != nil {
+	if _, err := k.call(ctx, http.MethodPost, "", url.Values{"timeout": {"8s"}}, manifest, &answer); err != nil {
 		return Pod{}, err
 	}
 	if answer.Metadata.Name == "" {

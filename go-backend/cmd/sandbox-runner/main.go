@@ -31,6 +31,20 @@ func main() {
 		cfg.Reuse = b
 	}
 	cfg.Token = os.Getenv("SANDBOX_TOKEN")
+	hash, set := os.LookupEnv("SANDBOX_TOKEN_SHA256")
+	if set && hash == "" {
+		// Not the same as unset: that would let everybody in.
+		slog.Error("SANDBOX_TOKEN_SHA256 must not be empty")
+		os.Exit(1)
+	}
+	cfg.TokenSHA256 = hash
+	if err := cfg.Validate(); err != nil {
+		slog.Error("invalid SANDBOX_TOKEN or SANDBOX_TOKEN_SHA256", "error", err)
+		os.Exit(1)
+	}
+	if cfg.Token == "" && cfg.TokenSHA256 == "" {
+		slog.Warn("no token is set: anybody who reaches this runner can use it")
+	}
 
 	srv := runner.NewServer(cfg)
 	slog.Info("sandbox runner listening", "addr", srv.Addr, "max_run", cfg.MaxRun.String(), "reuse", cfg.Reuse)

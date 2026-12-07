@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -521,8 +522,17 @@ func TestEndlessPreamble(t *testing.T) {
 }
 
 func TestRefusedBeforeClaim(t *testing.T) {
+	for name, set := range map[string]func(*Config){
+		"token": func(c *Config) { c.Token = "right" },
+		"hash":  func(c *Config) { c.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("right"))) },
+	} {
+		t.Run(name, func(t *testing.T) { testRefusedBeforeClaim(t, set) })
+	}
+}
+
+func testRefusedBeforeClaim(t *testing.T, set func(*Config)) {
 	cfg := testConfig(t)
-	cfg.Token = "right"
+	set(&cfg)
 	url := serve(t, cfg) // single use: a refusal that claims breaks the last step
 	send := func(owner, authorization string) *http.Response {
 		ct, body := encode(t, code("import os", "print('right' in os.environ.values())"), nil)
@@ -545,6 +555,21 @@ func TestRefusedBeforeClaim(t *testing.T) {
 	res, _, err := decode(send("u1", "Bearer right"))
 	if err != nil || res.Stdout != "False\n" {
 		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+func TestValidate(t *testing.T) {
+	hash := strings.Repeat("0a", 32)
+	for _, tc := range []struct {
+		token, hash string
+		ok          bool
+	}{
+		{"", "", true}, {"t", "", true}, {"", hash, true},
+		{"t", hash, false}, {"", hash[2:], false}, {"", "zz" + hash[2:], false},
+	} {
+		if err := (Config{Token: tc.token, TokenSHA256: tc.hash}).Validate(); (err == nil) != tc.ok {
+			t.Errorf("token %q, hash %q: err = %v", tc.token, tc.hash, err)
+		}
 	}
 }
 

@@ -3,6 +3,9 @@ package manager
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"slices"
@@ -45,6 +48,7 @@ const (
 type podEntry struct {
 	Pod
 	state podState
+	token string // exists only here; the pod knows its hash
 	// Both are the manager's own time: node clocks may be wrong.
 	born  time.Time
 	since time.Time // when it began starting
@@ -155,7 +159,9 @@ func (p *Pool) Acquire(ctx context.Context, owner string) (Pod, func(), error) {
 		release()
 		return Pod{}, nil, err
 	}
-	return e.Pod, release, nil
+	pod := e.Pod
+	pod.Token = e.token
+	return pod, release, nil
 }
 
 func (p *Pool) release(e *podEntry, owner string) {
@@ -344,7 +350,10 @@ func (p *Pool) fill(ctx context.Context) {
 	}
 	for p.count(stateStarting, stateIdle) < p.cfg.Idle &&
 		p.count(stateStarting, stateIdle, stateBusy, stateDeleting) < p.cfg.Max {
-		pod, err := p.kube.Create(ctx)
+		// A token per pod: without a working NetworkPolicy, code in one pod
+		// could otherwise claim an idle one and wait there for the next user.
+		token := newToken()
+		pod, err := p.kube.Create(ctx, hashToken(token))
 		if err != nil {
 			p.warn(ctx, "create", err)
 			p.backOff()
@@ -352,9 +361,21 @@ func (p *Pool) fill(ctx context.Context) {
 		}
 		now := time.Now()
 		p.mu.Lock()
-		p.pods[pod.Name] = &podEntry{Pod: pod, state: stateStarting, born: now, since: now}
+		p.pods[pod.Name] = &podEntry{Pod: pod, token: token, state: stateStarting, born: now, since: now}
 		p.mu.Unlock()
 	}
+}
+
+func newToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b) // never fails
+	return hex.EncodeToString(b)
+}
+
+// hashToken returns what the runner gets as SANDBOX_TOKEN_SHA256.
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }
 
 // mayLog allows one log line a minute per kind of failure.

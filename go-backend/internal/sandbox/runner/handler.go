@@ -8,7 +8,9 @@
 package runner
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -48,6 +50,23 @@ type Config struct {
 	// Token, if set, is required as a bearer token (development; runner pods
 	// hold no secrets).
 	Token string
+	// TokenSHA256, if set, is the hex SHA-256 of the required bearer token
+	// (runner pods). The code can read it, but not use it.
+	TokenSHA256 string
+}
+
+// Validate checks the token settings.
+func (c Config) Validate() error {
+	if c.TokenSHA256 == "" {
+		return nil
+	}
+	if c.Token != "" {
+		return errors.New("set either a token or a token hash, not both")
+	}
+	if b, err := hex.DecodeString(c.TokenSHA256); err != nil || len(b) != sha256.Size {
+		return errors.New("the token hash must be a hex SHA-256")
+	}
+	return nil
 }
 
 // DefaultConfig returns the production limits.
@@ -138,11 +157,20 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request) {
 
 // authorize returns the refusal of a request, or 0. A web page in a
 // developer's browser can post a form to a local runner: the custom header
-// forces a CORS preflight, which fails, and the token stops DNS rebinding.
+// forces a CORS preflight, which fails, and the token stops DNS rebinding. In
+// the cluster the token keeps the code in other pods out.
 func (h *handler) authorize(r *http.Request) (status int, code string) {
 	if h.cfg.Token != "" {
 		got, want := []byte(r.Header.Get("Authorization")), []byte("Bearer "+h.cfg.Token)
 		if subtle.ConstantTimeCompare(got, want) != 1 {
+			return http.StatusUnauthorized, "unauthorized"
+		}
+	}
+	if h.cfg.TokenSHA256 != "" {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		got := sha256.Sum256([]byte(token))
+		want, err := hex.DecodeString(h.cfg.TokenSHA256)
+		if !ok || err != nil || subtle.ConstantTimeCompare(got[:], want) != 1 {
 			return http.StatusUnauthorized, "unauthorized"
 		}
 	}

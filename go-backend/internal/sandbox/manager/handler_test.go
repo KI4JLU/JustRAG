@@ -8,15 +8,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/justrag/go-backend/internal/sandbox"
+	"github.com/justrag/go-backend/internal/sandbox/runner"
 )
 
 const testToken = "0123456789abcdef0123456789abcdef"
@@ -161,6 +167,7 @@ func TestProxies(t *testing.T) {
 		_, _ = w.Write(respBody)
 	}, nil)
 
+	tokens := map[string]bool{}
 	for _, length := range []int64{int64(len(reqBody)), -1} {
 		r := e.request(t, t.Context(), bytes.NewReader(reqBody))
 		r.ContentLength = length
@@ -190,9 +197,14 @@ func TestProxies(t *testing.T) {
 		}
 		s.header.Del("User-Agent") // Go's own
 		s.header.Del("Content-Length")
-		if len(s.header) != 2 || s.header.Get(sandbox.OwnerHeader) != "owner-1" ||
+		auth, _ := strings.CutPrefix(s.header.Get("Authorization"), "Bearer ")
+		if len(auth) != 64 || auth == testToken || tokens[auth] {
+			t.Error("the runner did not get a token of its own")
+		}
+		tokens[auth] = true
+		if len(s.header) != 3 || s.header.Get(sandbox.OwnerHeader) != "owner-1" ||
 			s.header.Get("Content-Type") != "multipart/form-data; boundary=x" {
-			t.Errorf("the runner got the headers %v", s.header)
+			t.Errorf("the runner got %d headers: %v", len(s.header), s.header)
 		}
 	}
 	e.wantDeleted(t, 2)
@@ -219,7 +231,7 @@ func TestRunnerStatusPassesThrough(t *testing.T) {
 		conns.Add(1)
 		return dial(ctx, network, addr)
 	}
-	codes := []int{400, 409, 413, 500}
+	codes := []int{400, 413, 500}
 	for _, code := range codes {
 		status <- code
 		if got, body := do(t, e.request(t, t.Context(), strings.NewReader("x"))); got != code || body != "why" {
@@ -457,5 +469,109 @@ func TestRunnerErrorLog(t *testing.T) {
 				t.Errorf("no class %s in the log:\n%s", tc.class, logs)
 			}
 		})
+	}
+}
+
+// A fresh pod accepts its token. If it does not, somebody else was there.
+func TestUntrustedPod(t *testing.T) {
+	for _, code := range []int{401, 409} {
+		logs := captureLogs(t)
+		e := newEnv(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, "why")
+		}, nil)
+		if status, body := do(t, e.request(t, t.Context(), strings.NewReader("x"))); status != 502 || body != `{"error":"crashed"}`+"\n" {
+			t.Errorf("runner status %d: got %d %s, want 502 crashed", code, status, body)
+		}
+		if !strings.Contains(logs.String(), fmt.Sprintf("level=WARN msg=sandbox.request.pod_untrusted pod=pod-1 status=%d\n", code)) {
+			t.Errorf("runner status %d: no warning in the log:\n%s", code, logs)
+		}
+		e.wantDeleted(t, 1)
+	}
+}
+
+// The manager and real runners, one per pod.
+func TestEndToEnd(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("python3 is required in CI")
+		}
+		t.Skip("python3 not found")
+	}
+	logs := captureLogs(t)
+	var mu sync.Mutex
+	runners := map[string]*httptest.Server{} // by address
+	e := newEnv(t, nil, func(k *fakeKube, h *handler) {
+		h.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return (&net.Dialer{}).DialContext(ctx, network, runners[addr].Listener.Addr().String())
+		}
+	})
+	eventually(t, 2*time.Second, "pool filled", func() bool { return e.pool.count(stateIdle) == 3 })
+	mu.Lock()
+	for i := 1; i <= 3; i++ {
+		cfg := runner.DefaultConfig()
+		cfg.WorkDir = t.TempDir()
+		e.kube.set(func() { cfg.TokenSHA256 = e.kube.hashes[fmt.Sprintf("pod-%d", i)] })
+		srv := httptest.NewServer(runner.NewHandler(cfg))
+		t.Cleanup(srv.Close)
+		runners[fmt.Sprintf("10.0.0.%d:8080", i)] = srv
+	}
+	mu.Unlock()
+	var tokens []string
+	e.pool.mu.Lock()
+	for _, p := range e.pool.pods {
+		tokens = append(tokens, p.token)
+	}
+	e.pool.mu.Unlock()
+
+	// Code in one pod cannot use up another one: without a token, or with a
+	// token of another pod, every runner refuses and stays fresh.
+	for i := 1; i <= 3; i++ {
+		var own string
+		e.kube.set(func() { own = e.kube.hashes[fmt.Sprintf("pod-%d", i)] })
+		for _, token := range append([]string{"", testToken, own}, tokens...) {
+			if hashToken(token) == own {
+				continue
+			}
+			r := e.request(t, t.Context(), strings.NewReader("x"))
+			r.URL.Host = runners[fmt.Sprintf("10.0.0.%d:8080", i)].Listener.Addr().String()
+			r.Header.Set("Authorization", "Bearer "+token)
+			if token == "" {
+				r.Header.Del("Authorization")
+			}
+			if status, _ := do(t, r); status != http.StatusUnauthorized {
+				t.Fatalf("pod %d answered a foreign request with %d", i, status)
+			}
+		}
+	}
+
+	for i := range 3 {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		if err := sandbox.Write(mw, "meta", sandbox.RunMeta{Code: fmt.Sprintf("print(%d)", i)}, nil); err != nil {
+			t.Fatal(err)
+		}
+		r := e.request(t, t.Context(), &body)
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, params, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		var res sandbox.RunResult
+		if err := sandbox.ReadHead(multipart.NewReader(resp.Body, params["boundary"]), "result", &res, 1<<20); err != nil {
+			t.Fatalf("status %d: %v", resp.StatusCode, err)
+		}
+		if res.Outcome != sandbox.OutcomeOK || res.Stdout != fmt.Sprintf("%d\n", i) {
+			t.Errorf("run %d: %+v", i, res)
+		}
+	}
+	for _, token := range tokens {
+		if strings.Contains(logs.String(), token) {
+			t.Error("a pod token is in the log")
+		}
 	}
 }

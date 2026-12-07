@@ -36,12 +36,13 @@ type fakeKube struct {
 	listErr     error
 	deleteErr   error
 	created     []string
+	hashes      map[string]string // token hash by pod name
 	deleted     []string
 	maxExisting int
 }
 
 func newFakeKube(existing ...string) *fakeKube {
-	k := &fakeKube{pods: map[string]Pod{}, gone: map[string]time.Time{}}
+	k := &fakeKube{pods: map[string]Pod{}, gone: map[string]time.Time{}, hashes: map[string]string{}}
 	for _, name := range existing {
 		k.pods[name] = Pod{Name: name, IP: "10.0.0.99", Ready: true}
 	}
@@ -71,7 +72,7 @@ func (k *fakeKube) List(context.Context) ([]Pod, error) {
 	return pods, nil
 }
 
-func (k *fakeKube) Create(context.Context) (Pod, error) {
+func (k *fakeKube) Create(_ context.Context, tokenSHA256 string) (Pod, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.reap()
@@ -82,6 +83,7 @@ func (k *fakeKube) Create(context.Context) (Pod, error) {
 	n := len(k.created) + 1
 	p := Pod{Name: fmt.Sprintf("pod-%d", n), Created: time.Now()}
 	k.created = append(k.created, p.Name)
+	k.hashes[p.Name] = tokenSHA256
 	stored := p
 	if !k.neverReady {
 		stored.Ready, stored.IP = true, cmp.Or(k.ip, fmt.Sprintf("10.0.0.%d", n))
@@ -209,6 +211,15 @@ func TestAcquireDeletesAfterRelease(t *testing.T) {
 				t.Fatalf("%s was handed out twice", pod.Name)
 			}
 			seen[pod.Name] = true
+			if len(pod.Token) != 64 || seen[pod.Token] {
+				t.Fatal("the pod has no token of its own")
+			}
+			seen[pod.Token] = true
+			k.set(func() {
+				if k.hashes[pod.Name] != hashToken(pod.Token) {
+					t.Error("the pod was created with the hash of another token")
+				}
+			})
 			if pod.IP == "" {
 				t.Fatal("pod without an IP")
 			}

@@ -24,7 +24,7 @@ const (
 	resultDone         = "done"         // the runner's result was passed on
 	resultRefused      = "refused"      // the runner answered with an error status
 	resultBusy         = "busy"         // no pod in time
-	resultCrashed      = "crashed"      // the runner died or took too long
+	resultCrashed      = "crashed"      // the runner died, took too long or is not trustworthy
 	resultDisconnected = "disconnected" // the client left or stopped sending
 )
 
@@ -165,6 +165,7 @@ func (h *handler) proxy(w http.ResponseWriter, r *http.Request, pod Pod, owner s
 	if r.ContentLength == 0 {
 		out.Body = http.NoBody
 	}
+	out.Header.Set("Authorization", "Bearer "+pod.Token) // never the client's
 	out.Header.Set(sandbox.OwnerHeader, owner)
 	if ct := r.Header.Get("Content-Type"); ct != "" {
 		out.Header.Set("Content-Type", ct)
@@ -189,6 +190,14 @@ func (h *handler) proxy(w http.ResponseWriter, r *http.Request, pod Pod, owner s
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusConflict {
+		// A fresh runner accepts its token: something else used this one or
+		// answers in its place.
+		release()
+		logctx.From(r.Context()).Warn("sandbox.request.pod_untrusted", "pod", pod.Name, "status", resp.StatusCode)
+		writeError(w, http.StatusBadGateway, resultCrashed)
+		return
+	}
 
 	// Assigned as a whole: without a content type net/http must not guess one.
 	w.Header()["Content-Type"] = resp.Header["Content-Type"]

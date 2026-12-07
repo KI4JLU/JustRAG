@@ -58,7 +58,7 @@ const createdPod = `{"metadata":{"name":"sandbox-runner-x","creationTimestamp":"
 func TestPodSpec(t *testing.T) {
 	api := &apiServer{status: http.StatusCreated, answer: createdPod}
 	k, _ := testKube(t, api, nil)
-	pod, err := k.Create(t.Context())
+	pod, err := k.Create(t.Context(), "the-hash")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,10 @@ func TestPodSpec(t *testing.T) {
 	      "image": "runner@sha256:abc",
 	      "imagePullPolicy": "IfNotPresent",
 	      "ports": [{"containerPort": 8080}],
-	      "env": [{"name": "SANDBOX_MAX_SECONDS", "value": "60"}],
+	      "env": [
+	        {"name": "SANDBOX_MAX_SECONDS", "value": "60"},
+	        {"name": "SANDBOX_TOKEN_SHA256", "value": "the-hash"}
+	      ],
 	      "readinessProbe": {"httpGet": {"path": "/healthz", "port": 8080}, "periodSeconds": 1},
 	      "resources": {"requests": {"memory": "1Gi"}, "limits": {"memory": "1Gi", "cpu": "1"}},
 	      "securityContext": {
@@ -120,7 +123,7 @@ func TestPodSpec(t *testing.T) {
 func TestPullSecret(t *testing.T) {
 	api := &apiServer{status: http.StatusCreated, answer: createdPod}
 	k, _ := testKube(t, api, func(c *KubeConfig) { c.PullSecret = "ghcr" })
-	if _, err := k.Create(t.Context()); err != nil {
+	if _, err := k.Create(t.Context(), "the-hash"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(api.body, `"imagePullSecrets":[{"name":"ghcr"}]`) {
