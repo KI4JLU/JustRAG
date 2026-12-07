@@ -36,7 +36,7 @@ const approval = () => screen.getByRole('switch', { name: '„In diesem Chat erl
 const configUrl = expect.stringMatching(/\/api\/site-config$/);
 const updateUrl = expect.stringMatching(/\/api\/admin\/agents\/atlas$/);
 const edit = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
-const open = () => render(<AdminHarness section="agents" userRole="superadmin" />);
+const open = (role = 'superadmin') => render(<AdminHarness section="agents" userRole={role} />);
 
 function responses(config: Record<string, string>, item = agent) {
     vi.mocked(axios.get).mockImplementation(async url => {
@@ -69,8 +69,8 @@ it('loads the main agent even when its availability is off and displays its runt
     expect(save()).toBeDisabled();
 });
 
-it('saves edited settings from the footer and displays the normalized response', async () => {
-    open();
+it.each(['admin', 'superadmin'])('saves all four fields from the footer as %s and displays the normalized response', async role => {
+    open(role);
     await screen.findByDisplayValue('Beratung');
     const unicodeName = '🌱'.repeat(100);
     const unicodeDescription = '🌍'.repeat(1000);
@@ -111,8 +111,8 @@ it('marks invalid fields, focuses the first error and keeps all edits local', as
     expect(axios.post).not.toHaveBeenCalled();
 });
 
-it('stages the exact server defaults, including an explicit null limit, until Save', async () => {
-    open();
+it.each(['admin', 'superadmin'])('stages the server defaults for %s until Save', async role => {
+    open(role);
     await screen.findByDisplayValue('Beratung');
     await userEvent.click(screen.getByRole('button', { name: 'Agenten-Standardwerte wiederherstellen' }));
     expect(name()).toHaveValue(agent.defaults.name);
@@ -121,6 +121,44 @@ it('stages the exact server defaults, including an explicit null limit, until Sa
     expect(axios.put).not.toHaveBeenCalled();
     await userEvent.click(save());
     expect(axios.put).toHaveBeenCalledExactlyOnceWith(updateUrl, agent.defaults);
+    expect(save()).toBeDisabled();
+    expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('shows both saved global switches as read-only to an admin when chat is off', async () => {
+    responses({ agent_chat_enabled: 'false', agent_chat_allow_chat_approval: 'true' });
+    open('admin');
+    expect(await screen.findByText(theme.t('admAgentChatOff'))).toBeVisible();
+    expect(screen.getByText(theme.t('admAgentSwitchPermission'))).toBeVisible();
+    for (const control of [gate(), approval()]) {
+        expect(control).toBeDisabled();
+        expect(control).toHaveAccessibleDescription(/Nur Superadmins/);
+        await userEvent.click(control);
+    }
+    expect(gate()).not.toBeChecked();
+    expect(approval()).toBeChecked();
+    expect(save()).toBeDisabled();
+    expect(screen.queryByRole('button', { name: theme.t('admAgentRestore') })).toBeNull();
+    expect(axios.get).not.toHaveBeenCalledWith(expect.stringMatching(/\/admin\/agents$/), expect.anything());
+    expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('excludes staged global changes from an admin save if permissions change in an open dialog', async () => {
+    const view = open();
+    await screen.findByDisplayValue('Beratung');
+    await userEvent.click(approval());
+    expect(save()).toBeEnabled();
+
+    view.rerender(<AdminHarness section="agents" userRole="admin" />);
+    expect(approval()).toBeChecked();
+    expect(approval()).toBeDisabled();
+    expect(gate()).toBeDisabled();
+    expect(save()).toBeDisabled();
+
+    edit(name(), 'Neu');
+    await userEvent.click(save());
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(updateUrl, { ...agent.settings, name: 'Neu' });
+    expect(axios.post).not.toHaveBeenCalled();
     expect(save()).toBeDisabled();
 });
 

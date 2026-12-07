@@ -25,11 +25,12 @@ function configFlag(raw: string | undefined, fallback: boolean) {
 
 export type AgentEditState = 'clean' | 'dirty' | 'saving';
 
-function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditState) => void) {
+function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateChange: (state: AgentEditState) => void) {
     const { t } = useTheme();
     const toast = useToast();
     const [savedFlags, setSavedFlags] = useState<Flags | null>(null);
-    const [flags, setFlags] = useState<Flags | null>(null);
+    const [draftFlags, setFlags] = useState<Flags | null>(null);
+    const flags = canWriteGlobal ? draftFlags : savedFlags;
     const [agent, setAgent] = useState<AdminAgent | null>(null);
     const [draft, setDraft] = useState<AgentDraft | null>(null);
     const [loadError, setLoadError] = useState<unknown>(null);
@@ -74,8 +75,14 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
     }, [loadAgent, attempt]);
 
     const agentDirty = !!(agent && draft && !sameDraft(draft, agentDraft(agent.settings)));
-    const dirty = agentDirty || flags?.agent_chat_enabled !== enabled
-        || flags?.agent_chat_allow_chat_approval !== savedFlags?.agent_chat_allow_chat_approval;
+    const flagPatch: Record<string, string> = {};
+    if (canWriteGlobal && flags && savedFlags) {
+        for (const key of Object.keys(flags) as (keyof Flags)[]) {
+            if (flags[key] !== savedFlags[key]) flagPatch[key] = String(flags[key]);
+        }
+    }
+    const flagsDirty = Object.keys(flagPatch).length > 0;
+    const dirty = agentDirty || flagsDirty;
     useEffect(() => {
         onEditStateChange(saving ? 'saving' : dirty ? 'dirty' : 'clean');
     }, [dirty, saving, onEditStateChange]);
@@ -121,13 +128,9 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
                 setAgent({ ...agent, settings: data });
                 setDraft(agentDraft(data));
             }
-            const patch: Record<string, string> = {};
-            for (const key of Object.keys(flags) as (keyof Flags)[]) {
-                if (flags[key] !== savedFlags[key]) patch[key] = String(flags[key]);
-            }
-            if (Object.keys(patch).length) {
-                await axios.post(configUrl, { configs: patch });
-                if ('agent_chat_enabled' in patch) discoveryChanged = true;
+            if (flagsDirty) {
+                await axios.post(configUrl, { configs: flagPatch });
+                if ('agent_chat_enabled' in flagPatch) discoveryChanged = true;
                 setSavedFlags(flags);
                 if (!flags.agent_chat_enabled) {
                     setAgent(null);
@@ -153,17 +156,18 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
         if (agent) setDraft(agentDraft(agent.defaults));
         clearAll();
     }
-    return { flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry };
+    return { canWriteGlobal, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry };
 }
 
 const AgentSettingsContext = createContext<ReturnType<typeof useAgentSettings> | null>(null);
 
-export function AgentSettingsProvider({ active, onEditStateChange, children }: {
+export function AgentSettingsProvider({ active, canWriteGlobal, onEditStateChange, children }: {
     active: boolean;
+    canWriteGlobal: boolean;
     onEditStateChange: (state: AgentEditState) => void;
     children: ReactNode;
 }) {
-    const editor = useAgentSettings(active, onEditStateChange);
+    const editor = useAgentSettings(active, canWriteGlobal, onEditStateChange);
     return <AgentSettingsContext.Provider value={editor}>{children}</AgentSettingsContext.Provider>;
 }
 

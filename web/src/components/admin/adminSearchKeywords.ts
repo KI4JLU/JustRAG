@@ -89,11 +89,7 @@ const FIXED_WORDS: Partial<Record<AdminSection, readonly string[]>> = {
     health: ['System Health', 'Queue', 'Redis', 'CPU', 'Knowledge Bases', 'Dateien', 'Files'],
 };
 
-/** The search keywords of every section, in the session language. */
-export function adminSectionKeywords(t: (key: string) => string): Record<AdminSection, string[]> {
-    const out = {} as Record<AdminSection, string[]>;
-    for (const section of Object.keys(ADMIN_SEARCH_KEYS) as AdminSection[]) {
-        out[section] = [...ADMIN_SEARCH_KEYS[section].map(t), ...(FIXED_WORDS[section] ?? [])];
-    }
-    return out;
+/** Called for each visible section when building the dialog's navigation and search. */
+export function adminSectionKeywords(section: AdminSection, t: (key: string) => string): string[] {
+    return [...ADMIN_SEARCH_KEYS[section].map(t), ...(FIXED_WORDS[section] ?? [])];
 }

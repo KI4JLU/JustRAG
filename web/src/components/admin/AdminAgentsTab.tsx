@@ -14,22 +14,24 @@ function LoadingRows() {
 export default function AdminAgentsTab({ footerSlot }: { footerSlot?: HTMLElement | null }) {
     const { t } = useTheme();
     const id = useId();
-    const { flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry } = useAdminAgentSettings();
+    const { canWriteGlobal, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry } = useAdminAgentSettings();
+    const permissionHintId = canWriteGlobal ? undefined : id + '-permission';
     return (
         <Stack>
             <form id={id} noValidate onSubmit={save}>
                 <Stack>
-                    <PanelSection title={t('admAgentChat')}>
+                    <PanelSection title={t('admAgentChat')}
+                        hint={permissionHintId && <span id={permissionHintId}>{t('admAgentSwitchPermission')}</span>}>
                         {flags ? <Stack>
                             <SettingsRow label={t('admAgentGate')} labelId={id + '-gate'}
                                 description={<span id={id + '-gate-help'}>{t('admAgentGateHelp')}</span>}
-                                control={<Switch checked={flags.agent_chat_enabled} disabled={saving}
-                                    aria-labelledby={id + '-gate'} aria-describedby={id + '-gate-help'}
+                                control={<Switch checked={flags.agent_chat_enabled} disabled={!canWriteGlobal || saving}
+                                    aria-labelledby={id + '-gate'} aria-describedby={[id + '-gate-help', permissionHintId].filter(Boolean).join(' ')}
                                     onCheckedChange={v => setFlags({ ...flags, agent_chat_enabled: v })} />} />
                             <SettingsRow label={t('admAgentApproval')} labelId={id + '-approval'}
                                 description={<span id={id + '-approval-help'}>{t('admAgentApprovalHelp')}</span>}
-                                control={<Switch checked={flags.agent_chat_allow_chat_approval} disabled={saving}
-                                    aria-labelledby={id + '-approval'} aria-describedby={id + '-approval-help'}
+                                control={<Switch checked={flags.agent_chat_allow_chat_approval} disabled={!canWriteGlobal || saving}
+                                    aria-labelledby={id + '-approval'} aria-describedby={[id + '-approval-help', permissionHintId].filter(Boolean).join(' ')}
                                     onCheckedChange={v => setFlags({ ...flags, agent_chat_allow_chat_approval: v })} />} />
                         </Stack> : !loadError && <LoadingRows />}
                     </PanelSection>

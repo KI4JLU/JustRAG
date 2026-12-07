@@ -137,9 +137,7 @@ interface AdminUIProps {
  * The admin console (user menu → „Admin-Einstellungen"), on the DS `SettingsDialog`
  * like the user and KB settings. Sections sit under the old page's nav groups
  * as dialog group headings: configuration, knowledge bases (overview, then
- * public KBs), users, monitoring. A system admin sees what the routes
- * let them use; the rest (authentication, search, agents, settings, eval) is
- * superadmin-only.
+ * public KBs), users, monitoring. Navigation and search share the same visible sections.
  *
  * Mount it only while open: it fetches the open section's data on mount.
  */
@@ -156,13 +154,13 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     const { t } = useTheme();
     const { showConfirm } = useModalContext();
 
-    // Authentication, search, agents, settings and eval are superadmin-only
-    // (their routes sit on superadminChain); an admin would only collect 403s.
     const isSuperadmin = user.role === 'superadmin';
     const isAdmin = isSuperadmin || user.role === 'admin';
     const visibleTabs: AdminTab[] = [
         'configs',
-        ...(isSuperadmin ? ['auth', 'search', 'agents', 'mcp', 'agent', 'site', 'extensions'] as const : []),
+        ...(isSuperadmin ? ['auth', 'search'] as const : []),
+        ...(isAdmin ? ['agents'] as const : []),
+        ...(isSuperadmin ? ['mcp', 'agent', 'site', 'extensions'] as const : []),
         // The system notice is the one site setting admins edit (PUT /api/admin/system-notice).
         ...(isAdmin ? ['notice', 'kb-overview'] as const : []),
         'global-kbs',
@@ -707,15 +705,13 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     };
 
     // The dialog's search finds a section by its name and by the labels of what is inside it.
-    const keywords = adminSectionKeywords(t);
-
     const sections: SettingsSection[] = visibleTabs.map((tab) => {
         const { icon: Icon, label, group } = sectionMeta[tab];
         return {
             value: tab,
             label,
             group,
-            keywords: keywords[tab],
+            keywords: adminSectionKeywords(tab, t),
             icon: <Icon aria-hidden="true" />,
             content: <div className="admin-section pt-6">{content(tab)}</div>,
         };
@@ -755,7 +751,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     }
 
     return (
-        <AgentSettingsProvider active={open && activeTab === 'agents'} onEditStateChange={setAgentEditState}>
+        <AgentSettingsProvider active={open && activeTab === 'agents'} canWriteGlobal={isSuperadmin} onEditStateChange={setAgentEditState}>
             {hasEdits && <LeaveGuard when allow={leaving} confirm={confirmLeave} />}
             <McpSettingsProvider active={open && activeTab === 'mcp'} onEditStateChange={setMcpEditState}>
                 <SettingsDialog

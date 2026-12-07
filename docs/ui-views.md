@@ -285,7 +285,7 @@ A section the user may not see falls back to `configs`.
 | `configs` | `admin/AdminConfigsTab` (AI models) | Admin | Create and edit form |
 | `auth` | `admin/AdminAuthTab` | Superadmin | Create and edit form; the local-login switch (`admin/LocalLoginSetting`, `local_auth_enabled`) above the providers, locked off while `DISABLE_LOCAL_AUTH` is set |
 | `search` | `admin/AdminSearchTab` | Superadmin | — |
-| `agents` | `admin/AdminAgentsTab` (Agenten, `?admin=agents`) | Superadmin | Global agent chat and chat-wide tool approval switches. Once agent chat is enabled, edit the Atlas Agent’s name, description, step limit and availability, inspect its model and tools, or restore its defaults. |
+| `agents` | `admin/AdminAgentsTab` (Agenten, `?admin=agents`) | Admin and superadmin. Only superadmins can change the global switches. | Both roles can view the agent chat and chat-wide tool approval switches. Once agent chat is enabled, edit the Atlas Agent’s name, description, step limit and availability, inspect its model and tools, or restore its defaults. |
 | `mcp` | `admin/AdminMCPSection` (Werkzeuge (MCP), `?admin=mcp`) | Superadmin | Internal tools, external MCP server list and connection status, add-server form and JSON editor. |
 | `agent` | `admin/AdminAgentTab` (Agenten (legacy), `?admin=agent`) | Superadmin | Legacy RAG pipeline settings. |
 | `site` | `admin/AdminSiteTab` | Superadmin | — |
