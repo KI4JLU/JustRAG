@@ -28,6 +28,8 @@ import type { LegalPageType } from '../pages/LegalPage';
  * `onNavigate`).
  */
 export interface AppNavContextValue {
+  /** Agent chat destinations are available in search only after discovery. */
+  agentChatEnabled?: boolean;
   /** „Mein Wissen" — the topics this user owns. */
   onViewMyTopics: () => void;
   /** „Geteiltes Wissen" — private shares plus globally visible topics. */

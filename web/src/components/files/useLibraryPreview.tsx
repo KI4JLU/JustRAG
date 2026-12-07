@@ -8,10 +8,11 @@ import { userErrorMessage } from '../../utils/userErrors';
 import { withTruncationNote } from '../../utils/previewText';
 import type { LibraryFile } from '../../hooks/useLibraryFiles';
 import { LibraryPreviewDialogs, type LibraryPreviewTarget } from './LibraryPreviewDialogs';
+import type { PdfFocus } from '../../utils/passageMarks';
 import type { PreviewBack } from '../preview/PreviewHeader';
 
 /** A topic's file without a library row (a synced source's entry). */
-export interface KbFileRef { id: string; name: string; mime: string; kbId: string; origin?: string }
+export interface KbFileRef { id: string; name: string; mime: string; kbId: string; origin?: string; page?: number; focus?: PdfFocus }
 
 /** A topic copy whose tables are built (a spreadsheet's preview reads them). */
 const INDEXED = new Set(['completed', 'partial']);
@@ -24,13 +25,15 @@ const INDEXED = new Set(['completed', 'partial']);
  * finished embedding, in a topic the caller may preview. Returns the opener and the dialogs to render.
  */
 export interface LibraryPreviewOptions {
+    /** Download permission when opening a cited topic file. Library owners can download their own files. */
+    canDownload?: boolean;
     /** Topics whose tables the caller may read (`previewSources`): a spreadsheet's preview picks among these. */
     canPreviewIn?: (kbId: string) => boolean;
     /** A topic to try first (the one open beside the side panel). */
     preferKb?: string;
 }
 
-export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOptions = {}): {
+export function useLibraryPreview({ canPreviewIn, preferKb, canDownload }: LibraryPreviewOptions = {}): {
     /** `back`: the way back to the list the file was opened from („‹ crawl"). */
     openPreview: (file: Pick<LibraryFile, 'id' | 'name' | 'mime' | 'kbs'>, returnFocus?: HTMLElement | null, back?: PreviewBack) => void;
     /** Opens a file of a topic that has no library row (a synced source's entry), read from that copy. */
@@ -126,7 +129,7 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
         opener.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
         switch (kind) {
             case 'pdf':
-                show({ kind: 'pdf', id, name, downloadPath });
+                show({ kind: 'pdf', id, name, downloadPath: `/api/files/${id}/preview`, page: file.page, focus: file.focus });
                 return;
             case 'image':
             case 'audio':
@@ -157,6 +160,6 @@ export function useLibraryPreview({ canPreviewIn, preferKb }: LibraryPreviewOpti
         }
     }, [t, toast]);
 
-    const previewHost = <LibraryPreviewDialogs open={open} onClose={close} onLeave={cancel} />;
+    const previewHost = <LibraryPreviewDialogs canDownload={canDownload} open={open} onClose={close} onLeave={cancel} />;
     return { openPreview, openKbFile, cancel, previewHost };
 }

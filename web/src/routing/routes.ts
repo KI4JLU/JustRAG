@@ -27,6 +27,7 @@ function buildRouteTree(rootComponent: RouteComponent) {
   // the whole tree, which silently turns every typed `navigate` into an
   // untyped one.
   const myTopics = createRoute({ getParentRoute: () => rootRoute, path: '/' });
+  const agentStart = createRoute({ getParentRoute: () => rootRoute, path: '/chat' });
   const sharedTopics = createRoute({ getParentRoute: () => rootRoute, path: '/shared' });
   const discover = createRoute({ getParentRoute: () => rootRoute, path: '/discover' });
   // The translation extension (only while it is switched on).
@@ -48,7 +49,7 @@ function buildRouteTree(rootComponent: RouteComponent) {
   const chat = createRoute({ getParentRoute: () => rootRoute, path: '/c/$chatId' });
 
   return rootRoute.addChildren([
-    myTopics, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
+    myTopics, agentStart, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
     globalKbSettings, kb, chat, notifications,
   ]);
 }

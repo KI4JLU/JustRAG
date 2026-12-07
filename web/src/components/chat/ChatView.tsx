@@ -1,13 +1,14 @@
+import { useVisibleTurnRead } from '../../hooks/useVisibleTurnRead';
+import { ChatContentPanel } from './ChatContentPanel';
 import { memo, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Brain, ArrowUp, ArrowLeft,
   X, Check, Pencil,
-  Globe, FileText, Quote, Files,
+  Globe, FileText,
 } from 'lucide-react';
 import type { Message } from '../../types';
 import { chatPlaceholderFor } from '../../utils/systemNames';
 import { useTheme } from '../../contexts/ThemeContext';
-import { IS_APPLE } from '../../utils/searchShortcut';
 import { useAuth } from '../../contexts/AuthContext';
 import { useKbCore } from '../../contexts/KbCoreContext';
 import { useKbChat } from '../../contexts/KbChatContext';
@@ -29,14 +30,13 @@ import { LibrarySidePanel } from '../files/LibrarySidePanel';
 import { LIBRARY_DRAG_TYPE, isLibraryDrag, parseLibraryDrag } from '../files/libraryDrag';
 import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { useToast } from '../../contexts/ToastContext';
-import { STORAGE_NAMESPACE } from '../../hooks/useStoredFlag';
 import {
   InputGroupAddon,
   ChatStage, ChatStageColumn, Skeleton, SkeletonText, PromptInput, PromptSuggestions, PromptInputButton, PromptInputSubmit,
   PromptInputActionMenu, PromptInputActionMenuTrigger, PromptInputActionMenuContent, PromptInputActionMenuItem, PromptInputActionAddAttachments,
   PromptInputAttachments, PromptInputAttachment, usePromptInputAttachments, Badge, Notice,
   DropdownMenuLabel, DropdownMenuSeparator, Tooltip, TooltipTrigger, TooltipContent,
-  Alert, AlertDescription, AlertAction, Spinner, Button, AppShellSidePanel, usePersistedWidth,
+  Alert, AlertDescription, AlertAction, Spinner, Button,
   MessageScrollerProvider, MessageScroller, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem, MessageScrollerButton,
 } from '@ki4jlu/design-system';
 import MessageBubble from './MessageBubble';
@@ -46,25 +46,8 @@ import { canOpenKbTopicSettings, chatSourceSelection, kbSourceRights } from '../
 import { sourceFlagsOf, sourceFlagsPatch } from '../../utils/kbRoleRights';
 import { isChatWebSearchAvailable } from '../../utils/chatWebSearch';
 import { DraftTextarea, EnhanceDraftMenu, DraftSubmit } from './ComposerDraftControls';
-import { SourcePanel } from '../sources/SourcePanel';
-import { CitationsPanel } from '../sources/CitationsPanel';
-import { SourcePanelContext, type SourcePanelApi, type SourcePanelTarget } from '../../contexts/SourcePanelContext';
 import { formatDaySeparator, sameLocalDay } from '../../utils/chatDates';
 import type { PdfFocus } from '../../utils/passageMarks';
-
-
-// The chat's side panel. Its tab kinds: the source list and a cited source
-// (a browser is to follow). Its width is
-// remembered per device, like the navigation's (useSidebarResize).
-const CITATION_TAB = 'citation';
-const CITATIONS_TAB = 'citations';
-// The user's file library (Dateien), to drag into Quellen or the composer.
-const FILES_TAB = 'files';
-const SIDE_PANEL_CHORD = IS_APPLE ? 'Meta+Alt' : 'Control+Alt';
-const isSidePanelChord = (e: KeyboardEvent) =>
-  e.altKey && !e.shiftKey && (IS_APPLE ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
-const SIDE_PANEL_WIDTH_KEY = `${STORAGE_NAMESPACE}kb.sidepanel.width`;
-const SIDE_PANEL_BOUNDS = { min: 360, max: 900, default: 480 } as const;
 
 
 /**
@@ -110,23 +93,7 @@ const ChatViewComp = () => {
     chat, openingChat, routeChatId, reasoningEnabled, setReasoningEnabled,
     webSearchEnabled: webSearch, setWebSearchEnabled: setWebSearch,
   } = useKbChat();
-  const markShownTurnRead = chat.markShownTurnRead;
-  useEffect(() => {
-    if (openingChat || !markShownTurnRead) return;
-    let controller: AbortController | undefined;
-    const updateRead = () => {
-      controller?.abort();
-      if (document.visibilityState === 'hidden') return;
-      controller = new AbortController();
-      markShownTurnRead(controller.signal);
-    };
-    updateRead();
-    document.addEventListener('visibilitychange', updateRead);
-    return () => {
-      document.removeEventListener('visibilitychange', updateRead);
-      controller?.abort();
-    };
-  }, [openingChat, markShownTurnRead]);
+  useVisibleTurnRead(openingChat, chat.markShownTurnRead);
   const { fileMgmt, webTools } = useKbData();
   const toast = useToast();
   // Composer files are uploaded as chat attachments as soon as they are attached.
@@ -364,80 +331,22 @@ const ChatViewComp = () => {
   // transcript so it survives the scroller remount on chat switch.
   const messageSections = useMessageSections();
 
-  // „In Quelle öffnen": one cited source beside the answers, closed again
-  // whenever another chat's transcript is loaded.
-  const [sourcePanelTarget, setSourcePanelTarget] = useState<SourcePanelTarget | null>(null);
-  // The chat's side panel (set up below): whether it is shown, its open
-  // tabs in strip order, and the shown one.
-  const [sidePanelOpen, setSidePanelOpen] = useState(false);
-  const [sidePanelMaximized, setSidePanelMaximized] = useState(false);
-  const [sideTabs, setSideTabs] = useState<string[]>([]);
-  const [activeSideTab, setActiveSideTab] = useState<string | null>(null);
-  const [panelTranscriptKey, setPanelTranscriptKey] = useState(chat.transcriptKey);
-  if (panelTranscriptKey !== chat.transcriptKey) {
-    setPanelTranscriptKey(chat.transcriptKey);
-    // The cited source belongs to that transcript; the citation list
-    // follows the chat and stays.
-    setSourcePanelTarget(null);
-    const rest = sideTabs.filter(tab => tab !== CITATION_TAB);
-    if (rest.length !== sideTabs.length) {
-      setSideTabs(rest);
-      if (activeSideTab === CITATION_TAB) setActiveSideTab(rest[rest.length - 1] ?? null);
-      if (rest.length === 0) setSidePanelOpen(false);
-    }
-  }
-  // The side panel beside the chat (the shell's AppShellSidePanel): a cited
-  // source is a tab in it. Its toggle hides the panel and keeps the tab;
-  // closing the tab hides the panel, as closing the last tab does.
-  const [sidePanelWidth, setSidePanelWidth] = usePersistedWidth(SIDE_PANEL_WIDTH_KEY, {
-    defaultWidth: SIDE_PANEL_BOUNDS.default, minWidth: SIDE_PANEL_BOUNDS.min, maxWidth: SIDE_PANEL_BOUNDS.max,
-  });
-  const showSideTab = useCallback((id: string) => {
-    setSideTabs(prev => (prev.includes(id) ? prev : [...prev, id]));
-    setActiveSideTab(id);
-    setSidePanelOpen(true);
-  }, [setActiveSideTab, setSidePanelOpen]);
-  // The tab that takes a closed one's place becomes active; closing the
-  // last one hides the panel.
-  const closeSideTab = useCallback((id: string) => {
-    const index = sideTabs.indexOf(id);
-    if (index < 0) return;
-    const rest = sideTabs.filter(tab => tab !== id);
-    setSideTabs(rest);
-    if (id === CITATION_TAB) setSourcePanelTarget(null);
-    if (id === activeSideTab) setActiveSideTab(rest[Math.min(index, rest.length - 1)] ?? null);
-    if (rest.length === 0) setSidePanelOpen(false);
-  }, [sideTabs, activeSideTab, setSourcePanelTarget, setActiveSideTab, setSidePanelOpen]);
-  // ⌥⌘B (Ctrl+Alt+B) shows and hides the side panel, ⌥⌘F maximises it.
-  // By `code`: with ⌥ held, macOS reports another character as `key`.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!isSidePanelChord(e)) return;
-      if (e.code === 'KeyB') {
-        e.preventDefault();
-        setSidePanelOpen(open => !open);
-      } else if (e.code === 'KeyF') {
-        e.preventDefault();
-        setSidePanelOpen(true);
-        setSidePanelMaximized(max => !max);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, []);
-  const sourcePanelApi = useMemo<SourcePanelApi>(() => ({
-    target: sourcePanelTarget,
-    open: (target) => { setSourcePanelTarget(target); showSideTab(CITATION_TAB); },
-    close: () => closeSideTab(CITATION_TAB),
-  }), [sourcePanelTarget, showSideTab, closeSideTab, setSourcePanelTarget]);
-  const sourcePanelFile = sourcePanelTarget?.source.fileId
-    ? fileMgmt.files.find(f => f.id === sourcePanelTarget.source.fileId)
-    : undefined;
-
   const handleEditCancel = useCallback(() => chat.setEditingMessageId(null), [chat]);
 
   return (
-    <SourcePanelContext.Provider value={sourcePanelApi}>
+    <ChatContentPanel messages={chat.messages} transcriptKey={chat.transcriptKey}
+      files={fileMgmt.files} seeCitations={sourceRights.seeCitations}
+      sourceProps={{ canPreview: sourceRights.previewSources, canDownload: sourceRights.downloadSources,
+        onPdfOpen: handlePdfSourceOpen, onPreviewSource: handlePreviewSource, onPreviewUserFile: webTools.handlePreviewUserFile }}
+      filesPanel={currentKb && (
+        <LibrarySidePanel kbId={currentKb.id} canAdd={sourceRights.addSources}
+          onSourcesChanged={() => { void fileMgmt.fetchFiles(currentKb.id); }}
+          canAttach={canAttachLibrary} canPreviewIn={(id) => id !== currentKb.id || sourceRights.previewSources}
+          onAttach={f => {
+            if (uploadStart) autoSendRef.current = uploadStart.message;
+            attachmentsRef.current?.add([libraryRefFile(f)]);
+          }} />
+      )}>
     {/* ChatStage straight in the shell's <main>: the side panel renders into
         the shell's own column (AppShellSidePanel), the settings dialog into a portal. */}
     <>
@@ -948,97 +857,6 @@ const ChatViewComp = () => {
                   )}
 
                 </ChatStage>
-                {(() => {
-                  const sourcePanel = sourcePanelTarget && (
-                    <SourcePanel
-                      target={sourcePanelTarget}
-                      onClose={sourcePanelApi.close}
-                      onPassage={(passage) => setSourcePanelTarget(prev => (prev ? { ...prev, passage } : prev))}
-                      onNavigate={setSourcePanelTarget}
-                      fileOrigin={sourcePanelFile?.origin}
-                      fileType={sourcePanelFile?.type}
-                      onPdfOpen={handlePdfSourceOpen}
-                      onPreviewSource={handlePreviewSource}
-                      onPreviewUserFile={webTools.handlePreviewUserFile}
-                      canPreview={sourceRights.previewSources}
-                      canDownload={sourceRights.downloadSources}
-                    />
-                  );
-                  return (
-                    <AppShellSidePanel
-                      label={t('sidePanelLabel')}
-                      isOpen={sidePanelOpen}
-                      onOpenChange={setSidePanelOpen}
-                      expandLabel={t('sidePanelShow')}
-                      collapseLabel={t('sidePanelHide')}
-                      tabs={sideTabs.flatMap((id) => (
-                        id === CITATIONS_TAB ? [{
-                          id,
-                          title: t('sidePanelCitations'),
-                          icon: <Quote aria-hidden="true" />,
-                          closeLabel: t('sidePanelCloseCitations'),
-                        }] : id === FILES_TAB ? [{
-                          id,
-                          title: t('filesNav'),
-                          icon: <Files aria-hidden="true" />,
-                          closeLabel: t('sidePanelCloseFiles'),
-                        }] : sourcePanelTarget ? [{
-                          id,
-                          title: sourcePanelTarget.source.title,
-                          icon: <FileText aria-hidden="true" />,
-                          closeLabel: t('sourcePanelClose'),
-                        }] : []
-                      ))}
-                      activeTabId={activeSideTab}
-                      onTabChange={setActiveSideTab}
-                      onTabClose={closeSideTab}
-                      tabListLabel={t('sidePanelTabs')}
-                      // What the panel can open: the chat's citations. One cited
-                      // source opens from that list or from its chip in an answer.
-                      launchers={[
-                        ...(sourceRights.seeCitations ? [
-                          { id: CITATIONS_TAB, label: t('sidePanelCitations'), icon: <Quote aria-hidden="true" />, shortcut: t('sidePanelCitationsKey') },
-                        ] : []),
-                        { id: FILES_TAB, label: t('filesNav'), icon: <Files aria-hidden="true" />, shortcut: t('sidePanelFilesKey') },
-                      ]}
-                      onLaunch={showSideTab}
-                      addLabel={t('sidePanelAdd')}
-                      maximizeLabel={t('sidePanelMaximize')}
-                      restoreLabel={t('sidePanelRestore')}
-                      isMaximized={sidePanelMaximized}
-                      onMaximizedChange={setSidePanelMaximized}
-                      toggleKeyShortcuts={`${SIDE_PANEL_CHORD}+B`}
-                      maximizeKeyShortcuts={`${SIDE_PANEL_CHORD}+F`}
-                      width={sidePanelWidth}
-                      resize={{
-                        minWidth: SIDE_PANEL_BOUNDS.min,
-                        maxWidth: SIDE_PANEL_BOUNDS.max,
-                        onWidthChange: setSidePanelWidth,
-                        label: t('sidePanelResize'),
-                      }}
-                    >
-                      {activeSideTab === FILES_TAB && currentKb ? (
-                        <LibrarySidePanel
-                          kbId={currentKb.id}
-                          canAdd={sourceRights.addSources}
-                          onSourcesChanged={() => { void fileMgmt.fetchFiles(currentKb.id); }}
-                          canAttach={canAttachLibrary}
-                          canPreviewIn={(id) => id !== currentKb.id || sourceRights.previewSources}
-                          onAttach={(f) => {
-                            if (uploadStart) autoSendRef.current = uploadStart.message;
-                            attachmentsRef.current?.add([libraryRefFile(f)]);
-                          }}
-                        />
-                      ) : activeSideTab === CITATIONS_TAB ? (
-                        <CitationsPanel
-                          messages={chat.messages}
-                          target={sourcePanelTarget}
-                          onOpen={sourcePanelApi.open}
-                        />
-                      ) : sourcePanel}
-                    </AppShellSidePanel>
-                  );
-                })()}
       {showSystemPrompt && currentKb && canEditSystemPrompt && (
         // Modal over the chat: the chat stays where it was underneath and the
         // rest of the app is inert until the dialog closes.
@@ -1065,7 +883,7 @@ const ChatViewComp = () => {
         />
       )}
     </>
-    </SourcePanelContext.Provider>
+    </ChatContentPanel>
   );
 };
 

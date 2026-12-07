@@ -34,6 +34,7 @@ export type ChatRenameOutcome =
   | { status: 'cancelled' | 'failed' };
 
 interface UseChatParams {
+  agent?: import('./useChatAgent').AgentChatTarget;
   currentKb: KnowledgeBase | null;
   files: FileEntry[];
   enhance: 'rewrite' | 'expand' | 'spell' | null;
@@ -63,7 +64,7 @@ interface ComposerSubmission {
 }
 
 export function useChat({
-  currentKb, files, enhance,
+  agent, currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
   onResearchLoaded, onInsert, onOpenRunningTurn, chatVisible = true,
 }: UseChatParams) {
@@ -193,7 +194,7 @@ export function useChat({
 
   // Compose: SSE streaming
   const stream = useChatStream({
-    currentKb, files, enhance,
+    agent, currentKb, files, enhance,
     reasoningEnabled, webSearchEnabled, reasoningLevel, language,
     setMessageTree, messageTreeRef, setActiveLeafId,
     activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
@@ -258,7 +259,7 @@ export function useChat({
   const [chatLoadStatus, setChatLoadStatus] = useState<'idle' | 'loading' | 'failed' | 'missing'>('idle');
   const chatLoadFailed = chatLoadStatus === 'failed' || chatLoadStatus === 'missing';
   const handleSelectChat = useCallback(async (chat: ChatEntry): Promise<boolean> => {
-    alignKbPreviewWithChat(chat);
+    if (chat.type !== 'agent') alignKbPreviewWithChat(chat);
     if (chat.type === 'research') {
       try {
         const res = await axios.get(`${API_BASE_URL}/api/chats/${chat.id}/messages`);
@@ -302,7 +303,7 @@ export function useChat({
       const hint = turns?.marker(chat.id);
       const turn = hint?.turn;
       const hasRunningAnswer = rawMessages.some(message => message.turnStatus === 'running');
-      if (turn?.status === 'running' || (turn && hint?.unread) || hasRunningAnswer || (!turn && rawMessages.some(message => message.turnStatus))) {
+      if (turn?.status === 'running' || turn?.approvalPending || (turn && hint?.unread) || hasRunningAnswer || (!turn && rawMessages.some(message => message.turnStatus))) {
         const turnId = turn?.status === 'running' || !hasRunningAnswer ? turn?.id : undefined;
         turns?.open(chat.id, turnId, rawMessages, turn?.status === 'running' && hint?.unread);
       } else if (turn && known?.id === turn.id && known.revision === turn.revision) {
@@ -491,7 +492,7 @@ export function useChat({
       toast.error(t('chatLoadError'));
       return false;
     }
-    if (!currentKb || loading || chatSwitchingRef.current) return false;
+    if ((!currentKb && !agent) || loading || chatSwitchingRef.current) return false;
 
     const { text, revision, attachments = [], parentId, uploadStart } = submitted ?? { text: draft.get(), revision: draft.getRevision() };
     const userMessage = (uploadStart ?? text).trim();
@@ -499,7 +500,7 @@ export function useChat({
 
     // Guard: require a sendable source selection before clearing input
     // (at least one selected file — unless the caller may not select at all).
-    if (!chatSourceSelection(currentKb, files).canSend) return false;
+    if (!agent && !chatSourceSelection(currentKb, files).canSend) return false;
 
     const sendOpts = {
       ...(attachments.length > 0 ? { attachmentIds: attachments.map(a => a.userFileId), attachments } : {}),
@@ -532,7 +533,7 @@ export function useChat({
           resolve(accepted);
         }, () => resolve(false));
     });
-  }, [draft, currentKb, loading, files, activeLeafId, stream, pendingRoleId, chatLoadFailed, toast, t]);
+  }, [draft, agent, currentKb, loading, files, activeLeafId, stream, pendingRoleId, chatLoadFailed, toast, t]);
 
   /**
    * A role card on the start page: a NEW chat in `start.roleId` (null = the

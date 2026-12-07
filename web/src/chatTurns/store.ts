@@ -1,3 +1,4 @@
+import type { AgentInterrupt } from './agent';
 import { API_BASE_URL, authFetch } from '../api';
 import type { ChatEntry, ChatTurnEvent, ChatTurnReason, ChatTurnStatus, ChatTurnSummary, Message } from '../types';
 import { nextChatRead } from '../utils/chatReadSequence';
@@ -17,7 +18,7 @@ interface TurnSnapshot {
   cursor: number;
   content: string;
   postResponsePending?: boolean;
-  stateSnapshot?: unknown;
+  stateSnapshot?: { snapshot?: { interrupts?: AgentInterrupt[] } };
   approvalPending?: boolean;
   queued?: boolean;
 }
@@ -415,7 +416,7 @@ export class ChatTurnStore {
   }
 
   /** Transfer the POST reader to the signed-in session once admission is known. */
-  accept(chatId: string, turnId: string, response: Response, controller: AbortController, optimistic: OptimisticMessages) {
+  accept(chatId: string, turnId: string, response: Response, controller: AbortController, optimistic: OptimisticMessages, agui = false) {
     this.knownChats.add(chatId);
     const path = turnPath(chatId, turnId);
     const reader = this.readers.get(path);
@@ -428,7 +429,7 @@ export class ChatTurnStore {
       if (current?.revision) this.refreshSettledHistory(reader);
       return;
     }
-    const attachment: Attachment = { controller, cursor: 0, optimistic };
+    const attachment: Attachment = { controller, cursor: 0, optimistic, agui };
     this.readers.set(path, attachment);
     const previous = this.markers.get(chatId);
     if (previous?.turn?.id !== turnId) {
@@ -530,6 +531,7 @@ export class ChatTurnStore {
         optimisticQuestion: attachment.optimistic.question, optimisticAnswer: attachment.optimistic.answer,
       }),
       turnId: snapshot.id, questionId: snapshot.questionMessageId, answerId: snapshot.answerMessageId,
+      interrupts: snapshot.approvalPending ? snapshot.stateSnapshot?.snapshot?.interrupts : undefined,
       persistedPath: path, patch, revision: snapshot.completionRevision, saved: snapshot.status !== 'running',
       reconciled,
       stopping: snapshot.status === 'running' && previous?.stopping,
@@ -542,7 +544,9 @@ export class ChatTurnStore {
     const { signal } = attachment.controller;
     const path = turnPath(chatId, turnId);
     let response = first;
-    let reload = false;
+    // AG-UI POSTs carry the chat and turn IDs in headers, but no admitted
+    // frame. Match the optimistic bubbles to the stored IDs at the checkpoint.
+    let reload = !!first && !!attachment.agui;
     let previousGap = false;
     const marker = this.markers.get(chatId)?.turn;
     if (marker?.id === turnId && marker.status !== 'running') this.reconcileSettlement(chatId, marker, attachment);
@@ -551,9 +555,15 @@ export class ChatTurnStore {
       try {
         if (reload) {
           const [snapshot] = await this.snapshots(chatId, signal, turnId);
-          if (!snapshot) return;
+          if (!snapshot) {
+            await response?.body?.cancel();
+            return;
+          }
           await this.applySnapshot(chatId, snapshot, attachment);
-          if (snapshot.status !== 'running' && !snapshot.postResponsePending) return;
+          if (snapshot.status !== 'running' && !snapshot.postResponsePending) {
+            await response?.body?.cancel();
+            return;
+          }
           reload = false;
         }
         const res = response ?? await authFetch(`${path}/stream`, {
@@ -609,9 +619,14 @@ export class ChatTurnStore {
             this.publish(chatId, answer);
           }
           if (attachment.agui) {
-            if (event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') return 'done';
+            if (event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') {
+              reload = true;
+              return 'done';
+            }
             if (event.type === 'TEXT_MESSAGE_CONTENT' && event.messageId === answer.answerId) {
               this.publish(chatId, applyAnswerFrame(answer, { content: event.delta }));
+            } else if (event.type === 'CUSTOM' && event.name === 'justrag.sources.v1') {
+              this.publish(chatId, applyAnswerFrame(answer, { sources: event.value }));
             } else if (event.type === 'REASONING_MESSAGE_CONTENT') {
               this.publish(chatId, applyAnswerFrame(answer, { reasoning: event.delta }));
             }
@@ -627,7 +642,7 @@ export class ChatTurnStore {
         if (end === 'done') {
           await attachment.reconciling;
           const answer = this.answers.get(chatId)?.get(turnId);
-          if (attachment.agui && !answer?.reconciled) {
+          if (attachment.agui && (reload || !answer?.reconciled)) {
             // The AG-UI terminal event has no completion revision.
             reload = true;
             continue;
@@ -645,6 +660,7 @@ export class ChatTurnStore {
           reload = true;
         }
       } catch (error) {
+        void response?.body?.cancel().catch(() => {});
         response = undefined;
         if (this.permanent(error)) return;
       }

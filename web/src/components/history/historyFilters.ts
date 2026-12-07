@@ -105,7 +105,7 @@ export function filterHistory(chats: ChatListEntry[], filters: HistoryFilters, c
 
 export function matchesHistory(chat: ChatListEntry, filters: HistoryFilters, ctx: HistoryFilterContext, since: number | null): boolean {
   return (filters.topic !== 'open' || chat.kbId === ctx.openTopicId)
-    && (filters.section === 'all' || ctx.sectionOf(chat) === filters.section)
+    && (filters.section === 'all' || (!!chat.kbId && ctx.sectionOf(chat) === filters.section))
     && (since === null || Date.parse(chat.updatedAt ?? chat.createdAt) >= since);
 }
 

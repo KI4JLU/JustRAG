@@ -25,7 +25,8 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/notifications` | `notifications` | `pages/NotificationsView.tsx` | `AppFrame` |
 | `/files` | `files` | `pages/FilesView.tsx` | `AppFrame` |
 | `/kb/<id>` | `kb` | `components/chat/ChatView.tsx` on a new chat | `AppFrame` with a topic |
-| `/c/<id>` | `chat` | `components/chat/ChatView.tsx` on that chat; the chat names its topic | `AppFrame` with a topic |
+| `/chat` | `agent-start` | `components/chat/AgentChatView.tsx` on a new Atlas Agent chat | `AppFrame` |
+| `/c/<id>` | `chat` | The saved chat selects `components/chat/ChatView.tsx` for a topic chat or `components/chat/AgentChatView.tsx` for Atlas Agent | `AppFrame` |
 | `/kb/<id>/admin` | `global-kb-settings` | `pages/GlobalKbSettings.tsx` | Full page |
 | `/terms`, `/privacy`, `/accessibility` | same as path | `pages/LegalPage.tsx` | Full page |
 | `/setup-password#token=…` | — (`AppRoot` renders it before the route table, signed in or not) | `pages/SetupPassword.tsx` | Full page |
@@ -142,6 +143,12 @@ Categories are the platform's; each user chooses which chips show.
   topic copy that finished embedding, else a hint. Dropping a file that already is a source on the
   sources list marks its row for a moment instead of adding it again.
 - Access rules: `docs/kb-access.md`.
+
+## Atlas Agent chat
+
+When `GET /api/agents` lists Atlas Agent, the sidebar’s “New Chat” opens `/chat`. The first accepted message replaces it with the saved chat’s URL. A topic can be selected before any question in an unbound chat. Once the server accepts the question, the topic is shown as a read-only attachment. The sidebar merges agent and topic chats by activity and identifies Atlas Agent on its rows. Chats without a topic have no topic section or pin placement in the agent history response.
+
+The transcript uses the shared turn reader for streaming, stop, and recovery after a reload. “Open content” opens the chat’s citations or the user’s file library. The attached topic’s citation and document permissions apply to its answers. When agent discovery is empty, the sidebar keeps its usual topic actions and an agent URL returns to the topic overview.
 
 ## Topic view
 

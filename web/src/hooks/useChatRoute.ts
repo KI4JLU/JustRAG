@@ -53,7 +53,7 @@ export function useChatTopic(routeChatId: string | null) {
     void fetchChat(routeChatId).then((fetched) => {
       if (cancelled || knownRef.current.has(routeChatId)) return;
       const topic: ChatTopic = fetched.kind === 'failed' ? { status: 'failed' }
-        : fetched.kind === 'found' && fetched.entry.kbId ? { status: 'found', kbId: fetched.entry.kbId, entry: fetched.entry }
+        : fetched.kind === 'found' && (fetched.entry.kbId || fetched.entry.type === 'agent') ? { status: 'found', kbId: fetched.entry.kbId, entry: fetched.entry }
         : { status: 'missing' };
       if (topic.status !== 'found') say.current.toast.error(say.current.t('chatLoadError'));
       setKnown((m) => new Map(m).set(routeChatId, topic));

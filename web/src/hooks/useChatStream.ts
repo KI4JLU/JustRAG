@@ -1,3 +1,4 @@
+import { postAgentTurn } from '../chatTurns/agent';
 import { useState, useRef, useCallback, useEffect } from 'react';
 import type { Message, MessageSource, MessageVerification, StructuredTable, KnowledgeBase, FileEntry, ChatEntry, TrajectoryEvent, MessageConflict, MessageAttachment } from '../types';
 import { API_BASE_URL, authFetch } from '../api';
@@ -22,6 +23,7 @@ export interface RegenerateSend {
 }
 
 interface UseChatStreamParams {
+  agent?: import('./useChatAgent').AgentChatTarget;
   currentKb: KnowledgeBase | null;
   files: FileEntry[];
   enhance: 'rewrite' | 'expand' | 'spell' | null;
@@ -61,7 +63,7 @@ interface UseChatStreamParams {
  * id, while the composer is free for the next question.
  */
 export function useChatStream({
-  currentKb, files, enhance,
+  agent, currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel, language,
   setMessageTree, messageTreeRef, setActiveLeafId,
   activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
@@ -126,7 +128,8 @@ export function useChatStream({
     // A caller who cannot see the source list sends no selectedFileIds (the
     // turn uses the whole KB); see chatSourceSelection.
     const selection = chatSourceSelection(currentKb, files);
-    if (!userMessage.trim() || !currentKb || chatAbortRef.current || !selection.canSend) return false;
+    if (!userMessage.trim() || chatAbortRef.current || (!agent && (!currentKb || !selection.canSend))) return false;
+    const kbId = agent ? agent.kbId : currentKb?.id;
     triggerHaptic(HAPTIC_PATTERNS.send);
 
     const regenerateOf = opts?.regenerateOf;
@@ -176,9 +179,9 @@ export function useChatStream({
     const thisRequestId = ++requestIdRef.current;
     let originChatId = activeChatIdRef.current;
     const preview = getKbPreview();
-    const previewRole = preview?.kbId === currentKb.id ? preview.role : null;
+    const previewRole = !agent && preview && preview.kbId === kbId ? preview.role : null;
     const originSelection = selectionRef.current;
-    const leftChat = () => selectionRef.current !== originSelection || currentKbIdRef.current !== currentKb.id
+    const leftChat = () => selectionRef.current !== originSelection || (!agent && currentKbIdRef.current !== kbId)
       || activeChatIdRef.current !== originChatId;
     const identifyChat = (id: string) => {
       if (originChatId) return;
@@ -186,17 +189,17 @@ export function useChatStream({
       originChatId = id;
       if (visible) setActiveChatId(id);
       const now = new Date().toISOString();
-      if (!abortController.signal.aborted) addChat({
-        id, kbId: currentKb.id, userId: '', title: userMessage.substring(0, 50), createdAt: now, updatedAt: now,
+      if (!agent && kbId && !abortController.signal.aborted) addChat({
+        id, kbId, userId: '', title: userMessage.substring(0, 50), createdAt: now, updatedAt: now,
         ...(opts?.roleId ? { roleId: opts.roleId } : {}),
         ...(previewRole ? { previewRole } : {}),
       });
     };
     const refreshChats = () => {
-      if (currentKbIdRef.current !== currentKb.id) return;
+      if (agent || !kbId || currentKbIdRef.current !== kbId) return;
       clearTimeout(fetchChatsTimerRef.current);
       fetchChatsTimerRef.current = setTimeout(() => {
-        if (currentKbIdRef.current === currentKb.id) void fetchChats(currentKb.id);
+        if (currentKbIdRef.current === kbId) void fetchChats(kbId);
       }, 1000);
     };
     setLoading(true);
@@ -217,7 +220,11 @@ export function useChatStream({
     chatAbortRef.current = abortController;
 
     try {
-      const body = JSON.stringify({
+      const agentRequest = {
+        ...(originChatId && { threadId: originChatId }),
+        forwardedProps: { language, ...(kbId && { kbId }) },
+      };
+      const body = JSON.stringify(agent ? { ...agentRequest, message: userMessage } : {
         message: userMessage,
         method: 'semantic',
         enhance: enhance,
@@ -244,12 +251,14 @@ export function useChatStream({
       });
       // A refused or ambiguous request can be retried from its chat. A new
       // blank composer has its own identity until the server gives it a chat.
-      const scope = JSON.stringify([currentKb.id, originChatId ?? originSelection, previewRole]);
+      const scope = JSON.stringify([agent?.agentId, kbId, originChatId ?? originSelection, previewRole]);
       const previousAttempt = attempts.current.get(scope);
       const attempt = regenerateRetry?.request ?? (previousAttempt?.body === body ? previousAttempt : { body, key: requestKey });
       if (regenerateRetry) regenerateRetry.request = attempt;
       else attempts.current.set(scope, attempt);
-      const response = await authFetch(`${API_BASE_URL}/api/kb/${currentKb.id}/chat?stream=true`, {
+      const response = agent ? await postAgentTurn(agent.agentId, attempt.key, abortController.signal, {
+        ...agentRequest, messages: [{ id: attempt.key, role: 'user', content: userMessage }],
+      }) : await authFetch(`${API_BASE_URL}/api/kb/${kbId}/chat?stream=true`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `"${attempt.key}"` },
         body: attempt.body,
@@ -260,6 +269,8 @@ export function useChatStream({
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         const info = errorInfoFromBody(response.status, errorData);
+        if (info.code === 'kb_not_found' && !leftChat()) agent?.onKbUnavailable();
+        if (info.code === 'thread_kb_mismatch' && !leftChat()) agent?.onKbMismatch();
         if (info.code === 'chat_turn_busy') {
           const id = (errorData as { runningTurnId?: unknown } | null)?.runningTurnId;
           if (typeof id === 'string') busyTurnId = id;
@@ -279,13 +290,21 @@ export function useChatStream({
         throw new Error(`chat send refused: ${response.status}`);
       }
 
-      accepted = true;
-      if (attempts.current.get(scope) === attempt) attempts.current.delete(scope);
       const turnId = response.headers?.get('X-Chat-Turn-Id');
       const chatId = response.headers?.get('X-Chat-Id');
+      if (agent && (!turns || !turnId || !chatId)) {
+        await response.body?.cancel();
+        throw new Error('Missing agent chat admission');
+      }
+      accepted = true;
+      if (attempts.current.get(scope) === attempt) attempts.current.delete(scope);
       if (turns && turnId && chatId) {
         identifyChat(chatId);
-        turns.accept(chatId, turnId, response, abortController, { question, answer });
+        turns.accept(chatId, turnId, response, abortController, { question, answer }, !!agent);
+        if (agent && !leftChat()) agent.onAdmitted({
+          id: chatId, agentId: agent.agentId, type: 'agent', kbId: kbId ?? '', title: userMessage.slice(0, 50),
+          userId: '', createdAt: sentAt, updatedAt: sentAt,
+        });
         if (!leftChat()) opts?.onAccepted?.();
         refreshChats();
         return true;
@@ -523,7 +542,7 @@ export function useChatStream({
       }
     }
     return accepted;
-  }, [currentKb, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, setActiveLeafId, addChat, setMessageTree, turns, onBusy]);
+  }, [agent, currentKb, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, setActiveLeafId, addChat, setMessageTree, turns, onBusy]);
 
   const cancelStream = useCallback(() => {
     chatAbortRef.current?.abort();

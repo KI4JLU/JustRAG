@@ -1,7 +1,9 @@
+import type { AgentInterrupt } from './agent';
 import type { Message, TrajectoryEvent } from '../types';
 import { addMessageToTree, remapMessageId, removeSubtree, updateMessageInTree } from '../utils/messageTree';
 
 export interface TurnAnswer {
+  interrupts?: AgentInterrupt[];
   turnId: string;
   answerId?: string;
   questionId?: string;

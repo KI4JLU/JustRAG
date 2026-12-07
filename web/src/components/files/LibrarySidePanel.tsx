@@ -1,6 +1,6 @@
 import { createElement, useMemo, useState } from 'react';
 import { Check, ChevronRight, Eye, Folder, Paperclip, Plus } from 'lucide-react';
-import { Button, Input, SidebarCard, SidebarCardList, cn } from '@ki4jlu/design-system';
+import { Button, Input, SidebarCard, SidebarCardList, Skeleton, cn } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { addLibraryFilesToKb, useLibraryFiles, type LibraryFile } from '../../hooks/useLibraryFiles';
@@ -26,9 +26,9 @@ export interface LibrarySidePanelProps {
     /** The caller may add sources to this topic. */
     canAdd: boolean;
     /** Re-read the topic's source list after an add. */
-    onSourcesChanged: () => void;
+    onSourcesChanged?: () => void;
     /** Attaches the file to the composer; its chip then shows the upload and any refusal. */
-    onAttach: (file: LibraryFile) => void;
+    onAttach?: (file: LibraryFile) => void;
     /** The composer can take a file now (not while a role or task must be chosen first). */
     canAttach?: boolean;
     /** Whether the caller may preview sources in a topic (`previewSources`); unknown topics are tried. */
@@ -59,7 +59,7 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
             if (res.added.length) toast.success(fillTemplate(t('filesAddedAsSource'), { name: fileTitle(file) }));
             else if (res.skipped.some(s => s.reason === 'already_in_kb')) toast.info(fillTemplate(t('filesAlreadySource'), { name: fileTitle(file) }));
             else toast.error(t('filesTopicFull'));
-            onSourcesChanged();
+            onSourcesChanged?.();
             void reload({ silent: true });
         } catch (err) {
             toast.error(userErrorMessage(err, t));
@@ -72,7 +72,7 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
         return (
             <SidebarCard
                 key={row.id}
-                draggable
+                draggable={canAdd || canAttach}
                 onDragStart={(e) => startLibraryDrag(e, row.file)}
                 icon={createElement(sourceIconFor({ name: row.file.name, type: row.file.mime, origin: 'upload' }), { 'aria-hidden': true })}
                 iconText={fileBadge(row.file)}
@@ -85,7 +85,7 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
                 actions={[
                     { label: t('filesPreview'), icon: <Eye className="size-4" aria-hidden="true" />, onSelect: () => openPreview(row.file) },
                     ...(canAttach ? [
-                        { label: t('filesAttach'), icon: <Paperclip className="size-4" aria-hidden="true" />, onSelect: () => onAttach(row.file) },
+                        { label: t('filesAttach'), icon: <Paperclip className="size-4" aria-hidden="true" />, onSelect: () => onAttach?.(row.file) },
                     ] : []),
                     ...(canAdd && !linked ? [
                         { label: t('filesAddAsSource'), icon: <Plus className="size-4" aria-hidden="true" />, disabled: busy === row.id, onSelect: () => { void add(row.file); } },
@@ -129,10 +129,10 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
                 placeholder={t('filesSearch')}
                 aria-label={t('filesSearch')}
             />
-            <p className="m-0 px-1 text-xs text-on-surface-variant">{canAdd ? t('filesDragHint') : t('filesDragHintAttach')}</p>
+            {(canAdd || canAttach) && <p className="m-0 px-1 text-xs text-on-surface-variant">{canAdd ? t('filesDragHint') : t('filesDragHintAttach')}</p>}
             <div className="min-h-0 flex-1 overflow-y-auto">
                 {status === 'loading' ? (
-                    <p className="px-2 text-sm text-on-surface-variant">{t('loading')}</p>
+                    <Skeleton aria-label={t('loading')} className="h-10 w-full" />
                 ) : status === 'failed' ? (
                     <div className="flex flex-col items-start gap-2 px-2 text-sm text-on-surface-variant">
                         <p className="m-0">{t('filesLoadFailed')}</p>

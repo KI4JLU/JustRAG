@@ -28,6 +28,7 @@ import { MarkdownTable } from './MarkdownTable';
 const ChartRenderer = lazy(() => import('../ui/ChartRenderer'));
 
 interface MessageContentProps {
+    blockRemoteMedia?: boolean;
     content: string;
     reasoning?: string;
     isThinking?: boolean;
@@ -186,7 +187,7 @@ function hastText(node: { type: string; value?: string; children?: unknown[] }):
     return (node.children ?? []).map(c => hastText(c as { type: string })).join('');
 }
 
-function buildMarkdownComponents(language: 'de' | 'en') {
+function buildMarkdownComponents(language: 'de' | 'en', blockRemoteMedia: boolean) {
     const loadingChartLabel = language === 'en' ? 'Loading chart...' : 'Lade Diagramm...';
     const copyCodeLabel = language === 'en' ? 'Copy code' : 'Code kopieren';
     const copiedCodeLabel = language === 'en' ? 'Copied' : 'Kopiert';
@@ -194,6 +195,7 @@ function buildMarkdownComponents(language: 'de' | 'en') {
     const expandCodeLabel = language === 'en' ? 'Expand code' : 'Code ausklappen';
     return {
         sup: MarkdownSup,
+        ...(blockRemoteMedia && { source: () => null }),
         // A code fence is the DS CodeBlock (editor look, copy button). A
         // ```chart fence renders through `code` below (ChartRenderer), so its
         // <pre> is dropped rather than framing the chart in a code box.
@@ -205,7 +207,7 @@ function buildMarkdownComponents(language: 'de' | 'en') {
             const lang = Array.isArray(cls)
                 ? cls.map(String).find(c => c.startsWith('language-'))?.slice('language-'.length)
                 : undefined;
-            if (lang === 'chart') return <>{children}</>;
+            if (!blockRemoteMedia && lang === 'chart') return <>{children}</>;
             return (
                 <CodeBlock
                     className="my-4"
@@ -227,6 +229,7 @@ function buildMarkdownComponents(language: 'de' | 'en') {
             // Strip the react-markdown AST `node` so it isn't spread onto the DOM element.
             const { node, ...props } = imgProps;
             void node;
+            if (blockRemoteMedia) return props.alt || null;
             // loading="eager", NOT lazy: the message list is virtualized, so the
             // DOM already only holds what is near the viewport and lazy buys
             // nothing. It costs correctness — a lazy image is re-fetched/laid out
@@ -242,7 +245,7 @@ function buildMarkdownComponents(language: 'de' | 'en') {
             // box for those would make a 3-line snippet flash 350px tall and
             // then collapse — the same height churn this reservation exists to
             // prevent.
-            const isChart = match?.[1] === 'chart';
+            const isChart = !blockRemoteMedia && match?.[1] === 'chart';
             // Other fences never reach here as blocks: `pre` above renders them.
             return !inline && isChart ? (
                 <Suspense fallback={
@@ -276,9 +279,9 @@ function buildMarkdownComponents(language: 'de' | 'en') {
     };
 }
 
-const MessageContent = memo(({ content, reasoning, isThinking, isStreaming, sources, suspectCitations, citationSpans, citationModel, trajectory, flaggedClaims, onOpenPanel, onShowAllSources, activeCitation, reasoningOpen = false, onToggleReasoning }: MessageContentProps) => {
+const MessageContent = memo(({ blockRemoteMedia = false, content, reasoning, isThinking, isStreaming, sources, suspectCitations, citationSpans, citationModel, trajectory, flaggedClaims, onOpenPanel, onShowAllSources, activeCitation, reasoningOpen = false, onToggleReasoning }: MessageContentProps) => {
     const { language, t } = useTheme();
-    const markdownComponents = useMemo(() => buildMarkdownComponents(language), [language]);
+    const markdownComponents = useMemo(() => buildMarkdownComponents(language, blockRemoteMedia), [language, blockRemoteMedia]);
     const finePointer = useFinePointer();
     const model = useMemo(() => citationModel ?? buildCitationModel(content, sources), [citationModel, content, sources]);
     const bodyRef = useRef<HTMLDivElement>(null);
