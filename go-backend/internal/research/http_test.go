@@ -14,6 +14,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chat"
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/research"
 )
 
@@ -46,6 +47,9 @@ func (s *stubStore) SaveResearchResults(_ context.Context, chatID, goal, report 
 }
 
 func (s *stubStore) GetChatByID(_ context.Context, chatID string) (*chat.ChatRow, error) {
+	if s.session != nil {
+		return s.session, nil
+	}
 	if chatID == "not-found" {
 		return nil, nil
 	}
@@ -58,6 +62,28 @@ func (s *stubStore) GetChatByID(_ context.Context, chatID string) (*chat.ChatRow
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 	}, nil
+}
+
+type privateKB struct{}
+
+func (privateKB) GetKBByID(context.Context, string) (*kbaccess.KnowledgeBase, error) {
+	return &kbaccess.KnowledgeBase{ID: "kb-1"}, nil
+}
+func (privateKB) GetKBRole(context.Context, string, string) (string, error) { return "", nil }
+
+func TestAgentResearchReadsRequireCurrentKBView(t *testing.T) {
+	h := research.NewHandler(&stubStore{session: &chat.ChatRow{ID: "chat", AgentID: "atlas", UserID: "user-1", KbID: "kb-1"}}, nil, nil, nil, nil)
+	h.SetKBAccess(privateKB{})
+	for _, handler := range []http.HandlerFunc{h.GetStatus, h.ExportReport} {
+		w := httptest.NewRecorder()
+		r := withUser(httptest.NewRequest(http.MethodGet, "/", nil), "user-1")
+		r.SetPathValue("researchId", "chat")
+		r.SetPathValue("sessionId", "chat")
+		handler(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("got %d, want 403", w.Code)
+		}
+	}
 }
 
 func (s *stubStore) GetChatMessages(_ context.Context, chatID string) ([]chat.MessageRow, error) {

@@ -37,6 +37,10 @@ type AgentRetriever struct {
 	// already standalone. nil searches the question verbatim.
 	Condense func(ctx context.Context, question string) string
 
+	// checkView revalidates the detached turn's KB access before
+	// each search. All callers, including delegated tools, share this retriever.
+	checkView func(context.Context, string) error
+
 	// prepare is PrepareChatContext; a seam for tests.
 	prepare func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
 
@@ -63,6 +67,11 @@ func (r *AgentRetriever) Dispatch(ctx context.Context, kbID, name string, args j
 	}
 	if strings.TrimSpace(a.Query) == "" {
 		return mcp.ToolResult{}, errors.New("kb_search: query is required")
+	}
+	if r.checkView != nil {
+		if err := r.checkView(ctx, kbID); err != nil {
+			return mcp.ToolResult{}, err
+		}
 	}
 	prepare := r.prepare
 	if prepare == nil {
