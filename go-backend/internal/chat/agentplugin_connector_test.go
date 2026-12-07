@@ -26,7 +26,7 @@ func TestConnectorCatalogRejectsCredentialInIdentifiersAndSchema(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 		h := NewAgentChatHandler(AgentChatDeps{pluginHTTP: srv.Client()})
-		catalog, err := h.connectorTools(context.Background(), livePlugin{}, runtimeConnector{URL: srv.URL, Secret: secret})
+		catalog, err := h.connectorTools(context.Background(), nil, livePlugin{}, runtimeConnector{URL: srv.URL, Secret: secret})
 		require.EqualError(t, err, "unsafe connector metadata")
 		require.Empty(t, catalog)
 	}

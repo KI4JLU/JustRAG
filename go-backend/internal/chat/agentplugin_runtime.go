@@ -28,9 +28,9 @@ type installedSkill struct {
 	plugin, commit string
 }
 type pluginTurn struct {
-	store       *PGStore
-	plugins     []livePlugin
-	chat, slash string
+	store             *PGStore
+	plugins           []livePlugin
+	chat, user, slash string
 }
 
 func (p *pluginTurn) event(ctx context.Context, actor, kind string, detail map[string]string) error {
@@ -38,6 +38,9 @@ func (p *pluginTurn) event(ctx context.Context, actor, kind string, detail map[s
 	return err
 }
 func (p *pluginTurn) load(ctx context.Context, actor string, s installedSkill, resource string, page *int) (string, error) {
+	if err := p.authorize(ctx, s.plugin, s.commit, nil); err != nil {
+		return "", err
+	}
 	body := s.Body
 	label := ""
 	if resource != "" {
@@ -142,6 +145,9 @@ func (t *delegateTool) ProcessRequest(_ agent.Context, req *model.LLMRequest) er
 	return toolutils.PackTool(req, t)
 }
 func (t *delegateTool) Run(ctx agent.Context, args any) (map[string]any, error) {
+	if err := t.turn.authorize(ctx, t.pluginID, t.commit, nil); err != nil {
+		return map[string]any{"error": err.Error()}, nil
+	}
 	details := map[string]string{"plugin_id": t.pluginID, "commit": t.commit, "agent": t.name}
 	if err := t.turn.event(ctx, t.actor, "agent.subagent_start", details); err != nil {
 		return nil, err
@@ -176,17 +182,24 @@ func (h *AgentChatHandler) addPluginTools(ctx context.Context, props *agentChatP
 	}
 	if s, ok := skills[p.slash]; ok {
 		body, err := p.load(ctx, props.agent.ID, s, "", nil)
-		if err != nil {
+		if errors.Is(err, errPluginRevoked) {
+			instructions.WriteString("\n" + errPluginRevoked.Msg)
+		} else if err != nil {
 			return nil, err
+		} else {
+			instructions.WriteString("\nRequested skill instructions:\n" + body)
 		}
-		instructions.WriteString("\nRequested skill instructions:\n" + body)
 	}
 	discovery, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	for _, plugin := range p.plugins {
 		instructions.WriteString("\n" + plugin.Content.Instruction)
 		for _, c := range plugin.Connectors {
-			tools, err := h.connectorTools(discovery, plugin, c)
+			if err := p.authorize(discovery, plugin.ID, plugin.Commit, &c); err != nil {
+				fmt.Fprintf(&instructions, "\nConnector %q is unavailable this turn.", c.Name)
+				continue
+			}
+			tools, err := h.connectorTools(discovery, p, plugin, c)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()

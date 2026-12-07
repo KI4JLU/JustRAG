@@ -269,7 +269,10 @@ func updatePlugin(ctx context.Context, tx pgx.Tx, id string, w http.ResponseWrit
    SELECT $1,$2,$3,$4,$5,COALESCE($6::text,'') WHERE EXISTS(
    SELECT 1 FROM harness_plugin_snapshots s JOIN harness_plugins p ON p.id=s.plugin_id
    WHERE p.id=$1 AND s.commit IN(p.live_commit,p.newest_commit) AND s.content->'connectors'->$2->>'url'=$3)
-   ON CONFLICT(plugin_id,name,url) DO UPDATE SET enabled=EXCLUDED.enabled,policy=EXCLUDED.policy,secret=COALESCE($6,harness_plugin_connectors.secret)`, id, c.Name, c.URL, *c.Enabled, c.Policy, secret)
+   ON CONFLICT(plugin_id,name,url) DO UPDATE SET enabled=EXCLUDED.enabled,policy=EXCLUDED.policy,secret=COALESCE($6,harness_plugin_connectors.secret),
+   definition_id=CASE WHEN (harness_plugin_connectors.enabled,harness_plugin_connectors.policy,harness_plugin_connectors.secret)
+      IS DISTINCT FROM (EXCLUDED.enabled,EXCLUDED.policy,COALESCE($6,harness_plugin_connectors.secret))
+      THEN EXCLUDED.definition_id ELSE harness_plugin_connectors.definition_id END`, id, c.Name, c.URL, *c.Enabled, c.Policy, secret)
 		if err != nil {
 			return err
 		}

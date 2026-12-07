@@ -334,7 +334,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 			return err
 		}
 		if len(live) > 0 {
-			props.plugins = &pluginTurn{store: h.d.Store, plugins: live, chat: turn.ChatID}
+			props.plugins = &pluginTurn{store: h.d.Store, plugins: live, chat: turn.ChatID, user: sc.UserID}
 			if len(in.Resume) == 0 {
 				words := strings.Fields(contentTextOf(msg))
 				if len(words) > 0 && strings.HasPrefix(words[0], "/") {

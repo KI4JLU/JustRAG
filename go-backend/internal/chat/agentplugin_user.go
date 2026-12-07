@@ -90,7 +90,7 @@ func (h *AgentChatHandler) UserPlugins(w http.ResponseWriter, r *http.Request) {
 	pluginReply(w, r, 200, list, err)
 }
 
-type runtimeConnector struct{ Name, URL, Policy, Secret string }
+type runtimeConnector struct{ Name, URL, Policy, Secret, DefinitionID string }
 type livePlugin struct {
 	ID, Commit string
 	Content    agentplugin.Snapshot
@@ -105,7 +105,7 @@ func (s *PGStore) livePlugins(ctx context.Context, user string) ([]livePlugin, e
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT p.id::text,p.live_commit,p.repository_url,s.content,COALESCE((
-     SELECT jsonb_agg(jsonb_build_object('name',c.name,'url',c.url,'policy',c.policy,'secret',c.secret) ORDER BY c.name)
+     SELECT jsonb_agg(jsonb_build_object('name',c.name,'url',c.url,'policy',c.policy,'secret',c.secret,'definitionID',c.definition_id) ORDER BY c.name)
      FROM harness_plugin_connectors c WHERE c.plugin_id=p.id AND c.enabled AND s.content->'connectors'->c.name->>'url'=c.url),'[]'::jsonb)`+
 			availablePluginsSQL+" AND COALESCE(pref.enabled,true) ORDER BY p.id", user)
 		if err != nil {

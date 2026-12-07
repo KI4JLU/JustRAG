@@ -15,7 +15,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/adk/v2/agent"
 
+	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 )
@@ -159,11 +161,19 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, on, len(live) == 1)
 	}
+	h.d.pluginHTTP = endpoint.Client()
+	testPluginDispatchRevocation(t, h, f.userID, id, first, commit, allow)
 	toolTurn := func(name, callID, args string) []ai.StreamChunk {
 		return []ai.StreamChunk{{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, Name: name, ID: callID, Arguments: args}}}, {FinishReason: "tool_calls", Done: true}}
 	}
 	child := pluginToolID("delegate", "study", id, "study")
-	remote := pluginToolID("mcp", "lookup", id, first, "wiki", endpoint.URL, "always_ask", "lookup", `{"type":"object"}`)
+	connectorID := func(policy string) string {
+		t.Helper()
+		var definition string
+		require.NoError(t, f.pool.QueryRow(ctx, `SELECT definition_id::text FROM harness_plugin_connectors WHERE plugin_id=$1`, id).Scan(&definition))
+		return pluginToolID("mcp", "lookup", id, first, "wiki", endpoint.URL, policy, definition, "lookup", "Lookup deadline [REDACTED]", `{"type":"object"}`)
+	}
+	remote := connectorID("always_ask")
 	root.turns = [][]ai.StreamChunk{
 		toolTurn("load_skill", "read", `{"name":"deadlines","resource":"calendar.txt"}`),
 		toolTurn(child, "delegate", `{"request":"When?"}`),
@@ -176,8 +186,6 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 		agentTextTurn("Friday"),
 		toolTurn(child, "again", `{"request":"Again?"}`),
 		agentTextTurn("Finished"),
-		toolTurn(pluginToolID("mcp", "lookup", id, first, "wiki", endpoint.URL, "always_allow", "lookup", `{"type":"object"}`), "lookup3", "{}"),
-		agentTextTurn("Available"),
 	}
 	resp, wire := surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "/deadlines help"))
 	require.Contains(t, wire, "Calendar ready")
@@ -256,6 +264,12 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	allowConnector := strings.Replace(strings.Replace(save, "admins", "all", 1), "always_ask", "always_allow", 1)
 	allowConnector = strings.Replace(allowConnector, `,"bearer_token":"demo-token"`, "", 1)
 	call("PUT", path, "admin", allowConnector, 204)
+	setTurns := func(turns ...[]ai.StreamChunk) {
+		root.mu.Lock()
+		defer root.mu.Unlock()
+		root.turns = turns
+	}
+	setTurns(toolTurn(connectorID("always_allow"), "lookup3", "{}"), agentTextTurn("Available"))
 	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "Use the connector"))
 	require.Contains(t, wire, "Available")
 	require.NotContains(t, wire, `"reason":"tool_approval"`)
@@ -268,6 +282,27 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	kbView := pluginContext(t, f, "/api/chats/"+resp.Header.Get("X-Chat-Id")+"/context", nil)
 	require.GreaterOrEqual(t, kbView.Shares.Instructions, 15)
 	require.LessOrEqual(t, kbView.Shares.KB, 1)
+	// The original chat granted the old always_ask definition. Changing back
+	// to always_ask requires fresh consent, even at the same endpoint and SHA.
+	askConnector := strings.Replace(allowConnector, "always_allow", "always_ask", 1)
+	call("PUT", path, "admin", askConnector, 204)
+	updated := connectorID("always_ask")
+	require.NotEqual(t, remote, updated)
+	call("PUT", path, "admin", askConnector, 204)
+	require.Equal(t, updated, connectorID("always_ask")) // no-op saves preserve consent
+	setTurns(toolTurn(updated, "fresh-approval", "{}"), agentTextTurn("Connector changed"))
+	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(f.chatID, "Check the updated connector"))
+	require.Contains(t, wire, `"reason":"tool_approval"`)
+	state = f.snapshots(t, f.server)[0].StateSnapshot.Snapshot.(map[string]any)
+	entry = state["interrupts"].([]any)[0].(map[string]any)
+	call("PUT", path, "admin", strings.Replace(save, "admins", "all", 1), 204)
+	require.NotEqual(t, updated, connectorID("always_ask"))
+	_, wire = answerCode(t, f, entry, map[string]any{"approved": true, "scope": "once"})
+	require.Contains(t, wire, "Connector changed")
+	require.EqualValues(t, 3, calls.Load())
+	latest := root.requests()
+	lastMessages := latest[len(latest)-1].Messages
+	require.Contains(t, lastMessages[len(lastMessages)-1].Content, "availability or definition changed")
 	badSchema.Store(true)
 	resp, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "Help without the connector"))
 	require.Contains(t, wire, "RUN_FINISHED")
@@ -300,4 +335,55 @@ func requireCappedPluginResult(t *testing.T, req ai.ChatRequest, call, prefix st
 		}
 	}
 	t.Fatalf("tool result %q missing from model request", call)
+}
+
+// Build the same tools as a turn, then commit changes before invoking the
+// captured ADK tools. Even a connector that originally needed no consent
+// must return a model-visible refusal before the network call.
+func testPluginDispatchRevocation(t *testing.T, h *AgentChatHandler, user, id, first, second, allow string) {
+	t.Helper()
+	ctx := t.Context()
+	set := func(q string, args ...any) {
+		t.Helper()
+		_, err := h.d.Store.pool.Exec(ctx, q, args...)
+		require.NoError(t, err)
+	}
+	set(`UPDATE harness_plugin_connectors SET policy='always_allow' WHERE plugin_id=$1`, id)
+	defer set(`UPDATE harness_plugin_connectors SET policy='always_ask' WHERE plugin_id=$1`, id)
+	live, err := h.d.Store.livePlugins(ctx, user)
+	require.NoError(t, err)
+	turn := &pluginTurn{store: h.d.Store, user: user, plugins: live}
+	props := agentChatProps{plugins: turn, agent: &AgentDefinition{ID: "atlas"}, steps: &agentSteps{}}
+	catalog, err := h.addPluginTools(ctx, &props, adkbridge.NewModel(&agentFakeClient{}, "model"), nil)
+	require.NoError(t, err)
+	require.Len(t, catalog, 3)
+	scoped := agent.NewStrictContextMock(adkbridge.WithScope(ctx, adkbridge.Scope{UserID: user, AgentID: "atlas"}))
+	const sources = `UPDATE site_configs SET value=$1 WHERE key='agent_plugin_allowed_sources'`
+	for _, tc := range []struct {
+		name, query   string
+		before, after []any
+		connectorOnly bool
+	}{
+		{"disabled", `UPDATE harness_plugins SET enabled=$2 WHERE id=$1`, []any{id, true}, []any{id, false}, false},
+		{"audience", `UPDATE harness_plugins SET available_to=$2 WHERE id=$1`, []any{id, "all"}, []any{id, "admins"}, false},
+		{"user preference", `UPDATE harness_plugin_preferences SET enabled=$2 WHERE plugin_id=$1 AND user_id=$3`, []any{id, true, user}, []any{id, false, user}, false},
+		{"source", sources, []any{allow}, []any{"[]"}, false},
+		{"revision", `UPDATE harness_plugins SET live_commit=$2 WHERE id=$1`, []any{id, first}, []any{id, second}, false},
+		{"no active revision", `UPDATE harness_plugins SET live_commit=$2 WHERE id=$1`, []any{id, first}, []any{id, nil}, false},
+		{"connector disabled", `UPDATE harness_plugin_connectors SET enabled=$2 WHERE plugin_id=$1`, []any{id, true}, []any{id, false}, true},
+		{"current policy", `UPDATE harness_plugin_connectors SET policy=$2 WHERE plugin_id=$1`, []any{id, "always_allow"}, []any{id, "always_ask"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set(tc.query, tc.after...)
+			defer set(tc.query, tc.before...)
+			for _, tool := range catalog {
+				if tc.connectorOnly && !strings.HasPrefix(tool.Name(), "mcp_") {
+					continue
+				}
+				out, err := tool.(nestedTool).Run(&scoped, map[string]any{"name": "deadlines"})
+				require.NoError(t, err)
+				require.Equal(t, errPluginRevoked.Msg, out["error"], tool.Name())
+			}
+		})
+	}
 }
