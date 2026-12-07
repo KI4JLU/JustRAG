@@ -176,8 +176,14 @@ function AuthenticatedAppInner() {
       ? { ...current, roleOrigin: 'public', myRole: undefined, effectiveRole: 'view' }
       : current);
   }, []);
+  // The server refused a send as read-only (kb_not_published_readonly): the
+  // topic was staged since it was loaded; show the chat read-only.
+  const onReadOnly = useCallback((refusedKb: KnowledgeBase) => {
+    setCurrentKb(current => current === refusedKb ? { ...current, chatReadOnly: true } : current);
+  }, []);
   const chat = useChat({
     onJoinRequired,
+    onReadOnly,
     onInsert: insertChat,
     currentKb, files: fileMgmt.files, enhance: kbSettings.enhance,
     reasoningEnabled: kbSettings.reasoningEnabled,

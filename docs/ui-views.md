@@ -142,8 +142,14 @@ Categories are the platform's; each user chooses which chips show.
   nothing is deleted). The footer has „Abbrechen" and
   destructive „Verlassen". Leaving keeps chats by default (`POST /api/kb/{id}/leave`; deleting them
   uses `DELETE …/membership`). For published public topics, you can reopen kept chats in history
-  and rejoin through „Entdecken"; until then the composer, edit, regenerate and „Von hier
-  abzweigen" give way to „Beitreten". For private and staged topics, the kept chats leave the
+  and rejoin through „Entdecken"; until then the composer, edit, regenerate, „Von hier
+  abzweigen" and answer feedback give way to „Beitreten".
+- A public topic the user joined themselves that is set back to not published (staged,
+  `chatReadOnly`): its chats stay readable, but the composer gives way to a notice („Dieses Thema
+  ist gerade nicht veröffentlicht. …", `TopicReadOnlyBar`) and edit, regenerate, „Von hier
+  abzweigen", answer feedback, starter questions and the rating card are hidden; a send refused
+  with `kb_not_published_readonly` switches the open chat to this state. Explicit members and
+  topic admins are unaffected. For private and staged topics, the kept chats leave the
   history at once (the server's history list hides them) until you regain access through a new
   invitation. The topic's usage counts are retained in either case (not shown in the dialog).
 - „+" in the chip row opens `CategoryManagerModal`.

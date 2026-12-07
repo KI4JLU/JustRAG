@@ -13,6 +13,7 @@ import { useKbCore } from '../../contexts/KbCoreContext';
 import { useKbChat } from '../../contexts/KbChatContext';
 import { useKbData } from '../../contexts/KbDataContext';
 import { TopicJoinBar } from '../topics/TopicJoinBar';
+import { TopicReadOnlyBar } from '../topics/TopicReadOnlyBar';
 import { KbSettingsDialog } from '../topics/KbSettingsDialog';
 import { useKbLayout } from '../../contexts/KbLayoutContext';
 import { useStarterQuestions } from '../../hooks/useStarterQuestions';
@@ -46,7 +47,7 @@ import {
 import MessageBubble from './MessageBubble';
 import { ChatTranscriptSkeleton } from './ChatTranscriptSkeleton';
 import { HAPTIC_PATTERNS, triggerHaptic } from '../../utils/haptics';
-import { canOpenKbTopicSettings, chatSourceSelection, kbRequiresJoin, kbSourceRights } from '../../utils/kbAccess';
+import { canOpenKbTopicSettings, chatSourceSelection, kbChatReadOnly, kbRequiresJoin, kbSourceRights } from '../../utils/kbAccess';
 import { sourceFlagsOf, sourceFlagsPatch } from '../../utils/kbRoleRights';
 import { isChatWebSearchAvailable } from '../../utils/chatWebSearch';
 import { DraftTextarea, EnhanceDraftMenu, DraftSubmit } from './ComposerDraftControls';
@@ -117,6 +118,11 @@ const ChatViewComp = () => {
   const { fileMgmt, webTools } = useKbData();
   const toast = useToast();
   const requiresJoin = kbRequiresJoin(currentKb, user?.role);
+  // A self-joined reader of a topic that is not published at the moment:
+  // the chats stay readable, every write is refused (kb_not_published_readonly).
+  const readOnly = kbChatReadOnly(currentKb);
+  // No new message, edit, branch, regeneration or answer feedback.
+  const writesBlocked = requiresJoin || readOnly;
   // Composer files are uploaded as chat attachments as soon as they are attached.
   const composerUploads = useComposerUploads(currentKb?.id, t, language);
   // Per-turn web search is offered only when the admin gate is on; a state
@@ -248,7 +254,7 @@ const ChatViewComp = () => {
   // dynamic questions on.
   const wantsGenerated = !!startPage && (configuredStart || chat.roleStart ? showsGeneratedQuestions(chat.roleStart, activeStart) : true);
   // For the role the chat starts in: a role card's, else the active role.
-  const { questions: generatedPrompts, loading: generatedLoading } = useStarterQuestions(currentKb?.id, language, !requiresJoin && suggestionsEnabled && wantsGenerated && showStart && hasFiles, chat.roleStart?.roleId ?? undefined);
+  const { questions: generatedPrompts, loading: generatedLoading } = useStarterQuestions(currentKb?.id, language, !writesBlocked && suggestionsEnabled && wantsGenerated && showStart && hasFiles, chat.roleStart?.roleId ?? undefined);
   const [composerFileCount, setComposerFileCount] = useState(0);
   const attachmentsRef = useRef<ComposerAttachments | null>(null);
   // A library file dragged over the composer: it lights up and takes the drop
@@ -472,6 +478,8 @@ const ChatViewComp = () => {
                       key={currentKb.id}
                       onJoin={() => kbMgmt.joinTopic(currentKb.id)}
                     />
+                  ) : readOnly ? (
+                    <TopicReadOnlyBar />
                   ) : (
                   // The stage sizes it: on the start page as wide as the title card —
                   // composer, role cards and dropzone alike; with messages the
@@ -895,11 +903,11 @@ const ChatViewComp = () => {
                                     isStreaming={chat.loading && index === chat.messages.length - 1}
                                     isLatest={index === chat.messages.length - 1}
                                     onPdfOpen={handlePdfSourceOpen}
-                                    onEdit={!requiresJoin && msg.role === 'user' && !msg.isEnhanced ? (chat.editingMessageId === msg.id ? chat.handleEditSubmit : chat.handleStartEdit) : undefined}
-                                    onFork={!requiresJoin && msg.role === 'ai' ? chat.handleForkFromMessage : undefined}
-                                    onRegenerate={!requiresJoin && msg.role === 'ai' ? chat.handleRegenerate : undefined}
-                                    onFeedback={msg.role === 'ai' ? chat.handleFeedback : undefined}
-                                    isEditing={!requiresJoin && chat.editingMessageId === msg.id}
+                                    onEdit={!writesBlocked && msg.role === 'user' && !msg.isEnhanced ? (chat.editingMessageId === msg.id ? chat.handleEditSubmit : chat.handleStartEdit) : undefined}
+                                    onFork={!writesBlocked && msg.role === 'ai' ? chat.handleForkFromMessage : undefined}
+                                    onRegenerate={!writesBlocked && msg.role === 'ai' ? chat.handleRegenerate : undefined}
+                                    onFeedback={!writesBlocked && msg.role === 'ai' ? chat.handleFeedback : undefined}
+                                    isEditing={!writesBlocked && chat.editingMessageId === msg.id}
                                     onEditCancel={handleEditCancel}
                                     onPreviewSource={handlePreviewSource}
                                     onPreviewAttachment={webTools.handlePreviewUserFile}
@@ -937,7 +945,7 @@ const ChatViewComp = () => {
                                 </div>
                               );
                             })()}
-                            {!requiresJoin && !chat.loading && currentKb && chat.messages.length >= 2 && !currentKb.previewRole && (
+                            {!writesBlocked && !chat.loading && currentKb && chat.messages.length >= 2 && !currentKb.previewRole && (
                               // Asks a member who has used the topic a few times to rate it (kbfeedback).
                               <TopicRatingCard kbId={currentKb.id} kbName={currentKb.name} />
                             )}

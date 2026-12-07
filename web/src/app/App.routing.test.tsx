@@ -304,6 +304,38 @@ describe('App routing — signed in', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  // Oracle: API.md § Chat — a self-joined reader of a topic staged since it
+  // was loaded gets kb_not_published_readonly; the chat turns read-only (the
+  // notice replaces the composer, no join offer) and says why.
+  it('shows the chat read-only when a send reports the topic is not published', async () => {
+    const reader = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: 'view', roleOrigin: 'member' };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url, config) => {
+      if (url.endsWith(`/api/kb/${KB_ID}`)) return Promise.resolve({ data: reader });
+      if (url.includes(`/api/kb/${KB_ID}/files`)) {
+        return Promise.resolve({ data: [{ id: 'f1', name: 'po.pdf', status: 'completed', kbId: KB_ID }] });
+      }
+      return gets(url, config);
+    });
+    const send = vi.fn(async () => new Response(JSON.stringify({ code: 'kb_not_published_readonly' }), { status: 403 }));
+    const fallback = window.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => String(url).includes('/chat?stream=true')
+      ? send() : fallback(url, init));
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    const input = document.getElementById('chat-message-input')!;
+    await waitFor(() => expect(input.closest('[inert]')).toBeNull());
+    await userEvent.type(input, 'Was gilt für die Prüfung?{Enter}');
+
+    expect(await screen.findByText(translations.errorKbNotPublishedReadOnly.de)).toBeVisible();
+    expect(screen.getByText(translations.topicReadOnlyTitle.de)).toBeVisible();
+    expect(screen.queryByRole('button', { name: translations.joinTopic.de })).toBeNull();
+    expect(document.getElementById('chat-composer')).toBeNull();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('writes the view into the URL and walks back and forward through it', async () => {
     render(<App />);
     await heading('myTopics');

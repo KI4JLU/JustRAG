@@ -33,6 +33,8 @@ interface UseChatStreamParams {
   fetchChats: (kbId: string) => Promise<void>;
   fetchChatsTimerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
   onJoinRequired?: (kb: KnowledgeBase) => void;
+  /** The send was refused with kb_not_published_readonly: the topic's chats are read-only now. */
+  onReadOnly?: (kb: KnowledgeBase) => void;
   // Translation
   t: (key: string) => string;
 }
@@ -54,7 +56,7 @@ export function useChatStream({
   setMessageTree, messageTreeRef, setActiveLeafId,
   activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
   fetchChats, fetchChatsTimerRef, reconcileAnswer,
-  onJoinRequired, t,
+  onJoinRequired, onReadOnly, t,
 }: UseChatStreamParams) {
   const [loading, setLoading] = useState(false);
   // The stream that is still generating; a new send or a cancel aborts it.
@@ -225,6 +227,9 @@ export function useChatStream({
         const info = errorInfoFromBody(response.status, errorData);
         if (info.code === 'kb_join_required' && !leftChat() && requestIdRef.current === thisRequestId) {
           onJoinRequired?.(currentKb);
+        }
+        if (info.code === 'kb_not_published_readonly' && !leftChat() && requestIdRef.current === thisRequestId) {
+          onReadOnly?.(currentKb);
         }
         // A send refers to its attachments by id; a file refusal carries the
         // attachment's fileName so the message can say which one to remove.
@@ -484,7 +489,7 @@ export function useChatStream({
       }
     }
     return accepted;
-  }, [currentKb, loading, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, onJoinRequired, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, setActiveLeafId, addChat, setMessageTree]);
+  }, [currentKb, loading, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, onJoinRequired, onReadOnly, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, setActiveLeafId, addChat, setMessageTree]);
 
   const cancelStream = useCallback(() => {
     chatAbortRef.current?.abort();

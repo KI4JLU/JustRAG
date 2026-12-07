@@ -270,6 +270,15 @@ export function kbEffectiveRole(kb: Pick<KnowledgeBase, 'effectiveRole' | 'myRol
   return kb.previewRole ?? kb.effectiveRole ?? kb.myRole ?? 'view';
 }
 
+/**
+ * Whether the caller's chats on `kb` are read-only for now: they joined the
+ * public topic themselves and it is not published (server field
+ * chatReadOnly, kbaccess.StagedReadOnly). Never in a preview.
+ */
+export function kbChatReadOnly(kb: Pick<KnowledgeBase, 'chatReadOnly' | 'previewRole'> | null): boolean {
+  return !!kb && !kb.previewRole && kb.chatReadOnly === true;
+}
+
 /** Public visibility alone permits reading the start page. Chat needs a membership or resolved elevation. */
 export function kbRequiresJoin(kb: KbRoleShape | null, systemRole?: string): boolean {
   if (!kb || kb.previewRole) return false;

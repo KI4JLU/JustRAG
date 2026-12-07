@@ -115,6 +115,8 @@ this table only maps each code to the message the web client shows.
 | `file_too_large` | 413 | The file exceeds an upload size limit; `limitBytes` names the limit | `errorFileTooLargeLimit`, without a limit `errorFileTooLarge` ([S1](#2-shared-messages)) |
 | `quota_exceeded` | 413 | The user's file library quota is full | `errorQuotaExceeded` ([S2](#2-shared-messages)) |
 | `kb_full` | 400 | The topic has reached its file count or total size limit | `errorKbFull` ([S3](#2-shared-messages)) |
+| `kb_join_required` | 403 | A chat route on a published public topic the caller has not joined | `errorKbJoinRequired`: Tritt dem Thema bei und sende deine Frage erneut. / Join the topic, then send your question again. |
+| `kb_not_published_readonly` | 403 | A chat route (send, edit, regenerate, branch, answer feedback, …) on a public topic the caller joined themselves while it is not published; the chats stay readable | `errorKbNotPublishedReadOnly`: Dieses Thema ist gerade nicht veröffentlicht. Neue Nachrichten sind erst wieder möglich, wenn es veröffentlicht ist. / This topic isn’t published right now. You can send new messages once it’s published again. |
 | `unsupported_file_type` | 415, 400 on upload | No parser handles the format, or the extension is blocked | `errorUnsupportedType` ([S4](#2-shared-messages)) |
 | `file_unreadable` | 422 | The format is supported but the file could not be read | `errorFileUnreadable` ([S5](#2-shared-messages)) |
 | `no_text` | 422, 400 in library chat | The file contains no text | `errorNoText` ([S6](#2-shared-messages)) |

@@ -212,4 +212,35 @@ describe('ChatView — message footer', () => {
     render(<ChatView />);
     expect(forkOffered()).toBe(false);
   });
+
+  /* Oracle: the server's use rule — kbUseChain refuses answer feedback with
+   * kb_join_required after leaving a public topic, and every write with
+   * kb_not_published_readonly while a self-joined reader's topic is not
+   * published (chatReadOnly). Retained chats then offer reading actions
+   * (copy) but no feedback, regeneration, fork or edit, and the composer
+   * gives way to the read-only notice. An explicit member keeps them all. */
+  it.each([
+    ['a member', {}, true],
+    ['after leaving a public topic', { isGlobal: true, visibility: 'public' as const, isPublished: true, myRole: undefined, roleOrigin: 'public' as const }, false],
+    ['while the joined topic is not published', { isGlobal: true, visibility: 'public' as const, isPublished: false, myRole: 'view' as const, roleOrigin: 'member' as const, chatReadOnly: true }, false],
+  ])('offers write actions on retained chats only to %s who may use the topic', (_name, overrides, writable) => {
+    // An earlier answer (fork) and the latest one (regenerate).
+    messages = [older, question, answer];
+    kbOverrides = overrides;
+    render(<ChatView />);
+    const items = new Set<string | null>();
+    for (const bubble of screen.getAllByText(/Der Beitrag beträgt/)) {
+      fireEvent.contextMenu(bubble);
+      const menu = screen.getByRole('menu');
+      for (const item of [...within(menu).getAllByRole('menuitem'), ...within(menu).queryAllByRole('menuitemcheckbox')]) {
+        items.add(item.textContent);
+      }
+      fireEvent.keyDown(menu, { key: 'Escape' });
+    }
+    expect(items).toContain('copy');
+    for (const action of ['helpfulAnswer', 'unhelpfulAnswer', 'regenerateResponse', 'forkFromHere']) {
+      expect(items.has(action), action).toBe(writable);
+    }
+    expect(screen.queryByText('topicReadOnlyTitle') !== null).toBe('chatReadOnly' in overrides);
+  });
 });

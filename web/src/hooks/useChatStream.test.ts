@@ -385,6 +385,7 @@ describe('useChatStream.handleSendMessage — refusal messages', () => {
     ['a file refusal without a name', { ok: false, status: 415, json: async () => ({ code: 'unsupported_file_type' }) },
       'chatAttachmentsUnusable'],
     ['join required', { ok: false, status: 403, json: async () => ({ code: 'kb_join_required' }) }, 'errorKbJoinRequired'],
+    ['a topic not published', { ok: false, status: 403, json: async () => ({ code: 'kb_not_published_readonly' }) }, 'errorKbNotPublishedReadOnly'],
     ['403', { ok: false, status: 403, json: async () => ({ error: 'access denied' }) }, 'errorForbidden'],
     ['429', { ok: false, status: 429, json: async () => ({}) }, 'errorRateLimited'],
     ['an uncoded 400', { ok: false, status: 400, json: async () => ({ error: 'message is required' }) }, 'chatSendError'],

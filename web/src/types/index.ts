@@ -391,6 +391,12 @@ export interface KnowledgeBase {
     roleGrantedBy?: { firstName?: string | null; lastName?: string | null; username: string; role?: KbRole | null } | null;
     /** GET /api/kb/{id} answered with X-KB-Preview-Role: the role effectiveRole and capabilities were resolved as. */
     previewRole?: KbPreviewRole;
+    /**
+     * The caller joined this public topic themselves and it is not published
+     * at the moment: their chats stay readable, but the chat routes refuse
+     * with kb_not_published_readonly until it is published again.
+     */
+    chatReadOnly?: boolean;
 }
 
 export type KbRoleOrigin = 'member' | 'public' | 'systemAdmin' | 'superadmin';
