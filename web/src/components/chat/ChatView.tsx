@@ -896,7 +896,6 @@ const ChatViewComp = () => {
                                     onFork={msg.role === 'ai' ? chat.handleForkFromMessage : undefined}
                                     onRegenerate={msg.role === 'ai' && !chat.detachedTurnPending ? chat.handleRegenerate : undefined}
                                     onRetrySend={msg.retryRegenerate && !chat.detachedTurnPending && !chat.loading ? chat.handleRegenerate : undefined}
-                                    onContinue={msg.role === 'ai' && !chat.loading ? chat.handleContinue : undefined}
                                     onFeedback={msg.role === 'ai' ? chat.handleFeedback : undefined}
                                     isEditing={chat.editingMessageId === msg.id}
                                     onEditCancel={handleEditCancel}

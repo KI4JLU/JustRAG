@@ -19,6 +19,7 @@ interface TurnSnapshot {
   postResponsePending?: boolean;
   stateSnapshot?: unknown;
   approvalPending?: boolean;
+  queued?: boolean;
 }
 
 interface OptimisticMessages {
@@ -402,7 +403,8 @@ export class ChatTurnStore {
     }
     this.publish(chatId, {
       turnId, optimisticQuestion: optimistic.question, optimisticAnswer: optimistic.answer,
-      patch: { content: '', turnStatus: 'running' }, revision: 0, saved: false,
+      patch: { content: '', turnStatus: 'running', turnQueued: response.headers.get('X-Chat-Turn-Queued') === 'true' },
+      revision: 0, saved: false,
     });
     this.refreshHistory();
     void this.run(chatId, turnId, attachment, response).finally(() => this.release(chatId, path, attachment));
@@ -470,6 +472,7 @@ export class ChatTurnStore {
       content: reconciled && rows !== messages ? last.content : snapshot.content,
       turnStatus: snapshot.status,
       turnReason: snapshot.reason ?? null,
+      turnQueued: snapshot.status === 'running' && snapshot.queued === true,
       // Reset fields from discarded frames when replacing a checkpoint.
       ...savedAnswerMetadata(last), isDeepSearch: last?.isDeepSearch,
     };
@@ -530,14 +533,19 @@ export class ChatTurnStore {
             return;
           }
           if (!event || typeof event !== 'object') return;
-          const answer = this.answers.get(chatId)?.get(turnId);
+          let answer = this.answers.get(chatId)?.get(turnId);
           if (!answer) return;
           if (frame.event === 'admitted') {
             if (event.chatId !== chatId || event.turnId !== turnId) return;
             this.publish(chatId, {
               ...answer, questionId: event.questionMessageId as string, answerId: event.answerMessageId as string,
+              patch: { ...answer.patch, turnQueued: event.queued === true },
             });
             if (attachment.settlement) this.reconcileSettlement(chatId, attachment.settlement, attachment);
+            return;
+          }
+          if (frame.event === 'queued') {
+            this.publish(chatId, { ...answer, patch: { ...answer.patch, turnQueued: event.queued === true } });
             return;
           }
           if (frame.event === 'terminal') {
@@ -547,7 +555,7 @@ export class ChatTurnStore {
             this.rememberCompletion(chatId, answer.answerId, revision, status);
             const turn = { id: turnId, status, reason, revision };
             this.setMarker(chatId, turn, true);
-            this.publish(chatId, { ...answer, patch: { ...answer.patch, turnStatus: status, turnReason: reason }, revision, saved: true, stopping: false });
+            this.publish(chatId, { ...answer, patch: { ...answer.patch, turnStatus: status, turnReason: reason, turnQueued: false }, revision, saved: true, stopping: false });
             this.reconcileSettlement(chatId, turn, attachment);
             return;
           }
@@ -556,6 +564,11 @@ export class ChatTurnStore {
           // to discard the local checkpoint and reload.
           if (!Number.isSafeInteger(seq) || seq <= attachment.cursor) return;
           attachment.cursor = seq;
+          // Work frames mean the turn started, even if its start event was missed.
+          if (answer.patch.turnQueued) {
+            answer = { ...answer, patch: { ...answer.patch, turnQueued: false } };
+            this.publish(chatId, answer);
+          }
           if (attachment.agui) {
             if (event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') return 'done';
             if (event.type === 'TEXT_MESSAGE_CONTENT' && event.messageId === answer.answerId) {

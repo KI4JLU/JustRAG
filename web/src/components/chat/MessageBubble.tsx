@@ -39,7 +39,6 @@ interface MessageBubbleProps {
     onFork?: (messageId: string) => void;
     onRegenerate?: (messageId: string) => void;
     onRetrySend?: (messageId: string) => void;
-    onContinue?: (messageId: string) => void;
     onFeedback?: (messageId: string, feedback: 'positive' | 'negative' | null, comment?: string) => void;
     isEditing?: boolean;
     onEditCancel?: () => void;
@@ -220,7 +219,7 @@ function ConflictsDetails({ conflicts, t }: { conflicts: MessageConflict[]; t: (
     );
 }
 
-function MessageBubble({ message: rawMessage, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onContinue, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
+function MessageBubble({ message: rawMessage, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
     const { t, language } = useTheme();
     // An answer without its citations for a caller who may not see them.
     // Everything below — rendering, copy and export — reads this one object.
@@ -230,9 +229,10 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
     );
     const stopped = message.turnStatus === 'stopped';
     const turnNotice = turnNoticeKey(message.turnStatus, message.turnReason);
-    const turnAction = stopped ? onContinue : onRegenerate;
     const regenerate = message.turnStatus === 'failed' ? undefined : onRegenerate;
     const isThinking = Boolean(isStreaming && message.reasoning && !message.content);
+    // Nothing works on a queued answer yet, so it shows no step timeline.
+    const queued = message.role === 'ai' && message.turnStatus === 'running' && message.turnQueued === true;
     const isMobile = useIsMobileContext();
     const reducedMotion = useReducedMotion();
     const [isHovered, setIsHovered] = useState(false);
@@ -439,7 +439,9 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
                 onBlur={isMobile ? undefined : () => setIsFocused(false)}
                 tabIndex={0}
             >
-                {message.role === 'ai' ? (
+                {queued ? (
+                    <p role="status" className="text-sm text-on-surface-variant">{t('chatTurnQueued')}</p>
+                ) : message.role === 'ai' ? (
                     // Inert wrapper. It used to be role="button" tabIndex={0} purely to
                     // carry the citation click/keydown delegation, which made screen
                     // readers announce the entire answer as a single button. Citation
@@ -509,11 +511,13 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
                 {message.role === 'ai' && turnNotice && (
                     <Alert tone={stopped ? 'warning' : 'error'} role="status">
                         <AlertDescription>{t(turnNotice)}</AlertDescription>
-                        {message.id && (
+                        {/* A stopped answer has no action: the user writes a
+                            follow-up, the stopped text is in its history. */}
+                        {message.id && !stopped && (
                             <AlertAction>
-                                <Button type="button" size="sm" variant="outline" disabled={!turnAction}
-                                    onClick={() => turnAction?.(message.id!)}>
-                                    {t(stopped ? 'chatTurnContinue' : 'chatTurnRetry')}
+                                <Button type="button" size="sm" variant="outline" disabled={!onRegenerate}
+                                    onClick={() => onRegenerate?.(message.id!)}>
+                                    {t('chatTurnRetry')}
                                 </Button>
                             </AlertAction>
                         )}

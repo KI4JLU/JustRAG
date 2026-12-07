@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { ArrowDown, ArrowUp, FolderInput, FolderMinus, GitBranch, Mail, MailOpen, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, FolderInput, FolderMinus, GitBranch, MailOpen, MessageSquareDot, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import { HoverPreview, SidebarCard, SidebarCardPreview, SortableItem } from '@ki4jlu/design-system';
 import type { ChatListEntry, ChatSection } from '../../types';
 import type { TopicSection } from '../../utils/topicSection';
@@ -116,7 +116,7 @@ export const HistoryRow = memo(function HistoryRow({
                 ] : []),
                 ...(turns ? [{
                     label: t(turn.unread ? 'markChatRead' : 'markChatUnread'),
-                    icon: turn.unread ? <MailOpen size={16} aria-hidden="true" /> : <Mail size={16} aria-hidden="true" />,
+                    icon: turn.unread ? <MailOpen size={16} aria-hidden="true" /> : <MessageSquareDot size={16} aria-hidden="true" />,
                     disabled: turn.pending,
                     onSelect: () => {
                         void turns.setUnread(item.source as ChatListEntry, !turn.unread)

@@ -657,12 +657,6 @@ export function useChat({
     }
   }, [messageTreeRef, stream, openBranch, detachedTurnPending, handleSelectChat]);
 
-  const handleContinue = useCallback((answerId: string) => {
-    if (loading || chatSwitchingRef.current || !messageTreeRef.current.has(answerId)) return;
-    const text = t('chatTurnContinuePrompt');
-    void handleSendMessage({ preventDefault() {} } as React.FormEvent, { text, revision: draft.getRevision(), parentId: answerId });
-  }, [draft, handleSendMessage, loading, messageTreeRef, t]);
-
   const handleFollowUpClick = useCallback((question: string) => {
     draft.set(question);
     void handleSendMessage({ preventDefault() {} } as React.FormEvent);
@@ -734,7 +728,6 @@ export function useChat({
     handleEditSubmit,
     handleForkFromMessage,
     handleRegenerate,
-    handleContinue,
     handleFollowUpClick,
     handleFeedback,
     fetchChats,
@@ -778,7 +771,6 @@ export function useChat({
     handleEditSubmit,
     handleForkFromMessage,
     handleRegenerate,
-    handleContinue,
     handleFollowUpClick,
     handleFeedback,
     fetchChats,

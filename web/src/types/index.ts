@@ -238,6 +238,8 @@ export interface Message {
     followUpQuestions?: string[];
     turnStatus?: ChatTurnStatus;
     turnReason?: ChatTurnReason | null;
+    /** A running async answer that waits for one of the user's turn slots. */
+    turnQueued?: boolean;
     childIds?: string[];      // Computed client-side
     feedback?: 'positive' | 'negative' | null;
     feedbackComment?: string;

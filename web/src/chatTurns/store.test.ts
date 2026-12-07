@@ -239,3 +239,64 @@ it('evicts the transcript after the last answer subscriber and reader leave, kee
   await vi.waitFor(() => expect(store.chatAnswers('chat')).toBeUndefined());
   expect(store.revisionShown('chat', [question, answer('turn')])).toBe(1);
 });
+
+describe('queued turns', () => {
+  const sse = (...events: string[]) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(events.join('')));
+      },
+    });
+    return new Response(body);
+  };
+  const admitted = `: open\n\nevent: admitted\ndata: ${JSON.stringify({
+    chatId: 'chat', turnId: 'new', questionMessageId: 'question', answerMessageId: 'answer-new', status: 'running', queued: true,
+  })}\n\n`;
+  const queuedEvent = (value: boolean) => `event: queued\ndata: {"queued":${value}}\n\n`;
+
+  it('marks the answer queued from admission and clears it at the start event', async () => {
+    // Oracle: the admitted control and the queued event are the only inputs.
+    const unsubscribe = store.subscribeAnswers('chat', () => {});
+    const body = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = body.writable.getWriter();
+    store.accept('chat', 'new', new Response(body.readable), new AbortController(), { answer: { ...answer('new'), id: 'temp-answer' } });
+    await writer.write(new TextEncoder().encode(admitted + queuedEvent(true)));
+    await vi.waitFor(() => expect(store.chatAnswers('chat')?.get('new')?.patch.turnQueued).toBe(true));
+    await writer.write(new TextEncoder().encode(queuedEvent(false)));
+    await vi.waitFor(() => expect(store.chatAnswers('chat')?.get('new')?.patch.turnQueued).toBe(false));
+    unsubscribe();
+  });
+
+  it('treats the first work frame as the start when the start event was missed', async () => {
+    // Oracle: a numbered frame can only come from started work.
+    const unsubscribe = store.subscribeAnswers('chat', () => {});
+    const body = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = body.writable.getWriter();
+    store.accept('chat', 'new', new Response(body.readable), new AbortController(), { answer: { ...answer('new'), id: 'temp-answer' } });
+    await writer.write(new TextEncoder().encode(admitted));
+    await vi.waitFor(() => expect(store.chatAnswers('chat')?.get('new')?.patch.turnQueued).toBe(true));
+    await writer.write(new TextEncoder().encode('id: 1\ndata: {"content":"Hi"}\n\n'));
+    await vi.waitFor(() => expect(store.chatAnswers('chat')?.get('new')?.patch).toMatchObject({ turnQueued: false, content: 'Hi' }));
+    unsubscribe();
+  });
+
+  it('reads the queued flag from a snapshot', async () => {
+    fetch.mockResolvedValueOnce(Response.json([{ ...snapshot('new'), queued: true, cursor: 0, content: '' }])).mockResolvedValueOnce(sse());
+    vi.mocked(axios.get).mockResolvedValue({ data: [question, { ...answer('new'), turnStatus: 'running' }] });
+    const unsubscribe = store.subscribeAnswers('chat', () => {});
+    store.open('chat', 'new');
+    await vi.waitFor(() => expect(store.chatAnswers('chat')?.get('new')?.patch.turnQueued).toBe(true));
+    unsubscribe();
+  });
+});
+
+describe('queued agent turns', () => {
+  it('reads the queue from the POST header, which AG-UI streams carry instead of an event', () => {
+    // Oracle: the X-Chat-Turn-Queued header alone.
+    const unsubscribe = store.subscribeAnswers('chat', () => {});
+    const response = new Response(new ReadableStream(), { headers: { 'X-Chat-Turn-Queued': 'true' } });
+    store.accept('chat', 'agent', response, new AbortController(), { answer: { ...answer('agent'), id: 'temp-answer' } });
+    expect(store.chatAnswers('chat')?.get('agent')?.patch.turnQueued).toBe(true);
+    unsubscribe();
+  });
+});

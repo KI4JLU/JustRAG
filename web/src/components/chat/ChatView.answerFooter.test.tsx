@@ -71,7 +71,6 @@ let canStopTurn = false;
 let stoppingTurn = false;
 const stopTurn = vi.fn();
 const regenerate = vi.fn();
-const continueAnswer = vi.fn();
 
 const draft = createComposerDraft();
 vi.mock('../../contexts/KbChatContext', () => ({
@@ -93,7 +92,6 @@ vi.mock('../../contexts/KbChatContext', () => ({
       handleEditSubmit: vi.fn(),
       handleForkFromMessage: vi.fn(),
       handleRegenerate: regenerate,
-      handleContinue: continueAnswer,
       handleFeedback: vi.fn(),
       handleSendMessage: (e: { preventDefault: () => void }) => e.preventDefault(),
       fetchChats: vi.fn(),
@@ -147,7 +145,6 @@ describe('ChatView — message footer', () => {
   const question: Message = { id: 'u1', role: 'user', content: 'Und der Beitrag?' };
 
   it.each([
-    { turnStatus: 'stopped', notice: 'chatTurnStopped', action: 'chatTurnContinue', handler: continueAnswer },
     { turnStatus: 'failed', turnReason: 'timeout', notice: 'chatTurnTimeout', action: 'chatTurnRetry', handler: regenerate },
     { turnStatus: 'failed', turnReason: 'error', notice: 'chatTurnError', action: 'chatTurnRetry', handler: regenerate },
     { turnStatus: 'failed', turnReason: 'interrupted', notice: 'Die Antwort wurde unterbrochen, weil die Verbindung zum Server unterbrochen wurde.', action: 'chatTurnRetry', handler: regenerate },
@@ -158,6 +155,16 @@ describe('ChatView — message footer', () => {
     expect(screen.getByText(/Der Beitrag beträgt 50 EUR/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: action }));
     expect(handler).toHaveBeenLastCalledWith(answer.id);
+  });
+
+  // Oracle: Sten's decision (2026-12-07) — a stopped answer gets no
+  // "Continue" action; the user writes a follow-up.
+  it('shows the stopped notice without an action', () => {
+    messages = [{ ...answer, turnStatus: 'stopped' }];
+    render(<ChatView />);
+    expect(screen.getByText('chatTurnStopped')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'chatTurnContinue' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chatTurnRetry' })).toBeNull();
   });
 
   // Oracle: Sten's decision (2026-12-06) — a stopped or failed answer's notice
