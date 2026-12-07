@@ -10,7 +10,7 @@ import { useToast } from '../../../contexts/ToastContext';
 import { FooterActions } from '../../admin/FooterActions';
 import type { KbSettingsSection } from '../../../types';
 import {
-    RESOLUTION_ACTIONS, fetchFeedbackItem, fetchTopicSnapshot, resolveFeedback, type FeedbackItemDetail, type ResolutionAction,
+    RESOLUTION_ACTIONS, fetchFeedbackItem, resolveIds, fetchTopicSnapshot, resolveFeedback, type FeedbackItemDetail, type ResolutionAction,
 } from '../../../publication/api';
 import { ChatCopyDialog } from '../../publication/ChatCopyDialog';
 import { Stars } from '../../publication/parts';
@@ -241,7 +241,7 @@ export function FeedbackDetail({ kbId, itemId, footerSlot, onBack, onOpenSection
 const MAX_NOTE = 1000;
 
 /** „Rückmeldung erledigen": what changed, the related items, telling the people. */
-function ResolveDialog({ kbId, item, onClose, onDone }: { kbId: string; item: FeedbackItemDetail; onClose: () => void; onDone: () => void }) {
+export function ResolveDialog({ kbId, item, onClose, onDone }: { kbId: string; item: FeedbackItemDetail; onClose: () => void; onDone: () => void }) {
     const { t } = useTheme();
     const toast = useToast();
     const [action, setAction] = useState<ResolutionAction>(item.reason === 'outdated' || item.reason === 'wrong_source' ? 'source_updated' : 'other');
@@ -249,7 +249,8 @@ function ResolveDialog({ kbId, item, onClose, onDone }: { kbId: string; item: Fe
     const [notify, setNotify] = useState(true);
     const [note, setNote] = useState('');
     const [busy, setBusy] = useState(false);
-    const ids = withRelated ? [item.id, ...item.relatedOpen] : [item.id];
+    const ids = resolveIds(item, withRelated);
+    const relatedCount = resolveIds(item, true).length - 1;
 
     const submit = async () => {
         setBusy(true);
@@ -283,7 +284,7 @@ function ResolveDialog({ kbId, item, onClose, onDone }: { kbId: string; item: Fe
                     {item.relatedOpen.length > 0 && (
                         <label className="flex items-start gap-2 text-sm text-on-surface">
                             <Checkbox checked={withRelated} onCheckedChange={(v) => setWithRelated(v === true)} className="mt-0.5" />
-                            {fill(t(item.relatedOpen.length === 1 ? 'fbResolveRelatedOne' : 'fbResolveRelatedMany'), { n: item.relatedOpen.length })}
+                            {fill(t(relatedCount === 1 ? 'fbResolveRelatedOne' : 'fbResolveRelatedMany'), { n: relatedCount })}
                         </label>
                     )}
                     <label className="flex items-start gap-2 text-sm text-on-surface">

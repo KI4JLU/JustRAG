@@ -223,6 +223,18 @@ export const fetchFeedbackItems = (kbId: string, state: FeedbackState, before?: 
     axios.get<{ items: FeedbackItem[] }>(`${kb(kbId)}/feedback/items`, { params: { state, before, limit: 50 } }).then(r => r.data.items);
 export const fetchFeedbackItem = (kbId: string, itemId: string) =>
     axios.get<FeedbackItemDetail>(`${kb(kbId)}/feedback/items/${encodeURIComponent(itemId)}`).then(r => r.data);
+/** How many items one resolve call may close (POST …/feedback/resolve). */
+export const MAX_RESOLVE_ITEMS = 200;
+
+/**
+ * The items one resolve call closes: the item, plus its related open items
+ * when asked, capped at MAX_RESOLVE_ITEMS (the API's limit). The server lists
+ * at most that many related items already; the cap keeps the request valid
+ * whatever it sends.
+ */
+export function resolveIds(item: Pick<FeedbackItemDetail, 'id' | 'relatedOpen'>, withRelated: boolean): string[] {
+    return withRelated ? [item.id, ...item.relatedOpen.slice(0, MAX_RESOLVE_ITEMS - 1)] : [item.id];
+}
 export const resolveFeedback = (kbId: string, body: { itemIds: string[]; action: ResolutionAction; note: string; notify: boolean }) =>
     axios.post<{ resolved: number }>(`${kb(kbId)}/feedback/resolve`, body).then(r => r.data);
 export const remindRaters = (kbId: string) =>

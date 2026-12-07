@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Info, Lock, MessageSquare, Search, Star, ThumbsDown, ThumbsUp } from 'lucide-react';
 import {
     Badge, Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, FilterChips, IconTile, Item, ItemActions,
@@ -39,24 +39,33 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
     const [more, setMore] = useState(false);
     const [failed, setFailed] = useState(false);
     const [openItem, setOpenItem] = useState<string | null>(null);
+    // Every load (topic, filter, retry, back from an item) starts a new
+    // generation; a response — „Mehr laden" included — lands only while its
+    // generation is still the current one, so a slow answer for the previous
+    // filter or topic never overwrites the list on screen.
+    const generation = useRef(0);
 
     const load = useCallback(() => {
+        const gen = ++generation.current;
         setFailed(false);
         setItems(null);
         Promise.all([fetchFeedbackSummary(kbId), fetchFeedbackItems(kbId, state)]).then(([s, list]) => {
+            if (gen !== generation.current) return;
             setSummary(s);
             setItems(list);
             setMore(list.length === 50);
-        }, () => setFailed(true));
+        }, () => { if (gen === generation.current) setFailed(true); });
     }, [kbId, state]);
     useEffect(load, [load]);
 
     const loadMore = () => {
         if (!items?.length) return;
+        const gen = generation.current;
         fetchFeedbackItems(kbId, state, items[items.length - 1].createdAt).then((next) => {
-            setItems([...items, ...next]);
+            if (gen !== generation.current) return;
+            setItems((prev) => [...(prev ?? []), ...next]);
             setMore(next.length === 50);
-        }, () => toast.error(t('fbLoadFailed')));
+        }, () => { if (gen === generation.current) toast.error(t('fbLoadFailed')); });
     };
 
     if (openItem) {
