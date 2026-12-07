@@ -1,0 +1,131 @@
+package chat
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
+	"github.com/google/uuid"
+
+	"github.com/justrag/go-backend/internal/agui"
+	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/logctx"
+)
+
+var errAgentKBMismatch = errors.New("agent thread already bound to another knowledge base")
+
+// ListAgents serves authenticated surface discovery, including when disabled.
+func (h *AgentChatHandler) ListAgents(w http.ResponseWriter, r *http.Request) {
+	agents := []AgentDefinition{}
+	if readBool(r.Context(), h.d.SiteConfig, "agent_chat_enabled", false) {
+		agents = AgentDefinitions()
+	}
+	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, agents)
+}
+
+func (h *AgentChatHandler) availableAgent(w http.ResponseWriter, r *http.Request) (*auth.Claims, *AgentDefinition) {
+	user := auth.UserFromContext(r.Context())
+	if user == nil {
+		writeAgentChatError(w, http.StatusUnauthorized, "unauthenticated")
+		return nil, nil
+	}
+	def, ok := LookupAgent(r.PathValue("agentId"))
+	if !ok || !readBool(r.Context(), h.d.SiteConfig, "agent_chat_enabled", false) {
+		writeAgentChatError(w, http.StatusNotFound, "not_found")
+		return nil, nil
+	}
+	return user, &def
+}
+
+// ListAgentChats is the owner's history for one agent, including zero-KB threads.
+func (h *AgentChatHandler) ListAgentChats(w http.ResponseWriter, r *http.Request) {
+	user, def := h.availableAgent(w, r)
+	if def == nil {
+		return
+	}
+	chats, err := h.d.Store.GetAgentChats(r.Context(), user.ID, def.ID)
+	if err != nil {
+		writeAsyncAgentError(r.Context(), w, err)
+		return
+	}
+	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, chats)
+}
+
+// SendAgent admits an independent agent turn. Resource selection never comes
+// from model tool arguments, session state, or the owner of the selected KB.
+func (h *AgentChatHandler) SendAgent(w http.ResponseWriter, r *http.Request) {
+	user, def := h.availableAgent(w, r)
+	if def == nil {
+		return
+	}
+	if r.Header.Get(kbaccess.PreviewRoleHeader) != "" {
+		writeAgentChatError(w, http.StatusConflict, "not_available_in_preview")
+		return
+	}
+	_, in, ok := readAgentInput(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	kbID, err := h.agentResource(ctx, user.ID, def.ID, &in)
+	if err != nil {
+		writeAsyncAgentError(ctx, w, err)
+		return
+	}
+	var access *kbaccess.KBAccessResult
+	if kbID != "" {
+		access, err = kbaccess.ResolveChatAccess(ctx, h.d.kbAccess, kbID, user.ID, user.Role, "")
+		if err != nil {
+			writeAsyncAgentError(ctx, w, err)
+			return
+		}
+		if access == nil {
+			writeAgentChatError(w, http.StatusNotFound, "kb_not_found")
+			return
+		}
+		if !kbaccess.AtLeast(access.Role, kbaccess.RoleView) {
+			writeAgentChatError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		ctx = logctx.Attach(logctx.WithKB(ctx, kbID))
+	}
+	reader, searcher := h.forKB(ctx, kbID)
+	props := agentChatPropsOf(&in)
+	props.agent = def
+	h.sendAsyncAgentChat(w, r.WithContext(ctx), access, reader, searcher, in, props)
+}
+
+func (h *AgentChatHandler) agentResource(ctx context.Context, userID, agentID string, in *types.RunAgentInput) (string, error) {
+	var kbID string
+	props, _ := in.ForwardedProps.(map[string]any)
+	if value, ok := props["kbId"]; ok {
+		raw, _ := value.(string)
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			return "", &agui.InputError{Status: http.StatusBadRequest, Code: "invalid_kb_id"}
+		}
+		kbID = id.String()
+	}
+	if in.ThreadID == "" {
+		return kbID, nil
+	}
+	id, err := uuid.Parse(in.ThreadID)
+	if err != nil {
+		return "", agui.ErrThreadNotFound
+	}
+	in.ThreadID = id.String()
+	bound, err := agentThreadKB(ctx, h.d.Store.pool, userID, agentID, in.ThreadID)
+	if err != nil {
+		return "", err
+	}
+	if kbID == "" {
+		return bound, nil
+	}
+	if kbID != bound && (bound != "" || len(in.Resume) > 0) {
+		return "", errAgentKBMismatch
+	}
+	return kbID, nil
+}

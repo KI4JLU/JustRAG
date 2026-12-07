@@ -407,3 +407,7 @@ codes. A code in parentheses is the `code` the response now carries.
 
 C32 stands for every message of the two policy validators (about 27), counted as
 one row.
+
+## Independent agent chat
+
+AG-UI refusals use the protocol’s `error` field. For `invalid_kb_id` (400) ask the user to select one topic. For `kb_not_found` (404) refresh the topic picker. For `thread_kb_mismatch` (409) offer to start a new chat for the other topic. See the [agent chat contract](api-contracts/agent-chat.md).

@@ -44,7 +44,10 @@ func (h *AgentChatHandler) sendAsyncAgentChat(w http.ResponseWriter, r *http.Req
 		return
 	}
 	hooks := &agentChatHooks{store: h.d.Store}
-	if in.ThreadID != "" {
+	if props.agent != nil {
+		sc.AgentID = props.agent.ID
+	}
+	if in.ThreadID != "" && sc.AgentID == "" {
 		in.ThreadID, err = hooks.ResolveThread(ctx, sc, in.ThreadID, "")
 		if err != nil {
 			writeAsyncAgentError(ctx, w, err)
@@ -78,7 +81,7 @@ func (h *AgentChatHandler) sendAsyncAgentChat(w http.ResponseWriter, r *http.Req
 		writeAsyncAgentError(ctx, w, err)
 		return
 	}
-	if !resume && in.ThreadID != "" {
+	if sc.AgentID == "" && !resume && in.ThreadID != "" {
 		kb, found, err := h.d.Runs.ThreadKB(ctx, agentChatApp, sc.UserID, in.ThreadID)
 		if err != nil {
 			writeAsyncAgentError(ctx, w, err)
@@ -100,7 +103,11 @@ func (h *AgentChatHandler) sendAsyncAgentChat(w http.ResponseWriter, r *http.Req
 		return h.d.TurnReader.CheckOwnerAccess(ctx, user, turn.ChatID)
 	}
 	turn, _, err := h.d.TurnRunner.Start(ctx, admit, func(ctx context.Context, turn chatturn.Snapshot, sink *chatturn.Sink) error {
-		ctx = logctx.Attach(kbaccess.WithAccess(auth.WithUser(ctx, user), access))
+		ctx = auth.WithUser(ctx, user)
+		if access != nil {
+			ctx = kbaccess.WithAccess(ctx, access)
+		}
+		ctx = logctx.Attach(ctx)
 		return h.executeAsyncAgent(ctx, turn, sink, sc, in, msg, props, reader, searcher, hooks)
 	})
 	if err != nil {
@@ -129,11 +136,15 @@ func (h *AgentChatHandler) attachAgentTurn(ctx context.Context, w http.ResponseW
 
 func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scope, in types.RunAgentInput, msg *genai.Content, key string, hooks *agentChatHooks) chatturn.Admission {
 	admit := chatturn.Admission{UserID: sc.UserID, ChatID: in.ThreadID, ClientRequestID: key, Kind: chatturn.Agent}
+	admit.IndependentAgent = sc.AgentID != ""
 	var parentID string
 	if len(in.Resume) == 0 {
 		question := contentTextOf(msg)
 		if in.ThreadID == "" {
 			admit.CreateChat = func(ctx context.Context, tx pgx.Tx) (string, error) {
+				if sc.AgentID != "" {
+					return createAgentChat(ctx, tx, sc, chatTitle(question))
+				}
 				row, err := h.d.Store.CreateChatWithRoleTx(ctx, tx, sc.KBID, sc.UserID, chatTitle(question), "", "")
 				if err != nil {
 					return "", err
@@ -148,6 +159,11 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			}
 			if open {
 				return "", adkbridge.ErrThreadHasOpenInterrupt
+			}
+			if sc.AgentID != "" && in.ThreadID != "" {
+				if err := bindAgentKB(ctx, tx, sc, chatID); err != nil {
+					return "", err
+				}
 			}
 			return h.insertAgentQuestion(ctx, tx, chatID, question, hooks)
 		}
@@ -247,7 +263,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
-	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props.language, hooks)
+	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props, hooks)
 	runner, err := h.runner(ctx, sc.KBID, reader, retriever, props, true)
 	if err != nil {
 		return fmt.Errorf("build detached agent: %w", err)
@@ -285,13 +301,17 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		pending = append(pending, adkbridge.OpenInterrupt{ID: in.ID, Reason: in.Reason, ToolCallID: in.ToolCallID})
 		interrupts[i].ExpiresAt = expires
 	}
+	var sources []ChatSource
+	if retriever != nil {
+		sources = retriever.Sources()
+	}
 	return sink.CompleteAgent(ctx, func(ctx context.Context, tx pgx.Tx, answerID string) error {
 		var reasoning *string
 		if out.Reasoning != "" {
 			reasoning = &out.Reasoning
 		}
 		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
-			ChatID: turn.ChatID, Content: out.Text, Sources: retriever.Sources(), Reasoning: reasoning,
+			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning,
 		}, nil, nil); err != nil {
 			return err
 		}
@@ -337,6 +357,8 @@ func writeAsyncAgentError(ctx context.Context, w http.ResponseWriter, err error)
 		writeAgentChatError(w, inputErr.Status, inputErr.Code)
 	case errors.Is(err, agui.ErrThreadNotFound), errors.Is(err, chatturn.ErrNotFound):
 		writeAgentChatError(w, http.StatusNotFound, "thread_not_found")
+	case errors.Is(err, errAgentKBMismatch):
+		writeAgentChatError(w, http.StatusConflict, "thread_kb_mismatch")
 	case errors.Is(err, agui.ErrNoInput):
 		writeAgentChatError(w, http.StatusBadRequest, "no_input")
 	case errors.Is(err, adkbridge.ErrNoOpenInterrupt):
