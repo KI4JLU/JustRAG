@@ -26,6 +26,9 @@ var globalValidators = map[string]func(string) error{
 	"chat_answer_tools_by_route": chatpolicy.ValidateAnswerToolsByRouteJSON,
 	"user_file_quota_bytes":      validateUserFileQuotaBytes,
 
+	"agent_compaction_enabled":            validateBool,
+	"agent_compaction_threshold_percent":  validateIntRange(1, 99),
+	"agent_compaction_model":              validateMaxRunes(256),
 	"agent_chat_allow_chat_approval":      validateBool,
 	"agent_chat_enabled":                  validateBool,
 	"chat_async_turns_enabled":            validateBool,

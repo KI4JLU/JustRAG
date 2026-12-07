@@ -1,3 +1,4 @@
+import { agentChatTranslations } from './translations.agentChat';
 import { assistantTranslations } from './translations.assistant';
 import { adminTranslations } from './translations.admin';
 import { agentStepsTranslations } from './translations.agentSteps';
@@ -10,6 +11,7 @@ import { filesTranslations } from './translations.files';
 export type Language = 'en' | 'de';
 
 export const translations = {
+    ...agentChatTranslations,
     // Common
     cancel: { de: 'Abbrechen', en: 'Cancel' },
     confirm: { de: 'Bestätigen', en: 'Confirm' },
@@ -562,6 +564,17 @@ export const translations = {
     low: { de: 'Niedrig', en: 'Low' },
     medium: { de: 'Mittel', en: 'Medium' },
     high: { de: 'Hoch', en: 'High' },
+    agentTopicHint: { de: 'Das Thema bleibt ab der nächsten gesendeten Nachricht mit diesem Chat verbunden.', en: 'The topic stays attached to this chat once you send your next message.' },
+    agentPrompt: { de: 'Atlas fragen', en: 'Ask Atlas' },
+    agentTopic: { de: 'Thema anhängen', en: 'Attach topic' },
+    agentNoTopic: { de: 'Ohne Thema', en: 'No topic' },
+    agentBoundTopic: { de: 'Angehängtes Thema: {name}', en: 'Attached topic: {name}' },
+    agentTopicMismatch: { de: 'Dieser Chat hat bereits ein anderes Thema. Starte für das gewünschte Thema einen neuen Chat.', en: 'This chat already has a different topic. Start a new chat to use the topic you selected.' },
+    agentTopicGone: { de: 'Dieses Thema ist nicht mehr verfügbar. Wähle ein anderes Thema.', en: 'This topic is no longer available. Choose another topic.' },
+    agentBoundTopicGone: { de: 'Das mit diesem Chat verbundene Thema ist nicht mehr verfügbar.', en: 'The topic attached to this chat is no longer available.' },
+    agentTopicInvalid: { de: 'Wähle ein Thema aus der Liste.', en: 'Choose a topic from the list.' },
+    agentChatFooter: { de: 'Die KI kann Fehler machen. Prüfe wichtige Informationen.', en: 'AI can make mistakes. Check important information.' },
+    agentPaused: { de: 'Dieser Chat wartet auf eine Entscheidung.', en: 'This chat is waiting for a decision.' },
     chatFooter: { de: 'Antworten werden basierend auf deinen hochgeladenen Quellen generiert. Die KI kann Fehler machen, überprüfe wichtige Informationen.', en: 'Answers are generated based on your uploaded sources. The AI can make mistakes, check important information.' },
 
     // Studio

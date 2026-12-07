@@ -1,0 +1,80 @@
+# Independent agent chat context
+
+Applies to threads created via `POST /api/agents/{agentId}/agui/chat`. Both context endpoints require authentication, ownership, the global `agent_chat_enabled` gate, current agent availability and current view access to any attached topic.
+
+## Composer and summary cards
+
+`GET /api/chats/{id}/context` returns 200 with the following shape. Values below illustrate a thread after one compaction.
+
+```json
+{
+  "enabled": true,
+  "usedPercent": 31,
+  "thresholdPercent": 80,
+  "shares": {"instructions": 6, "history": 14, "kb": 7, "tools": 4, "free": 69},
+  "messageCount": 4,
+  "toolCallCount": 1,
+  "compactions": [{
+    "id": "521d24cb-ca95-4c79-8a8b-066888375c85",
+    "at": "2026-12-07T13:32:02Z",
+    "through": "2026-12-07T13:30:01Z",
+    "summary": "Use the submission date in [7] handbook.pdf.",
+    "counts": {"messages": 38, "files": 1, "sources": 1}
+  }]
+}
+```
+
+- Draw the ring from `usedPercent`, with the marker at `thresholdPercent` when `enabled`. Each integer share is a percentage of the whole window. The five shares sum to 100. They estimate prompt size using four characters per token, including the latest answer's instruction, tool declarations and retrieval floor. The provider and ADK can count a request differently.
+- The popover labels are instructions and plugins, chat history (including the rolling summary), attached topic excerpts (including `kb_search` results), other tool results, and free space. `messageCount` counts raw conversation messages still in context. `toolCallCount` counts raw tool responses across both tool-related categories.
+- Cards are ordered oldest first. Use the event `id` for deduplication, `through` for positioning a divider after covered history, and localize `at` for its time label. Display `summary` as untrusted text. It is the prose stored for the model. Raw messages remain available through the messages endpoint. An empty list means no compaction has been stored.
+- Counts describe the inclusive covered range, excluding events kept raw. A later rolling summary can include messages from an earlier card. File and source counts refer to distinct files and numbered references from stored source lists. Source numbering is per invocation. When topic citation access is restricted, omit the text card (`summary` is absent) and source/file chips (both counts are zero). There is no open-task count.
+- An empty or short thread can have little enough context to display 0% after rounding. Refresh on thread open, on a compaction finish, and after turn settlement.
+
+## Manual compaction and progress
+
+`POST /api/chats/{id}/context/compact` takes no body and uses the generate rate limiter. On success it returns the same 200 snapshot as GET. It takes the chat row lock also used by turn admission. A running or queued turn blocks this action. An idle thread with an unresolved approval can compact a self-contained prefix before the pending call. The approval is still resumable.
+
+During an agent turn, replayable AG-UI `CUSTOM` frames carry:
+
+| Name | Value | UI |
+| --- | --- | --- |
+| `justrag.context_compaction_started.v1` | `{}` | Show “Fasse ältere Nachrichten zusammen …”. |
+| `justrag.context_compaction_finished.v1` | `{"compacted":true,"id":"<event UUID>"}` | Clear the note and fetch context for the persisted card. |
+| `justrag.context_compaction_finished.v1` | `{"compacted":false}` | Clear the note. The attempt produced no stored card. |
+
+A recovered running `STATE_SNAPSHOT` includes `contextCompacting: true` while the note is active. Clear the note at terminal turn status as well, including disconnect/cancel recovery. The manual POST runs outside a turn and its pending HTTP state drives the note. A seeded “Neuer Chat mit Zusammenfassung” action is unavailable.
+
+| Status | Error field | Meaning |
+| --- | --- | --- |
+| 401 | `unauthenticated` | Sign in. |
+| 403 | `forbidden` | Access to the attached topic is unavailable. |
+| 404 | `thread_not_found` | The ID is invalid, missing, owned by someone else, outside the agent surface, the agent is unavailable to the caller, or the surface is disabled. |
+| 409 | `context_busy` | A turn or another maintenance request has the thread. Retry after it settles. |
+| 409 | `context_nothing_to_compact` | There is no eligible older prefix beyond the retained tail. |
+| 409 | `context_compaction_disabled` | The global compaction switch is off. |
+| 409 | `not_available_in_preview` | Manual compaction requires the normal owner view. |
+| 429 | Rate limiter response | Wait before requesting another generation. |
+
+## Storage and administration
+
+The runner uses ADK tail retention only. Four recent events stay raw. ADK preserves the live question, tool-call pairing, and branch/isolation boundaries. Independent runners use committed session history across turns, including the original events for a resume. Stopped replies use the committed partial text. Disabling the trigger still applies existing summaries. Summary events share the session's deletion lifecycle. No separate summary table is required.
+
+Global-only site configuration:
+
+| Key | Default | Saved values |
+| --- | --- | --- |
+| `agent_compaction_enabled` | true | Boolean |
+| `agent_compaction_threshold_percent` | 80 | Integer 1–99 |
+| `agent_compaction_model` | `model_tier_fast`, then provider default | Up to 256 characters. An unavailable model resolves to the provider default. |
+
+The window comes from the effective independent answer model's `ai_models.context_window`; the existing global `chat_attachments_fallback_context_window` supplies 32,768 when unset (allowed 4,096–10,000,000). The backend restores any missing numbered source labels to the stored prose from the covered events, including references in a previous rolling summary. The summarizer uses the fast-tier completion path with thinking disabled when supported, a 60-second deadline, and a prompt that treats embedded conversation as data. Summarization is maintenance and uses no answer step.
+
+For the admin Agent-Protokoll, read the ADK event with `actions.compaction`. It carries `customMetadata.eventType="session.context_compaction"`, `modelVersion` for the effective summarizer, and provider-reported `usageMetadata` (prompt, candidate, total and cached token counts when supplied). Missing usage means unknown. Customer responses omit these fields.
+
+## Tool output
+
+Before a result enters independent agent history, the complete JSON response is limited to 16 KiB for `kb_search`, 8 KiB for `code_exec` and 8 KiB for other tools. This includes structured fields and chunks. Oversized responses become a UTF-8-safe text preview with the original serialized byte size and a truncation notice inside the limit. The floor retrieval's rendered KB excerpt has a 16 KiB text limit. A tool call never archives a full stdout/stderr transcript here. Sizes describe the result received by the agent, after the sandbox's own stream limits. Files explicitly written by a tool follow its normal file contract.
+
+### Scripted size check
+
+A four-search, five-answer-call turn returned a 48,000-byte repeated-text chunk in the first search. With uncapped tool responses and compaction disabled, the serialized answer messages and tool declarations totaled an estimated 66,009 input tokens across five requests. The default caps and threshold reduced that estimate to 12,717 across the same five requests, without a summarizer call. At a forced 1% threshold on a 4,096-token window, the turn completed with five answer requests (12,705 estimated input tokens) and one summary request (153 estimated input tokens). These are local input-size estimates from the repository token counter with a scripted provider. Production token billing and prefix-cache hit rates require provider usage telemetry.

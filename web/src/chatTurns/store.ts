@@ -1,3 +1,4 @@
+import type { AgentActivity, AgentCheckpoint, ApprovalReceipt } from './agent';
 import { API_BASE_URL, authFetch } from '../api';
 import type { ChatEntry, ChatTurnEvent, ChatTurnReason, ChatTurnStatus, ChatTurnSummary, Message } from '../types';
 import { nextChatRead } from '../utils/chatReadSequence';
@@ -17,7 +18,7 @@ interface TurnSnapshot {
   cursor: number;
   content: string;
   postResponsePending?: boolean;
-  stateSnapshot?: unknown;
+  stateSnapshot?: { snapshot?: AgentCheckpoint };
   approvalPending?: boolean;
   queued?: boolean;
 }
@@ -130,6 +131,7 @@ export class ChatTurnStore {
   private answerListeners = new Map<string, Set<Listener>>();
   private historyListeners = new Set<Listener>();
   private answers = new Map<string, ReadonlyMap<string, TurnAnswer>>();
+  private activities = new Map<string, AgentActivity>();
   private readers = new Map<string, Attachment>();
   private opening = new Map<string, AbortController>();
   private leaving = new Map<string, ReturnType<typeof setTimeout>>();
@@ -148,6 +150,20 @@ export class ChatTurnStore {
 
   chatAnswers(chatId: string): ReadonlyMap<string, TurnAnswer> | undefined {
     return this.answers.get(chatId);
+  }
+
+  agentActivity(chatId: string) {
+    return this.activities.get(chatId);
+  }
+
+  updateAgentActivity(chatId: string, receipts: ApprovalReceipt[], stepLimit?: number | null) {
+    const current = this.activities.get(chatId);
+    const known = new Set(current?.receipts.map(receipt => receipt.id));
+    const added = receipts.filter(receipt => !known.has(receipt.id));
+    const limit = typeof stepLimit === 'number' || current?.stepLimit === undefined ? stepLimit : current.stepLimit;
+    if (!added.length && limit === current?.stepLimit) return;
+    this.activities.set(chatId, { receipts: [...(current?.receipts ?? []), ...added], stepLimit: limit });
+    this.answerListeners.get(chatId)?.forEach(listener => listener());
   }
 
   subscribeMarker(chatId: string, listener: Listener) {
@@ -175,6 +191,7 @@ export class ChatTurnStore {
     if (this.answerListeners.has(chatId) || this.leaving.has(chatId)) return;
     this.leaving.set(chatId, setTimeout(() => {
       this.leaving.delete(chatId);
+      this.activities.delete(chatId);
       const prefix = `${chatPath(chatId)}/`;
       for (const [lookup, controller] of this.opening) {
         if (!lookup.startsWith(prefix)) continue;
@@ -415,7 +432,7 @@ export class ChatTurnStore {
   }
 
   /** Transfer the POST reader to the signed-in session once admission is known. */
-  accept(chatId: string, turnId: string, response: Response, controller: AbortController, optimistic: OptimisticMessages) {
+  accept(chatId: string, turnId: string, response: Response, controller: AbortController, optimistic: OptimisticMessages, agui = false) {
     this.knownChats.add(chatId);
     const path = turnPath(chatId, turnId);
     const reader = this.readers.get(path);
@@ -428,7 +445,7 @@ export class ChatTurnStore {
       if (current?.revision) this.refreshSettledHistory(reader);
       return;
     }
-    const attachment: Attachment = { controller, cursor: 0, optimistic };
+    const attachment: Attachment = { controller, cursor: 0, optimistic, agui };
     this.readers.set(path, attachment);
     const previous = this.markers.get(chatId);
     if (previous?.turn?.id !== turnId) {
@@ -495,7 +512,19 @@ export class ChatTurnStore {
     const res = await authFetch(`${chatPath(chatId)}/turns${query}`, { signal });
     if (!res.ok) throw new TurnRequestError(res.status);
     const rows = await res.json() as TurnSnapshot[];
-    return rows.filter(turn => turn.chatId === chatId && (!turnId || turn.id === turnId));
+    signal.throwIfAborted();
+    const snapshots = rows.filter(turn => turn.chatId === chatId && (!turnId || turn.id === turnId));
+    const receipts: ApprovalReceipt[] = [];
+    let limit: number | undefined;
+    for (const turn of snapshots) {
+      const state = turn.stateSnapshot?.snapshot;
+      if (state?.step_limit_reached) limit = state.step_limit_reached.limit;
+      for (const id of state?.autoApprovedToolCallIds ?? []) {
+        receipts.push({ id: `${turn.id}/${id}`, questionId: turn.questionMessageId, tool: '', decision: { approved: true, scope: 'chat' } });
+      }
+    }
+    if (receipts.length || limit !== undefined) this.updateAgentActivity(chatId, receipts, limit);
+    return snapshots;
   }
 
   private async applySnapshot(chatId: string, snapshot: TurnSnapshot, attachment: Attachment, messages?: Message[], version?: number) {
@@ -530,6 +559,7 @@ export class ChatTurnStore {
         optimisticQuestion: attachment.optimistic.question, optimisticAnswer: attachment.optimistic.answer,
       }),
       turnId: snapshot.id, questionId: snapshot.questionMessageId, answerId: snapshot.answerMessageId,
+      interrupts: snapshot.approvalPending ? snapshot.stateSnapshot?.snapshot?.interrupts : undefined,
       persistedPath: path, patch, revision: snapshot.completionRevision, saved: snapshot.status !== 'running',
       reconciled,
       stopping: snapshot.status === 'running' && previous?.stopping,
@@ -542,7 +572,9 @@ export class ChatTurnStore {
     const { signal } = attachment.controller;
     const path = turnPath(chatId, turnId);
     let response = first;
-    let reload = false;
+    // AG-UI POSTs carry the chat and turn IDs in headers, but no admitted
+    // frame. Match the optimistic bubbles to the stored IDs at the checkpoint.
+    let reload = !!first && !!attachment.agui;
     let previousGap = false;
     const marker = this.markers.get(chatId)?.turn;
     if (marker?.id === turnId && marker.status !== 'running') this.reconcileSettlement(chatId, marker, attachment);
@@ -551,9 +583,15 @@ export class ChatTurnStore {
       try {
         if (reload) {
           const [snapshot] = await this.snapshots(chatId, signal, turnId);
-          if (!snapshot) return;
+          if (!snapshot) {
+            await response?.body?.cancel();
+            return;
+          }
           await this.applySnapshot(chatId, snapshot, attachment);
-          if (snapshot.status !== 'running' && !snapshot.postResponsePending) return;
+          if (snapshot.status !== 'running' && !snapshot.postResponsePending) {
+            await response?.body?.cancel();
+            return;
+          }
           reload = false;
         }
         const res = response ?? await authFetch(`${path}/stream`, {
@@ -609,9 +647,32 @@ export class ChatTurnStore {
             this.publish(chatId, answer);
           }
           if (attachment.agui) {
-            if (event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') return 'done';
+            if (event.type === 'RUN_FINISHED' || event.type === 'RUN_ERROR') {
+              const outcome = event.outcome as { interrupts?: AgentCheckpoint['interrupts'] } | undefined;
+              if (outcome?.interrupts?.length && !answer.reconciled) {
+                this.publish(chatId, { ...answer, interrupts: outcome.interrupts });
+                this.setMarker(chatId, { id: turnId, status: 'finished', reason: null,
+                  revision: this.marker(chatId)?.turn?.revision ?? 0, approvalPending: true }, true);
+              }
+              reload = true;
+              return 'done';
+            }
             if (event.type === 'TEXT_MESSAGE_CONTENT' && event.messageId === answer.answerId) {
               this.publish(chatId, applyAnswerFrame(answer, { content: event.delta }));
+            } else if (event.type === 'CUSTOM' && event.name === 'justrag.sources.v1') {
+              this.publish(chatId, applyAnswerFrame(answer, { sources: event.value }));
+            } else if (event.type === 'CUSTOM' && event.name === 'justrag.files.v1' && Array.isArray(event.value)) {
+              const attachments = event.value.map(({ id, name, mime, size }) => ({ userFileId: id, name, mime, size }));
+              this.publish(chatId, { ...answer, patch: { ...answer.patch, attachments } });
+            } else if (event.type === 'CUSTOM' && event.name === 'justrag.step_limit_reached.v1') {
+              const limit = (event.value as { limit?: number } | null)?.limit;
+              if (typeof limit === 'number') this.updateAgentActivity(chatId, [], limit);
+            } else if (event.type === 'CUSTOM' && event.name === 'justrag.tool_approval.v1') {
+              const approval = event.value as { toolCallId?: string; tool?: string; automatic?: boolean } | null;
+              if (approval?.automatic && approval.toolCallId && approval.tool && answer.questionId) {
+                this.updateAgentActivity(chatId, [{ id: `${turnId}/${approval.toolCallId}`, tool: approval.tool, questionId: answer.questionId,
+                  decision: { approved: true, scope: 'chat' } }]);
+              }
             } else if (event.type === 'REASONING_MESSAGE_CONTENT') {
               this.publish(chatId, applyAnswerFrame(answer, { reasoning: event.delta }));
             }
@@ -627,7 +688,7 @@ export class ChatTurnStore {
         if (end === 'done') {
           await attachment.reconciling;
           const answer = this.answers.get(chatId)?.get(turnId);
-          if (attachment.agui && !answer?.reconciled) {
+          if (attachment.agui && (reload || !answer?.reconciled)) {
             // The AG-UI terminal event has no completion revision.
             reload = true;
             continue;
@@ -645,6 +706,7 @@ export class ChatTurnStore {
           reload = true;
         }
       } catch (error) {
+        void response?.body?.cancel().catch(() => {});
         response = undefined;
         if (this.permanent(error)) return;
       }

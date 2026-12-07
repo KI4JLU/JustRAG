@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import axios from 'axios';
 import { useChatTurns } from '../chatTurns/context';
 import { API_BASE_URL } from '../api';
-import type { ChatListEntry } from '../types';
+import type { ChatEntry, ChatListEntry, KnowledgeBase } from '../types';
 import { nextChatRead } from '../utils/chatReadSequence';
 import { compareHistory, isKeptChat, type HistoryFilters } from '../components/history/historyFilters';
 
@@ -63,11 +63,21 @@ async function fetchPages(params: Record<string, string | number>, signal: Abort
   return { observations, firstRead, nextCursor, boundary, pages };
 }
 
+// Topic history owns placement for chats with a KB. Discovery supplies the
+// agent name, and its own history also includes conversations without a KB.
+async function fetchAgentRows(agentId: string, signal: AbortSignal) {
+  const revision = nextChatRead();
+  const { data } = await axios.get<ChatEntry[]>(`${API_BASE_URL}/api/agents/${encodeURIComponent(agentId)}/chats`, { signal });
+  return data.filter(chat => chat.agentId === agentId).map(chat => ({ chat, revision }));
+}
+
 export function useHistoryPages(
   kbId: string | null | undefined, section: HistoryFilters['section'], since: number | null,
-  sort: HistoryFilters['sortBy'], membershipKey: string,
+  sort: HistoryFilters['sortBy'], membershipKey: string, agent?: { id: string; name: string } | null, topics?: ReadonlyMap<string, KnowledgeBase>,
 ) {
   const turns = useChatTurns();
+  const topicLookup = useRef(topics);
+  useEffect(() => { topicLookup.current = topics; }, [topics]);
   const params = useMemo(() => ({
     limit: PAGE_SIZE, sort,
     ...(kbId && { kbId }),
@@ -90,9 +100,24 @@ export function useHistoryPages(
     const active = { controller, patches, refreshPending: false, background, morePending };
     request.current = active;
     let settledDepth = loadedDepth;
-    return fetchPages(params, controller.signal, cursor, depth).then(page => {
+    return Promise.all([
+      fetchPages(params, controller.signal, cursor, depth),
+      agent && !cursor ? fetchAgentRows(agent.id, controller.signal) : [],
+    ]).then(([page, agentRows]) => {
       if (controller.signal.aborted) return;
       settledDepth = (cursor ? loadedDepth : 0) + (extend ? page.pages : 0);
+      // Rows with an accessible KB also come from the paged topic query. Keep
+      // its real topic name, permissions, pin placement and cursor boundary.
+      if (agent) {
+        const listed = new Set(page.observations.map(({ chat }) => chat.id));
+        for (const { chat, revision } of agentRows) {
+          if (listed.has(chat.id)) continue;
+          const kb = topicLookup.current?.get(chat.kbId);
+          page.observations.push({ chat: { ...chat, kbName: kb?.name ?? agent.name,
+            kbVisibility: kb?.isGlobal || kb?.visibility === 'public' ? 'public' : 'private',
+            kbRole: kb?.myRole ?? 'view' }, revision });
+        }
+      }
       for (const { chat, revision } of page.observations) turns?.observeRows([chat], revision);
       setLoaded(prev => {
         const previous = new Map(prev.rows.map(row => [row.id, row]));
@@ -124,7 +149,7 @@ export function useHistoryPages(
       if (active.refreshPending) void readPages(null, settledDepth, true, settledDepth, true, active.morePending);
       else if (active.morePending) setResumeMore(n => n + 1);
     });
-  }, [params, turns]);
+  }, [params, turns, agent]);
 
   const [source, setSource] = useState({ params, membershipKey });
   if (source.params !== params || source.membershipKey !== membershipKey) {

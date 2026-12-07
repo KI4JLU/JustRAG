@@ -87,6 +87,13 @@ describe('MessageContent', () => {
         expect(onToggle).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps links usable and renders remote images as text in an agent answer', () => {
+        render(<MessageContent blockRemoteMedia content="![diagram](https://example.test/diagram.png) [Source](https://example.test/document)" />);
+        expect(screen.getByText('diagram', { exact: false })).toBeVisible();
+        expect(screen.queryByRole('img')).toBeNull();
+        expect(screen.getByRole('link', { name: 'Source' })).toHaveAttribute('href', 'https://example.test/document');
+    });
+
     it('renders markdown content', () => {
         render(<MessageContent content="**Bold**" />);
         // ReactMarkdown renders bold as strong

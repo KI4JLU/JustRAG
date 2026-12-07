@@ -35,6 +35,7 @@ import { useGitRepoSources } from '../hooks/useGitRepoSources';
 import { useWebSources } from '../hooks/useWebSources';
 import { useViewState } from '../hooks/useViewState';
 import { useLocation, useRouter } from '@tanstack/react-router';
+import { toShortId } from '../routing/shortId';
 import { useAppNavigate, useAppRoute } from '../routing/navigation';
 import { useKbSettings } from '../hooks/useKbSettings';
 import { useKbLifecycle } from '../hooks/useKbLifecycle';
@@ -55,6 +56,8 @@ import { FilesView } from '../pages/FilesView';
 import { VersionDialogs } from '../components/files/VersionDialogs';
 import { AppFrame, TopicProviders, type AppChromeView, type TopicFrame } from '../components/shell/AppChrome';
 import { ChatLoadingStage, ChatLoadingStatus } from '../components/chat/ChatTranscriptSkeleton';
+import { useChatAgent } from '../hooks/useChatAgent';
+import { AgentChatView } from '../components/chat/AgentChatView';
 import { ChatView } from '../components/chat/ChatView';
 import { TopicModals } from '../components/topics/TopicModals';
 
@@ -141,7 +144,11 @@ function AuthenticatedAppInner() {
   const routeChatId = route.view === 'chat' ? route.chatId : null;
   const chatTopic = useChatTopic(routeChatId);
   /** A topic's view: its new chat (`/kb/<id>`) or one of its chats (`/c/<id>`). */
-  const onTopic = view === 'kb' || view === 'chat';
+  const agent = useChatAgent();
+  const agentEntry = chatTopic.topic?.status === 'found' && chatTopic.topic.entry?.type === 'agent' ? chatTopic.topic.entry : null;
+  const onAgent = view === 'agent-start' || !!agentEntry;
+  const onTopic = view === 'kb' || (view === 'chat' && !agentEntry);
+  const [agentDraftKey, setAgentDraftKey] = useState(0);
 
   /* The advanced settings page (RAG settings, evals, workflow; KbSettingsPanel)
    * deliberately has NO URL: it is experimental and partly deprecated, so it
@@ -201,7 +208,7 @@ function AuthenticatedAppInner() {
    * no lookup: a new chat's first answer switches `/kb/<id>` to `/c/<chat>`,
    * and waiting even one render for the chat's topic would drop the topic view
    * for a spinner and mount it again — a visible flicker mid-answer. */
-  const routeKbId = 'kbId' in route ? route.kbId
+  const routeKbId = onAgent ? null : 'kbId' in route ? route.kbId
     : routeChatId && routeChatId === chat.activeChatId && currentKb ? currentKb.id
     : chatTopic.topic?.status === 'found' ? chatTopic.topic.kbId
     : null;
@@ -306,7 +313,8 @@ function AuthenticatedAppInner() {
    * own parameter, `?admin=`, guarded in AppUserMenu.) */
   const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
   const redirect: Parameters<typeof navigateTo>[0] | null =
-    view === 'not-found' ? { view: 'my-topics' }
+    onAgent && (agent === null || (agent && agentEntry && agent.id !== agentEntry.agentId)) ? { view: 'my-topics' }
+    : view === 'not-found' ? { view: 'my-topics' }
     // A chat that is not the caller's, gone, a library chat, or whose lookup failed (already toasted).
     : view === 'chat' && (chatTopic.topic?.status === 'missing' || chatTopic.topic?.status === 'failed'
       || (routeChatId === chat.activeChatId && chat.chatLoadStatus === 'missing')) ? { view: 'my-topics' }
@@ -444,6 +452,7 @@ function AuthenticatedAppInner() {
    * home branch before too, so nothing about re-render behaviour changes, and
    * a memo here would have to sit above every early return for no gain. */
   const appNav: AppNavContextValue = {
+    agentChatEnabled: !!agent,
     onViewMyTopics: goHome,
     onViewSharedTopics: () => navigateTo({ view: 'shared-topics' }),
     onViewDiscover: () => navigateTo({ view: 'discover' }),
@@ -456,7 +465,11 @@ function AuthenticatedAppInner() {
     onViewLegal: (page) => navigateTo({ view: page }),
     onOpenTopic: searchNav.openTopic,
     onOpenSource: (source) => { void searchNav.openSource(source); },
-    onOpenChat: (target) => { void searchNav.openChat(target); },
+    onOpenChat: target => {
+      if (target.type === 'agent') {
+        if (agent) navigateTo({ view: 'chat', chatId: target.chatId });
+      } else void searchNav.openChat(target);
+    },
     // The topic first, then its settings: `?topic=` sits on the topic's URL,
     // and a navigation to another topic drops it (see useTopicSettings).
     onOpenTopicSettings: (kb, section) => {
@@ -467,6 +480,7 @@ function AuthenticatedAppInner() {
   };
 
   const subscribedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
+  const topics = useMemo(() => new Map([...kbMgmt.kbs, ...kbMgmt.globalKbs].map(kb => [kb.id, kb])), [kbMgmt.kbs, kbMgmt.globalKbs]);
   const sectionOf = useMemo<ChatHistoryHost['sectionOf']>(() => {
     const ids = new Set(subscribedKey.split(','));
     return c => topicSection({
@@ -487,7 +501,7 @@ function AuthenticatedAppInner() {
   const hostActions = {
     openChat: (c) => {
       if (c.id === chat.activeChatId && !chat.chatLoadFailed) turns?.resumeRead(c.id);
-      if (topicKb && !searchEntry && c.kbId === topicKb.id) {
+      if (c.type !== 'agent' && topicKb && !searchEntry && c.kbId === topicKb.id) {
         // The chat already on screen is not loaded again: that would replace
         // the local state of a running answer. Unless its load failed: then
         // it is empty, and selecting it again retries.
@@ -497,9 +511,18 @@ function AuthenticatedAppInner() {
       }
       openChatRoute(c, !!searchEntry && c.kbId === searchEntry.kbId);
     },
-    deleteChats: handleDeleteChats,
+    deleteChats: async (ids, pending) => {
+      const deleted = await handleDeleteChats(ids, pending);
+      if (agentEntry && deleted?.includes(agentEntry.id) && router.history.location.pathname === `/c/${toShortId(agentEntry.id)}`) {
+        navigateTo({ view: 'agent-start' }, { replace: true });
+      }
+      return deleted;
+    },
     renameChat: handleRenameChat,
-    newChat: handleNewChat,
+    newChat: agent ? () => {
+      setAgentDraftKey(key => key + 1);
+      navigateTo({ view: 'agent-start' });
+    } : handleNewChat,
     newTopic: () => { void kbMgmt.handleCreateKB(); },
   } satisfies Pick<ChatHistoryHost, 'openChat' | 'deleteChats' | 'renameChat' | 'newChat' | 'newTopic'>;
   const latestActions = useRef(hostActions);
@@ -511,14 +534,14 @@ function AuthenticatedAppInner() {
     newChat: () => latestActions.current.newChat(),
     newTopic: () => latestActions.current.newTopic(),
   }) satisfies Partial<ChatHistoryHost>, []);
-  const activeChatId = topicKb ? chat.activeChatId : null;
+  const activeChatId = agentEntry ? agentEntry.id : topicKb ? chat.activeChatId : null;
   const openTopicId = onTopic ? routeKbId : null;
   const openTopicPending = onTopic && routeKbId === null;
-  const hasTopic = topicKb !== null;
+  const canStartChat = !!agent || topicKb !== null;
   const chatHistory = useMemo<ChatHistoryHost>(() => ({
     ...actions, sectionOf, activeChatId, openTopicId, openTopicPending,
-    newChat: hasTopic ? actions.newChat : null,
-  }), [actions, sectionOf, activeChatId, openTopicId, openTopicPending, hasTopic]);
+    newChat: canStartChat ? actions.newChat : null,
+  }), [actions, sectionOf, activeChatId, openTopicId, openTopicPending, canStartChat]);
 
   // Until the redirect effect has replaced the URL.
   if (redirect) return <LoadingFallback />;
@@ -654,7 +677,14 @@ function AuthenticatedAppInner() {
 
   let active: AppChromeView | null = null;
   let main: ReactNode;
-  if (view === 'notifications') {
+  if (onAgent) {
+    main = agent ? <AgentChatView key={agentEntry?.id ?? agentDraftKey} agent={agent} entry={agentEntry} topics={topics} onNewChat={hostActions.newChat}
+      topicsStatus={kbMgmt.kbsStatus} reloadTopics={kbMgmt.fetchKBs} resolveTopic={kbMgmt.resolveKbForRoute}
+      onEntry={entry => {
+        remember(entry.id, entry.kbId, entry);
+        if (!agentEntry) navigateTo({ view: 'chat', chatId: entry.id }, { replace: true, keepSearch: true });
+      }} /> : <ChatLoadingStage />;
+  } else if (view === 'notifications') {
     active = 'notifications';
     main = <NotificationsView />;
   } else if (view === 'files') {
@@ -728,25 +758,25 @@ function AuthenticatedAppInner() {
       <KbSearchProvider value={kbSearch}>
         <ChatLoadingStatus loading={onTopic && openingChat} />
         <ChatHistoryStore
-          host={chatHistory}
+          host={chatHistory} agent={agent ?? null} topics={agent ? topics : undefined}
           liveChats={chat.historySnapshot.rows}
           topicRevision={chat.historySnapshot.revision}
           currentKb={currentKb}
           ref={historyWrites}
           subscribedKey={subscribedKey}
         >
-          <AppFrame active={active} topic={topic}>
+          <AppFrame active={active} topic={topic} chatLabel={onAgent ? agent?.name : undefined} contentId={onAgent ? 'chat-message-input' : undefined}>
             {main}
           </AppFrame>
           {/* Beside the frame, not in its history pane: below `lg` only one pane is mounted. */}
-          <ChatSwitchShortcut
+          {!onAgent && <ChatSwitchShortcut
             composer={chat.textareaRef}
             // Also while a topic's record or the URL's chat loads: no chat is
             // active yet to move from.
             busy={chat.loading || (onTopic && !topic) || (routeChatId !== null && routeChatId !== chat.activeChatId)}
             transcriptKey={chat.transcriptKey}
             loadFailed={chat.chatLoadFailed}
-          />
+          />}
         </ChatHistoryStore>
         {topic && (
           <TopicProviders value={topic}>
