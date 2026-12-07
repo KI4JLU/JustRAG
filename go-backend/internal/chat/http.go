@@ -39,6 +39,7 @@ import (
 
 // Handler holds the dependencies for the chat CRUD endpoints.
 type Handler struct {
+	asyncTurns         *asyncKBTurns
 	store              Store
 	aiResolver         *ai.ConfigResolver
 	searchService      vector.Searcher

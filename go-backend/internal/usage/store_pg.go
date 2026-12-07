@@ -2,11 +2,13 @@ package usage
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/pgxutil"
 	"github.com/justrag/go-backend/internal/safego"
 )
 
@@ -42,12 +44,20 @@ func (r *PGRecorder) Record(ctx context.Context, e Event) {
 		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 
-		const sql = `
-			INSERT INTO usage_events (kb_id, user_id, api_key_id, surface)
-			VALUES (NULLIF($1,'')::uuid, NULLIF($2,'')::uuid, $3::uuid, $4)`
-		if _, err := r.pool.Exec(bgCtx, sql, e.KbID, e.UserID, e.APIKeyID, string(e.Surface)); err != nil {
+		if err := Insert(bgCtx, r.pool, e); err != nil {
 			logctx.From(bgCtx).Warn("usage: record failed",
 				"kb_id", e.KbID, "surface", string(e.Surface), "error", err)
 		}
 	})
+}
+
+// Insert persists an event on the supplied pool or admission transaction.
+func Insert(ctx context.Context, q pgxutil.Querier, e Event) error {
+	const sql = `
+		INSERT INTO usage_events (kb_id, user_id, api_key_id, surface)
+		VALUES (NULLIF($1,'')::uuid, NULLIF($2,'')::uuid, $3::uuid, $4)`
+	if _, err := q.Exec(ctx, sql, e.KbID, e.UserID, e.APIKeyID, string(e.Surface)); err != nil {
+		return fmt.Errorf("insert usage event: %w", err)
+	}
+	return nil
 }

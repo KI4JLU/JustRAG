@@ -171,6 +171,10 @@ func stringLit(e ast.Expr) (string, bool) {
 // without either a NodeSpec or an entry here fails this test — which is the
 // point.
 var ignoredKeys = map[string]string{
+	"chat_async_turns_enabled":            "global-only async turn admission",
+	"chat_turn_max_concurrent_per_user":   "global-only async turn admission",
+	"chat_turn_max_runtime_seconds":       "global-only async turn deadline",
+	"chat_turn_max_runtime_agent_seconds": "global-only async turn deadline",
 	// Model/tier plumbing — a property of a node, not a node.
 	"model_tier_fast":                "model selection, not a pipeline stage",
 	"chat_corpus_table_model":        "model selection",

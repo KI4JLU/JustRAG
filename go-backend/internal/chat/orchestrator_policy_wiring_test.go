@@ -2,7 +2,6 @@ package chat
 
 import (
 	"context"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -52,14 +51,13 @@ func policyWiringHandler(t *testing.T, policy string, extra map[string]*string) 
 
 func runPolicyWiringTurn(t *testing.T, h *Handler, queryType string) string {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodPost, "/api/kb/kb1/chat", nil)
 	w := httptest.NewRecorder()
 	body := sendMessageRequest{Message: "Welche Themen dominieren?"}
 	tp := h.resolveTurnPolicy(wiringCtx("u1"), "kb1", queryType, "Welche Themen dominieren?", "de", body, nil)
-	handled := h.tryDeepChat(wiringCtx("u1"), w, r, "chat1", "kb1", "de", "",
+	handled, err := h.tryDeepChat(wiringCtx("u1"), &chatStream{w: w}, "chat1", "kb1", "de", "",
 		"Welche Themen dominieren?", "", queryType, "", "",
-		body, turnAnchor{}, GraphTraversalDecision{}, nil, nil, nil, tp, nil)
-	if !handled {
+		body, turnAnchor{}, GraphTraversalDecision{}, nil, nil, nil, tp)
+	if err != nil || !handled {
 		t.Fatalf("tryDeepChat did not handle the turn; body: %s", w.Body.String())
 	}
 	return w.Body.String()

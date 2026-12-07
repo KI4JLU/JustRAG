@@ -1,0 +1,14 @@
+data: {"agentTrajectory":{"stage":"compare_section","step":1}}
+
+data: {"comparisonFindings":null}
+
+data: {"chatId":"chat1","enhancedQuery":"","sources":[{"index":1,"fileName":"scripted.md","fileId":"file1","content":"Test context","score":0,"pages":null}],"userMessageId":"user-msg-id"}
+
+data: {"reasoning":"Thought"}
+
+data: {"content":"Cited answer [1]. "}
+
+data: {"aiMessageId":"ai-msg-id"}
+
+data: [DONE]
+

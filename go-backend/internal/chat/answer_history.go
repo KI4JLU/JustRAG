@@ -61,12 +61,22 @@ func answerHistoryFromMessages(rows []MessageRow, maxMessages, maxChars int) []a
 	if maxMessages <= 0 || len(rows) == 0 {
 		return nil
 	}
-	if len(rows) > maxMessages {
-		rows = rows[len(rows)-maxMessages:]
+	// Skip withheld AI rows before counting the window, so they cannot
+	// displace the question they were answering.
+	start, count := len(rows), 0
+	for start > 0 && count < maxMessages {
+		start--
+		if !omitFromPromptHistory(rows[start]) {
+			count++
+		}
 	}
-	out := make([]ai.ChatHistoryEntry, 0, len(rows))
+	rows = rows[start:]
+	out := make([]ai.ChatHistoryEntry, 0, count)
 	for _, m := range rows {
-		content := truncateRunes(m.Content, maxChars)
+		if omitFromPromptHistory(m) {
+			continue
+		}
+		content := truncateRunes(promptHistoryContent(m), maxChars)
 		if strings.TrimSpace(content) == "" {
 			continue
 		}
@@ -76,6 +86,23 @@ func answerHistoryFromMessages(rows []MessageRow, maxMessages, maxChars int) []a
 		return nil
 	}
 	return out
+}
+
+const stoppedHistoryMarker = "[Previous answer was stopped and is incomplete.]\n\n"
+
+// omitFromPromptHistory also skips a turn's blank answer: one stopped before
+// its first token, or an agent run that paused for an approval.
+func omitFromPromptHistory(m MessageRow) bool {
+	return m.Role == "ai" && m.TurnStatus != nil &&
+		(*m.TurnStatus == "running" || *m.TurnStatus == "failed" || strings.TrimSpace(m.Content) == "")
+}
+
+func promptHistoryContent(m MessageRow) string {
+	if m.Role == "ai" && m.TurnStatus != nil && *m.TurnStatus == "stopped" &&
+		strings.TrimSpace(m.Content) != "" {
+		return stoppedHistoryMarker + m.Content
+	}
+	return m.Content
 }
 
 // truncateRunes caps s at max runes (UTF-8 safe — the chat corpus is German,

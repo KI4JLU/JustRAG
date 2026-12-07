@@ -64,6 +64,8 @@ type AgentFlowDeps struct {
 	// MaxToolCalls caps the answer agent's tool calls per turn
 	// (chat_answer_tools_max_rounds); 0 = no cap.
 	MaxToolCalls int
+	// IncludeAnswerHistory lets the detached answer read the committed transcript.
+	IncludeAnswerHistory bool
 	// Language is the request's forwardedProps.language; it selects the
 	// dead-end texts and action labels (German unless "en"). ActDispatch
 	// must be built for the same language (ActDispatchers).
@@ -87,6 +89,10 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	}
 	retriever := deps.Retriever
 	budget := &toolCallBudget{max: deps.MaxToolCalls}
+	var history llmagent.IncludeContents
+	if deps.IncludeAnswerHistory {
+		history = llmagent.IncludeContentsDefault
+	}
 	answerAgent, err := llmagent.New(llmagent.Config{
 		Name:        "answer",
 		Description: "Answers the question from the retrieved knowledge-base context.",
@@ -94,6 +100,7 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 		InstructionProvider: func(agent.ReadonlyContext) (string, error) {
 			return retriever.SystemPrompt(), nil
 		},
+		IncludeContents:      history,
 		Tools:                deps.Tools,
 		BeforeModelCallbacks: []llmagent.BeforeModelCallback{budget.beforeModel},
 		BeforeToolCallbacks:  []llmagent.BeforeToolCallback{budget.beforeTool},

@@ -17,10 +17,8 @@ import (
 // Reader interfaces
 // ---------------------------------------------------------------------------
 
-// SiteConfigReader is the minimal site-config interface the chat layer needs.
-type SiteConfigReader interface {
-	GetSiteConfigValue(ctx context.Context, key string) (*string, error)
-}
+// SiteConfigReader is the single-key reader used by the chat layer.
+type SiteConfigReader = siteconfig.Reader
 
 // siteConfigBatchReader aliases the shared siteconfig.BatchReader. The single
 // source of truth lives in internal/siteconfig so a method-signature change on
@@ -30,36 +28,6 @@ type siteConfigBatchReader = siteconfig.BatchReader
 // ---------------------------------------------------------------------------
 // Generic helpers
 // ---------------------------------------------------------------------------
-
-// parseBool parses a trimmed, case-insensitive "true"/"1"/"false"/"0" into a
-// bool, falling back to def when v is nil or unparseable. Operators may set
-// "True", " false ", etc.; everything else returns def.
-func parseBool(v *string, def bool) bool {
-	if v == nil {
-		return def
-	}
-	switch strings.ToLower(strings.TrimSpace(*v)) {
-	case "true", "1":
-		return true
-	case "false", "0":
-		return false
-	default:
-		return def
-	}
-}
-
-// parseInt parses a trimmed integer clamped to [lo, hi]. Falls back to def
-// when v is nil, doesn't parse, or sits outside [lo, hi].
-func parseInt(v *string, def, lo, hi int) int {
-	if v == nil {
-		return def
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(*v))
-	if err != nil || n < lo || n > hi {
-		return def
-	}
-	return n
-}
 
 // parseFloat parses a trimmed float clamped to [lo, hi]. Falls back to def
 // when v is nil, doesn't parse, or sits outside [lo, hi].
@@ -82,33 +50,20 @@ func parseString(v *string) string {
 	return strings.TrimSpace(*v)
 }
 
-// readBool returns the parsed boolean value of key, or def when the reader is
-// nil, the key is missing, the read errors, or the value parses to neither
-// "true"/"1" nor "false"/"0". Comparison is case-insensitive and
-// whitespace-trimmed so operators can set "True", " false ", etc.
-func readBool(ctx context.Context, r SiteConfigReader, key string, def bool) bool {
-	if r == nil {
-		return def
-	}
-	v, err := r.GetSiteConfigValue(ctx, key)
-	if err != nil {
-		return def
-	}
-	return parseBool(v, def)
+func parseBool(v *string, def bool) bool {
+	return siteconfig.ParseBool(v, def)
 }
 
-// readInt returns the parsed integer value of key, clamped to [lo, hi]. Falls
-// back to def when the reader is nil, the key is missing, the read errors,
-// the value doesn't parse, or the parsed value is outside [lo, hi].
+func parseInt(v *string, def, lo, hi int) int {
+	return siteconfig.ParseInt(v, def, lo, hi)
+}
+
+func readBool(ctx context.Context, r SiteConfigReader, key string, def bool) bool {
+	return siteconfig.ReadBool(ctx, r, key, def)
+}
+
 func readInt(ctx context.Context, r SiteConfigReader, key string, def, lo, hi int) int {
-	if r == nil {
-		return def
-	}
-	v, err := r.GetSiteConfigValue(ctx, key)
-	if err != nil {
-		return def
-	}
-	return parseInt(v, def, lo, hi)
+	return siteconfig.ReadInt(ctx, r, key, def, lo, hi)
 }
 
 // readFloat returns the parsed float value of key, clamped to [lo, hi]. Falls

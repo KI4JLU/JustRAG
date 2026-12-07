@@ -1,0 +1,14 @@
+data: {"chatId":"chat1","enhancedQuery":"","sources":[],"userMessageId":"user-msg-id"}
+
+data: {"agentTrajectory":{"stage":"retrieval","step":1,"query":"hello","findings":1}}
+
+data: {"reasoning":"Thought"}
+
+data: {"content":"Cited answer"}
+
+data: {"content":"."}
+
+data: {"aiMessageId":"ai-msg-id"}
+
+data: [DONE]
+

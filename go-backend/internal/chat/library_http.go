@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
@@ -446,6 +447,7 @@ type libraryChatItem struct {
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 	FileIDs   []string  `json:"fileIds"`
+	*chatturn.HistoryState
 }
 
 func (h *Handler) libraryChatItem(ctx context.Context, c ChatRow) (libraryChatItem, error) {
@@ -460,7 +462,7 @@ func newLibraryChatItem(c ChatRow, refs []string) libraryChatItem {
 	if refs == nil {
 		refs = []string{}
 	}
-	return libraryChatItem{ID: c.ID, Title: c.Title, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, FileIDs: refs}
+	return libraryChatItem{ID: c.ID, Title: c.Title, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, FileIDs: refs, HistoryState: c.HistoryState}
 }
 
 // ListLibraryChats handles GET /api/library/chats → {items: [...]}, the
