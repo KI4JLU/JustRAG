@@ -713,6 +713,21 @@ ON CONFLICT (glossary_id, user_id) DO UPDATE SET role = 'owner'`
 	attachmentsOfKBsChats = `DELETE FROM message_attachments WHERE message_id IN (SELECT m.id FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.kb_id = ANY($1::uuid[]))`
 )
 
+// reviewsOfDeletedUser deletes the user's expert reviews and moves every
+// proposal waiting for reviews whose last open review was one of them back
+// to "in review", as kbpublication's reopenWhenReviewsEnded does when a
+// review ends. Both parts read one snapshot, so the "none left open" check
+// leaves the user's own (just deleted) reviews out by hand. The proposals
+// are locked at the start of the transaction (userDeleteSteps).
+const reviewsOfDeletedUser = `WITH gone AS (
+	DELETE FROM kb_publication_reviews WHERE reviewer_id = $1 RETURNING proposal_id, ended_at
+)
+UPDATE kb_publication_proposals p SET status = 'in_review', updated_at = now()
+WHERE p.id IN (SELECT proposal_id FROM gone WHERE ended_at IS NULL)
+  AND p.status = 'review_requested'
+  AND NOT EXISTS (SELECT 1 FROM kb_publication_reviews r
+                  WHERE r.proposal_id = p.id AND r.ended_at IS NULL AND r.reviewer_id <> $1)`
+
 // txStep is one parameterised statement run inside a cascade transaction.
 type txStep struct {
 	sql  string
@@ -779,7 +794,24 @@ func (d *Deleter) deleteUserTransaction(ctx context.Context, userID string, kbID
 // userDeleteSteps lists the statements of the user-delete transaction, in
 // execution order.
 func userDeleteSteps(userID string, kbIDs []string) []txStep {
-	steps := make([]txStep, 0, 30)
+	steps := make([]txStep, 0, 40)
+	// Publication proposals the user has an open expert review on, locked
+	// first and in kbpublication's order — the topic, then the proposal
+	// (kbpublication.lockTopicThenOpen) — so deleting the review below
+	// cannot race a recommendation, a request or the sweep, and the proposal
+	// it was the last open review of moves back to "in review" with it
+	// (reviewsOfDeletedUser). Without that the proposal would wait in
+	// "review requested" for good: the sweep finds proposals only through
+	// open reviews.
+	steps = append(steps,
+		txStep{`SELECT 1 FROM knowledge_bases WHERE id IN (
+			SELECT p.kb_id FROM kb_publication_proposals p JOIN kb_publication_reviews r ON r.proposal_id = p.id
+			WHERE r.reviewer_id = $1 AND r.ended_at IS NULL)
+			ORDER BY id FOR NO KEY UPDATE`, []any{userID}},
+		txStep{`SELECT 1 FROM kb_publication_proposals WHERE id IN (
+			SELECT proposal_id FROM kb_publication_reviews WHERE reviewer_id = $1 AND ended_at IS NULL)
+			ORDER BY id FOR UPDATE`, []any{userID}},
+	)
 	if len(kbIDs) > 0 {
 		steps = append(steps,
 			txStep{`DELETE FROM files WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
@@ -830,7 +862,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// resolutions they made stay without the person (the FKs are
 		// ON DELETE SET NULL, written out here as for every user FK).
 		txStep{`DELETE FROM kb_ratings WHERE user_id = $1`, []any{userID}},
-		txStep{`DELETE FROM kb_publication_reviews WHERE reviewer_id = $1`, []any{userID}},
+		txStep{reviewsOfDeletedUser, []any{userID}},
 		txStep{`UPDATE kb_publication_reviews SET requested_by = NULL WHERE requested_by = $1`, []any{userID}},
 		txStep{`UPDATE kb_publication_proposals SET proposed_by = NULL WHERE proposed_by = $1`, []any{userID}},
 		txStep{`UPDATE kb_publication_proposals SET assigned_admin = NULL WHERE assigned_admin = $1`, []any{userID}},

@@ -240,7 +240,9 @@ KB-Übersicht)
   invite preview/redeem read only an active row (`kbinvites.LinkTarget.Temporary` marks a review
   grant), so a reviewer is invited and added like a newcomer, and an expired one sees a revoked
   link like an outsider. Removing the row also
-  drops the reviewer's topic filters (`kbfilters.ForgetKB`). A recommendation after the deadline is
+  drops the reviewer's topic filters (`kbfilters.ForgetKB`). Deleting a reviewer's account removes
+  their review like an ended one: the proposal goes back to "in review" when it was the last open
+  review (`cascade` locks topic, then proposal, first). A recommendation after the deadline is
   refused (`409 publication_review_closed`).
 - A direct publish (`POST /api/admin/kb/{id}/publish`) closes an open proposal of the topic in the
   same transaction (status `accepted`, no `decided_by`) and ends its reviews, so an old proposal can
