@@ -21,7 +21,7 @@ UserFile = {
   size: number,          // bytes
   createdAt: string,     // RFC 3339
   origin: "upload" | "text" | "url" | "crawl",
-                         // where it came from, set at creation (a dedup hit keeps the first):
+                         // where it came from, set at creation (a dedup hit keeps the first, unless an upload or text hits a page the list hides, see "Synced sources"):
                          // upload (also chat attachments, Open WebUI files), a text source,
                          // a fetched (url) or crawled/searched (crawl) web page — stored as
                          // Markdown, so origin, not name or mime, marks it as a web page
@@ -145,7 +145,7 @@ Folders only organise the library: KB copies, quota and dedup ignore them. A fol
 
 ### Synced sources
 
-`GET /api/library/sources` → 200 `{"items": Source[]}`, newest first: the RSS feeds, Confluence spaces and git repositories of the topics the caller owns (role `owner`; a public topic has none), and the crawls of the caller's library files: every recorded crawl a topic copy of a file came from (a file can be in several), whatever the file's first origin; a crawled file with no recorded copy goes under the topic of its first crawled copy; a page whose crawled copies are all gone belongs to no crawl and is listed as a file. The library shows each as one entry, as the sources list does, and lists none of its items. Feeds, spaces and repositories stay in their topics (`rss_feeds`, `confluence_sources`, `git_repo_sources` and their files), outside quota and dedup; a crawl's pages are the caller's library files (quota-charged), shown only through their crawl.
+`GET /api/library/sources` → 200 `{"items": Source[]}`, newest first: the RSS feeds, Confluence spaces and git repositories of the topics the caller owns (role `owner`; a public topic has none), and the crawls of the caller's library files in those topics: every recorded crawl of a topic the caller owns that a copy of a file came from (a file can be in several), whatever the file's first origin; a crawled file with no recorded copy goes under the topic of its first crawled copy in a topic the caller owns; a page whose crawled copies are all gone belongs to no crawl and is listed as a file. The library shows each as one entry, as the sources list does, and lists none of its items. Feeds, spaces and repositories stay in their topics (`rss_feeds`, `confluence_sources`, `git_repo_sources` and their files), outside quota and dedup; a crawl's pages are the caller's library files (quota-charged), shown only through their crawl. A page (`origin` `url` or `crawl`) imported into a topic the caller doesn't own (a public topic) and in none they own is that topic's source, managed there: it is neither a crawl nor a file in `GET /api/library/files`, nor a version candidate. It stays reachable by id (`DELETE /api/library/files/{id}` still removes it with its topic copies) and counts against quota. Uploading the same bytes lists it, with the upload's `origin`. A page in no topic, or one only added to others' topics from the library, is listed as a file. Deleting a source from the library removes it from each of its topics through that kind's route; once that succeeded, a crawl's pages go too, except a page another listed source still holds.
 
 ```jsonc
 Source {

@@ -68,7 +68,7 @@ func (in *Ingester) Ingest(ctx context.Context, ownerID string, up *uploadcheck.
 }
 
 // IngestOrigin is Ingest for a source the server made itself: origin is
-// OriginText, OriginURL or OriginCrawl (a dedup hit keeps its own origin).
+// OriginText, OriginURL or OriginCrawl (a dedup hit: see NewUserFile.Origin).
 func (in *Ingester) IngestOrigin(ctx context.Context, ownerID string, up *uploadcheck.Upload, origin string) (*UserFile, bool, error) {
 	return in.ingest(ctx, ownerID, up, ScopeLibrary, origin)
 }

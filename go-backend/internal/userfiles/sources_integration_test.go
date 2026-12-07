@@ -4,6 +4,7 @@ package userfiles_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/justrag/go-backend/internal/userfiles"
@@ -26,7 +27,9 @@ func TestSources_ListMoveAndFolderDelete(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM kb_members WHERE kb_id = ANY($1::uuid[])`, []string{mine, second, theirs}) }) //nolint:errcheck
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM kb_members WHERE kb_id = ANY($1::uuid[])`, []string{mine, second, theirs}) //nolint:errcheck
+	})
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, sql, args...); err != nil {
@@ -152,5 +155,137 @@ func TestSources_ListMoveAndFolderDelete(t *testing.T) {
 	}
 	if n, err := src.MoveSources(ctx, owner, []userfiles.SourceRef{ref, ref}, nil); err != nil || n != 1 {
 		t.Fatalf("move to the top level = %d, %v; want 1", n, err)
+	}
+}
+
+// Oracle: a page imported into a topic the caller doesn't own is that
+// topic's source, neither a crawl nor a file in the caller's list; the same
+// page in a topic they own is listed, and a page in no topic, or one only
+// shared from the library, stays a file. Uploading a hidden page's bytes
+// lists it.
+func TestSources_PagesOnlyThroughOwnedTopics(t *testing.T) {
+	pool := openMainPool(t)
+	ctx := context.Background()
+	owner := seedUser(t, pool)
+	other := seedUser(t, pool)
+	mine := seedKB(t, pool)
+	theirs := seedKB(t, pool)
+	public := seedKB(t, pool) // no owner
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'owner'), ($3::uuid, $4::uuid, 'owner'), ($3::uuid, $2::uuid, 'edit')`,
+		mine, owner, theirs, other)
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM files WHERE kb_id = ANY($1::uuid[])`, []string{mine, theirs, public})      //nolint:errcheck
+		pool.Exec(ctx, `DELETE FROM kb_members WHERE kb_id = ANY($1::uuid[])`, []string{mine, theirs, public}) //nolint:errcheck
+	})
+	crawlIn := func(kb string) string {
+		t.Helper()
+		var id string
+		if err := pool.QueryRow(ctx, `INSERT INTO web_crawls (kb_id, start_url) VALUES ($1::uuid, 'https://example.org/') RETURNING id::text`, kb).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	st := userfiles.NewStore(pool)
+	page := func(name, origin string, kbs ...string) string {
+		t.Helper()
+		f := newFile(owner, sha(name), 5)
+		f.Origin = origin
+		uf := mustInsert(t, st, f)
+		for _, kb := range kbs {
+			exec(`INSERT INTO files (kb_id, name, type, size, status, origin, storage_path, user_file_id, web_crawl_id)
+			      VALUES ($1::uuid, $2, 'text/markdown', 5, 'completed', $3, $4, $5::uuid, $6::uuid)`,
+				kb, name, origin, uf.StoragePath, uf.ID, crawlIn(kb))
+		}
+		return uf.ID
+	}
+	inPublic := page("pub", userfiles.OriginCrawl, public)
+	inTheirs := page("theirs", userfiles.OriginURL, theirs)
+	inBoth := page("both", userfiles.OriginCrawl, public, mine)
+	loose := page("loose", userfiles.OriginURL)
+	// A page from before crawls were recorded, first crawled into the public
+	// topic, then into the caller's: it belongs to the caller's topic.
+	legacy := page("legacy", userfiles.OriginCrawl)
+	exec(`INSERT INTO files (kb_id, name, type, size, status, origin, storage_path, user_file_id, created_at)
+	      SELECT kb, 'legacy', 'text/markdown', 5, 'completed', 'crawl', storage_path, id, at
+	        FROM user_files, (VALUES ($2::uuid, now() - interval '1 hour'), ($3::uuid, now())) v(kb, at)
+	       WHERE id = $1::uuid`, legacy, public, mine)
+	// The same, but the public topic's copy has a recorded crawl.
+	mixed := page("mixed", userfiles.OriginCrawl, public)
+	copyInto := func(id, kb, origin string) {
+		t.Helper()
+		exec(`INSERT INTO files (kb_id, name, type, size, status, origin, storage_path, user_file_id)
+		      SELECT $2::uuid, name, 'text/markdown', 5, 'completed', $3, storage_path, id FROM user_files WHERE id = $1::uuid`, id, kb, origin)
+	}
+	copyInto(mixed, mine, "crawl")
+	// A loose page added to another person's topic from the library.
+	shared := page("shared", userfiles.OriginURL)
+	copyInto(shared, theirs, "upload")
+
+	list, err := userfiles.NewSourceStore(pool).ListSources(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pages []string
+	for _, s := range list {
+		for _, k := range s.KBs {
+			if k.KBID != mine {
+				t.Fatalf("source %s %s lists topic %s the caller doesn't own", s.Kind, s.Key, k.KBID)
+			}
+		}
+		pages = append(pages, s.FileIDs...)
+	}
+	slices.Sort(pages)
+	want := []string{inBoth, legacy, mixed}
+	slices.Sort(want)
+	if !slices.Equal(pages, want) {
+		t.Fatalf("crawled pages = %v, want only the pages in the owned topic %v", pages, want)
+	}
+
+	files, total, err := st.List(ctx, owner, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, f := range files {
+		listed[f.ID] = true
+	}
+	if listed[inPublic] || listed[inTheirs] {
+		t.Fatalf("pages only in topics the caller doesn't own are listed: %v", files)
+	}
+	if !listed[inBoth] || !listed[loose] || !listed[legacy] || !listed[mixed] || !listed[shared] || total != len(files) {
+		t.Fatalf("files = %v (total %d), want the owned-topic pages, the loose page and the shared page", files, total)
+	}
+
+	// A hidden page is no earlier version of an upload; a listed one is.
+	exec(`UPDATE user_files SET name = 'guide.md' WHERE id = ANY($1::uuid[])`, []string{inPublic, loose})
+	up := newFile(owner, sha("upload"), 5)
+	up.Name = "guide.md"
+	cands, err := st.VersionCandidates(ctx, owner, mustInsert(t, st, up).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 1 || cands[0].ID != loose {
+		t.Fatalf("version candidates = %v, want only the listed page %s", cands, loose)
+	}
+
+	// Another web import of the hidden page keeps it hidden, an upload of its
+	// bytes lists it; a listed page keeps its origin.
+	for _, c := range []struct{ name, id, origin, want string }{
+		{"pub", inPublic, userfiles.OriginURL, userfiles.OriginCrawl},
+		{"pub", inPublic, userfiles.OriginUpload, userfiles.OriginUpload},
+		{"loose", loose, userfiles.OriginUpload, userfiles.OriginURL},
+	} {
+		f := newFile(owner, sha(c.name), 5)
+		f.Origin = c.origin
+		row, created, err := st.Insert(ctx, f)
+		if err != nil || created || row.ID != c.id || row.Origin != c.want {
+			t.Fatalf("%s insert of %s = %+v, created %v, %v; want the existing file with origin %s", c.origin, c.name, row, created, err, c.want)
+		}
 	}
 }
