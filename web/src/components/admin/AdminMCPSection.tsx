@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useMemo, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import {
     Accordion, AccordionContent, AccordionItem, AccordionTrigger, Alert, AlertDescription, Badge, Button,
@@ -12,7 +12,7 @@ import { userErrorMessage } from '../../utils/userErrors';
 import { TextareaFieldRow } from '../form/SettingsFieldRow';
 import { FooterActions } from './FooterActions';
 import McpServerForm, { type McpServerDraft } from './McpServerForm';
-import { MCP_BUILTIN_LABELS, parseServers, type McpStatus, type McpTool } from './mcpServers';
+import { MCP_BUILTIN_LABELS, MCP_HEADER_MASK, parseServers, serverKey, type McpStatus, type McpTool } from './mcpServers';
 
 const configUrl = API_BASE_URL + '/api/site-config';
 const mcpUrl = API_BASE_URL + '/api/admin/mcp';
@@ -87,6 +87,7 @@ export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLEleme
     const [statusError, setStatusError] = useState(false);
     const [checking, setChecking] = useState(true);
     const [saving, setSaving] = useState(false);
+    const pendingTokens = useRef(new Map<string, string>());
     const [showJson, setShowJson] = useState(false);
     const [draft, setDraft] = useState<McpServerDraft | null>(null);
 
@@ -114,6 +115,17 @@ export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLEleme
         type => setDraft({ ...emptyDraft, bearer: type === 'bearer' }), () => setDraft(null));
 
     const edit = (key: string, value: string) => setChanges(prev => ({ ...prev, [key]: value }));
+    function editServers(value: string) {
+        // Forget removed or replaced credentials once the hand-edited JSON is valid.
+        const parsed = parseServers(value);
+        if (!parsed.error && pendingTokens.current.size) {
+            const masked = new Set(parsed.servers.filter(s => s.headers?.Authorization === MCP_HEADER_MASK).map(serverKey));
+            for (const key of pendingTokens.current.keys()) {
+                if (!masked.has(key)) pendingTokens.current.delete(key);
+            }
+        }
+        edit('mcp_servers', value);
+    }
     const enabled = (key: string) => config[key] === 'true' || config[key] === '1';
 
     // Reload reads the saved specs and probes their tools. A request body cannot test a draft server.
@@ -133,13 +145,24 @@ export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLEleme
     async function save() {
         if (!saved || error || saving) return;
         const patch = Object.fromEntries(Object.entries(changes).filter(([key, value]) => value !== saved[key]));
-        if ('mcp_servers' in patch && !patch.mcp_servers.trim()) patch.mcp_servers = '[]';
+        if ('mcp_servers' in patch) {
+            if (pendingTokens.current.size) {
+                patch.mcp_servers = JSON.stringify(servers.map(server => {
+                    const token = pendingTokens.current.get(serverKey(server));
+                    if (!token || server.headers?.Authorization !== MCP_HEADER_MASK) return server;
+                    return { ...server, headers: { ...server.headers, Authorization: 'Bearer ' + token } };
+                }), null, 2);
+            } else if (!patch.mcp_servers.trim()) {
+                patch.mcp_servers = '[]';
+            }
+        }
         setSaving(true);
         try {
             if (Object.keys(patch).length) {
                 const res = await axios.post<Config>(configUrl, { configs: patch });
                 // The response contains the persisted keys with credential headers masked.
                 setSaved(prev => ({ ...prev, ...res.data }));
+                pendingTokens.current.clear();
                 setChanges({});
             }
             toast.success(t('settingsSaved'));
@@ -166,7 +189,8 @@ export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLEleme
     }
 
     if (draft) return <McpServerForm draft={draft} setDraft={setDraft} servers={servers} footerSlot={footerSlot}
-        onCancel={() => setDraft(null)} onAdd={server => {
+        onCancel={() => setDraft(null)} onAdd={(server, token) => {
+            if (token) pendingTokens.current.set(serverKey(server), token);
             edit('mcp_servers', JSON.stringify([...servers, server], null, 2));
             setDraft(null);
         }} />;
@@ -211,7 +235,7 @@ export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLEleme
                 <CollapsibleContent>
                     <TextareaFieldRow width="wide" label={t('admMcpServersLabel')} help={t('admMcpServersHelp')}
                         value={raw} disabled={saving} rows={8} spellCheck={false} error={error && t(error)}
-                        onChange={event => edit('mcp_servers', event.target.value)} />
+                        onChange={event => editServers(event.target.value)} />
                 </CollapsibleContent>
             </Collapsible>
             <FooterActions slot={footerSlot}>

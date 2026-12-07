@@ -24,6 +24,16 @@ const save = () => footer().getByRole('button', { name: 'Einstellungen speichern
 const add = () => footer().getByRole('button', { name: 'Server hinzufügen' });
 const renderTools = () => render(<AdminHarness section="mcp" userRole="superadmin" />);
 
+async function stageBearer() {
+    await userEvent.click(add());
+    await userEvent.type(screen.getByLabelText('Servername'), 'Wetter');
+    await userEvent.type(screen.getByLabelText('Server-URL'), 'https://weather.example/mcp');
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Authentifizierung' }), { key: 'ArrowDown' });
+    await userEvent.click(screen.getByRole('option', { name: 'Bearer-Token' }));
+    await userEvent.type(screen.getByLabelText('Token'), 'example-token');
+    await userEvent.click(add());
+}
+
 beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(axios.get).mockImplementation(async url => ({ data: url.endsWith('/mcp/status') ? status : initial }));
@@ -49,29 +59,48 @@ describe('MCP settings', () => {
     it('stages a bearer server, preserves masked headers, then saves and probes', async () => {
         renderTools();
         await screen.findByText('kb_search');
-        await userEvent.click(add());
-        await userEvent.type(screen.getByLabelText('Servername'), 'Wetter');
-        await userEvent.type(screen.getByLabelText('Server-URL'), 'https://weather.example/mcp');
-        fireEvent.keyDown(screen.getByRole('combobox', { name: 'Authentifizierung' }), { key: 'ArrowDown' });
-        await userEvent.click(screen.getByRole('option', { name: 'Bearer-Token' }));
-        await userEvent.type(screen.getByLabelText('Token'), 'example-token');
-        await userEvent.click(add());
+        await stageBearer();
         expect(screen.getByText('Wetter')).toBeInTheDocument();
         expect(axios.post).not.toHaveBeenCalled();
 
         const weather = { name: 'Wetter', url: 'https://weather.example/mcp', headers: { Authorization: 'Bearer example-token' } };
         const maskedWeather = { ...weather, headers: masked.headers };
-        vi.mocked(axios.post).mockResolvedValueOnce({ data: { mcp_servers: JSON.stringify([masked, maskedWeather]) } })
+        const search = screen.getByRole('searchbox');
+        fireEvent.change(search, { target: { value: 'mcp_servers' } });
+        const editor = await screen.findByRole('textbox', { name: /Als JSON bearbeiten/ });
+        expect(editor).toHaveValue(JSON.stringify([masked, maskedWeather], null, 2));
+        // A hand edit to a different header leaves both kinds of mask intact.
+        const editedCatalog = { ...masked, headers: { ...masked.headers, 'X-Region': 'de' } };
+        fireEvent.change(editor, { target: { value: JSON.stringify([editedCatalog, maskedWeather]) } });
+        await userEvent.clear(search);
+        const maskedCatalog = { ...editedCatalog, headers: { ...masked.headers, 'X-Region': '********' } };
+        vi.mocked(axios.post).mockResolvedValueOnce({ data: { mcp_servers: JSON.stringify([maskedCatalog, maskedWeather]) } })
             .mockResolvedValueOnce({ data: { ...status, servers: [...status.servers, { ...maskedWeather, reachable: false, error: 'Timeout' }] } });
         await userEvent.click(save());
         expect(axios.post).toHaveBeenNthCalledWith(1, expect.stringMatching(/\/api\/site-config$/), {
-            configs: { mcp_servers: JSON.stringify([masked, weather], null, 2) },
+            configs: { mcp_servers: JSON.stringify([editedCatalog, weather], null, 2) },
         });
         expect(axios.post).toHaveBeenNthCalledWith(2, expect.stringMatching(/\/api\/admin\/mcp\/reload$/));
         await userEvent.click(screen.getByRole('button', { name: /Wetter.*Nicht erreichbar/ }));
         expect(screen.getByText('Timeout')).toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', { name: /Als JSON bearbeiten/ }));
-        expect(screen.getByRole('textbox', { name: /Als JSON bearbeiten/ })).toHaveValue(JSON.stringify([masked, maskedWeather]));
+        expect(screen.getByRole('textbox', { name: /Als JSON bearbeiten/ })).toHaveValue(JSON.stringify([maskedCatalog, maskedWeather]));
+    });
+
+    it('leaves a masked value for the backend when a hand edit changes the destination', async () => {
+        renderTools();
+        await screen.findByText('kb_search');
+        await stageBearer();
+        await userEvent.click(screen.getByRole('button', { name: /Als JSON bearbeiten/ }));
+        const editor = screen.getByRole('textbox', { name: /Als JSON bearbeiten/ });
+        const moved = { name: 'Wetter', url: 'https://other.example/mcp', headers: masked.headers };
+        const raw = JSON.stringify([masked, moved]);
+        fireEvent.change(editor, { target: { value: raw } });
+        vi.mocked(axios.post).mockResolvedValueOnce({ data: { mcp_servers: raw } }).mockResolvedValueOnce({ data: status });
+        await userEvent.click(save());
+        expect(axios.post).toHaveBeenNthCalledWith(1, expect.stringMatching(/\/api\/site-config$/), {
+            configs: { mcp_servers: raw },
+        });
     });
 
     it('adds a server without credentials and leaves a cancelled draft out of the list', async () => {
