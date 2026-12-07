@@ -10,7 +10,7 @@ import { sourceIconFor, sourceTypeLabel } from './sourceIconFor';
 import { SourceHoverPreview, SyncedSourceHoverPreview } from './SourceHoverPreview';
 import { useSourcePreviews } from '../../hooks/sourcePreviews';
 import { cardFiles, confluenceKey, feedExcluded, feedKey, fileKey, gitKey, syncedExcluded, webKey, type SourceKey } from './sourceSelection';
-import { SOURCE_SYNC_ERROR_KEY, SOURCE_TYPE_CHIP, sourceDetailsTitle, type SyncedSourceTarget } from '../sources/sourceDetails';
+import { SOURCE_SYNC_ERROR_KEY, SOURCE_TYPE_CHIP, displayedRssFeed, displayedWebSource, sourceDetailsTitle, type SyncedSourceTarget } from '../sources/sourceDetails';
 import { INGEST_STAGE_LABEL_KEYS } from '../../utils/ingestStages';
 import type { PendingUpload } from '../../hooks/useFileManagement';
 import { fillTemplate } from '../../utils/sourceDisplay';
@@ -292,7 +292,7 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                 })}
 
                 {rssFeeds.map(feed => {
-                    const target: SyncedSourceTarget = { kind: 'rss', source: feed };
+                    const target: SyncedSourceTarget = { kind: 'rss', source: displayedRssFeed(feed, pollingFeedIds?.has(feed.id) ?? false) };
                     return (
                         <SyncedSourceHoverPreview key={`rss-${feed.id}`} target={target}>
                         <SidebarCard
@@ -395,7 +395,7 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                     );
                 })}
                 {webSources.map(source => {
-                    const target: SyncedSourceTarget = { kind: 'web', source };
+                    const target: SyncedSourceTarget = { kind: 'web', source: displayedWebSource(source, syncingWebSourceIds?.has(source.id) ?? false) };
                     return (
                         <SyncedSourceHoverPreview key={`web-${source.id}`} target={target}>
                         <SidebarCard

@@ -8,7 +8,7 @@ import { Button, FileDropzone, SidebarPanel, SidebarSelectionBar, useWindowFileD
 import { useModalContext } from '../../contexts/ModalContext';
 import '../shell/sidebar-primitives.css';
 import { SourceDetailsModal } from './SourceDetailsModal';
-import { sourceDetailsTitle, type SyncedSourceTarget } from './sourceDetails';
+import { displayedRssFeed, displayedWebSource, sourceDetailsTitle, type SyncedSourceTarget } from './sourceDetails';
 import { closeSourceDetails, openSourceDetails, useSourceDetails } from '../../hooks/sourceDetails';
 import { SourcesSection } from '../sidebar/SourcesSection';
 import { SourcesHeader } from './SourcesHeader';
@@ -133,7 +133,7 @@ const SourcesPanelComp: React.FC = () => {
         if (!detailsRef) return null;
         if (detailsRef.kind === 'rss') {
             const source = rssFeeds.find(f => f.id === detailsRef.id);
-            return source ? { kind: 'rss', source } : null;
+            return source ? { kind: 'rss', source: displayedRssFeed(source, pollingFeedIds.has(source.id)) } : null;
         }
         if (detailsRef.kind === 'confluence') {
             const source = confluenceSources.find(c => c.id === detailsRef.id);
@@ -141,7 +141,7 @@ const SourcesPanelComp: React.FC = () => {
         }
         if (detailsRef.kind === 'web') {
             const source = webSources.find(w => w.id === detailsRef.id);
-            return source ? { kind: 'web', source } : null;
+            return source ? { kind: 'web', source: displayedWebSource(source, syncingWebSourceIds.has(source.id)) } : null;
         }
         const source = gitRepoSources.find(g => g.id === detailsRef.id);
         return source ? { kind: 'git', source } : null;
@@ -405,6 +405,15 @@ const SourcesPanelComp: React.FC = () => {
                     onDeleteFile={canManage ? handleDeleteFile : undefined}
                     // Like a file row in the list: the preview needs the download right.
                     onOpenFile={canPreview ? (file) => { closeSourceDetails(); openSyncedEntry(file, viewingSource); } : undefined}
+                    onSync={canManage ? () => {
+                        const id = viewingSource.source.id;
+                        return Promise.resolve(
+                            viewingSource.kind === 'rss' ? pollFeedNow(id)
+                            : viewingSource.kind === 'confluence' ? syncConfluenceNow(id)
+                            : viewingSource.kind === 'web' ? syncWebSourceNow(id)
+                            : syncGitRepoNow(id),
+                        );
+                    } : undefined}
                     onClose={closeSourceDetails}
                 />
             )}

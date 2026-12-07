@@ -62,6 +62,7 @@ export function useFileManagement({ currentKb, confirmUpload, userId }: UseFileM
   useEffect(() => { openKbId.current = currentKb?.id; }, [currentKb?.id]);
   // The KB whose list `files` holds (filesKbId, readable from callbacks).
   const listKbId = useRef<string | null>(null);
+  const listSeq = useRef(0);
   // Files deleted here: an upload response arriving later must not bring one back.
   const deletedIds = useRef(new Set<string>());
 
@@ -82,12 +83,14 @@ export function useFileManagement({ currentKb, confirmUpload, userId }: UseFileM
       return;
     }
     const epoch = listEpoch.current;
+    // Only the latest request for the list may write it: an older answer arriving late would undo a newer one.
+    const seq = ++listSeq.current;
     try {
       // Request a high limit — the chat UI needs the full file list to show
       // accurate counts and let users select files. The backend defaults to
       // limit=50 which truncates KBs with large Confluence imports.
       const res = await axios.get(`${API_BASE_URL}/api/kb/${kbId}/files?limit=10000`, { signal });
-      if (epoch !== listEpoch.current || kbId !== openKbId.current) return;
+      if (epoch !== listEpoch.current || kbId !== openKbId.current || seq !== listSeq.current) return;
       const filesWithSelection = res.data.map((file: FileEntry) => ({
         ...file,
         selected: file.selected !== undefined ? file.selected : true

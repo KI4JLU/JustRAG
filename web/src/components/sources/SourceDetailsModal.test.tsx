@@ -74,7 +74,7 @@ describe('SourceDetailsModal facts and entries', () => {
     // The kind icon is decoration: the dialog is named by the title alone.
     screen.getByRole('dialog', { name: 'Feed' });
     expect(screen.getByTestId('source-details-summary')).toHaveTextContent('sourceKindRss · 12 items · active');
-    expect(syncStrip()).toContain('syncScheduleWeekly');
+    expect(syncStrip()).toContain('(syncModeWeekly)');
     expect(syncStrip()).toContain('lastPolled');
     expect(syncStrip()).toMatch(/23\.10\.2026/);
   });
@@ -133,5 +133,44 @@ describe('SourceDetailsModal facts and entries', () => {
   it('says so when a feed has no entries', () => {
     render(<SourceDetailsModal target={{ kind: 'rss', source: makeRssFeed() }} files={[]} onClose={vi.fn()} />);
     expect(screen.getByText('rssNoEntries')).toBeInTheDocument();
+  });
+
+  it('shows placeholder rows, not "no entries", while a source with no entries yet syncs', () => {
+    render(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource({ status: 'syncing' }) }} files={[]} onClose={vi.fn()} />);
+    expect(screen.queryByText('rssNoEntries')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('tbody tr[aria-busy="true"]')).toHaveLength(3);
+  });
+
+  it('spins only the entries still being worked on while the source syncs', () => {
+    const files = [
+      makeFile({ id: 'f-1', name: 'a.md', origin: 'git', status: 'completed' }),
+      makeFile({ id: 'f-2', name: 'b.md', origin: 'git', status: 'completed' }),
+      makeFile({ id: 'f-3', name: 'c.md', origin: 'git', status: 'processing' }),
+    ];
+    const { rerender } = render(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource({ status: 'syncing' }) }} files={files} onClose={vi.fn()} />);
+    // Done entries keep their state and date; only the running one reads "syncing".
+    expect(screen.getAllByText(/entryStatusCompleted/)).toHaveLength(2);
+    const rows = document.querySelectorAll('tbody tr');
+    expect(rows[2].querySelector('[role="status"]')).not.toBeNull();
+    expect(rows[0].querySelector('[role="status"]')).toBeNull();
+    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource() }} files={files.slice(0, 2)} onClose={vi.fn()} />);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('offers "sync now" in the sync strip when the caller may manage sources', async () => {
+    const onSync = vi.fn();
+    const { rerender } = render(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource() }} files={[]} onSync={onSync} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'syncNow' }));
+    expect(onSync).toHaveBeenCalledTimes(1);
+
+    // Not twice while it runs, and not for a paused source.
+    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource({ status: 'syncing' }) }} files={[]} onSync={onSync} onClose={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'syncNow' })).toBeDisabled();
+    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource({ status: 'paused' }) }} files={[]} onSync={onSync} onClose={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'syncNow' })).toBeDisabled();
+
+    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource() }} files={[]} onClose={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'syncNow' })).not.toBeInTheDocument();
+    expect(screen.getByText('(syncModeManual)')).toBeInTheDocument();
   });
 });

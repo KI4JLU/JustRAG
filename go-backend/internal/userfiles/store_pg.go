@@ -111,7 +111,8 @@ type NewUserFile struct {
 	// Scope is ScopeLibrary (the default when empty) or ScopeChat.
 	Scope string
 	// Origin is OriginUpload (the default when empty), OriginText, OriginURL
-	// or OriginCrawl. A dedup hit keeps the existing row's origin.
+	// or OriginCrawl. A dedup hit keeps the existing row's origin, unless an
+	// upload or text hits a page the library does not list (listedFileSQL).
 	Origin string
 }
 
@@ -270,6 +271,15 @@ func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (
 			return nil, false, errDedupRowVanished
 		}
 	}
+	if scope == ScopeLibrary && (f.Origin == OriginUpload || f.Origin == OriginText) {
+		// The user now keeps these bytes as a file of their own: a page the
+		// list hides takes the new origin, or the upload would not show up.
+		if _, err := s.pool.Exec(ctx,
+			`UPDATE user_files uf SET origin = $3 WHERE uf.id = $1::uuid AND uf.owner_user_id = $2::uuid AND NOT (`+listedFileSQL+`)`,
+			row.ID, f.OwnerUserID, f.Origin); err != nil {
+			return nil, false, fmt.Errorf("list deduplicated page: %w", err)
+		}
+	}
 	// The dedup hit may already be linked into KBs; report them like Get does.
 	row, err = s.Get(ctx, f.OwnerUserID, row.ID)
 	if errors.Is(err, ErrNotFound) {
@@ -302,12 +312,12 @@ func (s *PGStore) Get(ctx context.Context, ownerID, id string) (*UserFile, error
 func (s *PGStore) List(ctx context.Context, ownerID string, limit, offset int) ([]UserFile, int, error) {
 	var total int
 	if err := s.pool.QueryRow(ctx,
-		`SELECT COUNT(*)::int FROM user_files WHERE owner_user_id = $1::uuid AND scope = 'library'`, ownerID).Scan(&total); err != nil {
+		`SELECT COUNT(*)::int FROM user_files uf WHERE uf.owner_user_id = $1::uuid AND uf.scope = 'library' AND `+listedFileSQL, ownerID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+fileCols+` FROM user_files
-		WHERE owner_user_id = $1::uuid AND scope = 'library'
-		ORDER BY created_at DESC, id LIMIT $2 OFFSET $3`, ownerID, limit, offset)
+	rows, err := s.pool.Query(ctx, `SELECT `+fileCols+` FROM user_files uf
+		WHERE uf.owner_user_id = $1::uuid AND uf.scope = 'library' AND `+listedFileSQL+`
+		ORDER BY uf.created_at DESC, uf.id LIMIT $2 OFFSET $3`, ownerID, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -329,6 +339,19 @@ func (s *PGStore) List(ctx context.Context, ownerID string, limit, offset int) (
 	}
 	return items, total, nil
 }
+
+// listedFileSQL keeps a library file (alias uf) in the caller's list unless
+// it is a web page (origin url or crawl) that was imported into a topic and
+// is in none the caller owns: such a page (imported into a public topic) is
+// that topic's source, managed there. It stays reachable by id but is not
+// listed. A page in no topic is listed, as a file of its own, and so is one
+// the caller only shared from the library (from-library copies have
+// files.origin 'upload').
+const listedFileSQL = `NOT (uf.origin IN ('url', 'crawl')
+	AND EXISTS (SELECT 1 FROM files f WHERE f.user_file_id = uf.id AND f.origin IN ('url', 'crawl'))
+	AND NOT EXISTS (SELECT 1 FROM files f
+	                  JOIN kb_members m ON m.kb_id = f.kb_id AND m.user_id = uf.owner_user_id AND m.role = 'owner'
+	                 WHERE f.user_file_id = uf.id))`
 
 // fillKBs loads the KB copies of files with one query and calls add(index, link)
 // for each, in creation order.

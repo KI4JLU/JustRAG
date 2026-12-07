@@ -108,19 +108,47 @@ func TestIsPageUpdatedReImportDecisionForWellFormedTimestamps(t *testing.T) {
 	}
 }
 
-// A page with existing file rows but none of type text/markdown (e.g. only
-// attachments were ever imported) is treated as if the page's main content
-// were never captured, so it re-imports regardless of the version date.
+// A page with no file rows at all was never imported, so it imports
+// regardless of the version date.
 //
-// Mutation: drop the "no markdown row -> true" fallback at the end of
-// isPageUpdated -> this fails (would return false instead).
-func TestIsPageUpdatedNoMarkdownRowMeansTrue(t *testing.T) {
+// Mutation: return false for an empty list -> this fails.
+func TestIsPageUpdatedNoFileRowsMeansTrue(t *testing.T) {
 	page := ConfluencePage{ID: "p2"}
 	page.Version.When = "2026-08-01T10:11:05Z"
 
 	var once sync.Once
 	if got := isPageUpdated(page, nil, &once); got != true {
-		t.Fatalf("isPageUpdated with no markdown row = %v, want true", got)
+		t.Fatalf("isPageUpdated with no file rows = %v, want true", got)
+	}
+}
+
+// A page without text has attachment rows only. It re-imports when it changed
+// after the oldest of them, not on every sync.
+//
+// Mutation: return true whenever no markdown row exists -> "older" and
+// "equal" fail. Compare with the newest row -> "between" fails.
+func TestIsPageUpdatedWithoutMarkdownComparesOldestAttachment(t *testing.T) {
+	oldest := time.Date(2026, 8, 1, 8, 0, 0, 0, time.UTC)
+	existing := []ConfluenceFileRow{
+		{Type: "image/png", CreatedAt: oldest.Add(2 * time.Minute)},
+		{Type: "application/pdf", CreatedAt: oldest},
+	}
+	for name, tc := range map[string]struct {
+		when time.Time
+		want bool
+	}{
+		"older":   {oldest.Add(-time.Hour), false},
+		"equal":   {oldest, false},
+		"between": {oldest.Add(time.Minute), true},
+		"newer":   {oldest.Add(time.Hour), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := ConfluencePage{ID: "p5"}
+			page.Version.When = tc.when.Format(time.RFC3339)
+			if got := isPageUpdated(page, existing, nil); got != tc.want {
+				t.Fatalf("isPageUpdated = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
