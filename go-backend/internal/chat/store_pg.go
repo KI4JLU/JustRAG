@@ -280,10 +280,12 @@ const chatColumns = `
 
 const historyChatColumns = chatColumns + `, c.pinned_at, c.pin_position, c.section_id::text AS section_id`
 
+// A turn's blank answer is no branch: an approval resume answers the same
+// question again beside the paused run's empty message.
 const historyChatState = `,
 	EXISTS (
 		SELECT 1 FROM messages m
-		WHERE m.chat_id = c.id
+		WHERE m.chat_id = c.id AND NOT (m.role = 'ai' AND m.turn_status IS NOT NULL AND m.content = '')
 		GROUP BY m.parent_message_id
 		HAVING count(*) > 1
 	) AS has_branches` + historyTurnState

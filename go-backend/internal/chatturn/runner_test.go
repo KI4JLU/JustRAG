@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -380,7 +381,7 @@ func TestRunnerCancelsPostWorkOnAccessLoss(t *testing.T) {
 	in := admission()
 	in.CheckAccess = func(context.Context, Snapshot) error {
 		if revoked.Load() {
-			return errors.New("access revoked")
+			return ErrAccessDenied
 		}
 		return nil
 	}
@@ -560,7 +561,7 @@ func TestRunnerQueuedTurn(t *testing.T) {
 		checked := make(chan Snapshot, 1)
 		in.CheckAccess = func(_ context.Context, turn Snapshot) error {
 			checked <- turn
-			return errors.New("access revoked")
+			return ErrAccessDenied
 		}
 		_, _, err := r.Start(t.Context(), in, func(context.Context, Snapshot, *Sink) error {
 			t.Error("work ran for an owner without access")
@@ -652,4 +653,62 @@ func (b blockingLimit) GetSiteConfigValue(ctx context.Context, key string) (*str
 		}
 	}
 	return b.settings.GetSiteConfigValue(ctx, key)
+}
+
+func TestRunnerAccessCheckOutage(t *testing.T) {
+	// Oracle: a check that cannot be made ends the turn as interrupted, never
+	// as a user stop, and only once it has failed for the whole grace.
+	outage := errors.New("redis unavailable")
+	queued := func(Admission, int, time.Duration) (Snapshot, lease, error) {
+		return Snapshot{ID: "turn", StartedAt: time.Now(), Queued: true}, lease{id: "turn", token: "owner"}, nil
+	}
+	start := func(lease, int, time.Duration) (startResult, error) {
+		return startResult{started: true, startedAt: time.Now(), deadline: time.Now().Add(time.Hour)}, nil
+	}
+	for _, tc := range []struct {
+		name    string
+		queued  bool
+		outage  time.Duration
+		want    ending
+		worked  bool
+		settled time.Duration
+	}{
+		{name: "short outage while running", outage: 10 * time.Second, want: ending{status: Finished}, worked: true, settled: time.Minute},
+		{name: "long outage while running", outage: time.Hour, want: ending{status: Failed, reason: Interrupted}, worked: true, settled: accessGrace},
+		{name: "short outage at a queued start", queued: true, outage: 10 * time.Second, want: ending{status: Finished}, worked: true, settled: 70 * time.Second},
+		{name: "long outage at a queued start", queued: true, outage: time.Hour, want: ending{status: Failed, reason: Interrupted}, settled: accessGrace},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := &runnerFake{settled: make(chan settledTurn, 1), startFn: start}
+				if tc.queued {
+					store.admitFn = queued
+				}
+				r := NewRunner(t.Context(), store, &relayFake{}, settings{"chat_async_turns_enabled": "true"})
+				began := time.Now()
+				in := admission()
+				in.CheckAccess = func(context.Context, Snapshot) error {
+					if time.Since(began) < tc.outage {
+						return outage
+					}
+					return nil
+				}
+				var worked atomic.Bool
+				_, _, err := r.Start(t.Context(), in, func(ctx context.Context, _ Snapshot, _ *Sink) error {
+					worked.Store(true)
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(time.Minute):
+						return nil
+					}
+				})
+				require.NoError(t, err)
+				require.Equal(t, tc.want, (<-store.settled).ending)
+				require.Equal(t, tc.settled, time.Since(began))
+				require.Equal(t, tc.worked, worked.Load())
+				require.NoError(t, r.Shutdown(t.Context()))
+			})
+		})
+	}
 }

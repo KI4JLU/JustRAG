@@ -148,6 +148,9 @@ func writeTurnError(ctx context.Context, w http.ResponseWriter, err error) {
 // chat during generation, including the chat's stored preview role.
 func (h *Handler) CheckOwnerAccess(ctx context.Context, user *auth.Claims, chatID string) error {
 	_, err := h.streamVisibility(ctx, streamScope{user: user, chatID: chatID})
+	if errors.Is(err, auth.ErrSessionDenied) || errors.Is(err, ErrNotFound) || errors.Is(err, errForbidden) {
+		return fmt.Errorf("%w: %w", ErrAccessDenied, err)
+	}
 	return err
 }
 

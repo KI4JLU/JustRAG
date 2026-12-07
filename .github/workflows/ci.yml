@@ -96,6 +96,10 @@ jobs:
       # the packages above create and delete rows in concurrently.
       - name: test (integration, notifications)
         run: go test -tags integration -race -count=1 ./internal/notifications/...
+      # On its own: the sweeper settles every expired turn in the database,
+      # including those of other packages' tests.
+      - name: test (integration, chat turns)
+        run: go test -tags integration -race -count=1 ./internal/chatturn/...
       - name: benchmark smoke
         run: go test -run='^$' -bench=. -benchtime=1x -benchmem ./...
 

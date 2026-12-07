@@ -189,21 +189,23 @@ func (s *RunStore) ClaimResumeTx(ctx context.Context, tx pgx.Tx, appName, userID
 		var (
 			raw     []byte
 			expires *time.Time
+			expired bool
 			kb      *string
 		)
 		// SKIP LOCKED: a concurrent claimer sees no row instead of waiting,
-		// so exactly one of N simultaneous resumes wins.
-		err := tx.QueryRow(ctx, `SELECT id, open_interrupts, expires_at, kb_id::text FROM agent_runs
+		// so exactly one of N simultaneous resumes wins. The database clock
+		// decides the expiry, as in ExpireThreadPause and HasOpen.
+		err := tx.QueryRow(ctx, `SELECT id, open_interrupts, expires_at, COALESCE(expires_at <= now(), false), kb_id::text FROM agent_runs
 			WHERE app_name=$1 AND thread_id=$2 AND user_id=$3 AND kb_id IS NOT DISTINCT FROM $4::uuid
 			AND status='interrupted' FOR UPDATE SKIP LOCKED`,
-			appName, threadID, userID, nullable(kbID)).Scan(&out.ID, &raw, &expires, &kb)
+			appName, threadID, userID, nullable(kbID)).Scan(&out.ID, &raw, &expires, &expired, &kb)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoOpenInterrupt
 		}
 		if err != nil {
 			return err
 		}
-		if expires != nil && time.Now().After(*expires) {
+		if expired {
 			return ErrInterruptExpired
 		}
 		if err := json.Unmarshal(raw, &out.Interrupts); err != nil {

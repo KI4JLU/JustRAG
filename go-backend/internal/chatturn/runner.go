@@ -31,11 +31,14 @@ const (
 	checkpointInterval  = time.Second
 	sweepInterval       = 5 * time.Second
 	forcedSettleTimeout = 5 * time.Second
+	accessGrace         = 15 * time.Second
 )
 
 var (
 	errStop     = errors.New("chat turn cancellation requested")
 	errShutdown = errors.New("chat turn interrupted by shutdown")
+	// errAccessUnchecked ends a turn whose access could not be checked for accessGrace.
+	errAccessUnchecked = errors.New("chat turn access could not be checked")
 )
 
 type runnerStore interface {
@@ -440,21 +443,72 @@ type workDeadline struct {
 
 func (ctx *workDeadline) Deadline() (time.Time, bool) { return *ctx.at.Load(), true }
 
+// accessGuard rechecks the owner's access. A refusal ends the work at once;
+// a failed check (Redis or PostgreSQL down) only after accessGrace.
+type accessGuard struct {
+	check   func(context.Context) error
+	checked time.Time // last time access was known
+	ok      bool      // the last check succeeded
+}
+
+// verify returns errStop on a refusal, errAccessUnchecked once the grace has
+// passed, and nil otherwise.
+func (g *accessGuard) verify(ctx context.Context, turnID string) error {
+	if g == nil || ctx.Err() != nil {
+		return nil
+	}
+	err := g.check(ctx)
+	g.ok = err == nil
+	switch {
+	case g.ok:
+		g.checked = time.Now()
+		return nil
+	case ctx.Err() != nil:
+		return nil
+	}
+	logctx.From(ctx).Warn("chatturn: access check failed", "turn_id", turnID, "error", err)
+	switch {
+	case errors.Is(err, ErrAccessDenied):
+		return errStop
+	case time.Since(g.checked) >= accessGrace:
+		return errAccessUnchecked
+	default:
+		return nil
+	}
+}
+
+// endAccess cancels a turn after verify refused it. Only a refusal is
+// recorded as a stop; an outage settles as interrupted.
+func (r *Runner) endAccess(base context.Context, local localTurn, userID string, turn Snapshot, cause error) {
+	local.cancel(cause)
+	if errors.Is(cause, errStop) {
+		r.recordAccessStop(base, userID, turn)
+	}
+}
+
 func (r *Runner) run(base, turnCtx context.Context, local localTurn, owner lease, turn Snapshot, in Admission, work Work) {
 	generation, cancel := context.WithCancelCause(turnCtx)
 	ctx := &workDeadline{Context: generation}
 	ctx.at.Store(&turn.DeadlineAt)
 	deadline := time.NewTimer(time.Until(turn.DeadlineAt))
 	defer deadline.Stop()
-	// A queued turn may have waited long enough for its owner to lose access.
-	if (turn.AGUI != nil || !turn.dequeuedAt.IsZero()) && in.CheckAccess != nil && ctx.Err() == nil {
-		if err := in.CheckAccess(ctx, turn); err != nil {
-			if ctx.Err() == nil {
-				local.cancel(errStop)
-				r.recordAccessStop(base, in.UserID, turn)
-			}
-			_, settleErr := r.finish(base, owner, progress{agent: turn.AGUI}, classifyEnding(ctx, err))
-			logSettlementError(base, owner.id, settleErr)
+	out := &output{}
+	if turn.AGUI != nil {
+		state := *turn.AGUI
+		out.agent = &state
+	}
+	leaseUntil := turn.runFrom().Add(leaseDuration)
+	if !turn.leaseUntil.IsZero() {
+		leaseUntil = turn.leaseUntil // a retried start renewed the lease
+	}
+	var guard *accessGuard
+	if in.CheckAccess != nil {
+		guard = &accessGuard{check: func(ctx context.Context) error { return in.CheckAccess(ctx, turn) }, checked: time.Now()}
+	}
+	// A queued turn may have waited long enough for its owner to lose access,
+	// so its work waits for a check that succeeds.
+	if guard != nil && (turn.AGUI != nil || !turn.dequeuedAt.IsZero()) {
+		if !r.awaitAccess(base, ctx, local, owner, turn, in.UserID, guard, out, &leaseUntil) {
 			cancel(nil)
 			return
 		}
@@ -473,28 +527,17 @@ func (r *Runner) run(base, turnCtx context.Context, local localTurn, owner lease
 		// until the executor returns so Shutdown can report a timeout.
 		<-executorDone
 	}()
-	out := &output{}
-	if turn.AGUI != nil {
-		state := *turn.AGUI
-		out.agent = &state
-	}
 	flush := time.NewTicker(batchInterval)
 	defer flush.Stop()
 	checkpoint := time.NewTicker(checkpointInterval)
 	defer checkpoint.Stop()
 	var permission <-chan time.Time
-	var checkAccess func(context.Context) error
-	if in.CheckAccess != nil {
+	if guard != nil {
 		poll := time.NewTicker(streamPermissionPoll)
 		defer poll.Stop()
 		permission = poll.C
-		checkAccess = func(ctx context.Context) error { return in.CheckAccess(ctx, turn) }
 	}
 
-	leaseUntil := turn.runFrom().Add(leaseDuration)
-	if !turn.leaseUntil.IsZero() {
-		leaseUntil = turn.leaseUntil // a retried start renewed the lease
-	}
 	var end ending
 	for end.status == "" {
 		select {
@@ -518,9 +561,9 @@ func (r *Runner) run(base, turnCtx context.Context, local localTurn, owner lease
 			reply <- err
 		case req := <-sink.commit:
 			if out.agent != nil {
-				r.completeAgent(base, ctx, owner, turn, in, out, sink, leaseUntil, req, local)
+				r.completeAgent(base, ctx, owner, turn, in.UserID, guard, out, sink, leaseUntil, req, local)
 			} else {
-				r.commit(base, turnCtx, ctx, owner, out, sink, leaseUntil, req, result, permission, checkAccess)
+				r.commit(base, turnCtx, ctx, owner, out, sink, leaseUntil, req, result, permission, guard)
 			}
 			return
 		case <-flush.C:
@@ -532,10 +575,8 @@ func (r *Runner) run(base, turnCtx context.Context, local localTurn, owner lease
 				return
 			}
 		case <-permission:
-			if err := checkAccess(ctx); err != nil && ctx.Err() == nil {
-				local.cancel(errStop)
-				logctx.From(base).Warn("chatturn: stop after access check", "turn_id", turn.ID, "error", err)
-				r.recordAccessStop(base, in.UserID, turn)
+			if cause := guard.verify(ctx, turn.ID); cause != nil {
+				r.endAccess(base, local, in.UserID, turn, cause)
 				end = classifyEnding(ctx, context.Cause(ctx))
 			}
 		case <-local.nudge:
@@ -550,6 +591,35 @@ func (r *Runner) run(base, turnCtx context.Context, local localTurn, owner lease
 	if _, err := r.finish(base, owner, out.snapshot(), end); err != nil {
 		logSettlementError(base, owner.id, err)
 	}
+}
+
+// awaitAccess holds back work until a check succeeds, renewing the lease
+// meanwhile. accessGrace is shorter than any runtime limit, so it needs no
+// deadline of its own. It settles the turn and reports false when the work must not run.
+func (r *Runner) awaitAccess(base, ctx context.Context, local localTurn, owner lease, turn Snapshot,
+	userID string, guard *accessGuard, out *output, leaseUntil *time.Time) bool {
+	retry := time.NewTicker(checkpointInterval)
+	defer retry.Stop()
+	for ctx.Err() == nil {
+		if cause := guard.verify(ctx, turn.ID); cause != nil {
+			r.endAccess(base, local, userID, turn, cause)
+			break
+		}
+		if guard.ok {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+		case <-local.nudge:
+		case <-retry.C:
+		}
+		if ctx.Err() == nil && !r.renew(base, local, owner, out, leaseUntil) {
+			return false
+		}
+	}
+	_, err := r.finish(base, owner, out.snapshot(), classifyEnding(ctx, context.Cause(ctx)))
+	logSettlementError(base, owner.id, err)
+	return false
 }
 
 // wait holds a queued turn until its owner can start it, renewing the lease
@@ -620,15 +690,11 @@ func (r *Runner) promote(ctx context.Context, owner lease) (time.Time, error) {
 	return r.store.promote(ctx, owner, r.runtime(ctx, Agent))
 }
 
-func (r *Runner) completeAgent(base, workCtx context.Context, owner lease, turn Snapshot, in Admission,
-	out *output, sink *Sink, leaseUntil time.Time, req commitRequest, local localTurn) {
+func (r *Runner) completeAgent(base, workCtx context.Context, owner lease, turn Snapshot, userID string,
+	guard *accessGuard, out *output, sink *Sink, leaseUntil time.Time, req commitRequest, local localTurn) {
 	r.flush(base, owner.id, out.take(sink, true), leaseUntil)
-	if workCtx.Err() == nil && in.CheckAccess != nil {
-		if err := in.CheckAccess(workCtx, turn); err != nil && workCtx.Err() == nil {
-			logctx.From(base).Warn("chatturn: stop agent before commit after access check", "turn_id", turn.ID, "error", err)
-			local.cancel(errStop)
-			r.recordAccessStop(base, in.UserID, turn)
-		}
+	if cause := guard.verify(workCtx, turn.ID); cause != nil {
+		r.endAccess(base, local, userID, turn, cause)
 	}
 	end := classifyEnding(workCtx, workCtx.Err())
 	if end.status == Finished {
@@ -648,7 +714,7 @@ func (r *Runner) completeAgent(base, workCtx context.Context, owner lease, turn 
 	req.reply <- commitResult{err: err}
 }
 
-func (r *Runner) commit(base, turnCtx, workCtx context.Context, owner lease, out *output, sink *Sink, leaseUntil time.Time, req commitRequest, result <-chan error, permission <-chan time.Time, checkAccess func(context.Context) error) {
+func (r *Runner) commit(base, turnCtx, workCtx context.Context, owner lease, out *output, sink *Sink, leaseUntil time.Time, req commitRequest, result <-chan error, permission <-chan time.Time, guard *accessGuard) {
 	r.flush(base, owner.id, out.take(sink, false), leaseUntil)
 	if err := workCtx.Err(); err != nil {
 		_, settleErr := r.finish(base, owner, out.snapshot(), classifyEnding(workCtx, err))
@@ -677,18 +743,15 @@ func (r *Runner) commit(base, turnCtx, workCtx context.Context, owner lease, out
 
 	out.content.Reset()
 	out.content.WriteString(req.content)
-	r.runPost(base, turnCtx, owner, out, sink, postUntil, req, result, permission, checkAccess)
+	r.runPost(base, turnCtx, owner, out, sink, postUntil, req, result, permission, guard)
 }
 
-func (r *Runner) runPost(base, turnCtx context.Context, owner lease, out *output, sink *Sink, until time.Time, req commitRequest, result <-chan error, permission <-chan time.Time, checkAccess func(context.Context) error) {
+func (r *Runner) runPost(base, turnCtx context.Context, owner lease, out *output, sink *Sink, until time.Time, req commitRequest, result <-chan error, permission <-chan time.Time, guard *accessGuard) {
 	ctx, cancel := context.WithTimeout(turnCtx, req.postBudget)
 	defer cancel()
 	checkPostAccess := func() {
-		if checkAccess != nil && ctx.Err() == nil {
-			if err := checkAccess(ctx); err != nil && ctx.Err() == nil {
-				cancel()
-				logctx.From(base).Warn("chatturn: stop post-response work after access check", "turn_id", owner.id, "error", err)
-			}
+		if guard.verify(ctx, owner.id) != nil {
+			cancel()
 		}
 	}
 	checkPostAccess()
@@ -769,9 +832,9 @@ func classifyEnding(ctx context.Context, err error) ending {
 	switch cause := context.Cause(ctx); {
 	case errors.Is(cause, errStop):
 		return ending{status: Stopped}
-	case errors.Is(cause, errShutdown):
+	case errors.Is(cause, errShutdown), errors.Is(cause, errAccessUnchecked):
 		return ending{status: Failed, reason: Interrupted}
-	case errors.Is(cause, context.DeadlineExceeded) || hasDeadline && !time.Now().Before(deadline):
+	case errors.Is(cause, context.DeadlineExceeded) || hasDeadline && !time.Now().Before(deadline) || errors.Is(err, ErrTimeout):
 		return ending{status: Failed, reason: Timeout}
 	case err != nil:
 		logctx.From(ctx).Warn("chatturn: generation failed", "error", err)

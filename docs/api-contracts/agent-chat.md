@@ -385,7 +385,7 @@ Two kinds:
 
   Afterwards the thread accepts new messages again.
 
-- **Time budget**: when the deployment or KB sets `chat_turn_budget_seconds` (> 0), a turn that runs longer is stopped server-side and ends with `RUN_ERROR` (`"run failed"`); nothing more than the user message is stored, as for any failed run.
+- **Time budget**: when the deployment or KB sets `chat_turn_budget_seconds` (> 0), a turn that runs longer is stopped server-side and ends with `RUN_ERROR` (`"run failed"`); nothing more than the user message is stored, as for any failed run. With `chat_async_turns_enabled` on, the shorter of this budget and `chat_turn_max_runtime_agent_seconds` applies and the turn settles as `failed/timeout` with its partial answer.
 
 - **Stop a request-bound answer**: abort the HTTP request (close the `EventSource`/`fetch`). The server stops the model, records the run as cancelled and stores **no** AI message; the user message stays. No `RUN_FINISHED` or `RUN_ERROR` reaches the client (the connection is gone). Recorded: a turn aborted after 1.5 s left the user message and a `cancelled` run, no answer. The thread accepts new messages immediately.
 

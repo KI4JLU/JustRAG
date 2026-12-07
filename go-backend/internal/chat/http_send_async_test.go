@@ -62,6 +62,12 @@ func TestTurnStatusesInPromptHistory(t *testing.T) {
 	require.Equal(t, "third question", history[3].Content)
 	require.Equal(t, history, answerHistoryFromMessages(rows, 4, 500))
 	require.Equal(t, "stopped text", lastAIMessage(rows).Content)
+
+	// An answer stopped before its first token leaves the one before it as
+	// the answer to transform, and takes no place in the history window.
+	rows = append(rows, MessageRow{Role: "user", Content: "fourth question"}, MessageRow{Role: "ai", TurnStatus: strPtr("stopped")})
+	require.Equal(t, "stopped text", lastAIMessage(rows).Content)
+	require.Len(t, answerHistoryFromMessages(rows, 5, 500), 5)
 }
 
 type asyncFlagFailure struct{}

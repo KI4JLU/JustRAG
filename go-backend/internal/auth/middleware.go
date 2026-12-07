@@ -144,6 +144,10 @@ func (m *Middleware) OptionalAuth(next http.Handler) http.Handler {
 	})
 }
 
+// ErrSessionDenied marks a revalidation that found the session ended. Any
+// other revalidation error means the session could not be checked.
+var ErrSessionDenied = errors.New("session ended")
+
 // RevalidateSession checks whether an authenticated JWT may still authorize
 // a long-lived request. Role changes and account disablement end the session
 // in the same transaction, so the original role is usable only on a match.
@@ -159,18 +163,21 @@ func (m *Middleware) RevalidateSessionForWrite(ctx context.Context, claims *Clai
 
 func (m *Middleware) revalidateSession(ctx context.Context, claims *Claims, mode sessionCheckMode) error {
 	if time.Now().Unix() >= claims.ExpiresAt {
-		return errors.New("authentication expired")
+		return fmt.Errorf("authentication expired: %w", ErrSessionDenied)
 	}
 	checks := m.blacklist.CheckAll(ctx, claims.JTI, claims.ID, claims.IssuedAt)
 	if checks.IsBlacklisted || checks.IsTokenBeforeServerBoot {
-		return errors.New("authentication revoked")
+		if checks.Unavailable {
+			return errors.New("authentication could not be checked")
+		}
+		return fmt.Errorf("authentication revoked: %w", ErrSessionDenied)
 	}
 	verdict, err := m.checkSession(ctx, claims, checks, mode)
 	if err != nil {
 		return fmt.Errorf("revalidate authentication: %w", err)
 	}
 	if verdict != sessionValid {
-		return errors.New("authentication invalidated")
+		return fmt.Errorf("authentication invalidated: %w", ErrSessionDenied)
 	}
 	return nil
 }

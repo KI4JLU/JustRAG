@@ -90,9 +90,11 @@ func answerHistoryFromMessages(rows []MessageRow, maxMessages, maxChars int) []a
 
 const stoppedHistoryMarker = "[Previous answer was stopped and is incomplete.]\n\n"
 
+// omitFromPromptHistory also skips a turn's blank answer: one stopped before
+// its first token, or an agent run that paused for an approval.
 func omitFromPromptHistory(m MessageRow) bool {
 	return m.Role == "ai" && m.TurnStatus != nil &&
-		(*m.TurnStatus == "running" || *m.TurnStatus == "failed")
+		(*m.TurnStatus == "running" || *m.TurnStatus == "failed" || strings.TrimSpace(m.Content) == "")
 }
 
 func promptHistoryContent(m MessageRow) string {

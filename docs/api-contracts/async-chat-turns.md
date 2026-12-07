@@ -7,8 +7,15 @@ uses the lower of the user's current topic role and the saved preview role.
 The stream rechecks the authenticated session and these permissions every
 three seconds. It closes if the session ends or view access is lost, and sends
 a gap if citation visibility changes. The runner uses the same three-second
-poll during generation, even with no stream attached. If the check fails, it
-cancels the turn and saves the partial answer as `stopped`.
+poll during generation, even with no stream attached. If access is refused, it
+cancels the turn and saves the partial answer as `stopped`. If the check cannot
+be made (Redis or PostgreSQL unavailable), the turn keeps running and settles
+as `failed/interrupted` after 15 seconds without a successful check. Queued and
+agent turns start only after a successful check. Write actions are refused
+whenever their own check fails.
+
+A turn belongs to the token that started it: logout, `POST /api/auth/refresh`
+and the token's expiry end that token, so they stop its running turns.
 
 Message history is authorized by chat ownership. Topic chat history remains
 readable after view access is lost, with topic citations removed according to
@@ -178,14 +185,14 @@ before settlement.
 |---|---|
 | `running` | Work is admitted and may be streaming. The completion revision is zero. |
 | `finished` | The answer is complete or the AG-UI run paused for input. |
-| `stopped` | The user requested cancellation or the runner could no longer verify access. Keep the saved partial answer and include it as incomplete when building the next prompt. |
+| `stopped` | The user requested cancellation or the owner's access was refused. Keep the saved partial answer and include it as incomplete when building the next prompt. |
 | `failed` | Reason is `error`, `timeout` or `interrupted`. Show the saved partial answer and exclude it from prompt history. The question stays in history. |
 
 `GET /api/chats/{id}/messages` exposes `turnStatus` and optional `turnReason`
 on AI messages from async turns. At settlement, reconcile the open transcript
 with the saved message identified by `answerMessageId`. Keep any follow-up,
 verification or refinement frames that arrived after the answer was saved.
-Render a stopped or failed partial where its answer would normally appear. Prompt history skips running and failed answers.
+Render a stopped or failed partial where its answer would normally appear. Prompt history skips running, failed and empty answers.
 It prefixes a non-empty stopped answer with
 `[Previous answer was stopped and is incomplete.]`. The question remains eligible for prompt history in every case.
 Detached agent chat applies the `chat_answer_history_*` settings to prior
@@ -193,7 +200,7 @@ committed messages and keeps the current invocation and the events needed
 for a claimed approval.
 
 A terminal turn receives a positive completion revision ordered within its chat.
-Shutdown or an expired owner lease can settle a turn as `failed/interrupted`.
+Shutdown, an expired owner lease or access that cannot be checked can settle a turn as `failed/interrupted`.
 During shutdown, the server also waits within its bounded settlement window
 for local executors to finish unwinding. The backend state-change hook receives
 user, chat, turn, status and completion revision after admission and each

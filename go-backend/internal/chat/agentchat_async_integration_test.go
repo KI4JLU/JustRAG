@@ -377,6 +377,22 @@ func TestAsyncAgentPauseAndResumeNewTurn(t *testing.T) {
 	require.Equal(t, resumed.Header.Get("X-Chat-Turn-Id"), retry.Header.Get("X-Chat-Turn-Id"))
 	require.Contains(t, readAsyncHTTP(t, retry), `"type":"success"`)
 	require.Len(t, f.library.calls, 1)
+	chats, err := f.messages.GetChats(t.Context(), f.kbID, f.userID)
+	require.NoError(t, err)
+	for _, chat := range chats {
+		require.False(t, chat.HasBranches, "the paused run's empty answer is no branch")
+	}
+}
+
+func TestAsyncAgentHonoursTurnBudget(t *testing.T) {
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: blockedAgentAnswer(make(chan struct{}))})
+	f.settings.mapReader["chat_turn_budget_seconds"] = "1"
+	resp := f.sendAgent(t, agentUserMsg(f.chatID, "Question over the time budget"), "budget")
+	require.Contains(t, readAsyncHTTP(t, resp), `"type":"RUN_ERROR"`)
+	turn := f.snapshots(t, f.server)[0]
+	require.Equal(t, chatturn.Failed, turn.Status)
+	require.Equal(t, chatturn.Timeout, turn.Reason)
+	require.Equal(t, "First half. ", turn.Content)
 }
 
 func TestAsyncAgentStopsOnRevokedAccessWithoutAttachment(t *testing.T) {

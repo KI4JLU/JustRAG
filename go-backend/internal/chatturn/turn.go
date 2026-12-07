@@ -84,8 +84,8 @@ func (t Snapshot) runFrom() time.Time {
 // must restrict their side effects to the supplied transaction. RecordUsage
 // runs in that transaction only for a newly admitted turn. StartAgent
 // optionally links an AG-UI run inside admission.
-// CheckAccess runs during generation and post-response work. An error stops
-// the current work.
+// CheckAccess runs during generation and post-response work. ErrAccessDenied
+// stops the current work at once, any other error once it persists.
 type Admission struct {
 	UserID, ChatID, ClientRequestID string
 	Kind                            Kind
@@ -119,6 +119,12 @@ var (
 	ErrDraining = errors.New("chat turn runner is draining")
 	// ErrNotFound means the scoped chat, turn, or question does not exist.
 	ErrNotFound = errors.New("chat turn resource not found")
+
+	// ErrAccessDenied marks a CheckAccess error that is a definite refusal.
+	// The runner retries any other error for a bounded time.
+	ErrAccessDenied = errors.New("chat turn access denied")
+	// ErrTimeout is returned by work that ran into its own time budget.
+	ErrTimeout = errors.New("chat turn time budget exceeded")
 
 	errLeaseLost = errors.New("chat turn lease lost")
 )

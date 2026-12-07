@@ -267,7 +267,15 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	}
 	ctx = adkbridge.WithSessionRun(ctx, in.RunID, turn.AGUI.ParentRunID, interruptIDs...)
 	ctx = context.WithValue(ctx, agentHistoryKey{}, history)
+	if _, budget := agentTurnLimits(ctx, reader); budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, budget, chatturn.ErrTimeout)
+		defer cancel()
+	}
 	out, interrupts, err := agui.Run(ctx, runner, sc, in, msg, turn.AnswerMessageID, agentEventSink(sink))
+	if errors.Is(context.Cause(ctx), chatturn.ErrTimeout) {
+		return chatturn.ErrTimeout
+	}
 	if err != nil {
 		return err
 	}
