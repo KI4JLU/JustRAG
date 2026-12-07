@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -100,5 +101,29 @@ func TestNoAnswerInTime(t *testing.T) {
 	_, err = e.Run(WithTurn(context.Background(), NewTurn(testUser, nil)), "print(1)")
 	if err == nil || !strings.Contains(err.Error(), "not available") {
 		t.Errorf("hung sandbox: %v", err)
+	}
+}
+
+// Without a connection no run can have crashed.
+func TestNotConnected(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0) // complains about the TLS bytes
+	srv.Start()
+	defer srv.Close()
+	host := strings.TrimPrefix(srv.URL, "http://")
+	for name, c := range map[string]*Client{
+		"no scheme":           NewClient("sandbox.local", testToken),
+		"unknown scheme":      NewClient("ftp://"+host, testToken),
+		"newline in token":    NewClient(srv.URL, testToken+"\n"),
+		"https to plain http": NewClient("https://"+host, testToken),
+	} {
+		_, _, rerr := c.run(context.Background(), "owner", "print(1)", nil, t.TempDir())
+		if rerr == nil || rerr.outcome != outcomeUnavailable || rerr.msg != msgUnavailable || rerr.class != "not_connected" {
+			t.Errorf("%s: %+v", name, rerr)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Errorf("%d requests arrived", hits.Load())
 	}
 }

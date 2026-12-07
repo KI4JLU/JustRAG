@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,7 +47,6 @@ const (
 	msgUnavailable = "The code sandbox is not available at the moment. There is no result. Tell the user; trying again at once will not help."
 	msgTooLarge    = "The code did not run: the input files or the code are too large for the sandbox."
 	msgCrashed     = "The run crashed, probably because it used too much memory (the limit is 1 GiB). There is no output and no file was saved. Process the data in smaller parts."
-	msgTimeout     = "The code ran longer than 60 seconds and was stopped. There is no output and no file was saved. Make the code faster or let it do less."
 	msgCancelled   = "The code run was cancelled."
 	msgOutOfTime   = "There was no time left to finish the code run. There is no result."
 )
@@ -100,8 +100,12 @@ func (c *Client) run(ctx context.Context, owner, code string, files []sandbox.Fi
 	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
+	connected := false
+	traceCtx := httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected = true }, // RoundTrip calls it itself
+	})
 	pr, pw := io.Pipe()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.url, pr)
+	req, err := http.NewRequestWithContext(traceCtx, http.MethodPost, c.url, pr)
 	if err != nil {
 		return nil, nil, &runError{outcome: outcomeUnavailable, msg: msgUnavailable, class: "bad_url"}
 	}
@@ -125,7 +129,7 @@ func (c *Client) run(ctx context.Context, owner, code string, files []sandbox.Fi
 	// RoundTrip, not a client: a redirect would take the token elsewhere.
 	resp, err := c.transport.RoundTrip(req)
 	if err != nil {
-		return nil, nil, exchangeError(ctx, reqCtx, err)
+		return nil, nil, exchangeError(ctx, reqCtx, err, connected)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -133,7 +137,7 @@ func (c *Client) run(ctx context.Context, owner, code string, files []sandbox.Fi
 	}
 	res, outs, err := readResult(resp, dir)
 	if err != nil {
-		return nil, nil, exchangeError(ctx, reqCtx, err)
+		return nil, nil, exchangeError(ctx, reqCtx, err, true)
 	}
 	return res, outs, nil
 }
@@ -156,7 +160,7 @@ var errLocal = errors.New("cannot spool an output file")
 
 // exchangeError classifies a failed exchange. Once connected, a lost
 // connection or a broken answer means that the runner died.
-func exchangeError(ctx, reqCtx context.Context, err error) *runError {
+func exchangeError(ctx, reqCtx context.Context, err error, connected bool) *runError {
 	if ctx.Err() != nil {
 		return contextError(ctx.Err())
 	}
@@ -165,7 +169,6 @@ func exchangeError(ctx, reqCtx context.Context, err error) *runError {
 	}
 	var opErr *net.OpError
 	var certErr *tls.CertificateVerificationError
-	var netErr net.Error
 	switch {
 	case reqCtx.Err() != nil:
 		e := unavailable("no_answer")
@@ -177,8 +180,8 @@ func exchangeError(ctx, reqCtx context.Context, err error) *runError {
 		return unavailable("dial")
 	case errors.As(err, &certErr):
 		return unavailable("tls")
-	case errors.As(err, &netErr) && netErr.Timeout(): // the TLS handshake
-		return unavailable("timeout")
+	case !connected: // a bad URL or token, a failed TLS handshake
+		return unavailable("not_connected")
 	default:
 		return &runError{outcome: outcomeCrashed, msg: msgCrashed, class: "broken_answer"}
 	}

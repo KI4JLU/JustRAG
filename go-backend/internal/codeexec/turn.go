@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/justrag/go-backend/internal/uploadcheck"
 	"github.com/justrag/go-backend/internal/userfiles"
 )
 
@@ -135,8 +136,8 @@ func turnFrom(ctx context.Context) *Turn {
 	return t
 }
 
-// maxNameBytes is the limit of the file system and of user_files.name.
-const maxNameBytes = 255
+// maxNameBytes is also the limit of the runner's file system.
+const maxNameBytes = uploadcheck.MaxFileNameBytes
 
 // unsafeRune matches control characters and those that reverse the direction
 // of text, which can disguise a file's extension.

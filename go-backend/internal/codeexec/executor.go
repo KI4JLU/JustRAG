@@ -59,8 +59,9 @@ func NewExecutor(c *Client, files FileStore, blobs storage.Storage, ing Ingester
 	return &Executor{client: c, files: files, blobs: blobs, ing: ing}
 }
 
-// Run executes code and returns the text for the model. A Python error is a
-// normal result. Every returned error is a *mcp.VisibleError.
+// Run executes code and returns the text for the model. A Python error or a
+// run stopped at the time limit is a normal result. Every returned error is a
+// *mcp.VisibleError.
 func (e *Executor) Run(ctx context.Context, code string) (string, error) {
 	t := turnFrom(ctx)
 	if t == nil || t.userID == "" {
@@ -131,14 +132,11 @@ func (e *Executor) run(ctx context.Context, t *Turn, code string) (*report, *run
 	return rep, nil
 }
 
-// resultError returns the error for a run that did not end by itself. Its
-// files may be half written, so they are dropped.
+// resultError returns the error for a run without a usable result.
 func resultError(o sandbox.Outcome) *runError {
 	switch o {
-	case sandbox.OutcomeOK, sandbox.OutcomeError:
+	case sandbox.OutcomeOK, sandbox.OutcomeError, sandbox.OutcomeTimeout:
 		return nil
-	case sandbox.OutcomeTimeout:
-		return &runError{outcome: outcomeTimeout, msg: msgTimeout, class: "run_timeout"}
 	default:
 		return &runError{outcome: outcomeCrashed, msg: msgCrashed, class: "run_crashed"}
 	}
@@ -208,14 +206,18 @@ func (e *Executor) inputFailed(ctx context.Context, id, step string, err error) 
 // saveOutputs stores the files as chat files of the user. A file that cannot
 // be stored does not fail the run.
 func (e *Executor) saveOutputs(ctx context.Context, t *Turn, inputs []input, outs []received, rep *report) {
-	older := make(map[string]bool, len(inputs))
+	older := make(map[string]string, len(inputs)) // name to id
 	for _, in := range inputs {
-		older[in.name] = true
+		older[in.name] = in.id
 	}
-	for _, o := range outs {
+	for i, o := range outs {
 		name, ok := outputName(o.name)
 		if !ok {
 			rep.badName = append(rep.badName, o.name)
+			continue
+		}
+		if uploadcheck.DangerousName(name) {
+			rep.badType = append(rep.badType, name)
 			continue
 		}
 		saved, err := e.save(ctx, t.userID, name, o)
@@ -223,13 +225,21 @@ func (e *Executor) saveOutputs(ctx context.Context, t *Turn, inputs []input, out
 		switch {
 		case errors.As(err, &quota):
 			rep.quotaFull = append(rep.quotaFull, name)
+		case err != nil && ctx.Err() != nil:
+			for _, rest := range outs[i:] {
+				rep.cancelled = append(rep.cancelled, rest.name)
+			}
+			return
 		case err != nil:
 			logctx.From(ctx).Warn("codeexec.output_not_saved", "bytes", o.size, "error", err)
 			rep.notSaved = append(rep.notSaved, name)
 		default:
 			t.addOutput(saved)
 			rep.saved = append(rep.saved, "/work/in/"+name)
-			rep.renames = rep.renames || older[name]
+			// An unchanged copy has the id of the file it was made from.
+			if id, ok := older[name]; ok && id != saved.ID {
+				rep.renames = true
+			}
 		}
 	}
 }
@@ -266,7 +276,8 @@ type report struct {
 
 	inputs, unavailable, overBudget, tooMany []string // paths
 	saved                                    []string // paths in the next run
-	quotaFull, notSaved, badName             []string // names
+	quotaFull, notSaved, cancelled           []string // names
+	badName, badType                         []string // names
 	renames                                  bool     // an older file loses its name
 }
 
@@ -274,9 +285,12 @@ type report struct {
 // close, and names are quoted: both can hold text made to look like ours.
 func (r *report) text() string {
 	var b strings.Builder
-	if r.res.Outcome == sandbox.OutcomeOK {
+	switch r.res.Outcome {
+	case sandbox.OutcomeOK:
 		b.WriteString("The code ran without an error.\n")
-	} else {
+	case sandbox.OutcomeTimeout:
+		b.WriteString("The code was stopped at the time limit of 60 seconds. Output and files may be incomplete. Make the code faster or let it do less.\n")
+	default:
 		fmt.Fprintf(&b, "The code ended with an error (exit code %d).\n", r.res.ExitCode)
 	}
 	list(&b, "Saved for the user, and readable in the next run", r.saved)
@@ -285,7 +299,9 @@ func (r *report) text() string {
 	}
 	list(&b, "Not saved, the user's storage is full", r.quotaFull)
 	list(&b, "Not saved, storage error", r.notSaved)
+	list(&b, "Not saved, the call was cancelled or ran out of time", r.cancelled)
 	list(&b, "Not saved, the name is not allowed", r.badName)
+	list(&b, "Not saved, file type not allowed", r.badType)
 	list(&b, "Not saved, a run can return at most 10 files and 25 MiB together", r.res.SkippedFiles)
 	list(&b, "Input files of this run", r.inputs)
 	list(&b, "Input files that are unavailable", r.unavailable)

@@ -345,11 +345,14 @@ func TestCancelledWhileSaving(t *testing.T) {
 	}
 	turn := NewTurn(testUser, nil)
 	text, err := w.executor(startRunner(t, nil).URL).Run(WithTurn(ctx, turn),
-		`open("out/a.txt", "w").write("1"); open("out/b.txt", "w").write("2")`)
+		`for n in "abc": open("out/" + n + ".txt", "w").write(n)`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantText(t, text, `Not saved, storage error: "b.txt"`)
+	wantText(t, text, `Not saved, the call was cancelled or ran out of time: "b.txt", "c.txt"`)
+	if strings.Contains(text, "storage error") {
+		t.Errorf("a cancel reads as a storage error:\n%s", text)
+	}
 	if got := outputNames(turn); !slices.Equal(got, []string{"a.txt"}) {
 		t.Errorf("outputs = %v", got)
 	}
@@ -415,7 +418,7 @@ func TestOutcomes(t *testing.T) {
 	head := func(json string) string {
 		return "--b\r\nContent-Disposition: form-data; name=\"result\"\r\n\r\n" + json + "\r\n--b"
 	}
-	const busy, crashed, unavailable, timeout, tooLarge = "busy", "crashed", "not available", "longer than 60 seconds", "too large"
+	const busy, crashed, unavailable, tooLarge = "busy", "crashed", "not available", "too large"
 	for _, tc := range []struct {
 		name, outcome, text string
 		h                   http.HandlerFunc // nil = nothing listens
@@ -433,7 +436,6 @@ func TestOutcomes(t *testing.T) {
 		{"broken body", "crashed", crashed, raw(form, head(`{"outcome":"ok","files":[{"name":"a"}]}`)+"\r\n\r\nabc")},
 		{"unknown outcome", "crashed", crashed, raw(form, head(`{"outcome":"great"}`)+"--\r\n")},
 		{"runner crashed", "crashed", crashed, raw(form, head(`{"outcome":"crashed"}`)+"--\r\n")},
-		{"runner timeout", "timeout", timeout, raw(form, head(`{"outcome":"timeout"}`)+"--\r\n")},
 		{"too many files", "crashed", crashed, raw(form, head(`{"outcome":"ok","files":[`+strings.Repeat(`{"name":"a"},`, 10)+`{"name":"a"}]}`)+
 			strings.Repeat("\r\n\r\nx\r\n--b", 11)+"--\r\n")},
 		{"files too large", "crashed", crashed, raw(form, head(`{"outcome":"ok","files":[{"name":"a","size":1}]}`)+
@@ -479,11 +481,49 @@ func TestOutcomes(t *testing.T) {
 	}
 }
 
+// A run stopped at the limit still shows how far it got.
 func TestRunTimeout(t *testing.T) {
-	srv := startRunner(t, func(c *runner.Config) { c.MaxRun = 500 * time.Millisecond })
-	_, err := newWorld().executor(srv.URL).Run(WithTurn(context.Background(), NewTurn(testUser, nil)), "while True: pass")
-	if err == nil || !strings.Contains(err.Error(), "longer than 60 seconds") {
-		t.Errorf("err = %v", err)
+	counter := observability.CodeExecRunsTotalForTest().WithLabelValues("timeout")
+	before := testutil.ToFloat64(counter)
+	srv := startRunner(t, func(c *runner.Config) { c.MaxRun = time.Second })
+	turn := NewTurn(testUser, nil)
+	text := mustRun(t, newWorld().executor(srv.URL), turn, `
+import sys
+open("out/part.csv", "w").write("x")
+print("step 1"); print("slow", file=sys.stderr)
+while True: pass
+`)
+	wantText(t, text, "stopped at the time limit of 60 seconds", `"/work/in/part.csv"`, "<stderr>\nslow", "<stdout>\nstep 1")
+	if got := outputNames(turn); !slices.Equal(got, []string{"part.csv"}) {
+		t.Errorf("outputs = %v", got)
+	}
+	if testutil.ToFloat64(counter)-before != 1 {
+		t.Error("not counted as timeout")
+	}
+}
+
+// Types an upload refuses are not stored either; types without a parser are.
+func TestDangerousOutputNotSaved(t *testing.T) {
+	turn := NewTurn(testUser, nil)
+	text := mustRun(t, newWorld().executor(startRunner(t, nil).URL), turn, `
+for n in ["a.html", "b.EXE", "c.exe.", "d.svg ", "e.parquet", "f.zip"]:
+    open("out/" + n, "w").write(n)
+`)
+	wantText(t, text, `Not saved, file type not allowed: "a.html", "b.EXE", "c.exe.", "d.svg "`)
+	if got := outputNames(turn); !slices.Equal(got, []string{"e.parquet", "f.zip"}) {
+		t.Errorf("outputs = %q", got)
+	}
+}
+
+// An unchanged copy is the same file: nothing gets renamed.
+func TestUnchangedCopyRenamesNothing(t *testing.T) {
+	w := newWorld()
+	data := w.add("1", "data.csv", "same")
+	w.ingest = func(*uploadcheck.Upload, string) (*userfiles.UserFile, error) { return &data, nil }
+	text := mustRun(t, w.executor(startRunner(t, nil).URL), NewTurn(testUser, []userfiles.UserFile{data}),
+		`open("out/data.csv", "w").write("same")`)
+	if strings.Contains(text, "older file") {
+		t.Errorf("wrong rename hint:\n%s", text)
 	}
 }
 
