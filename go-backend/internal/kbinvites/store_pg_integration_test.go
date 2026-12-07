@@ -663,3 +663,29 @@ func waitForLockWait(t *testing.T, pool *pgxpool.Pool) {
 	}
 	t.Fatal("Redeem never blocked behind the revoke")
 }
+
+// Oracle: a self-join is public access, not a grant — redeeming a link over
+// it gives the link's role as an explicit membership (joined_public false),
+// reported as a join, not as AlreadyMember.
+func TestRedeemOverSelfJoinGrantsLinkRole(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbinvites.NewStore(pool)
+	owner := insertUser(t, pool, "self-join-link-owner")
+	reader := insertUser(t, pool, "self-join-link-reader")
+	kbID := insertKB(t, pool, owner, true, true)
+	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role, joined_public) VALUES ($1, $2, 'view', true)`, kbID, reader)
+	token, _ := kbinvites.NewToken()
+	if _, err := store.Create(ctx, kbID, token, "edit", nil, owner); err != nil {
+		t.Fatal(err)
+	}
+	res, err := store.Redeem(ctx, token, reader)
+	if err != nil || res.AlreadyMember || res.Role != "edit" {
+		t.Fatalf("redeem = %+v, %v, want a new edit membership", res, err)
+	}
+	var joinedPublic bool
+	if err := pool.QueryRow(ctx, `SELECT joined_public FROM kb_members WHERE kb_id = $1 AND user_id = $2`,
+		kbID, reader).Scan(&joinedPublic); err != nil || joinedPublic || memberRole(t, pool, kbID, reader) != "edit" {
+		t.Fatalf("membership after redeem: role %q joined_public %v (%v), want edit, false", memberRole(t, pool, kbID, reader), joinedPublic, err)
+	}
+}

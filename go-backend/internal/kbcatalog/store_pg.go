@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbstartpage"
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
@@ -20,6 +21,13 @@ type CatalogEntry struct {
 	Joined      bool     `json:"joined"       db:"joined"`
 	MyRole      *string  `json:"myRole"       db:"my_role"`
 	CategoryIDs []string `json:"categoryIds" db:"category_ids"`
+	// CanOpen: the caller may use the topic now — a member, or a system
+	// admin or superadmin, whose rung needs no membership (and whom a join
+	// would not make one). False means the topic opens through joining.
+	CanOpen     bool `json:"canOpen"   db:"-"`
+	IsPublished bool `json:"-"         db:"is_published"`
+	// Total is the number of entries the filters match before LIMIT/OFFSET.
+	Total int `json:"-" db:"total"`
 
 	// Personal filters and the platform category serve different chip rows.
 	IsFavorite      bool     `json:"isFavorite"      db:"is_favorite"`
@@ -46,9 +54,25 @@ type CatalogEntry struct {
 // displayName is a user's name as the catalog shows it (alias u).
 const displayName = `COALESCE(NULLIF(btrim(concat_ws(' ', u.first_name, u.last_name)), ''), u.username)`
 
+// MaxLimit caps one catalog page; it is also the page size when the request
+// names none.
+const MaxLimit = 200
+
+// Params selects one page of the catalog for a caller.
+type Params struct {
+	UserID, SysRole string
+	Query           string
+	CategoryIDs     []string
+	// JoinedOnly keeps the topics the caller is a member of.
+	JoinedOnly    bool
+	Limit, Offset int
+}
+
 // Store supplies the catalog rows.
 type Store interface {
-	Catalog(ctx context.Context, userID, query string, categoryIDs []string) ([]CatalogEntry, error)
+	// Catalog returns one page and the number of entries matching the
+	// filters in all pages.
+	Catalog(ctx context.Context, p Params) ([]CatalogEntry, int, error)
 }
 
 // PGStore is the Postgres-backed Store.
@@ -67,9 +91,10 @@ var _ Store = (*PGStore)(nil)
 // Catalog includes staged topics for members who are filling or reviewing
 // them. The description is the start page's own (knowledge_bases.description);
 // the legacy header_text is matched by the search but never shown.
-func (s *PGStore) Catalog(ctx context.Context, userID, query string, categoryIDs []string) ([]CatalogEntry, error) {
-	const catalogLimit = 200
-
+//
+// Filters (search, category, joined) apply before LIMIT/OFFSET, so a page is
+// a page of the filtered list; total counts the whole filtered list.
+func (s *PGStore) Catalog(ctx context.Context, p Params) ([]CatalogEntry, int, error) {
 	sql := `
 		SELECT kb.id::text, kb.name,
 		       NULLIF(btrim(kb.description), '') AS description,
@@ -99,7 +124,9 @@ func (s *PGStore) Catalog(ctx context.Context, userID, query string, categoryIDs
 		          WHERE am.kb_id = kb.id AND am.role IN ('admin', 'owner')),
 		         ARRAY[]::text[]
 		       ) AS admins,
-		       (SELECT count(*)::int FROM kb_members cm WHERE cm.kb_id = kb.id) AS member_count
+		       (SELECT count(*)::int FROM kb_members cm WHERE cm.kb_id = kb.id) AS member_count,
+		       kb.is_published,
+		       count(*) OVER ()::int AS total
 		FROM knowledge_bases kb
 		LEFT JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = $1::uuid
 		-- The card's file count and „Stand": the same definitions as the KB
@@ -119,20 +146,41 @@ func (s *PGStore) Catalog(ctx context.Context, userID, query string, categoryIDs
 		        SELECT 1 FROM kb_category_links l
 		        WHERE l.kb_id = kb.id AND l.category_id = ANY($3::uuid[])
 		      ))
+		  AND (NOT $4 OR m.user_id IS NOT NULL)
 		ORDER BY kb.name, kb.id
-		LIMIT $4`
+		LIMIT $5 OFFSET $6`
 
+	categoryIDs := p.CategoryIDs
 	if categoryIDs == nil {
 		categoryIDs = []string{}
 	}
-	rows, err := pgxutil.QueryRows[CatalogEntry](ctx, s.pool, sql, userID, query, categoryIDs, catalogLimit)
-	if err != nil {
-		return nil, fmt.Errorf("Catalog: %w", err)
+	limit := p.Limit
+	if limit <= 0 || limit > MaxLimit {
+		limit = MaxLimit
 	}
+	offset := max(p.Offset, 0)
+	rows, err := pgxutil.QueryRows[CatalogEntry](ctx, s.pool, sql, p.UserID, p.Query, categoryIDs, p.JoinedOnly, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("Catalog: %w", err)
+	}
+	total := 0
 	for i := range rows {
+		total = rows[i].Total
 		if !rows[i].Configured {
 			rows[i].Colors = kbstartpage.DefaultColors()
 		}
+		rows[i].CanOpen = canOpen(rows[i], p.SysRole)
 	}
-	return rows, nil
+	return rows, total, nil
+}
+
+// canOpen is the use rule of kbaccess.RequireKBUse for a catalog row: some
+// role on the ladder, and not the implicit public view alone.
+func canOpen(e CatalogEntry, sysRole string) bool {
+	kb := &kbaccess.KnowledgeBase{ID: e.ID, IsGlobal: true, IsPublished: e.IsPublished}
+	member := ""
+	if e.MyRole != nil {
+		member = *e.MyRole
+	}
+	return kbaccess.EffectiveRole(kb, sysRole, member) != "" && !kbaccess.RequiresJoin(kb, sysRole, member)
 }

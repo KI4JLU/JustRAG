@@ -862,6 +862,10 @@ type branchChatRequest struct {
 // omitted messageId for the first question, an empty branch. 404 for a chat
 // that is not the caller's, an unknown id, or a message outside the chat —
 // one answer for all, so the route does not tell which chats exist.
+//
+// A branch is a new chat in the parent's KB, so the caller must still be
+// allowed to chat there (branchAllowed): after leaving a topic its retained
+// chats can be read but not continued, branched included.
 func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -890,6 +894,10 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 		messageID = msg.String()
 	}
 
+	if !h.branchAllowed(w, r, chatID, user) {
+		return
+	}
+
 	row, err := h.store.BranchChat(r.Context(), chatID, messageID, user.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -901,6 +909,61 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusCreated, row)
+}
+
+// branchAllowed applies the use rule of the KB chat routes (kbUseChain,
+// kbaccess.RequireKBUse) to the chat's KB, which the branch route does not
+// pass through: some role on the ladder, and more than the implicit view of
+// a published public KB (403 kb_join_required, which the client answers with
+// its join offer). A chat started in a preview keeps the preview's rule
+// instead: the caller must still be allowed to preview. It answers and
+// returns false when the branch is refused. Without a KB access store it
+// fails closed.
+func (h *Handler) branchAllowed(w http.ResponseWriter, r *http.Request, chatID string, user *auth.Claims) bool {
+	ctx := r.Context()
+	parent, err := h.store.GetChatByID(ctx, chatID)
+	if err != nil {
+		logctx.From(ctx).Error("chat.branch: load chat", "error", err, "chat_id", chatID)
+		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to branch chat")
+		return false
+	}
+	if parent == nil || parent.UserID != user.ID {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "chat not found")
+		return false
+	}
+	if parent.KbID == "" {
+		// Not a KB chat: the store refuses it with the same 404.
+		return true
+	}
+	var (
+		kb         *kbaccess.KnowledgeBase
+		memberRole string
+	)
+	if h.kbAccess != nil {
+		if kb, err = h.kbAccess.GetKBByID(ctx, parent.KbID); err == nil && kb != nil {
+			memberRole, err = h.kbAccess.GetKBRole(ctx, parent.KbID, user.ID)
+		}
+		if err != nil {
+			logctx.From(ctx).Error("chat.branch: resolve kb role", "error", err, "chat_id", chatID)
+			httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to branch chat")
+			return false
+		}
+	}
+	preview := ""
+	if parent.PreviewRole != nil {
+		preview = *parent.PreviewRole
+	}
+	switch {
+	case kb == nil || kbaccess.EffectiveRole(kb, user.Role, memberRole) == "":
+		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
+	case preview != "" && !kbaccess.MayPreview(kbaccess.EffectiveRole(kb, user.Role, memberRole)):
+		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
+	case preview == "" && kbaccess.RequiresJoin(kb, user.Role, memberRole):
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.JoinRequiredCode, "Join this topic to use it")
+	default:
+		return true
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------

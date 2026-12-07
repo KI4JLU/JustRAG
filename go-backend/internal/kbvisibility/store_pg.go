@@ -170,11 +170,14 @@ func (s *PGStore) Unpublish(ctx context.Context, kbID, newOwnerID string) error 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role)
 			VALUES ($1::uuid, $2::uuid, 'owner')
-			ON CONFLICT (kb_id, user_id) DO UPDATE SET role = 'owner', review_id = NULL, expires_at = NULL`,
+			ON CONFLICT (kb_id, user_id) DO UPDATE SET role = 'owner', joined_public = false, review_id = NULL, expires_at = NULL`,
 			kbID, newOwnerID); err != nil {
 			return fmt.Errorf("Unpublish: promote new owner: %w", err)
 		}
 
+		// The visibility UPDATE above already fired kb_revoke_self_joins_trg
+		// (migration 0130), which deletes the same rows; kept explicit so the
+		// rule reads here too.
 		if _, err := tx.Exec(ctx,
 			`DELETE FROM kb_members WHERE kb_id = $1::uuid AND joined_public AND role = 'view'`, kbID); err != nil {
 			return fmt.Errorf("Unpublish: revoke self-joined viewers: %w", err)

@@ -622,8 +622,8 @@ const branchMessageID = "0f9ad1c4-5b1e-4b6c-9a51-6b8e1c7f2d10"
 // Oracle: the request's own inputs — the store gets the canonical chat id, the
 // message id and the caller; the response is the new chat, with its origin.
 func TestBranchChat_OK(t *testing.T) {
-	store := &mockStore{}
-	h := chat.NewHandler(store, nil, nil)
+	store := &mockStore{chat: branchParent(nil)}
+	h := chat.NewHandler(store, nil, nil, chat.WithKBAccess(branchKBAccess{kb: publicKB(), role: "view"}))
 	rr := httptest.NewRecorder()
 	h.BranchChat(rr, branchRequest(renameChatID, map[string]string{"messageId": branchMessageID}, testUser()))
 
@@ -642,8 +642,8 @@ func TestBranchChat_OK(t *testing.T) {
 // Oracle: the request — no messageId is the empty branch (editing the first
 // question), passed on as an empty message id, not refused.
 func TestBranchChat_EmptyBranch(t *testing.T) {
-	store := &mockStore{}
-	h := chat.NewHandler(store, nil, nil)
+	store := &mockStore{chat: branchParent(nil)}
+	h := chat.NewHandler(store, nil, nil, chat.WithKBAccess(branchKBAccess{kb: publicKB(), role: "view"}))
 	rr := httptest.NewRecorder()
 	h.BranchChat(rr, branchRequest(renameChatID, map[string]string{}, testUser()))
 	if rr.Code != http.StatusCreated || !store.branchCalled || store.branchedMsg != "" {
@@ -676,11 +676,83 @@ func TestBranchChat_RejectsBeforeStore(t *testing.T) {
 
 // Oracle: store.ErrNotFound (not the caller's chat, message elsewhere) is a 404.
 func TestBranchChat_NotFound(t *testing.T) {
-	h := chat.NewHandler(&mockStore{branchErr: fmt.Errorf("x: %w", apperrors.ErrNotFound)}, nil, nil)
+	h := chat.NewHandler(&mockStore{chat: branchParent(nil), branchErr: fmt.Errorf("x: %w", apperrors.ErrNotFound)}, nil, nil,
+		chat.WithKBAccess(branchKBAccess{kb: publicKB(), role: "view"}))
 	rr := httptest.NewRecorder()
 	h.BranchChat(rr, branchRequest(renameChatID, map[string]string{"messageId": branchMessageID}, testUser()))
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("got %d, want 404", rr.Code)
+	}
+}
+
+// branchKBAccess is a kbaccess.KBStore over one KB and the caller's row on it.
+type branchKBAccess struct {
+	kb   *kbaccess.KnowledgeBase
+	role string
+}
+
+func (s branchKBAccess) GetKBByID(_ context.Context, id string) (*kbaccess.KnowledgeBase, error) {
+	if s.kb == nil || s.kb.ID != id {
+		return nil, nil
+	}
+	return s.kb, nil
+}
+
+func (s branchKBAccess) GetKBRole(context.Context, string, string) (string, error) {
+	return s.role, nil
+}
+
+func publicKB() *kbaccess.KnowledgeBase {
+	return &kbaccess.KnowledgeBase{ID: "kb-1", IsGlobal: true, IsPublished: true}
+}
+
+// branchParent is the caller's chat in kb-1, started in preview (nil: none).
+func branchParent(preview *string) *chat.ChatRow {
+	return &chat.ChatRow{ID: renameChatIDCanonical, KbID: "kb-1", UserID: "user-1", PreviewRole: preview}
+}
+
+// Oracle: the use rule of the KB chat routes (kbaccess.RequireKBUse) applied
+// to the parent's KB — after leaving, a retained chat cannot be branched: a
+// published public topic answers kb_join_required, a private one a plain
+// 403; a member, a system admin and a preview chat of an admin may branch;
+// someone else's chat is a 404. None of the refusals reaches the store.
+func TestBranchChat_EnforcesUseRule(t *testing.T) {
+	preview := "view"
+	private := &kbaccess.KnowledgeBase{ID: "kb-1"}
+	for _, tc := range []struct {
+		name     string
+		parent   *chat.ChatRow
+		access   chat.HandlerOption
+		user     *auth.Claims
+		want     int
+		wantCode string
+	}{
+		{"left public topic", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: publicKB()}), testUser(), http.StatusForbidden, "kb_join_required"},
+		{"left private topic", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: private}), testUser(), http.StatusForbidden, ""},
+		{"deleted topic", branchParent(nil), chat.WithKBAccess(branchKBAccess{}), testUser(), http.StatusForbidden, ""},
+		{"no access store", branchParent(nil), nil, testUser(), http.StatusForbidden, ""},
+		{"preview by a viewer", branchParent(&preview), chat.WithKBAccess(branchKBAccess{kb: private, role: "view"}), testUser(), http.StatusForbidden, ""},
+		{"someone else's chat", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: publicKB(), role: "view"}), otherUser(), http.StatusNotFound, ""},
+		{"member", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: private, role: "view"}), testUser(), http.StatusCreated, ""},
+		{"system admin", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: publicKB()}), &auth.Claims{ID: "user-1", Role: auth.RoleAdmin}, http.StatusCreated, ""},
+		{"preview by an admin", branchParent(&preview), chat.WithKBAccess(branchKBAccess{kb: private, role: "admin"}), testUser(), http.StatusCreated, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &mockStore{chat: tc.parent}
+			var opts []chat.HandlerOption
+			if tc.access != nil {
+				opts = append(opts, tc.access)
+			}
+			h := chat.NewHandler(store, nil, nil, opts...)
+			rr := httptest.NewRecorder()
+			h.BranchChat(rr, branchRequest(renameChatID, map[string]string{"messageId": branchMessageID}, tc.user))
+			if rr.Code != tc.want || store.branchCalled != (tc.want == http.StatusCreated) {
+				t.Fatalf("got %d (store called %v), want %d: %s", rr.Code, store.branchCalled, tc.want, rr.Body.String())
+			}
+			if tc.wantCode != "" && !strings.Contains(rr.Body.String(), tc.wantCode) {
+				t.Fatalf("body %s, want code %s", rr.Body.String(), tc.wantCode)
+			}
+		})
 	}
 }
 

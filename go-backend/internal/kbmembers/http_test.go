@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,6 +54,18 @@ type mockStore struct {
 
 	countChats int
 	countErr   error
+
+	// selfJoined lists userIDs whose row is a self-join GrantOverSelfJoin converts.
+	selfJoined  map[string]bool
+	grantedOver []string
+}
+
+func (m *mockStore) GrantOverSelfJoin(_ context.Context, _, userID, _, _ string) (bool, error) {
+	if m.selfJoined[userID] {
+		m.grantedOver = append(m.grantedOver, userID)
+		return true, nil
+	}
+	return false, nil
 }
 
 func (m *mockStore) ListMembers(context.Context, string) ([]kbmembers.Member, error) {
@@ -800,5 +814,95 @@ func TestTransferOwner_MovesWebSnapshots(t *testing.T) {
 				t.Fatalf("moves = %v, want %v", mover.calls, tc.want)
 			}
 		})
+	}
+}
+
+func leaveRequest(t *testing.T, method, target string, body string) *http.Request {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, target, reader)
+	req.SetPathValue("id", "kb-1")
+	return req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleView, "user-2"))
+}
+
+// Oracle: the route's contract in API.md — DELETE /membership keeps the
+// semantics previous images gave it (chats are deleted, a deleteChats=false
+// query is ignored), so a client choosing to keep its chats must use
+// POST /leave, which a previous image refuses.
+func TestLeaveKB_DeleteAlwaysDeletesChats(t *testing.T) {
+	store := &mockStore{}
+	rr := httptest.NewRecorder()
+	kbmembers.NewHandler(store, &mockPending{}).LeaveKB(rr, leaveRequest(t, http.MethodDelete, "/api/kb/kb-1/membership?deleteChats=false", ""))
+	if rr.Code != http.StatusOK || !store.deleteChats {
+		t.Fatalf("got %d, deleteChats=%v; want 200 and chats deleted", rr.Code, store.deleteChats)
+	}
+}
+
+// Oracle: POST /leave passes the body's explicit choice to the store and
+// refuses a request without it, before any side effect.
+func TestLeave_ExplicitChoice(t *testing.T) {
+	for _, tc := range []struct {
+		body       string
+		wantCode   int
+		wantDelete bool
+		wantCalled bool
+	}{
+		{`{"deleteChats":false}`, http.StatusOK, false, true},
+		{`{"deleteChats":true}`, http.StatusOK, true, true},
+		{`{}`, http.StatusBadRequest, false, false},
+		{``, http.StatusBadRequest, false, false},
+		{`{"deleteChats":"no"}`, http.StatusBadRequest, false, false},
+	} {
+		store := &mockStore{}
+		called := false
+		rr := httptest.NewRecorder()
+		h := kbmembers.NewHandler(&leaveSpy{mockStore: store, called: &called}, &mockPending{})
+		h.Leave(rr, leaveRequest(t, http.MethodPost, "/api/kb/kb-1/leave", tc.body))
+		if rr.Code != tc.wantCode || called != tc.wantCalled || store.deleteChats != tc.wantDelete {
+			t.Errorf("body %q: got %d called=%v deleteChats=%v, want %d called=%v deleteChats=%v",
+				tc.body, rr.Code, called, store.deleteChats, tc.wantCode, tc.wantCalled, tc.wantDelete)
+		}
+	}
+}
+
+type leaveSpy struct {
+	*mockStore
+	called *bool
+}
+
+func (s *leaveSpy) LeaveKB(ctx context.Context, kbID, userID string, deleteChats bool) (int, error) {
+	*s.called = true
+	return s.mockStore.LeaveKB(ctx, kbID, userID, deleteChats)
+}
+
+// Oracle: finding "explicit grants survive unpublish" — a bulk invite of a
+// self-joined reader turns the self-join into the invited grant (reported as
+// shared), while a granted member stays as they are (alreadyHadAccess).
+func TestBulkInvite_GrantsOverSelfJoin(t *testing.T) {
+	store := &mockStore{
+		roles:      map[string]string{"id-joined": "view", "id-granted": "view"},
+		selfJoined: map[string]bool{"id-joined": true},
+	}
+	pending := &mockPending{knownUsers: map[string]string{"joined": "id-joined", "granted": "id-granted"}}
+	h := kbmembers.NewHandler(store, pending)
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/members/bulk",
+		strings.NewReader(`{"usernames":["joined","granted"],"role":"edit"}`))
+	req.SetPathValue("id", "kb-1")
+	req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleAdmin, "admin-1"))
+	rr := httptest.NewRecorder()
+	h.BulkInvite(rr, req)
+
+	var got kbmembers.BulkInviteResult
+	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Shared, []string{"joined"}) || !slices.Equal(got.AlreadyHadAccess, []string{"granted"}) {
+		t.Fatalf("result = %+v, want shared [joined], alreadyHadAccess [granted]", got)
+	}
+	if !slices.Equal(store.grantedOver, []string{"id-joined"}) || store.setRoleCall {
+		t.Fatalf("grantedOver = %v setRole = %v, want only the self-join converted", store.grantedOver, store.setRoleCall)
 	}
 }

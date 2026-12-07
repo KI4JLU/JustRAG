@@ -393,7 +393,7 @@ func TestJoinPublicKB(t *testing.T) {
 		selfJoined bool
 	}{{joiner, "view", true}, {joiner, "view", true}, {editor, "edit", false}} {
 		got, err := store.JoinPublicKB(ctx, public, tc.user, auth.RoleUser)
-		if err != nil || got.KBID != public || got.KBName == "" || got.Role != tc.role {
+		if err != nil || got.KBID != public || got.KBName == "" || got.Role != tc.role || !got.Joined {
 			t.Fatalf("join %s: %+v, %v", tc.user, got, err)
 		}
 		var selfJoined bool
@@ -406,8 +406,8 @@ func TestJoinPublicKB(t *testing.T) {
 	// writes no row, which would demote them to view.
 	admin := insertUser(t, pool, "public-sysadmin")
 	got, err := store.JoinPublicKB(ctx, public, admin, auth.RoleAdmin)
-	if err != nil || got.Role != "admin" {
-		t.Fatalf("admin join: %+v, %v, want role admin", got, err)
+	if err != nil || got.Role != "admin" || got.Joined {
+		t.Fatalf("admin join: %+v, %v, want role admin and not joined", got, err)
 	}
 	var rows int
 	mustQueryRow(t, pool, `SELECT COUNT(*) FROM kb_members WHERE kb_id = $1 AND user_id = $2`, public, admin).Scan(&rows)
@@ -608,5 +608,57 @@ func TestRefusedLeaveOrRemoveKeepsFilters(t *testing.T) {
 	}
 	if favs, links, _ := filterRows(t, pool, owner, kbID); favs != 1 || links != 1 {
 		t.Errorf("owner after refused leave/remove: favorites=%d links=%d, want 1/1", favs, links)
+	}
+}
+
+// Oracle: finding "explicit grants survive unpublish" and migration 0130's
+// kb_revoke_self_joins_trg — a role an admin assigns (SetRole, a bulk invite
+// over a self-join) clears joined_public, so a topic leaving public
+// visibility, even through a bare UPDATE as a previous image writes it,
+// revokes only the self-joined viewers that are left.
+func TestExplicitGrantsSurviveUnpublish(t *testing.T) {
+	pool := testPool(t)
+	store := kbmembers.NewStore(pool)
+	ctx := context.Background()
+	kbID := insertKB(t, pool, "", true, true)
+	stays := insertUser(t, pool, "self-join-stays")
+	invited := insertUser(t, pool, "self-join-invited")
+	promoted := insertUser(t, pool, "self-join-promoted")
+	reader := insertUser(t, pool, "self-join-reader")
+	for _, id := range []string{stays, invited, promoted, reader} {
+		if _, err := store.JoinPublicKB(ctx, kbID, id, auth.RoleUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An admin grants view explicitly, a bulk invite converts another
+	// self-join, a third is promoted to edit and later back to view.
+	if err := store.SetRole(ctx, kbID, stays, kbaccess.RoleView, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.GrantOverSelfJoin(ctx, kbID, invited, kbaccess.RoleView, ""); err != nil || !ok {
+		t.Fatalf("GrantOverSelfJoin = %v, %v, want true", ok, err)
+	}
+	if ok, err := store.GrantOverSelfJoin(ctx, kbID, invited, kbaccess.RoleEdit, ""); err != nil || ok {
+		t.Fatalf("second GrantOverSelfJoin = %v, %v, want false: an explicit grant is not a self-join", ok, err)
+	}
+	for _, role := range []string{kbaccess.RoleEdit, kbaccess.RoleView} {
+		if err := store.SetRole(ctx, kbID, promoted, role, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustExec(t, pool, `UPDATE knowledge_bases SET visibility = 'private', is_published = false WHERE id = $1`, kbID)
+
+	for _, tc := range []struct {
+		user string
+		want string
+	}{{stays, "view"}, {invited, "view"}, {promoted, "view"}, {reader, ""}} {
+		role, err := store.GetRole(ctx, kbID, tc.user)
+		if errors.Is(err, kbmembers.ErrNotFound) {
+			role, err = "", nil
+		}
+		if err != nil || role != tc.want {
+			t.Errorf("role of %s after unpublish = %q (%v), want %q", tc.user, role, err, tc.want)
+		}
 	}
 }

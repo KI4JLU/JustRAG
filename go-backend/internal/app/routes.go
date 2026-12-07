@@ -1024,11 +1024,12 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// transfer-owner and membership sit on kbViewChain, not kbAdminChain:
 	// RequireKBRole has no owner tier to gate on without also excluding
 	// superadmins (they resolve to RoleOwner and must be let through), and
-	// membership/impact + DELETE /membership apply to any member leaving,
+	// membership/impact, DELETE /membership and POST /leave apply to any member leaving,
 	// admin or not. Each handler enforces its own tighter check.
 	rc.mux.Handle("POST /api/kb/{id}/transfer-owner", rc.kbViewChain(kbMembersHandler.TransferOwner))
 	rc.mux.Handle("POST /api/kb/{id}/join", rc.kbViewChain(kbMembersHandler.JoinPublicKB))
 	rc.mux.Handle("DELETE /api/kb/{id}/membership", rc.kbViewChain(kbMembersHandler.LeaveKB))
+	rc.mux.Handle("POST /api/kb/{id}/leave", rc.kbViewChain(kbMembersHandler.Leave))
 	rc.mux.Handle("GET /api/kb/{id}/membership/impact", rc.kbViewChain(kbMembersHandler.MembershipImpact))
 
 	kbCatalogHandler := kbcatalog.NewHandler(kbcatalog.NewStore(rc.infra.db.Main))

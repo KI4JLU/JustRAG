@@ -244,12 +244,14 @@ func (s *PGStore) Details(ctx context.Context, kbID string) (TopicDetails, error
 
 // Redeem grants the link role and records the redemption in one transaction.
 //
-// A link never changes an existing membership: someone who already has a
+// A link never changes a granted membership: someone who already has a
 // kb_members row keeps their role, whatever the link grants, and nothing is
 // written (AlreadyMember, Role = their role). Role changes go through the
-// members panel. ON CONFLICT DO NOTHING is what enforces that, race-free —
-// of two concurrent first redemptions by one person, exactly one inserts and
-// the other reports AlreadyMember.
+// members panel. The ON CONFLICT clause is what enforces that, race-free —
+// of two concurrent first redemptions by one person, exactly one writes and
+// the other reports AlreadyMember. The one row it does change is a self-join
+// (joined_public view): that is public access, not a grant, and becomes the
+// link's grant.
 //
 // A revoked link is ErrRevoked. The lookup does not lock the link (two people
 // joining through one link at once would deadlock on its counter update);
@@ -277,15 +279,18 @@ func (s *PGStore) Redeem(ctx context.Context, token, userID string) (RedeemResul
 			return ErrRevoked
 		}
 
-		// An existing membership stays as it is, except an expert review's
-		// temporary view access (review_id set): the link makes it a
-		// permanent membership with the link's role.
+		// An existing membership stays as it is, except where the person has
+		// no grant yet: a self-joined reader (joined_public) or an expert
+		// review's temporary view access (review_id set). The link makes
+		// either a permanent membership with the link's role, so neither
+		// unpublishing nor the end of the review takes it back.
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role, created_by)
 			VALUES ($1::uuid, $2::uuid, $3, NULL)
 			ON CONFLICT (kb_id, user_id) DO UPDATE
-			    SET role = EXCLUDED.role, review_id = NULL, expires_at = NULL
-			    WHERE kb_members.review_id IS NOT NULL`, res.KBID, userID, linkRole)
+			    SET role = EXCLUDED.role, joined_public = false, review_id = NULL, expires_at = NULL
+			    WHERE kb_members.review_id IS NOT NULL
+			       OR (kb_members.joined_public AND kb_members.role = 'view')`, res.KBID, userID, linkRole)
 		if err != nil {
 			return fmt.Errorf("Redeem: grant role: %w", err)
 		}

@@ -8,7 +8,8 @@
 //	DELETE /api/kb/{id}/members/pending/{username}     kbAdminChain
 //	POST   /api/kb/{id}/transfer-owner                 kbViewChain + owner check here
 //	POST   /api/kb/{id}/join                           kbViewChain
-//	DELETE /api/kb/{id}/membership                     kbViewChain
+//	DELETE /api/kb/{id}/membership                     kbViewChain (leave, chats deleted)
+//	POST   /api/kb/{id}/leave                          kbViewChain (leave, chats kept or deleted)
 //	GET    /api/kb/{id}/membership/impact              kbViewChain
 //
 // The member list itself sits behind admin, not view: on a public KB every
@@ -21,9 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -367,8 +366,32 @@ type leaveResponse struct {
 	DeletedChats int `json:"deletedChats"`
 }
 
-// LeaveKB handles DELETE /api/kb/{id}/membership. Chats are kept by default.
+// LeaveKB handles DELETE /api/kb/{id}/membership: the caller leaves and their
+// chats in the KB are deleted with them, whatever the query says. It keeps the
+// semantics previous images gave the route, so a client cannot read an older
+// server's answer as "chats kept". Leaving with a choice is POST /leave.
 func (h *Handler) LeaveKB(w http.ResponseWriter, r *http.Request) {
+	h.leave(w, r, true)
+}
+
+type leaveRequest struct {
+	DeleteChats *bool `json:"deleteChats"`
+}
+
+// Leave handles POST /api/kb/{id}/leave with {"deleteChats": bool}. The
+// field is required: keeping the chats must be asked for, not inferred. A
+// previous image has no such route and refuses the request, so a "keep my
+// chats" leave never reaches a server that would delete them.
+func (h *Handler) Leave(w http.ResponseWriter, r *http.Request) {
+	var body leaveRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil || body.DeleteChats == nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, `body must be {"deleteChats": true|false}`)
+		return
+	}
+	h.leave(w, r, *body.DeleteChats)
+}
+
+func (h *Handler) leave(w http.ResponseWriter, r *http.Request, deleteChats bool) {
 	ctx := r.Context()
 
 	user := auth.UserFromContext(ctx)
@@ -377,11 +400,6 @@ func (h *Handler) LeaveKB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deleteChats, err := leaveDeleteChats(r)
-	if err != nil {
-		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "deleteChats must be a boolean")
-		return
-	}
 	deleted, err := h.store.LeaveKB(ctx, r.PathValue("id"), user.ID, deleteChats)
 	switch {
 	case errors.Is(err, ErrOwnerImmutable):
@@ -394,21 +412,6 @@ func (h *Handler) LeaveKB(w http.ResponseWriter, r *http.Request) {
 	default:
 		httputil.WriteJSONCtx(ctx, w, http.StatusOK, leaveResponse{DeletedChats: deleted})
 	}
-}
-
-func leaveDeleteChats(r *http.Request) (bool, error) {
-	if value := r.URL.Query().Get("deleteChats"); value != "" {
-		return strconv.ParseBool(value)
-	}
-	var body struct {
-		DeleteChats bool `json:"deleteChats"`
-	}
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-			return false, err
-		}
-	}
-	return body.DeleteChats, nil
 }
 
 type membershipImpactResponse struct {
@@ -541,9 +544,25 @@ func (h *Handler) BulkInvite(w http.ResponseWriter, r *http.Request) {
 		// Only a permanent membership counts as access already had: an
 		// expert review's temporary view access (active or expired) becomes
 		// a permanent membership with the chosen role.
-		_, err = h.store.PermanentRole(ctx, kbID, userID)
+		prevRole, err := h.store.PermanentRole(ctx, kbID, userID)
 		if err == nil {
-			result.AlreadyHadAccess = append(result.AlreadyHadAccess, username)
+			// A self-joined reader becomes an explicit member with the
+			// invited role; any other membership stays as it is.
+			granted := false
+			if prevRole == kbaccess.RoleView {
+				if granted, err = h.store.GrantOverSelfJoin(ctx, kbID, userID, body.Role, inviterID); err != nil {
+					httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to add member: %w", err))
+					return
+				}
+			}
+			if !granted {
+				result.AlreadyHadAccess = append(result.AlreadyHadAccess, username)
+				continue
+			}
+			if body.Role != prevRole && h.notify != nil {
+				h.notify.KBRoleChanged(ctx, kbID, userID, inviterID, prevRole, body.Role)
+			}
+			result.Shared = append(result.Shared, username)
 			continue
 		}
 		if !errors.Is(err, ErrNotFound) {

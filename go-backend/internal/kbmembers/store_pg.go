@@ -55,6 +55,7 @@ type Store interface {
 	GetRole(ctx context.Context, kbID, userID string) (string, error)
 	PermanentRole(ctx context.Context, kbID, userID string) (string, error)
 	SetRole(ctx context.Context, kbID, userID, role, grantedBy string) error
+	GrantOverSelfJoin(ctx context.Context, kbID, userID, role, grantedBy string) (bool, error)
 	RemoveMember(ctx context.Context, kbID, userID string) error
 	TransferOwner(ctx context.Context, kbID, newOwnerID string) error
 	JoinPublicKB(ctx context.Context, kbID, userID, sysRole string) (JoinedKB, error)
@@ -127,9 +128,11 @@ func (s *PGStore) PermanentRole(ctx context.Context, kbID, userID string) (strin
 // SetRole grants or changes a non-owner role. The WHERE clause carries both
 // invariants so no caller can bypass them: the target role must be assignable
 // (checked by the caller via kbaccess.Assignable) and an existing owner row is
-// never touched. A role set here is permanent: it clears the expiry of an
-// expert review's temporary view access (kb_members.review_id/expires_at), so
-// ending that review no longer takes the membership away.
+// never touched. An assigned role is an explicit, permanent grant: it clears
+// joined_public, so unpublishing (which revokes self-joined viewers) keeps it,
+// and the expiry of an expert review's temporary view access
+// (kb_members.review_id/expires_at), so ending that review no longer takes
+// the membership away.
 func (s *PGStore) SetRole(ctx context.Context, kbID, userID, role, grantedBy string) error {
 	if !kbaccess.Assignable(role) {
 		return ErrOwnerImmutable
@@ -138,7 +141,7 @@ func (s *PGStore) SetRole(ctx context.Context, kbID, userID, role, grantedBy str
 		INSERT INTO kb_members (kb_id, user_id, role, created_by)
 		VALUES ($1::uuid, $2::uuid, $3, NULLIF($4,'')::uuid)
 		ON CONFLICT (kb_id, user_id) DO UPDATE
-		    SET role = EXCLUDED.role, review_id = NULL, expires_at = NULL
+		    SET role = EXCLUDED.role, joined_public = false, review_id = NULL, expires_at = NULL
 		    WHERE kb_members.role <> 'owner'`,
 		kbID, userID, role, grantedBy)
 	if err != nil {
@@ -149,6 +152,27 @@ func (s *PGStore) SetRole(ctx context.Context, kbID, userID, role, grantedBy str
 		return ErrOwnerImmutable
 	}
 	return nil
+}
+
+// GrantOverSelfJoin turns a self-joined view membership (joined_public) into
+// an explicit grant of role, as SetRole would, and reports whether there was
+// such a row. Any other existing row is left alone: an invite never changes a
+// role somebody granted. A self-join is the public topic's open door, not a
+// grant, so an invite on top of it must make it one — else unpublishing would
+// take back access an admin gave.
+func (s *PGStore) GrantOverSelfJoin(ctx context.Context, kbID, userID, role, grantedBy string) (bool, error) {
+	if !kbaccess.Assignable(role) {
+		return false, ErrOwnerImmutable
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE kb_members
+		SET role = $3, joined_public = false, created_by = NULLIF($4,'')::uuid
+		WHERE kb_id = $1::uuid AND user_id = $2::uuid AND joined_public AND role = 'view'`,
+		kbID, userID, role, grantedBy)
+	if err != nil {
+		return false, fmt.Errorf("GrantOverSelfJoin: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // RemoveMember revokes someone else's role. It deliberately leaves their chats
@@ -209,7 +233,7 @@ func (s *PGStore) TransferOwner(ctx context.Context, kbID, newOwnerID string) er
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role)
 			VALUES ($1::uuid, $2::uuid, 'owner')
-			ON CONFLICT (kb_id, user_id) DO UPDATE SET role = 'owner', review_id = NULL, expires_at = NULL`,
+			ON CONFLICT (kb_id, user_id) DO UPDATE SET role = 'owner', joined_public = false, review_id = NULL, expires_at = NULL`,
 			kbID, newOwnerID)
 		if err != nil {
 			return fmt.Errorf("TransferOwner: promote new owner: %w", err)
@@ -221,10 +245,14 @@ func (s *PGStore) TransferOwner(ctx context.Context, kbID, newOwnerID string) er
 	})
 }
 
+// JoinedKB is the answer to a join: the caller's role on the topic and
+// whether they hold a membership. Joined is false for a system admin or
+// superadmin, who use the topic through their rung without one.
 type JoinedKB struct {
 	KBID   string `json:"kbId"`
 	KBName string `json:"kbName"`
 	Role   string `json:"role"`
+	Joined bool   `json:"joined"`
 }
 
 // JoinPublicKB holds the KB row through the insert so unpublishing cannot
@@ -256,6 +284,7 @@ func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string
 				return fmt.Errorf("JoinPublicKB: read existing role: %w", err)
 			}
 			joined.Role = kbaccess.EffectiveRole(&kbaccess.KnowledgeBase{IsGlobal: true, IsPublished: true}, sysRole, member)
+			joined.Joined = member != ""
 			return nil
 		}
 		tag, err := tx.Exec(ctx, `
@@ -265,6 +294,7 @@ func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string
 		if err != nil {
 			return fmt.Errorf("JoinPublicKB: grant membership: %w", err)
 		}
+		joined.Joined = true
 		if tag.RowsAffected() == 1 {
 			joined.Role = kbaccess.RoleView
 			return nil

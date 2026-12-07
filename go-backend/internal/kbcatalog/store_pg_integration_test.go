@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -77,6 +78,12 @@ func insertCategory(t *testing.T, pool *pgxpool.Pool, name string) string {
 	return id
 }
 
+// catalogOf is the first catalog page for an ordinary user.
+func catalogOf(ctx context.Context, store *kbcatalog.PGStore, userID, query string, categoryIDs []string) ([]kbcatalog.CatalogEntry, error) {
+	entries, _, err := store.Catalog(ctx, kbcatalog.Params{UserID: userID, SysRole: "user", Query: query, CategoryIDs: categoryIDs})
+	return entries, err
+}
+
 // byID indexes a catalog result so assertions read as "this KB, that field".
 func byID(entries []kbcatalog.CatalogEntry) map[string]kbcatalog.CatalogEntry {
 	m := make(map[string]kbcatalog.CatalogEntry, len(entries))
@@ -107,7 +114,7 @@ func TestCatalog_ListsOnlyPublishedPublicKBs(t *testing.T) {
 	staged := insertKB(t, pool, "kbcatalog-cat-staged", "", "public", false)
 	private := insertKB(t, pool, "kbcatalog-cat-private", "", "private", true)
 
-	entries, err := store.Catalog(ctx, user, "kbcatalog-cat-", nil)
+	entries, err := catalogOf(ctx, store, user, "kbcatalog-cat-", nil)
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)
 	}
@@ -133,7 +140,7 @@ func TestCatalog_TextFilter(t *testing.T) {
 	byDesc := insertKB(t, pool, "kbcatalog-filter-other", "all about Zeppelin flight", "public", true)
 	neither := insertKB(t, pool, "kbcatalog-filter-third", "unrelated", "public", true)
 
-	hits, err := store.Catalog(ctx, user, "zeppelin", nil)
+	hits, err := catalogOf(ctx, store, user, "zeppelin", nil)
 	if err != nil {
 		t.Fatalf("Catalog(zeppelin): %v", err)
 	}
@@ -148,7 +155,7 @@ func TestCatalog_TextFilter(t *testing.T) {
 		t.Error("a non-matching KB leaked through the text filter")
 	}
 
-	all, err := store.Catalog(ctx, user, "", nil)
+	all, err := catalogOf(ctx, store, user, "", nil)
 	if err != nil {
 		t.Fatalf("Catalog(empty): %v", err)
 	}
@@ -179,7 +186,7 @@ func TestCatalog_CategoryFilterAndIDs(t *testing.T) {
 
 	// Kein Kategorienfilter: beide KBs kommen zurueck, und die getaggte traegt
 	// ihre beiden Kategorie-IDs als echtes []string.
-	all, err := store.Catalog(ctx, user, "kbcatalog-cats-", nil)
+	all, err := catalogOf(ctx, store, user, "kbcatalog-cats-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(no categories): %v", err)
 	}
@@ -204,7 +211,7 @@ func TestCatalog_CategoryFilterAndIDs(t *testing.T) {
 	}
 
 	// Mit Filter: nur die getaggte KB.
-	filtered, err := store.Catalog(ctx, user, "kbcatalog-cats-", []string{catA})
+	filtered, err := catalogOf(ctx, store, user, "kbcatalog-cats-", []string{catA})
 	if err != nil {
 		t.Fatalf("Catalog(catA): %v", err)
 	}
@@ -223,7 +230,7 @@ func TestCatalog_StagedKBIsVisibleToItsMembers(t *testing.T) {
 	staged := insertKB(t, pool, "kbcatalog-staged-kb", "", "public", false)
 	insertMember(t, pool, staged, member, "admin")
 
-	forMember, err := store.Catalog(ctx, member, "kbcatalog-staged-", nil)
+	forMember, err := catalogOf(ctx, store, member, "kbcatalog-staged-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(member): %v", err)
 	}
@@ -235,7 +242,7 @@ func TestCatalog_StagedKBIsVisibleToItsMembers(t *testing.T) {
 		t.Errorf("member row = %+v, want joined admin", entry)
 	}
 
-	forStranger, err := store.Catalog(ctx, stranger, "kbcatalog-staged-", nil)
+	forStranger, err := catalogOf(ctx, store, stranger, "kbcatalog-staged-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(stranger): %v", err)
 	}
@@ -258,7 +265,7 @@ func TestCatalog_HeaderTextIsSearchedNotDisplayed(t *testing.T) {
 	mustExec(t, pool, `UPDATE knowledge_bases SET header_text = $2 WHERE id = $1::uuid`,
 		both, "aus dem Kopftext")
 
-	hits, err := store.Catalog(ctx, user, "luftschiff", nil)
+	hits, err := catalogOf(ctx, store, user, "luftschiff", nil)
 	if err != nil {
 		t.Fatalf("Catalog(luftschiff): %v", err)
 	}
@@ -271,7 +278,7 @@ func TestCatalog_HeaderTextIsSearchedNotDisplayed(t *testing.T) {
 		t.Errorf("description = %q, want null (header_text is not shown)", *entry.Description)
 	}
 
-	all, err := store.Catalog(ctx, user, "kbcatalog-header-", nil)
+	all, err := catalogOf(ctx, store, user, "kbcatalog-header-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(all): %v", err)
 	}
@@ -309,7 +316,7 @@ func TestCatalog_MembershipAndFiltersArePerCaller(t *testing.T) {
 	mustExec(t, pool, `INSERT INTO kb_user_category_links (user_id, category_id, kb_id)
 	                   VALUES ($1::uuid, $2::uuid, $3::uuid)`, starrer, catID, kbID)
 
-	mine, err := store.Catalog(ctx, starrer, "kbcatalog-uf-", nil)
+	mine, err := catalogOf(ctx, store, starrer, "kbcatalog-uf-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(starrer): %v", err)
 	}
@@ -327,7 +334,7 @@ func TestCatalog_MembershipAndFiltersArePerCaller(t *testing.T) {
 		t.Errorf("userCategoryIds = %v, want [%s]", entry.UserCategoryIDs, catID)
 	}
 
-	theirs, err := store.Catalog(ctx, bystander, "kbcatalog-uf-", nil)
+	theirs, err := catalogOf(ctx, store, bystander, "kbcatalog-uf-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(bystander): %v", err)
 	}
@@ -371,7 +378,7 @@ func TestCatalog_CardFields(t *testing.T) {
 	                   VALUES ($1::uuid, 'a.md', 'text/markdown', 'completed', 'p/a.md', 'upload'),
 	                          ($1::uuid, 'b.md', 'text/markdown', 'processing', 'p/b.md', 'upload')`, berry)
 
-	entries, err := store.Catalog(ctx, user, "kbcatalog-card-", nil)
+	entries, err := catalogOf(ctx, store, user, "kbcatalog-card-", nil)
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)
 	}
@@ -414,7 +421,7 @@ func TestCatalog_CreatorAndAdmins(t *testing.T) {
 	insertMember(t, pool, kb, editor, "edit")
 	unknown := insertKB(t, pool, "kbcatalog-people-unknown", "", "public", true)
 
-	entries, err := store.Catalog(ctx, caller, "kbcatalog-people-", nil)
+	entries, err := catalogOf(ctx, store, caller, "kbcatalog-people-", nil)
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)
 	}
@@ -430,5 +437,71 @@ func TestCatalog_CreatorAndAdmins(t *testing.T) {
 	}
 	if e := got[unknown]; e.CreatedBy != nil || e.Admins == nil || len(e.Admins) != 0 {
 		t.Errorf("unknown = createdBy %v admins %#v, want nil and an empty list", e.CreatedBy, e.Admins)
+	}
+}
+
+// Oracle: the fixture — the caller joined 3 of 5 matching topics. The joined
+// filter runs before LIMIT/OFFSET, so its pages hold only joined topics and
+// together all three, and the total counts the filtered list; without the
+// filter the same page size would be filled with unjoined topics first.
+func TestCatalog_JoinedFilterPaginatesFilteredList(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbcatalog.NewStore(pool)
+	user := insertUser(t, pool, "kbcatalog-page-user")
+	var joined []string
+	for i, name := range []string{"a", "b", "c", "d", "e"} {
+		id := insertKB(t, pool, "kbcatalog-page-"+name, "", "public", true)
+		if i >= 2 {
+			insertMember(t, pool, id, user, "view")
+			joined = append(joined, id)
+		}
+	}
+	var got []string
+	for offset := 0; offset < 4; offset += 2 {
+		page, total, err := store.Catalog(ctx, kbcatalog.Params{UserID: user, SysRole: "user", Query: "kbcatalog-page-", JoinedOnly: true, Limit: 2, Offset: offset})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != 3 {
+			t.Errorf("offset %d: total = %d, want 3", offset, total)
+		}
+		for _, e := range page {
+			if !e.Joined {
+				t.Errorf("offset %d: unjoined %s in the joined filter", offset, e.Name)
+			}
+			got = append(got, e.ID)
+		}
+	}
+	if !slices.Equal(got, joined) {
+		t.Errorf("joined pages = %v, want %v", got, joined)
+	}
+	if _, total, err := store.Catalog(ctx, kbcatalog.Params{UserID: user, SysRole: "user", Query: "kbcatalog-page-", Limit: 2}); err != nil || total != 5 {
+		t.Errorf("unfiltered total = %d (%v), want 5", total, err)
+	}
+}
+
+// Oracle: kbaccess's use rule (RequireKBUse) — a member, a system admin and a
+// superadmin may open a topic without joining (a join writes no row for the
+// last two), an ordinary non-member may not.
+func TestCatalog_CanOpenFollowsUseRule(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbcatalog.NewStore(pool)
+	user := insertUser(t, pool, "kbcatalog-open-user")
+	member := insertUser(t, pool, "kbcatalog-open-member")
+	kbID := insertKB(t, pool, "kbcatalog-open-kb", "", "public", true)
+	insertMember(t, pool, kbID, member, "view")
+	for _, tc := range []struct {
+		user, sysRole string
+		want          bool
+	}{{user, "user", false}, {member, "user", true}, {user, "admin", true}, {user, "superadmin", true}} {
+		page, _, err := store.Catalog(ctx, kbcatalog.Params{UserID: tc.user, SysRole: tc.sysRole, Query: "kbcatalog-open-"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e, ok := byID(page)[kbID]; !ok || e.CanOpen != tc.want {
+			t.Errorf("%s/%s: canOpen = %v (listed %v), want %v", tc.user, tc.sysRole, e.CanOpen, ok, tc.want)
+		}
 	}
 }

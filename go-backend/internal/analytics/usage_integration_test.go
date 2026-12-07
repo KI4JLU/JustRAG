@@ -43,11 +43,13 @@ func TestTopicUsageSurvivesChatDeletion(t *testing.T) {
 	t.Cleanup(func() { exec(`DELETE FROM knowledge_bases WHERE id = $1`, kbID) })
 	t.Cleanup(func() { exec(`DELETE FROM chats WHERE kb_id = $1`, kbID) })
 
-	exec(`INSERT INTO chats (id, kb_id, user_id, created_at) VALUES ($1, $2, $3, '2026-10-01 09:00')`, chatID, kbID, user)
+	// Dated after migration 0130's usage_cutoff: the triggers count rows from
+	// then on, the backfill (0131) the ones before.
+	exec(`INSERT INTO chats (id, kb_id, user_id, created_at) VALUES ($1, $2, $3, '2999-10-01 09:00')`, chatID, kbID, user)
 	exec(`INSERT INTO messages (chat_id, role, content, created_at) VALUES
-		($1, 'user', 'q', '2026-10-01 09:00'), ($1, 'ai', 'a', '2026-10-02 09:00')`, chatID)
+		($1, 'user', 'q', '2999-10-01 09:00'), ($1, 'ai', 'a', '2999-10-02 09:00')`, chatID)
 	store := analytics.NewStore(pool)
-	from := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	from := time.Date(2999, 10, 1, 12, 0, 0, 0, time.UTC)
 	to := from.Add(24 * time.Hour)
 	filters := analytics.Filters{DateRange: analytics.DateRange{From: &from, To: &to}}
 
@@ -65,8 +67,8 @@ func TestTopicUsageSurvivesChatDeletion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dayOne := analytics.DateCount{Date: "2026-10-01", Count: 1}
-		dayTwo := analytics.DateCount{Date: "2026-10-02", Count: 1}
+		dayOne := analytics.DateCount{Date: "2999-10-01", Count: 1}
+		dayTwo := analytics.DateCount{Date: "2999-10-02", Count: 1}
 		if !slices.Equal(activity.ChatsOverTime, []analytics.DateCount{dayOne}) ||
 			!slices.Equal(activity.MessagesOverTime, []analytics.DateCount{dayOne, dayTwo}) {
 			t.Errorf("activity = %+v, want one chat and a message on each day", activity)

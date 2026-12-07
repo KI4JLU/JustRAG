@@ -25,6 +25,9 @@ KBs also have the name field in `GlobalKbSettings`.
 **Storage**
 
 - `kb_members(kb_id, user_id, role, joined_public)` stores explicit grants and self-joins.
+  `joined_public` marks a self-join (`POST /api/kb/{id}/join`). Every explicit role assignment
+  clears it: `PUT /members/{userId}`, a bulk invite over a self-join, an applied pending invite,
+  an invite link redeemed over a self-join, an ownership transfer.
 - `knowledge_bases.user_id` is a mirror maintained by the trigger `kb_members_sync_owner_trg`
   (fires on `INSERT OR UPDATE ... WHERE role='owner'`). Owner-display queries still join through
   it. Never write it directly.
@@ -197,7 +200,8 @@ conflicts, verification and `[n]` markers are always stored in full and stripped
 - A link preserves an existing membership role. System admins with sufficient
   effective access keep their existing access. A caller whose only role is
   implicit public view can redeem a view link and gain an explicit membership.
-  Invite grants have `joined_public=false`.
+  Invite grants have `joined_public=false`; redeeming a link over a self-join turns it into the
+  link's grant (role included).
 - Revoking sets `revoked_at` (migration 0106) and stops future joins; existing members stay.
   The row is kept so a link placed on a website keeps resolving to its KB; revoked links leave
   the admin list. Links revoked before 0106 were deleted.
@@ -271,6 +275,10 @@ KB-Übersicht)
 - Requires an explicit new owner.
 - Revokes self-joined memberships still at `view`. Explicit viewer grants
   and higher roles persist. Chats are kept.
+- The revocation is enforced by the database: `kb_revoke_self_joins_trg` (migration 0130) deletes
+  those rows whenever `visibility` leaves `public`, so it holds for any writer, including a
+  previous image during a rolling deploy. Staging a public topic (the catalog toggle,
+  `is_published = false`) does not revoke them: joined readers keep it while it is staged.
 - The impact endpoint counts the memberships subject to revocation.
 
 **Joining and leaving**
@@ -280,16 +288,27 @@ KB-Übersicht)
 - `GET /api/kb/global` lists public memberships of every role, including staged topics.
   The route applies that filter to all system roles.
 - `GET /api/kb/{id}/membership/impact` returns the caller’s chat count.
-  `DELETE /api/kb/{id}/membership` removes the membership and keeps chats.
-  `deleteChats=true` also deletes their chats, ADK sessions, and agent runs.
-- Migration 0130 converts explicit public subscriptions and past non-preview
-  public chats into viewer memberships where no membership exists.
-  Automatic subscriptions alone grant no memberships.
+  `POST /api/kb/{id}/leave` `{"deleteChats": bool}` removes the membership and keeps or deletes
+  the caller's chats, ADK sessions and agent runs. `DELETE /api/kb/{id}/membership` always
+  deletes them (the route's meaning before `/leave`, so an older server never reads "keep" as
+  "delete").
+- Retained chats can be read but not continued or branched without access: the branch route
+  (`POST /api/chats/{id}/branch`) applies the `kbUseChain` rule to the parent's KB.
+- Migrations 0130/0131 convert explicit public subscriptions and past non-preview
+  chats on **published** public topics into viewer memberships where no membership exists
+  (never for system admins). Staged topics get none; automatic subscriptions alone grant none.
+- While previous images still run, `kb_subscription_bridge_trg` (migration 0130) turns their
+  subscribe into a self-join and their opt-out into removing it. The follow-up migration that
+  drops `kb_subscriptions` drops it too.
 
 **Catalog** (`GET /api/kb/catalog`)
 
 - Lists published public KBs plus staged ones the caller is a member of.
-  `joined` and `myRole` describe membership. `isFavorite` describes the star.
+  `joined` and `myRole` describe membership. `canOpen` is the `kbUseChain` rule
+  (`kbaccess.EffectiveRole` + `RequiresJoin`, no ladder of its own): true for members and for
+  system admins and superadmins, who open public topics without joining (a join writes no row for
+  them). `isFavorite` describes the star.
+- `joined=true`, `limit` and `offset` filter and page in SQL; `X-Total-Count` is the filtered size.
 - Filter tabs: `kb_categories` / `kb_category_links`, single-select with a leftmost "Alle", read
   through the authentication-only `GET /api/kb-categories` (the `/api/admin/` twin is
   admin-only).
@@ -355,7 +374,9 @@ access grant. The web app's chip row filters by favorite and by the topic's plat
 | `DiscoverView` | `/discover` | The catalog (`KbCatalogPanel`) of public topics |
 
 - `AuthenticatedApp` refetches the topic lists whenever one of the three views opens.
-- The catalog folds after 8 cards with a "show more" button (client-side).
+- The catalog shows 8 cards, then "show more" adds 24 at a time, fetching the next server page
+  (`limit`/`offset`) when the loaded ones run out. The „Beigetreten" chip asks the server for
+  `joined=true`.
 - `GET /api/kb/{id}` (`kbViewChain`) serves the catalog: a public KB that is not in the user's
   overview is absent from `GET /api/kb/global`, so opening one fetches the full row. Access is
   decided by `RequireKBRole(view)` alone.
