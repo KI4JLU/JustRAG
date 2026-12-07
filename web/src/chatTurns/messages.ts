@@ -17,6 +17,7 @@ export interface RawChatMessage {
   structured_table?: StructuredTable | null;
   conflicts?: MessageConflict[];
   attachments?: MessageAttachment[];
+  toolApprovals?: Message['toolApprovals'];
   trajectory?: TrajectoryEvent[];
   turnStatus?: Message['turnStatus'];
   turnReason?: Message['turnReason'];
@@ -43,6 +44,7 @@ export async function fetchChatMessages(chatId: string, signal?: AbortSignal): P
     turnStatus: m.turnStatus,
     turnReason: m.turnReason,
     followUpQuestions: m.followUpQuestions,
+    ...(m.role === 'user' && m.toolApprovals?.length && { toolApprovals: m.toolApprovals }),
     ...(m.trajectory?.length ? { trajectory: m.trajectory } : {}),
     ...(m.attachments?.length ? { attachments: m.attachments } : {}),
   }));

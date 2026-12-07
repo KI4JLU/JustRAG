@@ -979,14 +979,14 @@ describe('App routing — before sign-in', () => {
 
 describe('Atlas agent chat in the shell', () => {
   const agent = { id: 'atlas', name: 'Atlas Agent', description: '' };
-  const entry = { ...CHAT(C9, 'Atlas-Frage'), type: 'agent', kbId: '', agentId: agent.id };
+  const entry = { ...CHAT(C9, 'Atlas-Frage'), type: 'agent', kbId: '', kbName: '', kbVisibility: '', kbRole: '', agentId: agent.id, agentName: agent.name, canSend: true };
   const enable = (extra?: (url: string) => unknown) => {
     const fallback = mockedGet.getMockImplementation()!;
     mockedGet.mockImplementation(async (url: string, config: unknown) => {
       const result = extra?.(url);
       if (result !== undefined) return { data: result };
       if (url.endsWith('/api/agents')) return { data: [agent] };
-      if (url.endsWith('/api/agents/atlas/chats')) return { data: [entry] };
+      if (url.endsWith('/api/chats')) return { data: { chats: [entry], nextCursor: null } };
       if (url.endsWith('/api/kb')) return { data: [KB1] };
       if (url.endsWith(`/api/chats/${C9}`)) return { data: entry };
       return fallback(url, config);
@@ -1057,19 +1057,6 @@ describe('Atlas agent chat in the shell', () => {
 
   });
 
-  it.each([404, 503])('shows topic history while agent history is pending and after its %s', async status => {
-    let fail!: (error: Error) => void;
-    const pending = new Promise<never>((_, reject) => { fail = reject; });
-    enable(url => url.endsWith('/api/chats') ? { chats: [CHATS[0]], nextCursor: null } : undefined);
-    const fallback = mockedGet.getMockImplementation()!;
-    mockedGet.mockImplementation((url, config) => url.endsWith('/agents/atlas/chats') ? pending : fallback(url, config));
-    render(<App />);
-    await waitFor(() => expect(mockedGet.mock.calls.some(([url]) => url.endsWith('/agents/atlas/chats'))).toBe(true));
-    expect(await screen.findByText(CHATS[0].title)).toBeVisible();
-    await act(async () => fail(Object.assign(new Error(), { response: { status } })));
-    expect(screen.getByText(CHATS[0].title)).toBeVisible();
-  });
-
   it('pages a large topic list and finds a topic on the last page from the keyboard', async () => {
     const topics = Array.from({ length: 450 }, (_, i) => ({ ...KB1, name: `Topic ${i}`, id: String(i) }));
     enable(url => url.endsWith('/api/kb') ? topics : undefined);
@@ -1084,8 +1071,8 @@ describe('Atlas agent chat in the shell', () => {
     expect(screen.getByRole('button', { name: 'Topic 449' })).toBeVisible();
   });
 
-  it('merges both histories and opens a KB-less agent chat by its own URL', async () => {
-    enable(url => url.endsWith('/api/chats') ? { chats: [CHATS[0]], nextCursor: null } : undefined);
+  it('lists both kinds of chat from the paged history and opens a KB-less agent chat by its own URL', async () => {
+    enable(url => url.endsWith('/api/chats') ? { chats: [entry, CHATS[0]], nextCursor: null } : undefined);
     render(<App />);
     const row = await screen.findByText(entry.title, { selector: '[data-testid="history-item-title"]' }, SLOW);
     expect(within(row.closest('li')!).getByText(agent.name)).toBeInTheDocument();
@@ -1260,7 +1247,7 @@ describe('Atlas agent chat in the shell', () => {
     ['agentAllowOnce', 'agentAllowedOnce', { approved: true, scope: 'once' }],
     ['agentAllowChat', 'agentAllowedChat', { approved: true, scope: 'chat' }],
     ['agentDeny', 'agentDenied', { approved: false }],
-  ] as const)('restores a Python approval, posts %s, and keeps its receipt on reload', async (action, result, payload) => {
+  ] as const)('restores a Python approval, posts %s, and reconciles its optimistic result with the transcript', async (action, result, payload) => {
     const code = 'print("<b>plain text</b>")';
     const allowChat = action === 'agentAllowChat';
     const interrupt = { id: 'i1', reason: 'tool_approval', toolCallId: 'call', metadata: { tool: 'code_exec', allowChat,
@@ -1268,7 +1255,9 @@ describe('Atlas agent chat in the shell', () => {
     let resumed = false;
     const turn = () => ({ id: resumed ? 'resume' : 'pending', revision: resumed ? 2 : 1, status: 'finished', approvalPending: !resumed });
     const answerId = () => resumed ? 'answer2' : 'answer';
-    const rows = () => [{ id: 'q', role: 'user', content: 'Rechnen' },
+    const rows = () => [{ id: 'q', role: 'user', content: 'Rechnen', ...(resumed && { toolApprovals: [
+      { runId: 'original-run', toolCallId: 'call', interruptId: 'i1', tool: 'code_exec', automatic: false, scope: 'once', ...payload },
+    ] }) },
       { id: 'answer', parentMessageId: 'q', role: 'ai', content: '', turnStatus: 'finished' },
       ...(resumed ? [{ id: 'answer2', parentMessageId: 'q', role: 'ai', content: 'Fertig', turnStatus: 'finished' }] : [])];
     enable(url => {
@@ -1288,7 +1277,7 @@ describe('Atlas agent chat in the shell', () => {
       }
       if (url.includes('/turns')) return Promise.resolve(Response.json([{ ...turn(), chatId: C9, questionMessageId: 'q',
         answerMessageId: answerId(), cursor: 9, completionRevision: turn().revision, content: resumed ? 'Fertig' : '',
-        stateSnapshot: { snapshot: resumed ? {} : { interrupts: [interrupt] } } }]));
+        stateSnapshot: { snapshot: { runId: resumed ? 'resume-run' : 'original-run', interrupts: resumed ? [] : [interrupt] } } }]));
       if (url.endsWith('/read')) return Promise.resolve(new Response(null, { status: 204 }));
       return fallback(url, init);
     });
@@ -1303,6 +1292,8 @@ describe('Atlas agent chat in the shell', () => {
     expect(screen.queryByText('plain text', { selector: 'b' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: translations[action].de }));
     expect(post).toHaveBeenCalledWith(expect.objectContaining({ threadId: C9, resume: [{ interruptId: 'i1', status: 'resolved', payload }] }));
+    const optimisticCard = await screen.findByText(translations[result].de);
+    expect(optimisticCard).toBeVisible();
     const session = subscription.mock.contexts.at(-1)!;
     subscription.mockRestore();
     if (!(session instanceof ChatTurnStore)) throw new Error('missing signed-in turn store');
@@ -1311,13 +1302,65 @@ describe('Atlas agent chat in the shell', () => {
     await act(async () => admit());
     expect(await screen.findByText(translations[result].de)).toBeVisible();
     await screen.findByText('Fertig');
+    expect(screen.getAllByText(translations[result].de)).toEqual([optimisticCard]);
     app.unmount();
     render(<App />);
     expect(await screen.findByText(translations[result].de)).toBeVisible();
     if (!payload.approved) expect(screen.getByText(translations.agentCodeDenied.de)).toBeVisible();
   });
 
-  it.each([true, false])('pauses the composer on snapshot or admission refusal (reload: %s)', async reload => {
+  it('withdraws an optimistic chat approval when the server refuses that scope', async () => {
+    const interrupt = { id: 'confirm', reason: 'tool_approval', toolCallId: 'call', metadata: { tool: 'mcp_archive_lookup', allowChat: true } };
+    enable();
+    const fallback = fetch;
+    let refuse!: (response: Response) => void;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/agui/chat')) return new Promise<Response>(resolve => { refuse = resolve; });
+      if (url.includes('/turns')) return Promise.resolve(Response.json([{ id: 'pause', chatId: C9, status: 'finished',
+        questionMessageId: C9 + '-u', answerMessageId: C9 + '-a', content: ANSWERS[C9], cursor: 9,
+        approvalPending: true, completionRevision: 1, stateSnapshot: { snapshot: { runId: 'original', interrupts: [interrupt] } } }]));
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: translations.agentAllowChat.de }, SLOW));
+    expect(screen.getByText(translations.agentAllowedChat.de)).toBeVisible();
+    await act(async () => refuse(Response.json({ error: 'chat_approval_disabled' }, { status: 409 })));
+    expect(await screen.findByRole('button', { name: translations.agentAllowOnce.de })).toBeEnabled();
+    expect(screen.queryByText(translations.agentAllowedChat.de)).toBeNull();
+    expect(screen.queryByRole('button', { name: translations.agentAllowChat.de })).toBeNull();
+    expect(screen.getByText(translations.agentChatApprovalDisabled.de)).toBeVisible();
+  });
+
+  it('restores several approval pauses under the original question on a fresh device', async () => {
+    const approvals = [
+      { runId: 'r1', toolCallId: 'same', tool: 'code_exec', interruptId: 'i1', approved: true, scope: 'once', automatic: false },
+      { runId: 'r2', toolCallId: 'same', tool: 'mcp_archive_lookup', interruptId: 'i2', approved: true, scope: 'chat', automatic: false },
+      { runId: 'r2', toolCallId: 'next', tool: 'code_exec', approved: true, scope: 'chat', automatic: true },
+      { runId: 'r3', toolCallId: 'last', tool: 'mcp_archive_lookup', interruptId: 'i3', approved: false, scope: 'once', automatic: false },
+    ];
+    enable(url => url.endsWith('/messages') ? [
+      { id: 'prev', role: 'user', content: 'Erste Frage' },
+      { id: 'q', parentMessageId: 'prev', role: 'user', content: 'Zweite Frage', toolApprovals: approvals },
+    ] : undefined);
+    const obsolete = 'justrag.agent.receipts.v1.old-user.old-chat';
+    sessionStorage.setItem(obsolete, 'obsolete');
+    sessionStorage.setItem('other-setting', 'keep');
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    const question = await screen.findByText('Zweite Frage', {}, SLOW);
+    const row = within(question.closest('.transcript-row')! as HTMLElement);
+    expect(row.getByText(translations.agentAllowedOnce.de)).toBeVisible();
+    expect(row.getAllByText(translations.agentAllowedChat.de)).toHaveLength(2);
+    expect(row.getByText('mcp_archive_lookup')).toBeVisible();
+    expect(row.getByText(translations.agentToolDenied.de.replace('{tool}', 'mcp_archive_lookup'))).toBeVisible();
+    expect(row.getByText(translations.agentDenied.de)).toBeVisible();
+    expect(screen.getByText('Erste Frage').closest('.transcript-row')).not.toHaveTextContent(translations.agentAllowedOnce.de);
+    expect(sessionStorage.getItem(obsolete)).toBeNull();
+    expect(sessionStorage.getItem('other-setting')).toBe('keep');
+  });
+
+  it.each([true, false])('replaces the composer on snapshot or admission refusal (reload: %s)', async reload => {
     let limited = reload;
     const rows = [{ id: 'q', role: 'user', content: 'Frage' }, { id: 'a', parentMessageId: 'q', role: 'ai', content: 'Antwort', turnStatus: 'finished' }];
     enable(url => url.endsWith('/messages') ? rows : undefined);
@@ -1325,7 +1368,7 @@ describe('Atlas agent chat in the shell', () => {
     vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
       if (url.includes('/turns')) return Promise.resolve(Response.json([{ id: 'r', chatId: C9, questionMessageId: 'q', answerMessageId: 'a',
         content: 'Antwort', status: 'finished', cursor: 5, completionRevision: 1, stateSnapshot: { snapshot: {
-          autoApprovedToolCallIds: ['auto'], ...(limited && { step_limit_reached: { limit: 25 } }) } } }]));
+          ...(limited && { step_limit_reached: { limit: 25 } }) } } }]));
       if (url.endsWith('/agui/chat')) {
         limited = true;
         return Promise.resolve(Response.json({ error: 'step_limit_reached' }, { status: 409 }));
@@ -1334,9 +1377,9 @@ describe('Atlas agent chat in the shell', () => {
     });
     window.history.replaceState(null, '', chatUrl(C9));
     render(<App />);
-    expect(await screen.findByText(translations.agentAllowedChat.de, {}, SLOW)).toBeVisible();
-    if (!reload) await userEvent.type(screen.getByRole('textbox', { name: translations.agentPrompt.de }), 'Mehr{Enter}');
-    expect(await screen.findByPlaceholderText(translations.agentReadOnly.de)).toBeDisabled();
+    if (!reload) await userEvent.type(await screen.findByRole('textbox', { name: translations.agentPrompt.de }), 'Mehr{Enter}');
+    expect(await screen.findByText(translations.agentReadOnly.de, {}, SLOW)).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
     expect(await screen.findByText(translations.agentLimitExplanation.de.replace('{n}', '25'))).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: translations.agentStartNew.de }));
     expect(await screen.findByPlaceholderText(translations.agentPrompt.de)).toBeEnabled();
@@ -1367,29 +1410,89 @@ describe('Atlas agent chat in the shell', () => {
   });
 
   it('keeps an owned chat hidden when the global gate is unavailable to the user', async () => {
-    enable(url => url.endsWith('/api/agents') ? [] : undefined);
+    const hidden = { ...entry, kbId: KB_ID, canSend: undefined, agentName: undefined };
+    enable(url => {
+      if (url.endsWith('/api/agents')) return [];
+      if (url.endsWith('/api/chats')) return { chats: [hidden], nextCursor: null };
+      if (url.endsWith(`/api/chats/${C9}`)) return hidden;
+    });
     window.history.replaceState(null, '', chatUrl(C9));
     render(<App />);
     await heading('myTopics');
     expect(path()).toBe('/');
     expect(screen.queryByText(ANSWERS[C9])).toBeNull();
+    expect(screen.queryByText(entry.title)).toBeNull();
     expect(mockedGet.mock.calls.some(([url]) => url.includes('/agent-events'))).toBe(false);
   });
 
-  it.each(['user', 'admin'])('opens a historical chat read-only when the gate is confirmed for %s', async role => {
-    signIn(role);
+  it.each(['sidebar', 'url', 'admin'] as const)('opens an unavailable historical chat from %s', async origin => {
+    signIn(origin === 'admin' ? 'admin' : 'user');
+    const historical = { ...entry, canSend: false, agentName: 'Archiv-Agent', sendDisabledReason: 'agent_unavailable' };
     enable(url => {
       if (url.endsWith('/api/agents')) return [];
-      if (url.endsWith('/api/admin/agents')) return [{ id: 'atlas', settings: { ...agent, availability: 'off' } }];
-      if (url.endsWith('/api/site-config')) return { agent_chat_enabled: 'true' };
+      if (url.endsWith('/api/chats')) return { chats: [historical], nextCursor: null };
+      if (url.endsWith(`/api/chats/${C9}`)) return historical;
+    });
+    const pause = { id: 'i', reason: 'tool_approval', toolCallId: 'call', metadata: { tool: 'mcp_archive_lookup' } };
+    const fallback = fetch;
+    const post = vi.fn();
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/agui/chat')) post();
+      if (url.includes('/turns')) return Promise.resolve(Response.json([{ id: 'paused', chatId: C9, status: 'finished',
+        questionMessageId: C9 + '-u', answerMessageId: C9 + '-a', content: ANSWERS[C9], cursor: 9, approvalPending: true, completionRevision: 1,
+        stateSnapshot: { snapshot: { runId: 'run', interrupts: [pause], step_limit_reached: { limit: 1 } } } }]));
+      return fallback(url, init);
+    });
+    if (origin !== 'sidebar') window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    if (origin === 'sidebar') {
+      const row = await screen.findByText(entry.title, { selector: '[data-testid="history-item-title"]' }, SLOW);
+      expect(within(row.closest('li')!).getByText(historical.agentName)).toBeVisible();
+      await userEvent.click(row);
+    }
+    expect(await screen.findByText(ANSWERS[C9], {}, SLOW)).toBeVisible();
+    expect(path()).toBe(chatUrl(C9));
+    expect(screen.getByText(translations.agentHistoricalReadOnly.de)).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
+    for (const key of ['agentAllowOnce', 'agentAllowChat', 'agentDeny', 'agentTopic', 'agentStartNew', 'sendMessage'] as const) {
+      expect(screen.queryByRole('button', { name: translations[key].de })).toBeNull();
+    }
+    expect(post).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: translations.sidePanelShow.de }));
+    expect(!!screen.queryByRole('button', { name: /Agent-Protokoll/ })).toBe(origin === 'admin');
+  });
+
+  it('refreshes an open chat and its history row when the global gate changes', async () => {
+    let enabled = true;
+    const chat = () => ({ ...entry, kbId: KB_ID, canSend: enabled ? false : undefined,
+      agentName: enabled ? 'Archiv-Agent' : undefined, sendDisabledReason: enabled ? 'agent_unavailable' : undefined });
+    enable(url => {
+      if (url.endsWith('/api/agents')) return [];
+      if (url.endsWith('/api/chats')) return { chats: [chat()], nextCursor: null };
+      if (url.endsWith(`/api/chats/${C9}`)) return chat();
     });
     window.history.replaceState(null, '', chatUrl(C9));
     render(<App />);
-    expect(await screen.findByText(ANSWERS[C9], {}, SLOW)).toBeVisible();
-    expect(screen.getByText(translations.agentHistoricalReadOnly.de)).toBeVisible();
+    expect(await screen.findByText(translations.agentHistoricalReadOnly.de, {}, SLOW)).toBeVisible();
+    enabled = false;
+    act(() => { window.dispatchEvent(new Event('justrag:agents-changed')); });
+    await heading('myTopics');
+    expect(path()).toBe('/');
+    expect(screen.queryByText(entry.title)).toBeNull();
+    expect(screen.queryByText(ANSWERS[C9])).toBeNull();
+  });
+
+  it('opens a step-limited chat on a phone using the detail policy alone', async () => {
+    stubViewport(false);
+    enable(url => url.endsWith(`/api/chats/${C9}`) ? { ...entry, canSend: false, sendDisabledReason: 'step_limit_reached' } : undefined);
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    expect(await screen.findByText(translations.agentLimitTitle.de, {}, SLOW)).toBeVisible();
     expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: translations.sidePanelShow.de }));
-    expect(!!screen.queryByRole('button', { name: /Agent-Protokoll/ })).toBe(role === 'admin');
+    expect(screen.queryByRole('button', { name: translations.agentTopic.de })).toBeNull();
+    screen.getByRole('button', { name: translations.agentStartNew.de }).focus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByRole('textbox', { name: translations.agentPrompt.de })).toBeEnabled();
   });
 
   it('keeps removed and abandoned attachments out of the library', async () => {

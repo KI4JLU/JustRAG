@@ -7,8 +7,6 @@ import { activitySince, compareHistory, filterHistory, isKeptChat, matchesHistor
 import { useHistoryPages } from './useHistoryPages';
 
 interface UseAllChatsParams extends Pick<HistoryFilterContext, 'sectionOf' | 'openTopicId'> {
-  agent?: { id: string; name: string } | null;
-  topics?: ReadonlyMap<string, KnowledgeBase>;
   filters: HistoryFilters;
   /** The open topic's confirmed chat list and the sequence of its GET. */
   liveChats: ChatEntry[];
@@ -51,12 +49,12 @@ function useActivitySince(activity: HistoryFilters['activity']) {
 /** Merge the paged history and the current topic by id. Absence from a topic
  * snapshot is not a deletion. Only an explicit delete hides a fetched row. */
 export function useAllChats({
-  agent, topics, liveChats, topicRevision, onPinError, onPinOrderError, onSectionError, currentKb, subscribedKey, filters, openTopicId, sectionOf,
+  liveChats, topicRevision, onPinError, onPinOrderError, onSectionError, currentKb, subscribedKey, filters, openTopicId, sectionOf,
 }: UseAllChatsParams) {
   const since = useActivitySince(filters.activity);
   const { rows: fetched, status, nextCursor, capacity, boundary, pages, refresh: load, loadMore, refill, beginWrite, updateRows: setFetched, patchRows, observeTopic } =
     useHistoryPages(filters.topic === 'open' ? openTopicId : undefined, filters.section, since, filters.sortBy,
-      filters.section === 'all' ? '' : subscribedKey, agent, topics);
+      filters.section === 'all' ? '' : subscribedKey);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const [titles, setTitles] = useState<ReadonlyMap<string, string>>(() => new Map());
   // A topic list read before a leave/delete can still arrive afterwards.
@@ -88,13 +86,8 @@ export function useAllChats({
       const row = byId.get(id);
       if (row) byId.set(id, { ...row, title });
     }
-    const rows: ChatListEntry[] = [];
-    for (const row of byId.values()) {
-      if (row.type !== 'agent') rows.push(row);
-      else if (agent && row.agentId === agent.id) rows.push({ ...row, agentName: agent.name });
-    }
-    return rows;
-  }, [agent, fetched, topicRows, pages, hidden, titles]);
+    return [...byId.values()].filter(row => row.type !== 'agent' || row.canSend !== undefined);
+  }, [fetched, topicRows, pages, hidden, titles]);
 
   const { chats, overflow, plainCount } = useMemo(() => {
     const kept = merged.filter(isKeptChat);
