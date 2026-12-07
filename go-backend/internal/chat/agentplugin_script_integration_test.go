@@ -58,8 +58,14 @@ func TestActivatedScriptThroughAgent(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	client := &agentFakeClient{}
+	var revokeAtModel atomic.Bool
 	var cfg *switchableCodeConfig
-	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: func(ctx context.Context, req ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+		if revokeAtModel.Swap(false) {
+			cfg.enabled.Store(false)
+		}
+		return client.StreamChatCompletion(ctx, req)
+	}}, func(d *AgentChatDeps) {
 		d.SiteConfig.(*asyncAgentSettings).mapReader["agent_chat_enabled"] = "true"
 		cfg = &switchableCodeConfig{SiteConfigReader: d.SiteConfig}
 		cfg.enabled.Store(true)
@@ -97,7 +103,7 @@ func TestActivatedScriptThroughAgent(t *testing.T) {
 	}
 	const day = "scripts/day.py"
 	child := pluginToolID("delegate", "study", id, "study")
-	client.turns = [][]ai.StreamChunk{script("one", day), script("two", day), script("three", day), script("other", "other.py"), agentTextTurn("Finished"), script("pending", "other.py"), agentTextTurn("Updated"), script("changed", day), agentTextTurn("Denied"), script("traversal", "../outside.py"), agentTextTurn("Refused"), call("delegate", child, `{"request":"Read a skill"}`), agentTextTurn("child"), agentTextTurn("parent"), agentTextTurn("off")}
+	client.turns = [][]ai.StreamChunk{script("one", day), script("two", day), script("three", day), script("other", "other.py"), agentTextTurn("Finished"), script("pending", "other.py"), agentTextTurn("Updated"), script("changed", day), agentTextTurn("Denied"), script("traversal", "../outside.py"), agentTextTurn("Refused"), call("delegate", child, `{"request":"Read a skill"}`), agentTextTurn("child"), agentTextTurn("parent"), script("revoked", day), agentTextTurn("Skipped"), agentTextTurn("off")}
 	thread := ""
 	question := func() string {
 		resp, wire := surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(thread, "Run the skill"))
@@ -142,6 +148,13 @@ func TestActivatedScriptThroughAgent(t *testing.T) {
 	require.Contains(t, wire, "justrag.files.v1")
 	require.EqualValues(t, 3, runs.Load())
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM message_attachments a JOIN messages m ON m.id=a.message_id JOIN user_files f ON f.id=a.user_file_id WHERE m.chat_id=$1 AND f.name='summary.txt'`, f.chatID))
+	history := readQuestionApprovals(t, f)
+	require.Len(t, history, 1)
+	require.Len(t, history[0], 4)
+	requireApprovalOutcome(t, history[0][0], skillScriptTool, "one", "once", true, false)
+	requireApprovalOutcome(t, history[0][1], skillScriptTool, "two", "chat", true, false)
+	requireApprovalOutcome(t, history[0][2], skillScriptTool, "three", "chat", true, true)
+	requireApprovalOutcome(t, history[0][3], skillScriptTool, "other", "once", false, false)
 	entry = pending(question(), "other.py", first)
 	activate(second)
 	_, wire = answerCode(t, f, entry, map[string]any{"approved": true})
@@ -159,10 +172,46 @@ func TestActivatedScriptThroughAgent(t *testing.T) {
 	reqs := client.requests()
 	require.False(t, hasScript(reqs[len(reqs)-2]))
 	require.True(t, hasScript(reqs[len(reqs)-1]))
-	cfg.enabled.Store(false)
+	revokeAtModel.Store(true)
+	require.Contains(t, question(), "Skipped")
+	reqs = client.requests()
+	require.True(t, hasScript(reqs[len(reqs)-2]))
+	require.Contains(t, reqs[len(reqs)-1].Messages[len(reqs[len(reqs)-1].Messages)-1].Content, errPluginRevoked.Msg)
+	require.EqualValues(t, 3, runs.Load())
 	require.Contains(t, question(), "off")
 	reqs = client.requests()
 	require.False(t, hasScript(reqs[len(reqs)-1]))
+	pluginTestSetting(t, f, "agent_chat_enabled", "true")
+	for _, canSend := range []bool{true, false} {
+		if !canSend {
+			exec(`UPDATE chats SET harness_paused_limit=1 WHERE id=$1`, f.chatID)
+		}
+		for _, path := range []string{"/api/chats/" + f.chatID, "/api/chats", "/api/agents/atlas/chats"} {
+			resp, body := surfaceRequest(t, f.server, path, f.userID, nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, body)
+			var rows []ChatRow
+			if path == "/api/chats/"+f.chatID {
+				var row ChatRow
+				require.NoError(t, json.Unmarshal([]byte(body), &row))
+				rows = []ChatRow{row}
+			} else {
+				require.NoError(t, json.Unmarshal([]byte(body), &rows))
+			}
+			at := slices.IndexFunc(rows, func(r ChatRow) bool { return r.ID == f.chatID })
+			require.NotEqual(t, -1, at, path)
+			row := rows[at]
+			require.Equal(t, "atlas", row.AgentID)
+			require.Equal(t, "", row.KBID)
+			require.NotNil(t, row.AgentChatAccess)
+			require.Equal(t, "Atlas Agent", row.AgentName)
+			require.Equal(t, canSend, row.CanSend)
+			if canSend {
+				require.Empty(t, row.SendDisabledReason)
+			} else {
+				require.Equal(t, "step_limit_reached", row.SendDisabledReason)
+			}
+		}
+	}
 	exec(`UPDATE users SET role='admin' WHERE id=$1`, f.userID)
 	resp, body := surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/agent-events?limit=100", f.userID, nil)
 	require.Equal(t, 200, resp.StatusCode)

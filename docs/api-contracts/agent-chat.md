@@ -50,8 +50,7 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
 - List the owner's threads with `GET /api/agents/atlas/chats` (array, newest
   activity first). Each row has `type: "agent"`, `agentId: "atlas"`, the
   standard turn/read state, and `kbId` (empty string before binding).
-  Shared topic history omits KB-less threads. Continue by sending the stored
-  chat ID as `threadId` on the same agent POST.
+  The merged history also includes owned KB-less agent threads while the global gate is on. Continue a sendable thread using its chat ID as `threadId` on the same agent POST.
 - Reload the transcript at `GET /api/chats/{id}/messages` and snapshots at
   `GET /api/chats/{id}/turns`. Reattach with
   `GET /api/chats/{id}/turns/{turnId}/stream?after={cursor}` or
@@ -65,13 +64,43 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
   access. A revoked view role stops the turn with the existing `stopped` status.
 
 Before streaming, the agent POST returns `404 not_found` for a disabled or
-unknown or unavailable agent (likewise the agent history route), `404 thread_not_found` for
+unknown or unavailable agent, `404 thread_not_found` for
 a foreign, unknown or non-agent thread, `400 invalid_kb_id` for a non-UUID
 attachment, `404 kb_not_found` for a missing KB, `403 forbidden` for inadequate
 view access, and `409 thread_kb_mismatch` for a different bound KB.
 These identifiers are in the JSON `error` field. KB role previews return
 `409 not_available_in_preview`. Other input, pause and capacity errors follow
 the existing AG-UI and async contracts.
+
+### Historical chats and current send access
+
+With the global gate on, use `GET /api/chats/{id}` for a deep link and
+`GET /api/chats` (array or paged) for merged history, including when
+discovery returns `[]`. The chat detail, merged history, topic history and
+`GET /api/agents/{agentId}/chats` all carry the same fields on each
+independent agent chat. Example fields for an owner who can read the thread:
+
+```json
+{"type":"agent","agentId":"atlas","agentName":"Atlas Agent","kbId":"","canSend":false,"sendDisabledReason":"agent_unavailable"}
+```
+
+- `agentName` is the current display name. Render the composer when
+  `canSend:true`; `sendDisabledReason` is omitted then. These fields describe
+  availability and the step limit. Normal turn admission checks still apply.
+- `agent_unavailable` means sends and resumes return 404 for this caller
+  (`off` for everyone, or `admins` for ordinary users). The agent history
+  route returns 200 with the owner's readable threads, or `[]`.
+- `step_limit_reached` means this otherwise available chat has paused or
+  already spent the current limit. Sends and resumes return 409.
+  Unavailability takes priority when both conditions apply.
+- Unbound rows in merged history have empty `kbId`, `kbName`,
+  `kbVisibility` and `kbRole`. Topic filters exclude them from plain
+  results. Kept rows keep their existing first-page placement.
+- With global `agent_chat_enabled` off, discovery returns `[]` and the
+  agent-specific history route returns 404. The ordinary owner detail
+  and transcript stay readable with the existing topic access checks.
+  The detail keeps `type` and `agentId` and omits the three new send-policy
+  and display fields. Merged history reverts to topic-bound rows.
 
 ## Admin Agenten settings
 
@@ -98,7 +127,7 @@ roles). They return 404 `not_found` while global `agent_chat_enabled` is off.
 - `model` is the globally resolved answer model, or an empty string when no provider is active. `tools` is the definition's allowlist. `code_exec_available` requires the tool on that list, the global code-execution switch and a configured sandbox executor. `kb_tools_available` means the agent supports KB search when a readable KB is attached. Tool-specific and per-KB gates still apply on each turn.
 - `PUT /api/admin/agents/{agentId}` accepts exactly the four settings fields. Trimmed `name` must be 1–100 Unicode code points and trimmed `description` 0–1,000. `max_steps` must be an integer from 1 through 1,000 or explicit JSON `null` for unlimited. Availability is `all` (all authenticated users), `admins` (both system admin roles), or `off` (no one). The request body limit is 16 KiB.
 - A successful replacement returns 200 with the normalized settings object and records `agent_settings.update` in the admin audit log in the same transaction. Unknown agents return 404 `not_found`. Malformed or incomplete bodies and out-of-range values return 400 `invalid_agent_settings`. The last successful write wins.
-- Every discovery and admission reads current settings. `GET /api/agents` omits unavailable agents and exposes only `id`, `name`, and `description`. Agent history, new sends and resumes return 404 `not_found` for unavailable agents. In-flight turns keep the definition selected at admission.
+- Every discovery and admission reads current settings. `GET /api/agents` omits unavailable agents and exposes only `id`, `name`, and `description`. New sends and resumes return 404 `not_found` for unavailable agents. In-flight turns keep the definition selected at admission.
 
 ## Admin Agent-Protokoll
 
@@ -574,6 +603,32 @@ Reload the final AI message's `attachments` via `GET /api/chats/{id}/messages`
 `GET /api/library/files/{id}/download`. Content deduplication can give several
 sandbox names one ID. History and the download header use the library row's
 name. Inline previews are limited to PNG and JPEG via an image element.
+
+### Completed tool approvals in the transcript
+
+`GET /api/chats/{id}/messages` adds an optional `toolApprovals` array to the
+original **user question** of an independent agent chat. The question ID is
+stable across pauses, resumes and multiple AI answers. The owner needs
+current view access to any attached topic. A fresh device can recover the
+decisions from earlier questions, including after context compaction.
+
+```json
+{"id":"question-id","role":"user","toolApprovals":[
+  {"runId":"run-1","toolCallId":"call-1","tool":"code_exec","interruptId":"approval-1","approved":true,"scope":"chat","automatic":false},
+  {"runId":"run-2","toolCallId":"call-2","tool":"code_exec","approved":true,"scope":"chat","automatic":true},
+  {"runId":"run-3","toolCallId":"call-3","tool":"mcp_archive_lookup","interruptId":"approval-3","approved":false,"scope":"once","automatic":false}
+]}
+```
+
+Match a card by the original `(runId,toolCallId)`. For a manual decision,
+`interruptId` identifies the resolved interrupt. For an automatic decision,
+match the call ID of the live `justrag.tool_approval.v1` in that run.
+A denial or cancellation has `approved:false,scope:"once"`. An allow has
+scope `once` or `chat`. Load pending requests and their arguments from the
+turn snapshot. The transcript returns the latest 256 decisions per chat in
+chronological order within each question, omits empty arrays and skips
+identifiers exceeding 1,024 UTF-8 bytes. Older confirmation events that
+predate scope recording use the protocol default `once`.
 
 ### Chat step limit
 

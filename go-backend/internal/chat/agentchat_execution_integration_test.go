@@ -52,6 +52,24 @@ func answerCode(t *testing.T, f *asyncAgentFixture, entry map[string]any, payloa
 	return surfaceRequest(t, f.server, agentRoute, f.userID, map[string]any{"threadId": f.chatID, "resume": []any{map[string]any{"interruptId": entry["id"], "status": "resolved", "payload": payload}}})
 }
 
+// A fresh HTTP read has none of the submitting device's POST or stream state.
+func readQuestionApprovals(t *testing.T, f *asyncAgentFixture) [][]ToolApprovalDecision {
+	t.Helper()
+	resp, wire := surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/messages", f.userID, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	var messages []MessageRow
+	require.NoError(t, json.Unmarshal([]byte(wire), &messages))
+	var history [][]ToolApprovalDecision
+	for _, msg := range messages {
+		if msg.Role == "user" {
+			history = append(history, msg.ToolApprovals)
+		} else {
+			require.Empty(t, msg.ToolApprovals)
+		}
+	}
+	return history
+}
+
 func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	var calls atomic.Int32
 	// Echo the input under a new name. The library then deduplicates the blob,
@@ -200,10 +218,34 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	require.Equal(t, 200, w.Code)
 	require.Equal(t, "42", w.Body.String())
 	require.Contains(t, w.Header().Get("Content-Disposition"), "attachment")
+	priorDecisions := readQuestionApprovals(t, f)
 	compact()
+	require.Equal(t, priorDecisions, readQuestionApprovals(t, f))
 	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(f.chatID, "again"))
 	require.Contains(t, wire, "justrag.tool_approval.v1")
 	require.EqualValues(t, 6, calls.Load())
+	history := readQuestionApprovals(t, f)
+	require.Len(t, history, 5)
+	for _, prior := range history[:3] {
+		require.Empty(t, prior)
+	}
+	history = history[3:]
+	require.Len(t, history[0], 5)
+	for i, call := range []string{"c1", "c2", "c3", "c4", "c5"} {
+		d := history[0][i]
+		require.Equal(t, call, d.ToolCallID)
+		require.Equal(t, "code_exec", d.Tool)
+		require.True(t, d.Approved)
+		require.Equal(t, i == 4, d.Automatic)
+		require.Equal(t, i >= 3, d.Scope == "chat")
+		require.Equal(t, i == 4, d.InterruptID == "")
+		require.NotEmpty(t, d.RunID)
+	}
+	require.Equal(t, entry["id"], history[0][3].InterruptID)
+	require.Len(t, history[1], 1)
+	require.Equal(t, "next-question", history[1][0].ToolCallID)
+	require.True(t, history[1][0].Automatic)
+
 	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "different chat"))
 	require.Contains(t, wire, `"reason":"tool_approval"`)
 	require.EqualValues(t, 6, calls.Load())
@@ -283,6 +325,30 @@ func TestAgentDeniedCodeWithTopic(t *testing.T) {
 	raw, err := json.Marshal(reqs[1].Messages)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), "denied")
+	history := readQuestionApprovals(t, f)
+	require.Len(t, history, 1)
+	require.Len(t, history[0], 1)
+	want := history[0][0]
+	require.Equal(t, ToolApprovalDecision{RunID: want.RunID, ToolCallID: "pending", Tool: "code_exec",
+		InterruptID: entry["id"].(string), Scope: "once"}, want)
+	// Older completed resumes have the response only in the raw ADK event.
+	// Use a connector identity to exercise the same projection across tools.
+	_, err = f.pool.Exec(t.Context(), `UPDATE chat_turns SET agent_state=agent_state-'toolDecisions' WHERE chat_id=$1`, f.chatID)
+	require.NoError(t, err)
+	_, err = f.pool.Exec(t.Context(), `UPDATE agent_runs SET open_interrupts=jsonb_set(open_interrupts,'{0,tool}','"mcp_archive_lookup"')
+		WHERE thread_id=$1 AND open_interrupts->0->>'id'=$2`, f.chatID, want.InterruptID)
+	require.NoError(t, err)
+	want.Tool = "mcp_archive_lookup"
+	require.Equal(t, [][]ToolApprovalDecision{{want}}, readQuestionApprovals(t, f))
+	path := "/api/chats/" + f.chatID + "/messages"
+	resp, wire = surfaceRequest(t, f.server, path, agentChatUser(t, f.pool), nil)
+	require.Equal(t, 404, resp.StatusCode, wire)
+	_, err = f.pool.Exec(t.Context(), "DELETE FROM kb_members WHERE user_id=$1 AND kb_id=$2", f.userID, f.kbID)
+	require.NoError(t, err)
+	resp, wire = surfaceRequest(t, f.server, path, f.userID, nil)
+	require.Equal(t, 403, resp.StatusCode, wire)
+	require.NotContains(t, wire, want.Tool)
+
 }
 
 func TestAgentStepLimitAcrossTurns(t *testing.T) {
@@ -365,4 +431,37 @@ func TestAgentCodeGateWhilePaused(t *testing.T) {
 	msgs, err := json.Marshal(reqs[1].Messages)
 	require.NoError(t, err)
 	require.Contains(t, string(msgs), "denied")
+}
+
+func TestAgentApprovalTranscriptBound(t *testing.T) {
+	client := &agentFakeClient{turns: [][]ai.StreamChunk{agentTextTurn("hello")}}
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
+		d.SiteConfig.(*asyncAgentSettings).mapReader["agent_chat_enabled"] = "true"
+	})
+	resp, wire := surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "test history"))
+	require.Equal(t, http.StatusOK, resp.StatusCode, wire)
+	f.chatID = resp.Header.Get("X-Chat-Id")
+	// Generate many connector calls with private inputs and model metadata.
+	// Only the matching checkpointed call IDs are automatic approvals.
+	_, err := f.pool.Exec(t.Context(), `WITH turn AS (
+		UPDATE chat_turns SET agent_state=jsonb_set(agent_state,'{autoApprovedToolCallIds}',
+		    (SELECT jsonb_agg('call-' || n) FROM generate_series(1,260) n))
+		WHERE chat_id=$2::text::uuid RETURNING agent_state->>'runId' run_id
+	) INSERT INTO adk_events(app_name,user_id,session_id,id,ts,body)
+	SELECT $1,$3,$2,'test-'||n,now()+n*interval '1 second',
+	       jsonb_build_object('customMetadata',jsonb_build_object('justrag.detachedRunId',run_id),
+	           'modelVersion','private-model','content',jsonb_build_object('parts',jsonb_build_array(
+	           jsonb_build_object('functionCall',jsonb_build_object('id','call-'||n,'name','mcp_archive_lookup',
+	               'args',jsonb_build_object('input','private-argument'))))))
+	FROM turn CROSS JOIN generate_series(1,261) n`, agentChatApp, f.chatID, f.userID)
+	require.NoError(t, err)
+	history := readQuestionApprovals(t, f)
+	require.Len(t, history, 1)
+	require.Len(t, history[0], 256)
+	require.Equal(t, "call-5", history[0][0].ToolCallID)
+	last := history[0][255]
+	require.Equal(t, ToolApprovalDecision{RunID: last.RunID, ToolCallID: "call-260", Tool: "mcp_archive_lookup", Approved: true, Scope: "chat", Automatic: true}, last)
+	_, wire = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/messages", f.userID, nil)
+	require.NotContains(t, wire, "private-model")
+	require.NotContains(t, wire, "private-argument")
 }

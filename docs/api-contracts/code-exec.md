@@ -57,6 +57,8 @@ Outputs that no message links to are deleted after 24 hours. That covers turns t
 
 `user_files` holds one row per user and content. If the code writes bytes the user already has, `Outputs()` returns the existing id with the new name, so one id can appear under two names. The row, and with it the message history and the name in the download header, keeps the old name.
 
+The owner's transcript also carries completed Python decisions on the original user question in `toolApprovals`, including denials and later automatic uses of a chat grant. [Approval fields and replay keys](agent-chat.md#completed-tool-approvals-in-the-transcript).
+
 ### Pause and resume
 
 If a turn pauses and continues in a new request, keep the **id and name** of each output with the paused turn. On resume, load the rows, set each row's `Name` to the stored name, and hand them over in the same order:

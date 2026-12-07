@@ -113,14 +113,17 @@ type FlaggedClaimStatus struct {
 
 // ChatRow represents a row from the chats table.
 type ChatRow struct {
-	AgentID   string    `json:"agentId,omitempty" db:"harness_agent_id"`
-	ID        string    `json:"id" db:"id"`
-	KbID      string    `json:"kbId" db:"kb_id"`
-	UserID    string    `json:"userId" db:"user_id"`
-	Title     string    `json:"title" db:"title"`
-	Type      string    `json:"type" db:"type"`
-	CreatedAt time.Time `json:"createdAt" db:"created_at"`
-	UpdatedAt time.Time `json:"updatedAt" db:"updated_at"`
+	*AgentChatAccess `db:"-"`
+	agentSteps       int64
+	agentPaused      bool
+	AgentID          string    `json:"agentId,omitempty" db:"harness_agent_id"`
+	ID               string    `json:"id" db:"id"`
+	KbID             string    `json:"kbId" db:"kb_id"`
+	UserID           string    `json:"userId" db:"user_id"`
+	Title            string    `json:"title" db:"title"`
+	Type             string    `json:"type" db:"type"`
+	CreatedAt        time.Time `json:"createdAt" db:"created_at"`
+	UpdatedAt        time.Time `json:"updatedAt" db:"updated_at"`
 	// BranchedFromChatID is the chat this one was branched from
 	// (POST /api/chats/{id}/branch), nil for an ordinary chat. The history
 	// marks a branched chat with the branch icon. The origin may have been
@@ -205,11 +208,12 @@ type BranchResult struct {
 // the message hasn't run through the corresponding pipeline stage. The
 // frontend's `Message` interface depends on that shape (see the web/src/types module).
 type MessageRow struct {
-	ID              string  `json:"id" db:"id"`
-	ChatID          string  `json:"chatId" db:"chat_id"`
-	ParentMessageID *string `json:"parentMessageId" db:"parent_message_id"`
-	Role            string  `json:"role" db:"role"`
-	Content         string  `json:"content" db:"content"`
+	ToolApprovals   []ToolApprovalDecision `json:"toolApprovals,omitempty" db:"-"`
+	ID              string                 `json:"id" db:"id"`
+	ChatID          string                 `json:"chatId" db:"chat_id"`
+	ParentMessageID *string                `json:"parentMessageId" db:"parent_message_id"`
+	Role            string                 `json:"role" db:"role"`
+	Content         string                 `json:"content" db:"content"`
 	// Sources is passed through as stored, not re-encoded from a typed
 	// value. Research sessions reuse this column for their
 	// findings ([{content, sources, relevanceScore}]), which a []ChatSource

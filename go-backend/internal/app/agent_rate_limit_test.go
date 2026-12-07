@@ -51,3 +51,23 @@ func TestAgentRateLimits(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, call(generate, bob).Code)
 	require.ElementsMatch(t, []string{"rl:agent_chat:user:alice", "rl:agent_chat:user:bob", "rl:agent_generate:user:alice", "rl:agent_generate:user:bob"}, mr.Keys())
 }
+
+func TestPluginWebhookAcceptsAnonymousRequestsWithinIPLimit(t *testing.T) {
+	require.Equal(t, "pluginWebhookChain", routeChains(t)["POST /api/webhooks/agent-plugins/{id}"])
+	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	rc := &routeCtx{infra: &serverInfra{rdb: &redisclient.Client{Client: client}}}
+	handler := rc.pluginWebhookChain(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	call := func(addr string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.RemoteAddr = addr
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	for range 60 {
+		require.Equal(t, http.StatusAccepted, call("192.0.2.1:1234").Code)
+	}
+	assertLimited(t, call("192.0.2.1:5678"))
+	require.Equal(t, http.StatusAccepted, call("192.0.2.2:1234").Code)
+}

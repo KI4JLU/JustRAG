@@ -41,13 +41,13 @@ func TestProbeClassification(t *testing.T) {
 					return
 				}
 				i := len(prompts)
-				if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test-secret" || req.Stream != (i >= 2) || req.Options.IncludeUsage != req.Stream || req.Model != "test-model" || req.MaxTokens != 1 || len(req.Messages) != 1 {
+				if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test-secret" || req.Stream != (i >= 4) || req.Options.IncludeUsage != req.Stream || req.Model != "test-model" || req.MaxTokens != 1 || len(req.Messages) != 1 {
 					t.Error("unexpected probe request")
 					return
 				}
 				prompts = append(prompts, req.Messages[0].Content)
 				cached := 0
-				if i%2 == 1 {
+				if i%4 == 2 {
 					cached = tc.cached
 				}
 				usage := fmt.Sprintf(`{"prompt_tokens":6144,"prompt_tokens_details":{"cached_tokens":%d}}`, cached)
@@ -71,19 +71,27 @@ func TestProbeClassification(t *testing.T) {
 				t.Fatal(err)
 			}
 			srv.Close()
-			if len(prompts) != 4 {
+			if len(prompts) != 8 {
 				t.Fatalf("got %d requests", len(prompts))
 			}
-			for _, i := range []int{0, 2} {
+			for _, i := range []int{0, 2, 4, 6} {
 				a, b := prompts[i], prompts[i+1]
 				if a == b || len(strings.Fields(a)) < 4000 || strings.TrimSuffix(a, "Reply with A.") != strings.TrimSuffix(b, "Reply with B.") {
 					t.Fatal("expected long shared prefix and distinct endings")
 				}
 			}
-			if strings.Fields(prompts[0])[0] == strings.Fields(prompts[2])[0] {
+			if strings.Fields(prompts[0])[0] == strings.Fields(prompts[4])[0] {
 				t.Fatal("one mode warmed the other's prefix")
 			}
+			for _, start := range []int{0, 4} {
+				if prompts[start] != prompts[start+2] || prompts[start+1] != prompts[start+3] {
+					t.Fatal("expected a repeated pair in each mode")
+				}
+			}
 			output := buf.String()
+			if strings.Count(output, " request=") != 8 {
+				t.Fatalf("missing request measurements: %s", output)
+			}
 			for _, want := range []string{"completion: " + tc.verdict, "stream: " + tc.verdict, "prompt_tokens=6144", fmt.Sprintf("cached_tokens=%d", tc.cached), "ttft=unavailable", fmt.Sprintf("ttft=%s", tc.warm)} {
 				if !strings.Contains(output, want) {
 					t.Errorf("missing %q in %s", want, output)

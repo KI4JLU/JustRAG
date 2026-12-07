@@ -304,6 +304,24 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	latest := root.requests()
 	lastMessages := latest[len(latest)-1].Messages
 	require.Contains(t, lastMessages[len(lastMessages)-1].Content, "availability or definition changed")
+	current := connectorID("always_ask")
+	setTurns(toolTurn(current, "refused-connector", "{}"), agentTextTurn("Declined"))
+	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(f.chatID, "Decline the connector"))
+	require.Contains(t, wire, `"reason":"tool_approval"`)
+	state = f.snapshots(t, f.server)[0].StateSnapshot.Snapshot.(map[string]any)
+	entry = state["interrupts"].([]any)[0].(map[string]any)
+	_, wire = answerCode(t, f, entry, map[string]any{"approved": false})
+	require.Contains(t, wire, "Declined")
+	require.EqualValues(t, 3, calls.Load())
+	decisions := readQuestionApprovals(t, f)
+	require.Len(t, decisions, 5)
+	require.Len(t, decisions[1], 2)
+	requireApprovalOutcome(t, decisions[1][0], remote, "lookup1", "chat", true, false)
+	requireApprovalOutcome(t, decisions[1][1], remote, "lookup2", "chat", true, true)
+	require.Len(t, decisions[3], 1)
+	requireApprovalOutcome(t, decisions[3][0], updated, "fresh-approval", "once", true, false)
+	require.Len(t, decisions[4], 1)
+	requireApprovalOutcome(t, decisions[4][0], current, "refused-connector", "once", false, false)
 	badSchema.Store(true)
 	resp, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "Help without the connector"))
 	require.Contains(t, wire, "RUN_FINISHED")
@@ -387,4 +405,12 @@ func testPluginDispatchRevocation(t *testing.T, h *AgentChatHandler, user, id, f
 			}
 		})
 	}
+}
+
+func requireApprovalOutcome(t *testing.T, d ToolApprovalDecision, tool, call, scope string, approved, automatic bool) {
+	t.Helper()
+	require.NotEmpty(t, d.RunID)
+	require.Equal(t, automatic, d.InterruptID == "")
+	require.Equal(t, ToolApprovalDecision{RunID: d.RunID, InterruptID: d.InterruptID, Tool: tool,
+		ToolCallID: call, Scope: scope, Approved: approved, Automatic: automatic}, d)
 }
