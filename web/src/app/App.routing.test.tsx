@@ -1057,6 +1057,19 @@ describe('Atlas agent chat in the shell', () => {
 
   });
 
+  it.each([404, 503])('shows topic history while agent history is pending and after its %s', async status => {
+    let fail!: (error: Error) => void;
+    const pending = new Promise<never>((_, reject) => { fail = reject; });
+    enable(url => url.endsWith('/api/chats') ? { chats: [CHATS[0]], nextCursor: null } : undefined);
+    const fallback = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url, config) => url.endsWith('/agents/atlas/chats') ? pending : fallback(url, config));
+    render(<App />);
+    await waitFor(() => expect(mockedGet.mock.calls.some(([url]) => url.endsWith('/agents/atlas/chats'))).toBe(true));
+    expect(await screen.findByText(CHATS[0].title)).toBeVisible();
+    await act(async () => fail(Object.assign(new Error(), { response: { status } })));
+    expect(screen.getByText(CHATS[0].title)).toBeVisible();
+  });
+
   it('merges both histories and opens a KB-less agent chat by its own URL', async () => {
     enable(url => url.endsWith('/api/chats') ? { chats: [CHATS[0]], nextCursor: null } : undefined);
     render(<App />);
