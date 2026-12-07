@@ -1305,8 +1305,9 @@ var (
 			Help: "Per-tool MCP dispatch latency in seconds. Buckets cover " +
 				"in-process built-ins (sub-100ms) through HTTP-backed remote " +
 				"tools that may take seconds. The 10s tail aligns with " +
-				"DefaultToolCallTimeout — anything beyond hits the timeout " +
-				"branch in the counter and is recorded as 10s here.",
+				"DefaultToolCallTimeout; tools with their own longer timeout " +
+				"(code_exec) land in the last bucket. A call that hits its " +
+				"timeout is counted as timeout in the counter.",
 			Buckets:     []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10},
 			ConstLabels: commonLabels,
 		},

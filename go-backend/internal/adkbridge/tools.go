@@ -127,11 +127,25 @@ func (t *dispatchTool) result(ctx context.Context, m map[string]any) map[string]
 // provider or network detail, so it is logged and replaced by "tool failed".
 // mcp schema-validation failures have no sentinel and are opaque too.
 func modelVisibleError(ctx context.Context, name string, err error) string {
+	if msg, ok := visibleMsg(err); ok {
+		return msg
+	}
 	if errors.Is(err, ErrForbiddenTool) || errors.Is(err, ErrNoScope) || errors.Is(err, mcp.ErrUnknownTool) {
 		return err.Error()
 	}
 	logctx.From(ctx).Error("adkbridge: tool dispatch failed", "tool", name, "error", err)
 	return "tool failed"
+}
+
+// visibleMsg returns the Msg of a mcp.VisibleError anywhere in err's chain
+// (Dispatch wraps handler errors), never the wrapper text. An empty Msg is
+// not visible: the model must not see a blank error.
+func visibleMsg(err error) (string, bool) {
+	var ve *mcp.VisibleError
+	if errors.As(err, &ve) && ve.Msg != "" {
+		return ve.Msg, true
+	}
+	return "", false
 }
 
 // checkPolicy enforces scope, role and privilege for the running user.
@@ -146,7 +160,7 @@ func checkScopePolicy(ctx context.Context, name string, pol ToolPolicy) (Scope, 
 	if !ok {
 		return Scope{}, ErrNoScope
 	}
-	if !RoleAtLeast(sc.Role, pol.RequiresRole) {
+	if !roleAllowed(sc, pol) {
 		return Scope{}, fmt.Errorf("%w: %s requires role %s", ErrForbiddenTool, name, pol.RequiresRole)
 	}
 	if !capabilityAllowed(sc, pol) {
