@@ -53,13 +53,19 @@ func (s *scriptedSearcher) ExpandNeighbors(_ context.Context, chunks []vector.Se
 // only the convergence guard or MaxSteps ends a run.
 func runModel(t *testing.T) *ai.ConfigResolver {
 	t.Helper()
+	return runModelPlanning(t, `{"steps":[{"action":"search","query":"more"}]}`)
+}
+
+// runModelPlanning is runModel with another answer of the planner.
+func runModelPlanning(t *testing.T, plan string) *ai.ConfigResolver {
+	t.Helper()
 	var n atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var content string
 		switch {
 		case strings.Contains(string(body), "What should I search for next"):
-			content = `{"steps":[{"action":"search","query":"more"}]}`
+			content = plan
 		case strings.Contains(string(body), "Extract key facts"):
 			content = fmt.Sprintf(`{"facts":["fact%d"]}`, n.Add(1))
 		case strings.Contains(string(body), "Are these findings sufficient"):
@@ -106,5 +112,27 @@ func TestRunStopsAfterConsecutiveRoundsWithoutFindings(t *testing.T) {
 				t.Errorf("report = %q, want the model's report", report)
 			}
 		})
+	}
+}
+
+// The planner's "complete" ends the run at once, without an empty round.
+func TestRunStopsWhenThePlannerIsDone(t *testing.T) {
+	s := &scriptedSearcher{hits: []bool{true}}
+	agent := NewAgent("kb", "short goal", Options{MaxSteps: 6}, runModelPlanning(t, `{"isComplete":true}`), s, nil, nil)
+
+	planned, converged, report := 0, false, ""
+	for evt := range agent.Run(context.Background()) {
+		switch evt.Type {
+		case "planning":
+			planned++
+		case "convergence":
+			converged = true
+		}
+		if evt.Report != "" {
+			report = evt.Report
+		}
+	}
+	if planned != 1 || converged || report != "the report" {
+		t.Errorf("planned %d times, converged = %v, report = %q; want once, false, the model's report", planned, converged, report)
 	}
 }
