@@ -330,16 +330,9 @@ export function useKnowledgeBases({
     }
   }, [showConfirm, t, handleGoHome, toast, onTopicChatsRemoved]);
 
-  /* The admin console's editor for a public topic. Navigates by id only: the
-   * admin tab's row is a thin projection, so the authenticated app loads the
-   * full row for the URL (resolveKbForRoute) like any deep link. */
-  const handleOpenGlobalKbSettings = useCallback((kbId: string) => {
-    navigateTo({ view: 'global-kb-settings', kbId });
-  }, [navigateTo]);
-
   return {
     kbs, setKbs, globalKbs, setGlobalKbs, kbsStatus,
     fetchKBs, handleCreateKB, applyKbSelection, handleSelectKB, handleOpenKbById, resolveKbForRoute, isKbDenied, handleRenameKB, saveKbSettings, handleDeleteKB, removingKb,
-    handleToggleFavorite, handleDeleteGlobalKB, handleOpenGlobalKbSettings,
+    handleToggleFavorite, handleDeleteGlobalKB,
   };
 }

@@ -1,5 +1,5 @@
 /**
- * Strings of the admin console (components/admin, pages/GlobalKbSettings) that
+ * Strings of the admin console (components/admin) that
  * used to be hardcoded in the components. Spread into `translations`;
  * placeholders in braces are replaced at the call site. Values the admin types
  * or the backend sends (model names, site_config keys, queue names, URLs) stay
@@ -11,7 +11,6 @@ export const adminTranslations = {
     admErrorPrefix: { de: 'Fehler: {error}', en: 'Error: {error}' },
     admExample: { de: 'z. B. {value}', en: 'e.g. {value}' },
     admNoData: { de: 'Keine Daten vorhanden', en: 'No data available' },
-    admNone: { de: 'Keines', en: 'None' },
 
     // System Health (SystemHealthDashboard)
     admHealthLoading: { de: 'System Health wird geladen …', en: 'Loading system health…' },
@@ -102,11 +101,4 @@ export const adminTranslations = {
     admTtsModelN: { de: 'TTS-Modell {n}', en: 'TTS model {n}' },
     admSttModelN: { de: 'STT-Modell {n}', en: 'STT model {n}' },
 
-    // Global topic editor (pages/GlobalKbSettings)
-    admAiProvider: { de: 'KI-Anbieter', en: 'AI provider' },
-    admChatModel: { de: 'Chat-Modell', en: 'Chat model' },
-    admEmbeddingModel: { de: 'Embedding-Modell', en: 'Embedding model' },
-    admRerankModel: { de: 'Rerank-Modell', en: 'Rerank model' },
-    admTtsModel: { de: 'TTS-Modell', en: 'TTS model' },
-    admSyncNow: { de: 'Synchronisieren', en: 'Sync' },
 };

@@ -28,6 +28,10 @@ vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toastMock }));
 vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => modalMock }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => authMock }));
+// The topic's own settings window is tested on its own; here it only shows which topic it got.
+vi.mock('../topics/KbSettingsDialog', () => ({
+    KbSettingsDialog: ({ kb }: { kb: { name: string } }) => <div role="dialog" aria-label="kb-settings">{kb.name}</div>,
+}));
 
 describe('AdminGlobalKbsTab', () => {
     beforeEach(() => {
@@ -77,6 +81,21 @@ describe('AdminGlobalKbsTab', () => {
         // The KB is no longer public — the row (and the dialog) disappear.
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
         expect(screen.queryByText('IT-Handbuch')).toBeNull();
+    });
+
+    // ORACLE: the developer's ruling of 2026-12-06: „Bearbeiten" opens the topic's own
+    // settings over the console — a system admin edits it without joining it or leaving the console.
+    it('opens the topic settings over the console from Edit', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation((url: string, ...rest) => url.endsWith('/api/kb/kb-1')
+            ? Promise.resolve({ data: { id: 'kb-1', name: 'IT-Handbuch', visibility: 'public' } })
+            : base(url, ...rest));
+        renderTab();
+
+        await openRowMenu();
+        await userEvent.click(await screen.findByRole('menuitem', { name: translations.edit.en }));
+        expect(await screen.findByRole('dialog', { name: 'kb-settings' })).toHaveTextContent('IT-Handbuch');
+        expect(mockedAxios.get).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-1$/));
     });
 
     // ORACLE: the developer's ruling of 2026-10-26: the „show in everyone's overview" switch is an entry of the

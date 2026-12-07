@@ -25,8 +25,6 @@ describe('routeFromMatch', () => {
   it('decodes the short ids in topic and chat paths to UUIDs', () => {
     expect(routeFromMatch({ routeId: '/kb/$kbId', params: { kbId: toShortId(KB) } })).toEqual({ view: 'kb', kbId: KB });
     expect(routeFromMatch({ routeId: '/c/$chatId', params: { chatId: toShortId(CHAT) } })).toEqual({ view: 'chat', chatId: CHAT });
-    expect(routeFromMatch({ routeId: '/kb/$kbId/admin', params: { kbId: toShortId(KB) } }))
-      .toEqual({ view: 'global-kb-settings', kbId: KB });
   });
 
   it('also takes a full UUID written into the URL by hand', () => {

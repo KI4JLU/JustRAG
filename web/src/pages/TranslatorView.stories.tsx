@@ -101,7 +101,6 @@ function Harness({ translate, rephrase, translateDelay = 0 }: HarnessArgs) {
             onViewFiles: fn(),
             onViewTranslator: fn(),
             onViewProfile: fn(),
-            onEditGlobalKb: fn(),
             onViewLegal: fn(),
             onOpenTopic: fn(),
             onOpenSource: fn(),

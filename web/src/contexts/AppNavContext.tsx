@@ -40,11 +40,6 @@ export interface AppNavContextValue {
   onViewFiles: () => void;
   /** „Mein Profil" — the settings window on its Profil tab. */
   onViewProfile: () => void;
-  /**
-   * Open a public topic's admin editor (the full-page GlobalKbSettings), from
-   * the admin dialog's „Öffentliche Wissensbasen" section.
-   */
-  onEditGlobalKb: (kb: { id: string; name: string }) => void;
   /** One of the legal pages, from the user menu's "Hilfe" submenu. */
   onViewLegal: (page: LegalPageType) => void;
   /*

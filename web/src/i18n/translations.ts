@@ -486,7 +486,6 @@ export const translations = {
     rssFeedSyncError: { de: 'Der RSS-Feed konnte nicht abgerufen werden. Prüfe die Adresse oder versuche es später erneut.', en: 'The RSS feed could not be fetched. Check the address or try again later.' },
     sourceEntriesProcessing: { de: '{count} Einträge in Verarbeitung', en: '{count} entries processing' },
     rssViewEntries: { de: 'Einträge anzeigen', en: 'View entries' },
-    rssEntries: { de: 'Einträge', en: 'Entries' },
     rssNoEntries: { de: 'Keine Einträge', en: 'No entries' },
     sourceSyncingEntries: { de: 'Synchronisierung läuft …', en: 'Syncing …' },
     sourceStatus: { de: 'Status', en: 'Status' },
@@ -720,7 +719,6 @@ export const translations = {
     adminPermission: { de: 'Verwalten', en: 'Administer' },
     kbTuning: { de: 'RAG-Einstellungen', en: 'RAG settings' },
     enterRecipientUsername: { de: 'Empfänger-Benutzername eingeben', en: 'Enter recipient username' },
-    userNotFound: { de: 'Benutzer nicht gefunden', en: 'User not found' },
     confirmShare: { de: 'Teilen bestätigen', en: 'Confirm share' },
     // Members dialog (Task 9 of the four-role KB permission model) — replaces
     // the two-value ShareModal with a four-role member list + ownership
@@ -791,7 +789,6 @@ export const translations = {
     removeFromMyView: { de: 'Aus meiner Ansicht entfernen', en: 'Remove from my view' },
     removeFromFavorites: { de: 'Aus Favoriten entfernen', en: 'Remove from favorites' },
     editSettings: { de: 'Einstellungen bearbeiten', en: 'Edit settings' },
-    globalKbSettings: { de: 'Einstellungen des globalen Themas', en: 'Global topic settings' },
     openKb: { de: 'Thema öffnen', en: 'Open topic' },
     // Entry point for KbSettingsPanel (RAG-Einstellungen / Evals / Workflow).
     kbAdvancedSettings: { de: 'RAG-Settings', en: 'RAG settings' },
@@ -857,15 +854,7 @@ export const translations = {
     unsubscribe: { de: 'Abbestellen', en: 'Unsubscribe' },
     subscribedBadge: { de: 'Abonniert', en: 'Subscribed' },
     subscriptionError: { de: 'Abo konnte nicht geändert werden.', en: 'Could not change the subscription.' },
-    generalInfo: { de: 'Allgemein', en: 'General' },
     kbName: { de: 'Name', en: 'Name' },
-    headerTextLabel: { de: 'Beschreibung & Tipps', en: 'Description & Tips' },
-    headerTextDescription: { de: 'Nur ein Ersatz für die Beschreibung: Solange das Thema keine eigene hat, zeigen seine Karte unter „Entdecken" und die Suchergebnisse diesen Text. Die Suche findet ihn in jedem Fall. Im Chat erscheint er nicht – die Beschreibung legst du in der Startseite des Themas fest.', en: 'Only a stand-in for the description: while the topic has none of its own, its card under "Discover" and the search results show this text. Search matches it either way. It does not appear in the chat — the description is set on the topic\'s start page.' },
-    headerTextPlaceholder: { de: 'z.B. Dieses Thema enthält alle Unternehmensdokumente. Nutze Suchbegriffe wie "Quartalsbericht", "Budget" oder "Richtlinie"...', en: 'e.g. This topic contains all company documents. Use search terms like "quarterly report", "budget" or "policy"...' },
-    examplePromptsLabel: { de: 'Beispiel-Prompts', en: 'Example Prompts' },
-    examplePromptsDescription: { de: 'Ein Prompt pro Zeile. Diese werden als klickbare Vorschläge im leeren Chat angezeigt.', en: 'One prompt per line. These are shown as clickable suggestions in the empty chat.' },
-    examplePromptsPlaceholder: { de: 'Fasse die wichtigsten Punkte zusammen\nWas sind die aktuellen Richtlinien zu...', en: 'Summarize the key points\nWhat are the current policies on...' },
-    systemPromptLabel: { de: 'System-Prompt', en: 'System Prompt' },
     kbSettingsTitle: { de: 'Thema-Einstellungen', en: 'Topic settings' },
     // RAG settings panel (components/kbSettings/KbSettingsPanel.tsx; system admins).
     ragTabSettings: { de: 'RAG-Einstellungen', en: 'RAG settings' },
@@ -969,9 +958,6 @@ export const translations = {
     ragSystemPromptLabel: { de: 'RAG-Anweisungen (fest)', en: 'RAG instructions (fixed)' },
     ragSystemPromptHint: { de: 'Werden bei jeder Antwort nach deinem System-Prompt angehängt und lassen sich nicht bearbeiten.', en: 'Appended after your system prompt on every answer; not editable.' },
     ragSystemPromptUnavailable: { de: 'Die RAG-Anweisungen konnten nicht geladen werden.', en: 'Could not load the RAG instructions.' },
-    systemPromptDescription: { de: 'Gib dem Assistenten eine Persona, definiere den Ton oder lege fachspezifische Regeln fest. Die RAG-Anweisungen werden automatisch angewendet.', en: 'Give the assistant a persona, define its tone, or set domain-specific rules. The RAG retrieval instructions are applied automatically.' },
-    systemPromptPlaceholder: { de: 'z.B. Du bist ein freundlicher Experte für Personalrecht. Antworte immer in einfacher Sprache und vermeide Fachjargon.', en: 'e.g. You are a friendly expert in employment law. Always answer in plain language and avoid jargon.' },
-    fileManagement: { de: 'Quellen', en: 'Sources' },
     uploadFiles: { de: 'Dateien hochladen', en: 'Upload files' },
     noFiles: { de: 'Noch keine Quellen vorhanden.', en: 'No sources yet.' },
     'status.pending': { de: 'Wartend', en: 'Pending' },
@@ -981,14 +967,6 @@ export const translations = {
     'status.unknown': { de: 'Unbekannt', en: 'Unknown' },
     sharedBy: { de: 'von {name}', en: 'by {name}' },
     unknownUser: { de: 'Unbekannt', en: 'Unknown' },
-    editorsLabel: { de: 'Editoren', en: 'Editors' },
-    editorsDescription: { de: 'Editoren können Quellen hochladen/löschen, Studio-Inhalte erstellen und Texte bearbeiten, aber das Thema nicht löschen.', en: 'Editors can upload/delete sources, create studio content, and edit texts, but cannot delete the topic.' },
-    editorUsernamePlaceholder: { de: 'Benutzername eingeben...', en: 'Enter username...' },
-    addEditor: { de: 'Hinzufügen', en: 'Add' },
-    removeEditor: { de: 'Editor entfernen', en: 'Remove editor' },
-    noEditors: { de: 'Noch keine Editoren zugewiesen.', en: 'No editors assigned yet.' },
-    aiConfiguration: { de: 'KI-Konfiguration', en: 'AI Configuration' },
-    defaultProvider: { de: 'Standard-Provider', en: 'Default Provider' },
 
     // Modal
     inputPlaceholder: { de: 'Eingabe...', en: 'Enter...' },
@@ -1330,7 +1308,6 @@ export const translations = {
     addTextFailed: { de: 'Text hinzufügen fehlgeschlagen', en: 'Failed to add text' },
     deleteKBError: { de: 'Fehler beim Löschen des Themas', en: 'Error deleting topic' },
     deleteChatError: { de: 'Fehler beim Löschen des Chats', en: 'Error deleting chat' },
-    removeEditorError: { de: 'Fehler beim Entfernen des Bearbeiters', en: 'Error removing editor' },
     removeShareError: { de: 'Fehler beim Entfernen der Freigabe', en: 'Error removing share' },
     fieldRequired: { de: 'Dieses Feld ist erforderlich', en: 'This field is required' },
 
@@ -1347,9 +1324,6 @@ export const translations = {
     previewLoadError: { de: 'Fehler beim Laden der Vorschau', en: 'Error loading preview' },
     taskFailed: { de: 'Aufgabe fehlgeschlagen', en: 'Task failed' },
     addSourcesFailed: { de: 'Hinzufügen fehlgeschlagen', en: 'Failed to add sources' },
-    urlInvalid: { de: 'Die Adresse ist ungültig oder nicht erlaubt.', en: 'The address is invalid or not allowed.' },
-    urlFetchFailed: { de: 'Die Seite konnte nicht abgerufen werden. Prüfe die Adresse und versuche es erneut.', en: 'The page could not be fetched. Check the address and try again.' },
-    sourceAdded: { de: 'Quelle hinzugefügt', en: 'Source added' },
     sourcesAddedProcessing: { de: 'Quellen hinzugefügt und Verarbeitung gestartet!', en: 'Sources added and processing started!' },
 
     // Data loading errors
@@ -1365,9 +1339,7 @@ export const translations = {
     kbFetchError: { de: 'Fehler beim Laden der Themen', en: 'Error loading topics' },
     kbCreateError: { de: 'Fehler beim Erstellen des Themas', en: 'Error creating topic' },
     rssFetchError: { de: 'Fehler beim Laden der RSS-Feeds', en: 'Error loading RSS feeds' },
-    editorsFetchError: { de: 'Fehler beim Laden der Bearbeiter', en: 'Error loading editors' },
     configsFetchError: { de: 'Fehler beim Laden der Konfigurationen', en: 'Error loading configurations' },
-    addEditorError: { de: 'Fehler beim Hinzufügen des Bearbeiters', en: 'Error adding editor' },
     sharesFetchError: { de: 'Fehler beim Laden der Freigaben', en: 'Error loading shares' },
     pageLoadError: { de: 'Seite konnte nicht geladen werden', en: 'Failed to load page' },
     pdfLoadError: { de: 'Fehler beim Laden der PDF-Datei', en: 'Error loading PDF file' },

@@ -57,7 +57,6 @@ import { ChatView } from '../components/chat/ChatView';
 import { TopicModals } from '../components/topics/TopicModals';
 
 // Lazy load heavy components
-const GlobalKbSettings = lazy(() => import('../pages/GlobalKbSettings').then(module => ({ default: module.GlobalKbSettings })));
 const KbSettingsPanel = lazy(() => import('../components/kbSettings/KbSettingsPanel').then(module => ({ default: module.KbSettingsPanel })));
 
 import { LegalPage } from '../pages/LegalPage';
@@ -282,7 +281,7 @@ function AuthenticatedAppInner() {
       // The server's spelling of the id (e.g. an upper-case UUID typed into
       // the URL) — otherwise the two ids never agree and this runs forever.
       const r = sync.route;
-      if (kb.id !== routeKbId && (r.view === 'kb' || r.view === 'global-kb-settings')) {
+      if (kb.id !== routeKbId && r.view === 'kb') {
         sync.navigateTo({ view: r.view, kbId: kb.id }, { replace: true });
       }
     });
@@ -290,12 +289,10 @@ function AuthenticatedAppInner() {
   }, [routeKbId, currentKbId, searchEntry, remember, isKbDenied, resetChat, setChats]);
 
   /* URLs the signed-in user may not open land somewhere they may, by
-   * replacing the URL: an unknown path, and the public-topic editor for anyone
-   * outside the admin console's audience or for a topic that is not public.
-   * The server refuses these anyway; this keeps the UI from rendering a page
-   * whose every request fails. (The admin console itself is a dialog with its
-   * own parameter, `?admin=`, guarded in AppUserMenu.) */
-  const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
+   * replacing the URL: an unknown path (the old public-topic editor
+   * `/kb/<id>/admin` among them), a chat that cannot be opened, an invite link.
+   * (The admin console itself is a dialog with its own parameter, `?admin=`,
+   * guarded in AppUserMenu.) */
   const redirect: Parameters<typeof navigateTo>[0] | null =
     view === 'not-found' ? { view: 'my-topics' }
     // A chat that is not the caller's, gone, a library chat, or whose lookup failed (already toasted).
@@ -303,8 +300,6 @@ function AuthenticatedAppInner() {
       || (routeChatId === chat.activeChatId && chat.chatLoadStatus === 'missing')) ? { view: 'my-topics' }
     // A glossary invite link reached inside the running app: its token goes to the join dialog (below).
     : view === 'join-glossary' ? { view: 'my-topics' }
-    : view === 'global-kb-settings' && !isSystemAdmin ? { view: 'my-topics' }
-    : view === 'global-kb-settings' && routeKb && !routeKb.isGlobal ? { view: 'kb', kbId: routeKb.id }
     : null;
   // A dead URL is replaced, so back does not return to it. That holds for a
   // chat lookup that merely FAILED (network, 5xx) too: pushed, back would land
@@ -443,7 +438,6 @@ function AuthenticatedAppInner() {
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
-    onEditGlobalKb: (kb) => kbMgmt.handleOpenGlobalKbSettings(kb.id),
     onViewLegal: (page) => navigateTo({ view: page }),
     onOpenTopic: searchNav.openTopic,
     onOpenSource: (source) => { void searchNav.openSource(source); },
@@ -513,22 +507,6 @@ function AuthenticatedAppInner() {
   if (redirect) return <LoadingFallback />;
 
   // Early returns for non-KB views
-  if (view === 'global-kb-settings' && routeKb) {
-    return (
-      <Suspense fallback={<div className="loading-spinner"><Loader2 className="animate-spin" /></div>}>
-        <GlobalKbSettings
-          kb={routeKb}
-          onBack={() => { kbMgmt.fetchKBs(); goHome(); }}
-          onOpenKb={() => { kbMgmt.handleSelectKB(routeKb); }}
-          onUpdate={(updated) => {
-            setCurrentKb(updated);
-            kbMgmt.setGlobalKbs(prev => prev.map(k => k.id === updated.id ? updated : k));
-          }}
-        />
-      </Suspense>
-    );
-  }
-
   // Per-KB RAG settings / evals / workflow — the URL-less page above
   // (`advanced`). The operator tuning surface; every endpoint it calls is
   // kbAdvancedChain. Entry point: „RAG-Settings" in the row menu of the admin

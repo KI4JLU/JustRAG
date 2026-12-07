@@ -13,6 +13,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { userErrorMessage } from '../../utils/userErrors';
 import type { KbCategory } from '../../types';
 import { AdminUnpublishDialog } from './AdminUnpublishDialog';
+import { AdminKbSettingsDialog } from './AdminKbSettingsDialog';
 import { KbListRow } from './KbListRow';
 import { missingCardFields } from './globalKbCard';
 
@@ -30,17 +31,13 @@ interface GlobalKbRow {
     isPublished?: boolean;
 }
 
-interface AdminGlobalKbsTabProps {
-    onEditGlobalKb?: (kb: { id: string; name: string }) => void;
-}
-
 /**
  * Admin surface for KBs that are visibility='public' — i.e. already
  * published. Publishing a private KB is deliberately not offered here: that
  * action targets a private KB, which by definition never appears in this
  * list. That entry point belongs on the KB overview instead.
  */
-export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabProps) {
+export default function AdminGlobalKbsTab() {
     const { t, language } = useTheme();
     const { removeTopicChats } = useChatHistory();
     const toast = useToast();
@@ -58,6 +55,8 @@ export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabP
     const [kbCategoryLoadFailed, setKbCategoryLoadFailed] = useState<Record<string, boolean>>({});
 
     const [unpublishTarget, setUnpublishTarget] = useState<GlobalKbRow | null>(null);
+    // Bearbeiten: the topic's settings over the console, by id.
+    const [editingId, setEditingId] = useState<string | null>(null);
     const [unpublishBusy, setUnpublishBusy] = useState(false);
     const [unpublishError, setUnpublishError] = useState<string | null>(null);
 
@@ -207,7 +206,7 @@ export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabP
             {
                 label: t('edit'),
                 icon: <Pencil className="size-4" aria-hidden="true" />,
-                onSelect: () => onEditGlobalKb?.(kb),
+                onSelect: () => setEditingId(kb.id),
             },
             {
                 label: t('kbActionPublishLive'),
@@ -308,6 +307,16 @@ export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabP
                     error={unpublishError}
                     onCancel={() => { if (!unpublishBusy) setUnpublishTarget(null); }}
                     onConfirm={handleUnpublishConfirm}
+                />
+            )}
+
+            {editingId && (
+                <AdminKbSettingsDialog
+                    kbId={editingId}
+                    onClose={() => setEditingId(null)}
+                    onChanged={(kb) => setGlobalKbs(prev => prev.map(k => (k.id === kb.id
+                        ? { ...k, name: kb.name, description: kb.description, headerText: kb.headerText }
+                        : k)))}
                 />
             )}
         </>
