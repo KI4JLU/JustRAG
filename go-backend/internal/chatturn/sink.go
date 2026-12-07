@@ -11,6 +11,8 @@ import (
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/justrag/go-backend/internal/codeexec"
 )
 
 const (
@@ -47,6 +49,7 @@ type commitRequest struct {
 	content    string
 	postBudget time.Duration
 	interrupts []types.Interrupt
+	files      []codeexec.OutputFile
 	reply      chan commitResult
 }
 
@@ -101,8 +104,8 @@ func (s *Sink) Commit(ctx context.Context, content string, write AnswerWriter, p
 }
 
 // CompleteAgent commits the answer or pause without a post-response window.
-func (s *Sink) CompleteAgent(ctx context.Context, write AnswerWriter, interrupts []types.Interrupt) error {
-	_, err := s.requestCommit(ctx, commitRequest{answer: write, interrupts: interrupts})
+func (s *Sink) CompleteAgent(ctx context.Context, write AnswerWriter, interrupts []types.Interrupt, files []codeexec.OutputFile) error {
+	_, err := s.requestCommit(ctx, commitRequest{answer: write, interrupts: interrupts, files: files})
 	return err
 }
 

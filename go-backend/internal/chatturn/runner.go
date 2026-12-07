@@ -707,6 +707,7 @@ func (r *Runner) completeAgent(base, workCtx context.Context, owner lease, turn 
 	end := classifyEnding(workCtx, workCtx.Err())
 	if end.status == Finished {
 		out.agent.Interrupts = req.interrupts
+		out.agent.Files = req.files
 		end.answer = req.answer
 	}
 	status, err := r.finish(base, owner, out.snapshot(), end)

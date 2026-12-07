@@ -6,24 +6,32 @@ import (
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
+
+	"github.com/justrag/go-backend/internal/codeexec"
 )
 
 // MessageEvent identifies the persisted assistant message after a committed answer.
 const MessageEvent = "justrag.message.v1"
 
+// ToolApprovalEvent records automatic use of a chat-scoped tool grant.
+const ToolApprovalEvent = "justrag.tool_approval.v1"
+
 // ReplayState is the protocol state saved beside a detached run's text.
 type ReplayState struct {
-	RunID           string            `json:"runId"`
-	ParentRunID     string            `json:"parentRunId"`
-	Started         bool              `json:"started,omitempty"`
-	Step            string            `json:"step,omitempty"`
-	ReasoningID     string            `json:"reasoningId,omitempty"`
-	ReasoningOpen   bool              `json:"reasoningOpen,omitempty"`
-	OpenToolArgs    []string          `json:"openToolArgs,omitempty"`
-	HasText         bool              `json:"hasText,omitempty"`
-	TextOpen        bool              `json:"textOpen,omitempty"`
-	OpenToolCallIDs []string          `json:"openToolCallIds,omitempty"`
-	Interrupts      []types.Interrupt `json:"interrupts,omitempty"`
+	AutoApprovedToolCallIDs []string              `json:"autoApprovedToolCallIds,omitempty"`
+	Files                   []codeexec.OutputFile `json:"files,omitempty"`
+	StepLimit               int                   `json:"stepLimit,omitempty"`
+	RunID                   string                `json:"runId"`
+	ParentRunID             string                `json:"parentRunId"`
+	Started                 bool                  `json:"started,omitempty"`
+	Step                    string                `json:"step,omitempty"`
+	ReasoningID             string                `json:"reasoningId,omitempty"`
+	ReasoningOpen           bool                  `json:"reasoningOpen,omitempty"`
+	OpenToolArgs            []string              `json:"openToolArgs,omitempty"`
+	HasText                 bool                  `json:"hasText,omitempty"`
+	TextOpen                bool                  `json:"textOpen,omitempty"`
+	OpenToolCallIDs         []string              `json:"openToolCallIds,omitempty"`
+	Interrupts              []types.Interrupt     `json:"interrupts,omitempty"`
 }
 
 // Track applies the parts of an event needed to recover an in-flight run.
@@ -33,6 +41,13 @@ func (s *ReplayState) Track(ev events.Event) {
 		return
 	}
 	switch e := ev.(type) {
+	case *events.CustomEvent:
+		if e.Name == ToolApprovalEvent {
+			value, _ := e.Value.(map[string]any)
+			if id, _ := value["toolCallId"].(string); id != "" && value["automatic"] == true && !slices.Contains(s.AutoApprovedToolCallIDs, id) {
+				s.AutoApprovedToolCallIDs = append(s.AutoApprovedToolCallIDs, id)
+			}
+		}
 	case *events.StepStartedEvent:
 		s.Step = e.StepName
 	case *events.StepFinishedEvent:
@@ -90,14 +105,20 @@ func (s ReplayState) Terminal(threadID, answerID, status, reason string, at time
 	if s.Step != "" {
 		out = append(out, events.NewStepFinishedEvent(s.Step))
 	}
+	if s.StepLimit > 0 {
+		out = append(out, events.NewCustomEvent("justrag.step_limit_reached.v1", events.WithValue(map[string]int{"limit": s.StepLimit})))
+	}
 	switch status {
 	case "finished":
 		if len(s.Interrupts) > 0 {
 			out = append(out, events.NewRunFinishedEventWithOptions(threadID, s.RunID, events.WithInterruptOutcome(s.Interrupts)))
 		} else {
-			if s.HasText {
+			if s.HasText || len(s.Files) > 0 {
 				out = append(out, events.NewCustomEvent(MessageEvent,
 					events.WithValue(map[string]string{"aiMessageId": answerID, "chatId": threadID})))
+			}
+			if len(s.Files) > 0 {
+				out = append(out, events.NewCustomEvent("justrag.files.v1", events.WithValue(s.Files)))
 			}
 			out = append(out, events.NewRunFinishedEventWithOptions(threadID, s.RunID, events.WithSuccessOutcome()))
 		}
@@ -141,6 +162,15 @@ func (s ReplayState) Snapshot(status, reason string, approvalPending bool) *even
 		state["openToolCallIds"] = s.OpenToolCallIDs
 	case "stopped", "failed":
 		state["cancelledToolCallIds"] = s.OpenToolCallIDs
+	}
+	if s.StepLimit > 0 {
+		state["step_limit_reached"] = map[string]int{"limit": s.StepLimit}
+	}
+	if status == "finished" && len(s.Files) > 0 {
+		state["files"] = s.Files
+	}
+	if len(s.AutoApprovedToolCallIDs) > 0 {
+		state["autoApprovedToolCallIds"] = s.AutoApprovedToolCallIDs
 	}
 	if approvalPending {
 		state["interrupts"] = s.Interrupts

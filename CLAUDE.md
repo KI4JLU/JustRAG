@@ -41,6 +41,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `chat_answer_tools_by_route` (global-only, `{}`) — per-route answer-tool allowlists, enforced at catalog AND dispatch; an unclassified turn gets no tools once any route is configured.
 - `chat_web_search_enabled` (global-only, off) — per-turn `webSearch` opt-in.
 - `chat_sql_query_enabled` (global-only, off) — `sql_query` tool; **not a security boundary** (see Local dev setup).
+- `agent_chat_allow_chat_approval` (global-only, on) — chat-scoped approval for Atlas Python. Mig 0131 persists tool grants, the agent step count, paused limit and private continuation state. `internal/chat/agentchat_{execution,steps}.go`.
 - `chat_code_exec_enabled` (global-only, off) — `code_exec` tool: Python in a one-run gVisor pod without network; needs `SANDBOX_URL` + `SANDBOX_TOKEN` and a chat that attaches a `codeexec.Turn` (topic chats and planners do not). Contract `docs/api-contracts/code-exec.md`, runbook `docs/runbooks/code-exec-sandbox.md`. `internal/codeexec`, `internal/sandbox`.
 - `chat_answer_degenerate_run_limit` (global-only, 400 runes, `0` = off) — guard against degenerate repeated output on every answer surface. `internal/chat/degenerate_guard.go`.
 - `chat_compare_*` (off) — in-chat single-file comparison (`internal/chatattach`).
@@ -109,6 +110,7 @@ go run ./cmd/migrate                # apply pending migrations (idempotent, up-o
 go run ./cmd/migrate --status       # applied version per DB (main + vector)
 go run ./cmd/server                 # HTTP server on :3000
 go run ./cmd/worker                 # Asynq worker
+go run ./cmd/cacheprobe             # opt-in gateway prompt-cache probe (docs/feature-reference.md)
 go test ./...                       # add -race for the race detector
 go test ./internal/chat -run TestNeedsGraphTraversal -v
 ./cmd/eval/eval --golden ../eval/golden/<set>.jsonl [--production-context] [--judge]
@@ -211,7 +213,7 @@ A task that needs no reasoning wraps its context in `ai.WithoutThinking`: a mode
 ## Observability
 
 - Every request carries `X-Request-Id` through `context.Context`; log with `logctx.From(ctx)` (adds `request_id`, `user_id`, `kb_id`). Trace one request: `docker compose logs go-server go-worker | jq 'select(.request_id == "<id>")'`.
-- Prometheus metrics prefixed `rag_` at admin-protected `GET /metrics` (`internal/observability/metrics.go`). Changing a metric's label set breaks dashboards — call it out in the upgrade notes.
+- Prometheus metrics prefixed `rag_` at admin-protected `GET /metrics` (`internal/observability/metrics.go`). Prompt-cache usage is recorded in `rag_llm_prompt_tokens_total{model,path}` and `rag_llm_cached_prompt_tokens_total{model,path}`. Changing a metric's label set breaks dashboards — call it out in the upgrade notes.
 - OpenTelemetry is opt-in via `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`; `trace_id` is persisted per AI message for the Langfuse deep link (`langfuse_base_url`).
 
 ## Git Policy

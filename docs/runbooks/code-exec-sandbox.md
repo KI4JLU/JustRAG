@@ -62,6 +62,8 @@ done
 
 Use an RC tag: images of plain branch builds are deleted from the registry after 20 newer ones. The sandbox image has no `:stable` or `:vYY.M.N` tag.
 
+The Kubernetes manager validates the runner image reference at startup and requires a SHA-256 digest with 64 lowercase hex characters.
+
 ### 4. Apply
 
 ```bash
