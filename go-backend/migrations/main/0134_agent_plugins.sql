@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS harness_plugin_connectors (
  plugin_id uuid NOT NULL REFERENCES harness_plugins ON DELETE CASCADE,
  name text NOT NULL, url text NOT NULL, enabled boolean NOT NULL DEFAULT false,
  policy text NOT NULL DEFAULT 'always_ask' CHECK(policy IN ('always_ask','always_allow')),
+ definition_id uuid NOT NULL DEFAULT gen_random_uuid(),
  secret text NOT NULL DEFAULT '' CHECK(secret='' OR secret LIKE 'enc:%'),
  PRIMARY KEY(plugin_id,name,url)
 );

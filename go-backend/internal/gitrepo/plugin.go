@@ -54,7 +54,7 @@ func FetchPlugin(ctx context.Context, src, branch string) (string, map[string]st
 	if err := checkTarget(ctx, src); err != nil {
 		return "", nil, err
 	}
-	client := fetcher.SafeHTTPClient(0)
+	client := fetcher.DirectHTTPClient(0)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("plugin redirect refused") }
 	client.Transport = boundedGitHTTP{client.Transport}
 	return fetchPlugin(ctx, githttp.NewClient(client), src, branch)
