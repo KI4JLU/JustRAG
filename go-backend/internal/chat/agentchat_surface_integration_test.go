@@ -132,7 +132,7 @@ func TestIndependentAgentThread(t *testing.T) {
 	require.NoError(t, err)
 	resp, wire = surfaceRequest(t, f.server, route, f.userID, question)
 	require.Equal(t, 403, resp.StatusCode, wire)
-	for _, suffix := range []string{"", "/messages", "/turns", "/turns?turnId=" + turnID, "/turns/" + turnID + "/stream"} {
+	for _, suffix := range []string{"", "/context", "/messages", "/turns", "/turns?turnId=" + turnID, "/turns/" + turnID + "/stream"} {
 		resp, wire = surfaceRequest(t, f.server, "/api/chats/"+id+suffix, f.userID, nil)
 		require.Equal(t, http.StatusForbidden, resp.StatusCode, suffix)
 		require.NotContains(t, wire, "From the topic")
@@ -140,6 +140,9 @@ func TestIndependentAgentThread(t *testing.T) {
 	resp, wire = surfaceRequest(t, f.server, list, f.userID, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.JSONEq(t, "[]", wire)
+	resp, wire = surfaceRequest(t, f.server, "/api/chats/"+id+"/context/compact", f.userID, map[string]any{})
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, wire)
+	require.Contains(t, wire, "forbidden")
 	_, err = chatturn.ReadHistoryEvent(t.Context(), f.pool, f.userID, id)
 	require.ErrorIs(t, err, chatturn.ErrNotFound)
 }

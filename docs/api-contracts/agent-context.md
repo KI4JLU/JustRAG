@@ -32,7 +32,7 @@ Applies to threads created via `POST /api/agents/{agentId}/agui/chat`. Both cont
 
 ## Manual compaction and progress
 
-`POST /api/chats/{id}/context/compact` takes no body and uses the generate rate limiter. On success it returns the same 200 snapshot as GET. It takes the chat row lock also used by turn admission. A running or queued turn blocks this action. An idle thread with an unresolved approval can compact a self-contained prefix before the pending call. The approval is still resumable.
+`POST /api/chats/{id}/context/compact` takes no body and shares the `agent_generate` budget of 10 requests/minute per authenticated user. Exhausting it returns 429 with `Retry-After`. On success it returns the same 200 snapshot as GET. It takes the chat row lock also used by turn admission. A running or queued turn blocks this action. An idle thread with an unresolved approval can compact a self-contained prefix before the pending call. The approval is still resumable.
 
 During an agent turn, replayable AG-UI `CUSTOM` frames carry:
 
