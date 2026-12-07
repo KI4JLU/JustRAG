@@ -291,6 +291,17 @@ describe('question action row', () => {
     expect(questionActions()).toHaveAttribute('data-revealed', 'true');
   });
 
+  it('displays and copies literal number lists from a topic-free answer', async () => {
+    const user = userEvent.setup();
+    const text = 'The result is [1, 2].';
+    const message = { id: 'plain', role: 'ai' as const, content: text };
+    render(<MessageBubble message={message} literalBrackets />);
+    expect(screen.getByText(text)).toBeVisible();
+    fireEvent.contextMenu(screen.getByText(text));
+    await user.click(screen.getByRole('menuitem', { name: 'copy' }));
+    expect(copyAnswerWithCitations).toHaveBeenLastCalledWith(message, 'sourcesHeading');
+  });
+
   it('copies the question text with the answer\'s copy helper', async () => {
     const user = userEvent.setup();
     render(<MessageBubble message={question} />);

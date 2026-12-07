@@ -149,7 +149,7 @@ export function AgentChatView({ agent, readOnly = false, entry, topics, topicsSt
                           {latest && chat.loading && message.role === 'ai' && !message.content && !message.turnQueued ?
                             <Spinner variant="dots" label={t('preparingAnswer')} /> :
                             <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
-                              kbId={kbId} showCitations={!!kb && rights.seeCitations} onPdfOpen={preview} onPreviewSource={preview}
+                              kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && !message.sources?.length} onPdfOpen={preview} onPreviewSource={preview}
                               sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />}
                           {message.id && byQuestion.get(message.id)?.map(receipt => <ApprovalResult key={receipt.id} receipt={receipt} />)}
                         </MessageScrollerItem>;
