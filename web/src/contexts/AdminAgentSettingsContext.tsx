@@ -126,6 +126,7 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
             return;
         }
         setSaving(true);
+        let discoveryChanged = false;
         try {
             // The agent route still needs the old gate when this save also switches chat off.
             if (agentDirty && agent && draft) {
@@ -133,6 +134,7 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
                     ...draft, name: trimSetting(draft.name), description: trimSetting(draft.description),
                     max_steps: draft.max_steps === '' ? null : Number(draft.max_steps),
                 });
+                discoveryChanged = true;
                 setAgent({ ...agent, settings: data });
                 setDraft(agentDraft(data));
             }
@@ -145,6 +147,7 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
             }
             if (Object.keys(patch).length) {
                 await axios.post(configUrl, { configs: patch });
+                if ('agent_chat_enabled' in patch) discoveryChanged = true;
                 setSavedFlags(flags);
                 if (!flags.agent_chat_enabled) {
                     setAgent(null);
@@ -156,6 +159,8 @@ function useAgentSettings(active: boolean, onEditStateChange: (state: AgentEditS
         } catch (e) {
             toast.error(userErrorMessage(e, t, { fallbackKey: 'settingsSaveError' }));
         } finally {
+            // A successful agent update still affects discovery if the subsequent flag save fails.
+            if (discoveryChanged) window.dispatchEvent(new Event('justrag:agents-changed'));
             setSaving(false);
         }
     }

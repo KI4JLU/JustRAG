@@ -1272,6 +1272,23 @@ func registerChatTurnRoutes(ctx context.Context, rc *routeCtx, hook chatturn.Sta
 	return stop, runner, h
 }
 
+// The authenticated agent surface has two user-keyed Redis budgets.
+func (rc *routeCtx) agentChatChain(h http.HandlerFunc) http.Handler {
+	return rc.agentLimit("agent_chat", 20, h)
+}
+
+// AgentGenerateChain meters model-backed agent actions such as context compaction.
+func (rc *routeCtx) AgentGenerateChain(h http.HandlerFunc) http.Handler {
+	return rc.agentLimit("agent_generate", 10, h)
+}
+
+func (rc *routeCtx) agentLimit(category string, maxRequests int, h http.HandlerFunc) http.Handler {
+	limit := middleware.NewRedisRateLimiter(rc.infra.rdb.Client, middleware.RedisRateLimitConfig{
+		Max: maxRequests, Window: time.Minute, Category: category, Key: userRateKey,
+	})
+	return rc.authMw.Authenticate(limit.Middleware(h))
+}
+
 func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, generateRL *middleware.RedisRateLimiter, turnRunner *chatturn.Runner, turnReader *chatturn.Handler) {
 	// Phase 2 §2.1: build the MCP registry and register the in-process
 	// built-in tools (kb_search, web_search). Per-KB remote MCP servers
@@ -1596,8 +1613,8 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("GET /api/agents", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ListAgents)))
 	rc.mux.Handle("GET /api/agents/{agentId}/chats", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ListAgentChats)))
 	rc.mux.Handle("GET /api/chats/{id}/context", rc.authMw.Authenticate(http.HandlerFunc(agentChat.GetAgentContext)))
-	rc.mux.Handle("POST /api/chats/{id}/context/compact", rc.authMw.Authenticate(generateRL.Middleware(http.HandlerFunc(agentChat.CompactAgentContext))))
-	rc.mux.Handle("POST /api/agents/{agentId}/agui/chat", rc.authMw.Authenticate(chatRL.Middleware(http.HandlerFunc(agentChat.SendAgent))))
+	rc.mux.Handle("POST /api/chats/{id}/context/compact", rc.AgentGenerateChain(agentChat.CompactAgentContext))
+	rc.mux.Handle("POST /api/agents/{agentId}/agui/chat", rc.agentChatChain(agentChat.SendAgent))
 	rc.mux.Handle("POST /api/kb/{id}/agui/chat", chatRL.Middleware(rc.kbUseChain(agentChat.ServeHTTP)))
 	// In-chat document comparison: upload a document to compare against the KB.
 	// Same auth + KB-view ACL chain and "chat" rate limiter as the chat send route —
@@ -1733,6 +1750,7 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 		rc.kgGraphHandler.SetRelay(relay)
 	}
 	researchHandler := research.NewHandler(rc.chatStore, relay, rc.aiResolver, rc.searchService, rc.infra.rdb.Client)
+	researchHandler.SetKBAccess(rc.kbAccessStore)
 
 	// Misc endpoints — enhance, export (auth required)
 	miscHandler := misc.NewHandler(rc.aiResolver)

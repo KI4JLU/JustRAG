@@ -30,6 +30,7 @@ import AdminSearchTab from './AdminSearchTab';
 import AdminAgentsTab from './AdminAgentsTab';
 import { AgentSettingsProvider, type AgentEditState } from '../../contexts/AdminAgentSettingsContext';
 import { LeaveGuard } from '../ui/LeaveGuard';
+import { McpSettingsProvider } from '../../contexts/AdminMcpSettingsContext';
 import AdminMCPSection from './AdminMCPSection';
 import AdminAgentTab from './AdminAgentTab';
 import AdminEvalTab from './AdminEvalTab';
@@ -147,8 +148,11 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     // Opens filling the window (1rem inside it); the toggle restores the plain `xl` window.
     const [maximized, setMaximized] = useState(true);
     const [agentEditState, setAgentEditState] = useState<AgentEditState>('clean');
+    const [mcpEditState, setMcpEditState] = useState<AgentEditState>('clean');
+    const saving = agentEditState === 'saving' || mcpEditState === 'saving';
+    const hasEdits = agentEditState !== 'clean' || mcpEditState !== 'clean';
     const leaving = useRef(false);
-    useEffect(() => { if (agentEditState === 'dirty') leaving.current = false; }, [agentEditState]);
+    useEffect(() => { if (hasEdits) leaving.current = false; }, [hasEdits]);
     const toast = useToast();
     const { t } = useTheme();
     const { showConfirm } = useModalContext();
@@ -668,13 +672,16 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 // The RAG configuration is its own full-page view. Unlike a
                 // public KB's editor below it keeps the console in the URL:
                 // leaving it returns to this list.
-                return <KBOverviewDashboard onOpenRagSettings={onOpenRagSettings} />;
+                return <KBOverviewDashboard onOpenRagSettings={onOpenRagSettings && (kb => void leave(() => onOpenRagSettings(kb)))} />;
             case 'global-kbs':
                 // Editing a public KB is its own full-page view: close the
                 // console first so it is not left open behind that page.
                 return (
                     <AdminGlobalKbsTab
-                        onEditGlobalKb={onEditGlobalKb && ((kb) => { onOpenChange(false); onEditGlobalKb(kb); })}
+                        onEditGlobalKb={onEditGlobalKb && (kb => void leave(() => {
+                            onOpenChange(false);
+                            onEditGlobalKb(kb);
+                        }))}
                     />
                 );
             case 'templates':
@@ -742,40 +749,42 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         </>
     ) : footerSlotElement;
 
-    const confirmLeave = () => agentEditState === 'saving' ? Promise.resolve(false)
+    const confirmLeave = () => saving ? Promise.resolve(false)
         : showConfirm(t('kbSettingsDiscardMessage'), t('kbSettingsDiscardTitle'), {
             tone: 'destructive', confirmLabel: t('kbSettingsDiscardConfirm'),
         });
-    const close = async () => {
-        if (agentEditState !== 'clean' && !await confirmLeave()) return;
+    async function leave(onLeave: () => void) {
+        if (hasEdits && !await confirmLeave()) return;
         leaving.current = true;
-        onOpenChange(false);
-    };
+        onLeave();
+    }
 
     return (
         <AgentSettingsProvider active={open && activeTab === 'agents'} onEditStateChange={setAgentEditState}>
-            {agentEditState !== 'clean' && <LeaveGuard when allow={leaving} confirm={confirmLeave} />}
-            <SettingsDialog
-                open={open}
-                onOpenChange={next => next ? onOpenChange(true) : void close()}
-                value={activeTab}
-                onValueChange={(v) => {
-                    resetForm();
-                    onSectionChange(v as AdminSection);
-                }}
-                size="xl"
-                title={t('adminDashboard')}
-                closeLabel={t('close')}
-                maximizable
-                maximized={maximized}
-                onMaximizedChange={setMaximized}
-                maximizeLabel={t('dialogMaximize')}
-                restoreLabel={t('dialogRestore')}
-                searchPlaceholder={t('settingsSearch')}
-                emptyLabel={t('settingsNoMatch')}
-                sections={sections}
-                footer={footer}
-            />
+            {hasEdits && <LeaveGuard when allow={leaving} confirm={confirmLeave} />}
+            <McpSettingsProvider active={open && activeTab === 'mcp'} onEditStateChange={setMcpEditState}>
+                <SettingsDialog
+                    open={open}
+                    onOpenChange={next => next ? onOpenChange(true) : void leave(() => onOpenChange(false))}
+                    value={activeTab}
+                    onValueChange={(v) => {
+                        resetForm();
+                        onSectionChange(v as AdminSection);
+                    }}
+                    size="xl"
+                    title={t('adminDashboard')}
+                    closeLabel={t('close')}
+                    maximizable
+                    maximized={maximized}
+                    onMaximizedChange={setMaximized}
+                    maximizeLabel={t('dialogMaximize')}
+                    restoreLabel={t('dialogRestore')}
+                    searchPlaceholder={t('settingsSearch')}
+                    emptyLabel={t('settingsNoMatch')}
+                    sections={sections}
+                    footer={footer}
+                />
+            </McpSettingsProvider>
 
             <style>{`
                 .result-card {

@@ -43,9 +43,9 @@ const card: ContextCompaction = {
 const initial: AgentContextSnapshot = { enabled: true, usedPercent: 62, thresholdPercent: 80,
   messageCount: 38, toolCallCount: 4, shares: { instructions: 6, history: 31, kb: 15, tools: 10, free: 38 }, compactions: [] };
 let store: ChatTurnStore;
-function mount(chat = entry) {
+function mount(chat = entry, readOnly = false) {
   return render(<ChatTurnContext.Provider value={store}>
-    <AgentChatView agent={{ id: 'atlas', name: 'Atlas', description: '' }} entry={chat} topics={new Map()}
+    <AgentChatView readOnly={readOnly} agent={{ id: 'atlas', name: 'Atlas', description: '' }} entry={chat} topics={new Map()}
       topicsStatus="loaded" reloadTopics={vi.fn()} resolveTopic={async () => null} onEntry={vi.fn()} onNewChat={vi.fn()} />
   </ChatTurnContext.Provider>);
 }
@@ -99,6 +99,13 @@ describe('agent chat context', () => {
     expect(action()).toBeEnabled();
     await keyboard.keyboard('{Escape}');
     await waitFor(() => expect(ring).toHaveFocus());
+  });
+
+  it('shows historical messages without fetching context when the agent is unavailable', () => {
+    mount(entry, true);
+    expect(screen.getByText('Erste Nachricht')).toBeVisible();
+    expect(screen.getByText(translations.agentHistoricalReadOnly.de)).toBeVisible();
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('disables the action for a short tool-free thread and during a running turn', async () => {

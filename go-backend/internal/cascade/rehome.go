@@ -296,7 +296,8 @@ func (d *Deleter) deleteUserFileIfUnreferenced(ctx context.Context, ownerID, use
 			OR EXISTS (SELECT 1 FROM user_files WHERE replaces_id = $1::uuid)
 			OR EXISTS (SELECT 1 FROM message_attachments WHERE user_file_id = $1::uuid)
 			OR EXISTS (SELECT 1 FROM chat_file_refs WHERE user_file_id = $1::uuid)
-			OR EXISTS (SELECT 1 FROM owui_files WHERE user_file_id = $1::uuid)`, userFileID).Scan(&used); err != nil {
+			OR EXISTS (SELECT 1 FROM owui_files WHERE user_file_id = $1::uuid)
+			OR EXISTS (SELECT 1 FROM agent_pending_code_outputs WHERE user_id = $2 AND user_file_id = $1::uuid)`, userFileID, ownerID).Scan(&used); err != nil {
 			return fmt.Errorf("check references: %w", err)
 		}
 		if used {

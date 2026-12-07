@@ -839,7 +839,7 @@ func invokeWork(ctx context.Context, work Work, turn Snapshot, sink *Sink) (err 
 func classifyEnding(ctx context.Context, err error) ending {
 	deadline, hasDeadline := ctx.Deadline()
 	switch cause := context.Cause(ctx); {
-	case errors.Is(cause, errStop):
+	case errors.Is(cause, errStop), errors.Is(err, ErrAccessDenied):
 		return ending{status: Stopped}
 	case errors.Is(cause, errShutdown), errors.Is(cause, errAccessUnchecked):
 		return ending{status: Failed, reason: Interrupted}

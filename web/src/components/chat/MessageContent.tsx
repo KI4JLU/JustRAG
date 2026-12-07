@@ -29,6 +29,7 @@ const ChartRenderer = lazy(() => import('../ui/ChartRenderer'));
 
 interface MessageContentProps {
     blockRemoteMedia?: boolean;
+    literalBrackets?: boolean;
     content: string;
     reasoning?: string;
     isThinking?: boolean;
@@ -279,7 +280,7 @@ function buildMarkdownComponents(language: 'de' | 'en', blockRemoteMedia: boolea
     };
 }
 
-const MessageContent = memo(({ blockRemoteMedia = false, content, reasoning, isThinking, isStreaming, sources, suspectCitations, citationSpans, citationModel, trajectory, flaggedClaims, onOpenPanel, onShowAllSources, activeCitation, reasoningOpen = false, onToggleReasoning }: MessageContentProps) => {
+const MessageContent = memo(({ blockRemoteMedia = false, literalBrackets = false, content, reasoning, isThinking, isStreaming, sources, suspectCitations, citationSpans, citationModel, trajectory, flaggedClaims, onOpenPanel, onShowAllSources, activeCitation, reasoningOpen = false, onToggleReasoning }: MessageContentProps) => {
     const { language, t } = useTheme();
     const markdownComponents = useMemo(() => buildMarkdownComponents(language, blockRemoteMedia), [language, blockRemoteMedia]);
     const finePointer = useFinePointer();
@@ -367,6 +368,7 @@ const MessageContent = memo(({ blockRemoteMedia = false, content, reasoning, isT
         </div>
     ), [reasoning, markdownComponents]);
 
+    const markdown = normalizeMathDelimiters(content);
     return (
         <>
             <AgentSteps
@@ -385,7 +387,7 @@ const MessageContent = memo(({ blockRemoteMedia = false, content, reasoning, isT
                         rehypePlugins={REHYPE_PLUGINS}
                         components={markdownComponents}
                     >
-                        {addFlaggedClaimHighlights(addCitationRefs(normalizeMathDelimiters(content), model), flaggedClaims, language)}
+                        {addFlaggedClaimHighlights(literalBrackets ? markdown : addCitationRefs(markdown, model), flaggedClaims, language)}
                     </ReactMarkdown>
                 </div>
             </CitationChipContext.Provider>
