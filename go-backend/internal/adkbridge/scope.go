@@ -11,9 +11,11 @@ import (
 // what. It is set by the HTTP handler from the authenticated request and
 // never from model or client input.
 type Scope struct {
-	UserID string
-	KBID   string
-	ChatID string
+	// AgentID identifies an independent agent. Empty for KB chat.
+	AgentID string
+	UserID  string
+	KBID    string
+	ChatID  string
 	// Role is the caller's effective KB role (kbaccess.EffectiveRole).
 	Role string
 	// LibraryFileIDs scopes retrieval to the user's own library files
@@ -28,6 +30,8 @@ type Scope struct {
 	Capabilities kbaccess.Capabilities
 	// RefreshKBAccess reloads role and source permissions for a KB write.
 	RefreshKBAccess func(context.Context) (*kbaccess.KBAccessResult, error)
+	// ChatApproval checks a stored chat allowance and records its use before dispatch.
+	ChatApproval func(context.Context, string, string) (bool, error)
 	// AllowPrivileged mirrors site_config agents_allow_privileged_tools.
 	AllowPrivileged bool
 }

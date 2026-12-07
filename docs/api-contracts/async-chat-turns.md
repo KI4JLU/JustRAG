@@ -89,7 +89,9 @@ Disabling the flag restores the request-bound stream. A failed flag read returns
 the public API, OpenAI-compatible and Open WebUI endpoints are request-bound.
 ## Start an AG-UI agent turn
 
-With both flags on, `POST /api/kb/{id}/agui/chat` admits a turn with
+The independent `POST /api/agents/{agentId}/agui/chat` always uses this runner when its own global `agent_chat_enabled` gate is on.
+
+With both KB chat flags on, `POST /api/kb/{id}/agui/chat` admits a turn with
 `kind: "agent"` and the agent runtime deadline measured from admission.
 The idempotency key and capacity limits apply to initial questions and
 approval resumes. A resume is a new turn under the original question and
@@ -253,8 +255,7 @@ expiry sends no event (a client sees it on the next history load), and an
 answer through the legacy stream (async turns switched off after the pause)
 sends a `chat.turn` event with the same `seq`. A client therefore accepts a
 same-`seq` state of the same turn that drops `approvalPending`, and never one
-that raises it again. Chats without turns return `"turn": null`. Shared history omits agent threads without a topic until
-there is an agent surface. Library chats have their own history list.
+that raises it again. Chats without turns return `"turn": null`. Shared history omits agent threads without a topic and the owner lists them through `GET /api/agents/{agentId}/chats`. Library chats have their own history list.
 
 A chat is unread when the owner marked it unread or its latest terminal
 revision exceeds the owner's saved read revision. Finishing, failing and

@@ -999,6 +999,7 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | GET | `/chats` |
 | GET | `/chats/{id}` |
 | GET | `/chats/{id}/messages` |
+| GET | `/chats/{id}/agent-events` |
 | GET | `/chats/{id}/turns` |
 | GET | `/chats/{id}/turns/{turnId}/stream` |
 | POST | `/chats/{id}/turns/{turnId}/cancel` |
@@ -1017,6 +1018,9 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | DELETE | `/chats/{id}` |
 | POST | `/kb/{id}/chat` |
 | POST | `/kb/{id}/chats/{chatId}/messages/{messageId}/feedback` |
+| GET | `/agents` |
+| GET | `/agents/{agentId}/chats` |
+| POST | `/agents/{agentId}/agui/chat` |
 | POST | `/kb/{id}/agui/chat` |
 | POST | `/kb/{id}/chat/attachment` |
 | POST | `/kb/{id}/chat/attachments` |
@@ -1054,6 +1058,11 @@ Every user's personal file library; a KB's indexed copy references a library fil
 - `GET /chat-sections` (authenticated) lists the caller's own sections of the chat history in their order: `id`, `name`, `createdAt`. `POST /chat-sections` with `{"name"}` creates one (`201` with the section; `409` at 50 sections), `PATCH /chat-sections/{id}` with `{"name"}` renames it and `DELETE /chat-sections/{id}` removes it (`204` each); the chats of a deleted section go back to the plain history. `PUT /chat-sections/order` with `{"sectionIds": [...]}` saves the caller's own order of their sections, front to back (`204`; `400` for more than 50 ids or a malformed one): a section left out loses its place, ids that are not the caller's sections are ignored, and a section without a place — added since the last save — is listed after the ordered ones, oldest first. A name is one line of 1 to 60 characters (`400` otherwise). `404` when the section is not the caller's, does not exist, or the id is malformed.
 - `GET /chats/{id}` (authenticated, owner) returns one of the caller's chats as a row of the chat list, without `hasBranches`: `id`, `kbId` (`""` for a library chat), `title`, `type`, timestamps, `branchedFromChatId` when set. It lets a link name a chat by its id alone (the web UI's `/c/<chat>` URLs). `404` when the chat is not the caller's, does not exist, or the id is malformed.
 - `POST /chats/{id}/branch` (authenticated, owner) with `{"messageId"}` copies the conversation from its first message down to that message — the path only, not sibling versions — into a new chat of the caller in the same KB, and answers `201` with the new chat (`branchedFromChatId` = `{id}`) plus `copiedMessageId`, the copy of `messageId`. Without `messageId` the branch is empty (no `copiedMessageId`). The web UI branches for every way of taking a conversation elsewhere: "Verzweigen" at an answer; "Antwort neu generieren" at its question, then answers the copied question with `regenerateOfMessageId`; editing a question at the turn before it (empty for the first question), then sends the edit under `copiedMessageId`. Feedback is not copied; chat attachments are re-linked. `400` for a malformed `messageId`, `404` when the chat is not the caller's, is not an ordinary KB chat (library chats, research sessions and agent chats cannot be branched: their state is more than the message chain), or the message is not in it.
+- `GET /agents` (authenticated) lists available agents as `[{id,name,description}]`, or `[]` when global `agent_chat_enabled` is off (default).
+- `GET /agents/{agentId}/chats` (authenticated) lists the caller's threads for that agent, newest first. Rows include `agentId`, `kbId` and turn/read state. An unknown or disabled agent returns 404.
+- `GET /admin/agents` (system admin) lists effective agent settings, code defaults, model and tool capabilities. `PUT /admin/agents/{agentId}` replaces `{name, description, max_steps, availability}` and returns the saved values. Public discovery and admission apply availability at request time.
+- `GET /chats/{id}/agent-events?limit=50&cursor=…` (system admin, owned readable agent chat) returns ordered protocol events, step counts by agent and an opaque next cursor. Both admin surfaces require global `agent_chat_enabled`. See the [admin agent contract](docs/api-contracts/agent-chat.md#admin-agenten-settings).
+- `POST /agents/{agentId}/agui/chat` (authenticated, chat rate limit) sends or resumes an AG-UI turn. Use `atlas` for Atlas Agent. All turns use detached admission, replay and cancel. Optional `forwardedProps.kbId` binds one authorized read-only KB on first use. Later sends can omit it. Changing it returns 409. Send owned file UUIDs in `forwardedProps.attachmentIds`. Python calls pause for `tool_approval` and resume with `payload:{approved,scope:"once"|"chat"}`. Outputs arrive in `justrag.files.v1`. A paused thread emits `justrag.step_limit_reached.v1` and refuses new sends with 409 `step_limit_reached`. See the [agent chat contract](docs/api-contracts/agent-chat.md).
 - `POST /kb/{id}/agui/chat` (KB view, `chat` rate limit) is the agent chat
   (AG-UI `RunAgentInput`, SSE response). It returns 404 unless
   `chat_agent_chat_enabled` is on for the KB. With `chat_async_turns_enabled`
@@ -1412,6 +1421,8 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 | PUT | `/admin/role-templates/order` |
 | PUT | `/admin/role-templates/{roleId}` |
 | DELETE | `/admin/role-templates/{roleId}` |
+| GET | `/admin/agents` |
+| PUT | `/admin/agents/{agentId}` |
 | GET | `/admin/agent-metrics` |
 | GET | `/admin/feedback/chunks` |
 | GET | `/admin/mcp/status` |

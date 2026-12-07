@@ -407,3 +407,18 @@ codes. A code in parentheses is the `code` the response now carries.
 
 C32 stands for every message of the two policy validators (about 27), counted as
 one row.
+
+## Independent agent chat
+
+AG-UI refusals use the protocol’s `error` field. For `invalid_kb_id` (400) ask the user to select one topic. For `kb_not_found` (404) refresh the topic picker. For `thread_kb_mismatch` (409) offer to start a new chat for the other topic. See the [agent chat contract](api-contracts/agent-chat.md).
+
+For Python approvals, `bad_resume` (400) asks for a valid decision and scope. On `chat_approval_disabled` (403), hide “In diesem Chat erlauben” and let the user answer once. For `invalid_attachments` (400) or `attachment_not_found` (404), ask them to reselect their files. For `code_exec_unavailable` (409), explain that Python execution is unavailable. For `step_limit_reached` (409), show “Schrittlimit erreicht”, keep the transcript readable, and offer “Neuen Chat starten”.
+
+### Admin Agenten and Agent-Protokoll
+
+Both routes use the agent chat JSON `error` field for pre-stream refusals.
+
+| HTTP | Identifier | German | English |
+| --- | --- | --- | --- |
+| 400 | `invalid_agent_settings` | Prüfe Name, Beschreibung, Schrittlimit und Verfügbarkeit. | Check the name, description, step limit and availability. |
+| 400 | `invalid_agent_pagination` | Lade das Agent-Protokoll erneut. | Reload the agent log. |

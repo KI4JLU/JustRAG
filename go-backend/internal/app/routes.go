@@ -1500,6 +1500,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	chatHandler := chat.NewHandler(rc.chatStore, rc.aiResolver, rc.searchService, chatOpts...)
 	agentChatConfluence := confluence.NewStore(rc.infra.db.Main)
 	agentChat := chat.NewAgentChatHandler(chat.AgentChatDeps{
+		CodeExecutor:  codeExecutor,
 		Store:         rc.chatStore,
 		SiteConfig:    rc.chatStore,
 		KBConfig:      rc.kbConfigStore,
@@ -1580,6 +1581,12 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("POST /api/kb/{id}/chat", chatRL.Middleware(rc.kbUseChain(chatHandler.SendMessage)))
 	// Agentic chat (AG-UI). 404 unless chat_agent_chat_enabled is on for the
 	// KB; same auth + KB-view chain and "chat" rate limiter as the route above.
+	rc.mux.Handle("GET /api/admin/agents", rc.adminChain(agentChat.AdminAgents))
+	rc.mux.Handle("PUT /api/admin/agents/{agentId}", rc.adminChain(agentChat.UpdateAgent))
+	rc.mux.Handle("GET /api/chats/{id}/agent-events", rc.adminChain(agentChat.AgentEvents))
+	rc.mux.Handle("GET /api/agents", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ListAgents)))
+	rc.mux.Handle("GET /api/agents/{agentId}/chats", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ListAgentChats)))
+	rc.mux.Handle("POST /api/agents/{agentId}/agui/chat", rc.authMw.Authenticate(chatRL.Middleware(http.HandlerFunc(agentChat.SendAgent))))
 	rc.mux.Handle("POST /api/kb/{id}/agui/chat", chatRL.Middleware(rc.kbUseChain(agentChat.ServeHTTP)))
 	// In-chat document comparison: upload a document to compare against the KB.
 	// Same auth + KB-view ACL chain and "chat" rate limiter as the chat send route —

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
+	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/genai"
@@ -21,6 +22,7 @@ import (
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chatturn"
+	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/confluence"
 	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/httputil"
@@ -46,18 +48,19 @@ const agentKBSearchSchema = `{"type":"object","properties":{"query":{"type":"str
 
 // AgentChatDeps are the shared dependencies of the agent chat endpoint.
 type AgentChatDeps struct {
-	Store      *PGStore
-	SiteConfig SiteConfigReader       // global reader
-	KBConfig   KBConfigOverrideLister // per-KB overrides (as Handler.forKB)
-	AI         *ai.ConfigResolver
-	Search     *vector.SearchService
-	Registry   *mcp.Registry // memory_* tools, dead-end web action; may be nil
-	Sessions   *adkbridge.PGSessionService
-	Auth       *auth.Middleware
-	Runs       *adkbridge.RunStore
-	Usage      usage.Recorder // may be nil
-	TurnRunner *chatturn.Runner
-	TurnReader *chatturn.Handler
+	CodeExecutor *codeexec.Executor
+	Store        *PGStore
+	SiteConfig   SiteConfigReader       // global reader
+	KBConfig     KBConfigOverrideLister // per-KB overrides (as Handler.forKB)
+	AI           *ai.ConfigResolver
+	Search       *vector.SearchService
+	Registry     *mcp.Registry // memory_* tools, dead-end web action; may be nil
+	Sessions     *adkbridge.PGSessionService
+	Auth         *auth.Middleware
+	Runs         *adkbridge.RunStore
+	Usage        usage.Recorder // may be nil
+	TurnRunner   *chatturn.Runner
+	TurnReader   *chatturn.Handler
 	// SessionMemory, when set, enables the memory_* tools on KBs with
 	// chat session memory on.
 	SessionMemory sessionmem.Store
@@ -74,9 +77,10 @@ type AgentChatDeps struct {
 	FileDates FileDateLookup
 
 	// Test seams: live KB access, the answer model and retrieval (PrepareChatContext).
-	kbAccess kbaccess.KBStore
-	modelFor func(ctx context.Context, kbID string) (*adkbridge.Model, error)
-	prepare  func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
+	lookupAgent func(string) (AgentDefinition, bool)
+	kbAccess    kbaccess.KBStore
+	modelFor    func(ctx context.Context, kbID string) (*adkbridge.Model, error)
+	prepare     func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
 	// kbPrompt is Store.GetKBSystemPrompt; condense is CondenseFollowUp
 	// over Store.
 	kbPrompt func(ctx context.Context, kbID string) (*string, error)
@@ -94,6 +98,9 @@ type AgentChatHandler struct{ d AgentChatDeps }
 
 // NewAgentChatHandler returns the handler.
 func NewAgentChatHandler(d AgentChatDeps) *AgentChatHandler {
+	if d.lookupAgent == nil {
+		d.lookupAgent = LookupAgent
+	}
 	if d.kbAccess == nil && d.Store != nil {
 		d.kbAccess = kbaccess.NewStore(d.Store.pool)
 	}
@@ -130,34 +137,11 @@ func (h *AgentChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// agui decodes the body itself; read it once here for forwardedProps
-	// and hand agui an identical copy.
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agentChatMaxBody))
-	if err != nil {
-		writeAgentChatError(w, http.StatusBadRequest, "bad_request")
+	raw, in, ok := readAgentInput(w, r)
+	if !ok {
 		return
 	}
-	var in types.RunAgentInput
-	decoded := json.Unmarshal(raw, &in) == nil
-	if decoded && len(in.Resume) == 0 {
-		// A new question gets the legacy chat's checks (Ruling P2-R13),
-		// before anything is written or sent to a model. A body agui
-		// cannot use is left for agui to refuse.
-		if m, err := agui.Input(ctx, &in, nil); err == nil {
-			userID := ""
-			if u := auth.UserFromContext(ctx); u != nil {
-				userID = u.ID
-			}
-			if msg := messageTextError(userID, contentTextOf(m)); msg != "" {
-				httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, msg)
-				return
-			}
-		}
-	}
-	props := agentChatProps{language: defaultLanguage}
-	if decoded {
-		props = agentChatPropsOf(&in)
-	}
+	props := agentChatPropsOf(&in)
 
 	if h.d.TurnRunner != nil {
 		enabled, err := h.d.TurnRunner.Enabled(ctx)
@@ -166,10 +150,6 @@ func (h *AgentChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if enabled {
-			if !decoded {
-				writeAgentChatError(w, http.StatusBadRequest, "bad_request")
-				return
-			}
 			h.sendAsyncAgentChat(w, r.WithContext(ctx), access, reader, searcher, in, props)
 			return
 		}
@@ -182,7 +162,7 @@ func (h *AgentChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.d.TurnRunner != nil {
 		hooks.historyChanged = h.d.TurnRunner.HistoryChanged
 	}
-	retriever := h.newRetriever(ctx, kbID, reader, searcher, props.language, hooks)
+	retriever := h.newRetriever(ctx, kbID, reader, searcher, props, hooks)
 	hooks.retriever = retriever
 	run, err := h.runner(ctx, kbID, reader, retriever, props, false)
 	if err != nil {
@@ -211,19 +191,61 @@ func (h *AgentChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}).ServeHTTP(w, r)
 }
 
+func readAgentInput(w http.ResponseWriter, r *http.Request) ([]byte, types.RunAgentInput, bool) {
+	ctx := r.Context()
+	// agui decodes the body itself; read it once here for forwardedProps
+	// and hand agui an identical copy.
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agentChatMaxBody))
+	if err != nil {
+		writeAgentChatError(w, http.StatusBadRequest, "bad_request")
+		return nil, types.RunAgentInput{}, false
+	}
+	var in types.RunAgentInput
+	if json.Unmarshal(raw, &in) != nil {
+		writeAgentChatError(w, http.StatusBadRequest, "bad_request")
+		return nil, in, false
+	}
+	if len(in.Resume) == 0 {
+		// A new question gets the legacy chat's checks (Ruling P2-R13),
+		// before anything is written or sent to a model. A body agui
+		// cannot use is left for agui to refuse.
+		if m, err := agui.Input(ctx, &in, nil); err == nil {
+			userID := ""
+			if u := auth.UserFromContext(ctx); u != nil {
+				userID = u.ID
+			}
+			if msg := messageTextError(userID, contentTextOf(m)); msg != "" {
+				httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, msg)
+				return nil, types.RunAgentInput{}, false
+			}
+		}
+	}
+	return raw, in, true
+}
+
 // newRetriever builds the turn's retriever with the legacy standard path's
 // prompt inputs (Ruling P2-R16): the KB's configured system prompt, the
 // overlay's current-date line, the file-date lookup, and a condenser that
 // rewrites a follow-up into a standalone query over the thread's persisted
 // history (the history before this turn's question, read when the floor
 // retrieval runs — after TurnStarted stored the question).
-func (h *AgentChatHandler) newRetriever(ctx context.Context, kbID string, reader SiteConfigReader, searcher vector.Searcher, lang string, hooks *agentChatHooks) *AgentRetriever {
+func (h *AgentChatHandler) newRetriever(ctx context.Context, kbID string, reader SiteConfigReader, searcher vector.Searcher, props agentChatProps, hooks *agentChatHooks) *AgentRetriever {
+	if kbID == "" {
+		return nil
+	}
+	lang := props.language
+	var instruction string
+	if props.agent != nil {
+		instruction = props.agent.Instruction
+	} else {
+		instruction = h.kbSystemPrompt(ctx, kbID)
+	}
 	r := &AgentRetriever{
 		AI:              h.d.AI,
 		Search:          searcher,
 		Config:          reader,
 		Lang:            lang,
-		KbSystemPrompt:  h.kbSystemPrompt(ctx, kbID),
+		KbSystemPrompt:  instruction,
 		CurrentDateLine: SystemPromptDateLine(ctx, reader, lang),
 		FileDates:       h.d.FileDates,
 		prepare:         h.d.prepare,
@@ -290,7 +312,7 @@ func (h *AgentChatHandler) forKB(ctx context.Context, kbID string) (SiteConfigRe
 	if h.d.Search != nil {
 		searcher = h.d.Search
 	}
-	if h.d.KBConfig == nil {
+	if h.d.KBConfig == nil || kbID == "" {
 		return reader, searcher
 	}
 	overrides, err := h.d.KBConfig.ListKBOverrides(ctx, kbID)
@@ -318,6 +340,9 @@ func (h *AgentChatHandler) scope(access *kbaccess.KBAccessResult) agui.ScopeFunc
 		if user == nil || user.ID == "" {
 			return adkbridge.Scope{}, agui.ErrUnauthorized
 		}
+		if access == nil {
+			return adkbridge.Scope{UserID: user.ID}, nil
+		}
 		return adkbridge.Scope{
 			UserID:       user.ID,
 			KBID:         access.KB.ID,
@@ -344,7 +369,12 @@ func (h *AgentChatHandler) scope(access *kbaccess.KBAccessResult) agui.ScopeFunc
 // runner builds the turn's flow (model, tools, dead-end actions) and its
 // runner. Everything is per request: the retriever holds the turn's sources.
 func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever, props agentChatProps, includeHistory bool) (*runner.Runner, error) {
-	model, err := h.model(ctx, kbID, props.reasoning)
+	modelKB := kbID
+	if props.agent != nil {
+		// An attached topic supplies evidence. Its model override belongs to KB chat.
+		modelKB = ""
+	}
+	baseModel, err := h.model(ctx, modelKB, props.reasoning)
 	if err != nil {
 		return nil, err
 	}
@@ -356,14 +386,38 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	}
 	slices.Sort(allowed)
 	maxToolCalls, _ := agentTurnLimits(ctx, reader)
+	tools := h.answerTools(ctx, kbID, reader, retriever)
+	var instruction string
+	if def := props.agent; def != nil {
+		instruction = def.Instruction
+		if props.codeEnabled {
+			codeTools, err := adkbridge.RegistryTools(h.d.Registry, "", []string{"code_exec"})
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, codeTools...)
+		}
+		tools = slices.DeleteFunc(tools, func(t tool.Tool) bool { return !slices.Contains(def.Tools, t.Name()) })
+		allowed = slices.DeleteFunc(allowed, func(name string) bool { return !slices.Contains(def.Tools, name) })
+		if props.resumeAnswer && !props.codeEnabled {
+			tools = append(tools, disabledCodeResume{})
+		}
+	}
 	var counter FileCounter
 	if h.d.Files != nil {
 		counter = FileCounterFromLimits(h.d.Files)
 	}
+	var answerModel model.LLM = baseModel
+	if props.steps != nil {
+		answerModel = &stepModel{LLM: baseModel, steps: props.steps}
+	}
 	flow, err := NewAgentFlow(AgentFlowDeps{
-		Model:                model,
+		Model:                answerModel,
+		ResumeAnswer:         props.resumeAnswer,
+		FileInstruction:      props.fileInstruction,
 		Retriever:            retriever,
-		Tools:                h.answerTools(ctx, kbID, reader, retriever),
+		Tools:                tools,
+		Instruction:          instruction,
 		FileCounter:          counter,
 		Allowed:              allowed,
 		ActDispatch:          act,
@@ -447,6 +501,9 @@ func (h *AgentChatHandler) model(ctx context.Context, kbID, effort string) (*adk
 // a fresh workflow run from Start, so the approved call never runs. Web
 // search stays reachable through the dead-end "web" action.
 func (h *AgentChatHandler) answerTools(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever) []tool.Tool {
+	if kbID == "" {
+		return nil
+	}
 	out := []tool.Tool{adkbridge.NewTool(adkbridge.ToolSpec{
 		Name:        "kb_search",
 		Description: "Search this knowledge base again, e.g. for a follow-up aspect of the question. Results are numbered like the context; cite them as [n].",
@@ -484,10 +541,15 @@ func approvalFreeTools(tools []tool.Tool) []tool.Tool {
 	return out
 }
 
-// agentChatProps are the forwardedProps the agent chat reads.
+// agentChatProps holds validated request options and server-selected turn configuration.
 type agentChatProps struct {
-	reasoning string // low | medium | high; "" = none
-	language  string // a supported language, default otherwise
+	codeEnabled, resumeAnswer bool
+	steps                     *agentSteps
+	fileInstruction           string
+	attachmentIDs             []string
+	agent                     *AgentDefinition // server-selected on the independent route
+	reasoning                 string           // low | medium | high; "" = none
+	language                  string           // a supported language, default otherwise
 }
 
 // agentChatPropsOf reads forwardedProps. Anything malformed or unknown

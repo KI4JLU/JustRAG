@@ -14,6 +14,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/agui"
+	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/confluence"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/mcp"
@@ -56,7 +57,7 @@ func TestAnswerToolsAreApprovalFree(t *testing.T) {
 	reg := mcp.NewRegistry()
 	noop := mcp.ToolHandlerFunc(func(context.Context, json.RawMessage) (mcp.ToolResult, error) { return mcp.ToolResult{}, nil })
 	schema := json.RawMessage(`{"type":"object"}`)
-	for _, n := range []string{"web_search", "memory_read", "memory_write"} {
+	for _, n := range []string{"code_exec", "web_search", "memory_read", "memory_write"} {
 		reg.RegisterBuiltin(mcp.Tool{Name: n, Description: n, InputSchema: schema, Handler: noop})
 	}
 	h := NewAgentChatHandler(AgentChatDeps{Registry: reg, SessionMemory: sessionmem.NewInMemoryStore()})
@@ -99,11 +100,11 @@ func TestNewRetrieverWiresLegacyPromptInputs(t *testing.T) {
 		},
 	})
 	hooks := &agentChatHooks{}
-	r := h.newRetriever(context.Background(), "kb1", mapSiteConfig{}, nil, "en", hooks)
+	r := h.newRetriever(context.Background(), "kb1", mapSiteConfig{}, nil, agentChatProps{language: "en"}, hooks)
 	if r.KbSystemPrompt != "KB-PROMPT kb1" || r.CurrentDateLine == "" || r.FileDates == nil || r.Lang != "en" {
 		t.Fatalf("retriever = %+v", r)
 	}
-	if off := h.newRetriever(context.Background(), "kb1", mapSiteConfig{"chat_date_awareness_enabled": "false"}, nil, "de", hooks); off.CurrentDateLine != "" {
+	if off := h.newRetriever(context.Background(), "kb1", mapSiteConfig{"chat_date_awareness_enabled": "false"}, nil, agentChatProps{language: "de"}, hooks); off.CurrentDateLine != "" {
 		t.Fatalf("date line with date awareness off = %q", off.CurrentDateLine)
 	}
 
@@ -248,6 +249,31 @@ func TestAgentTurnLimits(t *testing.T) {
 		calls, deadline := agentTurnLimits(context.Background(), tc.cfg)
 		if calls != tc.calls || deadline != tc.deadline {
 			t.Errorf("%v: limits = %d, %v; want %d, %v", tc.cfg, calls, deadline, tc.calls, tc.deadline)
+		}
+	}
+}
+
+func TestIndependentCodeAvailabilityAndTimeBudget(t *testing.T) {
+	atlas, _ := LookupAgent("atlas")
+	for _, tc := range []struct {
+		flag     string
+		executor *codeexec.Executor
+		want     bool
+	}{
+		{"true", &codeexec.Executor{}, true}, {"false", &codeexec.Executor{}, false}, {"true", nil, false},
+	} {
+		h := NewAgentChatHandler(AgentChatDeps{CodeExecutor: tc.executor, SiteConfig: mapSiteConfig{"chat_code_exec_enabled": tc.flag}})
+		if got := h.codeAvailable(t.Context(), &atlas); got != tc.want {
+			t.Errorf("available = %v, want %v", got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		seconds int
+		enabled bool
+		want    int
+	}{{0, true, 0}, {90, true, 300}, {450, true, 450}, {90, false, 90}} {
+		if got := codeTurnBudget(time.Duration(tc.seconds)*time.Second, tc.enabled); got != time.Duration(tc.want)*time.Second {
+			t.Errorf("budget(%ds, %v) = %v, want %ds", tc.seconds, tc.enabled, got, tc.want)
 		}
 	}
 }

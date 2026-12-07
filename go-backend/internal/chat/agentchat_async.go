@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
@@ -17,6 +18,7 @@ import (
 	"github.com/justrag/go-backend/internal/agui"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chatturn"
+	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
@@ -44,7 +46,10 @@ func (h *AgentChatHandler) sendAsyncAgentChat(w http.ResponseWriter, r *http.Req
 		return
 	}
 	hooks := &agentChatHooks{store: h.d.Store}
-	if in.ThreadID != "" {
+	if props.agent != nil {
+		sc.AgentID = props.agent.ID
+	}
+	if in.ThreadID != "" && sc.AgentID == "" {
 		in.ThreadID, err = hooks.ResolveThread(ctx, sc, in.ThreadID, "")
 		if err != nil {
 			writeAsyncAgentError(ctx, w, err)
@@ -65,6 +70,12 @@ func (h *AgentChatHandler) sendAsyncAgentChat(w http.ResponseWriter, r *http.Req
 		h.attachAgentTurn(ctx, w, sc, user, existing)
 		return
 	}
+	if props.agent != nil && in.ThreadID != "" {
+		if err := checkAgentSteps(ctx, h.d.Store.pool, in.ThreadID, props.agent.MaxSteps); err != nil {
+			writeAsyncAgentError(ctx, w, err)
+			return
+		}
+	}
 	msg, err := agui.PrepareInput(ctx, agentChatApp, h.d.Sessions, h.d.Runs, sc, &in)
 	if err != nil {
 		if resume {
@@ -78,7 +89,7 @@ func (h *AgentChatHandler) sendAsyncAgentChat(w http.ResponseWriter, r *http.Req
 		writeAsyncAgentError(ctx, w, err)
 		return
 	}
-	if !resume && in.ThreadID != "" {
+	if sc.AgentID == "" && !resume && in.ThreadID != "" {
 		kb, found, err := h.d.Runs.ThreadKB(ctx, agentChatApp, sc.UserID, in.ThreadID)
 		if err != nil {
 			writeAsyncAgentError(ctx, w, err)
@@ -95,12 +106,21 @@ func (h *AgentChatHandler) sendAsyncAgentChat(w http.ResponseWriter, r *http.Req
 		runID = uuid.New()
 	}
 	in.RunID = runID.String()
-	admit := h.agentAdmission(ctx, sc, in, msg, key, hooks)
+	grant, err := h.prepareCodeInput(ctx, in, msg, &props)
+	if err != nil {
+		writeAsyncAgentError(ctx, w, err)
+		return
+	}
+	admit := h.agentAdmission(ctx, sc, in, msg, key, hooks, props, grant)
 	admit.CheckAccess = func(ctx context.Context, turn chatturn.Snapshot) error {
 		return h.d.TurnReader.CheckOwnerAccess(ctx, user, turn.ChatID)
 	}
 	turn, _, err := h.d.TurnRunner.Start(ctx, admit, func(ctx context.Context, turn chatturn.Snapshot, sink *chatturn.Sink) error {
-		ctx = logctx.Attach(kbaccess.WithAccess(auth.WithUser(ctx, user), access))
+		ctx = auth.WithUser(ctx, user)
+		if access != nil {
+			ctx = kbaccess.WithAccess(ctx, access)
+		}
+		ctx = logctx.Attach(ctx)
 		return h.executeAsyncAgent(ctx, turn, sink, sc, in, msg, props, reader, searcher, hooks)
 	})
 	if err != nil {
@@ -127,13 +147,17 @@ func (h *AgentChatHandler) attachAgentTurn(ctx context.Context, w http.ResponseW
 	h.d.TurnReader.Attach(ctx, w, turn, user, "")
 }
 
-func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scope, in types.RunAgentInput, msg *genai.Content, key string, hooks *agentChatHooks) chatturn.Admission {
+func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scope, in types.RunAgentInput, msg *genai.Content, key string, hooks *agentChatHooks, props agentChatProps, grant bool) chatturn.Admission {
 	admit := chatturn.Admission{UserID: sc.UserID, ChatID: in.ThreadID, ClientRequestID: key, Kind: chatturn.Agent}
+	admit.IndependentAgent = sc.AgentID != ""
 	var parentID string
 	if len(in.Resume) == 0 {
 		question := contentTextOf(msg)
 		if in.ThreadID == "" {
 			admit.CreateChat = func(ctx context.Context, tx pgx.Tx) (string, error) {
+				if sc.AgentID != "" {
+					return createAgentChat(ctx, tx, sc, chatTitle(question))
+				}
 				row, err := h.d.Store.CreateChatWithRoleTx(ctx, tx, sc.KBID, sc.UserID, chatTitle(question), "", "")
 				if err != nil {
 					return "", err
@@ -149,7 +173,15 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			if open {
 				return "", adkbridge.ErrThreadHasOpenInterrupt
 			}
-			return h.insertAgentQuestion(ctx, tx, chatID, question, hooks)
+			if sc.AgentID != "" && in.ThreadID != "" {
+				if err := bindAgentKB(ctx, tx, sc, chatID); err != nil {
+					return "", err
+				}
+			}
+			if err := checkAttachmentOwners(ctx, tx, sc.UserID, props.attachmentIDs); err != nil {
+				return "", err
+			}
+			return h.insertAgentQuestion(ctx, tx, chatID, question, hooks, props.attachmentIDs)
 		}
 		event := usage.Event{KbID: sc.KBID, UserID: sc.UserID, APIKeyID: auth.APIKeyIDFromContext(ctx), Surface: usage.SurfaceWeb}
 		admit.RecordUsage = func(ctx context.Context, tx pgx.Tx) error { return usage.Insert(ctx, tx, event) }
@@ -163,11 +195,21 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			if err != nil {
 				return "", err
 			}
+			if grant {
+				if err := grantCodeApproval(ctx, tx, sc, parent, in.Resume); err != nil {
+					return "", err
+				}
+			}
 			parentID = parent.ID
 			return agentResumeQuestion(ctx, tx, chatID, parent, ids)
 		}
 	}
 	admit.StartAgent = func(ctx context.Context, tx pgx.Tx, turn chatturn.Snapshot) (agui.ReplayState, error) {
+		if props.agent != nil {
+			if err := checkAgentSteps(ctx, tx, turn.ChatID, props.agent.MaxSteps); err != nil {
+				return agui.ReplayState{}, err
+			}
+		}
 		run := adkbridge.Run{ID: in.RunID, AppName: agentChatApp, ThreadID: turn.ChatID, UserID: sc.UserID, KBID: sc.KBID}
 		runID, err := h.d.Runs.StartForTurn(ctx, tx, run, turn.ID, parentID)
 		return agui.ReplayState{RunID: runID, ParentRunID: parentID}, err
@@ -175,7 +217,7 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 	return admit
 }
 
-func (h *AgentChatHandler) insertAgentQuestion(ctx context.Context, tx pgx.Tx, chatID, question string, hooks *agentChatHooks) (string, error) {
+func (h *AgentChatHandler) insertAgentQuestion(ctx context.Context, tx pgx.Tx, chatID, question string, hooks *agentChatHooks, attachments []string) (string, error) {
 	var parent string
 	err := tx.QueryRow(ctx, `SELECT id::text FROM messages WHERE chat_id = $1 AND (role <> 'ai' OR content <> '')
 		ORDER BY created_at DESC, id DESC LIMIT 1`, chatID).Scan(&parent)
@@ -185,7 +227,9 @@ func (h *AgentChatHandler) insertAgentQuestion(ctx context.Context, tx pgx.Tx, c
 	case !errors.Is(err, pgx.ErrNoRows):
 		return "", fmt.Errorf("find agent question parent: %w", err)
 	}
-	row, err := h.d.Store.AddMessageTx(ctx, tx, agentQuestionParams(chatID, question, hooks.parentMsgID))
+	params := agentQuestionParams(chatID, question, hooks.parentMsgID)
+	params.AttachmentIDs = attachments
+	row, err := h.d.Store.AddMessageTx(ctx, tx, params)
 	if err != nil {
 		return "", err
 	}
@@ -247,11 +291,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
-	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props.language, hooks)
-	runner, err := h.runner(ctx, sc.KBID, reader, retriever, props, true)
-	if err != nil {
-		return fmt.Errorf("build detached agent: %w", err)
-	}
+	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props, hooks)
 	in.ParentRunID = nil
 	if turn.AGUI.ParentRunID != "" {
 		in.ParentRunID = &turn.AGUI.ParentRunID
@@ -267,10 +307,28 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	}
 	ctx = adkbridge.WithSessionRun(ctx, in.RunID, turn.AGUI.ParentRunID, interruptIDs...)
 	ctx = context.WithValue(ctx, agentHistoryKey{}, history)
-	if _, budget := agentTurnLimits(ctx, reader); budget > 0 {
+	_, budget := agentTurnLimits(ctx, reader)
+	if props.agent != nil {
+		props.codeEnabled = h.codeAvailable(ctx, props.agent)
+	}
+	budget = codeTurnBudget(budget, props.codeEnabled)
+	if budget > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeoutCause(ctx, budget, chatturn.ErrTimeout)
 		defer cancel()
+	}
+	var codeTurn *codeexec.Turn
+	if props.agent != nil {
+		props.steps = &agentSteps{store: h.d.Store, turn: turn, limit: props.agent.MaxSteps}
+		var err error
+		ctx, codeTurn, err = h.prepareCodeTurn(ctx, turn, &sc, &props, retriever, sink)
+		if err != nil {
+			return err
+		}
+	}
+	runner, err := h.runner(ctx, sc.KBID, reader, retriever, props, true)
+	if err != nil {
+		return fmt.Errorf("build detached agent: %w", err)
 	}
 	out, interrupts, err := agui.Run(ctx, runner, sc, in, msg, turn.AnswerMessageID, agentEventSink(sink))
 	if errors.Is(context.Cause(ctx), chatturn.ErrTimeout) {
@@ -282,21 +340,60 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	pending := make([]adkbridge.OpenInterrupt, 0, len(interrupts))
 	expires := time.Now().Add(h.d.Runs.TTL()).UTC().Format(time.RFC3339)
 	for i, in := range interrupts {
-		pending = append(pending, adkbridge.OpenInterrupt{ID: in.ID, Reason: in.Reason, ToolCallID: in.ToolCallID})
+		toolName, _ := in.Metadata["tool"].(string)
+		pending = append(pending, adkbridge.OpenInterrupt{Tool: toolName, ID: in.ID, Reason: in.Reason, ToolCallID: in.ToolCallID})
 		interrupts[i].ExpiresAt = expires
+		if sc.AgentID != "" && in.Reason == "tool_approval" {
+			interrupts[i].Metadata["allowChat"] = h.offersChatApproval(ctx)
+		}
+	}
+	var sources []ChatSource
+	if retriever != nil {
+		sources = retriever.Sources()
+	}
+	if props.resumeAnswer && retriever != nil && len(interrupts) == 0 {
+		if err := agentEventSink(sink)(events.NewCustomEvent(agui.SourcesEvent, events.WithValue(sources))); err != nil {
+			return err
+		}
+	}
+	var outputs []codeexec.OutputFile
+	var checkpoint *codeResume
+	if codeTurn != nil {
+		outputs = codeTurn.Outputs()
+		if len(interrupts) > 0 && interrupts[0].Reason == "tool_approval" {
+			checkpoint = &codeResume{Outputs: outputs, Sources: sources}
+			if retriever != nil {
+				checkpoint.Prompt = retriever.SystemPrompt()
+				for _, src := range sources {
+					checkpoint.ChunkIDs = append(checkpoint.ChunkIDs, src.ChunkID)
+				}
+			}
+			outputs = nil // one file list on the final answer
+		}
 	}
 	return sink.CompleteAgent(ctx, func(ctx context.Context, tx pgx.Tx, answerID string) error {
 		var reasoning *string
 		if out.Reasoning != "" {
 			reasoning = &out.Reasoning
 		}
+		var ids []string
+		for _, f := range outputs {
+			if !slices.Contains(ids, f.ID) {
+				ids = append(ids, f.ID)
+			}
+		}
+		if checkpoint != nil {
+			if _, err := tx.Exec(ctx, `UPDATE chat_turns SET agent_code_resume=$2 WHERE id=$1`, turn.ID, checkpoint); err != nil {
+				return err
+			}
+		}
 		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
-			ChatID: turn.ChatID, Content: out.Text, Sources: retriever.Sources(), Reasoning: reasoning,
+			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning, AttachmentIDs: ids,
 		}, nil, nil); err != nil {
 			return err
 		}
 		return h.d.Runs.CompleteForTurn(ctx, tx, in.RunID, pending)
-	}, interrupts)
+	}, interrupts, outputs)
 }
 
 func agentEventSink(sink *chatturn.Sink) agui.Emit {
@@ -337,6 +434,10 @@ func writeAsyncAgentError(ctx context.Context, w http.ResponseWriter, err error)
 		writeAgentChatError(w, inputErr.Status, inputErr.Code)
 	case errors.Is(err, agui.ErrThreadNotFound), errors.Is(err, chatturn.ErrNotFound):
 		writeAgentChatError(w, http.StatusNotFound, "thread_not_found")
+	case errors.Is(err, errAgentStepLimit):
+		writeAgentChatError(w, http.StatusConflict, "step_limit_reached")
+	case errors.Is(err, errAgentKBMismatch):
+		writeAgentChatError(w, http.StatusConflict, "thread_kb_mismatch")
 	case errors.Is(err, agui.ErrNoInput):
 		writeAgentChatError(w, http.StatusBadRequest, "no_input")
 	case errors.Is(err, adkbridge.ErrNoOpenInterrupt):

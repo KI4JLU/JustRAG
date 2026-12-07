@@ -41,10 +41,12 @@ type FileCounter func(ctx context.Context, kbID string) (int, error)
 
 // AgentFlowDeps are the per-turn dependencies of NewAgentFlow.
 type AgentFlowDeps struct {
-	Model     *adkbridge.Model
-	Retriever *AgentRetriever
-	// Tools are the answer-time tools, approval-free only (kb_search via
-	// Retriever, memory_*; Ruling P2-R15).
+	ResumeAnswer    bool
+	FileInstruction string
+	Instruction     string // agent definition; permits a direct answer without a retriever
+	Model           model.LLM
+	Retriever       *AgentRetriever
+	// Tools are the allowlisted answer-time tools for this route.
 	Tools []tool.Tool
 	// FileCounter, when set, routes a KB with no files to no_files before
 	// retrieval. nil skips the check.
@@ -84,8 +86,8 @@ type ActionAvailability func(ctx context.Context, sc adkbridge.Scope, tool strin
 // suggest pauses with the offered actions; the resume payload is act's
 // input. act ends the turn itself unless the user chose a web search.
 func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
-	if deps.Model == nil || deps.Retriever == nil {
-		return nil, errors.New("chat: agent flow needs a model and a retriever")
+	if deps.Model == nil || (deps.Retriever == nil && deps.Instruction == "") {
+		return nil, errors.New("chat: agent flow needs a model and answer instructions")
 	}
 	retriever := deps.Retriever
 	budget := &toolCallBudget{max: deps.MaxToolCalls}
@@ -95,10 +97,13 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	}
 	answerAgent, err := llmagent.New(llmagent.Config{
 		Name:        "answer",
-		Description: "Answers the question from the retrieved knowledge-base context.",
+		Description: "Answers the question using the conversation and any retrieved evidence.",
 		Model:       deps.Model,
 		InstructionProvider: func(agent.ReadonlyContext) (string, error) {
-			return retriever.SystemPrompt(), nil
+			if retriever == nil {
+				return deps.Instruction + deps.FileInstruction, nil
+			}
+			return retriever.SystemPrompt() + deps.FileInstruction, nil
 		},
 		IncludeContents:      history,
 		Tools:                deps.Tools,
@@ -107,6 +112,9 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	})
 	if err != nil {
 		return nil, fmt.Errorf("chat: answer agent: %w", err)
+	}
+	if retriever == nil || deps.ResumeAnswer {
+		return answerAgent, nil
 	}
 	answer, err := workflow.NewAgentNode(answerAgent, workflow.NodeConfig{})
 	if err != nil {

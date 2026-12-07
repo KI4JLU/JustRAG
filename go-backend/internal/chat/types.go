@@ -113,6 +113,7 @@ type FlaggedClaimStatus struct {
 
 // ChatRow represents a row from the chats table.
 type ChatRow struct {
+	AgentID   string    `json:"agentId,omitempty" db:"harness_agent_id"`
 	ID        string    `json:"id" db:"id"`
 	KbID      string    `json:"kbId" db:"kb_id"`
 	UserID    string    `json:"userId" db:"user_id"`

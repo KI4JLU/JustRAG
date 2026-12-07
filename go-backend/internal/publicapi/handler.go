@@ -442,7 +442,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch chat")
 			return
 		}
-		if existing == nil || existing.UserID != user.ID || existing.KbID != kbID {
+		if existing == nil || existing.UserID != user.ID || existing.KbID != kbID || existing.AgentID != "" {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusForbidden, "access denied")
 			return
 		}

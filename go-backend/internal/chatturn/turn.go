@@ -87,6 +87,8 @@ func (t Snapshot) runFrom() time.Time {
 // CheckAccess runs during generation and post-response work. ErrAccessDenied
 // stops the current work at once, any other error once it persists.
 type Admission struct {
+	// IndependentAgent uses the agent surface admission gate.
+	IndependentAgent                bool
 	UserID, ChatID, ClientRequestID string
 	Kind                            Kind
 	RegenerateQuestionID            string
