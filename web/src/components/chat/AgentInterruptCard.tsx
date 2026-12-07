@@ -7,7 +7,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { AgentApproval } from './AgentApproval';
 import { errorInfo, httpErrorFrom, userErrorMessage } from '../../utils/userErrors';
 
-export function AgentInterruptCard({ chatId, turnId, agentId, selectQuestion, onDecided }: { chatId: string; turnId: string; agentId: string; selectQuestion: (id: string) => void; onDecided: (receipts: ApprovalReceipt[]) => void }) {
+export function AgentInterruptCard({ chatId, turnId, agentId, kbId, selectQuestion, onDecided }: { chatId: string; turnId: string; agentId: string; kbId?: string; selectQuestion: (id: string) => void; onDecided: (receipts: ApprovalReceipt[]) => void }) {
   const turns = useChatTurns();
   const { t, language } = useTheme();
   const toast = useToast();
@@ -31,7 +31,7 @@ export function AgentInterruptCard({ chatId, turnId, agentId, selectQuestion, on
       const identity = JSON.stringify(choices);
       if (attempt.current?.choice !== identity) attempt.current = { choice: identity, key: crypto.randomUUID() };
       const response = await postAgentTurn(agentId, attempt.current.key, controller.signal,
-        { threadId: chatId, messages: [], resume: choices, forwardedProps: { language } });
+        { threadId: chatId, messages: [], resume: choices, forwardedProps: { language } }, kbId);
       if (!response.ok) throw await httpErrorFrom(response);
       const id = response.headers.get('X-Chat-Turn-Id');
       if (!id || response.headers.get('X-Chat-Id') !== chatId) throw new Error('missing admission');

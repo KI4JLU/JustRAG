@@ -153,7 +153,7 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
                           {message.id && byQuestion.get(message.id)?.map(receipt => <ApprovalResult key={receipt.id} receipt={receipt} />)}
                         </MessageScrollerItem>;
                       })}
-                      {paused && !limitReached && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} onDecided={onDecided} selectQuestion={chat.setActiveLeafId} />}
+                      {paused && !limitReached && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} kbId={kbId} onDecided={onDecided} selectQuestion={chat.setActiveLeafId} />}
                       {limitReached && <Alert tone="warning" live="polite">
                         <AlertTitle>{t('agentLimitTitle')}</AlertTitle>
                         <AlertDescription>{stepLimit != null ? t('agentLimitExplanation').replace('{n}', String(stepLimit)) : t('agentLimitUnknown')}</AlertDescription>

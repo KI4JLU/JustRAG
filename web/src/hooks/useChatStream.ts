@@ -179,7 +179,7 @@ export function useChatStream({
     const thisRequestId = ++requestIdRef.current;
     let originChatId = activeChatIdRef.current;
     const preview = getKbPreview();
-    const previewRole = !agent && preview && preview.kbId === kbId ? preview.role : null;
+    const previewRole = preview && preview.kbId === kbId ? preview.role : null;
     const originSelection = selectionRef.current;
     const leftChat = () => selectionRef.current !== originSelection || (!agent && currentKbIdRef.current !== kbId)
       || activeChatIdRef.current !== originChatId;
