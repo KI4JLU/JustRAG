@@ -1,23 +1,15 @@
-import { memo, useEffect, useId, useMemo, useState } from 'react';
-import axios from 'axios';
+import { memo, useId, useState } from 'react';
 import {
     Accordion, AccordionContent, AccordionItem, AccordionTrigger, Alert, AlertDescription, Badge, Button,
     Collapsible, CollapsibleContent, CollapsibleTrigger, PanelSection, SettingsRow, Skeleton, Stack, Switch,
 } from '@ki4jlu/design-system';
-import { API_BASE_URL } from '../../api';
+import { useAdminMcpSettings } from '../../contexts/AdminMcpSettingsContext';
 import { useTheme } from '../../contexts/ThemeContext';
-import { useToast } from '../../contexts/ToastContext';
 import { useSearchMatches, useSearchRevealForm } from '../../hooks/useSearchReveal';
-import { userErrorMessage } from '../../utils/userErrors';
 import { TextareaFieldRow } from '../form/SettingsFieldRow';
 import { FooterActions } from './FooterActions';
-import McpServerForm, { type McpServerDraft } from './McpServerForm';
-import { MCP_BUILTIN_LABELS, parseServers, type McpStatus, type McpTool } from './mcpServers';
-
-const configUrl = API_BASE_URL + '/api/site-config';
-const mcpUrl = API_BASE_URL + '/api/admin/mcp';
-const emptyDraft: McpServerDraft = { name: '', url: '', bearer: false, token: '' };
-type Config = Record<string, string>;
+import McpServerForm from './McpServerForm';
+import { MCP_BUILTIN_LABELS, type McpStatus, type McpTool } from './mcpServers';
 
 function ToolList({ tools }: { tools: McpTool[] }) {
     return (
@@ -75,101 +67,30 @@ function LoadingRows() {
 
 export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLElement | null }) {
     const { t } = useTheme();
-    const toast = useToast();
     const registryLabel = useId();
     const codeLabel = useId();
     const codeHelp = useId();
-    const [saved, setSaved] = useState<Config | null>(null);
-    const [changes, setChanges] = useState<Config>({});
-    const [configError, setConfigError] = useState(false);
-    const [attempt, setAttempt] = useState(0);
-    const [status, setStatus] = useState<McpStatus | null>(null);
-    const [statusError, setStatusError] = useState(false);
-    const [checking, setChecking] = useState(true);
-    const [saving, setSaving] = useState(false);
     const [showJson, setShowJson] = useState(false);
-    const [draft, setDraft] = useState<McpServerDraft | null>(null);
-
-    useEffect(() => {
-        const abort = new AbortController();
-        const options = { signal: abort.signal };
-        axios.get<Config>(configUrl, options).then(res => {
-            if (!abort.signal.aborted) setSaved(res.data);
-        }).catch(() => { if (!abort.signal.aborted) setConfigError(true); });
-        axios.get<McpStatus>(mcpUrl + '/status', options).then(res => {
-            if (!abort.signal.aborted) setStatus(res.data);
-        }).catch(() => { if (!abort.signal.aborted) setStatusError(true); })
-            .finally(() => { if (!abort.signal.aborted) setChecking(false); });
-        return () => abort.abort();
-    }, [attempt]);
-
-    const config = { ...saved, ...changes };
-    const raw = config.mcp_servers ?? '[]';
-    const { servers, error } = useMemo(() => parseServers(raw), [raw]);
+    const { saved, changes, configError, status, statusError, checking, saving, draft, setDraft, raw,
+        servers, error, edit, editServers, enabled, checkServers, save, openForm, addServer, retry } = useAdminMcpSettings();
     const searchJson = useSearchMatches([t('admMcpServersLabel'), 'mcp_servers']);
     const searchForm = useSearchMatches(['admMcpName', 'admMcpUrl', 'admMcpAuth', 'admMcpAddServer'].map(t));
     const searchBearer = useSearchMatches([t('admMcpBearer'), t('admMcpToken')]);
     const target = saved && !error && !saving && (searchForm || searchBearer) ? (searchBearer ? 'bearer' : 'none') : null;
     useSearchRevealForm(target, draft !== null, draft,
-        type => setDraft({ ...emptyDraft, bearer: type === 'bearer' }), () => setDraft(null));
-
-    const edit = (key: string, value: string) => setChanges(prev => ({ ...prev, [key]: value }));
-    const enabled = (key: string) => config[key] === 'true' || config[key] === '1';
-
-    // Reload reads the saved specs and probes their tools. A request body cannot test a draft server.
-    async function checkServers() {
-        setChecking(true);
-        setStatusError(false);
-        try {
-            const res = await axios.post<McpStatus>(mcpUrl + '/reload');
-            setStatus(res.data);
-        } catch {
-            setStatusError(true);
-        } finally {
-            setChecking(false);
-        }
-    }
-
-    async function save() {
-        if (!saved || error || saving) return;
-        const patch = Object.fromEntries(Object.entries(changes).filter(([key, value]) => value !== saved[key]));
-        if ('mcp_servers' in patch && !patch.mcp_servers.trim()) patch.mcp_servers = '[]';
-        setSaving(true);
-        try {
-            if (Object.keys(patch).length) {
-                const res = await axios.post<Config>(configUrl, { configs: patch });
-                // The response contains the persisted keys with credential headers masked.
-                setSaved(prev => ({ ...prev, ...res.data }));
-                setChanges({});
-            }
-            toast.success(t('settingsSaved'));
-            if ('mcp_servers' in patch) await checkServers();
-        } catch (e) {
-            toast.error(userErrorMessage(e, t, { fallbackKey: 'settingsSaveError' }));
-        } finally {
-            setSaving(false);
-        }
-    }
+        type => openForm(type === 'bearer'), () => setDraft(null));
 
     if (!saved) {
         if (!configError) return <LoadingRows />;
         return (
             <Alert tone="error"><AlertDescription>{t('siteConfigFetchError')}</AlertDescription>
-                <FooterActions slot={footerSlot}><Button onClick={() => {
-                    setConfigError(false);
-                    setStatusError(false);
-                    setChecking(true);
-                    setAttempt(n => n + 1);
-                }}>{t('refresh')}</Button></FooterActions>
+                <FooterActions slot={footerSlot}><Button onClick={retry}>{t('refresh')}</Button></FooterActions>
             </Alert>
         );
     }
 
     if (draft) return <McpServerForm draft={draft} setDraft={setDraft} servers={servers} footerSlot={footerSlot}
-        onCancel={() => setDraft(null)} onAdd={server => {
-            edit('mcp_servers', JSON.stringify([...servers, server], null, 2));
-            setDraft(null);
-        }} />;
+        onCancel={() => setDraft(null)} onAdd={addServer} />;
 
     const builtins = [...(status?.builtins ?? [])].sort((a, b) => a.name.localeCompare(b.name));
     const codeExec = <SettingsRow key="code_exec" label={t('chatCodeExecEnabled')} labelId={codeLabel}
@@ -203,7 +124,7 @@ export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLEleme
                 {!checking && !statusError && unapplied.map(server => (
                     <SettingsRow key={server.name + server.url} label={server.name} description={t('admMcpNotChecked')} />
                 ))}
-                {changes.mcp_servers !== undefined && changes.mcp_servers !== saved.mcp_servers && <p>{t('admMcpPending')}</p>}
+                {changes.mcp_servers !== undefined && <p>{t('admMcpPending')}</p>}
             </PanelSection>
 
             <Collapsible open={jsonOpen} onOpenChange={setShowJson}>
@@ -211,12 +132,12 @@ export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLEleme
                 <CollapsibleContent>
                     <TextareaFieldRow width="wide" label={t('admMcpServersLabel')} help={t('admMcpServersHelp')}
                         value={raw} disabled={saving} rows={8} spellCheck={false} error={error && t(error)}
-                        onChange={event => edit('mcp_servers', event.target.value)} />
+                        onChange={event => editServers(event.target.value)} />
                 </CollapsibleContent>
             </Collapsible>
             <FooterActions slot={footerSlot}>
                 <Button type="button" variant="outline" disabled={saving || checking} onClick={checkServers}>{t('admMcpCheck')}</Button>
-                <Button type="button" variant="outline" disabled={saving || Boolean(error)} onClick={() => setDraft(emptyDraft)}>{t('admMcpAddServer')}</Button>
+                <Button type="button" variant="outline" disabled={saving || Boolean(error)} onClick={() => openForm(false)}>{t('admMcpAddServer')}</Button>
                 <Button type="button" disabled={saving || checking || Boolean(error)} onClick={save}>{t('saveSettings')}</Button>
             </FooterActions>
         </Stack>

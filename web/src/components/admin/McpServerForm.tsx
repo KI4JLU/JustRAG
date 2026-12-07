@@ -3,7 +3,7 @@ import { BreadcrumbBack, Button, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { FieldRow, SelectFieldRow } from '../form/SettingsFieldRow';
 import { FooterActions } from './FooterActions';
-import type { McpServerSpec } from './mcpServers';
+import { MCP_HEADER_MASK, type McpServerSpec } from './mcpServers';
 
 export interface McpServerDraft {
     name: string;
@@ -16,7 +16,7 @@ interface Props {
     draft: McpServerDraft;
     setDraft: (value: McpServerDraft) => void;
     servers: McpServerSpec[];
-    onAdd: (server: McpServerSpec) => void;
+    onAdd: (server: McpServerSpec, token?: string) => void;
     onCancel: () => void;
     footerSlot?: HTMLElement | null;
 }
@@ -37,7 +37,11 @@ export default function McpServerForm({ draft, setDraft, servers, onAdd, onCance
                 event.preventDefault();
                 setSubmitted(true);
                 if (nameError || !validUrl || !validToken) return;
-                onAdd({ name, url, ...(draft.bearer ? { headers: { Authorization: 'Bearer ' + draft.token.trim() } } : {}) });
+                if (draft.bearer) {
+                    onAdd({ name, url, headers: { Authorization: MCP_HEADER_MASK } }, draft.token.trim());
+                } else {
+                    onAdd({ name, url });
+                }
             }}>
                 <BreadcrumbBack trail={[t('admMcpTitle')]} labels={{ nav: t('breadcrumbNav'), back: t('backTo') }} onClick={onCancel} />
                 <h3>{t('admMcpAddServer')}</h3>

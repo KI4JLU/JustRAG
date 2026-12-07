@@ -89,6 +89,7 @@ export function useHistoryPages(
   const [status, setStatus] = useState<HistoryPageStatus>('loading');
   // Writes that settle during this read also apply to its eventual response.
   const request = useRef<{ controller: AbortController; patches: Patch[]; refreshPending: boolean; background: boolean; morePending: boolean } | null>(null);
+  const agentRead = useRef<AbortController | null>(null);
   const [resumeMore, setResumeMore] = useState(0);
   const readVersion = useRef(0);
   const extendOnRetry = useRef(true);
@@ -100,24 +101,14 @@ export function useHistoryPages(
     const active = { controller, patches, refreshPending: false, background, morePending };
     request.current = active;
     let settledDepth = loadedDepth;
-    return Promise.all([
-      fetchPages(params, controller.signal, cursor, depth),
-      agent && !cursor ? fetchAgentRows(agent.id, controller.signal) : [],
-    ]).then(([page, agentRows]) => {
+    if (!cursor) {
+      agentRead.current?.abort();
+      agentRead.current = controller;
+    }
+    const agentRows = agent && !cursor ? fetchAgentRows(agent.id, controller.signal).catch(() => []) : null;
+    return fetchPages(params, controller.signal, cursor, depth).then(page => {
       if (controller.signal.aborted) return;
       settledDepth = (cursor ? loadedDepth : 0) + (extend ? page.pages : 0);
-      // Rows with an accessible KB also come from the paged topic query. Keep
-      // its real topic name, permissions, pin placement and cursor boundary.
-      if (agent) {
-        const listed = new Set(page.observations.map(({ chat }) => chat.id));
-        for (const { chat, revision } of agentRows) {
-          if (listed.has(chat.id)) continue;
-          const kb = topicLookup.current?.get(chat.kbId);
-          page.observations.push({ chat: { ...chat, kbName: kb?.name ?? agent.name,
-            kbVisibility: kb?.isGlobal || kb?.visibility === 'public' ? 'public' : 'private',
-            kbRole: kb?.myRole ?? 'view' }, revision });
-        }
-      }
       for (const { chat, revision } of page.observations) turns?.observeRows([chat], revision);
       setLoaded(prev => {
         const previous = new Map(prev.rows.map(row => [row.id, row]));
@@ -136,6 +127,28 @@ export function useHistoryPages(
         return patches.reduce<LoadedHistory>((current, patch) => patch(current), loaded);
       });
       setStatus('ready');
+      if (agentRows && agent) void agentRows.then(observations => {
+        if (controller.signal.aborted || !observations.length) return;
+        const extras = observations.map(({ chat, revision }) => {
+          const kb = topicLookup.current?.get(chat.kbId);
+          const row: ChatListEntry = { ...chat, kbName: kb?.name ?? agent.name,
+            kbVisibility: kb?.isGlobal || kb?.visibility === 'public' ? 'public' : 'private',
+            kbRole: kb?.myRole ?? 'view' };
+          turns?.observeRows([row], revision);
+          return { row, revision };
+        });
+        setLoaded(prev => {
+          // A topic page has authoritative names, placement and permissions.
+          const revisions = new Map(prev.revisions);
+          const rows = [...prev.rows];
+          for (const { row, revision } of extras) {
+            if (revisions.has(row.id)) continue;
+            revisions.set(row.id, revision);
+            rows.push(row);
+          }
+          return { ...prev, rows, revisions };
+        });
+      });
     }, () => {
       // The loaded list stands when a refresh nobody asked for fails.
       if (!controller.signal.aborted && !background) {
@@ -161,7 +174,7 @@ export function useHistoryPages(
   }
   useEffect(() => {
     void read(null);
-    return () => { request.current?.controller.abort(); request.current = null; };
+    return () => { agentRead.current?.abort(); request.current?.controller.abort(); request.current = null; };
   }, [read, membershipKey]);
 
   const refresh = useCallback(() => {
@@ -255,6 +268,7 @@ export function useHistoryPages(
   const pendingWrites = useRef(0);
   const needsRefresh = useRef(false);
   const beginWrite = useCallback(() => {
+    agentRead.current?.abort();
     const interrupted = request.current;
     interrupted?.controller.abort();
     pendingWrites.current++;

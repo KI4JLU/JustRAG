@@ -4,6 +4,13 @@ export interface McpServerSpec {
     headers?: Record<string, string> | null;
 }
 
+export const MCP_HEADER_MASK = '********';
+
+// A staged token belongs only to the server the admin entered it for.
+export function serverKey(server: McpServerSpec) {
+    return JSON.stringify([server.name, server.url]);
+}
+
 export interface McpTool {
     name: string;
     description?: string;

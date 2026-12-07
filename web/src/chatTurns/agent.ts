@@ -1,3 +1,4 @@
+import { getKbPreview, PREVIEW_ROLE_HEADER } from '../preview/kbPreview';
 import { API_BASE_URL, authFetch } from '../api';
 
 export interface AgentInterrupt {
@@ -32,7 +33,19 @@ export interface AgentActivity {
   stepLimit?: number | null;
 }
 
+interface AgentFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+export function agentAttachments(files: AgentFile[]) {
+  return files.map(({ id, name, mime, size }) => ({ userFileId: id, name, mime, size }));
+}
+
 export interface AgentCheckpoint {
+  files?: AgentFile[];
   interrupts?: AgentInterrupt[];
   autoApprovedToolCallIds?: string[];
   step_limit_reached?: { limit: number };
@@ -49,9 +62,10 @@ export function postAgentTurn(agentId: string, key: string, signal: AbortSignal,
   messages: { id: string; role: 'user'; content: string }[];
   forwardedProps: { language: string; kbId?: string; attachmentIds?: string[] };
   resume?: AgentResume[];
-}) {
+}, kbId = input.forwardedProps.kbId) {
+  const preview = getKbPreview();
   return authFetch(`${API_BASE_URL}/api/agents/${encodeURIComponent(agentId)}/agui/chat`, {
-    method: 'POST', signal, headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `"${key}"` },
+    method: 'POST', signal, headers: { ...(preview && preview.kbId === kbId && { [PREVIEW_ROLE_HEADER]: preview.role }), 'Content-Type': 'application/json', 'Idempotency-Key': `"${key}"` },
     body: JSON.stringify(input),
   });
 }

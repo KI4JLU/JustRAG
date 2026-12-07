@@ -55,6 +55,31 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 	if !h.agentSurfaceEnabled(w, r) {
 		return
 	}
+	// ServeMux also routes HEAD through the matching GET pattern.
+	method := r.Method
+	if method == http.MethodHead {
+		method = http.MethodGet
+	}
+	const collection = "/api/admin/agent-plugins"
+	_, pattern, _ := strings.Cut(r.Pattern, " ")
+	var action string
+	switch method + " " + pattern {
+	case "GET " + collection, "GET " + collection + "/{id}":
+		action = "read"
+	case "POST " + collection:
+		action = "create"
+	case "PUT " + collection + "/{id}":
+		action = "update"
+	case "DELETE " + collection + "/{id}":
+		action = "delete"
+	case "POST " + collection + "/{id}/sync":
+		action = "sync"
+	case "POST " + collection + "/{id}/activate":
+		action = "activate"
+	default:
+		writeAgentChatError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
+	}
 	ctx := r.Context()
 	var id string
 	if path := r.PathValue("id"); path != "" {
@@ -65,7 +90,7 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 		}
 		id = v.String()
 	}
-	if r.Method == "GET" {
+	if action == "read" {
 		if id == "" {
 			rows, err := h.d.Store.pool.Query(ctx, pluginSummarySQL+" ORDER BY lower(p.name),p.id")
 			if err != nil {
@@ -90,9 +115,8 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 	var result any
 	status := 204
 	err := pgx.BeginFunc(ctx, h.d.Store.pool, func(tx pgx.Tx) error {
-		action := "create"
 		diff := map[string]any{}
-		if id == "" {
+		if action == "create" {
 			var err error
 			id, err = createPlugin(ctx, tx, w, r, diff)
 			if err != nil {
@@ -105,19 +129,16 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 			if err := tx.QueryRow(ctx, `SELECT repository_url,branch FROM harness_plugins WHERE id=$1 FOR UPDATE`, id).Scan(&src, &branch); err != nil {
 				return err
 			}
-			switch {
-			case r.Method == "DELETE":
-				action = "delete"
+			switch action {
+			case "delete":
 				if _, err := tx.Exec(ctx, `DELETE FROM harness_plugins WHERE id=$1`, id); err != nil {
 					return err
 				}
-			case r.Method == "PUT":
-				action = "update"
+			case "update":
 				if err := updatePlugin(ctx, tx, id, w, r, diff); err != nil {
 					return err
 				}
-			case strings.HasSuffix(r.URL.Path, "/sync"):
-				action = "sync"
+			case "sync":
 				commit, err := h.syncPlugin(ctx, tx, id, src, branch)
 				if err != nil {
 					return err
@@ -125,8 +146,7 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 				diff["commit"] = commit
 				status = 200
 				result = diff
-			default:
-				action = "activate"
+			case "activate":
 				var in struct {
 					Commit string `json:"commit"`
 				}
@@ -249,7 +269,10 @@ func updatePlugin(ctx context.Context, tx pgx.Tx, id string, w http.ResponseWrit
    SELECT $1,$2,$3,$4,$5,COALESCE($6::text,'') WHERE EXISTS(
    SELECT 1 FROM harness_plugin_snapshots s JOIN harness_plugins p ON p.id=s.plugin_id
    WHERE p.id=$1 AND s.commit IN(p.live_commit,p.newest_commit) AND s.content->'connectors'->$2->>'url'=$3)
-   ON CONFLICT(plugin_id,name,url) DO UPDATE SET enabled=EXCLUDED.enabled,policy=EXCLUDED.policy,secret=COALESCE($6,harness_plugin_connectors.secret)`, id, c.Name, c.URL, *c.Enabled, c.Policy, secret)
+   ON CONFLICT(plugin_id,name,url) DO UPDATE SET enabled=EXCLUDED.enabled,policy=EXCLUDED.policy,secret=COALESCE($6,harness_plugin_connectors.secret),
+   definition_id=CASE WHEN (harness_plugin_connectors.enabled,harness_plugin_connectors.policy,harness_plugin_connectors.secret)
+      IS DISTINCT FROM (EXCLUDED.enabled,EXCLUDED.policy,COALESCE($6,harness_plugin_connectors.secret))
+      THEN EXCLUDED.definition_id ELSE harness_plugin_connectors.definition_id END`, id, c.Name, c.URL, *c.Enabled, c.Policy, secret)
 		if err != nil {
 			return err
 		}

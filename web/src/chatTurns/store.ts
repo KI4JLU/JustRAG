@@ -1,4 +1,5 @@
-import type { AgentActivity, AgentCheckpoint, ApprovalReceipt } from './agent';
+import { agentAttachments, postAgentTurn, type AgentActivity, type AgentCheckpoint, type AgentResume, type ApprovalReceipt } from './agent';
+import { httpErrorFrom } from '../utils/userErrors';
 import { API_BASE_URL, authFetch } from '../api';
 import type { ChatEntry, ChatTurnEvent, ChatTurnReason, ChatTurnStatus, ChatTurnSummary, Message } from '../types';
 import { nextChatRead } from '../utils/chatReadSequence';
@@ -132,6 +133,7 @@ export class ChatTurnStore {
   private historyListeners = new Set<Listener>();
   private answers = new Map<string, ReadonlyMap<string, TurnAnswer>>();
   private activities = new Map<string, AgentActivity>();
+  private resuming = new Map<string, AbortController>();
   private readers = new Map<string, Attachment>();
   private opening = new Map<string, AbortController>();
   private leaving = new Map<string, ReturnType<typeof setTimeout>>();
@@ -431,6 +433,28 @@ export class ChatTurnStore {
     this.answerListeners.get(chatId)?.forEach(listener => listener());
   }
 
+  // The notification stream may replace the pause card before admission returns.
+  async resume(chatId: string, agentId: string, key: string, choices: AgentResume[], language: string,
+    kbId: string | undefined, admitted: () => void) {
+    if (this.resuming.has(chatId)) return;
+    const controller = new AbortController();
+    this.resuming.set(chatId, controller);
+    try {
+      const response = await postAgentTurn(agentId, key, controller.signal,
+        { threadId: chatId, messages: [], resume: choices, forwardedProps: { language } }, kbId);
+      if (controller.signal.aborted) return;
+      if (!response.ok) throw await httpErrorFrom(response);
+      const id = response.headers.get('X-Chat-Turn-Id');
+      if (!id || response.headers.get('X-Chat-Id') !== chatId) throw new Error('missing admission');
+      admitted();
+      this.accept(chatId, id, response, controller, { answer: { role: 'ai', content: '' } }, true);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      if (this.resuming.get(chatId) === controller) this.resuming.delete(chatId);
+    }
+  }
+
   /** Transfer the POST reader to the signed-in session once admission is known. */
   accept(chatId: string, turnId: string, response: Response, controller: AbortController, optimistic: OptimisticMessages, agui = false) {
     this.knownChats.add(chatId);
@@ -536,13 +560,14 @@ export class ChatTurnStore {
     const last = path.at(-1);
     const previous = this.answers.get(chatId)?.get(snapshot.id);
     const reconciled = snapshot.status !== 'running' && last?.turnStatus === snapshot.status;
+    const files = snapshot.stateSnapshot?.snapshot?.files;
     const patch: Partial<Message> = {
       content: reconciled && rows !== messages ? last.content : snapshot.content,
       turnStatus: snapshot.status,
       turnReason: snapshot.reason ?? null,
       turnQueued: snapshot.status === 'running' && snapshot.queued === true,
       // Reset fields from discarded frames when replacing a checkpoint.
-      ...savedAnswerMetadata(last), isDeepSearch: last?.isDeepSearch,
+      ...savedAnswerMetadata(last), ...(files && { attachments: agentAttachments(files) }), isDeepSearch: last?.isDeepSearch,
     };
     const skippedFrames = snapshot.cursor > attachment.cursor;
     attachment.cursor = snapshot.cursor;
@@ -676,7 +701,7 @@ export class ChatTurnStore {
                 compacting: false, refreshKey: value?.compacted && value.id ? value.id : answer.contextProgress?.refreshKey,
               } });
             } else if (event.type === 'CUSTOM' && event.name === 'justrag.files.v1' && Array.isArray(event.value)) {
-              const attachments = event.value.map(({ id, name, mime, size }) => ({ userFileId: id, name, mime, size }));
+              const attachments = agentAttachments(event.value);
               this.publish(chatId, { ...answer, patch: { ...answer.patch, attachments } });
             } else if (event.type === 'CUSTOM' && event.name === 'justrag.step_limit_reached.v1') {
               const limit = (event.value as { limit?: number } | null)?.limit;
@@ -751,7 +776,8 @@ export class ChatTurnStore {
       if (!saved || current?.answerId !== id || current.reconciled) return;
       this.rememberCompletion(chatId, id, turn.revision, turn.status);
       this.publish(chatId, {
-        ...current, patch: reconcileAnswerPatch(current.patch, saved),
+        ...current, patch: { ...reconcileAnswerPatch(current.patch, saved),
+          ...(attachment.agui && current.patch.attachments && { attachments: current.patch.attachments }) },
         saved: true, revision: turn.revision, stopping: false, reconciled: true,
       });
     }).catch(() => {
@@ -891,6 +917,8 @@ export class ChatTurnStore {
   }
 
   disconnect() {
+    this.resuming.forEach(controller => controller.abort());
+    this.resuming.clear();
     this.session.abort();
     this.session = new AbortController();
     this.readers.forEach(({ controller }) => controller.abort());

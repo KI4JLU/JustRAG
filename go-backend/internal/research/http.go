@@ -40,6 +40,7 @@ type ResearchStore interface {
 
 // Handler holds the dependencies for the research HTTP endpoints.
 type Handler struct {
+	kbAccess   kbaccess.KBStore
 	store      ResearchStore
 	relay      *sserelay.Relay
 	aiResolver *ai.ConfigResolver
@@ -62,6 +63,26 @@ func NewHandler(
 		searchSvc:  searchSvc,
 		redis:      rdb,
 	}
+}
+
+// SetKBAccess supplies the view check for reads of KB-bound independent threads.
+func (h *Handler) SetKBAccess(store kbaccess.KBStore) { h.kbAccess = store }
+
+func (h *Handler) readSession(ctx context.Context, w http.ResponseWriter, user *auth.Claims, id string) (*chat.ChatRow, *kbaccess.KBAccessResult) {
+	row, err := h.store.GetChatByID(ctx, id)
+	if err != nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to fetch session")
+		return nil, nil
+	}
+	if row == nil || (row.UserID != user.ID && user.Role != auth.RoleSuperAdmin) {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "research session not found")
+		return nil, nil
+	}
+	access, ok := chat.CheckAgentRead(ctx, w, h.kbAccess, row, user)
+	if !ok {
+		return nil, nil
+	}
+	return row, access
 }
 
 // clampMaxSteps bounds maxSteps to [1, 20], defaulting to 10 if <= 0.
@@ -340,16 +361,10 @@ func (h *Handler) GetStatus(w http.ResponseWriter, r *http.Request) {
 
 	sessionID := r.PathValue("researchId")
 
-	row, err := h.store.GetChatByID(r.Context(), sessionID)
-	if err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch session")
+	row, _ := h.readSession(r.Context(), w, user, sessionID)
+	if row == nil {
 		return
 	}
-	if row == nil || (row.UserID != user.ID && user.Role != "superadmin") {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "research session not found")
-		return
-	}
-
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, map[string]any{
 		"sessionId": row.ID,
 		"kbId":      row.KbID,
@@ -438,13 +453,8 @@ func (h *Handler) ExportReport(w http.ResponseWriter, r *http.Request) {
 
 	sessionID := r.PathValue("sessionId")
 
-	row, err := h.store.GetChatByID(r.Context(), sessionID)
-	if err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch session")
-		return
-	}
-	if row == nil || (row.UserID != user.ID && user.Role != "superadmin") {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "research session not found")
+	row, access := h.readSession(r.Context(), w, user, sessionID)
+	if row == nil {
 		return
 	}
 
@@ -464,6 +474,16 @@ func (h *Handler) ExportReport(w http.ResponseWriter, r *http.Request) {
 	// If no report in request, load from the saved chat messages (the AI's last message).
 	if reportContent == "" {
 		msgs, msgErr := h.store.GetChatMessages(r.Context(), sessionID)
+		if row.AgentID != "" && row.KbID == "" {
+			// A first attachment can commit while the messages are loading.
+			row, access = h.readSession(r.Context(), w, user, sessionID)
+			if row == nil {
+				return
+			}
+		}
+		if access != nil && !access.Capabilities().SeeCitations {
+			chat.RedactMessagesForReader(msgs)
+		}
 		if msgErr == nil {
 			for i := len(msgs) - 1; i >= 0; i-- {
 				if (msgs[i].Role == "ai" || msgs[i].Role == "assistant") && msgs[i].Content != "" {

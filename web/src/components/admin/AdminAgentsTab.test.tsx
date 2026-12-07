@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { translations } from '../../i18n/translations';
 import { AdminHarness } from '../../test/AdminHarness';
 import AdminUI from './AdminUI';
@@ -46,7 +46,10 @@ function responses(config: Record<string, string>, item = agent) {
     });
 }
 
+const discoveryChanged = vi.fn();
+afterEach(() => window.removeEventListener('justrag:agents-changed', discoveryChanged));
 beforeEach(() => {
+    window.addEventListener('justrag:agents-changed', discoveryChanged);
     vi.resetAllMocks();
     responses({ agent_chat_enabled: 'true' });
     vi.mocked(axios.put).mockImplementation(async (_url, data) => ({ data }));
@@ -81,6 +84,7 @@ it('saves edited settings from the footer and displays the normalized response',
     expect(axios.put).toHaveBeenCalledExactlyOnceWith(updateUrl, {
         name: unicodeName, description: unicodeDescription, max_steps: 1000, availability: 'admins',
     });
+    expect(discoveryChanged).toHaveBeenCalledOnce();
     expect(name()).toHaveValue(unicodeName);
     expect(save()).toBeDisabled();
     expect(axios.post).not.toHaveBeenCalled();
@@ -132,10 +136,31 @@ it('keeps the gated endpoint idle until enabled, and saves only the two edited f
     expect(axios.post).not.toHaveBeenCalled();
     await userEvent.click(save());
     expect(await screen.findByText('Kein aktiver Anbieter')).toBeVisible();
+    expect(discoveryChanged).toHaveBeenCalledOnce();
     expect(axios.post).toHaveBeenCalledExactlyOnceWith(configUrl, {
         configs: { agent_chat_enabled: 'true', agent_chat_allow_chat_approval: 'false' },
     });
     expect(axios.put).not.toHaveBeenCalled();
+});
+
+it('refreshes discovery once for a combined save and skips approval-only changes or failed writes', async () => {
+    open();
+    await screen.findByDisplayValue('Beratung');
+    await userEvent.click(approval());
+    await userEvent.click(save());
+    expect(axios.post).toHaveBeenCalledWith(configUrl, { configs: { agent_chat_allow_chat_approval: 'false' } });
+    expect(discoveryChanged).not.toHaveBeenCalled();
+
+    await userEvent.click(gate());
+    vi.mocked(axios.post).mockRejectedValueOnce(new Error('offline'));
+    await userEvent.click(save());
+    expect(discoveryChanged).not.toHaveBeenCalled();
+
+    edit(name(), 'Neu');
+    await userEvent.click(save());
+    expect(axios.put).toHaveBeenCalledWith(updateUrl, expect.objectContaining({ name: 'Neu' }));
+    expect(axios.post).toHaveBeenLastCalledWith(configUrl, { configs: { agent_chat_enabled: 'false' } });
+    expect(discoveryChanged).toHaveBeenCalledOnce();
 });
 
 it('retains the unsaved switch when disabling fails after a successful agent save', async () => {
@@ -146,8 +171,10 @@ it('retains the unsaved switch when disabling fails after a successful agent sav
     vi.mocked(axios.post).mockRejectedValueOnce(new Error('offline'));
     await userEvent.click(save());
     expect(axios.put).toHaveBeenCalledBefore(vi.mocked(axios.post));
+    expect(discoveryChanged).toHaveBeenCalledOnce();
     expect(steps()).toHaveValue('1');
     await userEvent.click(save());
+    expect(discoveryChanged).toHaveBeenCalledTimes(2);
     expect(axios.put).toHaveBeenCalledTimes(1);
     expect(axios.post).toHaveBeenLastCalledWith(configUrl, { configs: { agent_chat_enabled: 'false' } });
     expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull();
@@ -163,6 +190,7 @@ it('maps a server validation error and keeps the draft for correction', async ()
     edit(name(), 'Neu');
     await userEvent.click(save());
     expect(toast.error).toHaveBeenCalledWith(theme.t('errorInvalidAgentSettings'));
+    expect(discoveryChanged).not.toHaveBeenCalled();
     expect(name()).toHaveValue('Neu');
     expect(save()).toBeEnabled();
 });

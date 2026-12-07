@@ -68,6 +68,7 @@ interface MessageBubbleProps {
      * withoutCitations.
      */
     showCitations?: boolean;
+    literalBrackets?: boolean;
 }
 
 interface ConfidenceProps {
@@ -222,7 +223,7 @@ function ConflictsDetails({ conflicts, t }: { conflicts: MessageConflict[]; t: (
     );
 }
 
-function MessageBubble({ blockRemoteMedia, message: rawMessage, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
+function MessageBubble({ blockRemoteMedia, literalBrackets, message: rawMessage, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
     const { t, language } = useTheme();
     // An answer without its citations for a caller who may not see them.
     // Everything below — rendering, copy and export — reads this one object.
@@ -452,6 +453,7 @@ function MessageBubble({ blockRemoteMedia, message: rawMessage, showCitations = 
                     // needs button semantics.
                     <div ref={contentRef} style={{ minWidth: 0 }}>
                         <MessageContent
+                            literalBrackets={literalBrackets}
                             blockRemoteMedia={blockRemoteMedia}
                             content={message.content}
                             reasoning={message.reasoning}
