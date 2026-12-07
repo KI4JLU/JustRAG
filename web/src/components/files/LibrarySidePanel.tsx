@@ -1,4 +1,4 @@
-import { createElement, useMemo, useState } from 'react';
+import { createElement, useMemo, useState, type ReactNode } from 'react';
 import { Check, ChevronRight, Eye, Folder, Paperclip, Plus } from 'lucide-react';
 import { Button, Input, SidebarCard, SidebarCardList, Skeleton, cn } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -23,6 +23,7 @@ import { InjectionBadge } from './InjectionBadge';
  */
 export interface LibrarySidePanelProps {
     kbId: string;
+    chatFiles?: ReactNode;
     /** The caller may add sources to this topic. */
     canAdd: boolean;
     /** Re-read the topic's source list after an add. */
@@ -35,7 +36,7 @@ export interface LibrarySidePanelProps {
     canPreviewIn?: (kbId: string) => boolean;
 }
 
-export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, canAttach = true, canPreviewIn: canPreviewHere }: LibrarySidePanelProps) {
+export function LibrarySidePanel({ kbId, chatFiles, canAdd, onSourcesChanged, onAttach, canAttach = true, canPreviewIn: canPreviewHere }: LibrarySidePanelProps) {
     const { t } = useTheme();
     const toast = useToast();
     const { files, folders, status, reload } = useLibraryFiles();
@@ -131,6 +132,7 @@ export function LibrarySidePanel({ kbId, canAdd, onSourcesChanged, onAttach, can
             />
             {(canAdd || canAttach) && <p className="m-0 px-1 text-xs text-on-surface-variant">{canAdd ? t('filesDragHint') : t('filesDragHintAttach')}</p>}
             <div className="min-h-0 flex-1 overflow-y-auto">
+                {chatFiles}
                 {status === 'loading' ? (
                     <Skeleton aria-label={t('loading')} className="h-10 w-full" />
                 ) : status === 'failed' ? (

@@ -22,6 +22,12 @@ export interface ErrorInfo {
 
 /** Error code → translation key. Keys with `{name}` need the file name. */
 const CODE_KEYS: Record<string, string> = {
+  bad_resume: 'agentBadResume',
+  invalid_attachments: 'agentInvalidAttachments',
+  attachment_not_found: 'agentMissingAttachment',
+  chat_approval_disabled: 'agentChatApprovalDisabled',
+  code_exec_unavailable: 'agentCodeUnavailable',
+  step_limit_reached: 'agentLimitTitle',
   chat_turn_busy: 'chatTurnBusy',
   thread_kb_mismatch: 'agentTopicMismatch',
   thread_not_found: 'chatLoadError',

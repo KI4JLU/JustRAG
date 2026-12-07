@@ -303,7 +303,9 @@ export function useChat({
       const hint = turns?.marker(chat.id);
       const turn = hint?.turn;
       const hasRunningAnswer = rawMessages.some(message => message.turnStatus === 'running');
-      if (turn?.status === 'running' || turn?.approvalPending || (turn && hint?.unread) || hasRunningAnswer || (!turn && rawMessages.some(message => message.turnStatus))) {
+      if (chat.type === 'agent') {
+        turns?.open(chat.id, undefined, rawMessages);
+      } else if (turn?.status === 'running' || turn?.approvalPending || (turn && hint?.unread) || hasRunningAnswer || (!turn && rawMessages.some(message => message.turnStatus))) {
         const turnId = turn?.status === 'running' || !hasRunningAnswer ? turn?.id : undefined;
         turns?.open(chat.id, turnId, rawMessages, turn?.status === 'running' && hint?.unread);
       } else if (turn && known?.id === turn.id && known.revision === turn.revision) {

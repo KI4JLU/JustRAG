@@ -678,7 +678,7 @@ function AuthenticatedAppInner() {
   let active: AppChromeView | null = null;
   let main: ReactNode;
   if (onAgent) {
-    main = agent ? <AgentChatView key={agentEntry?.id ?? agentDraftKey} agent={agent} entry={agentEntry} topics={topics}
+    main = agent ? <AgentChatView key={agentEntry?.id ?? agentDraftKey} agent={agent} entry={agentEntry} topics={topics} onNewChat={hostActions.newChat}
       topicsStatus={kbMgmt.kbsStatus} reloadTopics={kbMgmt.fetchKBs} resolveTopic={kbMgmt.resolveKbForRoute}
       onEntry={entry => {
         remember(entry.id, entry.kbId, entry);

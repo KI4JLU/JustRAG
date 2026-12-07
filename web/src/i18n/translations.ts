@@ -1,3 +1,4 @@
+import { agentChatTranslations } from './translations.agentChat';
 import { assistantTranslations } from './translations.assistant';
 import { adminTranslations } from './translations.admin';
 import { agentStepsTranslations } from './translations.agentSteps';
@@ -10,6 +11,7 @@ import { filesTranslations } from './translations.files';
 export type Language = 'en' | 'de';
 
 export const translations = {
+    ...agentChatTranslations,
     // Common
     cancel: { de: 'Abbrechen', en: 'Cancel' },
     confirm: { de: 'Bestätigen', en: 'Confirm' },

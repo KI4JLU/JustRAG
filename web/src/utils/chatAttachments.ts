@@ -1,5 +1,6 @@
 import axios from 'axios';
 import type { PromptInputMessage } from '@ki4jlu/design-system';
+import { notifyLibraryChanged, uploadLibraryFile } from '../hooks/useLibraryFiles';
 import { API_BASE_URL } from '../api';
 import { userErrorMessage } from './userErrors';
 import type { MessageAttachment, InjectionDetail } from '../types';
@@ -20,7 +21,7 @@ export interface UploadedChatAttachment {
   name: string;
   mime: string;
   size: number;
-  tokens: number;
+  tokens?: number;
   /** The library file's screening verdict, as on the message history (Atlas#246). */
   injectionFlag?: boolean;
   injectionDetail?: InjectionDetail;
@@ -81,10 +82,15 @@ async function partToFile(part: ComposerFile): Promise<File> {
  * Uploads one composer file. Rejects with a ChatAttachmentUploadError whose
  * message says why the file was refused.
  */
-export async function uploadChatAttachment(kbId: string, part: ComposerFile, t: Translator, locale = 'de'): Promise<UploadedChatAttachment> {
+export async function uploadChatAttachment(kbId: string | null, part: ComposerFile, t: Translator, locale = 'de'): Promise<UploadedChatAttachment> {
   const name = part.filename || 'attachment';
   try {
     const file = await partToFile(part);
+    if (kbId === null) {
+      const uploaded = await uploadLibraryFile(file);
+      notifyLibraryChanged();
+      return uploaded;
+    }
     const libraryId = await libraryRefOf(file);
     if (libraryId) {
       const res = await axios.post<UploadedChatAttachment>(`${API_BASE_URL}/api/kb/${kbId}/chat/attachments`, { userFileId: libraryId });

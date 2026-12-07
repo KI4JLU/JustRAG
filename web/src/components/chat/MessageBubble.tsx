@@ -27,6 +27,7 @@ import { SourceList } from '../sources/SourceList';
 import { useSourcePanel } from '../../contexts/SourcePanelContext';
 import { formatMessageTime } from '../../utils/chatDates';
 import { previewKindOf } from '../../utils/previewKind';
+import { AgentFiles } from './AgentFiles';
 import { AttachmentChipItem } from './AttachmentChipItem';
 import { InjectionBadge } from '../files/InjectionBadge';
 
@@ -468,6 +469,7 @@ function MessageBubble({ blockRemoteMedia, message: rawMessage, showCitations = 
                             reasoningOpen={reasoningOpen}
                             onToggleReasoning={() => toggleSection('reasoning')}
                         />
+                        {!!message.attachments?.length && <AgentFiles files={message.attachments} inline />}
                     </div>
                 ) : isQuestion ? (
                     <>
