@@ -448,15 +448,21 @@ func isPageUpdated(page ConfluencePage, existing []ConfluenceFileRow, warnOnce *
 		return false
 	}
 
-	// Find the markdown file (the main page content).
+	// Compare with the markdown file (the main page content). A page without
+	// text has none: compare with its oldest attachment instead, or it would
+	// be deleted and imported again on every sync.
+	var oldest time.Time
 	for _, f := range existing {
 		if f.Type == "text/markdown" {
 			return pageModified.After(f.CreatedAt)
 		}
+		if oldest.IsZero() || f.CreatedAt.Before(oldest) {
+			oldest = f.CreatedAt
+		}
 	}
 
-	// No markdown file found — treat as new/updated.
-	return true
+	// No files: never imported.
+	return len(existing) == 0 || pageModified.After(oldest)
 }
 
 // importPage fetches a page's content, converts to markdown, stores the file,
