@@ -410,7 +410,7 @@ func (d *Deleter) DeleteUserFile(ctx context.Context, ownerID, userFileID string
 }
 
 // DeleteChatAttachment removes a chat-scoped user file (migration 0090) only
-// if nothing references it: no message, KB copy or library chat. A non-zero
+// if no message, KB copy, library chat or live code checkpoint references it. A non-zero
 // staleBefore additionally requires updated_at < staleBefore (the pending
 // sweep's grace). It reports whether the file was deleted.
 //
@@ -453,8 +453,9 @@ func (d *Deleter) DeleteChatAttachment(ctx context.Context, ownerID, userFileID 
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM message_attachments WHERE user_file_id = $1::uuid)
 		    OR EXISTS (SELECT 1 FROM files WHERE user_file_id = $1::uuid)
-		    OR EXISTS (SELECT 1 FROM chat_file_refs WHERE user_file_id = $1::uuid)`,
-		userFileID).Scan(&referenced); err != nil {
+		    OR EXISTS (SELECT 1 FROM chat_file_refs WHERE user_file_id = $1::uuid)
+		    OR EXISTS (SELECT 1 FROM agent_pending_code_outputs WHERE user_id = $2 AND user_file_id = $1::uuid)`,
+		userFileID, ownerID).Scan(&referenced); err != nil {
 		return false, fmt.Errorf("cascade DeleteChatAttachment: check references: %w", err)
 	}
 	if referenced {
@@ -931,7 +932,8 @@ func (d *Deleter) DeleteUserFileIfUnused(ctx context.Context, ownerID, userFileI
 			EXISTS (SELECT 1 FROM files WHERE user_file_id = $1::uuid)
 			OR EXISTS (SELECT 1 FROM message_attachments WHERE user_file_id = $1::uuid)
 			OR EXISTS (SELECT 1 FROM chat_file_refs WHERE user_file_id = $1::uuid)
-			OR EXISTS (SELECT 1 FROM owui_files WHERE user_file_id = $1::uuid)`, userFileID).Scan(&used); err != nil {
+			OR EXISTS (SELECT 1 FROM owui_files WHERE user_file_id = $1::uuid)
+			OR EXISTS (SELECT 1 FROM agent_pending_code_outputs WHERE user_id = $2 AND user_file_id = $1::uuid)`, userFileID, ownerID).Scan(&used); err != nil {
 			return fmt.Errorf("check references: %w", err)
 		}
 		if used {

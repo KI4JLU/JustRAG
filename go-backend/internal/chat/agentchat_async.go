@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
@@ -292,6 +291,23 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
 	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props, hooks)
+	if retriever != nil {
+		var stop context.CancelCauseFunc
+		ctx, stop = context.WithCancelCause(ctx)
+		defer stop(nil)
+		retriever.checkView = func(ctx context.Context, kbID string) error {
+			allowed, err := h.d.Store.canSearchAgentKB(ctx, sc.UserID, kbID)
+			if err == nil && (!allowed || kbID != sc.KBID) {
+				err = chatturn.ErrAccessDenied
+			}
+			if err != nil {
+				// Tool dispatch normally turns an error into a model-visible result.
+				// Cancel the entire invocation so it cannot make another model call.
+				stop(err)
+			}
+			return err
+		}
+	}
 	in.ParentRunID = nil
 	if turn.AGUI.ParentRunID != "" {
 		in.ParentRunID = &turn.AGUI.ParentRunID
@@ -331,8 +347,8 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		return fmt.Errorf("build detached agent: %w", err)
 	}
 	out, interrupts, err := agui.Run(ctx, runner, sc, in, msg, turn.AnswerMessageID, agentEventSink(sink))
-	if errors.Is(context.Cause(ctx), chatturn.ErrTimeout) {
-		return chatturn.ErrTimeout
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
 	}
 	if err != nil {
 		return err
@@ -376,19 +392,17 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		if out.Reasoning != "" {
 			reasoning = &out.Reasoning
 		}
-		var ids []string
-		for _, f := range outputs {
-			if !slices.Contains(ids, f.ID) {
-				ids = append(ids, f.ID)
-			}
-		}
 		if checkpoint != nil {
+			// Serialize publishing the checkpoint with orphan deletion's row lock.
+			if err := checkAttachmentOwners(ctx, tx, sc.UserID, codeOutputIDs(checkpoint.Outputs)); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `UPDATE chat_turns SET agent_code_resume=$2 WHERE id=$1`, turn.ID, checkpoint); err != nil {
 				return err
 			}
 		}
 		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
-			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning, AttachmentIDs: ids,
+			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning, AttachmentIDs: codeOutputIDs(outputs),
 		}, nil, nil); err != nil {
 			return err
 		}

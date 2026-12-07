@@ -515,3 +515,25 @@ func TestGetMessages_FailsClosedWithoutAccessStore(t *testing.T) {
 		t.Fatalf("citations leaked without an access store: %s", w.Body.String())
 	}
 }
+
+type attachingChatStore struct{ *mockStore }
+
+func (s attachingChatStore) GetChatMessages(ctx context.Context, id string) ([]MessageRow, error) {
+	// Model the first binding committing between the metadata and message reads.
+	row := *s.chats[id]
+	row.KbID = "kb1"
+	s.chats[id] = &row
+	return []MessageRow{{Content: "private answer"}}, nil
+}
+
+func TestAgentMessagesCheckFirstAttachmentDuringRead(t *testing.T) {
+	store := attachingChatStore{&mockStore{chats: map[string]*ChatRow{"c1": {ID: "c1", UserID: "user1", AgentID: "atlas"}}}}
+	h := NewHandler(store, nil, nil, WithKBAccess(&fakeKBAccessStore{kb: &kbaccess.KnowledgeBase{ID: "kb1"}}))
+	r := injectUser(httptest.NewRequest(http.MethodGet, "/api/chats/c1/messages", nil), "user1")
+	r.SetPathValue("id", "c1")
+	w := httptest.NewRecorder()
+	h.GetMessages(w, r)
+	if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "private answer") {
+		t.Fatalf("read across attachment: %d %s", w.Code, w.Body.String())
+	}
+}

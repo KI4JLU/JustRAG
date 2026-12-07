@@ -389,3 +389,37 @@ func TestAttachReportsAdmissionBeforeDrainOrStateFailure(t *testing.T) {
 		})
 	}
 }
+
+type firstAttachmentStore struct{ httpFake }
+
+func (s *firstAttachmentStore) list(ctx context.Context, userID, chatID string) ([]Snapshot, error) {
+	s.scope.kbID = "kb"
+	return s.httpFake.list(ctx, userID, chatID)
+}
+func (s *firstAttachmentStore) get(ctx context.Context, userID, chatID, turnID string) (Snapshot, error) {
+	s.scope.kbID = "kb"
+	return s.httpFake.get(ctx, userID, chatID, turnID)
+}
+func (s *firstAttachmentStore) state(ctx context.Context, userID, chatID, turnID string) (Snapshot, error) {
+	s.scope.kbID = "kb"
+	return s.httpFake.state(ctx, userID, chatID, turnID)
+}
+
+func TestTurnReadsAuthorizeFirstAttachment(t *testing.T) {
+	// The first KB binding commits with the turn being read.
+	for _, path := range []string{"/turns", "/turns?turnId=" + httpTurn, "/stream"} {
+		t.Run(path, func(t *testing.T) {
+			store := &firstAttachmentStore{httpFake{turn: Snapshot{ID: httpTurn, Status: Finished, Content: "private"}}}
+			h := NewHandler(store, nil, NewRunner(t.Context(), nil, nil, nil), &kbFake{}, nil, nil)
+			w := httptest.NewRecorder()
+			r := turnRequest(t, http.MethodGet, path, "owner")
+			if path == "/stream" {
+				h.Stream(w, r)
+			} else {
+				h.List(w, r)
+			}
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.NotContains(t, w.Body.String(), "private")
+		})
+	}
+}
