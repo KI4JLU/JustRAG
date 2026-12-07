@@ -505,3 +505,65 @@ func TestCatalog_CanOpenFollowsUseRule(t *testing.T) {
 		}
 	}
 }
+
+// Oracle: kbaccess.ActiveMemberSQL — an expert review's access that has
+// expired is no membership: it neither shows a staged topic nor counts as
+// joined, opens nothing and is not counted among the members. An active one
+// is a view membership like any other.
+func TestCatalog_ExpiredReviewGrantIsNoMembership(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbcatalog.NewStore(pool)
+
+	user := insertUser(t, pool, "kbcatalog-review-user")
+	other := insertUser(t, pool, "kbcatalog-review-other")
+	staged := insertKB(t, pool, "kbcatalog-review-staged", "", "public", false)
+	live := insertKB(t, pool, "kbcatalog-review-live", "", "public", true)
+	grant := func(kbID, userID, expires string) {
+		var proposal, review string
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO kb_publication_proposals (kb_id) VALUES ($1::uuid)
+			ON CONFLICT DO NOTHING RETURNING id::text`, kbID).Scan(&proposal); err != nil {
+			if err := pool.QueryRow(ctx, `SELECT id::text FROM kb_publication_proposals WHERE kb_id = $1::uuid`, kbID).Scan(&proposal); err != nil {
+				t.Fatalf("proposal: %v", err)
+			}
+		}
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO kb_publication_reviews (proposal_id, reviewer_id, due_at, granted_access)
+			VALUES ($1::uuid, $2::uuid, now() + $3::interval, true) RETURNING id::text`,
+			proposal, userID, expires).Scan(&review); err != nil {
+			t.Fatalf("review: %v", err)
+		}
+		mustExec(t, pool, `
+			INSERT INTO kb_members (kb_id, user_id, role, review_id, expires_at)
+			VALUES ($1::uuid, $2::uuid, 'view', $3::uuid, now() + $4::interval)`, kbID, userID, review, expires)
+	}
+	grant(staged, user, "-1 minute")
+	grant(live, user, "-1 minute")
+	grant(live, other, "1 day")
+
+	entries, err := catalogOf(ctx, store, user, "kbcatalog-review-", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := byID(entries)
+	if _, ok := got[staged]; ok {
+		t.Error("an expired review grant showed a staged topic")
+	}
+	e, ok := got[live]
+	if !ok {
+		t.Fatal("published topic missing")
+	}
+	if e.Joined || e.MyRole != nil || e.CanOpen || e.MemberCount != 1 {
+		t.Errorf("live entry = joined %v role %v canOpen %v members %d, want not joined, no role, closed, 1 member",
+			e.Joined, e.MyRole, e.CanOpen, e.MemberCount)
+	}
+
+	forOther, err := catalogOf(ctx, store, other, "kbcatalog-review-", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o := byID(forOther)[live]; !o.Joined || !o.CanOpen {
+		t.Errorf("active review grant: joined %v canOpen %v, want both", o.Joined, o.CanOpen)
+	}
+}

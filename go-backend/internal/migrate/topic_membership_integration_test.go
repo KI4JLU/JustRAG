@@ -43,7 +43,11 @@ func newTopicJoinFixture(t *testing.T) *topicJoinFixture {
 		CREATE TABLE users (id uuid PRIMARY KEY, role text);
 		CREATE TABLE knowledge_bases (id uuid PRIMARY KEY, visibility text, is_published bool NOT NULL DEFAULT true,
 			auto_subscribe bool NOT NULL DEFAULT false, user_id uuid);
+		-- kb_members as 0127 leaves it: review_id and expires_at mark an
+		-- expert review's temporary view access.
 		CREATE TABLE kb_members (kb_id uuid, user_id uuid, role text, created_at timestamptz NOT NULL DEFAULT now(),
+			created_by uuid, review_id uuid, expires_at timestamptz,
+			CHECK ((review_id IS NULL) = (expires_at IS NULL)),
 			PRIMARY KEY (kb_id, user_id));
 		CREATE TABLE kb_subscriptions (kb_id uuid, user_id uuid, state text, PRIMARY KEY (kb_id, user_id));
 		CREATE TABLE chats (id uuid PRIMARY KEY, kb_id uuid, user_id uuid, preview_role text,
@@ -295,5 +299,71 @@ func TestTopicMembershipTriggersAndDown(t *testing.T) {
 		SELECT string_agg(right(user_id::text, 2) || ':' || state, ',' ORDER BY user_id) FROM kb_subscriptions
 		WHERE kb_id = '00000000-0000-0000-0000-000000000004'`), "11:subscribed,12:subscribed,15:subscribed"; got != want {
 		t.Errorf("subscriptions after down = %q, want %q", got, want)
+	}
+}
+
+// reviewState lists the kb_members rows with their review tie, as
+// topic/user:role:joined_public:review (review = "-" for none, else
+// "active" or "expired").
+func (f *topicJoinFixture) reviewState() string {
+	return f.query(`
+		SELECT string_agg(right(kb_id::text, 1) || '/' || right(user_id::text, 2) || ':' || role || ':' ||
+		                  joined_public::text || ':' ||
+		                  CASE WHEN review_id IS NULL THEN '-' WHEN expires_at > now() THEN 'active' ELSE 'expired' END,
+		                  ',' ORDER BY kb_id, user_id)
+		FROM kb_members`)
+}
+
+// Oracle: the review rules of 0130's header and 0131's — an expert review's
+// temporary access (0127) is no self-join: the backfill and the bridge turn
+// it into the self-join rather than leaving the user with access that ends
+// (or has ended), a row is never both (the CHECK), and the revoke trigger
+// leaves a review's access alone.
+func TestTopicMembershipReviewGrants(t *testing.T) {
+	f := newTopicJoinFixture(t)
+	f.exec(topicJoinSeed)
+	// On topic 1: 16 (subscribed) holds an expired review grant, 17 an
+	// active one and no subscription or chat.
+	f.exec(`
+		INSERT INTO kb_members (kb_id, user_id, role, review_id, expires_at) VALUES
+			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000016', 'view',
+			 '00000000-0000-0000-0000-000000000096', now() - interval '1 minute'),
+			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000017', 'view',
+			 '00000000-0000-0000-0000-000000000097', now() + interval '1 day');
+		INSERT INTO kb_subscriptions VALUES
+			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000016', 'subscribed')`)
+	f.up0130()
+	f.up0131()
+	want := "1/11:view:true:-,1/12:view:true:-,1/13:admin:false:-,1/16:view:true:-,1/17:view:false:active,3/20:edit:false:-,4/11:view:true:-,4/12:view:true:-"
+	if got := f.reviewState(); got != want {
+		t.Errorf("after backfill = %s, want %s", got, want)
+	}
+
+	if _, err := f.conn.ExecContext(f.ctx, `
+		UPDATE kb_members SET joined_public = true
+		WHERE user_id = '00000000-0000-0000-0000-000000000017'`); err == nil {
+		t.Error("a row both self-joined and a review grant was accepted")
+	}
+
+	// A previous image subscribes 17: the review grant becomes the
+	// self-join. 19 gets a review grant on topic 1 afterwards.
+	f.exec(`
+		INSERT INTO kb_subscriptions VALUES
+			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000017', 'subscribed');
+		INSERT INTO kb_members (kb_id, user_id, role, review_id, expires_at) VALUES
+			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000019', 'view',
+			 '00000000-0000-0000-0000-000000000099', now() + interval '1 day')`)
+	want = "1/11:view:true:-,1/12:view:true:-,1/13:admin:false:-,1/16:view:true:-,1/17:view:true:-,1/19:view:false:active,3/20:edit:false:-,4/11:view:true:-,4/12:view:true:-"
+	if got := f.reviewState(); got != want {
+		t.Errorf("after bridge = %s, want %s", got, want)
+	}
+
+	// Unpublishing revokes the self-joins; the review's access is not one.
+	f.exec(`
+		UPDATE knowledge_bases SET visibility = 'private', is_published = false
+		WHERE id = '00000000-0000-0000-0000-000000000001'`)
+	want = "1/13:admin:false:-,1/19:view:false:active,3/20:edit:false:-,4/11:view:true:-,4/12:view:true:-"
+	if got := f.reviewState(); got != want {
+		t.Errorf("after unpublish = %s, want %s", got, want)
 	}
 }

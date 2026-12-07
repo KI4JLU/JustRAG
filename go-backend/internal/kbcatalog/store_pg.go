@@ -47,7 +47,8 @@ type CatalogEntry struct {
 	// members with role admin or owner, in the order they got it.
 	CreatedBy *string  `json:"createdBy" db:"created_by"`
 	Admins    []string `json:"admins"    db:"admins"`
-	// Every kb_members row: the people who joined plus those who run it.
+	// Every active kb_members row: the people who joined plus those who run
+	// it.
 	MemberCount int `json:"memberCount" db:"member_count"`
 }
 
@@ -124,11 +125,13 @@ func (s *PGStore) Catalog(ctx context.Context, p Params) ([]CatalogEntry, int, e
 		          WHERE am.kb_id = kb.id AND am.role IN ('admin', 'owner')),
 		         ARRAY[]::text[]
 		       ) AS admins,
-		       (SELECT count(*)::int FROM kb_members cm WHERE cm.kb_id = kb.id) AS member_count,
+		       (SELECT count(*)::int FROM kb_members cm
+		         WHERE cm.kb_id = kb.id AND ` + kbaccess.ActiveMemberSQL("cm") + `) AS member_count,
 		       kb.is_published,
 		       count(*) OVER ()::int AS total
 		FROM knowledge_bases kb
-		LEFT JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = $1::uuid
+		-- An expert review's access that has expired is no membership.
+		LEFT JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = $1::uuid AND ` + kbaccess.ActiveMemberSQL("m") + `
 		-- The card's file count and „Stand": the same definitions as the KB
 		-- list's kbStatsJoins (internal/kb), evaluated per returned row.
 		LEFT JOIN LATERAL (

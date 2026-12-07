@@ -91,11 +91,13 @@ func (s *PGStore) ListMembers(ctx context.Context, kbID string) ([]Member, error
 }
 
 // GetRole returns the kb_members role for (kbID, userID), or ErrNotFound
-// when the user has no row.
+// when the user has no row or only an expert review's access that has expired
+// (kbaccess.ActiveMemberSQL): that is no membership, so a grant over it is a
+// new share and there is nothing to leave.
 func (s *PGStore) GetRole(ctx context.Context, kbID, userID string) (string, error) {
 	var role string
 	err := s.pool.QueryRow(ctx,
-		`SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
+		`SELECT m.role FROM kb_members m WHERE m.kb_id = $1::uuid AND m.user_id = $2::uuid AND `+kbaccess.ActiveMemberSQL("m"),
 		kbID, userID).Scan(&role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
@@ -154,20 +156,24 @@ func (s *PGStore) SetRole(ctx context.Context, kbID, userID, role, grantedBy str
 	return nil
 }
 
-// GrantOverSelfJoin turns a self-joined view membership (joined_public) into
-// an explicit grant of role, as SetRole would, and reports whether there was
-// such a row. Any other existing row is left alone: an invite never changes a
-// role somebody granted. A self-join is the public topic's open door, not a
-// grant, so an invite on top of it must make it one — else unpublishing would
-// take back access an admin gave.
+// GrantOverSelfJoin turns a membership that is not a grant yet into an
+// explicit grant of role, as SetRole would, and reports whether there was
+// such a row: a self-joined view membership (joined_public) or an expert
+// review's temporary view access (review_id). Any other existing row is left
+// alone: an invite never changes a role somebody granted. A self-join is the
+// public topic's open door and a review's access ends with the review, so an
+// invite on top of either must make it a grant — else unpublishing or the
+// end of the review would take back access an admin gave.
 func (s *PGStore) GrantOverSelfJoin(ctx context.Context, kbID, userID, role, grantedBy string) (bool, error) {
 	if !kbaccess.Assignable(role) {
 		return false, ErrOwnerImmutable
 	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE kb_members
-		SET role = $3, joined_public = false, created_by = NULLIF($4,'')::uuid
-		WHERE kb_id = $1::uuid AND user_id = $2::uuid AND joined_public AND role = 'view'`,
+		SET role = $3, joined_public = false, review_id = NULL, expires_at = NULL,
+		    created_by = NULLIF($4,'')::uuid
+		WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role = 'view'
+		  AND (joined_public OR review_id IS NOT NULL)`,
 		kbID, userID, role, grantedBy)
 	if err != nil {
 		return false, fmt.Errorf("GrantOverSelfJoin: %w", err)
@@ -261,6 +267,12 @@ type JoinedKB struct {
 // A system admin or superadmin gets no row: an explicit membership outranks
 // the system-admin rung of kbaccess.ResolveRole, so a 'view' row would demote
 // them on the topic. They already may use it; the reply names their rung.
+//
+// An expert review's temporary view access (review_id; expired or not) is no
+// self-join and no grant: joining turns it into the self-join, so the
+// membership no longer ends with the review (or is already over) but, like
+// any self-join, with the topic's publication. Review grants live on private
+// topics and a direct publication ends them, so this only meets leftovers.
 func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string) (JoinedKB, error) {
 	var joined JoinedKB
 	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -278,7 +290,8 @@ func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string
 		if sysRole == auth.RoleAdmin || sysRole == auth.RoleSuperAdmin {
 			var member string
 			err := tx.QueryRow(ctx, `
-				SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
+				SELECT m.role FROM kb_members m WHERE m.kb_id = $1::uuid AND m.user_id = $2::uuid AND `+
+				kbaccess.ActiveMemberSQL("m"),
 				kbID, userID).Scan(&member)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("JoinPublicKB: read existing role: %w", err)
@@ -290,7 +303,9 @@ func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role, joined_public)
 			VALUES ($1::uuid, $2::uuid, 'view', true)
-			ON CONFLICT (kb_id, user_id) DO NOTHING`, kbID, userID)
+			ON CONFLICT (kb_id, user_id) DO UPDATE
+			    SET role = 'view', joined_public = true, review_id = NULL, expires_at = NULL, created_by = NULL
+			    WHERE kb_members.review_id IS NOT NULL`, kbID, userID)
 		if err != nil {
 			return fmt.Errorf("JoinPublicKB: grant membership: %w", err)
 		}
@@ -311,12 +326,15 @@ func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string
 
 // LeaveKB only removes chats when the member requests it. Guard the DELETE
 // itself because a concurrent ownership transfer may have promoted the member.
+// An expert review's access that has expired is no membership
+// (kbaccess.ActiveMemberSQL): there is nothing to leave (ErrNotAMember), and
+// the hourly sweep deletes the row.
 func (s *PGStore) LeaveKB(ctx context.Context, kbID, userID string, deleteChats bool) (int, error) {
 	var deleted int
 	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
-			`DELETE FROM kb_members
-			 WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role <> 'owner'`,
+			`DELETE FROM kb_members m
+			 WHERE m.kb_id = $1::uuid AND m.user_id = $2::uuid AND m.role <> 'owner' AND `+kbaccess.ActiveMemberSQL("m"),
 			kbID, userID)
 		if err != nil {
 			return fmt.Errorf("LeaveKB: delete membership: %w", err)
@@ -327,7 +345,7 @@ func (s *PGStore) LeaveKB(ctx context.Context, kbID, userID string, deleteChats 
 			// (siehe RemoveMember).
 			var role string
 			err := tx.QueryRow(ctx,
-				`SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
+				`SELECT m.role FROM kb_members m WHERE m.kb_id = $1::uuid AND m.user_id = $2::uuid AND `+kbaccess.ActiveMemberSQL("m"),
 				kbID, userID).Scan(&role)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotAMember

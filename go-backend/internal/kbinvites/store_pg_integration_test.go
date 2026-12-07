@@ -689,3 +689,53 @@ func TestRedeemOverSelfJoinGrantsLinkRole(t *testing.T) {
 		t.Fatalf("membership after redeem: role %q joined_public %v (%v), want edit, false", memberRole(t, pool, kbID, reader), joinedPublic, err)
 	}
 }
+
+// Oracle: kbaccess.ActiveMemberSQL and Redeem's rule — an expert review's
+// access that has expired is no membership for Resolve, and redeeming a
+// link over it (or over an active one) is a new, permanent grant.
+func TestResolveAndRedeemOverReviewGrant(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbinvites.NewStore(pool)
+	owner := insertUser(t, pool, "review-link-owner")
+	kbID := insertKB(t, pool, owner, false, false)
+	var proposal string
+	if err := pool.QueryRow(ctx, `INSERT INTO kb_publication_proposals (kb_id) VALUES ($1::uuid) RETURNING id::text`,
+		kbID).Scan(&proposal); err != nil {
+		t.Fatal(err)
+	}
+	token, _ := kbinvites.NewToken()
+	if _, err := store.Create(ctx, kbID, token, "edit", nil, owner); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, expires, wantMemberRole string
+	}{{"expired", "-1 minute", ""}, {"active", "1 day", "view"}} {
+		user := insertUser(t, pool, "review-link-"+tc.name)
+		var review string
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO kb_publication_reviews (proposal_id, reviewer_id, due_at, granted_access)
+			VALUES ($1::uuid, $2::uuid, now() + $3::interval, true) RETURNING id::text`,
+			proposal, user, tc.expires).Scan(&review); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, pool, `
+			INSERT INTO kb_members (kb_id, user_id, role, review_id, expires_at)
+			VALUES ($1::uuid, $2::uuid, 'view', $3::uuid, now() + $4::interval)`, kbID, user, review, tc.expires)
+
+		target, err := store.Resolve(ctx, token, user)
+		if err != nil || target.MemberRole != tc.wantMemberRole || target.InOverview != (tc.wantMemberRole != "") {
+			t.Fatalf("%s: Resolve = role %q inOverview %v (%v), want %q", tc.name, target.MemberRole, target.InOverview, err, tc.wantMemberRole)
+		}
+		res, err := store.Redeem(ctx, token, user)
+		if err != nil || res.AlreadyMember || res.Role != "edit" {
+			t.Fatalf("%s: Redeem = %+v, %v, want a new edit membership", tc.name, res, err)
+		}
+		var permanent bool
+		if err := pool.QueryRow(ctx, `
+			SELECT review_id IS NULL AND expires_at IS NULL AND NOT joined_public FROM kb_members
+			WHERE kb_id = $1::uuid AND user_id = $2::uuid`, kbID, user).Scan(&permanent); err != nil || !permanent {
+			t.Fatalf("%s: membership after redeem permanent = %v (%v), want true", tc.name, permanent, err)
+		}
+	}
+}

@@ -24,10 +24,13 @@ KBs also have the name field in `GlobalKbSettings`.
 
 **Storage**
 
-- `kb_members(kb_id, user_id, role, joined_public)` stores explicit grants and self-joins.
-  `joined_public` marks a self-join (`POST /api/kb/{id}/join`). Every explicit role assignment
-  clears it: `PUT /members/{userId}`, a bulk invite over a self-join, an applied pending invite,
-  an invite link redeemed over a self-join, an ownership transfer.
+- `kb_members(kb_id, user_id, role, joined_public, review_id, expires_at)` stores explicit grants,
+  self-joins and expert reviews' temporary access. `joined_public` marks a self-join
+  (`POST /api/kb/{id}/join`); `review_id`/`expires_at` a review's access (see "Topic publication"
+  below). A row is never both (`CHECK`, migration 0130). Every explicit role assignment clears all
+  three: `PUT /members/{userId}`, a bulk invite over a self-join or a review's access, an applied
+  pending invite, an invite link redeemed over either, an ownership transfer, the owner promotion
+  of an unpublish.
 - `knowledge_bases.user_id` is a mirror maintained by the trigger `kb_members_sync_owner_trg`
   (fires on `INSERT OR UPDATE ... WHERE role='owner'`). Owner-display queries still join through
   it. Never write it directly.
@@ -241,7 +244,9 @@ KB-Übersicht)
 - An expert review gives the reviewer a temporary `kb_members` `view` row when they had none
   (`kb_publication_reviews.granted_access`): it carries the review's id (`review_id`) and its
   deadline (`expires_at`). A row whose `expires_at` has passed is no membership — `GetKBRole`,
-  `VisibleKBsCTE`, `ManagesKBSQL`, `SharedSQL`, the KB list and the notification candidates all apply
+  `VisibleKBsCTE`, `ManagesKBSQL`, `SharedSQL`, the KB list, the catalog (`joined`, `canOpen`,
+  member count), `kbmembers.GetRole` (so leaving answers 404 and a grant over it is a new share),
+  an invite link's resolve, the chat history's section and the notification candidates all apply
   `kbaccess.ActiveMemberSQL` — so access ends at the deadline itself; the hourly sweep only deletes
   the row. Ending the review (submitted, deadline, decision, withdrawal, direct publication) deletes
   only the row with its `review_id` (`kbvisibility.RevokeReviewGrantTx`). Every permanent grant —
@@ -284,7 +289,11 @@ KB-Übersicht)
 **Joining and leaving**
 
 - `POST /api/kb/{id}/join` grants `view` on a published public topic and
-  sets `joined_public=true`. An existing membership keeps its role and origin.
+  sets `joined_public=true`. An existing membership keeps its role and origin, except an expert
+  review's temporary access (expired or not): it becomes the self-join, so it no longer ends with
+  the review but, like any self-join, when the topic leaves `public`. Reviews belong to private
+  topics and a direct publication ends them, so a join only meets such a row as a leftover; the
+  backfill (0131) and the subscription bridge (0130) treat it the same way.
 - `GET /api/kb/global` lists public memberships of every role, including staged topics.
   The route applies that filter to all system roles.
 - `GET /api/kb/{id}/membership/impact` returns the caller’s chat count.

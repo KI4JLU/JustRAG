@@ -11,6 +11,25 @@
 -- with the bridge triggers and the backfill state below.
 ALTER TABLE kb_members ADD COLUMN IF NOT EXISTS joined_public boolean NOT NULL DEFAULT false;
 
+-- A self-join is never an expert review's temporary access (0127's review_id
+-- and expires_at): the two end differently (unpublishing, the review's
+-- deadline), so one row is never both. Joining over a review's access turns
+-- it into the self-join (the bridge below, 0131, kbmembers.JoinPublicKB);
+-- every explicit grant clears both. Every existing row has joined_public =
+-- false, and kb_members is small, so the check is added valid in the
+-- transaction.
+-- +goose StatementBegin
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conrelid = 'kb_members'::regclass
+                     AND conname = 'kb_members_self_join_not_review_check') THEN
+        ALTER TABLE kb_members ADD CONSTRAINT kb_members_self_join_not_review_check
+            CHECK (NOT (joined_public AND review_id IS NOT NULL));
+    END IF;
+END $$;
+-- +goose StatementEnd
+
 -- Publishing demotes the owner to admin, so the creator is kept on the KB
 -- itself (shown on the public topic's card). Backfill: the owner, else the
 -- earliest admin.
@@ -108,7 +127,8 @@ $$;
 -- Bridge for previous images, which still subscribe and opt out through
 -- kb_subscriptions: a subscription becomes a self-joined view membership
 -- (published public topics only, never for system admins, whose rung a
--- 'view' row would outrank), an opt-out removes only such a membership.
+-- 'view' row would outrank; an expert review's temporary access becomes the
+-- self-join, any other row stays), an opt-out removes only such a membership.
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION kb_subscription_bridge() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -119,7 +139,9 @@ BEGIN
         FROM knowledge_bases kb, users u
         WHERE kb.id = NEW.kb_id AND kb.visibility = 'public' AND kb.is_published
           AND u.id = NEW.user_id AND u.role NOT IN ('admin', 'superadmin')
-        ON CONFLICT (kb_id, user_id) DO NOTHING;
+        ON CONFLICT (kb_id, user_id) DO UPDATE
+            SET role = 'view', joined_public = true, review_id = NULL, expires_at = NULL, created_by = NULL
+            WHERE kb_members.review_id IS NOT NULL;
     ELSE
         DELETE FROM kb_members
         WHERE kb_id = NEW.kb_id AND user_id = NEW.user_id AND joined_public AND role = 'view';
@@ -168,6 +190,7 @@ INSERT INTO kb_subscriptions (kb_id, user_id, state)
 SELECT kb_id, user_id, 'subscribed' FROM kb_members WHERE joined_public AND role = 'view'
 ON CONFLICT (kb_id, user_id) DO UPDATE SET state = 'subscribed';
 DELETE FROM kb_members WHERE joined_public AND role = 'view';
+ALTER TABLE kb_members DROP CONSTRAINT IF EXISTS kb_members_self_join_not_review_check;
 DROP TABLE IF EXISTS kb_topic_join_backfill_kbs;
 DROP TABLE IF EXISTS kb_topic_join_backfill;
 DROP TABLE IF EXISTS kb_usage_daily;

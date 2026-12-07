@@ -14,7 +14,9 @@
 --     (no preview chats), only on a published public topic — a subscriber or
 --     reviewer of a staged topic never had access through it — never for
 --     system admins (a 'view' row would outrank their rung), and never over
---     an existing row (its role and origin stay);
+--     an existing row (its role and origin stay) — except an expert review's
+--     temporary access, which becomes the self-join, as a join would make it
+--     (kbmembers.JoinPublicKB);
 --   * usage counters for chats and messages dated before usage_cutoff, added
 --     to what the triggers counted since 0130. A message dated before its
 --     chat is a copy a branch carried over and is not counted, as in the
@@ -53,7 +55,9 @@ BEGIN
         ) legacy
         JOIN knowledge_bases kb ON kb.id = k AND kb.visibility = 'public' AND kb.is_published
         JOIN users u ON u.id = legacy.user_id AND u.role NOT IN ('admin', 'superadmin')
-        ON CONFLICT (kb_id, user_id) DO NOTHING;
+        ON CONFLICT (kb_id, user_id) DO UPDATE
+            SET role = 'view', joined_public = true, review_id = NULL, expires_at = NULL, created_by = NULL
+            WHERE kb_members.review_id IS NOT NULL;
 
         INSERT INTO kb_usage_daily (kb_id, day, chats)
         SELECT k, created_at::date, count(*)::int

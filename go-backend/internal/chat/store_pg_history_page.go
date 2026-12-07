@@ -50,7 +50,7 @@ func historyPageQuery(userID, sysRole string, p HistoryPageParams) (string, []an
 		// topics and membership of the caller's public overview otherwise.
 		plain += ` AND CASE
 			WHEN kb_visibility = 'public' THEN CASE WHEN kb_id IN (
-			    SELECT kb_id FROM kb_members WHERE user_id = $1::uuid
+			    SELECT m.kb_id FROM kb_members m WHERE m.user_id = $1::uuid AND ` + kbaccess.ActiveMemberSQL("m") + `
 			) THEN 'shared-topics' ELSE 'discover' END
 			WHEN kb_role = '` + kbaccess.RoleOwner + `' THEN 'my-topics'
 			ELSE 'shared-topics' END = ` + bind(p.Section)

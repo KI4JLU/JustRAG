@@ -114,8 +114,11 @@ const activeMember = `(m.expires_at IS NULL OR m.expires_at > now())`
 // moment and not after, even before the hourly sweep deletes it. Every query
 // that reads a member role to feed EffectiveRole adds it to its kb_members
 // join: GetKBRole (the RequireKBRole path), VisibleKBsCTE, ManagesKBSQL and
-// SharedSQL (the RequireOperableKB path) here, and the candidate queries of
-// internal/notifications.
+// SharedSQL (the RequireOperableKB path) here, the candidate queries of
+// internal/notifications, and the membership reads of internal/kb,
+// internal/kbcatalog, internal/kbmembers, internal/kbinvites and the chat
+// history's section filter. A self-joined row (joined_public) is never a
+// review grant (a CHECK of migration 0130).
 func ActiveMemberSQL(alias string) string {
 	return `(` + alias + `.expires_at IS NULL OR ` + alias + `.expires_at > now())`
 }
