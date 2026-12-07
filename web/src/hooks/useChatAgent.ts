@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../api';
 import type { ChatEntry } from '../types';
@@ -20,13 +20,37 @@ export interface AgentChatTarget {
 /** Discovery is scoped to the signed-in user. An older server may lack this route. */
 export function useChatAgent() {
   const [agent, setAgent] = useState<ChatAgent | null | undefined>(undefined);
+  const [failed, setFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const retry = useCallback(() => setRevision(n => n + 1), []);
+  useEffect(() => {
+    window.addEventListener('justrag:agents-changed', retry);
+    return () => window.removeEventListener('justrag:agents-changed', retry);
+  }, [retry]);
   useEffect(() => {
     const controller = new AbortController();
-    axios.get<ChatAgent[]>(`${API_BASE_URL}/api/agents`, { signal: controller.signal })
-      .then(({ data }) => {
-        if (!controller.signal.aborted) setAgent(Array.isArray(data) ? data.find(a => a.id === 'atlas') ?? null : null);
-      }).catch(() => { if (!controller.signal.aborted) setAgent(null); });
-    return () => controller.abort();
-  }, []);
-  return agent;
+    let timer: ReturnType<typeof setTimeout>;
+    let delay = 2000;
+    const discover = async () => {
+      try {
+        const { data } = await axios.get<ChatAgent[]>(`${API_BASE_URL}/api/agents`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setAgent(data.find(a => a.id === 'atlas') ?? null);
+        setFailed(false);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (axios.isAxiosError(error) && error.response?.status === 404) {
+          setAgent(null);
+          setFailed(false);
+          return;
+        }
+        setFailed(true);
+        timer = setTimeout(discover, delay);
+        delay = Math.min(delay * 2, 60_000);
+      }
+    };
+    void discover();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [revision]);
+  return { agent, failed, retry };
 }

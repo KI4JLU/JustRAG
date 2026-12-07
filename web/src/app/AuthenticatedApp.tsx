@@ -1,6 +1,6 @@
 import { useState, lazy, Suspense, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
-import { BreadcrumbBack } from '@ki4jlu/design-system';
+import { BreadcrumbBack, Button, Notice } from '@ki4jlu/design-system';
 import type { ChatEntry, KnowledgeBase } from '../types';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -144,7 +144,7 @@ function AuthenticatedAppInner() {
   const routeChatId = route.view === 'chat' ? route.chatId : null;
   const chatTopic = useChatTopic(routeChatId);
   /** A topic's view: its new chat (`/kb/<id>`) or one of its chats (`/c/<id>`). */
-  const agent = useChatAgent();
+  const { agent, failed: discoveryFailed, retry: retryDiscovery } = useChatAgent();
   const agentEntry = chatTopic.topic?.status === 'found' && chatTopic.topic.entry?.type === 'agent' ? chatTopic.topic.entry : null;
   const onAgent = view === 'agent-start' || !!agentEntry;
   const onTopic = view === 'kb' || (view === 'chat' && !agentEntry);
@@ -321,7 +321,7 @@ function AuthenticatedAppInner() {
    * own parameter, `?admin=`, guarded in AppUserMenu.) */
   const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
   const redirect: Parameters<typeof navigateTo>[0] | null =
-    onAgent && (agent === null || (agent && agentEntry && agent.id !== agentEntry.agentId)) ? { view: 'my-topics' }
+    onAgent && ((agent === null && !discoveryFailed) || (agent && agentEntry && agent.id !== agentEntry.agentId)) ? { view: 'my-topics' }
     : view === 'not-found' ? { view: 'my-topics' }
     // A chat that is not the caller's, gone, a library chat, or whose lookup failed (already toasted).
     : view === 'chat' && (chatTopic.topic?.status === 'missing' || chatTopic.topic?.status === 'failed'
@@ -694,7 +694,8 @@ function AuthenticatedAppInner() {
           setAdmittedDraft({ chatId: entry.id, key: agentDraftKey });
           navigateTo({ view: 'chat', chatId: entry.id }, { replace: true, keepSearch: true });
         }
-      }} /> : <ChatLoadingStage />;
+      }} /> : discoveryFailed ? <Notice>{t('agentDiscoveryFailed')} <Button onClick={retryDiscovery}>{t('agentLogRetry')}</Button></Notice>
+        : <ChatLoadingStage />;
   } else if (view === 'notifications') {
     active = 'notifications';
     main = <NotificationsView />;

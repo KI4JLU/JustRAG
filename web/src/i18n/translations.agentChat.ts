@@ -19,6 +19,7 @@ export const agentChatTranslations = {
     agentCodeDenied: { de: 'Der Code wurde nicht ausgeführt.', en: 'The code did not run.' },
     agentToolDenied: { de: '{tool} wurde nicht ausgeführt.', en: '{tool} did not run.' },
     agentWaiting: { de: 'Wartet auf deine Freigabe …', en: 'Waiting for your approval …' },
+    agentDiscoveryFailed: { de: 'Der Agent konnte nicht geladen werden.', en: 'The agent could not be loaded.' },
     agentReadOnly: { de: 'Dieser Chat ist pausiert', en: 'This chat is paused' },
     agentLimitTitle: { de: 'Das Schrittlimit für diesen Chat ist erreicht', en: 'This chat has reached its step limit' },
     agentLimitExplanation: { de: 'Der Agent hat sein Limit von {n} Schritten erreicht. Du kannst den Verlauf weiterhin lesen.', en: 'The agent has reached its limit of {n} steps. You can still read this chat.' },
