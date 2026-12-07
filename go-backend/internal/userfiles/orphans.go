@@ -70,7 +70,7 @@ type ChatAttachmentDeleter interface {
 }
 
 // PendingFile is a chat-scoped user file (migration 0090) that no message,
-// KB file or library chat references.
+// KB file, library chat or live code checkpoint references.
 type PendingFile struct {
 	ID      string
 	OwnerID string
@@ -252,6 +252,7 @@ func (s *PGOrphanStore) PendingChatFiles(ctx context.Context, olderThan time.Tim
 		   AND NOT EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.user_file_id = uf.id)
 		   AND NOT EXISTS (SELECT 1 FROM files f WHERE f.user_file_id = uf.id)
 		   AND NOT EXISTS (SELECT 1 FROM chat_file_refs r WHERE r.user_file_id = uf.id)
+		   AND NOT EXISTS (SELECT 1 FROM agent_pending_code_outputs o WHERE o.user_id = uf.owner_user_id AND o.user_file_id = uf.id)
 		 ORDER BY uf.updated_at
 		 LIMIT $2`, olderThan, limit)
 	if err != nil {

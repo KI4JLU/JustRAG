@@ -21,6 +21,8 @@ type DispatchFunc func(ctx context.Context, kbID, name string, args json.RawMess
 
 // ToolSpec describes one tool exposed to an ADK agent.
 type ToolSpec struct {
+	// Authorize checks live permissions before approving or executing this invocation.
+	Authorize func(context.Context) error
 	// ExternalArguments transmits only model-supplied arguments to a remote endpoint.
 	ExternalArguments bool
 	Name              string
@@ -108,6 +110,11 @@ func (t *dispatchTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 				if approved {
 					m, _ := args.(map[string]any)
 					return t.result(ctx, m), nil
+				}
+			}
+			if t.spec.Authorize != nil {
+				if err := t.spec.Authorize(ctx); err != nil {
+					return map[string]any{"error": modelVisibleError(ctx, t.spec.Name, err)}, nil
 				}
 			}
 			if err := ctx.RequestConfirmation(fmt.Sprintf("Approve calling %s?", t.spec.Name), args); err != nil {
@@ -207,6 +214,11 @@ func (t *dispatchTool) dispatchChecked(ctx context.Context, args map[string]any)
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return mcp.ToolResult{}, fmt.Errorf("adkbridge: marshal args for %q: %w", t.spec.Name, err)
+	}
+	if t.spec.Authorize != nil {
+		if err := t.spec.Authorize(ctx); err != nil {
+			return mcp.ToolResult{}, err
+		}
 	}
 	return t.dispatch(ctx, sc.KBID, t.spec.Name, raw)
 }

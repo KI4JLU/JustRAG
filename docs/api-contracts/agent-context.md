@@ -32,7 +32,7 @@ Applies to threads created via `POST /api/agents/{agentId}/agui/chat`. Both cont
 
 ## Manual compaction and progress
 
-`POST /api/chats/{id}/context/compact` takes no body and uses the generate rate limiter. On success it returns the same 200 snapshot as GET. It takes the chat row lock also used by turn admission. A running or queued turn blocks this action. An idle thread with an unresolved approval can compact a self-contained prefix before the pending call. The approval is still resumable.
+`POST /api/chats/{id}/context/compact` takes no body and shares the `agent_generate` budget of 10 requests/minute per authenticated user. Exhausting it returns 429 with `Retry-After`. On success it returns the same 200 snapshot as GET. It takes the chat row lock also used by turn admission. A running or queued turn blocks this action. An idle thread with an unresolved approval can compact a self-contained prefix before the pending call. The approval is still resumable.
 
 During an agent turn, replayable AG-UI `CUSTOM` frames carry:
 
@@ -67,7 +67,7 @@ Global-only site configuration:
 | `agent_compaction_threshold_percent` | 80 | Integer 1–99 |
 | `agent_compaction_model` | `model_tier_fast`, then provider default | Up to 256 characters. An unavailable model resolves to the provider default. |
 
-The window comes from the effective independent answer model's `ai_models.context_window`; the existing global `chat_attachments_fallback_context_window` supplies 32,768 when unset (allowed 4,096–10,000,000). The backend restores any missing numbered source labels to the stored prose from the covered events, including references in a previous rolling summary. The summarizer uses the fast-tier completion path with thinking disabled when supported, a 60-second deadline, and a prompt that treats embedded conversation as data. Summarization uses zero Atlas or subagent steps. For unfinished skill work the summarizer is asked to retain the skill name and resource paths. Atlas can call `load_skill` again from the currently available plugin catalog.
+The context ring uses the global `chat_attachments_fallback_context_window` (default 32,768, allowed 4,096–10,000,000), so stored cards can be read while the provider is offline. Automatic compaction uses the effective answer model’s `ai_models.context_window` when available and the same fallback otherwise. The backend restores any missing numbered source labels to the stored prose from the covered events, including references in a previous rolling summary. The summarizer uses the fast-tier completion path with thinking disabled when supported, a 60-second deadline, and a prompt that treats embedded conversation as data. Summarization uses zero Atlas or subagent steps. For unfinished skill work the summarizer is asked to retain the skill name and resource paths. Atlas can call `load_skill` again from the currently available plugin catalog.
 
 For the admin Agent-Protokoll, read the ADK event with `actions.compaction`. It carries `customMetadata.eventType="session.context_compaction"`, `modelVersion` for the effective summarizer, and provider-reported `usageMetadata` (prompt, candidate, total and cached token counts when supplied). Missing usage means unknown. Customer responses omit these fields.
 

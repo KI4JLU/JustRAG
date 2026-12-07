@@ -10,11 +10,14 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/agui"
@@ -184,14 +187,18 @@ func TestAgentCompactsDuringToolLoop(t *testing.T) {
 		prepare := d.prepare
 		d.prepare = func(ctx context.Context, p ChatContextParams) (*ChatContext, error) {
 			cc, err := prepare(ctx, p)
-			if err == nil && p.SearchQuery == "first" {
+			if err == nil && (p.SearchQuery == "first" || p.SearchQuery == "second" || p.SearchQuery == "third") {
 				cc.FinalChunks = slices.Clone(cc.FinalChunks)
+				if p.SearchQuery == "first" {
+					cc.FinalChunks[0].ID, cc.FinalChunks[0].FileID, cc.FinalChunks[0].FileName = "second-chunk", "f2", "schedule.pdf"
+				}
 				cc.FinalChunks[0].Content = strings.Repeat("tool output ", 4000)
+				cc.Sources, cc.Context = buildChatSourcesAndContext(cc.FinalChunks)
 			}
 			return cc, err
 		}
-		cfg["agent_compaction_threshold_percent"] = "1"
-		cfg["chat_attachments_fallback_context_window"] = "4096"
+		cfg["agent_compaction_threshold_percent"] = "80"
+		cfg["chat_attachments_fallback_context_window"] = "12000"
 		d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
 			return &ai.CompletionResult{Content: "Prior tool evidence."}, nil
 		}
@@ -216,9 +223,12 @@ func TestAgentCompactsDuringToolLoop(t *testing.T) {
 	var view contextView
 	require.NoError(t, json.Unmarshal([]byte(body), &view))
 	require.NotEmpty(t, view.Compactions)
-	require.Equal(t, 1, view.Compactions[0].Counts.Files)
-	require.Equal(t, 1, view.Compactions[0].Counts.Sources)
-	require.Contains(t, view.Compactions[0].Summary, "[1] mensa.pdf")
+	card := view.Compactions[len(view.Compactions)-1]
+	require.Equal(t, 2, card.Counts.Files)
+	require.Equal(t, 2, card.Counts.Sources)
+	require.Contains(t, card.Summary, "[2] schedule.pdf")
+	require.Contains(t, card.Summary, "[1] mensa.pdf")
+	require.Contains(t, string(last), "[2] schedule.pdf")
 	_, err := f.pool.Exec(t.Context(), "DELETE FROM kb_members WHERE kb_id=$1 AND user_id=$2", f.kbID, f.userID)
 	require.NoError(t, err)
 	resp, body = surfaceRequest(t, f.server, path, f.userID, nil)
@@ -261,4 +271,106 @@ func TestManualContextBusyAndDisabled(t *testing.T) {
 	disabled, body := surfaceRequest(t, f.server, path, f.userID, map[string]any{})
 	require.Equal(t, 409, disabled.StatusCode, body)
 	require.Contains(t, body, "context_compaction_disabled")
+}
+
+func TestContextSnapshotLoadsOnlyUncoveredResults(t *testing.T) {
+	f := newAsyncChatFixture(t)
+	sc := adkbridge.Scope{UserID: f.userID, ChatID: f.chatID}
+	svc := adkbridge.NewPGSessionService(f.pool)
+	ctx := t.Context()
+	_, err := svc.Create(ctx, &session.CreateRequest{AppName: agentChatApp, UserID: sc.UserID, SessionID: sc.ChatID})
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, svc.Delete(ctx, &session.DeleteRequest{AppName: agentChatApp, UserID: sc.UserID, SessionID: sc.ChatID}))
+	}()
+	base := time.Now().UTC().Truncate(time.Second)
+	// Row 3 is an unresolved call. A covered result from a different
+	// invocation shares its timestamp. Only the open call may be loaded.
+	_, err = f.pool.Exec(ctx, `INSERT INTO adk_events(app_name,user_id,session_id,id,ts,body)
+  SELECT $1,$2,$3,i::text,ts,jsonb_build_object('id',i::text,'timestamp',ts,'invocationId',CASE WHEN i=303 THEN 'other' ELSE 'turn' END,'author','answer',
+   'content',jsonb_build_object('parts',jsonb_build_array(
+    CASE WHEN i=3 THEN '{"functionCall":{"id":"pending","name":"code_exec"}}'::jsonb
+    ELSE jsonb_build_object('functionResponse',jsonb_build_object('id',i::text,'name','kb_search','response',jsonb_build_object('result',repeat('x',4096)))) END)))
+  FROM generate_series(1,303) i CROSS JOIN LATERAL (SELECT $4::timestamptz + (CASE WHEN i=303 THEN 3 ELSE i END) * interval '1 second' AS ts) t`, agentChatApp, sc.UserID, sc.ChatID, base)
+	require.NoError(t, err)
+	req := &session.GetRequest{AppName: agentChatApp, UserID: sc.UserID, SessionID: sc.ChatID}
+	all, err := svc.Get(ctx, req)
+	require.NoError(t, err)
+	c := agentCompactor{Service: svc}
+	for i := 1; i <= 3; i++ {
+		through := base.Add(time.Duration(i*100) * time.Second)
+		ev := &session.Event{Timestamp: through.Add(time.Millisecond), Actions: session.EventActions{Compaction: &session.EventCompaction{
+			StartTimestamp: base, EndTimestamp: through, CompactedContent: genai.NewContentFromText(fmt.Sprintf("Summary %d", i), genai.RoleModel),
+			ExcludedEvents: []session.EventRef{{InvocationID: "turn", Timestamp: base.Add(3 * time.Second)}},
+		}}}
+		require.NoError(t, c.AppendEvent(ctx, all.Session, ev))
+		require.NotEmpty(t, ev.ID)
+	}
+	for _, format := range []string{"indexed", "legacy"} {
+		t.Run(format, func(t *testing.T) {
+			if format == "legacy" {
+				_, err = f.pool.Exec(ctx, `UPDATE adk_sessions SET state='{}' WHERE app_name=$1 AND user_id=$2 AND id=$3`, agentChatApp, sc.UserID, sc.ChatID)
+				require.NoError(t, err)
+			}
+			snap, err := f.messages.contextSnapshot(ctx, sc)
+			require.NoError(t, err)
+			var ids []string
+			for _, e := range snap.events {
+				ids = append(ids, e.ID)
+			}
+			require.ElementsMatch(t, []string{"3", "301", "302"}, ids)
+			require.Len(t, snap.latest, 1)
+			view := buildContextView(snap, contextSettings{window: 4096}, "", true)
+			require.Len(t, view.Compactions, 3)
+			require.Equal(t, "Summary 1", view.Compactions[0].Summary)
+			require.Equal(t, "Summary 3", view.Compactions[2].Summary)
+			require.Equal(t, 2, view.Calls)
+		})
+	}
+}
+
+type offlineContextProvider struct {
+	chatTestConfigStore
+	lookups atomic.Int32
+}
+
+func (p *offlineContextProvider) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
+	p.lookups.Add(1)
+	return nil, nil
+}
+
+func TestStoredContextWithoutActiveProvider(t *testing.T) {
+	provider := &offlineContextProvider{}
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{}, func(d *AgentChatDeps) {
+		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
+		cfg["agent_chat_enabled"] = "true"
+		cfg["chat_attachments_fallback_context_window"] = "4096"
+		d.AI = ai.NewConfigResolver(provider)
+	})
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, "UPDATE chats SET harness_agent_id='atlas' WHERE id=$1", f.chatID)
+	require.NoError(t, err)
+	svc := adkbridge.NewPGSessionService(f.pool)
+	created, err := svc.Create(ctx, &session.CreateRequest{AppName: agentChatApp, UserID: f.userID, SessionID: f.chatID, State: map[string]any{contextPrefixKey: [2]int{4096, 0}}})
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, svc.Delete(ctx, &session.DeleteRequest{AppName: agentChatApp, UserID: f.userID, SessionID: f.chatID}))
+	}()
+	now := time.Now()
+	ev := &session.Event{ID: uuid.NewString(), Timestamp: now, Actions: session.EventActions{Compaction: &session.EventCompaction{
+		StartTimestamp: now, EndTimestamp: now, CompactedContent: genai.NewContentFromText("A stored summary.", genai.RoleModel),
+	}}}
+	require.NoError(t, svc.AppendEvent(ctx, created.Session, ev))
+	path := "/api/chats/" + f.chatID + "/context"
+	resp, body := surfaceRequest(t, f.server, path, f.userID, nil)
+	require.Equal(t, 200, resp.StatusCode, body)
+	var view contextView
+	require.NoError(t, json.Unmarshal([]byte(body), &view))
+	require.Len(t, view.Compactions, 1)
+	require.Equal(t, "A stored summary.", view.Compactions[0].Summary)
+	require.Equal(t, 25, view.Shares.Instructions)
+	require.Zero(t, provider.lookups.Load())
+	resp, _ = surfaceRequest(t, f.server, path+"/compact", f.userID, map[string]any{})
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	require.EqualValues(t, 1, provider.lookups.Load())
 }

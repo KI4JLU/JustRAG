@@ -159,7 +159,7 @@ What each notable migration adds. Keep this table current when adding one.
 | 0128 | Stores the highest acknowledged completion revision and the manual unread flag for each user and chat. |
 | 0129 | Links inline agent runs to their stored question via `agent_runs.question_message_id` (nullable FK, `ON DELETE SET NULL`, partial index). Existing runs retain a null link. |
 | 0130 | Adds nullable `chats.harness_agent_id` (text, independent agent identifier). The existing `chats.agent_id` UUID FK belongs to the legacy editor. Seeds global `agent_chat_enabled=false`. |
-| 0131 | Independent chats store tool allowances, model steps and the limit that paused them. Turns store private code continuation data and the reached limit. Seeds global `agent_chat_allow_chat_approval=true`. |
+| 0131 | Independent chats store tool allowances, model steps and the limit that paused them. Turns store private code continuation data and the reached limit. The orphan sweep checks output references from interrupted runs and running resumes. Seeds global `agent_chat_allow_chat_approval=true`. |
 | 0132 | Creates `harness_agent_settings` keyed by the built-in agent ID. A saved row overrides name, description, optional step limit and availability. |
 | 0133 | Unused. Context compaction uses the existing ADK session events. |
-| 0134 | Atlas Git plugin registrations, immutable snapshots, endpoint-bound connector settings, caller switches, per-chat child steps and protocol events. Seeds the empty global source allowlist. |
+| 0134 | Atlas Git plugin registrations, immutable snapshots, endpoint-bound connector settings with a definition ID for approvals, caller switches, per-chat child steps and protocol events. Seeds the empty global source allowlist. |

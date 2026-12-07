@@ -9,6 +9,8 @@ import (
 
 	"github.com/justrag/go-backend/internal/agentplugin"
 	"github.com/justrag/go-backend/internal/agui"
+	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/mcp"
 )
 
 var (
@@ -128,4 +130,35 @@ func checkPluginSource(ctx context.Context, tx pgx.Tx, src string) error {
 		return errPluginSource
 	}
 	return nil
+}
+
+var errPluginRevoked = &mcp.VisibleError{Msg: "This plugin capability is unavailable or its definition changed. Start a new turn to use the current tools."}
+
+// authorize compares the captured capability with one current database snapshot.
+// The active commit identifies immutable content; no skill body or catalog is loaded.
+func (p *pluginTurn) authorize(ctx context.Context, id, commit string, c *runtimeConnector) error {
+	query := `SELECT p.repository_url,(SELECT value FROM site_configs WHERE key=$4)` +
+		availablePluginsSQL + " AND p.id=$2 AND p.live_commit=$3 AND COALESCE(pref.enabled,true)"
+	args := []any{p.user, id, commit, agentplugin.SourcesKey}
+	if c != nil {
+		query += ` AND EXISTS (SELECT 1 FROM harness_plugin_connectors c WHERE c.plugin_id=p.id
+			AND c.name=$5 AND c.url=$6 AND c.enabled AND c.policy=$7 AND c.definition_id=$8 AND c.secret=$9)`
+		args = append(args, c.Name, c.URL, c.Policy, c.DefinitionID, c.Secret)
+	}
+	var src string
+	var raw *string
+	err := p.store.pool.QueryRow(ctx, query, args...).Scan(&src, &raw)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			logctx.From(ctx).Warn("check plugin availability", "plugin_id", id, "error", err)
+		}
+		return errPluginRevoked
+	}
+	if raw != nil {
+		sources, err := agentplugin.ParseSources(*raw)
+		if err == nil && agentplugin.Allowed(sources, src) {
+			return nil
+		}
+	}
+	return errPluginRevoked
 }

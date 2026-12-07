@@ -384,10 +384,12 @@ type StreamChunk struct {
 // for serialisation without modifying the ChatRequest type itself.
 type streamChatRequest struct {
 	ChatRequest
-	Stream        bool `json:"stream"`
-	StreamOptions struct {
-		IncludeUsage bool `json:"include_usage"`
-	} `json:"stream_options"`
+	Stream        bool           `json:"stream"`
+	StreamOptions *streamOptions `json:"stream_options,omitempty"`
+}
+
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 // streamDelta is the delta object inside a streaming choice.
@@ -515,34 +517,20 @@ func (c *Client) ChatCompletion(ctx context.Context, req *ChatRequest) (*ChatRes
 // The caller must drain the channel to completion; cancelling ctx will cause the
 // goroutine to terminate and close the channel.
 func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-chan StreamChunk, error) {
-	CallCounterFrom(ctx).Inc()
 	body := streamChatRequest{ChatRequest: req, Stream: true}
-	body.StreamOptions.IncludeUsage = true
-	encoded, err := json.Marshal(body)
+	if !streamUsageRejected.has(c.baseURL, req.Model) {
+		body.StreamOptions = &streamOptions{IncludeUsage: true}
+	}
+	resp, err := c.openChatStream(ctx, body)
+	if body.StreamOptions != nil && rejectsStreamUsage(err) {
+		body.StreamOptions = nil
+		resp, err = c.openChatStream(ctx, body)
+		if err == nil {
+			streamUsageRejected.add(c.baseURL, req.Model)
+		}
+	}
 	if err != nil {
-		return nil, fmt.Errorf("ai: marshal stream request: %w", err)
-	}
-
-	url := c.baseURL + "chat/completions"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
-	if err != nil {
-		return nil, fmt.Errorf("ai: create stream request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	if c.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
-
-	resp, err := c.httpClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("ai: do stream request: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(bodyBytes)}
+		return nil, err
 	}
 
 	// Buffer 1 lets the SSE-parser goroutine read the next chunk while the
@@ -745,6 +733,38 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest) (<-c
 	}(req.Model)
 
 	return ch, nil
+}
+
+// openChatStream negotiates the request before passing any response bytes to the reader.
+func (c *Client) openChatStream(ctx context.Context, body streamChatRequest) (*http.Response, error) {
+	CallCounterFrom(ctx).Inc()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("ai: marshal stream request: %w", err)
+	}
+
+	url := c.baseURL + "chat/completions"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
+	if err != nil {
+		return nil, fmt.Errorf("ai: create stream request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	if c.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("ai: do stream request: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		return nil, &APIError{StatusCode: resp.StatusCode, Body: string(bodyBytes)}
+	}
+	return resp, nil
 }
 
 // endStreamOnContext ends a stream the reader stopped because ctx is done.

@@ -74,9 +74,13 @@ func compactionCard(ev *session.Event, prior []*session.Event) contextCard {
 		if isConversationMessage(e) {
 			card.Counts.Messages++
 		}
+		invocation, _ := e.CustomMetadata[contextSourceInvocation].(string)
+		if invocation == "" {
+			invocation = e.InvocationID
+		}
 		for _, src := range contextSources(e) {
 			files[contextFileKey(src)] = true
-			sources[e.InvocationID+"\x00"+strconv.Itoa(src.Index)+"\x00"+contextFileKey(src)] = true
+			sources[invocation+"\x00"+strconv.Itoa(src.Index)+"\x00"+contextFileKey(src)] = true
 		}
 	}
 	card.Counts.Files, card.Counts.Sources = len(files), len(sources)
@@ -114,67 +118,60 @@ func (r *AgentRetriever) measureContextPrefix(ctx agent.Context, req *model.LLMR
 	return nil, ctx.State().Set(contextPrefixKey, sizes)
 }
 
-func buildContextView(s session.Session, settings contextSettings, instruction string, showSources bool) contextView {
+type contextSnapshot struct {
+	prefix *[2]int
+	cards  []contextCard
+	latest map[[2]string]*session.EventCompaction
+	events []*session.Event
+}
+
+func buildContextView(s contextSnapshot, settings contextSettings, instruction string, showSources bool) contextView {
 	view := contextView{Threshold: settings.percent, Enabled: settings.enabled, Compactions: []contextCard{}}
 	var weights [4]int
 	weights[0] = utf8.RuneCountInString(instruction)
-	if s != nil {
-		if v, err := s.State().Get(contextPrefixKey); err == nil {
-			b, _ := json.Marshal(v)
-			var sizes [2]int
-			if json.Unmarshal(b, &sizes) == nil {
-				weights[0], weights[2] = sizes[0], sizes[1]
-			}
+	if s.prefix != nil {
+		weights[0], weights[2] = s.prefix[0], s.prefix[1]
+	}
+	for _, r := range s.latest {
+		weights[1] += utf8.RuneCountInString(contentTextOf(r.CompactedContent))
+	}
+	for _, card := range s.cards {
+		if !showSources {
+			card.Summary = ""
+			card.Counts.Files, card.Counts.Sources = 0, 0
 		}
-		// In reverse append order a rolling summary is encountered before
-		// anything it replaces. Retain one per branch and isolation scope.
-		latest := map[[2]string]*session.EventCompaction{}
-		for _, e := range slices.Backward(slices.Collect(s.Events().All())) {
-			k := [2]string{e.Branch, e.IsolationScope}
-			if r := e.Actions.Compaction; r != nil && r.CompactedContent != nil {
-				card := contextCard{ID: e.ID, At: e.Timestamp, Through: r.EndTimestamp, Summary: contentTextOf(r.CompactedContent)}
-				b, _ := json.Marshal(e.CustomMetadata["justrag.contextCounts"])
-				_ = json.Unmarshal(b, &card.Counts)
-				if latest[k] == nil {
-					weights[1] += utf8.RuneCountInString(card.Summary)
-					latest[k] = r
-				}
-				if !showSources {
-					card.Summary = ""
-					card.Counts.Files = 0
-					card.Counts.Sources = 0
-				}
-				view.Compactions = append(view.Compactions, card)
+		view.Compactions = append(view.Compactions, card)
+	}
+	for _, e := range s.events {
+		if e.Content == nil {
+			continue
+		}
+		if r := s.latest[[2]string{e.Branch, e.IsolationScope}]; r != nil && covers(r, e) {
+			continue
+		}
+		if isConversationMessage(e) {
+			view.Messages++
+		}
+		for _, p := range e.Content.Parts {
+			if p == nil {
 				continue
 			}
-			if e.Content == nil || (latest[k] != nil && covers(latest[k], e)) {
-				continue
-			}
-			if isConversationMessage(e) {
-				view.Messages++
-			}
-			for _, p := range e.Content.Parts {
-				if p == nil {
-					continue
+			switch {
+			case p.FunctionResponse != nil:
+				part, _ := json.Marshal(p.FunctionResponse.Response)
+				if p.FunctionResponse.Name == "kb_search" {
+					weights[2] += utf8.RuneCount(part)
+				} else {
+					weights[3] += utf8.RuneCount(part)
 				}
-				switch {
-				case p.FunctionResponse != nil:
-					part, _ := json.Marshal(p.FunctionResponse.Response)
-					if p.FunctionResponse.Name == "kb_search" {
-						weights[2] += utf8.RuneCount(part)
-					} else {
-						weights[3] += utf8.RuneCount(part)
-					}
-					view.Calls++
-				case p.FunctionCall != nil:
-					part, _ := json.Marshal(p.FunctionCall)
-					weights[1] += utf8.RuneCount(part)
-				case !p.Thought:
-					weights[1] += utf8.RuneCountInString(p.Text)
-				}
+				view.Calls++
+			case p.FunctionCall != nil:
+				part, _ := json.Marshal(p.FunctionCall)
+				weights[1] += utf8.RuneCount(part)
+			case !p.Thought:
+				weights[1] += utf8.RuneCountInString(p.Text)
 			}
 		}
-		slices.Reverse(view.Compactions)
 	}
 	// Round cumulative shares so all five segments always add up to 100.
 	total := weights[0] + weights[1] + weights[2] + weights[3]

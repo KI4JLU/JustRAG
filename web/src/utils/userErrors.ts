@@ -28,6 +28,7 @@ const CODE_KEYS: Record<string, string> = {
   attachment_not_found: 'agentMissingAttachment',
   chat_approval_disabled: 'agentChatApprovalDisabled',
   code_exec_unavailable: 'agentCodeUnavailable',
+  thread_has_open_interrupt: 'agentWaiting',
   step_limit_reached: 'agentLimitTitle',
   chat_turn_busy: 'chatTurnBusy',
   thread_kb_mismatch: 'agentTopicMismatch',
