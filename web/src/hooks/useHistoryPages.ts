@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import axios from 'axios';
 import { useChatTurns } from '../chatTurns/context';
 import { API_BASE_URL } from '../api';
-import type { ChatEntry, ChatListEntry, KnowledgeBase } from '../types';
+import type { ChatListEntry } from '../types';
 import { nextChatRead } from '../utils/chatReadSequence';
 import { compareHistory, isKeptChat, type HistoryFilters } from '../components/history/historyFilters';
 
@@ -63,21 +63,11 @@ async function fetchPages(params: Record<string, string | number>, signal: Abort
   return { observations, firstRead, nextCursor, boundary, pages };
 }
 
-// Topic history owns placement for chats with a KB. Discovery supplies the
-// agent name, and its own history also includes conversations without a KB.
-async function fetchAgentRows(agentId: string, signal: AbortSignal) {
-  const revision = nextChatRead();
-  const { data } = await axios.get<ChatEntry[]>(`${API_BASE_URL}/api/agents/${encodeURIComponent(agentId)}/chats`, { signal });
-  return data.filter(chat => chat.agentId === agentId).map(chat => ({ chat, revision }));
-}
-
 export function useHistoryPages(
   kbId: string | null | undefined, section: HistoryFilters['section'], since: number | null,
-  sort: HistoryFilters['sortBy'], membershipKey: string, agent?: { id: string; name: string } | null, topics?: ReadonlyMap<string, KnowledgeBase>,
+  sort: HistoryFilters['sortBy'], membershipKey: string,
 ) {
   const turns = useChatTurns();
-  const topicLookup = useRef(topics);
-  useEffect(() => { topicLookup.current = topics; }, [topics]);
   const params = useMemo(() => ({
     limit: PAGE_SIZE, sort,
     ...(kbId && { kbId }),
@@ -89,7 +79,6 @@ export function useHistoryPages(
   const [status, setStatus] = useState<HistoryPageStatus>('loading');
   // Writes that settle during this read also apply to its eventual response.
   const request = useRef<{ controller: AbortController; patches: Patch[]; refreshPending: boolean; background: boolean; morePending: boolean } | null>(null);
-  const agentRead = useRef<AbortController | null>(null);
   const [resumeMore, setResumeMore] = useState(0);
   const readVersion = useRef(0);
   const extendOnRetry = useRef(true);
@@ -101,11 +90,6 @@ export function useHistoryPages(
     const active = { controller, patches, refreshPending: false, background, morePending };
     request.current = active;
     let settledDepth = loadedDepth;
-    if (!cursor) {
-      agentRead.current?.abort();
-      agentRead.current = controller;
-    }
-    const agentRows = agent && !cursor ? fetchAgentRows(agent.id, controller.signal).catch(() => []) : null;
     return fetchPages(params, controller.signal, cursor, depth).then(page => {
       if (controller.signal.aborted) return;
       settledDepth = (cursor ? loadedDepth : 0) + (extend ? page.pages : 0);
@@ -127,28 +111,6 @@ export function useHistoryPages(
         return patches.reduce<LoadedHistory>((current, patch) => patch(current), loaded);
       });
       setStatus('ready');
-      if (agentRows && agent) void agentRows.then(observations => {
-        if (controller.signal.aborted || !observations.length) return;
-        const extras = observations.map(({ chat, revision }) => {
-          const kb = topicLookup.current?.get(chat.kbId);
-          const row: ChatListEntry = { ...chat, kbName: kb?.name ?? agent.name,
-            kbVisibility: kb?.isGlobal || kb?.visibility === 'public' ? 'public' : 'private',
-            kbRole: kb?.myRole ?? 'view' };
-          turns?.observeRows([row], revision);
-          return { row, revision };
-        });
-        setLoaded(prev => {
-          // A topic page has authoritative names, placement and permissions.
-          const revisions = new Map(prev.revisions);
-          const rows = [...prev.rows];
-          for (const { row, revision } of extras) {
-            if (revisions.has(row.id)) continue;
-            revisions.set(row.id, revision);
-            rows.push(row);
-          }
-          return { ...prev, rows, revisions };
-        });
-      });
     }, () => {
       // The loaded list stands when a refresh nobody asked for fails.
       if (!controller.signal.aborted && !background) {
@@ -162,7 +124,7 @@ export function useHistoryPages(
       if (active.refreshPending) void readPages(null, settledDepth, true, settledDepth, true, active.morePending);
       else if (active.morePending) setResumeMore(n => n + 1);
     });
-  }, [params, turns, agent]);
+  }, [params, turns]);
 
   const [source, setSource] = useState({ params, membershipKey });
   if (source.params !== params || source.membershipKey !== membershipKey) {
@@ -174,7 +136,7 @@ export function useHistoryPages(
   }
   useEffect(() => {
     void read(null);
-    return () => { agentRead.current?.abort(); request.current?.controller.abort(); request.current = null; };
+    return () => { request.current?.controller.abort(); request.current = null; };
   }, [read, membershipKey]);
 
   const refresh = useCallback(() => {
@@ -185,7 +147,14 @@ export function useHistoryPages(
     if (request.current) request.current.refreshPending = true;
     else void read(null, loaded.pages, true, loaded.pages, true);
   }, [read, loaded.pages]);
-  useEffect(() => turns?.subscribeHistory(refreshHistoryWhenIdle), [turns, refreshHistoryWhenIdle]);
+  useEffect(() => {
+    const unsubscribe = turns?.subscribeHistory(refreshHistoryWhenIdle);
+    window.addEventListener('justrag:agents-changed', refreshHistoryWhenIdle);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener('justrag:agents-changed', refreshHistoryWhenIdle);
+    };
+  }, [turns, refreshHistoryWhenIdle]);
 
   const loadMore = useCallback(() => {
     if (request.current) {
@@ -268,7 +237,6 @@ export function useHistoryPages(
   const pendingWrites = useRef(0);
   const needsRefresh = useRef(false);
   const beginWrite = useCallback(() => {
-    agentRead.current?.abort();
     const interrupted = request.current;
     interrupted?.controller.abort();
     pendingWrites.current++;

@@ -15,12 +15,13 @@ import (
 
 // HistoryPageParams selects a page of the caller's plain sidebar history.
 type HistoryPageParams struct {
-	Limit   int
-	Sort    string
-	KBID    string
-	Section string
-	Since   *time.Time
-	Cursor  *historyCursor
+	includeAgentChats bool
+	Limit             int
+	Sort              string
+	KBID              string
+	Section           string
+	Since             *time.Time
+	Cursor            *historyCursor
 }
 
 type historyCursor struct {

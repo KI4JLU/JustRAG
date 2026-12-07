@@ -71,6 +71,18 @@ describe('AdminUI search', () => {
         await waitFor(() => expect(navNames()).toEqual([label]));
     });
 
+    it('offers the agent form in admin search and omits the MCP and legacy sections', async () => {
+        render(<AdminHarness userRole="admin" />);
+        const search = screen.getByRole('searchbox');
+        await userEvent.type(search, 'max_steps');
+        await waitFor(() => expect(navNames()).toEqual(['adminTabAgents']));
+        for (const query of ['mcp_servers', 'defaultTopK']) {
+            await userEvent.clear(search);
+            await userEvent.type(search, query);
+            await waitFor(() => expect(navNames()).toEqual([]));
+        }
+    });
+
     it('finds the KB overview by one of its columns', async () => {
         render(<AdminHarness userRole="superadmin" />);
         await userEvent.type(screen.getByRole('searchbox'), 'colStaleShare');

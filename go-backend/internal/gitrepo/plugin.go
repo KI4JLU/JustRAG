@@ -3,11 +3,13 @@ package gitrepo
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -24,6 +26,16 @@ import (
 )
 
 const pluginPackLimit = 8 << 20
+
+// PluginCredential is used only for the configured HTTPS repository.
+type PluginCredential struct {
+	Username string `json:"username,omitempty"`
+	Token    string `json:"token"`
+}
+
+var ErrPluginAuth = errors.New("plugin repository authentication failed")
+var ErrPluginNotFound = errors.New("plugin repository or branch not found")
+var errPluginFetch = errors.New("plugin fetch failed")
 
 var errPluginLimit = errors.New("plugin repository exceeds size or object limit")
 
@@ -47,7 +59,7 @@ func ValidPluginBranch(branch string) bool {
 
 // FetchPlugin reads one exact branch through smart HTTP. No worktree,
 // repository configuration, filters, submodules or executable hooks are loaded.
-func FetchPlugin(ctx context.Context, src, branch string) (string, map[string]string, error) {
+func FetchPlugin(ctx context.Context, src, branch string, credential *PluginCredential) (string, map[string]string, error) {
 	if !agentplugin.ValidURL(src) || !ValidPluginBranch(branch) {
 		return "", nil, errors.New("invalid plugin source")
 	}
@@ -57,15 +69,50 @@ func FetchPlugin(ctx context.Context, src, branch string) (string, map[string]st
 	client := fetcher.DirectHTTPClient(0)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("plugin redirect refused") }
 	client.Transport = boundedGitHTTP{client.Transport}
-	return fetchPlugin(ctx, githttp.NewClient(client), src, branch)
+	return fetchPlugin(ctx, githttp.NewClient(client), src, branch, credential)
 }
 
-func fetchPlugin(ctx context.Context, t transport.Transport, src, branch string) (string, map[string]string, error) {
+func fetchPlugin(ctx context.Context, t transport.Transport, src, branch string, credential *PluginCredential) (string, map[string]string, error) {
+	var auth transport.AuthMethod
+	var basic string
+	if credential != nil {
+		if !agentplugin.ValidURL(src) {
+			return "", nil, errPluginFetch
+		}
+		username := credential.Username
+		if username == "" {
+			username = "oauth2"
+		}
+		basic = base64.StdEncoding.EncodeToString([]byte(username + ":" + credential.Token))
+		auth = &githttp.BasicAuth{Username: username, Password: credential.Token}
+	}
+	commit, files, err := readPluginPack(ctx, t, src, branch, auth)
+	// A remote HTTP response or malformed pack can echo credentials.
+	switch {
+	case err == nil:
+		if credential != nil && credential.Token != "" {
+			for path, body := range files {
+				if strings.Contains(path, credential.Token) || strings.Contains(body, credential.Token) || strings.Contains(path, basic) || strings.Contains(body, basic) {
+					return "", nil, errPluginFetch
+				}
+			}
+		}
+		return commit, files, nil
+	case errors.Is(err, transport.ErrAuthenticationRequired), errors.Is(err, transport.ErrAuthorizationFailed):
+		return "", nil, ErrPluginAuth
+	case errors.Is(err, transport.ErrRepositoryNotFound), errors.Is(err, ErrPluginNotFound):
+		return "", nil, ErrPluginNotFound
+	default:
+		return "", nil, errPluginFetch
+	}
+}
+
+func readPluginPack(ctx context.Context, t transport.Transport, src, branch string, auth transport.AuthMethod) (string, map[string]string, error) {
 	ep, err := transport.NewEndpoint(src)
 	if err != nil {
 		return "", nil, err
 	}
-	sess, err := t.NewUploadPackSession(ep, nil)
+	sess, err := t.NewUploadPackSession(ep, auth)
 	if err != nil {
 		return "", nil, err
 	}
@@ -76,7 +123,7 @@ func fetchPlugin(ctx context.Context, t transport.Transport, src, branch string)
 	}
 	head, ok := refs.References[plumbing.NewBranchReferenceName(branch).String()]
 	if !ok {
-		return "", nil, errors.New("branch not found")
+		return "", nil, ErrPluginNotFound
 	}
 	if !refs.Capabilities.Supports(capability.Shallow) {
 		return "", nil, errors.New("shallow fetch unsupported")

@@ -80,7 +80,7 @@ describe('AdminUI navigation — groups', () => {
     it('leaves out what an admin may not use, and keeps the groups', () => {
         renderAs('admin');
         // The system notice is the one site setting an admin edits (PUT /api/admin/system-notice).
-        expect(rowsOf('adminNavGroupConfig')).toEqual(['adminTabAiModels', 'systemNotice']);
+        expect(rowsOf('adminNavGroupConfig')).toEqual(['adminTabAiModels', 'adminTabAgents', 'systemNotice']);
         expect(rowsOf('adminNavGroupKbs')).toEqual(['adminTabKbOverview', 'adminTabGlobalKbs', 'adminTabTemplates']);
         expect(rowsOf('adminNavGroupMonitoring')).toEqual(['adminTabHealth']);
     });
