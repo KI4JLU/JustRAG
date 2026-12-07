@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,7 +30,8 @@ func main() {
 }
 
 func run() error {
-	token := os.Getenv("SANDBOX_TOKEN")
+	// As the app does; secrets often end in a newline.
+	token := strings.TrimSpace(os.Getenv("SANDBOX_TOKEN"))
 	if len(token) < 32 {
 		return errors.New("SANDBOX_TOKEN must have at least 32 characters")
 	}

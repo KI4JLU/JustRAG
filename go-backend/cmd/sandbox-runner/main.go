@@ -2,9 +2,11 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/justrag/go-backend/internal/sandbox/runner"
@@ -30,15 +32,7 @@ func main() {
 		}
 		cfg.Reuse = b
 	}
-	cfg.Token = os.Getenv("SANDBOX_TOKEN")
-	hash, set := os.LookupEnv("SANDBOX_TOKEN_SHA256")
-	if set && hash == "" {
-		// Not the same as unset: that would let everybody in.
-		slog.Error("SANDBOX_TOKEN_SHA256 must not be empty")
-		os.Exit(1)
-	}
-	cfg.TokenSHA256 = hash
-	if err := cfg.Validate(); err != nil {
+	if err := readTokens(&cfg); err != nil {
 		slog.Error("invalid SANDBOX_TOKEN or SANDBOX_TOKEN_SHA256", "error", err)
 		os.Exit(1)
 	}
@@ -52,4 +46,21 @@ func main() {
 		slog.Error("sandbox runner stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+// readTokens reads the token settings without surrounding whitespace: secrets
+// often end in a newline. A blank value is an error, because without a token
+// the runner lets everybody in.
+func readTokens(cfg *runner.Config) error {
+	token := os.Getenv("SANDBOX_TOKEN")
+	cfg.Token = strings.TrimSpace(token)
+	if token != "" && cfg.Token == "" {
+		return errors.New("SANDBOX_TOKEN must not be blank")
+	}
+	hash, set := os.LookupEnv("SANDBOX_TOKEN_SHA256")
+	cfg.TokenSHA256 = strings.TrimSpace(hash)
+	if set && cfg.TokenSHA256 == "" {
+		return errors.New("SANDBOX_TOKEN_SHA256 must not be blank")
+	}
+	return cfg.Validate()
 }
