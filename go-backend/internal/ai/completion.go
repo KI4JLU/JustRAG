@@ -223,7 +223,7 @@ func generateCompletionStructuredInner(ctx context.Context, config *ResolvedConf
 
 	// Retry loop: up to 3 attempts with exponential backoff (2s, 4s, 8s).
 	const maxAttempts = 3
-	backoff := 2 * time.Second
+	backoff := retryBaseDelay(ctx)
 
 	// Construct the HTTP client once so its connection pool is reused across
 	// retries. Building it inside the loop allocated a fresh *http.Transport
