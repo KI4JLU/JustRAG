@@ -21,8 +21,11 @@
 --      row and get no membership.
 --   2. Chats, keyed by id: the author of an ordinary chat (no preview chat)
 --      on a published public topic becomes a self-joined view member, again
---      never a system admin; the chat and its messages go into the day
---      counters. A message dated before its chat is a copy a branch carried
+--      never a system admin; the chat goes into the day counters.
+--   3. Messages, keyed by id, on a cursor of their own: a batch is at most
+--      1000 messages however long the chats, so one long chat cannot hold a
+--      batch past cmd/migrate's deadline. A message of a KB chat goes into
+--      the day counters; one dated before its chat is a copy a branch carried
 --      over and is not counted, as in 0130's trigger.
 --
 -- A membership never replaces an existing row (its role and origin stay),
@@ -51,9 +54,11 @@ DECLARE
     hi_user uuid;
     lo_chat uuid;
     hi_chat uuid;
+    lo_msg  uuid;
+    hi_msg  uuid;
 BEGIN
-    SELECT subs_after_kb, subs_after_user, chats_after
-    INTO lo_kb, lo_user, lo_chat
+    SELECT subs_after_kb, subs_after_user, chats_after, messages_after
+    INTO lo_kb, lo_user, lo_chat, lo_msg
     FROM kb_topic_join_backfill WHERE done_at IS NULL;
     IF NOT FOUND THEN
         RETURN;
@@ -119,22 +124,34 @@ BEGIN
         GROUP BY kb_id, created_at::date
         ON CONFLICT (kb_id, day) DO UPDATE SET chats = kb_usage_daily.chats + EXCLUDED.chats;
 
+        UPDATE kb_topic_join_backfill SET chats_after = hi_chat;
+        COMMIT;
+        lo_chat := hi_chat;
+    END LOOP;
+
+    LOOP
+        SELECT b.id INTO hi_msg
+        FROM (SELECT id FROM messages WHERE id > lo_msg ORDER BY id LIMIT batch_size) b
+        ORDER BY b.id DESC
+        LIMIT 1;
+        EXIT WHEN NOT FOUND;
+
         INSERT INTO kb_usage_daily (kb_id, day, user_messages, ai_messages)
         SELECT c.kb_id, m.created_at::date,
                count(*) FILTER (WHERE m.role = 'user')::int,
                count(*) FILTER (WHERE m.role <> 'user')::int
-        FROM chats c
-        JOIN messages m ON m.chat_id = c.id
-        WHERE c.id > lo_chat AND c.id <= hi_chat AND c.kb_id IS NOT NULL
+        FROM messages m
+        JOIN chats c ON c.id = m.chat_id
+        WHERE m.id > lo_msg AND m.id <= hi_msg AND c.kb_id IS NOT NULL
           AND m.created_at >= c.created_at
         GROUP BY c.kb_id, m.created_at::date
         ON CONFLICT (kb_id, day) DO UPDATE
         SET user_messages = kb_usage_daily.user_messages + EXCLUDED.user_messages,
             ai_messages = kb_usage_daily.ai_messages + EXCLUDED.ai_messages;
 
-        UPDATE kb_topic_join_backfill SET chats_after = hi_chat;
+        UPDATE kb_topic_join_backfill SET messages_after = hi_msg;
         COMMIT;
-        lo_chat := hi_chat;
+        lo_msg := hi_msg;
     END LOOP;
 
     UPDATE kb_topic_join_backfill SET done_at = now();

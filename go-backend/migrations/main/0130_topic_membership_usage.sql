@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS kb_usage_daily (
     PRIMARY KEY (kb_id, day)
 );
 
--- 0131's progress: the last subscription key and the last chat id it has
+-- 0131's progress: the last subscription key, chat id and message id it has
 -- committed (the zero uuid before the first batch), and done_at, the durable
 -- completion marker. ON CONFLICT keeps the progress on a re-run of this file.
 CREATE TABLE IF NOT EXISTS kb_topic_join_backfill (
@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS kb_topic_join_backfill (
     subs_after_kb uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
     subs_after_user uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
     chats_after uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+    messages_after uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
     done_at timestamptz
 );
 INSERT INTO kb_topic_join_backfill DEFAULT VALUES ON CONFLICT (singleton) DO NOTHING;

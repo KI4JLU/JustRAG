@@ -52,7 +52,8 @@ func newTopicJoinFixture(t *testing.T) *topicJoinFixture {
 		CREATE TABLE kb_subscriptions (kb_id uuid, user_id uuid, state text, PRIMARY KEY (kb_id, user_id));
 		CREATE TABLE chats (id uuid PRIMARY KEY, kb_id uuid, user_id uuid, preview_role text,
 			created_at timestamp NOT NULL DEFAULT now());
-		CREATE TABLE messages (chat_id uuid, role text, created_at timestamp NOT NULL DEFAULT now())`)
+		CREATE TABLE messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), chat_id uuid, role text,
+			created_at timestamp NOT NULL DEFAULT now())`)
 	return f
 }
 
@@ -179,13 +180,13 @@ const topicJoinSeed = `
 		('00000000-0000-0000-0000-000000000027', '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000020', NULL, '2026-10-01'),
 		('00000000-0000-0000-0000-000000000028', '00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000012', NULL, '2026-10-01'),
 		('00000000-0000-0000-0000-000000000029', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000012', NULL, '2026-10-03');
-	INSERT INTO messages VALUES
-		('00000000-0000-0000-0000-000000000021', 'user', '2026-10-01'),
-		('00000000-0000-0000-0000-000000000021', 'ai', '2026-10-02'),
+	INSERT INTO messages (id, chat_id, role, created_at) VALUES
+		('00000000-0000-0000-0000-000000000041', '00000000-0000-0000-0000-000000000021', 'user', '2026-10-01'),
+		('00000000-0000-0000-0000-000000000042', '00000000-0000-0000-0000-000000000021', 'ai', '2026-10-02'),
 		-- A branch copy, dated before its chat: not counted.
-		('00000000-0000-0000-0000-000000000023', 'ai', '2026-09-30'),
-		('00000000-0000-0000-0000-000000000024', 'user', '2026-10-01'),
-		('00000000-0000-0000-0000-000000000029', 'user', '2026-10-03');
+		('00000000-0000-0000-0000-000000000043', '00000000-0000-0000-0000-000000000023', 'ai', '2026-09-30'),
+		('00000000-0000-0000-0000-000000000044', '00000000-0000-0000-0000-000000000024', 'user', '2026-10-01'),
+		('00000000-0000-0000-0000-000000000045', '00000000-0000-0000-0000-000000000029', 'user', '2026-10-03');
 `
 
 // The backfill's result for topicJoinSeed, worked out by hand from 0131's
@@ -264,19 +265,23 @@ func TestTopicMembershipBackfill(t *testing.T) {
 }
 
 // Oracle: the same hand-worked result as TestTopicMembershipBackfill. With
-// two rows per batch, topic 1's chats (21, 22 | 25 | 29) span three batches;
-// a run stopped in the second chat batch keeps the first, and the next run
-// continues after it, so every row ends up counted once.
+// two rows per batch, topic 1's chats (21, 22 | 25 | 29) span three batches
+// and the messages (41, 42 | 43, 44 | 45) three more, on their own cursor.
+// A run stopped in the second chat batch keeps the first; a run stopped in
+// the second message batch keeps every chat and the first message batch;
+// the next run continues after the recorded keys, so every row ends up
+// counted once.
 func TestTopicMembershipBackfillResumes(t *testing.T) {
 	f := newTopicJoinFixture(t)
 	f.exec(topicJoinSeed)
 	f.up0130()
 	f.exec(`SET jlurag.topic_join_batch_size = '2'`)
-	// Fails the batch that would record chat 24 as done, before its COMMIT.
+	// Fails the batch that would record jlurag.test_stop_at as done, before
+	// its COMMIT.
 	f.exec(`
 		CREATE FUNCTION stop_backfill() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN
-			IF NEW.chats_after = '00000000-0000-0000-0000-000000000024' THEN
+			IF current_setting('jlurag.test_stop_at', true) IN (NEW.chats_after::text, NEW.messages_after::text) THEN
 				RAISE EXCEPTION 'interrupted';
 			END IF;
 			RETURN NEW;
@@ -284,24 +289,35 @@ func TestTopicMembershipBackfillResumes(t *testing.T) {
 		CREATE TRIGGER stop_backfill BEFORE UPDATE ON kb_topic_join_backfill
 		FOR EACH ROW EXECUTE FUNCTION stop_backfill()`)
 
-	stmts := migrationSection(t, "0131_topic_membership_backfill.sql", false)
-	var runErr error
-	for _, stmt := range stmts {
-		if _, runErr = f.conn.ExecContext(f.ctx, stmt); runErr != nil {
-			break
+	interrupted := func(stopAt, wantProgress, wantUsage string) {
+		t.Helper()
+		f.exec(`SET jlurag.test_stop_at = '` + stopAt + `'`)
+		var runErr error
+		for _, stmt := range migrationSection(t, "0131_topic_membership_backfill.sql", false) {
+			if _, runErr = f.conn.ExecContext(f.ctx, stmt); runErr != nil {
+				break
+			}
+		}
+		if runErr == nil || !strings.Contains(runErr.Error(), "interrupted") {
+			t.Fatalf("run stopped at %s: error = %v, want the interruption", stopAt, runErr)
+		}
+		if got := f.query(`SELECT chats_after::text || ':' || messages_after::text || ':' || (done_at IS NULL)::text
+			FROM kb_topic_join_backfill`); got != wantProgress {
+			t.Errorf("progress after stopping at %s = %s, want %s", stopAt, got, wantProgress)
+		}
+		if got := f.usage(); got != wantUsage {
+			t.Errorf("counters after stopping at %s = %s, want %s", stopAt, got, wantUsage)
 		}
 	}
-	if runErr == nil || !strings.Contains(runErr.Error(), "interrupted") {
-		t.Fatalf("first run error = %v, want the interruption", runErr)
-	}
-	if got, want := f.query(`SELECT chats_after::text || ':' || (done_at IS NULL)::text FROM kb_topic_join_backfill`),
-		"00000000-0000-0000-0000-000000000022:true"; got != want {
-		t.Errorf("progress after the interruption = %s, want %s", got, want)
-	}
+	const zero = "00000000-0000-0000-0000-000000000000"
 	// Every subscription batch and the first chat batch (21, 22) are in.
-	if got, want := f.usage(), "1:2026-10-01:2:1:0,1:2026-10-02:0:0:1"; got != want {
-		t.Errorf("counters after the interruption = %s, want %s", got, want)
-	}
+	interrupted("00000000-0000-0000-0000-000000000024",
+		"00000000-0000-0000-0000-000000000022:"+zero+":true",
+		"1:2026-10-01:2:0:0")
+	// Every chat and the first message batch (41, 42) are in.
+	interrupted("00000000-0000-0000-0000-000000000044",
+		"00000000-0000-0000-0000-000000000029:00000000-0000-0000-0000-000000000042:true",
+		"1:2026-10-01:3:1:0,1:2026-10-02:0:0:1,1:2026-10-03:1:0:0,2:2026-10-01:1:0:0,3:2026-10-01:2:0:0,4:2026-10-01:1:0:0")
 
 	f.exec(`DROP TRIGGER stop_backfill ON kb_topic_join_backfill`)
 	f.up0131()
