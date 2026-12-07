@@ -269,8 +269,8 @@ export function useChatStream({
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         const info = errorInfoFromBody(response.status, errorData);
-        if (response.status === 409 && info.code === 'step_limit_reached' && agent && originChatId) {
-          turns?.updateAgentActivity(originChatId, [], null);
+        if (response.status === 409 && agent && originChatId && (info.code === 'step_limit_reached' || info.code === 'thread_has_open_interrupt')) {
+          if (info.code === 'step_limit_reached') turns?.updateAgentActivity(originChatId, [], null);
           turns?.open(originChatId);
           if (!leftChat()) {
             setMessageTree(prev => removeSubtree(prev, tempUserMsgId));

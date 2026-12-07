@@ -1156,6 +1156,32 @@ describe('Atlas agent chat in the shell', () => {
     expect(within(panel).getByText(translations.sidePanelCitationsEmpty.de)).toBeVisible();
   });
 
+  it('restores the draft and opens a pause reached in another tab', async () => {
+    let paused = false;
+    enable();
+    const fallback = fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/agui/chat')) {
+        paused = true;
+        return Promise.resolve(Response.json({ error: 'thread_has_open_interrupt' }, { status: 409 }));
+      }
+      if (url.includes('/turns')) return Promise.resolve(Response.json(paused ? [{
+        id: 'pause', chatId: C9, questionMessageId: C9 + '-u', answerMessageId: C9 + '-a', status: 'finished',
+        content: '', cursor: 9, completionRevision: 1, approvalPending: true, stateSnapshot: { snapshot: {
+          interrupts: [{ id: 'i', reason: 'no_files', message: 'Andere Sitzung wartet' }],
+        } },
+      }] : []));
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    const input = await screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
+    await userEvent.type(input, 'Noch eine Frage{Enter}');
+    expect(await screen.findByText('Andere Sitzung wartet')).toBeVisible();
+    expect(document.querySelector('.transcript')).not.toHaveTextContent('Noch eine Frage');
+    expect(input).toHaveValue('Noch eine Frage');
+  });
+
   it('restores a read-only topic prompt and resumes the offered web search from the saved chat', async () => {
     const interrupt = { id: 'suggest', reason: 'no_evidence', message: 'Im Web suchen?', metadata: { actions: [{ id: 'web', label: 'Web durchsuchen' }] } };
     const rows = [{ id: 'q', role: 'user', content: 'Frage' }, { id: 'a', parentMessageId: 'q', role: 'ai', content: '', turnStatus: 'finished' }];

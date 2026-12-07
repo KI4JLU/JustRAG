@@ -50,7 +50,7 @@ function AgentComposer({ chat, paused, stepLimitReached }: { chat: ReturnType<ty
   const placeholder = t(stepLimitReached ? 'agentReadOnly' : paused ? 'agentWaiting' : 'agentPrompt');
   return (
     <AgentComposerForm chat={chat} locked={locked}>
-      <PromptInputTextarea id="chat-message-input" ref={textareaRef} value={paused || stepLimitReached ? '' : text}
+      <PromptInputTextarea id="chat-message-input" ref={textareaRef} value={text}
         aria-label={t('agentPrompt')} aria-description={paused || stepLimitReached ? placeholder : undefined} placeholder={placeholder} disabled={locked}
         onChange={event => draft.set(event.target.value)} />
       {canStopTurn ? <PromptInputSubmit type="button" status="streaming" disabled={stoppingTurn}
