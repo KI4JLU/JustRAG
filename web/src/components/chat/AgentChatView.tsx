@@ -1,3 +1,10 @@
+import { ClipboardList } from 'lucide-react';
+import { AgentComposerForm } from './AgentComposerForm';
+import { AgentFileSection } from './AgentFiles';
+import { AgentProtocolPanel } from './AgentProtocolPanel';
+import { ApprovalResult } from './AgentApproval';
+import { useAgentActivity } from '../../hooks/useAgentActivity';
+import { useAuth } from '../../contexts/AuthContext';
 import { ChatSwitchShortcut } from '../history/ChatSwitchShortcut';
 import { AgentContextIndicator, AgentCompactionNote } from './AgentContextIndicator';
 import { AgentSummaryCards } from './AgentSummaryCards';
@@ -5,7 +12,7 @@ import { contextDividers } from './contextDividers';
 import { useAgentContext } from '../../hooks/useAgentContext';
 import { AgentInterruptCard } from './AgentInterruptCard';
 import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Badge, Button, ChatStage, ChatStageColumn, Notice, PromptInput, PromptInputSubmit, PromptInputTextarea,
+import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, Notice, PromptInputSubmit, PromptInputTextarea,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
   MessageScrollerButton, Skeleton, Spinner } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -33,36 +40,38 @@ interface Props {
   topicsStatus: 'loading' | 'loaded' | 'failed';
   reloadTopics: () => void;
   resolveTopic: (id: string) => Promise<KnowledgeBase | null>;
+  onNewChat: () => void;
   onEntry: (entry: ChatEntry) => void;
 }
 
 const NO_FILES: FileEntry[] = [];
 
-function AgentComposer({ chat, paused, contextIndicator }: { chat: ReturnType<typeof useChat>; paused: boolean; contextIndicator: ReactNode }) {
+function AgentComposer({ chat, paused, stepLimitReached, contextIndicator }: { chat: ReturnType<typeof useChat>; paused: boolean; stepLimitReached: boolean; contextIndicator: ReactNode }) {
   const { t } = useTheme();
-  const { draft, textareaRef, chatLoadFailed, handleSendMessage, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
+  const { draft, textareaRef, chatLoadFailed, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
   const text = useSyncExternalStore(draft.subscribe, draft.get);
-  const locked = paused || chatLoadFailed;
+  const locked = paused || stepLimitReached || chatLoadFailed;
+  const placeholder = t(stepLimitReached ? 'agentReadOnly' : paused ? 'agentWaiting' : 'agentPrompt');
   return (
-    <PromptInput onSubmit={async (message, event) => {
-      if (locked || !await handleSendMessage(event, { text: message.text, revision: draft.getRevision() })) {
-        throw new Error('message not sent');
-      }
-    }}>
-      <PromptInputTextarea id="chat-message-input" ref={textareaRef} value={text}
-        aria-label={t('agentPrompt')} placeholder={t(paused ? 'agentPaused' : 'agentPrompt')} disabled={locked}
+    <AgentComposerForm chat={chat} locked={locked}>
+      <PromptInputTextarea id="chat-message-input" ref={textareaRef} value={paused || stepLimitReached ? '' : text}
+        aria-label={t('agentPrompt')} aria-description={paused || stepLimitReached ? placeholder : undefined} placeholder={placeholder} disabled={locked}
         onChange={event => draft.set(event.target.value)} />
       {contextIndicator}
       {canStopTurn ? <PromptInputSubmit type="button" status="streaming" disabled={stoppingTurn}
         aria-label={t('chatTurnStop')} onClick={stopTurn} /> :
         <PromptInputSubmit aria-label={t('sendMessage')} disabled={locked || loading || !text.trim()} />}
-    </PromptInput>
+    </AgentComposerForm>
   );
 }
 
 /** One mounted view owns one chat or one blank draft. Its first admission replaces the draft URL. */
-export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry }: Props) {
+export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry, onNewChat }: Props) {
   const { t } = useTheme();
+  const { user } = useAuth();
+  const isAdmin = user.role === 'admin' || user.role === 'superadmin';
+  const { stepLimit, byQuestion, onDecided } = useAgentActivity(user.id, entry?.id);
+  const limitReached = stepLimit !== undefined;
   const [width] = useChatWidth();
   const [autoScroll] = useAutoScrollEnabled();
   const [picked, setPicked] = useState<string>();
@@ -124,14 +133,17 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   return (
     <ChatContentPanel messages={chat.messages} transcriptKey={chat.transcriptKey} seeCitations={!kbId || (!!kb && rights.seeCitations)}
       sourceProps={{ canPreview: !!kb && rights.previewSources, canDownload: !!kb && rights.downloadSources, onPdfOpen: preview, onPreviewSource: preview }}
-      filesPanel={<LibrarySidePanel kbId={kbId ?? ''} canAdd={false} canAttach={false}
+      extraEntries={isAdmin && entry ? [{ id: 'agent-protocol', label: t('agentProtocol'), closeLabel: t('agentCloseProtocol'),
+        shortcut: 'P', icon: <ClipboardList aria-hidden="true" />, badge: 'Admin',
+        content: <AgentProtocolPanel key={marker?.turn?.revision ?? 0} chatId={entry.id} /> }] : undefined}
+      filesPanel={<LibrarySidePanel chatFiles={<AgentFileSection messages={chat.messages} />} kbId={kbId ?? ''} canAdd={false} canAttach={false}
         canPreviewIn={id => id !== kbId || (!!kb && rights.previewSources)} />}>
       <ChatStage width={width} empty={!entry && !chat.messages.length} footer={t('agentChatFooter')}
         header={entry?.kbId ? (kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> :
           resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
-          <AgentTopicPicker topics={topics} status={topicsStatus} selected={kb} disabled={chat.loading || paused}
+          <AgentTopicPicker topics={topics} status={topicsStatus} selected={kb} disabled={chat.loading || paused || limitReached}
             onSelect={setPicked} retry={reloadTopics} />}
-        composer={<AgentComposer chat={chat} paused={paused}
+        composer={<AgentComposer chat={chat} paused={paused} stepLimitReached={limitReached}
           contextIndicator={<AgentContextIndicator context={context} running={chat.loading || marker?.turn?.status === 'running'} />} />}>
         {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
           <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :
@@ -151,10 +163,16 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
                             <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
                               kbId={kbId} showCitations={!!kb && rights.seeCitations} onPdfOpen={preview} onPreviewSource={preview}
                               sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />}
+                          {message.id && byQuestion.get(message.id)?.map(receipt => <ApprovalResult key={receipt.id} receipt={receipt} />)}
                         </MessageScrollerItem>{summaryAt(index + 1)}</Fragment>;
                       })}
                       {context.compacting && <AgentCompactionNote />}
-                      {paused && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} selectQuestion={chat.setActiveLeafId} />}
+                      {paused && !limitReached && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} onDecided={onDecided} selectQuestion={chat.setActiveLeafId} />}
+                      {limitReached && <Alert tone="warning" live="polite">
+                        <AlertTitle>{t('agentLimitTitle')}</AlertTitle>
+                        <AlertDescription>{stepLimit != null ? t('agentLimitExplanation').replace('{n}', String(stepLimit)) : t('agentLimitUnknown')}</AlertDescription>
+                        <AlertAction><Button onClick={onNewChat}>{t('agentStartNew')}</Button></AlertAction>
+                      </Alert>}
                     </MessageScrollerContent>
                   </ChatStageColumn>
                 </MessageScrollerViewport>

@@ -146,6 +146,15 @@ func (s *PGSessionService) loadEvents(ctx context.Context, req *session.GetReque
 		q += ` AND (e.` + runTag + ` IN ($4, NULLIF($5, ''))`
 		args = append(args, run.id, run.parent)
 		if run.parent != "" && len(run.interruptIDs) > 0 {
+			// A code turn can pause repeatedly. Recover the whole question's
+			// confirmed invocations so every tool response has its original call.
+			q += ` OR e.` + runTag + ` IN (
+                SELECT a.id::text FROM agent_runs parent
+                JOIN chat_turns p ON p.id=parent.chat_turn_id
+                JOIN chat_turns sibling ON sibling.chat_id=p.chat_id AND sibling.question_message_id=p.question_message_id
+                JOIN agent_runs a ON a.chat_turn_id=sibling.id
+                WHERE parent.id=$5::uuid AND p.agent_code_resume IS NOT NULL AND sibling.agent_code_resume IS NOT NULL
+            )`
 			// Pre-detachment inline events have no run tag. Their function
 			// call IDs identify the invocation whose full events ADK needs.
 			q += ` OR (e.` + runTag + ` IS NULL AND e.body->>'invocationId' IN (

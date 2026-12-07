@@ -4,7 +4,7 @@ import { expect, fn } from 'storybook/test';
 import AdminAgentTab from './AdminAgentTab';
 
 /* ---------------------------------------------------------------------------
- * The agent-configuration tab — 143 settings rows in 20 accordion sections,
+ * The agent-configuration tab — 143 settings rows in 22 accordion sections,
  * the largest single file on the design-system migration train (card KI-691)
  * and, until this card (KI-728), the one with no story at all. Reviewing it
  * meant Postgres + Redis + the Go server + the worker + Vite and a superadmin
@@ -24,16 +24,6 @@ import AdminAgentTab from './AdminAgentTab';
  * thing a reviewer can move. The harness owns the state and passes the real
  * setter down, which is what AdminUI does too. Same treatment the unit suite
  * already uses (AdminAgentTab.test.tsx `renderTab`).
- *
- * TWO CHILDREN DO REACH THE NETWORK — and the card's claim-time measurement
- * missed them. `grep -cE 'axios\.|fetch\('` over AdminAgentTab.tsx really does
- * return 0, but the tab renders `AdminMCPSection` (GET /api/admin/mcp/status)
- * and `AdminAgentMetricsCard` (GET /api/admin/agent-metrics), both through
- * `authFetch` — a `window.fetch` wrapper, which no axios mock can see.
- * Unmocked, the 'Tools (MCP)' section and the metrics card at the bottom each
- * render `Error: HTTP 404`, i.e. two panels that look broken in every story.
- * Both are answered at the fetch boundary from `meta.parameters.api`; see
- * .storybook/mockApi.ts for what that interception does and does not exercise.
  *
  * THE localStorage TRAP. The component persists which sections are open to
  * `admin-agent-sections-open-v1` (AdminAgentTab.tsx:17, read in the `useState`
@@ -56,7 +46,7 @@ import AdminAgentTab from './AdminAgentTab';
 const STORAGE_KEY = 'admin-agent-sections-open-v1';
 
 /**
- * The 20 section titles, in render order, as German source strings from
+ * The 22 section titles, in render order, as German source strings from
  * src/i18n/translations.ts.
  *
  * ORACLE, and why it is independent: the component holds section IDENTIFIERS
@@ -79,6 +69,7 @@ const SECTION_TITLES = [
     'Wissensgraph (GraphRAG)',
     'Mehrschritt-Pipelines',
     'Konversation & Folgefragen',
+    'Anhänge im Chat',
     'Korpus-Vergleichstabellen',
     'Dokumentenvergleich (im Chat)',
     'Agenten-Teams',
@@ -88,15 +79,16 @@ const SECTION_TITLES = [
     'Observability',
     'Tabellen / Tabellenkalkulation',
     'Datumsbewusster Chat',
-    'Tools (MCP)',
+    'Nächtliches Synchronisationsfenster',
+    'Geplante Evaluationen',
 ] as const;
 
 /** The section ids the persisted `openMap` is keyed by, in the same order. */
 const SECTION_IDS = [
     'general', 'hybrid', 'reranker', 'topn', 'compression', 'queryEnh', 'crag',
-    'graph', 'multistep', 'conversation', 'corpusTable', 'compare', 'teams',
+    'graph', 'multistep', 'conversation', 'attachments', 'corpusTable', 'compare', 'teams',
     'longmem', 'validation', 'ingestion', 'observability', 'tabular',
-    'dateAware', 'tools',
+    'dateAware', 'syncWindow', 'evalSchedule',
 ] as const;
 
 const ALL_OPEN = Object.fromEntries(SECTION_IDS.map(id => [id, true]));
@@ -145,25 +137,6 @@ function AgentTabHarness({
     );
 }
 
-/* ---------------------------------------------------------------------------
- * Fixtures for the two authFetch children. Structural mirrors of the response
- * shapes (adminmcp.StatusResponse, adminagentmetrics.AgentMetricsResponse),
- * written out here rather than imported: neither interface is exported, and a
- * fixture that shares a type with the code under test follows that code when
- * it changes.
- * ------------------------------------------------------------------------- */
-
-const MCP_STATUS = {
-    use_mcp_tools: false,
-    builtins: [
-        { name: 'kb_search', description: 'Search the knowledge base', origin: 'builtin' },
-        { name: 'web_search', description: 'Search the web', origin: 'builtin' },
-        { name: 'memory_read', description: 'Read long-term memory', origin: 'builtin' },
-    ],
-    servers: [],
-    server_spec: [],
-};
-
 const AGENT_METRICS = {
     window_seconds: 86_400,
     agentic_chat: { total: 42, by_label: { answer: 30, search: 9, refuse: 3 } },
@@ -207,7 +180,6 @@ const FILLED_CONFIGS: Record<string, string> = {
     docling_base_url: 'http://docling.internal:5001',
     langfuse_base_url: 'https://langfuse.internal',
     chat_date_timezone: 'Europe/Berlin',
-    mcp_servers: '[]',
 };
 
 const meta = {
@@ -218,9 +190,8 @@ const meta = {
     // against that padding instead of the viewport.
     parameters: {
         layout: 'fullscreen',
-        // Both of these are reached through authFetch by CHILDREN of the tab.
         // Story-level `parameters.api` entries merge onto these.
-        api: { mcpStatus: MCP_STATUS, agentMetrics: AGENT_METRICS },
+        api: { agentMetrics: AGENT_METRICS },
     },
     args: {
         initialConfigs: {},
@@ -231,7 +202,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** The 20 accordion headers, looked up by their accessible names. */
+/** The 22 accordion headers, looked up by their accessible names. */
 function headers(canvas: { getByRole: (role: string, opts: { name: string }) => HTMLElement }) {
     return SECTION_TITLES.map(title => canvas.getByRole('button', { name: title }));
 }
@@ -262,9 +233,9 @@ export const Defaults: Story = {
     play: async ({ canvas }) => {
         const sections = headers(canvas);
         // ORACLE: WAI-ARIA's `aria-expanded` on a disclosure, read from the
-        // accessibility tree, against the hand-kept 20-section census above.
+        // accessibility tree, against the hand-kept 22-section census above.
         // Nothing here is a value the component computed.
-        await expect(sections).toHaveLength(20);
+        await expect(sections).toHaveLength(22);
         const open = sections.filter(h => h.getAttribute('aria-expanded') === 'true');
         await expect(open).toHaveLength(1);
         await expect(open[0]).toHaveAccessibleName('Retrieval-Defaults');
@@ -278,7 +249,7 @@ export const Defaults: Story = {
 /**
  * Every section expanded — all 143 rows in the document at once, which is what
  * a reviewer wants in order to sample per section instead of clicking through
- * 20 disclosures.
+ * 22 disclosures.
  *
  * Reached through the real toolbar button (`expandAll`), not by seeding the
  * storage key, so the click path is covered too.
@@ -308,7 +279,7 @@ export const AllSectionsExpanded: Story = {
 
 /**
  * Every section collapsed — the other extreme, and the state in which the page
- * is nothing but its own chrome. Worth a look on its own: 20 stacked
+ * is nothing but its own chrome. Worth a look on its own: 22 stacked
  * disclosure headers are the only thing carrying the layout here, and the
  * ghost Button they are built on is documented in AdminAgentTab.tsx:35 as not
  * yet visually confirmed (its `rounded-action` radius against the section body,

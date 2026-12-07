@@ -1010,6 +1010,9 @@ func (s *PGStore) SettleTurnAnswer(ctx context.Context, tx pgx.Tx, id string, p 
 			return fmt.Errorf("write enhanced turn question: %w", err)
 		}
 	}
+	if err := insertMessageAttachments(ctx, tx, id, p.AttachmentIDs); err != nil {
+		return err
+	}
 	return insertMessageChunkLinks(ctx, tx, id, p.ChatID, p.Sources)
 }
 

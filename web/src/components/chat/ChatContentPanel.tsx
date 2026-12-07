@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, type ComponentProps, type ReactNode } from 'react';
-import { AppShellSidePanel, usePersistedWidth } from '@ki4jlu/design-system';
+import { AppShellSidePanel, Badge, usePersistedWidth } from '@ki4jlu/design-system';
 import { FileText, Files, Quote } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { SourcePanelContext, type SourcePanelApi, type SourcePanelTarget } from '../../contexts/SourcePanelContext';
@@ -26,6 +26,7 @@ export interface ChatPanelEntry {
   label: string;
   icon: ReactNode;
   shortcut: string;
+  badge?: string;
   closeLabel: string;
   content: ReactNode;
 }
@@ -148,7 +149,7 @@ export function ChatContentPanel({ children, messages, transcriptKey, files, fil
         onTabChange={setActiveSideTab}
         onTabClose={closeSideTab}
         tabListLabel={t('sidePanelTabs')}
-        launchers={entries}
+        launchers={entries.map(entry => entry.badge ? { ...entry, icon: <Badge>{entry.badge}</Badge> } : entry)}
         onLaunch={showSideTab}
         addLabel={t('sidePanelAdd')}
         maximizeLabel={t('sidePanelMaximize')}

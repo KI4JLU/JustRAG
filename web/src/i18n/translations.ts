@@ -1,3 +1,4 @@
+import { agentChatTranslations } from './translations.agentChat';
 import { assistantTranslations } from './translations.assistant';
 import { adminTranslations } from './translations.admin';
 import { agentContextTranslations } from './translations.agentContext';
@@ -11,6 +12,7 @@ import { filesTranslations } from './translations.files';
 export type Language = 'en' | 'de';
 
 export const translations = {
+    ...agentChatTranslations,
     // Common
     cancel: { de: 'Abbrechen', en: 'Cancel' },
     confirm: { de: 'Bestätigen', en: 'Confirm' },
@@ -2012,7 +2014,6 @@ export const translations = {
     agentSectionValidation: { de: 'Validierung & QA', en: 'Validation & QA' },
     agentSectionIngestion: { de: 'Ingestion & Parsing', en: 'Ingestion & Parsing' },
     agentSectionObservability: { de: 'Observability', en: 'Observability' },
-    agentSectionTools: { de: 'Tools (MCP)', en: 'Tools (MCP)' },
     agentSectionTabular: { de: 'Tabellen / Tabellenkalkulation', en: 'Tabular / Spreadsheets' },
     agentFilterPlaceholder: { de: 'Einstellungen filtern…', en: 'Filter settings…' },
     agentExpandAll: { de: 'Alle ausklappen', en: 'Expand all' },

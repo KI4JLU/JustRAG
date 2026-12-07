@@ -4,19 +4,50 @@ export interface AgentInterrupt {
   id: string;
   reason: string;
   message: string;
-  metadata?: { actions?: { id: string; label: string }[] };
+  toolCallId?: string;
+  metadata?: {
+    actions?: { id: string; label: string }[];
+    tool?: string;
+    allowChat?: boolean;
+    request?: { originalFunctionCall?: { name?: string; args?: Record<string, unknown> } };
+  };
+}
+
+export function approvalTool(pause: AgentInterrupt) {
+  return pause.metadata?.tool ?? pause.metadata?.request?.originalFunctionCall?.name ?? '';
+}
+
+export type ToolDecision = { approved: true; scope: 'once' | 'chat' } | { approved: false };
+
+export interface ApprovalReceipt {
+  id: string;
+  questionId: string;
+  tool: string;
+  decision: ToolDecision;
+}
+
+export interface AgentActivity {
+  receipts: ApprovalReceipt[];
+  // A refusal before admission does not include the numeric limit.
+  stepLimit?: number | null;
+}
+
+export interface AgentCheckpoint {
+  interrupts?: AgentInterrupt[];
+  autoApprovedToolCallIds?: string[];
+  step_limit_reached?: { limit: number };
 }
 
 export interface AgentResume {
   interruptId: string;
   status: 'resolved' | 'cancelled';
-  payload?: { actionId: string };
+  payload?: { actionId: string } | ToolDecision;
 }
 
 export function postAgentTurn(agentId: string, key: string, signal: AbortSignal, input: {
   threadId?: string;
   messages: { id: string; role: 'user'; content: string }[];
-  forwardedProps: { language: string; kbId?: string };
+  forwardedProps: { language: string; kbId?: string; attachmentIds?: string[] };
   resume?: AgentResume[];
 }) {
   return authFetch(`${API_BASE_URL}/api/agents/${encodeURIComponent(agentId)}/agui/chat`, {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
+	"google.golang.org/adk/v2/model"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/tool"
 	"google.golang.org/genai"
@@ -21,6 +22,7 @@ import (
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chatturn"
+	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/confluence"
 	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/httputil"
@@ -46,18 +48,19 @@ const agentKBSearchSchema = `{"type":"object","properties":{"query":{"type":"str
 
 // AgentChatDeps are the shared dependencies of the agent chat endpoint.
 type AgentChatDeps struct {
-	Store      *PGStore
-	SiteConfig SiteConfigReader       // global reader
-	KBConfig   KBConfigOverrideLister // per-KB overrides (as Handler.forKB)
-	AI         *ai.ConfigResolver
-	Search     *vector.SearchService
-	Registry   *mcp.Registry // memory_* tools, dead-end web action; may be nil
-	Sessions   *adkbridge.PGSessionService
-	Auth       *auth.Middleware
-	Runs       *adkbridge.RunStore
-	Usage      usage.Recorder // may be nil
-	TurnRunner *chatturn.Runner
-	TurnReader *chatturn.Handler
+	CodeExecutor *codeexec.Executor
+	Store        *PGStore
+	SiteConfig   SiteConfigReader       // global reader
+	KBConfig     KBConfigOverrideLister // per-KB overrides (as Handler.forKB)
+	AI           *ai.ConfigResolver
+	Search       *vector.SearchService
+	Registry     *mcp.Registry // memory_* tools, dead-end web action; may be nil
+	Sessions     *adkbridge.PGSessionService
+	Auth         *auth.Middleware
+	Runs         *adkbridge.RunStore
+	Usage        usage.Recorder // may be nil
+	TurnRunner   *chatturn.Runner
+	TurnReader   *chatturn.Handler
 	// SessionMemory, when set, enables the memory_* tools on KBs with
 	// chat session memory on.
 	SessionMemory sessionmem.Store
@@ -74,10 +77,11 @@ type AgentChatDeps struct {
 	FileDates FileDateLookup
 
 	// Test seams: live KB access, the answer model and retrieval (PrepareChatContext).
-	kbAccess   kbaccess.KBStore
-	summaryFor summaryCompletion
-	modelFor   func(ctx context.Context, kbID string) (*adkbridge.Model, error)
-	prepare    func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
+	lookupAgent func(string) (AgentDefinition, bool)
+	summaryFor  summaryCompletion
+	kbAccess    kbaccess.KBStore
+	modelFor    func(ctx context.Context, kbID string) (*adkbridge.Model, error)
+	prepare     func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
 	// kbPrompt is Store.GetKBSystemPrompt; condense is CondenseFollowUp
 	// over Store.
 	kbPrompt func(ctx context.Context, kbID string) (*string, error)
@@ -95,6 +99,9 @@ type AgentChatHandler struct{ d AgentChatDeps }
 
 // NewAgentChatHandler returns the handler.
 func NewAgentChatHandler(d AgentChatDeps) *AgentChatHandler {
+	if d.lookupAgent == nil {
+		d.lookupAgent = LookupAgent
+	}
 	if d.kbAccess == nil && d.Store != nil {
 		d.kbAccess = kbaccess.NewStore(d.Store.pool)
 	}
@@ -369,7 +376,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		// An attached topic supplies evidence. Its model override belongs to KB chat.
 		modelKB = ""
 	}
-	model, err := h.model(ctx, modelKB, props.reasoning)
+	baseModel, err := h.model(ctx, modelKB, props.reasoning)
 	if err != nil {
 		return nil, err
 	}
@@ -385,15 +392,31 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	var instruction string
 	if def := props.agent; def != nil {
 		instruction = def.Instruction
+		if props.codeEnabled {
+			codeTools, err := adkbridge.RegistryTools(h.d.Registry, "", []string{"code_exec"})
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, codeTools...)
+		}
 		tools = slices.DeleteFunc(tools, func(t tool.Tool) bool { return !slices.Contains(def.Tools, t.Name()) })
 		allowed = slices.DeleteFunc(allowed, func(name string) bool { return !slices.Contains(def.Tools, name) })
+		if props.resumeAnswer && !props.codeEnabled {
+			tools = append(tools, disabledCodeResume{})
+		}
 	}
 	var counter FileCounter
 	if h.d.Files != nil {
 		counter = FileCounterFromLimits(h.d.Files)
 	}
+	var answerModel model.LLM = baseModel
+	if props.steps != nil {
+		answerModel = &stepModel{LLM: baseModel, steps: props.steps}
+	}
 	flow, err := NewAgentFlow(AgentFlowDeps{
-		Model:                model,
+		Model:                answerModel,
+		ResumeAnswer:         props.resumeAnswer,
+		FileInstruction:      props.fileInstruction,
 		Retriever:            retriever,
 		Tools:                tools,
 		Instruction:          instruction,
@@ -408,7 +431,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 	if err != nil {
 		return nil, err
 	}
-	return h.agentRunner(ctx, runner.Config{AppName: agentChatApp, Agent: flow, SessionService: h.d.Sessions, AutoCreateSession: true}, props, model.Name())
+	return h.agentRunner(ctx, runner.Config{AppName: agentChatApp, Agent: flow, SessionService: h.d.Sessions, AutoCreateSession: true}, props, baseModel.Name())
 }
 
 // actionAvailable reports whether a dead-end tool can run for the user
@@ -520,12 +543,16 @@ func approvalFreeTools(tools []tool.Tool) []tool.Tool {
 	return out
 }
 
-// agentChatProps are the forwardedProps the agent chat reads.
+// agentChatProps holds validated request options and server-selected turn configuration.
 type agentChatProps struct {
-	contextEmit agui.Emit
-	agent       *AgentDefinition // server-selected on the independent route
-	reasoning   string           // low | medium | high; "" = none
-	language    string           // a supported language, default otherwise
+	contextEmit               agui.Emit
+	codeEnabled, resumeAnswer bool
+	steps                     *agentSteps
+	fileInstruction           string
+	attachmentIDs             []string
+	agent                     *AgentDefinition // server-selected on the independent route
+	reasoning                 string           // low | medium | high; "" = none
+	language                  string           // a supported language, default otherwise
 }
 
 // agentChatPropsOf reads forwardedProps. Anything malformed or unknown

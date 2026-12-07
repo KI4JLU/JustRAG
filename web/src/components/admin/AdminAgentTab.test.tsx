@@ -35,10 +35,8 @@ vi.mock('../../hooks/useReducedMotion', () => ({
     getMotionProps: () => ({}),
 }));
 
-// Both children are separate components with their own suites/concerns; they
-// fetch on mount and would only add noise here.
+// Metrics fetch on mount and have their own suite.
 vi.mock('./AdminAgentMetricsCard', () => ({ default: () => <div data-testid="metrics-card" /> }));
-vi.mock('./AdminMCPSection', () => ({ default: () => <div data-testid="mcp-section" /> }));
 
 const STORAGE_KEY = 'admin-agent-sections-open-v1';
 
@@ -78,7 +76,7 @@ function renderTab(initial: Record<string, string> = {}) {
 const SECTION_IDS = [
     'general', 'hybrid', 'reranker', 'topn', 'compression', 'queryEnh', 'crag',
     'graph', 'multistep', 'conversation', 'attachments', 'corpusTable', 'compare', 'teams',
-    'longmem', 'validation', 'ingestion', 'observability', 'tools', 'tabular',
+    'longmem', 'validation', 'ingestion', 'observability', 'tabular',
     'dateAware', 'syncWindow', 'evalSchedule',
 ];
 
@@ -111,6 +109,12 @@ beforeEach(() => {
 });
 
 describe('AdminAgentTab — label/control pairing', () => {
+    it('leaves the MCP registry and code execution settings on their own page', () => {
+        renderTab();
+        expect(screen.queryByText(tMock('admMcpTitle'))).toBeNull();
+        expect(screen.queryByText(tMock('chatCodeExecEnabled'))).toBeNull();
+    });
+
     it('resolves every row label to the control it names', () => {
         // ORACLE: WAI-ARIA's accessible-name computation (test/labelledControls.ts): each
         // control's `aria-labelledby` must resolve to a label with text. Before the
@@ -168,7 +172,7 @@ describe('AdminAgentTab — control census', () => {
         // PLUS ONE OF OUR OWN, not in upstream's file: the
         // chat_web_search_enabled checkbox (the admin gate for the composer's
         // web-search toggle; upstream ships the backend key without a UI row).
-        // So 62 = upstream's 61 + 1; every other count is still upstream's.
+        // The code_exec setting moved to the MCP page, leaving 61 checkboxes here.
         //
         // +3 number rows for the chat-attachments section (context share,
         // fallback context window, max attachments per message): 95.
@@ -177,7 +181,7 @@ describe('AdminAgentTab — control census', () => {
 
         // Radix Checkbox renders role="checkbox" on a <button>, plus a hidden
         // bubble <input> for native form submission — count the ARIA role.
-        expect(container.querySelectorAll('[role="checkbox"]')).toHaveLength(62);
+        expect(container.querySelectorAll('[role="checkbox"]')).toHaveLength(61);
 
         // Radix Select's trigger is role="combobox".
         expect(container.querySelectorAll('[role="combobox"]')).toHaveLength(5);

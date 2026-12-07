@@ -148,7 +148,11 @@ Categories are the platform's; each user chooses which chips show.
 
 When `GET /api/agents` lists Atlas Agent, the sidebar’s “New Chat” opens `/chat`. The first accepted message replaces it with the saved chat’s URL. A topic can be selected before any question in an unbound chat. Once the server accepts the question, the topic is shown as a read-only attachment. The sidebar merges agent and topic chats by activity and identifies Atlas Agent on its rows. Chats without a topic have no topic section or pin placement in the agent history response.
 
-The transcript uses the shared turn reader for streaming, stop, and recovery after a reload. “Open content” opens the chat’s citations or the user’s file library. The attached topic’s citation and document permissions apply to its answers. When agent discovery is empty, the sidebar keeps its usual topic actions and an agent URL returns to the topic overview.
+The transcript uses the shared turn reader for streaming, stop, and recovery after a reload. “Open content” opens the chat’s citations or the user’s file library. The Files tab also lists files generated in the current transcript. The attached topic’s citation and document permissions apply to its answers. When agent discovery is empty, the sidebar keeps its usual topic actions and an agent URL returns to the topic overview.
+
+A question can include file uploads from the composer. Uploads go into the caller’s library and the question carries their IDs. A pending tool call locks the composer until the user reviews the Python source (or another tool’s arguments) and allows it once, allows it in this chat when offered, or denies it. The server restores pending and automatic approvals. For a completed manual approval the tab keeps a receipt scoped to the signed-in user and chat. Generated files download from the owner’s library route. Only PNG and JPEG outputs have inline image previews.
+
+The step-limit warning keeps the transcript readable and offers “Start a new chat”. System admins can open **Agent-Protokoll** (P) in the content panel of a saved agent chat. The log shows step counts per agent and chronological, filterable events, including model names and token counts. It loads 50 events per page and refreshes when a turn settles.
 
 For saved agent chats, the composer shows a context ring above 30% usage when summarization is enabled. Its popover shows the percentages by category, the configured threshold and the action to summarize older messages. The transcript announces summarization in progress, including on reconnect. Each saved summary follows the last covered message, with its local time and an expandable card. Restricted cards omit the summary text and retained file/source counts. Context refreshes on open, completed compaction and turn settlement. See the [context contract](api-contracts/agent-context.md).
 
@@ -283,7 +287,9 @@ A section the user may not see falls back to `configs`.
 | `configs` | `admin/AdminConfigsTab` (AI models) | Admin | Create and edit form |
 | `auth` | `admin/AdminAuthTab` | Superadmin | Create and edit form; the local-login switch (`admin/LocalLoginSetting`, `local_auth_enabled`) above the providers, locked off while `DISABLE_LOCAL_AUTH` is set |
 | `search` | `admin/AdminSearchTab` | Superadmin | — |
-| `agent` | `admin/AdminAgentTab` | Superadmin | — |
+| `agents` | `admin/AdminAgentsTab` (Agenten, `?admin=agents`) | Superadmin | Global agent chat and chat-wide tool approval switches. Once agent chat is enabled, edit the Atlas Agent’s name, description, step limit and availability, inspect its model and tools, or restore its defaults. |
+| `mcp` | `admin/AdminMCPSection` (Werkzeuge (MCP), `?admin=mcp`) | Superadmin | Internal tools, external MCP server list and connection status, add-server form and JSON editor. |
+| `agent` | `admin/AdminAgentTab` (Agenten (legacy), `?admin=agent`) | Superadmin | Legacy RAG pipeline settings. |
 | `site` | `admin/AdminSiteTab` | Superadmin | — |
 | `extensions` | `admin/AdminExtensionsTab` | Superadmin | One block per extension; „Übersetzung": on/off (`translator_enabled`), default target language (`translator_default_target_lang`), the Fast Tier model in use (read-only) |
 | `notice` | `admin/AdminSystemNoticeTab` | Admin | — |

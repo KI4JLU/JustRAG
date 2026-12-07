@@ -222,7 +222,7 @@ export function useChatStream({
     try {
       const agentRequest = {
         ...(originChatId && { threadId: originChatId }),
-        forwardedProps: { language, ...(kbId && { kbId }) },
+        forwardedProps: { language, ...(kbId && { kbId }), ...(opts?.attachmentIds?.length && { attachmentIds: opts.attachmentIds }) },
       };
       const body = JSON.stringify(agent ? { ...agentRequest, message: userMessage } : {
         message: userMessage,
@@ -269,6 +269,15 @@ export function useChatStream({
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         const info = errorInfoFromBody(response.status, errorData);
+        if (response.status === 409 && info.code === 'step_limit_reached' && agent && originChatId) {
+          turns?.updateAgentActivity(originChatId, [], null);
+          turns?.open(originChatId);
+          if (!leftChat()) {
+            setMessageTree(prev => removeSubtree(prev, tempUserMsgId));
+            setActiveLeafId(parentId ?? null);
+          }
+          return false;
+        }
         if (info.code === 'kb_not_found' && !leftChat()) agent?.onKbUnavailable();
         if (info.code === 'thread_kb_mismatch' && !leftChat()) agent?.onKbMismatch();
         if (info.code === 'chat_turn_busy') {

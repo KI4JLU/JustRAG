@@ -170,7 +170,7 @@ export interface StructuredTable {
     totalFiles: number;
 }
 
-/** A file attached to a user message (chat attachments as context). */
+/** An uploaded question attachment or a file generated with an agent answer. */
 export interface MessageAttachment {
     userFileId: string;
     name: string;
@@ -230,7 +230,7 @@ export interface Message {
     role: 'user' | 'ai';
     content: string;
     sources?: MessageSource[];
-    // User messages: the files attached to them (GET /api/chats/{id}/messages).
+    // Library references on questions and agent answers (GET /api/chats/{id}/messages).
     attachments?: MessageAttachment[];
     structured_table?: StructuredTable | null;
     isEnhanced?: boolean;

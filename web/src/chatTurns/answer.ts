@@ -22,7 +22,7 @@ export interface TurnAnswer {
 
 export function savedAnswerMetadata(message?: Message): Partial<Message> {
   return {
-    sources: message?.sources, reasoning: message?.reasoning, trajectory: message?.trajectory,
+    attachments: message?.attachments, sources: message?.sources, reasoning: message?.reasoning, trajectory: message?.trajectory,
     verification: message?.verification, followUpQuestions: message?.followUpQuestions,
     structured_table: message?.structured_table, conflicts: message?.conflicts,
   };

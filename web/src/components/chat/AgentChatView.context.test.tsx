@@ -16,6 +16,8 @@ vi.mock('../../api', () => ({ API_BASE_URL: '', authFetch: request }));
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({
   language: 'de', t: (key: string) => translations[key as keyof typeof translations]?.de ?? key,
 }) }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', role: 'user' } }) }));
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }) }));
 vi.mock('../../chatTurns/messages', () => ({ fetchChatMessages: async () => messages }));
 vi.mock('../../hooks/useChat', () => ({ useChat: () => ({
   draft, activeChatId: 'chat', chatLoadStatus: 'idle', messages, transcriptKey: 'chat',
@@ -44,7 +46,7 @@ let store: ChatTurnStore;
 function mount(chat = entry) {
   return render(<ChatTurnContext.Provider value={store}>
     <AgentChatView agent={{ id: 'atlas', name: 'Atlas', description: '' }} entry={chat} topics={new Map()}
-      topicsStatus="loaded" reloadTopics={vi.fn()} resolveTopic={async () => null} onEntry={vi.fn()} />
+      topicsStatus="loaded" reloadTopics={vi.fn()} resolveTopic={async () => null} onEntry={vi.fn()} onNewChat={vi.fn()} />
   </ChatTurnContext.Provider>);
 }
 const action = () => screen.getByRole('button', { name: 'Jetzt zusammenfassen' });

@@ -23,6 +23,7 @@ import (
 )
 
 const agentTailSize = 4
+const contextCompactionType = "session.context_compaction"
 
 type contextSettings struct {
 	enabled         bool
@@ -274,7 +275,7 @@ func (c *agentCompactor) AppendEvent(ctx context.Context, s session.Session, ev 
 	if ev.CustomMetadata == nil {
 		ev.CustomMetadata = map[string]any{}
 	}
-	ev.CustomMetadata["eventType"] = "session.context_compaction"
+	ev.CustomMetadata["eventType"] = contextCompactionType
 	card := compactionCard(ev, slices.Collect(s.Events().All()))
 	ev.CustomMetadata["justrag.contextCounts"] = card.Counts
 	if err := c.Service.AppendEvent(ctx, s, ev); err != nil {

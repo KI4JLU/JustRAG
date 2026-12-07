@@ -1191,4 +1191,132 @@ describe('Atlas agent chat in the shell', () => {
     expect(screen.getByRole('textbox', { name: translations.agentPrompt.de })).toBeEnabled();
   });
 
+  it.each([
+    ['agentAllowOnce', 'agentAllowedOnce', { approved: true, scope: 'once' }],
+    ['agentAllowChat', 'agentAllowedChat', { approved: true, scope: 'chat' }],
+    ['agentDeny', 'agentDenied', { approved: false }],
+  ] as const)('restores a Python approval, posts %s, and keeps its receipt on reload', async (action, result, payload) => {
+    const code = 'print("<b>plain text</b>")';
+    const allowChat = action === 'agentAllowChat';
+    const interrupt = { id: 'i1', reason: 'tool_approval', toolCallId: 'call', metadata: { tool: 'code_exec', allowChat,
+      request: { originalFunctionCall: { args: { code } } } } };
+    let resumed = false;
+    const turn = () => ({ id: resumed ? 'resume' : 'pending', revision: resumed ? 2 : 1, status: 'finished', approvalPending: !resumed });
+    const answerId = () => resumed ? 'answer2' : 'answer';
+    const rows = () => [{ id: 'q', role: 'user', content: 'Rechnen' },
+      { id: answerId(), parentMessageId: 'q', role: 'ai', content: resumed ? 'Fertig' : '', turnStatus: 'finished' }];
+    enable(url => {
+      if (url.endsWith(`/api/chats/${C9}`)) return { ...entry, turn: turn() };
+      if (url.endsWith('/messages')) return rows();
+    });
+    const post = vi.fn();
+    const fallback = fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/agui/chat')) {
+        post(JSON.parse(String(init?.body)));
+        resumed = true;
+        return Promise.resolve(new Response(null, { headers: { 'X-Chat-Id': C9, 'X-Chat-Turn-Id': turn().id } }));
+      }
+      if (url.includes('/turns')) return Promise.resolve(Response.json([{ ...turn(), chatId: C9, questionMessageId: 'q',
+        answerMessageId: answerId(), cursor: 9, completionRevision: turn().revision, content: resumed ? 'Fertig' : '',
+        stateSnapshot: { snapshot: resumed ? {} : { interrupts: [interrupt] } } }]));
+      if (url.endsWith('/read')) return Promise.resolve(new Response(null, { status: 204 }));
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    const app = render(<App />);
+    const show = await screen.findByRole('button', { name: translations.agentShowCode.de }, SLOW);
+    expect(screen.getByPlaceholderText(translations.agentWaiting.de)).toBeDisabled();
+    if (!allowChat) expect(screen.queryByRole('button', { name: translations.agentAllowChat.de })).toBeNull();
+    show.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(screen.getByText(code)).toBeVisible();
+    expect(screen.queryByText('plain text', { selector: 'b' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: translations[action].de }));
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ threadId: C9, resume: [{ interruptId: 'i1', status: 'resolved', payload }] }));
+    expect(await screen.findByText(translations[result].de)).toBeVisible();
+    await screen.findByText('Fertig');
+    app.unmount();
+    render(<App />);
+    expect(await screen.findByText(translations[result].de)).toBeVisible();
+    if (!payload.approved) expect(screen.getByText(translations.agentCodeDenied.de)).toBeVisible();
+  });
+
+  it.each([true, false])('pauses the composer on snapshot or admission refusal (reload: %s)', async reload => {
+    let limited = reload;
+    const rows = [{ id: 'q', role: 'user', content: 'Frage' }, { id: 'a', parentMessageId: 'q', role: 'ai', content: 'Antwort', turnStatus: 'finished' }];
+    enable(url => url.endsWith('/messages') ? rows : undefined);
+    const fallback = fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.includes('/turns')) return Promise.resolve(Response.json([{ id: 'r', chatId: C9, questionMessageId: 'q', answerMessageId: 'a',
+        content: 'Antwort', status: 'finished', cursor: 5, completionRevision: 1, stateSnapshot: { snapshot: {
+          autoApprovedToolCallIds: ['auto'], ...(limited && { step_limit_reached: { limit: 25 } }) } } }]));
+      if (url.endsWith('/agui/chat')) {
+        limited = true;
+        return Promise.resolve(Response.json({ error: 'step_limit_reached' }, { status: 409 }));
+      }
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    expect(await screen.findByText(translations.agentAllowedChat.de, {}, SLOW)).toBeVisible();
+    if (!reload) await userEvent.type(screen.getByRole('textbox', { name: translations.agentPrompt.de }), 'Mehr{Enter}');
+    expect(await screen.findByPlaceholderText(translations.agentReadOnly.de)).toBeDisabled();
+    expect(await screen.findByText(translations.agentLimitExplanation.de.replace('{n}', '25'))).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: translations.agentStartNew.de }));
+    expect(await screen.findByPlaceholderText(translations.agentPrompt.de)).toBeEnabled();
+    expect(path()).toBe('/chat');
+  });
+
+  it.each(['user', 'admin', 'superadmin'])('opens a saved chat with protocol access for role %s', async role => {
+    signIn(role);
+    enable(url => url.includes('/agent-events?') ? { chat_id: C9, steps: { atlas: 2 }, next_cursor: null, events: [
+      { id: 'e', timestamp: '2026-12-07T10:42:00Z', actor: 'atlas', type: 'span.model_request_end', details: { model: 'private-model', prompt_tokens: 123 } },
+    ] } : undefined);
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    await screen.findByText(ANSWERS[C9], {}, SLOW);
+    await userEvent.click(screen.getByRole('button', { name: translations.sidePanelShow.de }));
+    expect(screen.queryByText('private-model')).toBeNull();
+    const button = screen.queryByRole('button', { name: /Agent-Protokoll/ });
+    if (role === 'user') {
+      expect(button).toBeNull();
+      expect(mockedGet.mock.calls.some(([url]) => url.includes('/agent-events'))).toBe(false);
+    } else {
+      expect(within(button!).getByText('Admin')).toBeVisible();
+      button!.focus();
+      await userEvent.keyboard('{Enter}');
+      expect(await screen.findByText('private-model')).toBeVisible();
+      expect(screen.getByText('123')).toBeVisible();
+    }
+  });
+
+  it('sends an uploaded library file by id on an independent question', async () => {
+    enable();
+    const upload = vi.spyOn(chatAttachments, 'uploadChatAttachment').mockResolvedValue({
+      id: 'owned', name: 'data.csv', mime: 'text/csv', size: 2,
+    });
+    const fallback = fetch;
+    const post = vi.fn();
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.startsWith('blob:')) return Promise.resolve({ blob: () => Promise.resolve(new Blob(['42'])) });
+      if (url.endsWith('/agui/chat')) {
+        post(JSON.parse(String(init?.body)));
+        return Promise.resolve(Response.json({ error: 'invalid_attachments' }, { status: 400 }));
+      }
+      return fallback(url, init);
+    });
+    try {
+      window.history.replaceState(null, '', '/chat');
+      render(<App />);
+      const input = await screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
+      fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [new File(['42'], 'data.csv', { type: 'text/csv' })] } });
+      await waitFor(() => expect(upload).toHaveBeenCalledWith(null, expect.objectContaining({ filename: 'data.csv' }), expect.any(Function), 'de'));
+      await userEvent.type(input, 'Summe?{Enter}');
+      await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ forwardedProps: { language: 'de', attachmentIds: ['owned'] } })));
+      expect(await screen.findByText(translations.agentInvalidAttachments.de)).toBeVisible();
+      expect(input).toHaveValue('Summe?');
+    } finally { upload.mockRestore(); }
+  });
+
 });

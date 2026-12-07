@@ -33,10 +33,11 @@ func NewStore(pool *pgxpool.Pool, messages placeholderStore, hook StateChangeHoo
 
 // Read lineage from the run row for checkpoints written before replay
 // state carried it. New admissions store it alongside the cursor.
-const agentReplayState = `CASE WHEN t.agent_state IS NOT NULL AND NOT (t.agent_state ? 'parentRunId')
+const agentReplayState = `(CASE WHEN t.agent_state IS NOT NULL AND NOT (t.agent_state ? 'parentRunId')
 	THEN t.agent_state || jsonb_build_object('parentRunId', COALESCE(
 		(SELECT a.parent_run_id::text FROM agent_runs a WHERE a.chat_turn_id = t.id), ''))
-	ELSE t.agent_state END`
+	ELSE t.agent_state END) || CASE WHEN t.agent_step_limit IS NOT NULL
+    THEN jsonb_build_object('stepLimit', t.agent_step_limit) ELSE '{}'::jsonb END`
 
 const snapshotColumns = `t.id::text, t.chat_id::text, t.question_message_id::text, t.answer_message_id::text,
 	t.client_request_id, t.kind, t.status, COALESCE(t.reason, ''), t.started_at, t.deadline_at,
