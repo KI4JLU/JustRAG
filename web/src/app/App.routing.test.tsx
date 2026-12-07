@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import App from './App';
+import { ChatTurnStore } from '../chatTurns/store';
 import { translations } from '../i18n/translations';
 import { POST_LOGIN_PATH_KEY } from '../routing/postLoginPath';
 import { toShortId } from '../routing/shortId';
@@ -1204,18 +1205,22 @@ describe('Atlas agent chat in the shell', () => {
     const turn = () => ({ id: resumed ? 'resume' : 'pending', revision: resumed ? 2 : 1, status: 'finished', approvalPending: !resumed });
     const answerId = () => resumed ? 'answer2' : 'answer';
     const rows = () => [{ id: 'q', role: 'user', content: 'Rechnen' },
-      { id: answerId(), parentMessageId: 'q', role: 'ai', content: resumed ? 'Fertig' : '', turnStatus: 'finished' }];
+      { id: 'answer', parentMessageId: 'q', role: 'ai', content: '', turnStatus: 'finished' },
+      ...(resumed ? [{ id: 'answer2', parentMessageId: 'q', role: 'ai', content: 'Fertig', turnStatus: 'finished' }] : [])];
     enable(url => {
       if (url.endsWith(`/api/chats/${C9}`)) return { ...entry, turn: turn() };
       if (url.endsWith('/messages')) return rows();
     });
+    const subscription = vi.spyOn(ChatTurnStore.prototype, 'subscribeAnswers');
+    let admit!: () => void;
+    const waitForAdmission = new Promise<void>(resolve => { admit = resolve; });
     const post = vi.fn();
     const fallback = fetch;
     vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
       if (url.endsWith('/agui/chat')) {
         post(JSON.parse(String(init?.body)));
         resumed = true;
-        return Promise.resolve(new Response(null, { headers: { 'X-Chat-Id': C9, 'X-Chat-Turn-Id': turn().id } }));
+        return waitForAdmission.then(() => new Response(null, { headers: { 'X-Chat-Id': C9, 'X-Chat-Turn-Id': turn().id } }));
       }
       if (url.includes('/turns')) return Promise.resolve(Response.json([{ ...turn(), chatId: C9, questionMessageId: 'q',
         answerMessageId: answerId(), cursor: 9, completionRevision: turn().revision, content: resumed ? 'Fertig' : '',
@@ -1234,6 +1239,12 @@ describe('Atlas agent chat in the shell', () => {
     expect(screen.queryByText('plain text', { selector: 'b' })).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: translations[action].de }));
     expect(post).toHaveBeenCalledWith(expect.objectContaining({ threadId: C9, resume: [{ interruptId: 'i1', status: 'resolved', payload }] }));
+    const session = subscription.mock.contexts.at(-1)!;
+    subscription.mockRestore();
+    if (!(session instanceof ChatTurnStore)) throw new Error('missing signed-in turn store');
+    act(() => session.receive({ chatId: C9, kbId: '', unread: true, turn: { id: 'resume', status: 'finished', reason: null, revision: 2 } }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: translations[action].de })).toBeNull());
+    await act(async () => admit());
     expect(await screen.findByText(translations[result].de)).toBeVisible();
     await screen.findByText('Fertig');
     app.unmount();

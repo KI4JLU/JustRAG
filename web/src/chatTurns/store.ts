@@ -1,4 +1,5 @@
-import type { AgentActivity, AgentCheckpoint, ApprovalReceipt } from './agent';
+import { postAgentTurn, type AgentActivity, type AgentCheckpoint, type AgentResume, type ApprovalReceipt } from './agent';
+import { httpErrorFrom } from '../utils/userErrors';
 import { API_BASE_URL, authFetch } from '../api';
 import type { ChatEntry, ChatTurnEvent, ChatTurnReason, ChatTurnStatus, ChatTurnSummary, Message } from '../types';
 import { nextChatRead } from '../utils/chatReadSequence';
@@ -132,6 +133,7 @@ export class ChatTurnStore {
   private historyListeners = new Set<Listener>();
   private answers = new Map<string, ReadonlyMap<string, TurnAnswer>>();
   private activities = new Map<string, AgentActivity>();
+  private resuming = new Map<string, AbortController>();
   private readers = new Map<string, Attachment>();
   private opening = new Map<string, AbortController>();
   private leaving = new Map<string, ReturnType<typeof setTimeout>>();
@@ -429,6 +431,28 @@ export class ChatTurnStore {
     next.set(answer.turnId, answer);
     this.answers.set(chatId, next);
     this.answerListeners.get(chatId)?.forEach(listener => listener());
+  }
+
+  // The notification stream may replace the pause card before admission returns.
+  async resume(chatId: string, agentId: string, key: string, choices: AgentResume[], language: string,
+    kbId: string | undefined, admitted: () => void) {
+    if (this.resuming.has(chatId)) return;
+    const controller = new AbortController();
+    this.resuming.set(chatId, controller);
+    try {
+      const response = await postAgentTurn(agentId, key, controller.signal,
+        { threadId: chatId, messages: [], resume: choices, forwardedProps: { language } }, kbId);
+      if (controller.signal.aborted) return;
+      if (!response.ok) throw await httpErrorFrom(response);
+      const id = response.headers.get('X-Chat-Turn-Id');
+      if (!id || response.headers.get('X-Chat-Id') !== chatId) throw new Error('missing admission');
+      admitted();
+      this.accept(chatId, id, response, controller, { answer: { role: 'ai', content: '' } }, true);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      if (this.resuming.get(chatId) === controller) this.resuming.delete(chatId);
+    }
   }
 
   /** Transfer the POST reader to the signed-in session once admission is known. */
@@ -877,6 +901,8 @@ export class ChatTurnStore {
   }
 
   disconnect() {
+    this.resuming.forEach(controller => controller.abort());
+    this.resuming.clear();
     this.session.abort();
     this.session = new AbortController();
     this.readers.forEach(({ controller }) => controller.abort());
