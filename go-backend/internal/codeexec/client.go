@@ -3,6 +3,7 @@ package codeexec
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -29,6 +30,7 @@ const (
 	maxOutputBytes = 25 << 20
 	maxStreamBytes = 64 << 10
 	maxHeadBytes   = 1 << 20 // JSON escaping can make the streams six times bigger
+	maxErrorBytes  = 1 << 10
 	framingBytes   = 1 << 20
 )
 
@@ -133,7 +135,11 @@ func (c *Client) run(ctx context.Context, owner, code string, files []sandbox.Fi
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, statusError(resp.StatusCode)
+		e := statusError(resp)
+		if ctx.Err() != nil { // the caller may have left while the body was read
+			e = contextError(ctx.Err())
+		}
+		return nil, nil, e
 	}
 	res, outs, err := readResult(resp, dir)
 	if err != nil {
@@ -142,17 +148,36 @@ func (c *Client) run(ctx context.Context, owner, code string, files []sandbox.Fi
 	return res, outs, nil
 }
 
-func statusError(status int) *runError {
-	e := &runError{outcome: outcomeUnavailable, msg: msgUnavailable, class: "status_" + strconv.Itoa(status)}
-	switch status {
+// statusError classifies a refusal. Only the manager's own codes mean busy or
+// crashed: an ingress sends 502 and 503 as well.
+func statusError(resp *http.Response) *runError {
+	e := &runError{outcome: outcomeUnavailable, msg: msgUnavailable, class: "status_" + strconv.Itoa(resp.StatusCode)}
+	switch resp.StatusCode {
 	case http.StatusServiceUnavailable:
-		e.outcome, e.msg = outcomeBusy, msgBusy
+		if errorCode(resp.Body) == "busy" {
+			e.outcome, e.msg = outcomeBusy, msgBusy
+		}
 	case http.StatusBadGateway:
-		e.outcome, e.msg = outcomeCrashed, msgCrashed
+		if errorCode(resp.Body) == "crashed" {
+			e.outcome, e.msg = outcomeCrashed, msgCrashed
+		}
 	case http.StatusRequestEntityTooLarge:
 		e.msg = msgTooLarge
 	}
 	return e
+}
+
+// errorCode reads the code of an error answer, "" if there is none. It is
+// untrusted: compare it, never show or log it.
+func errorCode(body io.Reader) string {
+	var answer struct {
+		Error string `json:"error"`
+	}
+	data, err := io.ReadAll(io.LimitReader(body, maxErrorBytes))
+	if err != nil || json.Unmarshal(data, &answer) != nil {
+		return ""
+	}
+	return answer.Error
 }
 
 // errLocal marks a failure on our side while receiving the answer.

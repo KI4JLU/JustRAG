@@ -24,9 +24,23 @@ func TestEarlyAnswerDuringUpload(t *testing.T) {
 	small := startRunner(t, func(c *runner.Config) { c.MaxInput = 1 << 20 })
 	conflict := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(409) }))
 	defer conflict.Close()
+	manager := func(status int, body string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
 	w := newWorld()
 	big := w.add("1", "big.bin", strings.Repeat("x", 40<<20))
-	for url, want := range map[string]string{small.URL: "too large", conflict.URL: "not available"} {
+	for url, want := range map[string]string{
+		small.URL:                               "too large",
+		conflict.URL:                            "not available",
+		manager(503, `{"error":"busy"}`):        "busy",
+		manager(502, `{"error":"crashed"}`):     "crashed",
+		manager(502, `{"error":"unreachable"}`): "not available",
+	} {
 		for range 10 {
 			_, err := w.executor(url).Run(WithTurn(context.Background(), NewTurn(testUser, []userfiles.UserFile{big})), "print(1)")
 			if err == nil || !strings.Contains(err.Error(), want) {
@@ -101,6 +115,29 @@ func TestNoAnswerInTime(t *testing.T) {
 	_, err = e.Run(WithTurn(context.Background(), NewTurn(testUser, nil)), "print(1)")
 	if err == nil || !strings.Contains(err.Error(), "not available") {
 		t.Errorf("hung sandbox: %v", err)
+	}
+}
+
+// The error body of the answer may never end.
+func TestStalledErrorBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(502)
+		_, _ = io.WriteString(w, `{"error":`)
+		_ = http.NewResponseController(w).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, testToken)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
+	if _, _, rerr := c.run(ctx, "owner", "print(1)", nil, t.TempDir()); rerr == nil || rerr.msg != msgCancelled || rerr.outcome != "" {
+		t.Errorf("cancelled call: %+v", rerr)
+	}
+	c.timeout = 50 * time.Millisecond
+	if _, _, rerr := c.run(context.Background(), "owner", "print(1)", nil, t.TempDir()); rerr == nil || rerr.outcome != outcomeUnavailable {
+		t.Errorf("hung sandbox: %+v", rerr)
 	}
 }
 

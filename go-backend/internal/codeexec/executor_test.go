@@ -414,6 +414,12 @@ func TestOutcomes(t *testing.T) {
 			_, _ = io.WriteString(w, body)
 		}
 	}
+	refuse := func(code int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, body)
+		}
+	}
 	const form = "multipart/form-data; boundary=b"
 	head := func(json string) string {
 		return "--b\r\nContent-Disposition: form-data; name=\"result\"\r\n\r\n" + json + "\r\n--b"
@@ -423,8 +429,17 @@ func TestOutcomes(t *testing.T) {
 		name, outcome, text string
 		h                   http.HandlerFunc // nil = nothing listens
 	}{
-		{"503", "busy", busy, status(503)},
-		{"502", "crashed", crashed, status(502)},
+		{"503 busy", "busy", busy, refuse(503, `{"error":"busy"}`+"\n")},
+		{"502 crashed", "crashed", crashed, refuse(502, `{"error":"crashed"}`+"\n")},
+		{"502 unreachable", "unavailable", unavailable, refuse(502, `{"error":"unreachable"}`+"\n")},
+		// Not from the manager, for example from an ingress.
+		{"503 empty", "unavailable", unavailable, status(503)},
+		{"502 empty", "unavailable", unavailable, status(502)},
+		{"503 page", "unavailable", unavailable, refuse(503, "<h1>busy</h1>")},
+		{"502 page", "unavailable", unavailable, refuse(502, "<h1>crashed</h1>")},
+		{"503 crashed", "unavailable", unavailable, refuse(503, `{"error":"crashed"}`)},
+		{"502 busy", "unavailable", unavailable, refuse(502, `{"error":"busy"}`)},
+		{"502 long", "unavailable", unavailable, refuse(502, strings.Repeat(" ", 1<<20)+`{"error":"crashed"}`)},
 		{"401", "unavailable", unavailable, status(401)},
 		{"400", "unavailable", unavailable, status(400)},
 		{"409", "unavailable", unavailable, status(409)},

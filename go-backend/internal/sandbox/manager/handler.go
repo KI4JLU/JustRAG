@@ -24,7 +24,8 @@ const (
 	resultDone         = "done"         // the runner's result was passed on
 	resultRefused      = "refused"      // the runner answered with an error status
 	resultBusy         = "busy"         // no pod in time
-	resultCrashed      = "crashed"      // the runner died, took too long or is not trustworthy
+	resultCrashed      = "crashed"      // the runner died or sent a broken answer
+	resultUnreachable  = "unreachable"  // no connection, no answer in time, or the pod is not trustworthy
 	resultDisconnected = "disconnected" // the client left or stopped sending
 )
 
@@ -137,6 +138,14 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request) {
 	h.proxy(w, r, pod, owner, release, &result)
 }
 
+// badGateway answers for a failed exchange with the runner. The app tells the
+// model that a crashed run probably used too much memory, so only a runner
+// that died during a run may count as crashed.
+func badGateway(w http.ResponseWriter, result *string, code string) {
+	*result = code
+	writeError(w, http.StatusBadGateway, code)
+}
+
 // proxy sends the request to the pod and its answer back. The answer is
 // untrusted: only its status, content type and body are passed on.
 func (h *handler) proxy(w http.ResponseWriter, r *http.Request, pod Pod, owner string, release func(), result *string) {
@@ -158,7 +167,7 @@ func (h *handler) proxy(w http.ResponseWriter, r *http.Request, pod Pod, owner s
 	out, err := http.NewRequestWithContext(ctx, http.MethodPost, target, body)
 	if err != nil {
 		release()
-		writeError(w, http.StatusBadGateway, resultCrashed)
+		badGateway(w, result, resultUnreachable)
 		return
 	}
 	out.ContentLength = r.ContentLength
@@ -185,8 +194,12 @@ func (h *handler) proxy(w http.ResponseWriter, r *http.Request, pod Pod, owner s
 			writeError(w, http.StatusBadRequest, "bad_request")
 			return
 		}
-		logctx.From(r.Context()).Warn("sandbox.request.runner_failed", "pod", pod.Name, "class", errorClass(err))
-		writeError(w, http.StatusBadGateway, resultCrashed)
+		class, code := errorClass(err), resultCrashed
+		if class == "dial" || class == "timeout" {
+			code = resultUnreachable
+		}
+		logctx.From(r.Context()).Warn("sandbox.request.runner_failed", "pod", pod.Name, "class", class)
+		badGateway(w, result, code)
 		return
 	}
 	defer resp.Body.Close()
@@ -195,7 +208,7 @@ func (h *handler) proxy(w http.ResponseWriter, r *http.Request, pod Pod, owner s
 		// answers in its place.
 		release()
 		logctx.From(r.Context()).Warn("sandbox.request.pod_untrusted", "pod", pod.Name, "status", resp.StatusCode)
-		writeError(w, http.StatusBadGateway, resultCrashed)
+		badGateway(w, result, resultUnreachable)
 		return
 	}
 

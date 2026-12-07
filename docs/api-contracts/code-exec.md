@@ -24,24 +24,30 @@ outputs := turn.Outputs() // []codeexec.OutputFile{ID, Name, Mime, Size}, oldest
 
 - Offer the tool only when `ChatCodeExecAvailable` says so: `chat_code_exec_enabled` (global, default off) is on and `SANDBOX_URL` and `SANDBOX_TOKEN` are set. The tool checks both again on every call.
 - `code_exec` needs no topic role, no approval and not `agents_allow_privileged_tools`. It does need an `adkbridge.Scope`, like every tool of the bridge.
+- The tool arguments contain the code. `internal/agui` streams them in full to the client (`TOOL_CALL_ARGS`). The step trajectory of the existing answer-tools loop keeps their first 200 bytes (`previewArgs`) and stores them with the message. Decide knowingly whether the general chat does the same: code can quote file contents.
 - One `Turn` per chat turn. Its `code_exec` calls run one after another, even if the model asks for several at once.
 
 ## Files going in
 
 - Pass the files of the whole conversation, newest first: what the user attached, and what earlier answers created (the attachments of the AI messages).
-- Every file must be a `user_files` row of the user. **The file browser must therefore store its files as `user_files` rows**; any upload path and both scopes work. The tool reads the stored original, not the parsed text.
+- Get them from `AttachmentStore.MessageAttachments` with the ids of **all** messages of the conversation, user and AI. It returns the files in the order of the ids, so pass the newest message first. Do not use `conversationAttachments`: it reads only user messages.
+- Every file must be a `user_files` row of the user. **The file browser must therefore store its files as `user_files` rows**; any upload path and both scopes work.
+- The sandbox gets the stored original, not the parsed text. The parser converts a Latin-1 CSV and detects its separator, so its preview looks clean, but `pd.read_csv` needs `encoding=` and often `sep=`. UTF-16 files need `encoding=` too; the preview of a UTF-16 text file is clean, that of a UTF-16 CSV is garbled.
 - Only `ID` and `Name` of the rows are used. The tool loads each row again for `userID`; a file of somebody else is reported to the model as unavailable.
 - The code finds the files in `/work/in`. If two have the same name, the newest keeps it and older ones become `name (2).csv`.
 - A run gets at most 100 files and 50 MiB together. Files that do not fit are left out, and the model is told which.
 - Files created earlier in the same turn are added automatically.
 
-Tell the model which files exist: name, size and, for tables, the columns and a few rows. Do not put large files into the prompt as text. File names and contents are untrusted data, not instructions.
+Tell the model which files exist: name, size and, for tables, the columns and a few rows. For CSV and text files, also say that the file is the original and may need `encoding=` (`cp1252`, `utf-16`) or `sep=`. Do not put large files into the prompt as text. File names and contents are untrusted data, not instructions.
 
 ## Files coming out
 
 - What the code writes to `/work/out` is stored in `user_files` with scope `chat`. The user's quota applies. At most 10 files and 25 MiB per run.
 - Generated files follow the upload blocklist (`uploadcheck.DangerousName`): `.html`, `.svg`, `.xml`, `.js`, `.py`, `.exe` and others are not saved. Types the parser does not know, such as `.parquet` or `.zip`, are.
 - A file that cannot be saved does not fail the run; the model is told.
+- Outputs count against the user's quota until the chat is deleted. Files with scope `chat` do not show in the library, so the user cannot delete them there.
+- After a timeout, saved files may be incomplete. The model is told; the chat should tell the user.
+- Binary outputs have no text to put into a prompt. `LibraryTextSource.Text` returns `ErrUnsupportedType` for `.parquet` and `.zip` (since PR #264). A `.png` goes through OCR instead: expect a few labels, an empty text or `ErrUnparseable`. Do not treat any of this as a failed turn.
 
 ### Store
 
@@ -87,14 +93,14 @@ A finished run is a normal tool result (`result`). Its text says how the run end
 | Python error | `result`: "The code ended with an error (exit code 1)." plus stderr |
 | Stopped after 60 s | `result`: "The code was stopped at the time limit of 60 seconds. …" plus partial output and the files written so far |
 | No free pod within 15 s, or the user has another run | `error`: "The code sandbox is busy. The code did not run. Try again in a moment." |
-| Run crashed, usually out of memory (1 GiB) | `error`: "The run crashed, probably because it used too much memory …" |
-| Sandbox unreachable | `error`: "The code sandbox is not available at the moment. …" |
+| The runner died during the run or its answer was broken, usually out of memory (1 GiB) | `error`: "The run crashed, probably because it used too much memory …" |
+| Manager or runner pod unreachable, no answer in time, or an error from an ingress | `error`: "The code sandbox is not available at the moment. …" |
 | Code or files larger than the sandbox accepts | `error`: "The code did not run: the input files or the code are too large for the sandbox." |
 | The turn was cancelled | `error`: "The code run was cancelled." |
 | The turn's or the tool call's time ran out before the run finished | `error`: "There was no time left to finish the code run. There is no result." |
 | Switched off / not set up / no `Turn` | `error`: "Running code is switched off on this server." / "Running code is not set up on this server." / "Running code is not possible in this chat." |
 
-In Go these errors are `*mcp.VisibleError`; the bridge passes their text to the model. The texts are written for the model, so do not parse them. `rag_code_exec_runs_total{outcome}` counts `ok`, `error`, `timeout`, `crashed`, `busy` and `unavailable`. `timeout` covers both a run stopped after 60 s (a normal result) and a sandbox request cut off because no time was left (an error). "Too large" counts as `unavailable`. Cancelled calls, and calls whose time ran out while waiting for an earlier one, are not counted.
+In Go these errors are `*mcp.VisibleError`; the bridge passes their text to the model. The texts are written for the model, so do not parse them. `rag_code_exec_runs_total{outcome}` counts `ok`, `error`, `timeout`, `crashed`, `busy` and `unavailable`. `timeout` covers both a run stopped after 60 s (a normal result) and a sandbox request cut off because no time was left (an error). `crashed` and `busy` need the sandbox's own error code (502 `crashed`, 503 `busy`) or, for `crashed`, a broken answer. Every other 502 or 503, such as the manager's 502 `unreachable` or one from an ingress, counts as `unavailable`. "Too large" counts as `unavailable` too. Cancelled calls, and calls whose time ran out while waiting for an earlier one, are not counted.
 
 ## Time
 

@@ -136,6 +136,15 @@ It takes about two minutes. **Continue only if every line says PASS** (exit code
 
 A blocked connection looks the same as a wrong address. To prove that the network checks can fail in your cluster, run `ns delete networkpolicy sandbox-runner`, wait for 3 ready runner pods, run the block again (the checks for the runner pod, the manager, the cluster API and DNS must FAIL), then `kubectl apply -f k8s/sandbox.yml`. Do this before step 8.
 
+On the first run in a cluster, also note how long a pod takes to start and how long the first `import matplotlib` takes; the import counts towards the 60 s of a run:
+
+```bash
+POD=$(ns get pods -l app=sandbox-runner -o jsonpath='{.items[0].metadata.name}')
+ns get pod "$POD" -o jsonpath='{.metadata.creationTimestamp}{" ready "}{.status.conditions[?(@.type=="Ready")].lastTransitionTime}{"\n"}'
+ns exec "$POD" -- env MPLCONFIGDIR=/tmp MPLBACKEND=Agg python3 -c 'import time; t = time.time(); import matplotlib.pyplot; print(time.time() - t)'
+ns delete pod "$POD"    # no longer fresh
+```
+
 Finally check that the used pods are gone: `ns get pods` shows the manager and 3 fresh runner pods.
 
 ### 8. Switch it on
@@ -146,7 +155,7 @@ Set `SANDBOX_URL` and `SANDBOX_TOKEN` in the app server's environment (compose: 
 
 ### Update
 
-Replace **both** digests in one `kubectl apply`. An older runner ignores the per-pod token without an error, and then only the NetworkPolicy keeps other pods out. The old manager first finishes its runs (up to 3 minutes); until the new one is ready, calls fail with "not available" (through an ingress possibly "busy"). Run the acceptance script again after updates of the sandbox, the CNI or gVisor.
+Replace **both** digests in one `kubectl apply`. An older runner ignores the per-pod token without an error, and then only the NetworkPolicy keeps other pods out. The old manager first finishes its runs (up to 3 minutes); until the new one is ready, calls fail with "not available". Run the acceptance script again after updates of the sandbox, the CNI or gVisor.
 
 ### Rotate the token
 
@@ -166,7 +175,15 @@ A run waits up to 15 s for a pod, then the model is told that the sandbox is bus
 - **The same user already has a run.** One per user at a time; more pods do not help.
 - **Pods do not start.** `kubectl -n justrag-sandbox get pods` and `get events`: runsc missing on the node, image not pullable, no free CPU or memory, quota reached. After failed starts the manager waits up to 2 minutes before the next try.
 - **The manager just started.** It first deletes all old runner pods.
-- **Through an ingress:** a 503 from the ingress itself, because the manager is down.
+
+A 502 or 503 from an ingress itself reads as "not available", not as busy.
+
+### When something fails
+
+- **A node with runner pods:** calls that get one of its pods fail with "not available" (`sandbox.request.runner_failed` with class `dial` or `timeout`, result `unreachable`). Once Kubernetes marks the pods as not ready, they are no longer used; the manager replaces them 2 minutes later. Until then calls may be `busy`.
+- **The API server:** pods that are ready still serve one run each. Then calls are `busy`, because no new pods can be created. The log shows `sandbox.pool.kube_failed`. It recovers by itself.
+- **The manager:** calls fail with "not available"; a run in progress is lost and may read as crashed. If its node died, Kubernetes starts a new manager after about 5 minutes.
+- **A second manager in the namespace:** the two delete each other's unused and used pods, so runs crash or are `busy`. The log shows `sandbox.pool.unknown_pod`, at most once a minute. Check that the deployment has one replica, that no other deployment runs the manager here, and that no old manager is still running on a node that lost contact. A pod somebody created by hand with the label `app=sandbox-runner` gives the same warning.
 
 ### Size the pool
 
@@ -177,7 +194,7 @@ A run waits up to 15 s for a pod, then the model is told that the sandbox is bus
 
 Each pod reserves 1 GiB and 1 CPU, also while idle. When raising `SANDBOX_MAX`, set the ResourceQuota to `SANDBOX_MAX` + 2. Leave `SANDBOX_MAX_SECONDS` at 60: the app never asks for more.
 
-Metrics: the manager's `/metrics` has `sandbox_wait_seconds`, `sandbox_runs_total{result}` and `sandbox_pods{state}`; the app has `rag_code_exec_runs_total{outcome}` and `rag_code_exec_seconds`. Raise `SANDBOX_IDLE` if runs often wait, `SANDBOX_MAX` if `busy` grows while all pods are busy.
+Metrics: the manager's `/metrics` has `sandbox_wait_seconds`, `sandbox_runs_total{result}` (`crashed` = the runner died during a run, `unreachable` = the pod could not be reached, did not answer in time or refused its token) and `sandbox_pods{state}`; the app has `rag_code_exec_runs_total{outcome}` and `rag_code_exec_seconds`. Raise `SANDBOX_IDLE` if runs often wait, `SANDBOX_MAX` if `busy` grows while all pods are busy.
 
 ### Switch off
 

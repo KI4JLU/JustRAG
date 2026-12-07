@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/justrag/go-backend/internal/logctx"
@@ -122,10 +123,7 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request) {
 	}
 	meta, inputBytes, err := h.receive(w, r)
 	if err != nil {
-		status, code := classify(err)
-		// The error text may quote the request: log only the code.
-		log.Warn("sandbox.run.refused", "code", code)
-		writeError(w, status, code)
+		refuse(w, r, err)
 		return
 	}
 
@@ -222,6 +220,15 @@ func (h *handler) receive(w http.ResponseWriter, r *http.Request) (meta sandbox.
 	return meta, inputBytes, nil
 }
 
+// refuse answers a request that could not be received.
+func refuse(w http.ResponseWriter, r *http.Request, err error) {
+	status, code := classify(err)
+	// The error text may quote the request or hold a file name.
+	logctx.From(r.Context()).Warn("sandbox.run.refused", "code", code,
+		"disk_full", errors.Is(err, syscall.ENOSPC))
+	writeError(w, status, code)
+}
+
 func classify(err error) (status int, code string) {
 	var tooLong *http.MaxBytesError
 	switch {
@@ -299,5 +306,8 @@ func newServer(cfg Config, upload, cleanup, respond time.Duration) *http.Server 
 		Handler:      NewHandler(cfg),
 		ReadTimeout:  upload,
 		WriteTimeout: upload + cfg.MaxRun + cleanup + respond,
+		// Headers are read before the token is checked: they must not fill the
+		// memory of an idle pod.
+		MaxHeaderBytes: 16 << 10,
 	}
 }

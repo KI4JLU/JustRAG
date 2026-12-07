@@ -33,6 +33,10 @@ const (
 	maxBackoff = 2 * time.Minute
 )
 
+// lostCreateTime is how long after a failed Create its pod may still appear.
+// The API server gives up on the call after 8 s.
+const lostCreateTime = 10 * time.Second
+
 type podState string
 
 const (
@@ -78,6 +82,11 @@ type Pool struct {
 	// No pod is created before createAfter.
 	backoff     time.Duration
 	createAfter time.Time
+	// The same after a pod ended that had been ready. Kept apart because this
+	// pause never grows, and another pod getting ready does not end it.
+	replaceAfter time.Time
+	// The last failed Create. Zero once a list was late enough to show its pod.
+	createFailed time.Time
 }
 
 // NewPool returns a pool that does nothing until Run is called.
@@ -279,13 +288,19 @@ func (p *Pool) refresh(ctx context.Context) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
-	gotReady, failedStart := false, false
+	gotReady, failedStart, readyEnded := false, false, false
 	exists := make(map[string]bool, len(pods))
 	for _, pod := range pods {
 		exists[pod.Name] = true
 		e := p.pods[pod.Name]
 		if e == nil {
-			// Left by an earlier manager, or by a Create whose answer was lost.
+			// Left by an earlier manager or by a Create whose answer was lost.
+			// Otherwise a second manager is at work: the two delete each
+			// other's pods, and nothing else would show it.
+			if p.clean && p.createFailed.IsZero() && p.mayLog("unknown_pod") {
+				slog.Warn("sandbox.pool.unknown_pod", "pod", pod.Name,
+					"hint", "deleted; is a second manager running in this namespace?")
+			}
 			e = &podEntry{Pod: pod, state: stateDeleting}
 			p.pods[pod.Name] = e
 			p.poke()
@@ -300,6 +315,7 @@ func (p *Pool) refresh(ctx context.Context) bool {
 			e.state = stateDeleting
 			p.poke()
 			failedStart = failedStart || !e.wasReady
+			readyEnded = readyEnded || e.wasReady
 			if p.mayLog("pod") {
 				slog.Warn("sandbox.pool.pod_failed", "pod", pod.Name, "was_ready", e.wasReady,
 					"phase", pod.Phase, "reason", pod.Reason)
@@ -314,15 +330,24 @@ func (p *Pool) refresh(ctx context.Context) bool {
 	for name, e := range p.pods {
 		// A busy pod stays until its release, which ends the owner's slot.
 		if !exists[name] && e.state != stateBusy {
-			failedStart = failedStart || e.state == stateStarting && !e.wasReady
+			if e.state != stateDeleting {
+				failedStart = failedStart || !e.wasReady
+				readyEnded = readyEnded || e.wasReady
+			}
 			delete(p.pods, name)
 		}
+	}
+	if now.Sub(p.createFailed) >= lostCreateTime {
+		p.createFailed = time.Time{}
 	}
 	if gotReady {
 		p.backoff, p.createAfter = 0, time.Time{}
 	}
 	if failedStart {
 		p.backOff()
+	}
+	if readyEnded && !now.Before(p.replaceAfter) {
+		p.replaceAfter = now.Add(minBackoff)
 	}
 	p.dispatch()
 	if len(pods) == 0 {
@@ -342,10 +367,10 @@ func (p *Pool) backOff() {
 	p.createAfter = now.Add(p.backoff)
 }
 
-// fill creates the missing pods, unless it has to back off. It stops at the first error: the pod may
-// exist all the same, which only the next list can tell.
+// fill creates the missing pods, unless it has to wait. It stops at the first
+// error: the pod may exist all the same, which only the next list can tell.
 func (p *Pool) fill(ctx context.Context) {
-	if time.Now().Before(p.createAfter) {
+	if now := time.Now(); now.Before(p.createAfter) || now.Before(p.replaceAfter) {
 		return
 	}
 	for p.count(stateStarting, stateIdle) < p.cfg.Idle &&
@@ -356,6 +381,7 @@ func (p *Pool) fill(ctx context.Context) {
 		pod, err := p.kube.Create(ctx, hashToken(token))
 		if err != nil {
 			p.warn(ctx, "create", err)
+			p.createFailed = time.Now()
 			p.backOff()
 			return
 		}

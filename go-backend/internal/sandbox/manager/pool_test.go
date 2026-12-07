@@ -520,18 +520,159 @@ func TestCreateBackoff(t *testing.T) {
 	}
 }
 
-// A pod that was ready once is replaced at once when it ends.
-func TestReadyPodEndsNoBackoff(t *testing.T) {
+// Pods that get ready and then end must not be replaced in an endless fast
+// loop. The pause stays short: a lost node is no reason to wait for minutes.
+func TestReadyPodEndsShortPause(t *testing.T) {
 	k := newFakeKube()
 	poolTest(t, k, func(t *testing.T, p *Pool) {
 		settle(1500 * time.Millisecond)
 		wantIdle(t, p, 3)
 		k.set(func() { k.pods["pod-1"] = Pod{Name: "pod-1", Failed: true} })
 		settle(600 * time.Millisecond) // the next tick
+		if created, deleted, _ := k.counts(); created != 3 || deleted != 1 {
+			t.Errorf("created %d, deleted %d; want 3, 1", created, deleted)
+		}
+		settle(time.Second)
 		if created, _, _ := k.counts(); created != 4 {
-			t.Errorf("created %d pods, want 4", created)
+			t.Errorf("created %d pods after the pause, want 4", created)
+		}
+
+		before, _, _ := k.counts()
+		for range 120 { // a minute
+			if p.count(stateIdle) == 3 { // else it would be a failed start
+				k.set(func() {
+					for name := range k.pods {
+						k.pods[name] = Pod{Name: name, Failed: true}
+					}
+				})
+			}
+			settle(500 * time.Millisecond)
+		}
+		// 3 pods every 3 s. Without the pause it would be every second, with a
+		// growing one about 20 in all.
+		if created, _, _ := k.counts(); created-before < 50 || created-before > 70 {
+			t.Errorf("created %d pods in a minute, want 50 to 70", created-before)
+		}
+		settle(3 * time.Second)
+		wantIdle(t, p, 3)
+
+		// A used pod is still replaced at once.
+		before, _, _ = k.counts()
+		_, release := mustAcquire(t, p, "a")
+		synctest.Wait()
+		release()
+		synctest.Wait()
+		if created, _, _ := k.counts(); created != before+1 {
+			t.Errorf("created %d pods for a used one, want 1", created-before)
 		}
 	})
+}
+
+// Another pod that gets ready ends the backoff, but not this pause.
+func TestReadyPodDoesNotEndPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for name, end := range map[string]func(k *fakeKube){
+			"failed": func(k *fakeKube) { k.pods["pod-1"] = Pod{Name: "pod-1", Failed: true} },
+			"gone":   func(k *fakeKube) { delete(k.pods, "pod-1") },
+		} {
+			k := newFakeKube()
+			k.neverReady = true
+			p := NewPool(k, PoolConfig{})
+			round := func(change func(), want int) {
+				t.Helper()
+				k.set(change)
+				if p.refresh(t.Context()) {
+					p.fill(t.Context())
+				}
+				if created, _, _ := k.counts(); created != want {
+					t.Fatalf("%s: created %d pods, want %d", name, created, want)
+				}
+			}
+			ready := func(pod string) func() {
+				return func() { k.pods[pod] = Pod{Name: pod, IP: "10.0.0.1", Ready: true} }
+			}
+			round(func() {}, 3)
+			round(ready("pod-1"), 3)
+			round(func() { end(k) }, 3)
+			round(ready("pod-2"), 3)
+			time.Sleep(minBackoff)
+			round(func() {}, 4)
+		}
+	})
+}
+
+// Unknown pods are the only sign of a second manager in the namespace.
+func TestUnknownPodWarning(t *testing.T) {
+	const msg = "sandbox.pool.unknown_pod"
+	t.Run("second manager", func(t *testing.T) {
+		logs := captureLogs(t)
+		k := newFakeKube("old-1") // expected at the start
+		poolTest(t, k, func(t *testing.T, p *Pool) {
+			settle(5 * time.Second)
+			if strings.Contains(logs.String(), msg) {
+				t.Errorf("warned about a pod of the earlier manager:\n%s", logs)
+			}
+			for i := range 10 {
+				name := fmt.Sprint("foreign-", i)
+				k.set(func() { k.pods[name] = Pod{Name: name, Ready: true, IP: "10.0.0.98"} })
+				settle(5 * time.Second)
+				if !k.wasDeleted(name) {
+					t.Fatalf("%s was not deleted", name)
+				}
+			}
+		})
+		if n := strings.Count(logs.String(), msg); n != 1 {
+			t.Errorf("%d warnings in 50 s, want 1:\n%s", n, logs)
+		}
+	})
+	t.Run("failed create makes its pod later", func(t *testing.T) {
+		logs := captureLogs(t)
+		k := newFakeKube()
+		k.createErrs = 1
+		poolTest(t, k, func(t *testing.T, p *Pool) {
+			settle(7 * time.Second)
+			k.set(func() { k.pods["late"] = Pod{Name: "late"} })
+			settle(2 * time.Second)
+			if !k.wasDeleted("late") || strings.Contains(logs.String(), msg) {
+				t.Errorf("deleted %v, log:\n%s", k.wasDeleted("late"), logs)
+			}
+		})
+	})
+	for name, outage := range map[string]time.Duration{
+		"create answer lost":                 0,
+		"create answer lost, then list down": time.Minute,
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			k := newFakeKube()
+			poolTest(t, k, func(t *testing.T, p *Pool) {
+				settle(1500 * time.Millisecond)
+				k.set(func() { k.loseAnswer = 1 })
+				_, release := mustAcquire(t, p, "a")
+				synctest.Wait()
+				if outage > 0 {
+					k.set(func() { k.listErr = errors.New("api down") })
+					settle(outage)
+					k.set(func() { k.listErr = nil })
+				}
+				release()
+				settle(5 * time.Second)
+				if !k.wasDeleted("pod-4") {
+					t.Fatal("the pod nobody knows was not deleted")
+				}
+				if strings.Contains(logs.String(), msg) {
+					t.Errorf("warned about an own pod:\n%s", logs)
+				}
+				// The excuse does not last.
+				settle(time.Minute)
+				k.set(func() { k.pods["foreign"] = Pod{Name: "foreign"} })
+				settle(2 * time.Second)
+				if !strings.Contains(logs.String(), msg) {
+					t.Error("no warning about a foreign pod later on")
+				}
+			})
+		})
+	}
 }
 
 func TestWaitDeleted(t *testing.T) {

@@ -54,6 +54,7 @@ run_code() {
   outcome='' seconds=0 stdout=''
   for try in 1 2 3 4 5 6; do
     [[ $try == 1 ]] || sleep 5
+    : >"$tmp/body" # curl may leave the last one when an answer is empty
     # printf is a shell builtin: the token is in no process arguments.
     status=$(curl -q -sS --noproxy '*' --max-time 170 --connect-timeout 10 \
       --config <(printf 'header = "Authorization: Bearer %s"\n' "$token") \
@@ -64,7 +65,16 @@ run_code() {
     case $rc:$status in
       0:200) break ;;
       0:503 | 7:*) continue ;;
-      0:502 | 18:* | 52:* | 56:*) outcome=crashed; return ;; # the runner died
+      0:502)
+        # Any other 502 says nothing about the code: no check may pass with it.
+        if [[ $(<"$tmp/body") == '{"error":"crashed"}' ]]; then
+          outcome=crashed
+        else
+          outcome=unreachable
+          hosts+=(unknown)
+        fi
+        return ;;
+      18:* | 52:* | 56:*) outcome=crashed; return ;; # the connection broke
       0:*) die "the sandbox answered with status $status" ;;
       *) die "$(head -n 1 "$tmp/error")" ;;
     esac

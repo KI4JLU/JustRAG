@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -622,5 +624,54 @@ func TestSlowUploadKeepsResult(t *testing.T) {
 	res, _, err := decode(resp)
 	if err != nil || res.Outcome != sandbox.OutcomeTimeout || res.Stdout != "started\n" {
 		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+// A full disk is told apart in the log, without the path in the error.
+func TestRefusedLog(t *testing.T) {
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	full := &fs.PathError{Op: "write", Path: "/work/in/secret.csv", Err: syscall.ENOSPC}
+	for _, tc := range []struct {
+		err    error
+		status int
+		want   string
+	}{
+		{errors.Join(full, nil), 500, "code=internal disk_full=true\n"}, // as writeNew returns it
+		{&fs.PathError{Op: "open", Path: "/work/in/secret.csv", Err: syscall.EACCES}, 500, "code=internal disk_full=false\n"},
+		{sandbox.ErrMalformed, 400, "code=bad_request disk_full=false\n"},
+	} {
+		logs.Reset()
+		w := httptest.NewRecorder()
+		refuse(w, httptest.NewRequest(http.MethodPost, "/v1/runs", nil), tc.err)
+		if w.Code != tc.status || !strings.HasSuffix(logs.String(), tc.want) ||
+			strings.Contains(logs.String()+w.Body.String(), "secret") {
+			t.Errorf("%v: status %d, log %s", tc.err, w.Code, &logs)
+		}
+	}
+}
+
+// Anybody who reaches an idle pod can send headers, before any token check.
+func TestHeaderLimit(t *testing.T) {
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config = NewServer(DefaultConfig())
+	srv.Start()
+	t.Cleanup(srv.Close)
+	for size, want := range map[int]int{8 << 10: 200, 32 << 10: 431} {
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/healthz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Fill", strings.Repeat("x", size))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%d bytes of headers: status %d, want %d", size, resp.StatusCode, want)
+		}
 	}
 }

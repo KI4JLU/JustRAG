@@ -275,6 +275,9 @@ func TestRunnerDies(t *testing.T) {
 				t.Errorf("got %d %s, want 502 crashed", status, body)
 			}
 			e.wantDeleted(t, 1)
+			eventually(t, 2*time.Second, "result counted", func() bool {
+				return strings.Contains(e.metrics(t), `sandbox_runs_total{result="crashed"} 1`)
+			})
 		})
 	}
 	for name, answer := range map[string]string{
@@ -296,15 +299,41 @@ func TestRunnerDies(t *testing.T) {
 	}
 }
 
+// Nobody answers, so nothing says that the code crashed.
 func TestRunnerHangs(t *testing.T) {
 	stop := make(chan struct{})
 	e := newEnv(t, func(_ http.ResponseWriter, r *http.Request) { <-stop },
 		func(_ *fakeKube, h *handler) { h.maxRequest = 200 * time.Millisecond })
 	defer close(stop)
-	if status, body := do(t, e.request(t, t.Context(), strings.NewReader("x"))); status != 502 || !strings.Contains(body, `"crashed"`) {
-		t.Errorf("got %d %s, want 502 crashed", status, body)
+	e.wantUnreachable(t)
+}
+
+func (e *env) wantUnreachable(t *testing.T) {
+	t.Helper()
+	if status, body := do(t, e.request(t, t.Context(), strings.NewReader("x"))); status != 502 || body != `{"error":"unreachable"}`+"\n" {
+		t.Errorf("got %d %s, want 502 unreachable", status, body)
 	}
 	e.wantDeleted(t, 1)
+	eventually(t, 2*time.Second, "result counted", func() bool {
+		return strings.Contains(e.metrics(t), `sandbox_runs_total{result="unreachable"} 1`)
+	})
+	if strings.Contains(e.metrics(t), `result="crashed"`) {
+		t.Error("also counted as crashed")
+	}
+}
+
+// The node is gone, but the pool does not know yet. The refusal comes while
+// the client is still sending.
+func TestRunnerUnreachable(t *testing.T) {
+	e := newEnv(t, nil, func(_ *fakeKube, h *handler) {
+		h.transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, "127.0.0.1:1")
+		}
+	})
+	e.wantUnreachable(t)
+	if status, body := do(t, e.request(t, t.Context(), bytes.NewReader(make([]byte, 20<<20)))); status != 502 || !strings.Contains(body, `"unreachable"`) {
+		t.Errorf("big upload: got %d %s, want 502 unreachable", status, body)
+	}
 }
 
 func TestClientDisconnect(t *testing.T) {
@@ -480,13 +509,10 @@ func TestUntrustedPod(t *testing.T) {
 			w.WriteHeader(code)
 			_, _ = io.WriteString(w, "why")
 		}, nil)
-		if status, body := do(t, e.request(t, t.Context(), strings.NewReader("x"))); status != 502 || body != `{"error":"crashed"}`+"\n" {
-			t.Errorf("runner status %d: got %d %s, want 502 crashed", code, status, body)
-		}
+		e.wantUnreachable(t)
 		if !strings.Contains(logs.String(), fmt.Sprintf("level=WARN msg=sandbox.request.pod_untrusted pod=pod-1 status=%d\n", code)) {
 			t.Errorf("runner status %d: no warning in the log:\n%s", code, logs)
 		}
-		e.wantDeleted(t, 1)
 	}
 }
 
