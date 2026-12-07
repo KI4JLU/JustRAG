@@ -357,6 +357,8 @@ func TestRequireKBUseStagedSelfJoin(t *testing.T) {
 		{"explicit viewer uses", auth.RoleUser, kbaccess.RoleView, false, false, "use", http.StatusOK, false},
 		{"KB admin uses", auth.RoleUser, kbaccess.RoleAdmin, false, false, "use", http.StatusOK, false},
 		{"system admin uses", auth.RoleAdmin, "", false, false, "use", http.StatusOK, false},
+		{"self-joined reader promoted to system admin uses", auth.RoleAdmin, kbaccess.RoleView, true, false, "use", http.StatusOK, false},
+		{"self-joined reader promoted to superadmin uses", auth.RoleSuperAdmin, kbaccess.RoleView, true, false, "use", http.StatusOK, false},
 		{"self-joined reader of a published KB uses", auth.RoleUser, kbaccess.RoleView, true, true, "use", http.StatusOK, false},
 	}
 	for _, c := range cases {

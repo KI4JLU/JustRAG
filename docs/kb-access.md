@@ -72,7 +72,8 @@ Consequences:
   reading it and their chats but may not use it: `kbUseChain`, `POST /api/chats/{id}/branch`
   and OpenAI-compatible chat completions answer `403 kb_not_published_readonly`
   (`kbaccess.StagedReadOnly`, checked where `kb_join_required` is). Explicit members, KB
-  admins and owners and system admins are unaffected; the KB payload carries
+  admins and owners and system admins are unaffected — a system admin also when their row
+  is a self-join (promoted after joining); the KB payload carries
   `chatReadOnly` so the web app shows the chat read-only. `/api/v1` and MCP keep serving the
   member role as before (they do not apply the join rule either).
 - The API-key surfaces under `/api/v1` and MCP accept implicit public view.

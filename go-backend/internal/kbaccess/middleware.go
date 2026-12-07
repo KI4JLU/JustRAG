@@ -176,11 +176,14 @@ const NotPublishedReadOnlyCode = "kb_not_published_readonly"
 // StagedReadOnly reports whether the caller may read kb but not use it for
 // now: their role is a self-joined view membership (joinedPublic, from
 // kb_members.joined_public) and the public KB is staged. Explicit members,
-// KB admins and owners and system admins use a staged KB as before. The
-// chat surfaces refuse such a caller with NotPublishedReadOnlyCode, where
-// they refuse RequiresJoin.
+// KB admins and owners and system admins use a staged KB as before. A
+// system admin is exempt before the membership is looked at: ResolveRole
+// lets a member row win over the system-admin rung, so a self-joined reader
+// promoted to admin would otherwise stay read-only on a public KB every
+// other surface lets them operate. The chat surfaces refuse such a caller
+// with NotPublishedReadOnlyCode, where they refuse RequiresJoin.
 func StagedReadOnly(kb *KnowledgeBase, sysRole, memberRole string, joinedPublic bool) bool {
-	if !joinedPublic || !kb.IsGlobal || kb.IsPublished {
+	if !joinedPublic || !kb.IsGlobal || kb.IsPublished || isSystemAdmin(sysRole) {
 		return false
 	}
 	role, origin := ResolveRole(kb, sysRole, memberRole)
