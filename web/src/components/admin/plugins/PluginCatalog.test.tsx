@@ -100,10 +100,13 @@ it('renders a large catalog, with source, counts, state and a lightweight edit a
 
 it('lets an admin manage plugins and reserves global configuration edits for superadmins', async () => {
     render(<AdminUI open section="agents" onOpenChange={vi.fn()} onSectionChange={vi.fn()}
-        pluginManagementAvailable user={{ id: 'a', username: 'admin', role: 'admin' }} />);
+        user={{ id: 'a', username: 'admin', role: 'admin' }} />);
     expect(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' })).toBeVisible();
-    expect(screen.queryByLabelText('Freigegebene Git-Quellen')).toBeNull();
-    expect(screen.queryByRole('switch', { name: 'Agenten-Chat aktivieren' })).toBeNull();
+    expect(screen.getByLabelText('Freigegebene Git-Quellen')).toHaveAttribute('readonly');
+    expect(screen.getByRole('switch', { name: 'Agenten-Chat aktivieren' })).toBeDisabled();
+    expect(await screen.findByDisplayValue('Atlas')).toBeEnabled();
+    await click('Bearbeiten · Studienhilfe');
+    expect(await screen.findByRole('switch', { name: 'Plugin aktivieren' })).toBeEnabled();
 });
 
 it('syncs a draft, reviews escaped files and warnings, activates the reviewed SHA and rolls back', async () => {

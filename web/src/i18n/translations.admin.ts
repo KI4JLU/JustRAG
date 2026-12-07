@@ -67,6 +67,7 @@ export const adminTranslations = {
     adminAgentsIntro: { de: 'Der Atlas Agent ist der Hauptagent für jeden Agenten-Chat.', en: 'Atlas Agent is the main agent for every agent chat.' },
     adminAtlasAgent: { de: 'Atlas Agent', en: 'Atlas Agent' },
     admAgentChat: { de: 'Agenten-Chat', en: 'Agent chat' },
+    admAgentSwitchPermission: { de: 'Nur Superadmins können diese beiden Einstellungen ändern.', en: 'Only superadmins can change these two settings.' },
     admAgentGate: { de: 'Agenten-Chat aktivieren', en: 'Enable agent chat' },
     admAgentGateHelp: { de: 'Schaltet den Agenten-Chat für die unter „Verfügbar für“ gewählten Nutzer frei.', en: 'Makes agent chat available to the users selected under “Available to”.' },
     admAgentApproval: { de: '„In diesem Chat erlauben“ anbieten', en: 'Offer “Allow in this chat”' },

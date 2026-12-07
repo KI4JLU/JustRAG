@@ -921,9 +921,9 @@ describe('App routing — settings dialogs', () => {
     expect(within(dialog).getByRole('heading', { level: 2, name: translations.adminTabUsers.de })).toBeInTheDocument();
   });
 
-  it('ignores and strips ?admin= for a user without a system admin role', async () => {
+  it.each(['users', 'agents'])('ignores and strips ?admin=%s for a user without a system admin role', async section => {
     signIn();
-    window.history.replaceState(null, '', '/?admin=users');
+    window.history.replaceState(null, '', `/?admin=${section}`);
     render(<App />);
     await heading('myTopics');
     await waitFor(() => expect(window.location.search).toBe(''));

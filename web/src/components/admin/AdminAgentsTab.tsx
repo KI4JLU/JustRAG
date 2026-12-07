@@ -13,12 +13,13 @@ function LoadingRows() {
     return <Stack aria-busy="true"><Skeleton className="h-12" /><Skeleton className="h-16" /></Stack>;
 }
 
-export default function AdminAgentsTab({ footerSlot, canWriteGlobal }: {
-    footerSlot?: HTMLElement | null; canWriteGlobal: boolean;
+export default function AdminAgentsTab({ footerSlot }: {
+    footerSlot?: HTMLElement | null;
 }) {
     const { t } = useTheme();
     const id = useId();
-    const { pluginForm, setPluginForm, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry } = useAdminAgentSettings();
+    const { canWriteGlobal, pluginForm, setPluginForm, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry } = useAdminAgentSettings();
+    const permissionHintId = canWriteGlobal ? undefined : id + '-permission';
     const [returnTo, setReturnTo] = useState<string>();
     const openEdit = useCallback((item: PluginSelection) => {
         setPluginForm({ kind: 'edit', item, generation: 0, connectors: {} });
@@ -34,19 +35,20 @@ export default function AdminAgentsTab({ footerSlot, canWriteGlobal }: {
     }
     return (
         <Stack>
-            {canWriteGlobal ? <form id={id} noValidate onSubmit={save}>
+            <form id={id} noValidate onSubmit={save}>
                 <Stack>
-                    <PanelSection title={t('admAgentChat')}>
+                    <PanelSection title={t('admAgentChat')}
+                        hint={permissionHintId && <span id={permissionHintId}>{t('admAgentSwitchPermission')}</span>}>
                         {flags ? <Stack>
                             <SettingsRow label={t('admAgentGate')} labelId={id + '-gate'}
                                 description={<span id={id + '-gate-help'}>{t('admAgentGateHelp')}</span>}
-                                control={<Switch checked={flags.agent_chat_enabled} disabled={saving}
-                                    aria-labelledby={id + '-gate'} aria-describedby={id + '-gate-help'}
+                                control={<Switch checked={flags.agent_chat_enabled} disabled={!canWriteGlobal || saving}
+                                    aria-labelledby={id + '-gate'} aria-describedby={[id + '-gate-help', permissionHintId].filter(Boolean).join(' ')}
                                     onCheckedChange={v => setFlags({ ...flags, agent_chat_enabled: v })} />} />
                             <SettingsRow label={t('admAgentApproval')} labelId={id + '-approval'}
                                 description={<span id={id + '-approval-help'}>{t('admAgentApprovalHelp')}</span>}
-                                control={<Switch checked={flags.agent_chat_allow_chat_approval} disabled={saving}
-                                    aria-labelledby={id + '-approval'} aria-describedby={id + '-approval-help'}
+                                control={<Switch checked={flags.agent_chat_allow_chat_approval} disabled={!canWriteGlobal || saving}
+                                    aria-labelledby={id + '-approval'} aria-describedby={[id + '-approval-help', permissionHintId].filter(Boolean).join(' ')}
                                     onCheckedChange={v => setFlags({ ...flags, agent_chat_allow_chat_approval: v })} />} />
                         </Stack> : !loadError && <LoadingRows />}
                     </PanelSection>
@@ -78,8 +80,8 @@ export default function AdminAgentsTab({ footerSlot, canWriteGlobal }: {
                                     ]} onValueChange={v => edit('availability', v as AgentSettings['availability'])} />
                             </Stack> : !loadError && <LoadingRows />}
                     </PanelSection>}
-                    {enabled && flags && <TextareaFieldRow label={t('pluginSources')} help={t('pluginSourcesHelp')}
-                        value={flags.agent_plugin_allowed_sources} disabled={saving} rows={3}
+                    {enabled && flags && <TextareaFieldRow label={t('pluginSources')} help={t(canWriteGlobal ? 'pluginSourcesHelp' : 'pluginSourcesPermission')}
+                        value={flags.agent_plugin_allowed_sources} readOnly={!canWriteGlobal} disabled={saving} rows={3}
                         onChange={event => setFlags({ ...flags, agent_plugin_allowed_sources: event.target.value })} />}
                     {loadError != null && <Alert tone="error"><AlertDescription>
                         {userErrorMessage(loadError, t, { fallbackKey: 'siteConfigFetchError' })}
@@ -90,11 +92,7 @@ export default function AdminAgentsTab({ footerSlot, canWriteGlobal }: {
                     {agent && <Button type="button" variant="outline" disabled={saving} onClick={restore}>{t('admAgentRestore')}</Button>}
                     <Button type="submit" form={id} disabled={!dirty || saving}>{t('saveSettings')}</Button>
                 </FooterActions>
-            </form> : <PanelSection title={t('adminAtlasAgent')}>
-                {loadError ? <Alert tone="error">{userErrorMessage(loadError, t)} <Button onClick={retry}>{t('refresh')}</Button></Alert>
-                    : agent ? <SettingsRow label={agent.settings.name} description={agent.settings.description} />
-                    : enabled === false ? <p>{t('admAgentChatOff')}</p> : <LoadingRows />}
-            </PanelSection>}
+            </form>
             {enabled && <PluginCatalog returnTo={returnTo} onAdd={() => setPluginForm({ kind: 'add', name: '', branch: 'main', repository: '' })} onEdit={openEdit} footerSlot={footerSlot} />}
         </Stack>
     );

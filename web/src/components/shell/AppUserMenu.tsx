@@ -31,12 +31,10 @@ export function AppUserMenu() {
     const { t } = useTheme();
     const settingsDialog = useSettingsDialog();
     const adminDialog = useAdminDialog();
-    const { user, logout, siteConfigs } = useAuth();
+    const { user, logout } = useAuth();
     const { agentChatEnabled, onViewProfile, onViewNotifications, onViewLegal, onEditGlobalKb, onOpenRagSettings } = useAppNav();
     // Outside a NotificationsProvider (shell stories) the item has no count.
     const unread = useOptionalNotifications()?.unread?.count ?? 0;
-    const pluginGate = siteConfigs?.agent_chat_enabled;
-    const pluginManagementAvailable = agentChatEnabled || (pluginGate === undefined ? undefined : ['1', 'true'].includes(pluginGate.trim().toLowerCase()));
     const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
     // `?admin=` is for system admins: for anyone else it is ignored and taken off the URL.
     useEffect(() => {
@@ -138,7 +136,6 @@ export function AppUserMenu() {
                     section={adminDialog.section}
                     onSectionChange={setAdminDialogSection}
                     user={user}
-                    pluginManagementAvailable={pluginManagementAvailable}
                     onEditGlobalKb={onEditGlobalKb}
                     onOpenRagSettings={onOpenRagSettings}
                 />

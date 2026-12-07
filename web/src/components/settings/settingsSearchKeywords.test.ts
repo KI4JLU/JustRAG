@@ -2,9 +2,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ADMIN_SEARCH_KEYS } from '../admin/adminSearchKeywords';
+import { adminSectionKeywords, ADMIN_SEARCH_KEYS } from '../admin/adminSearchKeywords';
 import { KB_SETTINGS_SEARCH_KEYS } from '../kbSettings/kbSettingsSearchKeywords';
 import { RIGHT_LABEL_KEY } from '../../utils/kbRoleRights';
+import { translations } from '../../i18n/translations';
 import { USER_SETTINGS_SEARCH_KEYS } from './userSettingsSearchKeywords';
 
 /*
@@ -100,6 +101,11 @@ describe('settings search keywords', () => {
             }
         });
     }
+
+    it.each(['de', 'en'] as const)('finds the agent form by its localized step limit in %s', language => {
+        const t = (key: string) => translations[key as keyof typeof translations][language];
+        expect(adminSectionKeywords('agents', t)).toContain(translations.admAgentSteps[language]);
+    });
 
     // AdminRolesTab is exempt from the label scan (ADMIN_NO_ROWS) and builds its rights rows at
     // runtime, so the rights table is the oracle: every right's label finds the roles section.

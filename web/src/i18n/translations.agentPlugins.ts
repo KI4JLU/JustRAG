@@ -5,6 +5,7 @@ export const agentPluginTranslations = {
     pluginAdd: { de: 'Plugin hinzufügen', en: 'Add plugin' },
     pluginEmpty: { de: 'Noch keine Plugins. Füge ein Plugin aus einem freigegebenen Git-Repository hinzu.', en: 'No plugins yet. Add a plugin from an allowed Git repository.' },
     pluginSources: { de: 'Freigegebene Git-Quellen', en: 'Allowed Git sources' },
+    pluginSourcesPermission: { de: 'Nur Superadmins können die freigegebenen Git-Quellen ändern.', en: 'Only superadmins can change the allowed Git sources.' },
     pluginSourcesHelp: { de: 'Ein HTTPS-URL-Präfix pro Zeile. Atlas synchronisiert nur freigegebene Quellen. Ein Commit wird erst aktiv, wenn ein Admin ihn nach der Prüfung aktiviert. Wer Änderungen in den Branch übernehmen darf, kann Anweisungen und Konnektoren ändern.', en: 'Enter one HTTPS URL prefix per line. Atlas syncs only allowed sources. A commit goes live when an admin reviews and activates it. Anyone who can merge into the branch can change instructions and connectors.' },
     pluginRepo: { de: 'Repository-URL', en: 'Repository URL' },
     pluginBranch: { de: 'Branch', en: 'Branch' },
