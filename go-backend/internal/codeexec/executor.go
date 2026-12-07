@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +65,27 @@ func NewExecutor(c *Client, files FileStore, blobs storage.Storage, ing Ingester
 // run stopped at the time limit is a normal result. Every returned error is a
 // *mcp.VisibleError.
 func (e *Executor) Run(ctx context.Context, code string) (string, error) {
+	return e.execute(ctx, code, nil, nil)
+}
+
+// RunSkill executes an activated snapshot in the existing one-run sandbox.
+func (e *Executor) RunSkill(ctx context.Context, spec sandbox.SkillScript, resources map[string]string) (string, error) {
+	if _, ok := resources[spec.Path]; !ok || !spec.Valid() || len(resources) > maxInputFiles {
+		return "", &mcp.VisibleError{Msg: "Invalid skill script or too many skill files."}
+	}
+	files := make([]sandbox.File, 0, len(resources))
+	for _, path := range slices.Sorted(maps.Keys(resources)) {
+		if !sandbox.SafeSkillPath(path) {
+			return "", &mcp.VisibleError{Msg: "Invalid skill resource path."}
+		}
+		body := resources[path]
+		files = append(files, sandbox.File{FileInfo: sandbox.FileInfo{Name: spec.Prefix() + path, Size: int64(len(body))}, Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }})
+	}
+	// An older runner ignores skillScript. Fail visibly on such deployments.
+	return e.execute(ctx, "raise SystemExit('Sandbox runner upgrade required for skill scripts')", &spec, files)
+}
+
+func (e *Executor) execute(ctx context.Context, code string, spec *sandbox.SkillScript, resources []sandbox.File) (string, error) {
 	t := turnFrom(ctx)
 	if t == nil || t.userID == "" {
 		return "", &mcp.VisibleError{Msg: "Running code is not possible in this chat."}
@@ -72,7 +95,7 @@ func (e *Executor) Run(ctx context.Context, code string) (string, error) {
 	}
 	defer t.unlock()
 
-	rep, rerr := e.run(ctx, t, code)
+	rep, rerr := e.run(ctx, t, code, spec, resources)
 	if rerr != nil {
 		return "", visible(rerr)
 	}
@@ -81,7 +104,7 @@ func (e *Executor) Run(ctx context.Context, code string) (string, error) {
 
 func visible(e *runError) error { return &mcp.VisibleError{Msg: e.msg, Err: e.cause} }
 
-func (e *Executor) run(ctx context.Context, t *Turn, code string) (*report, *runError) {
+func (e *Executor) run(ctx context.Context, t *Turn, code string, spec *sandbox.SkillScript, resources []sandbox.File) (*report, *runError) {
 	log := logctx.From(ctx)
 	dir, err := os.MkdirTemp("", "codeexec-")
 	if err != nil {
@@ -96,12 +119,26 @@ func (e *Executor) run(ctx context.Context, t *Turn, code string) (*report, *run
 	}()
 
 	rep := &report{}
-	inputs := t.inputs()
-	files, inputBytes := e.fetchInputs(ctx, t.userID, inputs, dir, rep)
+	reserved := ""
+	var skillBytes int64
+	for _, f := range resources {
+		skillBytes += f.Size
+	}
+	if skillBytes > maxInputBytes {
+		return nil, &runError{msg: "Skill files exceed the sandbox input limit."}
+	}
+	if spec != nil {
+		// Reserve the directory name just for this run, preserving every attachment.
+		reserved = "skills"
+	}
+	inputs := t.inputs(reserved)
+	files, inputBytes := e.fetchInputs(ctx, t.userID, inputs, dir, rep, maxInputBytes-skillBytes, maxInputFiles-len(resources))
+	files = append(files, resources...)
+	inputBytes += skillBytes
 
 	owner := sha256.Sum256([]byte(t.userID))
 	start := time.Now()
-	res, outs, rerr := e.client.run(ctx, hex.EncodeToString(owner[:]), code, files, dir)
+	res, outs, rerr := e.client.run(ctx, hex.EncodeToString(owner[:]), sandbox.RunMeta{Code: code, SkillScript: spec}, files, dir)
 	took := time.Since(start)
 	if rerr == nil {
 		rerr = resultError(res.Outcome)
@@ -144,14 +181,13 @@ func resultError(o sandbox.Outcome) *runError {
 
 // fetchInputs copies the files to dir before the request starts: only then
 // are their real sizes known, and a broken file costs only itself.
-func (e *Executor) fetchInputs(ctx context.Context, userID string, ins []input, dir string, rep *report) (files []sandbox.File, total int64) {
-	budget := int64(maxInputBytes)
+func (e *Executor) fetchInputs(ctx context.Context, userID string, ins []input, dir string, rep *report, budget int64, fileLimit int) (files []sandbox.File, total int64) {
 	for i, in := range ins {
 		if ctx.Err() != nil {
 			return nil, 0 // the request fails with the same error
 		}
 		shown := "/work/in/" + in.name
-		if len(files) == maxInputFiles {
+		if len(files) == fileLimit {
 			rep.tooMany = append(rep.tooMany, shown)
 			continue
 		}

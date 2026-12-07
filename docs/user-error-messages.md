@@ -434,6 +434,9 @@ Both routes use the agent chat JSON `error` field for pre-stream refusals.
 | 403 | `agent_plugin_source_denied` | Diese Repository-Quelle ist nicht freigegeben. | This repository source is not allowed. |
 | 404 | `agent_plugin_not_found` | Plugin oder Commit nicht verfügbar. | Plugin or commit unavailable. |
 | 409 | `agent_plugin_exists` | Dieser Repository-Zweig ist bereits eingetragen. | This repository branch is already registered. |
+| 422 | `agent_plugin_auth_failed` | Git hat die Zugangsdaten abgelehnt. | Git rejected the repository credential. |
+| 422 | `agent_plugin_repository_not_found` | Repository oder Zweig nicht gefunden. | Repository or branch could not be found. |
+| Last sync | `agent_plugin_queue_unavailable` | Die Synchronisierung konnte nicht eingeplant werden. | The sync could not be queued. |
 | 422 | `agent_plugin_fetch_failed` | Der Zweig konnte nicht geladen werden. | The branch could not be fetched. |
 | 422 | `agent_plugin_invalid_snapshot` | Prüfe die Dateien im Plugin-Repository. | Check the files in the plugin repository. |
 | 503 | `agent_plugin_secret_unavailable` | Der Zugangsschlüssel konnte nicht verschlüsselt werden. | The credential could not be encrypted. |

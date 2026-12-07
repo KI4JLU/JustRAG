@@ -27,7 +27,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 `docs/feature-reference.md`.
 
 **Chat**
-- `agent_plugin_allowed_sources` (global-only, default `[]`) — HTTPS prefixes for manually synced, admin-activated Atlas plugins. Migration 0134. Contract: `docs/api-contracts/agent-plugins.md`.
+- `agent_plugin_allowed_sources` (global-only, default `[]`) — HTTPS prefixes for Atlas plugins with optional encrypted Git credentials, nightly/push sync, reviewed or automatic activation, and approval-bound sandbox scripts. Migration 0134. Contract: `docs/api-contracts/agent-plugins.md`.
 - `agent_compaction_*` (global-only, on for independent agent chat) — ADK tail retention, owner context API and bounded tool results. Existing ADK event storage. `internal/chat/agentchat_{compaction,context,tool_output}.go`, `docs/api-contracts/agent-context.md`.
 - `agent_chat_enabled` (global-only, off) — Atlas Agent discovery, per-user agent threads and detached AG-UI turns with an optional read-only KB. Admin settings and the owner-scoped Agent-Protokoll use the same gate. Migs 0130/0132, `internal/chat/agentchat_{definition,surface,settings,protocol,protocol_store}.go`, `docs/api-contracts/agent-chat.md`.
 - `chat_async_turns_enabled` (global-only, off) — resumable chat turns with durable checkpoints, explicit cancel and per-user limits. Mig 0126, `internal/chatturn`, contract `docs/api-contracts/async-chat-turns.md`.
@@ -179,7 +179,7 @@ Details: `docs/feature-reference.md` § Environment variables.
 | Cluster | Packages |
 |---|---|
 | Wire / HTTP | `app`, `httputil`, `middleware`, `auth`, `authhandler`, `localauth`, `apikeyauth`, `sserelay`, `requestid` |
-| Chat orchestration | `chat` (orchestrators, agent settings, threads and admin protocol, trajectory, gates, post-response), `chatturn` (admission, checkpoints, replay and cancellation), `chatpolicy`, `agentplugin` (repository format and source policy), `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
+| Chat orchestration | `chat` (orchestrators, agent settings, threads and admin protocol, trajectory, gates, post-response), `chatturn` (admission, checkpoints, replay and cancellation), `chatpolicy`, `agentplugin` (repository format, source policy and nightly sync slots), `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
 | Retrieval / ingest | `vector`, `ai`, `splitter`, `processor` (incl. KG write path), `parser` (+ `parser/docling`), `pptx`, `sheetsource`, `tabular` (+ `profile`, `render`, `ingest`, `sqlcheck`, `sqlexec`), `promptsafety`, `libscreen`, `libfacts` |
 | Tools (MCP) | `mcp`, `mcp/builtin`, `codeexec`, `sandbox` (+ `runner`, `manager`), `sessionmem`, `aibudget` |
 | Knowledge graph | `kg` (read path), `kggraph`, `kgevents`, `canonicalize`, `community` |

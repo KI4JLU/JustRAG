@@ -25,10 +25,12 @@ import (
 	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/confluence"
 	"github.com/justrag/go-backend/internal/files"
+	"github.com/justrag/go-backend/internal/gitrepo"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/mcp"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/sessionmem"
 	"github.com/justrag/go-backend/internal/siteconfig"
 	"github.com/justrag/go-backend/internal/usage"
@@ -78,7 +80,8 @@ type AgentChatDeps struct {
 
 	// Test seams: live KB access, the answer model and retrieval (PrepareChatContext).
 	pluginHTTP  *http.Client
-	pluginFetch func(context.Context, string, string) (string, map[string]string, error)
+	PluginQueue notifications.Enqueuer
+	pluginFetch func(context.Context, string, string, *gitrepo.PluginCredential) (string, map[string]string, error)
 	lookupAgent func(string) (AgentDefinition, bool)
 	summaryFor  summaryCompletion
 	kbAccess    kbaccess.KBStore
@@ -408,7 +411,7 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 			return nil, err
 		}
 		for _, name := range props.resumeTools {
-			if strings.HasPrefix(name, "mcp_") && !slices.ContainsFunc(tools, func(t tool.Tool) bool { return t.Name() == name }) {
+			if (strings.HasPrefix(name, "mcp_") || name == skillScriptTool) && !slices.ContainsFunc(tools, func(t tool.Tool) bool { return t.Name() == name }) {
 				tools = append(tools, disabledConnectorResume{name: name})
 			}
 		}

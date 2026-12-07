@@ -1,6 +1,9 @@
 package gitrepo
 
 import (
+	"bytes"
+	"log"
+	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
@@ -33,15 +36,32 @@ func TestPluginFromBareRepository(t *testing.T) {
 	// Serve a real bare repository over the same smart HTTP protocol as a forge.
 	execPath, err := exec.Command("git", "--exec-path").Output()
 	require.NoError(t, err)
-	srv := httptest.NewTLSServer(&cgi.Handler{Path: filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
-		Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(bare), "GIT_HTTP_EXPORT_ALL=1"}})
+	var logs bytes.Buffer
+	backend := &cgi.Handler{Path: filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
+		Env: []string{"GIT_PROJECT_ROOT=" + filepath.Dir(bare), "GIT_HTTP_EXPORT_ALL=1"}}
+	credential := &PluginCredential{Token: "fixture-secret"}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "oauth2" || pass != credential.Token {
+			http.Error(w, pass, http.StatusUnauthorized)
+			return
+		}
+		backend.ServeHTTP(w, r)
+	}))
+	srv.Config.ErrorLog = log.New(&logs, "", 0)
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	sha, files, err := fetchPlugin(t.Context(), githttp.NewClient(srv.Client()), srv.URL+"/example.git", "main")
+	sha, files, err := fetchPlugin(t.Context(), githttp.NewClient(srv.Client()), srv.URL+"/example.git", "main", credential)
 	require.NoError(t, err)
 	require.Len(t, sha, 40)
 	snap, err := agentplugin.Parse(files)
 	require.NoError(t, err)
 	require.Equal(t, "Study notes", snap.Instruction)
-	_, _, err = FetchPlugin(t.Context(), "file://"+bare, "main")
+	_, _, err = fetchPlugin(t.Context(), githttp.NewClient(srv.Client()), srv.URL+"/example.git", "main", &PluginCredential{Token: "wrong-secret"})
+	require.ErrorIs(t, err, ErrPluginAuth)
+	require.NotContains(t, err.Error(), "wrong-secret")
+	require.NotContains(t, logs.String(), "wrong-secret")
+	require.NotContains(t, logs.String(), credential.Token)
+	_, _, err = FetchPlugin(t.Context(), "file://"+bare, "main", credential)
 	require.Error(t, err)
 }

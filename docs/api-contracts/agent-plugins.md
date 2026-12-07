@@ -37,24 +37,26 @@ Prüfe jede Frist anhand der Prüfungsordnung und nenne die Quelle.
 
 ## Source trust and activation
 
-Set the **global-only** site setting `agent_plugin_allowed_sources` to a JSON array, for example `["https://git.example.edu/hrz-ki"]`. The default is `[]`. Save-time validation allows up to 64 canonical HTTPS prefixes. A prefix matches the exact URL or a descendant at a path-segment boundary. Use the same host spelling in the setting and plugin source. Userinfo, ambiguous path components, query strings, fragments and percent escapes are refused. Git uses a shallow fetch, disallows redirects and applies the source fetcher's public-address checks. Plugin Git sync and MCP connectors require direct HTTPS egress to public addresses and ignore the HTTP proxy environment settings. The pilot supports repositories readable without Git credentials.
+Set the **global-only** site setting `agent_plugin_allowed_sources` to a JSON array, for example `["https://git.example.edu/hrz-ki"]`. The default is `[]`. Save-time validation allows up to 64 canonical HTTPS prefixes. A prefix matches the exact URL or a descendant at a path-segment boundary. Use the same host spelling in the setting and plugin source. Userinfo, ambiguous path components, query strings, fragments and percent escapes are refused. Git uses a shallow fetch, disallows redirects and applies the source fetcher's public-address checks. Plugin Git sync and MCP connectors require direct HTTPS egress to public addresses and ignore the HTTP proxy environment settings. Private repositories accept a write-only HTTPS Basic credential.
 
-The operator controls who may merge into the branch. Sync is manual, synchronous and bounded to 35 seconds including database work. It records an immutable snapshot. Review the parsed contents and the connector endpoints, then activate the reviewed SHA. Roll back by activating any retained SHA. Removing a source from the allowlist blocks creation, sync, activation and subsequent skill loads, delegations and connector calls, including during an active turn. Connector settings belong to a plugin, connector name and exact URL. A changed endpoint starts disabled with no credentials. Configure `AUTH_PROVIDER_SECRET_KEY` to store a bearer token, using the same base64-encoded AES-256 key as OIDC/LDAP. Bearer tokens and ciphertext never appear in admin or user payloads.
+The operator controls who may merge into the branch. Manual sync runs in the request. Nightly and webhook sync run in the worker. All three serialize on the plugin row and bound the fetch to 25 seconds within a 35-second operation. It records an immutable snapshot. Review the parsed contents and the connector endpoints, then activate the reviewed SHA. Roll back by activating any retained SHA. Removing a source from the allowlist blocks creation, sync, activation and subsequent skill loads, delegations and connector calls, including during an active turn. Connector settings belong to a plugin, connector name and exact URL. A changed endpoint starts disabled with no credentials. Configure `AUTH_PROVIDER_SECRET_KEY` to store a bearer token, using the same base64-encoded AES-256 key as OIDC/LDAP. Bearer tokens and ciphertext never appear in admin or user payloads.
 
-Activation authorizes the prose in AGENTS.md, agent bodies and skill bodies as instructions. Descriptions, remote tool descriptions and outputs, resource filenames and contents are presented as DATA, not instructions. Atlas neither executes repository code nor mounts plugin files. A model can pass Python source to the ordinary approval-gated `code_exec` tool. There is no automatic script runner, generated downstream manifest, webhook sync or tag tracking.
+Activation authorizes the prose in AGENTS.md, agent bodies and skill bodies as instructions. Descriptions, remote tool descriptions and outputs, resource filenames and contents are presented as DATA, not instructions. Atlas can run an activated skill’s Python script in a fresh sandbox after user approval. The repository format tracks branches. Generated downstream manifests and tag tracking remain outside this format.
 
 ## Admin API
 
-All paths use the prefix `/api/admin/agent-plugins`. HEAD on the collection or item returns the GET status and headers. Writes and audit records commit together. The item ID is a UUID. Source, branch and display name are fixed at creation.
+All paths use the prefix `/api/admin/agent-plugins`. HEAD on the collection or item returns the GET status and headers. Writes and audit records commit together. The item ID is a UUID. The display name is supplied at creation. The item update accepts source and branch changes.
 
 | Method and suffix | Request | Successful response |
 | --- | --- | --- |
 | GET collection | — | 200, array of summaries ordered by display name and ID |
 | POST collection | `{"name":"Studienassistent","repository_url":"https://git.example.edu/hrz-ki/study","branch":"main"}` | 201, `{"id":"<uuid>"}`. Starts disabled, available to all, with no commits. |
 | GET /{id} | — | 200, summary fields plus live, draft, revisions and connector_settings below |
-| PUT /{id} | Required `enabled` boolean and `available_to` (`all` or `admins`), optional `connectors` array | 204 |
+| PUT /{id} | Optional `enabled` boolean, `available_to` (`all` or `admins`), `connectors` array and source/sync fields below | 204 |
 | POST /{id}/sync | Empty | 200, `{"commit":"<40-character SHA>"}`. Refresh the detail. A failure preserves both previous pointers. |
 | POST /{id}/activate | `{"commit":"<SHA>"}` | 204 |
+| POST /{id}/webhook-secret | Empty | 200, `{"secret":"<base64url>"}`. Enables push sync or rotates the secret. |
+| DELETE /{id}/webhook-secret | Empty | 204. Disables push sync and invalidates queued deliveries. |
 | DELETE /{id} | — | 204. Removes snapshots, connector configuration and user switches. Historical chat events survive. |
 
 A summary has `id, name, repository_url, branch, enabled, available_to, live_commit, newest_commit, description, state, agent_count, skill_count, connector_count`. Both commit fields are nullable strings. Description and counts describe the newest snapshot. State is `synced` (“Synchronisiert”) when the newest and live SHA match, otherwise `draft` (“Entwurf”). Enabled is a separate switch. A rollback can therefore serve an older live snapshot while a newer draft remains available for review.
@@ -63,8 +65,44 @@ Detail fields:
 
 - `live` is the active snapshot or null. `draft` is the newest snapshot if distinct from live, otherwise null.
 - Each snapshot contains `manifest:{name,description,version}`, `instruction` (AGENTS.md body), `agents:[{name,description,max_steps,tools,body,path}]`, `skills:[{name,description,body,files}]`, `connectors:{<name>:{type,url}}`, and `warnings:string[]`. Each skill's `files` object maps resource paths to text. Absent agent limits and default tool lists are null. Reconstruct the skill definition path as `skills/<name>/SKILL.md`.
-- `revisions:[{commit,fetched_at}]` lists all retained SHAs, newest fetch timestamp first.
+- `revisions:[{commit,fetched_at,validation_error}]` lists retained SHAs for the current source, newest fetch timestamp first. Valid revisions have a null validation error.
 - `connector_settings:[{name,url,enabled,policy,has_secret}]` covers both displayed snapshots. Join on **name and URL**. Default is disabled and `always_ask`. Save only changed connector entries in `connectors`. Each entry requires `name,url,enabled,policy`. Supported policies are `always_ask` and `always_allow`. Omit `bearer_token` to retain it, supply a new string to rotate it, or send an empty string to clear it.
+
+## Credentials and automatic sync
+
+Creation accepts `credential`, `sync_schedule`, and `auto_activate` alongside the existing name, repository URL and branch. All are optional. An item PUT accepts the same settings individually. Omitted values are retained.
+
+```json
+{
+  "credential": {"username":"gitlab+deploy-token-42","token":"<token>"},
+  "sync_schedule":"nightly",
+  "auto_activate":false
+}
+```
+
+- Omit the credential to keep it. Send `{"credential":{"token":""}}` or `{"credential":""}` to clear it. A token can contain up to 4,096 bytes and the optional username up to 255 bytes. Token-only access uses the nonempty username `oauth2` for GitLab access tokens and GitHub PATs. Use the assigned username for a deploy token. Both fields share one AES-GCM ciphertext under `AUTH_PROVIDER_SECRET_KEY`. Use a read-only token scoped to the repository.
+- Set `repository_url` or `branch` by PUT. Moving to a different URL clears the Git credential, disables its webhook, clears live/draft pointers and resets connector settings. Set the replacement token in a subsequent PUT. Review and rollback select revisions of the current source. A branch edit keeps the repository credential and webhook secret, and invalidates deliveries queued for the old branch.
+- GET collection items and detail have `has_credential:boolean`, `sync_schedule:"manual"|"nightly"`, `auto_activate:boolean`, `webhook_enabled:boolean`, and `webhook_path:string` (present even when disabled). The defaults are false, manual, false and false respectively. The secret appears only in the POST rotation response. POST creation still returns only the ID.
+- Both reads also have `last_sync_at` (RFC 3339), `last_sync_trigger` (`manual`, `nightly`, `webhook`), `last_sync_status` (`draft`, `activated`, `unchanged`, `failed`) and `last_sync_error` (machine-readable code). All four are JSON null before the first sync. A successful parse clears the error. A repeat fetch of the live commit is unchanged. An outstanding draft keeps the draft status.
+- Nightly scheduling uses the existing sync window, including its timezone, and a stable daily slot per plugin. The worker first stamps the slot. The schedule and webhook operate independently of plugin availability to end users, so an admin can prepare a disabled plugin. The global agent gate and trigger configuration are checked again by the worker.
+
+### Push webhook setup
+
+1. POST `/api/admin/agent-plugins/{id}/webhook-secret`. Copy the returned secret and combine the public Atlas origin with `webhook_path`, for example `https://atlas.example.edu/api/webhooks/agent-plugins/{id}`.
+2. **GitLab**. Add a project webhook for **Push events**, set its URL and Secret token. GitLab sends `X-Gitlab-Event: Push Hook` and `X-Gitlab-Token: <secret>`.
+3. **GitHub**. Add a repository webhook for **Just the push event**, choose **application/json** and enter its URL and secret. GitHub sends `X-GitHub-Event: push` and `X-Hub-Signature-256: sha256=<lowercase hex HMAC-SHA256 of the exact request body>`. Use the returned secret string directly as the HMAC key.
+
+The public POST takes JSON, e.g. `{"ref":"refs/heads/main"}`. It accepts a push only for the exact tracked branch and ignores deletions. It authenticates without a login cookie and queues a fresh fetch of the tracked head. Merge commits and direct pushes use the same event. Limit 2 MiB per body and 60 requests per minute per source IP. The endpoint returns empty 202 for valid, invalid, unknown, disabled and ignored deliveries. The IP limiter can return 429 with Retry-After or 503 if unavailable. Refresh admin detail to see the outcome. Rotation invalidates the previous secret and its queued deliveries.
+
+### Activation and operator trust
+
+Manual sync always produces a draft for a new commit. Automatic sync also defaults to draft. **Enabling auto-activation gives people with merge or push rights on that branch authority to change Atlas instructions and skill code.** Restrict branch writes and enable the forge’s merge review controls accordingly. Running a script still requires the user’s approval scope.
+
+With `auto_activate:true`, a newly observed, valid commit is eligible when its source is still allowlisted. Compare against the live snapshot (empty capabilities on first installation). Hold a draft for any connector addition, removal, rename, URL or transport change, or any change to the set of (subagent name, effective tool) pairs. Omitted tools grant `load_skill`, explicit `[]` grants none, and order and duplicate grants have no effect. Editing agent/skill prose, scripts, metadata or step limits alone permits activation. Repeated deliveries of a known SHA preserve an administrator’s rollback or outstanding review.
+
+A failed automatic parse retains the candidate SHA as an **invalid draft** with empty executable definitions, `warnings:["agent_plugin_invalid_snapshot"]` and that error code in the last sync. Correct the source and sync a new commit. Activation of an invalid revision returns 422 `agent_plugin_invalid_snapshot`. A manual parse failure preserves both existing pointers and returns 422. Authentication, missing branch/repository, and transport failures leave both pointers intact for every trigger.
+
+Updates audit the setting values and a credential-change marker. Secret lifecycle actions are `agent_plugin.rotate_webhook` and `agent_plugin.disable_webhook`. Sync audit records include `trigger,status,commit,error`. A successful automatic activation uses `agent_plugin.auto_activate` with a null human operator. Automatic failures and drafts send enabled system admins and superadmins a coalesced in-app announcement via their existing announcement delivery preference.
 
 ## User API and chat
 
@@ -75,6 +113,32 @@ Atlas lists skill names and descriptions and exposes `load_skill({name,resource?
 Atlas redacts echoed bearer credentials in tool descriptions and results before truncation or storage. A credential in a tool name or input schema makes the connector unavailable for that turn.
 
 Enabled connectors are discovered each turn with a shared 10-second discovery deadline. Each tool must declare an object input schema. References must resolve locally. Root-level unions, intersections, enums and negation are unsupported. An invalid schema makes that connector unavailable for the turn. If discovery fails, Atlas receives the connector's unavailability in its instructions and can use the remaining tools. The tool approval interrupt uses the existing `tool_approval` contract, including deny, once and optional chat scope. At dispatch Atlas checks the current plugin, active SHA, source allowlist, role and user preference. Connector dispatch also checks the endpoint, enabled state, credential and policy. A revoked or replaced capability returns a tool refusal and the model can continue. A new turn discovers the current definition. Connector tool names bind consent to the plugin, SHA, endpoint, connector settings and advertised name, description and schema. Changing a connector credential, enabled state or policy invalidates its existing grants. An approval for a previous definition does not transfer to a changed one.
+
+### Running a skill script
+
+Atlas offers `run_skill_script` when this turn has `code_exec` and an available skill has a Python resource. Only Atlas receives this tool. Input is `{"skill":"workdays","path":"scripts/day.py","args":["2026-12-07"],"stdin":""}`. Skill and path are required. Duplicate skill names use the same plugin-UUID/name alias as `load_skill`. Args default to an empty list (64 strings, 8 KiB total), stdin to an empty string (16 KiB). Paths are exact, relative, case-sensitive, end in `.py` and cannot contain traversal, backslashes, control characters or a colon. Arguments cannot contain control or bidi-formatting characters.
+
+The approval card reads **metadata.request.toolConfirmation.payload**. The original model arguments remain under `metadata.request.originalFunctionCall.args`. Render command, script, stdin and names as escaped plain text. For example, the server-authored payload is:
+
+```json
+{
+  "plugin_id":"c53a654e-b0b0-4d79-a02d-263f35ce876f",
+  "plugin":"Study",
+  "commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "skill":"workdays",
+  "path":"scripts/day.py",
+  "args":["2026-12-07"],
+  "stdin":"",
+  "command":"python3 -- scripts/day.py 2026-12-07",
+  "script":"print('Friday')\n",
+  "script_size_bytes":16,
+  "script_truncated":false
+}
+```
+
+Display the source preview up to 8,192 UTF-8 bytes and the total size when truncated. The server always obtains code from the activated snapshot. The existing once, deny and optional chat choices apply. A chat grant binds plugin ID, SHA, skill, path, exact argument array and stdin. Changing any input can change what code does, so it asks again. At resume a previously approved call refuses execution if its binding changed. The caller may then request the new script.
+
+Python runs directly as an argv vector, with working directory `/work/in/skills/<skill>`. All files in the selected skill, including nested resources and SKILL.md, are delivered alongside the conversation inputs. Old snapshots reconstruct SKILL.md from stored metadata and body. Linux runners seal the snapshot file contents. Local non-Linux development runners use read-only file modes. The run has the ordinary count, byte, time and output limits. Skill files reserve input capacity first (100 files total). An attachment named `skills` receives a numbered alias on this run. Write answers under `/work/out`. The usual file ingestion, attachment and stdout/stderr caps apply. Deploy the updated sandbox runner with the backend.
 
 ## Agent-Protokoll and errors
 
@@ -87,4 +151,4 @@ The admin-only `GET /api/chats/{id}/agent-events` includes the following events 
 | `agent.connector_warning` | `plugin_id,commit,connector,reason`. An invalid catalog input schema sets `reason` to `invalid_input_schema`. |
 | `agent.skill_load` | `plugin_id,commit,skill,resource`. Empty resource means the definition. Actor is the agent that loaded it, including Atlas for slash commands. |
 
-Errors use `{"error":"<code>"}`. Invalid input returns 400 `invalid_agent_plugin`. Denied source returns 403 `agent_plugin_source_denied`. Missing/inaccessible plugin or unknown commit returns 404 `agent_plugin_not_found`. Duplicate repository and branch return 409 `agent_plugin_exists`. Fetch and parse failures return 422 `agent_plugin_fetch_failed` and `agent_plugin_invalid_snapshot`. Credential encryption failure returns 503 `agent_plugin_secret_unavailable`. Existing authentication, system-admin, feature-gate and agent-visibility errors apply.
+Errors use `{"error":"<code>"}`. Invalid input returns 400 `invalid_agent_plugin`. Denied source returns 403 `agent_plugin_source_denied`. Missing/inaccessible plugin or unknown commit returns 404 `agent_plugin_not_found`. Duplicate repository and branch return 409 `agent_plugin_exists`. Transport and invalid-content failures return 422 `agent_plugin_fetch_failed` and `agent_plugin_invalid_snapshot`. An explicit Git 401/403 returns 422 `agent_plugin_auth_failed`. A missing repository or branch returns 422 `agent_plugin_repository_not_found` (some forges conceal private repositories with 404). Webhook queue failure can set `last_sync_error` to `agent_plugin_queue_unavailable`. Credential encryption/decryption failure returns 503 `agent_plugin_secret_unavailable`. Existing authentication, system-admin, feature-gate and agent-visibility errors apply.

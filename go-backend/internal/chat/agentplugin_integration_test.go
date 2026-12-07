@@ -20,6 +20,7 @@ import (
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/gitrepo"
 )
 
 func TestPluginLifecycleAndChat(t *testing.T) {
@@ -75,7 +76,7 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	h := NewAgentChatHandler(AgentChatDeps{Store: f.messages, SiteConfig: f.settings})
 	commit := strings.Repeat("a", 40)
 	first := commit
-	h.d.pluginFetch = func(context.Context, string, string) (string, map[string]string, error) {
+	h.d.pluginFetch = func(context.Context, string, string, *gitrepo.PluginCredential) (string, map[string]string, error) {
 		return commit, map[string]string{
 			"plugin.json":                   `{"name":"study","description":"Study deadlines"}`,
 			"AGENTS.md":                     "Shared study instructions.\n" + strings.Repeat("a", 8<<10),

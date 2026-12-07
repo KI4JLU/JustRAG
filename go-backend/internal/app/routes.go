@@ -1518,6 +1518,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	agentChatConfluence := confluence.NewStore(rc.infra.db.Main)
 	agentChat := chat.NewAgentChatHandler(chat.AgentChatDeps{
 		CodeExecutor:  codeExecutor,
+		PluginQueue:   rc.infra.asynqClient,
 		Store:         rc.chatStore,
 		SiteConfig:    rc.chatStore,
 		KBConfig:      rc.kbConfigStore,
@@ -1603,6 +1604,10 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("GET /api/admin/agent-plugins/{id}", rc.adminChain(agentChat.AdminPlugins))
 	rc.mux.Handle("PUT /api/admin/agent-plugins/{id}", rc.adminChain(agentChat.AdminPlugins))
 	rc.mux.Handle("DELETE /api/admin/agent-plugins/{id}", rc.adminChain(agentChat.AdminPlugins))
+	hookRL := middleware.NewRedisRateLimiter(rc.infra.rdb.Client, middleware.RedisRateLimitConfig{Max: 60, Window: time.Minute, Category: "plugin_webhook", FailClosed: true})
+	rc.mux.Handle("POST /api/webhooks/agent-plugins/{id}", hookRL.Middleware(http.HandlerFunc(agentChat.PluginWebhook)))
+	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/webhook-secret", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("DELETE /api/admin/agent-plugins/{id}/webhook-secret", rc.adminChain(agentChat.AdminPlugins))
 	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/sync", rc.adminChain(agentChat.AdminPlugins))
 	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/activate", rc.adminChain(agentChat.AdminPlugins))
 	rc.mux.Handle("GET /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))

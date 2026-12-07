@@ -108,3 +108,8 @@ One sandbox request takes up to 150 s: 15 s queue, 60 s run, the rest file trans
 
 - If the chat applies `chat_turn_budget_seconds`, it must be 0 (no limit) or leave room for this; the maximum is 600. Atlas raises positive inner budgets below 300 seconds to 300 for code-enabled turns. The detached agent runtime deadline still applies.
 - Keep the client's stream alive while a run takes place. `internal/agui` sends pings already.
+
+
+## Activated plugin scripts
+
+Atlas also exposes `run_skill_script` to eligible turns with an available Python skill. The approval binds the activated revision, script, arguments and stdin. A fresh pod receives read-only skill content under `/work/in/skills/<skill>` and the usual conversation inputs. Python runs there and outputs in `/work/out` attach to the answer through the existing file pipeline. Upgrade the runner alongside the backend. [Wire contract and deployment details](agent-plugins.md#running-a-skill-script)

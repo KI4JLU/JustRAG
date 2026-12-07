@@ -39,7 +39,7 @@ func (h *AgentChatHandler) offersChatApproval(ctx context.Context) bool {
 
 func (h *AgentChatHandler) chatApproval(sc adkbridge.Scope, sink *chatturn.Sink) func(context.Context, string, string) (bool, error) {
 	return func(ctx context.Context, name, callID string) (bool, error) {
-		if !chatGrantTool(name) {
+		if !chatGrantTool(name) && !strings.HasPrefix(name, skillGrantPrefix) {
 			return false, nil
 		}
 		var allowed bool
@@ -49,6 +49,9 @@ func (h *AgentChatHandler) chatApproval(sc adkbridge.Scope, sink *chatturn.Sink)
 			sc.ChatID, sc.UserID, sc.AgentID, name, chatApprovalKey).Scan(&allowed)
 		if err != nil || !allowed {
 			return false, err
+		}
+		if strings.HasPrefix(name, skillGrantPrefix) {
+			name = skillScriptTool
 		}
 		ev := events.NewCustomEvent(agui.ToolApprovalEvent, events.WithValue(map[string]any{
 			"tool": name, "toolCallId": callID, "approved": true, "scope": "chat", "automatic": true,
@@ -122,16 +125,20 @@ func grantCodeApproval(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope, paren
 			continue
 		}
 		i := slices.IndexFunc(parent.Interrupts, func(p adkbridge.OpenInterrupt) bool {
-			return p.ID == entry.InterruptID && p.Reason == "tool_approval" && chatGrantTool(p.Tool)
+			return p.ID == entry.InterruptID && p.Reason == "tool_approval" && (chatGrantTool(p.Tool) || p.Tool == skillScriptTool && strings.HasPrefix(p.GrantKey, skillGrantPrefix))
 		})
 		if i < 0 {
 			return &agui.InputError{Status: http.StatusBadRequest, Code: "bad_resume"}
+		}
+		key := parent.Interrupts[i].Tool
+		if key == skillScriptTool {
+			key = parent.Interrupts[i].GrantKey
 		}
 		tag, err := tx.Exec(ctx, `UPDATE chats SET harness_allowed_tools=CASE WHEN $5=ANY(harness_allowed_tools)
      THEN harness_allowed_tools ELSE array_append(harness_allowed_tools,$5) END
      WHERE id=$1 AND user_id=$2 AND harness_agent_id=$3 AND
      COALESCE((SELECT NULLIF(btrim(value),'') FROM site_configs WHERE key=$4 FOR SHARE),'true')='true'`,
-			parent.ThreadID, sc.UserID, sc.AgentID, chatApprovalKey, parent.Interrupts[i].Tool)
+			parent.ThreadID, sc.UserID, sc.AgentID, chatApprovalKey, key)
 		if err != nil {
 			return err
 		}
@@ -324,5 +331,5 @@ type disabledConnectorResume struct {
 
 func (t disabledConnectorResume) Name() string { return t.name }
 func (t disabledConnectorResume) Run(agent.Context, any) (map[string]any, error) {
-	return map[string]any{"error": "Connector call did not run. Its availability or definition changed."}, nil
+	return map[string]any{"error": "Tool call did not run. Its availability or definition changed."}, nil
 }

@@ -718,3 +718,8 @@ For an async pause, reload the turn snapshot and check `approvalPending` and `st
 - Deleting the chat (`DELETE /api/chats/{id}`), leaving the KB, or deleting the KB also deletes the agent's stored conversation state for those chats.
 - Request-bound pauses can be restored from the client's stored interrupt event.
 - Usage: each new question counts once in the usage ledger (`surface: web`); resumes do not count.
+
+
+### Plugin script approval
+
+For `metadata.tool == "run_skill_script"`, the card displays the snapshot's command, source, plugin, skill and revision from `metadata.request.toolConfirmation.payload`. The existing resume shape and `allowChat` switch apply. Use the ordinary automatic approval event and file attachment events. The protocol tool-use, confirmation request and tool-result details include the script path. [Payload, size limits and grant scope](agent-plugins.md#running-a-skill-script)
