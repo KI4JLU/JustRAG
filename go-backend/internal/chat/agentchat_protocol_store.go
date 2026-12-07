@@ -54,6 +54,14 @@ func (s *PGStore) readProtocol(ctx context.Context, user, chat string, cursor pr
 		if reservedSteps != nil {
 			page.Steps[agentID] = max(*reservedSteps, page.Steps[agentID])
 		}
+		rows, err = tx.Query(ctx, `SELECT actor,steps FROM harness_plugin_steps WHERE chat_id=$1`, chat)
+		if err != nil {
+			return err
+		}
+		_, err = pgx.ForEachRow(rows, []any{&actor, &count}, func() error { page.Steps[actor] = count; return nil })
+		if err != nil {
+			return err
+		}
 		return readProtocolRows(ctx, tx, user, agentID, &page, cursor, limit)
 	})
 	return page, err
@@ -86,6 +94,9 @@ const protocolRowsSQL = `SELECT ts,source,id,actor,detail,call_ids FROM (
             'requires_action',COALESCE(jsonb_array_length(agent_state->'interrupts'),0)>0)), NULL::jsonb
     FROM chat_turns WHERE user_id=$2::text::uuid AND chat_id=$3::text::uuid AND kind='agent'
         AND finished_at IS NOT NULL AND (finished_at,1,id::text) >= ($5,$6,$7)
+    UNION ALL
+    SELECT ts,2,id::text,actor,jsonb_build_object('type',kind,'details',details),NULL::jsonb
+    FROM harness_plugin_events WHERE chat_id=$3::text::uuid AND (ts,2,id::text) >= ($5,$6,$7)
 ) events ORDER BY ts,source,id LIMIT 32`
 
 func readProtocolRows(ctx context.Context, tx pgx.Tx, user, agentID string, page *protocolPage, cursor protocolCursor, limit int) error {
@@ -140,6 +151,13 @@ func readProtocolRows(ctx context.Context, tx pgx.Tx, user, agentID string, page
 }
 
 func (r protocolRow) project() ([]protocolEvent, error) {
+	if r.Source == 2 {
+		var e protocolEvent
+		if err := json.Unmarshal(r.Body, &e); err != nil {
+			return nil, err
+		}
+		return []protocolEvent{e}, nil
+	}
 	if r.Source != 0 {
 		var details map[string]any
 		if err := json.Unmarshal(r.Body, &details); err != nil {

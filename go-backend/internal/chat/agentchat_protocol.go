@@ -73,7 +73,7 @@ func protocolPagination(r *http.Request, id string) (protocolCursor, int, bool) 
 		if err != nil || json.Unmarshal(raw, &c) != nil || c.Chat != id || c.Time.IsZero() {
 			return c, 0, false
 		}
-		if c.ID == "" || len(c.ID) > 256 || strings.ContainsRune(c.ID, 0) || c.Index < 0 || c.Source < 0 || c.Source > 1 {
+		if c.ID == "" || len(c.ID) > 256 || strings.ContainsRune(c.ID, 0) || c.Index < 0 || c.Source < 0 || c.Source > 2 {
 			return c, 0, false
 		}
 	}

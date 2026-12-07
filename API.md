@@ -1020,6 +1020,8 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | POST | `/kb/{id}/chats/{chatId}/messages/{messageId}/feedback` |
 | GET | `/agents` |
 | GET | `/agents/{agentId}/chats` |
+| GET | `/agents/{agentId}/plugins` |
+| PUT | `/agents/{agentId}/plugins` |
 | POST | `/agents/{agentId}/agui/chat` |
 | POST | `/kb/{id}/agui/chat` |
 | POST | `/kb/{id}/chat/attachment` |
@@ -1061,6 +1063,8 @@ Every user's personal file library; a KB's indexed copy references a library fil
 - `GET /agents` (authenticated) lists available agents as `[{id,name,description}]`, or `[]` when global `agent_chat_enabled` is off (default).
 - `GET /agents/{agentId}/chats` (authenticated) lists the caller's threads for that agent, newest first. Rows include `agentId`, `kbId` and turn/read state. An unknown or disabled agent returns 404.
 - `GET /admin/agents` (system admin) lists effective agent settings, code defaults, model and tool capabilities. `PUT /admin/agents/{agentId}` replaces `{name, description, max_steps, availability}` and returns the saved values. Public discovery and admission apply availability at request time.
+- `GET, POST /admin/agent-plugins`, `GET, PUT, DELETE /admin/agent-plugins/{id}`, `POST /admin/agent-plugins/{id}/sync` and `POST /admin/agent-plugins/{id}/activate` manage Git plugins, connector settings and immutable snapshots (system admins).
+- `GET, PUT /agents/{agentId}/plugins` list available plugins and set the signed-in user's switch. See the [plugin API and repository format](docs/api-contracts/agent-plugins.md).
 - `GET /chats/{id}/agent-events?limit=50&cursor=…` (system admin, owned readable agent chat) returns ordered protocol events, step counts by agent and an opaque next cursor. Both admin surfaces require global `agent_chat_enabled`. See the [admin agent contract](docs/api-contracts/agent-chat.md#admin-agenten-settings).
 - `POST /agents/{agentId}/agui/chat` (authenticated, chat rate limit) sends or resumes an AG-UI turn. Use `atlas` for Atlas Agent. All turns use detached admission, replay and cancel. Optional `forwardedProps.kbId` binds one authorized read-only KB on first use. Later sends can omit it. Changing it returns 409. Send owned file UUIDs in `forwardedProps.attachmentIds`. Python calls pause for `tool_approval` and resume with `payload:{approved,scope:"once"|"chat"}`. Outputs arrive in `justrag.files.v1`. A paused thread emits `justrag.step_limit_reached.v1` and refuses new sends with 409 `step_limit_reached`. See the [agent chat contract](docs/api-contracts/agent-chat.md).
 - `POST /kb/{id}/agui/chat` (KB view, `chat` rate limit) is the agent chat
@@ -1421,6 +1425,13 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 | PUT | `/admin/role-templates/order` |
 | PUT | `/admin/role-templates/{roleId}` |
 | DELETE | `/admin/role-templates/{roleId}` |
+| GET | `/admin/agent-plugins` |
+| POST | `/admin/agent-plugins` |
+| GET | `/admin/agent-plugins/{id}` |
+| PUT | `/admin/agent-plugins/{id}` |
+| DELETE | `/admin/agent-plugins/{id}` |
+| POST | `/admin/agent-plugins/{id}/sync` |
+| POST | `/admin/agent-plugins/{id}/activate` |
 | GET | `/admin/agents` |
 | PUT | `/admin/agents/{agentId}` |
 | GET | `/admin/agent-metrics` |

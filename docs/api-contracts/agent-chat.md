@@ -137,7 +137,7 @@ text. Unknown future event types can be skipped.
 | `user.tool_confirmation` | `interrupt_id`, `approved`, `scope` (`once` or `chat`). An automatic approval supplies `automatic: true`, `tool`, `call_id`, `approved: true`, `scope: "chat"`. |
 | `agent.tool_result` | `tool`, `call_id`, `status` (`ok` or `error`), `size_bytes` of the output text, `preview`, `truncated` |
 | `session.turn_end` | Durable turn checkpoint with `status` (`finished`, `failed` or `stopped`), optional failure `reason`, and boolean `requires_action` indicating a pause at that time |
-| `agent.subagent_start`, `agent.subagent_end`, `agent.skill_load`, `session.context_compaction` | Reserved for subagents, skills and compaction. |
+| `agent.subagent_start`, `agent.subagent_end`, `agent.skill_load`, `session.context_compaction` | Subagent and skill events are defined in the [plugin contract](agent-plugins.md#agent-protokoll-and-errors). The compaction event is reserved. |
 
 Message, argument and result previews are limited to 512 Unicode code points.
 For a KB reader without citation visibility, successful non-memory tool results

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
@@ -195,6 +196,13 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			if err != nil {
 				return "", err
 			}
+			if props.agent != nil && !props.codeEnabled {
+				for i, entry := range in.Resume {
+					if msg.Parts[i].FunctionResponse.Response["confirmed"] == true && slices.ContainsFunc(parent.Interrupts, func(p adkbridge.OpenInterrupt) bool { return p.ID == entry.InterruptID && p.Tool == "code_exec" }) {
+						return "", &agui.InputError{Status: 409, Code: "code_exec_unavailable"}
+					}
+				}
+			}
 			if grant {
 				if err := grantCodeApproval(ctx, tx, sc, parent, in.Resume); err != nil {
 					return "", err
@@ -319,9 +327,22 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	}
 	var codeTurn *codeexec.Turn
 	if props.agent != nil {
+		live, err := h.d.Store.livePlugins(ctx, sc.UserID)
+		if err != nil {
+			return err
+		}
+		if len(live) > 0 {
+			props.plugins = &pluginTurn{store: h.d.Store, plugins: live, chat: turn.ChatID}
+			if len(in.Resume) == 0 {
+				words := strings.Fields(contentTextOf(msg))
+				if len(words) > 0 && strings.HasPrefix(words[0], "/") {
+					props.plugins.slash = strings.TrimPrefix(words[0], "/")
+				}
+			}
+		}
+		sc.ChatApproval = h.chatApproval(sc, sink)
 		props.steps = &agentSteps{store: h.d.Store, turn: turn, limit: props.agent.MaxSteps}
-		var err error
-		ctx, codeTurn, err = h.prepareCodeTurn(ctx, turn, &sc, &props, retriever, sink)
+		ctx, codeTurn, err = h.prepareCodeTurn(ctx, turn, &sc, &props, retriever)
 		if err != nil {
 			return err
 		}
@@ -360,8 +381,13 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	var checkpoint *codeResume
 	if codeTurn != nil {
 		outputs = codeTurn.Outputs()
+	}
+	if sc.AgentID != "" {
 		if len(interrupts) > 0 && interrupts[0].Reason == "tool_approval" {
 			checkpoint = &codeResume{Outputs: outputs, Sources: sources}
+			for _, p := range pending {
+				checkpoint.Tools = append(checkpoint.Tools, p.Tool)
+			}
 			if retriever != nil {
 				checkpoint.Prompt = retriever.SystemPrompt()
 				for _, src := range sources {

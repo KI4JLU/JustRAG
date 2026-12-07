@@ -77,6 +77,8 @@ type AgentChatDeps struct {
 	FileDates FileDateLookup
 
 	// Test seams: live KB access, the answer model and retrieval (PrepareChatContext).
+	pluginHTTP  *http.Client
+	pluginFetch func(context.Context, string, string) (string, map[string]string, error)
 	lookupAgent func(string) (AgentDefinition, bool)
 	kbAccess    kbaccess.KBStore
 	modelFor    func(ctx context.Context, kbID string) (*adkbridge.Model, error)
@@ -399,6 +401,15 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		}
 		tools = slices.DeleteFunc(tools, func(t tool.Tool) bool { return !slices.Contains(def.Tools, t.Name()) })
 		allowed = slices.DeleteFunc(allowed, func(name string) bool { return !slices.Contains(def.Tools, name) })
+		tools, err = h.addPluginTools(ctx, &props, baseModel, tools)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range props.resumeTools {
+			if strings.HasPrefix(name, "mcp_") && !slices.ContainsFunc(tools, func(t tool.Tool) bool { return t.Name() == name }) {
+				tools = append(tools, disabledConnectorResume{name: name})
+			}
+		}
 		if props.resumeAnswer && !props.codeEnabled {
 			tools = append(tools, disabledCodeResume{})
 		}
@@ -543,6 +554,8 @@ func approvalFreeTools(tools []tool.Tool) []tool.Tool {
 
 // agentChatProps holds validated request options and server-selected turn configuration.
 type agentChatProps struct {
+	plugins                   *pluginTurn
+	resumeTools               []string
 	codeEnabled, resumeAnswer bool
 	steps                     *agentSteps
 	fileInstruction           string
