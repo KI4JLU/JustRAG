@@ -18,6 +18,7 @@ import { useStarterQuestions } from '../../hooks/useStarterQuestions';
 import { useAutoScrollEnabled, useFollowUpsEnabled, usePromptSuggestionsEnabled, useChatWidth } from '../../hooks/useChatSuggestionPrefs';
 import { messageSectionKey, useMessageSections } from '../../hooks/useMessageSections';
 import { hasAgentSteps } from '../agentSteps/buildSteps';
+import { isQueuedAnswer } from './queuedAnswer';
 import { ComposerUploadSync, useComposerUploads } from '../../hooks/useComposerUploads';
 import { useUploadStorageNotice } from '../../hooks/useUploadStorageNotice';
 import { useKbStartPage } from '../../hooks/useKbStartPage';
@@ -864,8 +865,10 @@ const ChatViewComp = () => {
                               // token the status line below stands in for it. An empty row
                               // here added a blank gap above the spinner that collapsed
                               // once the text streamed in.
+                              // A queued answer keeps its row: it says why nothing happens yet.
                               const awaitingFirstToken = chat.loading && index === chat.messages.length - 1
-                                && msg.role === 'ai' && !msg.content && !hasAgentSteps(msg.trajectory, msg.reasoning);
+                                && msg.role === 'ai' && !msg.content && !hasAgentSteps(msg.trajectory, msg.reasoning)
+                                && !isQueuedAnswer(msg);
                               if (awaitingFirstToken) return null;
                               // A day separator above the first message of each day.
                               const prevAt = chat.messages.slice(0, index).reverse().find((m: Message) => m.createdAt)?.createdAt;
@@ -921,7 +924,8 @@ const ChatViewComp = () => {
                               // is the progress signal. Loading dots (the "typing"
                               // cue), not a shimmering label, so it does not read
                               // as the reasoning trigger.
-                              const showLoader = chat.loading && !lastMsg?.content && !lastMsg?.reasoning;
+                              const showLoader = chat.loading && !lastMsg?.content && !lastMsg?.reasoning
+                                && !(lastMsg && isQueuedAnswer(lastMsg));
                               return showLoader && (
                                 <div className="message-ai chat-status-line flex items-center gap-2" data-testid="chat-status-line">
                                   {isDeepSearching ? (

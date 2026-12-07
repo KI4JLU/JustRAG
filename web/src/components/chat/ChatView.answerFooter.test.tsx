@@ -255,6 +255,16 @@ describe('ChatView — message footer', () => {
     expect(line).not.toHaveTextContent('thinking');
   });
 
+  // Oracle: Sten's request (2026-12-07) — a send over the limit waits in the
+  // queue, and the chat says so instead of showing the typing dots.
+  it('shows a queued answer as waiting, without the loading dots', () => {
+    loading = true;
+    messages = [question, { id: 'temp-ai-1', role: 'ai', content: '', turnStatus: 'running', turnQueued: true }];
+    render(<ChatView />);
+    expect(screen.getByRole('status')).toHaveTextContent('chatTurnQueued');
+    expect(screen.queryByTestId('chat-status-line')).not.toBeInTheDocument();
+  });
+
   it('keeps the deep-search wait distinguishable', () => {
     loading = true;
     messages = [question, { id: 'temp-ai-1', role: 'ai', content: '', isDeepSearch: true }];

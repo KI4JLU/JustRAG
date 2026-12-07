@@ -1,4 +1,5 @@
 import { turnNoticeKey } from '../../chatTurns/notice';
+import { isQueuedAnswer } from './queuedAnswer';
 import { memo, useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { FileText, ChevronDown, Check, AlertTriangle, Info } from 'lucide-react';
@@ -232,7 +233,7 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
     const regenerate = message.turnStatus === 'failed' ? undefined : onRegenerate;
     const isThinking = Boolean(isStreaming && message.reasoning && !message.content);
     // Nothing works on a queued answer yet, so it shows no step timeline.
-    const queued = message.role === 'ai' && message.turnStatus === 'running' && message.turnQueued === true;
+    const queued = isQueuedAnswer(message);
     const isMobile = useIsMobileContext();
     const reducedMotion = useReducedMotion();
     const [isHovered, setIsHovered] = useState(false);
