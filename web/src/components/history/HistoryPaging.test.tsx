@@ -132,6 +132,41 @@ describe('paged sidebar history', () => {
     expect(requests().map(cursorOf)).toEqual([undefined, 'next/20', undefined, 'next/20']);
   });
 
+  it('loads the next page asked for during a background refresh once that settles', async () => {
+    const turns = new ChatTurnStore();
+    let finishRefresh!: (value: { data: ReturnType<typeof page> }) => void;
+    const pending = new Promise<{ data: ReturnType<typeof page> }>(resolve => { finishRefresh = resolve; });
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (url.endsWith('/chat-sections')) return { data: [] };
+      if (requests().length === 2) return pending;
+      return { data: page(cursorOf(config?.params) ? 20 : 0) };
+    });
+    mount(turns);
+    await screen.findByText('Chat 20');
+    act(() => turns.notificationStreamOpened());
+    more();
+    expect(requests()).toHaveLength(2);
+    await act(async () => finishRefresh({ data: page(0) }));
+    expect(await screen.findByText('Chat 40')).toBeVisible();
+    expect(requests().map(cursorOf)).toEqual([undefined, undefined, 'next/20']);
+  });
+
+  it('keeps the loaded list without an error when a background refresh fails', async () => {
+    const turns = new ChatTurnStore();
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (url.endsWith('/chat-sections')) return { data: [] };
+      if (requests().length === 2) throw new Error('offline');
+      return { data: page(0) };
+    });
+    mount(turns);
+    await screen.findByText('Chat 20');
+    await act(async () => turns.notificationStreamOpened());
+    expect(requests()).toHaveLength(2);
+    expect(screen.getByText('Chat 20')).toBeVisible();
+    expect(screen.queryByText('historyLoadError')).toBeNull();
+    expect(screen.getByRole('button', { name: 'historyLoadMore' })).toBeVisible();
+  });
+
   it('uses the server title and activity order at admission and settlement of a detached send', async () => {
     const turns = new ChatTurnStore();
     let serverRows = [rows[0], rows[1], rows[2]];

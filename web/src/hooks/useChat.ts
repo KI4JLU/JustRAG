@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import axios from 'axios';
-import type { KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, MessageAttachment, Message } from '../types';
+import type { KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, ChatTurnSummary, MessageAttachment, Message } from '../types';
 import { API_BASE_URL } from '../api';
 import { useChatTurnMarker, useChatTurns } from '../chatTurns/context';
 import { mergeTurnAnswer, type TurnAnswer } from '../chatTurns/answer';
@@ -48,7 +48,6 @@ interface UseChatParams {
 }
 
 interface RegenerateAttempt {
-  branch: ChatEntry;
   questionId: string;
   text: string;
   send: RegenerateSend;
@@ -250,6 +249,10 @@ export function useChat({
   // that failed, or that a later selection (or a new chat) overtook: its late
   // response must not install one chat's messages under another's id.
   const selectedChat = useRef<ChatEntry | null>(null);
+  // The refused regenerate whose error bubble is on screen: its retry repeats the same request.
+  const failedRegenerate = useRef<RegenerateAttempt | null>(null);
+  // The completion the loaded transcript is known to contain.
+  const loadedTurn = useRef<ChatTurnSummary | null>(null);
   // The active chat's messages could not be loaded: its screen is empty and
   // sending is locked; selecting it again retries.
   const [chatLoadStatus, setChatLoadStatus] = useState<'idle' | 'loading' | 'failed' | 'missing'>('idle');
@@ -279,6 +282,7 @@ export function useChat({
     }
 
     leaveChat();
+    failedRegenerate.current = null;
     if (chat.seq !== undefined || !turns?.marker(chat.id)) turns?.observeRows([chat], nextChatRead());
     turns?.resumeRead(chat.id);
     selectedChat.current = chat;
@@ -288,6 +292,8 @@ export function useChat({
     setChatLoadStatus('loading');
     const seq = ++selectSeqRef.current;
     const overtaken = () => seq !== selectSeqRef.current || activeChatIdRef.current !== chat.id;
+    const known = turns?.marker(chat.id)?.turn;
+    loadedTurn.current = null;
     try {
       pendingTranscript.current = fetchChatMessages(chat.id);
       const rawMessages = await pendingTranscript.current;
@@ -299,6 +305,10 @@ export function useChat({
       if (turn?.status === 'running' || (turn && hint?.unread) || hasRunningAnswer || (!turn && rawMessages.some(message => message.turnStatus))) {
         const turnId = turn?.status === 'running' || !hasRunningAnswer ? turn?.id : undefined;
         turns?.open(chat.id, turnId, rawMessages, turn?.status === 'running' && hint?.unread);
+      } else if (turn && known?.id === turn.id && known.revision === turn.revision) {
+        loadedTurn.current = turn;
+        // It may still say "unsaved" from before the chat was left.
+        setPresented(null);
       }
       setMessageTree(newTree);
       setTranscriptKey(k => k + 1);
@@ -369,6 +379,8 @@ export function useChat({
   useEffect(() => {
     if (!chatVisible || chatLoadStatus !== 'idle' || !activeChatId || !latestTurn || !turns) return;
     const local = turns.chatAnswers(activeChatId)?.get(latestTurn.id);
+    const loaded = loadedTurn.current;
+    if (!local && loaded?.id === latestTurn.id && loaded.revision === latestTurn.revision) return;
     if (!local || (latestTurn.status !== 'running' && local.revision !== latestTurn.revision)) {
       turns.open(activeChatId, latestTurn.id);
     }
@@ -395,6 +407,7 @@ export function useChat({
 
   const handleNewChat = useCallback(() => {
     leaveChat();
+    failedRegenerate.current = null;
     selectedChat.current = null;
     pendingTranscript.current = null;
     // Drops a chat still loading: its late messages must not fill the new
@@ -511,7 +524,7 @@ export function useChat({
     // has finished streaming: the composer clears its attachments on that.
     const selection = selectSeqRef.current;
     return new Promise<boolean>(resolve => {
-      Promise.resolve(stream.handleSendMessage(e, userMessage, activeLeafId, parentId, { ...sendOpts, onAccepted: () => resolve(true) }))
+      Promise.resolve(stream.handleSendMessage(e, userMessage, activeLeafId, parentId, { ...sendOpts, onAccepted: () => { failedRegenerate.current = null; resolve(true); } }))
         .then(accepted => {
           // The question was not stored: give the user their text back too —
           // unless they moved to another chat or edited the draft meanwhile.
@@ -563,9 +576,10 @@ export function useChat({
    *    then answers (handleRegenerate);
    *  - editing a question — branched at the turn before it (an empty branch
    *    for the first question), where the edit is then sent.
-   * Resolves to the branch row and copied message id, or null when branching failed.
+   * Resolves to the id of the copied message (undefined for an empty branch),
+   * or null when branching failed (a toast says so).
    */
-  const openBranch = useCallback(async (messageId: string | null) => {
+  const openBranch = useCallback(async (messageId: string | null): Promise<string | undefined | null> => {
     const chatId = activeChatIdRef.current;
     // While a chat loads, the id is already the new chat's and the screen
     // still shows the old one: a branch would copy the wrong chat.
@@ -580,7 +594,7 @@ export function useChat({
       // Failed (toasted; the branch stays open, empty and locked) or
       // overtaken by another selection: the caller must not send.
       if (!(await handleSelectChat(branch))) return null;
-      return { branch, copiedMessageId };
+      return copiedMessageId;
     } catch (err: unknown) {
       console.error('Failed to branch chat:', err);
       toast.error(t('chatBranchFailed'));
@@ -594,11 +608,11 @@ export function useChat({
     setEditingMessageId(null);
     draft.set(newContent);
     const revision = draft.getRevision();
-    const copy = await openBranch(msg.parentMessageId ?? null);
-    if (copy === null) return;
+    const copied = await openBranch(msg.parentMessageId ?? null);
+    if (copied === null) return;
     // The first question belongs at the root of its empty branch.
     await handleSendMessage({ preventDefault() {} } as React.FormEvent,
-      { parentId: copy.copiedMessageId ?? null, text: newContent, revision, attachments: msg.attachments });
+      { parentId: copied ?? null, text: newContent, revision, attachments: msg.attachments });
   }, [messageTreeRef, draft, openBranch, handleSendMessage]);
 
   const handleForkFromMessage = useCallback(async (messageId: string) => {
@@ -614,21 +628,19 @@ export function useChat({
    * The new answer goes into a branch chat instead (openBranch), so a chat
    * never holds two versions of a turn.
    */
-  const regenerateAttempts = useRef(new Map<string, RegenerateAttempt>());
   const regenerating = useRef(new Set<string>());
   const handleRegenerate = useCallback(async (aiMessageId: string) => {
-    if (detachedTurnPending || chatSwitchingRef.current) return;
-
-    const pending = regenerateAttempts.current;
-    const fromBranch = isTempMessageId(aiMessageId)
-      ? [...pending].find(([, attempt]) => attempt.branch.id === activeChatIdRef.current && attempt.send.refusedAnswerId === aiMessageId)
-      : undefined;
-    const attemptId = fromBranch?.[0] ?? aiMessageId;
-    const existing = pending.get(attemptId);
-    if (regenerating.current.has(attemptId)) return;
-    regenerating.current.add(attemptId);
+    if (detachedTurnPending || chatSwitchingRef.current || regenerating.current.has(aiMessageId)) return;
+    regenerating.current.add(aiMessageId);
+    // A legacy send resolves only when its stream ends: by then the guard may belong to a newer click.
+    let guarded = true;
+    const release = () => {
+      if (guarded) regenerating.current.delete(aiMessageId);
+      guarded = false;
+    };
     try {
-      let attempt = existing;
+      const failed = failedRegenerate.current;
+      let attempt = failed?.send.refusedAnswerId === aiMessageId ? failed : null;
       if (!attempt) {
         const aiMsg = messageTreeRef.current.get(aiMessageId);
         if (!aiMsg || aiMsg.role !== 'ai' || isTempMessageId(aiMessageId)) return;
@@ -638,24 +650,24 @@ export function useChat({
         const userMsg = userMessageId ? messageTreeRef.current.get(userMessageId) : undefined;
         if (!userMessageId || userMsg?.role !== 'user') return;
 
-        const copy = await openBranch(userMessageId);
-        if (!copy?.copiedMessageId) return;
-        attempt = { branch: copy.branch, questionId: copy.copiedMessageId, text: userMsg.content, send: {} };
-        pending.set(attemptId, attempt);
-      } else if (activeChatIdRef.current !== attempt.branch.id && !(await handleSelectChat(attempt.branch))) {
-        return;
+        const questionId = await openBranch(userMessageId);
+        if (!questionId) return;
+        attempt = { questionId, text: userMsg.content, send: {} };
       }
 
       const { questionId, text, send } = attempt;
       const accepted = await stream.handleSendMessage(
         { preventDefault() {} } as React.FormEvent, text, questionId, undefined,
-        { regenerateOf: { aiMessageId: questionId, userMessageId: questionId }, regenerateRetry: send },
+        {
+          regenerateOf: { aiMessageId: questionId, userMessageId: questionId }, regenerateRetry: send,
+          onAccepted: () => { failedRegenerate.current = null; release(); },
+        },
       );
-      if (accepted) pending.delete(attemptId);
+      if (!accepted && send.refusedAnswerId) failedRegenerate.current = attempt;
     } finally {
-      regenerating.current.delete(attemptId);
+      release();
     }
-  }, [messageTreeRef, stream, openBranch, detachedTurnPending, handleSelectChat]);
+  }, [messageTreeRef, stream, openBranch, detachedTurnPending]);
 
   const handleFollowUpClick = useCallback((question: string) => {
     draft.set(question);

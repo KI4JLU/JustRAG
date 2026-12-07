@@ -94,10 +94,8 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
     const ctrl = new AbortController();
     void refreshUnread();
     void runSharedNotificationStream(streamKey(userId), {
-      onOpen: () => {
-        setSyncKey((k) => k + 1);
-        turns?.notificationStreamOpened();
-      },
+      onOpen: () => setSyncKey((k) => k + 1),
+      onConnect: () => turns?.notificationStreamOpened(),
       onChatTurn: (event) => turns?.receive(event),
       onUnread: (state) => {
         streamVersion.current += 1;

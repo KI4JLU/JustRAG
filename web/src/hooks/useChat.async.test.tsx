@@ -571,7 +571,7 @@ it('navigates from another view and selects the conflict target from an existing
   ]);
 });
 
-it.each(['branch error', 'original answer'])('retries an ambiguous regenerate from the %s with the same branch and request', async retryFrom => {
+it('retries an ambiguous regenerate from the branch error with the same branch and request', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const accepted = attachment('branch', 'regenerated');
   fetch.mockRejectedValueOnce(new TypeError('Connection dropped before response headers')).mockResolvedValueOnce(accepted.response);
@@ -586,9 +586,8 @@ it.each(['branch error', 'original answer'])('retries an ambiguous regenerate fr
   await act(async () => result.current.handleRegenerate('a-answer'));
   expect(result.current.activeChatId).toBe('branch');
   const error = result.current.messages.at(-1);
-  if (retryFrom === 'original answer') await act(async () => { await result.current.handleSelectChat(chats('a')); });
-  else expect(error).toMatchObject({ retryRegenerate: true, parentMessageId: 'copied-question' });
-  await act(async () => result.current.handleRegenerate(retryFrom === 'original answer' ? 'a-answer' : error!.id!));
+  expect(error).toMatchObject({ retryRegenerate: true, parentMessageId: 'copied-question' });
+  await act(async () => result.current.handleRegenerate(error!.id!));
   expect(axios.post).toHaveBeenCalledOnce();
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(fetch.mock.calls[1][1]?.body).toBe(fetch.mock.calls[0][1]?.body);
@@ -614,4 +613,175 @@ it('regenerates an earlier answer during a legacy stream without a turn id', asy
   });
   expect(axios.post).toHaveBeenCalledExactlyOnceWith('/api/chats/a/branch', { messageId: 'a-question' });
   expect(postBody(1)).toMatchObject({ chatId: 'branch', regenerateOfMessageId: 'copied-question' });
+});
+
+const branchInto = (...ids: string[]) => ids.forEach(id => vi.mocked(axios.post)
+  .mockResolvedValueOnce({ data: { ...chats(id), copiedMessageId: `${id}-question` } }));
+
+it('branches anew from the original answer after a refused regenerate, with a new key', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  branchInto('first', 'second');
+  fetch.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockResolvedValueOnce(attachment('second', 'turn').response);
+  const { result } = mount();
+  await act(async () => { await result.current.handleSelectChat(chats('a')); });
+  await act(async () => result.current.handleRegenerate('a-answer'));
+  await act(async () => { await result.current.handleSelectChat(chats('a')); });
+  await act(async () => result.current.handleRegenerate('a-answer'));
+  expect(postBody(1)).toMatchObject({ chatId: 'second', regenerateOfMessageId: 'second-question' });
+  const keys = fetch.mock.calls.map(([, options]) => new Headers(options?.headers).get('Idempotency-Key'));
+  expect(keys[1]).not.toBe(keys[0]);
+});
+
+it.each(['another send in the branch', 'leaving the deleted branch'])('forgets a refused regenerate after %s', async reason => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  branchInto('branch');
+  const next = attachment();
+  fetch.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockResolvedValueOnce(next.response);
+  const { result, send } = mount();
+  await act(async () => { await result.current.handleSelectChat(chats('a')); });
+  await act(async () => result.current.handleRegenerate('a-answer'));
+  const bubble = result.current.messages.at(-1)!.id!;
+  if (reason.startsWith('another')) {
+    await send('Something else');
+    await act(async () => next.done());
+  } else act(() => result.current.handleNewChat());
+  const sends = fetch.mock.calls.length;
+  await act(async () => result.current.handleRegenerate(bubble));
+  expect(fetch).toHaveBeenCalledTimes(sends);
+});
+
+it('regenerates the same answer again while the first legacy stream is still open', async () => {
+  branchInto('first', 'second');
+  const first = attachment();
+  const second = attachment();
+  fetch.mockResolvedValueOnce(first.response).mockResolvedValueOnce(second.response);
+  const { result } = mount();
+  await act(async () => { await result.current.handleSelectChat(chats('a')); });
+  await act(async () => { void result.current.handleRegenerate('a-answer'); });
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  await act(async () => { await result.current.handleSelectChat(chats('a')); });
+  await act(async () => { void result.current.handleRegenerate('a-answer'); });
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  expect(postBody(1).chatId).toBe('second');
+  await act(async () => { first.done(); second.done(); });
+});
+
+describe('a chat whose last turn is finished and read', () => {
+  const read = { ...chats('a'), seq: 3, unread: false, turn: { id: 'turn', status: 'finished' as const, reason: null, revision: 1 } };
+  beforeEach(() => {
+    vi.mocked(axios.get).mockResolvedValue({ data: [transcript('a')[0], { ...transcript('a')[1], turnStatus: 'finished' }] });
+  });
+
+  it('loads its transcript once, and still loads a later completion', async () => {
+    const { result, store } = mount();
+    await act(async () => { await result.current.handleSelectChat(read); });
+    expect(axios.get).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockResolvedValue(Response.json([]));
+    await act(async () => store.receive({ chatId: 'a', kbId: 'kb-a', seq: 5, unread: true, turn: { ...read.turn, id: 'next', revision: 2 } }));
+    expect(fetch.mock.calls[0]?.[0]).toBe('/api/chats/a/turns?turnId=next');
+  });
+
+  it('unlocks the composer when the turn settled and was read elsewhere', async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: transcript('a') });
+    fetch.mockResolvedValueOnce(attachment('a', 'turn').response);
+    const { result, store, send } = mount();
+    await act(async () => { await result.current.handleSelectChat(chats('a')); });
+    await send('Follow-up');
+    act(() => result.current.handleNewChat());
+    act(() => store.receive({ ...read, chatId: 'a' }));
+    store.disconnect();
+    await act(async () => { await result.current.handleSelectChat(read); });
+    expect(result.current.loading).toBe(false);
+  });
+});
+
+it('refreshes the topic chat list after a detached send', async () => {
+  fetch.mockResolvedValueOnce(attachment('a', 'turn').response);
+  const { result, send } = mount();
+  await act(async () => { await result.current.handleSelectChat(chats('a')); });
+  vi.useFakeTimers();
+  await send('Follow-up');
+  vi.mocked(axios.get).mockResolvedValue({ data: [{ ...chats('a'), updatedAt: '2026-02-02' }] });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(result.current.chats).toEqual([expect.objectContaining({ id: 'a', updatedAt: '2026-02-02' })]);
+});
+
+describe('leaving a chat', () => {
+  const rows: Message[] = [
+    { id: 'q', role: 'user', content: 'Question' },
+    { id: 'answer', role: 'ai', content: '', parentMessageId: 'q', turnStatus: 'running' },
+  ];
+  const snapshot = {
+    id: 'turn', chatId: 'new', questionMessageId: 'q', answerMessageId: 'answer',
+    status: 'running', completionRevision: 0, cursor: 2, content: 'Hello wor',
+  };
+
+  it('closes the POST stream after the grace and resumes the same answer on return', async () => {
+    const post = attachment('new', 'turn');
+    const resumed = attachment();
+    fetch.mockResolvedValueOnce(post.response).mockResolvedValueOnce(Response.json([snapshot])).mockResolvedValueOnce(resumed.response);
+    vi.mocked(axios.get).mockResolvedValue({ data: rows });
+    const { result, store, rerender, send } = mount();
+    vi.useFakeTimers();
+    await send('Question');
+    // Left before the stream named the saved messages: the transcript keeps its temporary ones.
+    rerender({ kbId: 'kb-a', visible: false });
+    await act(async () => {
+      post.event({ chatId: 'new', turnId: 'turn', questionMessageId: 'q', answerMessageId: 'answer' }, undefined, 'admitted');
+      post.event({ content: 'Hello world' }, 3);
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    expect(post.cancel).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(post.cancel).toHaveBeenCalledOnce();
+    expect(store.marker('new')?.turn?.status).toBe('running');
+    expect(fetch).toHaveBeenCalledOnce();
+
+    rerender({ kbId: 'kb-a', visible: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => resumed.event({ content: 'ld' }, 3));
+    expect(result.current.messages.map(m => [m.id, m.content])).toEqual([['q', 'Question'], ['answer', 'Hello world']]);
+    expect(result.current.canStopTurn).toBe(true);
+  });
+
+  it('keeps the stream of a chat reopened within the grace', async () => {
+    const post = attachment('new', 'turn');
+    fetch.mockResolvedValueOnce(post.response);
+    const { rerender, send } = mount();
+    vi.useFakeTimers();
+    await send('Question');
+    rerender({ kbId: 'kb-a', visible: false });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    rerender({ kbId: 'kb-a', visible: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(post.cancel).not.toHaveBeenCalled();
+  });
+
+  it('never closes a legacy stream', async () => {
+    const legacy = attachment();
+    fetch.mockResolvedValueOnce(legacy.response);
+    const { result, send } = mount();
+    vi.useFakeTimers();
+    await send('Question');
+    act(() => result.current.handleNewChat());
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(legacy.cancel).not.toHaveBeenCalled();
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    await act(async () => legacy.done());
+  });
+
+  it('refreshes the history when a turn left behind settles', async () => {
+    fetch.mockResolvedValueOnce(attachment('new', 'turn').response);
+    const { result, store, send } = mount();
+    vi.useFakeTimers();
+    await send('Question');
+    act(() => result.current.handleNewChat());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    const refresh = vi.fn();
+    store.subscribeHistory(refresh);
+    act(() => store.receive({ chatId: 'new', kbId: 'kb-a', unread: true, turn: { id: 'turn', status: 'finished', reason: null, revision: 1 } }));
+    expect(store.marker('new')).toMatchObject({ turn: { status: 'finished' }, unread: true });
+    expect(refresh).toHaveBeenCalledOnce();
+  });
 });

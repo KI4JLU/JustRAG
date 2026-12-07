@@ -18,6 +18,8 @@ import { NOTIFICATION_STREAM_URL, type AppNotification, type UnreadState } from 
 export interface StreamHandlers {
   /** The response is in and the stream is open — refetch now. */
   onOpen: () => void;
+  /** A new connection only, not an admin `refresh`: events may have been missed. */
+  onConnect?: () => void;
   onUnread: (state: UnreadState) => void;
   onNotification: (n: AppNotification) => void;
   onChatTurn?: (state: ChatTurnEvent) => void;
@@ -93,6 +95,7 @@ export async function readNotificationStream(
     if (!res.ok || !res.body) throw new Error(`notification stream: HTTP ${res.status}`);
     opened();
     handlers.onOpen();
+    handlers.onConnect?.();
     const parser = createParser({
       onEvent: (event) => {
         if (event.event === 'unread') {

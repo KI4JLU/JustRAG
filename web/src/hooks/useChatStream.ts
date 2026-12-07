@@ -192,6 +192,13 @@ export function useChatStream({
         ...(previewRole ? { previewRole } : {}),
       });
     };
+    const refreshChats = () => {
+      if (currentKbIdRef.current !== currentKb.id) return;
+      clearTimeout(fetchChatsTimerRef.current);
+      fetchChatsTimerRef.current = setTimeout(() => {
+        if (currentKbIdRef.current === currentKb.id) void fetchChats(currentKb.id);
+      }, 1000);
+    };
     setLoading(true);
     // Whether the server took the turn (the question is stored from then on).
     // The composer keeps its attachments when it did not, for a retry.
@@ -280,6 +287,7 @@ export function useChatStream({
         identifyChat(chatId);
         turns.accept(chatId, turnId, response, abortController, { question, answer });
         if (!leftChat()) opts?.onAccepted?.();
+        refreshChats();
         return true;
       }
       opts?.onAccepted?.();
@@ -474,12 +482,7 @@ export function useChatStream({
         },
       });
 
-      if (currentKbIdRef.current !== currentKb.id) return accepted;
-      clearTimeout(fetchChatsTimerRef.current);
-      fetchChatsTimerRef.current = setTimeout(() => {
-        if (currentKbIdRef.current === currentKb.id) void fetchChats(currentKb.id);
-      }, 1000);
-
+      refreshChats();
     } catch (err: unknown) {
       if (leftChat()) return accepted;
       // Ignore abort errors (user navigated away or sent a new message)

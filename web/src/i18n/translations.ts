@@ -1350,7 +1350,6 @@ export const translations = {
     markChatUnread: { de: 'Als ungelesen markieren', en: 'Mark as unread' },
     markChatRead: { de: 'Als gelesen markieren', en: 'Mark as read' },
     chatReadStateError: { de: 'Der Lesestatus konnte nicht geändert werden.', en: 'Could not change the read status.' },
-    chatTurnFailed: { de: 'Antwort fehlgeschlagen', en: 'Answer failed' },
     chatTurnFailedUnread: { de: 'Neue fehlgeschlagene Antwort', en: 'New failed answer' },
     chatTurnStopped: { de: 'Die Antwort wurde gestoppt.', en: 'The answer was stopped.' },
     chatTurnQueued: { de: 'In der Warteschlange. Die Antwort startet, sobald eine deiner anderen Antworten fertig ist.', en: 'Queued. This answer starts as soon as one of your other answers is finished.' },

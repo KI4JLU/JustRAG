@@ -73,11 +73,13 @@ describe('readNotificationStream', () => {
   });
 
   it('refetches on a refresh event (an admin changed everyone\'s entries)', async () => {
-    const h = { onOpen: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn() };
+    const h = { onOpen: vi.fn(), onConnect: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn() };
     authFetch.mockResolvedValueOnce(sseResponse(['event: refresh\ndata: {}\n\nevent: unread\ndata: {"count":0,"announcements":0}\n\n']));
     await readNotificationStream(h, new AbortController().signal);
     // Once for the open, once for the refresh.
     expect(h.onOpen).toHaveBeenCalledTimes(2);
+    // The chat history reloads on this one, so not for an admin's change.
+    expect(h.onConnect).toHaveBeenCalledTimes(1);
     expect(h.onUnread).toHaveBeenCalledTimes(1);
   });
 

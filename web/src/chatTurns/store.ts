@@ -47,6 +47,9 @@ interface Marker {
 
 type Listener = () => void;
 
+/** How long a chat nobody views keeps its streams (HTTP/1.1 allows six per host, for all tabs). */
+const LEAVE_MS = 5_000;
+
 interface ReadReceipt {
   revision: number;
   manualUnreadRevision: number;
@@ -129,6 +132,9 @@ export class ChatTurnStore {
   private answers = new Map<string, ReadonlyMap<string, TurnAnswer>>();
   private readers = new Map<string, Attachment>();
   private opening = new Map<string, AbortController>();
+  private leaving = new Map<string, ReturnType<typeof setTimeout>>();
+  /** This tab's sends whose reader ended unseen: the transcript can still hold their temporary messages. */
+  private unseen = new Map<string, Attachment>();
   private readRevisions = new Map<string, number>();
   private reading = new Map<string, ReadReceipt>();
   private pendingReadState = new Map<string, PendingReadState>();
@@ -150,6 +156,8 @@ export class ChatTurnStore {
 
   subscribeAnswers(chatId: string, listener: Listener) {
     const unsubscribe = listen(this.answerListeners, chatId, listener);
+    clearTimeout(this.leaving.get(chatId));
+    this.leaving.delete(chatId);
     const turn = this.markers.get(chatId)?.turn;
     if (turn && turn.status !== 'running') {
       const reader = this.readers.get(turnPath(chatId, turn.id));
@@ -158,7 +166,27 @@ export class ChatTurnStore {
     return () => {
       unsubscribe();
       this.evictAnswers(chatId);
+      this.leaveWhenUnseen(chatId);
     };
+  }
+
+  /** The turn runs on without a reader: `chat.turn` events keep its marker, and `open` resumes from the snapshot. */
+  private leaveWhenUnseen(chatId: string) {
+    if (this.answerListeners.has(chatId) || this.leaving.has(chatId)) return;
+    this.leaving.set(chatId, setTimeout(() => {
+      this.leaving.delete(chatId);
+      const prefix = `${chatPath(chatId)}/`;
+      for (const [lookup, controller] of this.opening) {
+        if (!lookup.startsWith(prefix)) continue;
+        controller.abort();
+        this.opening.delete(lookup);
+      }
+      for (const [path, attachment] of this.readers) {
+        if (!path.startsWith(prefix)) continue;
+        attachment.controller.abort();
+        this.release(chatId, path, attachment);
+      }
+    }, LEAVE_MS));
   }
 
   subscribeHistory(listener: Listener) {
@@ -185,8 +213,13 @@ export class ChatTurnStore {
       manualUnreadRevision: event.manualUnreadRevision, sequenced: seq !== undefined,
     });
     if (event.turn) {
-      const reader = this.readers.get(turnPath(event.chatId, event.turn.id));
-      if (reader && event.turn.status !== 'running') this.reconcileSettlement(event.chatId, event.turn, reader);
+      const path = turnPath(event.chatId, event.turn.id);
+      const reader = this.readers.get(path);
+      const unseen = this.unseen.get(path);
+      if (event.turn.status !== 'running') {
+        if (reader) this.reconcileSettlement(event.chatId, event.turn, reader);
+        else if (unseen) this.refreshSettledHistory(unseen);
+      }
     }
     if (!this.knownChats.has(event.chatId)) {
       this.knownChats.add(event.chatId);
@@ -407,6 +440,7 @@ export class ChatTurnStore {
       revision: 0, saved: false,
     });
     this.refreshHistory();
+    this.leaveWhenUnseen(chatId);
     void this.run(chatId, turnId, attachment, response).finally(() => this.release(chatId, path, attachment));
   }
 
@@ -418,6 +452,7 @@ export class ChatTurnStore {
     const controller = new AbortController();
     const attachment: Attachment = { controller, cursor: 0 };
     this.opening.set(lookup, controller);
+    this.leaveWhenUnseen(chatId);
     const version = nextChatRead();
     void (async () => {
       try {
@@ -431,6 +466,10 @@ export class ChatTurnStore {
             const path = turnPath(chatId, snapshot.id);
             if (this.readers.has(path)) return;
             this.readers.set(path, attachment);
+            const unseen = this.unseen.get(path);
+            this.unseen.delete(path);
+            attachment.optimistic ??= unseen?.optimistic;
+            attachment.historySettled ??= unseen?.historySettled;
             try {
               await this.applySnapshot(chatId, snapshot, attachment, messages, version);
               if (snapshot.status === 'running' || snapshot.postResponsePending) {
@@ -653,6 +692,7 @@ export class ChatTurnStore {
   private release(chatId: string, path: string, attachment: Attachment) {
     if (this.readers.get(path) !== attachment) return;
     this.readers.delete(path);
+    if (attachment.optimistic && !this.answerListeners.has(chatId)) this.unseen.set(path, attachment);
     this.evictAnswers(chatId);
   }
 
@@ -781,6 +821,8 @@ export class ChatTurnStore {
     this.opening.forEach(controller => controller.abort());
     this.readers.clear();
     this.opening.clear();
+    this.leaving.forEach(clearTimeout);
+    this.leaving.clear();
     this.reading.forEach(({ controller }) => controller.abort());
     this.reading.clear();
     this.answers.forEach((_, chatId) => this.evictAnswers(chatId));

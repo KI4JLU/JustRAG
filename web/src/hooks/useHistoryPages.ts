@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { useChatTurns } from '../chatTurns/context';
 import { API_BASE_URL } from '../api';
@@ -78,15 +78,16 @@ export function useHistoryPages(
   const [loaded, setLoaded] = useState(EMPTY);
   const [status, setStatus] = useState<HistoryPageStatus>('loading');
   // Writes that settle during this read also apply to its eventual response.
-  const request = useRef<{ controller: AbortController; patches: Patch[]; refreshPending: boolean } | null>(null);
+  const request = useRef<{ controller: AbortController; patches: Patch[]; refreshPending: boolean; background: boolean; morePending: boolean } | null>(null);
+  const [resumeMore, setResumeMore] = useState(0);
   const readVersion = useRef(0);
   const extendOnRetry = useRef(true);
-  const read = useCallback(function readPages(cursor: string | null, depth = 1, extend = true, loadedDepth = 0): Promise<void> {
+  const read = useCallback(function readPages(cursor: string | null, depth = 1, extend = true, loadedDepth = 0, background = false, morePending = false): Promise<void> {
     request.current?.controller.abort();
     readVersion.current++;
     const patches: Patch[] = [];
     const controller = new AbortController();
-    const active = { controller, patches, refreshPending: false };
+    const active = { controller, patches, refreshPending: false, background, morePending };
     request.current = active;
     let settledDepth = loadedDepth;
     return fetchPages(params, controller.signal, cursor, depth).then(page => {
@@ -111,14 +112,17 @@ export function useHistoryPages(
       });
       setStatus('ready');
     }, () => {
-      if (!controller.signal.aborted) {
+      // The loaded list stands when a refresh nobody asked for fails.
+      if (!controller.signal.aborted && !background) {
         extendOnRetry.current = extend;
         setStatus(cursor ? 'more-error' : 'error');
       }
     }).finally(() => {
       if (request.current !== active) return;
       request.current = null;
-      if (active.refreshPending && !controller.signal.aborted) void readPages(null, settledDepth);
+      if (controller.signal.aborted) return;
+      if (active.refreshPending) void readPages(null, settledDepth, true, settledDepth, true, active.morePending);
+      else if (active.morePending) setResumeMore(n => n + 1);
     });
   }, [params, turns]);
 
@@ -141,12 +145,16 @@ export function useHistoryPages(
   }, [read, loaded.pages]);
   const refreshHistoryWhenIdle = useCallback(() => {
     if (request.current) request.current.refreshPending = true;
-    else void read(null, loaded.pages, true, loaded.pages);
+    else void read(null, loaded.pages, true, loaded.pages, true);
   }, [read, loaded.pages]);
   useEffect(() => turns?.subscribeHistory(refreshHistoryWhenIdle), [turns, refreshHistoryWhenIdle]);
 
   const loadMore = useCallback(() => {
-    if (request.current) return;
+    if (request.current) {
+      // The scroll sentinel asks once; the status shows no read in progress here.
+      if (request.current.background) request.current.morePending = true;
+      return;
+    }
     if (loaded.nextCursor) {
       setStatus('loading-more');
       void read(loaded.nextCursor, 1, status !== 'more-error' || extendOnRetry.current, loaded.pages);
@@ -155,6 +163,10 @@ export function useHistoryPages(
       setLoaded(prev => ({ ...prev, pages: loaded.pages + 1 }));
     }
   }, [read, loaded.nextCursor, loaded.pages, status]);
+  const resumeLoadMore = useEffectEvent(() => loadMore());
+  useEffect(() => {
+    if (resumeMore) resumeLoadMore();
+  }, [resumeMore]);
   const updateRows = useCallback((update: (rows: ChatListEntry[]) => ChatListEntry[]) => {
     setLoaded(prev => ({ ...prev, rows: update(prev.rows) }));
   }, []);

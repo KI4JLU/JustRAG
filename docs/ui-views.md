@@ -160,8 +160,8 @@ card actions, the first-source pencil and `?topic=`.
 ### Chat states
 
 Opening a chat with a running answer restores its saved text and resumes the stream.
-The composer can stop the turn. Stopped answers keep their partial text and offer
-**Continue**. Failed answers keep their partial text, show the reason and offer
+The composer can stop the turn. Stopped answers keep their partial text and have no
+button. Failed answers keep their partial text, show the reason and offer
 **Retry**; neither shows the "no matching sources" line. The history clears the unread marker when that revision is shown in
 the open transcript. The **Open running answer** action in a busy-chat toast
 opens that chat and selects the running answer.

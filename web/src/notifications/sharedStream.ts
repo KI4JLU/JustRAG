@@ -20,6 +20,7 @@ import { runNotificationStream, type StreamHandlers } from './stream';
 
 type Message =
   | { kind: 'open' }
+  | { kind: 'connect' }
   | { kind: 'unread'; state: UnreadState }
   | { kind: 'notification'; notification: AppNotification }
   | { kind: 'chat.turn'; state: ChatTurnEvent }
@@ -58,6 +59,7 @@ export async function runSharedNotificationStream(
     }
     if (holder) return; // the holder has the events first-hand
     if (m.kind === 'open') handlers.onOpen();
+    else if (m.kind === 'connect') handlers.onConnect?.();
     else if (m.kind === 'unread') handlers.onUnread(m.state);
     else if (m.kind === 'notification') handlers.onNotification(m.notification);
     else if (m.kind === 'chat.turn') handlers.onChatTurn?.(m.state);
@@ -73,6 +75,7 @@ export async function runSharedNotificationStream(
       holder = true;
       await runNotificationStream({
         onOpen: () => { handlers.onOpen(); post({ kind: 'open' }); },
+        onConnect: () => { handlers.onConnect?.(); post({ kind: 'connect' }); },
         onUnread: (state) => { handlers.onUnread(state); post({ kind: 'unread', state }); },
         onNotification: (n) => { handlers.onNotification(n); post({ kind: 'notification', notification: n }); },
         onChatTurn: (state) => { handlers.onChatTurn?.(state); post({ kind: 'chat.turn', state }); },
