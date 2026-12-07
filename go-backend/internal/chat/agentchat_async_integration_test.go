@@ -134,6 +134,7 @@ func newAsyncAgentFixture(t *testing.T, model *asyncAgentProvider, opts ...func(
 	h := NewAgentChatHandler(deps)
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/kb/{id}/agui/chat", kbaccess.NewMiddleware(kb).RequireKBUse()(h))
+	mux.Handle("GET /api/chats/{id}/agent-events", deps.Auth.RequireRole(auth.RoleAdmin)(http.HandlerFunc(h.AgentEvents)))
 	mux.HandleFunc("GET /api/agents", h.ListAgents)
 	mux.HandleFunc("GET /api/agents/{agentId}/chats", h.ListAgentChats)
 	mux.HandleFunc("POST /api/agents/{agentId}/agui/chat", h.SendAgent)

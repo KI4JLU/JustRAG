@@ -54,13 +54,98 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
   These existing owner-scoped routes remain available after disabling discovery.
 
 Before streaming, the agent POST returns `404 not_found` for a disabled or
-unknown agent (likewise the agent history route), `404 thread_not_found` for
+unknown or unavailable agent (likewise the agent history route), `404 thread_not_found` for
 a foreign, unknown or non-agent thread, `400 invalid_kb_id` for a non-UUID
 attachment, `404 kb_not_found` for a missing KB, `403 forbidden` for inadequate
 view access, and `409 thread_kb_mismatch` for a different bound KB.
 These identifiers are in the JSON `error` field. KB role previews return
 `409 not_available_in_preview`. Other input, pause and capacity errors follow
 the existing AG-UI and async contracts.
+
+## Admin Agenten settings
+
+All admin routes in this section and the protocol below use the authenticated
+system `admin` / `superadmin` role chain (401 without a session, 403 for other
+roles). They return 404 `not_found` while global `agent_chat_enabled` is off.
+
+`GET /api/admin/agents` returns a JSON array, including agents with availability
+`off`. Each item has this shape (model and tools here are illustrative).
+
+```json
+{
+  "id": "atlas",
+  "settings": {"name": "Atlas Agent", "description": "Unser Assistent", "max_steps": 25, "availability": "admins"},
+  "defaults": {"name": "Atlas Agent", "description": "Ein Assistent für Gespräche und Fragen zu einem angehängten Thema.", "max_steps": null, "availability": "all"},
+  "model": "configured-global-model",
+  "tools": ["kb_search", "memory_read", "memory_write", "web_search"],
+  "code_exec_available": false,
+  "kb_tools_available": true
+}
+```
+
+- `settings` holds the effective editable fields. `defaults` holds the values shipped with the definition. To restore defaults, PUT that object.
+- `model` is the globally resolved answer model, or an empty string when no provider is active. `tools` is the definition's allowlist. `code_exec_available` requires the tool on that list, the global code-execution switch and a configured sandbox executor. `kb_tools_available` means the agent supports KB search when a readable KB is attached. Tool-specific and per-KB gates still apply on each turn.
+- `PUT /api/admin/agents/{agentId}` accepts exactly the four settings fields. Trimmed `name` must be 1–100 Unicode code points and trimmed `description` 0–1,000. `max_steps` must be an integer from 1 through 1,000 or explicit JSON `null` for unlimited. Availability is `all` (all authenticated users), `admins` (both system admin roles), or `off` (no one). The request body limit is 16 KiB.
+- A successful replacement returns 200 with the normalized settings object and records `agent_settings.update` in the admin audit log in the same transaction. Unknown agents return 404 `not_found`. Malformed or incomplete bodies and out-of-range values return 400 `invalid_agent_settings`. The last successful write wins.
+- Every discovery and admission reads current settings. `GET /api/agents` omits unavailable agents and exposes only `id`, `name`, and `description`. Agent history, new sends and resumes return 404 `not_found` for unavailable agents. In-flight turns keep the definition selected at admission.
+
+## Admin Agent-Protokoll
+
+`GET /api/chats/{id}/agent-events?limit=50&cursor=…` reads an independent
+agent chat owned by the caller. A bound KB also requires current view access.
+The ordinary chat access check returns 404 for foreign or missing chats and
+403 for insufficient KB access. A legacy or ordinary chat returns 404.
+Admins may inspect their historical agent chats after setting availability to
+`off`, provided the global feature is enabled.
+
+```json
+{
+  "chat_id": "0ccbe106-d1ef-4506-8fb2-22222cb6daf8",
+  "steps": {"atlas": 2},
+  "events": [{
+    "id": "0/e1/0",
+    "timestamp": "2026-12-07T18:10:03.123456Z",
+    "type": "span.model_request_end",
+    "actor": "atlas",
+    "details": {"model": "model-at-request-time", "prompt_tokens": 1204, "cached_tokens": 320, "completion_tokens": 92}
+  }],
+  "next_cursor": null
+}
+```
+
+Events are oldest first with stable IDs. Pass the opaque `next_cursor` back
+unchanged for the same chat. A null cursor ends the available history. The
+default page size is 50 and the allowed range is 1–100. Invalid pagination
+returns 400 `invalid_agent_pagination`. Each page reports session-wide
+`steps` keyed by agent ID, including zero for an idle root. The root count
+includes calls reserved by step enforcement, including a failed call.
+For earlier histories and subagents, stored model responses supply the count.
+A response and its tool calls are distinct rows, even when they share an ADK
+event. An automatic confirmation uses its tool call's timestamp and appears
+after that call. Refresh from the first page when a live turn settles to pick
+up newly committed checkpoint details. `actor` identifies the participating agent, including on user actions.
+Use the type to label the human role. The current root limit is in the admin
+agent settings, and the current chat status is in the latest turn snapshot. Treat previews and arguments as plain
+text. Unknown future event types can be skipped.
+
+| Type | Fields in `details` |
+| --- | --- |
+| `user.message` | `preview` of message text |
+| `span.model_request_end` | `model` selected for this provider request, plus `prompt_tokens`, `cached_tokens`, `completion_tokens` when usage metadata was stored. Missing historical model or usage fields are omitted. |
+| `agent.tool_use` | `tool`, `call_id`, `arguments` (JSON rendered as a text summary) |
+| `agent.confirmation_requested` | `interrupt_id` and the originating `tool` and `call_id` when known |
+| `user.tool_confirmation` | `interrupt_id`, `approved`, `scope` (`once` or `chat`). An automatic approval supplies `automatic: true`, `tool`, `call_id`, `approved: true`, `scope: "chat"`. |
+| `agent.tool_result` | `tool`, `call_id`, `status` (`ok` or `error`), `size_bytes` of the output text, `preview`, `truncated` |
+| `session.turn_end` | Durable turn checkpoint with `status` (`finished`, `failed` or `stopped`), optional failure `reason`, and boolean `requires_action` indicating a pause at that time |
+| `agent.subagent_start`, `agent.subagent_end`, `agent.skill_load`, `session.context_compaction` | Reserved for subagents, skills and compaction. |
+
+Message, argument and result previews are limited to 512 Unicode code points.
+For a KB reader without citation visibility, successful non-memory tool results
+carry `redacted: true` and omit the preview. Model names, tool names and call IDs are limited to 256. The reader uses
+PostgreSQL ADK session events and turn checkpoints, independent of replay
+buffer retention and prompt-history projection. For a participating
+subagent the durable ADK event may carry `customMetadata.harness_agent_id`.
+The ordinary transcript and AG-UI stream keep their existing public shapes.
 
 ## KB route conventions
 

@@ -21,6 +21,7 @@ import (
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chatturn"
+	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/confluence"
 	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/httputil"
@@ -46,18 +47,19 @@ const agentKBSearchSchema = `{"type":"object","properties":{"query":{"type":"str
 
 // AgentChatDeps are the shared dependencies of the agent chat endpoint.
 type AgentChatDeps struct {
-	Store      *PGStore
-	SiteConfig SiteConfigReader       // global reader
-	KBConfig   KBConfigOverrideLister // per-KB overrides (as Handler.forKB)
-	AI         *ai.ConfigResolver
-	Search     *vector.SearchService
-	Registry   *mcp.Registry // memory_* tools, dead-end web action; may be nil
-	Sessions   *adkbridge.PGSessionService
-	Auth       *auth.Middleware
-	Runs       *adkbridge.RunStore
-	Usage      usage.Recorder // may be nil
-	TurnRunner *chatturn.Runner
-	TurnReader *chatturn.Handler
+	CodeExecutor *codeexec.Executor
+	Store        *PGStore
+	SiteConfig   SiteConfigReader       // global reader
+	KBConfig     KBConfigOverrideLister // per-KB overrides (as Handler.forKB)
+	AI           *ai.ConfigResolver
+	Search       *vector.SearchService
+	Registry     *mcp.Registry // memory_* tools, dead-end web action; may be nil
+	Sessions     *adkbridge.PGSessionService
+	Auth         *auth.Middleware
+	Runs         *adkbridge.RunStore
+	Usage        usage.Recorder // may be nil
+	TurnRunner   *chatturn.Runner
+	TurnReader   *chatturn.Handler
 	// SessionMemory, when set, enables the memory_* tools on KBs with
 	// chat session memory on.
 	SessionMemory sessionmem.Store
@@ -74,9 +76,10 @@ type AgentChatDeps struct {
 	FileDates FileDateLookup
 
 	// Test seams: live KB access, the answer model and retrieval (PrepareChatContext).
-	kbAccess kbaccess.KBStore
-	modelFor func(ctx context.Context, kbID string) (*adkbridge.Model, error)
-	prepare  func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
+	lookupAgent func(string) (AgentDefinition, bool)
+	kbAccess    kbaccess.KBStore
+	modelFor    func(ctx context.Context, kbID string) (*adkbridge.Model, error)
+	prepare     func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
 	// kbPrompt is Store.GetKBSystemPrompt; condense is CondenseFollowUp
 	// over Store.
 	kbPrompt func(ctx context.Context, kbID string) (*string, error)
@@ -94,6 +97,9 @@ type AgentChatHandler struct{ d AgentChatDeps }
 
 // NewAgentChatHandler returns the handler.
 func NewAgentChatHandler(d AgentChatDeps) *AgentChatHandler {
+	if d.lookupAgent == nil {
+		d.lookupAgent = LookupAgent
+	}
 	if d.kbAccess == nil && d.Store != nil {
 		d.kbAccess = kbaccess.NewStore(d.Store.pool)
 	}

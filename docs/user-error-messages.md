@@ -411,3 +411,13 @@ one row.
 ## Independent agent chat
 
 AG-UI refusals use the protocol’s `error` field. For `invalid_kb_id` (400) ask the user to select one topic. For `kb_not_found` (404) refresh the topic picker. For `thread_kb_mismatch` (409) offer to start a new chat for the other topic. See the [agent chat contract](api-contracts/agent-chat.md).
+
+
+### Admin Agenten and Agent-Protokoll
+
+Both routes use the agent chat JSON `error` field for pre-stream refusals.
+
+| HTTP | Identifier | German | English |
+| --- | --- | --- | --- |
+| 400 | `invalid_agent_settings` | Prüfe Name, Beschreibung, Schrittlimit und Verfügbarkeit. | Check the name, description, step limit and availability. |
+| 400 | `invalid_agent_pagination` | Lade das Agent-Protokoll erneut. | Reload the agent log. |
