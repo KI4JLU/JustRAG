@@ -252,8 +252,9 @@ export const submitReview = (kbId: string, recommendation: Recommendation, comme
     axios.post(`${kb(kbId)}/publication/review`, { recommendation, comment });
 
 // Admin queue
-export const fetchQueue = (state: 'open' | 'decided') =>
-    axios.get<{ items: QueueItem[] }>(admin, { params: { state } }).then(r => r.data.items);
+/** One page of the admins' queue, newest first; `nextCursor` fetches the next one. */
+export const fetchQueue = (state: 'open' | 'decided', cursor?: string) =>
+    axios.get<{ items: QueueItem[]; nextCursor?: string }>(admin, { params: { state, cursor } }).then(r => r.data);
 export const fetchOpenCount = () => axios.get<{ open: number }>(`${admin}/count`).then(r => r.data.open);
 export const fetchProposal = (id: string) =>
     axios.get<{ proposal: Proposal; checkup: Checkup }>(`${admin}/${id}`).then(r => r.data);

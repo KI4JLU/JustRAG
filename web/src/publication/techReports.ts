@@ -42,8 +42,9 @@ export async function fetchTechReports(params: { status: TechFilter; kind: strin
     return data;
 }
 
-export async function fetchTechGroup(id: string, signal: AbortSignal) {
-    const { data } = await axios.get<{ group: TechGroup; reports: TechReport[] }>(`${base}/${id}`, { signal });
+/** A group with one page of its reports (newest first); `nextCursor` fetches the next page. */
+export async function fetchTechGroup(id: string, signal: AbortSignal, cursor?: string) {
+    const { data } = await axios.get<{ group: TechGroup; reports: TechReport[]; nextCursor?: string }>(`${base}/${id}`, { params: { cursor }, signal });
     return data;
 }
 
