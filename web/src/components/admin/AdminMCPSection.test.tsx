@@ -1,0 +1,121 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axios from 'axios';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { translations } from '../../i18n/translations';
+import { AdminHarness } from '../../test/AdminHarness';
+
+vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+const theme = { t: (key: string) => translations[key as keyof typeof translations]?.de ?? key };
+vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => theme }));
+const toast = { success: vi.fn(), error: vi.fn() };
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toast }));
+vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => ({}) }));
+
+const masked = { name: 'Katalog', url: 'https://catalog.example/mcp', headers: { Authorization: '********' } };
+const initial = { unrelated: 'keep', mcp_servers: JSON.stringify([masked]), chat_code_exec_enabled: '1' };
+const status = {
+    builtins: [{ name: 'kb_search' }, { name: 'code_exec' }],
+    servers: [{ ...masked, reachable: true, tools: [{ name: 'catalog_search' }] }],
+    server_spec: [masked],
+};
+const footer = () => within(document.querySelector<HTMLElement>('[data-slot="settings-dialog-footer"]')!);
+const save = () => footer().getByRole('button', { name: 'Einstellungen speichern' });
+const add = () => footer().getByRole('button', { name: 'Server hinzufügen' });
+const renderTools = () => render(<AdminHarness section="mcp" userRole="superadmin" />);
+
+beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(axios.get).mockImplementation(async url => ({ data: url.endsWith('/mcp/status') ? status : initial }));
+    Element.prototype.scrollIntoView = vi.fn();
+});
+
+it('opens the Atlas Agent card from its own section', () => {
+    render(<AdminHarness section="agents" userRole="superadmin" />);
+    const section = within(screen.getByRole('region', { name: 'Agenten' }));
+    expect(section.getByText('Atlas Agent')).toBeInTheDocument();
+    expect(section.getByText('Für den Atlas Agent sind hier noch keine Einstellungen verfügbar.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Agenten (legacy)' })).toBeInTheDocument();
+    expect(axios.get).not.toHaveBeenCalled();
+});
+
+describe('MCP settings', () => {
+    it('shows the live registry and writes only the edited switches', async () => {
+        renderTools();
+        expect(await screen.findByText('kb_search')).toBeInTheDocument();
+        const code = screen.getByRole('switch', { name: 'Code-Ausführung (code_exec)' });
+        expect(code).toHaveAttribute('aria-checked', 'true');
+        await userEvent.click(code);
+        await userEvent.click(screen.getByRole('switch', { name: /chat_use_mcp_tools/ }));
+        await userEvent.click(screen.getByRole('button', { name: /Katalog.*Erreichbar/ }));
+        expect(screen.getByText('catalog_search')).toBeInTheDocument();
+        vi.mocked(axios.post).mockResolvedValue({ data: { chat_use_mcp_tools: 'true', chat_code_exec_enabled: 'false' } });
+        await userEvent.click(save());
+        expect(axios.post).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/api\/site-config$/),
+            { configs: { chat_use_mcp_tools: 'true', chat_code_exec_enabled: 'false' } });
+    });
+
+    it('stages a bearer server, preserves masked headers, then saves and probes', async () => {
+        renderTools();
+        await screen.findByText('kb_search');
+        await userEvent.click(add());
+        await userEvent.type(screen.getByLabelText('Servername'), 'Wetter');
+        await userEvent.type(screen.getByLabelText('Server-URL'), 'https://weather.example/mcp');
+        fireEvent.keyDown(screen.getByRole('combobox', { name: 'Authentifizierung' }), { key: 'ArrowDown' });
+        await userEvent.click(screen.getByRole('option', { name: 'Bearer-Token' }));
+        await userEvent.type(screen.getByLabelText('Token'), 'example-token');
+        await userEvent.click(add());
+        expect(screen.getByText('Wetter')).toBeInTheDocument();
+        expect(axios.post).not.toHaveBeenCalled();
+
+        const weather = { name: 'Wetter', url: 'https://weather.example/mcp', headers: { Authorization: 'Bearer example-token' } };
+        const maskedWeather = { ...weather, headers: masked.headers };
+        vi.mocked(axios.post).mockResolvedValueOnce({ data: { mcp_servers: JSON.stringify([masked, maskedWeather]) } })
+            .mockResolvedValueOnce({ data: { ...status, servers: [...status.servers, { ...maskedWeather, reachable: false, error: 'Timeout' }] } });
+        await userEvent.click(save());
+        expect(axios.post).toHaveBeenNthCalledWith(1, expect.stringMatching(/\/api\/site-config$/), {
+            configs: { mcp_servers: JSON.stringify([masked, weather], null, 2) },
+        });
+        expect(axios.post).toHaveBeenNthCalledWith(2, expect.stringMatching(/\/api\/admin\/mcp\/reload$/));
+        await userEvent.click(screen.getByRole('button', { name: /Wetter.*Nicht erreichbar/ }));
+        expect(screen.getByText('Timeout')).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', { name: /Als JSON bearbeiten/ }));
+        expect(screen.getByRole('textbox', { name: /Als JSON bearbeiten/ })).toHaveValue(JSON.stringify([masked, maskedWeather]));
+    });
+
+    it('adds a server without credentials and leaves a cancelled draft out of the list', async () => {
+        renderTools();
+        await screen.findByText('kb_search');
+        await userEvent.click(add());
+        await userEvent.type(screen.getByLabelText('Servername'), 'Entwurf');
+        await userEvent.click(footer().getByRole('button', { name: 'Abbrechen' }));
+        await userEvent.click(add());
+        expect(screen.getByLabelText('Servername')).toHaveValue('');
+        await userEvent.type(screen.getByLabelText('Servername'), 'Dokumente');
+        await userEvent.type(screen.getByLabelText('Server-URL'), 'https://docs.example/mcp');
+        await userEvent.click(add());
+        await userEvent.click(screen.getByRole('button', { name: /Als JSON bearbeiten/ }));
+        expect(screen.getByRole('textbox', { name: /Als JSON bearbeiten/ })).toHaveValue(JSON.stringify([
+            masked, { name: 'Dokumente', url: 'https://docs.example/mcp' },
+        ], null, 2));
+        expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('blocks malformed drafts and retries a failed probe without writing settings', async () => {
+        renderTools();
+        await screen.findByText('kb_search');
+        await userEvent.click(screen.getByRole('button', { name: /Als JSON bearbeiten/ }));
+        fireEvent.change(screen.getByRole('textbox', { name: /Als JSON bearbeiten/ }), { target: { value: '{' } });
+        expect(save()).toBeDisabled();
+        expect(add()).toBeDisabled();
+        expect(screen.getByText('Gib ein gültiges JSON-Array ein.')).toBeInTheDocument();
+        const check = () => footer().getByRole('button', { name: 'Status prüfen' });
+        vi.mocked(axios.post).mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ data: status });
+        await userEvent.click(check());
+        expect(await screen.findByText(/Der Serverstatus konnte nicht geladen werden/)).toBeInTheDocument();
+        await userEvent.click(check());
+        await waitFor(() => expect(screen.queryByText(/Der Serverstatus konnte nicht geladen werden/)).toBeNull());
+        expect(screen.getByRole('textbox', { name: /Als JSON bearbeiten/ })).toHaveValue('{');
+        expect(vi.mocked(axios.post).mock.calls.every(([url]) => url.endsWith('/mcp/reload'))).toBe(true);
+    });
+});

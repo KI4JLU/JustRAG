@@ -2000,7 +2000,6 @@ export const translations = {
     agentSectionValidation: { de: 'Validierung & QA', en: 'Validation & QA' },
     agentSectionIngestion: { de: 'Ingestion & Parsing', en: 'Ingestion & Parsing' },
     agentSectionObservability: { de: 'Observability', en: 'Observability' },
-    agentSectionTools: { de: 'Tools (MCP)', en: 'Tools (MCP)' },
     agentSectionTabular: { de: 'Tabellen / Tabellenkalkulation', en: 'Tabular / Spreadsheets' },
     agentFilterPlaceholder: { de: 'Einstellungen filtern…', en: 'Filter settings…' },
     agentExpandAll: { de: 'Alle ausklappen', en: 'Expand all' },

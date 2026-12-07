@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import axios from 'axios';
-import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone, Puzzle } from 'lucide-react';
+import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone, Puzzle, Bot, Wrench } from 'lucide-react';
 import { Button, SettingsDialog, type SettingsSection } from '@ki4jlu/design-system';
 import { userErrorMessage } from '../../utils/userErrors';
 import { API_BASE_URL } from '../../api';
@@ -27,6 +27,8 @@ import { loadTranslatorConfig } from '../translator/translatorConfig';
 import AdminSystemNoticeTab from './AdminSystemNoticeTab';
 import type { SystemNoticeTemplate } from '../../utils/systemNoticeTemplates';
 import AdminSearchTab from './AdminSearchTab';
+import AdminAgentsTab from './AdminAgentsTab';
+import AdminMCPSection from './AdminMCPSection';
 import AdminAgentTab from './AdminAgentTab';
 import AdminEvalTab from './AdminEvalTab';
 import AdminGlobalKbsTab from './AdminGlobalKbsTab';
@@ -151,7 +153,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     const isAdmin = isSuperadmin || user.role === 'admin';
     const visibleTabs: AdminTab[] = [
         'configs',
-        ...(isSuperadmin ? ['auth', 'search', 'agent', 'site', 'extensions'] as const : []),
+        ...(isSuperadmin ? ['auth', 'search', 'agents', 'mcp', 'agent', 'site', 'extensions'] as const : []),
         // The system notice is the one site setting admins edit (PUT /api/admin/system-notice).
         ...(isAdmin ? ['notice', 'kb-overview'] as const : []),
         'global-kbs',
@@ -275,7 +277,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         e.preventDefault();
         const prev = { ...siteConfigs };
         try {
-            // The local-login switch saves itself; a stale copy here must not overwrite it.
+            // The login switch and MCP page save independently of this snapshot.
             await axios.post(`${API_BASE_URL}/api/site-config`, { configs: bulkSiteConfigPayload(siteConfigs) });
             // AppRoot's copy feeds the shell: hand it the saved names, so the
             // app name (logo, tab title) changes without a reload. Only the
@@ -639,6 +641,10 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 return <AdminSystemNoticeTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSystemNoticeSubmit} footerSlot={footerSlot} onSaveTemplates={handleSaveSystemNoticeTemplates} />;
             case 'search':
                 return <AdminSearchTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSiteConfigSubmit} footerSlot={footerSlot} />;
+            case 'agents':
+                return <AdminAgentsTab />;
+            case 'mcp':
+                return <AdminMCPSection footerSlot={footerSlot} />;
             case 'agent':
                 return <AdminAgentTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSiteConfigSubmit} footerSlot={footerSlot} />;
             case 'health':
@@ -673,7 +679,9 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         configs: { icon: Cpu, label: t('adminTabAiModels'), group: t('adminNavGroupConfig') },
         auth: { icon: ShieldCheck, label: t('adminTabAuth'), group: t('adminNavGroupConfig') },
         search: { icon: Search, label: t('adminTabSearch'), group: t('adminNavGroupConfig') },
-        agent: { icon: FileText, label: t('adminTabAgents'), group: t('adminNavGroupConfig') },
+        agents: { icon: Bot, label: t('adminTabAgents'), group: t('adminNavGroupConfig') },
+        mcp: { icon: Wrench, label: t('admMcpTitle'), group: t('adminNavGroupConfig') },
+        agent: { icon: FileText, label: t('adminTabAgentsLegacy'), group: t('adminNavGroupConfig') },
         site: { icon: Settings, label: t('adminTabSettings'), group: t('adminNavGroupConfig') },
         extensions: { icon: Puzzle, label: t('adminTabExtensions'), group: t('adminNavGroupConfig') },
         notice: { icon: Megaphone, label: t('systemNotice'), group: t('adminNavGroupConfig') },
@@ -706,7 +714,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     // Speichern; the users section its „Konto anlegen"); AdminUI adds „hinzufügen" to the
     // two sections that list configurations.
     const addLabel = activeTab === 'configs' ? t('addConfig') : activeTab === 'auth' ? t('addProvider') : null;
-    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent';
+    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent' || activeTab === 'mcp';
     const footerSlotElement = (
         <div ref={setFooterSlot} className="ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end" />
     );

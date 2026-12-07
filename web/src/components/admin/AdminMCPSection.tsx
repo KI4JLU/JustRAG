@@ -1,284 +1,224 @@
-import { useEffect, useState, useCallback } from 'react';
-import { CheckCircle2, AlertCircle, RefreshCw, ChevronDown, ChevronRight, Wrench } from 'lucide-react';
-import { Alert, AlertDescription, Badge, Button } from '@ki4jlu/design-system';
-import { API_BASE_URL, authFetch } from '../../api';
-import { CheckboxFieldRow, TextareaFieldRow } from '../form/SettingsFieldRow';
+import { memo, useEffect, useId, useMemo, useState } from 'react';
+import axios from 'axios';
+import {
+    Accordion, AccordionContent, AccordionItem, AccordionTrigger, Alert, AlertDescription, Badge, Button,
+    Collapsible, CollapsibleContent, CollapsibleTrigger, PanelSection, SettingsRow, Skeleton, Stack, Switch,
+} from '@ki4jlu/design-system';
+import { API_BASE_URL } from '../../api';
 import { useTheme } from '../../contexts/ThemeContext';
+import { useToast } from '../../contexts/ToastContext';
+import { useSearchMatches, useSearchRevealForm } from '../../hooks/useSearchReveal';
+import { userErrorMessage } from '../../utils/userErrors';
+import { TextareaFieldRow } from '../form/SettingsFieldRow';
+import { FooterActions } from './FooterActions';
+import McpServerForm, { type McpServerDraft } from './McpServerForm';
+import { MCP_BUILTIN_LABELS, parseServers, type McpStatus, type McpTool } from './mcpServers';
 
-// Mirrors mcp.ServerSpec on the backend.
-interface ServerSpec {
-    name: string;
-    url: string;
-    headers?: Record<string, string>;
+const configUrl = API_BASE_URL + '/api/site-config';
+const mcpUrl = API_BASE_URL + '/api/admin/mcp';
+const emptyDraft: McpServerDraft = { name: '', url: '', bearer: false, token: '' };
+type Config = Record<string, string>;
+
+function ToolList({ tools }: { tools: McpTool[] }) {
+    return (
+        <Stack asChild gap="sm">
+            <ul>{tools.map(tool => (
+                <li key={tool.name}><code>{tool.name}</code>{tool.description && <> — {tool.description}</>}</li>
+            ))}</ul>
+        </Stack>
+    );
 }
 
-// Mirrors mcp.ToolSummary.
-interface ToolSummary {
-    name: string;
-    description?: string;
-    origin: string;
+const RemoteServerList = memo(function RemoteServerList({ status }: { status: McpStatus }) {
+    const { t } = useTheme();
+    if (!status.servers?.length) return <p>{t('admMcpNoServers')}</p>;
+    const specs = new Map(status.server_spec?.map(spec => [spec.name, spec]));
+    return (
+        <Accordion type="multiple">
+            {status.servers.map(server => {
+                const spec = specs.get(server.name);
+                const auth = Object.keys(spec?.headers ?? {}).length ? 'admMcpWithHeaders' : 'admMcpNone';
+                const id = JSON.stringify([server.name, server.url]);
+                return (
+                    <AccordionItem key={id} value={id}>
+                        <AccordionTrigger>
+                            <Stack asChild gap="sm" align="start">
+                                <span className="min-w-0 text-start">
+                                    <strong>{server.name}</strong>
+                                    <span className="break-all">{server.url}</span>
+                                    <Stack asChild direction="row" gap="sm" wrap>
+                                        <span>
+                                            {spec && <span>{t(auth)}</span>}
+                                            {server.reachable && <span>{t('admMcpCount').replace('{n}', String(server.tools?.length ?? 0))}</span>}
+                                            <Badge tone={server.reachable ? 'success' : 'error'}>
+                                                {t(server.reachable ? 'admMcpReachable' : 'admMcpUnreachable')}
+                                            </Badge>
+                                        </span>
+                                    </Stack>
+                                </span>
+                            </Stack>
+                        </AccordionTrigger>
+                        <AccordionContent>
+                            {server.error && <p>{server.error}</p>}
+                            {server.reachable && <ToolList tools={server.tools ?? []} />}
+                        </AccordionContent>
+                    </AccordionItem>
+                );
+            })}
+        </Accordion>
+    );
+});
+
+function LoadingRows() {
+    return <Stack aria-busy="true"><Skeleton className="h-10" /><Skeleton className="h-16" /></Stack>;
 }
 
-// Mirrors mcp.ServerStatus.
-interface ServerStatus {
-    name: string;
-    url: string;
-    reachable: boolean;
-    error?: string;
-    tools?: ToolSummary[];
-}
+export default function AdminMCPSection({ footerSlot }: { footerSlot?: HTMLElement | null }) {
+    const { t } = useTheme();
+    const toast = useToast();
+    const registryLabel = useId();
+    const codeLabel = useId();
+    const codeHelp = useId();
+    const [saved, setSaved] = useState<Config | null>(null);
+    const [changes, setChanges] = useState<Config>({});
+    const [configError, setConfigError] = useState(false);
+    const [attempt, setAttempt] = useState(0);
+    const [status, setStatus] = useState<McpStatus | null>(null);
+    const [statusError, setStatusError] = useState(false);
+    const [checking, setChecking] = useState(true);
+    const [saving, setSaving] = useState(false);
+    const [showJson, setShowJson] = useState(false);
+    const [draft, setDraft] = useState<McpServerDraft | null>(null);
 
-// Mirrors adminmcp.StatusResponse.
-interface StatusResponse {
-    use_mcp_tools: boolean;
-    builtins: ToolSummary[];
-    servers: ServerStatus[];
-    server_spec: ServerSpec[];
-}
+    useEffect(() => {
+        const abort = new AbortController();
+        const options = { signal: abort.signal };
+        axios.get<Config>(configUrl, options).then(res => {
+            if (!abort.signal.aborted) setSaved(res.data);
+        }).catch(() => { if (!abort.signal.aborted) setConfigError(true); });
+        axios.get<McpStatus>(mcpUrl + '/status', options).then(res => {
+            if (!abort.signal.aborted) setStatus(res.data);
+        }).catch(() => { if (!abort.signal.aborted) setStatusError(true); })
+            .finally(() => { if (!abort.signal.aborted) setChecking(false); });
+        return () => abort.abort();
+    }, [attempt]);
 
-interface AdminMCPSectionProps {
-    siteConfigs: Record<string, string>;
-    setSiteConfigs: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-}
+    const config = { ...saved, ...changes };
+    const raw = config.mcp_servers ?? '[]';
+    const { servers, error } = useMemo(() => parseServers(raw), [raw]);
+    const searchJson = useSearchMatches([t('admMcpServersLabel'), 'mcp_servers']);
+    const searchForm = useSearchMatches(['admMcpName', 'admMcpUrl', 'admMcpAuth', 'admMcpAddServer'].map(t));
+    const searchBearer = useSearchMatches([t('admMcpBearer'), t('admMcpToken')]);
+    const target = saved && !error && !saving && (searchForm || searchBearer) ? (searchBearer ? 'bearer' : 'none') : null;
+    useSearchRevealForm(target, draft !== null, draft,
+        type => setDraft({ ...emptyDraft, bearer: type === 'bearer' }), () => setDraft(null));
 
-// Validates and pretty-prints the mcp_servers JSON the user is editing.
-// Returns [parsed, error]. An empty string parses as an empty array so a
-// fresh deployment doesn't surface a confusing error.
-function parseServers(raw: string, t: (key: string) => string): [ServerSpec[] | null, string | null] {
-    const trimmed = raw.trim();
-    if (trimmed === '') return [[], null];
-    try {
-        const parsed = JSON.parse(trimmed);
-        if (!Array.isArray(parsed)) return [null, t('admMcpErrNotArray')];
-        for (const s of parsed) {
-            if (typeof s !== 'object' || s === null) return [null, t('admMcpErrEntryObject')];
-            if (typeof s.name !== 'string' || s.name === '') return [null, t('admMcpErrEntryName')];
-            if (typeof s.url !== 'string' || s.url === '') return [null, t('admMcpErrEntryUrl')];
+    const edit = (key: string, value: string) => setChanges(prev => ({ ...prev, [key]: value }));
+    const enabled = (key: string) => config[key] === 'true' || config[key] === '1';
+
+    // Reload reads the saved specs and probes their tools. A request body cannot test a draft server.
+    async function checkServers() {
+        setChecking(true);
+        setStatusError(false);
+        try {
+            const res = await axios.post<McpStatus>(mcpUrl + '/reload');
+            setStatus(res.data);
+        } catch {
+            setStatusError(true);
+        } finally {
+            setChecking(false);
         }
-        return [parsed as ServerSpec[], null];
-    } catch (e) {
-        return [null, (e as Error).message];
     }
-}
 
-function ServerStatusBadge({ s }: { s: ServerStatus }) {
-    const { t } = useTheme();
-    return s.reachable ? (
-        <Badge tone="success">
-            <CheckCircle2 size={14} aria-hidden="true" /> {t('admMcpReachable')}
-        </Badge>
-    ) : (
-        <Badge tone="error">
-            <AlertCircle size={14} aria-hidden="true" /> {t('admMcpUnreachable')}
-        </Badge>
-    );
-}
-
-function ToolList({ tools }: { tools: ToolSummary[] }) {
-    const { t: tr } = useTheme();
-    if (tools.length === 0) return <em style={{ opacity: 0.6 }}>{tr('admMcpNoTools')}</em>;
-    return (
-        <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-            {tools.map(t => (
-                <li key={t.name} style={{ display: 'flex', alignItems: 'baseline', gap: '0.5rem', fontSize: '0.85rem' }}>
-                    <Wrench size={12} aria-hidden="true" />
-                    <code style={{ fontWeight: 600 }}>{t.name}</code>
-                    {t.description && (
-                        <span style={{ opacity: 0.75 }}>— {t.description}</span>
-                    )}
-                </li>
-            ))}
-        </ul>
-    );
-}
-
-function ServerCard({ s }: { s: ServerStatus }) {
-    const [open, setOpen] = useState(false);
-    return (
-        <div style={{
-            border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            padding: '0.75rem 1rem',
-            marginBottom: '0.5rem',
-            background: 'var(--bg-secondary, transparent)',
-        }}>
-            <Button
-                type="button"
-                variant="ghost"
-                className="h-auto w-full justify-start gap-2 px-0 py-0 text-left font-normal"
-                aria-expanded={open}
-                onClick={() => setOpen(v => !v)}
-            >
-                {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                <strong>{s.name}</strong>
-                <span style={{ opacity: 0.7, fontSize: '0.85rem' }}>{s.url}</span>
-                <span style={{ flex: 1 }} />
-                <ServerStatusBadge s={s} />
-            </Button>
-            {open && (
-                <div style={{ marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px dashed var(--border-color)' }}>
-                    {s.error && (
-                        <Alert tone="error" className="mb-2">
-                            <AlertDescription>{s.error}</AlertDescription>
-                        </Alert>
-                    )}
-                    {s.reachable && <ToolList tools={s.tools ?? []} />}
-                </div>
-            )}
-        </div>
-    );
-}
-
-export default function AdminMCPSection({ siteConfigs, setSiteConfigs }: AdminMCPSectionProps) {
-    const { t } = useTheme();
-    const [status, setStatus] = useState<StatusResponse | null>(null);
-    const [error, setError] = useState<string | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [reloading, setReloading] = useState(false);
-    // Local editor state. Initialized from siteConfigs.mcp_servers; written
-    // back to siteConfigs on every keystroke so the parent's "Save settings"
-    // button persists it through the existing site_config pipeline.
-    const [editor, setEditor] = useState(siteConfigs.mcp_servers ?? '[]');
-    const [editorErr, setEditorErr] = useState<string | null>(null);
-
-    // No synchronous setState here: `loading` starts true (initial load) and is
-    // flipped on by the Refresh button's handler before re-invoking this.
-    const fetchStatus = useCallback(() => {
-        authFetch(`${API_BASE_URL}/api/admin/mcp/status`)
-            .then(async r => {
-                if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                return r.json() as Promise<StatusResponse>;
-            })
-            .then(setStatus)
-            .catch(e => setError(String(e)))
-            .finally(() => setLoading(false));
-    }, []);
-
-    const refreshStatus = useCallback(() => {
-        setLoading(true);
-        setError(null);
-        fetchStatus();
-    }, [fetchStatus]);
-
-    const reload = useCallback(() => {
-        setReloading(true);
-        setError(null);
-        authFetch(`${API_BASE_URL}/api/admin/mcp/reload`, { method: 'POST' })
-            .then(async r => {
-                if (!r.ok) {
-                    const body = await r.text();
-                    throw new Error(`HTTP ${r.status}: ${body}`);
-                }
-                return r.json() as Promise<StatusResponse>;
-            })
-            .then(setStatus)
-            .catch(e => setError(String(e)))
-            .finally(() => setReloading(false));
-    }, []);
-
-    useEffect(() => { fetchStatus(); }, [fetchStatus]);
-
-    const onEditorChange = (next: string) => {
-        setEditor(next);
-        const [, perr] = parseServers(next, t);
-        setEditorErr(perr);
-        // Push valid (or empty-trimmed) values back to siteConfigs so
-        // the form's Save settings includes them. Invalid JSON is left
-        // unwritten — the user sees the inline error.
-        if (!perr) {
-            setSiteConfigs(prev => ({ ...prev, mcp_servers: next.trim() === '' ? '[]' : next }));
+    async function save() {
+        if (!saved || error || saving) return;
+        const patch = Object.fromEntries(Object.entries(changes).filter(([key, value]) => value !== saved[key]));
+        if ('mcp_servers' in patch && !patch.mcp_servers.trim()) patch.mcp_servers = '[]';
+        setSaving(true);
+        try {
+            if (Object.keys(patch).length) {
+                const res = await axios.post<Config>(configUrl, { configs: patch });
+                // The response contains the persisted keys with credential headers masked.
+                setSaved(prev => ({ ...prev, ...res.data }));
+                setChanges({});
+            }
+            toast.success(t('settingsSaved'));
+            if ('mcp_servers' in patch) await checkServers();
+        } catch (e) {
+            toast.error(userErrorMessage(e, t, { fallbackKey: 'settingsSaveError' }));
+        } finally {
+            setSaving(false);
         }
-    };
+    }
 
-    const useMCPNow = (siteConfigs.chat_use_mcp_tools ?? '') === 'true' || (siteConfigs.chat_use_mcp_tools ?? '') === '1';
+    if (!saved) {
+        if (!configError) return <LoadingRows />;
+        return (
+            <Alert tone="error"><AlertDescription>{t('siteConfigFetchError')}</AlertDescription>
+                <FooterActions slot={footerSlot}><Button onClick={() => {
+                    setConfigError(false);
+                    setStatusError(false);
+                    setChecking(true);
+                    setAttempt(n => n + 1);
+                }}>{t('refresh')}</Button></FooterActions>
+            </Alert>
+        );
+    }
+
+    if (draft) return <McpServerForm draft={draft} setDraft={setDraft} servers={servers} footerSlot={footerSlot}
+        onCancel={() => setDraft(null)} onAdd={server => {
+            edit('mcp_servers', JSON.stringify([...servers, server], null, 2));
+            setDraft(null);
+        }} />;
+
+    const builtins = [...(status?.builtins ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+    const codeExec = <SettingsRow key="code_exec" label={t('chatCodeExecEnabled')} labelId={codeLabel}
+        description={<span id={codeHelp}>{t('chatCodeExecEnabledHelp')}</span>}
+        control={<Switch aria-labelledby={codeLabel} aria-describedby={codeHelp} checked={enabled('chat_code_exec_enabled')}
+            disabled={saving} onCheckedChange={v => edit('chat_code_exec_enabled', String(v))} />} />;
+    const liveNames = new Set(status?.servers?.map(server => server.name));
+    const unapplied = servers.filter(server => !liveNames.has(server.name));
+    const jsonOpen = showJson || searchJson || Boolean(error);
 
     return (
-        <div style={{ marginTop: '2rem', padding: '1.25rem', border: '1px solid var(--border-color)', borderRadius: '8px' }}>
-            <div style={{ marginBottom: '0.5rem' }}>
-                <h4 style={{ margin: 0 }}>{t('admMcpTitle')}</h4>
-            </div>
-            <p style={{ fontSize: '0.85rem', opacity: 0.75, marginTop: 0 }}>
-                {t('admMcpIntro')}
-            </p>
+        <Stack gap="lg">
+            <p>{t('admMcpIntro')}</p>
+            <SettingsRow label={t('admMcpUseRegistry')} labelId={registryLabel}
+                control={<Switch aria-labelledby={registryLabel} checked={enabled('chat_use_mcp_tools')}
+                    disabled={saving} onCheckedChange={v => edit('chat_use_mcp_tools', String(v))} />} />
 
-            {/* Master switch */}
-            <div className="mb-4">
-                <CheckboxFieldRow
-                    width="wide"
-                    label={t('admMcpUseRegistry')}
-                    checked={useMCPNow}
-                    onCheckedChange={checked => setSiteConfigs(prev => ({ ...prev, chat_use_mcp_tools: checked ? 'true' : 'false' }))}
-                />
-            </div>
+            <PanelSection title={t('admMcpInternal')} aside={status && t('admMcpCount').replace('{n}', String(builtins.length))}>
+                {checking && !status ? <LoadingRows /> : builtins.map(tool => {
+                    if (tool.name === 'code_exec') return codeExec;
+                    const labelKey = Object.hasOwn(MCP_BUILTIN_LABELS, tool.name) && MCP_BUILTIN_LABELS[tool.name];
+                    return <SettingsRow key={tool.name} label={<code>{tool.name}</code>}
+                        description={labelKey ? t(labelKey) : tool.description} />;
+                })}
+                {!builtins.some(tool => tool.name === 'code_exec') && codeExec}
+            </PanelSection>
 
-            {/* Server editor */}
-            <div className="mb-4">
-                <TextareaFieldRow
-                    width="wide"
-                    label={t('admMcpServersLabel')}
-                    value={editor}
-                    onChange={e => onEditorChange(e.target.value)}
-                    rows={Math.min(12, Math.max(4, editor.split('\n').length + 1))}
-                    spellCheck={false}
-                    placeholder={`[\n  {"name": "fetch", "url": "https://my-mcp-server.example.com/mcp", "headers": {"Authorization": "Bearer …"}}\n]`}
-                    error={editorErr ? t('admMcpInvalidJson').replace('{error}', editorErr) : undefined}
-                    help={<>{t('admMcpFormat')} <code>{`[{name, url, headers?}]`}</code>. {t('admMcpServersHelp')}</>}
-                />
-            </div>
+            <PanelSection title={t('admMcpExternal')} hint={t('admMcpLiveHint')}>
+                {statusError && <Alert tone="error" live="polite"><AlertDescription>{t('admMcpCheckError')}</AlertDescription></Alert>}
+                {checking ? <LoadingRows /> : status && !statusError && <RemoteServerList status={status} />}
+                {!checking && !statusError && unapplied.map(server => (
+                    <SettingsRow key={server.name + server.url} label={server.name} description={t('admMcpNotChecked')} />
+                ))}
+                {changes.mcp_servers !== undefined && changes.mcp_servers !== saved.mcp_servers && <p>{t('admMcpPending')}</p>}
+            </PanelSection>
 
-            {/* Live status panel */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-                <strong>{t('admMcpLiveStatus')}</strong>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={refreshStatus}
-                        disabled={loading || reloading}
-                    >
-                        {loading ? '…' : t('refresh')}
-                    </Button>
-                    <Button
-                        type="button"
-                        size="sm"
-                        onClick={reload}
-                        disabled={loading || reloading}
-                        title={t('admMcpReloadTitle')}
-                    >
-                        <RefreshCw size={14} className={reloading ? 'animate-spin' : undefined} />
-                        {reloading ? t('admMcpApplying') : t('admMcpReload')}
-                    </Button>
-                </div>
-            </div>
-            {error && (
-                <Alert tone="error" live="assertive" className="mb-2">
-                    <AlertDescription>{t('admErrorPrefix').replace('{error}', error)}</AlertDescription>
-                </Alert>
-            )}
-            {status && (
-                <>
-                    {/* Built-ins */}
-                    <div style={{ marginBottom: '0.75rem' }}>
-                        <div style={{ fontSize: '0.85rem', opacity: 0.85, marginBottom: '0.3rem' }}>
-                            {t('admMcpBuiltins').replace('{n}', String(status.builtins.length))}
-                        </div>
-                        <ToolList tools={status.builtins} />
-                    </div>
-
-                    {/* Remote servers */}
-                    {status.servers.length === 0 ? (
-                        <div style={{ opacity: 0.65, fontSize: '0.85rem' }}>{t('admMcpNoServers')}</div>
-                    ) : (
-                        <div>
-                            <div style={{ fontSize: '0.85rem', opacity: 0.85, marginBottom: '0.3rem' }}>
-                                {t('admMcpRemoteServers').replace('{n}', String(status.servers.length))}
-                            </div>
-                            {status.servers.map(s => <ServerCard key={s.name} s={s} />)}
-                        </div>
-                    )}
-                </>
-            )}
-        </div>
+            <Collapsible open={jsonOpen} onOpenChange={setShowJson}>
+                <CollapsibleTrigger asChild><Button type="button" variant="ghost">{t('admMcpServersLabel')}</Button></CollapsibleTrigger>
+                <CollapsibleContent>
+                    <TextareaFieldRow width="wide" label={t('admMcpServersLabel')} help={t('admMcpServersHelp')}
+                        value={raw} disabled={saving} rows={8} spellCheck={false} error={error && t(error)}
+                        onChange={event => edit('mcp_servers', event.target.value)} />
+                </CollapsibleContent>
+            </Collapsible>
+            <FooterActions slot={footerSlot}>
+                <Button type="button" variant="outline" disabled={saving || checking} onClick={checkServers}>{t('admMcpCheck')}</Button>
+                <Button type="button" variant="outline" disabled={saving || Boolean(error)} onClick={() => setDraft(emptyDraft)}>{t('admMcpAddServer')}</Button>
+                <Button type="button" disabled={saving || checking || Boolean(error)} onClick={save}>{t('saveSettings')}</Button>
+            </FooterActions>
+        </Stack>
     );
 }

@@ -1,6 +1,7 @@
 import type { AdminSection } from '../../hooks/adminDialog';
 import { RIGHT_LABEL_KEY } from '../../utils/kbRoleRights';
 import { GLOSSARY_RIGHT_LABEL_KEY } from '../../utils/glossaryRoleRights';
+import { MCP_BUILTIN_LABELS } from './mcpServers';
 import { AGENT_SEARCH_KEYS } from './agentSections';
 
 /*
@@ -25,6 +26,10 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'webSearchSection', 'googleSearchApiKey', 'googleSearchCx',
         'webSearchEnabled',
     ],
+    agents: ['adminTabAgents', 'adminAtlasAgent'],
+    mcp: ['admMcpTitle', 'admMcpUseRegistry', ...Object.values(MCP_BUILTIN_LABELS), 'admMcpInternal', 'admMcpExternal',
+        'admMcpAddServer', 'admMcpName', 'admMcpUrl', 'admMcpAuth', 'admMcpToken', 'admMcpBearer',
+        'admMcpServersLabel', 'admMcpCheck'],
     agent: [...AGENT_SEARCH_KEYS],
     site: [
         'namesSection', 'institutionNameLabel', 'systemNameLabel', 'assistantNameLabel',
@@ -74,6 +79,7 @@ const FIXED_WORDS: Partial<Record<AdminSection, readonly string[]>> = {
     auth: ['LDAP', 'OIDC'],
     'kb-overview': ['Web', 'API', ...OLD_TOPIC_WORDS, 'Dateien', 'Files'],
     'global-kbs': [...OLD_TOPIC_WORDS],
+    mcp: ['mcp_servers', 'chat_use_mcp_tools', 'chat_code_exec_enabled', ...Object.keys(MCP_BUILTIN_LABELS)],
     agent: ['KB-Router', 'KB router'],
     health: ['System Health', 'Queue', 'Redis', 'CPU', 'Knowledge Bases', 'Dateien', 'Files'],
 };
