@@ -125,16 +125,16 @@ From a machine with kubectl that reaches the manager, for example through a port
 ```bash
 ns() { kubectl -n justrag-sandbox "$@"; }
 export SANDBOX_TOKEN=$(ns get secret sandbox-token -o jsonpath='{.data.token}' | base64 -d)
-RUNNER_IPS=$(ns get pods -l app=sandbox-runner -o jsonpath='{.items[*].status.podIP}') \
+RUNNER_IPS=$(ns get pods -l app=sandbox-runner -o wide --no-headers | awk '$2 == "1/1" && $3 == "Running" {print $6}') \
 MANAGER_IPS="$(ns get pods -l app=sandbox-manager -o jsonpath='{.items[*].status.podIP}') $(ns get svc sandbox-manager -o jsonpath='{.spec.clusterIP}')" \
 API_ADDRS="$(kubectl -n default get svc kubernetes -o jsonpath='{.spec.clusterIP}'):443" \
   scripts/sandbox-acceptance.sh http://127.0.0.1:8080
 unset SANDBOX_TOKEN
 ```
 
-It takes about two minutes. **Continue only if every line says PASS** (exit code 0). `SKIP` means not tested. Run the whole block again for a second try: the runner addresses change with every run.
+It takes about two minutes. **Continue only if every line says PASS** (exit code 0). `SKIP` means not tested. For a second try, wait until 3 runner pods are ready (`ns get pods`), then run the whole block again: the runner addresses change with every run, and a pod that is not ready refuses connections, which looks blocked.
 
-A blocked connection looks the same as a wrong address. To prove that the network checks can fail in your cluster, run `ns delete networkpolicy sandbox-runner`, run the block again (the checks for the runner pod, the manager, the cluster API and DNS must FAIL), then `kubectl apply -f k8s/sandbox.yml`. Do this before step 8.
+A blocked connection looks the same as a wrong address. To prove that the network checks can fail in your cluster, run `ns delete networkpolicy sandbox-runner`, wait for 3 ready runner pods, run the block again (the checks for the runner pod, the manager, the cluster API and DNS must FAIL), then `kubectl apply -f k8s/sandbox.yml`. Do this before step 8.
 
 Finally check that the used pods are gone: `ns get pods` shows the manager and 3 fresh runner pods.
 

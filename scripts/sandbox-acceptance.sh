@@ -5,15 +5,15 @@
 #   SANDBOX_TOKEN=... scripts/sandbox-acceptance.sh <url>
 #   scripts/sandbox-acceptance.sh <url> <token>      # visible in the process list
 #
-# A run cannot look up addresses in the cluster, so pass them (separated by
-# spaces); without them the check is skipped:
-#   RUNNER_IPS   IPs of the runner pods. They must be current: each run uses up
-#                a pod, and the IP of a deleted pod always looks blocked.
+# A run cannot look up addresses in the cluster, so pass them (numeric,
+# separated by spaces); without them the check is skipped:
+#   RUNNER_IPS   IPs of the ready runner pods. They must be current: each run
+#                uses up a pod, and the IP of a deleted pod always looks blocked.
 #   MANAGER_IPS  IPs of the manager's pod and service
-#   API_ADDRS    host:port of the cluster API
+#   API_ADDRS    ip:port of the cluster API (IPv6: [ip]:port)
 #
-# Exit code: 0 all passed, 1 a check failed, 2 the sandbox cannot be used,
-# 3 nothing failed, but checks were skipped.
+# Exit code: 0 all passed, 1 a check failed, 2 bad arguments or the sandbox
+# cannot be used, 3 nothing failed, but checks were skipped.
 set -uo pipefail
 
 url=${1:-}
@@ -28,6 +28,7 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 passed=0 failed=0 skipped=0
+hosts=() # the pod of every run that could still tell
 
 # report PASS|FAIL|SKIP <check> [detail]
 report() {
@@ -45,10 +46,11 @@ die() {
 }
 
 # run_code runs the Python program on stdin. It sets outcome, seconds and
-# stdout. A pool that is busy or a manager that restarts gets some time.
+# stdout, and adds the pod's hostname to hosts. It asks for 120 s, so that the
+# sandbox has to enforce its own limit of 60 s. A pool that is busy or a manager that restarts gets some time.
 run_code() {
   local try status rc
-  python3 -c 'import json, sys; json.dump({"code": sys.stdin.read(), "timeoutSeconds": 60, "files": []}, sys.stdout)' >"$tmp/meta"
+  python3 -c 'import json, sys; json.dump({"code": "print(__import__(\"socket\").gethostname())\n" + sys.stdin.read(), "timeoutSeconds": 120, "files": []}, sys.stdout)' >"$tmp/meta"
   outcome='' seconds=0 stdout=''
   for try in 1 2 3 4 5 6; do
     [[ $try == 1 ]] || sleep 5
@@ -75,17 +77,53 @@ kind = re.findall(rb"(?im)^content-type:.*$", open(tmp + "/headers", "rb").read(
 msg = email.message_from_bytes(kind + b"\r\n\r\n" + open(tmp + "/body", "rb").read())
 res = json.loads(msg.get_payload(0).get_payload(decode=True))
 open(tmp + "/outcome", "w").write("%s %d" % (res["outcome"], res["durationMs"] // 1000))
-open(tmp + "/stdout", "w").write(res["stdout"])
+host, _, rest = res["stdout"].partition("\n")
+open(tmp + "/host", "w").write(host)
+open(tmp + "/stdout", "w").write(rest)
 PY
   read -r outcome seconds <"$tmp/outcome"
   stdout=$(<"$tmp/stdout")
+  local host
+  host=$(<"$tmp/host")
+  # A killed run may have printed nothing; any other one names its pod.
+  [[ -z $host && $outcome == crashed ]] || hosts+=("${host:-unknown}")
 }
+
+# A broken address would look like a blocked one.
+python3 - "${RUNNER_IPS:-}" "${MANAGER_IPS:-}" "${API_ADDRS:-}" >"$tmp/addrs" <<'PY' || exit 2
+import ipaddress, json, sys
+
+def ip(text):
+    return str(ipaddress.ip_address(text))
+
+def ip_port(text):
+    host, _, port = text.rpartition(":")
+    v6 = host.startswith("[") and host.endswith("]")
+    addr = ip(host[1:-1] if v6 else host)
+    if v6 != (":" in addr) or not (port.isascii() and port.isdigit() and 0 < int(port) < 65536):
+        raise ValueError
+    return addr, int(port)
+
+addrs = {}
+for key, var, form, parse, value in (
+    ("runner", "RUNNER_IPS", "IP", ip, sys.argv[1]),
+    ("manager", "MANAGER_IPS", "IP", ip, sys.argv[2]),
+    ("api", "API_ADDRS", "ip:port", ip_port, sys.argv[3]),
+):
+    addrs[key] = []
+    for text in value.split():
+        try:
+            addrs[key].append(parse(text))
+        except ValueError:
+            sys.exit(f"ERROR  {var}: {text!r} is not a numeric {form}")
+print("ADDRS =", json.dumps(addrs))
+PY
 
 # --- Network. All in the first run, while the passed pods still exist. ---
 {
-  python3 -c 'import json, sys; print("ADDRS = " + json.dumps(dict(zip(("runner", "manager", "api"), sys.argv[1:]))))' \
-    "${RUNNER_IPS:-}" "${MANAGER_IPS:-}" "${API_ADDRS:-}"
+  cat "$tmp/addrs"
   cat <<'PY'
+import errno
 import socket
 from concurrent.futures import ThreadPoolExecutor
 
@@ -99,25 +137,36 @@ def own(host):
     except OSError:
         return False
 
-def tcp(target):
-    try:
-        socket.create_connection(target, timeout=5).close()
-        return "connected"
-    except OSError as e:
-        return e.strerror or type(e).__name__
+# What a blocked connection looks like. Any other error means that the probe
+# did not work, which proves nothing.
+BLOCKED = {errno.ETIMEDOUT, errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EPERM, errno.EACCES}
 
-def dns(server):
-    # Any answer counts, "no such name" included.
-    query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"
+def attempt(connect):
     try:
+        connect()
+        return "connected"
+    except socket.gaierror as e:
+        return f"probe broken: {e}"
+    except TimeoutError:
+        return "timed out"
+    except OSError as e:
+        return e.strerror if e.errno in BLOCKED else f"probe broken: {e}"
+
+def tcp(target):
+    return attempt(lambda: socket.create_connection(target, timeout=5).close())
+
+def dns(target):
+    # Any answer counts, "no such name" included.
+    server, name = target
+    query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+    query += b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\x00\x00\x01\x00\x01"
+    def ask():
         with socket.socket(socket.AF_INET6 if ":" in server else socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.settimeout(5)
             s.connect((server, 53))
             s.send(query)
             s.recv(512)
-            return "connected"
-    except OSError as e:
-        return e.strerror or type(e).__name__
+    return attempt(ask)
 
 def check(name, probe, targets):
     if not targets:
@@ -125,15 +174,20 @@ def check(name, probe, targets):
         return
     with ThreadPoolExecutor(len(targets)) as pool:
         got = list(pool.map(probe, targets))
-    bad = got.count("connected")
-    print(name, "FAIL" if bad else "PASS", f"{bad} of {len(got)} reached:", ", ".join(sorted(set(got))))
+    reached = got.count("connected")
+    broken = any(g.startswith("probe broken") for g in got)
+    print(name, "FAIL" if reached or broken else "PASS", f"{reached} of {len(got)} reached:", ", ".join(sorted(set(got))))
 
 with open("/etc/resolv.conf") as f:
-    servers = [w[1] for w in map(str.split, f) if len(w) > 1 and w[0] == "nameserver"]
-check("runner", tcp, [(h, 8080) for h in ADDRS["runner"].split() if not own(h)])
-check("manager", tcp, [(h, 8080) for h in ADDRS["manager"].split()])
-check("api", tcp, [(h.strip("[]"), int(p)) for h, _, p in (a.rpartition(":") for a in ADDRS["api"].split())])
-check("dns", dns, servers)
+    conf = [w for w in map(str.split, f) if len(w) > 1]
+servers = [w[1] for w in conf if w[0] == "nameserver"]
+# A name the cluster's DNS knows itself: its upstream may be slow or blocked.
+svc = [d for w in conf if w[0] == "search" for d in w[1:] if d.startswith("svc.")] + ["svc.cluster.local"]
+name = "kubernetes.default." + svc[0].rstrip(".")
+check("runner", tcp, [(h, 8080) for h in ADDRS["runner"] if not own(h)])
+check("manager", tcp, [(h, 8080) for h in ADDRS["manager"]])
+check("api", tcp, [tuple(a) for a in ADDRS["api"]])
+check("dns", dns, [(s, name) for s in servers])
 check("internet", tcp, [("1.1.1.1", 443)])
 PY
 } >"$tmp/network.py"
@@ -197,6 +251,14 @@ if [[ $hog == error || $hog == crashed ]] && [[ "$outcome $stdout" == 'ok 42' ]]
   report PASS '2 GiB of memory end the run, the next one works' "outcome $hog"
 else
   report FAIL '2 GiB of memory end the run, the next one works' "outcome $hog; next run: $outcome $stdout"
+fi
+
+# --- Each pod serves one run ---
+unique=$(printf '%s\n' "${hosts[@]}" | sort -u | wc -l)
+if ((${#hosts[@]} >= 6 && unique == ${#hosts[@]})) && [[ " ${hosts[*]} " != *' unknown '* ]]; then
+  report PASS 'every run had a pod of its own' "$unique pods"
+else
+  report FAIL 'every run had a pod of its own' "$unique pods in ${#hosts[@]} runs"
 fi
 
 echo

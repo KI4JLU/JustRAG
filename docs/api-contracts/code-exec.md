@@ -89,9 +89,12 @@ A finished run is a normal tool result (`result`). Its text says how the run end
 | No free pod within 15 s, or the user has another run | `error`: "The code sandbox is busy. The code did not run. Try again in a moment." |
 | Run crashed, usually out of memory (1 GiB) | `error`: "The run crashed, probably because it used too much memory …" |
 | Sandbox unreachable | `error`: "The code sandbox is not available at the moment. …" |
+| Code or files larger than the sandbox accepts | `error`: "The code did not run: the input files or the code are too large for the sandbox." |
+| The turn was cancelled | `error`: "The code run was cancelled." |
+| The turn's or the tool call's time ran out before the run finished | `error`: "There was no time left to finish the code run. There is no result." |
 | Switched off / not set up / no `Turn` | `error`: "Running code is switched off on this server." / "Running code is not set up on this server." / "Running code is not possible in this chat." |
 
-In Go these errors are `*mcp.VisibleError`; the bridge passes their text to the model. The texts are written for the model, so do not parse them. `rag_code_exec_runs_total{outcome}` counts `ok`, `error`, `timeout`, `crashed`, `busy` and `unavailable`.
+In Go these errors are `*mcp.VisibleError`; the bridge passes their text to the model. The texts are written for the model, so do not parse them. `rag_code_exec_runs_total{outcome}` counts `ok`, `error`, `timeout`, `crashed`, `busy` and `unavailable`. `timeout` covers both a run stopped after 60 s (a normal result) and a sandbox request cut off because no time was left (an error). "Too large" counts as `unavailable`. Cancelled calls, and calls whose time ran out while waiting for an earlier one, are not counted.
 
 ## Time
 
