@@ -115,16 +115,18 @@ export default function KbCatalogPanel({ onSubscriptionChange, onOpenKb, topicFi
     const activeCategory = topicFilter && categories.some(c => c.id === topicFilter) ? topicFilter : null;
 
     useEffect(() => {
+        // Only the latest request may fill the list: an older one answering late would restore stale rows.
+        let stale = false;
         const handle = setTimeout(() => {
             const params = new URLSearchParams();
             if (query.trim()) params.set('q', query.trim());
             if (activeCategory) params.append('category', activeCategory);
             axios.get(`${API_BASE_URL}/api/kb/catalog?${params}`)
-                .then(res => setEntries(res.data))
-                .catch(() => setEntries([]))
-                .finally(() => setLoading(false));
+                .then(res => { if (!stale) setEntries(res.data); })
+                .catch(() => { if (!stale) setEntries([]); })
+                .finally(() => { if (!stale) setLoading(false); });
         }, SEARCH_DEBOUNCE_MS);
-        return () => clearTimeout(handle);
+        return () => { stale = true; clearTimeout(handle); };
     }, [query, activeCategory, revision]);
 
     // The identity of the current result set, and therefore of the fold. Two

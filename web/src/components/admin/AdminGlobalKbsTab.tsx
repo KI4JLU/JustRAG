@@ -220,6 +220,8 @@ export default function AdminGlobalKbsTab() {
             {
                 label: t('edit'),
                 icon: <Pencil className="size-4" aria-hidden="true" />,
+                // Not while the row's post-close category re-read runs: a second close would skip its own.
+                disabled: busyKbs.has(kb.id),
                 onSelect: () => setEditingId(kb.id),
             },
             {
