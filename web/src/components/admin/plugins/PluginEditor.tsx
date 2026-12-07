@@ -1,11 +1,11 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { Alert, Badge, Button, PanelSection, SettingsRow, Skeleton, Stack, SwitchRow } from '@ki4jlu/design-system';
 import { useAdminAgentSettings, type PluginForm } from '../../../contexts/AdminAgentSettingsContext';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { useModalContext } from '../../../contexts/ModalContext';
 import { adminPluginsUrl, connectorKey, usePluginRead, type ConnectorEdit, usePluginRowCount, type PluginDetail, type ConnectorSetting } from '../../../hooks/useAgentPlugins';
-import { userErrorMessage } from '../../../utils/userErrors';
+import { errorInfo, type ErrorInfo, userErrorMessage } from '../../../utils/userErrors';
 import { SelectFieldRow } from '../../form/SettingsFieldRow';
 import { FooterActions } from '../FooterActions';
 import { PluginHeader, type PluginPageProps } from './PluginCatalog';
@@ -45,11 +45,22 @@ const RevisionRow = memo(function RevisionRow({ revision, live, newest, blocked,
 function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detail: PluginDetail; url: string }) {
     const { t } = useTheme();
     const { showConfirm } = useModalContext();
-    const { pluginBusy: busy, setPluginBusy: setBusy, setPluginForm, pluginDirty: dirty } = useAdminAgentSettings();
+    const { pluginBusy: busy, setPluginBusy: setBusy, setPluginForm, pluginDirty } = useAdminAgentSettings();
     const enabled = form.enabled ?? detail.enabled;
     const availability = form.availability ?? detail.available_to;
     const edits = form.connectors;
-    const [error, setError] = useState<unknown>(null);
+    const credentialForm = useRef<HTMLFormElement | null>(null);
+    const [hasPendingToken, setHasPendingToken] = useState(false);
+    const dirty = pluginDirty || hasPendingToken;
+    const [error, setError] = useState<ErrorInfo | null>(null);
+    const bindCredentialForm = useCallback((node: HTMLFormElement | null) => {
+        credentialForm.current = node;
+        if (!node) setHasPendingToken(false);
+    }, []);
+    function updatePendingTokens() {
+        const fields = credentialForm.current?.elements ?? [];
+        setHasPendingToken(Array.from(fields).some(field => field instanceof HTMLInputElement && field.type === 'password' && !!field.value));
+    }
     const [review, setReview] = useState(detail.draft ? 'draft' : 'live');
     const snapshot = review === 'draft' ? detail.draft : detail.live;
     const revisions = detail.revisions ?? [];
@@ -59,9 +70,9 @@ function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detai
     function editConnector(saved: ConnectorSetting, value: ConnectorEdit) {
         const key = connectorKey(saved.name, saved.url);
         const connectors = { ...edits };
-        if (value.enabled === saved.enabled && value.policy === saved.policy && value.bearer_token === undefined) delete connectors[key];
+        if (value.enabled === saved.enabled && value.policy === saved.policy && value.bearer_token !== '') delete connectors[key];
         else connectors[key] = { name: saved.name, url: saved.url, enabled: value.enabled, policy: value.policy,
-            ...(value.bearer_token !== undefined && { bearer_token: value.bearer_token }) };
+            ...(value.bearer_token === '' && { bearer_token: '' }) };
         setPluginForm({ ...form, connectors });
     }
 
@@ -73,7 +84,8 @@ function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detai
             setBusy(false);
             finish();
         } catch (failure) {
-            setError(failure);
+            const { status, code } = errorInfo(failure);
+            setError({ status, code });
             setBusy(false);
         }
     }, [setBusy]);
@@ -87,7 +99,19 @@ function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detai
     }, [run, url, refreshDetail]);
 
     function save() {
-        const connectors = Object.values(edits);
+        if (busy || !dirty) return;
+        const changes = { ...edits };
+        for (const [name, { url }] of Object.entries(snapshot?.connectors ?? {})) {
+            const key = connectorKey(name, url);
+            const field = credentialForm.current?.elements.namedItem(key);
+            if (!(field instanceof HTMLInputElement) || !field.value) continue;
+            const configured = changes[key] ?? settings.get(key);
+            changes[key] = { name, url, enabled: configured?.enabled ?? false, policy: configured?.policy ?? 'always_ask',
+                bearer_token: field.value };
+            field.value = '';
+        }
+        setHasPendingToken(false);
+        const connectors = Object.values(changes);
         void run(() => axios.put(url, { enabled, available_to: availability, ...(connectors.length > 0 && { connectors }) }), onBack);
     }
 
@@ -115,7 +139,8 @@ function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detai
             <Stack align="start"><Button disabled={busy || dirty || review !== 'draft'} onClick={() => activate(detail.newest_commit!)}>{t('pluginActivate')}</Button></Stack></SettingsRow>}
         {detail.draft && detail.live && <SelectFieldRow stacked label={t('pluginReview')} value={review} onValueChange={setReview}
             options={[{ value: 'draft', label: t('pluginDraft') }, { value: 'live', label: t('pluginLive') }]} />}
-        {snapshot && <PluginSnapshotView key={review} snapshot={snapshot} settings={settings} edits={edits} onChange={editConnector} disabled={busy} />}
+        {snapshot && <PluginSnapshotView key={review} snapshot={snapshot} settings={settings} edits={edits} onChange={editConnector} disabled={busy}
+            credentialFormRef={bindCredentialForm} onTokenChange={updatePendingTokens} onSave={save} />}
         {!!revisions.length && <PanelSection title={t('pluginHistory')}>{revisions.slice(0, count).map(revision =>
             <RevisionRow key={revision.commit} revision={revision} live={revision.commit === detail.live_commit}
                 newest={revision.commit === detail.newest_commit} blocked={busy || dirty} onActivate={activate} />)}</PanelSection>}

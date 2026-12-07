@@ -164,9 +164,10 @@ it.each(['keep', 'replace', 'clear'])('saves availability and connector changes 
     expect(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' })).toBeVisible();
 });
 
-it('retains a staged connector change when settings search temporarily shows another section', async () => {
+it('retains policy edits and discards a pending token when settings search leaves the editor', async () => {
     await openEditor();
     await tab('Konnektoren');
+    await select('Freigabe', 'Immer erlauben');
     change('Bearer-Token', 'pending-value');
     const search = screen.getByRole('searchbox');
     await userEvent.type(search, 'API-Schlüssel');
@@ -175,8 +176,29 @@ it('retains a staged connector change when settings search temporarily shows ano
     await click('Agenten');
     await screen.findByRole('button', { name: 'Jetzt synchronisieren' });
     await tab('Konnektoren');
-    expect(screen.getByLabelText('Bearer-Token')).toHaveValue('pending-value');
-    expect(footer().getByRole('button', { name: 'Speichern' })).toBeEnabled();
+    expect(screen.getByLabelText('Bearer-Token')).toHaveValue('');
+    await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
+    expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { enabled: false, available_to: 'all', connectors: [
+        { name: 'wiki', url: 'https://wiki.example/new', enabled: false, policy: 'always_allow' },
+    ] });
+});
+
+it('clears a token-only change on tab exit and after a failed save', async () => {
+    await openEditor();
+    await tab('Konnektoren');
+    change('Bearer-Token', 'first-write-only-value');
+    await tab('Skills');
+    expect(footer().getByRole('button', { name: 'Speichern' })).toBeDisabled();
+    await tab('Konnektoren');
+    expect(screen.getByLabelText('Bearer-Token')).toHaveValue('');
+
+    change('Bearer-Token', 'second-write-only-value');
+    vi.mocked(axios.put).mockRejectedValueOnce({ isAxiosError: true, config: { data: 'second-write-only-value' },
+        response: { status: 503, data: { error: 'agent_plugin_secret_unavailable' } } });
+    await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
+    expect(await screen.findByText(theme.t('pluginSecretError'))).toBeVisible();
+    expect(screen.getByLabelText('Bearer-Token')).toHaveValue('');
+    expect(footer().getByRole('button', { name: 'Speichern' })).toBeDisabled();
 });
 
 it('omits unchanged connectors from an availability-only save', async () => {
