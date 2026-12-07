@@ -144,8 +144,11 @@ function AuthenticatedAppInner() {
   const routeChatId = route.view === 'chat' ? route.chatId : null;
   const chatTopic = useChatTopic(routeChatId);
   /** A topic's view: its new chat (`/kb/<id>`) or one of its chats (`/c/<id>`). */
-  const { agent, failed: discoveryFailed, retry: retryDiscovery } = useChatAgent();
   const agentEntry = chatTopic.topic?.status === 'found' && chatTopic.topic.entry?.type === 'agent' ? chatTopic.topic.entry : null;
+  const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
+  const { agent, historical, resolvingHistory, failed: discoveryFailed, retry: retryDiscovery } =
+    useChatAgent(agentEntry?.agentId ?? undefined, isSystemAdmin);
+  const visibleAgent = agent ?? historical;
   const onAgent = view === 'agent-start' || !!agentEntry;
   const onTopic = view === 'kb' || (view === 'chat' && !agentEntry);
   const [agentDraftKey, setAgentDraftKey] = useState(0);
@@ -319,9 +322,8 @@ function AuthenticatedAppInner() {
    * The server refuses these anyway; this keeps the UI from rendering a page
    * whose every request fails. (The admin console itself is a dialog with its
    * own parameter, `?admin=`, guarded in AppUserMenu.) */
-  const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
   const redirect: Parameters<typeof navigateTo>[0] | null =
-    onAgent && ((agent === null && !discoveryFailed) || (agent && agentEntry && agent.id !== agentEntry.agentId)) ? { view: 'my-topics' }
+    onAgent && ((visibleAgent == null && agent === null && !resolvingHistory && !discoveryFailed) || (agent && agentEntry && agent.id !== agentEntry.agentId)) ? { view: 'my-topics' }
     : view === 'not-found' ? { view: 'my-topics' }
     // A chat that is not the caller's, gone, a library chat, or whose lookup failed (already toasted).
     : view === 'chat' && (chatTopic.topic?.status === 'missing' || chatTopic.topic?.status === 'failed'
@@ -686,7 +688,7 @@ function AuthenticatedAppInner() {
   let active: AppChromeView | null = null;
   let main: ReactNode;
   if (onAgent) {
-    main = agent ? <AgentChatView key={agentViewKey} agent={agent} entry={agentEntry} topics={topics} onNewChat={hostActions.newChat}
+    main = visibleAgent ? <AgentChatView key={agentViewKey} readOnly={!agent} agent={visibleAgent} entry={agentEntry} topics={topics} onNewChat={hostActions.newChat}
       topicsStatus={kbMgmt.kbsStatus} reloadTopics={kbMgmt.fetchKBs} resolveTopic={kbMgmt.resolveKbForRoute}
       onEntry={entry => {
         remember(entry.id, entry.kbId, entry);
@@ -777,7 +779,7 @@ function AuthenticatedAppInner() {
           ref={historyWrites}
           subscribedKey={subscribedKey}
         >
-          <AppFrame active={active} topic={topic} chatLabel={onAgent ? agent?.name : undefined} contentId={onAgent ? 'chat-message-input' : undefined}>
+          <AppFrame active={active} topic={topic} chatLabel={onAgent ? visibleAgent?.name : undefined} contentId={onAgent ? 'chat-message-input' : undefined}>
             {main}
           </AppFrame>
           {/* Beside the frame, not in its history pane: below `lg` only one pane is mounted. */}

@@ -1352,6 +1352,32 @@ describe('Atlas agent chat in the shell', () => {
     }
   });
 
+  it('keeps an owned chat hidden when the global gate is unavailable to the user', async () => {
+    enable(url => url.endsWith('/api/agents') ? [] : undefined);
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    await heading('myTopics');
+    expect(path()).toBe('/');
+    expect(screen.queryByText(ANSWERS[C9])).toBeNull();
+    expect(mockedGet.mock.calls.some(([url]) => url.includes('/agent-events'))).toBe(false);
+  });
+
+  it.each(['user', 'admin'])('opens a historical chat read-only when the gate is confirmed for %s', async role => {
+    signIn(role);
+    enable(url => {
+      if (url.endsWith('/api/agents')) return [];
+      if (url.endsWith('/api/admin/agents')) return [{ id: 'atlas', settings: { ...agent, availability: 'off' } }];
+      if (url.endsWith('/api/site-config')) return { agent_chat_enabled: 'true' };
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    expect(await screen.findByText(ANSWERS[C9], {}, SLOW)).toBeVisible();
+    expect(screen.getByText(translations.agentHistoricalReadOnly.de)).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: translations.sidePanelShow.de }));
+    expect(!!screen.queryByRole('button', { name: /Agent-Protokoll/ })).toBe(role === 'admin');
+  });
+
   it('sends an uploaded library file by id on an independent question', async () => {
     enable();
     const upload = vi.spyOn(chatAttachments, 'uploadChatAttachment').mockResolvedValue({
