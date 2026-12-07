@@ -603,3 +603,65 @@ func TestStreamChatCompletion_AssemblesToolCallDeltas(t *testing.T) {
 		t.Fatalf("arg fragments wrong: %q | %q", deltas[0].Arguments, deltas[1].Arguments)
 	}
 }
+
+func TestStreamUsageCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		diagnostic string
+		retry      bool
+	}{
+		{"unknown option", 400, `{"error":{"message":"Unknown parameter: stream_options"}}`, true},
+		{"validation location", 422, `{"detail":[{"loc":["body","stream_options","include_usage"],"type":"extra_forbidden"}]}`, true},
+		{"unrelated bad request", 400, `{"detail":[{"loc":["body","messages"],"input":{"stream_options":{"include_usage":true}}}]}`, false},
+		{"provider unavailable", 503, `unsupported stream_options`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan streamChatRequest, 5)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req streamChatRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				requests <- req
+				if req.Model == "a" && req.StreamOptions != nil {
+					http.Error(w, tc.diagnostic, tc.status)
+					return
+				}
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			}))
+			defer srv.Close()
+			c := NewClient(srv.URL, "")
+			for _, model := range []string{"a", "a", "b"} {
+				ch, err := c.StreamChatCompletion(t.Context(), ChatRequest{Model: model})
+				if err != nil {
+					if tc.retry || model == "b" {
+						t.Fatal(err)
+					}
+					continue
+				}
+				if !tc.retry && model == "a" {
+					t.Fatal("unrelated error was retried")
+				}
+				for chunk := range ch {
+					if chunk.Err != nil {
+						t.Fatal(chunk.Err)
+					}
+				}
+			}
+			want := []bool{true, true, true}
+			if tc.retry {
+				want = []bool{true, false, false, true}
+			}
+			if len(requests) != len(want) {
+				t.Fatalf("got %d requests, want %d", len(requests), len(want))
+			}
+			for i, include := range want {
+				req := <-requests
+				if (req.StreamOptions != nil) != include || (include && !req.StreamOptions.IncludeUsage) {
+					t.Fatalf("request %d: options %+v, want include_usage %t", i, req.StreamOptions, include)
+				}
+			}
+		})
+	}
+}
