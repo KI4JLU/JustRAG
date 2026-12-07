@@ -20,7 +20,8 @@ import (
 
 // mockStore is a test double for kbmembers.Store.
 type mockStore struct {
-	members []kbmembers.Member
+	deleteChats bool
+	members     []kbmembers.Member
 
 	// role/roleErr back GetRole when roles is nil — the single-user tests
 	// (TransferOwner target lookup, MembershipImpact) only ever look up one
@@ -92,7 +93,12 @@ func (m *mockStore) TransferOwner(context.Context, string, string) error {
 	return m.transferErr
 }
 
-func (m *mockStore) LeaveKB(context.Context, string, string) (int, error) {
+func (m *mockStore) JoinPublicKB(context.Context, string, string, string) (kbmembers.JoinedKB, error) {
+	return kbmembers.JoinedKB{KBID: "kb-1", KBName: "Topic", Role: "view"}, nil
+}
+
+func (m *mockStore) LeaveKB(_ context.Context, _, _ string, deleteChats bool) (int, error) {
+	m.deleteChats = deleteChats
 	return m.leaveDeleted, m.leaveErr
 }
 
@@ -341,7 +347,7 @@ func TestLeaveKB_ReturnsDeletedChatCount(t *testing.T) {
 	store := &mockStore{leaveDeleted: 3}
 	handler := kbmembers.NewHandler(store, &mockPending{})
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/kb/kb-1/membership", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/api/kb/kb-1/membership?deleteChats=true", nil)
 	req.SetPathValue("id", "kb-1")
 	req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleEdit, "user-2"))
 
@@ -357,6 +363,9 @@ func TestLeaveKB_ReturnsDeletedChatCount(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
+	if !store.deleteChats {
+		t.Fatal("deleteChats flag did not reach the store")
+	}
 	if got.DeletedChats != 3 {
 		t.Errorf("deletedChats = %d, want 3", got.DeletedChats)
 	}
@@ -365,8 +374,7 @@ func TestLeaveKB_ReturnsDeletedChatCount(t *testing.T) {
 // TestMembershipImpact_NonMember: a caller with no kb_members row (e.g. a
 // plain viewer on a published global KB, resolved to 'view' by kbViewChain
 // without ever having a membership row) must get 404, not a chat count for a
-// membership that doesn't exist — DELETE /membership would 404 them too, and
-// Task 8's frontend subscriber branch is designed around this 404.
+// membership that doesn't exist. DELETE /membership returns the same 404.
 func TestMembershipImpact_NonMember(t *testing.T) {
 	store := &mockStore{roleErr: kbmembers.ErrNotFound, countChats: 7}
 	handler := kbmembers.NewHandler(store, &mockPending{})

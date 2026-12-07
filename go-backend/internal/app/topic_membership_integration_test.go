@@ -1,0 +1,150 @@
+//go:build integration
+
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/kb"
+	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kbmembers"
+	"github.com/justrag/go-backend/internal/openaicompat"
+	"github.com/justrag/go-backend/internal/publicapi"
+)
+
+func TestTopicMembershipSurfaces(t *testing.T) {
+	host, port, name := os.Getenv("DB_HOST"), os.Getenv("DB_PORT"), os.Getenv("DB_NAME")
+	if host == "" || port == "" || name == "" {
+		t.Skip("topic membership tests require DB_* env")
+	}
+	ctx := context.Background()
+	dsn := (&url.URL{Scheme: "postgres", Host: host + ":" + port, Path: name,
+		User: url.UserPassword(os.Getenv("DB_USER"), os.Getenv("DB_PASSWORD"))}).String()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	userID := uuid.NewString()
+	exec(`INSERT INTO users (id, username, password_hash, role) VALUES ($1, $2, 'x', 'user')`, userID, userID)
+	t.Cleanup(func() { exec(`DELETE FROM users WHERE id = $1`, userID) })
+
+	topic := func(suffix, visibility string, published bool, role string) string {
+		t.Helper()
+		id := "ffffffff-ffff-4fff-8fff-" + uuid.NewString()[25:] + suffix
+		exec(`INSERT INTO knowledge_bases (id, name, visibility, is_published, created_at)
+			VALUES ($1, 'membership test', $2, $3, '2999-01-01')`, id, visibility, published)
+		t.Cleanup(func() { exec(`DELETE FROM knowledge_bases WHERE id = $1`, id) })
+		if role != "" {
+			exec(`INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, $3)`, id, userID, role)
+		}
+		return id
+	}
+	private := topic("1", "private", false, "owner")
+	joined := topic("2", "public", true, "edit")
+	staged := topic("3", "public", false, "admin")
+	unjoined := topic("4", "public", true, "")
+	hidden := topic("5", "public", false, "")
+
+	kbs := kb.NewStore(pool)
+	access := kbaccess.NewStore(pool)
+	user := &auth.Claims{ID: userID, Role: auth.RoleUser}
+	request := func(h http.HandlerFunc, method, path, topicID, preview string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		r.SetPathValue("id", topicID)
+		r.Header.Set(kbaccess.PreviewRoleHeader, preview)
+		w := httptest.NewRecorder()
+		h(w, r.WithContext(auth.WithUser(r.Context(), user)))
+		return w
+	}
+
+	discover := publicapi.NewHandler(&publicAPIDeps{kbStore: kbs}, nil, nil)
+	var ids []string
+	for offset := 0; offset < 4; offset += 2 {
+		w := request(discover.ListKBs, http.MethodGet, fmt.Sprintf("/api/v1/kb?limit=2&offset=%d", offset), "", "")
+		var rows []kb.KBRow
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); w.Code != http.StatusOK || err != nil || len(rows) != 2 {
+			t.Fatalf("page %d: status %d, body %s, parse error %v", offset, w.Code, w.Body, err)
+		}
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+	}
+	want := []string{private, joined, staged, unjoined}
+	slices.Sort(want)
+	slices.Reverse(want)
+	if !slices.Equal(ids, want) {
+		t.Errorf("public API: got %v, want %v", ids, want)
+	}
+
+	router := &kbRouterCandidateAdapter{store: kbs}
+	candidates, err := router.ListKBRouterCandidates(ctx, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var candidateIDs []string
+	for _, c := range candidates {
+		candidateIDs = append(candidateIDs, c.ID)
+	}
+	want = slices.DeleteFunc(want, func(id string) bool { return id == unjoined })
+	if !slices.Equal(candidateIDs, want) {
+		t.Errorf("router: got %v, want %v", candidateIDs, want)
+	}
+
+	models := openaicompat.NewHandler(&openaiDeps{PGStore: kbs, kbAccessStore: access}, nil, nil)
+	for _, role := range []string{auth.RoleUser, auth.RoleAdmin} {
+		user.Role = role
+		w := request(models.ListModels, http.MethodGet, "/openai/v1/models", "", "")
+		var out struct {
+			Data []struct{ ID string }
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); w.Code != http.StatusOK || err != nil {
+			t.Fatalf("models: status %d, body %s, parse error %v", w.Code, w.Body, err)
+		}
+		for _, id := range []string{private, joined, staged, unjoined, hidden} {
+			present := slices.ContainsFunc(out.Data, func(row struct{ ID string }) bool { return row.ID == "kb-"+id })
+			if expected := id != unjoined && id != hidden || role == auth.RoleAdmin; present != expected {
+				t.Errorf("models for %s: %s present = %v, want %v", role, id, present, expected)
+			}
+		}
+	}
+
+	user.Role = auth.RoleUser
+	members := kbmembers.NewHandler(kbmembers.NewStore(pool), nil)
+	join := kbaccess.NewMiddleware(access).RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(members.JoinPublicKB))
+	for _, tc := range []struct {
+		id, preview string
+		want        int
+	}{
+		{staged, "view", http.StatusForbidden},
+		{staged, "", http.StatusForbidden},
+		{private, "", http.StatusForbidden},
+		{hidden, "", http.StatusForbidden},
+		{uuid.NewString(), "", http.StatusNotFound},
+		{unjoined, "", http.StatusOK},
+	} {
+		w := request(join.ServeHTTP, http.MethodPost, "/api/kb/"+tc.id+"/join", tc.id, tc.preview)
+		if w.Code != tc.want {
+			t.Errorf("join %s preview %q: status %d, want %d, body %s", tc.id, tc.preview, w.Code, tc.want, w.Body)
+		}
+	}
+}

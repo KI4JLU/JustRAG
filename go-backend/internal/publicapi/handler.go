@@ -33,7 +33,7 @@ import (
 // It combines KB listing with the chat operations used by the internal chat package.
 type Store interface {
 	// KB listing
-	ListKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error)
+	ListDiscoverableKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error)
 	// Chat operations
 	GetChats(ctx context.Context, kbID, userID string) ([]chat.ChatRow, error)
 	GetChatByID(ctx context.Context, chatID string) (*chat.ChatRow, error)
@@ -279,7 +279,7 @@ func (h *Handler) ListKBs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	kbs, err := h.store.ListKnowledgeBases(r.Context(), user.ID, limit, offset)
+	kbs, err := h.store.ListDiscoverableKnowledgeBases(r.Context(), user.ID, limit, offset)
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch knowledge bases")
 		return

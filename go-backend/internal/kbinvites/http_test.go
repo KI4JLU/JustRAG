@@ -242,9 +242,9 @@ func TestPreviewStatus(t *testing.T) {
 			tg.Revoked = true
 			return tg
 		}, "user", "revoked", "", false},
-		{"published public KB, view link: implicit access suffices", func() kbinvites.LinkTarget {
+		{"published public KB, view link: implicit access still needs a membership", func() kbinvites.LinkTarget {
 			return publicPublished("view")
-		}, "user", "member", "view", true},
+		}, "user", "invite", "view", true},
 		{"published public KB, edit link: still an invitation", func() kbinvites.LinkTarget {
 			return publicPublished("edit")
 		}, "user", "invite", "view", true},
@@ -305,7 +305,7 @@ func TestPreviewRevokedOutsiderShape(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := map[string]any{"status": "revoked", "kbName": "Kurs", "role": "", "isFavorite": false, "inOverview": false, "canSubscribe": false}
+	want := map[string]any{"status": "revoked", "kbName": "Kurs", "role": "", "isFavorite": false, "inOverview": false, "canJoin": false}
 	if len(got) != len(want) {
 		t.Fatalf("body = %v, want exactly %v", got, want)
 	}

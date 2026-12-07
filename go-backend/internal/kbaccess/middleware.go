@@ -149,6 +149,18 @@ func ResolveRole(kb *KnowledgeBase, sysRole, memberRole string) (role, origin st
 	return "", ""
 }
 
+// JoinRequiredCode is the error code of a refusal that joining the KB would
+// lift: the caller can read a published public KB but is no member of it.
+const JoinRequiredCode = "kb_join_required"
+
+// RequiresJoin reports whether the caller's only access to kb is the implicit
+// view a published public KB gives everyone (OriginPublic). Chat surfaces
+// refuse such a caller; reading and the agent surfaces do not.
+func RequiresJoin(kb *KnowledgeBase, sysRole, memberRole string) bool {
+	_, origin := ResolveRole(kb, sysRole, memberRole)
+	return origin == OriginPublic
+}
+
 // Capabilities is what a caller may do with a KB's sources, resolved from
 // their effective KB role and the KB's SourcePermissions. The JSON shape is
 // the capabilities object on the KB list and detail responses, so the UI
@@ -369,9 +381,14 @@ func (m *Middleware) RequireKBRole(required string) func(http.Handler) http.Hand
 // research — and therefore stay open in a preview: the previewing admin asks
 // questions as the previewed role, and those create real chats (stored with
 // the preview role, see internal/chat). Nothing on such a route may change
-// the KB, its settings, or the caller's membership, subscription or filters.
+// the KB, its settings, or the caller's membership or filters.
+//
+// Using a KB takes a membership: the implicit view every user holds on a
+// published public KB (OriginPublic) is enough to read it and for the agent
+// surfaces (/api/v1, MCP), not to chat with it. Such a caller gets 403 with
+// code JoinRequiredCode, so the client can offer to join (Atlas#145).
 func (m *Middleware) RequireKBUse() func(http.Handler) http.Handler {
-	return m.resolveKB(true, func(_ string, _ *KnowledgeBase, _, role string) bool {
+	return m.resolveKBMember(true, func(_ string, _ *KnowledgeBase, _, role string) bool {
 		return AtLeast(role, RoleView)
 	})
 }
@@ -397,6 +414,16 @@ func (m *Middleware) RequireOperableKB() func(http.Handler) http.Handler {
 // system admin's operate-any-KB pass (RequireOperableKB) does not apply in a
 // preview either. Unless previewWrites is set, the preview may only read.
 func (m *Middleware) resolveKB(previewWrites bool, allow func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool) func(http.Handler) http.Handler {
+	return m.resolveKBGate(previewWrites, false, allow)
+}
+
+// resolveKBMember is resolveKB that also refuses a caller whose role is only
+// the implicit public view (RequiresJoin) with 403 JoinRequiredCode.
+func (m *Middleware) resolveKBMember(previewWrites bool, allow func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool) func(http.Handler) http.Handler {
+	return m.resolveKBGate(previewWrites, true, allow)
+}
+
+func (m *Middleware) resolveKBGate(previewWrites, needsMember bool, allow func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
@@ -442,6 +469,11 @@ func (m *Middleware) resolveKB(previewWrites bool, allow func(sysRole string, kb
 
 			role := EffectiveRole(kb, user.Role, memberRole)
 			sysRole := user.Role
+			if needsMember && preview == "" && RequiresJoin(kb, user.Role, memberRole) {
+				httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, JoinRequiredCode,
+					"Join this topic to use it")
+				return
+			}
 			if preview != "" {
 				if !MayPreview(role) {
 					httputil.WriteJSONCtx(ctx, w, http.StatusForbidden,

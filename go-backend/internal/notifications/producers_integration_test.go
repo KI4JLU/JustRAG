@@ -5,8 +5,7 @@
 //
 // Oracle: the routing rules in Producers.FileFinished's doc, checked on the
 // rows each user ends up with; visibility through the real
-// kbaccess.EffectiveRole (a subscriber of a topic that went private, or was
-// never published, hears nothing). Requires a live main Postgres.
+// kbaccess.EffectiveRole. Requires a live main Postgres.
 
 package notifications_test
 
@@ -41,14 +40,6 @@ func addMember(t *testing.T, pool *pgxpool.Pool, kbID, userID, role string) {
 	if _, err := pool.Exec(context.Background(),
 		`INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, $3)`, kbID, userID, role); err != nil {
 		t.Fatalf("insert member: %v", err)
-	}
-}
-
-func subscribe(t *testing.T, pool *pgxpool.Pool, kbID, userID string) {
-	t.Helper()
-	if _, err := pool.Exec(context.Background(),
-		`INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1, $2, 'subscribed')`, kbID, userID); err != nil {
-		t.Fatalf("insert subscription: %v", err)
 	}
 }
 
@@ -97,27 +88,26 @@ func TestFileFinishedRouting(t *testing.T) {
 
 	owner := makeUser(t, pool, "")
 	uploader := makeUser(t, pool, "")
-	subscriber := makeUser(t, pool, "")
+	member := makeUser(t, pool, "")
 	kb := makeKB(t, pool, owner, "public", true)
 	addMember(t, pool, kb, uploader, "edit")
-	subscribe(t, pool, kb, subscriber)
-	subscribe(t, pool, kb, uploader) // told as uploader, not twice
+	addMember(t, pool, kb, member, "view")
 
 	// Two uploads: one coalesced ingest_completed for the uploader, one
-	// coalesced kb_updated for the subscriber.
+	// coalesced kb_updated for the member.
 	p.FileFinished(ctx, makeFile(t, pool, kb, uploader, "completed", "upload"))
 	p.FileFinished(ctx, makeFile(t, pool, kb, uploader, "partial", "upload"))
 	if got := entries(t, pool, uploader); got["ingest_completed"] != 2 || len(got) != 1 {
 		t.Fatalf("uploader: %v", got)
 	}
-	if got := entries(t, pool, subscriber); got["kb_updated"] != 2 || len(got) != 1 {
-		t.Fatalf("subscriber: %v", got)
+	if got := entries(t, pool, member); got["kb_updated"] != 2 || len(got) != 1 {
+		t.Fatalf("member: %v", got)
 	}
-	if got := entries(t, pool, owner); len(got) != 0 {
-		t.Fatalf("owner told about an upload: %v", got)
+	if got := entries(t, pool, owner); got["kb_updated"] != 2 || len(got) != 1 {
+		t.Fatalf("owner updates: %v", got)
 	}
 
-	// A failed upload: only the uploader, with the reason; subscribers hear nothing.
+	// A failed upload: only the uploader, with the reason; members hear nothing.
 	p.FileFinished(ctx, makeFile(t, pool, kb, uploader, "error", "upload"))
 	if got := entries(t, pool, uploader); got["ingest_failed"] != 1 {
 		t.Fatalf("uploader after failure: %v", got)
@@ -126,8 +116,8 @@ func TestFileFinishedRouting(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT data->>'reason' FROM notifications WHERE user_id = $1 AND type = 'ingest_failed'`, uploader).Scan(&reason); err != nil || reason == "" {
 		t.Fatalf("failure reason: %q %v", reason, err)
 	}
-	if got := entries(t, pool, subscriber); got["kb_updated"] != 2 {
-		t.Fatalf("subscriber after failure: %v", got)
+	if got := entries(t, pool, member); got["kb_updated"] != 2 {
+		t.Fatalf("member after failure: %v", got)
 	}
 
 	// A crawl page without an uploader: the topic's owner gets source_updated.
@@ -137,24 +127,24 @@ func TestFileFinishedRouting(t *testing.T) {
 	}
 
 	// Still processing: nothing.
-	before := entries(t, pool, subscriber)["kb_updated"]
+	before := entries(t, pool, member)["kb_updated"]
 	p.FileFinished(ctx, makeFile(t, pool, kb, uploader, "processing", "upload"))
-	if entries(t, pool, subscriber)["kb_updated"] != before {
+	if entries(t, pool, member)["kb_updated"] != before {
 		t.Fatal("a file still processing was reported")
 	}
 }
 
-func TestFileFinishedSkipsSubscribersWhoCannotSee(t *testing.T) {
+func TestFileFinishedSkipsMembersOfPrivateTopics(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	p := newProducers(pool)
 	owner := makeUser(t, pool, "")
 	sub := makeUser(t, pool, "")
-	kb := makeKB(t, pool, owner, "public", false) // staged, not published
-	subscribe(t, pool, kb, sub)
+	kb := makeKB(t, pool, owner, "private", false)
+	addMember(t, pool, kb, sub, "view")
 	p.FileFinished(ctx, makeFile(t, pool, kb, owner, "completed", "upload"))
 	if got := entries(t, pool, sub); len(got) != 0 {
-		t.Fatalf("subscriber of an unpublished topic told: %v", got)
+		t.Fatalf("member of an private topic told: %v", got)
 	}
 }
 
@@ -307,17 +297,16 @@ func TestFileFinishedReviewCases(t *testing.T) {
 		t.Fatalf("revoked uploader told: %v", got)
 	}
 
-	// ingest_completed off must not swallow kb_updated for a subscribed uploader.
+	// ingest_completed off must not swallow kb_updated for a member who uploaded.
 	pub := makeKB(t, pool, owner, "public", true)
 	up := makeUser(t, pool, "")
 	addMember(t, pool, pub, up, "edit")
-	subscribe(t, pool, pub, up)
 	if err := s.SetPreferences(ctx, up, []notifications.Preference{{Type: notifications.TypeIngestCompleted, Delivery: notifications.DeliveryOff}}); err != nil {
 		t.Fatal(err)
 	}
 	p.FileFinished(ctx, makeFile(t, pool, pub, up, "completed", "upload"))
 	if got := entries(t, pool, up); got["kb_updated"] != 1 || got["ingest_completed"] != 0 {
-		t.Fatalf("subscribed uploader with ingest off: %v", got)
+		t.Fatalf("member who uploaded with ingest off: %v", got)
 	}
 }
 

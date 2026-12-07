@@ -1,7 +1,7 @@
 // Package kbvisibility owns the two transactions that move a knowledge base
 // between private and public. Both are single-purpose and transactional
 // because they touch three things at once — the KB row, the owner membership
-// and (on unpublish) every subscription — and a partial failure would leave a
+// and (on unpublish) the self-joined viewer memberships — and a partial failure would leave a
 // KB with two owners or none.
 package kbvisibility
 
@@ -37,8 +37,8 @@ type Candidate struct {
 	LastName  *string `json:"lastName"  db:"last_name"`
 }
 
-// Impact backs the unpublish confirmation dialog: how many subscribers lose
-// the KB from their overview, and who can take it over.
+// Impact reports the self-joined viewers whose membership is revoked and
+// the owner candidates. Subscribers retains the existing JSON field name.
 type Impact struct {
 	Subscribers int         `json:"subscribers"`
 	Candidates  []Candidate `json:"candidates"`
@@ -68,24 +68,11 @@ var _ Store = (*PGStore)(nil)
 // previous owner keeps full access as a KB admin, and system admins are
 // covered implicitly by rule 3 of kbaccess.EffectiveRole.
 //
-// Publishing is staged: it also forces is_published = false, so a freshly
-// published KB is public-but-not-yet-live — visible only to its KB members
-// (any role, incl. the just-demoted ex-owner) and to system admins, until an
-// operator flips the catalog toggle in the admin tab. This is delivered by
-// kb.ListGlobalKnowledgeBases's non-admin overview query, whose kb_members
-// EXISTS arm is OR'd ahead of, and independent of, is_published — that arm is
-// what makes a member see the KB while it stays staged; the subscription and
-// auto_subscribe arms still require is_published = true, so an ordinary
-// subscriber never does. Two reasons is_published is set here rather than
-// left alone. It DEFAULTS to true (migration 0012), so without the write a
-// first publish would go world-readable the instant the button is clicked,
-// with no chance to fill or proof-read the KB — the spec's „erst befüllt und
-// getestet … dann live". And Unpublish sets is_published = false, so
-// re-publishing a KB that was ever unpublished would otherwise land in a
-// silently invisible state that nothing resets. Setting it here makes
-// publish and unpublish symmetric.
+// A staged public KB lets members and system admins fill and proof-read it
+// before it becomes discoverable. Set is_published explicitly because the
+// column defaults to true and Unpublish clears it.
 //
-// The explicit user_id = NULL is not redundant. Migration 0064's
+// // The explicit user_id = NULL is not redundant. Migration 0064's
 // kb_members_sync_owner_trg fires only WHEN (NEW.role = 'owner'); demoting the
 // owner to admin does not satisfy that clause, so the mirror on
 // knowledge_bases.user_id would keep pointing at the ex-owner and the ~40
@@ -152,15 +139,14 @@ func PublishTx(ctx context.Context, tx pgx.Tx, kbID string, live bool) error {
 // when there are none); this function only verifies that the target ends up
 // with a row.
 //
-// Subscriptions are deleted rather than kept: the KB is no longer discoverable
-// and the rows would be unreachable clutter. Chats are deliberately NOT
-// deleted — losing access is not the same as asking to be removed. The
-// topic filters (favorites, category links) of users who lose access go.
+// Self-joined viewers lose access when the topic goes private. Explicit
+// grants and higher roles persist, as do chats. Filters of users who lose
+// access are removed so they do not return on a later publication.
 func (s *PGStore) Unpublish(ctx context.Context, kbID, newOwnerID string) error {
 	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
 			UPDATE knowledge_bases
-			SET visibility = 'private', auto_subscribe = false, is_published = false
+			SET visibility = 'private', is_published = false
 			WHERE id = $1::uuid AND visibility = 'public'`, kbID)
 		if err != nil {
 			return fmt.Errorf("Unpublish: set visibility: %w", err)
@@ -190,8 +176,8 @@ func (s *PGStore) Unpublish(ctx context.Context, kbID, newOwnerID string) error 
 		}
 
 		if _, err := tx.Exec(ctx,
-			`DELETE FROM kb_subscriptions WHERE kb_id = $1::uuid`, kbID); err != nil {
-			return fmt.Errorf("Unpublish: drop subscriptions: %w", err)
+			`DELETE FROM kb_members WHERE kb_id = $1::uuid AND joined_public AND role = 'view'`, kbID); err != nil {
+			return fmt.Errorf("Unpublish: revoke self-joined viewers: %w", err)
 		}
 
 		// Per-user topic filters (migration 0086) of everyone who loses view:
@@ -219,10 +205,10 @@ func (s *PGStore) UnpublishImpact(ctx context.Context, kbID string) (Impact, err
 	var impact Impact
 
 	err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(*)::int FROM kb_subscriptions
-		WHERE kb_id = $1::uuid AND state = 'subscribed'`, kbID).Scan(&impact.Subscribers)
+		SELECT COUNT(*)::int FROM kb_members
+		WHERE kb_id = $1::uuid AND joined_public AND role = 'view'`, kbID).Scan(&impact.Subscribers)
 	if err != nil {
-		return Impact{}, fmt.Errorf("UnpublishImpact: count subscribers: %w", err)
+		return Impact{}, fmt.Errorf("UnpublishImpact: count self-joined viewers: %w", err)
 	}
 
 	candidates, err := pgxutil.QueryRows[Candidate](ctx, s.pool, `

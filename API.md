@@ -383,21 +383,19 @@ for the key's owner; the public API has no single-KB read route.
 (`GET /search`) returns file hits only from topics where the caller holds
 `seeSources`. A refused request is `403 {"error": …}`.
 
-### Catalog, subscriptions and categories
+### Catalog and categories
 
-Discovery and subscription of public KBs. A subscription decides whether a public KB appears in the caller's overview; the system-admin-curated categories are the catalog's filter tabs (the caller's own chips are the per-user topic filters below).
+Discover public topics and filter them by the platform categories.
 
 | Method | Path | Access |
 |---|---|---|
 | GET | `/kb/catalog` | authenticated |
-| PUT | `/kb/{id}/subscription` | KB view |
-| DELETE | `/kb/{id}/subscription` | KB view |
 | GET | `/kb-categories` | authenticated |
 | GET | `/kb/{id}/categories` | KB view |
 | PUT | `/kb/{id}/categories` | KB admin |
 
-- `GET /kb/catalog` lists published public KBs plus staged public KBs the caller is a member of. Each entry carries what the „Entdecken" card shows: `colors` (the start page's `{from, to}`, the default ones while the KB has no start page, `null` when it chose none), `fileCount`, and `lastIngestedAt` (omitted before the first successful ingest).
-- `DELETE /kb/{id}/subscription` is the "remove from Favoriten" star: it writes an opt-out and keeps memberships and chats.
+- `GET /kb/catalog` lists published public KBs plus staged public KBs the caller is a member of. Each entry has `id`, `name`, `description`, `categoryIds`, `joined` (the caller has a membership), `myRole` (the membership role or `null`), `isFavorite`, and `userCategoryIds`. The card also receives `colors` (the start page's `{from, to}`, the default ones while the KB has no start page, `null` when it chose none), `fileCount`, `lastIngestedAt` (omitted before the first successful ingest), `createdBy` (the creator's display name — first and last name, else the username — or `null`), and `admins` (display names of the members with role `admin` or `owner`, longest-serving first), and `memberCount` (every member, any role).
+- `GET /kb/global` lists the caller’s public memberships, including staged topics. The former subscription endpoints have been removed.
 - Category CRUD is under Admin (`/admin/kb-categories`). A category carries `colorSlot` (1–9, the palette slot `--color-category-N`): `POST`/`PATCH` take an optional `colorSlot` (`400` outside 1–9); without one, create picks the least-used slot and update keeps the colour. A category may also carry `color`, a freely picked `#rrggbb` (any case accepted, stored and returned lowercase; `400` otherwise): `POST`/`PATCH` take it optionally, update keeps it when absent and `""` clears it. Clients draw `color` when set, the slot otherwise.
 - `PUT /kb/{id}/categories` takes at most **one** id (`400` otherwise; `[]` clears it), for private and public KBs alike. Older rows with several categories stay readable until the KB is saved again.
 
@@ -647,9 +645,7 @@ The settings dialog's „Startseite" and „Verhalten" in one save, with a versi
 
 The shell's chip row: a favorite (star) on any KB the caller can see, and the
 caller's own categories with their KB assignments. Both are personal display
-state and grant no access. A favorite is not a subscription: subscribing
-decides whether a global KB is in the caller's overview at all, while the star
-pins any KB — private or global — to the "Favoriten" chip.
+state and grant no access. The star pins a visible topic to the "Favoriten" chip.
 
 | Method | Path | Gate | Success |
 |---|---|---|---|
@@ -837,9 +833,9 @@ the app, and search is no exception.
 ```
 
 - `kbId` echoes the (canonicalised) scope, or `null` for a global search.
-- `topics[].description` is the description, falling back to the header text,
-  whitespace-collapsed and cut at 160 characters (ending in `…` when cut);
-  `null` when both are empty. `role` is the caller's effective KB role.
+- `topics[].description` is the start page's description (the header text is
+  matched but never shown), whitespace-collapsed and cut at 160 characters
+  (ending in `…` when cut); `null` when empty. `role` is the caller's effective KB role.
 - `match` on topics, sources and chats is one of `prefix`, `substring`,
   `fuzzy` (see above). Message hits carry no `match`: they are always
   full-text hits.
@@ -878,19 +874,20 @@ and `/kb/{id}/share[/{userId}]` endpoints.
 | GET | `/invites/{token}` | authenticated (no KB role) |
 | POST | `/invites/{token}/redeem` | authenticated (no KB role) |
 | POST | `/kb/{id}/transfer-owner` | owner |
+| POST | `/kb/{id}/join` | authenticated, published public KB |
 | DELETE | `/kb/{id}/membership` | view (self) |
 | GET | `/kb/{id}/membership/impact` | view (self) |
 
 `PUT /members/{userId}` and `POST /members/bulk` accept `view`, `edit` and
 `admin` only — ownership moves solely through `/transfer-owner`, and the target
 must already be a member. `DELETE /members/{userId}` (an admin revoking someone)
-leaves that user's chats intact; `DELETE /membership` (self-service leave)
-deletes them, and `GET /membership/impact` returns the chat count backing the
-confirmation dialog. The member list sits behind `admin`, not `view`: on a
-published global KB every authenticated caller resolves to `view`, and the
-roster is not theirs to read. An expert review's temporary view access is no
+leaves that user’s chats intact. An expert review's temporary view access is no
 membership here: `POST /members/bulk` adds such a reviewer (`shared`, not
 `alreadyHadAccess`), and both routes make the grant permanent.
+
+`POST /kb/{id}/join` is idempotent and takes no body. It grants `view` on a published public topic or preserves the caller’s existing membership role. It returns 200 with `{kbId, kbName, role}`. A missing KB returns 404. A private or staged topic returns 403. The route rejects preview writes.
+
+`DELETE /kb/{id}/membership` leaves the topic and keeps the caller’s chats by default. Pass `?deleteChats=true` or the JSON body `{"deleteChats": true}` to delete their chats, agent sessions, and runs. The query value takes precedence. The response is 200 with `{deletedChats}`, where the count is zero when chats are kept. `GET /kb/{id}/membership/impact` returns `{chatCount}` for the leave dialog. An owner must transfer ownership before leaving (409). A caller with no membership gets 404.
 
 An invite link is a permanent, revocable credential that grants the role it
 was minted with. The two token routes are deliberately not KB-gated — the
@@ -898,24 +895,22 @@ caller has no role on the KB yet — and share a rate limit of 30 requests per
 minute.
 
 `GET /invites/{token}` changes nothing and says what opening the link means for
-the caller: `{status, kbName, role, isFavorite, inOverview, canSubscribe, kbId, linkRole,
+the caller: `{status, kbName, role, isFavorite, inOverview, canJoin, kbId, linkRole,
 description?, category?, fileCount?, lastIngestedAt?, roleName?}`. `status` is
 `invite` (the caller can join; the web app asks first), `member` (the caller
-already has a membership, or implicit access at least as strong as `linkRole`;
+already has a membership or system-admin access at least as strong as `linkRole`;
 the link changes nothing for them, revoked or not) or `revoked` (the link was
 revoked and the caller is not a member). `role` is the caller's current
-effective role, `""` for none. `inOverview` says whether the KB shows in the
-caller's overview (for a public KB: not opted out, and a member, or published
-with a subscription or `auto_subscribe`); `canSubscribe` whether a subscription can put it there (a published public KB). `category`, `fileCount`,
+effective role, `""` for none. `inOverview` reports whether the caller has a membership. `canJoin` is true for a published public topic with no membership. `category`, `fileCount`,
 `lastIngestedAt` and `roleName` are what the KB's start page shows in its title
 block (`roleName` only while the start page offers no further roles). For a
 revoked link the caller has no access to, the answer is `{status, kbName, role,
-isFavorite: false, inOverview: false, canSubscribe: false}` and nothing else. Unknown token: 404.
+isFavorite: false, inOverview: false, canJoin: false}` and nothing else. Unknown token: 404.
 An expert review's temporary view access counts for `role` while it lasts (an
 expired one is no access) but is no membership: the link still offers such a
 reviewer an `invite`, and redeeming it makes the grant permanent with the link's role.
 
-`POST /invites/{token}/redeem` joins with the link's role. A link never changes
+`POST /invites/{token}/redeem` grants the link’s role, including a view membership for a public viewer. A link never changes
 an existing membership, up or down: a member gets `alreadyMember: true` with
 their unchanged role, and nothing is written. A revoked link is 410 with code
 `invite_revoked` for everyone, members included. `DELETE /kb/{id}/invite-links/{linkId}` revokes rather than
@@ -1028,6 +1023,10 @@ Every user's personal file library; a KB's indexed copy references a library fil
 - `POST /library/chat[?stream=true]` answers from 1–20 of the caller's library files without a KB; it uses the `chat` rate limit. Messages and deletion reuse `GET /chats/{id}/messages` and `DELETE /chats/{id}`.
 
 ### Chat
+
+Web chat and agent chat return `403 {"code":"kb_join_required","error":…}`
+when a published public topic is accessible through implicit view alone.
+The caller can join through `POST /kb/{id}/join` and retry.
 
 | Method | Path |
 |---|---|
@@ -1363,6 +1362,11 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 | GET | `/system-health/subsystems` |
 | POST | `/system-health/ai-check` |
 
+Chat and message totals and activity series use each record’s creation day.
+Chat deletion leaves those figures intact. The chat and message series and totals
+include the calendar days at both date-range endpoints. Feedback and retrieval
+quality still use live rows.
+
 ### Admin
 
 | Method | Path |
@@ -1452,7 +1456,7 @@ All admin routes need a system role of `admin` or `superadmin`; these are **supe
 - `GET /admin/global-kbs` lists the public KBs, each with `fileCount` and `lastIngestedAt` (omitted before the first successful ingest) — the two „Entdecken" card fields the admin list checks for completeness.
 - `/admin/role-templates` is „Vorlagen" › Rollen, the template roles of the catalog (`role_templates`; migration 0100 writes the default set — `chat` (the default), `summary` and `it` (Support), both starting with a sent instruction, and `filecheck` — and deletes the earlier `research`, `tutor`, `admin`, `editor`, moving the topics and chats that used them to `chat`; templates an admin created stay). `GET` lists them in display order as `[{id, icon, isDefault, enabled, name: {de, en}, description: {de, en}, prompt: {de, en}, cover: {from, to}, start, usedBy}]` — `usedBy` counts the KBs that use the role as their active role or on a start page card. `POST` (create; the server picks the `id`, `t-` + 8 hex) and `PUT /{roleId}` take the same shape without `id`/`usedBy` and answer with the list. `lang` (`de`, the default, or `en`) names the language the admin wrote in; after the save the server translates that language's texts into the other one in the background (fast-tier model, no KB), and until then — or when the translation fails — the other language keeps its texts, an empty German text taking the English one. `start` is how a chat in the role starts where a KB sets up none of its own (`null` = the input field): `{kind: "input"|"task"|"file", text: {de, en}, send, instruction: {de, en}, suggestions: {questionsOn, questionMode, dynamicCount, fixedQuestions: {de: [], en: []}}}`, checked like a shown start page card in both languages; the catalog (`GET /kb-behavior/catalog`) serves it per role in the asked language, shaped like a start page `roleStarts` entry. `400` for an unknown `icon` or `lang`, a missing name or prompt in `lang`, a name over 80, a description over 200 or a prompt over 8000 characters, a `cover` colour that is not `#RRGGBB`, a disabled default, or `isDefault: false` on the default (another role takes it instead — setting `isDefault` on one clears it on the previous). An empty English text falls back to the German one. `enabled: false` stops offering the role for new picks; KBs and chats that use it keep it, and the catalog still lists it with `enabled: false`. `DELETE /{roleId}`: `400` for the default, `409` while `usedBy > 0`. `PUT /order` takes `{ids}` naming every role once. A change reaches the other server and worker instances within 30 seconds.
 - `GET /admin/kb-overview` is the KB-Übersicht (activity, freshness, sync status, RAGAS, injection flags per KB).
-- `POST /admin/kb/{id}/publish` makes a KB public but staged (`is_published = false`); an open publication proposal of the topic is closed in the same transaction as `accepted` (no `decidedBy`) and its expert reviews end with their temporary access; `unpublish` needs a new owner, and `unpublish-impact` returns the numbers and owner candidates for its confirmation dialog.
+- `POST /admin/kb/{id}/publish` makes a KB public but staged (`is_published = false`); an open publication proposal of the topic is closed in the same transaction as `accepted` (no `decidedBy`) and its expert reviews end with their temporary access; `unpublish` needs a new owner, and removes self-joined memberships still at `view`. Chats are kept. `unpublish-impact` returns `{subscribers, candidates}`, where `subscribers` counts those self-joined viewer memberships.
 - `GET /admin/feedback/chunks?kb_id=&limit=` lists the most net-negatively rated chunks; `GET /admin/agent-metrics` the orchestrator outcome distributions.
 - `POST /admin/mcp/reload` re-reads `mcp_servers` and returns the fresh per-server status.
 
@@ -1523,8 +1527,8 @@ All routes below are under `/api/v1` and require `Authorization: Bearer <api-key
 
 Notes:
 
-- `GET /api/v1/kb` rows carry the `capabilities` object (`seeSources`, `addSources`, `previewSources`, `downloadSources`, `seeCitations`, `manageSources`) resolved for the API key's owner, the same shape as the web API's KB list. The `api-user` system role adds no KB rights of its own; only the owner's KB roles count.
-- KB permissions are still enforced. A file selection (`selectedFileIds` on `POST /kb/{id}/chat`, `fileIds` on `POST /kb/{id}/research`) is not gated by the per-KB source permissions: any caller with KB view access may restrict a turn to chosen files.
+- `GET /api/v1/kb` lists the key owner’s memberships and all published public KBs, in one deduplicated list ordered by newest creation time, then descending ID. Apply `limit` (default 50, maximum 100) and `offset` to that list. Rows carry the `capabilities` object (`seeSources`, `addSources`, `previewSources`, `downloadSources`, `seeCitations`, `manageSources`) resolved for the API key's owner, the same shape as the web API's KB list. The `api-user` system role adds no KB rights of its own; only the owner's KB roles count.
+- Chat, research, chat listing, message listing, and MCP accept implicit public view access. A file selection (`selectedFileIds` on `POST /kb/{id}/chat`, `fileIds` on `POST /kb/{id}/research`) is not gated by the per-KB source permissions: any caller with KB view access may restrict a turn to chosen files.
 - `POST /api/v1/kb/{id}/research` supports streaming and non-streaming behavior.
 - Streaming responses (`POST /kb/{id}/chat` with `stream`, `POST /kb/{id}/research`) may carry SSE comment lines (`: ping`) in silent phases (model reasoning, slow tool calls): a keep-alive per the WHATWG SSE spec, carrying no `data:` payload. Clients that only parse `data:` lines are unaffected.
 - `POST /api/v1/kb/{id}/mcp` exposes the KB as an MCP server with the single tool `ask_kb` (KB view); `404` unless `mcp_server_enabled` is on.
@@ -1540,6 +1544,10 @@ All routes below are under `/openai/v1` and require an API key.
 | POST | `/chat/completions` |
 
 Model IDs are exposed as `kb-{uuid}` and map directly to knowledge bases.
+`GET /openai/v1/models` lists the key owner’s memberships. System admins also
+receive all public KBs, including staged ones. Chat completions on a public
+topic require membership for ordinary callers. Implicit public view alone
+returns 403 with an instruction to join in the web app.
 
 ### Source attribution
 

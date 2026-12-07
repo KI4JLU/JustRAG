@@ -770,6 +770,7 @@ func kbDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_members WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_invite_link_redemptions WHERE link_id IN (SELECT id FROM kb_invite_links WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM kb_invite_links WHERE kb_id = $1`, []any{kbID}},
+		// Legacy rows remain until a follow-up migration drops the table.
 		{`DELETE FROM kb_subscriptions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_settings_versions WHERE kb_id = $1`, []any{kbID}},

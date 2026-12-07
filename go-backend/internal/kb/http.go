@@ -147,7 +147,7 @@ type KBRow struct {
 	// ListGlobalKnowledgeBasesWithUserFilters and GetKnowledgeBase — and on
 	// CreateKnowledgeBase's result (a KB that did not exist a moment ago has
 	// no filters yet). Nil on everything an API key reaches: the plain
-	// ListKnowledgeBases/ListGlobalKnowledgeBases behind GET /api/v1/kb,
+	// KB list queries behind GET /api/v1/kb,
 	// /openai/v1/models and the KB router never run the per-user subqueries,
 	// so personal display state does not leak into integrations.
 	*UserFilters
@@ -220,7 +220,7 @@ func ResolveAllCapabilities(rows []KBRow, sysRole string) {
 // caller's own and say nothing about anyone else's.
 type UserFilters struct {
 	// IsFavorite is true when the caller starred this KB (a kb_favorites
-	// row exists). Distinct from a subscription: it pins any topic to the
+	// row exists). The star pins a visible topic to the
 	// "Favoriten" chip, while subscribing decides whether a global topic is
 	// in the overview at all.
 	IsFavorite bool `json:"isFavorite"`
@@ -338,19 +338,7 @@ func (h *Handler) ListKnowledgeBases(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, kbs)
 }
 
-// ListGlobalKnowledgeBases handles GET /api/kb/global — the "Favoriten"
-// section of the overview.
-//
-// The subscription filter applies to system admins too, which is why `false`
-// is passed unconditionally instead of deriving it from user.Role. Favoriten
-// means "the public KBs I chose to keep", and the store's admin arm (every
-// public KB, published or not, regardless of subscription) contradicts that:
-// it left an admin unable to remove a tile at all, since the KB reappeared on
-// the next fetch no matter what they clicked. The full inventory stays
-// reachable — the discovery panel lists every published public KB, and the
-// admin tabs list the staged ones as well. The store's isAdmin arm is still
-// live for openaicompat, whose API surface deliberately keeps addressing
-// every public KB.
+// ListGlobalKnowledgeBases lists the caller's public memberships, including staged topics.
 func (h *Handler) ListGlobalKnowledgeBases(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -379,7 +367,7 @@ func (h *Handler) ListGlobalKnowledgeBases(w http.ResponseWriter, r *http.Reques
 // not that it is hidden — hiding is the chain's 403.
 //
 // This exists for the discovery panel: a public KB the caller has not
-// subscribed to is absent from GET /api/kb/global by design, yet opening it
+// joined is absent from GET /api/kb/global by design, yet opening it
 // needs the full row, and the catalog list is a thin projection.
 func (h *Handler) GetKnowledgeBase(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())

@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/justrag/go-backend/internal/auth"
 	"net/url"
 	"os"
 	"testing"
@@ -18,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/justrag/go-backend/internal/kb"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbmembers"
 )
@@ -66,7 +66,7 @@ func insertKB(t *testing.T, pool *pgxpool.Pool, ownerID string, isGlobal, isPubl
 	var id string
 	err := pool.QueryRow(ctx, `
 		INSERT INTO knowledge_bases (name, description, visibility, is_published, user_id)
-		VALUES ('kb-members-test', 'fixture', CASE WHEN $1 THEN 'public' ELSE 'private' END, $2, $3::uuid)
+		VALUES ('kb-members-test', 'fixture', CASE WHEN $1 THEN 'public' ELSE 'private' END, $2, NULLIF($3, '')::uuid)
 		RETURNING id::text`, isGlobal, isPublished, ownerID).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert kb: %v", err)
@@ -74,7 +74,9 @@ func insertKB(t *testing.T, pool *pgxpool.Pool, ownerID string, isGlobal, isPubl
 	t.Cleanup(func() {
 		pool.Exec(ctx, `DELETE FROM knowledge_bases WHERE id = $1::uuid`, id) //nolint:errcheck
 	})
-	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, 'owner')`, id, ownerID)
+	if ownerID != "" {
+		mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, 'owner')`, id, ownerID)
+	}
 	return id
 }
 
@@ -324,12 +326,14 @@ func TestLeaveKB_DeletesOwnChatsOnly(t *testing.T) {
 	for _, c := range []struct{ user, chat string }{{leaver, leaverChat}, {stayer, stayerChat}} {
 		mustExec(t, pool, `INSERT INTO adk_sessions (app_name, user_id, id, update_time) VALUES ('agentchat', $1, $2, now())`, c.user, c.chat)
 		mustExec(t, pool, `INSERT INTO adk_events (app_name, user_id, session_id, id, ts, body) VALUES ('agentchat', $1, $2, 'e1', now(), '{}')`, c.user, c.chat)
+		mustExec(t, pool, `INSERT INTO agent_runs (id, app_name, thread_id, user_id, kb_id, status)
+			VALUES (gen_random_uuid(), 'agentchat', $1, $2, $3, 'completed')`, c.chat, c.user, kbID)
 	}
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id = ANY($1)`, []string{leaverChat, stayerChat})
 	})
 
-	deleted, err := store.LeaveKB(context.Background(), kbID, leaver)
+	deleted, err := store.LeaveKB(context.Background(), kbID, leaver, true)
 	if err != nil {
 		t.Fatalf("LeaveKB: %v", err)
 	}
@@ -351,7 +355,12 @@ func TestLeaveKB_DeletesOwnChatsOnly(t *testing.T) {
 	if memberCount != 0 {
 		t.Fatalf("leaver's membership should be deleted, got %d rows", memberCount)
 	}
-	var leaverSessions, leaverEvents, stayerSessions int
+	var leaverSessions, leaverEvents, stayerSessions, leaverRuns, stayerRuns int
+	mustQueryRow(t, pool, `SELECT COUNT(*) FROM agent_runs WHERE thread_id = $1`, leaverChat).Scan(&leaverRuns)
+	mustQueryRow(t, pool, `SELECT COUNT(*) FROM agent_runs WHERE thread_id = $1`, stayerChat).Scan(&stayerRuns)
+	if leaverRuns != 0 || stayerRuns != 1 {
+		t.Fatalf("agent runs after leaving: leaver %d, stayer %d", leaverRuns, stayerRuns)
+	}
 	mustQueryRow(t, pool, `SELECT COUNT(*) FROM adk_sessions WHERE id = $1`, leaverChat).Scan(&leaverSessions)
 	mustQueryRow(t, pool, `SELECT COUNT(*) FROM adk_events WHERE session_id = $1`, leaverChat).Scan(&leaverEvents)
 	mustQueryRow(t, pool, `SELECT COUNT(*) FROM adk_sessions WHERE id = $1`, stayerChat).Scan(&stayerSessions)
@@ -363,115 +372,82 @@ func TestLeaveKB_DeletesOwnChatsOnly(t *testing.T) {
 	}
 }
 
-// insertPublicKB inserts an ownerless published public KB — the shape a KB has
-// after kbvisibility.Publish — with the given auto_subscribe flag.
-func insertPublicKB(t *testing.T, pool *pgxpool.Pool, name string, autoSubscribe bool) string {
-	t.Helper()
-	ctx := context.Background()
-	var id string
-	err := pool.QueryRow(ctx, `
-		INSERT INTO knowledge_bases (name, visibility, is_published, auto_subscribe)
-		VALUES ($1, 'public', true, $2)
-		RETURNING id::text`, name, autoSubscribe).Scan(&id)
-	if err != nil {
-		t.Fatalf("insert public kb: %v", err)
-	}
-	t.Cleanup(func() {
-		pool.Exec(ctx, `DELETE FROM knowledge_bases WHERE id = $1::uuid`, id) //nolint:errcheck
-	})
-	return id
-}
-
-// TestLeaveKB_RecordsOptOut pins the second half of the spec's "Entfernen
-// entfernt beides in einer Transaktion": leaving must ALSO store an
-// opted_out subscription row. Deleting the row (or writing none) is not
-// equivalent — see TestLeaveKB_TileDoesNotReturnOnAutoSubscribe.
-func TestLeaveKB_RecordsOptOut(t *testing.T) {
+func TestJoinPublicKB(t *testing.T) {
 	pool := testPool(t)
 	store := kbmembers.NewStore(pool)
-
-	curator := insertUser(t, pool, "leave-optout-curator")
-	kbID := insertPublicKB(t, pool, "leave-optout-kb", true)
-	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, 'admin')`, kbID, curator)
-	chatID := insertChat(t, pool, kbID, curator)
-
-	deleted, err := store.LeaveKB(context.Background(), kbID, curator)
-	if err != nil {
-		t.Fatalf("LeaveKB: %v", err)
-	}
-	if deleted != 1 {
-		t.Fatalf("deletedChats = %d, want 1", deleted)
-	}
-
-	var memberCount, chatCount int
-	mustQueryRow(t, pool, `SELECT COUNT(*) FROM kb_members WHERE kb_id = $1 AND user_id = $2`,
-		kbID, curator).Scan(&memberCount)
-	mustQueryRow(t, pool, `SELECT COUNT(*) FROM chats WHERE id = $1`, chatID).Scan(&chatCount)
-	if memberCount != 0 {
-		t.Errorf("membership should be gone, got %d rows", memberCount)
-	}
-	if chatCount != 0 {
-		t.Errorf("chat should be gone, got %d rows", chatCount)
-	}
-
-	var state string
-	if err := mustQueryRow(t, pool,
-		`SELECT state FROM kb_subscriptions WHERE kb_id = $1 AND user_id = $2`,
-		kbID, curator).Scan(&state); err != nil {
-		t.Fatalf("no kb_subscriptions row after LeaveKB: %v", err)
-	}
-	if state != "opted_out" {
-		t.Fatalf("subscription state = %q, want opted_out", state)
-	}
-}
-
-// TestLeaveKB_TileDoesNotReturnOnAutoSubscribe is the regression test for the
-// reported bug: a curator (kb_members role='admin', the backfilled shape of
-// every pre-Phase-2 global-KB editor) removes a published public KB with
-// auto_subscribe = true from their overview. Before the opt-out write, the
-// membership and their chats were destroyed while arm 3 of
-// ListGlobalKnowledgeBases' three-way OR still matched — so the tile came
-// straight back and the role was gone irrecoverably.
-func TestLeaveKB_TileDoesNotReturnOnAutoSubscribe(t *testing.T) {
-	pool := testPool(t)
 	ctx := context.Background()
-	store := kbmembers.NewStore(pool)
-	kbStore := kb.NewStore(pool)
+	joiner := insertUser(t, pool, "public-joiner")
+	editor := insertUser(t, pool, "public-editor")
+	public := insertKB(t, pool, "", true, true)
+	staged := insertKB(t, pool, "", true, false)
+	private := insertKB(t, pool, editor, false, true)
+	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, 'edit')`, public, editor)
 
-	curator := insertUser(t, pool, "leave-tile-curator")
-	kbID := insertPublicKB(t, pool, "leave-tile-kb", true /*auto_subscribe*/)
-	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, 'admin')`, kbID, curator)
-
-	// Vorbedingung: die Kachel ist sichtbar.
-	before, err := kbStore.ListGlobalKnowledgeBases(ctx, curator, false)
-	if err != nil {
-		t.Fatalf("ListGlobalKnowledgeBases (before): %v", err)
-	}
-	if !containsKB(before, kbID) {
-		t.Fatalf("precondition failed: KB %s is not in the overview before leaving", kbID)
-	}
-
-	if _, err := store.LeaveKB(ctx, kbID, curator); err != nil {
-		t.Fatalf("LeaveKB: %v", err)
-	}
-
-	after, err := kbStore.ListGlobalKnowledgeBases(ctx, curator, false)
-	if err != nil {
-		t.Fatalf("ListGlobalKnowledgeBases (after): %v", err)
-	}
-	if containsKB(after, kbID) {
-		t.Fatal("KB reappeared in the overview after leaving — auto_subscribe arm still matches, " +
-			"so the chats and the role were destroyed for nothing")
-	}
-}
-
-func containsKB(rows []kb.KBRow, id string) bool {
-	for _, r := range rows {
-		if r.ID == id {
-			return true
+	for _, id := range []string{private, staged} {
+		if _, err := store.JoinPublicKB(ctx, id, joiner, auth.RoleUser); !errors.Is(err, kbmembers.ErrNotJoinable) {
+			t.Fatalf("join %s: %v, want ErrNotJoinable", id, err)
 		}
 	}
-	return false
+	for _, tc := range []struct {
+		user, role string
+		selfJoined bool
+	}{{joiner, "view", true}, {joiner, "view", true}, {editor, "edit", false}} {
+		got, err := store.JoinPublicKB(ctx, public, tc.user, auth.RoleUser)
+		if err != nil || got.KBID != public || got.KBName == "" || got.Role != tc.role {
+			t.Fatalf("join %s: %+v, %v", tc.user, got, err)
+		}
+		var selfJoined bool
+		mustQueryRow(t, pool, `SELECT joined_public FROM kb_members WHERE kb_id = $1 AND user_id = $2`, public, tc.user).Scan(&selfJoined)
+		if selfJoined != tc.selfJoined {
+			t.Errorf("joined_public for %s = %v, want %v", tc.user, selfJoined, tc.selfJoined)
+		}
+	}
+	// A system admin already uses public topics through their rung; joining
+	// writes no row, which would demote them to view.
+	admin := insertUser(t, pool, "public-sysadmin")
+	got, err := store.JoinPublicKB(ctx, public, admin, auth.RoleAdmin)
+	if err != nil || got.Role != "admin" {
+		t.Fatalf("admin join: %+v, %v, want role admin", got, err)
+	}
+	var rows int
+	mustQueryRow(t, pool, `SELECT COUNT(*) FROM kb_members WHERE kb_id = $1 AND user_id = $2`, public, admin).Scan(&rows)
+	if rows != 0 {
+		t.Errorf("admin join wrote %d membership rows, want 0", rows)
+	}
+}
+
+func TestLeaveKB_KeepsChatsAndAllowsRejoining(t *testing.T) {
+	pool := testPool(t)
+	store := kbmembers.NewStore(pool)
+	ctx := context.Background()
+	leaver := insertUser(t, pool, "leave-keep-user")
+	kbID := insertKB(t, pool, "", true, true)
+	if _, err := store.JoinPublicKB(ctx, kbID, leaver, auth.RoleUser); err != nil {
+		t.Fatal(err)
+	}
+	chatID := insertChat(t, pool, kbID, leaver)
+	mustExec(t, pool, `INSERT INTO adk_sessions (app_name, user_id, id, update_time) VALUES ('agentchat', $1, $2, now())`, leaver, chatID)
+	mustExec(t, pool, `INSERT INTO agent_runs (id, app_name, thread_id, user_id, kb_id, status)
+		VALUES (gen_random_uuid(), 'agentchat', $1, $2, $3, 'completed')`, chatID, leaver, kbID)
+	t.Cleanup(func() {
+		mustExec(t, pool, `DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id = $1`, chatID)
+	})
+	if deleted, err := store.LeaveKB(ctx, kbID, leaver, false); err != nil || deleted != 0 {
+		t.Fatalf("leave: deleted %d, err %v", deleted, err)
+	}
+	if _, err := store.GetRole(ctx, kbID, leaver); !errors.Is(err, kbmembers.ErrNotFound) {
+		t.Fatalf("role after leaving: %v, want ErrNotFound", err)
+	}
+	var chats, sessions, runs int
+	mustQueryRow(t, pool, `SELECT COUNT(*) FROM chats WHERE id = $1`, chatID).Scan(&chats)
+	mustQueryRow(t, pool, `SELECT COUNT(*) FROM adk_sessions WHERE id = $1`, chatID).Scan(&sessions)
+	mustQueryRow(t, pool, `SELECT COUNT(*) FROM agent_runs WHERE thread_id = $1`, chatID).Scan(&runs)
+	if chats != 1 || sessions != 1 || runs != 1 {
+		t.Fatalf("kept %d chats, %d sessions and %d runs, want one each", chats, sessions, runs)
+	}
+	if _, err := store.JoinPublicKB(ctx, kbID, leaver, auth.RoleUser); err != nil {
+		t.Fatalf("rejoin: %v", err)
+	}
 }
 
 // TestLeaveKB_OwnerRefused stellt sicher, dass der Owner nicht verlassen kann.
@@ -483,7 +459,7 @@ func TestLeaveKB_OwnerRefused(t *testing.T) {
 	kbID := insertKB(t, pool, owner, false, false)
 	chatID := insertChat(t, pool, kbID, owner)
 
-	deleted, err := store.LeaveKB(context.Background(), kbID, owner)
+	deleted, err := store.LeaveKB(context.Background(), kbID, owner, true)
 	if !errors.Is(err, kbmembers.ErrOwnerImmutable) {
 		t.Fatalf("LeaveKB(owner) err = %v, want ErrOwnerImmutable", err)
 	}
@@ -491,22 +467,17 @@ func TestLeaveKB_OwnerRefused(t *testing.T) {
 		t.Fatalf("deletedChats = %d, want 0", deleted)
 	}
 
-	var chatCount, memberCount, subCount int
+	var chatCount, memberCount int
 	mustQueryRow(t, pool, `SELECT COUNT(*) FROM chats WHERE id = $1`, chatID).Scan(&chatCount)
 	mustQueryRow(t, pool, `SELECT COUNT(*) FROM kb_members WHERE kb_id = $1 AND user_id = $2`,
 		kbID, owner).Scan(&memberCount)
-	mustQueryRow(t, pool, `SELECT COUNT(*) FROM kb_subscriptions WHERE kb_id = $1 AND user_id = $2`,
-		kbID, owner).Scan(&subCount)
 	if chatCount != 1 {
 		t.Fatalf("owner's chat should survive, got %d rows", chatCount)
 	}
 	if memberCount != 1 {
 		t.Fatalf("owner's membership should survive, got %d rows", memberCount)
 	}
-	// Ein abgelehntes Verlassen darf auch keinen Opt-out schreiben.
-	if subCount != 0 {
-		t.Fatalf("refused leave wrote %d kb_subscriptions rows, want 0", subCount)
-	}
+
 }
 
 // filterRows counts userID's favorite and category-link rows on kbID, plus
@@ -569,7 +540,7 @@ func TestLeaveAndRemove_FiltersFollowVisibility(t *testing.T) {
 		act  func(store *kbmembers.PGStore, kbID, userID string) error
 	}{
 		{"LeaveKB", func(s *kbmembers.PGStore, kbID, userID string) error {
-			_, err := s.LeaveKB(context.Background(), kbID, userID)
+			_, err := s.LeaveKB(context.Background(), kbID, userID, true)
 			return err
 		}},
 		{"RemoveMember", func(s *kbmembers.PGStore, kbID, userID string) error {
@@ -629,7 +600,7 @@ func TestRefusedLeaveOrRemoveKeepsFilters(t *testing.T) {
 	kbID := insertKB(t, pool, owner, false, false)
 	starAndTagKB(t, pool, owner, kbID, "forget-refused-cat")
 
-	if _, err := store.LeaveKB(context.Background(), kbID, owner); !errors.Is(err, kbmembers.ErrOwnerImmutable) {
+	if _, err := store.LeaveKB(context.Background(), kbID, owner, true); !errors.Is(err, kbmembers.ErrOwnerImmutable) {
 		t.Fatalf("LeaveKB(owner) = %v, want ErrOwnerImmutable", err)
 	}
 	if err := store.RemoveMember(context.Background(), kbID, owner); !errors.Is(err, kbmembers.ErrOwnerImmutable) {

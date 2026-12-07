@@ -72,10 +72,7 @@ type LinkTarget struct {
 	// access (kb_members.review_id), not a membership. The link still
 	// invites such a caller, and redeeming it makes the grant permanent.
 	Temporary bool `db:"temporary"`
-	// InOverview: the KB shows in the caller's overview. A private KB does
-	// for its members; a public KB mirrors kb.ListGlobalKnowledgeBases — no
-	// opted_out row, and a membership, or published with a subscription or
-	// auto_subscribe.
+	// InOverview follows the presence of an active membership row.
 	InOverview bool `db:"in_overview"`
 	IsFavorite bool `db:"is_favorite"`
 }
@@ -167,7 +164,7 @@ func (s *PGStore) Revoke(ctx context.Context, kbID, linkID string) error {
 // links included. ErrNotFound when no such token exists.
 //
 // The description falls back to header_text for the same reason the catalog
-// does (kbsubs.Catalog): description has no editor in the UI, header_text is
+// does (kbcatalog.Catalog): description has no editor in the UI, header_text is
 // the blurb an admin actually writes.
 func (s *PGStore) Resolve(ctx context.Context, token, userID string) (LinkTarget, error) {
 	rows, err := pgxutil.QueryRows[LinkTarget](ctx, s.pool, `
@@ -178,16 +175,7 @@ func (s *PGStore) Resolve(ctx context.Context, token, userID string) (LinkTarget
 		       (k.visibility = 'public') AS is_global, k.is_published,
 		       COALESCE(m.role, '') AS member_role,
 		       COALESCE(m.review_id IS NOT NULL, false) AS temporary,
-		       CASE WHEN k.visibility <> 'public' THEN m.role IS NOT NULL
-		            ELSE NOT EXISTS (SELECT 1 FROM kb_subscriptions s
-		                             WHERE s.kb_id = k.id AND s.user_id = $2::uuid
-		                               AND s.state = 'opted_out')
-		                 AND (m.role IS NOT NULL
-		                      OR (k.is_published AND (k.auto_subscribe OR EXISTS (
-		                            SELECT 1 FROM kb_subscriptions s
-		                            WHERE s.kb_id = k.id AND s.user_id = $2::uuid
-		                              AND s.state = 'subscribed'))))
-		       END AS in_overview,
+		       m.user_id IS NOT NULL AS in_overview,
 		       EXISTS (SELECT 1 FROM kb_favorites f
 		               WHERE f.kb_id = k.id AND f.user_id = $2::uuid) AS is_favorite
 		FROM kb_invite_links l
@@ -254,12 +242,7 @@ func (s *PGStore) Details(ctx context.Context, kbID string) (TopicDetails, error
 	return d, nil
 }
 
-// Redeem makes userID a member through token: it inserts the link's role,
-// clears a stale opt-out so the KB actually shows up, and counts the
-// redemption — all in one transaction, because a joiner who is granted
-// membership but keeps an opted_out row would be a member of a KB they cannot
-// see anywhere. kbmembers.LeaveKB is the precedent for one package owning a
-// kb_members + kb_subscriptions transaction.
+// Redeem grants the link role and records the redemption in one transaction.
 //
 // A link never changes an existing membership: someone who already has a
 // kb_members row keeps their role, whatever the link grants, and nothing is
@@ -316,13 +299,6 @@ func (s *PGStore) Redeem(ctx context.Context, token, userID string) (RedeemResul
 			return nil
 		}
 		res.Role = linkRole
-
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM kb_subscriptions
-			WHERE kb_id = $1::uuid AND user_id = $2::uuid AND state = 'opted_out'`,
-			res.KBID, userID); err != nil {
-			return fmt.Errorf("Redeem: clear opt-out: %w", err)
-		}
 
 		// The counter is the number of distinct people who joined through
 		// this link (migration 0087). Only a join reaches this point, so the

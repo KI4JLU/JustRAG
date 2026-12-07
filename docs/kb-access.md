@@ -1,6 +1,6 @@
 # KB access, visibility and topic filters
 
-Code: `internal/kbaccess`, `internal/kbvisibility`, `internal/kbsubs`, `internal/kbcategories`,
+Code: `internal/kbaccess`, `internal/kbvisibility`, `internal/kbcatalog`, `internal/kbcategories`,
 `internal/kbfilters`, `internal/kbmembers`, `internal/kbinvites`.
 
 ## Roles
@@ -9,7 +9,7 @@ Four roles, strictly ordered: `view < edit < admin < owner`.
 
 | Role | May |
 |---|---|
-| `view` | Chat with the KB. Never adds sources. |
+| `view` | Read the KB and use it in the agent API. Web chat requires membership when access comes from public visibility alone. |
 | `edit` | Fill the corpus: upload and delete files, RSS / Confluence / git sources, crawl. Adding also needs the `editor_add_sources` flag. |
 | `admin` | Everything that can force a re-ingest or change answer quality: description, prompt, models, canonicalize, knowledge-graph communities, member management. Tuning knobs, evals, workflow and agents and teams are the advanced surface, open to system admins only (see Role resolution). |
 | `owner` | Everything, plus rename. At most one per KB (partial unique index); a public KB has none. Moves only through the transfer endpoint, never through `/members`. |
@@ -24,7 +24,7 @@ KBs also have the name field in `GlobalKbSettings`.
 
 **Storage**
 
-- `kb_members(kb_id, user_id, role)` is the sole authority.
+- `kb_members(kb_id, user_id, role, joined_public)` stores explicit grants and self-joins.
 - `knowledge_bases.user_id` is a mirror maintained by the trigger `kb_members_sync_owner_trg`
   (fires on `INSERT OR UPDATE ... WHERE role='owner'`). Owner-display queries still join through
   it. Never write it directly.
@@ -49,10 +49,18 @@ KBs also have the name field in `GlobalKbSettings`.
 Consequences:
 
 - An explicit `kb_members` row beats the implicit public-KB roles (rule 2 before 3 and 4).
-- An unpublished public KB is readable only through rules 1 to 3 (superadmin, a `kb_members` row
-  of any role, system admin), not through rule 4. That holds on every `view`-gated route: the whole
-  `kbViewChain` (chat, graph, generated content, files, research, export), plus `/api/v1/*` and
-  the KB-as-MCP endpoint, which wrap `RequireKBRole(kbaccess.RoleView)` directly.
+- An unpublished public KB is readable through rules 1 to 3 (superadmin, a member
+  of any role, or system admin). Catalog discovery is available to members
+  while the topic is staged.
+- `kbUseChain` (web chat, generate, export, research) returns `403 kb_join_required`
+  when public view is the caller’s sole access. OpenAI-compatible chat completions
+  also require the caller to join in this case.
+- The API-key surfaces under `/api/v1` and MCP accept implicit public view.
+  `GET /api/v1/kb` combines all published public topics with the caller’s
+  memberships and paginates the combined list.
+- The web chat router considers memberships because it moves the conversation
+  into the selected topic before creating the chat. The Atlas#228 agent tools,
+  `/api/v1` and MCP can reach unjoined public topics.
 
 **Route gates**
 
@@ -79,7 +87,7 @@ Consequences:
 - `kbaccess.PreviewedRole` only ever lowers a role; an invalid value is a 400, a caller below
   admin a 403.
 - A preview may only read, except through `RequireKBUse` (`kbUseChain`: chat, generate, export,
-  research), so it changes neither the KB nor the caller's membership, subscription or filters.
+  research), so it changes neither the KB nor the caller's membership or filters.
 - Chats started in a preview store the role (`chats.preview_role`, mig 0108); their later turns
   (`WithPreview`) and message reads (`kbaccess.ResolvePreviewCapabilities`) apply it again,
   capped by `StoredPreviewRole` (the lower of the stored role and the caller's current one, so a
@@ -186,11 +194,10 @@ conflicts, verification and `[n]` markers are always stored in full and stripped
 - Redeem: `POST /api/invites/{token}/redeem`. Both token routes are authentication-only and
   rate-limited (the caller has no KB role yet). The web app redeems only after the person
   accepts in the join modal.
-- A link never changes an existing membership, up or down; role changes go through the members
-  panel. Someone with a `kb_members` row, or with implicit access at least as strong as the
-  link's role (a system admin on a public KB), is `member`: redeeming writes nothing.
-- It deletes an `opted_out` `kb_subscriptions` row in the same transaction, so the KB shows in
-  the joiner's overview.
+- A link preserves an existing membership role. System admins with sufficient
+  effective access keep their existing access. A caller whose only role is
+  implicit public view can redeem a view link and gain an explicit membership.
+  Invite grants have `joined_public=false`.
 - Revoking sets `revoked_at` (migration 0106) and stops future joins; existing members stay.
   The row is kept so a link placed on a website keeps resolving to its KB; revoked links leave
   the admin list. Links revoked before 0106 were deleted.
@@ -203,11 +210,11 @@ conflicts, verification and `[n]` markers are always stored in full and stripped
 
 ## Visibility and publishing
 
-`internal/kbvisibility`, `internal/kbsubs`, `internal/kbcategories`.
+`internal/kbvisibility`, `internal/kbcatalog`, `internal/kbcategories`.
 
 - `knowledge_bases.visibility` (`private` | `public`) is the truth.
 - `is_global` is a stored generated column (`visibility = 'public'`). No Go code reads it.
-- A public KB has no owner.
+- A public KB has no owner. `knowledge_bases.created_by` keeps who created it (set on create, never by the owner trigger); the „Entdecken" join dialog names it and the KB admins.
 
 **Publish** (`POST /api/admin/kb/{id}/publish`, system admin; offered per row in the admin
 KB-Übersicht)
@@ -262,48 +269,33 @@ KB-Übersicht)
 **Unpublish**
 
 - Requires an explicit new owner.
-- Deletes every `kb_subscriptions` row for the KB. Chats are kept.
+- Revokes self-joined memberships still at `view`. Explicit viewer grants
+  and higher roles persist. Chats are kept.
+- The impact endpoint counts the memberships subject to revocation.
 
-**Overview visibility of a public KB**
+**Joining and leaving**
 
-Visible when there is no `opted_out` row AND one of:
-
-- a `kb_members` row (regardless of `is_published`), or
-- `is_published = true` AND (`kb_subscriptions.state = 'subscribed'` OR `auto_subscribe`).
-
-Details:
-
-- This is a list rule, not a route-access rule (`ListGlobalKnowledgeBases`).
-- The opt-out beats every arm, membership included.
-- `auto_subscribe` defaults to false. The 0065 backfill set it only for KBs that were global and
-  published before.
-- The overview is subscription-filtered for system admins too:
-  `kb.Handler.ListGlobalKnowledgeBases` always passes `isAdmin=false`. The store's `isAdmin` arm
-  (every public KB, staged or not, regardless of subscription) stays in use by
-  `internal/openaicompat` for system admins.
-- `adminglobalkbs.CreateGlobalKB` enrols the creating admin as a `kb_members` `admin` row in the
-  same transaction (`GlobalKBCreate.CreatedBy`).
-
-**Removing a public KB from the overview**
-
-- The star on a card is a favorites toggle (`/favorite`). Removing is a separate action:
-  `useKbRemoval` routes every public KB to `DELETE /api/kb/{id}/subscription`, which drops no
-  membership and no chats.
-- `PUT` / `DELETE …/subscription` sit on `kbViewChain` and accept a staged public KB; a member
-  or a system admin reaches the route for one.
-- `kbmembers.LeaveKB` (a member removes the KB) drops the membership and the caller's chats and
-  writes an `opted_out` subscription row, in one transaction. Without the `opted_out` row,
-  `auto_subscribe` would bring the tile back.
+- `POST /api/kb/{id}/join` grants `view` on a published public topic and
+  sets `joined_public=true`. An existing membership keeps its role and origin.
+- `GET /api/kb/global` lists public memberships of every role, including staged topics.
+  The route applies that filter to all system roles.
+- `GET /api/kb/{id}/membership/impact` returns the caller’s chat count.
+  `DELETE /api/kb/{id}/membership` removes the membership and keeps chats.
+  `deleteChats=true` also deletes their chats, ADK sessions, and agent runs.
+- Migration 0130 converts explicit public subscriptions and past non-preview
+  public chats into viewer memberships where no membership exists.
+  Automatic subscriptions alone grant no memberships.
 
 **Catalog** (`GET /api/kb/catalog`)
 
 - Lists published public KBs plus staged ones the caller is a member of.
+  `joined` and `myRole` describe membership. `isFavorite` describes the star.
 - Filter tabs: `kb_categories` / `kb_category_links`, single-select with a leftmost "Alle", read
   through the authentication-only `GET /api/kb-categories` (the `/api/admin/` twin is
   admin-only).
 - System admins curate the category list; any KB admin assigns their own KB.
-- Search spans `name`, `description` and `header_text`; the card shows `description`, or
-  `header_text` when the description is NULL or empty.
+- Search spans `name`, `description` and `header_text`; the card shows `description` (the
+  start page's) only — the legacy `header_text` is never shown.
 
 ## Per-user topic filters
 
@@ -320,8 +312,7 @@ access grant. The web app's chip row filters by favorite and by the topic's plat
 | `kb_user_category_links` | Composite FK `(category_id, user_id) REFERENCES kb_user_categories (id, user_id)`; a violation (23503) maps to 404. |
 | `kb_user_order` (migration 0103) | Drag order of the views `my` and `shared`, one `uuid[]` per user and view, rewritten whole on every save. |
 
-- A favorite is not a subscription: subscribing decides whether a public topic is in the overview
-  at all; the star pins any visible topic to "Favoriten".
+- The star pins a visible topic to "Favoriten".
 - Separate from `kb_categories` / `kb_category_links`, which are the admin-curated taxonomy over
   public KBs.
 
@@ -341,7 +332,7 @@ access grant. The web app's chip row filters by favorite and by the topic's plat
   `PATCH /api/kb/{id}` (re-read through `GetKnowledgeBase`), `/api/kb/catalog`. The chip row
   filters that one payload client-side.
 - The API-key listings (`GET /api/v1/kb`, `/openai/v1/models`, the KB router) call the plain
-  `ListKnowledgeBases` / `ListGlobalKnowledgeBases`, which skip the per-user subqueries and leave
+  list queries that skip the per-user subqueries and leave
   both keys out.
 
 **Cleanup**

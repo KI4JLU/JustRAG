@@ -7,6 +7,7 @@
 //	POST   /api/kb/{id}/members/bulk                   kbAdminChain
 //	DELETE /api/kb/{id}/members/pending/{username}     kbAdminChain
 //	POST   /api/kb/{id}/transfer-owner                 kbViewChain + owner check here
+//	POST   /api/kb/{id}/join                           kbViewChain
 //	DELETE /api/kb/{id}/membership                     kbViewChain
 //	GET    /api/kb/{id}/membership/impact              kbViewChain
 //
@@ -20,7 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -340,14 +343,31 @@ func (h *Handler) TransferOwner(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// JoinPublicKB handles POST /api/kb/{id}/join. The view chain rejects preview
+// writes and supplies the usual missing and inaccessible topic responses.
+func (h *Handler) JoinPublicKB(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	user := auth.UserFromContext(ctx)
+	if user == nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	joined, err := h.store.JoinPublicKB(ctx, r.PathValue("id"), user.ID, user.Role)
+	switch {
+	case errors.Is(err, ErrNotJoinable):
+		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "only published public topics can be joined")
+	case err != nil:
+		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to join: %w", err))
+	default:
+		httputil.WriteJSONCtx(ctx, w, http.StatusOK, joined)
+	}
+}
+
 type leaveResponse struct {
 	DeletedChats int `json:"deletedChats"`
 }
 
-// LeaveKB handles DELETE /api/kb/{id}/membership — the caller removing their
-// own access. Destructive by design: it also deletes their chats in this
-// KB. The UI states that in the confirmation dialog, seeded by
-// /membership/impact.
+// LeaveKB handles DELETE /api/kb/{id}/membership. Chats are kept by default.
 func (h *Handler) LeaveKB(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -357,7 +377,12 @@ func (h *Handler) LeaveKB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deleted, err := h.store.LeaveKB(ctx, r.PathValue("id"), user.ID)
+	deleteChats, err := leaveDeleteChats(r)
+	if err != nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "deleteChats must be a boolean")
+		return
+	}
+	deleted, err := h.store.LeaveKB(ctx, r.PathValue("id"), user.ID, deleteChats)
 	switch {
 	case errors.Is(err, ErrOwnerImmutable):
 		httputil.WriteErrorCtx(ctx, w, http.StatusConflict,
@@ -371,21 +396,27 @@ func (h *Handler) LeaveKB(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func leaveDeleteChats(r *http.Request) (bool, error) {
+	if value := r.URL.Query().Get("deleteChats"); value != "" {
+		return strconv.ParseBool(value)
+	}
+	var body struct {
+		DeleteChats bool `json:"deleteChats"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+	}
+	return body.DeleteChats, nil
+}
+
 type membershipImpactResponse struct {
 	ChatCount int `json:"chatCount"`
 }
 
-// MembershipImpact handles GET /api/kb/{id}/membership/impact — the number
-// backing the leave-confirmation dialog (Task 8), so the UI can tell the
-// user how many chats they are about to lose before they confirm leaving.
-//
-// Membership is checked first (Store.GetRole) before counting chats: a
-// non-member (e.g. a plain viewer on a published global KB, who resolves to
-// 'view' on kbViewChain without a kb_members row) must get the same 404 that
-// DELETE /membership would give them, not a 200 with a chat count that then
-// leads into a leave-confirmation dialog for a membership that doesn't
-// exist. Task 8's frontend brief designs its subscriber branch around this
-// 404.
+// MembershipImpact counts the chats offered for deletion in the leave dialog.
+// Check membership first because implicit public viewers have nothing to leave.
 func (h *Handler) MembershipImpact(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 

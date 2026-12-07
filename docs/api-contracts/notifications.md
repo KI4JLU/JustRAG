@@ -43,7 +43,7 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 
 | type | category | data | coalesced |
 |---|---|---|---|
-| `kb_updated` | topics | `kbTitle`, `count` (new or changed documents) | yes, one unread entry per topic |
+| `kb_updated` | topics | `kbTitle`, `count` (new or changed documents). Recipients are members of the public topic with effective role `view` or higher who received no uploader or source notification for that file. | yes, one unread entry per topic |
 | `source_updated` | topics | `kbTitle`, `sourceName?` (feed title or host, Confluence page, repository host/path), `sourceType` (`rss` \| `crawl` \| `confluence` \| `git`), `count` | yes, one unread entry per topic |
 | `kb_shared` | shares | `kbTitle`, `role` (`view` \| `edit` \| `admin`) | no |
 | `kb_role_changed` | shares | `kbTitle`, `role` (new: `view` \| `edit` \| `admin` \| `owner`), `previousRole?` | no |

@@ -11,6 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/justrag/go-backend/internal/auth"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -186,7 +189,6 @@ func TestResolve(t *testing.T) {
 	outsiderID := insertUser(t, pool, "resolve-outsider")
 	kbID := insertKB(t, pool, ownerID, true, true) // public + published
 	setMemberRole(t, pool, kbID, memberID, "view")
-	mustExec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1, $2, 'opted_out')`, kbID, memberID)
 	mustExec(t, pool, `INSERT INTO kb_favorites (user_id, kb_id) VALUES ($1, $2)`, memberID, kbID)
 	// description is empty, so the header_text blurb is what the modal shows.
 	mustExec(t, pool, `UPDATE knowledge_bases SET description = '', header_text = 'Blurb' WHERE id = $1`, kbID)
@@ -200,8 +202,7 @@ func TestResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve member: %v", err)
 	}
-	// Opted out: a member of a public KB, yet not in their overview.
-	if m.MemberRole != "view" || m.InOverview || !m.IsFavorite || m.Revoked || m.LinkRole != "edit" ||
+	if m.MemberRole != "view" || !m.InOverview || !m.IsFavorite || m.Revoked || m.LinkRole != "edit" ||
 		!m.IsGlobal || !m.IsPublished || m.Description == nil || *m.Description != "Blurb" {
 		t.Fatalf("Resolve member = %+v", m)
 	}
@@ -210,13 +211,12 @@ func TestResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve outsider: %v", err)
 	}
-	// Published, not auto_subscribe, no subscription: not in the overview.
 	if o.MemberRole != "" || o.InOverview || o.IsFavorite {
 		t.Fatalf("Resolve outsider = %+v, want no membership, not in overview, no favorite", o)
 	}
-	mustExec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1, $2, 'subscribed')`, kbID, outsiderID)
+	setMemberRole(t, pool, kbID, outsiderID, "view")
 	if o, err = store.Resolve(ctx, tok, outsiderID); err != nil || !o.InOverview {
-		t.Fatalf("Resolve subscribed outsider = %+v, %v, want in overview", o, err)
+		t.Fatalf("Resolve new member = %+v, %v, want in overview", o, err)
 	}
 
 	if _, err := store.Resolve(ctx, "no-such-token", outsiderID); !errors.Is(err, kbinvites.ErrNotFound) {
@@ -473,37 +473,38 @@ func TestRedeemLeavesOwnerUntouched(t *testing.T) {
 
 // Opt-out beats membership in the overview queries, so a stale opted_out row
 // would leave the joiner a member of a KB they cannot see anywhere.
-func TestRedeemClearsOptOut(t *testing.T) {
+func TestRedeemPublicViewLinkGrantsExplicitMembership(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	store := kbinvites.NewStore(pool)
-
-	ownerID := insertUser(t, pool, "optout-owner")
-	joinerID := insertUser(t, pool, "optout-joiner")
-	kbID := insertKB(t, pool, ownerID, true, true) // public + published
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO kb_subscriptions (kb_id, user_id, state)
-		VALUES ($1::uuid, $2::uuid, 'opted_out')`, kbID, joinerID); err != nil {
-		t.Fatalf("insert opt-out: %v", err)
+	owner := insertUser(t, pool, "public-invite-owner")
+	outsider := insertUser(t, pool, "public-invite-outsider")
+	kbID := insertKB(t, pool, owner, true, true)
+	token, _ := kbinvites.NewToken()
+	if _, err := store.Create(ctx, kbID, token, "view", nil, owner); err != nil {
+		t.Fatal(err)
 	}
 
-	tok, _ := kbinvites.NewToken()
-	if _, err := store.Create(ctx, kbID, tok, "edit", nil, ownerID); err != nil {
-		t.Fatalf("Create: %v", err)
+	h := kbinvites.NewHandler(store, nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/invites/"+token+"/redeem", nil)
+	req.SetPathValue("token", token)
+	req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: outsider, Role: auth.RoleUser}))
+	rec := httptest.NewRecorder()
+	h.Redeem(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("redeem status %d: %s", rec.Code, rec.Body)
 	}
-	if _, err := store.Redeem(ctx, tok, joinerID); err != nil {
-		t.Fatalf("Redeem: %v", err)
+	var res kbinvites.RedeemResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
 	}
-
-	var count int
-	if err := pool.QueryRow(ctx, `
-		SELECT COUNT(*) FROM kb_subscriptions
-		WHERE kb_id = $1::uuid AND user_id = $2::uuid AND state = 'opted_out'`,
-		kbID, joinerID).Scan(&count); err != nil {
-		t.Fatalf("count opt-out: %v", err)
+	if res.AlreadyMember || res.Role != "view" {
+		t.Fatalf("redeem = %+v, want new view membership", res)
 	}
-	if count != 0 {
-		t.Fatal("opted_out subscription survived the redemption — the KB stays invisible")
+	var joinedPublic bool
+	if err := pool.QueryRow(ctx, `SELECT joined_public FROM kb_members WHERE kb_id = $1 AND user_id = $2`,
+		kbID, outsider).Scan(&joinedPublic); err != nil || joinedPublic {
+		t.Fatalf("invite membership joined_public = %v, err %v", joinedPublic, err)
 	}
 }
 
@@ -598,7 +599,6 @@ func TestRedeemRollsBackOnConcurrentRevoke(t *testing.T) {
 	ownerID := insertUser(t, pool, "race-owner")
 	joinerID := insertUser(t, pool, "race-joiner")
 	kbID := insertKB(t, pool, ownerID, true, true)
-	mustExec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1, $2, 'opted_out')`, kbID, joinerID)
 	tok, _ := kbinvites.NewToken()
 	link, err := store.Create(ctx, kbID, tok, "edit", nil, ownerID)
 	if err != nil {
@@ -632,15 +632,13 @@ func TestRedeemRollsBackOnConcurrentRevoke(t *testing.T) {
 	if got := memberRole(t, pool, kbID, joinerID); got != "" {
 		t.Fatalf("kb_members role = %q, want none — the join was not rolled back", got)
 	}
-	var optOut, redemptions int
-	if err := pool.QueryRow(ctx, `SELECT
-		    (SELECT COUNT(*) FROM kb_subscriptions WHERE kb_id = $1::uuid AND user_id = $2::uuid AND state = 'opted_out'),
-		    (SELECT COUNT(*) FROM kb_invite_link_redemptions WHERE link_id = $3::uuid)`,
-		kbID, joinerID, link.ID).Scan(&optOut, &redemptions); err != nil {
-		t.Fatalf("read state: %v", err)
+	var redemptions int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM kb_invite_link_redemptions WHERE link_id = $1`,
+		link.ID).Scan(&redemptions); err != nil {
+		t.Fatalf("read redemptions: %v", err)
 	}
-	if optOut != 1 || redemptions != 0 {
-		t.Fatalf("opt-out rows = %d, redemptions = %d; want 1 and 0", optOut, redemptions)
+	if redemptions != 0 {
+		t.Fatalf("redemptions = %d, want 0", redemptions)
 	}
 }
 

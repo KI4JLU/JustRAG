@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/justrag/go-backend/internal/auth"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,7 +34,8 @@ var (
 	// remove an owner role outside the explicit TransferOwner path.
 	ErrOwnerImmutable = errors.New("kbmembers: owner role is immutable outside transfer")
 	// ErrNotAMember means the acting user has no kb_members row for this KB.
-	ErrNotAMember = errors.New("kbmembers: not a member")
+	ErrNotAMember  = errors.New("kbmembers: not a member")
+	ErrNotJoinable = errors.New("kbmembers: only published public topics can be joined")
 )
 
 // Member is one row of a KB's member listing, joined with display identity.
@@ -55,7 +57,8 @@ type Store interface {
 	SetRole(ctx context.Context, kbID, userID, role, grantedBy string) error
 	RemoveMember(ctx context.Context, kbID, userID string) error
 	TransferOwner(ctx context.Context, kbID, newOwnerID string) error
-	LeaveKB(ctx context.Context, kbID, userID string) (deletedChats int, err error)
+	JoinPublicKB(ctx context.Context, kbID, userID, sysRole string) (JoinedKB, error)
+	LeaveKB(ctx context.Context, kbID, userID string, deleteChats bool) (deletedChats int, err error)
 	CountOwnChats(ctx context.Context, kbID, userID string) (int, error)
 }
 
@@ -151,7 +154,7 @@ func (s *PGStore) SetRole(ctx context.Context, kbID, userID, role, grantedBy str
 // RemoveMember revokes someone else's role. It deliberately leaves their chats
 // alone: a revocation is an administrative act, and destroying another user's
 // work on a mis-click must not be possible. Self-service leaving goes through
-// LeaveKB, which does delete them.
+// LeaveKB, where they can opt into deleting them.
 //
 // The removed user's favorite and category links on this KB go too, in the
 // same transaction — but only when the removal cost them sight of the KB
@@ -218,36 +221,67 @@ func (s *PGStore) TransferOwner(ctx context.Context, kbID, newOwnerID string) er
 	})
 }
 
-// LeaveKB removes the caller's own membership, deletes their chats in this KB,
-// drops their favorite and category links on it when they can no longer see
-// it afterwards (forgetFiltersIfUnreachable), and records them as opted out of
-// it — all in one transaction. Deliberately
-// destructive and deliberately self-service only: an admin revoking someone's
-// role must NOT delete their chats (see RemoveMember).
+type JoinedKB struct {
+	KBID   string `json:"kbId"`
+	KBName string `json:"kbName"`
+	Role   string `json:"role"`
+}
+
+// JoinPublicKB holds the KB row through the insert so unpublishing cannot
+// miss a self-join that was approved while the topic was still public.
 //
-// The opt-out write is not optional and it is not a DELETE. A user can reach a
-// public KB's tile both as a member and as a subscriber, so "remove from my
-// overview" has to sever both bonds at once (design doc: „entfernt Entfernen
-// beides in einer Transaktion — und löscht dann die Chats, weil die
-// Mitgliedschaft der stärkere Bezug ist"). Deleting the subscription row
-// instead would be worse than doing nothing: with the KB's auto_subscribe flag
-// set — the state migration 0065 left on every previously published global KB —
-// the third arm of ListGlobalKnowledgeBases' OR matches again the moment no row
-// exists, so the tile returns while the membership and the chats are already
-// gone. Only a stored 'opted_out' row suppresses that arm; same reasoning as
-// kbsubs.SetState. On a private KB the row is inert (ListKnowledgeBases never
-// consults kb_subscriptions).
-//
-// The owner-immutability invariant is carried by the `AND role <> 'owner'`
-// guard on the kb_members DELETE below, not by the preceding read — the
-// transaction runs at the pool's default READ COMMITTED isolation
-// (pgxutil.WithTx), so a plain "SELECT role, then branch in Go" would race a
-// concurrent TransferOwner that promotes this same user between the SELECT
-// and the DELETEs. The guarded DELETE is checked first, and only on success
-// are the user's chats removed and the opt-out written — so a refused leave
-// (RowsAffected == 0) destroys nothing and subscribes nobody out, mirroring
-// RemoveMember's classify-on-zero pattern.
-func (s *PGStore) LeaveKB(ctx context.Context, kbID, userID string) (int, error) {
+// A system admin or superadmin gets no row: an explicit membership outranks
+// the system-admin rung of kbaccess.ResolveRole, so a 'view' row would demote
+// them on the topic. They already may use it; the reply names their rung.
+func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string) (JoinedKB, error) {
+	var joined JoinedKB
+	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT id::text, name FROM knowledge_bases
+			WHERE id = $1::uuid AND visibility = 'public' AND is_published
+			FOR SHARE`, kbID).Scan(&joined.KBID, &joined.KBName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotJoinable
+		}
+		if err != nil {
+			return fmt.Errorf("JoinPublicKB: load topic: %w", err)
+		}
+
+		if sysRole == auth.RoleAdmin || sysRole == auth.RoleSuperAdmin {
+			var member string
+			err := tx.QueryRow(ctx, `
+				SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
+				kbID, userID).Scan(&member)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("JoinPublicKB: read existing role: %w", err)
+			}
+			joined.Role = kbaccess.EffectiveRole(&kbaccess.KnowledgeBase{IsGlobal: true, IsPublished: true}, sysRole, member)
+			return nil
+		}
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO kb_members (kb_id, user_id, role, joined_public)
+			VALUES ($1::uuid, $2::uuid, 'view', true)
+			ON CONFLICT (kb_id, user_id) DO NOTHING`, kbID, userID)
+		if err != nil {
+			return fmt.Errorf("JoinPublicKB: grant membership: %w", err)
+		}
+		if tag.RowsAffected() == 1 {
+			joined.Role = kbaccess.RoleView
+			return nil
+		}
+		if err := tx.QueryRow(ctx, `
+			SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
+			kbID, userID).Scan(&joined.Role); err != nil {
+			return fmt.Errorf("JoinPublicKB: read existing role: %w", err)
+		}
+		return nil
+	})
+	return joined, err
+}
+
+// LeaveKB only removes chats when the member requests it. Guard the DELETE
+// itself because a concurrent ownership transfer may have promoted the member.
+func (s *PGStore) LeaveKB(ctx context.Context, kbID, userID string, deleteChats bool) (int, error) {
 	var deleted int
 	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
@@ -273,36 +307,31 @@ func (s *PGStore) LeaveKB(ctx context.Context, kbID, userID string) (int, error)
 			}
 			return ErrOwnerImmutable
 		}
-		// The agent chat's ADK sessions and runs (app 'agentchat', id /
-		// thread_id = chat id, no FK to chats) go with the chats.
-		if _, err := tx.Exec(ctx,
-			`DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id IN
-			   (SELECT id::text FROM chats WHERE kb_id = $1::uuid AND user_id = $2::uuid)`, kbID, userID); err != nil {
-			return fmt.Errorf("LeaveKB: delete agent sessions: %w", err)
+		if deleteChats {
+			// The agent chat's ADK sessions and runs (app 'agentchat', id /
+			// thread_id = chat id, no FK to chats) go with the chats.
+			if _, err := tx.Exec(ctx,
+				`DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id IN
+				   (SELECT id::text FROM chats WHERE kb_id = $1::uuid AND user_id = $2::uuid)`, kbID, userID); err != nil {
+				return fmt.Errorf("LeaveKB: delete agent sessions: %w", err)
+			}
+			if _, err := tx.Exec(ctx,
+				`DELETE FROM agent_runs WHERE app_name = 'agentchat' AND thread_id IN
+				   (SELECT id::text FROM chats WHERE kb_id = $1::uuid AND user_id = $2::uuid)`, kbID, userID); err != nil {
+				return fmt.Errorf("LeaveKB: delete agent runs: %w", err)
+			}
+			chatTag, err := tx.Exec(ctx,
+				`DELETE FROM chats WHERE kb_id = $1::uuid AND user_id = $2::uuid`, kbID, userID)
+			if err != nil {
+				return fmt.Errorf("LeaveKB: delete chats: %w", err)
+			}
+			deleted = int(chatTag.RowsAffected())
 		}
-		if _, err := tx.Exec(ctx,
-			`DELETE FROM agent_runs WHERE app_name = 'agentchat' AND thread_id IN
-			   (SELECT id::text FROM chats WHERE kb_id = $1::uuid AND user_id = $2::uuid)`, kbID, userID); err != nil {
-			return fmt.Errorf("LeaveKB: delete agent runs: %w", err)
-		}
-		chatTag, err := tx.Exec(ctx,
-			`DELETE FROM chats WHERE kb_id = $1::uuid AND user_id = $2::uuid`, kbID, userID)
-		if err != nil {
-			return fmt.Errorf("LeaveKB: delete chats: %w", err)
-		}
-		deleted = int(chatTag.RowsAffected())
 
 		if err := forgetFiltersIfUnreachable(ctx, tx, kbID, userID); err != nil {
 			return fmt.Errorf("LeaveKB: %w", err)
 		}
 
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO kb_subscriptions (kb_id, user_id, state)
-			VALUES ($1::uuid, $2::uuid, 'opted_out')
-			ON CONFLICT (kb_id, user_id) DO UPDATE SET state = 'opted_out'`,
-			kbID, userID); err != nil {
-			return fmt.Errorf("LeaveKB: record opt-out: %w", err)
-		}
 		return nil
 	})
 	return deleted, err

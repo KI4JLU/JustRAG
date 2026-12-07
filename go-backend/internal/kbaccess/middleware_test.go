@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/justrag/go-backend/internal/auth"
@@ -279,5 +280,52 @@ func TestAccessFromContext_NilWhenMissing(t *testing.T) {
 	result := kbaccess.AccessFromContext(ctx)
 	if result != nil {
 		t.Error("expected nil when no access result in context")
+	}
+}
+
+// TestRequireKBUseNeedsMembership: using a published public KB takes a
+// membership (Atlas#145). Oracle: RequireKBUse's doc — the implicit public
+// view reads but does not use; members and system roles use; a refusal
+// carries JoinRequiredCode. Read routes stay open to the implicit view.
+func TestRequireKBUseNeedsMembership(t *testing.T) {
+	cases := []struct {
+		name     string
+		sysRole  string
+		member   string
+		gate     string
+		want     int
+		wantCode bool
+	}{
+		{"non-member user may not use", auth.RoleUser, "", "use", http.StatusForbidden, true},
+		{"non-member user may read", auth.RoleUser, "", "view", http.StatusOK, false},
+		{"view member uses", auth.RoleUser, kbaccess.RoleView, "use", http.StatusOK, false},
+		{"system admin uses", auth.RoleAdmin, "", "use", http.StatusOK, false},
+		{"superadmin uses", auth.RoleSuperAdmin, "", "use", http.StatusOK, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mw := kbaccess.NewMiddleware(&mockStore{
+				kb:   &kbaccess.KnowledgeBase{ID: kbID, IsGlobal: true, IsPublished: true},
+				role: c.member,
+			})
+			h := mw.RequireKBRole(kbaccess.RoleView)(okHandler)
+			if c.gate == "use" {
+				h = mw.RequireKBUse()(okHandler)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/kb/"+kbID+"/chat", nil)
+			if c.gate == "view" {
+				req.Method = http.MethodGet
+			}
+			req.SetPathValue("id", kbID)
+			req = req.WithContext(claimsCtx(req.Context(), auth.Claims{ID: userID, Role: c.sysRole}))
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != c.want {
+				t.Fatalf("status = %d, want %d (body %s)", rr.Code, c.want, rr.Body)
+			}
+			if got := strings.Contains(rr.Body.String(), kbaccess.JoinRequiredCode); got != c.wantCode {
+				t.Errorf("body %s: join code present = %v, want %v", rr.Body, got, c.wantCode)
+			}
+		})
 	}
 }

@@ -1,7 +1,7 @@
 //go:build integration
 
 // Integration tests for migration 0065: visibility as the write-side truth,
-// is_global as a generated mirror, and the new subscription/category tables.
+// is_global as a generated mirror, and membership-based public listings.
 // Require a live main Postgres; skipped when DB_* env is unset. Pool/skip
 // pattern follows internal/kbmembers/store_pg_integration_test.go.
 
@@ -121,35 +121,6 @@ func TestBackfillInvariant(t *testing.T) {
 	}
 }
 
-// TestSubscriptionStateConstraint pins the CHECK: only the two known states.
-func TestSubscriptionStateConstraint(t *testing.T) {
-	pool := visPool(t)
-	ctx := context.Background()
-	kbID := insertVisKB(t, pool, "mig0065-sub", "public")
-	var userID string
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO users (username, password_hash, role)
-		VALUES ('mig0065-sub-user', 'x-not-a-real-hash', 'user')
-		RETURNING id::text`).Scan(&userID); err != nil {
-		t.Fatalf("insert user: %v", err)
-	}
-	t.Cleanup(func() {
-		pool.Exec(ctx, `DELETE FROM users WHERE id = $1::uuid`, userID) //nolint:errcheck
-	})
-
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO kb_subscriptions (kb_id, user_id, state)
-		VALUES ($1::uuid, $2::uuid, 'subscribed')`, kbID, userID); err != nil {
-		t.Fatalf("insert valid subscription: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO kb_subscriptions (kb_id, user_id, state)
-		VALUES ($1::uuid, $2::uuid, 'maybe')
-		ON CONFLICT (kb_id, user_id) DO UPDATE SET state = 'maybe'`, kbID, userID); err == nil {
-		t.Fatal("state='maybe' must violate the CHECK constraint")
-	}
-}
-
 // TestCreateGlobalKBWritesVisibility pins that the admin create path writes
 // the new column, not the generated one. Before this task it fails against
 // the 0065 schema — which is exactly why the write path cannot lag behind.
@@ -178,131 +149,42 @@ func TestCreateGlobalKBWritesVisibility(t *testing.T) {
 	}
 }
 
-// TestGlobalListHonoursSubscriptions covers the three ways a public KB
-// reaches a non-admin's overview and the one way it does not.
-func TestGlobalListHonoursSubscriptions(t *testing.T) {
+func TestGlobalListUsesMembership(t *testing.T) {
 	pool := visPool(t)
 	ctx := context.Background()
 	store := kb.NewStore(pool)
+	user := insertUser(t, pool, "kb-global-list-user")
 
-	var userID string
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO users (username, password_hash, role)
-		VALUES ('kbsub-list-user', 'x-not-a-real-hash', 'user') RETURNING id::text`).Scan(&userID); err != nil {
-		t.Fatalf("insert user: %v", err)
-	}
-	t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM users WHERE id = $1::uuid`, userID) }) //nolint:errcheck
+	joined := insertPublicKB(t, pool, "kb-global-joined", true)
+	staged := insertPublicKB(t, pool, "kb-global-staged", false)
+	unjoined := insertPublicKB(t, pool, "kb-global-unjoined", true)
+	hidden := insertPublicKB(t, pool, "kb-global-hidden-staged", false)
+	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role)
+		VALUES ($1, $3, 'view'), ($2, $3, 'admin')`, joined, staged, user)
 
-	// (a) auto_subscribe, no row -> visible
-	autoKB := insertVisKB(t, pool, "kbsub-auto", "public")
-	mustExec(t, pool, `UPDATE knowledge_bases SET is_published = true, auto_subscribe = true WHERE id = $1::uuid`, autoKB)
-
-	// (b) auto_subscribe but opted out -> hidden
-	optedKB := insertVisKB(t, pool, "kbsub-opted", "public")
-	mustExec(t, pool, `UPDATE knowledge_bases SET is_published = true, auto_subscribe = true WHERE id = $1::uuid`, optedKB)
-	mustExec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1::uuid, $2::uuid, 'opted_out')`, optedKB, userID)
-
-	// (c) no auto_subscribe, explicitly subscribed -> visible
-	subKB := insertVisKB(t, pool, "kbsub-explicit", "public")
-	mustExec(t, pool, `UPDATE knowledge_bases SET is_published = true WHERE id = $1::uuid`, subKB)
-	mustExec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1::uuid, $2::uuid, 'subscribed')`, subKB, userID)
-
-	// (d) no auto_subscribe, no subscription, but a curator row -> visible
-	curatorKB := insertVisKB(t, pool, "kbsub-curator", "public")
-	mustExec(t, pool, `UPDATE knowledge_bases SET is_published = true WHERE id = $1::uuid`, curatorKB)
-	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'admin')`, curatorKB, userID)
-
-	// (e) published, nothing else -> hidden
-	strangerKB := insertVisKB(t, pool, "kbsub-stranger", "public")
-	mustExec(t, pool, `UPDATE knowledge_bases SET is_published = true WHERE id = $1::uuid`, strangerKB)
-
-	rows, err := store.ListGlobalKnowledgeBases(ctx, userID, false)
+	rows, err := store.ListGlobalKnowledgeBases(ctx, user, false)
 	if err != nil {
-		t.Fatalf("ListGlobalKnowledgeBases: %v", err)
+		t.Fatal(err)
 	}
-	seen := map[string]bool{}
-	for _, r := range rows {
-		seen[r.ID] = true
-	}
-	for _, want := range []string{autoKB, subKB, curatorKB} {
-		if !seen[want] {
-			t.Errorf("KB %s should be visible but is not", want)
+	for _, id := range []string{joined, staged} {
+		if !containsKBID(rows, id) {
+			t.Errorf("public membership %s is missing", id)
 		}
 	}
-	for _, notWant := range []string{optedKB, strangerKB} {
-		if seen[notWant] {
-			t.Errorf("KB %s should be hidden but is visible", notWant)
+	for _, id := range []string{unjoined, hidden} {
+		if containsKBID(rows, id) {
+			t.Errorf("public KB %s is listed without membership", id)
 		}
 	}
 
-	// Admins bypass the filter entirely.
-	adminRows, err := store.ListGlobalKnowledgeBases(ctx, userID, true)
+	adminRows, err := store.ListGlobalKnowledgeBases(ctx, user, true)
 	if err != nil {
-		t.Fatalf("ListGlobalKnowledgeBases(admin): %v", err)
+		t.Fatal(err)
 	}
-	adminSeen := map[string]bool{}
-	for _, r := range adminRows {
-		adminSeen[r.ID] = true
-	}
-	if !adminSeen[strangerKB] {
-		t.Error("admins must see every public KB, including unsubscribed ones")
-	}
-}
-
-// TestGlobalListStagedKBVisibility covers a staged KB: visibility='public'
-// but is_published=false. Per the design doc, staging exists so the KB can
-// be filled and tested before going live, visible only to its KB members
-// (curators, incl. the ex-owner of a freshly published KB) and system admins
-// — never to an ordinary subscriber. This pins the non-admin membership arm
-// bypassing is_published, while the subscription and auto_subscribe arms
-// must still require is_published=true.
-func TestGlobalListStagedKBVisibility(t *testing.T) {
-	pool := visPool(t)
-	ctx := context.Background()
-	store := kb.NewStore(pool)
-
-	var memberUserID, subscriberUserID, strangerUserID string
-	for _, dst := range []*string{&memberUserID, &subscriberUserID, &strangerUserID} {
-		if err := pool.QueryRow(ctx, `
-			INSERT INTO users (username, password_hash, role)
-			VALUES ('kbstage-'||substr(md5(random()::text), 1, 8), 'x-not-a-real-hash', 'user')
-			RETURNING id::text`).Scan(dst); err != nil {
-			t.Fatalf("insert user: %v", err)
+	for _, id := range []string{joined, staged, unjoined, hidden} {
+		if !containsKBID(adminRows, id) {
+			t.Errorf("public KB %s is missing from admin models", id)
 		}
-	}
-	for _, id := range []string{memberUserID, subscriberUserID, strangerUserID} {
-		id := id
-		t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM users WHERE id = $1::uuid`, id) }) //nolint:errcheck
-	}
-
-	// Staged KB: public, not yet published.
-	stagedKB := insertVisKB(t, pool, "kbstage-staged", "public")
-	mustExec(t, pool, `UPDATE knowledge_bases SET is_published = false, auto_subscribe = true WHERE id = $1::uuid`, stagedKB)
-	mustExec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'admin')`, stagedKB, memberUserID)
-	mustExec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1::uuid, $2::uuid, 'subscribed')`, stagedKB, subscriberUserID)
-
-	rows, err := store.ListGlobalKnowledgeBases(ctx, memberUserID, false)
-	if err != nil {
-		t.Fatalf("ListGlobalKnowledgeBases(member): %v", err)
-	}
-	if !containsKBID(rows, stagedKB) {
-		t.Errorf("KB member %s should see the staged KB %s but does not", memberUserID, stagedKB)
-	}
-
-	rows, err = store.ListGlobalKnowledgeBases(ctx, subscriberUserID, false)
-	if err != nil {
-		t.Fatalf("ListGlobalKnowledgeBases(subscriber): %v", err)
-	}
-	if containsKBID(rows, stagedKB) {
-		t.Errorf("subscriber %s should NOT see the staged KB %s", subscriberUserID, stagedKB)
-	}
-
-	rows, err = store.ListGlobalKnowledgeBases(ctx, strangerUserID, false)
-	if err != nil {
-		t.Fatalf("ListGlobalKnowledgeBases(stranger, auto_subscribe): %v", err)
-	}
-	if containsKBID(rows, stagedKB) {
-		t.Errorf("stranger %s should NOT see the staged KB %s, even with auto_subscribe=true", strangerUserID, stagedKB)
 	}
 }
 
@@ -322,14 +204,14 @@ func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	}
 }
 
-// TestGetKnowledgeBaseReturnsUnsubscribedPublicKB pins the reason
+// TestGetKnowledgeBaseReturnsUnjoinedPublicKB pins the reason
 // GetKnowledgeBase exists at all: the discovery panel opens public KBs the
-// caller has *not* subscribed to, and those are absent from
+// caller has *not* joined, and those are absent from
 // ListGlobalKnowledgeBases by construction. A mocked handler test cannot
 // catch a regression here — it would stub out the very predicate at issue,
 // namely that this query carries no visibility filter of its own (access is
 // the route chain's job).
-func TestGetKnowledgeBaseReturnsUnsubscribedPublicKB(t *testing.T) {
+func TestGetKnowledgeBaseReturnsUnjoinedPublicKB(t *testing.T) {
 	pool := visPool(t)
 	ctx := context.Background()
 	store := kb.NewStore(pool)

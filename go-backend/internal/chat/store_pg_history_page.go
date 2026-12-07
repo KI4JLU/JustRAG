@@ -6,7 +6,6 @@ import (
 	"strconv"
 
 	"github.com/justrag/go-backend/internal/kbaccess"
-	"github.com/justrag/go-backend/internal/kbsubs"
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
@@ -51,7 +50,7 @@ func historyPageQuery(userID, sysRole string, p HistoryPageParams) (string, []an
 		// topics and membership of the caller's public overview otherwise.
 		plain += ` AND CASE
 			WHEN kb_visibility = 'public' THEN CASE WHEN kb_id IN (
-			    SELECT kb.id FROM knowledge_bases kb WHERE kb.visibility = 'public' AND ` + kbsubs.SubscribedSQL + `
+			    SELECT kb_id FROM kb_members WHERE user_id = $1::uuid
 			) THEN 'shared-topics' ELSE 'discover' END
 			WHEN kb_role = '` + kbaccess.RoleOwner + `' THEN 'my-topics'
 			ELSE 'shared-topics' END = ` + bind(p.Section)

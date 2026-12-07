@@ -147,10 +147,8 @@ func (h *Handler) DeleteLink(w http.ResponseWriter, r *http.Request) {
 const (
 	// StatusInvite: the caller can join; the web app asks them to accept.
 	StatusInvite = "invite"
-	// StatusMember: the caller already has a membership, or implicit
-	// access at least as strong as the link's role (a system admin on a
-	// public KB, any user on a published public KB opening a view link).
-	// The link changes nothing for them, revoked or not.
+	// StatusMember: a caller already has membership or sufficient system
+	// access, so the link changes nothing for them.
 	StatusMember = "member"
 	// StatusRevoked: the link was revoked and the caller is not a member.
 	StatusRevoked = "revoked"
@@ -171,9 +169,11 @@ func decide(t LinkTarget, sysRole string) (status, access string) {
 	if t.Temporary {
 		permanent = ""
 	}
-	standing := kbaccess.EffectiveRole(kb, sysRole, permanent)
+	// Open access to a public topic is no reason to skip the invite: the
+	// link's grant outlasts the topic's publication.
+	standing, origin := kbaccess.ResolveRole(kb, sysRole, permanent)
 	switch {
-	case permanent != "" || (standing != "" && kbaccess.AtLeast(standing, t.LinkRole)):
+	case permanent != "" || (origin != kbaccess.OriginPublic && kbaccess.AtLeast(standing, t.LinkRole)):
 		return StatusMember, access
 	case t.Revoked:
 		return StatusRevoked, access
@@ -197,11 +197,7 @@ type previewResponse struct {
 	Role        string  `json:"role"`
 	IsFavorite  bool    `json:"isFavorite"`
 	InOverview  bool    `json:"inOverview"`
-	// CanSubscribe: the KB can be put into the caller's overview by a
-	// subscription (PUT /api/kb/{id}/subscription) — a published public KB.
-	// A KB that is neither in the overview nor subscribable cannot be saved
-	// there from the dialog (implicit access to a private or staged KB).
-	CanSubscribe bool `json:"canSubscribe"`
+	CanJoin     bool    `json:"canJoin"`
 	*TopicDetails
 }
 
@@ -233,7 +229,7 @@ func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
 		res.LinkRole = t.LinkRole
 		res.IsFavorite = t.IsFavorite
 		res.InOverview = t.InOverview
-		res.CanSubscribe = t.IsGlobal && t.IsPublished
+		res.CanJoin = t.IsGlobal && t.IsPublished && t.MemberRole == ""
 		res.Description = t.Description
 		// Decoration for the dialog: without it the dialog still works, so a
 		// failure is logged, not answered with an error.

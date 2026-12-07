@@ -91,7 +91,7 @@ CREATE TABLE messages (
     role text NOT NULL, content text NOT NULL, sources jsonb,
     is_enhanced boolean NOT NULL DEFAULT false, enhanced_query text, reasoning text,
     feedback text, feedback_comment text, feedback_updated_at timestamptz,
-    feedback_reason text, feedback_shared boolean NOT NULL DEFAULT false,
+    feedback_reason varchar(32), feedback_shared boolean NOT NULL DEFAULT false,
     feedback_named boolean NOT NULL DEFAULT false, answer_diagnostics jsonb, verification jsonb, trace_id text, structured_table jsonb, conflicts jsonb,
     team_id uuid, agent_id uuid, trajectory jsonb,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp());

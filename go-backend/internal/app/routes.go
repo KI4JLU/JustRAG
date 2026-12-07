@@ -55,6 +55,7 @@ import (
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbassistant"
 	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/kbcatalog"
 	"github.com/justrag/go-backend/internal/kbcategories"
 	"github.com/justrag/go-backend/internal/kbconfig"
 	"github.com/justrag/go-backend/internal/kbfeedback"
@@ -62,7 +63,6 @@ import (
 	"github.com/justrag/go-backend/internal/kbinvites"
 	"github.com/justrag/go-backend/internal/kbmembers"
 	"github.com/justrag/go-backend/internal/kbstartpage"
-	"github.com/justrag/go-backend/internal/kbsubs"
 	"github.com/justrag/go-backend/internal/kbvisibility"
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
@@ -159,7 +159,8 @@ type routeCtx struct {
 	superadminChain func(http.HandlerFunc) http.Handler
 	adminChain      func(http.HandlerFunc) http.Handler
 	kbViewChain     func(http.HandlerFunc) http.Handler
-	// kbUseChain: KB role view, and open to a request that previews a role
+	// kbUseChain also requires joining when the only access is public view.
+	// It admits a request that previews a role
 	// (kbaccess.PreviewRoleHeader) even when it writes. For the routes that
 	// use a KB without changing it — chat, generate, export, research — so a
 	// previewing admin can ask questions as the previewed role. Every other
@@ -949,8 +950,8 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// rather than auth-only, because it addresses one KB by id: the chain's
 	// RequireKBRole(view) is the whole access decision, and the handler
 	// deliberately carries no visibility predicate of its own. Serves the
-	// discovery panel, where opening a not-yet-subscribed public KB needs the
-	// full row that GET /api/kb/global (subscription-filtered) will not return.
+	// discovery panel, where opening an unjoined public KB needs the
+	// full row that GET /api/kb/global will not return.
 	rc.mux.Handle("GET /api/kb/{id}", rc.kbViewChain(kbHandler.GetKnowledgeBase))
 
 	// Per-KB settings (registry-driven RAG-pipeline overrides). This and the
@@ -1026,22 +1027,16 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// membership/impact + DELETE /membership apply to any member leaving,
 	// admin or not. Each handler enforces its own tighter check.
 	rc.mux.Handle("POST /api/kb/{id}/transfer-owner", rc.kbViewChain(kbMembersHandler.TransferOwner))
+	rc.mux.Handle("POST /api/kb/{id}/join", rc.kbViewChain(kbMembersHandler.JoinPublicKB))
 	rc.mux.Handle("DELETE /api/kb/{id}/membership", rc.kbViewChain(kbMembersHandler.LeaveKB))
 	rc.mux.Handle("GET /api/kb/{id}/membership/impact", rc.kbViewChain(kbMembersHandler.MembershipImpact))
 
-	// Subscription — display comfort only, never an access grant. Access to a
-	// published public KB already comes from rule 4 of kbaccess.EffectiveRole;
-	// the handler itself rejects private/unpublished KBs with 409.
-	kbSubsHandler := kbsubs.NewHandler(kbsubs.NewStore(rc.infra.db.Main))
-	rc.mux.Handle("PUT /api/kb/{id}/subscription", rc.kbViewChain(kbSubsHandler.Subscribe))
-	rc.mux.Handle("DELETE /api/kb/{id}/subscription", rc.kbViewChain(kbSubsHandler.Unsubscribe))
-	rc.mux.Handle("GET /api/kb/catalog", rc.authMw.Authenticate(http.HandlerFunc(kbSubsHandler.Catalog)))
+	kbCatalogHandler := kbcatalog.NewHandler(kbcatalog.NewStore(rc.infra.db.Main))
+	rc.mux.Handle("GET /api/kb/catalog", rc.authMw.Authenticate(http.HandlerFunc(kbCatalogHandler.Catalog)))
 
 	// Per-user topic filters — the shell's chip row ("Alle" / "Favoriten" /
 	// the caller's own categories). Display state only: a favorite or a tag
 	// grants nothing, and nothing in the access ladder reads either table.
-	// A favorite is not a subscription: subscribing (above) decides whether a
-	// global topic is in the overview, the star pins any topic to the chip.
 	//
 	// The {id} routes sit on kbViewChain rather than auth-only: starring is
 	// not a privilege, but it should only be possible on a topic the caller
@@ -1335,7 +1330,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	// caller attached".
 	mcpRegistry.RegisterBuiltin(builtin.NewMemoryWrite(sessionMemoryStore, nil))
 
-	// AP-A4: adapter that translates the kb.Store's ListKnowledgeBases
+	// AP-A4: adapter that translates the KB membership list
 	// result into the candidate shape the chat-side router expects.
 	// Lives here in routes (the wiring layer) instead of inside the
 	// chat package so the chat package doesn't gain a dependency on
@@ -1946,20 +1941,15 @@ func (a *fileDatesAdapter) FileDatesByIDs(ctx context.Context, ids []string) (ma
 	return out, nil
 }
 
-// kbRouterCandidateAdapter implements chat.KBRouterCandidateLister by
-// re-using kb.Store's existing ListKnowledgeBases query (which already
-// returns owned + shared + global-published rows). The translation is
-// trivial — strip everything except id, name, description.
-//
-// Lives in this package (not chat/) so the chat package stays free of
-// a kb dependency. The adapter caps the candidate list at 100 — KB
-// fan-outs beyond that don't fit one router LLM call anyway.
+// The router moves the conversation before creating it, so candidates must
+// be topics the caller has joined. Unjoined public topics are reachable
+// through the Atlas#228 agent tools, /api/v1 and MCP.
 type kbRouterCandidateAdapter struct {
 	store *kb.PGStore
 }
 
 func (a *kbRouterCandidateAdapter) ListKBRouterCandidates(ctx context.Context, userID string) ([]prompts.KBRouterCandidate, error) {
-	rows, err := a.store.ListKnowledgeBases(ctx, userID, 100, 0)
+	rows, err := a.store.ListMemberKnowledgeBases(ctx, userID, 100, 0)
 	if err != nil {
 		return nil, err
 	}

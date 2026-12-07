@@ -37,9 +37,8 @@ const scopeSQL = `WITH ` + visibleKBsCTE + `
 // narrow that set further.
 
 // topicsSQL matches name, description and header_text — the same three
-// columns GET /api/kb/catalog searches, for the same reason: description has
-// no editor in the UI, so a search that skipped header_text would look
-// broken. Only the name is matched fuzzily: description and header_text are
+// columns GET /api/kb/catalog searches; only the description is shown (the
+// legacy header_text is matched, never displayed). Only the name is matched fuzzily: description and header_text are
 // long free text, where trigram similarity to a short query is noise, so they
 // match by literal substring only.
 //
@@ -64,7 +63,7 @@ var topicsSQL = `WITH ` + visibleKBsCTE + `
 	FROM visible_kbs v
 	CROSS JOIN LATERAL (
 		SELECT NULLIF(btrim(regexp_replace(
-		         COALESCE(NULLIF(btrim(v.description), ''), NULLIF(btrim(v.header_text), ''), ''),
+		         COALESCE(v.description, ''),
 		         '\s+', ' ', 'g')), '') AS snip
 	) d
 	CROSS JOIN LATERAL (

@@ -337,6 +337,32 @@ func TestChatCompletions_AccessDenied_403(t *testing.T) {
 	}
 }
 
+// A published public KB the caller has not joined is no chat target here:
+// OpenAI-compat is a chat surface (Atlas#145), so the implicit public view
+// is refused like no access.
+func TestChatCompletions_PublicNotJoined_403(t *testing.T) {
+	store := &mockStore{
+		kbByID: &kbaccess.KnowledgeBase{
+			ID:          "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			IsGlobal:    true,
+			IsPublished: true,
+		},
+	}
+	h := openaicompat.NewHandler(store, nil, nil)
+
+	body := map[string]any{
+		"model":    "kb-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		"messages": []map[string]string{{"role": "user", "content": "hello"}},
+	}
+	req := withUser(newRequest(http.MethodPost, "/openai/v1/chat/completions", body), testUser())
+	rr := httptest.NewRecorder()
+	h.ChatCompletions(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestChatCompletions_Unauthenticated_401(t *testing.T) {
 	store := &mockStore{}
 	h := openaicompat.NewHandler(store, nil, nil)

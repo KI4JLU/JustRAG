@@ -25,8 +25,8 @@ type publicAPIDeps struct {
 	kbStore *kb.PGStore
 }
 
-func (d *publicAPIDeps) ListKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error) {
-	return d.kbStore.ListKnowledgeBases(ctx, userID, limit, offset)
+func (d *publicAPIDeps) ListDiscoverableKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error) {
+	return d.kbStore.ListDiscoverableKnowledgeBases(ctx, userID, limit, offset)
 }
 
 func (d *publicAPIDeps) GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error) {

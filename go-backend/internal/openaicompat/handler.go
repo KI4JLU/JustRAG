@@ -270,6 +270,12 @@ func (h *Handler) checkKBAccess(ctx context.Context, kbID, userID, userRole stri
 	if !kbaccess.AtLeast(role, kbaccess.RoleView) {
 		return http.StatusForbidden, "access denied", kbaccess.Capabilities{}
 	}
+	// A chat surface: a published public KB needs a membership here, as on
+	// the web chat (kbaccess.RequireKBUse). Only /api/v1 and MCP serve the
+	// implicit public view (Atlas#145).
+	if kbaccess.RequiresJoin(kbRow, userRole, memberRole) {
+		return http.StatusForbidden, "join this topic in the web app to chat with it", kbaccess.Capabilities{}
+	}
 
 	return 0, "", kbaccess.CapabilitiesFor(kbRow, role)
 }
@@ -278,9 +284,8 @@ func (h *Handler) checkKBAccess(ctx context.Context, kbID, userID, userRole stri
 // GET /openai/v1/models
 // ---------------------------------------------------------------------------
 
-// ListModels handles GET /openai/v1/models.
-// It returns all KBs accessible to the authenticated user formatted as OpenAI
-// model objects.
+// ListModels lists chat models for memberships, plus all public KBs for
+// system admins.
 func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)
@@ -298,7 +303,7 @@ func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fetch global KBs.
+	// Public models use the same membership rule as chat access.
 	globals, err := h.store.ListGlobalKnowledgeBases(ctx, user.ID, isAdmin)
 	if err != nil {
 		writeAPIError(ctx, w, http.StatusInternalServerError, "failed to list knowledge bases")

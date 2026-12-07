@@ -1,15 +1,6 @@
 //go:build integration
 
-// Integration tests for the catalog query — the most intricate new SQL of the
-// visibility phase and, until this file, the only one nothing ever executed:
-// three correlated EXISTS subqueries, an array_agg scanned into a []string, and
-// a []string bound as uuid[]. The unit tests next door drive a fake store and
-// therefore prove nothing about any of that.
-//
-// Require a live main Postgres; skipped when DB_* env is unset. Pool/skip
-// pattern follows internal/kbvisibility/store_pg_integration_test.go.
-
-package kbsubs_test
+package kbcatalog_test
 
 import (
 	"context"
@@ -20,15 +11,15 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/kbcatalog"
 	"github.com/justrag/go-backend/internal/kbstartpage"
-	"github.com/justrag/go-backend/internal/kbsubs"
 )
 
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	host, port, name := os.Getenv("DB_HOST"), os.Getenv("DB_PORT"), os.Getenv("DB_NAME")
 	if host == "" || port == "" || name == "" {
-		t.Skip("kbsubs tests require DB_* env (main Postgres)")
+		t.Skip("kbcatalog tests require DB_* env (main Postgres)")
 	}
 	dsn := fmt.Sprintf("postgres://%s:%s@%s:%s/%s",
 		url.QueryEscape(os.Getenv("DB_USER")), url.QueryEscape(os.Getenv("DB_PASSWORD")), host, port, name)
@@ -60,16 +51,14 @@ func insertUser(t *testing.T, pool *pgxpool.Pool, username string) string {
 	return id
 }
 
-// insertKB creates a KB with an explicit visibility / is_published /
-// auto_subscribe triple and an optional description.
-func insertKB(t *testing.T, pool *pgxpool.Pool, name, description, visibility string, published, autoSubscribe bool) string {
+func insertKB(t *testing.T, pool *pgxpool.Pool, name, description, visibility string, published bool) string {
 	t.Helper()
 	ctx := context.Background()
 	var id string
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO knowledge_bases (name, description, visibility, is_published, auto_subscribe)
-		VALUES ($1, $2, $3, $4, $5) RETURNING id::text`,
-		name, description, visibility, published, autoSubscribe).Scan(&id); err != nil {
+		INSERT INTO knowledge_bases (name, description, visibility, is_published)
+		VALUES ($1, $2, $3, $4) RETURNING id::text`,
+		name, description, visibility, published).Scan(&id); err != nil {
 		t.Fatalf("insert kb %s: %v", name, err)
 	}
 	t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM knowledge_bases WHERE id = $1::uuid`, id) }) //nolint:errcheck
@@ -89,8 +78,8 @@ func insertCategory(t *testing.T, pool *pgxpool.Pool, name string) string {
 }
 
 // byID indexes a catalog result so assertions read as "this KB, that field".
-func byID(entries []kbsubs.CatalogEntry) map[string]kbsubs.CatalogEntry {
-	m := make(map[string]kbsubs.CatalogEntry, len(entries))
+func byID(entries []kbcatalog.CatalogEntry) map[string]kbcatalog.CatalogEntry {
+	m := make(map[string]kbcatalog.CatalogEntry, len(entries))
 	for _, e := range entries {
 		m[e.ID] = e
 	}
@@ -111,14 +100,14 @@ func insertMember(t *testing.T, pool *pgxpool.Pool, kbID, userID, role string) {
 func TestCatalog_ListsOnlyPublishedPublicKBs(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	store := kbsubs.NewStore(pool)
+	store := kbcatalog.NewStore(pool)
 
-	user := insertUser(t, pool, "kbsubs-cat-user-1")
-	published := insertKB(t, pool, "kbsubs-cat-published", "", "public", true, false)
-	staged := insertKB(t, pool, "kbsubs-cat-staged", "", "public", false, false)
-	private := insertKB(t, pool, "kbsubs-cat-private", "", "private", true, false)
+	user := insertUser(t, pool, "kbcatalog-cat-user-1")
+	published := insertKB(t, pool, "kbcatalog-cat-published", "", "public", true)
+	staged := insertKB(t, pool, "kbcatalog-cat-staged", "", "public", false)
+	private := insertKB(t, pool, "kbcatalog-cat-private", "", "private", true)
 
-	entries, err := store.Catalog(ctx, user, "kbsubs-cat-", nil)
+	entries, err := store.Catalog(ctx, user, "kbcatalog-cat-", nil)
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)
 	}
@@ -134,68 +123,15 @@ func TestCatalog_ListsOnlyPublishedPublicKBs(t *testing.T) {
 	}
 }
 
-// TestCatalog_SubscribedMirrorsTheOverviewRule exercises all three arms of the
-// subscribed expression against real rows — the part the fake-store unit tests
-// cannot reach.
-func TestCatalog_SubscribedMirrorsTheOverviewRule(t *testing.T) {
-	pool := testPool(t)
-	ctx := context.Background()
-	store := kbsubs.NewStore(pool)
-
-	user := insertUser(t, pool, "kbsubs-sub-user")
-
-	// (a) explizites Abo, kein auto_subscribe -> true
-	explicitKB := insertKB(t, pool, "kbsubs-sub-explicit", "", "public", true, false)
-	mustExec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state)
-	                   VALUES ($1::uuid, $2::uuid, 'subscribed')`, explicitKB, user)
-
-	// (b) auto_subscribe ohne Zeile -> true
-	autoKB := insertKB(t, pool, "kbsubs-sub-auto", "", "public", true, true)
-
-	// (c) auto_subscribe, aber ausgetragen -> false
-	optedKB := insertKB(t, pool, "kbsubs-sub-optedout", "", "public", true, true)
-	mustExec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state)
-	                   VALUES ($1::uuid, $2::uuid, 'opted_out')`, optedKB, user)
-
-	// (d) weder noch -> false
-	plainKB := insertKB(t, pool, "kbsubs-sub-plain", "", "public", true, false)
-
-	entries, err := store.Catalog(ctx, user, "kbsubs-sub-", nil)
-	if err != nil {
-		t.Fatalf("Catalog: %v", err)
-	}
-	got := byID(entries)
-	for _, tc := range []struct {
-		name string
-		id   string
-		want bool
-	}{
-		{"explicit subscription", explicitKB, true},
-		{"auto_subscribe, no row", autoKB, true},
-		{"auto_subscribe, opted out", optedKB, false},
-		{"no auto_subscribe, no row", plainKB, false},
-	} {
-		entry, ok := got[tc.id]
-		if !ok {
-			t.Errorf("%s: KB %s missing from the catalog", tc.name, tc.id)
-			continue
-		}
-		if entry.Subscribed != tc.want {
-			t.Errorf("%s: subscribed = %v, want %v", tc.name, entry.Subscribed, tc.want)
-		}
-	}
-}
-
-// TestCatalog_TextFilter covers both ILIKE arms plus the empty-query escape.
 func TestCatalog_TextFilter(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	store := kbsubs.NewStore(pool)
+	store := kbcatalog.NewStore(pool)
 
-	user := insertUser(t, pool, "kbsubs-filter-user")
-	byName := insertKB(t, pool, "kbsubs-filter-Zeppelin", "nothing special", "public", true, false)
-	byDesc := insertKB(t, pool, "kbsubs-filter-other", "all about Zeppelin flight", "public", true, false)
-	neither := insertKB(t, pool, "kbsubs-filter-third", "unrelated", "public", true, false)
+	user := insertUser(t, pool, "kbcatalog-filter-user")
+	byName := insertKB(t, pool, "kbcatalog-filter-Zeppelin", "nothing special", "public", true)
+	byDesc := insertKB(t, pool, "kbcatalog-filter-other", "all about Zeppelin flight", "public", true)
+	neither := insertKB(t, pool, "kbcatalog-filter-third", "unrelated", "public", true)
 
 	hits, err := store.Catalog(ctx, user, "zeppelin", nil)
 	if err != nil {
@@ -229,21 +165,21 @@ func TestCatalog_TextFilter(t *testing.T) {
 func TestCatalog_CategoryFilterAndIDs(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	store := kbsubs.NewStore(pool)
+	store := kbcatalog.NewStore(pool)
 
-	user := insertUser(t, pool, "kbsubs-cats-user")
-	catA := insertCategory(t, pool, "kbsubs-cat-A")
-	catB := insertCategory(t, pool, "kbsubs-cat-B")
+	user := insertUser(t, pool, "kbcatalog-cats-user")
+	catA := insertCategory(t, pool, "kbcatalog-cat-A")
+	catB := insertCategory(t, pool, "kbcatalog-cat-B")
 
-	taggedKB := insertKB(t, pool, "kbsubs-cats-tagged", "", "public", true, false)
+	taggedKB := insertKB(t, pool, "kbcatalog-cats-tagged", "", "public", true)
 	mustExec(t, pool, `INSERT INTO kb_category_links (kb_id, category_id) VALUES ($1::uuid, $2::uuid)`, taggedKB, catA)
 	mustExec(t, pool, `INSERT INTO kb_category_links (kb_id, category_id) VALUES ($1::uuid, $2::uuid)`, taggedKB, catB)
 
-	untaggedKB := insertKB(t, pool, "kbsubs-cats-untagged", "", "public", true, false)
+	untaggedKB := insertKB(t, pool, "kbcatalog-cats-untagged", "", "public", true)
 
 	// Kein Kategorienfilter: beide KBs kommen zurueck, und die getaggte traegt
 	// ihre beiden Kategorie-IDs als echtes []string.
-	all, err := store.Catalog(ctx, user, "kbsubs-cats-", nil)
+	all, err := store.Catalog(ctx, user, "kbcatalog-cats-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(no categories): %v", err)
 	}
@@ -268,7 +204,7 @@ func TestCatalog_CategoryFilterAndIDs(t *testing.T) {
 	}
 
 	// Mit Filter: nur die getaggte KB.
-	filtered, err := store.Catalog(ctx, user, "kbsubs-cats-", []string{catA})
+	filtered, err := store.Catalog(ctx, user, "kbcatalog-cats-", []string{catA})
 	if err != nil {
 		t.Fatalf("Catalog(catA): %v", err)
 	}
@@ -277,22 +213,17 @@ func TestCatalog_CategoryFilterAndIDs(t *testing.T) {
 	}
 }
 
-// TestCatalog_StagedKBIsVisibleToItsMembers pins the second WHERE arm. The
-// Favoriten star writes an opt-out and nothing else, so a curator who takes
-// their own KB out of Favoriten needs it back here — and a staged KB (public,
-// not yet published) has no other surface at all. Without this arm that click
-// would be irreversible from the UI.
 func TestCatalog_StagedKBIsVisibleToItsMembers(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	store := kbsubs.NewStore(pool)
+	store := kbcatalog.NewStore(pool)
 
-	member := insertUser(t, pool, "kbsubs-staged-member")
-	stranger := insertUser(t, pool, "kbsubs-staged-stranger")
-	staged := insertKB(t, pool, "kbsubs-staged-kb", "", "public", false, false)
+	member := insertUser(t, pool, "kbcatalog-staged-member")
+	stranger := insertUser(t, pool, "kbcatalog-staged-stranger")
+	staged := insertKB(t, pool, "kbcatalog-staged-kb", "", "public", false)
 	insertMember(t, pool, staged, member, "admin")
 
-	forMember, err := store.Catalog(ctx, member, "kbsubs-staged-", nil)
+	forMember, err := store.Catalog(ctx, member, "kbcatalog-staged-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(member): %v", err)
 	}
@@ -300,14 +231,11 @@ func TestCatalog_StagedKBIsVisibleToItsMembers(t *testing.T) {
 	if !ok {
 		t.Fatal("a staged public KB must appear in its own member's catalog")
 	}
-	// Ohne Abo-Zeile steht die KB fuer ein Mitglied in den Favoriten — der
-	// Stern muss also gefuellt sein, sonst widerspraeche der Katalog der
-	// Uebersicht.
-	if !entry.Subscribed {
-		t.Error("subscribed = false, want true (a member sees the KB in their overview)")
+	if !entry.Joined || entry.MyRole == nil || *entry.MyRole != "admin" {
+		t.Errorf("member row = %+v, want joined admin", entry)
 	}
 
-	forStranger, err := store.Catalog(ctx, stranger, "kbsubs-staged-", nil)
+	forStranger, err := store.Catalog(ctx, stranger, "kbcatalog-staged-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(stranger): %v", err)
 	}
@@ -316,71 +244,17 @@ func TestCatalog_StagedKBIsVisibleToItsMembers(t *testing.T) {
 	}
 }
 
-// TestCatalog_MemberOptOutFlipsTheStar is the round trip the Favoriten star
-// depends on: an opt-out beats membership in both the overview query and here,
-// so the KB leaves Favoriten, stays listed in the catalog, and comes back on
-// the next click. Membership (and with it the caller's chats) is untouched.
-func TestCatalog_MemberOptOutFlipsTheStar(t *testing.T) {
+func TestCatalog_HeaderTextIsSearchedNotDisplayed(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	store := kbsubs.NewStore(pool)
+	store := kbcatalog.NewStore(pool)
 
-	user := insertUser(t, pool, "kbsubs-optout-member")
-	kbID := insertKB(t, pool, "kbsubs-optout-kb", "", "public", true, false)
-	insertMember(t, pool, kbID, user, "admin")
-
-	if err := store.SetState(ctx, kbID, user, kbsubs.StateOptedOut); err != nil {
-		t.Fatalf("SetState(opted_out): %v", err)
-	}
-	entries, err := store.Catalog(ctx, user, "kbsubs-optout-", nil)
-	if err != nil {
-		t.Fatalf("Catalog after opt-out: %v", err)
-	}
-	entry, ok := byID(entries)[kbID]
-	if !ok {
-		t.Fatal("an un-favorited KB must stay in the catalog")
-	}
-	if entry.Subscribed {
-		t.Error("subscribed = true after opting out, want false")
-	}
-
-	if err := store.SetState(ctx, kbID, user, kbsubs.StateSubscribed); err != nil {
-		t.Fatalf("SetState(subscribed): %v", err)
-	}
-	entries, err = store.Catalog(ctx, user, "kbsubs-optout-", nil)
-	if err != nil {
-		t.Fatalf("Catalog after re-subscribe: %v", err)
-	}
-	if !byID(entries)[kbID].Subscribed {
-		t.Error("subscribed = false after re-subscribing, want true")
-	}
-
-	var members int
-	if err := pool.QueryRow(ctx,
-		`SELECT COUNT(*)::int FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
-		kbID, user).Scan(&members); err != nil {
-		t.Fatalf("count members: %v", err)
-	}
-	if members != 1 {
-		t.Errorf("kb_members rows = %d, want 1 — the star must not touch membership", members)
-	}
-}
-
-// TestCatalog_HeaderTextIsSearchedAndDisplayed covers the third ILIKE arm and
-// the description fallback. knowledge_bases.description has no editor in the
-// UI; header_text is the blurb an admin actually writes, so a catalog that
-// ignored it looked like a broken search over the very text on the cards.
-func TestCatalog_HeaderTextIsSearchedAndDisplayed(t *testing.T) {
-	pool := testPool(t)
-	ctx := context.Background()
-	store := kbsubs.NewStore(pool)
-
-	user := insertUser(t, pool, "kbsubs-header-user")
-	headerOnly := insertKB(t, pool, "kbsubs-header-one", "", "public", true, false)
+	user := insertUser(t, pool, "kbcatalog-header-user")
+	headerOnly := insertKB(t, pool, "kbcatalog-header-one", "", "public", true)
 	mustExec(t, pool, `UPDATE knowledge_bases SET header_text = $2 WHERE id = $1::uuid`,
 		headerOnly, "alles zum Thema Luftschiff")
 	// description gewinnt, wenn beide gesetzt sind.
-	both := insertKB(t, pool, "kbsubs-header-two", "aus der Beschreibung", "public", true, false)
+	both := insertKB(t, pool, "kbcatalog-header-two", "aus der Beschreibung", "public", true)
 	mustExec(t, pool, `UPDATE knowledge_bases SET header_text = $2 WHERE id = $1::uuid`,
 		both, "aus dem Kopftext")
 
@@ -392,11 +266,12 @@ func TestCatalog_HeaderTextIsSearchedAndDisplayed(t *testing.T) {
 	if !ok {
 		t.Fatal("a header_text match is missing from the search results")
 	}
-	if entry.Description == nil || *entry.Description != "alles zum Thema Luftschiff" {
-		t.Errorf("description = %v, want the header_text fallback", entry.Description)
+	// The card shows the start page's description only, never the legacy header text.
+	if entry.Description != nil {
+		t.Errorf("description = %q, want null (header_text is not shown)", *entry.Description)
 	}
 
-	all, err := store.Catalog(ctx, user, "kbsubs-header-", nil)
+	all, err := store.Catalog(ctx, user, "kbcatalog-header-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(all): %v", err)
 	}
@@ -412,18 +287,20 @@ func TestCatalog_HeaderTextIsSearchedAndDisplayed(t *testing.T) {
 // it knows who starred and tagged the KB because it inserted those rows. The
 // second, untouched user is the load-bearing half: a query that lost its
 // user_id predicate would still look right for the first one.
-func TestCatalog_UserFilterColumnsArePerCaller(t *testing.T) {
+func TestCatalog_MembershipAndFiltersArePerCaller(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	store := kbsubs.NewStore(pool)
+	store := kbcatalog.NewStore(pool)
 
-	starrer := insertUser(t, pool, "kbsubs-uf-starrer")
-	bystander := insertUser(t, pool, "kbsubs-uf-bystander")
-	kbID := insertKB(t, pool, "kbsubs-uf-kb", "", "public", true, false)
+	starrer := insertUser(t, pool, "kbcatalog-uf-starrer")
+	bystander := insertUser(t, pool, "kbcatalog-uf-bystander")
+	kbID := insertKB(t, pool, "kbcatalog-uf-kb", "", "public", true)
+
+	insertMember(t, pool, kbID, starrer, "view")
 
 	var catID string
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO kb_user_categories (user_id, name) VALUES ($1::uuid, 'kbsubs-uf-cat')
+		INSERT INTO kb_user_categories (user_id, name) VALUES ($1::uuid, 'kbcatalog-uf-cat')
 		RETURNING id::text`, starrer).Scan(&catID); err != nil {
 		t.Fatalf("insert kb_user_categories: %v", err)
 	}
@@ -432,13 +309,16 @@ func TestCatalog_UserFilterColumnsArePerCaller(t *testing.T) {
 	mustExec(t, pool, `INSERT INTO kb_user_category_links (user_id, category_id, kb_id)
 	                   VALUES ($1::uuid, $2::uuid, $3::uuid)`, starrer, catID, kbID)
 
-	mine, err := store.Catalog(ctx, starrer, "kbsubs-uf-", nil)
+	mine, err := store.Catalog(ctx, starrer, "kbcatalog-uf-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(starrer): %v", err)
 	}
 	entry, ok := byID(mine)[kbID]
 	if !ok {
 		t.Fatalf("KB %s missing from the catalog", kbID)
+	}
+	if !entry.Joined || entry.MyRole == nil || *entry.MyRole != "view" {
+		t.Errorf("member row = %+v, want joined viewer", entry)
 	}
 	if !entry.IsFavorite {
 		t.Error("isFavorite = false for the user who starred it, want true")
@@ -447,13 +327,16 @@ func TestCatalog_UserFilterColumnsArePerCaller(t *testing.T) {
 		t.Errorf("userCategoryIds = %v, want [%s]", entry.UserCategoryIDs, catID)
 	}
 
-	theirs, err := store.Catalog(ctx, bystander, "kbsubs-uf-", nil)
+	theirs, err := store.Catalog(ctx, bystander, "kbcatalog-uf-", nil)
 	if err != nil {
 		t.Fatalf("Catalog(bystander): %v", err)
 	}
 	other, ok := byID(theirs)[kbID]
 	if !ok {
 		t.Fatalf("KB %s missing from the bystander's catalog", kbID)
+	}
+	if other.Joined || other.MyRole != nil {
+		t.Errorf("bystander row = %+v, want no membership", other)
 	}
 	if other.IsFavorite {
 		t.Error("isFavorite = true for a user who never starred it")
@@ -476,19 +359,19 @@ func TestCatalog_UserFilterColumnsArePerCaller(t *testing.T) {
 func TestCatalog_CardFields(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	store := kbsubs.NewStore(pool)
+	store := kbcatalog.NewStore(pool)
 
-	user := insertUser(t, pool, "kbsubs-card-user")
-	plain := insertKB(t, pool, "kbsubs-card-plain", "", "public", true, false)
-	berry := insertKB(t, pool, "kbsubs-card-berry", "", "public", true, false)
-	none := insertKB(t, pool, "kbsubs-card-none", "", "public", true, false)
+	user := insertUser(t, pool, "kbcatalog-card-user")
+	plain := insertKB(t, pool, "kbcatalog-card-plain", "", "public", true)
+	berry := insertKB(t, pool, "kbcatalog-card-berry", "", "public", true)
+	none := insertKB(t, pool, "kbcatalog-card-none", "", "public", true)
 	mustExec(t, pool, `UPDATE knowledge_bases SET start_page = '{"colors":{"from":"#EE4589","to":"#B46EF7"}}' WHERE id = $1::uuid`, berry)
 	mustExec(t, pool, `UPDATE knowledge_bases SET start_page = '{"colors":null}' WHERE id = $1::uuid`, none)
 	mustExec(t, pool, `INSERT INTO files (kb_id, name, type, status, storage_path, origin)
 	                   VALUES ($1::uuid, 'a.md', 'text/markdown', 'completed', 'p/a.md', 'upload'),
 	                          ($1::uuid, 'b.md', 'text/markdown', 'processing', 'p/b.md', 'upload')`, berry)
 
-	entries, err := store.Catalog(ctx, user, "kbsubs-card-", nil)
+	entries, err := store.Catalog(ctx, user, "kbcatalog-card-", nil)
 	if err != nil {
 		t.Fatalf("Catalog: %v", err)
 	}
@@ -507,5 +390,45 @@ func TestCatalog_CardFields(t *testing.T) {
 	}
 	if got[berry].LastIngestedAt == nil || got[plain].LastIngestedAt != nil {
 		t.Errorf("lastIngestedAt = %v / %v, want set / nil", got[berry].LastIngestedAt, got[plain].LastIngestedAt)
+	}
+}
+
+// TestCatalog_CreatorAndAdmins pins who the card names: the creator by
+// display name (username when there is no name, nil when unset) and every
+// admin, but no viewer or editor; the member count includes every role.
+func TestCatalog_CreatorAndAdmins(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbcatalog.NewStore(pool)
+
+	caller := insertUser(t, pool, "kbcatalog-people-caller")
+	creator := insertUser(t, pool, "kbcatalog-people-creator")
+	mustExec(t, pool, `UPDATE users SET first_name = 'Ada', last_name = 'Lovelace' WHERE id = $1::uuid`, creator)
+	second := insertUser(t, pool, "kbcatalog-people-admin")
+	editor := insertUser(t, pool, "kbcatalog-people-editor")
+
+	kb := insertKB(t, pool, "kbcatalog-people-kb", "", "public", true)
+	mustExec(t, pool, `UPDATE knowledge_bases SET created_by = $2::uuid WHERE id = $1::uuid`, kb, creator)
+	insertMember(t, pool, kb, creator, "admin")
+	insertMember(t, pool, kb, second, "admin")
+	insertMember(t, pool, kb, editor, "edit")
+	unknown := insertKB(t, pool, "kbcatalog-people-unknown", "", "public", true)
+
+	entries, err := store.Catalog(ctx, caller, "kbcatalog-people-", nil)
+	if err != nil {
+		t.Fatalf("Catalog: %v", err)
+	}
+	got := byID(entries)
+	if c := got[kb].CreatedBy; c == nil || *c != "Ada Lovelace" {
+		t.Errorf("createdBy = %v, want Ada Lovelace", c)
+	}
+	if a := got[kb].Admins; len(a) != 2 || a[0] != "Ada Lovelace" || a[1] != "kbcatalog-people-admin" {
+		t.Errorf("admins = %v, want [Ada Lovelace kbcatalog-people-admin]", a)
+	}
+	if n := got[kb].MemberCount; n != 3 {
+		t.Errorf("memberCount = %d, want 3 (every member, any role)", n)
+	}
+	if e := got[unknown]; e.CreatedBy != nil || e.Admins == nil || len(e.Admins) != 0 {
+		t.Errorf("unknown = createdBy %v admins %#v, want nil and an empty list", e.CreatedBy, e.Admins)
 	}
 }
