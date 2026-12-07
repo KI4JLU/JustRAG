@@ -151,6 +151,80 @@ describe('FilesView', () => {
         await waitFor(() => expect(mockedAxios.delete).toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/files\/f1$/)));
     });
 
+    // Oracle: one delete for every library entry. Files and synced sources of
+    // any kind are deleted alike: from the bar, one confirm counts both; a
+    // source leaves its topics (its kind's route) and a crawl's pages go too.
+    describe('deleting sources like files', () => {
+        const LIB_SOURCES = [
+            { kind: 'rss', key: 'https://hrz/rss', title: 'Aktuelles (HRZ)', url: 'https://hrz/rss', createdAt: '2026-11-01T09:00:00Z',
+                updatedAt: '2026-11-29T09:00:00Z', entryCount: 3, size: 9000, kbs: [{ kbId: 'kb-a', sourceId: 'r1', status: 'active' }] },
+            { kind: 'crawl', key: 'c1', title: '', url: 'https://www.uni-giessen.de/', createdAt: '2026-11-02T09:00:00Z',
+                updatedAt: '2026-11-02T09:00:00Z', entryCount: 1, size: 4000, kbs: [{ kbId: 'kb-a', sourceId: 'w1' }], fileIds: ['f2'] },
+        ];
+        beforeEach(() => {
+            const base = mockedAxios.get.getMockImplementation()!;
+            mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+                url.endsWith('/api/library/sources') ? { data: { items: LIB_SOURCES } } : base(url, ...rest as [])
+            ));
+        });
+
+        it('deletes selected files and sources together after one confirm', async () => {
+            renderView();
+            await userEvent.click(await screen.findByRole('checkbox', { name: 'Select: Bericht.pdf' }));
+            await userEvent.click(screen.getByRole('checkbox', { name: 'Select: Aktuelles (HRZ)' }));
+            await userEvent.click(within(screen.getByRole('group', { name: 'Selected files' })).getByRole('button', { name: 'Delete' }));
+            const dialog = await screen.findByRole('dialog');
+            expect(dialog).toHaveTextContent('1 file and 1 source will be deleted permanently and removed from these topics: Verwaltung');
+            expect(mockedAxios.delete).not.toHaveBeenCalled();
+            await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+            await waitFor(() => expect(mockedAxios.delete).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-a\/rss\/r1$/)));
+            expect(mockedAxios.delete).toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/files\/f1$/));
+        });
+
+        it('deletes a crawl from its row menu: the web source in its topic and its pages', async () => {
+            renderView();
+            await userEvent.click(await screen.findByRole('button', { name: 'Actions for www.uni-giessen.de' }));
+            await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+            const dialog = await screen.findByRole('dialog');
+            expect(dialog).toHaveTextContent('„www.uni-giessen.de" will be deleted permanently and removed from these topics: Verwaltung');
+            await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+            await waitFor(() => expect(mockedAxios.delete).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-a\/web-sources\/w1$/)));
+            expect(mockedAxios.delete).toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/files\/f2$/));
+        });
+
+        // Oracle: a page is deleted only after its crawl left the topic; a
+        // refused removal leaves both (the crawl stays listed to retry).
+        it('keeps a crawl\'s pages when removing the crawl fails', async () => {
+            mockedAxios.delete.mockImplementation(async (url: string) => {
+                if (url.endsWith('/web-sources/w1')) throw new Error('forbidden');
+                return { data: {} };
+            });
+            renderView();
+            await userEvent.click(await screen.findByRole('button', { name: 'Actions for www.uni-giessen.de' }));
+            await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+            await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
+            await waitFor(() => expect(mockedAxios.delete).toHaveBeenCalledWith(expect.stringMatching(/\/web-sources\/w1$/)));
+            expect(mockedAxios.delete).not.toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/files\/f2$/));
+        });
+
+        // Oracle: deleting a library file removes every topic copy; a page
+        // another listed crawl also holds must survive the first crawl's delete.
+        it('keeps a page another crawl still holds', async () => {
+            LIB_SOURCES.push({ kind: 'crawl', key: 'c2', title: '', url: 'https://www.uni-marburg.de/', createdAt: '2026-11-03T09:00:00Z',
+                updatedAt: '2026-11-03T09:00:00Z', entryCount: 1, size: 4000, kbs: [{ kbId: 'kb-a', sourceId: 'w2' }], fileIds: ['f2'] });
+            try {
+                renderView();
+                await userEvent.click(await screen.findByRole('button', { name: 'Actions for www.uni-giessen.de' }));
+                await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+                await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
+                await waitFor(() => expect(mockedAxios.delete).toHaveBeenCalledWith(expect.stringMatching(/\/web-sources\/w1$/)));
+                expect(mockedAxios.delete).not.toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/files\/f2$/));
+            } finally {
+                LIB_SOURCES.pop();
+            }
+        });
+    });
+
     // The menu item that opened the preview is gone once it closes: focus
     // returns to the row's actions button instead of the page.
     it('returns focus to the actions button after a preview from the menu', async () => {
@@ -256,6 +330,20 @@ describe('FilesView', () => {
         expect(screen.queryByRole('group', { name: 'Selected files' })).toBeNull();
     });
 
+    // Oracle: the selection bar. A file picked inside a folder and then folded
+    // away would show nowhere (folders have no checkbox) yet count for delete.
+    it('deselects the files a folder hides when it closes', async () => {
+        renderView();
+        await userEvent.click(await screen.findByText('Finanzen'));
+        await userEvent.click(await screen.findByRole('checkbox', { name: 'Select: Haushalt.xlsx' }));
+        await userEvent.click(screen.getByRole('checkbox', { name: 'Select: Bericht.pdf' }));
+        expect(screen.getByRole('group', { name: 'Selected files' })).toHaveTextContent('2 selected');
+        await userEvent.click(screen.getByText('Finanzen'));
+        await waitFor(() => expect(screen.getByRole('group', { name: 'Selected files' })).toHaveTextContent('1 selected'));
+        await userEvent.click(screen.getByText('Finanzen'));
+        expect(await screen.findByRole('checkbox', { name: 'Select: Haushalt.xlsx' })).toHaveAttribute('aria-checked', 'false');
+    });
+
     // Oracle: the rows' order in the DOM and `aria-sort` on the column header.
     // Newest first by default; folders stay above files whatever the order.
     it('sorts by a column header, newest first by default', async () => {
@@ -349,7 +437,7 @@ describe('FilesView', () => {
         await userEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }));
         // A crawl opens as a feed does: the details dialog with its schedule, its pages by title.
         expect(await screen.findByTestId('source-details-summary')).toHaveTextContent('Web crawl');
-        expect(screen.getByTestId('source-details-sync')).toHaveTextContent('Weekly');
+        expect(screen.getByTestId('source-details-sync')).toHaveTextContent('(weekly)');
         await userEvent.click(await screen.findByRole('button', { name: 'Notizen' }));
         expect(await screen.findByText('Hallo')).toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', { name: /www\.uni-giessen\.de/ }));
@@ -364,8 +452,9 @@ describe('FilesView', () => {
         ));
         renderView();
         await userEvent.click(await screen.findByRole('checkbox', { name: /Aktuelles \(HRZ\)/ }));
-        // A source is not deleted or added to a topic from here.
-        expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+        // A source is deleted like a file, but not added to a topic from here.
+        expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Add to topic' })).toBeNull();
         await userEvent.click(screen.getByRole('button', { name: 'Move' }));
         await userEvent.click(await screen.findByRole('option', { name: 'Finanzen' }));
         await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(

@@ -151,6 +151,28 @@ export const fetchLibraryUsage = async (id: string): Promise<LibraryUsageKb[]> =
 
 export const deleteLibraryFile = (id: string) => axios.delete(`${base}/files/${id}`);
 
+/** Each source kind's routes in a topic (`/api/kb/{id}/<path>/{sourceId}`). */
+const SOURCE_ROUTE: Record<LibrarySourceKind, string> = {
+    rss: 'rss', confluence: 'confluence-sources', git: 'git-repos', crawl: 'web-sources',
+};
+
+/**
+ * Removes a synced source from each of its topics, with the entries it added
+ * there (the library lists a source only through topics the caller owns).
+ * A crawl's pages are library files of the caller: the caller deletes them
+ * once this resolved (see `FilesView`'s `remove`), so a failed removal never
+ * costs pages. Crawls from before crawls were recorded have no source id;
+ * deleting their pages removes them. Rejects with the first failure after
+ * trying every topic.
+ */
+export async function deleteLibrarySource(source: Pick<LibrarySource, 'kind' | 'kbs'>) {
+    const removed = await Promise.allSettled(source.kbs
+        .filter(k => k.sourceId)
+        .map(k => axios.delete(`${API_BASE_URL}/api/kb/${k.kbId}/${SOURCE_ROUTE[source.kind]}/${k.sourceId}`)));
+    const failed = removed.find(r => r.status === 'rejected');
+    if (failed) throw (failed as PromiseRejectedResult).reason;
+}
+
 /** Removes one KB copy; the library file stays (the contract's „Deleting a KB copy"). */
 export const unlinkKbCopy = (fileId: string) => axios.delete(`${API_BASE_URL}/api/files/${fileId}`);
 

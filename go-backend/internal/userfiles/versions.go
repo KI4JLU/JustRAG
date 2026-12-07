@@ -84,7 +84,8 @@ func (s *PGStore) SetReplaces(ctx context.Context, ownerID, id, replacesID strin
 // VersionCandidates lists the owner's other library files that look like
 // earlier versions of file id: same extension (case-insensitive), same
 // NormalizedVersionName, newest first. Identical bytes never get here — the
-// hash dedup already returned the existing file.
+// hash dedup already returned the existing file. Pages the library does not
+// list (listedFileSQL) are no candidates.
 func (s *PGStore) VersionCandidates(ctx context.Context, ownerID, id string) ([]VersionCandidate, error) {
 	f, err := s.Get(ctx, ownerID, id)
 	if err != nil {
@@ -96,10 +97,10 @@ func (s *PGStore) VersionCandidates(ctx context.Context, ownerID, id string) ([]
 		return []VersionCandidate{}, nil
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, name, created_at FROM user_files
-		 WHERE owner_user_id = $1::uuid AND scope = 'library' AND id <> $2::uuid
-		   AND lower(name) LIKE '%' || $3
-		 ORDER BY created_at DESC LIMIT $4`,
+		SELECT uf.id::text, uf.name, uf.created_at FROM user_files uf
+		 WHERE uf.owner_user_id = $1::uuid AND uf.scope = 'library' AND uf.id <> $2::uuid
+		   AND lower(uf.name) LIKE '%' || $3 AND `+listedFileSQL+`
+		 ORDER BY uf.created_at DESC LIMIT $4`,
 		ownerID, f.ID, escapeLike(ext), maxVersionScan)
 	if err != nil {
 		return nil, fmt.Errorf("VersionCandidates: %w", err)

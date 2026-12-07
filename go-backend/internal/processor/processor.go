@@ -1517,7 +1517,7 @@ func (p *Processor) parseDocument(ctx context.Context, in ProcessFileInput, outc
 	if cacheKey != "" {
 		if cached, ok, gerr := p.parseCache.Get(ctx, cacheKey); gerr != nil {
 			logctx.From(ctx).Warn("processor: parse cache read failed; parsing normally", "fileId", fileID, "error", gerr)
-		} else if ok {
+		} else if ok && !parser.IsStaleBinaryText(par, cached) {
 			outcome.ParseCacheHit = true
 			return cached, nil
 		}
@@ -1533,6 +1533,10 @@ func (p *Processor) parseDocument(ctx context.Context, in ProcessFileInput, outc
 		// Over the transcription limit: no retry can fix it, and "could not
 		// be parsed" would tell the user the file is damaged (KI-960).
 		_ = p.store.MarkFileError(ctx, fileID, "too_large", "The audio file exceeds the transcription size limit")
+		return nil, fmt.Errorf("processor: parse file: %w: %w", parseErr, asynq.SkipRetry)
+	}
+	if errors.Is(parseErr, parser.ErrBinaryContent) {
+		_ = p.store.MarkFileError(ctx, fileID, "unsupported_type", "Unsupported file type: "+mimeType)
 		return nil, fmt.Errorf("processor: parse file: %w: %w", parseErr, asynq.SkipRetry)
 	}
 	if parseErr != nil {

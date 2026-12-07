@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -452,5 +453,26 @@ func TestLibraryTextSource_ReadOwnPages(t *testing.T) {
 	}
 	if _, err := s.ReadOwnPages(ctx, lib, "someone-else", uf.ID, 1, 1); !errors.Is(err, userfiles.ErrNotFound) {
 		t.Errorf("foreign file: err = %v, want ErrNotFound", err)
+	}
+}
+
+// A binary library file is an unsupported format, also when its raw bytes
+// were cached as text before binary files were rejected.
+func TestLibraryTextSource_BinaryIsUnsupported(t *testing.T) {
+	const binary = "PK\x03\x04\x14\x00"
+	for _, cached := range []bool{false, true} {
+		s, stor, uf := libFixture(t, "blob", binary)
+		if cached {
+			raw, err := json.Marshal(parser.ParseResult{Text: binary})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stor.StoreFile(context.Background(), libpaths.ChatTextKey("u1", "uf1"), raw, "application/json"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.Text(context.Background(), uf); err != ErrUnsupportedType {
+			t.Errorf("cached=%v: want bare ErrUnsupportedType, got %v", cached, err)
+		}
 	}
 }

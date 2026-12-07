@@ -196,3 +196,22 @@ describe('useFileManagement confirmUpload', () => {
     expect(result.current.uploads).toHaveLength(MAX_FILES_PER_KB);
   });
 });
+
+// Oracle: a list read that was asked for earlier but answers later must not
+// replace a newer answer (the sync's closing refresh against its last poll tick).
+describe('useFileManagement.fetchFiles ordering', () => {
+  it('keeps the newest answer when an older request answers last', async () => {
+    const older = deferred<{ data: FileEntry[] }>();
+    const newer = deferred<{ data: FileEntry[] }>();
+    vi.mocked(axios.get).mockReset().mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    const { result } = renderHook(() => useFileManagement({ currentKb: kb }));
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    act(() => { first = result.current.fetchFiles(kb.id); second = result.current.fetchFiles(kb.id); });
+
+    await act(async () => { newer.resolve({ data: [row('f-1', 'a.md', 'completed'), row('f-2', 'b.md', 'completed')] }); await second; });
+    await act(async () => { older.resolve({ data: [row('f-1', 'a.md', 'completed')] }); await first; });
+
+    expect(result.current.files.map(f => f.id)).toEqual(['f-1', 'f-2']);
+  });
+});
