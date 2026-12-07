@@ -1,5 +1,6 @@
 import { Blob as BinaryBlob } from 'node:buffer';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import sharp from 'sharp';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { AgentFiles, AgentFileSection } from './AgentFiles';
@@ -9,25 +10,50 @@ vi.mock('axios');
 vi.mock('../../utils/exportAnswer', () => ({ triggerDownload: vi.fn() }));
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (key: string) => key === 'agentDownload' ? 'Download {name}' : key }) }));
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ error: vi.fn() }) }));
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it('previews only verified PNG and JPEG, and downloads other files on demand', async () => {
-  const files = ['image/png', 'image/jpeg', 'image/svg+xml', 'text/html', 'application/pdf', 'image/png'].map((mime, i) =>
-    ({ userFileId: String(i), name: ['graph.png', 'photo.jpg', 'vector.svg', 'page.html', 'report.pdf', 'disguised.png'][i], mime, size: 20 }));
-  const blobs = [new BinaryBlob([new Uint8Array([137,80,78,71,13,10,26,10])]), new BinaryBlob([new Uint8Array([255,216,255])]),
-    new BinaryBlob(['<svg/>']), new BinaryBlob(['<h1>page</h1>']), new BinaryBlob(['%PDF']), new BinaryBlob(['<svg/>'])];
+it('fetches nearby images once per id and offers downloads for truncated images', async () => {
+  const image = sharp({ create: { width: 2, height: 2, channels: 3, background: 'white' } });
+  const png = await image.png().toBuffer();
+  const jpeg = await image.jpeg().toBuffer();
+  const blobs = [png, jpeg, Buffer.from('<svg/>'), Buffer.from('<h1>page</h1>'), Buffer.from('%PDF'),
+    Buffer.from('<svg/>'), png.subarray(0, 24)].map(bytes => new BinaryBlob([bytes]));
+  const files = ['image/png', 'image/jpeg', 'image/svg+xml', 'text/html', 'application/pdf', 'image/png', 'image/png'].map((mime, i) =>
+    ({ userFileId: String(i), name: ['graph.png', 'photo.jpg', 'vector.svg', 'page.html', 'report.pdf', 'disguised.png', 'partial.png'][i], mime, size: blobs[i].size }));
+  files.push({ ...files[0], name: 'alias.png' });
   vi.mocked(axios.get).mockImplementation(async url => ({ data: blobs[Number(url.split('/').at(-2))] }));
-  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:verified');
+  const urls = new Map<string, BinaryBlob>();
+  vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
+    const url = `blob:test-${urls.size}`;
+    urls.set(url, blob as unknown as BinaryBlob);
+    return url;
+  });
   const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+  // jsdom has no image decoder. Decode the actual object URL bytes with libvips.
+  vi.stubGlobal('Image', class {
+    src = '';
+    async decode() { await sharp(Buffer.from(await urls.get(this.src)!.arrayBuffer())).raw().toBuffer(); }
+  });
+  const enter: (() => void)[] = [];
+  vi.stubGlobal('IntersectionObserver', class {
+    callback: (entries: { isIntersecting: boolean }[]) => void;
+    constructor(callback: (entries: { isIntersecting: boolean }[]) => void) { this.callback = callback; }
+    observe() { enter.push(() => this.callback([{ isIntersecting: true }])); }
+    disconnect() {}
+  });
   const view = render(<AgentFiles files={files} inline />);
-  await waitFor(() => expect(screen.getAllByRole('img').map(img => img.getAttribute('alt'))).toEqual(['graph.png', 'photo.jpg']));
-  expect(screen.getAllByRole('button')).toHaveLength(6);
-  expect(axios.get).toHaveBeenCalledTimes(3);
-  fireEvent.click(screen.getByRole('button', { name: 'Download page.html' }));
-  await waitFor(() => expect(triggerDownload).toHaveBeenCalledWith(blobs[3], 'page.html'));
-  expect(axios.get).toHaveBeenLastCalledWith(expect.stringMatching(/\/api\/library\/files\/3\/download$/), { responseType: 'blob' });
+  expect(axios.get).not.toHaveBeenCalled();
+  act(() => { enter[0](); enter.at(-1)!(); });
+  await waitFor(() => expect(screen.getAllByRole('img')).toHaveLength(2));
+  expect(axios.get).toHaveBeenCalledTimes(1);
+  act(() => { enter.slice(1, -1).forEach(show => show()); });
+  await waitFor(() => expect(revoke).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getAllByRole('img').map(img => img.getAttribute('alt'))).toEqual(['graph.png', 'photo.jpg', 'alias.png']));
+  expect(axios.get).toHaveBeenCalledTimes(4);
+  fireEvent.click(screen.getByRole('button', { name: 'Download partial.png' }));
+  await waitFor(() => expect(triggerDownload).toHaveBeenCalledWith(blobs[6], 'partial.png'));
   view.unmount();
-  expect(revoke).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(revoke).toHaveBeenCalledTimes(3));
 });
 
 it('lists the AI outputs from the transcript in Files, preserving aliases and omitting repeats', () => {
