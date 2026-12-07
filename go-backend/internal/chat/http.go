@@ -433,6 +433,9 @@ func (h *Handler) ListChats(w http.ResponseWriter, r *http.Request) {
 		chats = []ChatRow{}
 	}
 
+	if !h.addAgentAccess(w, r, len(chats), func(i int) *ChatRow { return &chats[i] }) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, chats)
 }
@@ -458,6 +461,9 @@ func (h *Handler) ListAllChats(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch chats")
 			return
 		}
+		if !h.addAgentAccess(w, r, len(rows), func(i int) *ChatRow { return &rows[i].ChatRow }) {
+			return
+		}
 		w.Header().Set("Cache-Control", "no-cache")
 		httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, page.response(rows))
 		return
@@ -473,6 +479,9 @@ func (h *Handler) ListAllChats(w http.ResponseWriter, r *http.Request) {
 		chats = []ChatListRow{}
 	}
 
+	if !h.addAgentAccess(w, r, len(chats), func(i int) *ChatRow { return &chats[i].ChatRow }) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, chats)
 }
@@ -507,6 +516,9 @@ func (h *Handler) GetChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.addAgentAccess(w, r, 1, func(i int) *ChatRow { return chat }) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, chat)
 }

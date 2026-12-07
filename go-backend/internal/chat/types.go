@@ -113,14 +113,17 @@ type FlaggedClaimStatus struct {
 
 // ChatRow represents a row from the chats table.
 type ChatRow struct {
-	AgentID   string    `json:"agentId,omitempty" db:"harness_agent_id"`
-	ID        string    `json:"id" db:"id"`
-	KbID      string    `json:"kbId" db:"kb_id"`
-	UserID    string    `json:"userId" db:"user_id"`
-	Title     string    `json:"title" db:"title"`
-	Type      string    `json:"type" db:"type"`
-	CreatedAt time.Time `json:"createdAt" db:"created_at"`
-	UpdatedAt time.Time `json:"updatedAt" db:"updated_at"`
+	*AgentChatAccess `db:"-"`
+	agentSteps       int64
+	agentPaused      bool
+	AgentID          string    `json:"agentId,omitempty" db:"harness_agent_id"`
+	ID               string    `json:"id" db:"id"`
+	KbID             string    `json:"kbId" db:"kb_id"`
+	UserID           string    `json:"userId" db:"user_id"`
+	Title            string    `json:"title" db:"title"`
+	Type             string    `json:"type" db:"type"`
+	CreatedAt        time.Time `json:"createdAt" db:"created_at"`
+	UpdatedAt        time.Time `json:"updatedAt" db:"updated_at"`
 	// BranchedFromChatID is the chat this one was branched from
 	// (POST /api/chats/{id}/branch), nil for an ordinary chat. The history
 	// marks a branched chat with the branch icon. The origin may have been
