@@ -134,7 +134,9 @@ Categories are the platform's; each user chooses which chips show.
   creates a membership with role `view`; joined cards show „Beigetreten". The catalog shows 8 cards,
   „n weitere anzeigen" adds 24 at a time (memoised cards), and the next server page (48, `limit`/
   `offset`) is fetched when the loaded ones run out, at the number of rows the server has sent
-  (a repeated row is shown once); an empty page ends the paging; „Beigetreten" asks the server for
+  (a repeated row is shown once); an empty page ends the paging, and after the server's last page
+  the count left comes from the loaded cards, not its total. A failed page shows the error toast and
+  keeps the paging state, so the next click asks for it again; „Beigetreten" asks the server for
   `joined=true`.
 - „Geteiltes Wissen": the star marks a favorite and „Verlassen …" is in the topic menu. The
   confirmation names the topic, explains how to return, and shows an unchecked chat-deletion

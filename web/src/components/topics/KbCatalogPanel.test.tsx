@@ -19,6 +19,8 @@ const mockedAxios = vi.mocked(axios, true);
 const tMock = (k: string) => k;
 const themeMock = { t: tMock };
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
+const toastMock = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() }));
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toastMock }));
 
 /**
  * The query is driven through the CONTEXT, not through an input (card KI-787).
@@ -450,5 +452,57 @@ describe('KbCatalogPanel long list', () => {
         expect(catalogRequests().map(u => new URL(u, 'http://x').searchParams.get('offset') ?? '0')).toEqual(['0', '48', '96']);
         const ids = screen.getAllByTestId('catalog-entry').map(e => e.textContent);
         expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    /* Oracle: the server's total (50) counts rows it sends, not unique
+     * topics. Its last page repeats a row, so 49 topics exist; once that page
+     * is in, everything loaded shows and the button goes. */
+    it('drops „Show more" after an overlapping last page', async () => {
+        mockedAxios.get.mockImplementation((url: string) => {
+            if (url.includes('/api/kb-categories')) return Promise.resolve({ data: [] });
+            const params = new URL(url, 'http://x').searchParams;
+            const offset = Number(params.get('offset') ?? 0);
+            const start = offset === 0 ? 0 : offset - 1;
+            return Promise.resolve({ data: all.slice(0, 49).slice(start, start + Number(params.get('limit'))), headers: { 'x-total-count': '50' } });
+        });
+        renderPanel();
+        await screen.findByText('Thema 000');
+        for (let clicks = 0; screen.queryByRole('button', { name: 'catalogShowMore' }); clicks++) {
+            expect(clicks).toBeLessThan(5);
+            await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+            await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
+        }
+        expect(screen.getAllByTestId('catalog-entry')).toHaveLength(49);
+        expect(catalogRequests().map(u => new URL(u, 'http://x').searchParams.get('offset') ?? '0')).toEqual(['0', '48']);
+    });
+
+    /* Oracle: a failed page changes nothing but the error toast — the next
+     * click asks for the same offset again and the later topics arrive. */
+    it('retries a failed page on the next click', async () => {
+        let failNext = true;
+        mockedAxios.get.mockImplementation((url: string) => {
+            if (url.includes('/api/kb-categories')) return Promise.resolve({ data: [] });
+            const params = new URL(url, 'http://x').searchParams;
+            const offset = Number(params.get('offset') ?? 0);
+            if (offset === 48 && failNext) {
+                failNext = false;
+                return Promise.reject(new Error('network down'));
+            }
+            return Promise.resolve({ data: all.slice(offset, offset + Number(params.get('limit'))), headers: { 'x-total-count': String(TOTAL) } });
+        });
+        renderPanel();
+        await screen.findByText('Thema 000');
+        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await waitFor(() => expect(screen.getAllByTestId('catalog-entry')).toHaveLength(32));
+
+        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
+        expect(screen.getAllByTestId('catalog-entry')).toHaveLength(32);
+
+        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await waitFor(() => expect(screen.getAllByTestId('catalog-entry')).toHaveLength(56));
+        expect(screen.getByText('Thema 055')).toBeInTheDocument();
+        expect(catalogRequests().map(u => new URL(u, 'http://x').searchParams.get('offset') ?? '0')).toEqual(['0', '48', '48']);
     });
 });

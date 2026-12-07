@@ -8,6 +8,8 @@ import axios from 'axios';
 import { API_BASE_URL } from '../../api';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useKbSearch } from '../../contexts/KbSearchContext';
+import { useToast } from '../../contexts/ToastContext';
+import { userErrorMessage } from '../../utils/userErrors';
 import { FILTER_ALL, FILTER_JOINED } from '../../hooks/useTopicFilters';
 import type { KbCatalogEntry, KbCategory, KbRole } from '../../types';
 import { CategoryPill } from './CategoryPill';
@@ -210,6 +212,7 @@ const CatalogItem = memo(function CatalogItem({ entry, category, viewMode, onOpe
 
 export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, viewMode = 'card' }: KbCatalogPanelProps) {
     const { t } = useTheme();
+    const toast = useToast();
     const { catalogQuery: query } = useKbSearch();
     const [page, setPage] = useState<CatalogPage | null>(null);
     // Keep successful writes when a catalog query that started earlier completes.
@@ -287,13 +290,17 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
         && (current.total !== null ? current.offset < current.total : current.lastFull);
     const knownTotal = current && !current.exhausted ? current.total : null;
     const visible = filtered.slice(0, visibleCount);
-    const remaining = knownTotal !== null && !activeCategory && (joinedOnly || !topicFilter || topicFilter === FILTER_ALL)
+    // The total counts while the server has more; after its last page the
+    // loaded unique cards do — an overlapping last page leaves fewer of them
+    // than the total promised.
+    const remaining = serverHasMore && knownTotal !== null && !activeCategory && (joinedOnly || !topicFilter || topicFilter === FILTER_ALL)
         ? knownTotal - visible.length
         : filtered.length - visible.length + (serverHasMore ? SHOW_MORE_STEP : 0);
     const nextStep = Math.min(SHOW_MORE_STEP, Math.max(remaining, 0));
 
     const showMore = async () => {
         const target = visibleCount + SHOW_MORE_STEP;
+        const before = visibleCount;
         setShown({ key: filterKey, count: target });
         if (!current || target <= current.entries.length || !serverHasMore || loadingMore) return;
         setLoadingMore(true);
@@ -314,8 +321,11 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
                     exhausted: more.length === 0,
                 };
             });
-        } catch {
-            setPage(prev => (prev && prev.key === current.key ? { ...prev, lastFull: false, total: null } : prev));
+        } catch (err) {
+            // The paging state stays as it was, so the next click asks for the
+            // same page again; the cards shown go back to before the click.
+            setShown(prev => (prev?.key === filterKey && prev.count === target ? { key: filterKey, count: before } : prev));
+            toast.error(userErrorMessage(err, t));
         } finally {
             setLoadingMore(false);
         }
