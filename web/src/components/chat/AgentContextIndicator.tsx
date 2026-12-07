@@ -42,6 +42,9 @@ export function AgentContextIndicator({ context, running }: { context: ReturnTyp
   if (!data?.enabled || data.usedPercent <= 30) return null;
   const warning = data.usedPercent >= data.thresholdPercent;
   const used = String(data.usedPercent);
+  const ringCenter = 'linear-gradient(var(--color-surface), var(--color-surface)) padding-box';
+  const thresholdTick = `conic-gradient(from ${data.thresholdPercent / 100}turn, currentColor 0 2%, transparent 2%) border-box`;
+  const usageArc = `conic-gradient(var(--color-${warning ? 'warning' : 'primary'}) ${used}%, var(--color-outline-variant) ${used}%) border-box`;
   const title = t('contextRing').replace('{n}', used);
   const actionError = context.actionError;
   const refusal = actionError?.code;
@@ -59,7 +62,7 @@ export function AgentContextIndicator({ context, running }: { context: ReturnTyp
           if (node) composer.current = node.form;
         }}>
         <AccentSwatch accent="standard" className="size-5 border-2 border-transparent forced-colors:border-[ButtonText]" style={{
-          background: `linear-gradient(var(--color-surface),var(--color-surface)) padding-box, conic-gradient(var(--color-${warning ? 'warning' : 'primary'}) ${used}%, var(--color-outline-variant) ${used}%) border-box`,
+          background: [ringCenter, thresholdTick, usageArc].join(', '),
         }} />
       </Button>
     </PopoverTrigger>
