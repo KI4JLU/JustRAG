@@ -198,11 +198,14 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			}
 			if props.agent != nil && !props.codeEnabled {
 				for i, entry := range in.Resume {
-					if msg.Parts[i].FunctionResponse.Response["confirmed"] == true && slices.ContainsFunc(parent.Interrupts, func(p adkbridge.OpenInterrupt) bool { return p.ID == entry.InterruptID && p.Tool == "code_exec" }) {
+					if msg.Parts[i].FunctionResponse.Response["confirmed"] == true && slices.ContainsFunc(parent.Interrupts, func(p adkbridge.OpenInterrupt) bool {
+						return p.ID == entry.InterruptID && (p.Tool == "code_exec" || p.Tool == skillScriptTool)
+					}) {
 						return "", &agui.InputError{Status: 409, Code: "code_exec_unavailable"}
 					}
 				}
 			}
+			bindScriptAnswers(parent, in.Resume, msg)
 			if grant {
 				if err := grantCodeApproval(ctx, tx, sc, parent, in.Resume); err != nil {
 					return "", err
@@ -220,7 +223,11 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 		}
 		run := adkbridge.Run{ID: in.RunID, AppName: agentChatApp, ThreadID: turn.ChatID, UserID: sc.UserID, KBID: sc.KBID}
 		runID, err := h.d.Runs.StartForTurn(ctx, tx, run, turn.ID, parentID)
-		return agui.ReplayState{RunID: runID, ParentRunID: parentID}, err
+		state := agui.ReplayState{RunID: runID, ParentRunID: parentID}
+		if props.resumeAnswer {
+			state.ToolDecisions = claimedToolDecisions(in.Resume, msg)
+		}
+		return state, err
 	}
 	return admit
 }
@@ -381,7 +388,9 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	expires := time.Now().Add(h.d.Runs.TTL()).UTC().Format(time.RFC3339)
 	for i, in := range interrupts {
 		toolName, _ := in.Metadata["tool"].(string)
-		pending = append(pending, adkbridge.OpenInterrupt{Tool: toolName, ID: in.ID, Reason: in.Reason, ToolCallID: in.ToolCallID})
+		entry := adkbridge.OpenInterrupt{Tool: toolName, ID: in.ID, Reason: in.Reason, ToolCallID: in.ToolCallID}
+		bindScriptInterrupt(&entry, in.Metadata["request"])
+		pending = append(pending, entry)
 		interrupts[i].ExpiresAt = expires
 		if sc.AgentID != "" && in.Reason == "tool_approval" {
 			interrupts[i].Metadata["allowChat"] = h.offersChatApproval(ctx)

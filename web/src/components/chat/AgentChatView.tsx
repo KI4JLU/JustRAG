@@ -1,4 +1,5 @@
 import { ClipboardList } from 'lucide-react';
+import { approvalKey } from '../../chatTurns/agent';
 import { AgentComposerForm } from './AgentComposerForm';
 import { AgentFileSection } from './AgentFiles';
 import { AgentProtocolPanel } from './AgentProtocolPanel';
@@ -30,29 +31,28 @@ import { LibrarySidePanel } from '../files/LibrarySidePanel';
 import { useLibraryPreview } from '../files/useLibraryPreview';
 
 interface Props {
-  agent: ChatAgent;
-  readOnly?: boolean;
+  agent: Pick<ChatAgent, 'id' | 'name'>;
   entry: ChatEntry | null;
   topics: ReadonlyMap<string, KnowledgeBase>;
   topicsStatus: 'loading' | 'loaded' | 'failed';
   reloadTopics: () => void;
   resolveTopic: (id: string) => Promise<KnowledgeBase | null>;
-  onNewChat: () => void;
+  onNewChat?: () => void;
   onEntry: (entry: ChatEntry) => void;
 }
 
 const NO_FILES: FileEntry[] = [];
 
-function AgentComposer({ chat, paused, stepLimitReached }: { chat: ReturnType<typeof useChat>; paused: boolean; stepLimitReached: boolean }) {
+function AgentComposer({ chat, paused }: { chat: ReturnType<typeof useChat>; paused: boolean }) {
   const { t } = useTheme();
   const { draft, textareaRef, chatLoadFailed, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
   const text = useSyncExternalStore(draft.subscribe, draft.get);
-  const locked = paused || stepLimitReached || chatLoadFailed;
-  const placeholder = t(stepLimitReached ? 'agentReadOnly' : paused ? 'agentWaiting' : 'agentPrompt');
+  const locked = paused || chatLoadFailed;
+  const placeholder = t(paused ? 'agentWaiting' : 'agentPrompt');
   return (
     <AgentComposerForm chat={chat} locked={locked}>
       <PromptInputTextarea id="chat-message-input" ref={textareaRef} value={text}
-        aria-label={t('agentPrompt')} aria-description={paused || stepLimitReached ? placeholder : undefined} placeholder={placeholder} disabled={locked}
+        aria-label={t('agentPrompt')} aria-description={paused ? placeholder : undefined} placeholder={placeholder} disabled={locked}
         onChange={event => draft.set(event.target.value)} />
       {canStopTurn ? <PromptInputSubmit type="button" status="streaming" disabled={stoppingTurn}
         aria-label={t('chatTurnStop')} onClick={stopTurn} /> :
@@ -62,12 +62,12 @@ function AgentComposer({ chat, paused, stepLimitReached }: { chat: ReturnType<ty
 }
 
 /** One mounted view owns one chat or one blank draft. Its first admission replaces the draft URL. */
-export function AgentChatView({ agent, readOnly = false, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry, onNewChat }: Props) {
+export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry, onNewChat }: Props) {
   const { t } = useTheme();
   const { user } = useAuth();
   const isAdmin = user.role === 'admin' || user.role === 'superadmin';
-  const { stepLimit, byQuestion, onDecided } = useAgentActivity(user.id, entry?.id);
-  const limitReached = stepLimit !== undefined;
+  const { stepLimit, byQuestion } = useAgentActivity(entry?.id);
+  const readOnly = entry?.canSend === false || stepLimit !== undefined;
   const [width] = useChatWidth();
   const [autoScroll] = useAutoScrollEnabled();
   const [picked, setPicked] = useState<string>();
@@ -86,7 +86,7 @@ export function AgentChatView({ agent, readOnly = false, entry, topics, topicsSt
   const target = useMemo(() => ({
     agentId: agent.id, kbId,
     onAdmitted: (row: ChatEntry) => {
-      if (mounted.current && (!entry || entry.kbId !== row.kbId)) onEntry(entry ? { ...entry, kbId: row.kbId } : row);
+      if (mounted.current && (!entry || entry.kbId !== row.kbId)) onEntry(entry ? { ...entry, kbId: row.kbId } : { ...row, agentName: agent.name, canSend: true });
     },
     onKbUnavailable: () => {
       if (!mounted.current) return;
@@ -98,7 +98,7 @@ export function AgentChatView({ agent, readOnly = false, entry, topics, topicsSt
         if (mounted.current && result.kind === 'found') onEntry(result.entry);
       });
     },
-  }), [agent.id, kbId, entry, onEntry, reloadTopics]);
+  }), [agent.id, agent.name, kbId, entry, onEntry, reloadTopics]);
   const chat = useChat({ agent: target, currentKb: kb ?? null, files: NO_FILES, enhance: null,
     reasoningEnabled: false, webSearchEnabled: undefined, reasoningLevel: 'low' });
   const select = useEffectEvent((row: ChatEntry | null) => {
@@ -131,9 +131,14 @@ export function AgentChatView({ agent, readOnly = false, entry, topics, topicsSt
       <ChatStage width={width} empty={!entry && !chat.messages.length} footer={t('agentChatFooter')}
         header={entry?.kbId ? (kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> :
           resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
-          readOnly ? undefined : <AgentTopicPicker topics={topics} status={topicsStatus} selected={kb} disabled={chat.loading || paused || limitReached}
+          readOnly ? undefined : <AgentTopicPicker topics={topics} status={topicsStatus} selected={kb} disabled={chat.loading || paused}
             onSelect={setPicked} retry={reloadTopics} />}
-        composer={readOnly ? <Notice>{t('agentHistoricalReadOnly')}</Notice> : <AgentComposer chat={chat} paused={paused} stepLimitReached={limitReached} />}>
+        composer={readOnly ? <Alert id="chat-message-input" tabIndex={-1} live={entry?.canSend === false ? 'off' : 'polite'} tone={entry?.sendDisabledReason === 'agent_unavailable' ? 'neutral' : 'warning'}>
+          <AlertTitle>{t('agentReadOnly')}</AlertTitle>
+          <AlertDescription>{entry?.sendDisabledReason === 'agent_unavailable' ? t('agentHistoricalReadOnly')
+            : stepLimit != null ? t('agentLimitExplanation').replace('{n}', String(stepLimit)) : t('agentLimitTitle')}</AlertDescription>
+          {onNewChat && <AlertAction><Button onClick={onNewChat}>{t('agentStartNew')}</Button></AlertAction>}
+        </Alert> : <AgentComposer chat={chat} paused={paused} />}>
         {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
           <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :
           !entry && !chat.messages.length ? <ChatStageColumn><h1>{agent.name}</h1></ChatStageColumn> : (
@@ -151,15 +156,10 @@ export function AgentChatView({ agent, readOnly = false, entry, topics, topicsSt
                             <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
                               kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && !message.sources?.length} onPdfOpen={preview} onPreviewSource={preview}
                               sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />}
-                          {message.id && byQuestion.get(message.id)?.map(receipt => <ApprovalResult key={receipt.id} receipt={receipt} />)}
+                          {message.id && byQuestion.get(message.id)?.map(approval => <ApprovalResult key={approvalKey(approval)} approval={approval} />)}
                         </MessageScrollerItem>;
                       })}
-                      {!readOnly && paused && !limitReached && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} kbId={kbId} onDecided={onDecided} selectQuestion={chat.setActiveLeafId} />}
-                      {!readOnly && limitReached && <Alert tone="warning" live="polite">
-                        <AlertTitle>{t('agentLimitTitle')}</AlertTitle>
-                        <AlertDescription>{stepLimit != null ? t('agentLimitExplanation').replace('{n}', String(stepLimit)) : t('agentLimitUnknown')}</AlertDescription>
-                        <AlertAction><Button onClick={onNewChat}>{t('agentStartNew')}</Button></AlertAction>
-                      </Alert>}
+                      {!readOnly && paused && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} kbId={kbId} selectQuestion={chat.setActiveLeafId} />}
                     </MessageScrollerContent>
                   </ChatStageColumn>
                 </MessageScrollerViewport>

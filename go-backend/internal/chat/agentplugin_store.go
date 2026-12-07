@@ -20,6 +20,16 @@ var (
 )
 
 type pluginSummary struct {
+	HasCredential   bool       `json:"has_credential"`
+	SyncSchedule    string     `json:"sync_schedule"`
+	AutoActivate    bool       `json:"auto_activate"`
+	WebhookEnabled  bool       `json:"webhook_enabled"`
+	WebhookPath     string     `json:"webhook_path"`
+	LastSyncAt      *time.Time `json:"last_sync_at"`
+	LastSyncTrigger *string    `json:"last_sync_trigger"`
+	LastSyncStatus  *string    `json:"last_sync_status"`
+	LastSyncError   *string    `json:"last_sync_error"`
+
 	ID             string  `json:"id"`
 	Name           string  `json:"name"`
 	Repository     string  `json:"repository_url"`
@@ -42,8 +52,9 @@ type pluginConnector struct {
 	HasSecret bool   `json:"has_secret"`
 }
 type pluginRevision struct {
-	Commit    string    `json:"commit"`
-	FetchedAt time.Time `json:"fetched_at"`
+	ValidationError *string   `json:"validation_error"`
+	Commit          string    `json:"commit"`
+	FetchedAt       time.Time `json:"fetched_at"`
 }
 type pluginDetail struct {
 	pluginSummary
@@ -57,12 +68,13 @@ const pluginSummarySQL = `SELECT p.id::text,p.name,p.repository_url,p.branch,p.e
  COALESCE(s.content->'manifest'->>'description',''),
  CASE WHEN p.live_commit=p.newest_commit THEN 'synced' ELSE 'draft' END,
  COALESCE(jsonb_array_length(s.content->'agents'),0),COALESCE(jsonb_array_length(s.content->'skills'),0),
- (SELECT count(*) FROM jsonb_object_keys(s.content->'connectors'))
+ (SELECT count(*) FROM jsonb_object_keys(s.content->'connectors')),p.credential<>'',p.sync_schedule,p.auto_activate,p.webhook_secret<>'',p.last_sync_at,p.last_sync_trigger,p.last_sync_status,p.last_sync_error
  FROM harness_plugins p LEFT JOIN harness_plugin_snapshots s ON s.plugin_id=p.id AND s.commit=p.newest_commit`
 
 func scanPlugin(row pgx.Row) (pluginSummary, error) {
 	var p pluginSummary
-	err := row.Scan(&p.ID, &p.Name, &p.Repository, &p.Branch, &p.Enabled, &p.AvailableTo, &p.LiveCommit, &p.NewestCommit, &p.Description, &p.State, &p.AgentCount, &p.SkillCount, &p.ConnectorCount)
+	err := row.Scan(&p.ID, &p.Name, &p.Repository, &p.Branch, &p.Enabled, &p.AvailableTo, &p.LiveCommit, &p.NewestCommit, &p.Description, &p.State, &p.AgentCount, &p.SkillCount, &p.ConnectorCount, &p.HasCredential, &p.SyncSchedule, &p.AutoActivate, &p.WebhookEnabled, &p.LastSyncAt, &p.LastSyncTrigger, &p.LastSyncStatus, &p.LastSyncError)
+	p.WebhookPath = "/api/webhooks/agent-plugins/" + p.ID
 	return p, err
 }
 
@@ -73,13 +85,13 @@ func readPlugin(ctx context.Context, tx pgx.Tx, id string) (pluginDetail, error)
 		return d, err
 	}
 	d.pluginSummary = p
-	rows, err := tx.Query(ctx, `SELECT commit,fetched_at,CASE WHEN commit IN ($2,$3) THEN content END FROM harness_plugin_snapshots WHERE plugin_id=$1 ORDER BY fetched_at DESC,commit`, id, p.LiveCommit, p.NewestCommit)
+	rows, err := tx.Query(ctx, `SELECT commit,fetched_at,validation_error,CASE WHEN commit IN ($2,$3) THEN content END FROM harness_plugin_snapshots WHERE plugin_id=$1 AND repository_url=$4 ORDER BY fetched_at DESC,commit`, id, p.LiveCommit, p.NewestCommit, p.Repository)
 	if err != nil {
 		return d, err
 	}
 	var rev pluginRevision
 	var snap *agentplugin.Snapshot
-	_, err = pgx.ForEachRow(rows, []any{&rev.Commit, &rev.FetchedAt, &snap}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&rev.Commit, &rev.FetchedAt, &rev.ValidationError, &snap}, func() error {
 		d.Revisions = append(d.Revisions, rev)
 		if p.LiveCommit != nil && rev.Commit == *p.LiveCommit {
 			d.Live = snap

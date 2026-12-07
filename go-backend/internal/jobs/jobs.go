@@ -31,6 +31,7 @@ const (
 	TypeGenerateGoldenSet    = "generate-golden-set"
 	TypeEntityCanonicalizeKB = "entity-canonicalize-kb"
 	TypeKGCommunitiesBuild   = "kg-communities-build"
+	TypePluginSync           = "agent-plugin-sync"
 	TypeGitRepoSync          = "git-repo-sync"
 	TypeEvalScheduled        = "eval-scheduled"
 	TypeNotificationEmail    = "notification-email"
@@ -60,6 +61,7 @@ var taskTimeouts = map[string]time.Duration{
 	TypeGenerateGoldenSet:    2 * time.Hour,
 	TypeEntityCanonicalizeKB: 1 * time.Hour,
 	TypeKGCommunitiesBuild:   1 * time.Hour,
+	TypePluginSync:           time.Minute,
 	TypeGitRepoSync:          1 * time.Hour,
 	TypeNotificationEmail:    2 * time.Minute,  // one SMTP send
 	TypeEvalScheduled:        10 * time.Minute, // creates a run row + enqueues TypeEvalRun; the run itself has its own 2 h timeout

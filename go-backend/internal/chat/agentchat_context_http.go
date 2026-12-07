@@ -47,7 +47,7 @@ func (h *AgentChatHandler) contextOwner(w http.ResponseWriter, r *http.Request) 
 		writeAsyncAgentError(r.Context(), w, err)
 		return sc, nil, false
 	}
-	if !known || !agentVisible(def, user) {
+	if r.Method == http.MethodPost && (!known || !agentVisible(def, user)) {
 		writeAgentChatError(w, 404, "thread_not_found")
 		return sc, nil, false
 	}

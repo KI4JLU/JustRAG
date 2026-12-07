@@ -162,4 +162,6 @@ What each notable migration adds. Keep this table current when adding one.
 | 0131 | Independent chats store tool allowances, model steps and the limit that paused them. Turns store private code continuation data and the reached limit. The orphan sweep checks output references from interrupted runs and running resumes. Seeds global `agent_chat_allow_chat_approval=true`. |
 | 0132 | Creates `harness_agent_settings` keyed by the built-in agent ID. A saved row overrides name, description, optional step limit and availability. |
 | 0133 | Unused. Context compaction uses the existing ADK session events. |
-| 0134 | Atlas Git plugin registrations, immutable snapshots, endpoint-bound connector settings with a definition ID for approvals, caller switches, per-chat child steps and protocol events. Seeds the empty global source allowlist. |
+| 0134 | Atlas Git plugin registrations, immutable snapshots, endpoint-bound connector settings with a definition ID for approvals, caller switches, per-chat child steps and protocol events. Stores encrypted repository and webhook credentials, nightly schedule, activation policy, revision source/validation metadata and last sync outcome. Seeds the empty global source allowlist. |
+
+During development, a database that already recorded the unmerged phase-one 0134 needs the amended 0134 Up SQL applied once. Fresh databases receive both phases through the normal migration command.

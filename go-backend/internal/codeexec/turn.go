@@ -88,7 +88,7 @@ type input struct{ id, name string }
 
 // inputs returns the turn's files, newest first: outputs, then attachments.
 // The newest file of a name keeps it, older ones get a number.
-func (t *Turn) inputs() []input {
+func (t *Turn) inputs(reserved string) []input {
 	var ins []input
 	seen := map[input]bool{}
 	add := func(id, name string) {
@@ -106,7 +106,7 @@ func (t *Turn) inputs() []input {
 	}
 
 	// Plain names first, so a numbered name never takes a real one.
-	taken := map[string]bool{}
+	taken := map[string]bool{reserved: true}
 	var again []int
 	for i, in := range ins {
 		if taken[in.name] {

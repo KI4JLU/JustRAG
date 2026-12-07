@@ -62,6 +62,15 @@ function sameConfigs(a: Record<string, string>, b: Record<string, string>): bool
 export function AppRoot() {
   // Detect server restarts and reload to pick up new assets
   useVersionCheck();
+  useEffect(() => {
+    // Older tabs saved completed tool decisions locally. History now comes from the transcript.
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i);
+        if (key?.startsWith('justrag.agent.receipts.v1.')) sessionStorage.removeItem(key);
+      }
+    } catch { /* Storage can be blocked. */ }
+  }, []);
   // The password setup page a setup/reset link opens: public, and shown signed
   // in or not (an admin may open a link in their own browser to try it).
   const onSetupPasswordPage = useRouterState({ select: (s) => s.location.pathname }) === SETUP_PASSWORD_PATH;

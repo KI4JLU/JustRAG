@@ -296,7 +296,7 @@ export function useChat({
     const known = turns?.marker(chat.id)?.turn;
     loadedTurn.current = null;
     try {
-      pendingTranscript.current = fetchChatMessages(chat.id);
+      pendingTranscript.current = chat.type === 'agent' && turns ? turns.readAgentMessages(chat.id) : fetchChatMessages(chat.id);
       const rawMessages = await pendingTranscript.current;
       if (overtaken()) return false;
       const newTree = buildMessageMap(rawMessages);

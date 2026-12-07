@@ -121,7 +121,13 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
-	meta, inputBytes, err := h.receive(w, r)
+	var skillFiles []*os.File
+	defer func() {
+		for _, f := range skillFiles {
+			_ = f.Close()
+		}
+	}()
+	meta, inputBytes, err := h.receive(w, r, &skillFiles)
 	if err != nil {
 		refuse(w, r, err)
 		return
@@ -181,7 +187,7 @@ func (h *handler) authorize(r *http.Request) (status int, code string) {
 var errBadName = errors.New("bad input name")
 
 // receive reads the request and stores its files in in/.
-func (h *handler) receive(w http.ResponseWriter, r *http.Request) (meta sandbox.RunMeta, inputBytes int64, err error) {
+func (h *handler) receive(w http.ResponseWriter, r *http.Request, skillFiles *[]*os.File) (meta sandbox.RunMeta, inputBytes int64, err error) {
 	// JSON escaping can make the code up to six times bigger.
 	maxHead := 6*h.cfg.MaxCode + fileListBytes
 	r.Body = http.MaxBytesReader(w, r.Body, maxHead+h.cfg.MaxInput+framingBytes)
@@ -195,9 +201,24 @@ func (h *handler) receive(w http.ResponseWriter, r *http.Request) (meta sandbox.
 	if int64(len(meta.Code)) > h.cfg.MaxCode {
 		return meta, 0, sandbox.ErrTooLarge
 	}
+	script := meta.SkillScript
+	if script != nil && !script.Valid() {
+		return meta, 0, errBadName
+	}
 	seen := make(map[string]bool, len(meta.Files))
 	for i := range meta.Files {
-		name := path.Base(meta.Files[i].Name)
+		raw := meta.Files[i].Name
+		if script != nil && strings.HasPrefix(raw, script.Prefix()) {
+			if !sandbox.SafeSkillPath(strings.TrimPrefix(raw, script.Prefix())) || seen[raw] {
+				return meta, 0, errBadName
+			}
+			seen[raw] = true
+			continue
+		}
+		name := path.Base(raw)
+		if script != nil && (raw != name || name == "skills") {
+			return meta, 0, errBadName
+		}
 		if name == "." || name == ".." || name == "/" || len(name) > maxNameBytes ||
 			strings.ContainsRune(name, 0) || seen[name] {
 			return meta, 0, errBadName
@@ -205,8 +226,23 @@ func (h *handler) receive(w http.ResponseWriter, r *http.Request) (meta sandbox.
 		seen[name] = true
 		meta.Files[i].Name = name
 	}
+	if script != nil && !seen[script.Prefix()+script.Path] {
+		return meta, 0, errBadName
+	}
 	err = sandbox.ReadFiles(mr, meta.Files, h.cfg.MaxInput, func(fi sandbox.FileInfo, src io.Reader) error {
-		n, err := writeNew(filepath.Join(h.cfg.WorkDir, "in", fi.Name), src)
+		dest := filepath.Join(h.cfg.WorkDir, "in", fi.Name)
+		if script != nil && strings.HasPrefix(fi.Name, script.Prefix()) {
+			if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+				return err
+			}
+			n, file, err := writeSkillInput(dest, src)
+			if file != nil {
+				*skillFiles = append(*skillFiles, file)
+			}
+			inputBytes += n
+			return err
+		}
+		n, err := writeNew(dest, src)
 		inputBytes += n
 		return err
 	})

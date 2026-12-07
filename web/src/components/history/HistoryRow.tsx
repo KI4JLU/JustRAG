@@ -71,7 +71,7 @@ export const HistoryRow = memo(function HistoryRow({
     const toast = useToast();
     const chat = item.source as ChatListEntry;
     const agent = chat.type === 'agent';
-    // A KB-less chat's history endpoint does not expose pin or section placement.
+    // Filing actions are available for chats attached to a topic.
     const canFile = !agent || !!chat.kbId;
     const Icon = agent ? Bot : item.branched ? GitBranch : KIND_ICON[item.kind];
     // A leading emoji in the title becomes the card's icon.
@@ -160,7 +160,7 @@ export function HistoryPreview({ item, overview }: Pick<HistoryRowProps, 'item' 
             lines={[
                 ...(previewLabel ? [{ text: <span className="whitespace-normal">{previewLabel}</span> }] : []),
                 { icon: <OverviewIcon aria-hidden="true" />, text: (item.source as ChatListEntry).kbId
-                    ? `${t(OVERVIEW_LABEL[overview])} · ${(item.source as ChatListEntry).kbName}` : (item.source as ChatListEntry).kbName },
+                    ? `${t(OVERVIEW_LABEL[overview])} · ${(item.source as ChatListEntry).kbName}` : (item.source as ChatListEntry).agentName ?? '' },
                 { text: `${t('historyFilterActivity')}: ${new Date(item.updatedAt).toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })}` },
             ]}
         />

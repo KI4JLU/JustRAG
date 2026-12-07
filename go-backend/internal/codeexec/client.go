@@ -98,7 +98,7 @@ type received struct {
 
 // run sends one run and spools its output files to dir. The answer is
 // untrusted: the code can forge it.
-func (c *Client) run(ctx context.Context, owner, code string, files []sandbox.File, dir string) (*sandbox.RunResult, []received, *runError) {
+func (c *Client) run(ctx context.Context, owner string, meta sandbox.RunMeta, files []sandbox.File, dir string) (*sandbox.RunResult, []received, *runError) {
 	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -116,7 +116,8 @@ func (c *Client) run(ctx context.Context, owner, code string, files []sandbox.Fi
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set(sandbox.OwnerHeader, owner)
 
-	meta := sandbox.RunMeta{Code: code, TimeoutSeconds: runSeconds, Files: make([]sandbox.FileInfo, len(files))}
+	meta.TimeoutSeconds = runSeconds
+	meta.Files = make([]sandbox.FileInfo, len(files))
 	for i, f := range files {
 		meta.Files[i] = f.FileInfo
 	}

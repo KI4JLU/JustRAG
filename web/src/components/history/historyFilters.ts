@@ -129,7 +129,7 @@ export function groupHistory(
     const chat = item.source as ChatListEntry;
     const group = groups.get(chat.kbId);
     if (group) group.items.push(item);
-    else groups.set(chat.kbId, { day: chat.kbId, label: chat.kbName, items: [item] });
+    else groups.set(chat.kbId, { day: chat.kbId, label: chat.kbName || chat.agentName || '', items: [item] });
   }
   return [...groups.values()];
 }

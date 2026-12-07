@@ -34,6 +34,23 @@ CREATE TABLE IF NOT EXISTS harness_plugin_events (
 CREATE INDEX IF NOT EXISTS harness_plugin_events_chat_idx ON harness_plugin_events(chat_id,ts,id);
 INSERT INTO site_configs(key,value) VALUES ('agent_plugin_allowed_sources','[]') ON CONFLICT DO NOTHING;
 
+ALTER TABLE harness_plugins
+ ADD COLUMN IF NOT EXISTS credential text NOT NULL DEFAULT '' CHECK(credential='' OR credential LIKE 'enc:%'),
+ ADD COLUMN IF NOT EXISTS webhook_secret text NOT NULL DEFAULT '' CHECK(webhook_secret='' OR webhook_secret LIKE 'enc:%'),
+ ADD COLUMN IF NOT EXISTS webhook_version uuid NOT NULL DEFAULT gen_random_uuid(),
+ ADD COLUMN IF NOT EXISTS sync_schedule text NOT NULL DEFAULT 'manual' CHECK(sync_schedule IN ('manual','nightly')),
+ ADD COLUMN IF NOT EXISTS next_sync_at timestamptz,
+ ADD COLUMN IF NOT EXISTS auto_activate boolean NOT NULL DEFAULT false,
+ ADD COLUMN IF NOT EXISTS last_sync_at timestamptz,
+ ADD COLUMN IF NOT EXISTS last_sync_trigger text,
+ ADD COLUMN IF NOT EXISTS last_sync_status text,
+ ADD COLUMN IF NOT EXISTS last_sync_error text;
+CREATE INDEX IF NOT EXISTS harness_plugins_nightly_idx ON harness_plugins(next_sync_at) WHERE sync_schedule='nightly';
+ALTER TABLE harness_plugin_snapshots ADD COLUMN IF NOT EXISTS repository_url text,
+ ADD COLUMN IF NOT EXISTS validation_error text;
+UPDATE harness_plugin_snapshots s SET repository_url=p.repository_url FROM harness_plugins p
+ WHERE p.id=s.plugin_id AND s.repository_url IS NULL;
+
 -- +goose Down
 DELETE FROM site_configs WHERE key='agent_plugin_allowed_sources';
 DROP TABLE IF EXISTS harness_plugin_events,harness_plugin_steps,harness_plugin_preferences,harness_plugin_connectors,harness_plugin_snapshots,harness_plugins;
