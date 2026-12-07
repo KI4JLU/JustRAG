@@ -31,6 +31,13 @@ KBs also have the name field in `GlobalKbSettings`.
   three: `PUT /members/{userId}`, a bulk invite over a self-join or a review's access, an applied
   pending invite, an invite link redeemed over either, an ownership transfer, the owner promotion
   of an unpublish.
+- **Temporary membership** (`kbaccess.TemporaryMemberSQL`): a self-joined `view` row or a review's
+  access (active or expired) gives access but is no granted membership. Adding someone treats it
+  as no membership: bulk add writes through `kbmembers.AddMember` (one upsert that converts only
+  a missing or temporary row, listed and notified as `shared`), `PUT /members` reads
+  `kbmembers.PermanentRole` (so the notification is "shared", not "role changed"), and an invite
+  link's preview still offers `invite` (`kbinvites.LinkTarget.Temporary`) while redeem converts
+  the row with the link's role. Each clears both markers.
 - `knowledge_bases.user_id` is a mirror maintained by the trigger `kb_members_sync_owner_trg`
   (fires on `INSERT OR UPDATE ... WHERE role='owner'`). Owner-display queries still join through
   it. Never write it directly.
@@ -203,8 +210,8 @@ conflicts, verification and `[n]` markers are always stored in full and stripped
 - A link preserves an existing membership role. System admins with sufficient
   effective access keep their existing access. A caller whose only role is
   implicit public view can redeem a view link and gain an explicit membership.
-  Invite grants have `joined_public=false`; redeeming a link over a self-join turns it into the
-  link's grant (role included).
+  Invite grants have `joined_public=false`; a self-joined reader is still offered the invite, and
+  redeeming the link turns the self-join into the link's grant (role included).
 - Revoking sets `revoked_at` (migration 0106) and stops future joins; existing members stay.
   The row is kept so a link placed on a website keeps resolving to its KB; revoked links leave
   the admin list. Links revoked before 0106 were deleted.
@@ -251,11 +258,10 @@ KB-Übersicht)
   the row. Ending the review (submitted, deadline, decision, withdrawal, direct publication) deletes
   only the row with its `review_id` (`kbvisibility.RevokeReviewGrantTx`). Every permanent grant —
   `/members`, an invite link, a pending invite, ownership transfer, unpublish — clears `review_id`
-  and `expires_at`, so a role the owner gave the reviewer meanwhile stays. Those routes tell
-  access and membership apart: bulk add and `PUT /members` ask `kbmembers.PermanentRole`, and the
-  invite preview/redeem read only an active row (`kbinvites.LinkTarget.Temporary` marks a review
-  grant), so a reviewer is invited and added like a newcomer, and an expired one sees a revoked
-  link like an outsider. Removing the row also
+  and `expires_at`, so a role the owner gave the reviewer meanwhile stays. Those routes treat the
+  review's access as a temporary membership (see "Storage"), so a reviewer is invited and added
+  like a newcomer; the invite preview reads only an active row, so an expired reviewer sees a
+  revoked link like an outsider. Removing the row also
   drops the reviewer's topic filters (`kbfilters.ForgetKB`). Deleting a reviewer's account removes
   their review like an ended one: the proposal goes back to "in review" when it was the last open
   review (`cascade` locks topic, then proposal, first). A recommendation after the deadline is

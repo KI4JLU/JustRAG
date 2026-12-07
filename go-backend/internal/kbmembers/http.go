@@ -186,8 +186,9 @@ func (h *Handler) SetMemberRole(w http.ResponseWriter, r *http.Request) {
 	kbID, userID := r.PathValue("id"), r.PathValue("userId")
 	// Read before the write so a new membership ("shared with you") is told
 	// apart from a role change ("your role changed"). A concurrent change
-	// can at worst skip, repeat or misname that one notification. An expert
-	// review's temporary access is no membership here: the role set now is.
+	// can at worst skip, repeat or misname that one notification. A
+	// temporary member (a self-join or an expert review's access) is no
+	// member here: the role set now is their first grant.
 	prevRole, prevErr := h.store.PermanentRole(ctx, kbID, userID)
 	err := h.store.SetRole(ctx, kbID, userID, body.Role, grantedBy)
 	switch {
@@ -481,9 +482,9 @@ type BulkInviteResult struct {
 
 // BulkInvite handles POST /api/kb/{id}/members/bulk — the canonical home of
 // the bulk-invite loop. For each pasted username: a known user gets a
-// kb_members row via Store.SetRole (shared, or alreadyHadAccess if they
-// already had a permanent role, Store.PermanentRole); an unknown username is parked in pending_kb_invites
-// (pending), applied on their first OIDC login
+// permanent kb_members row via Store.AddMember (shared, or alreadyHadAccess
+// if they already had a permanent role); an unknown username is parked in
+// pending_kb_invites (pending), applied on their first OIDC login
 // (internal/authhandler.ApplyPendingInvites).
 //
 // This used to also live, duplicated, on the deprecated kb.SharingHandler.
@@ -541,37 +542,17 @@ func (h *Handler) BulkInvite(w http.ResponseWriter, r *http.Request) {
 			result.AlreadyHadAccess = append(result.AlreadyHadAccess, username)
 			continue
 		}
-		// Only a permanent membership counts as access already had: an
-		// expert review's temporary view access (active or expired) becomes
-		// a permanent membership with the chosen role.
-		prevRole, err := h.store.PermanentRole(ctx, kbID, userID)
-		if err == nil {
-			// A self-joined reader becomes an explicit member with the
-			// invited role; any other membership stays as it is.
-			granted := false
-			if prevRole == kbaccess.RoleView {
-				if granted, err = h.store.GrantOverSelfJoin(ctx, kbID, userID, body.Role, inviterID); err != nil {
-					httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to add member: %w", err))
-					return
-				}
-			}
-			if !granted {
-				result.AlreadyHadAccess = append(result.AlreadyHadAccess, username)
-				continue
-			}
-			if body.Role != prevRole && h.notify != nil {
-				h.notify.KBRoleChanged(ctx, kbID, userID, inviterID, prevRole, body.Role)
-			}
-			result.Shared = append(result.Shared, username)
-			continue
-		}
-		if !errors.Is(err, ErrNotFound) {
-			httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to check existing membership: %w", err))
-			return
-		}
-		if err := h.store.SetRole(ctx, kbID, userID, body.Role, inviterID); err != nil {
+		// Only a permanent membership counts as access already had. A
+		// temporary member (a self-join or an expert review's access) becomes
+		// a permanent member with the chosen role and is told as a new share.
+		granted, err := h.store.AddMember(ctx, kbID, userID, body.Role, inviterID)
+		if err != nil {
 			httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to add member: %w", err))
 			return
+		}
+		if !granted {
+			result.AlreadyHadAccess = append(result.AlreadyHadAccess, username)
+			continue
 		}
 		h.shared(ctx, kbID, userID, inviterID, body.Role)
 		result.Shared = append(result.Shared, username)

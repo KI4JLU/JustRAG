@@ -635,11 +635,11 @@ func TestExplicitGrantsSurviveUnpublish(t *testing.T) {
 	if err := store.SetRole(ctx, kbID, stays, kbaccess.RoleView, ""); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := store.GrantOverSelfJoin(ctx, kbID, invited, kbaccess.RoleView, ""); err != nil || !ok {
-		t.Fatalf("GrantOverSelfJoin = %v, %v, want true", ok, err)
+	if ok, err := store.AddMember(ctx, kbID, invited, kbaccess.RoleView, ""); err != nil || !ok {
+		t.Fatalf("AddMember = %v, %v, want true", ok, err)
 	}
-	if ok, err := store.GrantOverSelfJoin(ctx, kbID, invited, kbaccess.RoleEdit, ""); err != nil || ok {
-		t.Fatalf("second GrantOverSelfJoin = %v, %v, want false: an explicit grant is not a self-join", ok, err)
+	if ok, err := store.AddMember(ctx, kbID, invited, kbaccess.RoleEdit, ""); err != nil || ok {
+		t.Fatalf("second AddMember = %v, %v, want false: an explicit grant is not a self-join", ok, err)
 	}
 	for _, role := range []string{kbaccess.RoleEdit, kbaccess.RoleView} {
 		if err := store.SetRole(ctx, kbID, promoted, role, ""); err != nil {

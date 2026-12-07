@@ -123,6 +123,19 @@ func ActiveMemberSQL(alias string) string {
 	return `(` + alias + `.expires_at IS NULL OR ` + alias + `.expires_at > now())`
 }
 
+// TemporaryMemberSQL is the condition under which a kb_members row (alias
+// alias) gives access but is no granted membership: a self-join
+// (joined_public, POST /api/kb/{id}/join), which unpublishing revokes, or an
+// expert review's temporary view access (review_id, active or expired),
+// which ends with the review. Adding someone — bulk add, PUT /members, an
+// invite link's preview and redeem — treats such a row as no membership: it
+// becomes a permanent grant with the chosen role, and the write clears both
+// markers. Owners, explicit grants and pending invites are never temporary.
+// Use it with the table name as alias in an ON CONFLICT ... WHERE.
+func TemporaryMemberSQL(alias string) string {
+	return `((` + alias + `.joined_public AND ` + alias + `.role = '` + RoleView + `') OR ` + alias + `.review_id IS NOT NULL)`
+}
+
 // ManagesKBSQL is the SQL mirror of "EffectiveRole is admin or owner": a
 // boolean expression, true when the user whose id is the SQL expression userID
 // manages the KB whose id is the SQL expression kbID. The group feedback

@@ -158,10 +158,11 @@ const (
 // Preview reports it and Redeem acts on it. access is the caller's
 // effective role on the KB ("" for none), through the real ladder.
 //
-// An expert review's temporary access (t.Temporary) counts for access — the
-// reviewer can open the topic now — but not for membership: the link still
-// invites them, and redeeming it makes the grant permanent. Whether the link
-// changes nothing is judged on the standing the caller keeps without it.
+// A temporary membership (t.Temporary: a self-join or an expert review's
+// access) counts for access — the caller can open the topic now — but not
+// for membership: the link still invites them, and redeeming it makes the
+// grant permanent. Whether the link changes nothing is judged on the
+// standing the caller keeps without it.
 func decide(t LinkTarget, sysRole string) (status, access string) {
 	kb := &kbaccess.KnowledgeBase{ID: t.KBID, IsGlobal: t.IsGlobal, IsPublished: t.IsPublished}
 	access = kbaccess.EffectiveRole(kb, sysRole, t.MemberRole)

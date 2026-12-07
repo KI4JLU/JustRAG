@@ -141,8 +141,8 @@ func TestReviewGrant_GetRoleLeaveAndBulkInvite(t *testing.T) {
 	if role, err := store.GetRole(ctx, kbID, invited); err != nil || role != kbaccess.RoleView {
 		t.Fatalf("GetRole over an active review grant = %q, %v, want view", role, err)
 	}
-	if ok, err := store.GrantOverSelfJoin(ctx, kbID, invited, kbaccess.RoleEdit, owner); err != nil || !ok {
-		t.Fatalf("GrantOverSelfJoin over a review grant = %v, %v, want true", ok, err)
+	if ok, err := store.AddMember(ctx, kbID, invited, kbaccess.RoleEdit, owner); err != nil || !ok {
+		t.Fatalf("AddMember over a review grant = %v, %v, want true", ok, err)
 	}
 	if s := memberState(t, pool, kbID, invited); s != "edit/granted/permanent" {
 		t.Errorf("row after the invite = %s, want edit/granted/permanent", s)

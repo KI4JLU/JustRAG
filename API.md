@@ -881,13 +881,12 @@ and `/kb/{id}/share[/{userId}]` endpoints.
 
 `PUT /members/{userId}` and `POST /members/bulk` accept `view`, `edit` and
 `admin` only — ownership moves solely through `/transfer-owner`, and the target
-must already be a member. A role set there is an explicit grant: it ends a
-self-join (`POST /kb/{id}/join`), so unpublishing no longer revokes it. In
-`POST /members/bulk` a self-joined viewer gets the invited role and is listed
-under `shared`; any other existing member is listed under `alreadyHadAccess`
-and left unchanged. An expert review's temporary view access is no membership
-here: `POST /members/bulk` adds such a reviewer (`shared`, not
-`alreadyHadAccess`), and both routes make the grant permanent.
+must already be a member. A role set there is an explicit, permanent grant. A
+self-join (`POST /kb/{id}/join`) and an expert review's temporary view access
+are no membership here: both routes give such a person the role as a new
+grant (notified as shared), so neither unpublishing nor the end of the review
+revokes it, and `POST /members/bulk` lists them under `shared`. Any other
+existing member is listed under `alreadyHadAccess` and left unchanged.
 `DELETE /members/{userId}` (an admin revoking someone) leaves that user’s chats
 intact.
 
@@ -912,12 +911,14 @@ effective role, `""` for none. `inOverview` reports whether the caller has a mem
 block (`roleName` only while the start page offers no further roles). For a
 revoked link the caller has no access to, the answer is `{status, kbName, role,
 isFavorite: false, inOverview: false, canJoin: false}` and nothing else. Unknown token: 404.
-An expert review's temporary view access counts for `role` while it lasts (an
-expired one is no access) but is no membership: the link still offers such a
-reviewer an `invite`, and redeeming it makes the grant permanent with the link's role.
+A self-join and an expert review's temporary view access count for `role` while
+they last (an expired review grant is no access) but are no membership: the link
+still offers such a caller an `invite`, and redeeming it makes the grant permanent
+with the link's role.
 
 `POST /invites/{token}/redeem` grants the link’s role, including a view membership for a public viewer. A self-joined
-viewer (`POST /kb/{id}/join`) gets the link's role as an explicit membership, reported as a join. A link never changes
+viewer (`POST /kb/{id}/join`) or an expert reviewer with temporary access gets the link's role as an explicit
+membership, reported as a join. A link never changes
 any other existing membership, up or down: a member gets `alreadyMember: true` with
 their unchanged role, and nothing is written. A revoked link is 410 with code
 `invite_revoked` for everyone, members included. `DELETE /kb/{id}/invite-links/{linkId}` revokes rather than

@@ -55,7 +55,7 @@ type Store interface {
 	GetRole(ctx context.Context, kbID, userID string) (string, error)
 	PermanentRole(ctx context.Context, kbID, userID string) (string, error)
 	SetRole(ctx context.Context, kbID, userID, role, grantedBy string) error
-	GrantOverSelfJoin(ctx context.Context, kbID, userID, role, grantedBy string) (bool, error)
+	AddMember(ctx context.Context, kbID, userID, role, grantedBy string) (bool, error)
 	RemoveMember(ctx context.Context, kbID, userID string) error
 	TransferOwner(ctx context.Context, kbID, newOwnerID string) error
 	JoinPublicKB(ctx context.Context, kbID, userID, sysRole string) (JoinedKB, error)
@@ -109,14 +109,16 @@ func (s *PGStore) GetRole(ctx context.Context, kbID, userID string) (string, err
 }
 
 // PermanentRole returns userID's permanent kb_members role on kbID, or
-// ErrNotFound when the user has no row or only an expert review's temporary
-// view access (review_id set, active or expired). Adding someone (BulkInvite,
-// SetMember) asks this, not GetRole: a temporary reviewer added permanently
-// is a new member and gets the permanent grant (SetRole clears the tie).
+// ErrNotFound when the user has no row or only a temporary one
+// (kbaccess.TemporaryMemberSQL: a self-join or an expert review's access,
+// active or expired). PUT /members asks this, not GetRole, to tell a new
+// grant ("shared with you") from a role change: a temporary member given a
+// role is a new member, and SetRole makes the grant permanent.
 func (s *PGStore) PermanentRole(ctx context.Context, kbID, userID string) (string, error) {
 	var role string
 	err := s.pool.QueryRow(ctx,
-		`SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid AND review_id IS NULL`,
+		`SELECT m.role FROM kb_members m
+		 WHERE m.kb_id = $1::uuid AND m.user_id = $2::uuid AND NOT `+kbaccess.TemporaryMemberSQL("m"),
 		kbID, userID).Scan(&role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrNotFound
@@ -156,27 +158,29 @@ func (s *PGStore) SetRole(ctx context.Context, kbID, userID, role, grantedBy str
 	return nil
 }
 
-// GrantOverSelfJoin turns a membership that is not a grant yet into an
-// explicit grant of role, as SetRole would, and reports whether there was
-// such a row: a self-joined view membership (joined_public) or an expert
-// review's temporary view access (review_id). Any other existing row is left
-// alone: an invite never changes a role somebody granted. A self-join is the
-// public topic's open door and a review's access ends with the review, so an
-// invite on top of either must make it a grant — else unpublishing or the
-// end of the review would take back access an admin gave.
-func (s *PGStore) GrantOverSelfJoin(ctx context.Context, kbID, userID, role, grantedBy string) (bool, error) {
+// AddMember grants role to userID unless they already hold a permanent
+// membership, and reports whether it wrote: a new row, or a temporary one
+// (kbaccess.TemporaryMemberSQL — a self-join or an expert review's access,
+// active or expired) turned into a permanent grant with both markers
+// cleared. Any other row is left alone: an invite never changes a role
+// somebody granted, and never touches the owner. One statement, so a grant
+// given concurrently is never overwritten. Without the conversion,
+// unpublishing or the end of the review would take back access an admin
+// gave.
+func (s *PGStore) AddMember(ctx context.Context, kbID, userID, role, grantedBy string) (bool, error) {
 	if !kbaccess.Assignable(role) {
 		return false, ErrOwnerImmutable
 	}
 	tag, err := s.pool.Exec(ctx, `
-		UPDATE kb_members
-		SET role = $3, joined_public = false, review_id = NULL, expires_at = NULL,
-		    created_by = NULLIF($4,'')::uuid
-		WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role = 'view'
-		  AND (joined_public OR review_id IS NOT NULL)`,
+		INSERT INTO kb_members (kb_id, user_id, role, created_by)
+		VALUES ($1::uuid, $2::uuid, $3, NULLIF($4,'')::uuid)
+		ON CONFLICT (kb_id, user_id) DO UPDATE
+		    SET role = EXCLUDED.role, joined_public = false, review_id = NULL, expires_at = NULL,
+		        created_by = EXCLUDED.created_by
+		    WHERE `+kbaccess.TemporaryMemberSQL("kb_members"),
 		kbID, userID, role, grantedBy)
 	if err != nil {
-		return false, fmt.Errorf("GrantOverSelfJoin: %w", err)
+		return false, fmt.Errorf("AddMember: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
 }

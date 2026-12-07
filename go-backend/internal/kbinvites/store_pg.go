@@ -68,9 +68,10 @@ type LinkTarget struct {
 	// ActiveMemberSQL), "" without a row or with an expired one: what feeds
 	// EffectiveRole, so an expired review grant shows nothing of the topic.
 	MemberRole string `db:"member_role"`
-	// Temporary: that active row is an expert review's temporary view
-	// access (kb_members.review_id), not a membership. The link still
-	// invites such a caller, and redeeming it makes the grant permanent.
+	// Temporary: that active row gives access but is no granted membership
+	// (kbaccess.TemporaryMemberSQL: a self-join or an expert review's
+	// access). The link still invites such a caller, and redeeming it makes
+	// the grant permanent.
 	Temporary bool `db:"temporary"`
 	// InOverview follows the presence of an active membership row.
 	InOverview bool `db:"in_overview"`
@@ -174,7 +175,7 @@ func (s *PGStore) Resolve(ctx context.Context, token, userID string) (LinkTarget
 		       COALESCE(NULLIF(k.description, ''), NULLIF(k.header_text, '')) AS description,
 		       (k.visibility = 'public') AS is_global, k.is_published,
 		       COALESCE(m.role, '') AS member_role,
-		       COALESCE(m.review_id IS NOT NULL, false) AS temporary,
+		       COALESCE(`+kbaccess.TemporaryMemberSQL("m")+`, false) AS temporary,
 		       m.user_id IS NOT NULL AS in_overview,
 		       EXISTS (SELECT 1 FROM kb_favorites f
 		               WHERE f.kb_id = k.id AND f.user_id = $2::uuid) AS is_favorite
@@ -249,9 +250,9 @@ func (s *PGStore) Details(ctx context.Context, kbID string) (TopicDetails, error
 // written (AlreadyMember, Role = their role). Role changes go through the
 // members panel. The ON CONFLICT clause is what enforces that, race-free —
 // of two concurrent first redemptions by one person, exactly one writes and
-// the other reports AlreadyMember. The one row it does change is a self-join
-// (joined_public view): that is public access, not a grant, and becomes the
-// link's grant.
+// the other reports AlreadyMember. The one row it does change is a temporary
+// one (a self-join or an expert review's access, kbaccess.TemporaryMemberSQL):
+// that is access, not a grant, and becomes the link's grant.
 //
 // A revoked link is ErrRevoked. The lookup does not lock the link (two people
 // joining through one link at once would deadlock on its counter update);
@@ -280,17 +281,16 @@ func (s *PGStore) Redeem(ctx context.Context, token, userID string) (RedeemResul
 		}
 
 		// An existing membership stays as it is, except where the person has
-		// no grant yet: a self-joined reader (joined_public) or an expert
-		// review's temporary view access (review_id set). The link makes
-		// either a permanent membership with the link's role, so neither
-		// unpublishing nor the end of the review takes it back.
+		// no grant yet (kbaccess.TemporaryMemberSQL): a self-joined reader or
+		// an expert review's temporary view access, active or expired. The
+		// link makes either a permanent membership with the link's role, so
+		// neither unpublishing nor the end of the review takes it back.
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role, created_by)
 			VALUES ($1::uuid, $2::uuid, $3, NULL)
 			ON CONFLICT (kb_id, user_id) DO UPDATE
 			    SET role = EXCLUDED.role, joined_public = false, review_id = NULL, expires_at = NULL
-			    WHERE kb_members.review_id IS NOT NULL
-			       OR (kb_members.joined_public AND kb_members.role = 'view')`, res.KBID, userID, linkRole)
+			    WHERE `+kbaccess.TemporaryMemberSQL("kb_members"), res.KBID, userID, linkRole)
 		if err != nil {
 			return fmt.Errorf("Redeem: grant role: %w", err)
 		}

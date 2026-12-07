@@ -35,8 +35,9 @@ type mockStore struct {
 	// tests, which look up several different users' existing membership in
 	// one request.
 	roles map[string]string
-	// temporary marks users in roles whose row is an expert review's
-	// temporary access (PermanentRole reports none).
+	// temporary marks users in roles whose row is temporary — a self-join
+	// or an expert review's access (PermanentRole reports none, AddMember
+	// converts it).
 	temporary map[string]bool
 
 	setRoleErr   error
@@ -55,17 +56,21 @@ type mockStore struct {
 	countChats int
 	countErr   error
 
-	// selfJoined lists userIDs whose row is a self-join GrantOverSelfJoin converts.
-	selfJoined  map[string]bool
-	grantedOver []string
+	addErr   error
+	addCalls []string // userIDs AddMember wrote for, in order
 }
 
-func (m *mockStore) GrantOverSelfJoin(_ context.Context, _, userID, _, _ string) (bool, error) {
-	if m.selfJoined[userID] {
-		m.grantedOver = append(m.grantedOver, userID)
-		return true, nil
+// AddMember writes for a user with no row or a temporary one, as the store's
+// ON CONFLICT ... WHERE kbaccess.TemporaryMemberSQL does.
+func (m *mockStore) AddMember(_ context.Context, _, userID, _, _ string) (bool, error) {
+	if m.addErr != nil {
+		return false, m.addErr
 	}
-	return false, nil
+	if _, member := m.roles[userID]; member && !m.temporary[userID] {
+		return false, nil
+	}
+	m.addCalls = append(m.addCalls, userID)
+	return true, nil
 }
 
 func (m *mockStore) ListMembers(context.Context, string) ([]kbmembers.Member, error) {
@@ -82,8 +87,8 @@ func (m *mockStore) GetRole(_ context.Context, _ string, userID string) (string,
 	return m.role, m.roleErr
 }
 
-// PermanentRole is GetRole minus the users in temporary (an expert
-// review's access, which PermanentRole does not count).
+// PermanentRole is GetRole minus the users in temporary (a self-join or an
+// expert review's access, which PermanentRole does not count).
 func (m *mockStore) PermanentRole(ctx context.Context, kbID, userID string) (string, error) {
 	if m.temporary[userID] {
 		return "", kbmembers.ErrNotFound
@@ -538,25 +543,30 @@ func TestBulkInvite_Categorizes(t *testing.T) {
 	if len(pending.upserted) != 1 || pending.upserted[0] != "carol" {
 		t.Errorf("upserted pending = %v, want [carol]", pending.upserted)
 	}
-	if len(store.setRoleCalls) != 1 || store.setRoleCalls[0] != "user-alice" {
-		t.Errorf("SetRole calls = %v, want [user-alice]", store.setRoleCalls)
+	if len(store.addCalls) != 1 || store.addCalls[0] != "user-alice" {
+		t.Errorf("AddMember writes = %v, want [user-alice]", store.addCalls)
 	}
 }
 
-// Oracle: BulkInvite's doc — only a permanent membership is access already
-// had. An expert reviewer whose row is temporary (Store.PermanentRole
-// reports none) is added with the chosen role through SetRole, which makes
-// the grant permanent.
-func TestBulkInvite_TemporaryReviewerGetsPermanentGrant(t *testing.T) {
+// Oracle: BulkInvite's doc and kbaccess.TemporaryMemberSQL — only a
+// permanent membership is access already had. A self-joined reader and an
+// expert reviewer (both temporary: PermanentRole reports none) get the chosen
+// role through AddMember, listed and told as a new share; a granted member
+// stays as they are (alreadyHadAccess).
+func TestBulkInvite_TemporaryMembersGetPermanentGrant(t *testing.T) {
 	store := &mockStore{
-		roles:     map[string]string{"user-rev": kbaccess.RoleView},
-		temporary: map[string]bool{"user-rev": true},
+		roles: map[string]string{
+			"id-joined": kbaccess.RoleView, "id-rev": kbaccess.RoleView, "id-granted": kbaccess.RoleView,
+		},
+		temporary: map[string]bool{"id-joined": true, "id-rev": true},
 	}
-	pending := &mockPending{knownUsers: map[string]string{"rev": "user-rev"}}
+	pending := &mockPending{knownUsers: map[string]string{"joined": "id-joined", "rev": "id-rev", "granted": "id-granted"}}
 	handler := kbmembers.NewHandler(store, pending)
+	n := &recordingNotifier{}
+	handler.SetNotifier(n)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/members/bulk",
-		bytes.NewBufferString(`{"usernames":["rev"],"role":"edit"}`))
+		bytes.NewBufferString(`{"usernames":["joined","rev","granted"],"role":"edit"}`))
 	req.SetPathValue("id", "kb-1")
 	req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleOwner, "owner-1"))
 	rr := httptest.NewRecorder()
@@ -569,11 +579,14 @@ func TestBulkInvite_TemporaryReviewerGetsPermanentGrant(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(got.Shared) != 1 || got.Shared[0] != "rev" || len(got.AlreadyHadAccess) != 0 {
-		t.Errorf("result = %+v, want rev shared", got)
+	if !slices.Equal(got.Shared, []string{"joined", "rev"}) || !slices.Equal(got.AlreadyHadAccess, []string{"granted"}) {
+		t.Errorf("result = %+v, want shared [joined rev], alreadyHadAccess [granted]", got)
 	}
-	if len(store.setRoleCalls) != 1 || store.setRoleCalls[0] != "user-rev" {
-		t.Errorf("SetRole calls = %v, want [user-rev]", store.setRoleCalls)
+	if !slices.Equal(store.addCalls, []string{"id-joined", "id-rev"}) || store.setRoleCall {
+		t.Errorf("AddMember writes = %v, SetRole = %v; want the two temporary members only", store.addCalls, store.setRoleCall)
+	}
+	if !slices.Equal(n.calls, []string{"kb-1/id-joined/owner-1/edit", "kb-1/id-rev/owner-1/edit"}) || len(n.changed) != 0 {
+		t.Errorf("notifications shared %v changed %v, want two shares", n.calls, n.changed)
 	}
 }
 
@@ -596,8 +609,8 @@ func TestBulkInvite_SkipsInviter(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
 	}
-	if len(store.setRoleCalls) != 0 {
-		t.Errorf("inviter should not be re-granted a role, got SetRole for %v", store.setRoleCalls)
+	if len(store.addCalls) != 0 || store.setRoleCall {
+		t.Errorf("inviter should not be re-granted a role, got AddMember for %v", store.addCalls)
 	}
 	var got kbmembers.BulkInviteResult
 	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
@@ -741,6 +754,13 @@ func TestShareNotifications(t *testing.T) {
 	if len(n.calls) != 0 || len(n.changed) != 1 || n.changed[0] != "kb-1/user-2/admin-1/view>edit" {
 		t.Fatalf("role change: shared %v, changed %v", n.calls, n.changed)
 	}
+	// A temporary member (a self-join or an expert review's access) given a
+	// role is a new member: shared, not a role change.
+	n = &recordingNotifier{}
+	put(&mockStore{role: kbaccess.RoleView, temporary: map[string]bool{"user-2": true}}, n, "edit")
+	if len(n.calls) != 1 || n.calls[0] != "kb-1/user-2/admin-1/edit" || len(n.changed) != 0 {
+		t.Fatalf("temporary member: shared %v, changed %v", n.calls, n.changed)
+	}
 	n = &recordingNotifier{}
 	put(&mockStore{roleErr: kbmembers.ErrNotFound, setRoleErr: kbmembers.ErrOwnerImmutable}, n, "edit")
 	put(&mockStore{role: kbaccess.RoleView, setRoleErr: kbmembers.ErrOwnerImmutable}, n, "edit")
@@ -876,33 +896,4 @@ type leaveSpy struct {
 func (s *leaveSpy) LeaveKB(ctx context.Context, kbID, userID string, deleteChats bool) (int, error) {
 	*s.called = true
 	return s.mockStore.LeaveKB(ctx, kbID, userID, deleteChats)
-}
-
-// Oracle: finding "explicit grants survive unpublish" — a bulk invite of a
-// self-joined reader turns the self-join into the invited grant (reported as
-// shared), while a granted member stays as they are (alreadyHadAccess).
-func TestBulkInvite_GrantsOverSelfJoin(t *testing.T) {
-	store := &mockStore{
-		roles:      map[string]string{"id-joined": "view", "id-granted": "view"},
-		selfJoined: map[string]bool{"id-joined": true},
-	}
-	pending := &mockPending{knownUsers: map[string]string{"joined": "id-joined", "granted": "id-granted"}}
-	h := kbmembers.NewHandler(store, pending)
-	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/members/bulk",
-		strings.NewReader(`{"usernames":["joined","granted"],"role":"edit"}`))
-	req.SetPathValue("id", "kb-1")
-	req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleAdmin, "admin-1"))
-	rr := httptest.NewRecorder()
-	h.BulkInvite(rr, req)
-
-	var got kbmembers.BulkInviteResult
-	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got.Shared, []string{"joined"}) || !slices.Equal(got.AlreadyHadAccess, []string{"granted"}) {
-		t.Fatalf("result = %+v, want shared [joined], alreadyHadAccess [granted]", got)
-	}
-	if !slices.Equal(store.grantedOver, []string{"id-joined"}) || store.setRoleCall {
-		t.Fatalf("grantedOver = %v setRole = %v, want only the self-join converted", store.grantedOver, store.setRoleCall)
-	}
 }

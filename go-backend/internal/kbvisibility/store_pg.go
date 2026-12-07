@@ -72,7 +72,7 @@ var _ Store = (*PGStore)(nil)
 // before it becomes discoverable. Set is_published explicitly because the
 // column defaults to true and Unpublish clears it.
 //
-// // The explicit user_id = NULL is not redundant. Migration 0064's
+// The explicit user_id = NULL is not redundant. Migration 0064's
 // kb_members_sync_owner_trg fires only WHEN (NEW.role = 'owner'); demoting the
 // owner to admin does not satisfy that clause, so the mirror on
 // knowledge_bases.user_id would keep pointing at the ex-owner and the ~40

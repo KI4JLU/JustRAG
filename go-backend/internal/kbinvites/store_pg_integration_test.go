@@ -664,9 +664,11 @@ func waitForLockWait(t *testing.T, pool *pgxpool.Pool) {
 	t.Fatal("Redeem never blocked behind the revoke")
 }
 
-// Oracle: a self-join is public access, not a grant — redeeming a link over
-// it gives the link's role as an explicit membership (joined_public false),
-// reported as a join, not as AlreadyMember.
+// Oracle: kbaccess.TemporaryMemberSQL — a self-join is public access, not a
+// grant: Resolve marks it Temporary, the preview still invites the reader
+// (with their current view), and redeeming a link over it gives the link's
+// role as an explicit membership (joined_public false), reported as a join,
+// not as AlreadyMember.
 func TestRedeemOverSelfJoinGrantsLinkRole(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
@@ -678,6 +680,15 @@ func TestRedeemOverSelfJoinGrantsLinkRole(t *testing.T) {
 	token, _ := kbinvites.NewToken()
 	if _, err := store.Create(ctx, kbID, token, "edit", nil, owner); err != nil {
 		t.Fatal(err)
+	}
+	target, err := store.Resolve(ctx, token, reader)
+	if err != nil || target.MemberRole != "view" || !target.Temporary {
+		t.Fatalf("Resolve = role %q temporary %v (%v), want a temporary view", target.MemberRole, target.Temporary, err)
+	}
+	var preview struct{ Status, Role string }
+	if rec := serveInvite(kbinvites.NewHandler(store, nil), http.MethodGet, token, reader); rec.Code != http.StatusOK ||
+		json.Unmarshal(rec.Body.Bytes(), &preview) != nil || preview.Status != kbinvites.StatusInvite || preview.Role != "view" {
+		t.Fatalf("preview = %d %s, want invite with current role view", rec.Code, rec.Body)
 	}
 	res, err := store.Redeem(ctx, token, reader)
 	if err != nil || res.AlreadyMember || res.Role != "edit" {
@@ -724,7 +735,8 @@ func TestResolveAndRedeemOverReviewGrant(t *testing.T) {
 			VALUES ($1::uuid, $2::uuid, 'view', $3::uuid, now() + $4::interval)`, kbID, user, review, tc.expires)
 
 		target, err := store.Resolve(ctx, token, user)
-		if err != nil || target.MemberRole != tc.wantMemberRole || target.InOverview != (tc.wantMemberRole != "") {
+		if err != nil || target.MemberRole != tc.wantMemberRole || target.InOverview != (tc.wantMemberRole != "") ||
+			target.Temporary != (tc.wantMemberRole != "") {
 			t.Fatalf("%s: Resolve = role %q inOverview %v (%v), want %q", tc.name, target.MemberRole, target.InOverview, err, tc.wantMemberRole)
 		}
 		res, err := store.Redeem(ctx, token, user)

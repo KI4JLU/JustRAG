@@ -253,6 +253,16 @@ func TestPreviewStatus(t *testing.T) {
 			tg.Revoked = true
 			return tg
 		}, "user", "revoked", "view", true},
+		{"self-joined reader, view link: still invited, the link makes the grant permanent", func() kbinvites.LinkTarget {
+			tg := publicPublished("view")
+			tg.MemberRole, tg.Temporary = "view", true
+			return tg
+		}, "user", "invite", "view", true},
+		{"self-joined reader, revoked edit link: can still open", func() kbinvites.LinkTarget {
+			tg := publicPublished("edit")
+			tg.MemberRole, tg.Temporary, tg.Revoked = "view", true, true
+			return tg
+		}, "user", "revoked", "view", true},
 		{"system admin on a public KB never gets a shadowing row", func() kbinvites.LinkTarget {
 			tg := privateKB("admin")
 			tg.IsGlobal = true
