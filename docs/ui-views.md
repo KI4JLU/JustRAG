@@ -129,17 +129,22 @@ Categories are the platform's; each user chooses which chips show.
 
 - States on „Mein Wissen" and „Geteiltes Wissen": no topics, no filter matches, load failed
   (with retry) — `TopicsEmptyState`. The catalog uses skeletons while loading.
-- „Entdecken": a card or title opens the topic's start page. „Beitreten" creates a membership with
-  role `view`; joined cards show „Beigetreten" and „Öffnen". The star toggles the favorite flag
-  independently of membership.
+- „Entdecken": a card or title opens the topic when the caller may use it (`canOpen`: a member, a
+  system admin or superadmin — these get no „Beitreten"), else the join dialog, whose „Beitreten"
+  creates a membership with role `view`; joined cards show „Beigetreten". The catalog shows 8 cards,
+  „n weitere anzeigen" adds 24 at a time (memoised cards), and the next server page (48, `limit`/
+  `offset`) is fetched when the loaded ones run out; „Beigetreten" asks the server for
+  `joined=true`.
 - „Geteiltes Wissen": the star marks a favorite and „Verlassen …" is in the topic menu. The
   confirmation names the topic, explains how to return, and shows an unchecked chat-deletion
   checkbox when `GET /api/kb/{id}/membership/impact` reports chats (without chats, a line says
   nothing is deleted). The footer has „Abbrechen" and
-  destructive „Verlassen". Leaving keeps chats by default. For published public topics, you can reopen kept
-  chats in history and rejoin through „Entdecken". For private topics, the server's history list
-  currently hides kept chats until you regain access through a new invitation. The topic's
-  usage counts are retained in either case (not shown in the dialog).
+  destructive „Verlassen". Leaving keeps chats by default (`POST /api/kb/{id}/leave`; deleting them
+  uses `DELETE …/membership`). For published public topics, you can reopen kept chats in history
+  and rejoin through „Entdecken"; until then the composer, edit, regenerate and „Von hier
+  abzweigen" give way to „Beitreten". For private and staged topics, the kept chats leave the
+  history at once (the server's history list hides them) until you regain access through a new
+  invitation. The topic's usage counts are retained in either case (not shown in the dialog).
 - „+" in the chip row opens `CategoryManagerModal`.
 - Card actions, for users with topic-settings rights: „Einstellungen" opens the topic's settings
   on `start`, „Teilen" on `members`.

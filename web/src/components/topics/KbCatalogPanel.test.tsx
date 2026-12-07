@@ -143,10 +143,40 @@ describe('KbCatalogPanel', () => {
         expect(unjoined.queryByText('topicJoined')).toBeNull();
     });
 
-    it('filters to joined topics regardless of the favorite flag', async () => {
+    // Oracle: API.md § catalog — the joined filter runs on the server before
+    // its page limit, so the panel asks for joined=true and shows what comes
+    // back, instead of filtering a first page of all topics.
+    it('asks the server for joined topics only', async () => {
+        mockedAxios.get.mockImplementation((url: string) => {
+            if (url.includes('/api/kb-categories')) return Promise.resolve({ data: [] });
+            return Promise.resolve({
+                data: url.includes('joined=true')
+                    ? [{ id: 'kb-2', name: 'Rechtsfragen', description: null, joined: true, myRole: 'view', isFavorite: false, categoryIds: [] }]
+                    : [],
+            });
+        });
         renderPanel(vi.fn(), vi.fn(), '', 'joined');
         expect(await screen.findByText('Rechtsfragen')).toBeVisible();
-        expect(screen.queryByText('IT-Handbuch')).toBeNull();
+        expect(mockedAxios.get).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/catalog\?.*joined=true/), expect.any(Object));
+    });
+
+    // Oracle: the use rule the server reports as canOpen — a system admin
+    // (no membership, canOpen true) opens the topic directly; no join dialog.
+    it('opens a topic the caller may use without joining', async () => {
+        mockedAxios.get.mockImplementation((url: string) => Promise.resolve({
+            data: url.includes('/api/kb-categories') ? [] : [
+                { id: 'kb-3', name: 'Studienordnung', description: null, joined: false, myRole: null, canOpen: true, isFavorite: false, categoryIds: [] },
+            ],
+        }));
+        const onJoinTopic = vi.fn();
+        const onOpenKb = vi.fn();
+        renderPanel(onJoinTopic, onOpenKb);
+        const card = (await screen.findByText('Studienordnung')).closest('[data-testid="catalog-entry"]')!;
+        expect(within(card as HTMLElement).queryByText('topicJoined')).toBeNull();
+        await userEvent.click(card);
+        expect(onOpenKb).toHaveBeenCalledWith('kb-3');
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(onJoinTopic).not.toHaveBeenCalled();
     });
 
     it('opens a joined KB when the card is clicked', async () => {
@@ -302,5 +332,74 @@ describe('KbCatalogPanel result fold', () => {
         await screen.findByText('KB 0');
         expect(screen.queryByLabelText('catalogSearchPlaceholder')).toBeNull();
         expect(screen.queryByRole('textbox')).toBeNull();
+    });
+});
+
+/* A deployment with many public topics: the catalog pages on the server and
+ * renders in bounded steps (CLAUDE.md § frontend performance).
+ *
+ * Oracles: the server's paging contract (limit/offset, X-Total-Count) for the
+ * requests and the card counts; and, for the memoised cards, the number of
+ * times a card's date line is formatted — it changes only for cards that
+ * mount, never when a dialog opens or the next page arrives. */
+describe('KbCatalogPanel long list', () => {
+    const TOTAL = 200;
+    const all = Array.from({ length: TOTAL }, (_, i) => ({
+        id: `kb-${String(i).padStart(3, '0')}`, name: `Thema ${String(i).padStart(3, '0')}`, description: null,
+        joined: false, myRole: null, isFavorite: false, categoryIds: [], lastIngestedAt: '2026-11-01T10:00:00Z',
+    }));
+
+    beforeEach(() => {
+        vi.resetAllMocks();
+        mockedAxios.get.mockImplementation((url: string) => {
+            if (url.includes('/api/kb-categories')) return Promise.resolve({ data: [] });
+            const params = new URL(url, 'http://x').searchParams;
+            const offset = Number(params.get('offset') ?? 0);
+            const limit = Number(params.get('limit') ?? 200);
+            return Promise.resolve({ data: all.slice(offset, offset + limit), headers: { 'x-total-count': String(TOTAL) } });
+        });
+    });
+
+    const catalogRequests = () => mockedAxios.get.mock.calls.map(c => String(c[0])).filter(u => u.includes('/api/kb/catalog'));
+
+    it('pages through 200 topics in bounded steps', async () => {
+        renderPanel();
+        await screen.findByText('Thema 000');
+        expect(screen.getAllByTestId('catalog-entry')).toHaveLength(8);
+        expect(catalogRequests()).toHaveLength(1);
+
+        const counts: number[] = [];
+        while (screen.queryByRole('button', { name: 'catalogShowMore' })) {
+            await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+            await waitFor(() => expect(screen.getAllByTestId('catalog-entry').length).toBeGreaterThan(counts.at(-1) ?? 8));
+            counts.push(screen.getAllByTestId('catalog-entry').length);
+        }
+        expect(counts).toEqual([32, 56, 80, 104, 128, 152, 176, 200]);
+        expect(screen.getByText('Thema 199')).toBeInTheDocument();
+        // One request per server page of 48, each continuing where the last ended.
+        expect(catalogRequests().map(u => new URL(u, 'http://x').searchParams.get('offset') ?? '0')).toEqual(['0', '48', '96', '144', '192']);
+        expect(screen.getByRole('button', { name: 'catalogShowLess' })).toBeInTheDocument();
+    });
+
+    it('re-renders no card when a dialog opens or the next page arrives', async () => {
+        const dates = await import('../../utils/dates');
+        const formatted = vi.spyOn(dates, 'formatRelativeCoarse');
+        renderPanel();
+        await screen.findByText('Thema 000');
+        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await waitFor(() => expect(screen.getAllByTestId('catalog-entry')).toHaveLength(32));
+
+        const before = formatted.mock.calls.length;
+        await userEvent.click(screen.getByText('Thema 005').closest('[data-testid="catalog-entry"]')!);
+        expect(await screen.findByRole('dialog')).toBeInTheDocument();
+        expect(formatted.mock.calls.length - before).toBe(0);
+
+        await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'cancel' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        const beforePage = formatted.mock.calls.length;
+        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await waitFor(() => expect(screen.getAllByTestId('catalog-entry')).toHaveLength(56));
+        // Only the 24 new cards render.
+        expect(formatted.mock.calls.length - beforePage).toBe(24);
     });
 });

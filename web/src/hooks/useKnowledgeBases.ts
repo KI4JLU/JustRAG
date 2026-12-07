@@ -259,7 +259,9 @@ export function useKnowledgeBases({
       return;
     }
     if (outcome === 'cancelled') return;
-    if (outcome === 'deleted' || outcome === 'left-and-deleted-chats') onTopicChatsRemoved(kb.id);
+    // Chats that are gone, or kept in a topic the caller can no longer open
+    // (the history would not list them again), leave the cached history.
+    if (outcome !== 'left') onTopicChatsRemoved(kb.id);
     // Drop the topic locally before reconciling, including a cached open row.
     setKbs(prev => prev.filter(k => k.id !== kb.id));
     setGlobalKbs(prev => prev.filter(k => k.id !== kb.id));
@@ -273,10 +275,11 @@ export function useKnowledgeBases({
     if (joining.current.has(id)) return null;
     joining.current.add(id);
     try {
-      const { data: { role } } = await axios.post<{ role: KbRole }>(
+      const { data: { role, joined } } = await axios.post<{ role: KbRole; joined?: boolean }>(
         `${API_BASE_URL}/api/kb/${encodeURIComponent(id)}/join`,
       );
-      setCurrentKb(current => current?.id === id
+      // joined false: a system admin, who uses the topic without a membership.
+      setCurrentKb(current => current?.id === id && joined !== false
         ? {
             ...current, myRole: role,
             ...(current.roleOrigin === 'superadmin' ? {} : { effectiveRole: role, roleOrigin: 'member' }),

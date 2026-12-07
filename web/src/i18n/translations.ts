@@ -846,7 +846,7 @@ export const translations = {
     },
     // Der Katalog zeigt zunaechst nur die erste Seite; {n} ist die Zahl der
     // noch verborgenen KBs (t() kann nicht interpolieren, daher .replace).
-    catalogShowMore: { de: 'Alle {n} weiteren anzeigen', en: 'Show {n} more' },
+    catalogShowMore: { de: '{n} weitere anzeigen', en: 'Show {n} more' },
     catalogShowLess: { de: 'Weniger anzeigen', en: 'Show less' },
     joinTopic: { de: 'Beitreten', en: 'Join' },
     topicJoined: { de: 'Beigetreten', en: 'Joined' },

@@ -896,7 +896,7 @@ const ChatViewComp = () => {
                                     isLatest={index === chat.messages.length - 1}
                                     onPdfOpen={handlePdfSourceOpen}
                                     onEdit={!requiresJoin && msg.role === 'user' && !msg.isEnhanced ? (chat.editingMessageId === msg.id ? chat.handleEditSubmit : chat.handleStartEdit) : undefined}
-                                    onFork={msg.role === 'ai' ? chat.handleForkFromMessage : undefined}
+                                    onFork={!requiresJoin && msg.role === 'ai' ? chat.handleForkFromMessage : undefined}
                                     onRegenerate={!requiresJoin && msg.role === 'ai' ? chat.handleRegenerate : undefined}
                                     onFeedback={msg.role === 'ai' ? chat.handleFeedback : undefined}
                                     isEditing={!requiresJoin && chat.editingMessageId === msg.id}

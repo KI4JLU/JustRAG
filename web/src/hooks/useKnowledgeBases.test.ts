@@ -133,8 +133,10 @@ describe('useKnowledgeBases handleDeleteKB', () => {
     expect(mockedAxios.get).toHaveBeenCalled();
   });
 
+  // Oracle: the history lists only chats of topics the caller can open
+  // (GET /api/chats) — kept chats of a topic left out of sight go too.
   it.each([
-    ['left', false], ['left-and-deleted-chats', true], ['deleted', true],
+    ['left', false], ['left-hidden', true], ['left-and-deleted-chats', true], ['deleted', true],
   ] as const)('updates local history after %s', async (outcome, deletesChats) => {
     mockedAxios.get.mockResolvedValue({ data: [] });
     removeKb.mockResolvedValue(outcome);

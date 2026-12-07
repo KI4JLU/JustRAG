@@ -4,12 +4,17 @@ import type { KnowledgeBase } from '../types';
 import { API_BASE_URL } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useModalContext } from '../contexts/ModalContext';
+import { useAuth } from '../contexts/AuthContext';
 
-export type KbRemovalOutcome = 'deleted' | 'left' | 'left-and-deleted-chats' | 'cancelled';
+/** `left-hidden`: left with the chats kept, and the topic is out of the
+ *  caller's sight (private or staged) — the history no longer lists them. */
+export type KbRemovalOutcome = 'deleted' | 'left' | 'left-hidden' | 'left-and-deleted-chats' | 'cancelled';
 
 export function useKbRemoval() {
   const { t } = useTheme();
   const { showConfirm, showLeaveTopic } = useModalContext();
+  const { user } = useAuth();
+  const systemRole = user?.role;
   const [removing, setRemoving] = useState(false);
   const removingRef = useRef(false);
 
@@ -32,15 +37,25 @@ export function useKbRemoval() {
       const deleteChats = await showLeaveTopic(kb.name, availability, chatCount);
       if (deleteChats === null) return 'cancelled';
 
-      const { data: { deletedChats } } = await axios.delete<{ deletedChats: number }>(`${url}/membership`, {
-        params: { deleteChats },
-      });
-      return deletedChats > 0 ? 'left-and-deleted-chats' : 'left';
+      /* Keeping the chats goes through POST /leave, which a server that
+         predates it refuses: its DELETE /membership would delete them.
+         Deleting them keeps using DELETE /membership, which every server
+         answers the same way. */
+      const { data: { deletedChats } } = deleteChats
+        ? await axios.delete<{ deletedChats: number }>(`${url}/membership`)
+        : await axios.post<{ deletedChats: number }>(`${url}/leave`, { deleteChats: false });
+      if (deletedChats > 0) return 'left-and-deleted-chats';
+      // Mirrors kbaccess.EffectiveRole without the membership row: a
+      // published public topic stays readable, a staged one for system
+      // admins, anything for a superadmin.
+      const keepsSight = availability === 'public' || systemRole === 'superadmin'
+        || (availability === 'staged' && systemRole === 'admin');
+      return keepsSight ? 'left' : 'left-hidden';
     } finally {
       removingRef.current = false;
       setRemoving(false);
     }
-  }, [showConfirm, showLeaveTopic, t]);
+  }, [showConfirm, showLeaveTopic, t, systemRole]);
 
   return { removeKb, removing };
 }

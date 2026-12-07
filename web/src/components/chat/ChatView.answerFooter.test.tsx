@@ -37,11 +37,13 @@ vi.mock('../../hooks/useReducedMotion', () => ({
 let capabilities: KbCapabilities | undefined;
 let files: Array<{ id: string; selected?: boolean }> = [{ id: 'f1', selected: true }];
 let hasFiles = true;
+let kbOverrides: Partial<KnowledgeBase> = {};
 const currentKb = (): KnowledgeBase => ({
   id: 'kb1', name: 'Handbuch', description: null, userId: 'someone-else',
   createdAt: '2026-01-01', isPro: false, isGlobal: false,
   aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
   capabilities,
+  ...kbOverrides,
 });
 const handlePdfSourceOpen = vi.fn();
 
@@ -124,6 +126,7 @@ vi.mock('../../contexts/KbLayoutContext', () => ({
 }));
 
 beforeEach(() => {
+  kbOverrides = {};
   capabilities = undefined;
   files = [{ id: 'f1', selected: true }];
   hasFiles = true;
@@ -188,5 +191,25 @@ describe('ChatView — message footer', () => {
     const line = screen.getByTestId('chat-status-line');
     expect(within(line).getByRole('status')).toHaveTextContent('searchingDeeper');
     expect(line).toHaveTextContent('searchingDeeper');
+  });
+
+  /* Oracle: the server's use rule (POST /api/chats/{id}/branch answers
+   * kb_join_required after leaving a public topic) — the fork action is
+   * offered only where chatting is, and goes with the composer while
+   * rejoining is required. */
+  it('offers forking an earlier answer only while the topic can be used', () => {
+    messages = [older, question, answer];
+    const forkOffered = () => {
+      fireEvent.contextMenu(screen.getAllByText(/Der Beitrag beträgt/)[0]);
+      const items = within(screen.getByRole('menu')).getAllByRole('menuitem').map(i => i.textContent);
+      return items.includes('forkFromHere');
+    };
+    const { unmount } = render(<ChatView />);
+    expect(forkOffered()).toBe(true);
+    unmount();
+
+    kbOverrides = { isGlobal: true, visibility: 'public', isPublished: true, myRole: undefined, roleOrigin: 'public' };
+    render(<ChatView />);
+    expect(forkOffered()).toBe(false);
   });
 });

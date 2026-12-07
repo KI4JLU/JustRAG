@@ -890,6 +890,9 @@ export interface KbCatalogEntry {
     description?: string | null;
     joined: boolean;
     myRole: KbRole | null;
+    /** The caller may chat in it now: a member, or a system admin or
+     *  superadmin, who need no membership. Absent from an older server. */
+    canOpen?: boolean;
     categoryIds: string[];
     isFavorite: boolean;
     userCategoryIds: string[];

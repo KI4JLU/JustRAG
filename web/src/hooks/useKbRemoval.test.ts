@@ -12,14 +12,19 @@ vi.mock('../contexts/ModalContext', () => ({
 vi.mock('../contexts/ThemeContext', () => ({
   useTheme: () => ({ t: (key: string) => key }),
 }));
+let systemRole = 'user';
+vi.mock('../contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'u1', role: systemRole } }),
+}));
 vi.mock('axios');
 
-const kb = (myRole?: KnowledgeBase['myRole'], visibility: KnowledgeBase['visibility'] = 'private') =>
-  ({ id: 'kb-1', name: 'Handbuch', myRole, visibility } as KnowledgeBase);
+const kb = (myRole?: KnowledgeBase['myRole'], visibility: KnowledgeBase['visibility'] = 'private', isPublished = true) =>
+  ({ id: 'kb-1', name: 'Handbuch', myRole, visibility, isPublished } as KnowledgeBase);
 
 describe('useKbRemoval', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    systemRole = 'user';
   });
 
   it('confirms and deletes an owned private topic', async () => {
@@ -33,8 +38,12 @@ describe('useKbRemoval', () => {
     expect(axios.get).not.toHaveBeenCalled();
   });
 
+  /* Oracle: API.md § leaving — keeping the chats goes through POST /leave
+   * (an older server refuses it instead of deleting them), deleting them
+   * through DELETE /membership; a kept chat in a topic the caller no longer
+   * sees (private, staged) is reported so the history drops it. */
   it.each([
-    ['private', 'edit', false, 0, 'left'],
+    ['private', 'edit', false, 0, 'left-hidden'],
     ['private', 'view', true, 3, 'left-and-deleted-chats'],
     ['public', 'admin', false, 0, 'left'],
     ['public', 'view', true, 3, 'left-and-deleted-chats'],
@@ -42,6 +51,7 @@ describe('useKbRemoval', () => {
   ] as const)('leaves a %s topic as %s (delete chats %s)', async (visibility, role, deleteChats, deletedChats, outcome) => {
     vi.mocked(axios.get).mockResolvedValue({ data: { chatCount: 3 } });
     vi.mocked(axios.delete).mockResolvedValue({ data: { deletedChats } });
+    vi.mocked(axios.post).mockResolvedValue({ data: { deletedChats } });
     showLeaveTopic.mockResolvedValue(deleteChats);
     const { result } = renderHook(useKbRemoval);
 
@@ -51,10 +61,32 @@ describe('useKbRemoval', () => {
 
     expect(axios.get).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/kb-1\/membership\/impact$/));
     expect(showLeaveTopic).toHaveBeenCalledExactlyOnceWith('Handbuch', visibility, 3);
-    expect(axios.delete).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(/\/kb-1\/membership$/), { params: { deleteChats } },
-    );
+    if (deleteChats) {
+      expect(axios.delete).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/kb-1\/membership$/));
+      expect(axios.post).not.toHaveBeenCalled();
+    } else {
+      expect(axios.post).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/kb-1\/leave$/), { deleteChats: false });
+      expect(axios.delete).not.toHaveBeenCalled();
+    }
     expect(showConfirm).not.toHaveBeenCalled();
+  });
+
+  // Oracle: kbaccess.EffectiveRole without the membership row — a staged
+  // topic stays in sight for a system admin, a private one for a superadmin.
+  it.each([
+    ['user', 'public', false, 'left-hidden'],
+    ['admin', 'public', false, 'left'],
+    ['admin', 'private', true, 'left-hidden'],
+    ['superadmin', 'private', true, 'left'],
+  ] as const)('a %s leaving a %s topic (published %s) while keeping chats: %s', async (role, visibility, isPublished, outcome) => {
+    systemRole = role;
+    vi.mocked(axios.get).mockResolvedValue({ data: { chatCount: 1 } });
+    vi.mocked(axios.post).mockResolvedValue({ data: { deletedChats: 0 } });
+    showLeaveTopic.mockResolvedValue(false);
+    const { result } = renderHook(useKbRemoval);
+    await act(async () => {
+      await expect(result.current.removeKb(kb('view', visibility, isPublished))).resolves.toBe(outcome);
+    });
   });
 
   it('offers the dialog without a chat count and makes no write on cancel', async () => {
@@ -78,6 +110,7 @@ describe('useKbRemoval', () => {
       await expect(result.current.removeKb(kb())).rejects.toBe(error);
     });
     expect(axios.delete).not.toHaveBeenCalled();
+    expect(axios.post).not.toHaveBeenCalled();
     expect(showLeaveTopic).not.toHaveBeenCalled();
     expect(result.current.removing).toBe(false);
   });

@@ -180,17 +180,24 @@ describe('App routing — signed in', () => {
     expect(path()).toBe(url);
   });
 
+  /* Oracle: API.md § leaving and GET /api/chats — keeping chats goes through
+   * POST /leave, deleting them or the topic through DELETE; the history drops
+   * deleted chats and kept chats of a private topic (the server no longer
+   * lists them), and keeps those of a public topic the caller can reopen. */
   it.each([
-    { isPublic: true, deleteChats: false, deleteTopic: false },
-    { isPublic: false, deleteChats: true, deleteTopic: false },
-    { isPublic: false, deleteChats: false, deleteTopic: true },
-  ])('updates history when removing a topic (%j)', async ({ isPublic, deleteChats, deleteTopic }) => {
+    { isPublic: true, deleteChats: false, deleteTopic: false, gone: false },
+    { isPublic: false, deleteChats: false, deleteTopic: false, gone: true },
+    { isPublic: false, deleteChats: true, deleteTopic: false, gone: true },
+    { isPublic: false, deleteChats: false, deleteTopic: true, gone: true },
+  ])('updates history when removing a topic (%j)', async ({ isPublic, deleteChats, deleteTopic, gone }) => {
     const kb = { ...KB1, myRole: deleteTopic ? 'owner' : 'view', isGlobal: isPublic, visibility: isPublic ? 'public' : 'private' };
     const row = { ...CHATS[0], kbName: kb.name, kbRole: kb.myRole, kbVisibility: kb.visibility };
     const gets = mockedGet.getMockImplementation()!;
     const remove = vi.mocked(axios.delete).mockResolvedValue({ data: { deletedChats: deleteChats ? 1 : 0 } });
+    const leave = vi.mocked(axios.post).mockResolvedValue({ data: { deletedChats: 0 } });
+    const written = () => remove.mock.calls.length + leave.mock.calls.length;
     mockedGet.mockImplementation((url, config) => {
-      if (url.endsWith(isPublic ? '/api/kb/global' : '/api/kb')) return Promise.resolve({ data: remove.mock.calls.length ? [] : [kb] });
+      if (url.endsWith(isPublic ? '/api/kb/global' : '/api/kb')) return Promise.resolve({ data: written() ? [] : [kb] });
       if (url.endsWith('/membership/impact')) return Promise.resolve({ data: { chatCount: 2 } });
       if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [row], kept: [], nextCursor: null } });
       return gets(url, config);
@@ -209,10 +216,14 @@ describe('App routing — signed in', () => {
       if (deleteChats) await userEvent.click(checkbox);
     }
     await userEvent.click(await screen.findByRole('button', { name: label }));
-    await waitFor(() => expect(remove).toHaveBeenCalledOnce());
-    if (!deleteTopic) expect(remove).toHaveBeenCalledWith(expect.stringMatching(/\/membership$/), { params: { deleteChats } });
+    await waitFor(() => expect(written()).toBe(1));
+    if (deleteTopic || deleteChats) {
+      expect(remove).toHaveBeenCalledWith(expect.stringMatching(deleteTopic ? /\/api\/kb\/[^/]+$/ : /\/membership$/));
+    } else {
+      expect(leave).toHaveBeenCalledWith(expect.stringMatching(/\/leave$/), { deleteChats: false });
+    }
     await heading('myTopics');
-    if (deleteTopic || deleteChats) await waitFor(() => expect(screen.queryByText(row.title)).toBeNull());
+    if (gone) await waitFor(() => expect(screen.queryByText(row.title)).toBeNull());
     else expect(screen.getByText(row.title)).toBeVisible();
   });
 
