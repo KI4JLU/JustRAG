@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { translations } from '../../i18n/translations';
+import AdminUI from './AdminUI';
 import { AdminHarness } from '../../test/AdminHarness';
 
 vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
@@ -10,7 +11,8 @@ const theme = { t: (key: string) => translations[key as keyof typeof translation
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => theme }));
 const toast = { success: vi.fn(), error: vi.fn() };
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toast }));
-vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => ({}) }));
+const modal = { showConfirm: vi.fn() };
+vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => modal }));
 
 const masked = { name: 'Katalog', url: 'https://catalog.example/mcp', headers: { Authorization: '********' } };
 const initial = { unrelated: 'keep', mcp_servers: JSON.stringify([masked]), chat_code_exec_enabled: '1' };
@@ -36,7 +38,7 @@ async function stageBearer() {
 
 beforeEach(() => {
     vi.resetAllMocks();
-    vi.mocked(axios.get).mockImplementation(async url => ({ data: url.endsWith('/mcp/status') ? status : initial }));
+    vi.mocked(axios.get).mockImplementation(async url => ({ data: url.endsWith('/mcp/status') ? status : url.endsWith('/site-config') ? initial : [] }));
     Element.prototype.scrollIntoView = vi.fn();
 });
 
@@ -80,7 +82,8 @@ describe('MCP settings', () => {
         expect(axios.post).toHaveBeenNthCalledWith(1, expect.stringMatching(/\/api\/site-config$/), {
             configs: { mcp_servers: JSON.stringify([editedCatalog, weather], null, 2) },
         });
-        expect(axios.post).toHaveBeenNthCalledWith(2, expect.stringMatching(/\/api\/admin\/mcp\/reload$/));
+        expect(axios.post).toHaveBeenNthCalledWith(2, expect.stringMatching(/\/api\/admin\/mcp\/reload$/),
+            undefined, { signal: expect.any(AbortSignal) });
         await userEvent.click(screen.getByRole('button', { name: /Wetter.*Nicht erreichbar/ }));
         expect(screen.getByText('Timeout')).toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', { name: /Als JSON bearbeiten/ }));
@@ -119,6 +122,72 @@ describe('MCP settings', () => {
             masked, { name: 'Dokumente', url: 'https://docs.example/mcp' },
         ], null, 2));
         expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('retains staged edits through section and search navigation until saved', async () => {
+        renderTools();
+        await screen.findByText('kb_search');
+        const code = () => screen.getByRole('switch', { name: /code_exec/ });
+        const registry = () => screen.getByRole('switch', { name: /chat_use_mcp_tools/ });
+        await userEvent.click(code());
+        await userEvent.click(registry());
+        await stageBearer();
+        await userEvent.click(screen.getByRole('button', { name: 'Agenten' }));
+        expect(screen.queryByText('Wetter')).toBeNull();
+        const close = screen.getByRole('button', { name: 'Schließen' });
+        modal.showConfirm.mockResolvedValue(false);
+        await userEvent.click(close);
+        expect(modal.showConfirm).toHaveBeenCalledOnce();
+
+        const search = screen.getByRole('searchbox');
+        fireEvent.change(search, { target: { value: 'mcp_servers' } });
+        const editor = await screen.findByRole('textbox', { name: /Als JSON bearbeiten/ });
+        const staged = { name: 'Wetter', url: 'https://weather.example/mcp', headers: masked.headers };
+        expect(editor).toHaveValue(JSON.stringify([masked, staged], null, 2));
+        expect(code()).not.toBeChecked();
+        expect(registry()).toBeChecked();
+        await userEvent.clear(search);
+        await userEvent.click(screen.getByRole('button', { name: 'Werkzeuge (MCP)' }));
+        vi.mocked(axios.post).mockResolvedValueOnce({ data: {
+            mcp_servers: JSON.stringify([masked, staged]), chat_use_mcp_tools: 'true', chat_code_exec_enabled: 'false',
+        } }).mockResolvedValueOnce({ data: status });
+        await userEvent.click(save());
+        expect(axios.post).toHaveBeenNthCalledWith(1, expect.stringMatching(/\/api\/site-config$/), {
+            configs: {
+                mcp_servers: JSON.stringify([masked, { ...staged, headers: { Authorization: 'Bearer example-token' } }], null, 2),
+                chat_use_mcp_tools: 'true', chat_code_exec_enabled: 'false',
+            },
+        });
+        await userEvent.click(close);
+        expect(modal.showConfirm).toHaveBeenCalledOnce();
+    });
+
+    it('asks before discarding an unfinished form and accepts the discard', async () => {
+        const onOpenChange = vi.fn();
+        render(<AdminUI open onOpenChange={onOpenChange} section="mcp" onSectionChange={vi.fn()}
+            user={{ id: '1', username: 'admin', role: 'superadmin' }} />);
+        await screen.findByText('kb_search');
+        await userEvent.click(add());
+        await userEvent.type(screen.getByLabelText('Servername'), 'Entwurf');
+        const close = screen.getByRole('button', { name: 'Schließen' });
+        modal.showConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        await userEvent.click(close);
+        expect(screen.getByLabelText('Servername')).toHaveValue('Entwurf');
+        expect(onOpenChange).not.toHaveBeenCalled();
+        await userEvent.click(close);
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+        expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('clears the guard when toggles return to their original values', async () => {
+        renderTools();
+        await screen.findByText('kb_search');
+        for (const toggle of screen.getAllByRole('switch')) {
+            await userEvent.click(toggle);
+            await userEvent.click(toggle);
+        }
+        await userEvent.click(screen.getByRole('button', { name: 'Schließen' }));
+        expect(modal.showConfirm).not.toHaveBeenCalled();
     });
 
     it('blocks malformed drafts and retries a failed probe without writing settings', async () => {
