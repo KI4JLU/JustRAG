@@ -3002,3 +3002,36 @@ func RecordJudgeRetry(judge string) {
 func JudgeRetryTotalForTest() *prometheus.CounterVec {
 	return judgeRetryTotal
 }
+
+// --- Code execution sandbox -------------------------------------------------
+
+var (
+	codeExecRunsTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "rag_code_exec_runs_total",
+			Help: "Sandbox runs of the code_exec tool by outcome: ok, error (the code " +
+				"failed), timeout, crashed, busy, unavailable. A run the user cancelled is not counted.",
+			ConstLabels: commonLabels,
+		},
+		[]string{"outcome"},
+	)
+
+	codeExecSeconds = promauto.NewHistogram(
+		prometheus.HistogramOpts{
+			Name:        "rag_code_exec_seconds",
+			Help:        "Duration of one sandbox request in seconds: queue, transfer and run.",
+			Buckets:     []float64{0.5, 1, 2, 5, 10, 20, 40, 60, 90, 150},
+			ConstLabels: commonLabels,
+		},
+	)
+)
+
+// RecordCodeExecRun counts one sandbox run. The caller passes one of the
+// outcomes in the metric's help text.
+func RecordCodeExecRun(outcome string) { codeExecRunsTotal.WithLabelValues(outcome).Inc() }
+
+// ObserveCodeExecSeconds records the duration of one sandbox request.
+func ObserveCodeExecSeconds(seconds float64) { codeExecSeconds.Observe(seconds) }
+
+// CodeExecRunsTotalForTest exposes the run counter to other test packages.
+func CodeExecRunsTotalForTest() *prometheus.CounterVec { return codeExecRunsTotal }
