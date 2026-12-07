@@ -143,7 +143,7 @@ Most chat-pipeline features default OFF. The **full toggle blocks** (combined fl
 |---|---|---|---|
 | Refine gate + KB router + turn budget | `chat_factuality_verifier_enabled`, `chat_factuality_gate_enabled`, `chat_kb_router_enabled` (+ `?route=auto`), `chat_turn_budget_seconds` | 0042 | Refine gate + KB router + turn budget |
 | Tool-aware planner + tool tier | `chat_plan_execute_enabled` (+ `_dag`, `_tool_aware`) | 0043 | Tool-aware planner + tool tier |
-| Chat-scoped tool approvals | `agent_chat_allow_chat_approval` (global boolean, default true). Enables saving and using the owner’s approval for one tool in one chat. Independent chats count model calls against the definition’s optional step limit. | 0131 | [Agent chat](api-contracts/agent-chat.md#python-approval-on-independent-agent-chats) |
+| Chat-scoped tool approvals | `agent_chat_allow_chat_approval` (global boolean, default true). Enables saving and using the owner’s approval for one tool in one chat. The owner’s transcript restores completed decisions on their questions across devices. Independent chats count model calls against the definition’s optional step limit. | 0131 | [Agent chat](api-contracts/agent-chat.md#python-approval-on-independent-agent-chats) |
 | Code execution | `chat_code_exec_enabled` + env `SANDBOX_URL`, `SANDBOX_TOKEN` | — | Code execution (`code_exec`) |
 | Answer-time tool calling | `chat_answer_tools_enabled` + `chat_answer_tools_max_rounds` | 0043 | Answer-time tool calling |
 | Long-term memory + Self-RAG | `chat_longmem_*` (`_recall_semantic`, `_conflict_*`), `chat_self_rag_enabled`, `chat_plan_execute_dag_iterative` | 0045 | Per-user long-term memory + Self-RAG |

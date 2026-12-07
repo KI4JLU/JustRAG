@@ -211,7 +211,11 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 		}
 		run := adkbridge.Run{ID: in.RunID, AppName: agentChatApp, ThreadID: turn.ChatID, UserID: sc.UserID, KBID: sc.KBID}
 		runID, err := h.d.Runs.StartForTurn(ctx, tx, run, turn.ID, parentID)
-		return agui.ReplayState{RunID: runID, ParentRunID: parentID}, err
+		state := agui.ReplayState{RunID: runID, ParentRunID: parentID}
+		if props.resumeAnswer {
+			state.ToolDecisions = claimedToolDecisions(in.Resume, msg)
+		}
+		return state, err
 	}
 	return admit
 }

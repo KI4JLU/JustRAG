@@ -572,6 +572,32 @@ Reload the final AI message's `attachments` via `GET /api/chats/{id}/messages`
 sandbox names one ID. History and the download header use the library row's
 name. Inline previews are limited to PNG and JPEG via an image element.
 
+### Completed tool approvals in the transcript
+
+`GET /api/chats/{id}/messages` adds an optional `toolApprovals` array to the
+original **user question** of an independent agent chat. The question ID is
+stable across pauses, resumes and multiple AI answers. The owner needs
+current view access to any attached topic. A fresh device can recover the
+decisions from earlier questions, including after context compaction.
+
+```json
+{"id":"question-id","role":"user","toolApprovals":[
+  {"runId":"run-1","toolCallId":"call-1","tool":"code_exec","interruptId":"approval-1","approved":true,"scope":"chat","automatic":false},
+  {"runId":"run-2","toolCallId":"call-2","tool":"code_exec","approved":true,"scope":"chat","automatic":true},
+  {"runId":"run-3","toolCallId":"call-3","tool":"mcp_archive_lookup","interruptId":"approval-3","approved":false,"scope":"once","automatic":false}
+]}
+```
+
+Match a card by the original `(runId,toolCallId)`. For a manual decision,
+`interruptId` identifies the resolved interrupt. For an automatic decision,
+match the call ID of the live `justrag.tool_approval.v1` in that run.
+A denial or cancellation has `approved:false,scope:"once"`. An allow has
+scope `once` or `chat`. Load pending requests and their arguments from the
+turn snapshot. The transcript returns the latest 256 decisions per chat in
+chronological order within each question, omits empty arrays and skips
+identifiers exceeding 1,024 UTF-8 bytes. Older confirmation events that
+predate scope recording use the protocol default `once`.
+
 ### Chat step limit
 
 Atlas has no default limit. Each invocation of the answer or web-answer
