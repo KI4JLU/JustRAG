@@ -7,6 +7,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/logctx"
 )
 
@@ -29,7 +30,16 @@ type message struct {
 	// Refresh: an admin changed entries everyone has (an announcement was
 	// withdrawn, published again, edited or deleted); the stream tells the
 	// client to refetch its list, not only the badge.
-	Refresh bool `json:"r,omitempty"`
+	Refresh bool        `json:"r,omitempty"`
+	Chat    *chatChange `json:"chat,omitempty"`
+}
+
+// chatChange directs subscribers to the latest committed chat state. Keep
+// the transition fields for subscribers running the previous release.
+type chatChange struct {
+	ChatID    string `json:"chatId"`
+	TurnID    string `json:"turnId,omitempty"`
+	Admission bool   `json:"admission,omitempty"`
 }
 
 // Publisher publishes changes. A nil Publisher, or one with a nil client, is
@@ -53,6 +63,28 @@ func (p *Publisher) publish(ctx context.Context, m message) {
 	// Best effort: the database is the record; a lost message only delays
 	// the badge until the client refetches (reconnect, tab visible).
 	if err := p.rdb.Publish(ctx, Channel, b).Err(); err != nil {
+		logctx.From(ctx).Warn("notifications.publish_failed", "error", err)
+	}
+}
+
+// StatesChanged publishes committed chat changes within the caller's batch deadline.
+func (p *Publisher) StatesChanged(ctx context.Context, changes []chatturn.StateChange) {
+	if p == nil || p.rdb == nil || len(changes) == 0 || ctx.Err() != nil {
+		return
+	}
+	pipe := p.rdb.Pipeline()
+	for _, change := range changes {
+		b, err := json.Marshal(message{
+			UserID: change.UserID,
+			Chat:   &chatChange{ChatID: change.ChatID, TurnID: change.TurnID, Admission: change.Status == chatturn.Running},
+		})
+		if err != nil {
+			logctx.From(ctx).Warn("notifications.publish_encode_failed", "error", err)
+			continue
+		}
+		pipe.Publish(ctx, Channel, b)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
 		logctx.From(ctx).Warn("notifications.publish_failed", "error", err)
 	}
 }
@@ -149,7 +181,7 @@ func (h *Hub) Run(ctx context.Context) {
 func (h *Hub) dispatch(m message) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if m.All {
+	if m.All && m.Chat == nil {
 		for _, set := range h.subs {
 			for s := range set {
 				s.deliver(m)

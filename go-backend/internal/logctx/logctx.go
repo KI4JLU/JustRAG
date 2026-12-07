@@ -158,3 +158,15 @@ func WithKB(ctx context.Context, kbID string) context.Context {
 	}
 	return ctx
 }
+
+// CopyFields carries stable log fields to a new context without copying a
+// request's mutable capture or cached logger.
+func CopyFields(dst, src context.Context) context.Context {
+	if userID, ok := src.Value(userKey{}).(string); ok {
+		dst = WithUser(dst, userID)
+	}
+	if kbID, ok := src.Value(kbKey{}).(string); ok {
+		dst = WithKB(dst, kbID)
+	}
+	return dst
+}

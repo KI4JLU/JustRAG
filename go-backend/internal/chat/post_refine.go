@@ -78,10 +78,14 @@ func (h *Handler) runRefineGate(
 		return "", status, v1Claims
 	}
 
-	if uerr := h.store.UpdateMessageContent(ctx, aiMsgID, refined); uerr != nil {
-		logctx.From(ctx).Warn("factuality refine: failed to persist refined content",
-			"error", uerr, "messageId", aiMsgID)
-		return "", nil, v1Claims
+	// The async runner saves the refinement, its cursor and its metadata
+	// together at the end of post-response work.
+	if !isTurnPostResponse(ctx) {
+		if err := h.store.UpdateMessageContent(ctx, aiMsgID, refined); err != nil {
+			logctx.From(ctx).Warn("factuality refine: failed to persist refined content",
+				"error", err, "messageId", aiMsgID)
+			return "", nil, v1Claims
+		}
 	}
 
 	v2Claims, v2err := ai.VerifyFactuality(ctx, h.aiResolver,
