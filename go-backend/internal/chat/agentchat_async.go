@@ -291,6 +291,23 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
 	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props, hooks)
+	if retriever != nil {
+		var stop context.CancelCauseFunc
+		ctx, stop = context.WithCancelCause(ctx)
+		defer stop(nil)
+		retriever.checkView = func(ctx context.Context, kbID string) error {
+			allowed, err := h.d.Store.canSearchAgentKB(ctx, sc.UserID, kbID)
+			if err == nil && (!allowed || kbID != sc.KBID) {
+				err = chatturn.ErrAccessDenied
+			}
+			if err != nil {
+				// Tool dispatch normally turns an error into a model-visible result.
+				// Cancel the entire invocation so it cannot make another model call.
+				stop(err)
+			}
+			return err
+		}
+	}
 	in.ParentRunID = nil
 	if turn.AGUI.ParentRunID != "" {
 		in.ParentRunID = &turn.AGUI.ParentRunID
@@ -330,8 +347,8 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		return fmt.Errorf("build detached agent: %w", err)
 	}
 	out, interrupts, err := agui.Run(ctx, runner, sc, in, msg, turn.AnswerMessageID, agentEventSink(sink))
-	if errors.Is(context.Cause(ctx), chatturn.ErrTimeout) {
-		return chatturn.ErrTimeout
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
 	}
 	if err != nil {
 		return err

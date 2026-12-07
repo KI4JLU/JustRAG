@@ -501,19 +501,63 @@ func (h *Handler) GetChat(w http.ResponseWriter, r *http.Request) {
 	}
 	chatID := parsed.String()
 
-	chat, err := h.store.GetChatByID(r.Context(), chatID)
-	if err != nil {
-		logctx.From(r.Context()).Error("chat.get_chat", "error", err, "chat_id", chatID, "user_id", user.ID)
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch chat")
-		return
-	}
-	if chat == nil || chat.UserID != user.ID {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
+	chat, _ := h.readableChat(r.Context(), w, user, chatID)
+	if chat == nil {
 		return
 	}
 
 	w.Header().Set("Cache-Control", "no-cache")
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, chat)
+}
+
+// readableChat checks ownership first, then the current view role of an
+// independent agent thread's bound resource. The caller can reuse the same
+// access decision for citation projection.
+func (h *Handler) readableChat(ctx context.Context, w http.ResponseWriter, user *auth.Claims, chatID string) (*ChatRow, *kbaccess.KBAccessResult) {
+	chat, err := h.store.GetChatByID(ctx, chatID)
+	if err != nil {
+		logctx.From(ctx).Error("chat: load chat for read", "error", err, "chat_id", chatID)
+		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to fetch chat")
+		return nil, nil
+	}
+	if chat == nil || chat.UserID != user.ID {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "chat not found")
+		return nil, nil
+	}
+	access, ok := CheckAgentRead(ctx, w, h.kbAccess, chat, user)
+	if !ok {
+		return nil, nil
+	}
+	return chat, access
+}
+
+// CheckAgentRead authorizes a bound independent agent thread before returning
+// its data, including through the research status and export handlers.
+func CheckAgentRead(ctx context.Context, w http.ResponseWriter, store kbaccess.KBStore, chat *ChatRow, user *auth.Claims) (*kbaccess.KBAccessResult, bool) {
+	if chat.AgentID == "" || chat.KbID == "" {
+		return nil, true
+	}
+	if chat.UserID != user.ID {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "chat not found")
+		return nil, false
+	}
+	if store == nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to check chat access")
+		return nil, false
+	}
+	access, err := kbaccess.ResolveChatAccess(ctx, store, chat.KbID, user.ID, user.Role, "")
+	switch {
+	case err != nil:
+		logctx.From(ctx).Error("chat: check agent resource", "error", err, "chat_id", chat.ID)
+		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to check chat access")
+	case access == nil:
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "knowledge base not found")
+	case !kbaccess.AtLeast(access.Role, kbaccess.RoleView):
+		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "knowledge base access required")
+	default:
+		return access, true
+	}
+	return nil, false
 }
 
 // GetMessages handles GET /api/chats/{id}/messages.
@@ -528,19 +572,9 @@ func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
 
 	chatID := r.PathValue("id")
 
-	chat, err := h.store.GetChatByID(r.Context(), chatID)
-	if err != nil {
-		logctx.From(r.Context()).Error("chat.get_messages: get chat", "error", err, "chat_id", chatID, "user_id", user.ID)
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch chat")
-		return
-	}
+	ctx := r.Context()
+	chat, access := h.readableChat(ctx, w, user, chatID)
 	if chat == nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
-		return
-	}
-
-	if chat.UserID != user.ID {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
 		return
 	}
 
@@ -554,6 +588,17 @@ func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
 		messages = []MessageRow{}
 	}
 	h.fillMessageAttachments(r.Context(), messages)
+	// The first KB attachment commits with its question and turn. If the
+	// preflight saw an unbound agent, authorize again after loading the rows.
+	if chat.AgentID != "" && chat.KbID == "" {
+		chat, access = h.readableChat(ctx, w, user, chatID)
+		if chat == nil {
+			return
+		}
+	}
+	if access != nil {
+		ctx = kbaccess.WithAccess(ctx, access)
+	}
 	// Stored messages keep their sources; they are stripped here, for this
 	// reader and the KB's current flags (a library chat has no KB and keeps
 	// them — they are the reader's own files). A chat started in a preview
@@ -562,7 +607,7 @@ func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
 	if chat.PreviewRole != nil {
 		preview = *chat.PreviewRole
 	}
-	if chat.KbID != "" && !h.citationsVisibleAs(r.Context(), chat.KbID, user, preview) {
+	if chat.KbID != "" && !h.citationsVisibleAs(ctx, chat.KbID, user, preview) {
 		RedactMessagesForReader(messages)
 	}
 
