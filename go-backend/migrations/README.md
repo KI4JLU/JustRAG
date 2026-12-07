@@ -158,3 +158,4 @@ What each notable migration adds. Keep this table current when adding one.
 | 0127 | Links detached ADK runs to their chat turns and approval predecessors. Adds checkpointed AG-UI replay state and settles the linked ADK run on cancellation, failure, or lease recovery. |
 | 0128 | Stores the highest acknowledged completion revision and the manual unread flag for each user and chat. |
 | 0129 | Links inline agent runs to their stored question via `agent_runs.question_message_id` (nullable FK, `ON DELETE SET NULL`, partial index). Existing runs retain a null link. |
+| 0130 | Deletes the stored per-KB overrides of `chat_corpus_table_model`, `tabular_profile_model` and `chat_tabular_router_model`; a KB has no model of its own (the `knowledge_bases` model columns stay until a later migration drops them). |

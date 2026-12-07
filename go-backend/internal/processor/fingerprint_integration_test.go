@@ -85,14 +85,8 @@ type fpURLStore struct{ url string }
 func (s fpURLStore) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
 	return &ai.AIProviderInfo{ID: "p1", Name: "t", APIKey: "k", BaseURL: s.url}, nil
 }
-func (s fpURLStore) GetAIProviderByID(ctx context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return s.GetActiveAIProvider(ctx)
-}
 func (fpURLStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: "chat-m"}, {Name: "emb", IsEmbedding: true, Dimensions: fpEmbedDim}}, nil
-}
-func (fpURLStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 type fpRaptor struct {

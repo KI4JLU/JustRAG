@@ -105,14 +105,8 @@ type stubStore struct {
 func (s *stubStore) GetActiveAIProvider(_ context.Context) (*AIProviderInfo, error) {
 	return s.provider, nil
 }
-func (s *stubStore) GetAIProviderByID(_ context.Context, _ string) (*AIProviderInfo, error) {
-	return s.provider, nil
-}
 func (s *stubStore) GetAIModelsByProvider(_ context.Context, _ string) ([]AIModelInfo, error) {
 	return s.models, nil
-}
-func (s *stubStore) GetKBModelOverrides(_ context.Context, _ string) (*KBModelOverrides, error) {
-	return nil, nil
 }
 
 // ---------------------------------------------------------------------------

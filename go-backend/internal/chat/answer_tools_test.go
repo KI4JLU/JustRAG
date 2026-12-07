@@ -575,16 +575,9 @@ type chatTestConfigStore struct {
 func (s *chatTestConfigStore) GetActiveAIProvider(_ context.Context) (*ai.AIProviderInfo, error) {
 	return &ai.AIProviderInfo{ID: "p1", Name: "test", APIKey: "k", BaseURL: s.baseURL}, nil
 }
-func (s *chatTestConfigStore) GetAIProviderByID(_ context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return &ai.AIProviderInfo{ID: "p1", Name: "test", APIKey: "k", BaseURL: s.baseURL}, nil
-}
 func (s *chatTestConfigStore) GetAIModelsByProvider(_ context.Context, _ string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: s.model}}, nil
 }
-func (s *chatTestConfigStore) GetKBModelOverrides(_ context.Context, _ string) (*ai.KBModelOverrides, error) {
-	return nil, nil
-}
-
 func TestRunAnswerWithTools_LiveStreamRunner(t *testing.T) {
 	body := strings.Join([]string{
 		`data: {"choices":[{"delta":{"content":"hello"}}]}`,

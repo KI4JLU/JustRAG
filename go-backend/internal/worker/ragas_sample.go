@@ -167,7 +167,7 @@ func (c perSampleCompleter) Complete(ctx context.Context, prompt, systemPrompt s
 	// numerically comparable to the offline eval. ai.GenerateCompletion
 	// hardcodes temperature=0.2 — fine for answer generation but wrong
 	// for scored judge prompts. The empty modelOverride keeps the
-	// per-KB chat model.
+	// per-the default chat model.
 	res, err := ai.GenerateCompletionWithModelDeterministic(ctx, c.resolver, prompt, systemPrompt, c.kbID, false, "")
 	if err != nil {
 		return "", err
@@ -177,7 +177,7 @@ func (c perSampleCompleter) Complete(ctx context.Context, prompt, systemPrompt s
 
 // JudgeModel reports the model this completer's judge prompts run against, so
 // the persisted row records which judge produced the scores. It resolves the
-// same way Complete does (the KB's chat model, no override); the resolver
+// same way Complete does (the default chat model, no override); the resolver
 // caches, so this is not a second round trip in practice. A resolve failure
 // yields "" rather than an error — an unattributed row still beats no row.
 func (c perSampleCompleter) JudgeModel(ctx context.Context) string {

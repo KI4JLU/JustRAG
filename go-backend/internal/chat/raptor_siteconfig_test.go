@@ -104,7 +104,7 @@ func TestRaptorSummaryModel_FallsThroughToTier(t *testing.T) {
 		t.Errorf("want qwen-special got %q", got)
 	}
 
-	// Both empty → empty (caller uses KB chat model).
+	// Both empty → empty (caller uses the default chat model).
 	r = &fakeSiteConfigReader{values: map[string]*string{}}
 	if got := RaptorSummaryModel(context.Background(), r); got != "" {
 		t.Errorf("want empty got %q", got)

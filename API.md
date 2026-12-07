@@ -1205,7 +1205,7 @@ anew. Requires `admin` on the KB and counts against the `generate` rate limit.
 open an empty chat with: `{"questions": ["…"]}`. Requires `view` on the KB and
 counts against its own `starter_questions` rate limit (30 / min per client IP,
 not shared with `generate`). The questions are generated afresh on every call
-by the fast-tier model (`model_tier_fast`, else the KB's chat model) at a
+by the fast-tier model (`model_tier_fast`, else the default chat model) at a
 sampling temperature, so every empty chat gets other ones. Input: the KB name,
 the role the chat starts in (`roleId`; omitted, unknown or removed = the KB's
 active role: its name, description and role prompt) and one excerpt per
