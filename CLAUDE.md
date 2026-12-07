@@ -27,6 +27,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 `docs/feature-reference.md`.
 
 **Chat**
+- `agent_compaction_*` (global-only, on for independent agent chat) — ADK tail retention, owner context API and bounded tool results. Existing ADK event storage. `internal/chat/agentchat_{compaction,context,tool_output}.go`, `docs/api-contracts/agent-context.md`.
 - `agent_chat_enabled` (global-only, off) — Atlas Agent discovery, per-user agent threads and detached AG-UI turns with an optional read-only KB. Mig 0130, `internal/chat/agentchat_{definition,surface}.go`, `docs/api-contracts/agent-chat.md`.
 - `chat_async_turns_enabled` (global-only, off) — resumable chat turns with durable checkpoints, explicit cancel and per-user limits. Mig 0126, `internal/chatturn`, contract `docs/api-contracts/async-chat-turns.md`.
 - `chat_agent_chat_enabled` (off, per-KB) — AG-UI agent chat `POST /api/kb/{id}/agui/chat` on ADK (`internal/chat/agentchat_*.go`, `internal/adkbridge`, `internal/agui`; the last two must not import `chat`). Contract `docs/api-contracts/agent-chat.md`. Mig 0082/0083.

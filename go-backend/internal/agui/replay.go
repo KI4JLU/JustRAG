@@ -11,19 +11,26 @@ import (
 // MessageEvent identifies the persisted assistant message after a committed answer.
 const MessageEvent = "justrag.message.v1"
 
+// ContextStartedEvent and ContextFinishedEvent track a live summarizer call.
+const (
+	ContextStartedEvent  = "justrag.context_compaction_started.v1"
+	ContextFinishedEvent = "justrag.context_compaction_finished.v1"
+)
+
 // ReplayState is the protocol state saved beside a detached run's text.
 type ReplayState struct {
-	RunID           string            `json:"runId"`
-	ParentRunID     string            `json:"parentRunId"`
-	Started         bool              `json:"started,omitempty"`
-	Step            string            `json:"step,omitempty"`
-	ReasoningID     string            `json:"reasoningId,omitempty"`
-	ReasoningOpen   bool              `json:"reasoningOpen,omitempty"`
-	OpenToolArgs    []string          `json:"openToolArgs,omitempty"`
-	HasText         bool              `json:"hasText,omitempty"`
-	TextOpen        bool              `json:"textOpen,omitempty"`
-	OpenToolCallIDs []string          `json:"openToolCallIds,omitempty"`
-	Interrupts      []types.Interrupt `json:"interrupts,omitempty"`
+	RunID             string            `json:"runId"`
+	ParentRunID       string            `json:"parentRunId"`
+	ContextCompacting bool              `json:"contextCompacting,omitempty"`
+	Started           bool              `json:"started,omitempty"`
+	Step              string            `json:"step,omitempty"`
+	ReasoningID       string            `json:"reasoningId,omitempty"`
+	ReasoningOpen     bool              `json:"reasoningOpen,omitempty"`
+	OpenToolArgs      []string          `json:"openToolArgs,omitempty"`
+	HasText           bool              `json:"hasText,omitempty"`
+	TextOpen          bool              `json:"textOpen,omitempty"`
+	OpenToolCallIDs   []string          `json:"openToolCallIds,omitempty"`
+	Interrupts        []types.Interrupt `json:"interrupts,omitempty"`
 }
 
 // Track applies the parts of an event needed to recover an in-flight run.
@@ -33,6 +40,13 @@ func (s *ReplayState) Track(ev events.Event) {
 		return
 	}
 	switch e := ev.(type) {
+	case *events.CustomEvent:
+		switch e.Name {
+		case ContextStartedEvent:
+			s.ContextCompacting = true
+		case ContextFinishedEvent:
+			s.ContextCompacting = false
+		}
 	case *events.StepStartedEvent:
 		s.Step = e.StepName
 	case *events.StepFinishedEvent:
@@ -132,6 +146,9 @@ func (s ReplayState) Snapshot(status, reason string, approvalPending bool) *even
 	}
 	switch status {
 	case "running":
+		if s.ContextCompacting {
+			state["contextCompacting"] = true
+		}
 		state["started"] = s.Started
 		state["step"] = s.Step
 		state["reasoningId"] = s.ReasoningID
