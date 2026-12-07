@@ -329,9 +329,13 @@ func HasCapability(ctx context.Context, c Capability) bool {
 }
 
 // SharedSQL is KnowledgeBase.Shared over a knowledge_bases row aliased kb:
-// a kb_members row other than the owner's. Every reader of the flag selects
-// this one expression (PGStore.GetKBByID, the admin KB overview).
-const SharedSQL = `EXISTS (SELECT 1 FROM kb_members sm WHERE sm.kb_id = kb.id AND sm.role <> 'owner')`
+// an active kb_members row (ActiveMemberSQL) other than the owner's. An
+// expired review grant shares nothing, even before the sweep deletes it.
+// Every reader of the flag selects this one expression (PGStore.GetKBByID,
+// the admin KB overview); TestMirrorsIgnoreExpiredMembership pins the
+// condition.
+const SharedSQL = `EXISTS (SELECT 1 FROM kb_members sm WHERE sm.kb_id = kb.id AND sm.role <> 'owner'
+	AND (sm.expires_at IS NULL OR sm.expires_at > now()))`
 
 // SystemAdminMayOperate reports whether a system admin whose kb_members role
 // on kb is memberRole ("" for none) may operate its advanced settings (RAG

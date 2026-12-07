@@ -107,8 +107,9 @@ workflow, per-KB re-embed)
 - The system role `admin` / `superadmin` is the whole permission; no KB role is needed and no KB
   role opens it to anyone else (an api-user included).
 - Applies to global KBs, shared KBs and the admin's own KBs (`kbaccess.SystemAdminMayOperate`).
-  - Shared = a `kb_members` row besides the owner's (`kbaccess.SharedSQL`, the one expression
-    both the access lookup and the admin KB overview select).
+  - Shared = an active `kb_members` row besides the owner's (`kbaccess.SharedSQL`, the one
+    expression both the access lookup and the admin KB overview select; an expired review grant
+    shares nothing).
   - Own = the raw `kb_members` row is `owner`, not the effective role.
 - Somebody else's private, unshared KB stays closed to everyone, superadmin included.
 - Entry point: „RAG-Settings" in the admin console's KB-Übersicht.
@@ -229,7 +230,7 @@ KB-Übersicht)
 - An expert review gives the reviewer a temporary `kb_members` `view` row when they had none
   (`kb_publication_reviews.granted_access`): it carries the review's id (`review_id`) and its
   deadline (`expires_at`). A row whose `expires_at` has passed is no membership — `GetKBRole`,
-  `VisibleKBsCTE`, `ManagesKBSQL`, the KB list and the notification candidates all apply
+  `VisibleKBsCTE`, `ManagesKBSQL`, `SharedSQL`, the KB list and the notification candidates all apply
   `kbaccess.ActiveMemberSQL` — so access ends at the deadline itself; the hourly sweep only deletes
   the row. Ending the review (submitted, deadline, decision, withdrawal, direct publication) deletes
   only the row with its `review_id` (`kbvisibility.RevokeReviewGrantTx`). Every permanent grant —

@@ -113,8 +113,9 @@ const activeMember = `(m.expires_at IS NULL OR m.expires_at > now())`
 // access an expert review grants (internal/kbpublication) — counts until that
 // moment and not after, even before the hourly sweep deletes it. Every query
 // that reads a member role to feed EffectiveRole adds it to its kb_members
-// join: GetKBRole (the RequireKBRole path), VisibleKBsCTE and ManagesKBSQL
-// here, and the candidate queries of internal/notifications.
+// join: GetKBRole (the RequireKBRole path), VisibleKBsCTE, ManagesKBSQL and
+// SharedSQL (the RequireOperableKB path) here, and the candidate queries of
+// internal/notifications.
 func ActiveMemberSQL(alias string) string {
 	return `(` + alias + `.expires_at IS NULL OR ` + alias + `.expires_at > now())`
 }
