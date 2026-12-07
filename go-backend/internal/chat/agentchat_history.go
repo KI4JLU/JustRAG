@@ -13,6 +13,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/chatturn"
+	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
 type agentChatHistory struct{ store *PGStore }
@@ -159,4 +160,46 @@ func transcriptEvent(id, author string, role genai.Role, text string, at time.Ti
 	ev := &session.Event{ID: id, Author: author, Timestamp: at}
 	ev.Content = genai.NewContentFromText(text, role)
 	return ev
+}
+
+// Independent threads retain committed ADK events, including tool pairs and
+// compaction records. An interrupted or failed write cannot introduce an
+// uncommitted assistant reply into future prompts.
+type agentSessionHistory struct{ db pgxutil.Querier }
+
+func (h agentSessionHistory) Project(ctx context.Context, req *session.GetRequest, stored []*session.Event) ([]*session.Event, error) {
+	rows, err := h.db.Query(ctx, `SELECT r.id::text, t.status, a.content, COALESCE(t.finished_at,a.created_at), a.id::text
+		FROM agent_runs r JOIN chat_turns t ON t.id=r.chat_turn_id JOIN messages a ON a.id=t.answer_message_id
+		WHERE r.app_name=$1 AND r.user_id=$2 AND r.thread_id=$3 AND t.status NOT IN ('running','finished')`, req.AppName, req.UserID, req.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	current, parent := adkbridge.SessionRun(ctx)
+	unfinished := map[string]bool{}
+	var stopped []*session.Event
+	for rows.Next() {
+		var run, status, answer, id string
+		var at time.Time
+		if err := rows.Scan(&run, &status, &answer, &at, &id); err != nil {
+			return nil, err
+		}
+		if run == current || run == parent {
+			continue
+		}
+		unfinished[run] = true
+		if status == string(chatturn.Stopped) && answer != "" {
+			stopped = append(stopped, transcriptEvent(id, "answer", genai.RoleModel, stoppedHistoryMarker+answer, at))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(unfinished) == 0 {
+		return stored, nil
+	}
+	stored = slices.DeleteFunc(stored, func(ev *session.Event) bool {
+		return unfinished[adkbridge.EventRun(ev)] && ev.Actions.Compaction == nil && ev.Author != "user"
+	})
+	return sortAgentHistory(req, append(stored, stopped...)), nil
 }

@@ -1,5 +1,7 @@
 # Agent chat API contract (AG-UI, ADK phase 2)
 
+Independent threads expose context shares, manual compaction, and replayable progress events. See the [agent context contract](agent-context.md).
+
 Backend: `go-backend/internal/chat/agentchat_*.go` (flow, handler, hooks, dead-end actions), `internal/agui` (AG-UI wire: request decoding, event translation, status codes), `internal/adkbridge` (tool policy, run lifecycle, sessions).
 The event sequences below describe the request-bound stream. The async section describes the additional admission and replay behavior when the global flag is enabled.
 

@@ -263,6 +263,8 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
+	emit := agentEventSink(sink)
+	props.contextEmit = emit
 	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props, hooks)
 	runner, err := h.runner(ctx, sc.KBID, reader, retriever, props, true)
 	if err != nil {
@@ -288,7 +290,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		ctx, cancel = context.WithTimeoutCause(ctx, budget, chatturn.ErrTimeout)
 		defer cancel()
 	}
-	out, interrupts, err := agui.Run(ctx, runner, sc, in, msg, turn.AnswerMessageID, agentEventSink(sink))
+	out, interrupts, err := agui.Run(ctx, runner, sc, in, msg, turn.AnswerMessageID, emit)
 	if errors.Is(context.Cause(ctx), chatturn.ErrTimeout) {
 		return chatturn.ErrTimeout
 	}

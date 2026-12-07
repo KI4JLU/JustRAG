@@ -999,6 +999,8 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | GET | `/chats` |
 | GET | `/chats/{id}` |
 | GET | `/chats/{id}/messages` |
+| GET | `/chats/{id}/context` | Independent agent context shares and summaries |
+| POST | `/chats/{id}/context/compact` | Compact an idle owned agent thread (generate rate limit) |
 | GET | `/chats/{id}/turns` |
 | GET | `/chats/{id}/turns/{turnId}/stream` |
 | POST | `/chats/{id}/turns/{turnId}/cancel` |

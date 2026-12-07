@@ -171,6 +171,9 @@ func stringLit(e ast.Expr) (string, bool) {
 // without either a NodeSpec or an entry here fails this test — which is the
 // point.
 var ignoredKeys = map[string]string{
+	"agent_compaction_enabled":            "independent agent context",
+	"agent_compaction_threshold_percent":  "independent agent context",
+	"agent_compaction_model":              "independent agent context",
 	"agent_chat_enabled":                  "global-only independent agent surface",
 	"chat_async_turns_enabled":            "global-only async turn admission",
 	"chat_turn_max_concurrent_per_user":   "global-only async turn admission",

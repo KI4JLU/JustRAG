@@ -411,3 +411,5 @@ one row.
 ## Independent agent chat
 
 AG-UI refusals use the protocol’s `error` field. For `invalid_kb_id` (400) ask the user to select one topic. For `kb_not_found` (404) refresh the topic picker. For `thread_kb_mismatch` (409) offer to start a new chat for the other topic. See the [agent chat contract](api-contracts/agent-chat.md).
+
+For manual context compaction, `context_busy` (409) means “Warte, bis der laufende Vorgang abgeschlossen ist.” / “Wait for the current operation to finish.” For `context_nothing_to_compact` (409) show “Es gibt noch keine älteren Nachrichten zum Zusammenfassen.” / “There are no older messages to summarize yet.” For `context_compaction_disabled` (409) show “Das Zusammenfassen ist deaktiviert.” / “Summarization is disabled.” The agent endpoints return these identifiers in `error`. [Context contract](api-contracts/agent-context.md).

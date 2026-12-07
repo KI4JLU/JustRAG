@@ -1,0 +1,235 @@
+//go:build integration
+
+package chat
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"google.golang.org/adk/v2/session"
+
+	"github.com/justrag/go-backend/internal/adkbridge"
+	"github.com/justrag/go-backend/internal/agui"
+	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/mcp"
+)
+
+func TestAgentContextRecall(t *testing.T) {
+	const facts = "[7] handbook.pdf; use only 2024 dates"
+	const summary = "Earlier constraints: " + facts
+	const route = "/api/agents/atlas/agui/chat"
+	var calls int
+	client := &agentFakeClient{}
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
+		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
+		cfg["agent_chat_enabled"] = "true"
+		cfg["agent_compaction_model"] = "private-summary-model"
+		cfg["chat_attachments_fallback_context_window"] = "4096"
+		cfg["agent_compaction_threshold_percent"] = "5"
+		d.summaryFor = func(_ context.Context, input, model string) (*ai.CompletionResult, error) {
+			if !strings.Contains(input, facts) {
+				return nil, fmt.Errorf("early facts missing from rolling summary")
+			}
+			calls++
+			return &ai.CompletionResult{Content: summary, PromptTokens: 31, CompletionTokens: 11, FinishReason: "stop"}, nil
+		}
+	})
+	id := ""
+	var stream string
+	for i := range 5 {
+		msg := "A further question"
+		if i == 0 {
+			msg = facts + " " + strings.Repeat("Earlier background. ", 100)
+		}
+		resp, wire := surfaceRequest(t, f.server, route, f.userID, agentUserMsg(id, msg))
+		require.Equal(t, 200, resp.StatusCode, wire)
+		if id == "" {
+			id = resp.Header.Get("X-Chat-Id")
+		}
+		require.Contains(t, wire, "RUN_FINISHED")
+		stream += wire
+	}
+	require.Positive(t, calls, stream)
+	require.Contains(t, stream, agui.ContextStartedEvent)
+	require.Contains(t, stream, agui.ContextFinishedEvent)
+	reqs := client.requests()
+	wire, err := json.Marshal(reqs[len(reqs)-1].Messages)
+	require.NoError(t, err)
+	require.Contains(t, string(wire), summary)
+	require.NotContains(t, string(wire), "Earlier background.")
+	path := "/api/chats/" + id + "/context"
+	resp, body := surfaceRequest(t, f.server, path, f.userID, nil)
+	require.Equal(t, 200, resp.StatusCode, body)
+	require.NotContains(t, body, "private-summary-model")
+	require.NotContains(t, body, "okens")
+	var v contextView
+	require.NoError(t, json.Unmarshal([]byte(body), &v))
+	require.NotEmpty(t, v.Compactions)
+	require.Equal(t, summary, v.Compactions[0].Summary)
+	require.Positive(t, v.Compactions[0].Counts.Messages)
+	require.Equal(t, 100, v.Shares.Instructions+v.Shares.KB+v.Shares.Tools+v.Shares.History+v.Shares.Free)
+	require.Positive(t, f.count(t, `SELECT count(*) FROM adk_events WHERE session_id=$1 AND body::text LIKE '%Earlier background.%'`, id))
+	require.Positive(t, f.count(t, `SELECT count(*) FROM adk_events WHERE session_id=$1 AND body->'customMetadata'->>'eventType'='session.context_compaction' AND body->>'modelVersion'='private-summary-model' AND body->'usageMetadata'->>'totalTokenCount'='42'`, id))
+	other := agentChatUser(t, f.pool)
+	for _, suffix := range []string{"", "/compact"} {
+		var input map[string]any
+		if suffix != "" {
+			input = map[string]any{}
+		}
+		resp, _ = surfaceRequest(t, f.server, path+suffix, other, input)
+		require.Equal(t, 404, resp.StatusCode)
+	}
+	before := len(client.requests())
+	resp, body = surfaceRequest(t, f.server, path+"/compact", f.userID, map[string]any{})
+	require.Equal(t, 200, resp.StatusCode, body)
+	require.Equal(t, before, len(client.requests()), "manual compaction generated an answer")
+}
+
+func TestAgentContextPendingApproval(t *testing.T) {
+	const route = "/api/agents/atlas/agui/chat"
+	client := &agentFakeClient{}
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
+		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
+		cfg["agent_chat_enabled"] = "true"
+		cfg["web_search_enabled"], cfg["google_search_api_key"], cfg["google_search_cx"] = "true", "test", "test"
+		d.Registry = mcp.NewRegistry()
+		d.Registry.RegisterBuiltin(mcp.Tool{Name: "web_search", Description: "search", InputSchema: json.RawMessage(`{"type":"object"}`), Handler: mcp.ToolHandlerFunc(func(context.Context, json.RawMessage) (mcp.ToolResult, error) { return mcp.ToolResult{}, nil })})
+		d.prepare = func(context.Context, ChatContextParams) (*ChatContext, error) { return &ChatContext{}, nil }
+		d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
+			return &ai.CompletionResult{Content: "Prior conversation."}, nil
+		}
+	})
+	id := ""
+	for range 3 {
+		resp, wire := surfaceRequest(t, f.server, route, f.userID, agentUserMsg(id, "An earlier exchange"))
+		require.Contains(t, wire, "RUN_FINISHED")
+		if id == "" {
+			id = resp.Header.Get("X-Chat-Id")
+		}
+	}
+	f.chatID = id
+	in := agentUserMsg(id, "Search the topic")
+	in["forwardedProps"] = map[string]any{"kbId": f.kbID}
+	_, wire := surfaceRequest(t, f.server, route, f.userID, in)
+	require.Contains(t, wire, `"type":"interrupt"`)
+	turns := f.snapshots(t, f.server)
+	paused := turns[0]
+	require.True(t, paused.ApprovalPending)
+	state := paused.StateSnapshot.Snapshot.(map[string]any)
+	i := state["interrupts"].([]any)[0].(map[string]any)
+	resp, wire := surfaceRequest(t, f.server, "/api/chats/"+id+"/context/compact", f.userID, map[string]any{})
+	require.Equal(t, 200, resp.StatusCode, wire)
+	raw, err := adkbridge.NewPGSessionService(f.pool).Get(t.Context(), &session.GetRequest{AppName: agentChatApp, UserID: f.userID, SessionID: id})
+	require.NoError(t, err)
+	var pending *session.Event
+	for e := range raw.Session.Events().All() {
+		for call := range e.FunctionCalls() {
+			if call.ID == i["id"] {
+				pending = e
+			}
+		}
+		if r := e.Actions.Compaction; r != nil && pending != nil {
+			require.False(t, covers(r, pending), "summary covered the live approval")
+		}
+	}
+	require.NotNil(t, pending)
+	resp, wire = surfaceRequest(t, f.server, route, f.userID, map[string]any{"threadId": id, "resume": []any{map[string]any{"interruptId": i["id"], "status": "cancelled"}}})
+	require.Equal(t, 200, resp.StatusCode, wire)
+	require.Contains(t, wire, `"type":"success"`)
+}
+
+func TestAgentCompactsDuringToolLoop(t *testing.T) {
+	client := &agentFakeClient{turns: [][]ai.StreamChunk{
+		agentToolTurn("a", "first"), agentToolTurn("b", "second"), agentToolTurn("c", "third"), agentToolTurn("d", "fourth"), agentTextTurn("Done with the original request."),
+	}}
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
+		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
+		cfg["agent_chat_enabled"] = "true"
+		prepare := d.prepare
+		d.prepare = func(ctx context.Context, p ChatContextParams) (*ChatContext, error) {
+			cc, err := prepare(ctx, p)
+			if err == nil && p.SearchQuery == "first" {
+				cc.FinalChunks = slices.Clone(cc.FinalChunks)
+				cc.FinalChunks[0].Content = strings.Repeat("tool output ", 4000)
+			}
+			return cc, err
+		}
+		cfg["agent_compaction_threshold_percent"] = "1"
+		cfg["chat_attachments_fallback_context_window"] = "4096"
+		d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
+			return &ai.CompletionResult{Content: "Prior tool evidence."}, nil
+		}
+	})
+	input := agentUserMsg("", "Please investigate and compare the results")
+	input["forwardedProps"] = map[string]any{"kbId": f.kbID}
+	resp, body := surfaceRequest(t, f.server, "/api/agents/atlas/agui/chat", f.userID, input)
+	require.Equal(t, 200, resp.StatusCode, body)
+	require.Contains(t, body, agui.ContextFinishedEvent)
+	require.Contains(t, body, "Done with the original request.")
+	require.Contains(t, body, "RUN_FINISHED")
+	requests := client.requests()
+	require.Len(t, requests, 5)
+	second, _ := json.Marshal(requests[1].Messages)
+	require.Contains(t, string(second), "Truncated: complete tool response was")
+	last, _ := json.Marshal(requests[4].Messages)
+	require.Contains(t, string(last), "Prior tool evidence.")
+	require.Contains(t, string(last), "Please investigate and compare")
+	path := "/api/chats/" + resp.Header.Get("X-Chat-Id") + "/context"
+	resp, body = surfaceRequest(t, f.server, path, f.userID, nil)
+	require.Equal(t, 200, resp.StatusCode, body)
+	var view contextView
+	require.NoError(t, json.Unmarshal([]byte(body), &view))
+	require.NotEmpty(t, view.Compactions)
+	require.Equal(t, 1, view.Compactions[0].Counts.Files)
+	require.Equal(t, 1, view.Compactions[0].Counts.Sources)
+	require.Contains(t, view.Compactions[0].Summary, "[1] mensa.pdf")
+	_, err := f.pool.Exec(t.Context(), "DELETE FROM kb_members WHERE kb_id=$1 AND user_id=$2", f.kbID, f.userID)
+	require.NoError(t, err)
+	resp, body = surfaceRequest(t, f.server, path, f.userID, nil)
+	require.Equal(t, 403, resp.StatusCode, body)
+	require.NotContains(t, body, "mensa.pdf")
+
+}
+
+func TestManualContextBusyAndDisabled(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	client := &agentFakeClient{}
+	provider := &asyncAgentProvider{stream: func(ctx context.Context, r ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return client.StreamChatCompletion(ctx, r)
+	}}
+	f := newAsyncAgentFixture(t, provider, func(d *AgentChatDeps) { d.SiteConfig.(*asyncAgentSettings).mapReader["agent_chat_enabled"] = "true" })
+	// Start the streamed request without draining it: the response headers
+	// identify the admitted thread before its model call finishes.
+	payload, _ := json.Marshal(agentUserMsg("", "Please wait"))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.server.URL+"/api/agents/atlas/agui/chat", bytes.NewReader(payload))
+	require.NoError(t, err)
+	resp, err := f.server.Client().Do(req)
+	require.NoError(t, err)
+	path := "/api/chats/" + resp.Header.Get("X-Chat-Id") + "/context/compact"
+	<-entered
+	busy, body := surfaceRequest(t, f.server, path, f.userID, map[string]any{})
+	close(release)
+	require.Equal(t, 409, busy.StatusCode, body)
+	require.Contains(t, body, "context_busy")
+	require.Contains(t, readAsyncHTTP(t, resp), "RUN_FINISHED")
+	empty, body := surfaceRequest(t, f.server, path, f.userID, map[string]any{})
+	require.Equal(t, 409, empty.StatusCode, body)
+	require.Contains(t, body, "context_nothing_to_compact")
+	f.settings.mapReader["agent_compaction_enabled"] = "false"
+	disabled, body := surfaceRequest(t, f.server, path, f.userID, map[string]any{})
+	require.Equal(t, 409, disabled.StatusCode, body)
+	require.Contains(t, body, "context_compaction_disabled")
+}
