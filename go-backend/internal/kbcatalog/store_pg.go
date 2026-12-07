@@ -95,11 +95,37 @@ var _ Store = (*PGStore)(nil)
 //
 // Filters (search, category, joined) apply before LIMIT/OFFSET, so a page is
 // a page of the filtered list; total counts the whole filtered list.
+//
+// Plan shape: the page CTE filters, counts (the window runs before LIMIT)
+// and pages the topics on knowledge_bases and the caller's membership only;
+// it is MATERIALIZED, so the card metadata — file stats, admins, member
+// count, filters — is computed for the page's rows alone, not for every
+// topic the filters match.
 func (s *PGStore) Catalog(ctx context.Context, p Params) ([]CatalogEntry, int, error) {
 	sql := `
+		WITH page AS MATERIALIZED (
+		    SELECT kb.id, kb.name, kb.description, kb.is_published, kb.created_by, kb.start_page,
+		           m.user_id IS NOT NULL AS joined, m.role AS my_role,
+		           count(*) OVER () AS total
+		    FROM knowledge_bases kb
+		    -- An expert review's access that has expired is no membership.
+		    LEFT JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = $1::uuid AND ` + kbaccess.ActiveMemberSQL("m") + `
+		    WHERE kb.visibility = 'public'
+		      AND (kb.is_published OR m.user_id IS NOT NULL)
+		      AND ($2 = '' OR kb.name ILIKE '%' || $2 || '%'
+		           OR COALESCE(kb.description, '') ILIKE '%' || $2 || '%'
+		           OR COALESCE(kb.header_text, '') ILIKE '%' || $2 || '%')
+		      AND (cardinality($3::uuid[]) = 0 OR EXISTS (
+		            SELECT 1 FROM kb_category_links l
+		            WHERE l.kb_id = kb.id AND l.category_id = ANY($3::uuid[])
+		          ))
+		      AND (NOT $4 OR m.user_id IS NOT NULL)
+		    ORDER BY kb.name, kb.id
+		    LIMIT $5 OFFSET $6
+		)
 		SELECT kb.id::text, kb.name,
 		       NULLIF(btrim(kb.description), '') AS description,
-		       m.user_id IS NOT NULL AS joined, m.role AS my_role,
+		       kb.joined, kb.my_role,
 		       COALESCE(
 		         (SELECT array_agg(l.category_id::text) FROM kb_category_links l WHERE l.kb_id = kb.id),
 		         ARRAY[]::text[]
@@ -128,30 +154,17 @@ func (s *PGStore) Catalog(ctx context.Context, p Params) ([]CatalogEntry, int, e
 		       (SELECT count(*)::int FROM kb_members cm
 		         WHERE cm.kb_id = kb.id AND ` + kbaccess.ActiveMemberSQL("cm") + `) AS member_count,
 		       kb.is_published,
-		       count(*) OVER ()::int AS total
-		FROM knowledge_bases kb
-		-- An expert review's access that has expired is no membership.
-		LEFT JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = $1::uuid AND ` + kbaccess.ActiveMemberSQL("m") + `
+		       kb.total::int AS total
+		FROM page kb
 		-- The card's file count and „Stand": the same definitions as the KB
-		-- list's kbStatsJoins (internal/kb), evaluated per returned row.
+		-- list's kbStatsJoins (internal/kb), evaluated per page row.
 		LEFT JOIN LATERAL (
 		    SELECT COUNT(*) AS file_count,
 		           MAX(COALESCE(progress_updated_at, created_at))
 		               FILTER (WHERE status IN ('completed','partial')) AS last_ingested_at
 		    FROM files f WHERE f.kb_id = kb.id
 		) fs ON true
-		WHERE kb.visibility = 'public'
-		  AND (kb.is_published OR m.user_id IS NOT NULL)
-		  AND ($2 = '' OR kb.name ILIKE '%' || $2 || '%'
-		       OR COALESCE(kb.description, '') ILIKE '%' || $2 || '%'
-		       OR COALESCE(kb.header_text, '') ILIKE '%' || $2 || '%')
-		  AND (cardinality($3::uuid[]) = 0 OR EXISTS (
-		        SELECT 1 FROM kb_category_links l
-		        WHERE l.kb_id = kb.id AND l.category_id = ANY($3::uuid[])
-		      ))
-		  AND (NOT $4 OR m.user_id IS NOT NULL)
-		ORDER BY kb.name, kb.id
-		LIMIT $5 OFFSET $6`
+		ORDER BY kb.name, kb.id`
 
 	categoryIDs := p.CategoryIDs
 	if categoryIDs == nil {

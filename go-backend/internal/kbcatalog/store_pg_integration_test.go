@@ -567,3 +567,53 @@ func TestCatalog_ExpiredReviewGrantIsNoMembership(t *testing.T) {
 		t.Errorf("active review grant: joined %v canOpen %v, want both", o.Joined, o.CanOpen)
 	}
 }
+
+// Oracle: the fixture — five matching topics, each with as many files as its
+// position (a=1 … e=5) and an admin named after it. Paged two at a time,
+// every page holds the next topics in name order with their own card
+// metadata, the total is the whole filtered list on every page, and the page
+// past the end is empty: the metadata is joined to the page's rows, never
+// shifted or aggregated across the result set.
+func TestCatalog_PagesCarryTheirOwnMetadata(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbcatalog.NewStore(pool)
+	caller := insertUser(t, pool, "kbcatalog-paging-caller")
+	names := []string{"a", "b", "c", "d", "e"}
+	ids := make([]string, len(names))
+	for i, name := range names {
+		ids[i] = insertKB(t, pool, "kbcatalog-paging-"+name, "", "public", true)
+		insertMember(t, pool, ids[i], insertUser(t, pool, "kbcatalog-paging-admin-"+name), "admin")
+		for n := range i + 1 {
+			mustExec(t, pool, `INSERT INTO files (kb_id, name, type, status, storage_path, origin)
+			                   VALUES ($1::uuid, $2, 'text/markdown', 'completed', $3, 'upload')`,
+				ids[i], fmt.Sprintf("%s-%d.md", name, n), fmt.Sprintf("p/%s-%d.md", name, n))
+		}
+	}
+
+	var got []string
+	for offset := 0; offset <= 6; offset += 2 {
+		page, total, err := store.Catalog(ctx, kbcatalog.Params{UserID: caller, SysRole: "user", Query: "kbcatalog-paging-", Limit: 2, Offset: offset})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantLen := min(2, max(0, len(names)-offset))
+		if len(page) != wantLen {
+			t.Fatalf("offset %d: %d rows, want %d", offset, len(page), wantLen)
+		}
+		if len(page) > 0 && total != len(names) {
+			t.Errorf("offset %d: total = %d, want %d", offset, total, len(names))
+		}
+		for j, e := range page {
+			i := offset + j
+			if e.ID != ids[i] || e.FileCount != i+1 || len(e.Admins) != 1 || e.Admins[0] != "kbcatalog-paging-admin-"+names[i] || e.MemberCount != 1 {
+				t.Errorf("offset %d row %d = %s files %d admins %v members %d, want %s files %d admin %s members 1",
+					offset, j, e.Name, e.FileCount, e.Admins, e.MemberCount, names[i], i+1, names[i])
+			}
+			got = append(got, e.ID)
+		}
+	}
+	if !slices.Equal(got, ids) {
+		t.Errorf("pages = %v, want %v", got, ids)
+	}
+}
