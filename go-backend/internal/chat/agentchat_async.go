@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
@@ -376,19 +375,17 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		if out.Reasoning != "" {
 			reasoning = &out.Reasoning
 		}
-		var ids []string
-		for _, f := range outputs {
-			if !slices.Contains(ids, f.ID) {
-				ids = append(ids, f.ID)
-			}
-		}
 		if checkpoint != nil {
+			// Serialize publishing the checkpoint with orphan deletion's row lock.
+			if err := checkAttachmentOwners(ctx, tx, sc.UserID, codeOutputIDs(checkpoint.Outputs)); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `UPDATE chat_turns SET agent_code_resume=$2 WHERE id=$1`, turn.ID, checkpoint); err != nil {
 				return err
 			}
 		}
 		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
-			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning, AttachmentIDs: ids,
+			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning, AttachmentIDs: codeOutputIDs(outputs),
 		}, nil, nil); err != nil {
 			return err
 		}

@@ -193,6 +193,16 @@ type codeResume struct {
 	Prompt   string
 }
 
+func codeOutputIDs(outputs []codeexec.OutputFile) []string {
+	var ids []string
+	for _, f := range outputs {
+		if !slices.Contains(ids, f.ID) {
+			ids = append(ids, f.ID)
+		}
+	}
+	return ids
+}
+
 func (h *AgentChatHandler) codeTurn(ctx context.Context, sc adkbridge.Scope, prior *codeResume) (*codeexec.Turn, string, error) {
 	var ids []string
 	if err := h.d.Store.pool.QueryRow(ctx, `SELECT ARRAY(SELECT id::text FROM messages WHERE chat_id=$1 ORDER BY created_at DESC,id DESC)`, sc.ChatID).Scan(&ids); err != nil {

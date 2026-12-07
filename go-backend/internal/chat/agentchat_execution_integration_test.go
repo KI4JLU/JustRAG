@@ -12,12 +12,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/cascade"
 	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/sandbox"
@@ -73,8 +75,11 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 			return err
 		}))
 		require.Contains(t, names, "input.csv")
-		if n == 2 || n == 3 {
+		if n >= 2 && n <= 5 {
 			require.Contains(t, names, "copy.csv")
+		}
+		if n >= 3 && n <= 5 {
+			require.Contains(t, names, "answer.csv")
 		}
 		out := sandbox.File{FileInfo: sandbox.FileInfo{Name: "copy.csv", Size: 3}, Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("abc")), nil }}
 		if n == 2 {
@@ -86,15 +91,17 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 		require.NoError(t, sandbox.Write(mw, "result", sandbox.RunResult{Outcome: sandbox.OutcomeOK, Files: []sandbox.FileInfo{out.FileInfo}}, []sandbox.File{out}))
 	}))
 	t.Cleanup(srv.Close)
-	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("c1"), codeCall("c2"), codeCall("c3"), agentTextTurn("42"), codeCall("next-question"), agentTextTurn("again"), codeCall("new-chat"), codeCall("after-disable"), agentTextTurn("unexpected execution")}}
+	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("c1"), codeCall("c2"), codeCall("c3"), codeCall("c4"), codeCall("c5"), agentTextTurn("42"), codeCall("next-question"), agentTextTurn("again"), codeCall("new-chat"), codeCall("after-disable"), agentTextTurn("unexpected execution")}}
 	var ing *userfiles.Ingester
 	var library *userfiles.Handler
+	var deleter *cascade.Deleter
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
 		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
 		cfg["agent_chat_enabled"] = "true"
 		cfg["chat_code_exec_enabled"] = "true"
 		blobs, err := storage.New(storage.Config{DataDir: t.TempDir()})
 		require.NoError(t, err)
+		deleter = cascade.New(d.Store.pool, nil, blobs)
 		store := userfiles.NewStore(d.Store.pool)
 		ing = userfiles.NewIngester(store, blobs, nil)
 		library = userfiles.NewHandler(store, ing, blobs, nil, nil)
@@ -118,21 +125,46 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	_, wire = answerCode(t, f, entry, map[string]any{"approved": true, "scope": "once"})
 	entry = pendingCode(t, f, wire)
 	require.EqualValues(t, 1, calls.Load())
+	_, wire = answerCode(t, f, entry, map[string]any{"approved": true})
+	entry = pendingCode(t, f, wire)
+	var outputID string
+	cutoff := time.Now().Add(-userfiles.OrphanGrace)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `UPDATE user_files SET updated_at=$2
+		WHERE owner_user_id=$1 AND name='answer.csv' AND scope='chat' RETURNING id`,
+		f.userID, cutoff.Add(-time.Hour)).Scan(&outputID))
+	st := userfiles.NewOrphanStore(f.pool)
+	checkPending := func() {
+		t.Helper()
+		require.Zero(t, f.count(t, `SELECT count(*) FROM message_attachments WHERE user_file_id=$1`, outputID))
+		pending, err := st.PendingChatFiles(t.Context(), cutoff, userfiles.OrphanMaxPerRun)
+		require.NoError(t, err)
+		require.NotContains(t, pending, userfiles.PendingFile{ID: outputID, OwnerID: f.userID})
+		// Also exercise the locked recheck with a stale candidate list.
+		deleted, err := deleter.DeleteChatAttachment(t.Context(), f.userID, outputID, cutoff)
+		require.NoError(t, err)
+		require.False(t, deleted)
+	}
+	checkPending()
+	_, wire = answerCode(t, f, entry, map[string]any{"approved": true})
+	entry = pendingCode(t, f, wire)
+	checkPending()
 	resp, wire = answerCode(t, f, entry, map[string]any{"approved": true, "scope": "chat"})
 	require.Equal(t, 200, resp.StatusCode, wire)
 	require.Contains(t, wire, "justrag.tool_approval.v1")
 	require.Contains(t, wire, `"automatic":true`)
 	require.Contains(t, wire, "justrag.files.v1")
 	require.Contains(t, wire, "justrag.message.v1")
-	require.EqualValues(t, 3, calls.Load())
+	require.EqualValues(t, 5, calls.Load())
 	state := f.snapshots(t, f.server)[0].StateSnapshot.Snapshot.(map[string]any)
-	require.Contains(t, state["autoApprovedToolCallIds"], "c3")
+	require.Contains(t, state["autoApprovedToolCallIds"], "c5")
 	_, wire = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/messages", f.userID, nil)
 	require.Contains(t, wire, "answer.csv")
 	require.NotContains(t, wire, "print(6 * 7)")
-	var outputID string
+	var attachedID string
 	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT f.id FROM user_files f JOIN message_attachments a ON a.user_file_id=f.id
-        JOIN messages m ON m.id=a.message_id WHERE m.chat_id=$1 AND m.role='ai' AND f.name='answer.csv' AND f.scope='chat'`, f.chatID).Scan(&outputID))
+        JOIN messages m ON m.id=a.message_id WHERE m.chat_id=$1 AND m.role='ai' AND f.name='answer.csv' AND f.scope='chat'`, f.chatID).Scan(&attachedID))
+	require.Equal(t, outputID, attachedID)
+	require.Zero(t, f.count(t, `SELECT count(*) FROM agent_pending_code_outputs WHERE user_file_id=$1`, outputID))
 	req := httptest.NewRequest(http.MethodGet, "/api/library/files/"+outputID+"/download", nil)
 	req.SetPathValue("id", outputID)
 	w := httptest.NewRecorder()
@@ -142,10 +174,10 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	require.Contains(t, w.Header().Get("Content-Disposition"), "attachment")
 	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(f.chatID, "again"))
 	require.Contains(t, wire, "justrag.tool_approval.v1")
-	require.EqualValues(t, 4, calls.Load())
+	require.EqualValues(t, 6, calls.Load())
 	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "different chat"))
 	require.Contains(t, wire, `"reason":"tool_approval"`)
-	require.EqualValues(t, 4, calls.Load())
+	require.EqualValues(t, 6, calls.Load())
 
 	// The worker still offers chat approval from its old settings snapshot.
 	// Dispatch must see the committed switch on the very next call.
@@ -158,7 +190,7 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(f.chatID, "after disable"))
 	pendingCode(t, f, wire)
 	require.NotContains(t, wire, `"automatic":true`)
-	require.EqualValues(t, 4, calls.Load())
+	require.EqualValues(t, 6, calls.Load())
 }
 
 type memoryUpload struct{ *strings.Reader }
