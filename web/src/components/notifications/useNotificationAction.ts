@@ -8,7 +8,6 @@ import type { NotificationAction } from '../../notifications/notificationCopy';
 import { openExternal } from '../../utils/openExternal';
 import { isExternalNoticeHref } from '../../utils/systemNotice';
 import { notificationFailure } from './notificationFailure';
-import { openTopicSettings } from '../../hooks/useTopicSettings';
 import { openAdminDialog } from '../../hooks/adminDialog';
 
 /**
@@ -17,7 +16,7 @@ import { openAdminDialog } from '../../hooks/adminDialog';
  * navigation happens regardless.
  */
 export function useNotificationAction() {
-  const { onOpenTopic, onOpenChatById } = useAppNav();
+  const { onOpenTopic, onOpenTopicSettingsById, onOpenChatById } = useAppNav();
   const { markRead } = useNotificationActions();
   const toast = useToast();
   const { t } = useTheme();
@@ -33,9 +32,11 @@ export function useNotificationAction() {
     switch (target.kind) {
       case 'open-topic': onOpenTopic(target.kbId); return;
       case 'open-topic-settings':
-        // Settings belong to the topic's URL: open the topic first, then the section.
-        onOpenTopic(target.kbId);
-        queueMicrotask(() => openTopicSettings(target.section));
+        // Settings belong to the topic's URL: the topic first (which may
+        // have to be fetched), then the section — onOpenTopicSettingsById
+        // waits for the first before it does the second.
+        if (onOpenTopicSettingsById) void onOpenTopicSettingsById(target.kbId, target.section);
+        else onOpenTopic(target.kbId);
         return;
       case 'open-admin': openAdminDialog(target.section); return;
       case 'open-chat': onOpenChatById?.(target.chatId); return;
@@ -44,7 +45,7 @@ export function useNotificationAction() {
         else window.location.assign(target.href);
         return;
     }
-  }, [read, onOpenTopic, onOpenChatById]);
+  }, [read, onOpenTopic, onOpenTopicSettingsById, onOpenChatById]);
 
   return { run, read };
 }

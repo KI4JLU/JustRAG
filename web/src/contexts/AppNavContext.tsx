@@ -67,6 +67,12 @@ export interface AppNavContextValue {
    */
   onOpenTopicSettings: (kb: KnowledgeBase, section: KbSettingsSection) => void;
   /**
+   * The same for a topic known only by id (a notification): settles once the
+   * topic is open and its settings are on `section`. Optional: shells without
+   * notifications omit it.
+   */
+  onOpenTopicSettingsById?: (kbId: string, section: KbSettingsSection) => Promise<void>;
+  /**
    * Open a topic's RAG configuration (the full-page KbSettingsPanel, no URL of
    * its own), from „RAG-Settings" in the row menu of the admin dialog's
    * KB-Übersicht — its one entry point, for system admins.

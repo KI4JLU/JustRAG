@@ -71,6 +71,7 @@ vi.mock('../../notifications/notificationCopy', async (orig) => {
 
 const nav = {
   onOpenTopic: vi.fn(), onOpenSource: vi.fn(), onOpenChatById: vi.fn(), onViewNotifications: vi.fn(),
+  onOpenTopicSettingsById: vi.fn(() => Promise.resolve()),
 } as unknown as AppNavContextValue;
 
 const item = (id: string, over: Partial<AppNotification> = {}): AppNotification => ({
@@ -167,6 +168,21 @@ describe('NotificationBell', () => {
     await user.click(await screen.findByRole('button', { name: /„Thema a" wurde aktualisiert/ }));
     expect(nav.onOpenTopic).toHaveBeenCalledWith('kb1');
     expect(api.markNotificationRead).toHaveBeenCalledWith('a');
+  });
+
+  // Oracle: useTopicSettings' contract — a topic's settings sit on its URL,
+  // so „Feedback ansehen" goes through the one navigation that opens the
+  // topic and then (once it is open) the section, not a topic jump followed
+  // by a guess at when it finished.
+  it('a feedback notification opens the topic with its Feedback settings in one navigation', async () => {
+    api.fetchNotifications.mockResolvedValue(page([item('f', { type: 'feedback_received', data: { kbTitle: 'Plone', count: 1 } })]));
+    api.markNotificationRead.mockResolvedValue({ count: 0, announcements: 0 });
+    setup({ count: 1, announcements: 0 }, <NotificationBell onPage={false} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Benachrichtigungen, 1 ungelesen' }));
+    await user.click(await screen.findByRole('button', { name: /Neue Rückmeldung zu „Plone“/ }));
+    expect(nav.onOpenTopicSettingsById).toHaveBeenCalledWith('kb1', 'feedback');
+    expect(nav.onOpenTopic).not.toHaveBeenCalled();
   });
 
   it('an announcement with a link opens the page, not the link, and marks it read', async () => {

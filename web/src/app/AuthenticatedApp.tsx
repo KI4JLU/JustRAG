@@ -454,6 +454,7 @@ function AuthenticatedAppInner() {
       kbMgmt.handleSelectKB(kb);
       openTopicSettings(section);
     },
+    onOpenTopicSettingsById: searchNav.openTopicSettingsById,
     onOpenRagSettings: openAdvancedSettings,
   };
 

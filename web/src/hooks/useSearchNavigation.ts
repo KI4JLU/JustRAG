@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
-import type { ChatEntry, KnowledgeBase, SearchChatType } from '../types';
+import type { ChatEntry, KbSettingsSection, KnowledgeBase, SearchChatType } from '../types';
+import { openTopicSettings } from './useTopicSettings';
 import { kbSourceRights } from '../utils/kbAccess';
 import { fetchChat } from './useChatRoute';
 
@@ -83,5 +84,15 @@ export function useSearchNavigation({ openKbById, previewSource, openChatRoute, 
     await selectChat(entry);
   }, [openKbById, openChatRoute, selectChat]);
 
-  return { openTopic, openSource, openChat };
+  /* A topic known only by id, with its settings on `section` (a
+   * notification's „Feedback ansehen"). `?topic=` sits on the topic's URL,
+   * and opening the topic may first have to fetch it: the settings open only
+   * once that navigation has happened, never before (they would land on the
+   * old page's URL and be dropped by the topic change). */
+  const openTopicSettingsById = useCallback(async (kbId: string, section: KbSettingsSection) => {
+    const opened = await openKbById(kbId);
+    if (opened) openTopicSettings(section);
+  }, [openKbById]);
+
+  return { openTopic, openSource, openChat, openTopicSettingsById };
 }
