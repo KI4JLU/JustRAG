@@ -145,6 +145,24 @@ it('syncs a draft, reviews escaped files and warnings, activates the reviewed SH
     expect(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' })).toBeVisible();
 });
 
+it.each([
+    { tools: [], label: 'Keine Werkzeuge' },
+    { tools: ['kb_search', 'load_skill'], label: 'kb_search, load_skill' },
+])('compares the draft permissions ($label) with the live default for the same subagent', async ({ tools, label }) => {
+    const agent = snapshot.agents![0];
+    const liveAgent = { ...agent, tools: null };
+    const draftAgent = { ...agent, tools };
+    detail = { ...detail, live: { ...snapshot, agents: [liveAgent] }, draft: { ...snapshot, agents: [draftAgent] },
+        state: 'draft', newest_commit: next };
+    await openEditor();
+    const permissions = () => within(screen.getByText('Werkzeuge').closest<HTMLElement>('[data-slot="settings-row"]')!);
+    expect(permissions().getByText(label)).toBeVisible();
+    expect(permissions().getByText('Aktiver Commit · load_skill (Standard)')).toBeVisible();
+    await select('Version ansehen', 'Aktiver Commit');
+    expect(permissions().getByText('load_skill (Standard)')).toBeVisible();
+    expect(permissions().getByText('Entwurf · ' + label)).toBeVisible();
+});
+
 it.each(['keep', 'replace', 'clear'])('saves availability and connector changes with %s token semantics', async mode => {
     await openEditor();
     await userEvent.click(screen.getByRole('switch', { name: 'Plugin aktivieren' }));

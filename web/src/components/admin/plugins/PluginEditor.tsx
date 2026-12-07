@@ -140,6 +140,7 @@ function Editor({ detail, url, onBack, form, footerSlot }: EditorProps & { detai
         {detail.draft && detail.live && <SelectFieldRow stacked label={t('pluginReview')} value={review} onValueChange={setReview}
             options={[{ value: 'draft', label: t('pluginDraft') }, { value: 'live', label: t('pluginLive') }]} />}
         {snapshot && <PluginSnapshotView key={review} snapshot={snapshot} settings={settings} edits={edits} onChange={editConnector} disabled={busy}
+            otherSnapshot={review === 'draft' ? detail.live : detail.draft} otherLabel={t(review === 'draft' ? 'pluginLive' : 'pluginDraft')}
             credentialFormRef={bindCredentialForm} onTokenChange={updatePendingTokens} onSave={save} />}
         {!!revisions.length && <PanelSection title={t('pluginHistory')}>{revisions.slice(0, count).map(revision =>
             <RevisionRow key={revision.commit} revision={revision} live={revision.commit === detail.live_commit}

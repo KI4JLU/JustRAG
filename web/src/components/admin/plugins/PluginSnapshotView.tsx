@@ -26,6 +26,26 @@ function SkillFiles({ skill }: { skill: NonNullable<PluginSnapshot['skills']>[nu
     </PanelSection>;
 }
 
+type SnapshotAgent = NonNullable<PluginSnapshot['agents']>[number] & { tools?: string[] | null };
+
+function toolList(agent: SnapshotAgent, t: (key: string) => string) {
+    if (agent.tools == null) return `load_skill (${t('standard')})`;
+    return [...new Set(agent.tools)].sort().join(', ') || t('admAgentNoTools');
+}
+
+function AgentReview({ agent, other, otherLabel }: { agent: SnapshotAgent; other?: SnapshotAgent; otherLabel: string }) {
+    const { t } = useTheme();
+    const tools = toolList(agent, t);
+    const otherTools = other && toolList(other, t);
+    return <PanelSection title={agent.name} hint={agent.description}>
+        <SettingsRow label={t('admAgentSteps')}>{agent.max_steps ?? t('admAgentUnlimited')}</SettingsRow>
+        <SettingsRow label={t('admAgentTools')} description={otherTools && otherTools !== tools && `${otherLabel} · ${otherTools}`}>
+            {tools}
+        </SettingsRow>
+        <TextFile path={agent.path} body={agent.body} />
+    </PanelSection>;
+}
+
 function ConnectorEditor({ saved, value, disabled, onChange, onTokenChange }: {
     saved: ConnectorSetting; value: ConnectorEdit; disabled: boolean; onChange: (edit: ConnectorEdit) => void; onTokenChange: () => void;
 }) {
@@ -51,8 +71,9 @@ function ConnectorEditor({ saved, value, disabled, onChange, onTokenChange }: {
     </PanelSection>;
 }
 
-export function PluginSnapshotView({ snapshot, settings, edits, onChange, disabled, credentialFormRef, onTokenChange, onSave }: {
-    snapshot: PluginSnapshot; settings: Map<string, ConnectorSetting>; edits: Record<string, ConnectorEdit>;
+export function PluginSnapshotView({ snapshot, otherSnapshot, otherLabel, settings, edits, onChange, disabled, credentialFormRef, onTokenChange, onSave }: {
+    snapshot: PluginSnapshot; otherSnapshot: PluginSnapshot | null; otherLabel: string;
+    settings: Map<string, ConnectorSetting>; edits: Record<string, ConnectorEdit>;
     onChange: (saved: ConnectorSetting, edit: ConnectorEdit) => void; disabled: boolean;
     credentialFormRef: (node: HTMLFormElement | null) => void; onTokenChange: () => void; onSave: () => void;
 }) {
@@ -69,10 +90,8 @@ export function PluginSnapshotView({ snapshot, settings, edits, onChange, disabl
                 <TabsTrigger value="content">{t('pluginContent')}</TabsTrigger>
             </TabsList>
             <TabsContent value="agents">
-                {snapshot.agents?.length ? snapshot.agents.map(agent => <PanelSection key={agent.name} title={agent.name} hint={agent.description}>
-                    <SettingsRow label={t('admAgentSteps')}>{agent.max_steps ?? t('admAgentUnlimited')}</SettingsRow>
-                    <TextFile path={agent.path} body={agent.body} />
-                </PanelSection>) : <p>{t('pluginNoAgents')}</p>}
+                {snapshot.agents?.length ? snapshot.agents.map(agent => <AgentReview key={agent.name} agent={agent}
+                    other={otherSnapshot?.agents?.find(other => other.name === agent.name)} otherLabel={otherLabel} />) : <p>{t('pluginNoAgents')}</p>}
             </TabsContent>
             <TabsContent value="skills">
                 {snapshot.skills?.length ? snapshot.skills.map(skill => <SkillFiles key={skill.name} skill={skill} />) : <p>{t('pluginNoSkills')}</p>}
