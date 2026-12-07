@@ -402,4 +402,53 @@ describe('KbCatalogPanel long list', () => {
         // Only the 24 new cards render.
         expect(formatted.mock.calls.length - beforePage).toBe(24);
     });
+
+    /* Oracle: the server contract (API.md GET /kb/catalog) — X-Total-Count
+     * is absent on a page past the end, and the list can shrink between two
+     * pages. An empty page ends the paging even though the earlier total
+     * promised more, and the button goes once everything fetched shows. */
+    it('stops at an empty page although the total promised more', async () => {
+        mockedAxios.get.mockImplementation((url: string) => {
+            if (url.includes('/api/kb-categories')) return Promise.resolve({ data: [] });
+            const params = new URL(url, 'http://x').searchParams;
+            const offset = Number(params.get('offset') ?? 0);
+            const rows = all.slice(0, 50).slice(offset, offset + Number(params.get('limit')));
+            // A stale total of 60 while rows remain, no header on an empty page.
+            return Promise.resolve({ data: rows, headers: rows.length ? { 'x-total-count': '60' } : {} });
+        });
+        renderPanel();
+        await screen.findByText('Thema 000');
+        for (let clicks = 0; screen.queryByRole('button', { name: 'catalogShowMore' }); clicks++) {
+            expect(clicks).toBeLessThan(5);
+            await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+            await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
+        }
+        expect(screen.getAllByTestId('catalog-entry')).toHaveLength(50);
+        expect(catalogRequests().map(u => new URL(u, 'http://x').searchParams.get('offset') ?? '0')).toEqual(['0', '48', '50']);
+    });
+
+    /* Oracle: offset = rows the server sent. A row that repeats on the next
+     * page (the list shifted) is shown once, and the following page still
+     * starts after everything the server sent, not at the deduplicated
+     * count (which would ask for the same rows again). */
+    it('continues after a repeated row at the server offset', async () => {
+        mockedAxios.get.mockImplementation((url: string) => {
+            if (url.includes('/api/kb-categories')) return Promise.resolve({ data: [] });
+            const params = new URL(url, 'http://x').searchParams;
+            const offset = Number(params.get('offset') ?? 0);
+            const limit = Number(params.get('limit'));
+            // Every later page starts one row early: its first row repeats.
+            const start = offset === 0 ? 0 : offset - 1;
+            return Promise.resolve({ data: all.slice(start, start + limit), headers: { 'x-total-count': String(TOTAL) } });
+        });
+        renderPanel();
+        await screen.findByText('Thema 000');
+        for (let i = 0; i < 4; i++) {
+            await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+            await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
+        }
+        expect(catalogRequests().map(u => new URL(u, 'http://x').searchParams.get('offset') ?? '0')).toEqual(['0', '48', '96']);
+        const ids = screen.getAllByTestId('catalog-entry').map(e => e.textContent);
+        expect(new Set(ids).size).toBe(ids.length);
+    });
 });

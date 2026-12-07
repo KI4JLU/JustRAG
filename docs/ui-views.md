@@ -133,7 +133,8 @@ Categories are the platform's; each user chooses which chips show.
   system admin or superadmin — these get no „Beitreten"), else the join dialog, whose „Beitreten"
   creates a membership with role `view`; joined cards show „Beigetreten". The catalog shows 8 cards,
   „n weitere anzeigen" adds 24 at a time (memoised cards), and the next server page (48, `limit`/
-  `offset`) is fetched when the loaded ones run out; „Beigetreten" asks the server for
+  `offset`) is fetched when the loaded ones run out, at the number of rows the server has sent
+  (a repeated row is shown once); an empty page ends the paging; „Beigetreten" asks the server for
   `joined=true`.
 - „Geteiltes Wissen": the star marks a favorite and „Verlassen …" is in the topic menu. The
   confirmation names the topic, explains how to return, and shows an unchecked chat-deletion

@@ -69,6 +69,14 @@ interface CatalogPage {
     total: number | null;
     /** The last page came back full, so the server may have more. */
     lastFull: boolean;
+    /**
+     * Rows the server has sent for these filters: the next page's offset.
+     * Not entries.length — a row that shows up twice (the list shifted
+     * between two pages) is kept once but still moved the server along.
+     */
+    offset: number;
+    /** A page came back empty: nothing more to fetch, whatever the total said. */
+    exhausted: boolean;
 }
 
 /** The page's filters as GET /api/kb/catalog parameters. */
@@ -240,9 +248,14 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
                 .then(res => {
                     if (controller.signal.aborted) return;
                     const entries = Array.isArray(res.data) ? res.data : [];
-                    setPage({ key: fetchKey, entries, total: readTotal(res.headers), lastFull: entries.length >= PAGE_SIZE });
+                    setPage({
+                        key: fetchKey, entries, total: readTotal(res.headers), lastFull: entries.length >= PAGE_SIZE,
+                        offset: entries.length, exhausted: entries.length === 0,
+                    });
                 })
-                .catch(() => { if (!controller.signal.aborted) setPage({ key: fetchKey, entries: [], total: 0, lastFull: false }); });
+                .catch(() => {
+                    if (!controller.signal.aborted) setPage({ key: fetchKey, entries: [], total: 0, lastFull: false, offset: 0, exhausted: true });
+                });
         }, SEARCH_DEBOUNCE_MS);
         return () => {
             clearTimeout(handle);
@@ -267,9 +280,12 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
         [categoryById],
     );
 
-    // Entries the server has not sent yet: by its total, else by a full last page.
-    const serverHasMore = !!current && (current.total !== null ? current.entries.length < current.total : current.lastFull);
-    const knownTotal = current?.total ?? null;
+    // Entries the server has not sent yet: by its total, else by a full last
+    // page — never after an empty page, which a shrunken list can answer
+    // while the total still promises more.
+    const serverHasMore = !!current && !current.exhausted
+        && (current.total !== null ? current.offset < current.total : current.lastFull);
+    const knownTotal = current && !current.exhausted ? current.total : null;
     const visible = filtered.slice(0, visibleCount);
     const remaining = knownTotal !== null && !activeCategory && (joinedOnly || !topicFilter || topicFilter === FILTER_ALL)
         ? knownTotal - visible.length
@@ -283,7 +299,7 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
         setLoadingMore(true);
         try {
             const res = await axios.get<KbCatalogEntry[]>(
-                `${API_BASE_URL}/api/kb/catalog?${catalogParams(query, activeCategory, joinedOnly, current.entries.length)}`,
+                `${API_BASE_URL}/api/kb/catalog?${catalogParams(query, activeCategory, joinedOnly, current.offset)}`,
             );
             const more = Array.isArray(res.data) ? res.data : [];
             setPage(prev => {
@@ -294,6 +310,8 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
                     entries: [...prev.entries, ...more.filter(e => !known.has(e.id))],
                     total: readTotal(res.headers) ?? prev.total,
                     lastFull: more.length >= PAGE_SIZE,
+                    offset: prev.offset + more.length,
+                    exhausted: more.length === 0,
                 };
             });
         } catch {
