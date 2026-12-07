@@ -70,3 +70,13 @@ func TestParseAndSplitAttachment_ParserFailureIsUnreadable(t *testing.T) {
 		t.Fatalf("no parser: want errUnsupportedType, got %v", err)
 	}
 }
+
+// A binary file only the catch-all parser claims is an unsupported format
+// (415), not a damaged file (422).
+func TestParseAndSplitAttachment_BinaryIsUnsupported(t *testing.T) {
+	_, _, err := parseAndSplitAttachment(context.Background(), testParserFactory(),
+		"blob", "application/octet-stream", []byte("PK\x03\x04\x14\x00"))
+	if !errors.Is(err, errUnsupportedType) || errors.Is(err, errParseFailed) {
+		t.Fatalf("want errUnsupportedType only, got %v", err)
+	}
+}

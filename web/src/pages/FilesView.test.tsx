@@ -437,7 +437,7 @@ describe('FilesView', () => {
         await userEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }));
         // A crawl opens as a feed does: the details dialog with its schedule, its pages by title.
         expect(await screen.findByTestId('source-details-summary')).toHaveTextContent('Web crawl');
-        expect(screen.getByTestId('source-details-sync')).toHaveTextContent('Weekly');
+        expect(screen.getByTestId('source-details-sync')).toHaveTextContent('(weekly)');
         await userEvent.click(await screen.findByRole('button', { name: 'Notizen' }));
         expect(await screen.findByText('Hallo')).toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', { name: /www\.uni-giessen\.de/ }));

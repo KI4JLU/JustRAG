@@ -1,6 +1,6 @@
 import React, { createElement, useCallback, useEffect, useRef, useState } from 'react';
 import { BookOpen, GitBranch, Globe, Maximize2, Minimize2, RefreshCw, Rss, Trash2 } from 'lucide-react';
-import { Button, Dialog, DialogContent, cn } from '@ki4jlu/design-system';
+import { Button, Dialog, DialogContent, Skeleton, StatusIndicator, cn } from '@ki4jlu/design-system';
 import type { FileEntry } from '../../types';
 import { crawledPageTitle, sourceDetailsTitle, syncedSourceErrorKey, type SourceDetailsTarget } from './sourceDetails';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -24,6 +24,8 @@ interface SourceDetailsModalProps {
     /** Opens an entry's source preview on a row click; absent without
      *  capabilities.previewSources (rows are then display-only). */
     onOpenFile?: (file: FileEntry) => void;
+    /** Starts a sync of the source now; absent without capabilities.manageSources: no button. */
+    onSync?: () => void | Promise<void>;
     onClose: () => void;
 }
 
@@ -36,7 +38,7 @@ const KIND_ICON = { rss: Rss, confluence: BookOpen, git: GitBranch, web: Globe }
  * (entry, processing status, delete). The list row is the type chip and the
  * title alone. The dialog can be enlarged to nearly the full window.
  */
-export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, files, onDeleteFile, onOpenFile, onClose }) => {
+export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, files, onDeleteFile, onOpenFile, onSync, onClose }) => {
     const { t, language } = useTheme();
     const [maximized, setMaximized] = useState(false);
     // The width a classic (non-overlay) scrollbar takes from the entry list,
@@ -57,10 +59,11 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
         observerRef.current = ro;
     }, []);
     useEffect(() => () => observerRef.current?.disconnect(), []);
+    const s = target.source;
     const locale = language === 'en' ? 'en-GB' : 'de-DE';
     const day = (iso: string) => new Date(iso).toLocaleDateString(locale, { day: '2-digit', month: '2-digit', year: 'numeric' });
     const {
-        kindLabel, count, countLabel, statusLabel, statusTone, progress, schedule, lastLabel, lastAt, nextAt, dateTime,
+        kindLabel, count, countLabel, statusLabel, statusTone, progress, scheduleMode, lastLabel, lastAt, nextAt, dateTime,
     } = useSourceFacts(target);
 
     const entryStatus = (f: FileEntry): [string, SourceTone] =>
@@ -69,6 +72,15 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
         : f.status === 'processing' ? [t('entryStatusProcessing'), 'busy']
         : [t('entryStatusPending'), 'busy'];
 
+    const syncing = s.status === 'syncing';
+    // The button is locked from the click until the request is answered, so a
+    // double click on a slow connection does not queue two syncs.
+    const [starting, setStarting] = useState(false);
+    const startSync = () => {
+        if (!onSync || starting) return;
+        setStarting(true);
+        Promise.resolve(onSync()).finally(() => setStarting(false));
+    };
     const Icon = KIND_ICON[target.kind];
     const sep = <span aria-hidden="true" className="h-5 w-px shrink-0 bg-outline-variant" />;
 
@@ -101,23 +113,44 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                         </span>
                     )}
                     toolbar={(
-                        <div className="flex min-h-12 flex-wrap items-center gap-x-4 gap-y-1 border-y border-outline-variant py-1.5 pr-[var(--dialog-close-inset)] pl-5 text-sm" data-testid="source-details-sync">
-                            <span className="inline-flex items-center gap-2 text-on-surface">
-                                <RefreshCw className="size-4 text-on-surface-variant" aria-hidden="true" />
-                                {schedule}
-                            </span>
-                            {sep}
-                            <span className="text-on-surface-variant">{lastLabel} <span className="text-on-surface">{dateTime(lastAt)}</span></span>
-                            {nextAt && (
-                                <>
-                                    {sep}
-                                    <span className="text-on-surface-variant">{t('nextRun')} <span className="text-on-surface">{dateTime(nextAt)}</span></span>
-                                </>
-                            )}
+                        <div className="flex min-h-12 items-center gap-x-3 border-y border-outline-variant py-1.5 pr-[var(--dialog-close-inset)] pl-5 text-sm" data-testid="source-details-sync">
+                            {/* The facts wrap among themselves; the expand button stays at the right edge. */}
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+                                {/* One strip for every schedule: the Sync button, then the last sync with
+                                    the schedule in brackets ("… 10:32 (manuell)"), then the next run of a
+                                    scheduled source. A running sync is not started twice; a paused source
+                                    is skipped by the worker. Without capabilities.manageSources there is
+                                    no button, only the icon. */}
+                                {onSync ? (
+                                    <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        // The expand button's padding (size icon), pulled left so the icon keeps its place.
+                                        className="-ml-2 gap-2 text-on-surface"
+                                        disabled={syncing || starting || s.status === 'paused'}
+                                        onClick={startSync}
+                                    >
+                                        <RefreshCw className={cn('size-4 text-on-surface-variant', syncing && 'animate-spin')} aria-hidden="true" />
+                                        {t('syncNow')}
+                                    </Button>
+                                ) : (
+                                    <RefreshCw className="size-4 text-on-surface-variant" aria-hidden="true" />
+                                )}
+                                {sep}
+                                <span className="text-on-surface-variant">
+                                    {lastLabel} <span className="text-on-surface">{dateTime(lastAt)}</span> <span>({scheduleMode})</span>
+                                </span>
+                                {nextAt && (
+                                    <>
+                                        {sep}
+                                        <span className="text-on-surface-variant">{t('nextRun')} <span className="text-on-surface">{dateTime(nextAt)}</span></span>
+                                    </>
+                                )}
+                            </div>
                             <Button
                                 variant="ghost"
                                 size="icon"
-                                className="ml-auto text-on-surface-variant"
+                                className="shrink-0 text-on-surface-variant"
                                 onClick={() => setMaximized(m => !m)}
                                 aria-label={maximized ? t('dialogRestore') : t('dialogMaximize')}
                                 title={maximized ? t('dialogRestore') : t('dialogMaximize')}
@@ -145,11 +178,24 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                 </tr>
                             </thead>
                             <tbody>
-                                {files.length === 0 && (
+                                {files.length === 0 && !syncing && (
                                     <tr><td colSpan={4} className="p-8 text-center text-on-surface-variant">{t('rssNoEntries')}</td></tr>
                                 )}
+                                {/* Nothing listed yet and a sync running: the names and dates are
+                                    about to appear, so the rows are placeholders at their final size. */}
+                                {files.length === 0 && syncing && [0, 1, 2].map(i => (
+                                    <tr key={i} className="border-b border-outline-variant" aria-busy="true">
+                                        <td className="py-3 pr-3 pl-6 align-middle"><Skeleton className="size-[18px]" /></td>
+                                        <td className="py-3 align-middle"><Skeleton className="h-4 w-2/3" /></td>
+                                        <td className="px-4 py-3 align-middle"><Skeleton className="h-3 w-32" /></td>
+                                        <td />
+                                    </tr>
+                                ))}
                                 {files.map(file => {
                                     const [label, tone] = entryStatus(file);
+                                    // Only an entry still being worked on spins: the source syncing does not make
+                                    // the entries that are already done read "syncing".
+                                    const busy = tone === 'busy';
                                     // A web page reads by its title, not its stored (hashed) file name.
                                     const name = target.kind === 'web' ? crawledPageTitle(file.name) : file.name;
                                     return (
@@ -186,8 +232,11 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                                 )}
                                             </td>
                                             <td className="px-4 py-3 align-middle">
-                                                <span className={cn('inline-flex items-center gap-2 text-xs whitespace-nowrap', tone === 'error' ? 'text-error' : 'text-on-surface-variant')}>
-                                                    <SourceStatusDot tone={tone} />{label} · {day(file.createdAt)}
+                                                <span className={cn('flex h-4 items-center gap-1 text-xs whitespace-nowrap', tone === 'error' ? 'text-error' : 'text-on-surface-variant')}>
+                                                    {/* A flex row, not an inline one: an inline row sits on the cell's text baseline,
+                                                        which differs between the dot and the spinner and shifts the text. */}
+                                                    <StatusIndicator tone={tone === 'ok' ? 'success' : tone === 'error' ? 'error' : 'warning'} busy={busy} busyLabel={t('syncing')} />
+                                                    {busy && syncing ? t('syncing') : `${label} · ${day(file.createdAt)}`}
                                                 </span>
                                             </td>
                                             <td className="py-2 pr-[calc(var(--dialog-close-inset)_-_var(--scrollbar-w,0px))] text-right align-middle">
