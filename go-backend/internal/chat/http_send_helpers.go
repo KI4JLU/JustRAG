@@ -970,6 +970,7 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 		ParentMessageID: &p.userMsgID,
 		Conflicts:       ConflictsForWire(p.chatCtx.Conflicts),
 		Trajectory:      steps.stored(),
+		Diagnostics:     h.completionDiagnostics(ctx, p.kbID, streamStart),
 	})
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: save AI message (stream)", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
@@ -1078,6 +1079,7 @@ func (h *Handler) writeJSONResponse(ctx context.Context, w http.ResponseWriter, 
 		Reasoning:       reasoningPtr,
 		ParentMessageID: &p.userMsgID,
 		Conflicts:       ConflictsForWire(p.chatCtx.Conflicts),
+		Diagnostics:     h.completionDiagnostics(ctx, p.kbID, nonStreamStart),
 	})
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: save AI message", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)

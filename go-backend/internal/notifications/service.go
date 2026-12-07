@@ -54,6 +54,13 @@ func (s *Service) Notify(ctx context.Context, ev Event, recipients ...string) []
 		log.Warn("notifications.create_failed", "type", string(ev.Type), "error", err)
 		return nil
 	}
+	return s.publishCreated(ctx, created)
+}
+
+func (s *Service) publishCreated(ctx context.Context, created []Created) []string {
+	if s == nil {
+		return nil
+	}
 	got := make([]string, 0, len(created))
 	for _, c := range created {
 		got = append(got, c.UserID)

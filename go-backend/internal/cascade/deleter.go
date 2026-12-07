@@ -766,6 +766,7 @@ func kbDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_ratings WHERE kb_id = $1`, []any{kbID}},
 		// After the chats: a resolution still referenced by a message would
 		// be set NULL there first.
+		{`DELETE FROM kb_feedback_snapshots WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_feedback_resolutions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_bases WHERE id = $1`, []any{kbID}},
 	}
@@ -802,6 +803,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 			txStep{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_publication_proposals WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_ratings WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM kb_feedback_snapshots WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_feedback_resolutions WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM knowledge_bases WHERE user_id = $1`, []any{userID}},
 		)
@@ -833,6 +835,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		txStep{`UPDATE kb_publication_proposals SET proposed_by = NULL WHERE proposed_by = $1`, []any{userID}},
 		txStep{`UPDATE kb_publication_proposals SET assigned_admin = NULL WHERE assigned_admin = $1`, []any{userID}},
 		txStep{`UPDATE kb_publication_proposals SET decided_by = NULL WHERE decided_by = $1`, []any{userID}},
+		txStep{`UPDATE kb_feedback_snapshots SET user_id = NULL, named = false WHERE user_id = $1`, []any{userID}},
 		txStep{`UPDATE kb_feedback_resolutions SET resolved_by = NULL WHERE resolved_by = $1`, []any{userID}},
 		// The user's notifications and delivery preferences (migration 0109);
 		// entries they caused elsewhere keep their text and lose the actor.
@@ -910,6 +913,7 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_ratings WHERE kb_id = $1`, []any{kbID}},
 		// After the chats: a resolution still referenced by a message would
 		// be set NULL there first.
+		{`DELETE FROM kb_feedback_snapshots WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_feedback_resolutions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_bases WHERE id = $1 AND visibility = 'public'`, []any{kbID}},
 	}

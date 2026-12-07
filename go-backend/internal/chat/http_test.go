@@ -46,6 +46,7 @@ type mockStore struct {
 	lastComment   *string
 	lastReason    *string
 	lastShared    bool
+	lastInput     chat.FeedbackInput
 	feedbackCalls int
 }
 
@@ -87,6 +88,7 @@ func (m *mockStore) UpdateMessageFeedback(_ context.Context, _, _, userID string
 	m.lastComment = in.Comment
 	m.lastReason = in.Reason
 	m.lastShared = in.Shared
+	m.lastInput = in
 	m.feedbackCalls++
 	return m.err
 }
@@ -507,6 +509,12 @@ func TestRenameChat_StoreErrors(t *testing.T) {
 // Tests: SubmitFeedback
 // ---------------------------------------------------------------------------
 
+func submitFeedback(h *chat.Handler, rr *httptest.ResponseRecorder, req *http.Request) {
+	req.SetPathValue("chatId", "a6000000-0000-4000-8000-000000000001")
+	req.SetPathValue("messageId", "a6000000-0000-4000-8000-000000000002")
+	h.SubmitFeedback(rr, req)
+}
+
 func TestSubmitFeedback_OK(t *testing.T) {
 	chatRow := makeChat("chat-1", "kb-1", "user-1")
 	store := &mockStore{chat: &chatRow}
@@ -517,7 +525,7 @@ func TestSubmitFeedback_OK(t *testing.T) {
 	req := withUser(newRequest(http.MethodPost, "/api/kb/kb-1/chats/chat-1/messages/msg-1/feedback", body), testUser())
 	req = withKBAccess(req, "kb-1")
 	rr := httptest.NewRecorder()
-	h.SubmitFeedback(rr, req)
+	submitFeedback(h, rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
@@ -541,7 +549,7 @@ func TestSubmitFeedback_NullFeedback_OK(t *testing.T) {
 	req := withUser(newRequest(http.MethodPost, "/api/kb/kb-1/chats/chat-1/messages/msg-1/feedback", body), testUser())
 	req = withKBAccess(req, "kb-1")
 	rr := httptest.NewRecorder()
-	h.SubmitFeedback(rr, req)
+	submitFeedback(h, rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
@@ -560,7 +568,7 @@ func TestSubmitFeedback_WithComment_OK(t *testing.T) {
 	req := withUser(newRequest(http.MethodPost, "/api/kb/kb-1/chats/chat-1/messages/msg-1/feedback", body), testUser())
 	req = withKBAccess(req, "kb-1")
 	rr := httptest.NewRecorder()
-	h.SubmitFeedback(rr, req)
+	submitFeedback(h, rr, req)
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d body=%s", rr.Code, rr.Body.String())
@@ -580,7 +588,7 @@ func TestSubmitFeedback_CommentTooLong_400(t *testing.T) {
 	req := withUser(newRequest(http.MethodPost, "/api/kb/kb-1/chats/chat-1/messages/msg-1/feedback", body), testUser())
 	req = withKBAccess(req, "kb-1")
 	rr := httptest.NewRecorder()
-	h.SubmitFeedback(rr, req)
+	submitFeedback(h, rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d body=%s", rr.Code, rr.Body.String())
@@ -596,7 +604,7 @@ func TestSubmitFeedback_ClearWithComment_400(t *testing.T) {
 	req := withUser(newRequest(http.MethodPost, "/api/kb/kb-1/chats/chat-1/messages/msg-1/feedback", body), testUser())
 	req = withKBAccess(req, "kb-1")
 	rr := httptest.NewRecorder()
-	h.SubmitFeedback(rr, req)
+	submitFeedback(h, rr, req)
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d body=%s", rr.Code, rr.Body.String())
@@ -708,7 +716,7 @@ func TestSubmitFeedback_Reason(t *testing.T) {
 			req := withUser(newRequest(http.MethodPost, "/api/kb/kb-1/chats/chat-1/messages/msg-1/feedback", tc.body), testUser())
 			req = withKBAccess(req, "kb-1")
 			rr := httptest.NewRecorder()
-			h.SubmitFeedback(rr, req)
+			submitFeedback(h, rr, req)
 			if rr.Code != tc.want {
 				t.Fatalf("got %d, want %d (%s)", rr.Code, tc.want, rr.Body.String())
 			}
@@ -735,8 +743,24 @@ func TestSubmitFeedback_Hook(t *testing.T) {
 		map[string]any{"feedback": "negative"}), testUser())
 	req = withKBAccess(req, "kb-1")
 	rr := httptest.NewRecorder()
-	h.SubmitFeedback(rr, req)
+	submitFeedback(h, rr, req)
 	if rr.Code != http.StatusOK || len(got) != 1 || got[0].Rating != "negative" || got[0].KBID != "kb-1" || got[0].Preview {
 		t.Fatalf("code %d, hook events %+v", rr.Code, got)
+	}
+}
+
+func TestSubmitFeedback_TechnicalOnLibraryChat(t *testing.T) {
+	chatRow := makeChat("personal-chat", "", "user-1")
+	store := &mockStore{chat: &chatRow}
+	var ev chat.FeedbackEvent
+	h := chat.NewHandler(store, nil, nil, chat.WithFeedbackHook(func(_ context.Context, event chat.FeedbackEvent) {
+		ev = event
+	}))
+	r := withUser(newRequest(http.MethodPost, "/api/library/chats/chat/messages/answer/feedback",
+		map[string]any{"feedback": "negative", "reason": "technical", "copyChat": false, "named": true}), testUser())
+	w := httptest.NewRecorder()
+	submitFeedback(h, w, r)
+	if w.Code != http.StatusOK || !ev.Technical || !store.lastInput.CopyChat || !store.lastInput.Named || store.lastInput.TechnicalKind != "other" {
+		t.Fatalf("response=%d event=%+v feedback=%+v", w.Code, ev, store.lastInput)
 	}
 }

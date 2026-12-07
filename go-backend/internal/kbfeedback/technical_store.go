@@ -1,0 +1,201 @@
+package kbfeedback
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/justrag/go-backend/internal/notifications"
+	"github.com/justrag/go-backend/internal/pgxutil"
+)
+
+type techGroup struct {
+	ID         string    `json:"id" db:"id"`
+	Kind       string    `json:"kind" db:"kind"`
+	Model      string    `json:"model" db:"model"`
+	ErrorCode  string    `json:"errorCode,omitempty" db:"error_code"`
+	Status     string    `json:"status" db:"status"`
+	Note       *string   `json:"note,omitempty" db:"note"`
+	IssueURL   *string   `json:"issueUrl,omitempty" db:"issue_url"`
+	Comment    *string   `json:"comment,omitempty" db:"comment"`
+	KBTitle    *string   `json:"kbTitle,omitempty" db:"kb_title"`
+	KBID       *string   `json:"kbId,omitempty" db:"kb_id"`
+	ReportedAt time.Time `json:"reportedAt" db:"reported_at"`
+	Count      int       `json:"count" db:"count"`
+}
+
+type techReport struct {
+	ID           string    `json:"id" db:"id"`
+	Comment      *string   `json:"comment,omitempty" db:"comment"`
+	KBTitle      *string   `json:"kbTitle,omitempty" db:"kb_title"`
+	KBID         *string   `json:"kbId,omitempty" db:"kb_id"`
+	RoleID       *string   `json:"roleId,omitempty" db:"role_id"`
+	ReporterName *string   `json:"reporterName,omitempty" db:"reporter_name"`
+	DurationMS   *int64    `json:"durationMs,omitempty" db:"duration_ms"`
+	ReportedAt   time.Time `json:"reportedAt" db:"reported_at"`
+}
+
+type techQuery struct {
+	Status, Kind, Model string
+	Since               time.Time
+	Offset              int
+}
+
+const techPageSize = 50
+
+type techPage struct {
+	Groups []techGroup `json:"groups"`
+	Models []string    `json:"models"`
+	More   bool        `json:"more"`
+}
+
+type techPatch struct {
+	Status   string `json:"status"`
+	Note     string `json:"note"`
+	IssueURL string `json:"issueUrl"`
+}
+
+const techGroupSelect = `
+	SELECT g.id, g.kind, g.model, g.error_code, g.status, g.note, g.issue_url,
+	       latest.comment, kb.name AS kb_title, latest.kb_id, latest.reported_at, counts.count
+	FROM tech_report_groups g
+	JOIN LATERAL (
+		SELECT s.comment, s.kb_id, s.created_at AS reported_at
+		FROM tech_reports r
+		JOIN kb_feedback_snapshots s ON s.message_id = r.message_id AND s.technical
+		WHERE r.group_id = g.id
+		ORDER BY s.created_at DESC, s.message_id DESC LIMIT 1
+	) latest ON true
+	LEFT JOIN knowledge_bases kb ON kb.id = latest.kb_id
+	JOIN LATERAL (
+		SELECT count(*)::int AS count FROM tech_reports r WHERE r.group_id = g.id
+	) counts ON true`
+
+func (s *PGStore) listTechGroups(ctx context.Context, q techQuery) (techPage, error) {
+	groups, err := pgxutil.QueryRows[techGroup](ctx, s.pool, techGroupSelect+`
+		WHERE g.created_at >= $1::timestamptz - interval '24 hours' AND latest.reported_at >= $1
+		  AND ($2 = 'all' OR (g.status = 'resolved') = ($2 = 'resolved'))
+		  AND ($3 = '' OR g.kind = $3) AND ($4 = '' OR g.model = $4)
+		ORDER BY g.created_at DESC, g.id DESC OFFSET $5 LIMIT $6`, q.Since, q.Status, q.Kind, q.Model, q.Offset, techPageSize+1)
+	if err != nil {
+		return techPage{}, fmt.Errorf("list technical report groups: %w", err)
+	}
+	out := techPage{Groups: groups, More: len(groups) > techPageSize}
+	if out.More {
+		out.Groups = out.Groups[:techPageSize]
+	}
+	err = s.pool.QueryRow(ctx, `SELECT ARRAY(SELECT DISTINCT g.model FROM tech_report_groups g
+		WHERE g.model <> '' AND EXISTS (SELECT 1 FROM tech_reports r WHERE r.group_id = g.id)
+		ORDER BY g.model)`).Scan(&out.Models)
+	if err != nil {
+		return techPage{}, fmt.Errorf("list technical report models: %w", err)
+	}
+	return out, nil
+}
+
+func (s *PGStore) techOpenCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT count(*)::int FROM tech_report_groups g
+		WHERE status <> 'resolved' AND EXISTS (SELECT 1 FROM tech_reports r WHERE r.group_id = g.id)`).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count open technical report groups: %w", err)
+	}
+	return n, nil
+}
+
+func (s *PGStore) getTechGroup(ctx context.Context, id string) (*techGroup, []techReport, error) {
+	group, err := pgxutil.QueryOne[techGroup](ctx, s.pool, techGroupSelect+` WHERE g.id = $1`, id)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get technical report group: %w", err)
+	}
+	if group == nil {
+		return nil, nil, ErrNotFound
+	}
+	reports, err := pgxutil.QueryRows[techReport](ctx, s.pool, `
+		SELECT r.message_id AS id, s.comment, s.kb_id, kb.name AS kb_title, s.role_id, r.duration_ms,
+		       s.created_at AS reported_at, `+reporterName+` AS reporter_name
+		FROM tech_reports r
+		JOIN kb_feedback_snapshots s ON s.message_id = r.message_id AND s.technical
+		LEFT JOIN knowledge_bases kb ON kb.id = s.kb_id
+		LEFT JOIN users u ON u.id = s.user_id AND s.named
+		WHERE r.group_id = $1 ORDER BY s.created_at DESC, r.message_id DESC`, id)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get technical reports: %w", err)
+	}
+	return group, reports, nil
+}
+
+func (s *PGStore) patchTechGroup(ctx context.Context, id string, in techPatch) ([]notifications.Created, error) {
+	var created []notifications.Created
+	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var status string
+		err := tx.QueryRow(ctx, `SELECT g.status FROM tech_report_groups g
+			WHERE g.id = $1 AND EXISTS (SELECT 1 FROM tech_reports r WHERE r.group_id = g.id)
+			FOR UPDATE`, id).Scan(&status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE tech_report_groups
+			SET status = $2, note = NULLIF($3, ''), issue_url = NULLIF($4, '') WHERE id = $1`,
+			id, in.Status, in.Note, in.IssueURL); err != nil {
+			return err
+		}
+		if in.Status != "resolved" || status == in.Status {
+			return nil
+		}
+		rows, err := tx.Query(ctx, `SELECT DISTINCT s.user_id::text FROM tech_reports r
+			JOIN kb_feedback_snapshots s ON s.message_id = r.message_id AND s.technical
+			WHERE r.group_id = $1 AND s.user_id IS NOT NULL`, id)
+		if err != nil {
+			return err
+		}
+		recipients, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		created, err = notifications.CreateInTx(ctx, tx, notifications.Event{Type: notifications.TypeTechReportResolved}, recipients)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("update technical report group: %w", err)
+	}
+	return created, nil
+}
+
+func (s *PGStore) techSnapshot(ctx context.Context, groupID, messageID string) (json.RawMessage, error) {
+	var raw json.RawMessage
+	err := s.pool.QueryRow(ctx, `SELECT s.payload
+		FROM tech_reports r JOIN kb_feedback_snapshots s ON s.message_id = r.message_id AND s.technical
+		WHERE r.group_id = $1 AND r.message_id = $2`, groupID, messageID).Scan(&raw)
+	return readSnapshot(raw, err)
+}
+
+func (s *PGStore) topicSnapshot(ctx context.Context, kbID, itemID string) (json.RawMessage, error) {
+	kind, id, ok := splitItemID(itemID)
+	if !ok || kind != "a" {
+		return nil, ErrNotFound
+	}
+	var raw json.RawMessage
+	err := s.pool.QueryRow(ctx, `
+		SELECT s.payload FROM kb_feedback_snapshots s
+		JOIN kb_answer_feedback m ON m.id = s.message_id AND m.kb_id = s.kb_id
+		WHERE s.kb_id = $1 AND s.message_id = $2 AND NOT s.technical AND `+countedChat("m"), kbID, id).Scan(&raw)
+	return readSnapshot(raw, err)
+}
+
+func readSnapshot(raw json.RawMessage, err error) (json.RawMessage, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load feedback snapshot: %w", err)
+	}
+	return raw, nil
+}

@@ -114,9 +114,10 @@ type MaintenanceConfig struct {
 		Prune(ctx context.Context, olderThan time.Time) (int64, error)
 	}
 
-	// PublicationSweeper ends expert reviews past their deadline and
-	// reminds reviewers whose deadline is near (kbpublication.Handler.Sweep).
-	// Nil disables the loop.
+	// UpdateDueSweep checks topic freshness on the hourly publication sweep.
+	UpdateDueSweep func(context.Context)
+	// PublicationSweeper ends overdue expert reviews and reminds reviewers
+	// whose deadline is near (kbpublication.Handler.Sweep).
 	PublicationSweeper interface {
 		Sweep(ctx context.Context)
 	}
@@ -400,7 +401,15 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 	}
 
 	// Expert review deadlines: first pass 3 min after start, then hourly.
-	if cfg.PublicationSweeper != nil {
+	if cfg.PublicationSweeper != nil || cfg.UpdateDueSweep != nil {
+		sweep := func() {
+			if cfg.PublicationSweeper != nil {
+				cfg.PublicationSweeper.Sweep(ctx)
+			}
+			if cfg.UpdateDueSweep != nil {
+				cfg.UpdateDueSweep(ctx)
+			}
+		}
 		launch("publication_review_sweep", func() {
 			startupDelay := time.NewTimer(3 * time.Minute)
 			defer startupDelay.Stop()
@@ -408,7 +417,7 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 			case <-ctx.Done():
 				return
 			case <-startupDelay.C:
-				cfg.PublicationSweeper.Sweep(ctx)
+				sweep()
 			}
 			ticker := time.NewTicker(time.Hour)
 			defer ticker.Stop()
@@ -417,7 +426,7 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					cfg.PublicationSweeper.Sweep(ctx)
+					sweep()
 				}
 			}
 		})

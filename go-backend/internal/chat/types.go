@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/justrag/go-backend/internal/notifications"
 )
 
 // MessageVerification is the JSON blob persisted on `messages.verification`
@@ -218,6 +220,7 @@ type MessageRow struct {
 	FeedbackComment   *string              `json:"feedbackComment,omitempty" db:"feedback_comment"`
 	FeedbackUpdatedAt *time.Time           `json:"feedbackUpdatedAt,omitempty" db:"feedback_updated_at"`
 	FeedbackReason    *string              `json:"feedbackReason,omitempty" db:"feedback_reason"`
+	FeedbackNamed     bool                 `json:"feedbackNamed,omitempty" db:"feedback_named"`
 	FeedbackShared    bool                 `json:"feedbackShared,omitempty" db:"feedback_shared"`
 	Verification      *MessageVerification `json:"verification" db:"verification"`
 	TraceID           *string              `json:"traceId,omitempty" db:"trace_id"`
@@ -287,6 +290,7 @@ type AddMessageParams struct {
 	// Written in the same transaction as the message. Every id must already
 	// have been checked to belong to the message's author.
 	AttachmentIDs []string
+	Diagnostics   *answerDiagnostics
 }
 
 // Store is the interface for chat-related database operations.
@@ -359,10 +363,15 @@ type FeedbackInput struct {
 	Reason *string
 	// Shared is the giver's consent to show question and answer to the
 	// topic's owners and KB admins.
-	Shared bool
+	Shared          bool
+	CopyChat        bool
+	Named           bool
+	TechnicalKind   string
+	RedactCitations bool
+	Receipt         *[]notifications.Created
 }
 
 // FeedbackReasons are the reasons a negative answer feedback may carry.
 var FeedbackReasons = map[string]bool{
-	"wrong": true, "incomplete": true, "outdated": true, "wrong_source": true, "off_topic": true,
+	"wrong": true, "incomplete": true, "outdated": true, "wrong_source": true, "off_topic": true, "technical": true,
 }

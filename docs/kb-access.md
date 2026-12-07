@@ -224,6 +224,12 @@ KB-Übersicht)
   deadline, decision, withdrawal), only while it is still `view` — a role someone changed meanwhile
   stays. Removing it also drops the reviewer's topic filters (`kbfilters.ForgetKB`).
 
+**Feedback copies and freshness**
+
+- The KB admin chain gates the owner feedback list and each frozen chat copy. A copy follows the rated conversation through the answer and contains the citations visible to the reporter. Copies survive chat deletion and membership changes. Topic deletion removes the copies.
+- The reporter’s name is visible only with consent. The owner endpoints carry no reporter user IDs. Technical feedback goes to the system-admin queue and never counts toward a topic’s publication checkup.
+- Owners and KB admins set an update interval of 1–36 months, default 6. The latest completed or partial source ingestion is the freshness date. An overdue topic sends one reminder per ingestion period. System admins also receive public-topic reminders.
+
 **Unpublish**
 
 - Requires an explicit new owner.

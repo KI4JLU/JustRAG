@@ -23,6 +23,7 @@ func TestTypeCategories(t *testing.T) {
 		TypeIngestCompleted: CategoryProcessing, TypeIngestFailed: CategoryProcessing,
 		TypeAnnouncement: CategoryAnnouncements, TypeRelease: CategoryAnnouncements,
 		TypeFeedbackReceived: CategoryTopics, TypeFeedbackResolved: CategoryTopics, TypeRatingRequested: CategoryTopics,
+		TypeKBUpdateDue: CategoryTopics, TypeTechReportReceived: CategoryProcessing, TypeTechReportResolved: CategoryProcessing,
 		TypePublicationProposed: CategoryTopics, TypePublicationReviewRequest: CategoryTopics,
 		TypePublicationRecommendation: CategoryTopics, TypePublicationReviewDue: CategoryTopics,
 		TypePublicationAccepted: CategoryTopics, TypePublicationDeclined: CategoryTopics,

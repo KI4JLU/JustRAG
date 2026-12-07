@@ -23,6 +23,7 @@ import (
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/longmem"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/sessionmem"
@@ -133,7 +134,9 @@ type FeedbackEvent struct {
 	Rating string
 	// Preview is set for a chat started while previewing a role: its
 	// feedback never counts.
-	Preview bool
+	Preview   bool
+	Technical bool
+	Receipt   []notifications.Created
 }
 
 // WithFeedbackHook installs the hook SubmitFeedback calls after a stored
@@ -912,7 +915,10 @@ type feedbackRequest struct {
 	Reason *string `json:"reason,omitempty"`
 	// Shared is the giver's consent to show question and answer to the
 	// topic's owners and KB admins.
-	Shared bool `json:"shared,omitempty"`
+	Shared        bool   `json:"shared,omitempty"`
+	CopyChat      bool   `json:"copyChat,omitempty"`
+	Named         bool   `json:"named,omitempty"`
+	TechnicalKind string `json:"technicalKind,omitempty"`
 }
 
 const maxFeedbackCommentLen = 2000
@@ -927,8 +933,13 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	chatID := r.PathValue("chatId")
-	messageID := r.PathValue("messageId")
+	chatUUID, chatErr := uuid.Parse(r.PathValue("chatId"))
+	messageUUID, messageErr := uuid.Parse(r.PathValue("messageId"))
+	if chatErr != nil || messageErr != nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid chat or message id")
+		return
+	}
+	chatID, messageID := chatUUID.String(), messageUUID.String()
 
 	chat, err := h.store.GetChatByID(r.Context(), chatID)
 	if err != nil {
@@ -940,7 +951,7 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
 		return
 	}
-	if chat.UserID != user.ID {
+	if chat.UserID != user.ID || !feedbackChatScope(r, chat) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
 		return
 	}
@@ -980,7 +991,35 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	in := FeedbackInput{Rating: body.Feedback, Comment: body.Comment, Reason: body.Reason, Shared: body.Shared}
+	technical := body.Reason != nil && *body.Reason == "technical"
+	if technical && body.TechnicalKind == "" {
+		body.TechnicalKind = "other"
+	}
+	if body.TechnicalKind != "" && (!technical || !validTechnicalKind(body.TechnicalKind)) {
+		httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid_technical_kind", "invalid technical report kind")
+		return
+	}
+	negative := body.Feedback != nil && *body.Feedback == "negative"
+	if chat.KbID == "" && body.Feedback != nil && !technical {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "only technical feedback is available without a topic")
+		return
+	}
+	preview := ""
+	if chat.PreviewRole != nil {
+		preview = *chat.PreviewRole
+	}
+	if access := kbaccess.AccessFromContext(r.Context()); access != nil && preview == "" {
+		preview = access.PreviewRole
+	}
+	var receipt []notifications.Created
+	in := FeedbackInput{
+		Rating: body.Feedback, Comment: body.Comment, Reason: body.Reason, Shared: body.Shared && !technical,
+		CopyChat: technical || negative && body.CopyChat, Named: negative && body.Named,
+		TechnicalKind: body.TechnicalKind, Receipt: &receipt,
+	}
+	if in.CopyChat && chat.KbID != "" {
+		in.RedactCitations = !h.citationsVisibleAs(r.Context(), chat.KbID, user, preview)
+	}
 	if err := h.store.UpdateMessageFeedback(r.Context(), messageID, chatID, user.ID, in); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "message not found")
@@ -1000,7 +1039,7 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 	if h.feedbackHook != nil {
 		ev := FeedbackEvent{
 			KBID: chat.KbID, ChatID: chatID, MessageID: messageID, UserID: user.ID,
-			Preview: chat.PreviewRole != nil,
+			Preview: preview != "", Technical: technical, Receipt: receipt,
 		}
 		if body.Feedback != nil {
 			ev.Rating = *body.Feedback
@@ -1025,4 +1064,26 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 	)
 
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, map[string]bool{"success": true})
+}
+
+func feedbackChatScope(r *http.Request, chat *ChatRow) bool {
+	access := kbaccess.AccessFromContext(r.Context())
+	if access != nil {
+		return access.KB != nil && access.KB.ID == chat.KbID
+	}
+	id := r.PathValue("id")
+	if id != "" {
+		parsed, err := uuid.Parse(id)
+		return err == nil && parsed.String() == chat.KbID
+	}
+	return chat.KbID == ""
+}
+
+func validTechnicalKind(kind string) bool {
+	switch kind {
+	case "truncated", "formatting", "language", "source_link", "other":
+		return true
+	default:
+		return false
+	}
 }

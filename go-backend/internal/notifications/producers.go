@@ -550,3 +550,10 @@ func without(ids, skip []string) []string {
 	}
 	return out
 }
+
+// PublishCreated delivers stream and mail events for notifications written in a transaction.
+func (p *Producers) PublishCreated(ctx context.Context, created []Created) {
+	if p != nil {
+		p.svc.publishCreated(ctx, created)
+	}
+}

@@ -659,6 +659,7 @@ func RunWorker(cfg *config.Config) error {
 			BM25StatsRefresher:    bm25Refresher,
 			RagasStore:            ragasStore,
 			NotificationPruner:    notifications.NewStore(db.Main),
+			UpdateDueSweep:        notifyProducers.SweepUpdateDue,
 			PublicationSweeper: kbpublication.NewHandler(
 				kbpublication.NewStore(db.Main),
 				kbpublication.NewChecker(db.Main, kbfeedback.NewStore(db.Main)),

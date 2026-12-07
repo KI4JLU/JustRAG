@@ -1477,6 +1477,7 @@ func (h *Handler) finishDeepChatAnswer(
 		StructuredTable: chatCtx.StructuredTable,
 		Conflicts:       ConflictsForWire(chatCtx.Conflicts),
 		Trajectory:      steps.stored(),
+		Diagnostics:     h.completionDiagnostics(ctx, kbID, deepChatStart),
 	})
 	if err != nil {
 		writeSSE(ctx, w, map[string]string{"error": "failed to save AI message"})

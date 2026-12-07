@@ -53,8 +53,11 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 | `ingest_failed` | processing | `kbTitle`, `fileName?`, `reason?` (server error text) | no |
 | `announcement` | announcements | `title?`, `text`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
 | `release` | announcements | `version` (e.g. `v26.12.1`) | no |
-| `feedback_received` | topics | `kbTitle`, `count` (new feedback items: negative answer feedback, ratings with a comment); to the topic's owner and KB admins | yes, one unread entry per topic |
+| `feedback_received` | topics | `kbTitle`, `count` (new feedback items: negative topic answer feedback, ratings with a comment); to the topic's owner and KB admins | yes, one unread entry per topic |
 | `feedback_resolved` | topics | `kbTitle`, `note?` (what the owner wrote), `action` (`source_updated` \| `rule_added` \| `start_page_changed` \| `no_change` \| `other`); to the person who gave the feedback | no |
+| `kb_update_due` | topics | `kbTitle`, `months` (months without a source update). Owners and KB admins receive it, plus system admins for public topics | no |
+| `tech_report_received` | processing | `{}`; in-app receipt to the reporter | no |
+| `tech_report_resolved` | processing | `{}`; in-app update to each reporter in the resolved group | no |
 | `rating_requested` | topics | `kbTitle`; to members who used the topic and have not rated it | no |
 | `publication_proposed` | topics | `kbTitle`, `proposalId`; actor = proposer; to every system admin | no |
 | `publication_review_requested` | topics | `kbTitle`, `proposalId`, `dueAt` (RFC 3339), `note?`; to the reviewer | no |
@@ -249,3 +252,5 @@ Server env: `SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`, `SMTP_PASSW
 `SMTP_FROM`, `SMTP_TLS` (`starttls` default | `tls` | `none`), `APP_PUBLIC_URL` (base of the link;
 falls back to the first `ALLOWED_ORIGINS` entry). No `SMTP_HOST` = e-mail off. The SMTP sender lives
 in `internal/mailer`; the admin users panel mails setup and reset links through it too.
+
+Technical report receipts and resolution updates are in-app only, with no delivery preference. A freshness reminder uses the regular per-type delivery preference.

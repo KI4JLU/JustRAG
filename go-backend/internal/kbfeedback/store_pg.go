@@ -30,13 +30,17 @@ const RemindInterval = 7 * 24 * time.Hour
 const causesWindowDays = 90
 
 // countedChat is true for a chat whose feedback counts: not started in a
-// role preview, and not by the topic's owner or a KB admin. Alias c = chats.
-const countedChat = `c.preview_role IS NULL AND NOT EXISTS (
+// role preview, and not by the topic's owner or a KB admin.
+func countedChat(alias string) string {
+	return alias + `.preview_role IS NULL AND NOT EXISTS (
 	SELECT 1 FROM kb_members km
-	WHERE km.kb_id = c.kb_id AND km.user_id = c.user_id AND km.role IN ('owner', 'admin'))`
+	WHERE km.kb_id = ` + alias + `.kb_id AND km.user_id = ` + alias + `.user_id AND km.role IN ('owner', 'admin'))`
+}
 
 // countedRater is true for a rating that counts: not by the topic's owner or
 // a KB admin. Alias r = kb_ratings.
+const reporterName = `COALESCE(NULLIF(btrim(concat_ws(' ', u.first_name, u.last_name)), ''), u.username)`
+
 const countedRater = `NOT EXISTS (
 	SELECT 1 FROM kb_members km
 	WHERE km.kb_id = r.kb_id AND km.user_id = r.user_id AND km.role IN ('owner', 'admin'))`
@@ -51,7 +55,7 @@ const (
 
 // feedbackAt is when an answer feedback was given. Feedback from before
 // migration 0040 has no feedback_updated_at; the answer's own time stands in.
-const feedbackAt = `COALESCE(m.feedback_updated_at, m.created_at)`
+const feedbackAt = `m.created_at`
 
 // sourceFiles expands m.sources into its distinct cited file ids and names.
 // sources is a jsonb array of chat sources (chat.ChatSource) or NULL.
@@ -165,10 +169,10 @@ func (s *PGStore) Summary(ctx context.Context, kbID string, th Thresholds) (*Sum
 		SELECT COUNT(*) FILTER (WHERE m.feedback = 'positive')::int,
 		       COUNT(*) FILTER (WHERE m.feedback = 'negative')::int,
 		       COUNT(*) FILTER (WHERE btrim(COALESCE(m.feedback_comment, '')) <> '')::int
-		FROM chats c JOIN messages m ON m.chat_id = c.id
-		WHERE c.kb_id = $1::uuid AND m.feedback IS NOT NULL
+		FROM kb_answer_feedback m
+		WHERE m.kb_id = $1::uuid AND m.feedback IS NOT NULL
 		  AND `+feedbackAt+` > now() - make_interval(days => $2)
-		  AND `+countedChat, kbID, th.RatingMaxAgeDays).
+		  AND `+countedChat("m"), kbID, th.RatingMaxAgeDays).
 		Scan(&out.Answers.Positive, &out.Answers.Negative, &out.Answers.WithComment)
 	if err != nil {
 		return nil, fmt.Errorf("Summary: answers: %w", err)
@@ -177,8 +181,8 @@ func (s *PGStore) Summary(ctx context.Context, kbID string, th Thresholds) (*Sum
 	err = s.pool.QueryRow(ctx, `
 		WITH open_items AS (
 			SELECT (`+feedbackAt+`)::timestamptz AS at
-			FROM chats c JOIN messages m ON m.chat_id = c.id
-			WHERE c.kb_id = $1::uuid AND m.feedback IS NOT NULL AND `+openAnswer+` AND `+countedChat+`
+			FROM kb_answer_feedback m
+			WHERE m.kb_id = $1::uuid AND m.feedback IS NOT NULL AND `+openAnswer+` AND `+countedChat("m")+`
 			UNION ALL
 			SELECT r.updated_at FROM kb_ratings r
 			WHERE r.kb_id = $1::uuid AND `+openRating+` AND `+countedRater+`
@@ -193,11 +197,11 @@ func (s *PGStore) Summary(ctx context.Context, kbID string, th Thresholds) (*Sum
 	causes, err := pgxutil.QueryRows[Cause](ctx, s.pool, `
 		WITH cited AS (
 			SELECT sf.file_id, sf.file_name, m.feedback, m.feedback_reason
-			FROM chats c JOIN messages m ON m.chat_id = c.id
+			FROM kb_answer_feedback m
 			CROSS JOIN `+sourceFiles+`
-			WHERE c.kb_id = $1::uuid AND m.feedback IS NOT NULL
+			WHERE m.kb_id = $1::uuid AND m.feedback IS NOT NULL
 			  AND `+feedbackAt+` > now() - make_interval(days => $2)
-			  AND `+countedChat+`
+			  AND `+countedChat("m")+`
 		)
 		SELECT ct.file_id, COALESCE(f.name, MAX(ct.file_name), '') AS file_name,
 		       COUNT(*) FILTER (WHERE ct.feedback = 'negative')::int AS negative,
@@ -219,11 +223,11 @@ func (s *PGStore) Summary(ctx context.Context, kbID string, th Thresholds) (*Sum
 
 	err = s.pool.QueryRow(ctx, `
 		SELECT COUNT(*)::int
-		FROM chats c JOIN messages m ON m.chat_id = c.id
-		WHERE c.kb_id = $1::uuid AND m.feedback = 'negative'
+		FROM kb_answer_feedback m
+		WHERE m.kb_id = $1::uuid AND m.feedback = 'negative'
 		  AND `+feedbackAt+` > now() - make_interval(days => $2)
 		  AND (m.sources IS NULL OR jsonb_typeof(m.sources) <> 'array' OR jsonb_array_length(m.sources) = 0)
-		  AND `+countedChat, kbID, causesWindowDays).Scan(&out.Unsupported)
+		  AND `+countedChat("m"), kbID, causesWindowDays).Scan(&out.Unsupported)
 	if err != nil {
 		return nil, fmt.Errorf("Summary: unsupported: %w", err)
 	}
@@ -264,7 +268,8 @@ type Item struct {
 	Reason  *string `json:"reason,omitempty" db:"reason"`
 	Comment *string `json:"comment,omitempty" db:"comment"`
 	// Shared: the giver consented to show question and answer.
-	Shared bool `json:"shared" db:"shared"`
+	Shared       bool    `json:"shared" db:"shared"`
+	ReporterName *string `json:"reporterName,omitempty" db:"reporter_name"`
 	// Question is the start of the question, only when Shared.
 	Question   *string    `json:"question,omitempty" db:"question"`
 	CreatedAt  time.Time  `json:"createdAt" db:"created_at"`
@@ -295,18 +300,17 @@ func (s *PGStore) ListItems(ctx context.Context, kbID string, q ListQuery) ([]It
 		SELECT * FROM (
 			SELECT 'a:' || m.id::text AS id, 'answer' AS kind, m.feedback AS rating,
 			       NULL::int AS stars, m.feedback_reason AS reason, m.feedback_comment AS comment,
-			       m.feedback_shared AS shared,
-			       CASE WHEN m.feedback_shared THEN left(pm.content, 300) END AS question,
+			       m.feedback_shared AS shared, (`+reporterName+`) AS reporter_name,
+			       CASE WHEN m.feedback_shared THEN left(m.question, 300) END AS question,
 			       (`+feedbackAt+`)::timestamptz AS created_at,
 			       fr.created_at AS resolved_at, fr.action AS resolution,
 			       (`+openAnswer+`) AS open
-			FROM chats c
-			JOIN messages m ON m.chat_id = c.id
-			LEFT JOIN messages pm ON pm.id = m.parent_message_id AND pm.chat_id = m.chat_id
+			FROM kb_answer_feedback m
+			LEFT JOIN users u ON u.id = m.user_id AND m.feedback_named
 			LEFT JOIN kb_feedback_resolutions fr ON fr.id = m.feedback_resolution_id
-			WHERE c.kb_id = $1::uuid AND m.feedback IS NOT NULL AND `+countedChat+` AND `+answerCond+`
+			WHERE m.kb_id = $1::uuid AND m.feedback IS NOT NULL AND `+countedChat("m")+` AND `+answerCond+`
 			UNION ALL
-			SELECT 'r:' || r.id::text, 'rating', NULL, r.stars::int, NULL, r.comment, false, NULL,
+			SELECT 'r:' || r.id::text, 'rating', NULL, r.stars::int, NULL, r.comment, false, NULL, NULL,
 			       r.updated_at, fr.created_at, fr.action, (`+openRating+`)
 			FROM kb_ratings r
 			LEFT JOIN kb_feedback_resolutions fr ON fr.id = r.resolution_id
@@ -343,6 +347,7 @@ type CitedFile struct {
 // ItemDetail is one item with everything the owner may see of it.
 type ItemDetail struct {
 	Item
+	Snapshot json.RawMessage `json:"snapshot,omitempty"`
 	// Answer, Sources, RoleID and SettingsVersion are set only for a
 	// shared answer feedback.
 	Answer          *string     `json:"answer,omitempty"`
@@ -404,14 +409,15 @@ func (s *PGStore) answerDetail(ctx context.Context, kbID, id string) (*ItemDetai
 	err := s.pool.QueryRow(ctx, `
 		SELECT m.feedback, m.feedback_reason, m.feedback_comment, m.feedback_shared,
 		       (`+feedbackAt+`)::timestamptz, fr.created_at, fr.action, (`+openAnswer+`),
-		       m.content, pm.content, m.sources, c.role_id
-		FROM chats c
-		JOIN messages m ON m.chat_id = c.id
-		LEFT JOIN messages pm ON pm.id = m.parent_message_id AND pm.chat_id = m.chat_id
+		       m.answer, m.question, m.sources, m.role_id, `+reporterName+`,
+		       s.payload - 'messages'
+		FROM kb_answer_feedback m
+		LEFT JOIN users u ON u.id = m.user_id AND m.feedback_named
 		LEFT JOIN kb_feedback_resolutions fr ON fr.id = m.feedback_resolution_id
-		WHERE c.kb_id = $1::uuid AND m.id = $2::uuid AND m.feedback IS NOT NULL AND `+countedChat,
+		LEFT JOIN kb_feedback_snapshots s ON s.message_id = m.id AND NOT s.technical
+		WHERE m.kb_id = $1::uuid AND m.id = $2::uuid AND m.feedback IS NOT NULL AND `+countedChat("m"),
 		kbID, id).Scan(&rating, &d.Reason, &d.Comment, &d.Shared, &d.CreatedAt, &d.ResolvedAt,
-		&d.Resolution, &d.Open, &answer, &question, &sourcesRaw, &roleID)
+		&d.Resolution, &d.Open, &answer, &question, &sourcesRaw, &roleID, &d.ReporterName, &d.Snapshot)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -440,10 +446,10 @@ func (s *PGStore) answerDetail(ctx context.Context, kbID, id string) (*ItemDetai
 			ID string `db:"id"`
 		}](ctx, s.pool, `
 			SELECT DISTINCT 'a:' || m.id::text AS id
-			FROM chats c JOIN messages m ON m.chat_id = c.id
+			FROM kb_answer_feedback m
 			CROSS JOIN `+sourceFiles+`
-			WHERE c.kb_id = $1::uuid AND m.feedback IS NOT NULL AND `+openAnswer+`
-			  AND `+countedChat+` AND m.id <> $2::uuid AND sf.file_id = ANY($3::text[])`,
+			WHERE m.kb_id = $1::uuid AND m.feedback IS NOT NULL AND `+openAnswer+`
+			  AND `+countedChat("m")+` AND m.id <> $2::uuid AND sf.file_id = ANY($3::text[])`,
 			kbID, id, fileIDs)
 		if err != nil {
 			return nil, fmt.Errorf("Detail: related: %w", err)
@@ -457,6 +463,9 @@ func (s *PGStore) answerDetail(ctx context.Context, kbID, id string) (*ItemDetai
 		return d, nil
 	}
 	d.Question, d.Answer, d.RoleID = question, answer, roleID
+	if len(d.Snapshot) > 0 {
+		return d, nil
+	}
 
 	var version int
 	err = s.pool.QueryRow(ctx, `
@@ -482,10 +491,10 @@ func (s *PGStore) answerDetail(ctx context.Context, kbID, id string) (*ItemDetai
 			       COUNT(*) FILTER (WHERE m.feedback = 'negative')::int AS negative,
 			       COUNT(*) FILTER (WHERE m.feedback = 'positive')::int AS positive,
 			       MAX(f.created_at)::timestamptz AS imported_at
-			FROM chats c JOIN messages m ON m.chat_id = c.id
+			FROM kb_answer_feedback m
 			CROSS JOIN `+sourceFiles+`
 			LEFT JOIN files f ON f.id::text = sf.file_id AND f.kb_id = $1::uuid
-			WHERE c.kb_id = $1::uuid AND m.feedback IS NOT NULL AND `+countedChat+`
+			WHERE m.kb_id = $1::uuid AND m.feedback IS NOT NULL AND `+countedChat("m")+`
 			  AND sf.file_id = ANY($2::text[])
 			GROUP BY sf.file_id`, kbID, fileIDs)
 		if err != nil {
@@ -568,22 +577,48 @@ func (s *PGStore) Resolve(ctx context.Context, kbID, actorID string, in ResolveI
 			}
 			res.Resolved += len(ids)
 			for _, id := range ids {
-				givers[id] = true
+				if id != "" {
+					givers[id] = true
+				}
 			}
 			return nil
 		}
 		if len(answerIDs) > 0 {
+			// A submission locks the live message before changing its copy. Use
+			// the same lock order so a resolution sees one version of the item.
+			if _, err := tx.Exec(ctx, `
+				SELECT m.id FROM messages m JOIN chats c ON c.id = m.chat_id
+				WHERE c.kb_id = $1 AND m.id = ANY($2::uuid[]) ORDER BY m.id FOR UPDATE OF m`, kbID, answerIDs); err != nil {
+				return fmt.Errorf("lock feedback answers: %w", err)
+			}
 			rows, err := tx.Query(ctx, `
 				UPDATE messages m SET feedback_resolution_id = $3::uuid
 				FROM chats c
-				WHERE m.chat_id = c.id AND c.kb_id = $1::uuid AND m.id = ANY($2::uuid[])
-				  AND m.feedback IS NOT NULL AND `+countedChat+`
+				WHERE m.chat_id = c.id AND m.id IN (
+					SELECT m.id FROM kb_answer_feedback m
+					WHERE m.kb_id = $1::uuid AND m.id = ANY($2::uuid[]) AND `+countedChat("m")+`
+					  AND NOT EXISTS (SELECT 1 FROM kb_feedback_snapshots s WHERE s.message_id = m.id AND NOT s.technical))
+				  AND m.feedback_reason IS DISTINCT FROM 'technical'
 				RETURNING c.user_id::text`, kbID, answerIDs, resID)
 			if err != nil {
 				return fmt.Errorf("resolve answers: %w", err)
 			}
 			if err := collect(rows); err != nil {
 				return fmt.Errorf("resolve answers: %w", err)
+			}
+		}
+		if len(answerIDs) > 0 {
+			rows, err := tx.Query(ctx, `
+				UPDATE kb_feedback_snapshots s SET resolution_id = $3::uuid
+				WHERE NOT s.technical AND s.message_id IN (
+					SELECT m.id FROM kb_answer_feedback m
+					WHERE m.kb_id = $1::uuid AND m.id = ANY($2::uuid[]) AND `+countedChat("m")+`)
+				RETURNING COALESCE(s.user_id::text, '')`, kbID, answerIDs, resID)
+			if err != nil {
+				return fmt.Errorf("resolve copied answers: %w", err)
+			}
+			if err := collect(rows); err != nil {
+				return fmt.Errorf("resolve copied answers: %w", err)
 			}
 		}
 		if len(ratingIDs) > 0 {
@@ -712,7 +747,7 @@ func (s *PGStore) UnratedUsers(ctx context.Context, kbID string) ([]string, erro
 	rows, err := s.pool.Query(ctx, `
 		SELECT DISTINCT c.user_id::text
 		FROM chats c
-		WHERE c.kb_id = $1::uuid AND `+countedChat+`
+		WHERE c.kb_id = $1::uuid AND `+countedChat("c")+`
 		  AND NOT EXISTS (SELECT 1 FROM kb_ratings r WHERE r.kb_id = c.kb_id AND r.user_id = c.user_id)`, kbID)
 	if err != nil {
 		return nil, fmt.Errorf("UnratedUsers: %w", err)

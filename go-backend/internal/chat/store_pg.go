@@ -102,6 +102,7 @@ type messageDBRow struct {
 	FeedbackComment   *string         `db:"feedback_comment"`
 	FeedbackUpdatedAt *time.Time      `db:"feedback_updated_at"`
 	FeedbackReason    *string         `db:"feedback_reason"`
+	FeedbackNamed     bool            `db:"feedback_named"`
 	FeedbackShared    bool            `db:"feedback_shared"`
 	Verification      json.RawMessage `db:"verification"`
 	TraceID           *string         `db:"trace_id"`
@@ -150,6 +151,7 @@ func toMessageRow(r messageDBRow) (MessageRow, error) {
 		FeedbackUpdatedAt: r.FeedbackUpdatedAt,
 		FeedbackReason:    r.FeedbackReason,
 		FeedbackShared:    r.FeedbackShared,
+		FeedbackNamed:     r.FeedbackNamed,
 		TraceID:           r.TraceID,
 		CreatedAt:         r.CreatedAt,
 	}
@@ -695,9 +697,9 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO messages (id, chat_id, parent_message_id, role, content, sources, is_enhanced, enhanced_query,
-			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, created_at)
+			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, answer_diagnostics, created_at)
 			SELECT map.new_id, $3, parent.new_id, m.role, m.content, m.sources, m.is_enhanced, m.enhanced_query,
-			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory, m.created_at
+			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory, m.answer_diagnostics, m.created_at
 			FROM unnest($1::uuid[], $2::uuid[]) AS map(old_id, new_id)
 			JOIN messages m ON m.id = map.old_id
 			LEFT JOIN unnest($1::uuid[], $2::uuid[]) AS parent(old_id, new_id) ON parent.old_id = m.parent_message_id`,
@@ -755,7 +757,7 @@ func branchPath(ctx context.Context, tx pgx.Tx, chatID, messageID string) ([]str
 func (s *PGStore) GetChatMessages(ctx context.Context, chatID string) ([]MessageRow, error) {
 	const sql = `
 		SELECT id, chat_id, parent_message_id, role, content, sources,
-		       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared,
+		       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
 		       verification, trace_id, structured_table, conflicts, trajectory, created_at
 		FROM messages
 		WHERE chat_id = $1
@@ -782,13 +784,13 @@ func (s *PGStore) GetMessageAncestors(ctx context.Context, messageID, chatID str
 	const sql = `
 		WITH RECURSIVE message_tree AS (
 			SELECT id, chat_id, parent_message_id, role, content, sources,
-			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared,
+			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
 			       verification, trace_id, structured_table, conflicts, trajectory, created_at
 			FROM messages
 			WHERE id = $1 AND chat_id = $2
 			UNION ALL
 			SELECT p.id, p.chat_id, p.parent_message_id, p.role, p.content, p.sources,
-			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at, p.feedback_reason, p.feedback_shared,
+			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at, p.feedback_reason, p.feedback_shared, p.feedback_named,
 			       p.verification, p.trace_id, p.structured_table, p.conflicts, p.trajectory, p.created_at
 			FROM messages p
 			INNER JOIN message_tree mt ON mt.parent_message_id = p.id
@@ -863,16 +865,27 @@ func (s *PGStore) AddMessage(ctx context.Context, p AddMessageParams) (*MessageR
 		return nil, fmt.Errorf("AddMessage: %w", err)
 	}
 
+	var diagnosticsJSON []byte
+	if p.Diagnostics != nil {
+		diagnosticsJSON, err = json.Marshal(p.Diagnostics)
+		if err != nil {
+			return nil, fmt.Errorf("AddMessage diagnostics: %w", err)
+		}
+	}
 	const insertSQL = `
-		INSERT INTO messages (chat_id, role, content, sources, is_enhanced, enhanced_query, reasoning, parent_message_id, structured_table, conflicts, trajectory)
-		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7,
+		INSERT INTO messages (chat_id, role, content, sources, is_enhanced, enhanced_query, reasoning, parent_message_id, structured_table, conflicts, trajectory, answer_diagnostics)
+		VALUES ($1, $2::text, $3, $4::jsonb, $5, $6, $7,
 		        -- A parent outside this chat (or a missing one) is stored as
 		        -- NULL: a foreign parent would let a later ancestor walk start
 		        -- in another user's conversation.
 		        (SELECT pm.id FROM messages pm WHERE pm.id = $8::uuid AND pm.chat_id = $1::uuid),
-		        $9::jsonb, $10::jsonb, $11::jsonb)
+		        $9::jsonb, $10::jsonb, $11::jsonb,
+		        CASE WHEN $2::text = 'ai' THEN COALESCE($12::jsonb, '{}'::jsonb) ||
+		            jsonb_build_object('settingsVersion', (SELECT MAX(v.number)
+		                FROM chats c JOIN kb_settings_versions v ON v.kb_id = c.kb_id WHERE c.id = $1))
+		        END)
 		RETURNING id, chat_id, parent_message_id, role, content, sources,
-		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared,
+		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
 		          verification, trace_id, structured_table, conflicts, trajectory, created_at`
 	const updateChatSQL = `UPDATE chats SET updated_at = NOW() WHERE id = $1`
 
@@ -880,7 +893,7 @@ func (s *PGStore) AddMessage(ctx context.Context, p AddMessageParams) (*MessageR
 	err = pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
 		row, err = pgxutil.QueryOne[messageDBRow](ctx, tx, insertSQL,
-			p.ChatID, p.Role, p.Content, sourcesJSON, p.IsEnhanced, p.EnhancedQuery, p.Reasoning, p.ParentMessageID, structuredTableJSON, conflictsJSON, trajectoryJSON)
+			p.ChatID, p.Role, p.Content, sourcesJSON, p.IsEnhanced, p.EnhancedQuery, p.Reasoning, p.ParentMessageID, structuredTableJSON, conflictsJSON, trajectoryJSON, diagnosticsJSON)
 		if err != nil {
 			return fmt.Errorf("AddMessage insert: %w", err)
 		}
@@ -962,10 +975,10 @@ func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, 
 		ct, err := tx.Exec(ctx,
 			`UPDATE messages
 			 SET feedback = $1, feedback_comment = $2, feedback_reason = $3,
-			     feedback_shared = $4, feedback_resolution_id = NULL,
+			     feedback_shared = $4, feedback_named = $7, feedback_resolution_id = NULL,
 			     feedback_updated_at = now()
-			 WHERE id = $5 AND chat_id = $6`,
-			feedbackArg, commentArg, reasonArg, shared, messageID, chatID,
+			 WHERE id = $5 AND chat_id = $6 AND role = 'ai'`,
+			feedbackArg, commentArg, reasonArg, shared, messageID, chatID, in.Rating != nil && in.Named,
 		)
 		if err != nil {
 			return fmt.Errorf("UpdateMessageFeedback update: %w", err)
@@ -988,14 +1001,14 @@ func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, 
 		}
 
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO message_feedback_events (message_id, user_id, rating, comment, reason, shared)
-			 VALUES ($1::uuid, $2, $3, $4, $5, $6)`,
-			messageID, userIDArg, eventRating, commentArg, reasonArg, sharedArg,
+			`INSERT INTO message_feedback_events (message_id, user_id, rating, comment, reason, shared, named, technical_kind)
+			 VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
+			messageID, userIDArg, eventRating, commentArg, reasonArg, sharedArg, in.Rating != nil && in.Named, in.TechnicalKind,
 		); err != nil {
 			return fmt.Errorf("UpdateMessageFeedback insert event: %w", err)
 		}
 
-		return nil
+		return saveFeedbackCopy(ctx, tx, messageID, chatID, in)
 	})
 }
 

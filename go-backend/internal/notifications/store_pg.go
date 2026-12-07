@@ -366,13 +366,20 @@ func (s *PGStore) Create(ctx context.Context, ev Event, recipients []string) ([]
 	var out []Created
 	err := retryConflicts(ctx, func() error {
 		var err error
-		out, err = s.create(ctx, ev, recipients)
+		out, err = create(ctx, s.pool, ev, recipients)
 		return err
 	})
 	return out, err
 }
 
-func (s *PGStore) create(ctx context.Context, ev Event, recipients []string) ([]Created, error) {
+// CreateInTx writes notifications atomically with the action that produced them.
+func CreateInTx(ctx context.Context, tx pgx.Tx, ev Event, recipients []string) ([]Created, error) {
+	return create(ctx, tx, ev, recipients)
+}
+
+func create(ctx context.Context, db interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, ev Event, recipients []string) ([]Created, error) {
 	if len(recipients) == 0 {
 		return nil, nil
 	}
@@ -390,11 +397,11 @@ func (s *PGStore) create(ctx context.Context, ev Event, recipients []string) ([]
 	if err != nil {
 		return nil, fmt.Errorf("notifications create: encode data: %w", err)
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := db.Query(ctx, `
 		WITH r AS (
 			SELECT u.id AS user_id, COALESCE(p.delivery, $9) AS delivery
 			FROM users u
-			LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.type = $2
+			LEFT JOIN notification_preferences p ON p.user_id = u.id AND p.type = $2 AND NOT $10
 			WHERE u.id = ANY($1::uuid[]) AND u.disabled_at IS NULL AND COALESCE(p.delivery, $9) <> 'off'
 		), ins AS (
 			INSERT INTO notifications AS n (user_id, type, kb_id, file_id, chat_id, actor_id, data, coalesce_key)
@@ -419,7 +426,7 @@ func (s *PGStore) create(ctx context.Context, ev Event, recipients []string) ([]
 		JOIN r ON r.user_id = ins.user_id
 		LEFT JOIN users a ON a.id = ins.actor_id`,
 		recipients, string(ev.Type), ev.KBID, ev.FileID, ev.ChatID, ev.ActorID, raw, ev.CoalesceKey,
-		string(ev.Type.DefaultDelivery()))
+		string(ev.Type.DefaultDelivery()), ev.Type.InAppOnly())
 	if err != nil {
 		return nil, fmt.Errorf("notifications create: %w", err)
 	}
@@ -653,6 +660,9 @@ func (s *PGStore) Preferences(ctx context.Context, userID string) ([]Preference,
 	}
 	out := make([]Preference, 0, len(AllTypes))
 	for _, t := range AllTypes {
+		if t.InAppOnly() {
+			continue
+		}
 		d, ok := set[t]
 		if !ok || !d.Valid() {
 			d = t.DefaultDelivery()

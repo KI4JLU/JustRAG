@@ -22,6 +22,17 @@ func registerPublicationRoutes(rc *routeCtx) {
 	fh := kbfeedback.NewHandler(feedbackStore, rc.chatStore, rc.notify)
 	rc.feedbackHandler = fh
 
+	extra := kbfeedback.NewAdditionalHandler(feedbackStore, rc.notify.PublishCreated)
+	rc.mux.Handle("GET /api/kb/{id}/feedback/items/{itemId}/snapshot", rc.kbAdminChain(extra.TopicSnapshot))
+	rc.mux.Handle("GET /api/kb/{id}/update-interval", rc.kbAdminChain(extra.UpdateInterval))
+	rc.mux.Handle("PUT /api/kb/{id}/update-interval", rc.kbAdminChain(extra.UpdateInterval))
+
+	rc.mux.Handle("GET /api/admin/tech-reports", rc.adminChain(extra.ListTech))
+	rc.mux.Handle("GET /api/admin/tech-reports/count", rc.adminChain(extra.TechCount))
+	rc.mux.Handle("GET /api/admin/tech-reports/{groupId}", rc.adminChain(extra.TechDetail))
+	rc.mux.Handle("PATCH /api/admin/tech-reports/{groupId}", rc.adminChain(extra.TechPatch))
+	rc.mux.Handle("GET /api/admin/tech-reports/{groupId}/reports/{reportId}/snapshot", rc.adminChain(extra.TechSnapshot))
+
 	// The rating is the caller's own: kbViewChain, so a previewed request
 	// may read it but not write (only kbUseChain admits preview writes).
 	rc.mux.Handle("GET /api/kb/{id}/rating", rc.kbViewChain(fh.GetRating))
@@ -82,6 +93,10 @@ func newPublicationHandler(rc *routeCtx, feedbackStore kbfeedback.Store) *kbpubl
 // (kbfeedback), when the publication routes are wired.
 func feedbackHookOption(rc *routeCtx) chat.HandlerOption {
 	return chat.WithFeedbackHook(func(ctx context.Context, ev chat.FeedbackEvent) {
+		if ev.Technical {
+			rc.notify.PublishCreated(ctx, ev.Receipt)
+			return
+		}
 		if rc.feedbackHandler != nil {
 			rc.feedbackHandler.OnAnswerFeedback(ctx, ev.KBID, ev.UserID, ev.Rating, ev.Preview)
 		}
