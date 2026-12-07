@@ -21,6 +21,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbmembers"
+	"github.com/justrag/go-backend/internal/kbvisibility"
 )
 
 func testPool(t *testing.T) *pgxpool.Pool {
@@ -611,11 +612,9 @@ func TestRefusedLeaveOrRemoveKeepsFilters(t *testing.T) {
 	}
 }
 
-// Oracle: finding "explicit grants survive unpublish" and migration 0130's
-// kb_revoke_self_joins_trg — a role an admin assigns (SetRole, a bulk invite
-// over a self-join) clears joined_public, so a topic leaving public
-// visibility, even through a bare UPDATE as a previous image writes it,
-// revokes only the self-joined viewers that are left.
+// Oracle: finding "explicit grants survive unpublish" — a role an admin
+// assigns (SetRole, a bulk invite over a self-join) clears joined_public, so
+// kbvisibility.Unpublish revokes only the self-joined viewers that are left.
 func TestExplicitGrantsSurviveUnpublish(t *testing.T) {
 	pool := testPool(t)
 	store := kbmembers.NewStore(pool)
@@ -647,7 +646,10 @@ func TestExplicitGrantsSurviveUnpublish(t *testing.T) {
 		}
 	}
 
-	mustExec(t, pool, `UPDATE knowledge_bases SET visibility = 'private', is_published = false WHERE id = $1`, kbID)
+	newOwner := insertUser(t, pool, "self-join-new-owner")
+	if err := kbvisibility.NewStore(pool).Unpublish(ctx, kbID, newOwner); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		user string

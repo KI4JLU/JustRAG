@@ -175,9 +175,8 @@ func (s *PGStore) Unpublish(ctx context.Context, kbID, newOwnerID string) error 
 			return fmt.Errorf("Unpublish: promote new owner: %w", err)
 		}
 
-		// The visibility UPDATE above already fired kb_revoke_self_joins_trg
-		// (migration 0130), which deletes the same rows; kept explicit so the
-		// rule reads here too.
+		// The only place a topic leaves public visibility, so the only place
+		// self-joins are revoked; staging (is_published = false) keeps them.
 		if _, err := tx.Exec(ctx,
 			`DELETE FROM kb_members WHERE kb_id = $1::uuid AND joined_public AND role = 'view'`, kbID); err != nil {
 			return fmt.Errorf("Unpublish: revoke self-joined viewers: %w", err)

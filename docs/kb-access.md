@@ -286,9 +286,8 @@ KB-Übersicht)
 - Requires an explicit new owner.
 - Revokes self-joined memberships still at `view`. Explicit viewer grants
   and higher roles persist. Chats are kept.
-- The revocation is enforced by the database: `kb_revoke_self_joins_trg` (migration 0130) deletes
-  those rows whenever `visibility` leaves `public`, so it holds for any writer, including a
-  previous image during a rolling deploy. Staging a public topic (the catalog toggle,
+- `kbvisibility.Unpublish` is the only path that makes a public topic private, and it
+  revokes them in the same transaction. Staging a public topic (the catalog toggle,
   `is_published = false`) does not revoke them: joined readers keep it while it is staged.
 - The impact endpoint counts the memberships subject to revocation.
 
@@ -299,22 +298,20 @@ KB-Übersicht)
   review's temporary access (expired or not): it becomes the self-join, so it no longer ends with
   the review but, like any self-join, when the topic leaves `public`. Reviews belong to private
   topics and a direct publication ends them, so a join only meets such a row as a leftover; the
-  backfill (0131) and the subscription bridge (0130) treat it the same way.
+  backfill (0131) treats it the same way.
 - `GET /api/kb/global` lists public memberships of every role, including staged topics.
   The route applies that filter to all system roles.
 - `GET /api/kb/{id}/membership/impact` returns the caller’s chat count.
   `POST /api/kb/{id}/leave` `{"deleteChats": bool}` removes the membership and keeps or deletes
   the caller's chats, ADK sessions and agent runs. `DELETE /api/kb/{id}/membership` always
-  deletes them (the route's meaning before `/leave`, so an older server never reads "keep" as
-  "delete").
+  deletes them (the route's meaning before `/leave`).
 - Retained chats can be read but not continued or branched without access: the branch route
   (`POST /api/chats/{id}/branch`) applies the `kbUseChain` rule to the parent's KB.
 - Migrations 0130/0131 convert explicit public subscriptions and past non-preview
   chats on **published** public topics into viewer memberships where no membership exists
   (never for system admins). Staged topics get none; automatic subscriptions alone grant none.
-- While previous images still run, `kb_subscription_bridge_trg` (migration 0130) turns their
-  subscribe into a self-join and their opt-out into removing it. The follow-up migration that
-  drops `kb_subscriptions` drops it too.
+  The converted subscription rows are removed; 0130's Down rebuilds them from the self-joins.
+  The release needs a maintenance window: no previous image runs beside the new one.
 
 **Catalog** (`GET /api/kb/catalog`)
 

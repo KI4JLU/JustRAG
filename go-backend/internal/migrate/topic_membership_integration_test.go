@@ -15,7 +15,7 @@ import (
 
 // topicJoinFixture runs migrations 0130 and 0131 the way goose does — 0130's
 // statements in one transaction, 0131's one by one in autocommit, so its DO
-// block may COMMIT per topic — against pre-0130 tables in a schema of its own
+// block may COMMIT per batch — against pre-0130 tables in a schema of its own
 // on one connection.
 type topicJoinFixture struct {
 	t    *testing.T
@@ -145,9 +145,9 @@ func (f *topicJoinFixture) usage() string {
 }
 
 // Topics: 1 published public, 2 private, 3 staged public (is_published
-// false), 4 published public already finished by an interrupted earlier run.
-// Users 11–17, 19, 20 are ordinary users, 18 is a system admin. 20 is an
-// editor of topic 3, so topic 3 has no creator (no owner, no admin).
+// false), 4 published public. Users 11–17, 19, 20 are ordinary users, 18 is
+// a system admin. 20 is an editor of topic 3, so topic 3 has no creator (no
+// owner, no admin).
 const topicJoinSeed = `
 	INSERT INTO users SELECT ('00000000-0000-0000-0000-0000000000' || n)::uuid, 'user' FROM generate_series(11, 20) n;
 	UPDATE users SET role = 'admin' WHERE id = '00000000-0000-0000-0000-000000000018';
@@ -164,6 +164,7 @@ const topicJoinSeed = `
 		('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000011', 'subscribed'),
 		('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000013', 'subscribed'),
 		('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000015', 'opted_out'),
+		('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000018', 'subscribed'),
 		('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000016', 'subscribed'),
 		('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000011', 'subscribed'),
 		('00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000011', 'subscribed');
@@ -176,18 +177,37 @@ const topicJoinSeed = `
 		-- 19 reviewed the staged topic 3 and chatted there; 20 is its editor.
 		('00000000-0000-0000-0000-000000000026', '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000019', NULL, '2026-10-01'),
 		('00000000-0000-0000-0000-000000000027', '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000020', NULL, '2026-10-01'),
-		('00000000-0000-0000-0000-000000000028', '00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000012', NULL, '2026-10-01');
+		('00000000-0000-0000-0000-000000000028', '00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000012', NULL, '2026-10-01'),
+		('00000000-0000-0000-0000-000000000029', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000012', NULL, '2026-10-03');
 	INSERT INTO messages VALUES
 		('00000000-0000-0000-0000-000000000021', 'user', '2026-10-01'),
 		('00000000-0000-0000-0000-000000000021', 'ai', '2026-10-02'),
-		('00000000-0000-0000-0000-000000000024', 'user', '2026-10-01');
+		-- A branch copy, dated before its chat: not counted.
+		('00000000-0000-0000-0000-000000000023', 'ai', '2026-09-30'),
+		('00000000-0000-0000-0000-000000000024', 'user', '2026-10-01'),
+		('00000000-0000-0000-0000-000000000029', 'user', '2026-10-03');
 `
 
-// Oracle: the backfill rules in 0131's header, applied by hand to the seed —
-// memberships only on published public topics, never over an existing row,
-// never for a system admin; counters from history before the cutoff plus the
-// triggers' live rows, each row once; a topic an earlier run finished and a
-// repeated run add nothing.
+// The backfill's result for topicJoinSeed, worked out by hand from 0131's
+// header: memberships only on the published public topics 1 and 4, never
+// over an existing row (13), never for a preview chat (14) or a system
+// admin (18); the subscriptions it turned into memberships are gone, the
+// rest stay; every chat and message once, the branch copy not at all.
+const (
+	topicJoinMembers = "1/11:view:true,1/12:view:true,1/13:admin:false,3/20:edit:false,4/11:view:true,4/12:view:true"
+	topicJoinSubs    = "1/15:opted_out,1/18:subscribed,2/16:subscribed,3/11:subscribed"
+	topicJoinUsage   = "1:2026-10-01:3:1:0,1:2026-10-02:0:0:1,1:2026-10-03:1:1:0,2:2026-10-01:1:0:0,3:2026-10-01:2:0:0,4:2026-10-01:1:0:0"
+)
+
+func (f *topicJoinFixture) subscriptions() string {
+	return f.query(`
+		SELECT string_agg(right(kb_id::text, 1) || '/' || right(user_id::text, 2) || ':' || state, ',' ORDER BY kb_id, user_id)
+		FROM kb_subscriptions`)
+}
+
+// Oracle: topicJoinMembers/Subs/Usage, the backfill rules applied by hand;
+// after the backfill the triggers count new activity, and a repeated run
+// (done_at set) re-adds no member who left and counts nothing twice.
 func TestTopicMembershipBackfill(t *testing.T) {
 	f := newTopicJoinFixture(t)
 	f.exec(topicJoinSeed)
@@ -200,34 +220,32 @@ func TestTopicMembershipBackfill(t *testing.T) {
 		t.Errorf("creators = %s, want %s", got, want)
 	}
 
-	// An earlier run was cut short after topic 4: its rows are in and must
-	// not be added again.
-	f.exec(`INSERT INTO kb_topic_join_backfill_kbs VALUES ('00000000-0000-0000-0000-000000000004')`)
+	f.up0131()
 
-	// Live activity between 0130 and 0131: counted by the triggers. The
-	// branch copy (dated before its chat) is not counted.
+	if got := f.memberships(); got != topicJoinMembers {
+		t.Errorf("memberships = %s, want %s", got, topicJoinMembers)
+	}
+	if got := f.subscriptions(); got != topicJoinSubs {
+		t.Errorf("subscriptions = %s, want %s", got, topicJoinSubs)
+	}
+	if got := f.usage(); got != topicJoinUsage {
+		t.Errorf("counters = %s, want %s", got, topicJoinUsage)
+	}
+	if got := f.query(`SELECT (done_at IS NOT NULL)::text FROM kb_topic_join_backfill`); got != "true" {
+		t.Errorf("done marker = %s, want true", got)
+	}
+
+	// New activity: counted by the triggers. The branch copy (dated before
+	// its chat) is not.
 	f.exec(`
 		INSERT INTO chats (id, kb_id, user_id) VALUES
 			('00000000-0000-0000-0000-000000000031', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000016');
 		INSERT INTO messages (chat_id, role) VALUES ('00000000-0000-0000-0000-000000000031', 'user');
-		INSERT INTO messages (chat_id, role, created_at) VALUES ('00000000-0000-0000-0000-000000000031', 'ai', now() - interval '1 hour');
-		-- A row a transaction older than the cutoff wrote late: the backfill's.
-		INSERT INTO chats (id, kb_id, user_id, created_at) VALUES
-			('00000000-0000-0000-0000-000000000032', '00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000016', '2026-10-03')`)
+		INSERT INTO messages (chat_id, role, created_at) VALUES ('00000000-0000-0000-0000-000000000031', 'ai', now() - interval '1 hour')`)
 	today := f.query(`SELECT current_date::text`)
-
-	f.up0131()
-
-	wantMembers := "1/11:view:true,1/12:view:true,1/13:admin:false,3/20:edit:false"
-	if got := f.memberships(); got != wantMembers {
-		t.Errorf("memberships = %s, want %s", got, wantMembers)
-	}
-	wantUsage := "1:2026-10-01:3:1:0,1:2026-10-02:0:0:1,2:2026-10-01:1:0:0,2:2026-10-03:1:0:0,2:" + today + ":1:1:0,3:2026-10-01:2:0:0"
+	wantUsage := strings.Replace(topicJoinUsage, "2:2026-10-01:1:0:0", "2:2026-10-01:1:0:0,2:"+today+":1:1:0", 1)
 	if got := f.usage(); got != wantUsage {
-		t.Errorf("counters = %s, want %s", got, wantUsage)
-	}
-	if got := f.query(`SELECT (done_at IS NOT NULL)::text FROM kb_topic_join_backfill`); got != "true" {
-		t.Errorf("done marker = %s, want true", got)
+		t.Errorf("counters after new activity = %s, want %s", got, wantUsage)
 	}
 
 	// Replay after a leave and a chat deletion: 11 stays gone, the deleted
@@ -237,7 +255,7 @@ func TestTopicMembershipBackfill(t *testing.T) {
 		DELETE FROM chats WHERE id = '00000000-0000-0000-0000-000000000021'`)
 	f.up0131()
 	f.up0130()
-	if got, want := f.memberships(), "1/12:view:true,1/13:admin:false,3/20:edit:false"; got != want {
+	if got, want := f.memberships(), "1/12:view:true,1/13:admin:false,3/20:edit:false,4/12:view:true"; got != want {
 		t.Errorf("memberships after replay = %s, want %s", got, want)
 	}
 	if got := f.usage(); got != wantUsage {
@@ -245,44 +263,73 @@ func TestTopicMembershipBackfill(t *testing.T) {
 	}
 }
 
-// Oracle: the access rules a previous image must not get around while it
-// still serves traffic beside the new one (0130's bridge and revoke
-// triggers), and the rollback contract of 0130's Down: a self-joined viewer
-// is a subscriber again and keeps no view row.
-func TestTopicMembershipTriggersAndDown(t *testing.T) {
+// Oracle: the same hand-worked result as TestTopicMembershipBackfill. With
+// two rows per batch, topic 1's chats (21, 22 | 25 | 29) span three batches;
+// a run stopped in the second chat batch keeps the first, and the next run
+// continues after it, so every row ends up counted once.
+func TestTopicMembershipBackfillResumes(t *testing.T) {
+	f := newTopicJoinFixture(t)
+	f.exec(topicJoinSeed)
+	f.up0130()
+	f.exec(`SET jlurag.topic_join_batch_size = '2'`)
+	// Fails the batch that would record chat 24 as done, before its COMMIT.
+	f.exec(`
+		CREATE FUNCTION stop_backfill() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.chats_after = '00000000-0000-0000-0000-000000000024' THEN
+				RAISE EXCEPTION 'interrupted';
+			END IF;
+			RETURN NEW;
+		END $$;
+		CREATE TRIGGER stop_backfill BEFORE UPDATE ON kb_topic_join_backfill
+		FOR EACH ROW EXECUTE FUNCTION stop_backfill()`)
+
+	stmts := migrationSection(t, "0131_topic_membership_backfill.sql", false)
+	var runErr error
+	for _, stmt := range stmts {
+		if _, runErr = f.conn.ExecContext(f.ctx, stmt); runErr != nil {
+			break
+		}
+	}
+	if runErr == nil || !strings.Contains(runErr.Error(), "interrupted") {
+		t.Fatalf("first run error = %v, want the interruption", runErr)
+	}
+	if got, want := f.query(`SELECT chats_after::text || ':' || (done_at IS NULL)::text FROM kb_topic_join_backfill`),
+		"00000000-0000-0000-0000-000000000022:true"; got != want {
+		t.Errorf("progress after the interruption = %s, want %s", got, want)
+	}
+	// Every subscription batch and the first chat batch (21, 22) are in.
+	if got, want := f.usage(), "1:2026-10-01:2:1:0,1:2026-10-02:0:0:1"; got != want {
+		t.Errorf("counters after the interruption = %s, want %s", got, want)
+	}
+
+	f.exec(`DROP TRIGGER stop_backfill ON kb_topic_join_backfill`)
+	f.up0131()
+	if got := f.memberships(); got != topicJoinMembers {
+		t.Errorf("memberships = %s, want %s", got, topicJoinMembers)
+	}
+	if got := f.subscriptions(); got != topicJoinSubs {
+		t.Errorf("subscriptions = %s, want %s", got, topicJoinSubs)
+	}
+	if got := f.usage(); got != topicJoinUsage {
+		t.Errorf("counters = %s, want %s", got, topicJoinUsage)
+	}
+}
+
+// Oracle: the rollback contract of 0130's Down — a self-joined viewer is a
+// subscriber again and keeps no view row, someone who left after the upgrade
+// stays gone, the rows the backfill kept (opt-out, admin, private, staged)
+// are untouched.
+func TestTopicMembershipDown(t *testing.T) {
 	f := newTopicJoinFixture(t)
 	f.exec(topicJoinSeed)
 	f.up0130()
 	f.up0131()
 
-	// Previous image: subscribe 14 and the system admin 18 to topic 1, 16 to
-	// the staged topic 3; 12 opts out (self-joined), 13 opts out (admin).
+	// After the upgrade: 12 leaves topic 4, 15 joins it.
 	f.exec(`
-		INSERT INTO kb_subscriptions VALUES
-			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000014', 'subscribed'),
-			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000018', 'subscribed'),
-			('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000016', 'subscribed'),
-			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000012', 'opted_out');
-		UPDATE kb_subscriptions SET state = 'opted_out'
-		WHERE kb_id = '00000000-0000-0000-0000-000000000001' AND user_id = '00000000-0000-0000-0000-000000000013'`)
-	if got, want := f.memberships(), "1/11:view:true,1/13:admin:false,1/14:view:true,3/20:edit:false,4/11:view:true,4/12:view:true"; got != want {
-		t.Errorf("after bridge = %s, want %s", got, want)
-	}
-
-	// An explicit viewer grant on topic 1, then a previous image unpublishes
-	// it: the self-joined viewers go, the grant and the admin stay.
-	f.exec(`
-		INSERT INTO kb_members (kb_id, user_id, role) VALUES
-			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000017', 'view');
-		UPDATE knowledge_bases SET visibility = 'private', is_published = false
-		WHERE id = '00000000-0000-0000-0000-000000000001'`)
-	if got, want := f.memberships(), "1/13:admin:false,1/17:view:false,3/20:edit:false,4/11:view:true,4/12:view:true"; got != want {
-		t.Errorf("after unpublish = %s, want %s", got, want)
-	}
-
-	// Rollback: the self-joined viewers of topic 4 (11, 12 from the
-	// backfill, 15 added here) become subscribers again.
-	f.exec(`
+		DELETE FROM kb_members
+		WHERE kb_id = '00000000-0000-0000-0000-000000000004' AND user_id = '00000000-0000-0000-0000-000000000012';
 		INSERT INTO kb_members (kb_id, user_id, role, joined_public) VALUES
 			('00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000015', 'view', true)`)
 	f.exec(`BEGIN`)
@@ -292,13 +339,12 @@ func TestTopicMembershipTriggersAndDown(t *testing.T) {
 	f.exec(`COMMIT`)
 	if got, want := f.query(`
 		SELECT string_agg(right(kb_id::text, 1) || '/' || right(user_id::text, 2) || ':' || role, ',' ORDER BY kb_id, user_id)
-		FROM kb_members`), "1/13:admin,1/17:view,3/20:edit"; got != want {
+		FROM kb_members`), "1/13:admin,3/20:edit"; got != want {
 		t.Errorf("members after down = %s, want %s", got, want)
 	}
-	if got, want := f.query(`
-		SELECT string_agg(right(user_id::text, 2) || ':' || state, ',' ORDER BY user_id) FROM kb_subscriptions
-		WHERE kb_id = '00000000-0000-0000-0000-000000000004'`), "11:subscribed,12:subscribed,15:subscribed"; got != want {
-		t.Errorf("subscriptions after down = %q, want %q", got, want)
+	if got, want := f.subscriptions(),
+		"1/11:subscribed,1/12:subscribed,1/15:opted_out,1/18:subscribed,2/16:subscribed,3/11:subscribed,4/11:subscribed,4/15:subscribed"; got != want {
+		t.Errorf("subscriptions after down = %s, want %s", got, want)
 	}
 }
 
@@ -315,10 +361,10 @@ func (f *topicJoinFixture) reviewState() string {
 }
 
 // Oracle: the review rules of 0130's header and 0131's — an expert review's
-// temporary access (0127) is no self-join: the backfill and the bridge turn
-// it into the self-join rather than leaving the user with access that ends
-// (or has ended), a row is never both (the CHECK), and the revoke trigger
-// leaves a review's access alone.
+// temporary access (0127) is no self-join: the backfill turns a subscriber's
+// into the self-join rather than leaving them with access that ends (or has
+// ended), leaves one without a subscription or chat alone, and a row is
+// never both (the CHECK).
 func TestTopicMembershipReviewGrants(t *testing.T) {
 	f := newTopicJoinFixture(t)
 	f.exec(topicJoinSeed)
@@ -343,27 +389,5 @@ func TestTopicMembershipReviewGrants(t *testing.T) {
 		UPDATE kb_members SET joined_public = true
 		WHERE user_id = '00000000-0000-0000-0000-000000000017'`); err == nil {
 		t.Error("a row both self-joined and a review grant was accepted")
-	}
-
-	// A previous image subscribes 17: the review grant becomes the
-	// self-join. 19 gets a review grant on topic 1 afterwards.
-	f.exec(`
-		INSERT INTO kb_subscriptions VALUES
-			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000017', 'subscribed');
-		INSERT INTO kb_members (kb_id, user_id, role, review_id, expires_at) VALUES
-			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000019', 'view',
-			 '00000000-0000-0000-0000-000000000099', now() + interval '1 day')`)
-	want = "1/11:view:true:-,1/12:view:true:-,1/13:admin:false:-,1/16:view:true:-,1/17:view:true:-,1/19:view:false:active,3/20:edit:false:-,4/11:view:true:-,4/12:view:true:-"
-	if got := f.reviewState(); got != want {
-		t.Errorf("after bridge = %s, want %s", got, want)
-	}
-
-	// Unpublishing revokes the self-joins; the review's access is not one.
-	f.exec(`
-		UPDATE knowledge_bases SET visibility = 'private', is_published = false
-		WHERE id = '00000000-0000-0000-0000-000000000001'`)
-	want = "1/13:admin:false:-,1/19:view:false:active,3/20:edit:false:-,4/11:view:true:-,4/12:view:true:-"
-	if got := f.reviewState(); got != want {
-		t.Errorf("after unpublish = %s, want %s", got, want)
 	}
 }

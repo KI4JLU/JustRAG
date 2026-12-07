@@ -380,9 +380,7 @@ type leaveRequest struct {
 }
 
 // Leave handles POST /api/kb/{id}/leave with {"deleteChats": bool}. The
-// field is required: keeping the chats must be asked for, not inferred. A
-// previous image has no such route and refuses the request, so a "keep my
-// chats" leave never reaches a server that would delete them.
+// field is required: keeping the chats must be asked for, not inferred.
 func (h *Handler) Leave(w http.ResponseWriter, r *http.Request) {
 	var body leaveRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil || body.DeleteChats == nil {

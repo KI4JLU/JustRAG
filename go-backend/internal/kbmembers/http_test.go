@@ -849,9 +849,8 @@ func leaveRequest(t *testing.T, method, target string, body string) *http.Reques
 }
 
 // Oracle: the route's contract in API.md — DELETE /membership keeps the
-// semantics previous images gave it (chats are deleted, a deleteChats=false
-// query is ignored), so a client choosing to keep its chats must use
-// POST /leave, which a previous image refuses.
+// semantics it always had (chats are deleted, a deleteChats=false query is
+// ignored), so a client choosing to keep its chats must use POST /leave.
 func TestLeaveKB_DeleteAlwaysDeletesChats(t *testing.T) {
 	store := &mockStore{}
 	rr := httptest.NewRecorder()
