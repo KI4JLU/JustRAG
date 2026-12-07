@@ -59,7 +59,7 @@ function memoryStorage(): Storage {
 
 const kb = (id: string, name: string, manage: boolean): KnowledgeBase => ({
     id, name, description: null, userId: 'u1', createdAt: '2026-01-01T00:00:00Z', isPro: false,
-    aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+    
     capabilities: { seeSources: true, addSources: manage, previewSources: true, downloadSources: true, seeCitations: true, manageSources: manage },
 } as KnowledgeBase);
 

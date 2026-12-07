@@ -5,7 +5,7 @@ import {
     Upload, BookOpen, ToggleLeft, ToggleRight, X, Search, Rss, Link
 } from 'lucide-react';
 import { Button } from '@ki4jlu/design-system';
-import type { KnowledgeBase, FileEntry, GlobalKbEditor, SafeAIConfig, RssFeed, ConfluenceSource, ConfluenceConnectionInfo, ConfluenceSpace, ConfluencePage, ConfluencePageWithPath, SyncSchedule } from '../types';
+import type { KnowledgeBase, FileEntry, GlobalKbEditor, RssFeed, ConfluenceSource, ConfluenceConnectionInfo, ConfluenceSpace, ConfluencePage, ConfluencePageWithPath, SyncSchedule } from '../types';
 import { crawlRecord } from '../utils/crawlRecord';
 import { API_BASE_URL } from '../api';
 import { MAX_FILES_PER_GLOBAL_KB } from '../constants';
@@ -57,7 +57,6 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
     const [editorLoading, setEditorLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [uploading, setUploading] = useState(false);
-    const [availableConfigs, setAvailableConfigs] = useState<SafeAIConfig[]>([]);
 
     // URL fetch state
     const [fetchUrl, setFetchUrl] = useState('');
@@ -84,13 +83,6 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
     const [showConfluenceModal, setShowConfluenceModal] = useState(false);
     const confluenceEnabled = siteConfigs?.confluence_enabled === 'true';
 
-    // AI config state
-    const [aiConfigId, setAiConfigId] = useState(kb.aiConfigId || '');
-    const [chatModel, setChatModel] = useState(kb.chatModel || '');
-    const [embeddingModel, setEmbeddingModel] = useState(kb.embeddingModel || '');
-    const [rerankModel, setRerankModel] = useState(kb.rerankModel || '');
-    const [ttsModel, setTtsModel] = useState(kb.ttsModel || '');
-
     const fetchFiles = useCallback(async () => {
         try {
             const res = await axios.get(`${API_BASE_URL}/api/kb/${kb.id}/files`);
@@ -112,16 +104,6 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
         }
     }, [kb.id, toast, t]);
 
-    const fetchConfigs = useCallback(async () => {
-        try {
-            const res = await axios.get(`${API_BASE_URL}/api/public/configs`);
-            setAvailableConfigs(res.data);
-        } catch (err: unknown) {
-            console.error('Failed to fetch configs:', err);
-            toast.error(userErrorMessage(err, t, { fallbackKey: 'configsFetchError' }));
-        }
-    }, [toast, t]);
-
     const handleSave = async () => {
         if (!validate({ name })) return;
         const optimistic = {
@@ -129,11 +111,6 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
             headerText: headerText || null,
             examplePrompts: examplePrompts || null,
             systemPrompt: systemPrompt || null,
-            aiConfigId: aiConfigId || null,
-            chatModel: chatModel || null,
-            embeddingModel: embeddingModel || null,
-            rerankModel: rerankModel || null,
-            ttsModel: ttsModel || null,
         };
         onUpdate(optimistic as KnowledgeBase);
         setSaving(true);
@@ -144,12 +121,7 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
                 headerText: headerText || null,
                 examplePrompts: examplePrompts || null,
                 systemPrompt: systemPrompt || null,
-                aiConfigId: aiConfigId || null,
-                chatModel: chatModel || null,
-                embeddingModel: embeddingModel || null,
-                rerankModel: rerankModel || null,
-                ttsModel: ttsModel || null,
-            });
+                                });
             onUpdate(res.data);
         } catch {
             onUpdate(kb);
@@ -337,13 +309,12 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
     useEffect(() => {
         fetchFiles();
         fetchEditors();
-        fetchConfigs();
         fetchRssFeeds();
         if (confluenceEnabled) {
             fetchConfluenceConnection();
             fetchConfluenceSources();
         }
-    }, [fetchFiles, fetchEditors, fetchConfigs, fetchRssFeeds, confluenceEnabled, fetchConfluenceConnection, fetchConfluenceSources]);
+    }, [fetchFiles, fetchEditors, fetchRssFeeds, confluenceEnabled, fetchConfluenceConnection, fetchConfluenceSources]);
 
     const handleSaveConfluenceConnection = async (token: string, displayName?: string) => {
         setConfluenceLoading(true);
@@ -448,7 +419,6 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
         }
     };
 
-    const selectedConfig = availableConfigs.find(c => c.id === aiConfigId);
     const getStatusLabel = (file: FileEntry) => {
         if (file.status === 'processing') {
             return `${t('status.processing')} (${file.progress}%)`;
@@ -961,61 +931,6 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
                             <div style={{ textAlign: 'center', padding: '1rem', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
                                 {t('noEditors')}
                             </div>
-                        )}
-                    </div>
-                </section>
-
-                {/* AI Configuration */}
-                <section style={{ background: 'var(--bg-secondary)', borderRadius: '12px', padding: '1.5rem', border: '1px solid var(--border-color)' }}>
-                    <h2 style={{ margin: '0 0 1rem', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <Sparkles size={18} /> {t('aiConfiguration')}
-                    </h2>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
-                        <div>
-                            <label htmlFor="gkb-ai-provider" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>{t('admAiProvider')}</label>
-                            <select
-                                id="gkb-ai-provider"
-                                value={aiConfigId}
-                                onChange={(e) => { setAiConfigId(e.target.value); setChatModel(''); setEmbeddingModel(''); setRerankModel(''); setTtsModel(''); }}
-                                style={{ width: '100%', padding: '0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-primary)', color: 'var(--text-primary)' }}
-                            >
-                                <option value="">{t('defaultProvider')}</option>
-                                {availableConfigs.map(c => (
-                                    <option key={c.id} value={c.id}>{c.name} ({c.provider})</option>
-                                ))}
-                            </select>
-                        </div>
-                        {selectedConfig && (
-                            <>
-                                <div>
-                                    <label htmlFor="gkb-chat-model" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>{t('admChatModel')}</label>
-                                    <select id="gkb-chat-model" value={chatModel} onChange={(e) => setChatModel(e.target.value)} style={{ width: '100%', padding: '0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-primary)', color: 'var(--text-primary)' }}>
-                                        <option value="">{t('standard')}</option>
-                                        {selectedConfig.chat_models.map(m => <option key={m} value={m}>{m}</option>)}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label htmlFor="gkb-embedding-model" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>{t('admEmbeddingModel')}</label>
-                                    <select id="gkb-embedding-model" value={embeddingModel} onChange={(e) => setEmbeddingModel(e.target.value)} style={{ width: '100%', padding: '0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-primary)', color: 'var(--text-primary)' }}>
-                                        <option value="">{t('standard')}</option>
-                                        {selectedConfig.embedding_models.map(m => <option key={m} value={m}>{m}</option>)}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label htmlFor="gkb-rerank-model" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>{t('admRerankModel')}</label>
-                                    <select id="gkb-rerank-model" value={rerankModel} onChange={(e) => setRerankModel(e.target.value)} style={{ width: '100%', padding: '0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-primary)', color: 'var(--text-primary)' }}>
-                                        <option value="">{t('standard')}</option>
-                                        {selectedConfig.rerank_models.map(m => <option key={m} value={m}>{m}</option>)}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label htmlFor="gkb-tts-model" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>{t('admTtsModel')}</label>
-                                    <select id="gkb-tts-model" value={ttsModel} onChange={(e) => setTtsModel(e.target.value)} style={{ width: '100%', padding: '0.5rem', borderRadius: '6px', border: '1px solid var(--border-color)', background: 'var(--bg-primary)', color: 'var(--text-primary)' }}>
-                                        <option value="">{t('admNone')}</option>
-                                        {selectedConfig.tts_models.map(m => <option key={m} value={m}>{m}</option>)}
-                                    </select>
-                                </div>
-                            </>
                         )}
                     </div>
                 </section>
