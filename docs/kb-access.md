@@ -71,7 +71,9 @@ Consequences:
 - While a public topic is staged, a self-joined reader (`joined_public`, role `view`) keeps
   reading it and their chats but may not use it: `kbUseChain`, `POST /api/chats/{id}/branch`
   and OpenAI-compatible chat completions answer `403 kb_not_published_readonly`
-  (`kbaccess.StagedReadOnly`, checked where `kb_join_required` is). Explicit members, KB
+  (`kbaccess.StagedReadOnly`, checked where `kb_join_required` is), and so does renaming
+  such a chat (`PATCH /api/chats/{id}`); deleting it stays allowed, since it removes only
+  the caller's own chat. Explicit members, KB
   admins and owners and system admins are unaffected — a system admin also when their row
   is a self-join (promoted after joining); the KB payload carries
   `chatReadOnly` so the web app shows the chat read-only. `/api/v1` and MCP keep serving the

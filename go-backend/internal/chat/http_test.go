@@ -505,6 +505,47 @@ func TestRenameChat_StoreErrors(t *testing.T) {
 	}
 }
 
+// Oracle: kbaccess.StagedReadOnly — a self-joined reader's chat on a staged
+// topic keeps its title (403 kb_not_published_readonly, store untouched);
+// an explicit viewer, the same reader once the topic is published, a system
+// admin and a chat started in a preview rename as before.
+func TestRenameChat_StagedSelfJoinReadOnly(t *testing.T) {
+	staged := &kbaccess.KnowledgeBase{ID: "kb-1", IsGlobal: true}
+	preview := "view"
+	for _, tc := range []struct {
+		name       string
+		kb         *kbaccess.KnowledgeBase
+		selfJoined bool
+		sysRole    string
+		preview    *string
+		want       int
+	}{
+		{"self-joined reader, staged", staged, true, "user", nil, http.StatusForbidden},
+		{"explicit viewer, staged", staged, false, "user", nil, http.StatusNoContent},
+		{"self-joined reader, published", publicKB(), true, "user", nil, http.StatusNoContent},
+		{"self-joined reader promoted to admin", staged, true, "admin", nil, http.StatusNoContent},
+		{"preview chat", staged, true, "user", &preview, http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &mockStore{chat: &chat.ChatRow{ID: renameChatIDCanonical, KbID: "kb-1", UserID: "user-1", PreviewRole: tc.preview}}
+			h := chat.NewHandler(store, nil, nil,
+				chat.WithKBAccess(branchKBAccess{kb: tc.kb, role: "view", selfJoined: tc.selfJoined}))
+			user := testUser()
+			user.Role = tc.sysRole
+			rr := httptest.NewRecorder()
+			h.RenameChat(rr, renameRequest(renameChatID, "Neu", user))
+			if rr.Code != tc.want {
+				t.Fatalf("got %d, want %d: %s", rr.Code, tc.want, rr.Body)
+			}
+			if tc.want == http.StatusForbidden {
+				if !strings.Contains(rr.Body.String(), kbaccess.NotPublishedReadOnlyCode) || store.renamedTo != "" {
+					t.Fatalf("body %s, store saw %q: want the read-only code and no store call", rr.Body, store.renamedTo)
+				}
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Tests: SubmitFeedback
 // ---------------------------------------------------------------------------

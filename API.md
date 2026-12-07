@@ -1201,6 +1201,7 @@ characters, not bytes). Renaming does not change
 | `204` | Renamed (no body) |
 | `400` | Invalid or oversize JSON, empty title, a control character, or title over 200 characters |
 | `401` | Not authenticated |
+| `403` | `{"code":"kb_not_published_readonly"}`: the chat lies on a staged topic the caller joined themselves, so it is read-only, title included. Deleting it (`DELETE /chats/{id}`) stays allowed |
 | `404` | `{id}` is not a UUID, the chat does not exist, or it belongs to another user |
 
 **`GET /chat/rag-system-prompt?lang=de|en`** returns the fixed answer
