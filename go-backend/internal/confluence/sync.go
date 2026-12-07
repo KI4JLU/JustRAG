@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -286,6 +287,10 @@ dispatch:
 				bumpSuccess()
 
 			case "skip":
+				if source.IncludeAttachments && !hasMarkdownRow(j.existing) &&
+					syncAttachmentsOnly(ctx, deps, source, client, j.pageID, j.existing) {
+					markChange()
+				}
 				bumpSuccess()
 			}
 		})
@@ -465,6 +470,74 @@ func isPageUpdated(page ConfluencePage, existing []ConfluenceFileRow, warnOnce *
 	return len(existing) == 0 || pageModified.After(oldest)
 }
 
+// hasMarkdownRow reports whether the page's own text was imported.
+func hasMarkdownRow(rows []ConfluenceFileRow) bool {
+	return slices.ContainsFunc(rows, func(f ConfluenceFileRow) bool { return f.Type == "text/markdown" })
+}
+
+// syncAttachmentsOnly brings the attachments of an unchanged page without text
+// up to date: uploading, replacing or deleting an attachment does not change
+// the page's version date. Unchanged attachments keep their rows. It reports
+// whether it found anything to delete or import.
+func syncAttachmentsOnly(
+	ctx context.Context,
+	deps SyncDeps,
+	source *ConfluenceSourceRow,
+	client *ConfluenceClient,
+	pageID string,
+	existing []ConfluenceFileRow,
+) bool {
+	attachments, err := client.GetPageAttachments(ctx, pageID)
+	if err != nil {
+		slog.Warn("failed to fetch page attachments", "pageId", pageID, "error", err)
+		return false
+	}
+	stale, missing := diffAttachments(existing, attachments)
+	if err := deleteConfluenceFiles(ctx, deps, stale); err != nil {
+		// Importing now would duplicate the rows; the next sync tries again.
+		slog.Warn("failed to delete old attachment files", "pageId", pageID, "error", err)
+		return false
+	}
+	importAttachments(ctx, deps, source, client, pageID, missing)
+	return len(stale) > 0 || len(missing) > 0
+}
+
+// diffAttachments compares a page's stored attachment rows with its current
+// attachments (titles are unique per page). stale rows were deleted or
+// replaced in Confluence; missing attachments have to be imported.
+//
+// An attachment without a row either failed to download or was skipped as an
+// unsupported binary. One that may be the latter is only fetched when it is
+// newer than the oldest row, not on every sync.
+func diffAttachments(existing []ConfluenceFileRow, current []ConfluenceAttachment) (stale []ConfluenceFileRow, missing []ConfluenceAttachment) {
+	byTitle := make(map[string]ConfluenceAttachment, len(current))
+	for _, att := range current {
+		byTitle[att.Title] = att
+	}
+	newerThan := func(att ConfluenceAttachment, t time.Time) bool {
+		return att.ModifiedAt != nil && att.ModifiedAt.After(t)
+	}
+
+	var oldest time.Time
+	kept := make(map[string]bool, len(existing))
+	for _, f := range existing {
+		if oldest.IsZero() || f.CreatedAt.Before(oldest) {
+			oldest = f.CreatedAt
+		}
+		if att, ok := byTitle[f.Name]; !ok || newerThan(att, f.CreatedAt) {
+			stale = append(stale, f)
+		} else {
+			kept[f.Name] = true
+		}
+	}
+	for _, att := range current {
+		if !kept[att.Title] && (parser.IsKnownType(att.MediaType, att.Title) || newerThan(att, oldest)) {
+			missing = append(missing, att)
+		}
+	}
+	return stale, missing
+}
+
 // importPage fetches a page's content, converts to markdown, stores the file,
 // and enqueues it for processing.
 func importPage(
@@ -580,7 +653,18 @@ func importPageAttachments(
 		slog.Warn("failed to fetch page attachments", "pageId", pageID, "error", err)
 		return
 	}
+	importAttachments(ctx, deps, source, client, pageID, attachments)
+}
 
+// importAttachments downloads, stores and enqueues the given attachments.
+func importAttachments(
+	ctx context.Context,
+	deps SyncDeps,
+	source *ConfluenceSourceRow,
+	client *ConfluenceClient,
+	pageID string,
+	attachments []ConfluenceAttachment,
+) {
 	for _, att := range attachments {
 		data, err := client.DownloadAttachment(ctx, att.DownloadLink)
 		if err != nil {
