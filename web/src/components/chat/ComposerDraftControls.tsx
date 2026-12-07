@@ -100,9 +100,22 @@ export function EnhanceDraftMenu() {
 }
 
 export function DraftSubmit({ canSend }: { canSend: boolean }) {
-  const { chat: { draft, loading } } = useKbChat();
+  const { chat: { draft, loading, canStopTurn, stoppingTurn, stopTurn } } = useKbChat();
   const { t } = useTheme();
   const hasText = useSyncExternalStore(draft.subscribe, draft.hasText);
+  if (canStopTurn) {
+    return (
+      <PromptInputSubmit
+        id="chat-composer-submit"
+        className="size-10"
+        type="button"
+        status="streaming"
+        disabled={stoppingTurn}
+        aria-label={t(stoppingTurn ? 'chatTurnStopping' : 'chatTurnStop')}
+        onClick={stopTurn}
+      />
+    );
+  }
   return (
     <PromptInputSubmit
       id="chat-composer-submit"

@@ -20,7 +20,8 @@ import { splitLeadingEmoji } from './leadingEmoji';
 import { buildKeptSections, isKept, type KeptSection } from './historyOrder';
 import { CHAT_SWITCH_KEYSHORTCUTS } from './chatSwitchKeys';
 import { KIND_ICON } from './historyIcons';
-import { HistoryPreview, HistoryRow } from './HistoryRow';
+import { HistoryPreview, HistoryRow, type HistoryRowProps } from './HistoryRow';
+import { useHistoryTurn } from './useHistoryTurn';
 import '../shell/sidebar-primitives.css';
 import './HistoryPanel.css';
 
@@ -248,25 +249,11 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
                 <HoverPreviewGroup side="right" align="start">
                 <SidebarRail aria-keyshortcuts={CHAT_SWITCH_KEYSHORTCUTS}>
                 {/* In the order of the expanded list (grouped), which Alt+↑/↓ walks. */}
-                {[...keptItems, ...groups.flatMap(group => group.items)].map(item => {
-                    const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
-                    const isActive = item.kind !== 'artifact' && item.id === activeChatId;
-                    return (
-                        <li key={`${item.kind}-${item.id}`}>
-                            {/* The 60px column has room for the icon only: title and topic are in the preview. */}
-                            <HoverPreview content={<HistoryPreview item={item} overview={sectionOf(item.source as ChatListEntry)} />}>
-                                <SidebarRailItem
-                                    onClick={() => openItem(item)}
-                                    active={isActive}
-                                    aria-label={item.title}
-                                >
-                                    {/* Same icon as the expanded card: a leading emoji wins. */}
-                                    {splitLeadingEmoji(item.title).emoji ?? <Icon aria-hidden="true" />}
-                                </SidebarRailItem>
-                            </HoverPreview>
-                        </li>
-                    );
-                })}
+                {[...keptItems, ...groups.flatMap(group => group.items)].map(item => (
+                    <HistoryRailRow key={`${item.kind}-${item.id}`} item={item}
+                        active={item.kind !== 'artifact' && item.id === activeChatId}
+                        overview={sectionOf(item.source as ChatListEntry)} onOpen={openItem} />
+                ))}
                 {pageEnd && <li>{pageEnd}</li>}
                 </SidebarRail>
                 </HoverPreviewGroup>
@@ -492,3 +479,19 @@ export function NewChatButton({ onStarted }: { onStarted: () => void }) {
         </Button>
     );
 }
+
+
+const HistoryRailRow = memo(function HistoryRailRow({ item, active, overview, onOpen }: Pick<HistoryRowProps, 'item' | 'active' | 'overview' | 'onOpen'>) {
+    const turn = useHistoryTurn(item);
+    const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
+    const label = turn.label ? `${item.title} · ${turn.label}` : item.title;
+    return (
+        <li>
+            <HoverPreview content={<HistoryPreview item={item} overview={overview} />}>
+                <SidebarRailItem onClick={() => onOpen(item)} active={active} aria-label={label} status={turn.status}>
+                    {splitLeadingEmoji(item.title).emoji ?? <Icon aria-hidden="true" />}
+                </SidebarRailItem>
+            </HoverPreview>
+        </li>
+    );
+});

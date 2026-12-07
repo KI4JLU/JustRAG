@@ -1,7 +1,10 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import axios from 'axios';
-import type { Message, MessageSource, MessageVerification, StructuredTable, KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, MessageConflict, MessageAttachment, TrajectoryEvent } from '../types';
+import type { KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, ChatTurnSummary, MessageAttachment, Message } from '../types';
 import { API_BASE_URL } from '../api';
+import { useChatTurnMarker, useChatTurns } from '../chatTurns/context';
+import { mergeTurnAnswer, type TurnAnswer } from '../chatTurns/answer';
+import { fetchChatMessages, type RawChatMessage } from '../chatTurns/messages';
 import { useTheme } from '../contexts/ThemeContext';
 
 import { useModalContext } from '../contexts/ModalContext';
@@ -11,7 +14,7 @@ import { chatSourceSelection } from '../utils/kbAccess';
 import { addMessageToTree, updateMessageInTree, buildMessageMap, getPathToRoot, findDefaultLeaf, isTempMessageId, nearestPersistedAncestorId } from '../utils/messageTree';
 import { createComposerDraft } from './composerDraft';
 import { useMessageTree } from './useMessageTree';
-import { useChatStream } from './useChatStream';
+import { useChatStream, type RegenerateSend } from './useChatStream';
 import { alignKbPreviewWithChat } from '../preview/kbPreview';
 
 /** The role card a new chat starts from (the start page's „Rollenauswahl"). */
@@ -24,45 +27,6 @@ export interface RoleStart {
   instruction: string;
   /** The card's suggestions under the input field (an `input` card). */
   suggestions?: { questionsOn: boolean; questionMode: 'dynamic' | 'fixed'; dynamicCount: number; fixedQuestions: string[] };
-}
-
-interface RawChatMessage {
-  id: string;
-  createdAt?: string;
-  parentMessageId?: string | null;
-  role: 'user' | 'ai';
-  content: string;
-  sources?: string | MessageSource[];
-  isEnhanced?: boolean;
-  reasoning?: string;
-  feedback?: 'positive' | 'negative' | null;
-  verification?: MessageVerification | null;
-  traceId?: string | null;
-  structured_table?: StructuredTable | null;
-  conflicts?: MessageConflict[];
-  attachments?: MessageAttachment[];
-  trajectory?: TrajectoryEvent[];
-}
-
-async function fetchChatMessages(chatId: string): Promise<Message[]> {
-  const res = await axios.get<RawChatMessage[]>(`${API_BASE_URL}/api/chats/${chatId}/messages`);
-  return res.data.map((m) => ({
-    id: m.id,
-    createdAt: m.createdAt,
-    parentMessageId: m.parentMessageId || undefined,
-    role: m.role,
-    content: m.content,
-    sources: typeof m.sources === 'string' ? (() => { try { return JSON.parse(m.sources as string); } catch { return []; } })() : m.sources,
-    isEnhanced: m.isEnhanced,
-    reasoning: m.reasoning,
-    feedback: m.feedback,
-    verification: m.verification ?? null,
-    traceId: m.traceId ?? null,
-    structured_table: m.structured_table ?? null,
-    conflicts: m.conflicts,
-    ...(m.trajectory?.length ? { trajectory: m.trajectory } : {}),
-    ...(m.attachments?.length ? { attachments: m.attachments } : {}),
-  }));
 }
 
 export type ChatRenameOutcome =
@@ -79,6 +43,14 @@ interface UseChatParams {
   reasoningLevel: 'low' | 'medium' | 'high';
   onInsert?: (row: ChatListEntry) => void;
   onResearchLoaded?: () => void;
+  onOpenRunningTurn?: (chatId: string) => void;
+  chatVisible?: boolean;
+}
+
+interface RegenerateAttempt {
+  questionId: string;
+  text: string;
+  send: RegenerateSend;
 }
 
 interface ComposerSubmission {
@@ -93,12 +65,13 @@ interface ComposerSubmission {
 export function useChat({
   currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
-  onResearchLoaded, onInsert,
+  onResearchLoaded, onInsert, onOpenRunningTurn, chatVisible = true,
 }: UseChatParams) {
   const { language, t } = useTheme();
 
   const { showConfirm, showPrompt } = useModalContext();
   const toast = useToast();
+  const turns = useChatTurns();
 
   // Compose: message tree state and navigation
   const tree = useMessageTree();
@@ -156,6 +129,7 @@ export function useChat({
       const revision = nextChatRead();
       const res = await axios.get<ChatEntry[]>(`${API_BASE_URL}/api/kb/${kbId}/chats`, { signal });
       if (signal?.aborted || currentKbIdRef.current !== kbId) return;
+      turns?.observeRows(res.data, revision);
       setHistorySnapshot({ rows: res.data, revision });
       setChats(res.data);
     } catch (err: unknown) {
@@ -163,7 +137,7 @@ export function useChat({
       console.error('Failed to fetch chats:', err);
       toast.error(t('chatListLoadError'));
     }
-  }, [toast, t]);
+  }, [toast, t, turns]);
 
   // Refs
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -206,6 +180,17 @@ export function useChat({
     }
   }, [setMessageTree, setActiveLeafId, t, toast]);
 
+  const [runningTarget, setRunningTarget] = useState<{ chatId: string; turnId: string } | null>(null);
+  const onBusy = useCallback((chatId: string, turnId: string) => {
+    toast.error(t('chatTurnBusy'), {
+      action: { label: t('chatTurnOpenRunning'), onClick: () => {
+        setRunningTarget({ chatId, turnId });
+        onOpenRunningTurn?.(chatId);
+        turns?.open(chatId, turnId);
+      } },
+    });
+  }, [onOpenRunningTurn, turns, toast, t]);
+
   // Compose: SSE streaming
   const stream = useChatStream({
     currentKb, files, enhance,
@@ -213,9 +198,21 @@ export function useChat({
     setMessageTree, messageTreeRef, setActiveLeafId,
     activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
     fetchChats, fetchChatsTimerRef, reconcileAnswer,
-    t,
+    t, turns, onBusy,
   });
-  const { loading, chatAbortRef, leaveChat } = stream;
+  const { loading: submitting, chatAbortRef, leaveChat } = stream;
+  const marker = useChatTurnMarker(activeChatId);
+  const [presented, setPresented] = useState<{ chatId: string; turnId: string; saved: boolean; stopping?: boolean } | null>(null);
+  const currentTurn = presented?.chatId === activeChatId && presented.turnId === marker?.turn?.id ? presented : null;
+  const runningTurnId = marker?.turn?.status === 'running' && !currentTurn?.saved ? marker.turn.id : null;
+  const awaitingSettlement = currentTurn && !currentTurn.saved && marker?.turn?.status !== 'running';
+  const detachedTurnPending = runningTurnId !== null || !!awaitingSettlement;
+  const loading = submitting || detachedTurnPending;
+
+  const stopTurn = useCallback(() => {
+    if (!activeChatId || activeChatIdRef.current !== activeChatId || !runningTurnId) return;
+    void turns?.cancel(activeChatId, runningTurnId).catch(() => toast.error(t('chatTurnStopFailed')));
+  }, [activeChatId, runningTurnId, turns, toast, t]);
 
   // Cleanup timers and abort in-flight SSE on unmount. The ref *objects* are
   // captured locally so the cleanup reads their latest .current at unmount
@@ -252,6 +249,10 @@ export function useChat({
   // that failed, or that a later selection (or a new chat) overtook: its late
   // response must not install one chat's messages under another's id.
   const selectedChat = useRef<ChatEntry | null>(null);
+  // The refused regenerate whose error bubble is on screen: its retry repeats the same request.
+  const failedRegenerate = useRef<RegenerateAttempt | null>(null);
+  // The completion the loaded transcript is known to contain.
+  const loadedTurn = useRef<ChatTurnSummary | null>(null);
   // The active chat's messages could not be loaded: its screen is empty and
   // sending is locked; selecting it again retries.
   const [chatLoadStatus, setChatLoadStatus] = useState<'idle' | 'loading' | 'failed' | 'missing'>('idle');
@@ -281,6 +282,9 @@ export function useChat({
     }
 
     leaveChat();
+    failedRegenerate.current = null;
+    if (chat.seq !== undefined || !turns?.marker(chat.id)) turns?.observeRows([chat], nextChatRead());
+    turns?.resumeRead(chat.id);
     selectedChat.current = chat;
     setActiveChatId(chat.id);
     // The send lock covers the load; an earlier failure is no longer this chat's.
@@ -288,11 +292,24 @@ export function useChat({
     setChatLoadStatus('loading');
     const seq = ++selectSeqRef.current;
     const overtaken = () => seq !== selectSeqRef.current || activeChatIdRef.current !== chat.id;
+    const known = turns?.marker(chat.id)?.turn;
+    loadedTurn.current = null;
     try {
       pendingTranscript.current = fetchChatMessages(chat.id);
       const rawMessages = await pendingTranscript.current;
       if (overtaken()) return false;
       const newTree = buildMessageMap(rawMessages);
+      const hint = turns?.marker(chat.id);
+      const turn = hint?.turn;
+      const hasRunningAnswer = rawMessages.some(message => message.turnStatus === 'running');
+      if (turn?.status === 'running' || (turn && hint?.unread) || hasRunningAnswer || (!turn && rawMessages.some(message => message.turnStatus))) {
+        const turnId = turn?.status === 'running' || !hasRunningAnswer ? turn?.id : undefined;
+        turns?.open(chat.id, turnId, rawMessages, turn?.status === 'running' && hint?.unread);
+      } else if (turn && known?.id === turn.id && known.revision === turn.revision) {
+        loadedTurn.current = turn;
+        // It may still say "unsaved" from before the chat was left.
+        setPresented(null);
+      }
       setMessageTree(newTree);
       setTranscriptKey(k => k + 1);
       setActiveLeafId(findDefaultLeaf(newTree));
@@ -315,7 +332,70 @@ export function useChat({
     } finally {
       if (seq === selectSeqRef.current) pendingTranscript.current = null;
     }
-  }, [onResearchLoaded, leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, toast, t]);
+  }, [onResearchLoaded, leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, toast, t, turns]);
+
+  // The store only publishes data for this chat. The selection guard also
+  // covers work already queued when the user selected another transcript.
+  useEffect(() => {
+    if (!turns || !activeChatId || chatLoadStatus !== 'idle' || !chatVisible) return;
+    const selection = selectSeqRef.current;
+    const target = runningTarget?.chatId === activeChatId ? runningTarget : null;
+    let last: ReadonlyMap<string, TurnAnswer> | undefined;
+    const present = () => {
+      if (selection !== selectSeqRef.current || activeChatIdRef.current !== activeChatId || chatSwitchingRef.current) return;
+      const answers = turns.chatAnswers(activeChatId);
+      if (!answers || answers === last) return;
+      const changed = [...answers.values()].filter(answer => last?.get(answer.turnId) !== answer);
+      last = answers;
+      const latest = turns.marker(activeChatId)?.turn?.id;
+      const current = latest ? answers.get(latest) : undefined;
+      setMessageTree(prev => changed.reduce(mergeTurnAnswer, prev));
+      const requestedAnswerId = target && answers.get(target.turnId)?.answerId;
+      if (requestedAnswerId) {
+        setActiveLeafId(requestedAnswerId);
+        setRunningTarget(pending => pending === target ? null : pending);
+      } else if (current?.answerId) {
+        const { answerId, questionId, optimisticAnswer, persistedPath } = current;
+        setActiveLeafId(leaf => {
+          if (leaf === optimisticAnswer?.id || leaf === questionId || (!leaf && persistedPath?.length)
+            || (leaf?.startsWith('temp-error-') && persistedPath?.length)) return answerId;
+          // Another device can add a new turn under the last visible answer.
+          if (persistedPath?.at(-2)?.id === questionId && persistedPath?.at(-3)?.id === leaf) return answerId;
+          return leaf;
+        });
+      }
+      if (current) setPresented(prev => {
+        const next = { chatId: activeChatId, turnId: current.turnId, saved: current.saved, stopping: current.stopping };
+        return prev?.chatId === next.chatId && prev.turnId === next.turnId && prev.saved === next.saved && prev.stopping === next.stopping ? prev : next;
+      });
+    };
+    const unsubscribe = turns.subscribeAnswers(activeChatId, present);
+    present();
+    if (target && !turns.chatAnswers(activeChatId)?.get(target.turnId)) turns.open(activeChatId, target.turnId);
+    return unsubscribe;
+  }, [turns, activeChatId, chatLoadStatus, chatVisible, transcriptKey, setMessageTree, setActiveLeafId, runningTarget]);
+
+  const latestTurn = marker?.turn;
+  useEffect(() => {
+    if (!chatVisible || chatLoadStatus !== 'idle' || !activeChatId || !latestTurn || !turns) return;
+    const local = turns.chatAnswers(activeChatId)?.get(latestTurn.id);
+    const loaded = loadedTurn.current;
+    if (!local && loaded?.id === latestTurn.id && loaded.revision === latestTurn.revision) return;
+    if (!local || (latestTurn.status !== 'running' && local.revision !== latestTurn.revision)) {
+      turns.open(activeChatId, latestTurn.id);
+    }
+  }, [turns, activeChatId, chatVisible, chatLoadStatus, latestTurn]);
+
+  // Key the acknowledgement to the rendered completion. Replay frames and
+  // unrelated edits can change the transcript without changing this revision.
+  const displayedRevision = chatVisible && chatLoadStatus === 'idle' && activeChatId && marker?.unread
+    ? turns?.revisionShown(activeChatId, messages)
+    : undefined;
+  const markShownTurnRead = useCallback((signal?: AbortSignal) => {
+    if (document.visibilityState !== 'hidden' && activeChatId && displayedRevision !== undefined) {
+      void turns?.markRead(activeChatId, displayedRevision, signal);
+    }
+  }, [turns, activeChatId, displayedRevision]);
 
   useEffect(() => {
     if (transcriptKey && chatLoadStatus === 'idle' && selectedChat.current) focusPrompt();
@@ -327,6 +407,7 @@ export function useChat({
 
   const handleNewChat = useCallback(() => {
     leaveChat();
+    failedRegenerate.current = null;
     selectedChat.current = null;
     pendingTranscript.current = null;
     // Drops a chat still loading: its late messages must not fill the new
@@ -443,7 +524,7 @@ export function useChat({
     // has finished streaming: the composer clears its attachments on that.
     const selection = selectSeqRef.current;
     return new Promise<boolean>(resolve => {
-      Promise.resolve(stream.handleSendMessage(e, userMessage, activeLeafId, parentId, { ...sendOpts, onAccepted: () => resolve(true) }))
+      Promise.resolve(stream.handleSendMessage(e, userMessage, activeLeafId, parentId, { ...sendOpts, onAccepted: () => { failedRegenerate.current = null; resolve(true); } }))
         .then(accepted => {
           // The question was not stored: give the user their text back too —
           // unless they moved to another chat or edited the draft meanwhile.
@@ -547,32 +628,46 @@ export function useChat({
    * The new answer goes into a branch chat instead (openBranch), so a chat
    * never holds two versions of a turn.
    */
+  const regenerating = useRef(new Set<string>());
   const handleRegenerate = useCallback(async (aiMessageId: string) => {
-    if (chatSwitchingRef.current) return;
+    if (detachedTurnPending || chatSwitchingRef.current || regenerating.current.has(aiMessageId)) return;
+    regenerating.current.add(aiMessageId);
+    // A legacy send resolves only when its stream ends: by then the guard may belong to a newer click.
+    let guarded = true;
+    const release = () => {
+      if (guarded) regenerating.current.delete(aiMessageId);
+      guarded = false;
+    };
+    try {
+      const failed = failedRegenerate.current;
+      let attempt = failed?.send.refusedAnswerId === aiMessageId ? failed : null;
+      if (!attempt) {
+        const aiMsg = messageTreeRef.current.get(aiMessageId);
+        if (!aiMsg || aiMsg.role !== 'ai' || isTempMessageId(aiMessageId)) return;
 
-    const aiMsg = messageTreeRef.current.get(aiMessageId);
-    if (!aiMsg || aiMsg.role !== 'ai' || isTempMessageId(aiMessageId)) return;
+        // A display-only enhanced message can sit between the answer and its question.
+        const userMessageId = nearestPersistedAncestorId(messageTreeRef.current, aiMsg.parentMessageId);
+        const userMsg = userMessageId ? messageTreeRef.current.get(userMessageId) : undefined;
+        if (!userMessageId || userMsg?.role !== 'user') return;
 
-    // An enhanced turn carries a display-only "✨ …" node between question and
-    // answer, so the answer's parent is not always the persisted question.
-    const userMessageId = nearestPersistedAncestorId(messageTreeRef.current, aiMsg.parentMessageId);
-    if (!userMessageId) return;
-    const userMsg = messageTreeRef.current.get(userMessageId);
-    if (!userMsg || userMsg.role !== 'user') return;
+        const questionId = await openBranch(userMessageId);
+        if (!questionId) return;
+        attempt = { questionId, text: userMsg.content, send: {} };
+      }
 
-    // A new answer is a new branch: copy the chat up to the question, then
-    // have the branch answer its copy of it (regenerateOfMessageId naming
-    // the question). The original keeps its answer untouched.
-    const question = await openBranch(userMessageId);
-    if (!question) return;
-    await stream.handleSendMessage(
-      { preventDefault: () => {} } as React.FormEvent,
-      userMsg.content,
-      question,
-      undefined,
-      { regenerateOf: { aiMessageId: question, userMessageId: question } },
-    );
-  }, [messageTreeRef, stream, openBranch]);
+      const { questionId, text, send } = attempt;
+      const accepted = await stream.handleSendMessage(
+        { preventDefault() {} } as React.FormEvent, text, questionId, undefined,
+        {
+          regenerateOf: { aiMessageId: questionId, userMessageId: questionId }, regenerateRetry: send,
+          onAccepted: () => { failedRegenerate.current = null; release(); },
+        },
+      );
+      if (!accepted && send.refusedAnswerId) failedRegenerate.current = attempt;
+    } finally {
+      release();
+    }
+  }, [messageTreeRef, stream, openBranch, detachedTurnPending]);
 
   const handleFollowUpClick = useCallback((question: string) => {
     draft.set(question);
@@ -613,6 +708,11 @@ export function useChat({
     // Input
     draft,
     loading,
+    detachedTurnPending,
+    canStopTurn: runningTurnId !== null,
+    stoppingTurn: !!currentTurn?.stopping,
+    stopTurn,
+    markShownTurnRead,
     // Chat history
     chats,
     historySnapshot,
@@ -660,6 +760,11 @@ export function useChat({
     editingMessageId,
     draft,
     loading,
+    detachedTurnPending,
+    runningTurnId,
+    currentTurn?.stopping,
+    stopTurn,
+    markShownTurnRead,
     chats,
     historySnapshot,
     activeChatId,
