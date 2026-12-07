@@ -160,6 +160,7 @@ func TestPrivilegedToolNeedsFlag(t *testing.T) {
 
 func TestPolicyDefaults(t *testing.T) {
 	for name, want := range map[string]ToolPolicy{
+		"code_exec":         {SideEffect: SideEffectNone, RequiresRole: RoleNone, Approval: ApprovalAlways},
 		"kb_search":         {SideEffect: SideEffectNone, RequiresRole: "view", Approval: ApprovalNever},
 		"web_search":        {SideEffect: SideEffectExternalRead, RequiresRole: "view", Approval: ApprovalAlways},
 		"confluence_import": {SideEffect: SideEffectKBWrite, RequiresRole: "edit", RequiresCapability: "addSources", Approval: ApprovalAlways},

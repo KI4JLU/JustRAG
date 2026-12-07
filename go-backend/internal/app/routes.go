@@ -1500,6 +1500,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	chatHandler := chat.NewHandler(rc.chatStore, rc.aiResolver, rc.searchService, chatOpts...)
 	agentChatConfluence := confluence.NewStore(rc.infra.db.Main)
 	agentChat := chat.NewAgentChatHandler(chat.AgentChatDeps{
+		CodeExecutor:  codeExecutor,
 		Store:         rc.chatStore,
 		SiteConfig:    rc.chatStore,
 		KBConfig:      rc.kbConfigStore,

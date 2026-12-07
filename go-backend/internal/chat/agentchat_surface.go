@@ -32,7 +32,7 @@ func (h *AgentChatHandler) availableAgent(w http.ResponseWriter, r *http.Request
 		writeAgentChatError(w, http.StatusUnauthorized, "unauthenticated")
 		return nil, nil
 	}
-	def, ok := LookupAgent(r.PathValue("agentId"))
+	def, ok := h.d.lookupAgent(r.PathValue("agentId"))
 	if !ok || !readBool(r.Context(), h.d.SiteConfig, "agent_chat_enabled", false) {
 		writeAgentChatError(w, http.StatusNotFound, "not_found")
 		return nil, nil

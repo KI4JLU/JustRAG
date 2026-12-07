@@ -1,9 +1,9 @@
-# code_exec in the general chat
+# Python execution in the independent agent chat
 
 How a chat offers the `code_exec` tool: the model writes Python, the sandbox runs it with the files of the conversation, and files the code writes come back as downloads.
 Backend: `go-backend/internal/codeexec` (turn, files, sandbox client), `internal/mcp/builtin/code_exec.go` (the tool), `internal/app/code_exec.go` (wiring). Setting up the sandbox: `docs/runbooks/code-exec-sandbox.md`.
 
-No chat uses the tool yet. Without a `codeexec.Turn` in the context it refuses every call; that keeps it out of the topic chats and planners.
+The independent Atlas route offers the tool, with or without an attached KB. The approval, attachment and replay payloads are in [the agent chat contract](agent-chat.md#python-approval-on-independent-agent-chats). Without a `codeexec.Turn` in the context it refuses every call; that keeps it out of the topic chats and planners.
 
 ## Overview
 
@@ -23,8 +23,8 @@ outputs := turn.Outputs() // []codeexec.OutputFile{ID, Name, Mime, Size}, oldest
 ```
 
 - Offer the tool only when `ChatCodeExecAvailable` says so: `chat_code_exec_enabled` (global, default off) is on and `SANDBOX_URL` and `SANDBOX_TOKEN` are set. The tool checks both again on every call.
-- `code_exec` needs no topic role, no approval and not `agents_allow_privileged_tools`. It does need an `adkbridge.Scope`, like every tool of the bridge.
-- The tool arguments contain the code. `internal/agui` streams them in full to the client (`TOOL_CALL_ARGS`). The step trajectory of the existing answer-tools loop keeps their first 200 bytes (`previewArgs`) and stores them with the message. Decide knowingly whether the general chat does the same: code can quote file contents.
+- `code_exec` requires approval on every call and works without a topic role or `agents_allow_privileged_tools`. It does need an `adkbridge.Scope`, like every tool of the bridge.
+- The tool arguments contain the code. `internal/agui` streams them in full to the client (`TOOL_CALL_ARGS`). The step trajectory of the existing answer-tools loop keeps their first 200 bytes (`previewArgs`) and stores them with the message. Atlas stores full arguments in the ADK event and interrupt checkpoint. It adds no argument preview to the AI message. Code can quote file contents.
 - One `Turn` per chat turn. Its `code_exec` calls run one after another, even if the model asks for several at once.
 
 ## Files going in
@@ -70,14 +70,14 @@ Without the stored name, the code would not find a deduplicated file under the n
 
 ### Client
 
-Proposed event, sent once the AI message is stored and only if there are outputs:
+Event sent once the AI message is stored and only if there are outputs:
 
 ```json
 {"type": "CUSTOM", "name": "justrag.files.v1",
  "value": [{"id": "5e57aaa6-…", "name": "chart.png", "mime": "image/png", "size": 48211}]}
 ```
 
-`value` is the JSON form of `turn.Outputs()`. After a reload, `GET /api/chats/{id}/messages` returns the same files in `attachments` of the AI message, as `{userFileId, name, mime, size}`. The current UI does not show attachments on AI messages; that has to be built.
+`value` is the JSON form of `turn.Outputs()`. After a reload, `GET /api/chats/{id}/messages` returns the same files in `attachments` of the AI message, as `{userFileId, name, mime, size}`. Render these attachments on the AI answer.
 
 Download: `GET /api/library/files/{id}/download`, owner only, always sent as an attachment.
 
@@ -106,5 +106,5 @@ In Go these errors are `*mcp.VisibleError`; the bridge passes their text to the 
 
 One sandbox request takes up to 150 s: 15 s queue, 60 s run, the rest file transfer. A tool call may take 5 minutes, including the wait for earlier calls of the turn. So:
 
-- If the chat applies `chat_turn_budget_seconds`, it must be 0 (no limit) or leave room for this; the maximum is 600. With the often used value of 90, a long run is cut off.
+- If the chat applies `chat_turn_budget_seconds`, it must be 0 (no limit) or leave room for this; the maximum is 600. Atlas raises positive inner budgets below 300 seconds to 300 for code-enabled turns. The detached agent runtime deadline still applies.
 - Keep the client's stream alive while a run takes place. `internal/agui` sends pings already.

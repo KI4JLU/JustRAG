@@ -12,7 +12,7 @@ one before changing a feature**:
 | `docs/glossary-access.md` | Translator glossary roles + resolution ladder, visibility (private / global), adding people (bulk, pending invites, invite links), ownership transfer |
 | `docs/ui-views.md` | Every view of the web app: URL, component, shell, URL dialogs and their sections, gates |
 | `docs/eval-cli.md` | Every `cmd/eval` / `cmd/eval-gen` flag and mode (judge, pairwise, production-context overlays, trajectory, multi-turn, policy) |
-| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0130**) |
+| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0131**) |
 | `docs/feature-recipes.md` | Enablement toggle blocks per gated feature (flag order, SQL grants, ops sequences) |
 | `docs/retrieval.md` / `docs/agent-orchestration.md` | Mechanism + rationale for the retrieval pipeline / orchestrators and chat features |
 | `docs/api-contracts/` | Frontend contracts (agent chat, SSE early open, user file library, owui compat, translator, …) |
@@ -41,6 +41,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `chat_answer_tools_by_route` (global-only, `{}`) — per-route answer-tool allowlists, enforced at catalog AND dispatch; an unclassified turn gets no tools once any route is configured.
 - `chat_web_search_enabled` (global-only, off) — per-turn `webSearch` opt-in.
 - `chat_sql_query_enabled` (global-only, off) — `sql_query` tool; **not a security boundary** (see Local dev setup).
+- `agent_chat_allow_chat_approval` (global-only, on) — chat-scoped approval for Atlas Python. Mig 0131 persists tool grants, the agent step count, paused limit and private continuation state. `internal/chat/agentchat_{execution,steps}.go`.
 - `chat_code_exec_enabled` (global-only, off) — `code_exec` tool: Python in a one-run gVisor pod without network; needs `SANDBOX_URL` + `SANDBOX_TOKEN` and a chat that attaches a `codeexec.Turn` (topic chats and planners do not). Contract `docs/api-contracts/code-exec.md`, runbook `docs/runbooks/code-exec-sandbox.md`. `internal/codeexec`, `internal/sandbox`.
 - `chat_answer_degenerate_run_limit` (global-only, 400 runes, `0` = off) — guard against degenerate repeated output on every answer surface. `internal/chat/degenerate_guard.go`.
 - `chat_compare_*` (off) — in-chat single-file comparison (`internal/chatattach`).
