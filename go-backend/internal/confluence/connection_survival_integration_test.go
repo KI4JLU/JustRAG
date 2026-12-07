@@ -217,3 +217,46 @@ func TestInactiveConnectionIsReportedOnItsSources(t *testing.T) {
 		t.Errorf("issue = %q after the connection healed, want none", *got.Issue)
 	}
 }
+
+// A source reads by the name the user gave it, else its root page, else its
+// space's name, else the space key; clearing a name falls back one step.
+func TestSourceTitleFollowsTheNameLadder(t *testing.T) {
+	pool := openMainPool(t)
+	ctx := context.Background()
+	store := confluence.NewStore(pool)
+	kbID, userID := seedKB(t, pool), seedUser(t, pool, "owner")
+	_, source := seedSourceWithFile(t, store, kbID, userID)
+
+	set := func(u confluence.ConfluenceSourceUpdate) string {
+		t.Helper()
+		got, err := store.UpdateConfluenceSource(ctx, source.ID, u)
+		if err != nil {
+			t.Fatalf("UpdateConfluenceSource: %v", err)
+		}
+		return got.Title
+	}
+	str := func(s string) *string { return &s }
+
+	if got := sourceByID(t, store, source.ID).Title; got != "ENG" {
+		t.Fatalf("title with no names = %q, want the space key", got)
+	}
+	if got := set(confluence.ConfluenceSourceUpdate{SpaceName: str("Engineering")}); got != "Engineering" {
+		t.Errorf("title with a space name = %q", got)
+	}
+	if got := set(confluence.ConfluenceSourceUpdate{RootPageTitle: str("Handbuch")}); got != "Handbuch" {
+		t.Errorf("title with a root page = %q", got)
+	}
+	if got := set(confluence.ConfluenceSourceUpdate{DisplayName: str("Mein Name")}); got != "Mein Name" {
+		t.Errorf("title with a display name = %q", got)
+	}
+	if got := set(confluence.ConfluenceSourceUpdate{DisplayName: str("")}); got != "Handbuch" {
+		t.Errorf("title after clearing the display name = %q, want the root page", got)
+	}
+	// A blank stored name must not shadow the next one.
+	if _, err := pool.Exec(ctx, `UPDATE confluence_sources SET display_name = '', root_page_title = '' WHERE id = $1::uuid`, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := sourceByID(t, store, source.ID).Title; got != "Engineering" {
+		t.Errorf("title with blank names = %q, want the space name", got)
+	}
+}

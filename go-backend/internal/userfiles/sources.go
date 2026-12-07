@@ -126,7 +126,8 @@ func (s *PGSourceStore) ListSources(ctx context.Context, ownerID string) ([]Sour
 			// Keyed by the owner, not the connection: the connection goes away and
 			// comes back (Atlas#289) and the source must keep its folder.
 			"COALESCE(s.owner_user_id, s.kb_id)::text || '/' || s.space_key || '/' || COALESCE(s.root_page_id, '')",
-			"s.space_key || COALESCE(' / ' || NULLIF(s.root_page_title, ''), '')", "''"},
+			// The title the topic shows (confluence.confluenceSourceTitleSQL).
+			"COALESCE(NULLIF(s.display_name, ''), NULLIF(s.root_page_title, ''), NULLIF(s.space_name, ''), s.space_key)", "''"},
 		{SourceGit, "git_repo_sources", "git_repo_source_id",
 			"s.repo_url || '@' || COALESCE(s.branch, '')", "''", "s.repo_url"},
 	}

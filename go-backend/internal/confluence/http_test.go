@@ -1235,3 +1235,55 @@ func TestUpdateConnection_NewTokenRestoresActive(t *testing.T) {
 		t.Errorf("update = %+v, want status active and the error cleared", u)
 	}
 }
+
+// A user-given name is trimmed, a blank one clears it, an overlong one is
+// refused, and leaving it out changes nothing.
+func TestUpdateSource_DisplayName(t *testing.T) {
+	long := strings.Repeat("ä", 201)
+	for name, tc := range map[string]struct {
+		body     map[string]any
+		wantCode int
+		want     *string // the update the store should see
+	}{
+		"trimmed":   {map[string]any{"displayName": "  Handbuch HRZ "}, http.StatusOK, strPtr("Handbuch HRZ")},
+		"blank":     {map[string]any{"displayName": "   "}, http.StatusOK, strPtr("")},
+		"absent":    {map[string]any{"syncSchedule": "daily"}, http.StatusOK, nil},
+		"too long":  {map[string]any{"displayName": long}, http.StatusBadRequest, nil},
+		"just fits": {map[string]any{"displayName": strings.Repeat("ä", 200)}, http.StatusOK, strPtr(strings.Repeat("ä", 200))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &mockStore{source: makeSource(), updatedSrc: makeSource()}
+			h := confluence.NewHandler(store, testJWTSecret)
+			req := withKBAccess(newRequest(http.MethodPatch, "/api/kb/"+testKBID+"/confluence-sources/"+testSourceID, tc.body), testKBID)
+			rr := serveSourceID(testSourceID, h.UpdateSource, req)
+			if rr.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d: %s", rr.Code, tc.wantCode, rr.Body.String())
+			}
+			got := store.lastUpdate.DisplayName
+			switch {
+			case tc.want == nil && got != nil:
+				t.Errorf("DisplayName = %q, want untouched", *got)
+			case tc.want != nil && (got == nil || *got != *tc.want):
+				t.Errorf("DisplayName = %v, want %q", got, *tc.want)
+			}
+		})
+	}
+}
+
+// The names the add dialog already knows are stored with the new source, so
+// its first appearance in the list is not the bare space key.
+func TestCreateSource_StoresNames(t *testing.T) {
+	store := &mockStore{source: makeSource(), updatedSrc: makeSource()}
+	h := confluence.NewHandler(store, testJWTSecret)
+	body := map[string]any{"connectionId": testConnID, "spaceKey": "ENG", "spaceName": "Engineering", "displayName": " Mein Name "}
+	req := withKBAccess(newRequest(http.MethodPost, "/api/kb/"+testKBID+"/confluence-sources", body), testKBID)
+	rr := httptest.NewRecorder()
+	h.CreateSource(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+	u := store.lastUpdate
+	if u.SpaceName == nil || *u.SpaceName != "Engineering" || u.DisplayName == nil || *u.DisplayName != "Mein Name" {
+		t.Fatalf("stored names = %+v, want Engineering and the trimmed display name", u)
+	}
+}

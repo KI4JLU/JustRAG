@@ -62,6 +62,9 @@ type confluenceSourceRow struct {
 	SpaceKey            string     `db:"space_key"`
 	RootPageID          *string    `db:"root_page_id"`
 	RootPageTitle       *string    `db:"root_page_title"`
+	SpaceName           *string    `db:"space_name"`
+	DisplayName         *string    `db:"display_name"`
+	Title               string     `db:"title"`
 	IncludeAttachments  bool       `db:"include_attachments"`
 	SyncSchedule        string     `db:"sync_schedule"`
 	NextSyncAt          *time.Time `db:"next_sync_at"`
@@ -83,9 +86,16 @@ func toConfluenceSourceRow(r confluenceSourceRow) ConfluenceSourceRow {
 
 const confluenceSourceColumns = `
 	id, kb_id, connection_id, space_key, root_page_id, root_page_title,
+	space_name, display_name, ` + confluenceSourceTitleSQL + `,
 	include_attachments, sync_schedule, next_sync_at, status, error_message,
 	consecutive_failures, last_synced_at, page_count, sync_progress, sync_total, created_at,
 	` + confluenceSourceIssueSQL
+
+// confluenceSourceTitleSQL derives ConfluenceSourceRow.Title: the name the
+// user gave the source, else its root page, else its space's name, else the
+// space key. internal/userfiles mirrors it for the library list.
+const confluenceSourceTitleSQL = `COALESCE(NULLIF(display_name, ''), NULLIF(root_page_title, ''),
+	NULLIF(space_name, ''), space_key) AS title`
 
 // confluenceSourceIssueSQL derives ConfluenceSourceRow.Issue from the source's
 // credential. A scalar subquery rather than a join so the same column list
@@ -343,6 +353,21 @@ func (s *PGStore) UpdateConfluenceSource(ctx context.Context, sourceID string, u
 		} else {
 			setClauses = append(setClauses, fmt.Sprintf("root_page_title = $%d", param))
 			args = append(args, *updates.RootPageTitle)
+			param++
+		}
+	}
+	for _, n := range []struct {
+		col string
+		val *string
+	}{{"space_name", updates.SpaceName}, {"display_name", updates.DisplayName}} {
+		if n.val == nil {
+			continue
+		}
+		if *n.val == "" {
+			setClauses = append(setClauses, n.col+" = NULL")
+		} else {
+			setClauses = append(setClauses, fmt.Sprintf("%s = $%d", n.col, param))
+			args = append(args, *n.val)
 			param++
 		}
 	}

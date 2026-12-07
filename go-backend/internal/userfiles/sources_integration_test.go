@@ -350,3 +350,51 @@ func TestSources_PagesOnlyThroughOwnedTopics(t *testing.T) {
 		}
 	}
 }
+
+// The library lists a Confluence source by the name the user gave it, else its
+// page, else its space's name, else the space key — the title the topic shows.
+func TestSources_ConfluenceTitleFollowsTheNameLadder(t *testing.T) {
+	pool := openMainPool(t)
+	ctx := context.Background()
+	owner := seedUser(t, pool)
+	kb := seedKB(t, pool)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'owner')`, kb, owner)
+	t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM kb_members WHERE kb_id = $1::uuid`, kb) }) //nolint:errcheck
+	exec(`INSERT INTO confluence_sources (kb_id, space_key, owner_user_id) VALUES ($1::uuid, 'VERW002', $2::uuid)`, kb, owner)
+
+	src := userfiles.NewSourceStore(pool)
+	title := func() string {
+		t.Helper()
+		list, err := src.ListSources(ctx, owner)
+		if err != nil {
+			t.Fatalf("ListSources: %v", err)
+		}
+		for _, s := range list {
+			if s.Kind == userfiles.SourceConfluence {
+				return s.Title
+			}
+		}
+		t.Fatalf("no Confluence source in %+v", list)
+		return ""
+	}
+	for _, step := range []struct{ sql, want string }{
+		{``, "VERW002"},
+		{`UPDATE confluence_sources SET space_name = 'Verwaltung' WHERE kb_id = $1::uuid`, "Verwaltung"},
+		{`UPDATE confluence_sources SET root_page_title = 'Handbuch' WHERE kb_id = $1::uuid`, "Handbuch"},
+		{`UPDATE confluence_sources SET display_name = 'Mein Name' WHERE kb_id = $1::uuid`, "Mein Name"},
+		{`UPDATE confluence_sources SET display_name = '', root_page_title = '' WHERE kb_id = $1::uuid`, "Verwaltung"},
+	} {
+		if step.sql != "" {
+			exec(step.sql, kb)
+		}
+		if got := title(); got != step.want {
+			t.Fatalf("title = %q, want %q", got, step.want)
+		}
+	}
+}
