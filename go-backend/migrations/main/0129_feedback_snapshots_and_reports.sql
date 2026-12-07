@@ -1,14 +1,48 @@
+-- +goose NO TRANSACTION
 -- +goose Up
+-- Frozen chat copies and technical reports (internal/chat feedback_copy.go,
+-- internal/kbfeedback) and the topic update interval.
+--
+-- NO TRANSACTION: every statement commits on its own, so no lock outlives its
+-- statement. The ALTER on messages takes an ACCESS EXCLUSIVE lock; its two
+-- columns are catalog-only (no default, or a constant one), and the lock ends
+-- with the statement instead of being held through the rest of the file. The
+-- CHECK on knowledge_bases is added NOT VALID (a brief ACCESS EXCLUSIVE lock,
+-- no scan) and validated by the next statement, in its own transaction, under
+-- a SHARE UPDATE EXCLUSIVE lock that blocks neither reads nor writes. The
+-- split stays in this file because 0130 is taken by a branch stacked on this
+-- one.
+--
+-- Every statement is idempotent. Without goose's transaction an interrupted
+-- run leaves the statements before the failure applied and the version
+-- unrecorded; re-running cmd/migrate repeats the file and completes it.
+
 ALTER TABLE messages
     ADD COLUMN IF NOT EXISTS feedback_named boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS answer_diagnostics jsonb;
+
 ALTER TABLE message_feedback_events
     ADD COLUMN IF NOT EXISTS named boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS technical_kind text;
+
 ALTER TABLE knowledge_bases
-    ADD COLUMN IF NOT EXISTS update_interval_months integer NOT NULL DEFAULT 6
-        CHECK (update_interval_months BETWEEN 1 AND 36),
+    ADD COLUMN IF NOT EXISTS update_interval_months integer NOT NULL DEFAULT 6,
     ADD COLUMN IF NOT EXISTS update_reminded_at timestamptz;
+
+-- The name is the one an inline column CHECK gets, so a database that ran
+-- the earlier shape of this file (the CHECK inline, already valid) keeps it.
+-- +goose StatementBegin
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                   WHERE conname = 'knowledge_bases_update_interval_months_check') THEN
+        ALTER TABLE knowledge_bases ADD CONSTRAINT knowledge_bases_update_interval_months_check
+            CHECK (update_interval_months BETWEEN 1 AND 36) NOT VALID;
+    END IF;
+END $$;
+-- +goose StatementEnd
+
+ALTER TABLE knowledge_bases VALIDATE CONSTRAINT knowledge_bases_update_interval_months_check;
 
 -- Neither message_id nor any part of the transcript references the live
 -- conversation. The two audiences can never select each other's copies.
@@ -79,6 +113,7 @@ DROP VIEW IF EXISTS kb_answer_feedback;
 DROP TABLE IF EXISTS tech_reports;
 DROP TABLE IF EXISTS tech_report_groups;
 DROP TABLE IF EXISTS kb_feedback_snapshots;
+ALTER TABLE knowledge_bases DROP CONSTRAINT IF EXISTS knowledge_bases_update_interval_months_check;
 ALTER TABLE knowledge_bases DROP COLUMN IF EXISTS update_interval_months, DROP COLUMN IF EXISTS update_reminded_at;
 ALTER TABLE message_feedback_events DROP COLUMN IF EXISTS named, DROP COLUMN IF EXISTS technical_kind;
 ALTER TABLE messages DROP COLUMN IF EXISTS feedback_named, DROP COLUMN IF EXISTS answer_diagnostics;
