@@ -331,38 +331,6 @@ func TestNewAgent_ExplicitMaxConsecutiveStepsWithoutFindings(t *testing.T) {
 	}
 }
 
-func TestConvergenceCounter_ResetsOnNewFindings(t *testing.T) {
-	// Direct state-level test — exercises the counter logic without needing
-	// a real LLM stack. We simulate the per-loop logic manually.
-	state := &ResearchState{ConsecutiveStepsWithoutFindings: 1}
-	threshold := 2
-
-	// Simulate "added 1 finding" → reset.
-	findingsAdded := 1
-	if findingsAdded > 0 {
-		state.ConsecutiveStepsWithoutFindings = 0
-	} else {
-		state.ConsecutiveStepsWithoutFindings++
-	}
-	_ = threshold
-	if state.ConsecutiveStepsWithoutFindings != 0 {
-		t.Errorf("counter should reset to 0 after new findings, got %d", state.ConsecutiveStepsWithoutFindings)
-	}
-}
-
-func TestConvergenceCounter_IncrementsOnNoFindings(t *testing.T) {
-	state := &ResearchState{ConsecutiveStepsWithoutFindings: 1}
-	findingsAdded := 0
-	if findingsAdded > 0 {
-		state.ConsecutiveStepsWithoutFindings = 0
-	} else {
-		state.ConsecutiveStepsWithoutFindings++
-	}
-	if state.ConsecutiveStepsWithoutFindings != 2 {
-		t.Errorf("counter should increment to 2, got %d", state.ConsecutiveStepsWithoutFindings)
-	}
-}
-
 func TestConvergenceCounter_ZeroCoercesToDefault(t *testing.T) {
 	// MaxConsecutiveStepsWithoutFindings == 0 is coerced to the default 2
 	// by NewAgent (see Options.MaxConsecutiveStepsWithoutFindings: values
