@@ -27,7 +27,7 @@ func pluginToolID(prefix, name string, identity ...string) string {
 }
 
 func (h *AgentChatHandler) connectorTools(ctx context.Context, p livePlugin, c runtimeConnector) ([]tool.Tool, error) {
-	client := fetcher.SafeHTTPClient(10 * time.Second)
+	client := fetcher.DirectHTTPClient(10 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errors.New("MCP redirect refused") }
 	if h.d.pluginHTTP != nil {
 		client = h.d.pluginHTTP
