@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -326,4 +327,50 @@ func TestContextSnapshotLoadsOnlyUncoveredResults(t *testing.T) {
 			require.Equal(t, 2, view.Calls)
 		})
 	}
+}
+
+type offlineContextProvider struct {
+	chatTestConfigStore
+	lookups atomic.Int32
+}
+
+func (p *offlineContextProvider) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
+	p.lookups.Add(1)
+	return nil, nil
+}
+
+func TestStoredContextWithoutActiveProvider(t *testing.T) {
+	provider := &offlineContextProvider{}
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{}, func(d *AgentChatDeps) {
+		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
+		cfg["agent_chat_enabled"] = "true"
+		cfg["chat_attachments_fallback_context_window"] = "4096"
+		d.AI = ai.NewConfigResolver(provider)
+	})
+	ctx := t.Context()
+	_, err := f.pool.Exec(ctx, "UPDATE chats SET harness_agent_id='atlas' WHERE id=$1", f.chatID)
+	require.NoError(t, err)
+	svc := adkbridge.NewPGSessionService(f.pool)
+	created, err := svc.Create(ctx, &session.CreateRequest{AppName: agentChatApp, UserID: f.userID, SessionID: f.chatID, State: map[string]any{contextPrefixKey: [2]int{4096, 0}}})
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, svc.Delete(ctx, &session.DeleteRequest{AppName: agentChatApp, UserID: f.userID, SessionID: f.chatID}))
+	}()
+	now := time.Now()
+	ev := &session.Event{ID: uuid.NewString(), Timestamp: now, Actions: session.EventActions{Compaction: &session.EventCompaction{
+		StartTimestamp: now, EndTimestamp: now, CompactedContent: genai.NewContentFromText("A stored summary.", genai.RoleModel),
+	}}}
+	require.NoError(t, svc.AppendEvent(ctx, created.Session, ev))
+	path := "/api/chats/" + f.chatID + "/context"
+	resp, body := surfaceRequest(t, f.server, path, f.userID, nil)
+	require.Equal(t, 200, resp.StatusCode, body)
+	var view contextView
+	require.NoError(t, json.Unmarshal([]byte(body), &view))
+	require.Len(t, view.Compactions, 1)
+	require.Equal(t, "A stored summary.", view.Compactions[0].Summary)
+	require.Equal(t, 25, view.Shares.Instructions)
+	require.Zero(t, provider.lookups.Load())
+	resp, _ = surfaceRequest(t, f.server, path+"/compact", f.userID, map[string]any{})
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	require.EqualValues(t, 1, provider.lookups.Load())
 }

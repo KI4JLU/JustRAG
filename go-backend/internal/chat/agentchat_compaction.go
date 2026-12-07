@@ -36,15 +36,18 @@ type contextSettings struct {
 	model           string
 }
 
-func (h *AgentChatHandler) contextSettings(ctx context.Context, answerModel string) (contextSettings, error) {
+func (h *AgentChatHandler) contextViewSettings(ctx context.Context) contextSettings {
 	reader := h.d.SiteConfig
-	s := contextSettings{
+	return contextSettings{
 		enabled: readBool(ctx, reader, "agent_compaction_enabled", true),
 		percent: readInt(ctx, reader, "agent_compaction_threshold_percent", 80, 1, 99),
 		window:  ChatAttachmentsFallbackContextWindow(ctx, reader),
-		model:   ResolveFastTierModel(ctx, reader, "agent_compaction_model"),
 	}
+}
 
+func (h *AgentChatHandler) contextSettings(ctx context.Context, answerModel string) (contextSettings, error) {
+	s := h.contextViewSettings(ctx)
+	s.model = ResolveFastTierModel(ctx, h.d.SiteConfig, "agent_compaction_model")
 	if h.d.AI != nil {
 		cfg, err := h.d.AI.Resolve(ctx, "")
 		if err != nil {

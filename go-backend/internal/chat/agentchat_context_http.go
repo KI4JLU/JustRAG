@@ -73,15 +73,6 @@ func (h *AgentChatHandler) GetAgentContext(w http.ResponseWriter, r *http.Reques
 	if def == nil {
 		return
 	}
-	c, err := h.compactor(r.Context(), "", nil)
-	if err != nil {
-		writeAsyncAgentError(r.Context(), w, err)
-		return
-	}
-	h.writeContext(w, r, c, sc, def, show)
-}
-
-func (h *AgentChatHandler) writeContext(w http.ResponseWriter, r *http.Request, c *agentCompactor, sc adkbridge.Scope, def *AgentDefinition, show bool) {
 	snap, err := h.d.Store.contextSnapshot(r.Context(), sc)
 	if err != nil {
 		writeAsyncAgentError(r.Context(), w, err)
@@ -102,7 +93,7 @@ func (h *AgentChatHandler) writeContext(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	httputil.WriteJSONCtx(r.Context(), w, 200, buildContextView(snap, c.settings, def.Instruction, show))
+	httputil.WriteJSONCtx(r.Context(), w, 200, buildContextView(snap, h.contextViewSettings(r.Context()), def.Instruction, show))
 }
 
 var errManualModelBoundary = errors.New("manual compaction reached the answer model")
