@@ -52,6 +52,10 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
   `GET /api/chats/{id}/turns/{turnId}/stream?after={cursor}` or
   `Last-Event-ID`. Explicitly stop via `POST /api/chats/{id}/turns/{turnId}/cancel`.
   These existing owner-scoped routes remain available after disabling discovery.
+  Once a KB is attached, the chat row, messages, turn snapshots and replay also
+  require the owner's current KB view permission. A revoked owner gets 403, a
+  missing chat or KB gets 404, and history lists and live `chat.turn` notifications
+  omit inaccessible threads. Research status and report export by chat ID apply the same check.
 
 Before streaming, the agent POST returns `404 not_found` for a disabled or
 unknown agent (likewise the agent history route), `404 thread_not_found` for

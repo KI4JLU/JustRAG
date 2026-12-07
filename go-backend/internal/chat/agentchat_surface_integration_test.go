@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/stretchr/testify/require"
 )
@@ -123,10 +124,21 @@ func TestIndependentAgentThread(t *testing.T) {
 	require.Contains(t, wire, "I found nothing")
 	require.NotContains(t, wire, "pick_library_file")
 	require.EqualValues(t, 2, searches.Load())
+	turnID := resp.Header.Get("X-Chat-Turn-Id")
 	_, err = f.pool.Exec(t.Context(), "DELETE FROM kb_members WHERE user_id=$1 AND kb_id=$2", f.userID, f.kbID)
 	require.NoError(t, err)
 	resp, wire = surfaceRequest(t, f.server, route, f.userID, question)
 	require.Equal(t, 403, resp.StatusCode, wire)
+	for _, suffix := range []string{"", "/messages", "/turns", "/turns?turnId=" + turnID, "/turns/" + turnID + "/stream"} {
+		resp, wire = surfaceRequest(t, f.server, "/api/chats/"+id+suffix, f.userID, nil)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, suffix)
+		require.NotContains(t, wire, "From the topic")
+	}
+	resp, wire = surfaceRequest(t, f.server, list, f.userID, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.JSONEq(t, "[]", wire)
+	_, err = chatturn.ReadHistoryEvent(t.Context(), f.pool, f.userID, id)
+	require.ErrorIs(t, err, chatturn.ErrNotFound)
 }
 
 func TestIndependentAgentResume(t *testing.T) {

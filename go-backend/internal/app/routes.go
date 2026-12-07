@@ -1718,6 +1718,7 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 		rc.kgGraphHandler.SetRelay(relay)
 	}
 	researchHandler := research.NewHandler(rc.chatStore, relay, rc.aiResolver, rc.searchService, rc.infra.rdb.Client)
+	researchHandler.SetKBAccess(rc.kbAccessStore)
 
 	// Misc endpoints — enhance, export (auth required)
 	miscHandler := misc.NewHandler(rc.aiResolver)

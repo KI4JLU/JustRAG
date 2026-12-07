@@ -138,6 +138,7 @@ func newAsyncAgentFixture(t *testing.T, model *asyncAgentProvider, opts ...func(
 	mux.HandleFunc("GET /api/agents/{agentId}/chats", h.ListAgentChats)
 	mux.HandleFunc("POST /api/agents/{agentId}/agui/chat", h.SendAgent)
 	transcript := NewHandler(f.messages, nil, nil, WithKBAccess(kb))
+	mux.HandleFunc("GET /api/chats/{id}", transcript.GetChat)
 	mux.HandleFunc("GET /api/chats/{id}/messages", transcript.GetMessages)
 	mux.HandleFunc("GET /api/chats/{id}/turns", replay.List)
 	mux.HandleFunc("GET /api/chats/{id}/turns/{turnId}/stream", replay.Stream)

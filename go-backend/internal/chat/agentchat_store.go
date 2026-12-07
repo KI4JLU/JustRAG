@@ -10,6 +10,7 @@ import (
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/agui"
 	"github.com/justrag/go-backend/internal/chatturn"
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
@@ -54,9 +55,10 @@ func bindAgentKB(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope, chatID stri
 // GetAgentChats returns an owner's history for one agent, including threads
 // without an attached resource.
 func (s *PGStore) GetAgentChats(ctx context.Context, userID, agentID string) ([]ChatRow, error) {
-	const sql = `SELECT ` + chatColumns + historyTurnState + `
+	const sql = `WITH ` + kbaccess.UserVisibleKBsCTE + ` SELECT ` + chatColumns + historyTurnState + `
 		FROM chats c ` + chatturn.HistoryJoins + `
 		WHERE c.user_id = $1 AND c.harness_agent_id = $2
+		  AND (c.kb_id IS NULL OR EXISTS (SELECT 1 FROM visible_kbs v WHERE v.id = c.kb_id AND v.role IS NOT NULL))
 		ORDER BY c.updated_at DESC, c.id DESC`
 	rows, err := pgxutil.QueryRows[chatHistoryDBRow](ctx, s.pool, sql, userID, agentID)
 	if err != nil {
