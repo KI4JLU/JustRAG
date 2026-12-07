@@ -22,6 +22,7 @@ export interface ErrorInfo {
 
 /** Error code → translation key. Keys with `{name}` need the file name. */
 const CODE_KEYS: Record<string, string> = {
+  invalid_agent_settings: 'errorInvalidAgentSettings',
   chat_turn_busy: 'chatTurnBusy',
   chat_turn_limit: 'chatTurnLimit',
   chat_turn_config_unavailable: 'chatTurnConfigUnavailable',

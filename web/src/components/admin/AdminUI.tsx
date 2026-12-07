@@ -28,6 +28,8 @@ import AdminSystemNoticeTab from './AdminSystemNoticeTab';
 import type { SystemNoticeTemplate } from '../../utils/systemNoticeTemplates';
 import AdminSearchTab from './AdminSearchTab';
 import AdminAgentsTab from './AdminAgentsTab';
+import { AgentSettingsProvider, type AgentEditState } from '../../contexts/AdminAgentSettingsContext';
+import { LeaveGuard } from '../ui/LeaveGuard';
 import AdminMCPSection from './AdminMCPSection';
 import AdminAgentTab from './AdminAgentTab';
 import AdminEvalTab from './AdminEvalTab';
@@ -143,6 +145,9 @@ interface AdminUIProps {
 export default function AdminUI({ open, onOpenChange, section, onSectionChange, user, onEditGlobalKb, onOpenRagSettings }: AdminUIProps) {
     // Opens filling the window (1rem inside it); the toggle restores the plain `xl` window.
     const [maximized, setMaximized] = useState(true);
+    const [agentEditState, setAgentEditState] = useState<AgentEditState>('clean');
+    const leaving = useRef(false);
+    useEffect(() => { if (agentEditState === 'dirty') leaving.current = false; }, [agentEditState]);
     const toast = useToast();
     const { t } = useTheme();
     const { showConfirm } = useModalContext();
@@ -277,7 +282,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         e.preventDefault();
         const prev = { ...siteConfigs };
         try {
-            // The login switch and MCP page save independently of this snapshot.
+            // Independently saved settings are excluded from this snapshot.
             await axios.post(`${API_BASE_URL}/api/site-config`, { configs: bulkSiteConfigPayload(siteConfigs) });
             // AppRoot's copy feeds the shell: hand it the saved names, so the
             // app name (logo, tab title) changes without a reload. Only the
@@ -642,7 +647,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
             case 'search':
                 return <AdminSearchTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSiteConfigSubmit} footerSlot={footerSlot} />;
             case 'agents':
-                return <AdminAgentsTab />;
+                return <AdminAgentsTab footerSlot={footerSlot} />;
             case 'mcp':
                 return <AdminMCPSection footerSlot={footerSlot} />;
             case 'agent':
@@ -714,7 +719,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     // Speichern; the users section its „Konto anlegen"); AdminUI adds „hinzufügen" to the
     // two sections that list configurations.
     const addLabel = activeTab === 'configs' ? t('addConfig') : activeTab === 'auth' ? t('addProvider') : null;
-    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent' || activeTab === 'mcp';
+    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent' || activeTab === 'mcp' || activeTab === 'agents';
     const footerSlotElement = (
         <div ref={setFooterSlot} className="ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end" />
     );
@@ -732,11 +737,22 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         </>
     ) : footerSlotElement;
 
+    const confirmLeave = () => agentEditState === 'saving' ? Promise.resolve(false)
+        : showConfirm(t('kbSettingsDiscardMessage'), t('kbSettingsDiscardTitle'), {
+            tone: 'destructive', confirmLabel: t('kbSettingsDiscardConfirm'),
+        });
+    const close = async () => {
+        if (agentEditState !== 'clean' && !await confirmLeave()) return;
+        leaving.current = true;
+        onOpenChange(false);
+    };
+
     return (
-        <>
+        <AgentSettingsProvider active={open && activeTab === 'agents'} onEditStateChange={setAgentEditState}>
+            {agentEditState !== 'clean' && <LeaveGuard when allow={leaving} confirm={confirmLeave} />}
             <SettingsDialog
                 open={open}
-                onOpenChange={onOpenChange}
+                onOpenChange={next => next ? onOpenChange(true) : void close()}
                 value={activeTab}
                 onValueChange={(v) => {
                     resetForm();
@@ -774,6 +790,6 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                     color: var(--text-secondary);
                 }
             `}</style>
-        </>
+        </AgentSettingsProvider>
     );
 }

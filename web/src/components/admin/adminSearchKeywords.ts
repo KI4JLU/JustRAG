@@ -26,7 +26,11 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'webSearchSection', 'googleSearchApiKey', 'googleSearchCx',
         'webSearchEnabled',
     ],
-    agents: ['adminTabAgents', 'adminAtlasAgent'],
+    agents: [
+        'adminTabAgents', 'adminAtlasAgent', 'admAgentChat', 'admAgentGate', 'admAgentApproval',
+        'asstName', 'asstDescription', 'admAgentModel', 'admAgentTools', 'admAgentCode', 'admAgentTopicSearch',
+        'admAgentSteps', 'admAgentUnlimited', 'admAgentAvailability', 'admAgentAll', 'admAgentAdmins', 'admAgentRestore',
+    ],
     mcp: ['admMcpTitle', 'admMcpUseRegistry', ...Object.values(MCP_BUILTIN_LABELS), 'admMcpInternal', 'admMcpExternal',
         'admMcpAddServer', 'admMcpName', 'admMcpUrl', 'admMcpAuth', 'admMcpToken', 'admMcpBearer',
         'admMcpServersLabel', 'admMcpCheck'],
@@ -77,6 +81,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
 const OLD_TOPIC_WORDS = ['KB', 'Knowledge Base', 'Wissensdatenbank', 'Wissensbasis', 'Wissensbank'] as const;
 const FIXED_WORDS: Partial<Record<AdminSection, readonly string[]>> = {
     auth: ['LDAP', 'OIDC'],
+    agents: ['agent_chat_enabled', 'agent_chat_allow_chat_approval', 'max_steps'],
     'kb-overview': ['Web', 'API', ...OLD_TOPIC_WORDS, 'Dateien', 'Files'],
     'global-kbs': [...OLD_TOPIC_WORDS],
     mcp: ['mcp_servers', 'chat_use_mcp_tools', 'chat_code_exec_enabled', ...Object.keys(MCP_BUILTIN_LABELS)],

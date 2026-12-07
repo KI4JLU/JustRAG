@@ -10,6 +10,12 @@ describe('bulkSiteConfigPayload', () => {
         })).toEqual({ default_top_k: '8' });
     });
 
+    it('leaves both agent chat switches to the Agenten page', () => {
+        expect(bulkSiteConfigPayload({
+            agent_chat_enabled: 'false', agent_chat_allow_chat_approval: 'true', default_top_k: '8',
+        })).toEqual({ default_top_k: '8' });
+    });
+
     it('drops the local-login switch and keeps the rest', () => {
         expect(bulkSiteConfigPayload({ local_auth_enabled: 'true', system_name: 'RAG', confluence_enabled: 'false' }))
             .toEqual({ system_name: 'RAG', confluence_enabled: 'false' });

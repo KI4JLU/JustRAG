@@ -30,15 +30,6 @@ beforeEach(() => {
     Element.prototype.scrollIntoView = vi.fn();
 });
 
-it('opens the Atlas Agent card from its own section', () => {
-    render(<AdminHarness section="agents" userRole="superadmin" />);
-    const section = within(screen.getByRole('region', { name: 'Agenten' }));
-    expect(section.getByText('Atlas Agent')).toBeInTheDocument();
-    expect(section.getByText('Für den Atlas Agent sind hier noch keine Einstellungen verfügbar.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Agenten (legacy)' })).toBeInTheDocument();
-    expect(axios.get).not.toHaveBeenCalled();
-});
-
 describe('MCP settings', () => {
     it('shows the live registry and writes only the edited switches', async () => {
         renderTools();
