@@ -109,8 +109,8 @@ func (s *PGStore) Publish(ctx context.Context, kbID string) error {
 // would outlive the publication and could publish the topic again after a
 // later unpublish. decided_by stays empty: nobody decided the proposal.
 //
-// Lock order: the topic row first, then its proposal. Propose and
-// kbpublication's Accept take them in the same order.
+// Lock order: the topic row first, then its proposal. Every kbpublication
+// path that locks a proposal takes them in the same order (lockTopicThenOpen).
 func PublishTx(ctx context.Context, tx pgx.Tx, kbID string, live bool) error {
 	var visibility string
 	err := tx.QueryRow(ctx,

@@ -383,11 +383,45 @@ func lockOpen(ctx context.Context, tx pgx.Tx, id string) (kbID, status string, e
 	return kbID, status, ErrNotOpen
 }
 
+// lockTopicThenOpen locks the topic of proposal id, then the proposal
+// (lockOpen). Every path that locks a proposal takes the topic first, the
+// order Propose, Accept and a direct publication (kbvisibility.PublishTx)
+// lock them in. Locking the proposal first deadlocks against those: inserting
+// a kb_members row takes a KEY SHARE lock on the topic, which waits for their
+// FOR UPDATE while they wait for the proposal. FOR NO KEY UPDATE conflicts
+// with their FOR UPDATE (and with itself) but leaves the topic open to
+// inserts that only reference it (chats, members).
+func lockTopicThenOpen(ctx context.Context, tx pgx.Tx, id string) (kbID, status string, err error) {
+	var topic string
+	err = tx.QueryRow(ctx, `
+		SELECT kb.id::text FROM knowledge_bases kb
+		JOIN kb_publication_proposals p ON p.kb_id = kb.id
+		WHERE p.id = $1::uuid FOR NO KEY UPDATE OF kb`, id).Scan(&topic)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("lock topic: %w", err)
+	}
+	return lockOpen(ctx, tx, id)
+}
+
+// lockTopic locks a topic row before its proposal is looked up by topic
+// (see lockTopicThenOpen). A missing topic is not an error here: the
+// proposal lookup that follows finds nothing.
+func lockTopic(ctx context.Context, tx pgx.Tx, kbID string) error {
+	if _, err := tx.Exec(ctx,
+		`SELECT 1 FROM knowledge_bases WHERE id = $1::uuid FOR NO KEY UPDATE`, kbID); err != nil {
+		return fmt.Errorf("lock topic: %w", err)
+	}
+	return nil
+}
+
 // Claim records that adminID started reviewing a submitted proposal. A
 // proposal already in review keeps its admin.
 func (s *Store) Claim(ctx context.Context, id, adminID string) error {
 	return s.tx(ctx, "Claim", func(tx pgx.Tx) error {
-		_, status, err := lockOpen(ctx, tx, id)
+		_, status, err := lockTopicThenOpen(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -407,6 +441,9 @@ func (s *Store) Claim(ctx context.Context, id, adminID string) error {
 func (s *Store) Withdraw(ctx context.Context, kbID string) (string, error) {
 	var id string
 	err := s.tx(ctx, "Withdraw", func(tx pgx.Tx) error {
+		if err := lockTopic(ctx, tx, kbID); err != nil {
+			return err
+		}
 		err := tx.QueryRow(ctx, `
 			SELECT id::text FROM kb_publication_proposals
 			WHERE kb_id = $1::uuid AND status = ANY($2::text[]) FOR UPDATE`, kbID, openStatuses).Scan(&id)
@@ -431,7 +468,7 @@ func (s *Store) Withdraw(ctx context.Context, kbID string) (string, error) {
 func (s *Store) Decline(ctx context.Context, id, adminID, reason string) (*Decided, error) {
 	var out Decided
 	err := s.tx(ctx, "Decline", func(tx pgx.Tx) error {
-		kbID, _, err := lockOpen(ctx, tx, id)
+		kbID, _, err := lockTopicThenOpen(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -561,7 +598,7 @@ type RequestedReview struct {
 func (s *Store) RequestReviews(ctx context.Context, in RequestInput) (kbID string, created []RequestedReview, err error) {
 	err = s.tx(ctx, "RequestReviews", func(tx pgx.Tx) error {
 		var e error
-		kbID, _, e = lockOpen(ctx, tx, in.ProposalID)
+		kbID, _, e = lockTopicThenOpen(ctx, tx, in.ProposalID)
 		if e != nil {
 			return e
 		}
@@ -650,12 +687,16 @@ func (s *Store) OpenReview(ctx context.Context, kbID, userID string) (*ReviewerV
 // sweep ended it. When no review of the proposal is left open, the proposal
 // goes back to "in review".
 //
-// The proposal is locked before its review, the order every other path
-// (Withdraw, Decline, Accept, RequestReviews, Sweep) takes. Two reviewers
+// The topic is locked before the proposal, and the proposal before its
+// review, the order every other path (Withdraw, Decline, Accept,
+// RequestReviews, Sweep) takes. Two reviewers
 // submitting at once are serialised on that lock, so the second one counts
 // the first one's review as ended and moves the proposal on.
 func (s *Store) SubmitReview(ctx context.Context, kbID, userID, recommendation, comment string) (proposalID string, err error) {
 	err = s.tx(ctx, "SubmitReview", func(tx pgx.Tx) error {
+		if e := lockTopic(ctx, tx, kbID); e != nil {
+			return e
+		}
 		e := tx.QueryRow(ctx, `
 			SELECT id::text FROM kb_publication_proposals
 			WHERE kb_id = $1::uuid AND status = ANY($2::text[])`, kbID, openStatuses).Scan(&proposalID)
@@ -665,7 +706,7 @@ func (s *Store) SubmitReview(ctx context.Context, kbID, userID, recommendation, 
 		if e != nil {
 			return fmt.Errorf("find proposal: %w", e)
 		}
-		if _, _, e := lockOpen(ctx, tx, proposalID); e != nil {
+		if _, _, e := lockTopicThenOpen(ctx, tx, proposalID); e != nil {
 			if errors.Is(e, ErrNotOpen) || errors.Is(e, ErrNotFound) {
 				return ErrReviewClosed
 			}
@@ -821,7 +862,7 @@ func (s *Store) Sweep(ctx context.Context, dueSoon time.Duration) (*SweepResult,
 	}
 	for _, p := range props {
 		err := s.tx(ctx, "Sweep", func(tx pgx.Tx) error {
-			if _, _, err := lockOpen(ctx, tx, p.ProposalID); err != nil && !errors.Is(err, ErrNotOpen) {
+			if _, _, err := lockTopicThenOpen(ctx, tx, p.ProposalID); err != nil && !errors.Is(err, ErrNotOpen) {
 				return err
 			}
 			// due_at < now() again, under the lock: Sweep listed the
