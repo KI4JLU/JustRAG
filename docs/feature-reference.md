@@ -234,6 +234,16 @@ OpenTelemetry tracing is opt-in via env. Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
 
 Per AI message, the OTel `trace_id` is persisted on the `messages` table when tracing is enabled. Admins see a "View trace" button next to each AI message that deep-links to the configured Langfuse instance (set `langfuse_base_url` in the admin Agent panel; URL pattern is `<base>/<trace_id>`).
 
+### Prompt-cache telemetry
+
+`rag_llm_prompt_tokens_total{model,path}` counts provider-reported input tokens, including cached tokens. `rag_llm_cached_prompt_tokens_total{model,path}` counts the subset reported as cache hits. Both use the requested model alias and the path `completion` or `stream`. Every chat completion, including an ADK tool round trip, contributes its own usage. Streams request `stream_options.include_usage` and use the last cumulative usage frame. Missing usage contributes nothing. Divide the increase in cached tokens by the increase in prompt tokens over the same interval for the reported cached share. The usage ledger counts accepted turns, each of which can make several calls.
+
+To probe a gateway, explicitly set `CACHEPROBE_BASE_URL` (the OpenAI-compatible API base, including any `/v1` path), `CACHEPROBE_API_KEY` and `CACHEPROBE_MODEL`, then run `go run ./cmd/cacheprobe` from `go-backend/`. It sends four one-token completions. Each mode gets a distinct deterministic prefix of several thousand tokens and two different endings. The output shows prompt tokens, cached tokens and time to first streamed content or reasoning. The non-streaming response exposes only total one-token response time.
+
+A positive cached count on either request produces **caches and reports**. With no reported hits, a second request at least twice as fast and at least 100 ms faster produces **caches but does not report**. Otherwise the probe prints **does not cache**. Both timing verdicts are estimates. Load, connection setup, routing to another replica, and a prefix already warm from an earlier probe can affect them.
+
+The KB agent regression test compares the serialized answer request before and after a memory tool call while the tool budget still permits tools. Across request-bound turns, each floor retrieval rebuilds the system message’s `CONTEXT` block and the answer node receives the new question. The cross-turn prefix assertion skips for that observed shape.
+
 ## Research agent
 
 The research agent stops early when `MaxConsecutiveStepsWithoutFindings` consecutive iterations add no new (non-duplicate) findings — default 2. Independent of the existing LLM-based "isComplete" judgment; deterministic guard against tangential or repetitive query plans.
