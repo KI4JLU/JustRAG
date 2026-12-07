@@ -412,6 +412,8 @@ one row.
 
 AG-UI refusals use the protocol’s `error` field. For `invalid_kb_id` (400) ask the user to select one topic. For `kb_not_found` (404) refresh the topic picker. For `thread_kb_mismatch` (409) offer to start a new chat for the other topic. See the [agent chat contract](api-contracts/agent-chat.md).
 
+For manual context compaction, `context_busy` (409) means “Warte, bis der laufende Vorgang abgeschlossen ist.” / “Wait for the current operation to finish.” For `context_nothing_to_compact` (409) show “Es gibt noch keine älteren Nachrichten zum Zusammenfassen.” / “There are no older messages to summarize yet.” For `context_compaction_disabled` (409) show “Das Zusammenfassen ist deaktiviert.” / “Summarization is disabled.” The agent endpoints return these identifiers in `error`. [Context contract](api-contracts/agent-context.md).
+
 For Python approvals, `bad_resume` (400) asks for a valid decision and scope. On `chat_approval_disabled` (403), hide “In diesem Chat erlauben” and let the user answer once. For `invalid_attachments` (400) or `attachment_not_found` (404), ask them to reselect their files. For `code_exec_unavailable` (409), explain that Python execution is unavailable. For `step_limit_reached` (409), show “Schrittlimit erreicht”, keep the transcript readable, and offer “Neuen Chat starten”.
 
 ### Admin Agenten and Agent-Protokoll

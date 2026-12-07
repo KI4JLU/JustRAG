@@ -83,16 +83,19 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 		}
 		mw := multipart.NewWriter(w)
 		w.Header().Set("Content-Type", mw.FormDataContentType())
-		require.NoError(t, sandbox.Write(mw, "result", sandbox.RunResult{Outcome: sandbox.OutcomeOK, Files: []sandbox.FileInfo{out.FileInfo}}, []sandbox.File{out}))
+		require.NoError(t, sandbox.Write(mw, "result", sandbox.RunResult{Outcome: sandbox.OutcomeOK, Stdout: strings.Repeat("large stdout ", 1000), Files: []sandbox.FileInfo{out.FileInfo}}, []sandbox.File{out}))
 	}))
 	t.Cleanup(srv.Close)
-	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("c1"), codeCall("c2"), codeCall("c3"), agentTextTurn("42"), codeCall("next-question"), agentTextTurn("again"), codeCall("new-chat")}}
+	client := &agentFakeClient{turns: [][]ai.StreamChunk{agentTextTurn("first"), agentTextTurn("second"), agentTextTurn("third"), codeCall("c1"), codeCall("c2"), codeCall("c3"), agentTextTurn("42"), codeCall("next-question"), agentTextTurn("again"), codeCall("new-chat")}}
 	var ing *userfiles.Ingester
 	var library *userfiles.Handler
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
 		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
 		cfg["agent_chat_enabled"] = "true"
 		cfg["chat_code_exec_enabled"] = "true"
+		d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
+			return &ai.CompletionResult{Content: "Earlier calculations."}, nil
+		}
 		blobs, err := storage.New(storage.Config{DataDir: t.TempDir()})
 		require.NoError(t, err)
 		store := userfiles.NewStore(d.Store.pool)
@@ -109,12 +112,25 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	resp, wire := surfaceRequest(t, f.server, agentRoute, agentChatUser(t, f.pool), question)
 	require.Equal(t, 404, resp.StatusCode, wire)
 	require.Contains(t, wire, "attachment_not_found")
+	id := ""
+	for range 3 {
+		resp, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(id, "Earlier question"))
+		require.Contains(t, wire, "RUN_FINISHED")
+		id = resp.Header.Get("X-Chat-Id")
+	}
+	question["threadId"] = id
 	resp, wire = surfaceRequest(t, f.server, agentRoute, f.userID, question)
 	require.Equal(t, 200, resp.StatusCode, wire)
 	f.chatID = resp.Header.Get("X-Chat-Id")
 	entry := pendingCode(t, f, wire)
 	require.True(t, entry["metadata"].(map[string]any)["allowChat"].(bool))
 	require.Zero(t, calls.Load())
+	compact := func() {
+		t.Helper()
+		resp, body := surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/context/compact", f.userID, map[string]any{})
+		require.Equal(t, 200, resp.StatusCode, body)
+	}
+	compact()
 	_, wire = answerCode(t, f, entry, map[string]any{"approved": true, "scope": "once"})
 	entry = pendingCode(t, f, wire)
 	require.EqualValues(t, 1, calls.Load())
@@ -125,6 +141,18 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	require.Contains(t, wire, "justrag.files.v1")
 	require.Contains(t, wire, "justrag.message.v1")
 	require.EqualValues(t, 3, calls.Load())
+	var results []string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT array_agg(p->'functionResponse'->'response'->>'result')
+        FROM adk_events CROSS JOIN LATERAL jsonb_array_elements(body->'content'->'parts') p
+        WHERE session_id=$1 AND p->'functionResponse'->>'name'='code_exec' AND (p->'functionResponse'->'response') ? 'result'`, f.chatID).Scan(&results))
+	require.Len(t, results, 3)
+	for _, result := range results {
+		raw, err := json.Marshal(map[string]string{"result": result})
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(raw), 8<<10)
+		require.Contains(t, result, "large stdout")
+		require.Contains(t, result, "[Truncated:")
+	}
 	state := f.snapshots(t, f.server)[0].StateSnapshot.Snapshot.(map[string]any)
 	require.Contains(t, state["autoApprovedToolCallIds"], "c3")
 	_, wire = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/messages", f.userID, nil)
@@ -140,6 +168,7 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	require.Equal(t, 200, w.Code)
 	require.Equal(t, "42", w.Body.String())
 	require.Contains(t, w.Header().Get("Content-Disposition"), "attachment")
+	compact()
 	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(f.chatID, "again"))
 	require.Contains(t, wire, "justrag.tool_approval.v1")
 	require.EqualValues(t, 4, calls.Load())

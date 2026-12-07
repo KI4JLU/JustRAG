@@ -13,11 +13,18 @@ import (
 // MessageEvent identifies the persisted assistant message after a committed answer.
 const MessageEvent = "justrag.message.v1"
 
+// ContextStartedEvent and ContextFinishedEvent track a live summarizer call.
+const (
+	ContextStartedEvent  = "justrag.context_compaction_started.v1"
+	ContextFinishedEvent = "justrag.context_compaction_finished.v1"
+)
+
 // ToolApprovalEvent records automatic use of a chat-scoped tool grant.
 const ToolApprovalEvent = "justrag.tool_approval.v1"
 
 // ReplayState is the protocol state saved beside a detached run's text.
 type ReplayState struct {
+	ContextCompacting       bool                  `json:"contextCompacting,omitempty"`
 	AutoApprovedToolCallIDs []string              `json:"autoApprovedToolCallIds,omitempty"`
 	Files                   []codeexec.OutputFile `json:"files,omitempty"`
 	StepLimit               int                   `json:"stepLimit,omitempty"`
@@ -42,7 +49,12 @@ func (s *ReplayState) Track(ev events.Event) {
 	}
 	switch e := ev.(type) {
 	case *events.CustomEvent:
-		if e.Name == ToolApprovalEvent {
+		switch e.Name {
+		case ContextStartedEvent:
+			s.ContextCompacting = true
+		case ContextFinishedEvent:
+			s.ContextCompacting = false
+		case ToolApprovalEvent:
 			value, _ := e.Value.(map[string]any)
 			if id, _ := value["toolCallId"].(string); id != "" && value["automatic"] == true && !slices.Contains(s.AutoApprovedToolCallIDs, id) {
 				s.AutoApprovedToolCallIDs = append(s.AutoApprovedToolCallIDs, id)
@@ -153,6 +165,9 @@ func (s ReplayState) Snapshot(status, reason string, approvalPending bool) *even
 	}
 	switch status {
 	case "running":
+		if s.ContextCompacting {
+			state["contextCompacting"] = true
+		}
 		state["started"] = s.Started
 		state["step"] = s.Step
 		state["reasoningId"] = s.ReasoningID
