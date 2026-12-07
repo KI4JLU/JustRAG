@@ -68,6 +68,8 @@ func TestPluginWebhookAcceptsAnonymousRequestsWithinIPLimit(t *testing.T) {
 	for range 60 {
 		require.Equal(t, http.StatusAccepted, call("192.0.2.1:1234").Code)
 	}
-	assertLimited(t, call("192.0.2.1:5678"))
+	limited := call("192.0.2.1:5678")
+	require.Equal(t, http.StatusTooManyRequests, limited.Code)
+	require.NotEmpty(t, limited.Header().Get("Retry-After"))
 	require.Equal(t, http.StatusAccepted, call("192.0.2.2:1234").Code)
 }

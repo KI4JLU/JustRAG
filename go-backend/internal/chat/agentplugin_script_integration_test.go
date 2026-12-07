@@ -201,7 +201,7 @@ func TestActivatedScriptThroughAgent(t *testing.T) {
 			require.NotEqual(t, -1, at, path)
 			row := rows[at]
 			require.Equal(t, "atlas", row.AgentID)
-			require.Equal(t, "", row.KBID)
+			require.Equal(t, "", row.KbID)
 			require.NotNil(t, row.AgentChatAccess)
 			require.Equal(t, "Atlas Agent", row.AgentName)
 			require.Equal(t, canSend, row.CanSend)
