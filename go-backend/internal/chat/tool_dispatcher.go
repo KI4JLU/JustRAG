@@ -83,8 +83,9 @@ func (d *MCPDispatcher) PlanToolCatalog(kbID string) []prompts.PlanToolEntry {
 		// the planner shouldn't pick at plan time — they're meant
 		// for the iterate loop to consult mid-conversation. Filter
 		// them out here so the catalog stays focused on retrieval
-		// + computation tools.
-		if t.Name == "memory_read" || t.Name == "memory_write" || d.gatedOff(t.Name) {
+		// + computation tools. code_exec only works in a chat that
+		// attaches a codeexec.Turn, which no planner path does.
+		if t.Name == "memory_read" || t.Name == "memory_write" || t.Name == "code_exec" || d.gatedOff(t.Name) {
 			continue
 		}
 		out = append(out, prompts.PlanToolEntry{
@@ -98,10 +99,8 @@ func (d *MCPDispatcher) PlanToolCatalog(kbID string) []prompts.PlanToolEntry {
 
 // AnswerToolCatalog projects the dispatcher's per-KB tool list into the
 // ai.ChatTool shape the streaming completion expects. Mirrors
-// PlanToolCatalog but excludes code_exec — that tool is gated behind
-// chat_code_exec_enabled and the answer-time path does not expose it
-// in v1 (see docs/superpowers/specs/2026-05-13-llm-answer-tool-calling-design.md
-// non-goals).
+// PlanToolCatalog, which also leaves out code_exec: that tool refuses every
+// call without a codeexec.Turn, and the legacy paths attach none.
 //
 // Memory tools (memory_read, memory_write) ARE exposed here even though
 // PlanToolCatalog excludes them. The reason for that asymmetry: the

@@ -113,3 +113,33 @@ func TestUploadChatAttachment_ByID(t *testing.T) {
 		})
 	}
 }
+
+// linkedFiles returns one file per requested message, named after it.
+type linkedFiles struct{ AttachmentStore }
+
+func (linkedFiles) MessageAttachments(_ context.Context, ids []string) ([]attachedFile, error) {
+	var out []attachedFile
+	for _, id := range ids {
+		out = append(out, attachedFile{MessageID: id, File: &userfiles.UserFile{ID: "file-" + id, Name: id + ".csv"}})
+	}
+	return out, nil
+}
+
+// The history shows the files code_exec wrote for an answer, but later turns
+// read only the user's attachments as text.
+func TestFillMessageAttachmentsIncludesAI(t *testing.T) {
+	h := &Handler{attachmentFiles: linkedFiles{}}
+	rows := []MessageRow{{ID: "q", Role: "user"}, {ID: "a", Role: "ai"}}
+
+	h.fillMessageAttachments(context.Background(), rows)
+	for _, r := range rows {
+		if len(r.Attachments) != 1 || r.Attachments[0].UserFileID != "file-"+r.ID {
+			t.Errorf("%s message: attachments = %+v", r.Role, r.Attachments)
+		}
+	}
+
+	earlier, err := h.conversationAttachments(context.Background(), rows, nil)
+	if err != nil || len(earlier) != 1 || earlier[0].MessageID != "q" {
+		t.Errorf("conversationAttachments = %+v, %v; want only the user's file", earlier, err)
+	}
+}

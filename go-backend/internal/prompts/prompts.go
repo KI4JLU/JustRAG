@@ -1293,7 +1293,7 @@ func TabularChartGuidance(lang string) string {
 			"- pie: `config.valueKey` (numerisch) und `config.nameKey` (Label).\n" +
 			"- scatter: `config.xAxis` und `config.yAxis` (beide numerische Schlüssel).\n" +
 			"- `series`: Array flacher Objekte aus einem KLEINEN aggregierten Ergebnis (z. B. table_query GROUP BY), nicht aus Rohzeilen; höchstens ~50 Punkte.\n" +
-			"- Erzeuge die Zahlen mit table_query (SQL GROUP BY / SUM / AVG / COUNT); für Umformungen, die SQL nicht kann, nutzt der Planer code_exec. Erfinde niemals Werte.\n" +
+			"- Erzeuge die Zahlen mit table_query (SQL GROUP BY / SUM / AVG / COUNT). Erfinde niemals Werte.\n" +
 			"- Gib zusätzlich zum Diagramm eine kurze Textzusammenfassung aus."
 	}
 	return "## Charts\n" +
@@ -1308,7 +1308,7 @@ func TabularChartGuidance(lang string) string {
 		"- For pie: set `config.valueKey` (numeric) and `config.nameKey` (label).\n" +
 		"- For scatter: set `config.xAxis` and `config.yAxis` (both numeric keys).\n" +
 		"- `series` is an array of flat objects built from a small AGGREGATED result (e.g. a table_query GROUP BY), not raw rows; keep it under ~50 points.\n" +
-		"- Produce the numbers with table_query (SQL GROUP BY / SUM / AVG / COUNT); for reshapes SQL can't express, the planner can use code_exec. Never invent values.\n" +
+		"- Produce the numbers with table_query (SQL GROUP BY / SUM / AVG / COUNT). Never invent values.\n" +
 		"- Emit the chart in addition to a one-sentence text summary."
 }
 

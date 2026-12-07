@@ -481,7 +481,7 @@ func TestChatCodeExecEnabled_DefaultOff(t *testing.T) {
 	t.Parallel()
 	r := &fakeSiteConfigReader{values: map[string]*string{}}
 	if ChatCodeExecEnabled(context.Background(), r) {
-		t.Error("default must be off — code_exec is opt-in per KB")
+		t.Error("default must be off")
 	}
 	if ChatCodeExecEnabled(context.Background(), nil) {
 		t.Error("nil reader must yield off")

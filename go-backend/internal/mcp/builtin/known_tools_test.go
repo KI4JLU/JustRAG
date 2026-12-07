@@ -32,7 +32,7 @@ func defaultBuiltins(t *testing.T) *mcp.Registry {
 	r.RegisterBuiltin(NewRecentDocuments(nil, nil, nil))
 	r.RegisterBuiltin(NewCalculator())
 	r.RegisterBuiltin(NewSQLQueryUnconfigured())
-	r.RegisterBuiltin(NewCodeExec(DefaultCodeExecConfig(), nil, nil))
+	r.RegisterBuiltin(NewCodeExec(nil, nil))
 	r.RegisterBuiltin(NewTableQueryUnconfigured())
 	r.RegisterBuiltin(NewGraphSearch(nil))
 	r.RegisterBuiltin(NewWebSearch(nil))

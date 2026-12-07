@@ -213,6 +213,11 @@ type Config struct {
 	// expose the RW pool to LLM-authored SQL. Env JUSTRAG_DB_URL_READONLY.
 	SQLToolReadOnlyURL string
 
+	// SandboxURL and SandboxToken (SANDBOX_URL, SANDBOX_TOKEN) reach the
+	// service that runs code_exec's Python. The tool needs both.
+	SandboxURL   string
+	SandboxToken string
+
 	// TrustedProxyHopCount is the number of trusted reverse-proxy hops in
 	// front of this server. The rate-limiter parses X-Forwarded-For as
 	// "client, proxy1, …, proxyN" and treats the rightmost N entries as
@@ -341,6 +346,10 @@ func Load() (*Config, error) {
 	cfg.AppNameProduct = appNamePart("APP_NAME_PRODUCT", "RAG")
 
 	cfg.SQLToolReadOnlyURL = os.Getenv("JUSTRAG_DB_URL_READONLY")
+
+	// Trimmed: mounted secrets often end in a newline.
+	cfg.SandboxURL = strings.TrimSpace(os.Getenv("SANDBOX_URL"))
+	cfg.SandboxToken = strings.TrimSpace(os.Getenv("SANDBOX_TOKEN"))
 
 	cfg.TrustedProxyHopCount = mustInt("TRUSTED_PROXY_HOP_COUNT", 0)
 

@@ -45,6 +45,17 @@ func TestAnswerToolCatalog_ExcludesCodeExec(t *testing.T) {
 	}
 }
 
+func TestPlanToolCatalogExcludesCodeExec(t *testing.T) {
+	reg := mcp.NewRegistry()
+	for _, name := range []string{"calculator", "code_exec"} {
+		reg.RegisterBuiltin(mcp.Tool{Name: name})
+	}
+	catalog := NewMCPDispatcher(reg).PlanToolCatalog("kb-1")
+	if len(catalog) != 1 || catalog[0].Name != "calculator" {
+		t.Errorf("catalog = %+v, want only calculator", catalog)
+	}
+}
+
 // TestAnswerToolCatalog_NilDispatcher tolerates a nil receiver — the
 // handler wiring builds the catalog before checking the gate, and a nil
 // dispatcher is a valid state in tests without MCP wiring.
