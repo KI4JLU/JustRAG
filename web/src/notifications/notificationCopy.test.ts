@@ -50,7 +50,7 @@ describe('notificationCopy', () => {
   it('kb_updated: title, plural body, „Thema öffnen"', () => {
     const c = notificationCopy(n({ kbId: 'kb1', data: { kbTitle: 'Discovery Test', count: 2 } }), t);
     expect(c.title).toBe('„Discovery Test" wurde aktualisiert');
-    expect(c.body).toBe('2 neue oder geänderte Dokumente im abonnierten Thema.');
+    expect(c.body).toBe('2 neue oder geänderte Dokumente in einem deiner Themen.');
     expect(c.action).toEqual({ label: 'Thema öffnen', target: { kind: 'open-topic', kbId: 'kb1' } });
   });
 

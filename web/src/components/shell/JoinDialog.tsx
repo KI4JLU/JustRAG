@@ -36,6 +36,12 @@ export interface JoinView {
     decoration?: ReactNode;
     /** The action left of „Öffnen" for `member`; without it only „Öffnen" shows. */
     memberAction?: ReactNode;
+    /** A caller with access through a system role may have no membership. */
+    memberLabel?: string;
+    /** `invite` without a link (joining a public topic): own badge and button labels. */
+    eyebrow?: ReactNode;
+    acceptLabel?: string;
+    declineLabel?: string;
 }
 
 export interface JoinDialogProps {
@@ -70,20 +76,20 @@ export function JoinDialog({ view, busy, onAccept, onClose, describeByRow = fals
     let eyebrow: ReactNode = null;
     let actions: ReactNode = null;
     if (shown?.status === 'invite') {
-        eyebrow = <Badge tone="primary"><Mail className="size-3.5" aria-hidden="true" />{t('joinInviteEyebrowInvite')}</Badge>;
+        eyebrow = shown.eyebrow ?? <Badge tone="primary"><Mail className="size-3.5" aria-hidden="true" />{t('joinInviteEyebrowInvite')}</Badge>;
         actions = (
             <>
                 <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
-                    {t('joinInviteDecline')}
+                    {shown.declineLabel ?? t('joinInviteDecline')}
                 </Button>
                 <Button type="button" onClick={onAccept} disabled={busy}>
                     {spinner}
-                    {t('joinInviteAccept')}
+                    {shown.acceptLabel ?? t('joinInviteAccept')}
                 </Button>
             </>
         );
     } else if (shown?.status === 'member') {
-        eyebrow = <Badge tone="success"><Check className="size-3.5" aria-hidden="true" />{t('joinInviteEyebrowMember')}</Badge>;
+        eyebrow = <Badge tone="success"><Check className="size-3.5" aria-hidden="true" />{shown.memberLabel ?? t('joinInviteEyebrowMember')}</Badge>;
         actions = (
             <>
                 {shown.memberAction}

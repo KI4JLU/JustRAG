@@ -1,8 +1,9 @@
+import { TopicFavoriteButton } from './TopicFavoriteButton';
 import {
-  Trash2, UserPlus, Globe, Pencil, FileText, MessageSquare, Loader2, User, Users, Lock, Settings, Star, Clock, RefreshCw,
+  Trash2, UserPlus, Globe, Pencil, FileText, MessageSquare, Loader2, User, Users, Lock, Settings, Clock, RefreshCw,
 } from 'lucide-react';
 import {
-  ActionMenu, Badge, Button, Card, cardNeutralAccent, CardBand, CardContent, CardFooter, CardHairline, CardMetaItem, CardMetaLabel,
+  ActionMenu, Badge, Card, cardNeutralAccent, CardBand, CardContent, CardFooter, CardHairline, CardMetaItem, CardMetaLabel,
   CardMetaList, CardMetaValue, CardTitle, ScrollingText,
   SortableItemHandle, Tooltip, TooltipContent, TooltipTrigger, type ActionMenuItem,
 } from '@ki4jlu/design-system';
@@ -280,13 +281,8 @@ function kbCardActions({
       onSelect: e => onOpenSettings(kb, asMouse(e)),
     });
   }
-  // Owners delete the KB, everyone else only leaves it (useKbRemoval decides
-  // the request and asks first). Disabled while any removal is in flight.
-  // A global topic is left by unsubscribing (useKbRemoval sends exactly that);
-  // its label says so rather than „remove from my view".
-  const removeLabel = visibilityState(kb) === 'public'
-    ? t('unsubscribe')
-    : kb.myRole === 'owner' ? t('delete') : t('removeFromMyView');
+  const removeLabel = (kb.isGlobal || kb.visibility === 'public' || kb.myRole !== 'owner')
+    ? t('leaveTopic') : t('delete');
   items.push({
     label: `${removeLabel}…`,
     icon: <Trash2 size={16} aria-hidden="true" />,
@@ -354,20 +350,13 @@ export function PrivateKbCard({
     />
   );
 
-  // The favorite toggle, on the card's banner and ahead of the row's title:
-  // filled while the topic is a favorite. Its label names what a click does.
-  const favoriteLabel = kb.isFavorite ? t('removeFavorite') : t('addFavorite');
-  const favoriteButton = (className: string, size: number) => (
-    <Button
-      variant="ghost"
-      size="icon"
+  const favoriteButton = (className: string) => (
+    <TopicFavoriteButton
+      t={t}
+      favorite={kb.isFavorite}
       className={className}
-      aria-label={favoriteLabel}
-      title={favoriteLabel}
-      onClick={(e) => { e.stopPropagation(); onToggleFavorite(kb, e); }}
-    >
-      <Star size={size} aria-hidden="true" fill={kb.isFavorite ? 'currentColor' : 'none'} />
-    </Button>
+      onClick={e => onToggleFavorite(kb, e)}
+    />
   );
 
   const nameButton = (
@@ -429,7 +418,7 @@ export function PrivateKbCard({
         </span>
         <div className="flex justify-end"><VisibilityBadge kb={kb} t={t} /></div>
         <div className="flex items-center justify-end">
-          {favoriteButton('size-7 shrink-0 rounded-[var(--ui-radius-control)] text-on-surface-variant', 16)}
+          {favoriteButton('size-7 shrink-0 rounded-[var(--ui-radius-control)] text-on-surface-variant')}
           {menu}
         </div>
         {/* The drag grip, in the row's left padding beside the name. Last
@@ -478,7 +467,6 @@ export function PrivateKbCard({
             stays visible, since nothing would ever reveal it. */}
         {favoriteButton(
           `size-7 shrink-0 rounded-[var(--ui-radius-control)] text-on-surface-variant${kb.isFavorite ? '' : ' opacity-0 transition-opacity focus-visible:opacity-100 group-hover/kb-card:opacity-100 [@media(hover:none)]:opacity-100'}`,
-          16,
         )}
         {menu}
       </CardBand>

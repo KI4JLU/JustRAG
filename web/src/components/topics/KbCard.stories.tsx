@@ -274,3 +274,18 @@ export const LongTitleStaysOnOneLine: Story = {
     await waitFor(() => expect(parseFloat(getComputedStyle(button).textIndent)).toBe(0));
   },
 };
+
+export const JoinedPublicMembership: Story = {
+  args: {
+    item: kb({
+      id: 'public-1',
+      name: 'IT-Handbuch',
+      userId: null,
+      visibility: 'public',
+      isGlobal: true,
+      isPublished: true,
+      myRole: 'view',
+      isFavorite: true,
+    }),
+  },
+};

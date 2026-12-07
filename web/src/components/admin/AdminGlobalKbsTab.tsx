@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { Eye, Globe, Info, Megaphone, Pencil, Tag, Trash2, Undo2 } from 'lucide-react';
+import { Globe, Info, Megaphone, Pencil, Tag, Trash2, Undo2 } from 'lucide-react';
 import {
     ActionMenu, Badge, Grid, Notice, type ActionMenuItem,
 } from '@ki4jlu/design-system';
@@ -25,7 +25,6 @@ interface GlobalKbRow {
     /** Files in the KB, and the last successful ingest („Stand" on the card). */
     fileCount?: number;
     lastIngestedAt?: string | null;
-    autoSubscribe: boolean;
     /** Live: visible to everyone who may see public KBs. A staged public KB is not (docs/kb-access.md). Absent: live. */
     isPublished?: boolean;
 }
@@ -157,18 +156,6 @@ export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabP
         }
     });
 
-    const handleToggleAutoSubscribe = (kb: GlobalKbRow) => exclusive(kb.id, async () => {
-        const next = !kb.autoSubscribe;
-        setGlobalKbs(prev => prev.map(k => (k.id === kb.id ? { ...k, autoSubscribe: next } : k)));
-        try {
-            await axios.patch(`${API_BASE_URL}/api/admin/global-kbs/${kb.id}`, { autoSubscribe: next });
-        } catch (err: unknown) {
-            console.error(err);
-            toast.error(t('autoSubscribeError'));
-            setGlobalKbs(prev => prev.map(k => (k.id === kb.id ? { ...k, autoSubscribe: kb.autoSubscribe } : k)));
-        }
-    });
-
     const handleCategoryChange = (kbId: string, categoryIds: string[]) => exclusive(kbId, async () => {
         // Defense in depth alongside the disabled select below: a row whose
         // current assignments failed to load must never be saved over, even
@@ -222,13 +209,6 @@ export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabP
                 checked: kb.isPublished ?? true,
                 disabled: busyKbs.has(kb.id),
                 onSelect: () => { void handleTogglePublished(kb); },
-            },
-            {
-                label: t('autoSubscribe'),
-                icon: <Eye className="size-4" aria-hidden="true" />,
-                checked: kb.autoSubscribe,
-                disabled: busyKbs.has(kb.id),
-                onSelect: () => { void handleToggleAutoSubscribe(kb); },
             },
             ...(categories.length > 0 ? [{
                 label: t('categories'),
@@ -300,7 +280,6 @@ export default function AdminGlobalKbsTab({ onEditGlobalKb }: AdminGlobalKbsTabP
                                         </Badge>
                                     )}
                                     {kb.isPublished === false && <Badge tone="warning" title={t('kbStagedHint')}>{t('kbStagedBadge')}</Badge>}
-                                    {kb.autoSubscribe && <Badge tone="primary">{t('autoSubscribeBadge')}</Badge>}
                                     <span className="whitespace-nowrap font-label-sm text-label-sm text-on-surface-variant">
                                         {new Date(kb.createdAt).toLocaleDateString(language, { dateStyle: 'medium' })}
                                     </span>

@@ -220,7 +220,6 @@ const noopProps = {
   onDeleteKB: vi.fn(),
   removingKb: false,
   onCreateGlobalKB: vi.fn(),
-  onSubscriptionChange: vi.fn(),
   onOpenKbById: vi.fn(),
   onDeleteGlobalKB: vi.fn(),
   onOpenGlobalKbSettings: vi.fn(),
@@ -231,7 +230,7 @@ const noopProps = {
 
 // RealRemovalMyTopicsView wires onDeleteKB to the real useKbRemoval hook (rather
 // than noopProps' vi.fn() stub) so tests can exercise the actual delete /
-// leave / unsubscribe decision, including the real confirmation dialog —
+// leave decision, including the real confirmation dialog —
 // which needs a real ModalProvider underneath, not a mocked showConfirm.
 function RealRemovalMyTopicsView(props: { kbs: KnowledgeBase[]; globalKbs: KnowledgeBase[] } & Partial<MyTopicsViewProps>) {
   const { removeKb, removing } = useKbRemoval();
@@ -244,8 +243,7 @@ function RealRemovalMyTopicsView(props: { kbs: KnowledgeBase[]; globalKbs: Knowl
 }
 
 // Same providers as renderView, but with onDeleteKB wired to the real
-// useKbRemoval hook: badge tests and real-removal-flow tests (subscriber
-// unsubscribe) both go through it, and showConfirm's dialog actually renders
+// useKbRemoval hook: badge tests and real-removal-flow tests both go through it, and showConfirm's dialog actually renders
 // because ModalProvider is real rather than mocked.
 function renderMyTopicsView(overrides: Partial<MyTopicsViewProps> & { kbs?: KnowledgeBase[]; globalKbs?: KnowledgeBase[] } = {}) {
   const { kbs = [], globalKbs = [], ...rest } = overrides;

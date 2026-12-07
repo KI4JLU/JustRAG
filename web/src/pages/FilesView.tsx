@@ -75,7 +75,7 @@ async function moveAll(ids: string[], folderId: string | null): Promise<number> 
 const WEB_SOURCES = new Set<LibrarySource['kind']>(['rss', 'crawl', 'confluence']);
 
 export interface FilesViewProps {
-    /** Every topic the caller knows (own, shared, subscribed): names, colours, rights. */
+    /** Every topic the caller knows (owned, shared, joined): names, colours, rights. */
     kbs: KnowledgeBase[];
     onOpenKbById: (id: string) => void;
 }

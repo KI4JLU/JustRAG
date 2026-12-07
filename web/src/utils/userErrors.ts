@@ -25,6 +25,7 @@ const CODE_KEYS: Record<string, string> = {
   file_too_large: 'errorFileTooLarge',
   quota_exceeded: 'errorQuotaExceeded',
   kb_full: 'errorKbFull',
+  kb_join_required: 'errorKbJoinRequired',
   unsupported_file_type: 'errorUnsupportedType',
   file_unreadable: 'errorFileUnreadable',
   no_text: 'errorNoText',

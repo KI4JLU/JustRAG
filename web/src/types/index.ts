@@ -883,24 +883,26 @@ export interface KbSettingsResponse {
   values: Record<string, KbConfigValue>;
 }
 
-// GET /api/kb/catalog row — the discovery-surface view of a published global
-// KB: name/description plus the caller's own subscribed flag, so the catalog
-// modal can render a subscribe/unsubscribe toggle without a second request.
+// GET /api/kb/catalog row — membership and favorite are caller-specific.
 export interface KbCatalogEntry {
     id: string;
     name: string;
     description?: string | null;
-    subscribed: boolean;
+    joined: boolean;
+    myRole: KbRole | null;
     categoryIds: string[];
-    // The caller's own topic filters (migration 0077). isFavorite is
-    // orthogonal to subscribed above: subscribed answers "is this tile in my
-    // overview", isFavorite "did I star it for the Favoriten chip".
     isFavorite: boolean;
     userCategoryIds: string[];
     /** The start page's colours, drawn as the card's cover band; null = none. */
     colors?: { from: string; to: string } | null;
     fileCount?: number;
     lastIngestedAt?: string | null;
+    /** Display name of the person who created the topic; null when unknown. */
+    createdBy?: string | null;
+    /** Display names of the topic's admins, longest-serving first. */
+    admins?: string[];
+    /** Everyone with a membership: joined readers plus the people who run the topic. */
+    memberCount?: number;
 }
 
 // GET /api/admin/kb-categories row — system-admin only; used to render the

@@ -171,7 +171,13 @@ function AuthenticatedAppInner() {
 
   const historyWrites = useRef<ChatHistoryWrites>(null);
   const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
+  const onJoinRequired = useCallback((refusedKb: KnowledgeBase) => {
+    setCurrentKb(current => current === refusedKb
+      ? { ...current, roleOrigin: 'public', myRole: undefined, effectiveRole: 'view' }
+      : current);
+  }, []);
   const chat = useChat({
+    onJoinRequired,
     onInsert: insertChat,
     currentKb, files: fileMgmt.files, enhance: kbSettings.enhance,
     reasoningEnabled: kbSettings.reasoningEnabled,
@@ -345,6 +351,7 @@ function AuthenticatedAppInner() {
   const joinInvite = useJoinInvite({
     openKbById: kbMgmt.handleOpenKbById,
     refreshKbs: () => kbMgmt.fetchKBs({ silent: true }),
+    joinTopic: kbMgmt.joinTopic,
   });
 
   // The glossary invite link, the same way: resolved once signed in, joined only on accept.
@@ -458,15 +465,15 @@ function AuthenticatedAppInner() {
     onOpenRagSettings: openAdvancedSettings,
   };
 
-  const subscribedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
+  const joinedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
   const sectionOf = useMemo<ChatHistoryHost['sectionOf']>(() => {
-    const ids = new Set(subscribedKey.split(','));
+    const ids = new Set(joinedKey.split(','));
     return c => topicSection({
       isPublic: c.kbVisibility === 'public',
       isOwner: c.kbRole === 'owner',
-      isSubscribed: ids.has(c.kbId),
+      isJoined: ids.has(c.kbId),
     });
-  }, [subscribedKey]);
+  }, [joinedKey]);
 
   /* The sidebar's chat history: every topic's chats in one list, on every
    * view. A chat of the open topic is selected in place; any other is opened
@@ -659,7 +666,7 @@ function AuthenticatedAppInner() {
     active = 'discover';
     main = (
       <DiscoverView
-        onSubscriptionChange={() => { kbMgmt.fetchKBs(); }}
+        onJoinTopic={kbMgmt.joinTopic}
         onOpenKbById={kbMgmt.handleOpenKbById}
       />
     );
@@ -723,7 +730,7 @@ function AuthenticatedAppInner() {
           topicRevision={chat.historySnapshot.revision}
           currentKb={currentKb}
           ref={historyWrites}
-          subscribedKey={subscribedKey}
+          joinedKey={joinedKey}
         >
           <AppFrame active={active} topic={topic}>
             {main}
@@ -750,6 +757,7 @@ function AuthenticatedAppInner() {
           onClose={joinInvite.close}
           onAddFavorite={() => void joinInvite.addFavorite()}
           onOpenKb={() => void joinInvite.openKb()}
+          onJoinPublic={() => void joinInvite.joinPublic()}
         />
         <JoinGlossaryDialog
           invite={joinGlossary.invite}

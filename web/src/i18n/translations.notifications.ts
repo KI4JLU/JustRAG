@@ -33,8 +33,8 @@ export const notificationsTranslations = {
     notifYesterdayShort: { de: 'gestern', en: 'yesterday' },
     notifEmptyTitle: { de: 'Du bist auf dem neuesten Stand', en: 'You are all caught up' },
     notifEmptyText: {
-        de: 'Hier erscheinen neue Dokumente in abonnierten Themen, Freigaben und Ankündigungen.',
-        en: 'New documents in subscribed topics, shares and announcements appear here.',
+        de: 'Hier erscheinen neue Dokumente in Themen, denen du beigetreten bist, Freigaben und Ankündigungen.',
+        en: 'New documents in topics you joined, shares and announcements appear here.',
     },
     notifEmptyUnreadTitle: { de: 'Alles gelesen', en: 'All read' },
     notifEmptyUnreadText: { de: 'Keine ungelesenen Benachrichtigungen.', en: 'No unread notifications.' },
@@ -62,8 +62,8 @@ export const notificationsTranslations = {
 
     // Copy per type
     notifKbUpdatedTitle: { de: '„{kb}" wurde aktualisiert', en: '"{kb}" was updated' },
-    notifKbUpdatedBodyOne: { de: '1 neues oder geändertes Dokument im abonnierten Thema.', en: '1 new or changed document in the subscribed topic.' },
-    notifKbUpdatedBodyMany: { de: '{n} neue oder geänderte Dokumente im abonnierten Thema.', en: '{n} new or changed documents in the subscribed topic.' },
+    notifKbUpdatedBodyOne: { de: '1 neues oder geändertes Dokument in einem deiner Themen.', en: '1 new or changed document in one of your topics.' },
+    notifKbUpdatedBodyMany: { de: '{n} neue oder geänderte Dokumente in einem deiner Themen.', en: '{n} new or changed documents in one of your topics.' },
     notifSourceUpdatedTitleOne: { de: '{source} „{name}": 1 neuer Eintrag', en: '{source} "{name}": 1 new entry' },
     notifSourceUpdatedTitleMany: { de: '{source} „{name}": {n} neue Einträge', en: '{source} "{name}": {n} new entries' },
     notifSourceUpdatedTitleOneNoName: { de: '{source}: 1 neuer Eintrag', en: '{source}: 1 new entry' },
@@ -207,7 +207,7 @@ export const notificationsTranslations = {
     notifDeliveryInApp: { de: 'In-App', en: 'In-app' },
     notifDeliveryEmail: { de: 'E-Mail', en: 'E-mail' },
     notifDeliveryOff: { de: 'Aus', en: 'Off' },
-    notifPrefKbUpdated: { de: 'Abonniertes Thema aktualisiert', en: 'Subscribed topic updated' },
+    notifPrefKbUpdated: { de: 'Thema aktualisiert', en: 'Topic updated' },
     notifPrefSourceUpdated: { de: 'Quelle aktualisiert (RSS, Website, Confluence, Git)', en: 'Source updated (RSS, website, Confluence, git)' },
     notifPrefKbShared: { de: 'Thema mit mir geteilt', en: 'Topic shared with me' },
     notifPrefKbRoleChanged: { de: 'Meine Rolle in einem Thema geändert', en: 'My role in a topic changed' },

@@ -40,7 +40,7 @@ function MutationControls() {
     <Button onClick={() => void deleteChats(['0', '1'])}>Delete first two</Button></>;
 }
 function mount() {
-  render(<ChatHistoryStore host={host} liveChats={[]} topicRevision={0} currentKb={null} subscribedKey=""><MutationControls /><HistoryPanel /></ChatHistoryStore>);
+  render(<ChatHistoryStore host={host} liveChats={[]} topicRevision={0} currentKb={null} joinedKey=""><MutationControls /><HistoryPanel /></ChatHistoryStore>);
 }
 
 const more = () => fireEvent.click(screen.getByRole('button', { name: 'historyLoadMore' }));

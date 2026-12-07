@@ -497,7 +497,7 @@ export const ViewerSeesNoManagementControls: Story = {
     await expect(cardMenu.queryByRole('menuitem', { name: 'Umbenennen…' })).toBeNull();
     await expect(cardMenu.queryByRole('menuitem', { name: /RAG Konfiguration/ })).toBeNull();
     await expect(
-      cardMenu.getByRole('menuitem', { name: 'Aus meiner Ansicht entfernen…' }),
+      cardMenu.getByRole('menuitem', { name: 'Verlassen…' }),
     ).toBeInTheDocument();
     await expect(cardMenu.queryByRole('menuitem', { name: 'Löschen…' })).toBeNull();
     await userEvent.keyboard('{Escape}');
@@ -628,5 +628,29 @@ export const CardsShareOneHeight: Story = {
   },
   play: async ({ canvasElement }) => {
     await expectUniformCardHeights(canvasElement);
+  },
+};
+
+export const JoinedPublicTopic: Story = {
+  args: {
+    kbs: [SHARED_VIEWER],
+    globalKbs: [{
+      ...SHARED_VIEWER,
+      id: 'public-1',
+      name: 'Öffentliches IT-Handbuch',
+      userId: null,
+      isGlobal: true,
+      isPublished: true,
+      visibility: 'public',
+      isFavorite: true,
+      myRole: 'view',
+    }],
+  },
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Öffentlich' }));
+    await expect(canvas.getByRole('button', { name: 'Thema öffnen: Öffentliches IT-Handbuch' })).toBeVisible();
+    await expect(canvas.queryByRole('button', { name: `Thema öffnen: ${SHARED_VIEWER.name}` })).toBeNull();
+    const menu = await openKbMenu(canvas, userEvent);
+    await expect(menu.getByRole('menuitem', { name: 'Verlassen…' })).toBeVisible();
   },
 };

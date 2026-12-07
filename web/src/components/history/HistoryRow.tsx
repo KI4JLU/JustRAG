@@ -5,7 +5,7 @@ import type { ChatListEntry, ChatSection } from '../../types';
 import type { TopicSection } from '../../utils/topicSection';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { HistoryItem } from './historyItems';
-import { KIND_ICON, OVERVIEW_ICON, OVERVIEW_LABEL } from './historyIcons';
+import { KIND_ICON, OVERVIEW_ICON, OVERVIEW_LABEL, chatRowIconKey } from './historyIcons';
 import { splitLeadingEmoji } from './leadingEmoji';
 
 export interface HistoryRowProps {
@@ -64,7 +64,7 @@ export const HistoryRow = memo(function HistoryRow({
     const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
     // A leading emoji in the title becomes the card's icon.
     const { emoji, text } = splitLeadingEmoji(item.title);
-    const OverviewIcon = OVERVIEW_ICON[overview];
+    const OverviewIcon = OVERVIEW_ICON[chatRowIconKey(item.source as ChatListEntry, overview)];
     // Where the chat can go: „Angepinnt" and every section of the user's,
     // the one it is in ticked. Offered once there is a section to choose.
     const moveTo = sections.length === 0 ? [] : [{
@@ -128,13 +128,15 @@ export const HistoryRow = memo(function HistoryRow({
 /** The shared hover surface mounts this content only for the active trigger. */
 export function HistoryPreview({ item, overview }: Pick<HistoryRowProps, 'item' | 'overview'>) {
     const { t, language } = useTheme();
-    const OverviewIcon = OVERVIEW_ICON[overview];
+    const chat = item.source as ChatListEntry;
+    const OverviewIcon = OVERVIEW_ICON[chatRowIconKey(chat, overview)];
+    const where = chat.kbVisibility === 'public' ? t('topicJoinDialogEyebrow') : t(OVERVIEW_LABEL[overview]);
     return (
         <SidebarCardPreview
             data-testid="history-preview"
             title={item.title}
             lines={[
-                { icon: <OverviewIcon aria-hidden="true" />, text: `${t(OVERVIEW_LABEL[overview])} · ${(item.source as ChatListEntry).kbName}` },
+                { icon: <OverviewIcon aria-hidden="true" />, text: `${where} · ${chat.kbName}` },
                 { text: `${t('historyFilterActivity')}: ${new Date(item.updatedAt).toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })}` },
             ]}
         />

@@ -153,8 +153,8 @@ export const publicationTranslations = {
     pubNoteLabel: { de: 'Notiz an die Admins', en: 'Note to the admins' },
     pubNoteHint: { de: 'Die Admins sehen die Notiz zusammen mit dem Vorschlag.', en: 'The admins see the note with the proposal.' },
     pubOwnershipNotice: {
-        de: 'Nach der Veröffentlichung gehört das Thema allen: Es hat keinen Besitzer mehr, du bleibst als KB-Admin zuständig. Jede Person an der JLU kann es dann in „Entdecken“ finden und abonnieren.',
-        en: 'Once published, the topic belongs to everyone: it has no owner any more, you stay in charge as topic admin. Everyone at JLU can then find and subscribe to it in “Discover”.',
+        de: 'Nach der Veröffentlichung gehört das Thema allen: Es hat keinen Besitzer mehr, du bleibst als KB-Admin zuständig. Jede Person an der JLU kann es dann in „Entdecken“ finden und ihm beitreten.',
+        en: 'Once published, the topic belongs to everyone: it has no owner any more, you stay in charge as topic admin. Everyone at JLU can then find and join it in “Discover”.',
     },
     pubPropose: { de: 'Zur Veröffentlichung vorschlagen', en: 'Propose for publication' },
     pubProposeAgain: { de: 'Erneut vorschlagen', en: 'Propose again' },

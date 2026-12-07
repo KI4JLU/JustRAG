@@ -84,6 +84,7 @@ interface UseChatParams {
   reasoningLevel: 'low' | 'medium' | 'high';
   onInsert?: (row: ChatListEntry) => void;
   onResearchLoaded?: () => void;
+  onJoinRequired?: (kb: KnowledgeBase) => void;
 }
 
 interface ComposerSubmission {
@@ -98,7 +99,7 @@ interface ComposerSubmission {
 export function useChat({
   currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
-  onResearchLoaded, onInsert,
+  onResearchLoaded, onInsert, onJoinRequired,
 }: UseChatParams) {
   const { language, t } = useTheme();
 
@@ -218,7 +219,7 @@ export function useChat({
     setMessageTree, messageTreeRef, setActiveLeafId,
     activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
     fetchChats, fetchChatsTimerRef, reconcileAnswer,
-    t,
+    onJoinRequired, t,
   });
   const { loading, chatAbortRef, leaveChat } = stream;
 

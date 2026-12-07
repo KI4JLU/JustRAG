@@ -32,6 +32,7 @@ interface UseChatStreamParams {
   reconcileAnswer: (chatId: string, answerId: string) => Promise<void>;
   fetchChats: (kbId: string) => Promise<void>;
   fetchChatsTimerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
+  onJoinRequired?: (kb: KnowledgeBase) => void;
   // Translation
   t: (key: string) => string;
 }
@@ -53,7 +54,7 @@ export function useChatStream({
   setMessageTree, messageTreeRef, setActiveLeafId,
   activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
   fetchChats, fetchChatsTimerRef, reconcileAnswer,
-  t,
+  onJoinRequired, t,
 }: UseChatStreamParams) {
   const [loading, setLoading] = useState(false);
   // The stream that is still generating; a new send or a cancel aborts it.
@@ -222,6 +223,9 @@ export function useChatStream({
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         const info = errorInfoFromBody(response.status, errorData);
+        if (info.code === 'kb_join_required' && !leftChat() && requestIdRef.current === thisRequestId) {
+          onJoinRequired?.(currentKb);
+        }
         // A send refers to its attachments by id; a file refusal carries the
         // attachment's fileName so the message can say which one to remove.
         const fileName = (errorData as { fileName?: unknown } | null)?.fileName;
@@ -480,7 +484,7 @@ export function useChatStream({
       }
     }
     return accepted;
-  }, [currentKb, loading, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, setActiveLeafId, addChat, setMessageTree]);
+  }, [currentKb, loading, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, onJoinRequired, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, setActiveLeafId, addChat, setMessageTree]);
 
   const cancelStream = useCallback(() => {
     chatAbortRef.current?.abort();

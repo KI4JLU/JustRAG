@@ -269,3 +269,12 @@ export function kbSuperadminElevated(kb: KbRoleShape): boolean {
 export function kbEffectiveRole(kb: Pick<KnowledgeBase, 'effectiveRole' | 'myRole' | 'previewRole'>): KbRole {
   return kb.previewRole ?? kb.effectiveRole ?? kb.myRole ?? 'view';
 }
+
+/** Public visibility alone permits reading the start page. Chat needs a membership or resolved elevation. */
+export function kbRequiresJoin(kb: KbRoleShape | null, systemRole?: string): boolean {
+  if (!kb || kb.previewRole) return false;
+  if (kb.roleOrigin) return kb.roleOrigin === 'public';
+  // Older topic responses can omit the resolved origin.
+  return (kb.visibility === 'public' || kb.isGlobal === true) && !kb.myRole
+    && kbEffectiveRole(kb) === 'view' && systemRole !== 'admin' && systemRole !== 'superadmin';
+}

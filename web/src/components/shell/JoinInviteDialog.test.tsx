@@ -8,13 +8,13 @@ vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string
 
 const base: InvitePreview = {
     status: 'invite', kbId: 'kb-9', kbName: 'Kurs', description: 'Worum es geht',
-    linkRole: 'edit', role: '', isFavorite: false, inOverview: true,
+    linkRole: 'edit', role: '', isFavorite: false, inOverview: false,
 };
 
 function renderDialog(invite: InvitePreview) {
     const props = {
         busy: false,
-        onAccept: vi.fn(), onClose: vi.fn(), onAddFavorite: vi.fn(), onOpenKb: vi.fn(),
+        onAccept: vi.fn(), onClose: vi.fn(), onAddFavorite: vi.fn(), onOpenKb: vi.fn(), onJoinPublic: vi.fn(),
     };
     render(<JoinInviteDialog invite={invite} {...props} />);
     return props;
@@ -34,7 +34,7 @@ describe('JoinInviteDialog', () => {
     });
 
     it('a member is offered a favorite and the topic, never a join', async () => {
-        const props = renderDialog({ ...base, status: 'member', role: 'view' });
+        const props = renderDialog({ ...base, status: 'member', role: 'view', inOverview: true });
         expect(screen.queryByRole('button', { name: 'joinInviteAccept' })).toBeNull();
         expect(screen.getByText(/joinInviteMemberFavoriteHint/)).toBeInTheDocument();
 
@@ -44,19 +44,23 @@ describe('JoinInviteDialog', () => {
         expect(props.onOpenKb).toHaveBeenCalled();
     });
 
-    it('a starred topic missing from the overview is offered again', () => {
-        renderDialog({ ...base, status: 'member', role: 'view', isFavorite: true, inOverview: false, canSubscribe: true });
-        expect(screen.getByRole('button', { name: 'joinInviteAddFavorite' })).toBeInTheDocument();
+    it('offers explicit membership independently of an existing favorite', async () => {
+        const props = renderDialog({ ...base, status: 'member', role: 'admin', isFavorite: true, inOverview: false, canJoin: true });
+        expect(screen.queryByRole('button', { name: 'joinInviteAddFavorite' })).toBeNull();
+        expect(screen.getByText('joinInviteEyebrowAccess')).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', { name: 'joinTopic' }));
+        expect(props.onJoinPublic).toHaveBeenCalledOnce();
+        expect(props.onAddFavorite).not.toHaveBeenCalled();
     });
 
-    it('implicit access to a topic no subscription can show offers no favorite', () => {
-        renderDialog({ ...base, status: 'member', role: 'owner', inOverview: false, canSubscribe: false });
-        expect(screen.queryByRole('button', { name: 'joinInviteAddFavorite' })).toBeNull();
-        expect(screen.queryByText(/joinInviteMemberFavoriteHint/)).toBeNull();
+    it('implicit access to a staged topic allows favoriting', () => {
+        renderDialog({ ...base, status: 'member', role: 'owner', inOverview: false, canJoin: false });
+        expect(screen.getByRole('button', { name: 'joinInviteAddFavorite' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'joinTopic' })).toBeNull();
     });
 
     it('a member who already starred the topic gets no favorite button', () => {
-        renderDialog({ ...base, status: 'member', role: 'view', isFavorite: true });
+        renderDialog({ ...base, status: 'member', role: 'view', isFavorite: true, inOverview: true });
         expect(screen.queryByRole('button', { name: 'joinInviteAddFavorite' })).toBeNull();
         expect(screen.getByText(/joinInviteMemberIsFavorite/)).toBeInTheDocument();
     });

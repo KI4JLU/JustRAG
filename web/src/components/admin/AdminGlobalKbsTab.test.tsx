@@ -47,15 +47,15 @@ describe('AdminGlobalKbsTab', () => {
                 return Promise.resolve({ data: [] });
             }
             return Promise.resolve({
-                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z', autoSubscribe: false }],
+                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z' }],
             });
         });
     });
 
-    it('states the subscriber count before unpublishing', async () => {
+    it('states how many self-joined members lose access before unpublishing', async () => {
         renderTab();
         await openUnpublishDialog();
-        expect(await screen.findByText(/4/)).toBeInTheDocument();
+        expect(await screen.findByText(translations.unpublishSelfJoinedWarning.en.replace('{count}', '4'))).toBeInTheDocument();
     });
 
     it('requires an owner and posts it', async () => {
@@ -79,28 +79,11 @@ describe('AdminGlobalKbsTab', () => {
         expect(screen.queryByText('IT-Handbuch')).toBeNull();
     });
 
-    // ORACLE: the developer's ruling of 2026-10-26: the „show in everyone's overview" switch is an entry of the
-    // row's ⋮ menu (a checked item is its current state), and the row says so with a badge.
-    it('toggles auto_subscribe from the row menu through the global-kbs PATCH', async () => {
-        mockedAxios.patch.mockResolvedValue({ data: { id: 'kb-1', autoSubscribe: true } });
+    it('offers public-topic administration without an overview toggle', async () => {
         renderTab();
-
         await openRowMenu();
-        const item = await screen.findByRole('menuitem', { name: /overview/i });
-        expect(item).not.toHaveAttribute('aria-current');
-        expect(screen.queryByText(translations.autoSubscribeBadge.en)).toBeNull();
-        await userEvent.click(item);
-
-        await waitFor(() => {
-            expect(mockedAxios.patch).toHaveBeenCalledWith(
-                expect.stringContaining('/api/admin/global-kbs/kb-1'),
-                expect.objectContaining({ autoSubscribe: true })
-            );
-        });
-        // On now: the row carries the badge, and the menu item is the checked one.
-        expect(await screen.findByText(translations.autoSubscribeBadge.en)).toBeInTheDocument();
-        await openRowMenu();
-        expect(await screen.findByRole('menuitem', { name: /overview/i })).toHaveAttribute('aria-current', 'true');
+        expect(screen.getByRole('menuitem', { name: translations.unpublishKb.en })).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', { name: /overview/i })).toBeNull();
     });
 
     // ORACLE: docs/kb-access.md — a staged public KB (is_published = false) is not live until an operator publishes it,
@@ -109,7 +92,7 @@ describe('AdminGlobalKbsTab', () => {
         mockedAxios.get.mockImplementation((url: string) => {
             if (url.includes('/api/admin/kb-categories')) return Promise.resolve({ data: [] });
             return Promise.resolve({
-                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z', autoSubscribe: false, isPublished: false }],
+                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z', isPublished: false }],
             });
         });
         mockedAxios.patch.mockResolvedValue({ data: {} });
@@ -167,7 +150,7 @@ describe('AdminGlobalKbsTab', () => {
                 return Promise.resolve({ data: [] });
             }
             return Promise.resolve({
-                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z', autoSubscribe: false }],
+                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z' }],
             });
         });
         mockedAxios.post.mockResolvedValue({ status: 204 });
@@ -205,7 +188,7 @@ describe('AdminGlobalKbsTab', () => {
                 return Promise.reject(new Error('boom'));
             }
             return Promise.resolve({
-                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z', autoSubscribe: false }],
+                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z' }],
             });
         });
         renderTab();
@@ -234,7 +217,7 @@ describe('AdminGlobalKbsTab', () => {
                 return Promise.resolve({ data: [] });
             }
             return Promise.resolve({
-                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z', autoSubscribe: false }],
+                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z' }],
             });
         });
         mockedAxios.put.mockResolvedValue({ status: 204 });

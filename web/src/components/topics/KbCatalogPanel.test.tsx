@@ -18,9 +18,7 @@ const mockedAxios = vi.mocked(axios, true);
 // back, so tests select by data-testid/role rather than translated text.
 const tMock = (k: string) => k;
 const themeMock = { t: tMock };
-const toastMock = { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() };
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
-vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toastMock }));
 
 /**
  * The query is driven through the CONTEXT, not through an input (card KI-787).
@@ -49,10 +47,10 @@ function providedSearch(query: string) {
     };
 }
 
-function renderPanel(onSubscriptionChange = vi.fn(), onOpenKb = vi.fn(), query = '') {
+function renderPanel(onJoinTopic = vi.fn(), onOpenKb = vi.fn(), query = '', topicFilter?: string) {
     const ui = (q: string) => (
         <KbSearchProvider value={providedSearch(q)}>
-            <KbCatalogPanel onSubscriptionChange={onSubscriptionChange} onOpenKb={onOpenKb} />
+            <KbCatalogPanel onJoinTopic={onJoinTopic} onOpenKb={onOpenKb} topicFilter={topicFilter} />
         </KbSearchProvider>
     );
     const result = render(ui(query));
@@ -68,8 +66,8 @@ describe('KbCatalogPanel', () => {
             }
             return Promise.resolve({
                 data: [
-                    { id: 'kb-1', name: 'IT-Handbuch', description: null, subscribed: false, categoryIds: ['c1'] },
-                    { id: 'kb-2', name: 'Rechtsfragen', description: null, subscribed: true, categoryIds: [] },
+                    { id: 'kb-1', name: 'IT-Handbuch', description: null, joined: false, myRole: null, isFavorite: false, categoryIds: ['c1'], createdBy: 'Ada Lovelace', admins: ['Ada Lovelace', 'B', 'C', 'D', 'E'], memberCount: 12 },
+                    { id: 'kb-2', name: 'Rechtsfragen', description: null, joined: true, myRole: 'view', isFavorite: false, categoryIds: [], createdBy: 'Grace Hopper', admins: [] },
                 ],
             });
         });
@@ -113,8 +111,8 @@ describe('KbCatalogPanel', () => {
             }
             return Promise.resolve({
                 data: [
-                    { id: 'kb-1', name: 'IT-Handbuch', description: null, subscribed: false, categoryIds: ['c1'], colors: { from: '#EE4589', to: '#B46EF7' }, fileCount: 3 },
-                    { id: 'kb-2', name: 'Rechtsfragen', description: null, subscribed: true, categoryIds: [] },
+                    { id: 'kb-1', name: 'IT-Handbuch', description: null, joined: false, myRole: null, isFavorite: false, categoryIds: ['c1'], colors: { from: '#EE4589', to: '#B46EF7' }, fileCount: 3 },
+                    { id: 'kb-2', name: 'Rechtsfragen', description: null, joined: true, myRole: 'view', isFavorite: false, categoryIds: [] },
                 ],
             });
         });
@@ -128,84 +126,62 @@ describe('KbCatalogPanel', () => {
         expect(within(cards[0]).getByText('asstNDocuments')).toBeInTheDocument();
     });
 
-    it('subscribes via PUT and reports the change', async () => {
-        mockedAxios.put.mockResolvedValue({ status: 204 });
-        const onChange = vi.fn();
-        renderPanel(onChange);
-
-        const row = (await screen.findByText('IT-Handbuch')).closest('[data-testid="catalog-entry"]');
-        expect(row).not.toBeNull();
-        await userEvent.click(within(row as HTMLElement).getByRole('button', { name: /abonnieren|subscribe/i }));
-
-        await waitFor(() => {
-            expect(mockedAxios.put).toHaveBeenCalledWith(
-                expect.stringContaining('/api/kb/kb-1/subscription')
-            );
-        });
-        expect(onChange).toHaveBeenCalled();
-    });
-
-    it('unsubscribes via DELETE for an already-subscribed entry', async () => {
-        mockedAxios.delete.mockResolvedValue({ status: 204 });
+    // The card is the way in (developer, 05.12.2026): no join button and no
+    // favorite star on it; joining happens in the info dialog.
+    it('shows no buttons but the name, and who runs the topic, on a card', async () => {
         renderPanel();
+        const unjoined = within((await screen.findByText('IT-Handbuch')).closest('[data-testid="catalog-entry"]')! as HTMLElement);
+        const joined = within(screen.getByText('Rechtsfragen').closest('[data-testid="catalog-entry"]')! as HTMLElement);
 
-        const row = (await screen.findByText('Rechtsfragen')).closest('[data-testid="catalog-entry"]');
-        // The subscribed state reads „Abonniert"; pressing it unsubscribes.
-        await userEvent.click(within(row as HTMLElement).getByRole('button', { name: /abonniert|subscribed/i }));
-
-        await waitFor(() => {
-            expect(mockedAxios.delete).toHaveBeenCalledWith(
-                expect.stringContaining('/api/kb/kb-2/subscription')
-            );
-        });
+        expect(unjoined.getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['openKb: IT-Handbuch']);
+        expect(joined.getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['openKb: Rechtsfragen']);
+        expect(unjoined.getByText('topicNMembers')).toBeInTheDocument();
+        expect(unjoined.getByText('Ada Lovelace, B, C topicMoreAdmins')).toBeInTheDocument();
+        expect(joined.getByText('topicJoined')).toBeInTheDocument();
+        // No admins: the creator instead.
+        expect(joined.getByText('Grace Hopper')).toBeInTheDocument();
+        expect(unjoined.queryByText('topicJoined')).toBeNull();
     });
 
-    // The discovery rows are cards now, matching the other overview sections.
-    // Two things have to hold for that to be usable: the card opens the KB,
-    // and the subscribe control on it does not.
-    it('opens the KB when the card is activated', async () => {
-        const onOpenKb = vi.fn();
-        renderPanel(vi.fn(), onOpenKb);
-
-        const row = (await screen.findByText('IT-Handbuch')).closest('[data-testid="catalog-entry"]');
-        await userEvent.click(row as HTMLElement);
-        expect(onOpenKb).toHaveBeenCalledWith('kb-1');
+    it('filters to joined topics regardless of the favorite flag', async () => {
+        renderPanel(vi.fn(), vi.fn(), '', 'joined');
+        expect(await screen.findByText('Rechtsfragen')).toBeVisible();
+        expect(screen.queryByText('IT-Handbuch')).toBeNull();
     });
 
-    it('opens the KB from the name button', async () => {
+    it('opens a joined KB when the card is clicked', async () => {
         const onOpenKb = vi.fn();
         renderPanel(vi.fn(), onOpenKb);
-
-        await userEvent.click(await screen.findByRole('button', { name: 'IT-Handbuch' }));
-        expect(onOpenKb).toHaveBeenCalledWith('kb-1');
+        await userEvent.click((await screen.findByText('Rechtsfragen')).closest('[data-testid="catalog-entry"]')!);
+        expect(onOpenKb).toHaveBeenCalledWith('kb-2');
     });
 
-    it('does not open the KB when the subscribe button is clicked', async () => {
-        mockedAxios.put.mockResolvedValue({ status: 204 });
+    it('shows an unjoined topic as a dialog; joining there opens it', async () => {
+        const onJoinTopic = vi.fn().mockResolvedValue('view');
         const onOpenKb = vi.fn();
-        renderPanel(vi.fn(), onOpenKb);
-
-        const row = (await screen.findByText('IT-Handbuch')).closest('[data-testid="catalog-entry"]');
-        await userEvent.click(within(row as HTMLElement).getByRole('button', { name: /abonnieren|subscribe/i }));
-
-        await waitFor(() => {
-            expect(mockedAxios.put).toHaveBeenCalledWith(expect.stringContaining('/api/kb/kb-1/subscription'));
-        });
+        renderPanel(onJoinTopic, onOpenKb);
+        await userEvent.click((await screen.findByText('IT-Handbuch')).closest('[data-testid="catalog-entry"]')!);
+        const dialog = await screen.findByRole('dialog');
         expect(onOpenKb).not.toHaveBeenCalled();
+        expect(within(dialog).getByText('topicNMembers')).toBeInTheDocument();
+        expect(within(dialog).getByText('topicCreatedBy').nextSibling).toHaveTextContent('Ada Lovelace');
+        // Three names, then the rest as a count.
+        expect(within(dialog).getByText('topicAdministeredBy').nextSibling).toHaveTextContent('Ada Lovelace, B, C topicMoreAdmins');
+
+        await userEvent.click(within(dialog).getByRole('button', { name: 'joinTopic' }));
+        expect(onJoinTopic).toHaveBeenCalledWith('kb-1');
+        await waitFor(() => expect(onOpenKb).toHaveBeenCalledWith('kb-1'));
     });
 
-    // aria-pressed is what tells a screen-reader user that the topic is
-    // already subscribed; the label change alone reads as two buttons.
-    it('reflects the subscription state on the toggle', async () => {
-        renderPanel();
-
-        const unsubscribed = (await screen.findByText('IT-Handbuch')).closest('[data-testid="catalog-entry"]');
-        expect(within(unsubscribed as HTMLElement).getByRole('button', { name: /abonnieren|subscribe/i }))
-            .toHaveAttribute('aria-pressed', 'false');
-
-        const subscribed = screen.getByText('Rechtsfragen').closest('[data-testid="catalog-entry"]');
-        expect(within(subscribed as HTMLElement).getByRole('button', { name: /abonniert|subscribed/i }))
-            .toHaveAttribute('aria-pressed', 'true');
+    it('closes the dialog of an unjoined topic without joining', async () => {
+        const onJoinTopic = vi.fn();
+        const onOpenKb = vi.fn();
+        renderPanel(onJoinTopic, onOpenKb);
+        await userEvent.click(await screen.findByRole('button', { name: 'openKb: IT-Handbuch' }));
+        await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'cancel' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(onJoinTopic).not.toHaveBeenCalled();
+        expect(onOpenKb).not.toHaveBeenCalled();
     });
 
     // The taxonomy used to be fetched from /api/admin/kb-categories, which
@@ -231,11 +207,11 @@ describe('KbCatalogPanel', () => {
     it('asks the server for a system category chosen in the chip row', async () => {
         render(
             <KbSearchProvider value={providedSearch('')}>
-                <KbCatalogPanel onSubscriptionChange={vi.fn()} onOpenKb={vi.fn()} topicFilter="c1" />
+                <KbCatalogPanel onJoinTopic={vi.fn()} onOpenKb={vi.fn()} topicFilter="c1" />
             </KbSearchProvider>,
         );
         await waitFor(() => {
-            expect(mockedAxios.get).toHaveBeenCalledWith(expect.stringContaining('category=c1'));
+            expect(mockedAxios.get).toHaveBeenCalledWith(expect.stringContaining('category=c1'), expect.any(Object));
         });
     });
 });
@@ -246,7 +222,7 @@ describe('KbCatalogPanel', () => {
 describe('KbCatalogPanel result fold', () => {
     function entries(n: number) {
         return Array.from({ length: n }, (_, i) => ({
-            id: `kb-${i}`, name: `KB ${i}`, description: null, subscribed: false, categoryIds: [],
+            id: `kb-${i}`, name: `KB ${i}`, description: null, joined: false, myRole: null, isFavorite: false, categoryIds: [],
         }));
     }
 
