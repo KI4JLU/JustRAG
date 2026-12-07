@@ -56,7 +56,7 @@ func TestAgentChatPromptPrefix(t *testing.T) {
 	}}
 	run := func(question string, chunks []vector.SearchChunk) {
 		t.Helper()
-		r := h.newRetriever(ctx, sc.KBID, cfg, &tabRecordingSearcher{chunks: chunks}, "en", &agentChatHooks{})
+		r := h.newRetriever(ctx, sc.KBID, cfg, &tabRecordingSearcher{chunks: chunks}, agentChatProps{language: "en"}, &agentChatHooks{})
 		r.CurrentDateLine = "Current date: 2026-12-07"
 		a, err := NewAgentFlow(AgentFlowDeps{Model: adkbridge.NewModel(fc, "model"), Retriever: r, Tools: h.answerTools(ctx, sc.KBID, cfg, r)})
 		if err != nil {
