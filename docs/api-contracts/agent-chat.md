@@ -56,13 +56,98 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
   These existing owner-scoped routes remain available after disabling discovery.
 
 Before streaming, the agent POST returns `404 not_found` for a disabled or
-unknown agent (likewise the agent history route), `404 thread_not_found` for
+unknown or unavailable agent (likewise the agent history route), `404 thread_not_found` for
 a foreign, unknown or non-agent thread, `400 invalid_kb_id` for a non-UUID
 attachment, `404 kb_not_found` for a missing KB, `403 forbidden` for inadequate
 view access, and `409 thread_kb_mismatch` for a different bound KB.
 These identifiers are in the JSON `error` field. KB role previews return
 `409 not_available_in_preview`. Other input, pause and capacity errors follow
 the existing AG-UI and async contracts.
+
+## Admin Agenten settings
+
+All admin routes in this section and the protocol below use the authenticated
+system `admin` / `superadmin` role chain (401 without a session, 403 for other
+roles). They return 404 `not_found` while global `agent_chat_enabled` is off.
+
+`GET /api/admin/agents` returns a JSON array, including agents with availability
+`off`. Each item has this shape (model and tools here are illustrative).
+
+```json
+{
+  "id": "atlas",
+  "settings": {"name": "Atlas Agent", "description": "Unser Assistent", "max_steps": 25, "availability": "admins"},
+  "defaults": {"name": "Atlas Agent", "description": "Ein Assistent für Gespräche und Fragen zu einem angehängten Thema.", "max_steps": null, "availability": "all"},
+  "model": "configured-global-model",
+  "tools": ["kb_search", "memory_read", "memory_write", "web_search"],
+  "code_exec_available": false,
+  "kb_tools_available": true
+}
+```
+
+- `settings` holds the effective editable fields. `defaults` holds the values shipped with the definition. To restore defaults, PUT that object.
+- `model` is the globally resolved answer model, or an empty string when no provider is active. `tools` is the definition's allowlist. `code_exec_available` requires the tool on that list, the global code-execution switch and a configured sandbox executor. `kb_tools_available` means the agent supports KB search when a readable KB is attached. Tool-specific and per-KB gates still apply on each turn.
+- `PUT /api/admin/agents/{agentId}` accepts exactly the four settings fields. Trimmed `name` must be 1–100 Unicode code points and trimmed `description` 0–1,000. `max_steps` must be an integer from 1 through 1,000 or explicit JSON `null` for unlimited. Availability is `all` (all authenticated users), `admins` (both system admin roles), or `off` (no one). The request body limit is 16 KiB.
+- A successful replacement returns 200 with the normalized settings object and records `agent_settings.update` in the admin audit log in the same transaction. Unknown agents return 404 `not_found`. Malformed or incomplete bodies and out-of-range values return 400 `invalid_agent_settings`. The last successful write wins.
+- Every discovery and admission reads current settings. `GET /api/agents` omits unavailable agents and exposes only `id`, `name`, and `description`. Agent history, new sends and resumes return 404 `not_found` for unavailable agents. In-flight turns keep the definition selected at admission.
+
+## Admin Agent-Protokoll
+
+`GET /api/chats/{id}/agent-events?limit=50&cursor=…` reads an independent
+agent chat owned by the caller. A bound KB also requires current view access.
+The ordinary chat access check returns 404 for foreign or missing chats and
+403 for insufficient KB access. A legacy or ordinary chat returns 404.
+Admins may inspect their historical agent chats after setting availability to
+`off`, provided the global feature is enabled.
+
+```json
+{
+  "chat_id": "0ccbe106-d1ef-4506-8fb2-22222cb6daf8",
+  "steps": {"atlas": 2},
+  "events": [{
+    "id": "0/e1/0",
+    "timestamp": "2026-12-07T18:10:03.123456Z",
+    "type": "span.model_request_end",
+    "actor": "atlas",
+    "details": {"model": "model-at-request-time", "prompt_tokens": 1204, "cached_tokens": 320, "completion_tokens": 92}
+  }],
+  "next_cursor": null
+}
+```
+
+Events are oldest first with stable IDs. Pass the opaque `next_cursor` back
+unchanged for the same chat. A null cursor ends the available history. The
+default page size is 50 and the allowed range is 1–100. Invalid pagination
+returns 400 `invalid_agent_pagination`. Each page reports session-wide
+`steps` keyed by agent ID, including zero for an idle root. The root count
+includes calls reserved by step enforcement, including a failed call.
+For earlier histories and subagents, stored model responses supply the count.
+A response and its tool calls are distinct rows, even when they share an ADK
+event. An automatic confirmation uses its tool call's timestamp and appears
+after that call. Refresh from the first page when a live turn settles to pick
+up newly committed checkpoint details. `actor` identifies the participating agent, including on user actions.
+Use the type to label the human role. The current root limit is in the admin
+agent settings, and the current chat status is in the latest turn snapshot. Treat previews and arguments as plain
+text. Unknown future event types can be skipped.
+
+| Type | Fields in `details` |
+| --- | --- |
+| `user.message` | `preview` of message text |
+| `span.model_request_end` | `model` selected for this provider request, plus `prompt_tokens`, `cached_tokens`, `completion_tokens` when usage metadata was stored. Missing historical model or usage fields are omitted. |
+| `agent.tool_use` | `tool`, `call_id`, `arguments` (JSON rendered as a text summary) |
+| `agent.confirmation_requested` | `interrupt_id` and the originating `tool` and `call_id` when known |
+| `user.tool_confirmation` | `interrupt_id`, `approved`, `scope` (`once` or `chat`). An automatic approval supplies `automatic: true`, `tool`, `call_id`, `approved: true`, `scope: "chat"`. |
+| `agent.tool_result` | `tool`, `call_id`, `status` (`ok` or `error`), `size_bytes` of the output text, `preview`, `truncated` |
+| `session.turn_end` | Durable turn checkpoint with `status` (`finished`, `failed` or `stopped`), optional failure `reason`, and boolean `requires_action` indicating a pause at that time |
+| `agent.subagent_start`, `agent.subagent_end`, `agent.skill_load`, `session.context_compaction` | Reserved for subagents, skills and compaction. |
+
+Message, argument and result previews are limited to 512 Unicode code points.
+For a KB reader without citation visibility, successful non-memory tool results
+carry `redacted: true` and omit the preview. Model names, tool names and call IDs are limited to 256. The reader uses
+PostgreSQL ADK session events and turn checkpoints, independent of replay
+buffer retention and prompt-history projection. For a participating
+subagent the durable ADK event may carry `customMetadata.harness_agent_id`.
+The ordinary transcript and AG-UI stream keep their existing public shapes.
 
 ## KB route conventions
 
@@ -414,16 +499,98 @@ data: {"type":"RUN_FINISHED","threadId":"a9670fd6-…","runId":"a4664f42-…","o
 
 Sending the same resume twice: the second answers `404 {"error":"no_open_interrupt"}` (recorded).
 
-### Tool-approval interrupts (generic shape, not sent in this phase)
+### Python approval on independent agent chats
 
-The AG-UI layer can also pause for a tool approval:
+Atlas offers the built-in `code_exec` when global `chat_code_exec_enabled=true`
+(default false) and both app settings `SANDBOX_URL` and `SANDBOX_TOKEN` are
+configured. The KB agent endpoint excludes this tool, including when both
+features are enabled. An attached KB on the independent endpoint supplies
+read-only evidence. Only the owner's chat attachments go into the sandbox.
+
+On a new question, optionally send
+`"forwardedProps":{"attachmentIds":["<user_files UUID>"]}`. Both library
+and chat-scoped rows are accepted. IDs must be distinct and owned by the
+caller. The existing `chat_attachments_max_per_message` limit applies.
+The server links these files to the question on admission. Later code runs
+receive stored originals from user and AI messages, newest message first.
+
+When the model requests Python, render each interrupt in
+`RUN_FINISHED.outcome.interrupts`. After reload use the pending turn's
+`stateSnapshot.snapshot.interrupts` from `GET /api/chats/{id}/turns`.
 
 ```json
-{"id":"<function-call id>","reason":"tool_approval","message":"Approve calling web_search?",
- "toolCallId":"<the tool call awaiting approval>","expiresAt":"…","metadata":{"request":{…}}}
+{"id":"approval-id","reason":"tool_approval","toolCallId":"call-id",
+ "message":"Approve calling code_exec?","expiresAt":"2026-12-08T12:00:00Z",
+ "metadata":{"tool":"code_exec","allowChat":true,
+ "request":{"originalFunctionCall":{"id":"call-id","name":"code_exec","args":{"code":"print(6 * 7)"}}}}}
 ```
 
-answered with `{"interruptId":"…","status":"resolved","payload":{"approved":true}}` (`status: "cancelled"` or `approved: false` rejects). **The agent chat never sends one in this phase**: its answer model gets only approval-free tools (`kb_search`, `memory_read`, `memory_write`); web search is reachable only through the dead-end `web` action. Clients may still handle the shape generically.
+Show the Python source as escaped text. Treat names, Python, program output
+and files as untrusted. Additional ADK metadata can be ignored. The source is
+stored in the owner's ADK events and the approval checkpoint for replay.
+The backend adds no code preview to the AI message or its trajectory.
+Ordinary model-authored answer text can itself contain code.
+
+Resume on the same agent POST. Use the interrupt ID for the decision and the
+tool call ID to correlate the card with the tool timeline. Answer the whole
+set of pending interrupts together. The server verifies ownership and claims
+that set exactly once. Use a quoted idempotency key for transport retries.
+
+```json
+{"threadId":"<chat UUID>","resume":[{"interruptId":"approval-id","status":"resolved",
+ "payload":{"approved":true,"scope":"once"}}]}
+```
+
+- **Allow once** sends `approved:true`. Scope defaults to `"once"`.
+- **Allow in this chat** sends `approved:true,scope:"chat"`. Show this
+  button only when `metadata.allowChat` is true. The global boolean
+  `agent_chat_allow_chat_approval` defaults to true and accepts
+  `"true"` or `"false"` through site configuration. Turning it off disables
+  new grants and use of existing grants. Turning it back on honors saved
+  grants. Each automatic approval emits a `CUSTOM` event
+  `justrag.tool_approval.v1` with
+  `{tool:"code_exec",toolCallId,approved:true,scope:"chat",automatic:true}`.
+  After reload, `stateSnapshot.snapshot.autoApprovedToolCallIds` lists those call IDs.
+  The UI can display “In diesem Chat erlaubt”. Each new chat starts without grants.
+- **Deny** sends `approved:false` or `status:"cancelled"`. The sandbox
+  receives zero calls for that decision. The model receives a refusal.
+
+After the final AI answer and attachments commit, `CUSTOM`
+`justrag.files.v1` carries an array of `{id,name,mime,size}` when there are
+outputs. `justrag.message.v1` identifies the answer. A pause preserves earlier
+output IDs and their sandbox aliases so a later approved call can read them.
+Reload the final AI message's `attachments` via `GET /api/chats/{id}/messages`
+(`userFileId,name,mime,size`). Download each file with the authenticated
+`GET /api/library/files/{id}/download`. Content deduplication can give several
+sandbox names one ID. History and the download header use the library row's
+name. Inline previews are limited to PNG and JPEG via an image element.
+
+### Chat step limit
+
+Atlas has no default limit. Each invocation of the answer or web-answer
+model consumes one step across the chat, including attempts that fail.
+Retrieval, approvals and tool dispatch consume zero. The server reads
+`MaxSteps` from the independent agent definition for each admission.
+The last permitted model call can finish an answer using its current evidence.
+The thread then stays read-only, including after reload. The terminal stream
+includes `CUSTOM justrag.step_limit_reached.v1` with `{"limit":25}`, and
+the turn's `stateSnapshot.snapshot.step_limit_reached` contains the same
+object. Render a paused composer and offer to start a new chat.
+Subsequent sends and resumes return HTTP 409 `{"error":"step_limit_reached"}`.
+
+A zero `chat_turn_budget_seconds` leaves the inner time budget unlimited.
+Positive budgets on code-enabled independent turns have a 300-second
+minimum to accommodate a sandbox call. The outer
+`chat_turn_max_runtime_agent_seconds` deadline and cancellation still apply.
+
+| HTTP | JSON `error` | Client action |
+|---|---|---|
+| 400 | `bad_resume` | Supply an explicit boolean decision on a resolved approval and a valid scope. |
+| 400 | `invalid_attachments` | Send distinct file UUIDs within the per-message limit, on a question. |
+| 403 | `chat_approval_disabled` | Hide the chat-wide option and ask for a one-time decision. The pause remains open. |
+| 404 | `attachment_not_found` | Remove the missing or unowned attachment. |
+| 409 | `code_exec_unavailable` | Remove attachments on a new question, or deny the pending code call. |
+| 409 | `step_limit_reached` | Show the paused state and offer a new chat. |
 
 ### 4. Cancel
 

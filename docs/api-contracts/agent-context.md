@@ -1,6 +1,6 @@
 # Independent agent chat context
 
-Applies to threads created via `POST /api/agents/{agentId}/agui/chat`. Both context endpoints require authentication, ownership, the global `agent_chat_enabled` gate and current view access to any attached topic.
+Applies to threads created via `POST /api/agents/{agentId}/agui/chat`. Both context endpoints require authentication, ownership, the global `agent_chat_enabled` gate, current agent availability and current view access to any attached topic.
 
 ## Composer and summary cards
 
@@ -48,7 +48,7 @@ A recovered running `STATE_SNAPSHOT` includes `contextCompacting: true` while th
 | --- | --- | --- |
 | 401 | `unauthenticated` | Sign in. |
 | 403 | `forbidden` | Access to the attached topic is unavailable. |
-| 404 | `thread_not_found` | The ID is invalid, missing, owned by someone else, outside the agent surface, or the surface is disabled. |
+| 404 | `thread_not_found` | The ID is invalid, missing, owned by someone else, outside the agent surface, the agent is unavailable to the caller, or the surface is disabled. |
 | 409 | `context_busy` | A turn or another maintenance request has the thread. Retry after it settles. |
 | 409 | `context_nothing_to_compact` | There is no eligible older prefix beyond the retained tail. |
 | 409 | `context_compaction_disabled` | The global compaction switch is off. |

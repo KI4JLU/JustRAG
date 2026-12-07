@@ -21,7 +21,17 @@ var errAgentKBMismatch = errors.New("agent thread already bound to another knowl
 func (h *AgentChatHandler) ListAgents(w http.ResponseWriter, r *http.Request) {
 	agents := []AgentDefinition{}
 	if readBool(r.Context(), h.d.SiteConfig, "agent_chat_enabled", false) {
-		agents = AgentDefinitions()
+		user := auth.UserFromContext(r.Context())
+		for _, d := range AgentDefinitions() {
+			def, ok, err := h.effectiveAgent(r.Context(), d.ID)
+			if err != nil {
+				writeAsyncAgentError(r.Context(), w, err)
+				return
+			}
+			if ok && agentVisible(def, user) {
+				agents = append(agents, def)
+			}
+		}
 	}
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, agents)
 }
@@ -32,12 +42,19 @@ func (h *AgentChatHandler) availableAgent(w http.ResponseWriter, r *http.Request
 		writeAgentChatError(w, http.StatusUnauthorized, "unauthenticated")
 		return nil, nil
 	}
-	def, ok := LookupAgent(r.PathValue("agentId"))
-	if !ok || !readBool(r.Context(), h.d.SiteConfig, "agent_chat_enabled", false) {
-		writeAgentChatError(w, http.StatusNotFound, "not_found")
+	if !h.agentSurfaceEnabled(w, r) {
 		return nil, nil
 	}
-	return user, &def
+	def, ok, err := h.effectiveAgent(r.Context(), r.PathValue("agentId"))
+	if err != nil {
+		writeAsyncAgentError(r.Context(), w, err)
+		return nil, nil
+	}
+	if ok && agentVisible(def, user) {
+		return user, &def
+	}
+	writeAgentChatError(w, http.StatusNotFound, "not_found")
+	return nil, nil
 }
 
 // ListAgentChats is the owner's history for one agent, including zero-KB threads.

@@ -42,8 +42,12 @@ func (h *AgentChatHandler) contextOwner(w http.ResponseWriter, r *http.Request) 
 		writeAsyncAgentError(r.Context(), w, err)
 		return sc, nil, false
 	}
-	def, known := LookupAgent(sc.AgentID)
-	if !known {
+	def, known, err := h.effectiveAgent(r.Context(), sc.AgentID)
+	if err != nil {
+		writeAsyncAgentError(r.Context(), w, err)
+		return sc, nil, false
+	}
+	if !known || !agentVisible(def, user) {
 		writeAgentChatError(w, 404, "thread_not_found")
 		return sc, nil, false
 	}

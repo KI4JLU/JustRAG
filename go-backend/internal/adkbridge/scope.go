@@ -30,6 +30,8 @@ type Scope struct {
 	Capabilities kbaccess.Capabilities
 	// RefreshKBAccess reloads role and source permissions for a KB write.
 	RefreshKBAccess func(context.Context) (*kbaccess.KBAccessResult, error)
+	// ChatApproval checks a stored chat allowance and records its use before dispatch.
+	ChatApproval func(context.Context, string, string) (bool, error)
 	// AllowPrivileged mirrors site_config agents_allow_privileged_tools.
 	AllowPrivileged bool
 }

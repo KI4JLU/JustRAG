@@ -39,6 +39,7 @@ func TestValidateGlobalValues(t *testing.T) {
 		{"invalid compaction toggle", []siteconfig.KeyValue{{Key: "agent_compaction_enabled", Value: &other}}, "agent_compaction_enabled"},
 		{"zero compaction threshold", []siteconfig.KeyValue{{Key: "agent_compaction_threshold_percent", Value: &zeroQuota}}, "agent_compaction_threshold_percent"},
 		{"long summarizer model", []siteconfig.KeyValue{{Key: "agent_compaction_model", Value: &longModel}}, "agent_compaction_model"},
+		{"invalid chat approval switch", []siteconfig.KeyValue{{Key: "agent_chat_allow_chat_approval", Value: &other}}, "agent_chat_allow_chat_approval"},
 		{"invalid agent gate", []siteconfig.KeyValue{{Key: "agent_chat_enabled", Value: &other}}, "agent_chat_enabled"},
 		{"unvalidated key passes any value", []siteconfig.KeyValue{{Key: "institution_name", Value: &other}}, ""},
 		{"nil value clears the policy", []siteconfig.KeyValue{{Key: "chat_orchestrator_policy", Value: nil}}, ""},

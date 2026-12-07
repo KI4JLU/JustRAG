@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/adk/v2/session"
 
@@ -24,10 +25,16 @@ import (
 func TestAgentContextRecall(t *testing.T) {
 	const facts = "[7] handbook.pdf; use only 2024 dates"
 	const summary = "Earlier constraints: " + facts
-	const route = "/api/agents/atlas/agui/chat"
+	agentID := uuid.NewString()
+	route := "/api/agents/" + agentID + "/agui/chat"
 	var calls int
 	client := &agentFakeClient{}
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
+		d.lookupAgent = func(id string) (AgentDefinition, bool) {
+			def, _ := LookupAgent("atlas")
+			def.ID = agentID
+			return def, id == agentID
+		}
 		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
 		cfg["agent_chat_enabled"] = "true"
 		cfg["agent_compaction_model"] = "private-summary-model"
@@ -40,6 +47,13 @@ func TestAgentContextRecall(t *testing.T) {
 			calls++
 			return &ai.CompletionResult{Content: summary, PromptTokens: 31, CompletionTokens: 11, FinishReason: "stop"}, nil
 		}
+	})
+	_, err := f.pool.Exec(t.Context(), `INSERT INTO harness_agent_settings (agent_id, display_name, description, max_steps, availability)
+		VALUES ($1, 'Atlas', '', 5, 'all')`, agentID)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := f.pool.Exec(context.Background(), "DELETE FROM harness_agent_settings WHERE agent_id=$1", agentID)
+		require.NoError(t, err)
 	})
 	id := ""
 	var stream string
@@ -54,6 +68,11 @@ func TestAgentContextRecall(t *testing.T) {
 			id = resp.Header.Get("X-Chat-Id")
 		}
 		require.Contains(t, wire, "RUN_FINISHED")
+		if i == 4 {
+			require.Contains(t, wire, "justrag.step_limit_reached.v1")
+		} else {
+			require.NotContains(t, wire, "justrag.step_limit_reached.v1")
+		}
 		stream += wire
 	}
 	require.Positive(t, calls, stream)
@@ -90,6 +109,16 @@ func TestAgentContextRecall(t *testing.T) {
 	resp, body = surfaceRequest(t, f.server, path+"/compact", f.userID, map[string]any{})
 	require.Equal(t, 200, resp.StatusCode, body)
 	require.Equal(t, before, len(client.requests()), "manual compaction generated an answer")
+	require.Equal(t, 5, f.count(t, "SELECT harness_steps FROM chats WHERE id=$1", id))
+	resp, body = surfaceRequest(t, f.server, route, f.userID, agentUserMsg(id, "continue"))
+	require.Equal(t, 409, resp.StatusCode, body)
+	require.Contains(t, body, "step_limit_reached")
+	_, err = f.pool.Exec(t.Context(), `UPDATE harness_agent_settings SET availability='off' WHERE agent_id=$1`, agentID)
+	require.NoError(t, err)
+	resp, _ = surfaceRequest(t, f.server, path, f.userID, nil)
+	require.Equal(t, 404, resp.StatusCode)
+	resp, _ = surfaceRequest(t, f.server, path+"/compact", f.userID, map[string]any{})
+	require.Equal(t, 404, resp.StatusCode)
 }
 
 func TestAgentContextPendingApproval(t *testing.T) {
