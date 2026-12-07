@@ -42,6 +42,9 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
   for retries. Keep `X-Chat-Id` and `X-Chat-Turn-Id` from admission. Disconnecting
   ends only the attachment. Numbered AG-UI events, snapshots, replay cursors,
   gaps, timeouts, queue limits and cancellation follow the async contract.
+- Sends and resumes share 20 requests per minute per authenticated user (`agent_chat`).
+  Generate-class agent actions use their own 10/minute per-user budget (`agent_generate`).
+  Both return 429 with `Retry-After` when exhausted.
 - List the owner's threads with `GET /api/agents/atlas/chats` (array, newest
   activity first). Each row has `type: "agent"`, `agentId: "atlas"`, the
   standard turn/read state, and `kbId` (empty string before binding).
