@@ -72,6 +72,8 @@ Detail fields:
 
 Atlas lists skill names and descriptions and exposes `load_skill({name,resource?,page?})`. The default result is a capped preview. To read a long skill body or named resource in full, request pages starting at 1. Each page contains up to 1,024 Unicode code points and reports its page number and total. A message whose first word is `/<name>` loads the body before the model's first request. If two active plugins define the same skill name, use `/<plugin UUID>/<name>`. Subagent names are scoped by plugin and the parent delegates by description. A subagent can read skills from its own plugin. Delegation ends at this level. Its optional step limit counts model calls across the chat, including failed provider requests. Exhaustion stops that subagent. Atlas keeps its separate counter. After compaction the agent can reload a skill or resource from a plugin that is still available. A new turn uses the currently active revision. See the [context contract](agent-context.md) for tool-result limits and context shares.
 
+Atlas redacts echoed bearer credentials in tool descriptions and results before truncation or storage. A credential in a tool name or input schema makes the connector unavailable for that turn.
+
 Enabled connectors are discovered each turn with a shared 10-second discovery deadline. If discovery fails, Atlas receives the connector's unavailability in its instructions and can use the remaining tools. The tool approval interrupt uses the existing `tool_approval` contract, including deny, once and optional chat scope. Tool names are qualified by the plugin, SHA, connector endpoint, policy, advertised name and schema. An approval for a previous definition does not transfer to a changed one.
 
 ## Agent-Protokoll and errors

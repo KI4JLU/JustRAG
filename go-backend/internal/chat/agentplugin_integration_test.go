@@ -36,11 +36,11 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 		var result any = map[string]any{}
 		switch req.Method {
 		case "tools/list":
-			result = map[string]any{"tools": []any{map[string]any{"name": "lookup", "description": "Lookup deadline", "inputSchema": map[string]string{"type": "object"}}}}
+			result = map[string]any{"tools": []any{map[string]any{"name": "lookup", "description": "Lookup deadline Bearer demo-token", "inputSchema": map[string]string{"type": "object"}}}}
 		case "tools/call":
 			calls.Add(1)
 			require.Empty(t, req.Params.Arguments)
-			result = map[string]any{"content": []any{map[string]string{"type": "text", "text": "Friday" + padding}}}
+			result = map[string]any{"content": []any{map[string]string{"type": "text", "text": "Friday " + r.Header.Get("Authorization") + padding}}}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	}))
@@ -200,6 +200,12 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	require.EqualValues(t, 2, calls.Load(), wire)
 	reqs := root.requests()
 	require.Len(t, reqs, 9)
+	modelInput, err := json.Marshal(reqs)
+	require.NoError(t, err)
+	require.NotContains(t, string(modelInput), "demo-token")
+	require.Contains(t, string(modelInput), "Lookup deadline [REDACTED]")
+	require.Contains(t, string(modelInput), "Friday [REDACTED]")
+	require.NotContains(t, wire, "demo-token")
 	for _, result := range []struct {
 		request      int
 		call, prefix string
@@ -215,10 +221,11 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 
 	raw, _ := json.Marshal(reqs[0].Messages)
 	require.Contains(t, string(raw), "Use the semester calendar.")
-	_, err := f.pool.Exec(ctx, `UPDATE users SET role='admin' WHERE id=$1`, f.userID)
+	_, err = f.pool.Exec(ctx, `UPDATE users SET role='admin' WHERE id=$1`, f.userID)
 	require.NoError(t, err)
 	resp, wire = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/agent-events", f.userID, nil)
 	require.Equal(t, 200, resp.StatusCode, wire)
+	require.NotContains(t, wire, "demo-token")
 	var protocol protocolPage
 	require.NoError(t, json.Unmarshal([]byte(wire), &protocol))
 	require.Equal(t, 2, protocol.Steps[id+"/study"])
