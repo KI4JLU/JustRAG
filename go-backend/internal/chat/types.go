@@ -236,8 +236,8 @@ type MessageRow struct {
 	// began (trajectory_record.go). Written by AddMessage, rewritten once
 	// when the post-response tasks add steps. Omitted when the turn had none.
 	Trajectory []TrajectoryEvent `json:"trajectory,omitempty" db:"trajectory"`
-	// Attachments are the files attached to a user message (migration 0090),
-	// filled by GetMessages; omitted when there are none.
+	// Attachments are the files attached to a user message (migration 0090)
+	// or written by code_exec for an AI message, filled by GetMessages; omitted when there are none.
 	Attachments []MessageAttachment `json:"attachments,omitempty" db:"-"`
 	CreatedAt   time.Time           `json:"createdAt" db:"created_at"`
 }

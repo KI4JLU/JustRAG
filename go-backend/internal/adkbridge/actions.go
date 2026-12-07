@@ -91,6 +91,9 @@ func ExecuteAction(ctx context.Context, offered []Action, choice ActionChoice, d
 	}
 	res, err := fn(ctx, sc.KBID, act.Tool, raw)
 	if err != nil {
+		if msg, ok := visibleMsg(err); ok {
+			return mcp.ToolResult{}, errors.New(msg)
+		}
 		if msg := modelVisibleError(ctx, act.Tool, err); msg != "tool failed" {
 			return mcp.ToolResult{}, err
 		}

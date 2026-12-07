@@ -152,3 +152,43 @@ func TestClient_CallToolHTTPSurface(t *testing.T) {
 		t.Errorf("Text = %q, want %q", got.Text, "ok-from-server")
 	}
 }
+
+type deadlineHandler struct{ deadline time.Time }
+
+func (d *deadlineHandler) Invoke(ctx context.Context, _ json.RawMessage) (ToolResult, error) {
+	d.deadline, _ = ctx.Deadline()
+	return ToolResult{}, nil
+}
+
+func TestDispatchToolTimeout(t *testing.T) {
+	long, short := &deadlineHandler{}, &deadlineHandler{}
+	r := NewRegistry()
+	r.RegisterBuiltin(Tool{Name: "long", Timeout: time.Minute, Handler: long})
+	r.RegisterBuiltin(Tool{Name: "short", Handler: short})
+	for _, n := range []string{"long", "short"} {
+		if _, err := r.Dispatch(context.Background(), "kb1", n, json.RawMessage(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := time.Until(long.deadline); d < 50*time.Second {
+		t.Errorf("long deadline in %v, want > 50s", d)
+	}
+	if d := time.Until(short.deadline); d > 10*time.Second {
+		t.Errorf("default deadline in %v, want <= 10s", d)
+	}
+}
+
+func TestVisibleError(t *testing.T) {
+	inner := context.DeadlineExceeded
+	v := &VisibleError{Msg: "too slow", Err: inner}
+	if v.Error() != "too slow" || !errors.Is(v, context.DeadlineExceeded) {
+		t.Fatalf("VisibleError = %v", v)
+	}
+	r := NewRegistry()
+	r.RegisterBuiltin(Tool{Name: "t", Handler: &stubHandler{err: v}})
+	_, err := r.Dispatch(context.Background(), "kb1", "t", json.RawMessage(`{}`))
+	var ve *VisibleError
+	if !errors.As(err, &ve) || ve.Msg != "too slow" {
+		t.Fatalf("err = %v", err)
+	}
+}

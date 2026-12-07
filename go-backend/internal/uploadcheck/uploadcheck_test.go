@@ -232,3 +232,19 @@ func TestErrorWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestDangerousName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"x.exe": true, "x.EXE": true, "x.exe.": true, "x.exe ": true, "x.html. .": true, ".svg": true,
+		"x.csv": false, "x.parquet": false, "x.zip": false, "exe": false, "": false, "x.exe.csv": false,
+	} {
+		if got := uploadcheck.DangerousName(name); got != want {
+			t.Errorf("DangerousName(%q) = %v", name, got)
+		}
+	}
+	for _, name := range []string{"x.exe.", "x.exe "} {
+		if err := uploadcheck.ValidateName(name); err == nil || err.Message != "File type not allowed" {
+			t.Errorf("ValidateName(%q) = %v", name, err)
+		}
+	}
+}

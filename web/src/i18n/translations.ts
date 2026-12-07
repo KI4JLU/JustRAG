@@ -2239,8 +2239,8 @@ export const translations = {
     },
     chatPlanExecuteToolAware: { de: 'Tool-aware DAG-Planner', en: 'Tool-aware DAG planner' },
     chatPlanExecuteToolAwareHelp: {
-        de: 'Wenn aktiviert UND Plan-Execute-DAG-Modus läuft: der Planner-LLM bekommt einen Tool-Katalog (kb_search, keyword_search, sql_query, calculator, code_exec, …) und wählt pro DAG-Knoten das passende Tool. Ohne diesen Schalter geht jeder Knoten via kb_search. Voraussetzung: chat_plan_execute_dag muss an sein. Standard: aus.',
-        en: 'When on AND plan-execute DAG mode is active: the planner LLM gets a tool catalog (kb_search, keyword_search, sql_query, calculator, code_exec, …) and picks the right tool per DAG node. Without this toggle every node goes through kb_search. Requires chat_plan_execute_dag to be on. Default: off.',
+        de: 'Wenn aktiviert UND Plan-Execute-DAG-Modus läuft: der Planner-LLM bekommt einen Tool-Katalog (kb_search, keyword_search, sql_query, calculator, …) und wählt pro DAG-Knoten das passende Tool. Ohne diesen Schalter geht jeder Knoten via kb_search. Voraussetzung: chat_plan_execute_dag muss an sein. Standard: aus.',
+        en: 'When on AND plan-execute DAG mode is active: the planner LLM gets a tool catalog (kb_search, keyword_search, sql_query, calculator, …) and picks the right tool per DAG node. Without this toggle every node goes through kb_search. Requires chat_plan_execute_dag to be on. Default: off.',
     },
     chatAnswerToolsEnabled: { de: 'Antwort-LLM darf MCP-Tools aufrufen', en: 'Answer-LLM may call MCP tools' },
     chatAnswerToolsEnabledHelp: {
@@ -2257,10 +2257,10 @@ export const translations = {
         de: 'Obergrenze für Tool-Call-Runden pro Chat-Turn, bevor ein erzwungener tool_choice="none"-Abschluss ausgelöst wird. Gültiger Bereich [1,10]; out-of-range fällt auf den Default zurück. Höhere Werte = teurere Turns mit potenziell mehreren Tool-Hops; niedriger = strenger gekappt. Standard: 5.',
         en: 'Hard cap on tool-call rounds per chat turn before a forced tool_choice="none" finish kicks in. Valid range [1,10]; out-of-range falls back to the default. Higher values = more costly turns with potentially multiple tool hops; lower = stricter cap. Default: 5.',
     },
-    chatCodeExecEnabled: { de: 'code_exec MCP-Tool (gVisor-Sandbox)', en: 'code_exec MCP tool (gVisor sandbox)' },
+    chatCodeExecEnabled: { de: 'Code-Ausführung (code_exec)', en: 'Code execution (code_exec)' },
     chatCodeExecEnabledHelp: {
-        de: 'Wenn aktiviert UND der Planner das Tool wählt, läuft Python-Code in einem gVisor-(runsc)-Container: read-only Filesystem, kein Netzwerk, 256 MB RAM, 1 CPU, 10s Wallclock, 64 KB Stdout/Stderr-Cap. VORAUSSETZUNG: Docker mit `--runtime=runsc` muss auf der Host-Maschine konfiguriert sein, sonst schlagen alle Aufrufe mit "docker: command not found" fehl. Standard: aus. Vor Aktivierung pro Thema: `/security-review` über internal/mcp/builtin/code_exec.go laufen lassen.',
-        en: 'When on AND the planner picks this tool, Python runs in a gVisor (runsc) container: read-only filesystem, no network, 256 MB RAM, 1 CPU, 10s wallclock, 64 KB stdout/stderr cap. PREREQUISITE: docker with `--runtime=runsc` must be configured on the host, otherwise every call fails with "docker: command not found". Default: off. Before enabling per topic: run `/security-review` over internal/mcp/builtin/code_exec.go.',
+        de: 'Wenn aktiviert, kann das Modell im allgemeinen Chat Python-Code ausführen, mit den Dateien des Chats rechnen und neue Dateien erstellen (z. B. Diagramme und Tabellen). Der Code läuft isoliert und ohne Netzwerk. Die Chats in Themen nutzen das Tool nicht. Voraussetzung: der Sandbox-Dienst ist eingerichtet (SANDBOX_URL und SANDBOX_TOKEN). Gilt global. Standard: aus.',
+        en: 'When on, the model can run Python code in the general chat, work with the files of the chat and create new ones (such as charts and tables). The code runs isolated and without network access. Chats in topics do not use the tool. Requires the sandbox service (SANDBOX_URL and SANDBOX_TOKEN). Global setting. Default: off.',
     },
     chatTabularQueryEnabled: { de: 'Strukturierte Tabellen-Abfrage (table_query)', en: 'Structured spreadsheet query (table_query)' },
     chatTabularQueryEnabledHelp: {
@@ -2269,8 +2269,8 @@ export const translations = {
     },
     chatTabularChartsEnabled: { de: 'Diagramme in Antworten', en: 'Charts in answers' },
     chatTabularChartsEnabledHelp: {
-        de: 'Wenn aktiviert UND das Thema Tabellendaten hat, erhält der Antwort-Prompt eine Anleitung, Ergebnisse als ```chart-Block (Recharts-JSON) auszugeben, den die Oberfläche rendert. Aggregationen via table_query (SQL GROUP BY); Nicht-SQL-Umformungen via code_exec (Plan-Phase). Modellabhängig — bei ungültigem JSON zeigt die Oberfläche einen Fallback. Standard: aus.',
-        en: 'When on AND the topic has tabular data, the answer prompt gains guidance to emit results as a ```chart block (Recharts JSON) that the UI renders. Aggregations via table_query (SQL GROUP BY); non-SQL reshapes via code_exec (plan-time). Model-dependent — the UI shows a fallback on invalid JSON. Default: off.',
+        de: 'Wenn aktiviert UND das Thema Tabellendaten hat, erhält der Antwort-Prompt eine Anleitung, Ergebnisse als ```chart-Block (Recharts-JSON) auszugeben, den die Oberfläche rendert. Aggregationen via table_query (SQL GROUP BY). Modellabhängig — bei ungültigem JSON zeigt die Oberfläche einen Fallback. Standard: aus.',
+        en: 'When on AND the topic has tabular data, the answer prompt gains guidance to emit results as a ```chart block (Recharts JSON) that the UI renders. Aggregations via table_query (SQL GROUP BY). Model-dependent — the UI shows a fallback on invalid JSON. Default: off.',
     },
     chatTabularRouterEnabled: { de: 'Tabellen-Router', en: 'Tabular router' },
     chatTabularRouterEnabledHelp: {
@@ -3046,8 +3046,8 @@ export const translations = {
     agentSectionTeams: { de: 'Agenten-Teams', en: 'Agent teams' },
     agentsAllowPrivilegedTools: { de: 'Privilegierte Tools in Nutzer-Agenten erlauben', en: 'Allow privileged tools in user agents' },
     agentsAllowPrivilegedToolsHelp: {
-        de: 'Erlaubt code_exec, sql_query und web_search in nutzerdefinierten Agenten. Standard: aus.',
-        en: 'Permits code_exec, sql_query and web_search in user-created agents. Default: off.',
+        de: 'Erlaubt sql_query und web_search in nutzerdefinierten Agenten. Standard: aus.',
+        en: 'Permits sql_query and web_search in user-created agents. Default: off.',
     },
     chatDriftEnabled: { de: 'DRIFT-Orchestrator', en: 'DRIFT orchestrator' },
     chatDriftEnabledHelp: {

@@ -1267,7 +1267,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 
 	// AP-B2 non-retrieval tools: calculator (in-process arithmetic),
 	// sql_query (read-only SELECT against allowlisted tables),
-	// code_exec (gVisor-sandboxed Python). The sql_query tool MUST run
+	// code_exec (Python in the sandbox service). The sql_query tool MUST run
 	// against a SELECT-only role — operators configure it via
 	// JUSTRAG_DB_URL_READONLY. Fail closed: when that role is unset or
 	// unreachable (sqlToolDB == nil) we register a disabled stub rather
@@ -1290,7 +1290,16 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	codeExecEnabled := func(ctx context.Context) bool {
 		return chat.ChatCodeExecEnabled(ctx, rc.chatStore)
 	}
-	mcpRegistry.RegisterBuiltin(builtin.NewCodeExec(builtin.DefaultCodeExecConfig(), nil, codeExecEnabled))
+	userFileStore := userfiles.NewStore(rc.infra.db.Main)
+	// A chat that offers code_exec asks chat.ChatCodeExecAvailable first and
+	// attaches a codeexec.Turn; without one the tool refuses.
+	codeExecutor := newCodeExecutor(rc.cfg, userFileStore, rc.infra.stor,
+		userfiles.NewIngester(userFileStore, rc.infra.stor, userFileQuota{reader: rc.chatStore}))
+	var runCode func(context.Context, string) (string, error)
+	if codeExecutor != nil {
+		runCode = codeExecutor.Run
+	}
+	mcpRegistry.RegisterBuiltin(builtin.NewCodeExec(runCode, codeExecEnabled))
 
 	tabularEnabled := func(ctx context.Context) bool {
 		return chat.ChatTabularQueryEnabled(ctx, rc.chatStore)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chatpolicy"
+	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/siteconfig"
 )
@@ -1081,16 +1082,18 @@ func ChatPlanExecuteToolAware(ctx context.Context, reader SiteConfigReader) bool
 	return readBool(ctx, reader, "chat_plan_execute_tool_aware", false)
 }
 
-// ChatCodeExecEnabled gates the AP-B2 code_exec MCP tool. Default
-// false. Tunable via "chat_code_exec_enabled". The site_config gate
-// is evaluated at every tool invocation (not at registry
-// construction) so an admin can flip it at runtime without restart.
-// Operators MUST verify the gVisor runtime + container image are
-// configured before flipping this — the tool returns "disabled"
-// errors on each call until then, but enabling it without the
-// runtime in place will surface a docker-run failure to the user.
+// ChatCodeExecEnabled is the switch of the code_exec tool
+// ("chat_code_exec_enabled"): GLOBAL-ONLY, default off, read at every call.
+// The tool also needs the sandbox service, see ChatCodeExecAvailable.
 func ChatCodeExecEnabled(ctx context.Context, reader SiteConfigReader) bool {
 	return readBool(ctx, reader, "chat_code_exec_enabled", false)
+}
+
+// ChatCodeExecAvailable reports whether code_exec can work: the switch is on
+// and the sandbox is configured (exec is nil otherwise). A chat offers the
+// tool only then.
+func ChatCodeExecAvailable(ctx context.Context, reader SiteConfigReader, exec *codeexec.Executor) bool {
+	return exec != nil && ChatCodeExecEnabled(ctx, reader)
 }
 
 // ChatSQLQueryEnabled gates the sql_query MCP tool. GLOBAL-ONLY (no
