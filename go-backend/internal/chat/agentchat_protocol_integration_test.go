@@ -67,6 +67,7 @@ func TestAgentProtocol(t *testing.T) {
 		insert(fmt.Sprintf("ignore-%02d", i), `{"content":{"parts":[{"thought":true,"text":"private reasoning"}]}}`)
 	}
 	insert("x", `{"customMetadata":{"harness_agent_id":"helper"},"modelVersion":"previous-model","usageMetadata":{"promptTokenCount":12,"cachedContentTokenCount":3,"candidatesTokenCount":5},"content":{"parts":[{"functionCall":{"id":"a","name":"code_exec","args":{"code":"print(27)"}}},{"functionCall":{"id":"b","name":"adk_request_confirmation","args":{"originalFunctionCall":{"id":"a","name":"code_exec"}}}}]}}`)
+	insert("x-pending", `{"content":{"parts":[{"functionResponse":{"id":"a","name":"code_exec","response":{"error":"tool \"code_exec\": requires confirmation, please approve or reject"}}}]}}`)
 	input := types.RunAgentInput{ThreadID: id, Resume: []types.ResumeEntry{{InterruptID: "b", Status: types.ResumeStatusResolved, Payload: map[string]any{"approved": true, "scope": "chat"}}}}
 	reply, err := agui.PrepareInput(ctx, agentChatApp, adkbridge.NewPGSessionService(f.pool), adkbridge.NewRunStore(f.pool, time.Hour), adkbridge.Scope{UserID: f.userID, AgentID: "atlas"}, &input)
 	require.NoError(t, err)

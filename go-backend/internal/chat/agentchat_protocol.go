@@ -3,6 +3,7 @@ package chat
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/adk/v2/session"
+	"google.golang.org/adk/v2/tool"
 	"google.golang.org/adk/v2/tool/toolconfirmation"
 	"google.golang.org/adk/v2/workflow"
 	"google.golang.org/genai"
@@ -175,6 +177,11 @@ func protocolToolResult(fr *genai.FunctionResponse) (protocolEvent, bool) {
 	status := "ok"
 	output, ok := fr.Response["result"].(string)
 	if failure, exists := fr.Response["error"]; exists {
+		// dispatchTool signals suspension with this ADK sentinel. Its confirmation
+		// request follows as a separate event; the call has not produced a result.
+		if failure == fmt.Sprintf("tool %q: %s", fr.Name, tool.ErrConfirmationRequired) {
+			return protocolEvent{}, false
+		}
 		status = "error"
 		output, ok = failure.(string)
 	}
