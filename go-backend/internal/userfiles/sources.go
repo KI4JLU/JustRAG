@@ -148,10 +148,10 @@ func (s *PGSourceStore) ListSources(ctx context.Context, ownerID string) ([]Sour
 	// Crawled pages: the caller's library files under every recorded crawl
 	// a topic copy of them came from (once per crawl), whatever the file's
 	// first origin. A crawled file with no recorded copy goes under the topic
-	// of its first crawled copy in a topic the caller owns. A page with neither (its crawled copies are
-	// gone) is no crawl's: the library lists it as a file. Like every synced
-	// source, only crawls of topics the caller owns: there the caller may
-	// remove them. A page only crawled elsewhere (a public topic it was
+	// of its first crawled copy. Like every synced source, both count only
+	// topics the caller owns: there the caller may remove them. A page with
+	// neither (its crawled copies are gone) is no crawl's: the library lists
+	// it as a file. A page only crawled elsewhere (a public topic it was
 	// imported into) is not listed at all (listedFileSQL).
 	rows, err := s.pool.Query(ctx, `
 		SELECT DISTINCT ON (f.web_crawl_id, uf.id)
@@ -170,7 +170,10 @@ func (s *PGSourceStore) ListSources(ctx context.Context, ownerID string) ([]Sour
 		         WHERE f.user_file_id = uf.id AND f.origin = 'crawl'
 		         ORDER BY f.created_at, f.id LIMIT 1) c ON true
 		 WHERE uf.owner_user_id = $1::uuid AND uf.scope = 'library' AND uf.origin = 'crawl'
-		   AND NOT EXISTS (SELECT 1 FROM files f WHERE f.user_file_id = uf.id AND f.web_crawl_id IS NOT NULL)
+		   AND NOT EXISTS (SELECT 1 FROM files f
+		                     JOIN web_crawls wc ON wc.id = f.web_crawl_id
+		                     JOIN kb_members m ON m.kb_id = wc.kb_id AND m.user_id = $1::uuid AND m.role = 'owner'
+		                    WHERE f.user_file_id = uf.id)
 		 ORDER BY 6, 7`, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("list crawls: %w", err)
