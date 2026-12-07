@@ -25,6 +25,7 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	t.Setenv("AUTH_PROVIDER_SECRET_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	padding := strings.Repeat("x", 12<<10)
 	var calls atomic.Int32
+	var badSchema atomic.Bool
 	endpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "Bearer demo-token", r.Header.Get("Authorization"))
 		var req struct {
@@ -37,6 +38,9 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 		switch req.Method {
 		case "tools/list":
 			result = map[string]any{"tools": []any{map[string]any{"name": "lookup", "description": "Lookup deadline Bearer demo-token", "inputSchema": map[string]string{"type": "object"}}}}
+			if badSchema.Load() {
+				result = map[string]any{"tools": []any{map[string]any{"name": "lookup", "inputSchema": []string{"string"}}}}
+			}
 		case "tools/call":
 			calls.Add(1)
 			require.Empty(t, req.Params.Arguments)
@@ -264,6 +268,12 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	kbView := pluginContext(t, f, "/api/chats/"+resp.Header.Get("X-Chat-Id")+"/context", nil)
 	require.GreaterOrEqual(t, kbView.Shares.Instructions, 15)
 	require.LessOrEqual(t, kbView.Shares.KB, 1)
+	badSchema.Store(true)
+	resp, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg("", "Help without the connector"))
+	require.Contains(t, wire, "RUN_FINISHED")
+	_, protocolWire := surfaceRequest(t, f.server, "/api/chats/"+resp.Header.Get("X-Chat-Id")+"/agent-events", f.userID, nil)
+	require.Contains(t, protocolWire, "agent.connector_warning")
+	require.Contains(t, protocolWire, "invalid_input_schema")
 	policy("[]")
 	require.JSONEq(t, "[]", call("GET", "/user/atlas", "admin", "", 200))
 	activate(first, 403)

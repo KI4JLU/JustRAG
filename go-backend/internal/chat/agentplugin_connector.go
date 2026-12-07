@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"google.golang.org/adk/v2/tool"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
@@ -19,6 +21,33 @@ import (
 )
 
 var remoteName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
+
+var errConnectorSchema = errors.New("invalid connector input schema")
+
+func validConnectorSchema(raw json.RawMessage) bool {
+	if len(raw) == 0 || len(raw) > 8192 {
+		return false
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	root, ok := doc.(map[string]any)
+	if err != nil || !ok || root["type"] != "object" {
+		return false
+	}
+	// OpenAI-compatible function parameters require a plain object at the root.
+	for _, keyword := range []string{"oneOf", "anyOf", "allOf", "enum", "not"} {
+		if _, ok := root[keyword]; ok {
+			return false
+		}
+	}
+	const schemaURL = "urn:atlas:connector-tool"
+	compiler := jsonschema.NewCompiler()
+	compiler.UseLoader(jsonschema.SchemeURLLoader{}) // only embedded dialects and local references
+	if err := compiler.AddResource(schemaURL, doc); err != nil {
+		return false
+	}
+	_, err = compiler.Compile(schemaURL)
+	return err == nil
+}
 
 func pluginToolID(prefix, name string, identity ...string) string {
 	body, _ := json.Marshal(identity)
@@ -58,8 +87,11 @@ func (h *AgentChatHandler) connectorTools(ctx context.Context, p livePlugin, c r
 	out := make([]tool.Tool, 0, len(catalog))
 	seen := map[string]bool{}
 	for _, entry := range catalog {
-		if !remoteName.MatchString(entry.Name) || seen[entry.Name] || len(entry.InputSchema) > 8192 {
+		if !remoteName.MatchString(entry.Name) || seen[entry.Name] {
 			return nil, errors.New("invalid connector tool")
+		}
+		if !validConnectorSchema(entry.InputSchema) {
+			return nil, errConnectorSchema
 		}
 		if token != "" && (redact.Replace(entry.Name) != entry.Name || credentialInSchema(redact, entry.InputSchema)) {
 			return nil, errors.New("unsafe connector metadata")

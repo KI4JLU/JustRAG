@@ -31,3 +31,18 @@ func TestConnectorCatalogRejectsCredentialInIdentifiersAndSchema(t *testing.T) {
 		require.Empty(t, catalog)
 	}
 }
+
+func TestConnectorInputSchema(t *testing.T) {
+	for _, raw := range []string{
+		`null`, `true`, `[]`, `{}`, `{"type":"array"}`, `{"type":["object","null"]}`,
+		`{"type":"object","properties":null}`, `{"type":"object","required":"x"}`,
+		`{"type":"object","properties":{"x":{"type":"typo"}}}`,
+		`{"type":"object","oneOf":[{"type":"object"}]}`,
+		`{"type":"object","properties":{"x":{"$ref":"file:///unavailable"}}}`,
+	} {
+		require.False(t, validConnectorSchema(json.RawMessage(raw)), raw)
+	}
+	for _, raw := range []string{`{"type":"object"}`, `{"type":"object","properties":{"x":{"$ref":"#/$defs/number"}},"$defs":{"number":{"type":"integer"}},"required":["x"]}`} {
+		require.True(t, validConnectorSchema(json.RawMessage(raw)), raw)
+	}
+}

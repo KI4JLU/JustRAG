@@ -74,7 +74,7 @@ Atlas lists skill names and descriptions and exposes `load_skill({name,resource?
 
 Atlas redacts echoed bearer credentials in tool descriptions and results before truncation or storage. A credential in a tool name or input schema makes the connector unavailable for that turn.
 
-Enabled connectors are discovered each turn with a shared 10-second discovery deadline. If discovery fails, Atlas receives the connector's unavailability in its instructions and can use the remaining tools. The tool approval interrupt uses the existing `tool_approval` contract, including deny, once and optional chat scope. Tool names are qualified by the plugin, SHA, connector endpoint, policy, advertised name and schema. An approval for a previous definition does not transfer to a changed one.
+Enabled connectors are discovered each turn with a shared 10-second discovery deadline. Each tool must declare an object input schema. References must resolve locally. Root-level unions, intersections, enums and negation are unsupported. An invalid schema makes that connector unavailable for the turn. If discovery fails, Atlas receives the connector's unavailability in its instructions and can use the remaining tools. The tool approval interrupt uses the existing `tool_approval` contract, including deny, once and optional chat scope. Tool names are qualified by the plugin, SHA, connector endpoint, policy, advertised name and schema. An approval for a previous definition does not transfer to a changed one.
 
 ## Agent-Protokoll and errors
 
@@ -84,6 +84,7 @@ The admin-only `GET /api/chats/{id}/agent-events` includes the following events 
 | --- | --- |
 | `agent.subagent_start` | `plugin_id,commit,agent` |
 | `agent.subagent_end` | Same fields plus `status` of `ok`, `failed` or `step_limit_reached` |
+| `agent.connector_warning` | `plugin_id,commit,connector,reason`. An invalid catalog input schema sets `reason` to `invalid_input_schema`. |
 | `agent.skill_load` | `plugin_id,commit,skill,resource`. Empty resource means the definition. Actor is the agent that loaded it, including Atlas for slash commands. |
 
 Errors use `{"error":"<code>"}`. Invalid input returns 400 `invalid_agent_plugin`. Denied source returns 403 `agent_plugin_source_denied`. Missing/inaccessible plugin or unknown commit returns 404 `agent_plugin_not_found`. Duplicate repository and branch return 409 `agent_plugin_exists`. Fetch and parse failures return 422 `agent_plugin_fetch_failed` and `agent_plugin_invalid_snapshot`. Credential encryption failure returns 503 `agent_plugin_secret_unavailable`. Existing authentication, system-admin, feature-gate and agent-visibility errors apply.

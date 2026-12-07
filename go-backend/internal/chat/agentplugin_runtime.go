@@ -191,7 +191,13 @@ func (h *AgentChatHandler) addPluginTools(ctx context.Context, props *agentChatP
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				logctx.From(ctx).Warn("agent plugin connector unavailable", "plugin_id", plugin.ID, "connector", c.Name)
+				logctx.From(ctx).Warn("agent plugin connector unavailable", "plugin_id", plugin.ID, "connector", c.Name, "reason", err)
+				if errors.Is(err, errConnectorSchema) {
+					detail := map[string]string{"plugin_id": plugin.ID, "commit": plugin.Commit, "connector": c.Name, "reason": "invalid_input_schema"}
+					if err := p.event(ctx, props.agent.ID, "agent.connector_warning", detail); err != nil {
+						logctx.From(ctx).Warn("record plugin connector warning", "error", err)
+					}
+				}
 				fmt.Fprintf(&instructions, "\nConnector %q is unavailable this turn.", c.Name)
 				continue
 			}
