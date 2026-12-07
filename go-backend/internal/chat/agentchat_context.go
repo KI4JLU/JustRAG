@@ -94,7 +94,7 @@ const contextPrefixKey = "agentchat.contextPrefix"
 
 // Remember only sizes for the latest answer prompt. The retrieval floor is
 // injected as a CONTEXT block inside the instruction, outside event history.
-func measureContextPrefix(ctx agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
+func (r *AgentRetriever) measureContextPrefix(ctx agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
 	if req.Config == nil {
 		return nil, nil
 	}
@@ -102,9 +102,15 @@ func measureContextPrefix(ctx agent.Context, req *model.LLMRequest) (*model.LLMR
 	if req.Config.SystemInstruction != nil {
 		system = contentTextOf(req.Config.SystemInstruction)
 	}
-	instruction, kb, _ := strings.Cut(system, "\n\nCONTEXT:\n")
+	// Only the retrieval floor contributes KB text. Plugin instructions and
+	// the file manifest are appended to that prompt by the answer agent.
+	kbRunes := 0
+	if r != nil {
+		_, kb, _ := strings.Cut(r.SystemPrompt(), "\n\nCONTEXT:\n")
+		kbRunes = utf8.RuneCountInString(kb)
+	}
 	catalog, _ := json.Marshal(req.Config.Tools)
-	sizes := [2]int{utf8.RuneCountInString(instruction) + utf8.RuneCount(catalog), utf8.RuneCountInString(kb)}
+	sizes := [2]int{utf8.RuneCountInString(system) - kbRunes + utf8.RuneCount(catalog), kbRunes}
 	return nil, ctx.State().Set(contextPrefixKey, sizes)
 }
 

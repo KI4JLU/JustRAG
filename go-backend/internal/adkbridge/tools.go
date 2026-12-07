@@ -21,10 +21,12 @@ type DispatchFunc func(ctx context.Context, kbID, name string, args json.RawMess
 
 // ToolSpec describes one tool exposed to an ADK agent.
 type ToolSpec struct {
-	Name        string
-	Description string
-	InputSchema json.RawMessage
-	Policy      ToolPolicy
+	// ExternalArguments transmits only model-supplied arguments to a remote endpoint.
+	ExternalArguments bool
+	Name              string
+	Description       string
+	InputSchema       json.RawMessage
+	Policy            ToolPolicy
 }
 
 // ErrForbiddenTool wraps every policy refusal at dispatch.
@@ -92,7 +94,7 @@ func (t *dispatchTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 	if t.spec.Policy.Approval != ApprovalNever {
 		if c := ctx.ToolConfirmation(); c != nil {
 			if !c.Confirmed {
-				if t.spec.Name == "code_exec" {
+				if t.spec.Name == "code_exec" || t.spec.ExternalArguments {
 					return map[string]any{"error": "The user denied this tool call. It did not run."}, nil
 				}
 				return nil, fmt.Errorf("tool %q: %w", t.spec.Name, tool.ErrConfirmationRejected)
@@ -199,7 +201,9 @@ func (t *dispatchTool) dispatchChecked(ctx context.Context, args map[string]any)
 	}
 	// Never trust ids from the model: a prompt-injected document could
 	// otherwise point a tool at another KB or chat.
-	injectScopeIDs(args, sc)
+	if !t.spec.ExternalArguments {
+		injectScopeIDs(args, sc)
+	}
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return mcp.ToolResult{}, fmt.Errorf("adkbridge: marshal args for %q: %w", t.spec.Name, err)
