@@ -47,11 +47,20 @@ export function syncedSourceErrorKey(target: SyncedSourceTarget): string | undef
     return target.source.status === 'error' ? SOURCE_SYNC_ERROR_KEY[target.kind] : undefined;
 }
 
+/**
+ * A Confluence source's name: the one the user gave it, else its root page's
+ * title, else its space's name, else the space key. Mirrors `title` in the
+ * API (and the library list), but is derived here so a rename shows at once.
+ */
+export function confluenceSourceTitle(source: Pick<ConfluenceSource, 'displayName' | 'rootPageTitle' | 'spaceName' | 'spaceKey'>): string {
+    return source.displayName?.trim() || source.rootPageTitle?.trim() || source.spaceName?.trim() || source.spaceKey;
+}
+
 export function sourceDetailsTitle(target: SourceDetailsTarget): string {
     switch (target.kind) {
         case 'rss': return target.source.title || target.source.url;
         case 'web': return webSourceTitle(target.source.url);
-        case 'confluence': return `${target.source.spaceKey}${target.source.rootPageTitle ? ` / ${target.source.rootPageTitle}` : ''}`;
+        case 'confluence': return confluenceSourceTitle(target.source);
         case 'git': {
             const repo = target.source.repoUrl.replace(/\.git$/, '').split('/').slice(-2).join('/');
             return `${repo}${target.source.branch ? ` @ ${target.source.branch}` : ''}`;

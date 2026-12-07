@@ -1,5 +1,5 @@
 import React, { createElement, useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, GitBranch, Globe, Maximize2, Minimize2, RefreshCw, Rss, Trash2 } from 'lucide-react';
+import { BookOpen, GitBranch, Globe, Maximize2, Minimize2, Pencil, RefreshCw, Rss, Trash2 } from 'lucide-react';
 import { Button, Dialog, DialogContent, Skeleton, StatusIndicator, cn } from '@ki4jlu/design-system';
 import type { FileEntry } from '../../types';
 import { crawledPageTitle, sourceDetailsTitle, syncedSourceErrorKey, type SourceDetailsTarget } from './sourceDetails';
@@ -26,6 +26,8 @@ interface SourceDetailsModalProps {
     onOpenFile?: (file: FileEntry) => void;
     /** Starts a sync of the source now; absent without capabilities.manageSources: no button. */
     onSync?: () => void | Promise<void>;
+    /** Asks for a name of its own for the source; absent without capabilities.manageSources, and for kinds that cannot be renamed. */
+    onRename?: () => void;
     onClose: () => void;
 }
 
@@ -38,7 +40,7 @@ const KIND_ICON = { rss: Rss, confluence: BookOpen, git: GitBranch, web: Globe }
  * (entry, processing status, delete). The list row is the type chip and the
  * title alone. The dialog can be enlarged to nearly the full window.
  */
-export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, files, onDeleteFile, onOpenFile, onSync, onClose }) => {
+export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, files, onDeleteFile, onOpenFile, onSync, onRename, onClose }) => {
     const { t, language } = useTheme();
     const [maximized, setMaximized] = useState(false);
     // The width a classic (non-overlay) scrollbar takes from the entry list,
@@ -147,6 +149,18 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                                     </>
                                 )}
                             </div>
+                            {onRename && (
+                                <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    className="shrink-0 text-on-surface-variant"
+                                    onClick={onRename}
+                                    aria-label={t('rename')}
+                                    title={t('rename')}
+                                >
+                                    <Pencil className="size-4" aria-hidden="true" />
+                                </Button>
+                            )}
                             <Button
                                 variant="ghost"
                                 size="icon"

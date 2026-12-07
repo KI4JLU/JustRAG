@@ -187,3 +187,21 @@ describe('SourceDetailsModal facts and entries', () => {
     expect(screen.getByText('(syncModeManual)')).toBeInTheDocument();
   });
 });
+
+// A Confluence source can be given a name of its own: the strip offers
+// "Rename" only when the caller may manage the source.
+describe('SourceDetailsModal rename', () => {
+  const target = { kind: 'confluence' as const, source: makeConfluenceSource() };
+
+  it('offers Rename and reports the click', async () => {
+    const onRename = vi.fn();
+    render(<SourceDetailsModal target={target} onRename={onRename} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'rename' }));
+    expect(onRename).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no Rename without a handler', () => {
+    render(<SourceDetailsModal target={target} onClose={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'rename' })).toBeNull();
+  });
+});

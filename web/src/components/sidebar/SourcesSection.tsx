@@ -60,7 +60,7 @@ interface SourcesSectionProps {
     /** Opens a synced source's details (state, counts, sync times, entries). */
     onViewSource: (target: SyncedSourceTarget) => void;
     confluenceSources: ConfluenceSource[];
-    onUpdateConfluenceSource: (sourceId: string, updates: { includeAttachments?: boolean; syncSchedule?: SyncSchedule; status?: 'active' | 'paused' }) => void;
+    onUpdateConfluenceSource: (sourceId: string, updates: { includeAttachments?: boolean; syncSchedule?: SyncSchedule; status?: 'active' | 'paused'; displayName?: string }) => void;
     onSyncConfluenceNow: (sourceId: string) => void;
     gitRepoSources: GitRepoSource[];
     onUpdateGitRepoSource: (sourceId: string, updates: { syncSchedule?: SyncSchedule; status?: 'active' | 'paused' }) => void;

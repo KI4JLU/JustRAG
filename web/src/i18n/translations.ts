@@ -1476,6 +1476,8 @@ export const translations = {
     gitRepoEnabledHelp: { de: 'Blendet den „Git-Repository"-Button im Quellenbereich ein. Öffentliche/private Repos werden via go-git geklont; Text- und Code-Dateien werden indexiert.', en: 'Shows the "Git Repository" button in the Sources area. Public/private repos are cloned via go-git; text and code files are indexed.' },
     confluenceConnected: { de: 'Confluence verbunden', en: 'Confluence connected' },
     confluenceSourceAdded: { de: 'Confluence-Quelle hinzugefügt', en: 'Confluence source added' },
+    sourceNamePrompt: { de: 'Name der Quelle (leer lassen für den Namen aus Confluence)', en: 'Source name (leave empty for the name from Confluence)' },
+    sourceNameTooLong: { de: 'Der Name darf höchstens 200 Zeichen lang sein.', en: 'The name can be at most 200 characters long.' },
     confluenceSourceUpdated: { de: 'Confluence-Quelle aktualisiert', en: 'Confluence source updated' },
     confluenceSourceDeleted: { de: 'Confluence-Quelle gelöscht', en: 'Confluence source deleted' },
     confluenceSyncTriggered: { de: 'Synchronisierung gestartet', en: 'Sync triggered' },
