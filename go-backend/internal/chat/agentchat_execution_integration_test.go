@@ -197,7 +197,7 @@ func testCodeTool(run func(context.Context, string) (string, error)) mcp.Tool {
 
 func TestAgentDeniedCodeWithTopic(t *testing.T) {
 	var calls atomic.Int32
-	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("pending"), agentTextTurn("Denied [1].")}}
+	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("pending"), agentToolTurn("resumed-search", "again"), agentTextTurn("Denied [1].")}}
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
 		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
 		cfg["agent_chat_enabled"] = "true"
@@ -213,6 +213,10 @@ func TestAgentDeniedCodeWithTopic(t *testing.T) {
 	f.chatID = resp.Header.Get("X-Chat-Id")
 	entry := pendingCode(t, f, wire)
 	require.False(t, entry["metadata"].(map[string]any)["allowChat"].(bool))
+	// Simulate a pause saved before the citation namespace was kept in state.
+	_, err := f.pool.Exec(t.Context(), `UPDATE adk_sessions SET state=state-$4::text
+  WHERE app_name=$1 AND user_id=$2 AND id=$3`, agentChatApp, f.userID, f.chatID, contextSourceInvocation)
+	require.NoError(t, err)
 	resp, wire = answerCode(t, f, entry, map[string]any{"approved": true, "scope": "chat"})
 	require.Equal(t, 403, resp.StatusCode, wire)
 	require.Contains(t, wire, "chat_approval_disabled")
@@ -223,7 +227,14 @@ func TestAgentDeniedCodeWithTopic(t *testing.T) {
 	require.Contains(t, wire, "justrag.sources.v1")
 	require.Zero(t, calls.Load())
 	reqs := client.requests()
-	require.Len(t, reqs, 2)
+	require.Len(t, reqs, 3)
+	// This repeated hit after resume still addresses the original floor's [1].
+	var origin, floor string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT
+  body->'customMetadata'->>'justrag.contextSourceInvocation',
+  (SELECT e.body->>'invocationId' FROM adk_events e WHERE e.session_id=$1 AND e.body->'customMetadata' ? 'justrag.contextSources')
+  FROM adk_events WHERE session_id=$1 AND body->'customMetadata'->'justrag.searchSources'->'resumed-search'->0->>'index'='1'`, f.chatID).Scan(&origin, &floor))
+	require.Equal(t, floor, origin)
 	raw, err := json.Marshal(reqs[1].Messages)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), "denied")

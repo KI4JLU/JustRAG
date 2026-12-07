@@ -74,9 +74,13 @@ func compactionCard(ev *session.Event, prior []*session.Event) contextCard {
 		if isConversationMessage(e) {
 			card.Counts.Messages++
 		}
+		invocation, _ := e.CustomMetadata[contextSourceInvocation].(string)
+		if invocation == "" {
+			invocation = e.InvocationID
+		}
 		for _, src := range contextSources(e) {
 			files[contextFileKey(src)] = true
-			sources[e.InvocationID+"\x00"+strconv.Itoa(src.Index)+"\x00"+contextFileKey(src)] = true
+			sources[invocation+"\x00"+strconv.Itoa(src.Index)+"\x00"+contextFileKey(src)] = true
 		}
 	}
 	card.Counts.Files, card.Counts.Sources = len(files), len(sources)

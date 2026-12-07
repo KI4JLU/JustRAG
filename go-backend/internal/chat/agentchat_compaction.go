@@ -11,15 +11,18 @@ import (
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
+	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/runner"
 	"google.golang.org/adk/v2/session"
 	"google.golang.org/adk/v2/session/compaction"
+	"google.golang.org/adk/v2/tool"
 	"google.golang.org/genai"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/agui"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/mcp"
 )
 
 const agentTailSize = 4
@@ -143,11 +146,76 @@ func stringSourceLabel(src ChatSource) string {
 	return label
 }
 
-// Source lists from the retrieval floor are available even if ADK compacts
-// the tool loop before the final customer-facing sources event.
 const contextRefsKey = "justrag.contextSources"
+const contextSourceInvocation = "justrag.contextSourceInvocation"
+const searchRefsKey = "justrag.searchSources"
+const searchRefsDelta = session.KeyPrefixTemp + searchRefsKey
+
+func contextSourceRef(src ChatSource) map[string]any {
+	return map[string]any{"index": src.Index, "fileName": src.FileName, "fileId": src.FileID, "pages": src.Pages}
+}
+
+// Capture only this call's sources before the output cap can remove chunks.
+// ADK merges parallel tools' actions into one event, keyed here by call ID.
+func (r *AgentRetriever) recordSearchSources(ctx agent.Context, t tool.Tool, _, result map[string]any, err error) (map[string]any, error) {
+	if r == nil || t.Name() != "kb_search" || err != nil {
+		return nil, err
+	}
+	chunks, _ := result["chunks"].([]mcp.ResultChunk)
+	var refs []map[string]any
+	r.mu.Lock()
+	for _, chunk := range chunks {
+		if i := r.indexOf(chunk.ID); i > 0 {
+			refs = append(refs, contextSourceRef(r.sources[i-1]))
+		}
+	}
+	r.mu.Unlock()
+	if len(refs) > 0 {
+		ctx.Actions().StateDelta[searchRefsDelta] = map[string]any{ctx.FunctionCallID(): refs}
+	}
+	return nil, nil
+}
+
+// Move tool-local actions onto their stored result, without putting source
+// data into the model response or persisting it in the session state.
+func attachSearchSources(s session.Session, ev *session.Event) {
+	byCall, ok := ev.Actions.StateDelta[searchRefsDelta].(map[string]any)
+	if !ok {
+		return
+	}
+	delete(ev.Actions.StateDelta, searchRefsDelta)
+	if ev.CustomMetadata == nil {
+		ev.CustomMetadata = map[string]any{}
+	}
+	ev.CustomMetadata[searchRefsKey] = byCall
+	// Resumes get a fresh ADK invocation ID but keep the floor's numbering.
+	if id, err := s.State().Get(contextSourceInvocation); err == nil {
+		ev.CustomMetadata[contextSourceInvocation] = id
+		return
+	}
+	// A pause saved before the namespace was kept in state still has the
+	// original retrieval floor in the resumed session's full history.
+	history := s.Events()
+	for i := history.Len() - 1; i >= 0; i-- {
+		floor := history.At(i)
+		if _, ok := floor.CustomMetadata[contextRefsKey]; ok {
+			ev.CustomMetadata[contextSourceInvocation] = floor.InvocationID
+			ev.Actions.StateDelta[contextSourceInvocation] = floor.InvocationID
+			return
+		}
+	}
+}
 
 func contextSources(ev *session.Event) []ChatSource {
+	if byCall, ok := ev.CustomMetadata[searchRefsKey].(map[string]any); ok && ev.Content != nil {
+		var sources []ChatSource
+		for _, p := range ev.Content.Parts {
+			if p != nil && p.FunctionResponse != nil {
+				sources = append(sources, decodeContextSources(byCall[p.FunctionResponse.ID])...)
+			}
+		}
+		return sources
+	}
 	if refs, ok := ev.CustomMetadata[contextRefsKey]; ok {
 		return decodeContextSources(refs)
 	}
@@ -269,6 +337,7 @@ func (c *agentCompactor) AppendEvent(ctx context.Context, s session.Session, ev 
 		if c.manual {
 			return nil
 		}
+		attachSearchSources(s, ev)
 		return c.Service.AppendEvent(ctx, s, ev)
 	}
 	ev.ModelVersion = c.settings.model

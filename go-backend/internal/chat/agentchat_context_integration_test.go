@@ -184,14 +184,18 @@ func TestAgentCompactsDuringToolLoop(t *testing.T) {
 		prepare := d.prepare
 		d.prepare = func(ctx context.Context, p ChatContextParams) (*ChatContext, error) {
 			cc, err := prepare(ctx, p)
-			if err == nil && p.SearchQuery == "first" {
+			if err == nil && (p.SearchQuery == "first" || p.SearchQuery == "second" || p.SearchQuery == "third") {
 				cc.FinalChunks = slices.Clone(cc.FinalChunks)
+				if p.SearchQuery == "first" {
+					cc.FinalChunks[0].ID, cc.FinalChunks[0].FileID, cc.FinalChunks[0].FileName = "second-chunk", "f2", "schedule.pdf"
+				}
 				cc.FinalChunks[0].Content = strings.Repeat("tool output ", 4000)
+				cc.Sources, cc.Context = buildChatSourcesAndContext(cc.FinalChunks)
 			}
 			return cc, err
 		}
-		cfg["agent_compaction_threshold_percent"] = "1"
-		cfg["chat_attachments_fallback_context_window"] = "4096"
+		cfg["agent_compaction_threshold_percent"] = "80"
+		cfg["chat_attachments_fallback_context_window"] = "12000"
 		d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
 			return &ai.CompletionResult{Content: "Prior tool evidence."}, nil
 		}
@@ -216,9 +220,12 @@ func TestAgentCompactsDuringToolLoop(t *testing.T) {
 	var view contextView
 	require.NoError(t, json.Unmarshal([]byte(body), &view))
 	require.NotEmpty(t, view.Compactions)
-	require.Equal(t, 1, view.Compactions[0].Counts.Files)
-	require.Equal(t, 1, view.Compactions[0].Counts.Sources)
-	require.Contains(t, view.Compactions[0].Summary, "[1] mensa.pdf")
+	card := view.Compactions[len(view.Compactions)-1]
+	require.Equal(t, 2, card.Counts.Files)
+	require.Equal(t, 2, card.Counts.Sources)
+	require.Contains(t, card.Summary, "[2] schedule.pdf")
+	require.Contains(t, card.Summary, "[1] mensa.pdf")
+	require.Contains(t, string(last), "[2] schedule.pdf")
 	_, err := f.pool.Exec(t.Context(), "DELETE FROM kb_members WHERE kb_id=$1 AND user_id=$2", f.kbID, f.userID)
 	require.NoError(t, err)
 	resp, body = surfaceRequest(t, f.server, path, f.userID, nil)
