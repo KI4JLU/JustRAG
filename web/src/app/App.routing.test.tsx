@@ -1392,6 +1392,30 @@ describe('Atlas agent chat in the shell', () => {
     expect(!!screen.queryByRole('button', { name: /Agent-Protokoll/ })).toBe(role === 'admin');
   });
 
+  it('keeps removed and abandoned attachments out of the library', async () => {
+    signIn('user', 'local-agent-draft');
+    enable();
+    const upload = vi.spyOn(chatAttachments, 'uploadChatAttachment');
+    try {
+      window.history.replaceState(null, '', '/chat');
+      const app = render(<App />);
+      const picker = await screen.findByLabelText('Upload files', {}, SLOW);
+      const attach = () => fireEvent.change(picker, { target: { files: [new File(['42'], 'local.csv', { type: 'text/csv' })] } });
+      attach();
+      expect(await screen.findByText(translations.agentUploadStorageNotice.de)).toBeVisible();
+      await userEvent.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByText('local.csv')).toBeNull());
+      attach();
+      await userEvent.click(await screen.findByRole('button', { name: translations.uploadStorageNoticeAccept.de }));
+      await userEvent.click(screen.getByRole('button', { name: 'Remove attachment' }));
+      expect(screen.queryByText('local.csv')).toBeNull();
+      attach();
+      expect(screen.getByText('local.csv')).toBeVisible();
+      app.unmount();
+      expect(upload).not.toHaveBeenCalled();
+    } finally { upload.mockRestore(); }
+  });
+
   it('sends an uploaded library file by id on an independent question', async () => {
     enable();
     const upload = vi.spyOn(chatAttachments, 'uploadChatAttachment').mockResolvedValue({
@@ -1412,11 +1436,18 @@ describe('Atlas agent chat in the shell', () => {
       render(<App />);
       const input = await screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
       fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [new File(['42'], 'data.csv', { type: 'text/csv' })] } });
-      await waitFor(() => expect(upload).toHaveBeenCalledWith(null, expect.objectContaining({ filename: 'data.csv' }), expect.any(Function), 'de'));
+      expect(await screen.findByText(translations.agentUploadStorageNotice.de)).toBeVisible();
+      expect(upload).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole('button', { name: translations.uploadStorageNoticeAccept.de }));
+      expect(upload).not.toHaveBeenCalled();
       await userEvent.type(input, 'Summe?{Enter}');
+      await waitFor(() => expect(upload).toHaveBeenCalledWith(null, expect.objectContaining({ filename: 'data.csv' }), expect.any(Function), 'de'));
       await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ forwardedProps: { language: 'de', attachmentIds: ['owned'] } })));
       expect(await screen.findByText(translations.agentInvalidAttachments.de)).toBeVisible();
       expect(input).toHaveValue('Summe?');
+      await userEvent.type(input, '{Enter}');
+      await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+      expect(upload).toHaveBeenCalledTimes(1);
     } finally { upload.mockRestore(); }
   });
 

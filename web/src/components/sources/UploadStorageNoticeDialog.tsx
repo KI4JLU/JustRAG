@@ -29,7 +29,7 @@ export function UploadStorageNoticeDialog() {
       <DialogContent id="upload-storage-notice" className="max-w-md">
         <DialogHeader>
           <DialogTitle>{t('uploadStorageNoticeTitle')}</DialogTitle>
-          <DialogDescription>{t(shownKind === 'source' ? 'uploadStorageNoticeSource' : 'uploadStorageNoticeChat')}</DialogDescription>
+          <DialogDescription>{t(({ source: 'uploadStorageNoticeSource', agent: 'agentUploadStorageNotice', chat: 'uploadStorageNoticeChat' })[shownKind ?? 'chat'])}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button onClick={accept}>{t('uploadStorageNoticeAccept')}</Button>
