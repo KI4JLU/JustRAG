@@ -3,6 +3,7 @@ import type { Message, TrajectoryEvent } from '../types';
 import { addMessageToTree, remapMessageId, removeSubtree, updateMessageInTree } from '../utils/messageTree';
 
 export interface TurnAnswer {
+  runId?: string;
   interrupts?: AgentInterrupt[];
   contextProgress?: { compacting: boolean; refreshKey?: string };
   turnId: string;

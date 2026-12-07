@@ -216,9 +216,20 @@ export interface ChatTurnEvent {
     seq?: number;
 }
 
+export interface ToolApproval {
+    runId: string;
+    toolCallId: string;
+    tool: string;
+    interruptId?: string;
+    approved: boolean;
+    scope: 'once' | 'chat';
+    automatic: boolean;
+}
+
 export interface Message {
     /** Ephemeral label for the agent chat's existing typing indicator. */
     pluginActivity?: import('../chatTurns/pluginActivity').PluginActivity;
+    toolApprovals?: ToolApproval[];
     /** Client-only action on a branch whose regenerate send failed. */
     retryRegenerate?: boolean;
     id?: string;              // DB UUID, undefined during streaming
@@ -629,6 +640,9 @@ export interface ChatEntry {
     // chats of the removed academic import; history shows them as research.
     // The underscore spelling is still admitted for older client values.
     agentId?: string;
+    agentName?: string;
+    canSend?: boolean;
+    sendDisabledReason?: 'agent_unavailable' | 'step_limit_reached';
     type?: 'chat' | 'agent' | 'library' | 'research' | 'academic_research' | 'academic-research';
     createdAt: string;
     updatedAt: string;
@@ -663,12 +677,10 @@ export interface ChatSection {
 
 /** A row of GET /api/chats: a chat with the topic it belongs to, as the caller sees it now. */
 export interface ChatListEntry extends ChatEntry {
-    /** Display name from agent discovery, for independent chats. */
-    agentName?: string;
     kbName: string;
-    kbVisibility: 'private' | 'public';
+    kbVisibility: 'private' | 'public' | '';
     /** The caller's effective role on the topic. */
-    kbRole: 'view' | 'edit' | 'admin' | 'owner';
+    kbRole: 'view' | 'edit' | 'admin' | 'owner' | '';
 }
 
 export interface FlashcardItem {

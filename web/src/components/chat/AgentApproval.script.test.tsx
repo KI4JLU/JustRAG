@@ -44,7 +44,8 @@ it.each<{ label: string; decision: ToolDecision; result: string }>([
   rerender(<AgentApproval pause={pause} allowChat busy decision={decision} onChoose={choose} />);
   expect(screen.getByRole('button', { name: label })).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByRole('button', { name: label })).toBeDisabled();
-  rerender(<ApprovalResult receipt={{ id: 'i', questionId: 'q', tool: 'run_skill_script', decision }} />);
+  rerender(<ApprovalResult approval={{ runId: 'run', toolCallId: 'call', interruptId: 'i', questionId: 'q',
+    tool: 'run_skill_script', approved: decision.approved, scope: decision.approved ? decision.scope : 'once', automatic: false }} />);
   expect(screen.getByText(result)).toBeVisible();
   expect(screen.getByText(/skill script/i)).toBeVisible();
 });

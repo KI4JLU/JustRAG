@@ -39,6 +39,7 @@ import (
 
 // Handler holds the dependencies for the chat CRUD endpoints.
 type Handler struct {
+	agentHistory       *PGStore
 	asyncTurns         *asyncKBTurns
 	store              Store
 	aiResolver         *ai.ConfigResolver
@@ -432,6 +433,9 @@ func (h *Handler) ListChats(w http.ResponseWriter, r *http.Request) {
 		chats = []ChatRow{}
 	}
 
+	if !h.addAgentAccess(w, r, len(chats), func(i int) *ChatRow { return &chats[i] }) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, chats)
 }
@@ -457,6 +461,9 @@ func (h *Handler) ListAllChats(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch chats")
 			return
 		}
+		if !h.addAgentAccess(w, r, len(rows), func(i int) *ChatRow { return &rows[i].ChatRow }) {
+			return
+		}
 		w.Header().Set("Cache-Control", "no-cache")
 		httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, page.response(rows))
 		return
@@ -472,6 +479,9 @@ func (h *Handler) ListAllChats(w http.ResponseWriter, r *http.Request) {
 		chats = []ChatListRow{}
 	}
 
+	if !h.addAgentAccess(w, r, len(chats), func(i int) *ChatRow { return &chats[i].ChatRow }) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, chats)
 }
@@ -506,6 +516,9 @@ func (h *Handler) GetChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.addAgentAccess(w, r, 1, func(i int) *ChatRow { return chat }) {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, chat)
 }
@@ -588,6 +601,17 @@ func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
 		messages = []MessageRow{}
 	}
 	h.fillMessageAttachments(r.Context(), messages)
+	if chat.AgentID != "" && h.agentHistory != nil {
+		approvals, err := h.agentHistory.getToolApprovals(ctx, user.ID, chat.ID)
+		if err != nil {
+			logctx.From(ctx).Error("chat.get_messages: load tool approvals", "error", err, "chat_id", chat.ID)
+			httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to fetch messages")
+			return
+		}
+		for i := range messages {
+			messages[i].ToolApprovals = approvals[messages[i].ID]
+		}
+	}
 	// The first KB attachment commits with its question and turn. If the
 	// preflight saw an unbound agent, authorize again after loading the rows.
 	if chat.AgentID != "" && chat.KbID == "" {

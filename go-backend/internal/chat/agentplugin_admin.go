@@ -74,6 +74,10 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 		action = "delete"
 	case "POST " + collection + "/{id}/sync":
 		action = "sync"
+	case "POST " + collection + "/{id}/webhook-secret":
+		action = "rotate_webhook"
+	case "DELETE " + collection + "/{id}/webhook-secret":
+		action = "disable_webhook"
 	case "POST " + collection + "/{id}/activate":
 		action = "activate"
 	default:
@@ -112,6 +116,11 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
+	if action == "sync" {
+		result, err := h.syncPlugin(ctx, id, "manual", "", auth.UserFromContext(ctx).ID)
+		pluginReply(w, r, 200, map[string]string{"commit": result.commit}, err)
+		return
+	}
 	var result any
 	status := 204
 	err := pgx.BeginFunc(ctx, h.d.Store.pool, func(tx pgx.Tx) error {
@@ -135,17 +144,18 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 					return err
 				}
 			case "update":
-				if err := updatePlugin(ctx, tx, id, w, r, diff); err != nil {
+				if err := updatePlugin(ctx, tx, id, src, w, r, diff); err != nil {
 					return err
 				}
-			case "sync":
-				commit, err := h.syncPlugin(ctx, tx, id, src, branch)
+			case "rotate_webhook", "disable_webhook":
+				secret, err := setPluginWebhook(ctx, tx, id, action == "rotate_webhook")
 				if err != nil {
 					return err
 				}
-				diff["commit"] = commit
-				status = 200
-				result = diff
+				if secret != "" {
+					status = 200
+					result = map[string]string{"secret": secret}
+				}
 			case "activate":
 				var in struct {
 					Commit string `json:"commit"`
@@ -156,12 +166,15 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 				if err := checkPluginSource(ctx, tx, src); err != nil {
 					return err
 				}
-				tag, err := tx.Exec(ctx, `UPDATE harness_plugins SET live_commit=$2 WHERE id=$1 AND EXISTS(SELECT 1 FROM harness_plugin_snapshots WHERE plugin_id=$1 AND commit=$2)`, id, in.Commit)
-				if err != nil {
+				var invalid *string
+				if err := tx.QueryRow(ctx, `SELECT validation_error FROM harness_plugin_snapshots WHERE plugin_id=$1 AND commit=$2 AND repository_url=$3`, id, in.Commit, src).Scan(&invalid); err != nil {
 					return err
 				}
-				if tag.RowsAffected() != 1 {
-					return errPluginMissing
+				if invalid != nil {
+					return &agui.InputError{Status: 422, Code: "agent_plugin_invalid_snapshot"}
+				}
+				if _, err := tx.Exec(ctx, `UPDATE harness_plugins SET live_commit=$2 WHERE id=$1`, id, in.Commit); err != nil {
+					return err
 				}
 				diff["commit"] = in.Commit
 			}
@@ -174,6 +187,7 @@ func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) 
 
 func createPlugin(ctx context.Context, tx pgx.Tx, w http.ResponseWriter, r *http.Request, diff map[string]any) (string, error) {
 	var in struct {
+		pluginSyncSettings
 		Name       string `json:"name"`
 		Repository string `json:"repository_url"`
 		Branch     string `json:"branch"`
@@ -198,33 +212,7 @@ func createPlugin(ctx context.Context, tx pgx.Tx, w http.ResponseWriter, r *http
 	}
 
 	diff["name"], diff["repository_url"], diff["branch"] = in.Name, in.Repository, in.Branch
-	return id, nil
-}
-
-func (h *AgentChatHandler) syncPlugin(ctx context.Context, tx pgx.Tx, id, src, branch string) (string, error) {
-	if err := checkPluginSource(ctx, tx, src); err != nil {
-		return "", err
-	}
-	fetch := h.d.pluginFetch
-	if fetch == nil {
-		fetch = gitrepo.FetchPlugin
-	}
-	commit, files, err := fetch(ctx, src, branch)
-	if err != nil || !pluginCommit.MatchString(commit) {
-		return "", &agui.InputError{Status: 422, Code: "agent_plugin_fetch_failed"}
-	}
-	snap, err := agentplugin.Parse(files)
-	if err != nil {
-		return "", &agui.InputError{Status: 422, Code: "agent_plugin_invalid_snapshot"}
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO harness_plugin_snapshots(plugin_id,commit,content) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, id, commit, snap); err != nil {
-		return "", err
-	}
-	if _, err = tx.Exec(ctx, `UPDATE harness_plugins SET newest_commit=$2 WHERE id=$1`, id, commit); err != nil {
-		return "", err
-	}
-
-	return commit, nil
+	return id, applyPluginSettings(ctx, tx, id, in.pluginSyncSettings, diff)
 }
 
 type connectorUpdate struct {
@@ -235,16 +223,48 @@ type connectorUpdate struct {
 	Bearer  *string `json:"bearer_token"`
 }
 
-func updatePlugin(ctx context.Context, tx pgx.Tx, id string, w http.ResponseWriter, r *http.Request, diff map[string]any) error {
+func updatePlugin(ctx context.Context, tx pgx.Tx, id, oldURL string, w http.ResponseWriter, r *http.Request, diff map[string]any) error {
 	var in struct {
+		pluginSyncSettings
+		Repository  *string           `json:"repository_url"`
+		Branch      *string           `json:"branch"`
 		Enabled     *bool             `json:"enabled"`
 		AvailableTo string            `json:"available_to"`
 		Connectors  []connectorUpdate `json:"connectors"`
 	}
-	if pluginPayload(w, r, &in) != nil || in.Enabled == nil || in.AvailableTo != "admins" && in.AvailableTo != "all" || len(in.Connectors) > 16 {
+	if pluginPayload(w, r, &in) != nil || in.AvailableTo != "" && in.AvailableTo != "admins" && in.AvailableTo != "all" || len(in.Connectors) > 16 {
 		return errPluginInput
 	}
-	if _, err := tx.Exec(ctx, `UPDATE harness_plugins SET enabled=$2,available_to=$3 WHERE id=$1`, id, *in.Enabled, in.AvailableTo); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE harness_plugins SET enabled=COALESCE($2,enabled),available_to=COALESCE(NULLIF($3,''),available_to) WHERE id=$1`, id, in.Enabled, in.AvailableTo); err != nil {
+		return err
+	}
+	if in.Branch != nil && !gitrepo.ValidPluginBranch(*in.Branch) {
+		return errPluginInput
+	}
+	if in.Repository != nil && *in.Repository != oldURL {
+		if (in.Credential != nil && in.Credential.Token != nil && *in.Credential.Token != "") || !agentplugin.ValidURL(*in.Repository) {
+			return errPluginInput
+		}
+		if err := checkPluginSource(ctx, tx, *in.Repository); err != nil {
+			return err
+		}
+		// A new source starts with fresh activation, connector and webhook trust.
+		if _, err := tx.Exec(ctx, `UPDATE harness_plugins SET repository_url=$2,branch=COALESCE($3,branch),credential='',webhook_secret='',webhook_version=gen_random_uuid(),live_commit=NULL,newest_commit=NULL WHERE id=$1`, id, *in.Repository, in.Branch); err != nil {
+			return pluginUpdateError(err)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM harness_plugin_connectors WHERE plugin_id=$1`, id); err != nil {
+			return err
+		}
+		diff["repository_url"] = *in.Repository
+		diff["credential_updated"] = true
+	}
+	if in.Branch != nil {
+		if _, err := tx.Exec(ctx, `UPDATE harness_plugins SET webhook_version=CASE WHEN branch<>$2 THEN gen_random_uuid() ELSE webhook_version END,branch=$2 WHERE id=$1`, id, *in.Branch); err != nil {
+			return pluginUpdateError(err)
+		}
+		diff["branch"] = *in.Branch
+	}
+	if err := applyPluginSettings(ctx, tx, id, in.pluginSyncSettings, diff); err != nil {
 		return err
 	}
 	seen := map[[2]string]bool{}
@@ -280,7 +300,12 @@ func updatePlugin(ctx context.Context, tx pgx.Tx, id string, w http.ResponseWrit
 			return errPluginInput
 		}
 	}
-	diff["enabled"], diff["available_to"] = *in.Enabled, in.AvailableTo
+	if in.Enabled != nil {
+		diff["enabled"] = *in.Enabled
+	}
+	if in.AvailableTo != "" {
+		diff["available_to"] = in.AvailableTo
+	}
 	changes := make([]map[string]any, 0, len(in.Connectors))
 	for _, c := range in.Connectors {
 		changes = append(changes, map[string]any{"name": c.Name, "url": c.URL, "policy": c.Policy, "enabled": *c.Enabled, "credential_updated": c.Bearer != nil})

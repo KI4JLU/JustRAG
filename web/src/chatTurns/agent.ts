@@ -1,3 +1,4 @@
+import type { ToolApproval } from '../types';
 import { getKbPreview, PREVIEW_ROLE_HEADER } from '../preview/kbPreview';
 import { API_BASE_URL, authFetch } from '../api';
 
@@ -20,15 +21,19 @@ export function approvalTool(pause: AgentInterrupt) {
 
 export type ToolDecision = { approved: true; scope: 'once' | 'chat' } | { approved: false };
 
-export interface ApprovalReceipt {
-  id: string;
+export interface QuestionApproval extends ToolApproval {
   questionId: string;
-  tool: string;
-  decision: ToolDecision;
+}
+
+export function approvalKey(approval: ToolApproval) {
+  return JSON.stringify([approval.runId, approval.toolCallId]);
 }
 
 export interface AgentActivity {
-  receipts: ApprovalReceipt[];
+  approvals: QuestionApproval[];
+  /** Live decisions awaiting confirmation in a transcript read. */
+  pending: QuestionApproval[];
+  transcriptRevision?: number;
   // A refusal before admission does not include the numeric limit.
   stepLimit?: number | null;
 }
@@ -47,7 +52,7 @@ export function agentAttachments(files: AgentFile[]) {
 export interface AgentCheckpoint {
   files?: AgentFile[];
   interrupts?: AgentInterrupt[];
-  autoApprovedToolCallIds?: string[];
+  runId: string;
   step_limit_reached?: { limit: number };
 }
 

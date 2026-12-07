@@ -43,9 +43,9 @@ const card: ContextCompaction = {
 const initial: AgentContextSnapshot = { enabled: true, usedPercent: 62, thresholdPercent: 80,
   messageCount: 38, toolCallCount: 4, shares: { instructions: 6, history: 31, kb: 15, tools: 10, free: 38 }, compactions: [] };
 let store: ChatTurnStore;
-function mount(chat = entry, readOnly = false) {
+function mount(chat = entry) {
   return render(<ChatTurnContext.Provider value={store}>
-    <AgentChatView readOnly={readOnly} agent={{ id: 'atlas', name: 'Atlas', description: '' }} entry={chat} topics={new Map()}
+    <AgentChatView agent={{ id: 'atlas', name: 'Atlas' }} entry={chat} topics={new Map()}
       topicsStatus="loaded" reloadTopics={vi.fn()} resolveTopic={async () => null} onEntry={vi.fn()} onNewChat={vi.fn()} />
   </ChatTurnContext.Provider>);
 }
@@ -101,11 +101,22 @@ describe('agent chat context', () => {
     await waitFor(() => expect(ring).toHaveFocus());
   });
 
-  it('shows historical messages without fetching context when the agent is unavailable', () => {
-    mount(entry, true);
+  it('shows saved context without a compaction action when the agent is unavailable', async () => {
+    request.mockResolvedValue(Response.json({ ...initial, compactions: [card] }));
+    mount({ ...entry, canSend: false, sendDisabledReason: 'agent_unavailable' });
     expect(screen.getByText('Erste Nachricht')).toBeVisible();
     expect(screen.getByText(translations.agentHistoricalReadOnly.de)).toBeVisible();
-    expect(request).not.toHaveBeenCalled();
+    await open();
+    expect(screen.getByRole('meter')).toHaveAttribute('aria-valuenow', '62');
+    expect(screen.queryByRole('button', { name: 'Jetzt zusammenfassen' })).toBeNull();
+    expect(request.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true);
+  });
+
+  it('offers compaction when only the answer-step limit was reached', async () => {
+    request.mockResolvedValue(Response.json(initial));
+    mount({ ...entry, canSend: false, sendDisabledReason: 'step_limit_reached' });
+    await open();
+    expect(action()).toBeEnabled();
   });
 
   it('disables the action for a short tool-free thread and during a running turn', async () => {

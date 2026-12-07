@@ -146,9 +146,11 @@ function AuthenticatedAppInner() {
   /** A topic's view: its new chat (`/kb/<id>`) or one of its chats (`/c/<id>`). */
   const agentEntry = chatTopic.topic?.status === 'found' && chatTopic.topic.entry?.type === 'agent' ? chatTopic.topic.entry : null;
   const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
-  const { agent, historical, resolvingHistory, failed: discoveryFailed, retry: retryDiscovery } =
-    useChatAgent(agentEntry?.agentId ?? undefined, isSystemAdmin);
-  const visibleAgent = agent ?? historical;
+  const { agent, failed: discoveryFailed, retry: retryDiscovery } = useChatAgent();
+  const visibleAgent = agentEntry
+    ? (agentEntry.agentId && agentEntry.agentName && agentEntry.canSend !== undefined
+      ? { id: agentEntry.agentId, name: agentEntry.agentName } : null)
+    : agent;
   const onAgent = view === 'agent-start' || !!agentEntry;
   const onTopic = view === 'kb' || (view === 'chat' && !agentEntry);
   const [agentDraftKey, setAgentDraftKey] = useState(0);
@@ -323,7 +325,7 @@ function AuthenticatedAppInner() {
    * whose every request fails. (The admin console itself is a dialog with its
    * own parameter, `?admin=`, guarded in AppUserMenu.) */
   const redirect: Parameters<typeof navigateTo>[0] | null =
-    onAgent && ((visibleAgent == null && agent === null && !resolvingHistory && !discoveryFailed) || (agent && agentEntry && agent.id !== agentEntry.agentId)) ? { view: 'my-topics' }
+    onAgent && !visibleAgent && (agentEntry || (agent === null && !discoveryFailed)) ? { view: 'my-topics' }
     : view === 'not-found' ? { view: 'my-topics' }
     // A chat that is not the caller's, gone, a library chat, or whose lookup failed (already toasted).
     : view === 'chat' && (chatTopic.topic?.status === 'missing' || chatTopic.topic?.status === 'failed'
@@ -688,7 +690,7 @@ function AuthenticatedAppInner() {
   let active: AppChromeView | null = null;
   let main: ReactNode;
   if (onAgent) {
-    main = visibleAgent ? <AgentChatView key={agentViewKey} readOnly={!agent} agent={visibleAgent} entry={agentEntry} topics={topics} onNewChat={hostActions.newChat}
+    main = visibleAgent ? <AgentChatView key={agentViewKey} agent={visibleAgent} entry={agentEntry} topics={topics} onNewChat={agent ? hostActions.newChat : undefined}
       topicsStatus={kbMgmt.kbsStatus} reloadTopics={kbMgmt.fetchKBs} resolveTopic={kbMgmt.resolveKbForRoute}
       onEntry={entry => {
         remember(entry.id, entry.kbId, entry);
@@ -772,7 +774,7 @@ function AuthenticatedAppInner() {
       <KbSearchProvider value={kbSearch}>
         <ChatLoadingStatus loading={onTopic && openingChat} />
         <ChatHistoryStore
-          host={chatHistory} agent={agent ?? null} topics={agent ? topics : undefined}
+          host={chatHistory}
           liveChats={chat.historySnapshot.rows}
           topicRevision={chat.historySnapshot.revision}
           currentKb={currentKb}

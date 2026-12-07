@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Alert, AlertDescription, Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, CodeBlock, Collapsible, CollapsibleContent, CollapsibleTrigger, Stack } from '@ki4jlu/design-system';
-import { approvalTool, type AgentInterrupt, type ApprovalReceipt, type ToolDecision } from '../../chatTurns/agent';
+import { approvalTool, type AgentInterrupt, type QuestionApproval, type ToolDecision } from '../../chatTurns/agent';
 import { skillScriptApproval } from './skillScriptApproval';
 import { useTheme } from '../../contexts/ThemeContext';
 
@@ -45,15 +45,15 @@ export function AgentApproval({ pause, decision, allowChat, busy, onChoose }: {
   </Card>;
 }
 
-export function ApprovalResult({ receipt }: { receipt: ApprovalReceipt }) {
+export const ApprovalResult = memo(function ApprovalResult({ approval }: { approval: QuestionApproval }) {
   const { t } = useTheme();
-  const { tool, decision } = receipt;
+  const { tool, approved, scope } = approval;
   const label = tool === 'run_skill_script' ? t('pluginScriptTool') : tool;
-  return <Alert tone={decision.approved ? 'success' : 'neutral'} icon={null}>
+  return <Alert tone={approved ? 'success' : 'neutral'} icon={null}>
     <AlertDescription><Stack direction="row" gap="sm" wrap align="center">
-      <Badge>{t(!decision.approved ? 'agentDenied' : decision.scope === 'chat' ? 'agentAllowedChat' : 'agentAllowedOnce')}</Badge>
-      {decision.approved ? (tool === 'code_exec' ? t('agentCodeEnvironment') : label)
+      <Badge>{t(!approved ? 'agentDenied' : scope === 'chat' ? 'agentAllowedChat' : 'agentAllowedOnce')}</Badge>
+      {approved ? (tool === 'code_exec' ? t('agentCodeEnvironment') : label)
         : tool === 'code_exec' ? t('agentCodeDenied') : t('agentToolDenied').replace('{tool}', () => label)}
     </Stack></AlertDescription>
   </Alert>;
-}
+});

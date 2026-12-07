@@ -57,6 +57,8 @@ Outputs that no message links to are deleted after 24 hours. That covers turns t
 
 `user_files` holds one row per user and content. If the code writes bytes the user already has, `Outputs()` returns the existing id with the new name, so one id can appear under two names. The row, and with it the message history and the name in the download header, keeps the old name.
 
+The owner's transcript also carries completed Python decisions on the original user question in `toolApprovals`, including denials and later automatic uses of a chat grant. [Approval fields and replay keys](agent-chat.md#completed-tool-approvals-in-the-transcript).
+
 ### Pause and resume
 
 If a turn pauses and continues in a new request, keep the **id and name** of each output with the paused turn. On resume, load the rows, set each row's `Name` to the stored name, and hand them over in the same order:
@@ -108,3 +110,8 @@ One sandbox request takes up to 150 s: 15 s queue, 60 s run, the rest file trans
 
 - If the chat applies `chat_turn_budget_seconds`, it must be 0 (no limit) or leave room for this; the maximum is 600. Atlas raises positive inner budgets below 300 seconds to 300 for code-enabled turns. The detached agent runtime deadline still applies.
 - Keep the client's stream alive while a run takes place. `internal/agui` sends pings already.
+
+
+## Activated plugin scripts
+
+Atlas also exposes `run_skill_script` to eligible turns with an available Python skill. The approval binds the activated revision, script, arguments and stdin. A fresh pod receives read-only skill content under `/work/in/skills/<skill>` and the usual conversation inputs. Python runs there and outputs in `/work/out` attach to the answer through the existing file pipeline. Upgrade the runner alongside the backend. [Wire contract and deployment details](agent-plugins.md#running-a-skill-script)

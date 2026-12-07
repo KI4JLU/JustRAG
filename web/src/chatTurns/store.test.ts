@@ -302,7 +302,7 @@ describe('queued agent turns', () => {
 });
 
 it('applies agent file, automatic approval and step-limit frames to their chat and answer', async () => {
-  fetch.mockResolvedValueOnce(Response.json([{ ...snapshot('agent'), stateSnapshot: { snapshot: {} } }]));
+  fetch.mockResolvedValueOnce(Response.json([{ ...snapshot('agent'), stateSnapshot: { snapshot: { runId: 'original-run' } } }]));
   vi.mocked(axios.get).mockResolvedValue({ data: [question, { ...answer('agent'), turnStatus: 'running' }] });
   const unsubscribe = store.subscribeAnswers('chat', () => {});
   const events = [
@@ -316,9 +316,12 @@ it('applies agent file, automatic approval and step-limit frames to their chat a
     }
   } }));
   store.accept('chat', 'agent', response, new AbortController(), { answer: answer('agent') }, true);
-  await vi.waitFor(() => expect(store.agentActivity('chat')).toEqual({ stepLimit: 3, receipts: [
-    { id: 'agent/call', questionId: 'question', tool: 'code_exec', decision: { approved: true, scope: 'chat' } },
-  ] }));
+  const approval = { runId: 'original-run', toolCallId: 'call', tool: 'code_exec', approved: true, scope: 'chat', automatic: true };
+  const display = { ...approval, questionId: 'question' };
+  await vi.waitFor(() => expect(store.agentActivity('chat')).toMatchObject({ stepLimit: 3, approvals: [], pending: [display] }));
+  vi.mocked(axios.get).mockResolvedValueOnce({ data: [{ ...question, toolApprovals: [approval] }] });
+  await store.readAgentMessages('chat');
+  expect(store.agentActivity('chat')).toMatchObject({ stepLimit: 3, approvals: [display], pending: [] });
   expect(store.chatAnswers('chat')?.get('agent')?.patch.attachments).toEqual([
     { userFileId: 'output', name: 'chart.png', mime: 'image/png', size: 100 },
   ]);

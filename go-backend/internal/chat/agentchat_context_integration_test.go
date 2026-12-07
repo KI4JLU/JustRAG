@@ -118,10 +118,12 @@ func TestAgentContextRecall(t *testing.T) {
 	require.Contains(t, body, "step_limit_reached")
 	_, err = f.pool.Exec(t.Context(), `UPDATE harness_agent_settings SET availability='off' WHERE agent_id=$1`, agentID)
 	require.NoError(t, err)
-	resp, _ = surfaceRequest(t, f.server, path, f.userID, nil)
+	resp, body = surfaceRequest(t, f.server, path, f.userID, nil)
+	require.Equal(t, 200, resp.StatusCode, body)
+	require.Contains(t, body, summary)
+	resp, body = surfaceRequest(t, f.server, path+"/compact", f.userID, map[string]any{})
 	require.Equal(t, 404, resp.StatusCode)
-	resp, _ = surfaceRequest(t, f.server, path+"/compact", f.userID, map[string]any{})
-	require.Equal(t, 404, resp.StatusCode)
+	require.Contains(t, body, "thread_not_found")
 }
 
 func TestAgentContextPendingApproval(t *testing.T) {

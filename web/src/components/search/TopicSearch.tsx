@@ -132,7 +132,7 @@ export function TopicSearch() {
      sidebar (HistoryPanel.openItem: the chat on screen is not reloaded) — and
      the account group, ending with „Abmelden". */
   const defaultGroups = useMemo<SearchDefaultGroup[]>(() => {
-    const recent = chats.filter(row => row.type !== 'agent' || appNav.agentChatEnabled)
+    const recent = chats.filter(row => row.type !== 'agent' || row.canSend !== undefined)
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
       .slice(0, 3);
     return [

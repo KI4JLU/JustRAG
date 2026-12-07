@@ -26,7 +26,7 @@ function shareBar({ shares, thresholdPercent }: AgentContextSnapshot) {
   return `linear-gradient(to right, transparent ${mark}, currentColor ${mark} calc(${mark} + 2px), transparent calc(${mark} + 2px)), linear-gradient(to right, ${segments.join(', ')})`;
 }
 
-export function AgentContextIndicator({ context, running }: { context: ReturnType<typeof useAgentContext>; running: boolean }) {
+export function AgentContextIndicator({ context, running, canCompact }: { context: ReturnType<typeof useAgentContext>; running: boolean; canCompact: boolean }) {
   const { t, language } = useTheme();
   const reasonId = useId();
   const composer = useRef<HTMLFormElement | null>(null);
@@ -96,15 +96,15 @@ export function AgentContextIndicator({ context, running }: { context: ReturnTyp
             </Item>)}
           </ItemGroup>
           <p>{t('contextExplanation')}</p>
-          {(error || reason) && <Alert id={reasonId} tone={error ? 'warning' : 'neutral'} live={error ? 'assertive' : 'off'}>
+          {canCompact && (error || reason) && <Alert id={reasonId} tone={error ? 'warning' : 'neutral'} live={error ? 'assertive' : 'off'}>
             <AlertDescription>{error || reason}</AlertDescription>
           </Alert>}
         </Stack>
       </PopoverBody>
-      <PopoverFooter>
+      {canCompact && <PopoverFooter>
         <Button type="button" variant="ghost" disabled={!!reason || blocked}
           aria-describedby={error || reason ? reasonId : undefined} onClick={context.compact}>{t('contextCompact')}</Button>
-      </PopoverFooter>
+      </PopoverFooter>}
     </PopoverContent>
   </Popover>;
 }
