@@ -64,6 +64,10 @@ func TestTopicMembershipSurfaces(t *testing.T) {
 	staged := topic("3", "public", false, "admin")
 	unjoined := topic("4", "public", true, "")
 	hidden := topic("5", "public", false, "")
+	// A staged topic the user joined themselves: read-only for a user, so no
+	// router candidate; a system admin uses it (kbaccess.StagedReadOnly).
+	selfStaged := topic("6", "public", false, "")
+	exec(`INSERT INTO kb_members (kb_id, user_id, role, joined_public) VALUES ($1, $2, 'view', true)`, selfStaged, userID)
 
 	kbs := kb.NewStore(pool)
 	access := kbaccess.NewStore(pool)
@@ -80,36 +84,47 @@ func TestTopicMembershipSurfaces(t *testing.T) {
 
 	discover := publicapi.NewHandler(&publicAPIDeps{kbStore: kbs}, nil, nil)
 	var ids []string
-	for offset := 0; offset < 4; offset += 2 {
+	for offset := 0; offset < 6; offset += 2 {
 		w := request(discover.ListKBs, http.MethodGet, fmt.Sprintf("/api/v1/kb?limit=2&offset=%d", offset), "", "")
 		var rows []kb.KBRow
-		if err := json.Unmarshal(w.Body.Bytes(), &rows); w.Code != http.StatusOK || err != nil || len(rows) != 2 {
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); w.Code != http.StatusOK || err != nil || len(rows) != min(2, 5-offset) {
 			t.Fatalf("page %d: status %d, body %s, parse error %v", offset, w.Code, w.Body, err)
 		}
 		for _, row := range rows {
 			ids = append(ids, row.ID)
 		}
 	}
-	want := []string{private, joined, staged, unjoined}
+	want := []string{private, joined, staged, unjoined, selfStaged}
 	slices.Sort(want)
 	slices.Reverse(want)
 	if !slices.Equal(ids, want) {
 		t.Errorf("public API: got %v, want %v", ids, want)
 	}
 
+	// Oracle: the router offers exactly the topics the use gate admits —
+	// joined ones, without the staged self-join for a user, with it for a
+	// system admin.
 	router := &kbRouterCandidateAdapter{store: kbs}
-	candidates, err := router.ListKBRouterCandidates(ctx, userID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var candidateIDs []string
-	for _, c := range candidates {
-		candidateIDs = append(candidateIDs, c.ID)
-	}
 	want = slices.DeleteFunc(want, func(id string) bool { return id == unjoined })
-	if !slices.Equal(candidateIDs, want) {
-		t.Errorf("router: got %v, want %v", candidateIDs, want)
+	for _, role := range []string{auth.RoleUser, auth.RoleAdmin} {
+		user.Role = role
+		candidates, err := router.ListKBRouterCandidates(auth.WithUser(ctx, user), userID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var candidateIDs []string
+		for _, c := range candidates {
+			candidateIDs = append(candidateIDs, c.ID)
+		}
+		wantRole := want
+		if role == auth.RoleUser {
+			wantRole = slices.DeleteFunc(slices.Clone(want), func(id string) bool { return id == selfStaged })
+		}
+		if !slices.Equal(candidateIDs, wantRole) {
+			t.Errorf("router for %s: got %v, want %v", role, candidateIDs, wantRole)
+		}
 	}
+	user.Role = auth.RoleUser
 
 	models := openaicompat.NewHandler(&openaiDeps{PGStore: kbs, kbAccessStore: access}, nil, nil)
 	for _, role := range []string{auth.RoleUser, auth.RoleAdmin} {

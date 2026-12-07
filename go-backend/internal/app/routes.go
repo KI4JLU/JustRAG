@@ -1943,8 +1943,11 @@ func (a *fileDatesAdapter) FileDatesByIDs(ctx context.Context, ids []string) (ma
 }
 
 // The router moves the conversation before creating it, so candidates must
-// be topics the caller has joined. Unjoined public topics are reachable
-// through the Atlas#228 agent tools, /api/v1 and MCP.
+// be topics the caller may use: joined ones, minus staged topics the caller
+// only reads (kbaccess.StagedReadOnly, via KBRow.ChatReadOnly for the
+// caller's system role). Unjoined public topics are reachable through the
+// Atlas#228 agent tools, /api/v1 and MCP. The chat handler checks the pick
+// again (kbaccess.MayUse), since the model may answer any id.
 type kbRouterCandidateAdapter struct {
 	store *kb.PGStore
 }
@@ -1954,8 +1957,15 @@ func (a *kbRouterCandidateAdapter) ListKBRouterCandidates(ctx context.Context, u
 	if err != nil {
 		return nil, err
 	}
+	sysRole := ""
+	if u := auth.UserFromContext(ctx); u != nil && u.ID == userID {
+		sysRole = u.Role
+	}
 	out := make([]prompts.KBRouterCandidate, 0, len(rows))
 	for _, r := range rows {
+		if r.ResolveCapabilities(sysRole); r.ChatReadOnly {
+			continue
+		}
 		desc := ""
 		if r.Description != nil {
 			desc = *r.Description

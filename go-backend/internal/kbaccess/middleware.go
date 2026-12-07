@@ -204,6 +204,22 @@ func LookupStagedReadOnly(ctx context.Context, s SelfJoinReader, kb *KnowledgeBa
 	return joined, nil
 }
 
+// MayUse reports whether a caller who is not previewing may use kb the way
+// RequireKBUse admits them: at least the view role, not only the implicit
+// public view (RequiresJoin), and not a self-joined reader of a staged KB
+// (StagedReadOnly). For a KB a request reaches without passing the route
+// gate itself — the chat router's pick (internal/chat).
+func MayUse(ctx context.Context, s SelfJoinReader, kb *KnowledgeBase, sysRole, memberRole, userID string) (bool, error) {
+	if !AtLeast(EffectiveRole(kb, sysRole, memberRole), RoleView) || RequiresJoin(kb, sysRole, memberRole) {
+		return false, nil
+	}
+	readOnly, err := LookupStagedReadOnly(ctx, s, kb, sysRole, memberRole, userID)
+	if err != nil {
+		return false, err
+	}
+	return !readOnly, nil
+}
+
 // Capabilities is what a caller may do with a KB's sources, resolved from
 // their effective KB role and the KB's SourcePermissions. The JSON shape is
 // the capabilities object on the KB list and detail responses, so the UI

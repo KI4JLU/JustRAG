@@ -1047,7 +1047,10 @@ feedback, generate, export, research, web search — and
 `POST /chats/{id}/branch` answer
 `403 {"code":"kb_not_published_readonly","error":…}` until it is published
 again (`chatReadOnly` on the KB). Explicit members, KB admins and owners and
-system admins are not affected.
+system admins are not affected. `POST /kb/{id}/chat?route=auto` never routes a
+turn into a topic the caller may not use this way (or has not joined): the
+router skips such topics, and a pick that fails the rule keeps the turn on
+`{id}`.
 
 | Method | Path |
 |---|---|

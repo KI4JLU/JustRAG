@@ -387,3 +387,38 @@ func TestRequireKBUseStagedSelfJoin(t *testing.T) {
 		})
 	}
 }
+
+// TestMayUseAgreesWithRequireKBUse: MayUse is the use gate for a KB a
+// request did not name (the chat router's pick). Oracle: RequireKBUse
+// itself — over every system role, member role, self-join, visibility and
+// publication, MayUse is true exactly when the gate serves the request.
+func TestMayUseAgreesWithRequireKBUse(t *testing.T) {
+	for _, sysRole := range []string{auth.RoleUser, auth.RoleAdmin, auth.RoleSuperAdmin} {
+		for _, member := range []string{"", kbaccess.RoleView, kbaccess.RoleEdit, kbaccess.RoleAdmin, kbaccess.RoleOwner} {
+			for _, selfJoined := range []bool{false, true} {
+				for _, global := range []bool{false, true} {
+					for _, published := range []bool{false, true} {
+						store := &mockStore{
+							kb:         &kbaccess.KnowledgeBase{ID: kbID, IsGlobal: global, IsPublished: published},
+							role:       member,
+							selfJoined: selfJoined,
+						}
+						req := httptest.NewRequest(http.MethodPost, "/api/kb/"+kbID+"/chat", nil)
+						req.SetPathValue("id", kbID)
+						req = req.WithContext(claimsCtx(req.Context(), auth.Claims{ID: userID, Role: sysRole}))
+						rr := httptest.NewRecorder()
+						kbaccess.NewMiddleware(store).RequireKBUse()(okHandler).ServeHTTP(rr, req)
+						got, err := kbaccess.MayUse(context.Background(), store, store.kb, sysRole, member, userID)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if want := rr.Code == http.StatusOK; got != want {
+							t.Errorf("sys %s member %q selfJoined %v global %v published %v: MayUse = %v, gate status %d",
+								sysRole, member, selfJoined, global, published, got, rr.Code)
+						}
+					}
+				}
+			}
+		}
+	}
+}

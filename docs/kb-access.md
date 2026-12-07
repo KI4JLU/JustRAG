@@ -79,9 +79,12 @@ Consequences:
 - The API-key surfaces under `/api/v1` and MCP accept implicit public view.
   `GET /api/v1/kb` combines all published public topics with the caller’s
   memberships and paginates the combined list.
-- The web chat router considers memberships because it moves the conversation
-  into the selected topic before creating the chat. The Atlas#228 agent tools,
-  `/api/v1` and MCP can reach unjoined public topics.
+- The web chat router (`?route=auto`) considers memberships because it moves the conversation
+  into the selected topic before creating the chat; staged topics the caller only reads
+  (`chatReadOnly`) are no candidates. Its pick must pass `kbaccess.MayUse` — the
+  `kbUseChain` rule — before the chat row and the usage record; otherwise the turn stays on
+  the requested KB. The Atlas#228 agent tools, `/api/v1` and MCP can reach unjoined public
+  topics.
 
 **Route gates**
 
