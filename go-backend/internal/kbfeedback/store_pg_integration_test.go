@@ -179,7 +179,7 @@ func TestItemsHideUnsharedQuestions(t *testing.T) {
 	shared := answer(t, pool, f.kb, f.alice, "negative", "wrong", "falsch", true, false, "")
 	private := answer(t, pool, f.kb, f.bob, "negative", "wrong", "auch falsch", false, false, "")
 
-	items, err := store.ListItems(ctx, f.kb, kbfeedback.ListQuery{State: kbfeedback.StateOpen, MaxOpenDays: 14})
+	items, _, err := store.ListItems(ctx, f.kb, kbfeedback.ListQuery{State: kbfeedback.StateOpen, MaxOpenDays: 14})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestResolveAndReopen(t *testing.T) {
 	if err := store.PutRating(ctx, f.kb, f.bob, 1, &comment); err != nil {
 		t.Fatal(err)
 	}
-	items, err := store.ListItems(ctx, f.kb, kbfeedback.ListQuery{State: kbfeedback.StateOpen})
+	items, _, err := store.ListItems(ctx, f.kb, kbfeedback.ListQuery{State: kbfeedback.StateOpen})
 	if err != nil || len(items) != 2 {
 		t.Fatalf("open items = %d (%v), want 2", len(items), err)
 	}
@@ -296,7 +296,7 @@ func TestOldFeedbackWithoutTimestamp(t *testing.T) {
 	exec(t, pool, `UPDATE messages SET feedback_updated_at = NULL, created_at = now() - interval '30 days'
 		WHERE id = $1::uuid`, old)
 
-	items, err := store.ListItems(ctx, f.kb, kbfeedback.ListQuery{State: kbfeedback.StateOpen, MaxOpenDays: 14})
+	items, _, err := store.ListItems(ctx, f.kb, kbfeedback.ListQuery{State: kbfeedback.StateOpen, MaxOpenDays: 14})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -143,7 +143,7 @@ func TestTechnicalGroupingAndNotifications(t *testing.T) {
 		exec(t, pool, `DELETE FROM kb_feedback_snapshots WHERE message_id = $1`, personalAnswer)
 	})
 	st := kbfeedback.NewStore(pool)
-	items, err := st.ListItems(ctx, f.kb, kbfeedback.ListQuery{State: kbfeedback.StateAll})
+	items, _, err := st.ListItems(ctx, f.kb, kbfeedback.ListQuery{State: kbfeedback.StateAll})
 	if err != nil || len(items) != 0 {
 		t.Fatalf("technical report leaked into topic items: %+v %v", items, err)
 	}

@@ -2,6 +2,7 @@ package kbfeedback
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -77,7 +78,7 @@ const sourceFiles = `LATERAL (
 // Store is the feedback data layer. PGStore is its only implementation.
 type Store interface {
 	Summary(ctx context.Context, kbID string, th Thresholds) (*Summary, error)
-	ListItems(ctx context.Context, kbID string, q ListQuery) ([]Item, error)
+	ListItems(ctx context.Context, kbID string, q ListQuery) ([]Item, *ItemCursor, error)
 	Detail(ctx context.Context, kbID, itemID string) (*ItemDetail, error)
 	Resolve(ctx context.Context, kbID, actorID string, in ResolveInput) (*ResolveResult, error)
 
@@ -299,11 +300,48 @@ func ValidState(s string) bool {
 // ListQuery selects the items of one list page.
 type ListQuery struct {
 	State string
-	// Before pages backwards: only items older than this.
-	Before *time.Time
-	Limit  int
+	// After continues a list: only items after this one in the list's
+	// order (newest first, then the item id), so items sharing a timestamp
+	// are neither skipped nor repeated across a page boundary.
+	After *ItemCursor
+	Limit int
 	// MaxOpenDays marks open items older than this many days as overdue.
 	MaxOpenDays int
+}
+
+// ItemCursor is a position in the feedback list: the created_at and the
+// prefixed id (Item.ID) of the last item of a page. The list orders and
+// continues by both, as the approvals queue and the technical reports page
+// by (created_at, id).
+type ItemCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// Encode returns the opaque cursor string.
+func (c ItemCursor) Encode() string {
+	return base64.RawURLEncoding.EncodeToString([]byte(c.CreatedAt.UTC().Format(time.RFC3339Nano) + "|" + c.ID))
+}
+
+// DecodeItemCursor parses a cursor string; the id must be a valid item id.
+func DecodeItemCursor(raw string) (*ItemCursor, error) {
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode cursor: %w", err)
+	}
+	at, id, ok := strings.Cut(string(b), "|")
+	if !ok {
+		return nil, errors.New("decode cursor: malformed")
+	}
+	t, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		return nil, fmt.Errorf("decode cursor: %w", err)
+	}
+	kind, u, ok := splitItemID(id)
+	if !ok {
+		return nil, errors.New("decode cursor: invalid item id")
+	}
+	return &ItemCursor{CreatedAt: t, ID: kind + ":" + u}, nil
 }
 
 // Item is one feedback item in the owner's list. ID is "a:<message id>" for
@@ -328,8 +366,11 @@ type Item struct {
 	Overdue    bool       `json:"overdue" db:"-"`
 }
 
-// ListItems lists the topic's feedback items, newest first.
-func (s *PGStore) ListItems(ctx context.Context, kbID string, q ListQuery) ([]Item, error) {
+// ListItems lists one page of the topic's feedback items, newest first and
+// by id among equal timestamps (byte order, COLLATE "C", in the ORDER BY and
+// the cursor condition alike). next is the cursor of the following page,
+// nil on the last one.
+func (s *PGStore) ListItems(ctx context.Context, kbID string, q ListQuery) (items []Item, next *ItemCursor, err error) {
 	var answerCond, ratingCond string
 	switch q.State {
 	case StateOpen:
@@ -345,7 +386,11 @@ func (s *PGStore) ListItems(ctx context.Context, kbID string, q ListQuery) ([]It
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	items, err := pgxutil.QueryRows[Item](ctx, s.pool, `
+	var afterAt, afterID any
+	if q.After != nil {
+		afterAt, afterID = q.After.CreatedAt, q.After.ID
+	}
+	items, err = pgxutil.QueryRows[Item](ctx, s.pool, `
 		SELECT * FROM (
 			SELECT 'a:' || m.id::text AS id, 'answer' AS kind, m.feedback AS rating,
 			       NULL::int AS stars, m.feedback_reason AS reason, m.feedback_comment AS comment,
@@ -365,11 +410,16 @@ func (s *PGStore) ListItems(ctx context.Context, kbID string, q ListQuery) ([]It
 			LEFT JOIN kb_feedback_resolutions fr ON fr.id = r.resolution_id
 			WHERE r.kb_id = $1::uuid AND `+countedRater+` AND `+ratingCond+`
 		) x
-		WHERE ($2::timestamptz IS NULL OR x.created_at < $2::timestamptz)
-		ORDER BY x.created_at DESC
-		LIMIT $3`, kbID, q.Before, limit)
+		WHERE ($2::timestamptz IS NULL OR (x.created_at, x.id COLLATE "C") < ($2::timestamptz, $3::text COLLATE "C"))
+		ORDER BY x.created_at DESC, x.id COLLATE "C" DESC
+		LIMIT $4`, kbID, afterAt, afterID, limit+1)
 	if err != nil {
-		return nil, fmt.Errorf("ListItems: %w", err)
+		return nil, nil, fmt.Errorf("ListItems: %w", err)
+	}
+	if len(items) > limit {
+		items = items[:limit]
+		last := items[limit-1]
+		next = &ItemCursor{CreatedAt: last.CreatedAt, ID: last.ID}
 	}
 	cutoff := time.Now().Add(-time.Duration(q.MaxOpenDays) * 24 * time.Hour)
 	for i := range items {
@@ -378,7 +428,7 @@ func (s *PGStore) ListItems(ctx context.Context, kbID string, q ListQuery) ([]It
 	if items == nil {
 		items = []Item{}
 	}
-	return items, nil
+	return items, next, nil
 }
 
 // CitedFile is one source an answer cited, with how the counted answers

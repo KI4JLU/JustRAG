@@ -160,8 +160,9 @@ func (h *Handler) Summary(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, out)
 }
 
-// ListItems handles GET /api/kb/{id}/feedback/items?state=&before=&limit=
-// (kbAdminChain).
+// ListItems handles GET /api/kb/{id}/feedback/items?state=&cursor=&limit=
+// (kbAdminChain): one page, newest first, and the cursor of the next page
+// (nextCursor, absent on the last one).
 func (h *Handler) ListItems(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := kbID(r)
@@ -177,13 +178,13 @@ func (h *Handler) ListItems(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "state must be open, resolved, positive or all")
 		return
 	}
-	if v := r.URL.Query().Get("before"); v != "" {
-		t, err := time.Parse(time.RFC3339Nano, v)
+	if v := r.URL.Query().Get("cursor"); v != "" {
+		c, err := DecodeItemCursor(v)
 		if err != nil {
-			httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "before must be an RFC 3339 timestamp")
+			httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "invalid cursor")
 			return
 		}
-		q.Before = &t
+		q.After = c
 	}
 	if v := r.URL.Query().Get("limit"); v != "" {
 		var n int
@@ -193,12 +194,16 @@ func (h *Handler) ListItems(w http.ResponseWriter, r *http.Request) {
 		}
 		q.Limit = n
 	}
-	items, err := h.store.ListItems(ctx, id, q)
+	items, next, err := h.store.ListItems(ctx, id, q)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"items": items})
+	resp := map[string]any{"items": items}
+	if next != nil {
+		resp["nextCursor"] = next.Encode()
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, resp)
 }
 
 // Detail handles GET /api/kb/{id}/feedback/items/{itemId} (kbAdminChain).
