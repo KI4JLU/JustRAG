@@ -105,7 +105,11 @@ export const HistoryRow = memo(function HistoryRow({
                     { label: t('movePinUp'), icon: <ArrowUp size={16} aria-hidden="true" />, disabled: place === 0, onSelect: () => onMove(sectionKey, item.id, -1) },
                     { label: t('movePinDown'), icon: <ArrowDown size={16} aria-hidden="true" />, disabled: place === count - 1, onSelect: () => onMove(sectionKey, item.id, 1) },
                 ] : []),
-                { label: t('renameChat'), icon: <Pencil size={16} aria-hidden="true" />, onSelect: () => onRename(item) },
+                // A read-only chat (staged topic, self-joined) keeps its title;
+                // deleting it stays possible.
+                ...((item.source as ChatListEntry).chatReadOnly ? [] : [
+                    { label: t('renameChat'), icon: <Pencil size={16} aria-hidden="true" />, onSelect: () => onRename(item) },
+                ]),
                 { label: t('deleteItem'), icon: <Trash2 size={16} aria-hidden="true" />, destructive: true, separatorBefore: true, onSelect: () => onStartDelete(item.id) },
             ]}
             selectable={selecting}

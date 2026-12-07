@@ -71,7 +71,7 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 | Logo | The configured app name. Inside a topic it is a button to `/`. |
 | Bell | `components/notifications/NotificationBell.tsx`, between the logo and the collapse button (DS `sidebarHeaderActions`); in the collapsed rail directly under the expand button. See „Notifications" below |
 | Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`), „Dateien" (`/files`), „Übersetzung" (`/translator`; only while the extension is on for the user: `GET /api/translator/config` answers `enabled`) |
-| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename. The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. |
+| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename (not for a chat marked `chatReadOnly`, which can still be deleted). The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. |
 | Footer | The user menu (`components/shell/AppUserMenu.tsx`); it also hosts the `?settings=` and `?admin=` dialogs |
 
 **User menu**

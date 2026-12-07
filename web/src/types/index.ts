@@ -640,6 +640,8 @@ export interface ChatListEntry extends ChatEntry {
     kbVisibility: 'private' | 'public';
     /** The caller's effective role on the topic. */
     kbRole: 'view' | 'edit' | 'admin' | 'owner';
+    /** On a staged topic the caller joined themselves: readable and deletable, not continued or renamed. */
+    chatReadOnly?: boolean;
 }
 
 export interface FlashcardItem {

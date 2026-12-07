@@ -615,6 +615,15 @@ describe('HistoryPanel', () => {
     expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['pinChat', 'renameChat', 'deleteItem']);
   });
 
+  // Orakel: GET /api/chats' chatReadOnly (kbaccess.StagedReadOnly) — PATCH
+  // /api/chats/{id} lehnt einen solchen Chat ab, DELETE nicht.
+  it('bietet für einen schreibgeschützten Chat kein „Umbenennen" an, „Löschen" aber schon', async () => {
+    extraChats = [{ id: 'ro1', kbId: 'kb4', kbName: 'Entwurf', kbVisibility: 'public', kbRole: 'view', title: 'Gesperrt?', createdAt: '2026-08-11T00:00:00Z', chatReadOnly: true } as unknown as Record<string, string>];
+    render(<HistoryPanel />);
+    await userEvent.click(screen.getByRole('button', { name: 'chatActions Gesperrt?' }));
+    expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['pinChat', 'deleteItem']);
+  });
+
   it('öffnet den Chat beim Klick auf die Kartenfläche, nicht aber über das Aktionsmenü', async () => {
     render(<HistoryPanel />);
     await userEvent.click(screen.getByText('August 10, 2026').nextElementSibling!.querySelector('li')!);
