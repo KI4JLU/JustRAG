@@ -42,6 +42,7 @@ vi.mock('../utils/dates', async (importOriginal) => {
 
 vi.mock('../contexts/AuthContext', () => ({
     useAuth: () => ({ user: { id: 'u1', username: 'grace', role: 'user' }, siteConfigs: {} }),
+    useOptionalSiteConfigs: () => ({}),
 }));
 
 function memoryStorage(): Storage {

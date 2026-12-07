@@ -5,9 +5,10 @@ import {
 } from '@ki4jlu/design-system';
 import axios from 'axios';
 import { API_BASE_URL } from '../../api';
-import { SOURCE_KIND_LABEL_KEY, fillTemplate, originUrlOf, sourceKind, withoutOriginLine } from '../../utils/sourceDisplay';
+import { SOURCE_KIND_LABEL_KEY, fillTemplate, isConfluenceUrl, originUrlOf, sourceKind, withoutOriginLine } from '../../utils/sourceDisplay';
 import { renderHtmlBlocks } from '../../utils/htmlBlocks';
 import { useTheme } from '../../contexts/ThemeContext';
+import { useOptionalSiteConfigs } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useFormValidation } from '../../hooks/useFormValidation';
 import { usePreviewBackLink, type PreviewBack } from '../preview/PreviewHeader';
@@ -72,9 +73,6 @@ function useEditorLabels(): RichTextEditorLabels | undefined {
     const { language } = useTheme();
     return language === 'en' ? EDITOR_LABELS_EN : undefined;
 }
-
-// A link that reads like a Confluence page gets the Confluence label.
-const CONFLUENCE_URL_RE = /confluence|atlassian\.net|\/wiki\//i;
 
 const TextSourceModalComp: React.FC<TextSourceModalProps> = ({
     show, onClose, onTextSourceAdd,
@@ -184,12 +182,13 @@ const WEB_KIND: Record<WebKind, { icon: LucideIcon; subtitle: string }> = {
     confluence: { icon: BookOpen, subtitle: 'previewConfluencePageSubtitle' },
 };
 
-function webKindOf(origin: string | undefined, originUrl: string | undefined): WebKind | null {
+function webKindOf(origin: string | undefined, originUrl: string | undefined, confluenceBase: string | undefined): WebKind | null {
     if (origin === 'rss') return 'rss';
     if (origin === 'confluence') return 'confluence';
     if (origin === 'crawl' || origin === 'url') return 'web';
     // Opened without its file entry (a citation before the list loaded): the "Source:" line tells.
-    if (!origin && originUrl) return CONFLUENCE_URL_RE.test(originUrl) ? 'confluence' : 'web';
+    // The link is matched against the system's Confluence base URL, nothing else.
+    if (!origin && originUrl) return isConfluenceUrl(originUrl, confluenceBase) ? 'confluence' : 'web';
     return null;
 }
 
@@ -197,6 +196,7 @@ function webKindOf(origin: string | undefined, originUrl: string | undefined): W
 const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, fileName, content, format, back, extractedFrom, origin, canDownload, downloadPath }) => {
     const { t } = useTheme();
     const toast = useToast();
+    const confluenceBase = useOptionalSiteConfigs()?.confluence_base_url;
     // The word count is in the header's meta line, not the toolbar (`count="none"`).
     const labels = useEditorLabels();
     const isMarkdown = format === 'markdown';
@@ -209,7 +209,7 @@ const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, 
     const backLink = usePreviewBackLink(back);
     // A page or feed item is stored as "# <title>" + "Source: <url>"; its
     // heading is the real title (the file name is a sanitised, hashed copy).
-    const webKind = extractedFrom ? null : webKindOf(origin, originUrl);
+    const webKind = extractedFrom ? null : webKindOf(origin, originUrl, confluenceBase);
     const heading = webKind ? /^#\s+(.+)$/m.exec(stripped.slice(0, 2000))?.[1]?.trim() : undefined;
     // The object URL is made on click and revoked right after, so no URL
     // outlives the download (and none is held in state).
