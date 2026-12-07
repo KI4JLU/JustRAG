@@ -33,7 +33,19 @@ export interface AgentActivity {
   stepLimit?: number | null;
 }
 
+interface AgentFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+export function agentAttachments(files: AgentFile[]) {
+  return files.map(({ id, name, mime, size }) => ({ userFileId: id, name, mime, size }));
+}
+
 export interface AgentCheckpoint {
+  files?: AgentFile[];
   interrupts?: AgentInterrupt[];
   autoApprovedToolCallIds?: string[];
   step_limit_reached?: { limit: number };

@@ -1,4 +1,4 @@
-import { postAgentTurn, type AgentActivity, type AgentCheckpoint, type AgentResume, type ApprovalReceipt } from './agent';
+import { agentAttachments, postAgentTurn, type AgentActivity, type AgentCheckpoint, type AgentResume, type ApprovalReceipt } from './agent';
 import { httpErrorFrom } from '../utils/userErrors';
 import { API_BASE_URL, authFetch } from '../api';
 import type { ChatEntry, ChatTurnEvent, ChatTurnReason, ChatTurnStatus, ChatTurnSummary, Message } from '../types';
@@ -560,13 +560,14 @@ export class ChatTurnStore {
     const last = path.at(-1);
     const previous = this.answers.get(chatId)?.get(snapshot.id);
     const reconciled = snapshot.status !== 'running' && last?.turnStatus === snapshot.status;
+    const files = snapshot.stateSnapshot?.snapshot?.files;
     const patch: Partial<Message> = {
       content: reconciled && rows !== messages ? last.content : snapshot.content,
       turnStatus: snapshot.status,
       turnReason: snapshot.reason ?? null,
       turnQueued: snapshot.status === 'running' && snapshot.queued === true,
       // Reset fields from discarded frames when replacing a checkpoint.
-      ...savedAnswerMetadata(last), isDeepSearch: last?.isDeepSearch,
+      ...savedAnswerMetadata(last), ...(files && { attachments: agentAttachments(files) }), isDeepSearch: last?.isDeepSearch,
     };
     attachment.cursor = snapshot.cursor;
     attachment.agui = Boolean(snapshot.stateSnapshot);
@@ -686,7 +687,7 @@ export class ChatTurnStore {
             } else if (event.type === 'CUSTOM' && event.name === 'justrag.sources.v1') {
               this.publish(chatId, applyAnswerFrame(answer, { sources: event.value }));
             } else if (event.type === 'CUSTOM' && event.name === 'justrag.files.v1' && Array.isArray(event.value)) {
-              const attachments = event.value.map(({ id, name, mime, size }) => ({ userFileId: id, name, mime, size }));
+              const attachments = agentAttachments(event.value);
               this.publish(chatId, { ...answer, patch: { ...answer.patch, attachments } });
             } else if (event.type === 'CUSTOM' && event.name === 'justrag.step_limit_reached.v1') {
               const limit = (event.value as { limit?: number } | null)?.limit;
@@ -761,7 +762,8 @@ export class ChatTurnStore {
       if (!saved || current?.answerId !== id || current.reconciled) return;
       this.rememberCompletion(chatId, id, turn.revision, turn.status);
       this.publish(chatId, {
-        ...current, patch: reconcileAnswerPatch(current.patch, saved),
+        ...current, patch: { ...reconcileAnswerPatch(current.patch, saved),
+          ...(attachment.agui && current.patch.attachments && { attachments: current.patch.attachments }) },
         saved: true, revision: turn.revision, stopping: false, reconciled: true,
       });
     }).catch(() => {
