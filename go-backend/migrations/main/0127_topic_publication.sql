@@ -99,8 +99,9 @@ CREATE INDEX IF NOT EXISTS kb_publication_proposals_proposed_by_idx
     ON kb_publication_proposals (proposed_by) WHERE proposed_by IS NOT NULL;
 
 -- An expert review a system admin asked for. granted_access records that the
--- request added a view membership the reviewer did not have before; it is
--- removed again when the review ends (submitted, deadline, decision).
+-- request added a view membership the reviewer did not have before (the
+-- kb_members row with this review's id, below); it ends with the review
+-- (submitted, deadline, decision).
 CREATE TABLE IF NOT EXISTS kb_publication_reviews (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     proposal_id    uuid NOT NULL REFERENCES kb_publication_proposals(id) ON DELETE CASCADE,
@@ -123,7 +124,41 @@ CREATE INDEX IF NOT EXISTS kb_publication_reviews_reviewer_idx ON kb_publication
 CREATE INDEX IF NOT EXISTS kb_publication_reviews_open_due_idx
     ON kb_publication_reviews (due_at) WHERE ended_at IS NULL;
 
+-- The view membership a review request grants is temporary: review_id ties it
+-- to the review that granted it, expires_at to the review's deadline.
+-- kbaccess counts a row only while expires_at is NULL or in the future
+-- (kbaccess.ActiveMemberSQL), so access ends at the deadline itself; the
+-- hourly sweep deletes the row afterwards. Ending the review deletes only the
+-- row with its review_id, and every route that grants a role permanently
+-- clears both columns, so a permanent membership is never taken back. The
+-- foreign key cascades: a deleted review takes its grant along. kb_members
+-- is small (members x topics), so the columns, the constraints and the index
+-- are added in the transaction.
+ALTER TABLE kb_members ADD COLUMN IF NOT EXISTS review_id uuid;
+ALTER TABLE kb_members ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+
+-- +goose StatementBegin
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'kb_members_review_fk') THEN
+        ALTER TABLE kb_members ADD CONSTRAINT kb_members_review_fk
+            FOREIGN KEY (review_id) REFERENCES kb_publication_reviews(id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'kb_members_review_expiry_check') THEN
+        ALTER TABLE kb_members ADD CONSTRAINT kb_members_review_expiry_check
+            CHECK ((review_id IS NULL) = (expires_at IS NULL));
+    END IF;
+END $$;
+-- +goose StatementEnd
+
+CREATE INDEX IF NOT EXISTS kb_members_review_idx ON kb_members (review_id) WHERE review_id IS NOT NULL;
+
 -- +goose Down
+DROP INDEX IF EXISTS kb_members_review_idx;
+ALTER TABLE kb_members DROP CONSTRAINT IF EXISTS kb_members_review_expiry_check;
+ALTER TABLE kb_members DROP CONSTRAINT IF EXISTS kb_members_review_fk;
+ALTER TABLE kb_members DROP COLUMN IF EXISTS expires_at;
+ALTER TABLE kb_members DROP COLUMN IF EXISTS review_id;
 DROP TABLE IF EXISTS kb_publication_reviews;
 DROP TABLE IF EXISTS kb_publication_proposals;
 ALTER TABLE knowledge_bases DROP COLUMN IF EXISTS rating_reminded_at;

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,13 +23,16 @@ import (
 
 // Length limits, in characters.
 const (
-	maxNote        = 2000
-	maxCategory    = 100
-	maxReason      = 2000
-	maxComment     = 2000
-	maxReviewNote  = 1000
-	maxReviewers   = 10
-	decidedListMax = 100
+	maxNote       = 2000
+	maxCategory   = 100
+	maxReason     = 2000
+	maxComment    = 2000
+	maxReviewNote = 1000
+	maxReviewers  = 10
+	// listPage / listPageMax: the admins' queue is paged, open and decided
+	// alike (?limit=, ?cursor=).
+	listPage    = 50
+	listPageMax = 100
 )
 
 // dueSoon is how long before the deadline a reviewer is reminded.
@@ -325,10 +329,11 @@ func (h *Handler) SubmitReview(w http.ResponseWriter, r *http.Request) {
 // adminListItem is a row of the admins' queue.
 type adminListItem struct {
 	*Proposal
-	Checkup checkupSummary `json:"checkup"`
+	Checkup CheckupSummary `json:"checkup"`
 }
 
-type checkupSummary struct {
+// CheckupSummary is a checkup as a list row shows it (Checker.Summaries).
+type CheckupSummary struct {
 	Met    int                      `json:"met"`
 	Total  int                      `json:"total"`
 	Ready  bool                     `json:"ready"`
@@ -336,22 +341,15 @@ type checkupSummary struct {
 	Failed []string                 `json:"failed"`
 }
 
-func summarize(c *Checkup) checkupSummary {
-	s := checkupSummary{Met: c.Met, Total: c.Total, Ready: c.Ready, Rating: c.Rating, Failed: []string{}}
-	for _, r := range c.Rules {
-		if !r.Met {
-			s.Failed = append(s.Failed, r.ID)
-		}
-	}
-	return s
-}
-
-// AdminList handles GET /api/admin/publication-proposals?state=open|decided
-// (adminChain). Open proposals are few, so each row's checkup is computed
-// live; decided ones show at most the newest 100.
+// AdminList handles GET /api/admin/publication-proposals?state=open|decided&limit=&cursor=
+// (adminChain): one page of the queue, newest first, and the cursor of the
+// next page (nextCursor, absent on the last one). Open rows carry their
+// live checkup summary, computed for the whole page at once
+// (Checker.Summaries); the full checkup is the detail's (AdminGet).
 func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	state := r.URL.Query().Get("state")
+	q := r.URL.Query()
+	state := q.Get("state")
 	if state == "" {
 		state = "open"
 	}
@@ -359,30 +357,57 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "state must be open or decided")
 		return
 	}
-	list, err := h.store.List(ctx, state == "open", decidedListMax)
+	limit := listPage
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > listPageMax {
+			httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, fmt.Sprintf("limit must be between 1 and %d", listPageMax))
+			return
+		}
+		limit = n
+	}
+	var before *notifications.Cursor
+	if v := q.Get("cursor"); v != "" {
+		c, err := notifications.DecodeCursor(v)
+		if err != nil {
+			httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "invalid cursor")
+			return
+		}
+		before = c
+	}
+	list, next, err := h.store.List(ctx, state == "open", limit, before)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	th := h.thresholds(ctx)
+	var open []SummaryInput
+	for _, p := range list {
+		if isOpen(p.Status) {
+			in := SummaryInput{KBID: p.KBID}
+			if p.NewCategory != nil {
+				in.NewCategory = *p.NewCategory
+			}
+			open = append(open, in)
+		}
+	}
+	sums, err := h.checker.Summaries(ctx, open, h.thresholds(ctx))
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
 	out := make([]adminListItem, 0, len(list))
 	for _, p := range list {
-		item := adminListItem{Proposal: p, Checkup: checkupSummary{Failed: []string{}}}
-		if isOpen(p.Status) {
-			nc := ""
-			if p.NewCategory != nil {
-				nc = *p.NewCategory
-			}
-			c, err := h.checker.Check(ctx, p.KBID, th, nc)
-			if err != nil {
-				httputil.WriteInternalErrorCtx(ctx, w, err)
-				return
-			}
-			item.Checkup = summarize(c)
+		item := adminListItem{Proposal: p, Checkup: CheckupSummary{Failed: []string{}}}
+		if sum, ok := sums[p.KBID]; ok && isOpen(p.Status) {
+			item.Checkup = sum
 		}
 		out = append(out, item)
 	}
-	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"items": out})
+	resp := map[string]any{"items": out}
+	if next != nil {
+		resp["nextCursor"] = next.Encode()
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, resp)
 }
 
 // AdminCount handles GET /api/admin/publication-proposals/count (adminChain):
@@ -647,8 +672,9 @@ func (h *Handler) remindReviewer(ctx context.Context, kbID, proposalID, reviewer
 }
 
 // GlobalChecks handles GET /api/admin/global-kbs/checkup (adminChain): the
-// same checkup for every public topic, so the list of global topics shows
-// which no longer meet the rules.
+// checkup summary of every public topic, so the list of global topics shows
+// which no longer meet the rules. Computed for all of them at once
+// (Checker.Summaries); the source stats are the detail's.
 func (h *Handler) GlobalChecks(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ids, err := h.store.PublicTopics(ctx)
@@ -656,15 +682,14 @@ func (h *Handler) GlobalChecks(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	th := h.thresholds(ctx)
-	out := make(map[string]checkupSummary, len(ids))
+	topics := make([]SummaryInput, 0, len(ids))
 	for _, id := range ids {
-		c, err := h.checker.Check(ctx, id, th, "")
-		if err != nil {
-			httputil.WriteInternalErrorCtx(ctx, w, err)
-			return
-		}
-		out[id] = summarize(c)
+		topics = append(topics, SummaryInput{KBID: id})
+	}
+	out, err := h.checker.Summaries(ctx, topics, h.thresholds(ctx))
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
 	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, out)
 }

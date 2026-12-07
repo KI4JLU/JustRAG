@@ -15,6 +15,7 @@ import "github.com/justrag/go-backend/internal/auth"
 //
 //  1. system role superadmin            -> owner
 //  2. a kb_members row with a valid role -> that role
+//     (only while it has not expired: ActiveMemberSQL)
 //  3. public and system role admin       -> admin
 //  4. public and published               -> view
 //  5. otherwise                          -> NULL (invisible)
@@ -69,7 +70,7 @@ const VisibleKBsCTE = `
 		         WHEN kb.visibility = 'public' AND kb.is_published THEN '` + RoleView + `'
 		       END AS role
 		FROM knowledge_bases kb
-		LEFT JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = $1::uuid
+		LEFT JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = $1::uuid AND ` + activeMember + `
 		WHERE ($3::uuid IS NULL OR kb.id = $3::uuid)
 	)`
 
@@ -100,4 +101,52 @@ func SeeSourcesSQL(alias string) string {
 	return `(` + alias + `.role IN ('` + RoleAdmin + `', '` + RoleOwner + `')
 	        OR (` + alias + `.role = '` + RoleEdit + `' AND ` + alias + `.editor_see_sources)
 	        OR (` + alias + `.role = '` + RoleView + `' AND ` + alias + `.viewer_see_sources))`
+}
+
+// activeMember is ActiveMemberSQL("m") as a constant (the alias every query
+// in this package gives kb_members), so VisibleKBsCTE stays a constant.
+// TestActiveMemberConstMatchesFunc pins the two to each other.
+const activeMember = `(m.expires_at IS NULL OR m.expires_at > now())`
+
+// ActiveMemberSQL is the condition under which a kb_members row (alias
+// alias) is a membership at all: a row with expires_at — the temporary view
+// access an expert review grants (internal/kbpublication) — counts until that
+// moment and not after, even before the hourly sweep deletes it. Every query
+// that reads a member role to feed EffectiveRole adds it to its kb_members
+// join: GetKBRole (the RequireKBRole path), VisibleKBsCTE and ManagesKBSQL
+// here, and the candidate queries of internal/notifications.
+func ActiveMemberSQL(alias string) string {
+	return `(` + alias + `.expires_at IS NULL OR ` + alias + `.expires_at > now())`
+}
+
+// ManagesKBSQL is the SQL mirror of "EffectiveRole is admin or owner": a
+// boolean expression, true when the user whose id is the SQL expression userID
+// manages the KB whose id is the SQL expression kbID. The group feedback
+// (internal/kbfeedback, internal/kbpublication) uses it to leave the people
+// who run a topic out of its ratings, answer feedback and reminders.
+//
+// KEEP IN SYNC WITH EffectiveRole (middleware.go), rule for rule:
+//
+//  1. system role superadmin             -> owner: true
+//  2. an active kb_members row with a valid role -> that role decides
+//  3. public and system role admin        -> admin: true
+//  4. anything else (view at most)        -> false
+//
+// Unlike VisibleKBsCTE, which takes the caller's system role from the auth
+// claims, this reads users.role: it judges other people (raters, chat
+// authors), for whom there are no claims. The claims carry users.role, so the
+// two agree. The parity test is TestManagesKBSQLAgreesWithEffectiveRole in
+// internal/globalsearch/store_pg_integration_test.go (the package is in CI's
+// integration list), with the real EffectiveRole as the oracle.
+//
+// Its own aliases (mu, mm, mk) do not clash with the m, c and r the feedback
+// queries pass in kbID and userID.
+func ManagesKBSQL(kbID, userID string) string {
+	return `(EXISTS (SELECT 1 FROM users mu WHERE mu.id = ` + userID + ` AND mu.role = '` + auth.RoleSuperAdmin + `')
+	OR COALESCE(
+	     (SELECT mm.role IN ('` + RoleAdmin + `', '` + RoleOwner + `') FROM kb_members mm
+	      WHERE mm.kb_id = ` + kbID + ` AND mm.user_id = ` + userID + ` AND ` + ActiveMemberSQL("mm") + `
+	        AND mm.role IN ('` + RoleView + `', '` + RoleEdit + `', '` + RoleAdmin + `', '` + RoleOwner + `')),
+	     EXISTS (SELECT 1 FROM knowledge_bases mk JOIN users mu ON mu.id = ` + userID + `
+	             WHERE mk.id = ` + kbID + ` AND mk.visibility = 'public' AND mu.role = '` + auth.RoleAdmin + `')))`
 }

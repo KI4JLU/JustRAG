@@ -57,12 +57,13 @@ type Rule struct {
 
 // Signals are numbers the admins see next to the rules; they never block.
 type Signals struct {
-	// ActiveUsers / Chats: people (not owner or KB admin) who chatted in
-	// the last 30 days, and their chats.
+	// ActiveUsers / Chats: people whose feedback counts (not those who run
+	// the topic) who chatted in the last 30 days, and their chats.
 	ActiveUsers int `json:"activeUsers"`
 	Chats       int `json:"chats"`
 	Members     int `json:"members"`
-	// Unrated: people who chatted and have not rated yet.
+	// Unrated: people who chatted and have no current rating (none, or
+	// one older than Thresholds.RatingMaxAgeDays).
 	Unrated int `json:"unrated"`
 }
 
@@ -107,17 +108,22 @@ func NewChecker(pool *pgxpool.Pool, feedback kbfeedback.Store) *Checker {
 
 // Check computes the checkup of kbID. newCategory is a category name a
 // pending or about-to-be-made proposal carries; it satisfies the category
-// rule.
+// rule. It is the detail: every number, the source stats included. A list
+// of topics takes Summaries instead.
 func (c *Checker) Check(ctx context.Context, kbID string, th kbfeedback.Thresholds, newCategory string) (*Checkup, error) {
-	content, err := c.content(ctx, kbID)
+	contents, err := c.contents(ctx, []string{kbID})
 	if err != nil {
 		return nil, err
+	}
+	content, ok := contents[kbID]
+	if !ok {
+		return nil, fmt.Errorf("checkup: content: topic %s not found", kbID)
 	}
 	sum, err := c.feedback.Summary(ctx, kbID, th)
 	if err != nil {
 		return nil, fmt.Errorf("checkup: feedback: %w", err)
 	}
-	sig, err := c.signals(ctx, kbID)
+	sig, err := c.signals(ctx, kbID, th)
 	if err != nil {
 		return nil, err
 	}
@@ -125,49 +131,7 @@ func (c *Checker) Check(ctx context.Context, kbID string, th kbfeedback.Threshol
 		Rating: sum.Rating, Answers: sum.Answers, Open: sum.Open, Overdue: sum.Overdue,
 		Signals: sig, Content: *content, Thresholds: th,
 	}
-
-	name := strings.TrimSpace(content.Name)
-	out.Rules = append(out.Rules, Rule{
-		ID: RuleName, Group: GroupContent, Detail: name,
-		Met: name != "" && !placeholderNames[strings.ToLower(name)],
-	})
-	desc := strings.TrimSpace(content.Description)
-	if desc == "" {
-		desc = strings.TrimSpace(content.HeaderText)
-	}
-	out.Rules = append(out.Rules, Rule{
-		ID: RuleDescription, Group: GroupContent, Met: desc != "", Value: num(float64(len([]rune(desc)))),
-	})
-	cat := strings.Join(content.Categories, ", ")
-	if cat == "" {
-		cat = strings.TrimSpace(newCategory)
-	}
-	out.Rules = append(out.Rules, Rule{ID: RuleCategory, Group: GroupContent, Met: cat != "", Detail: cat})
-	docs := Rule{ID: RuleDocuments, Group: GroupContent, Met: content.FileCount > 0, Value: num(float64(content.FileCount))}
-	if content.LastIngestedAt != nil {
-		docs.Detail = content.LastIngestedAt.Format(time.RFC3339)
-	}
-	out.Rules = append(out.Rules, docs)
-	out.Rules = append(out.Rules, Rule{
-		ID: RuleFailedFiles, Group: GroupContent, Met: content.FailedCount == 0,
-		Value: num(float64(content.FailedCount)), Items: content.FailedFiles,
-	})
-
-	out.Rules = append(out.Rules, Rule{
-		ID: RuleRatings, Group: GroupTesting, Met: sum.Rating.Count >= th.MinRatings,
-		Value: num(float64(sum.Rating.Count)), Threshold: num(float64(th.MinRatings)),
-	})
-	avg := Rule{ID: RuleAverage, Group: GroupTesting, Threshold: num(th.MinAverage),
-		Met: sum.Rating.Count > 0 && sum.Rating.Average >= th.MinAverage}
-	if sum.Rating.Count > 0 {
-		avg.Value = num(sum.Rating.Average)
-	}
-	out.Rules = append(out.Rules, avg)
-	out.Rules = append(out.Rules, Rule{
-		ID: RuleOpenFeedback, Group: GroupTesting, Met: sum.Overdue == 0,
-		Value: num(float64(sum.Overdue)), Threshold: num(float64(th.MaxOpenDays)),
-	})
-
+	out.Rules = evaluate(content, sum.Rating, sum.Overdue, th, newCategory)
 	out.Total = len(out.Rules)
 	for _, r := range out.Rules {
 		if r.Met {
@@ -178,12 +142,110 @@ func (c *Checker) Check(ctx context.Context, kbID string, th kbfeedback.Threshol
 	return out, nil
 }
 
+// SummaryInput names a topic of a list and the new category its open
+// proposal carries ("" for none).
+type SummaryInput struct {
+	KBID, NewCategory string
+}
+
+// Summaries computes the checkup summary of every topic in topics with a
+// fixed number of queries (content, ratings, open items), whatever their
+// number: what a list row shows, without the source stats and signals only
+// the detail needs. The rules come from evaluate, as in Check, so a row and
+// its detail never disagree.
+func (c *Checker) Summaries(ctx context.Context, topics []SummaryInput, th kbfeedback.Thresholds) (map[string]CheckupSummary, error) {
+	out := make(map[string]CheckupSummary, len(topics))
+	if len(topics) == 0 {
+		return out, nil
+	}
+	ids := make([]string, 0, len(topics))
+	for _, t := range topics {
+		ids = append(ids, t.KBID)
+	}
+	contents, err := c.contents(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	counts, err := c.feedback.Counts(ctx, ids, th)
+	if err != nil {
+		return nil, fmt.Errorf("checkup: feedback: %w", err)
+	}
+	for _, t := range topics {
+		content, ok := contents[t.KBID]
+		if !ok {
+			continue // deleted since the list was read
+		}
+		fc := counts[t.KBID]
+		rules := evaluate(content, fc.Rating, fc.Overdue, th, t.NewCategory)
+		sum := CheckupSummary{Total: len(rules), Rating: fc.Rating, Failed: []string{}}
+		for _, r := range rules {
+			if r.Met {
+				sum.Met++
+			} else {
+				sum.Failed = append(sum.Failed, r.ID)
+			}
+		}
+		sum.Ready = sum.Met == sum.Total
+		out[t.KBID] = sum
+	}
+	return out, nil
+}
+
+// evaluate is the rule set: the one place that decides whether a rule is
+// met, for Check and Summaries alike.
+func evaluate(content *Content, rating kbfeedback.RatingSummary, overdue int, th kbfeedback.Thresholds, newCategory string) []Rule {
+	var rules []Rule
+	name := strings.TrimSpace(content.Name)
+	rules = append(rules, Rule{
+		ID: RuleName, Group: GroupContent, Detail: name,
+		Met: name != "" && !placeholderNames[strings.ToLower(name)],
+	})
+	desc := strings.TrimSpace(content.Description)
+	if desc == "" {
+		desc = strings.TrimSpace(content.HeaderText)
+	}
+	rules = append(rules, Rule{
+		ID: RuleDescription, Group: GroupContent, Met: desc != "", Value: num(float64(len([]rune(desc)))),
+	})
+	cat := strings.Join(content.Categories, ", ")
+	if cat == "" {
+		cat = strings.TrimSpace(newCategory)
+	}
+	rules = append(rules, Rule{ID: RuleCategory, Group: GroupContent, Met: cat != "", Detail: cat})
+	docs := Rule{ID: RuleDocuments, Group: GroupContent, Met: content.FileCount > 0, Value: num(float64(content.FileCount))}
+	if content.LastIngestedAt != nil {
+		docs.Detail = content.LastIngestedAt.Format(time.RFC3339)
+	}
+	rules = append(rules, docs)
+	rules = append(rules, Rule{
+		ID: RuleFailedFiles, Group: GroupContent, Met: content.FailedCount == 0,
+		Value: num(float64(content.FailedCount)), Items: content.FailedFiles,
+	})
+
+	rules = append(rules, Rule{
+		ID: RuleRatings, Group: GroupTesting, Met: rating.Count >= th.MinRatings,
+		Value: num(float64(rating.Count)), Threshold: num(float64(th.MinRatings)),
+	})
+	avg := Rule{ID: RuleAverage, Group: GroupTesting, Threshold: num(th.MinAverage),
+		Met: rating.Count > 0 && rating.Average >= th.MinAverage}
+	if rating.Count > 0 {
+		avg.Value = num(rating.Average)
+	}
+	rules = append(rules, avg)
+	rules = append(rules, Rule{
+		ID: RuleOpenFeedback, Group: GroupTesting, Met: overdue == 0,
+		Value: num(float64(overdue)), Threshold: num(float64(th.MaxOpenDays)),
+	})
+	return rules
+}
+
 func num(f float64) *float64 { return &f }
 
-func (c *Checker) content(ctx context.Context, kbID string) (*Content, error) {
-	out := &Content{Categories: []string{}, FailedFiles: []string{}}
-	err := c.pool.QueryRow(ctx, `
-		SELECT kb.name, COALESCE(kb.description, ''), COALESCE(kb.header_text, ''),
+// contents loads the content facts of the topics, keyed by id; a topic
+// that does not exist is absent. One query for any number of topics.
+func (c *Checker) contents(ctx context.Context, kbIDs []string) (map[string]*Content, error) {
+	rows, err := c.pool.Query(ctx, `
+		SELECT kb.id::text, kb.name, COALESCE(kb.description, ''), COALESCE(kb.header_text, ''),
 		       COALESCE((SELECT array_agg(cat.name ORDER BY cat.sort_order, cat.name)
 		                 FROM kb_category_links l JOIN kb_categories cat ON cat.id = l.category_id
 		                 WHERE l.kb_id = kb.id), '{}'),
@@ -195,30 +257,48 @@ func (c *Checker) content(ctx context.Context, kbID string) (*Content, error) {
 		       COALESCE((SELECT array_agg(x.name) FROM (
 		                   SELECT f.name FROM files f WHERE f.kb_id = kb.id AND f.status = 'error'
 		                   ORDER BY f.created_at DESC LIMIT 3) x), '{}')
-		FROM knowledge_bases kb WHERE kb.id = $1::uuid`, kbID).
-		Scan(&out.Name, &out.Description, &out.HeaderText, &out.Categories,
-			&out.FileCount, &out.LastIngestedAt, &out.FailedCount, &out.FailedFiles)
+		FROM knowledge_bases kb WHERE kb.id = ANY($1::uuid[])`, kbIDs)
 	if err != nil {
+		return nil, fmt.Errorf("checkup: content: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]*Content, len(kbIDs))
+	for rows.Next() {
+		var id string
+		ct := &Content{}
+		if err := rows.Scan(&id, &ct.Name, &ct.Description, &ct.HeaderText, &ct.Categories,
+			&ct.FileCount, &ct.LastIngestedAt, &ct.FailedCount, &ct.FailedFiles); err != nil {
+			return nil, fmt.Errorf("checkup: content: %w", err)
+		}
+		if ct.Categories == nil {
+			ct.Categories = []string{}
+		}
+		if ct.FailedFiles == nil {
+			ct.FailedFiles = []string{}
+		}
+		out[id] = ct
+	}
+	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("checkup: content: %w", err)
 	}
 	return out, nil
 }
 
-func (c *Checker) signals(ctx context.Context, kbID string) (Signals, error) {
+func (c *Checker) signals(ctx context.Context, kbID string, th kbfeedback.Thresholds) (Signals, error) {
 	var s Signals
 	err := c.pool.QueryRow(ctx, `
 		WITH counted AS (
 			SELECT c.user_id, c.created_at FROM chats c
 			WHERE c.kb_id = $1::uuid AND c.preview_role IS NULL
-			  AND NOT EXISTS (SELECT 1 FROM kb_members km WHERE km.kb_id = c.kb_id
-			                  AND km.user_id = c.user_id AND km.role IN ('owner', 'admin'))
+			  AND `+kbfeedback.CountsSQL("c.kb_id", "c.user_id")+`
 		)
 		SELECT (SELECT COUNT(DISTINCT user_id)::int FROM counted WHERE created_at > now() - interval '30 days'),
 		       (SELECT COUNT(*)::int FROM counted WHERE created_at > now() - interval '30 days'),
 		       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = $1::uuid),
 		       (SELECT COUNT(DISTINCT ct.user_id)::int FROM counted ct
-		        WHERE NOT EXISTS (SELECT 1 FROM kb_ratings r WHERE r.kb_id = $1::uuid AND r.user_id = ct.user_id))`,
-		kbID).Scan(&s.ActiveUsers, &s.Chats, &s.Members, &s.Unrated)
+		        WHERE NOT EXISTS (SELECT 1 FROM kb_ratings r WHERE r.kb_id = $1::uuid AND r.user_id = ct.user_id
+		                            AND r.updated_at > now() - make_interval(days => $2)))`,
+		kbID, th.RatingMaxAgeDays).Scan(&s.ActiveUsers, &s.Chats, &s.Members, &s.Unrated)
 	if err != nil {
 		return Signals{}, fmt.Errorf("checkup: signals: %w", err)
 	}

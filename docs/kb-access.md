@@ -40,7 +40,8 @@ KBs also have the name field in `GlobalKbSettings`.
 (`internal/kbaccess/middleware.go`). First match wins; the order is load-bearing:
 
 1. System role `superadmin` → `owner`
-2. A `kb_members` row → that role
+2. A `kb_members` row → that role (a row whose `expires_at` has passed does not count:
+   `kbaccess.ActiveMemberSQL`)
 3. `IsGlobal` + system role `admin` → `admin`
 4. `IsGlobal` + `IsPublished` → `view`
 5. Otherwise → 403
@@ -90,8 +91,14 @@ Consequences:
 
 - `kbaccess.VisibleKBsCTE` (`internal/kbaccess/visible_sql.go`) is the only SQL copy of the
   ladder, used where a query filters many KBs per row (`internal/globalsearch`).
-- Change it in the same commit as `EffectiveRole`.
-- Parity test: `TestVisibilityAgreesWithEffectiveRole` (`internal/globalsearch`, integration).
+- `kbaccess.ManagesKBSQL` (same file) answers one question of the ladder in SQL — is the effective
+  role `admin` or `owner`? — for queries over other people's rows (the group feedback of
+  `internal/kbfeedback`); it reads the system role from `users.role`.
+- `kbaccess.ActiveMemberSQL` is the expiry condition on a `kb_members` row (a temporary review
+  grant); every query that feeds `EffectiveRole` a member role applies it.
+- Change them in the same commit as `EffectiveRole`.
+- Parity tests: `TestVisibilityAgreesWithEffectiveRole`, `TestManagesKBSQLAgreesWithEffectiveRole`
+  (`internal/globalsearch`, integration).
 - No feature package writes its own SQL copy.
 
 **Advanced surface** (`kbAdvancedChain`: RAG settings, agents and teams (deprecated, API only), evals,
@@ -219,10 +226,25 @@ KB-Übersicht)
   **live**: `kbvisibility.PublishTx(…, live=true)` sets `is_published = true`. The reviewed proposal
   replaces the staged proof-reading step, so there is no staged state on this path. The admin
   publish endpoint stays staged.
-- An expert review gives the reviewer a `kb_members` `view` row when they had none
-  (`kb_publication_reviews.granted_access`). It is removed when the review ends (submitted,
-  deadline, decision, withdrawal), only while it is still `view` — a role someone changed meanwhile
-  stays. Removing it also drops the reviewer's topic filters (`kbfilters.ForgetKB`).
+- An expert review gives the reviewer a temporary `kb_members` `view` row when they had none
+  (`kb_publication_reviews.granted_access`): it carries the review's id (`review_id`) and its
+  deadline (`expires_at`). A row whose `expires_at` has passed is no membership — `GetKBRole`,
+  `VisibleKBsCTE`, `ManagesKBSQL`, the KB list and the notification candidates all apply
+  `kbaccess.ActiveMemberSQL` — so access ends at the deadline itself; the hourly sweep only deletes
+  the row. Ending the review (submitted, deadline, decision, withdrawal, direct publication) deletes
+  only the row with its `review_id` (`kbvisibility.RevokeReviewGrantTx`). Every permanent grant —
+  `/members`, an invite link, a pending invite, ownership transfer, unpublish — clears `review_id`
+  and `expires_at`, so a role the owner gave the reviewer meanwhile stays. Removing the row also
+  drops the reviewer's topic filters (`kbfilters.ForgetKB`). A recommendation after the deadline is
+  refused (`409 publication_review_closed`).
+- A direct publish (`POST /api/admin/kb/{id}/publish`) closes an open proposal of the topic in the
+  same transaction (status `accepted`, no `decided_by`) and ends its reviews, so an old proposal can
+  never publish the topic again after an unpublish. `PublishTx` locks the topic row before the
+  proposal, the order `Propose` and `Accept` use.
+- Who counts in the group feedback (ratings, answer feedback, rating reminders, checkup signals):
+  everyone except the people whose effective role is `admin` or `owner` — KB admins and the owner,
+  superadmins, system admins on a public topic. `kbaccess.ManagesKBSQL` is the SQL mirror of that
+  question (parity test `TestManagesKBSQLAgreesWithEffectiveRole` in `internal/globalsearch`).
 
 **Feedback copies and freshness**
 

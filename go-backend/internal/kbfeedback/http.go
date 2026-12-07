@@ -24,7 +24,8 @@ import (
 const (
 	maxRatingComment = 2000
 	maxResolveNote   = 1000
-	maxResolveItems  = 200
+	// MaxResolveItems is how many items one resolve call may close.
+	MaxResolveItems = 200
 )
 
 // Notifier is the part of notifications.Producers the package uses. A nil
@@ -74,7 +75,7 @@ func (h *Handler) GetRating(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "knowledge base not found")
 		return
 	}
-	out, err := h.store.GetRating(ctx, id, user.ID)
+	out, err := h.store.GetRating(ctx, id, user.ID, ReadThresholds(ctx, h.cfg).RatingMaxAgeDays)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
@@ -119,7 +120,7 @@ func (h *Handler) PutRating(w http.ResponseWriter, r *http.Request) {
 	if body.Stars <= 3 && hasComment {
 		h.feedbackArrived(ctx, id, user.ID)
 	}
-	out, err := h.store.GetRating(ctx, id, user.ID)
+	out, err := h.store.GetRating(ctx, id, user.ID, ReadThresholds(ctx, h.cfg).RatingMaxAgeDays)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
@@ -243,9 +244,9 @@ func (h *Handler) Resolve(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if len(body.ItemIDs) == 0 || len(body.ItemIDs) > maxResolveItems {
+	if len(body.ItemIDs) == 0 || len(body.ItemIDs) > MaxResolveItems {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest,
-			fmt.Sprintf("itemIds must hold 1 to %d items", maxResolveItems))
+			fmt.Sprintf("itemIds must hold 1 to %d items", MaxResolveItems))
 		return
 	}
 	if !ValidAction(body.Action) {
@@ -279,7 +280,8 @@ func (h *Handler) Resolve(w http.ResponseWriter, r *http.Request) {
 }
 
 // RemindRaters handles POST /api/kb/{id}/rating/remind (kbAdminChain): ask
-// the members who used the topic and have not rated it. Once a week.
+// the members who used the topic and have no current rating of it (none, or
+// one past Thresholds.RatingMaxAgeDays). Once a week.
 func (h *Handler) RemindRaters(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := kbID(r)
@@ -302,7 +304,7 @@ func (h *Handler) RemindRaters(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	users, err := h.store.UnratedUsers(ctx, id)
+	users, err := h.store.UnratedUsers(ctx, id, ReadThresholds(ctx, h.cfg).RatingMaxAgeDays)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return

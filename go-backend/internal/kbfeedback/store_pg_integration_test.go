@@ -274,7 +274,7 @@ func TestRemindOncePerWeek(t *testing.T) {
 	if _, err := store.MarkReminded(ctx, f.kb); !errors.Is(err, kbfeedback.ErrTooSoon) {
 		t.Errorf("second reminder: %v, want ErrTooSoon", err)
 	}
-	users, err := store.UnratedUsers(ctx, f.kb)
+	users, err := store.UnratedUsers(ctx, f.kb, kbfeedback.DefaultThresholds.RatingMaxAgeDays)
 	if err != nil {
 		t.Fatal(err)
 	}

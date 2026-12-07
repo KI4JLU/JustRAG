@@ -170,7 +170,8 @@ const kbSelectColsNoAlias = `id, name, user_id, description,
 // knowledge_bases as `kb` (both list queries already do, for kbStatsJoins).
 func kbMembershipCols(userIDParam string) string {
 	return `,
-       (SELECT role FROM kb_members WHERE kb_id = kb.id AND user_id = ` + userIDParam + `) AS my_role,
+       (SELECT m.role FROM kb_members m
+         WHERE m.kb_id = kb.id AND m.user_id = ` + userIDParam + ` AND ` + kbaccess.ActiveMemberSQL("m") + `) AS my_role,
        (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = kb.id)         AS member_count,
        (SELECT json_build_object('firstName', g.first_name, 'lastName', g.last_name, 'username', g.username, 'role', gr.role)
           FROM kb_members gm
@@ -377,8 +378,8 @@ func (s *PGStore) listKnowledgeBases(ctx context.Context, userID string, limit, 
 		LEFT JOIN users u ON kb.user_id = u.id` + kbStatsJoins + `
 		WHERE kb.visibility = 'private'
 		  AND EXISTS (
-		    SELECT 1 FROM kb_members
-		    WHERE kb_id = kb.id AND user_id = $1
+		    SELECT 1 FROM kb_members m
+		    WHERE m.kb_id = kb.id AND m.user_id = $1 AND ` + kbaccess.ActiveMemberSQL("m") + `
 		)
 		-- kb.id breaks created_at ties. Without it, rows sharing a timestamp
 		-- have no defined order, so LIMIT/OFFSET pages can skip or repeat

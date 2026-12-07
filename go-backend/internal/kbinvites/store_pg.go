@@ -285,10 +285,15 @@ func (s *PGStore) Redeem(ctx context.Context, token, userID string) (RedeemResul
 			return ErrRevoked
 		}
 
+		// An existing membership stays as it is, except an expert review's
+		// temporary view access (review_id set): the link makes it a
+		// permanent membership with the link's role.
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role, created_by)
 			VALUES ($1::uuid, $2::uuid, $3, NULL)
-			ON CONFLICT (kb_id, user_id) DO NOTHING`, res.KBID, userID, linkRole)
+			ON CONFLICT (kb_id, user_id) DO UPDATE
+			    SET role = EXCLUDED.role, review_id = NULL, expires_at = NULL
+			    WHERE kb_members.review_id IS NOT NULL`, res.KBID, userID, linkRole)
 		if err != nil {
 			return fmt.Errorf("Redeem: grant role: %w", err)
 		}

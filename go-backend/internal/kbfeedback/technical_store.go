@@ -107,13 +107,24 @@ func (s *PGStore) techOpenCount(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-func (s *PGStore) getTechGroup(ctx context.Context, id string) (*techGroup, []techReport, error) {
+// techReportPage is how many reports of a group one detail request returns.
+const techReportPage = 50
+
+// getTechGroup loads a group and one page of its reports, newest first:
+// those older than before when it is set. next is the cursor of the
+// following page, nil on the last one. A group can collect any number of
+// reports, so the detail never loads them all at once.
+func (s *PGStore) getTechGroup(ctx context.Context, id string, before *notifications.Cursor) (*techGroup, []techReport, *notifications.Cursor, error) {
 	group, err := pgxutil.QueryOne[techGroup](ctx, s.pool, techGroupSelect+` WHERE g.id = $1`, id)
 	if err != nil {
-		return nil, nil, fmt.Errorf("get technical report group: %w", err)
+		return nil, nil, nil, fmt.Errorf("get technical report group: %w", err)
 	}
 	if group == nil {
-		return nil, nil, ErrNotFound
+		return nil, nil, nil, ErrNotFound
+	}
+	var at, after any
+	if before != nil {
+		at, after = before.CreatedAt, before.ID
 	}
 	reports, err := pgxutil.QueryRows[techReport](ctx, s.pool, `
 		SELECT r.message_id AS id, s.comment, s.kb_id, kb.name AS kb_title, s.role_id, r.duration_ms,
@@ -122,11 +133,23 @@ func (s *PGStore) getTechGroup(ctx context.Context, id string) (*techGroup, []te
 		JOIN kb_feedback_snapshots s ON s.message_id = r.message_id AND s.technical
 		LEFT JOIN knowledge_bases kb ON kb.id = s.kb_id
 		LEFT JOIN users u ON u.id = s.user_id AND s.named
-		WHERE r.group_id = $1 ORDER BY s.created_at DESC, r.message_id DESC`, id)
+		WHERE r.group_id = $1
+		  AND ($2::timestamptz IS NULL OR (s.created_at, r.message_id) < ($2::timestamptz, $3::uuid))
+		ORDER BY s.created_at DESC, r.message_id DESC
+		LIMIT $4`, id, at, after, techReportPage+1)
 	if err != nil {
-		return nil, nil, fmt.Errorf("get technical reports: %w", err)
+		return nil, nil, nil, fmt.Errorf("get technical reports: %w", err)
 	}
-	return group, reports, nil
+	if reports == nil {
+		reports = []techReport{}
+	}
+	var next *notifications.Cursor
+	if len(reports) > techReportPage {
+		reports = reports[:techReportPage]
+		last := reports[techReportPage-1]
+		next = &notifications.Cursor{CreatedAt: last.ReportedAt, ID: last.ID}
+	}
+	return group, reports, next, nil
 }
 
 func (s *PGStore) patchTechGroup(ctx context.Context, id string, in techPatch) ([]notifications.Created, error) {

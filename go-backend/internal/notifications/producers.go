@@ -205,11 +205,11 @@ type candidate struct {
 
 // subscribersSQL loads the explicit subscribers of topic $1 with the access
 // ladder's inputs (user id, system role, member role).
-const subscribersSQL = `
+var subscribersSQL = `
 	SELECT u.id::text, u.role, COALESCE(m.role, '')
 	FROM kb_subscriptions s
 	JOIN users u ON u.id = s.user_id
-	LEFT JOIN kb_members m ON m.kb_id = s.kb_id AND m.user_id = s.user_id
+	LEFT JOIN kb_members m ON m.kb_id = s.kb_id AND m.user_id = s.user_id AND ` + kbaccess.ActiveMemberSQL("m") + `
 	WHERE s.kb_id = $1::uuid AND s.state = 'subscribed'`
 
 // topicAdminsSQL loads the members of topic $1 with role admin or owner.
@@ -226,7 +226,7 @@ func (p *Producers) roleOf(ctx context.Context, kb *kbaccess.KnowledgeBase, user
 	err := p.pool.QueryRow(ctx, `
 		SELECT u.role, COALESCE(m.role, '')
 		FROM users u
-		LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id
+		LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id AND `+kbaccess.ActiveMemberSQL("m")+`
 		WHERE u.id = $2::uuid`, kb.ID, userID).Scan(&sysRole, &memberRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
@@ -443,10 +443,10 @@ func (p *Producers) AnnounceRelease(ctx context.Context, version string) {
 
 // usersSQL loads the given users ($2) with the access ladder's inputs for
 // topic $1.
-const usersSQL = `
+var usersSQL = `
 	SELECT u.id::text, u.role, COALESCE(m.role, '')
 	FROM users u
-	LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id
+	LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id AND ` + kbaccess.ActiveMemberSQL("m") + `
 	WHERE u.id = ANY($2::uuid[])`
 
 // systemAdminsSQL loads the enabled system admins and superadmins.

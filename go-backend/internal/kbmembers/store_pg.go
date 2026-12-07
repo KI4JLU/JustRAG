@@ -104,7 +104,9 @@ func (s *PGStore) GetRole(ctx context.Context, kbID, userID string) (string, err
 // SetRole grants or changes a non-owner role. The WHERE clause carries both
 // invariants so no caller can bypass them: the target role must be assignable
 // (checked by the caller via kbaccess.Assignable) and an existing owner row is
-// never touched.
+// never touched. A role set here is permanent: it clears the expiry of an
+// expert review's temporary view access (kb_members.review_id/expires_at), so
+// ending that review no longer takes the membership away.
 func (s *PGStore) SetRole(ctx context.Context, kbID, userID, role, grantedBy string) error {
 	if !kbaccess.Assignable(role) {
 		return ErrOwnerImmutable
@@ -113,7 +115,7 @@ func (s *PGStore) SetRole(ctx context.Context, kbID, userID, role, grantedBy str
 		INSERT INTO kb_members (kb_id, user_id, role, created_by)
 		VALUES ($1::uuid, $2::uuid, $3, NULLIF($4,'')::uuid)
 		ON CONFLICT (kb_id, user_id) DO UPDATE
-		    SET role = EXCLUDED.role
+		    SET role = EXCLUDED.role, review_id = NULL, expires_at = NULL
 		    WHERE kb_members.role <> 'owner'`,
 		kbID, userID, role, grantedBy)
 	if err != nil {
@@ -184,7 +186,7 @@ func (s *PGStore) TransferOwner(ctx context.Context, kbID, newOwnerID string) er
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role)
 			VALUES ($1::uuid, $2::uuid, 'owner')
-			ON CONFLICT (kb_id, user_id) DO UPDATE SET role = 'owner'`,
+			ON CONFLICT (kb_id, user_id) DO UPDATE SET role = 'owner', review_id = NULL, expires_at = NULL`,
 			kbID, newOwnerID)
 		if err != nil {
 			return fmt.Errorf("TransferOwner: promote new owner: %w", err)

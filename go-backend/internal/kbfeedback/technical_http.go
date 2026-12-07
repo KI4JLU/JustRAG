@@ -18,7 +18,7 @@ import (
 type additionalStore interface {
 	listTechGroups(context.Context, techQuery) (techPage, error)
 	techOpenCount(context.Context) (int, error)
-	getTechGroup(context.Context, string) (*techGroup, []techReport, error)
+	getTechGroup(context.Context, string, *notifications.Cursor) (*techGroup, []techReport, *notifications.Cursor, error)
 	patchTechGroup(context.Context, string, techPatch) ([]notifications.Created, error)
 	techSnapshot(context.Context, string, string) (json.RawMessage, error)
 	topicSnapshot(context.Context, string, string) (json.RawMessage, error)
@@ -88,17 +88,32 @@ func (h *AdditionalHandler) TechCount(w http.ResponseWriter, r *http.Request) {
 	writeAdditional(w, r, map[string]int{"count": count}, err)
 }
 
-// TechDetail lists the individual reports in a group.
+// TechDetail returns a group with one page of its reports (?cursor= for the
+// next one).
 func (h *AdditionalHandler) TechDetail(w http.ResponseWriter, r *http.Request) {
 	id, ok := techPathID(w, r, "groupId")
 	if !ok {
 		return
 	}
-	group, reports, err := h.store.getTechGroup(r.Context(), id)
-	writeAdditional(w, r, struct {
-		Group   *techGroup   `json:"group"`
-		Reports []techReport `json:"reports"`
-	}{group, reports}, err)
+	var before *notifications.Cursor
+	if raw := r.URL.Query().Get("cursor"); raw != "" {
+		c, err := notifications.DecodeCursor(raw)
+		if err != nil {
+			httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid_tech_report_filter", "invalid cursor")
+			return
+		}
+		before = c
+	}
+	group, reports, next, err := h.store.getTechGroup(r.Context(), id, before)
+	out := struct {
+		Group      *techGroup   `json:"group"`
+		Reports    []techReport `json:"reports"`
+		NextCursor string       `json:"nextCursor,omitempty"`
+	}{Group: group, Reports: reports}
+	if next != nil {
+		out.NextCursor = next.Encode()
+	}
+	writeAdditional(w, r, out, err)
 }
 
 // TechPatch changes a group's status and administrative note and issue URL.

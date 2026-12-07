@@ -10,8 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/justrag/go-backend/internal/kbfilters"
 	"github.com/justrag/go-backend/internal/kbvisibility"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
@@ -25,7 +25,10 @@ const (
 	StatusWithdrawn       = "withdrawn"
 )
 
-// openStatuses are the states of a proposal not decided yet.
+// openStatuses are the states of a proposal not decided yet. A direct
+// publication closes a proposal in one of them (kbvisibility.PublishTx);
+// TestOpenStatusesMatchVisibility pins kbvisibility.OpenProposalStatuses to
+// this list.
 var openStatuses = []string{StatusSubmitted, StatusInReview, StatusReviewRequested}
 
 // Recommendations an expert review can give.
@@ -173,30 +176,43 @@ func (s *Store) Get(ctx context.Context, id string) (*Proposal, error) {
 	return p, nil
 }
 
-// List lists open (open = true) or decided proposals, newest first.
-func (s *Store) List(ctx context.Context, open bool, limit int) ([]*Proposal, error) {
+// List lists one page of open (open = true) or decided proposals, newest
+// first: at most limit, older than before when it is set. next is the cursor
+// of the following page, nil on the last one.
+func (s *Store) List(ctx context.Context, open bool, limit int, before *notifications.Cursor) (page []*Proposal, next *notifications.Cursor, err error) {
 	cond := `p.status = ANY($1::text[])`
 	if !open {
 		cond = `NOT (p.status = ANY($1::text[]))`
 	}
-	rows, err := s.pool.Query(ctx, proposalSelect+` WHERE `+cond+` ORDER BY p.created_at DESC LIMIT $2`,
-		openStatuses, limit)
+	var at, id any
+	if before != nil {
+		at, id = before.CreatedAt, before.ID
+	}
+	rows, err := s.pool.Query(ctx, proposalSelect+` WHERE `+cond+`
+		  AND ($3::timestamptz IS NULL OR (p.created_at, p.id) < ($3::timestamptz, $4::uuid))
+		ORDER BY p.created_at DESC, p.id DESC LIMIT $2`,
+		openStatuses, limit+1, at, id)
 	if err != nil {
-		return nil, fmt.Errorf("List: %w", err)
+		return nil, nil, fmt.Errorf("List: %w", err)
 	}
 	defer rows.Close()
-	out := []*Proposal{}
+	page = []*Proposal{}
 	for rows.Next() {
 		p, err := scanProposal(rows)
 		if err != nil {
-			return nil, fmt.Errorf("List: scan: %w", err)
+			return nil, nil, fmt.Errorf("List: scan: %w", err)
 		}
-		out = append(out, p)
+		page = append(page, p)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("List: %w", err)
+		return nil, nil, fmt.Errorf("List: %w", err)
 	}
-	return out, nil
+	if len(page) > limit {
+		page = page[:limit]
+		last := page[limit-1]
+		next = &notifications.Cursor{CreatedAt: last.CreatedAt, ID: last.ID}
+	}
+	return page, next, nil
 }
 
 // CountOpen counts the open proposals (the badge on „Freigaben“).
@@ -447,6 +463,19 @@ type Decided struct {
 func (s *Store) Accept(ctx context.Context, id, adminID string) (*Decided, error) {
 	var out Decided
 	err := s.tx(ctx, "Accept", func(tx pgx.Tx) error {
+		// The topic row first, then the proposal: the order Propose and a
+		// direct publication (kbvisibility.PublishTx) lock them in.
+		var topic string
+		err := tx.QueryRow(ctx, `
+			SELECT kb.id::text FROM knowledge_bases kb
+			JOIN kb_publication_proposals p ON p.kb_id = kb.id
+			WHERE p.id = $1::uuid FOR UPDATE OF kb`, id).Scan(&topic)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock topic: %w", err)
+		}
 		kbID, _, err := lockOpen(ctx, tx, id)
 		if err != nil {
 			return err
@@ -526,7 +555,9 @@ type RequestedReview struct {
 }
 
 // RequestReviews creates a review per reviewer (one already asked keeps
-// their review) and gives each reviewer view access when they had none.
+// their review) and gives each reviewer view access when they had none. That
+// access is temporary: the kb_members row carries the review's id and
+// expires at its deadline (kbaccess.ActiveMemberSQL ignores it from then on).
 func (s *Store) RequestReviews(ctx context.Context, in RequestInput) (kbID string, created []RequestedReview, err error) {
 	err = s.tx(ctx, "RequestReviews", func(tx pgx.Tx) error {
 		var e error
@@ -562,8 +593,9 @@ func (s *Store) RequestReviews(ctx context.Context, in RequestInput) (kbID strin
 			}
 			if !hasRole {
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO kb_members (kb_id, user_id, role, created_by)
-					VALUES ($1::uuid, $2::uuid, 'view', $3::uuid)`, kbID, reviewer, in.RequestedBy); err != nil {
+					INSERT INTO kb_members (kb_id, user_id, role, created_by, review_id, expires_at)
+					VALUES ($1::uuid, $2::uuid, 'view', $3::uuid, $4::uuid, $5)`,
+					kbID, reviewer, in.RequestedBy, reviewID, in.DueAt); err != nil {
 					return fmt.Errorf("grant access: %w", err)
 				}
 			}
@@ -599,7 +631,7 @@ func (s *Store) OpenReview(ctx context.Context, kbID, userID string) (*ReviewerV
 		FROM kb_publication_reviews r
 		JOIN kb_publication_proposals p ON p.id = r.proposal_id
 		WHERE p.kb_id = $1::uuid AND r.reviewer_id = $2::uuid
-		  AND r.ended_at IS NULL AND p.status = ANY($3::text[])
+		  AND r.ended_at IS NULL AND r.due_at > now() AND p.status = ANY($3::text[])
 		ORDER BY r.created_at DESC LIMIT 1`, kbID, userID, openStatuses).
 		Scan(&v.ID, &v.ProposalID, &v.Note, &v.DueAt, &v.CreatedAt, &reqID, &reqName)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -613,24 +645,46 @@ func (s *Store) OpenReview(ctx context.Context, kbID, userID string) (*ReviewerV
 	return &v, nil
 }
 
-// SubmitReview stores userID's recommendation and ends their review. When
-// no review of the proposal is left open, it goes back to "in review".
+// SubmitReview stores userID's recommendation and ends their review. A
+// review past its deadline takes none (ErrReviewClosed), even before the
+// sweep ended it. When no review of the proposal is left open, the proposal
+// goes back to "in review".
+//
+// The proposal is locked before its review, the order every other path
+// (Withdraw, Decline, Accept, RequestReviews, Sweep) takes. Two reviewers
+// submitting at once are serialised on that lock, so the second one counts
+// the first one's review as ended and moves the proposal on.
 func (s *Store) SubmitReview(ctx context.Context, kbID, userID, recommendation, comment string) (proposalID string, err error) {
 	err = s.tx(ctx, "SubmitReview", func(tx pgx.Tx) error {
-		var reviewID string
 		e := tx.QueryRow(ctx, `
-			SELECT r.id::text, r.proposal_id::text
-			FROM kb_publication_reviews r
-			JOIN kb_publication_proposals p ON p.id = r.proposal_id
-			WHERE p.kb_id = $1::uuid AND r.reviewer_id = $2::uuid
-			  AND r.ended_at IS NULL AND p.status = ANY($3::text[])
-			ORDER BY r.created_at DESC LIMIT 1
-			FOR UPDATE OF r`, kbID, userID, openStatuses).Scan(&reviewID, &proposalID)
+			SELECT id::text FROM kb_publication_proposals
+			WHERE kb_id = $1::uuid AND status = ANY($2::text[])`, kbID, openStatuses).Scan(&proposalID)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return ErrReviewClosed
+		}
+		if e != nil {
+			return fmt.Errorf("find proposal: %w", e)
+		}
+		if _, _, e := lockOpen(ctx, tx, proposalID); e != nil {
+			if errors.Is(e, ErrNotOpen) || errors.Is(e, ErrNotFound) {
+				return ErrReviewClosed
+			}
+			return e
+		}
+		var reviewID string
+		var due bool
+		e = tx.QueryRow(ctx, `
+			SELECT id::text, due_at > now() FROM kb_publication_reviews
+			WHERE proposal_id = $1::uuid AND reviewer_id = $2::uuid AND ended_at IS NULL
+			FOR UPDATE`, proposalID, userID).Scan(&reviewID, &due)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrReviewClosed
 		}
 		if e != nil {
 			return fmt.Errorf("lock review: %w", e)
+		}
+		if !due {
+			return ErrReviewClosed
 		}
 		var c any
 		if t := strings.TrimSpace(comment); t != "" {
@@ -645,14 +699,29 @@ func (s *Store) SubmitReview(ctx context.Context, kbID, userID, recommendation, 
 		if _, e := endReview(ctx, tx, reviewID, kbID); e != nil {
 			return e
 		}
-		_, e = tx.Exec(ctx, `
-			UPDATE kb_publication_proposals SET status = 'in_review', updated_at = now()
-			WHERE id = $1::uuid AND status = 'review_requested'
-			  AND NOT EXISTS (SELECT 1 FROM kb_publication_reviews
-			                  WHERE proposal_id = $1::uuid AND ended_at IS NULL)`, proposalID)
-		return e
+		return reopenWhenReviewsEnded(ctx, tx, proposalID)
 	})
 	return proposalID, err
+}
+
+// reopenWhenReviewsEnded moves a proposal waiting for expert reviews back to
+// "in review" once none is open. The caller holds the proposal's lock.
+func reopenWhenReviewsEnded(ctx context.Context, tx pgx.Tx, proposalID string) error {
+	var open int
+	if err := tx.QueryRow(ctx, `
+		SELECT COUNT(*)::int FROM kb_publication_reviews
+		WHERE proposal_id = $1::uuid AND ended_at IS NULL`, proposalID).Scan(&open); err != nil {
+		return fmt.Errorf("count open reviews: %w", err)
+	}
+	if open > 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE kb_publication_proposals SET status = 'in_review', updated_at = now()
+		WHERE id = $1::uuid AND status = 'review_requested'`, proposalID); err != nil {
+		return fmt.Errorf("reopen proposal: %w", err)
+	}
+	return nil
 }
 
 // ReviewForRemind loads an open review of an open proposal for a reminder.
@@ -700,41 +769,25 @@ func endReviews(ctx context.Context, tx pgx.Tx, proposalID, kbID string, onlyOve
 	return len(ids), nil
 }
 
-// endReview marks a review ended and takes back the view membership the
-// request granted — unless someone changed that membership meanwhile (a
-// different role is no longer the review's to take). It reports whether a
-// membership was removed.
+// endReview marks a review ended and takes back the temporary view
+// membership its request granted (kbvisibility.RevokeReviewGrantTx): only
+// the kb_members row carrying this review's id, so a membership someone made
+// permanent meanwhile stays. It reports whether a membership was removed.
 func endReview(ctx context.Context, tx pgx.Tx, reviewID, kbID string) (bool, error) {
-	var reviewer string
-	var granted bool
-	err := tx.QueryRow(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE kb_publication_reviews SET ended_at = now()
-		WHERE id = $1::uuid AND ended_at IS NULL
-		RETURNING reviewer_id::text, granted_access`, reviewID).Scan(&reviewer, &granted)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
+		WHERE id = $1::uuid AND ended_at IS NULL`, reviewID)
 	if err != nil {
 		return false, fmt.Errorf("end review: %w", err)
-	}
-	if !granted {
-		return false, nil
-	}
-	tag, err := tx.Exec(ctx, `
-		DELETE FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role = 'view'`, kbID, reviewer)
-	if err != nil {
-		return false, fmt.Errorf("revoke review access: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	// The topic is private while a proposal is open: without the
-	// membership the reviewer can no longer see it, so their star and
-	// category links go, as on any removal (kbmembers.RemoveMember).
-	if err := kbfilters.ForgetKB(ctx, tx, reviewer, kbID); err != nil {
-		return false, fmt.Errorf("revoke review access: %w", err)
+	removed, err := kbvisibility.RevokeReviewGrantTx(ctx, tx, kbID, reviewID)
+	if err != nil {
+		return false, fmt.Errorf("end review: %w", err)
 	}
-	return true, nil
+	return removed, nil
 }
 
 // SweepResult reports one sweep.
@@ -771,17 +824,14 @@ func (s *Store) Sweep(ctx context.Context, dueSoon time.Duration) (*SweepResult,
 			if _, _, err := lockOpen(ctx, tx, p.ProposalID); err != nil && !errors.Is(err, ErrNotOpen) {
 				return err
 			}
+			// due_at < now() again, under the lock: Sweep listed the
+			// reviews before taking it.
 			n, err := endReviews(ctx, tx, p.ProposalID, p.KBID, true)
 			if err != nil {
 				return err
 			}
 			out.Ended += n
-			_, err = tx.Exec(ctx, `
-				UPDATE kb_publication_proposals SET status = 'in_review', updated_at = now()
-				WHERE id = $1::uuid AND status = 'review_requested'
-				  AND NOT EXISTS (SELECT 1 FROM kb_publication_reviews
-				                  WHERE proposal_id = $1::uuid AND ended_at IS NULL)`, p.ProposalID)
-			return err
+			return reopenWhenReviewsEnded(ctx, tx, p.ProposalID)
 		})
 		if err != nil {
 			return out, err

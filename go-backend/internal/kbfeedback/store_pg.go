@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
@@ -29,21 +30,30 @@ const RemindInterval = 7 * 24 * time.Hour
 // causesWindowDays is how far back "Häufige Ursachen" looks.
 const causesWindowDays = 90
 
+// Whose feedback counts is one rule for ratings, answer feedback and
+// reminders: everybody's except the people who run the topic — those whose
+// effective role on it (kbaccess.EffectiveRole) is admin or owner. That is a
+// KB admin or owner by membership, a superadmin on any topic and a system
+// admin on a public one. kbaccess.ManagesKBSQL is the ladder's SQL mirror for
+// that question; nothing here re-derives it.
+
 // countedChat is true for a chat whose feedback counts: not started in a
-// role preview, and not by the topic's owner or a KB admin.
+// role preview, and not by someone who runs the topic.
 func countedChat(alias string) string {
-	return alias + `.preview_role IS NULL AND NOT EXISTS (
-	SELECT 1 FROM kb_members km
-	WHERE km.kb_id = ` + alias + `.kb_id AND km.user_id = ` + alias + `.user_id AND km.role IN ('owner', 'admin'))`
+	return alias + `.preview_role IS NULL AND NOT ` + kbaccess.ManagesKBSQL(alias+".kb_id", alias+".user_id")
 }
 
-// countedRater is true for a rating that counts: not by the topic's owner or
-// a KB admin. Alias r = kb_ratings.
-const reporterName = `COALESCE(NULLIF(btrim(concat_ws(' ', u.first_name, u.last_name)), ''), u.username)`
+// countedRater is true for a rating that counts: not by someone who runs the
+// topic. Alias r = kb_ratings.
+var countedRater = `NOT ` + kbaccess.ManagesKBSQL("r.kb_id", "r.user_id")
 
-const countedRater = `NOT EXISTS (
-	SELECT 1 FROM kb_members km
-	WHERE km.kb_id = r.kb_id AND km.user_id = r.user_id AND km.role IN ('owner', 'admin'))`
+// CountsSQL is the counting rule for the user whose id is the SQL expression
+// userID on the topic kbID, for the queries of internal/kbpublication.
+func CountsSQL(kbID, userID string) string {
+	return `NOT ` + kbaccess.ManagesKBSQL(kbID, userID)
+}
+
+const reporterName = `COALESCE(NULLIF(btrim(concat_ws(' ', u.first_name, u.last_name)), ''), u.username)`
 
 // openAnswer / openRating define an open feedback item: a negative answer
 // feedback, or a rating of three stars or less with a comment, that no
@@ -71,11 +81,12 @@ type Store interface {
 	Detail(ctx context.Context, kbID, itemID string) (*ItemDetail, error)
 	Resolve(ctx context.Context, kbID, actorID string, in ResolveInput) (*ResolveResult, error)
 
-	GetRating(ctx context.Context, kbID, userID string) (*MyRating, error)
+	GetRating(ctx context.Context, kbID, userID string, maxAgeDays int) (*MyRating, error)
 	PutRating(ctx context.Context, kbID, userID string, stars int, comment *string) error
 	DeleteRating(ctx context.Context, kbID, userID string) error
 	MarkReminded(ctx context.Context, kbID string) (time.Time, error)
-	UnratedUsers(ctx context.Context, kbID string) ([]string, error)
+	UnratedUsers(ctx context.Context, kbID string, maxAgeDays int) ([]string, error)
+	Counts(ctx context.Context, kbIDs []string, th Thresholds) (map[string]TopicCounts, error)
 	FeedbackCounts(ctx context.Context, kbID, userID string) (counted bool, err error)
 }
 
@@ -130,40 +141,94 @@ type Summary struct {
 	Thresholds  Thresholds `json:"thresholds"`
 }
 
+// TopicCounts is what a list of topics needs of each one's feedback (the
+// admins' queue, the global topics): the counted rating and the open items.
+type TopicCounts struct {
+	Rating  RatingSummary
+	Open    int
+	Overdue int
+}
+
+// Counts computes TopicCounts for several topics at once, a fixed number of
+// queries whatever their number. A topic without ratings or items gets a
+// zero entry. Summary computes the same numbers for one topic through it.
+func (s *PGStore) Counts(ctx context.Context, kbIDs []string, th Thresholds) (map[string]TopicCounts, error) {
+	out := make(map[string]TopicCounts, len(kbIDs))
+	for _, id := range kbIDs {
+		out[id] = TopicCounts{}
+	}
+	if len(kbIDs) == 0 {
+		return out, nil
+	}
+	ratings, err := pgxutil.QueryRows[struct {
+		KBID  string `db:"kb_id"`
+		Stars int    `db:"stars"`
+		N     int    `db:"n"`
+	}](ctx, s.pool, `
+		SELECT r.kb_id::text AS kb_id, r.stars::int AS stars, COUNT(*)::int AS n
+		FROM kb_ratings r
+		WHERE r.kb_id = ANY($1::uuid[])
+		  AND r.updated_at > now() - make_interval(days => $2)
+		  AND `+countedRater+`
+		GROUP BY r.kb_id, r.stars`, kbIDs, th.RatingMaxAgeDays)
+	if err != nil {
+		return nil, fmt.Errorf("Counts: ratings: %w", err)
+	}
+	sums := map[string]int{}
+	for _, r := range ratings {
+		c := out[r.KBID]
+		if r.Stars >= 1 && r.Stars <= 5 {
+			c.Rating.Distribution[r.Stars-1] = r.N
+			c.Rating.Count += r.N
+			sums[r.KBID] += r.Stars * r.N
+		}
+		out[r.KBID] = c
+	}
+	for id, sum := range sums {
+		c := out[id]
+		if c.Rating.Count > 0 {
+			c.Rating.Average = float64(sum) / float64(c.Rating.Count)
+		}
+		out[id] = c
+	}
+
+	open, err := pgxutil.QueryRows[struct {
+		KBID    string `db:"kb_id"`
+		Open    int    `db:"open"`
+		Overdue int    `db:"overdue"`
+	}](ctx, s.pool, `
+		WITH open_items AS (
+			SELECT m.kb_id, (`+feedbackAt+`)::timestamptz AS at
+			FROM kb_answer_feedback m
+			WHERE m.kb_id = ANY($1::uuid[]) AND m.feedback IS NOT NULL AND `+openAnswer+` AND `+countedChat("m")+`
+			UNION ALL
+			SELECT r.kb_id, r.updated_at FROM kb_ratings r
+			WHERE r.kb_id = ANY($1::uuid[]) AND `+openRating+` AND `+countedRater+`
+		)
+		SELECT kb_id::text AS kb_id, COUNT(*)::int AS open,
+		       COUNT(*) FILTER (WHERE at < now() - make_interval(days => $2))::int AS overdue
+		FROM open_items GROUP BY kb_id`, kbIDs, th.MaxOpenDays)
+	if err != nil {
+		return nil, fmt.Errorf("Counts: open: %w", err)
+	}
+	for _, o := range open {
+		c := out[o.KBID]
+		c.Open, c.Overdue = o.Open, o.Overdue
+		out[o.KBID] = c
+	}
+	return out, nil
+}
+
 // Summary computes the topic's feedback summary.
 func (s *PGStore) Summary(ctx context.Context, kbID string, th Thresholds) (*Summary, error) {
 	out := &Summary{Thresholds: th, Causes: []Cause{}}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT r.stars, COUNT(*)::int
-		FROM kb_ratings r
-		WHERE r.kb_id = $1::uuid
-		  AND r.updated_at > now() - make_interval(days => $2)
-		  AND `+countedRater+`
-		GROUP BY r.stars`, kbID, th.RatingMaxAgeDays)
+	counts, err := s.Counts(ctx, []string{kbID}, th)
 	if err != nil {
-		return nil, fmt.Errorf("Summary: ratings: %w", err)
+		return nil, fmt.Errorf("Summary: %w", err)
 	}
-	var sum int
-	for rows.Next() {
-		var stars, n int
-		if err := rows.Scan(&stars, &n); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("Summary: scan ratings: %w", err)
-		}
-		if stars >= 1 && stars <= 5 {
-			out.Rating.Distribution[stars-1] = n
-			out.Rating.Count += n
-			sum += stars * n
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("Summary: ratings: %w", err)
-	}
-	if out.Rating.Count > 0 {
-		out.Rating.Average = float64(sum) / float64(out.Rating.Count)
-	}
+	c := counts[kbID]
+	out.Rating, out.Open, out.Overdue = c.Rating, c.Open, c.Overdue
 
 	err = s.pool.QueryRow(ctx, `
 		SELECT COUNT(*) FILTER (WHERE m.feedback = 'positive')::int,
@@ -176,22 +241,6 @@ func (s *PGStore) Summary(ctx context.Context, kbID string, th Thresholds) (*Sum
 		Scan(&out.Answers.Positive, &out.Answers.Negative, &out.Answers.WithComment)
 	if err != nil {
 		return nil, fmt.Errorf("Summary: answers: %w", err)
-	}
-
-	err = s.pool.QueryRow(ctx, `
-		WITH open_items AS (
-			SELECT (`+feedbackAt+`)::timestamptz AS at
-			FROM kb_answer_feedback m
-			WHERE m.kb_id = $1::uuid AND m.feedback IS NOT NULL AND `+openAnswer+` AND `+countedChat("m")+`
-			UNION ALL
-			SELECT r.updated_at FROM kb_ratings r
-			WHERE r.kb_id = $1::uuid AND `+openRating+` AND `+countedRater+`
-		)
-		SELECT COUNT(*)::int,
-		       COUNT(*) FILTER (WHERE at < now() - make_interval(days => $2))::int
-		FROM open_items`, kbID, th.MaxOpenDays).Scan(&out.Open, &out.Overdue)
-	if err != nil {
-		return nil, fmt.Errorf("Summary: open: %w", err)
 	}
 
 	causes, err := pgxutil.QueryRows[Cause](ctx, s.pool, `
@@ -355,7 +404,8 @@ type ItemDetail struct {
 	RoleID          *string     `json:"roleId,omitempty"`
 	SettingsVersion *int        `json:"settingsVersion,omitempty"`
 	// RelatedOpen are the other open answer items that cite one of the
-	// same sources (for "close them too").
+	// same sources (for "close them too"), newest first and at most
+	// MaxResolveItems-1, so the item and all of them fit one resolve call.
 	RelatedOpen []string `json:"relatedOpen"`
 }
 
@@ -445,12 +495,15 @@ func (s *PGStore) answerDetail(ctx context.Context, kbID, id string) (*ItemDetai
 		related, err := pgxutil.QueryRows[struct {
 			ID string `db:"id"`
 		}](ctx, s.pool, `
-			SELECT DISTINCT 'a:' || m.id::text AS id
+			SELECT 'a:' || m.id::text AS id
 			FROM kb_answer_feedback m
 			CROSS JOIN `+sourceFiles+`
 			WHERE m.kb_id = $1::uuid AND m.feedback IS NOT NULL AND `+openAnswer+`
-			  AND `+countedChat("m")+` AND m.id <> $2::uuid AND sf.file_id = ANY($3::text[])`,
-			kbID, id, fileIDs)
+			  AND `+countedChat("m")+` AND m.id <> $2::uuid AND sf.file_id = ANY($3::text[])
+			GROUP BY m.id
+			ORDER BY MAX(m.created_at) DESC, m.id
+			LIMIT $4`,
+			kbID, id, fileIDs, MaxResolveItems-1)
 		if err != nil {
 			return nil, fmt.Errorf("Detail: related: %w", err)
 		}
@@ -656,26 +709,33 @@ type MyRating struct {
 	Stars     *int       `json:"stars,omitempty"`
 	Comment   *string    `json:"comment,omitempty"`
 	UpdatedAt *time.Time `json:"updatedAt,omitempty"`
+	// Current is true while the rating counts: changed within
+	// Thresholds.RatingMaxAgeDays. An older one is shown as the start of a
+	// new rating; the topic's summary and reminders treat its author as
+	// unrated.
+	Current bool `json:"current"`
 	// ChatCount is the number of the caller's own chats in the topic
 	// (previews not included).
 	ChatCount int `json:"chatCount"`
-	// Counts is false for the topic's owner and KB admins: their rating
-	// does not count, so the prompt does not ask them.
+	// Counts is false for the people who run the topic (effective role
+	// admin or owner): their rating does not count, so the prompt does not
+	// ask them.
 	Counts bool `json:"counts"`
 }
 
-// GetRating loads userID's rating of the topic.
-func (s *PGStore) GetRating(ctx context.Context, kbID, userID string) (*MyRating, error) {
+// GetRating loads userID's rating of the topic. maxAgeDays is
+// Thresholds.RatingMaxAgeDays, the age up to which a rating is current.
+func (s *PGStore) GetRating(ctx context.Context, kbID, userID string, maxAgeDays int) (*MyRating, error) {
 	out := &MyRating{}
 	err := s.pool.QueryRow(ctx, `
 		SELECT r.stars::int, r.comment, r.updated_at,
+		       COALESCE(r.updated_at > now() - make_interval(days => $3), false),
 		       (SELECT COUNT(*)::int FROM chats c
 		        WHERE c.kb_id = $1::uuid AND c.user_id = $2::uuid AND c.preview_role IS NULL),
-		       NOT EXISTS (SELECT 1 FROM kb_members km
-		                   WHERE km.kb_id = $1::uuid AND km.user_id = $2::uuid AND km.role IN ('owner', 'admin'))
+		       `+CountsSQL("$1::uuid", "$2::uuid")+`
 		FROM (SELECT 1) one
-		LEFT JOIN kb_ratings r ON r.kb_id = $1::uuid AND r.user_id = $2::uuid`, kbID, userID).
-		Scan(&out.Stars, &out.Comment, &out.UpdatedAt, &out.ChatCount, &out.Counts)
+		LEFT JOIN kb_ratings r ON r.kb_id = $1::uuid AND r.user_id = $2::uuid`, kbID, userID, maxAgeDays).
+		Scan(&out.Stars, &out.Comment, &out.UpdatedAt, &out.Current, &out.ChatCount, &out.Counts)
 	if err != nil {
 		return nil, fmt.Errorf("GetRating: %w", err)
 	}
@@ -742,13 +802,15 @@ func (s *PGStore) MarkReminded(ctx context.Context, kbID string) (time.Time, err
 }
 
 // UnratedUsers lists the people whose rating would count, who chatted in
-// the topic and have not rated it.
-func (s *PGStore) UnratedUsers(ctx context.Context, kbID string) ([]string, error) {
+// the topic and have no current rating of it: none, or one older than
+// maxAgeDays (Thresholds.RatingMaxAgeDays), which no longer counts either.
+func (s *PGStore) UnratedUsers(ctx context.Context, kbID string, maxAgeDays int) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT DISTINCT c.user_id::text
 		FROM chats c
 		WHERE c.kb_id = $1::uuid AND `+countedChat("c")+`
-		  AND NOT EXISTS (SELECT 1 FROM kb_ratings r WHERE r.kb_id = c.kb_id AND r.user_id = c.user_id)`, kbID)
+		  AND NOT EXISTS (SELECT 1 FROM kb_ratings r WHERE r.kb_id = c.kb_id AND r.user_id = c.user_id
+		                    AND r.updated_at > now() - make_interval(days => $2))`, kbID, maxAgeDays)
 	if err != nil {
 		return nil, fmt.Errorf("UnratedUsers: %w", err)
 	}
@@ -760,13 +822,10 @@ func (s *PGStore) UnratedUsers(ctx context.Context, kbID string) ([]string, erro
 }
 
 // FeedbackCounts reports whether userID's feedback on the topic counts (not
-// the owner or a KB admin).
+// someone who runs it, see countedChat).
 func (s *PGStore) FeedbackCounts(ctx context.Context, kbID, userID string) (bool, error) {
 	var counted bool
-	err := s.pool.QueryRow(ctx, `
-		SELECT NOT EXISTS (SELECT 1 FROM kb_members km
-		                   WHERE km.kb_id = $1::uuid AND km.user_id = $2::uuid AND km.role IN ('owner', 'admin'))`,
-		kbID, userID).Scan(&counted)
+	err := s.pool.QueryRow(ctx, `SELECT `+CountsSQL("$1::uuid", "$2::uuid"), kbID, userID).Scan(&counted)
 	if err != nil {
 		return false, fmt.Errorf("FeedbackCounts: %w", err)
 	}

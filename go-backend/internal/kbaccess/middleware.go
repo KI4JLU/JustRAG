@@ -93,7 +93,8 @@ func NewMiddleware(store KBStore) *Middleware {
 // be demoted to view.
 //
 //  1. system role superadmin           -> owner
-//  2. a row in kb_members               -> that role
+//  2. a row in kb_members               -> that role (GetKBRole returns
+//     none for an expired row, see ActiveMemberSQL)
 //  3. IsGlobal and system role admin    -> admin
 //  4. IsGlobal and IsPublished          -> view
 //  5. otherwise                         -> "" (403)

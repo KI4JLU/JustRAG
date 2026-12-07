@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/kbfilters"
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
@@ -99,15 +100,38 @@ func (s *PGStore) Publish(ctx context.Context, kbID string) error {
 // one step (is_published = true): an accepted publication proposal
 // (internal/kbpublication) went through its review already, so there is no
 // staged state to proof-read in. live = false is Publish's staged state.
+//
+// A topic that goes public has no use for a publication proposal any more.
+// One still open (a system admin published the topic directly instead of
+// deciding it) is closed in the same transaction as accepted — the topic is
+// public, which is what „Veröffentlicht" tells its owner — and its expert
+// reviews end with their temporary access. Without that, the open proposal
+// would outlive the publication and could publish the topic again after a
+// later unpublish. decided_by stays empty: nobody decided the proposal.
+//
+// Lock order: the topic row first, then its proposal. Propose and
+// kbpublication's Accept take them in the same order.
 func PublishTx(ctx context.Context, tx pgx.Tx, kbID string, live bool) error {
-	tag, err := tx.Exec(ctx, `
-		UPDATE knowledge_bases SET visibility = 'public', is_published = $2
-		WHERE id = $1::uuid AND visibility = 'private'`, kbID, live)
-	if err != nil {
-		return fmt.Errorf("Publish: set visibility: %w", err)
+	var visibility string
+	err := tx.QueryRow(ctx,
+		`SELECT visibility FROM knowledge_bases WHERE id = $1::uuid FOR UPDATE`, kbID).Scan(&visibility)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
 	}
-	if tag.RowsAffected() == 0 {
-		return classifyMissing(ctx, tx, kbID, ErrAlreadyPublic)
+	if err != nil {
+		return fmt.Errorf("Publish: lock topic: %w", err)
+	}
+	if visibility != "private" {
+		return ErrAlreadyPublic
+	}
+	if err := closeOpenProposal(ctx, tx, kbID); err != nil {
+		return fmt.Errorf("Publish: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE knowledge_bases SET visibility = 'public', is_published = $2
+		WHERE id = $1::uuid`, kbID, live); err != nil {
+		return fmt.Errorf("Publish: set visibility: %w", err)
 	}
 
 	if _, err := tx.Exec(ctx, `
@@ -160,7 +184,7 @@ func (s *PGStore) Unpublish(ctx context.Context, kbID, newOwnerID string) error 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role)
 			VALUES ($1::uuid, $2::uuid, 'owner')
-			ON CONFLICT (kb_id, user_id) DO UPDATE SET role = 'owner'`,
+			ON CONFLICT (kb_id, user_id) DO UPDATE SET role = 'owner', review_id = NULL, expires_at = NULL`,
 			kbID, newOwnerID); err != nil {
 			return fmt.Errorf("Unpublish: promote new owner: %w", err)
 		}
@@ -226,4 +250,68 @@ func classifyMissing(ctx context.Context, tx pgx.Tx, kbID string, wrongState err
 		return fmt.Errorf("classify: %w", err)
 	}
 	return wrongState
+}
+
+// OpenProposalStatuses are the states of a publication proposal that is not
+// decided yet (internal/kbpublication's openStatuses, which a test pins to
+// this list).
+var OpenProposalStatuses = []string{"submitted", "in_review", "review_requested"}
+
+// closeOpenProposal closes the topic's open publication proposal, if any, as
+// accepted and ends its expert reviews (see PublishTx).
+func closeOpenProposal(ctx context.Context, tx pgx.Tx, kbID string) error {
+	var proposalID string
+	err := tx.QueryRow(ctx, `
+		UPDATE kb_publication_proposals
+		SET status = 'accepted', decided_at = now(), updated_at = now()
+		WHERE kb_id = $1::uuid AND status = ANY($2::text[])
+		RETURNING id::text`, kbID, OpenProposalStatuses).Scan(&proposalID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("close open proposal: %w", err)
+	}
+	rows, err := tx.Query(ctx, `
+		UPDATE kb_publication_reviews SET ended_at = now()
+		WHERE proposal_id = $1::uuid AND ended_at IS NULL
+		RETURNING id::text`, proposalID)
+	if err != nil {
+		return fmt.Errorf("end proposal reviews: %w", err)
+	}
+	reviewIDs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("end proposal reviews: %w", err)
+	}
+	for _, id := range reviewIDs {
+		if _, err := RevokeReviewGrantTx(ctx, tx, kbID, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RevokeReviewGrantTx removes the temporary view membership an expert review
+// granted on a private topic: the kb_members row carrying reviewID
+// (internal/kbpublication). A membership someone made permanent meanwhile has
+// no review_id any more and is not touched. Without the membership the
+// reviewer can no longer see the private topic, so their star and category
+// links go too, as on any removal (kbmembers.RemoveMember). It reports
+// whether a membership was removed. Both ways a review ends — kbpublication's
+// endReview and a direct publication (PublishTx) — come through here.
+func RevokeReviewGrantTx(ctx context.Context, tx pgx.Tx, kbID, reviewID string) (bool, error) {
+	var reviewer string
+	err := tx.QueryRow(ctx, `
+		DELETE FROM kb_members WHERE kb_id = $1::uuid AND review_id = $2::uuid
+		RETURNING user_id::text`, kbID, reviewID).Scan(&reviewer)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("revoke review access: %w", err)
+	}
+	if err := kbfilters.ForgetKB(ctx, tx, reviewer, kbID); err != nil {
+		return false, fmt.Errorf("revoke review access: %w", err)
+	}
+	return true, nil
 }
