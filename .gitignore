@@ -41,6 +41,7 @@ e2e/.auth/
 !/docs/api-contracts/owui-compat.md
 !/docs/api-contracts/translator.md
 !/docs/api-contracts/notifications.md
+!/docs/api-contracts/code-exec.md
 !/docs/runbooks/
 /docs/runbooks/*
 !/docs/runbooks/hnsw-reindex.md
@@ -51,6 +52,7 @@ e2e/.auth/
 !/docs/runbooks/migration-rollback.md
 !/docs/runbooks/stuck-quick-jobs.md
 !/docs/runbooks/spreadsheet-ingest-ops.md
+!/docs/runbooks/code-exec-sandbox.md
 .playwright-mcp
 .tmp/
 /example/

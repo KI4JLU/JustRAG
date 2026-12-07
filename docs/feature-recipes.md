@@ -19,10 +19,18 @@ No new migrations beyond 0042. `chat_kb_router_enabled` is a no-op without `?rou
 chat_plan_execute_enabled        = true        # baseline orchestrator
 chat_plan_execute_dag            = true        # DAG-shaped plans
 chat_plan_execute_tool_aware     = true        # planner sees tool catalog
-chat_code_exec_enabled           = false       # keep off until gVisor is verified
 ```
 
-Migration **0043**. `code_exec` requires docker `--runtime=runsc` in `/etc/docker/daemon.json`; security-review `internal/mcp/builtin/code_exec.go` before prod. Planner falls back LLM-error → legacy DAG → flat.
+Migration **0043**. The planner never gets `code_exec` (see Code execution). Planner falls back LLM-error → legacy DAG → flat.
+
+## Code execution (`code_exec`)
+
+```
+SANDBOX_URL, SANDBOX_TOKEN                     # app server env: the sandbox service
+chat_code_exec_enabled           = true        # GLOBAL-ONLY, default false
+```
+
+No migration. First set up the sandbox and pass its acceptance script: `docs/runbooks/code-exec-sandbox.md`. Only a chat that attaches a `codeexec.Turn` can use the tool (`docs/api-contracts/code-exec.md`); the topic chats and planners cannot. A long run needs `chat_turn_budget_seconds` 0 or well above 150 in that chat.
 
 ## Answer-time tool calling
 
@@ -392,7 +400,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE <db_user> IN SCHEMA tabular
 
 See `docs/runbooks/spreadsheet-ingest-ops.md` for sizing, the large-file gate, the orphan sweep, alerting, and the acceptance procedure.
 
-**Phase 3:** prompt-guidance only — Recharts JSON in a ` ```chart ` block rendered by the frontend ChartRenderer; non-SQL reshapes use code_exec (gated by `chat_code_exec_enabled`). Specs in `docs/superpowers/specs/2026-05-28-tabular-data-qa-design.md` (Phase 1) and `docs/superpowers/specs/2026-09-04-spreadsheet-ingest-rework-design.md` (Phase 2, current mechanism).
+**Phase 3:** prompt-guidance only — Recharts JSON in a ` ```chart ` block rendered by the frontend ChartRenderer; `code_exec` is not available in topic chats. Specs in `docs/superpowers/specs/2026-05-28-tabular-data-qa-design.md` (Phase 1) and `docs/superpowers/specs/2026-09-04-spreadsheet-ingest-rework-design.md` (Phase 2, current mechanism).
 
 ## HyPE — hypothetical prompt embeddings (ingest + retrieval)
 

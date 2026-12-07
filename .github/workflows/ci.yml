@@ -40,6 +40,8 @@ jobs:
               - 'API.md'
               - 'eval/golden/**'
               - 'test/fixtures/**'
+              # Image of the sandbox runner (cmd/sandbox-runner).
+              - 'sandbox/**'
               - '.github/workflows/ci.yml'
             web:
               - 'web/**'
