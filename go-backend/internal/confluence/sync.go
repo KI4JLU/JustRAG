@@ -20,6 +20,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/jobs"
+	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/storage"
 	"github.com/justrag/go-backend/internal/vector"
@@ -579,6 +580,12 @@ func importPageAttachments(
 		if err != nil {
 			slog.Warn("failed to download attachment",
 				"pageId", pageID, "title", att.Title, "error", err)
+			continue
+		}
+
+		if parser.IsUnsupportedBinary(att.MediaType, att.Title, data) {
+			slog.Info("skipping unsupported binary attachment",
+				"pageId", pageID, "title", att.Title, "mediaType", att.MediaType)
 			continue
 		}
 

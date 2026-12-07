@@ -78,6 +78,9 @@ func parseAndSplitAttachment(ctx context.Context, factory *parser.Factory, filen
 		MimeType: mimeType,
 		FileSize: int64(len(data)),
 	})
+	if errors.Is(err, parser.ErrBinaryContent) {
+		return nil, "", errUnsupportedType
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %w", errParseFailed, err)
 	}
