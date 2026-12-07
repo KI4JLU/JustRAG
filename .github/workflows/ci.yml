@@ -10,7 +10,15 @@ jobs:
   # instead of workflow-level `paths:` because a skipped job still reports a
   # (successful) status, while a workflow that never starts leaves required
   # checks pending forever and blocks the merge.
+  #
+  # Only pull requests are filtered. On a push, paths-filter compares main with
+  # the default branch (development), an empty diff right after a release merge,
+  # and development with the previous push only, so a web-only push could turn a
+  # broken Go build green. go/web therefore run unless this job SUCCEEDED and
+  # said no: skipped (push) or failed (API error) means run, because a skipped
+  # required check counts as passed.
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -26,6 +34,12 @@ jobs:
           filters: |
             go:
               - 'go-backend/**'
+              # Read by Go tests: CSP hash + app shell, route drift, golden
+              # set loader, parser fixtures.
+              - 'web/index.html'
+              - 'API.md'
+              - 'eval/golden/**'
+              - 'test/fixtures/**'
               - '.github/workflows/ci.yml'
             web:
               - 'web/**'
@@ -38,7 +52,7 @@ jobs:
 
   go:
     needs: changes
-    if: needs.changes.outputs.go == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -77,6 +91,8 @@ jobs:
       TEST_VECTOR_DSN: postgres://justrag:justrag@localhost:5432/justrag_vector
       # CI-only dummy; config.Load requires >=32 chars even for cmd/migrate.
       JWT_SECRET: ci-only-Jwt-secret-0123456789-abcdef
+      # Used by both the cache key and the install step.
+      GOVULNCHECK_VERSION: v1.6.0
     steps:
       - uses: actions/checkout@v6
       # v6 is the first node24 release; v5 runs on the deprecated node20.
@@ -110,16 +126,16 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/go/bin/govulncheck
-          key: govulncheck-v1.6.0-${{ runner.os }}-${{ hashFiles('go-backend/go.mod') }}
+          key: govulncheck-${{ env.GOVULNCHECK_VERSION }}-${{ runner.os }}-${{ hashFiles('go-backend/go.mod') }}
       - name: govulncheck
         # Pinned like every other tool in this workflow (golangci-lint v2.1.6,
         # the Go toolchain via go.mod). @latest would let an upstream release
-        # change CI's pass/fail behaviour without a commit here; bump this line
-        # deliberately. The vulnerability DATABASE is still fetched fresh on
+        # change CI's pass/fail behaviour without a commit here; bump
+        # GOVULNCHECK_VERSION deliberately. The vulnerability DATABASE is still fetched fresh on
         # every run, so pinning the binary does not staleness-freeze findings.
         run: |
           if [ "${{ steps.govulncheck-cache.outputs.cache-hit }}" != "true" ]; then
-            go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
+            go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
           fi
           govulncheck ./...
       - name: test (race)
@@ -137,7 +153,7 @@ jobs:
 
   web:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
