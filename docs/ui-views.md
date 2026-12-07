@@ -150,6 +150,8 @@ When `GET /api/agents` lists Atlas Agent, the sidebar’s “New Chat” opens `
 
 The transcript uses the shared turn reader for streaming, stop, and recovery after a reload. “Open content” opens the chat’s citations or the user’s file library. The attached topic’s citation and document permissions apply to its answers. When agent discovery is empty, the sidebar keeps its usual topic actions and an agent URL returns to the topic overview.
 
+For saved agent chats, the composer shows a context ring above 30% usage when summarization is enabled. Its popover shows the percentages by category, the configured threshold and the action to summarize older messages. The transcript announces summarization in progress, including on reconnect. Each saved summary follows the last covered message, with its local time and an expandable card. Restricted cards omit the summary text and retained file/source counts. Context refreshes on open, completed compaction and turn settlement. See the [context contract](api-contracts/agent-context.md).
+
 ## Topic view
 
 Rendered for `/kb/<id>` and `/c/<id>`. While the topic resolves, the main area shows a spinner for a new chat or a transcript skeleton for a saved chat.

@@ -1,6 +1,10 @@
 import { ChatSwitchShortcut } from '../history/ChatSwitchShortcut';
+import { AgentContextIndicator, AgentCompactionNote } from './AgentContextIndicator';
+import { AgentSummaryCards } from './AgentSummaryCards';
+import { contextDividers } from './contextDividers';
+import { useAgentContext } from '../../hooks/useAgentContext';
 import { AgentInterruptCard } from './AgentInterruptCard';
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Badge, Button, ChatStage, ChatStageColumn, Notice, PromptInput, PromptInputSubmit, PromptInputTextarea,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
   MessageScrollerButton, Skeleton, Spinner } from '@ki4jlu/design-system';
@@ -34,7 +38,7 @@ interface Props {
 
 const NO_FILES: FileEntry[] = [];
 
-function AgentComposer({ chat, paused }: { chat: ReturnType<typeof useChat>; paused: boolean }) {
+function AgentComposer({ chat, paused, contextIndicator }: { chat: ReturnType<typeof useChat>; paused: boolean; contextIndicator: ReactNode }) {
   const { t } = useTheme();
   const { draft, textareaRef, chatLoadFailed, handleSendMessage, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
   const text = useSyncExternalStore(draft.subscribe, draft.get);
@@ -48,6 +52,7 @@ function AgentComposer({ chat, paused }: { chat: ReturnType<typeof useChat>; pau
       <PromptInputTextarea id="chat-message-input" ref={textareaRef} value={text}
         aria-label={t('agentPrompt')} placeholder={t(paused ? 'agentPaused' : 'agentPrompt')} disabled={locked}
         onChange={event => draft.set(event.target.value)} />
+      {contextIndicator}
       {canStopTurn ? <PromptInputSubmit type="button" status="streaming" disabled={stoppingTurn}
         aria-label={t('chatTurnStop')} onClick={stopTurn} /> :
         <PromptInputSubmit aria-label={t('sendMessage')} disabled={locked || loading || !text.trim()} />}
@@ -103,6 +108,12 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   const paused = !!marker?.turn?.approvalPending;
   const sections = useMessageSections();
   const rights = kbSourceRights(kb ?? null);
+  const context = useAgentContext(entry?.id, entry?.kbId, marker?.turn);
+  const dividers = useMemo(() => contextDividers(chat.messages, context.snapshot?.compactions), [chat.messages, context.snapshot?.compactions]);
+  const summaryAt = (boundary: number) => {
+    const cards = dividers.get(boundary);
+    return cards && <AgentSummaryCards cards={cards} seeCitations={!kbId || (!!kb && rights.seeCitations)} />;
+  };
   const { openKbFile, previewHost } = useLibraryPreview({ canDownload: !!kb && rights.downloadSources });
   const openSource = useCallback((id: string, name: string, page?: number, focus?: PdfFocus) => {
     if (kbId && kb && rights.previewSources) openKbFile({ id, name, mime: '', kbId, page, focus });
@@ -120,7 +131,8 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
           resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
           <AgentTopicPicker topics={topics} status={topicsStatus} selected={kb} disabled={chat.loading || paused}
             onSelect={setPicked} retry={reloadTopics} />}
-        composer={<AgentComposer chat={chat} paused={paused} />}>
+        composer={<AgentComposer chat={chat} paused={paused}
+          contextIndicator={<AgentContextIndicator context={context} running={chat.loading || marker?.turn?.status === 'running'} />} />}>
         {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
           <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :
           !entry && !chat.messages.length ? <ChatStageColumn><h1>{agent.name}</h1></ChatStageColumn> : (
@@ -128,18 +140,20 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
               <MessageScroller>
                 <MessageScrollerViewport>
                   <ChatStageColumn asChild>
-                    <MessageScrollerContent className="transcript" aria-busy={chat.loading}>
+                    <MessageScrollerContent className="transcript" aria-busy={chat.loading && !context.compacting}>
+                      {summaryAt(0)}
                       {chat.messages.map((message, index) => {
                         const id = messageSectionKey(message);
                         const latest = index === chat.messages.length - 1;
-                        return <MessageScrollerItem key={id} messageId={id} scrollAnchor={message.role === 'user'} className="transcript-row">
+                        return <Fragment key={id}><MessageScrollerItem messageId={id} scrollAnchor={message.role === 'user'} className="transcript-row">
                           {latest && chat.loading && message.role === 'ai' && !message.content && !message.turnQueued ?
                             <Spinner variant="dots" label={t('preparingAnswer')} /> :
                             <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
                               kbId={kbId} showCitations={!!kb && rights.seeCitations} onPdfOpen={preview} onPreviewSource={preview}
                               sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />}
-                        </MessageScrollerItem>;
+                        </MessageScrollerItem>{summaryAt(index + 1)}</Fragment>;
                       })}
+                      {context.compacting && <AgentCompactionNote />}
                       {paused && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} selectQuestion={chat.setActiveLeafId} />}
                     </MessageScrollerContent>
                   </ChatStageColumn>

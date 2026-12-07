@@ -4,6 +4,7 @@ import { addMessageToTree, remapMessageId, removeSubtree, updateMessageInTree } 
 
 export interface TurnAnswer {
   interrupts?: AgentInterrupt[];
+  contextProgress?: { compacting: boolean; refreshKey?: string };
   turnId: string;
   answerId?: string;
   questionId?: string;
