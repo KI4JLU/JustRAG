@@ -35,6 +35,7 @@ type Agent struct {
 	Path        string   `yaml:"-" json:"path"`
 }
 type Skill struct {
+	Definition  string            `yaml:"-" json:"definition,omitempty"`
 	Name        string            `yaml:"name" json:"name"`
 	Description string            `yaml:"description" json:"description"`
 	Body        string            `yaml:"-" json:"body"`
@@ -193,6 +194,7 @@ func Parse(files map[string]string) (Snapshot, error) {
 					return s, fmt.Errorf("invalid skill %s", p)
 				}
 				skill.Body = b
+				skill.Definition = body
 				s.Skills = append(s.Skills, skill)
 			} else {
 				if resources[parts[1]] == nil {

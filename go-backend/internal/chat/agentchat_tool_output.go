@@ -23,11 +23,13 @@ func outputCap(name string) int {
 }
 
 func boundedToolOutput(name string, result map[string]any) map[string]any {
+	return boundedResponse(name, result, outputCap(name))
+}
+func boundedResponse(name string, result map[string]any, limit int) map[string]any {
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return map[string]any{"error": "tool returned an invalid result"}
 	}
-	limit := outputCap(name)
 	if len(raw) <= limit {
 		return result
 	}
@@ -61,9 +63,18 @@ func boundedToolOutput(name string, result map[string]any) map[string]any {
 
 // capAgentToolResult runs after dispatch, before ADK persists or displays the
 // result. This also covers plugin tools that do not use the MCP bridge.
-func capAgentToolResult(_ agent.Context, t tool.Tool, _, result map[string]any, err error) (map[string]any, error) {
+func capAgentToolResult(_ agent.Context, t tool.Tool, args, result map[string]any, err error) (map[string]any, error) {
 	if err != nil || result == nil {
 		return nil, err
+	}
+	if t.Name() == skillScriptTool {
+		// Retain a bounded path even when stdout consumes the entire result budget.
+		path, _ := args["path"].(string)
+		path = truncateRunes(path, 240)
+		encoded, _ := json.Marshal(map[string]string{"path": path})
+		out := boundedResponse(t.Name(), result, outputCap(t.Name())-len(encoded))
+		out["path"] = path
+		return out, nil
 	}
 	return boundedToolOutput(t.Name(), result), nil
 }

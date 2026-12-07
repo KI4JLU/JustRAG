@@ -16,6 +16,7 @@ const keptChat = "(pinned_at IS NOT NULL OR section_id IS NOT NULL)"
 // GetChatHistoryPage reads plain and kept chats in one snapshot. Inlining
 // mine lets each arm seek its own partial index before checking for branches.
 func (s *PGStore) GetChatHistoryPage(ctx context.Context, userID, sysRole string, p HistoryPageParams) ([]ChatListRow, error) {
+	p.includeAgentChats = readBool(ctx, s, "agent_chat_enabled", false)
 	sql, args := historyPageQuery(userID, sysRole, p)
 	rows, err := pgxutil.QueryRows[allChatsDBRow](ctx, s.pool, sql, args...)
 	if err != nil {
@@ -49,7 +50,7 @@ func historyPageQuery(userID, sysRole string, p HistoryPageParams) (string, []an
 	if p.Section != "" {
 		// web/src/utils/topicSection.ts uses the effective role for private
 		// topics and membership of the caller's public overview otherwise.
-		plain += ` AND CASE
+		plain += ` AND kb_id IS NOT NULL AND CASE
 			WHEN kb_visibility = 'public' THEN CASE WHEN kb_id IN (
 			    SELECT kb.id FROM knowledge_bases kb WHERE kb.visibility = 'public' AND ` + kbsubs.SubscribedSQL + `
 			) THEN 'shared-topics' ELSE 'discover' END
@@ -64,6 +65,6 @@ func historyPageQuery(userID, sysRole string, p HistoryPageParams) (string, []an
 			order = "CASE WHEN " + keptChat + " THEN updated_at ELSE created_at END"
 		}
 	}
-	return "WITH " + kbaccess.VisibleKBsCTE + ", mine AS NOT MATERIALIZED (" + visibleChatHistory +
+	return "WITH " + kbaccess.VisibleKBsCTE + ", mine AS NOT MATERIALIZED (" + visibleChatHistory(p.includeAgentChats) +
 		"), recent AS (" + recent + ") " + chatHistoryResult + " ORDER BY " + order + " DESC, id DESC", args
 }

@@ -32,13 +32,17 @@ func settingsOf(d AgentDefinition) agentSettings {
 // effectiveAgent starts with the same code definition as the runner. A missing
 // override row leaves the defaults in force. A failed read refuses admission.
 func (h *AgentChatHandler) effectiveAgent(ctx context.Context, id string) (AgentDefinition, bool, error) {
-	d, ok := h.d.lookupAgent(id)
-	if !ok || h.d.Store == nil {
+	return h.d.Store.effectiveAgent(ctx, h.d.lookupAgent, id)
+}
+
+func (store *PGStore) effectiveAgent(ctx context.Context, lookup func(string) (AgentDefinition, bool), id string) (AgentDefinition, bool, error) {
+	d, ok := lookup(id)
+	if !ok || store == nil {
 		return d, ok, nil
 	}
 	var s agentSettings
-	err := h.d.Store.pool.QueryRow(ctx, `SELECT display_name,description,max_steps,availability
-        FROM harness_agent_settings WHERE agent_id=$1`, id).Scan(&s.Name, &s.Description, &s.MaxSteps, &s.Availability)
+	err := store.pool.QueryRow(ctx, `SELECT display_name,description,max_steps,availability
+        FROM harness_agent_settings WHERE agent_id=$1`, d.ID).Scan(&s.Name, &s.Description, &s.MaxSteps, &s.Availability)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return d, true, nil

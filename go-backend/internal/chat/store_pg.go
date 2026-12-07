@@ -137,6 +137,8 @@ func toChatRow(r chatDBRow) ChatRow {
 // chatHistoryDBRow is a chat and its owner's turn and read state.
 type chatHistoryDBRow struct {
 	chatDBRow
+	AgentSteps           int64                 `db:"harness_steps"`
+	AgentPaused          bool                  `db:"agent_paused"`
 	Turn                 *chatturn.HistoryTurn `db:"turn"`
 	Unread               bool                  `db:"unread"`
 	ManualUnread         bool                  `db:"manual_unread"`
@@ -146,6 +148,7 @@ type chatHistoryDBRow struct {
 
 func (r chatHistoryDBRow) chatRow() ChatRow {
 	row := toChatRow(r.chatDBRow)
+	row.agentSteps, row.agentPaused = r.AgentSteps, r.AgentPaused
 	row.HistoryState = &chatturn.HistoryState{Turn: r.Turn, Unread: r.Unread, ManualUnread: r.ManualUnread, ManualUnreadRevision: r.ManualUnreadRevision, Seq: r.Seq}
 	return row
 }
@@ -272,13 +275,21 @@ type allChatsDBRow struct {
 	KBRole       string `db:"kb_role"`
 }
 
-const visibleChatHistory = `
+const historySelection = `
 	SELECT c.id, c.kb_id, c.user_id, c.title, c.type, c.created_at, c.updated_at,
-	       c.branched_from_chat_id, c.role_id, c.preview_role, c.harness_agent_id, c.pinned_at, c.pin_position, c.section_id,
-	       v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role
-	FROM chats c
-	JOIN visible_kbs v ON v.id = c.kb_id
-	WHERE c.user_id = $1::uuid AND v.role IS NOT NULL`
+	       c.branched_from_chat_id, c.role_id, c.preview_role, c.harness_agent_id, c.harness_steps,
+	       c.harness_paused_limit, c.pinned_at, c.pin_position, c.section_id, `
+
+func visibleChatHistory(includeAgentChats bool) string {
+	sql := historySelection + `v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role
+		FROM chats c JOIN visible_kbs v ON v.id = c.kb_id
+		WHERE c.user_id = $1::uuid AND v.role IS NOT NULL`
+	if includeAgentChats {
+		sql += " UNION ALL " + historySelection + `'' AS kb_name, '' AS kb_visibility, '' AS kb_role
+			FROM chats c WHERE c.user_id=$1::uuid AND c.kb_id IS NULL AND c.harness_agent_id IS NOT NULL`
+	}
+	return sql
+}
 
 const chatColumns = `
 	c.id, COALESCE(c.kb_id::text, '') AS kb_id, c.user_id, c.title, c.type,
@@ -296,7 +307,7 @@ const historyChatState = `,
 		HAVING count(*) > 1
 	) AS has_branches` + historyTurnState
 
-const historyTurnState = `, ` + chatturn.HistoryTurnSQL + ` AS turn, ` + chatturn.HistoryUnreadSQL + ` AS unread,
+const historyTurnState = `, c.harness_steps, (c.harness_paused_limit IS NOT NULL) AS agent_paused, ` + chatturn.HistoryTurnSQL + ` AS turn, ` + chatturn.HistoryUnreadSQL + ` AS unread,
 	` + chatturn.HistoryManualUnreadSQL + ` AS manual_unread,
 	` + chatturn.HistoryManualUnreadRevisionSQL + ` AS manual_unread_revision, ` + chatturn.HistorySeqSQL + ` AS seq`
 
@@ -310,15 +321,16 @@ const chatHistoryResult = `
 // most recently active. The cap is on the plain history only, so it never
 // drops a kept chat however many there are or however long ago one was
 // used. A chat is listed only while the user can still
-// open its topic: the join against kbaccess.VisibleKBsCTE drops chats in a
+// open its topic. Independent agents without a topic join the list when their
+// global surface is enabled. The join against kbaccess.VisibleKBsCTE drops chats in a
 // topic whose membership was removed or that was unpublished, which the
 // chat's own routes would refuse anyway. Library chats have their own list.
 // Branch and turn state are computed for the capped rows only.
 func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit int) ([]ChatListRow, error) {
-	const sql = `
+	sql := `
 		WITH ` + kbaccess.VisibleKBsCTE + `,
 		mine AS (
-			` + visibleChatHistory + `
+			` + visibleChatHistory(readBool(ctx, s, "agent_chat_enabled", false)) + `
 		),
 		recent AS (
 			(SELECT * FROM mine WHERE ` + keptChat + ` ORDER BY updated_at DESC LIMIT $5)

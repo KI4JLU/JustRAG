@@ -48,17 +48,26 @@ func run(ctx context.Context, getenv func(string) string, out io.Writer, now fun
 		}
 		// Distinct first words keep one mode from warming the other's prefix.
 		prefix := mode + "\n" + strings.Repeat("The library contains maps, journals and books.\n", 768)
-		var pair [2]sample
-		for i, ending := range []string{"Reply with A.", "Reply with B."} {
+		var requests [4]sample
+		endings := [2]string{"Reply with A.", "Reply with B."}
+		for i := range requests {
+			if i == len(endings) {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Second):
+				}
+			}
+			ending := endings[i%len(endings)]
 			req := ai.ChatRequest{Model: model, MaxTokens: 1, Messages: []ai.ChatMessage{{Role: "user", Content: prefix + ending}}}
 			s, err := measure(ctx, client, req, stream, now)
 			if err != nil {
 				return fmt.Errorf("%s request %d: %w", mode, i+1, err)
 			}
-			pair[i] = s
+			requests[i] = s
 			fmt.Fprintf(out, "%s request=%d prompt_tokens=%d cached_tokens=%d %s=%s\n", mode, i+1, s.usage.PromptTokens, s.usage.CachedTokens(), latencyLabel, s.latency)
 		}
-		fmt.Fprintf(out, "%s: %s\n", mode, classify(pair[0], pair[1]))
+		fmt.Fprintf(out, "%s: %s\n", mode, classify(requests))
 	}
 	return nil
 }
@@ -112,12 +121,17 @@ func requestError(err error) error {
 	return errors.New("request failed before a complete response")
 }
 
-func classify(first, second sample) string {
-	if first.usage.CachedTokens() > 0 || second.usage.CachedTokens() > 0 {
-		return "caches and reports"
+func classify(requests [4]sample) string {
+	for _, s := range requests {
+		if s.usage.CachedTokens() > 0 {
+			return "caches and reports"
+		}
 	}
-	if second.latency <= first.latency/2 && first.latency-second.latency >= 100*time.Millisecond {
-		return "caches but does not report (timing estimate)"
+	cold := requests[0].latency
+	for _, later := range requests[1:] {
+		if later.latency <= cold/2 && cold-later.latency >= 100*time.Millisecond {
+			return "caches but does not report (timing estimate)"
+		}
 	}
 	return "does not cache (timing estimate)"
 }
