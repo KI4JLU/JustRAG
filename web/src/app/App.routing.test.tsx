@@ -1011,13 +1011,15 @@ describe('Atlas agent chat in the shell', () => {
     enable(url => url.endsWith(`/api/chats/${C8}/messages`) ? rows : undefined);
     const fallback = globalThis.fetch;
     const posts: RequestInit[] = [];
+    let admit!: () => void;
+    const pending = new Promise<void>(resolve => { admit = resolve; });
     vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
       if (url.endsWith('/api/agents/atlas/agui/chat')) {
         posts.push(init!);
         const body = new ReadableStream<Uint8Array>({ start(controller) {
           controller.enqueue(new TextEncoder().encode('id: 1\ndata: {"type":"TEXT_MESSAGE_CONTENT","messageId":"a","delta":"Atlas antwortet."}\n\n'));
         } });
-        return Promise.resolve(new Response(body, { headers: { 'X-Chat-Id': C8, 'X-Chat-Turn-Id': 'turn' } }));
+        return pending.then(() => new Response(body, { headers: { 'X-Chat-Id': C8, 'X-Chat-Turn-Id': 'turn' } }));
       }
       if (url.includes(`/api/chats/${C8}/turns`)) return Promise.resolve(Response.json([{ id: 'turn', chatId: C8,
         questionMessageId: 'q', answerMessageId: 'a', cursor: 0, content: '', status: 'running',
@@ -1033,7 +1035,12 @@ describe('Atlas agent chat in the shell', () => {
       await userEvent.click(await screen.findByRole('option', { name: KB1.name }));
     }
     await userEvent.type(input, 'Was bedeutet das?{Enter}');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    await userEvent.type(input, 'Nächste Frage');
+    await act(async () => admit());
     await waitFor(() => expect(path()).toBe(chatUrl(C8)));
+    expect(screen.getByRole('textbox', { name: translations.agentPrompt.de })).toBe(input);
+    expect(input).toHaveValue('Nächste Frage');
     expect(await screen.findByText('Atlas antwortet.')).toBeVisible();
     expect(within(screen.getByRole('main')).getAllByText('Was bedeutet das?')).toHaveLength(1);
     const data = JSON.parse(posts[0].body as string);
@@ -1044,6 +1051,10 @@ describe('Atlas agent chat in the shell', () => {
       expect(await screen.findByText(translations.agentBoundTopic.de.replace('{name}', KB1.name))).toBeVisible();
       expect(screen.queryByRole('button', { name: translations.agentTopic.de })).toBeNull();
     }
+    await userEvent.click(screen.getByText(entry.title, { selector: '[data-testid="history-item-title"]' }));
+    expect(await screen.findByText(ANSWERS[C9])).toBeVisible();
+    expect(screen.getByRole('textbox', { name: translations.agentPrompt.de })).toHaveValue('');
+
   });
 
   it('merges both histories and opens a KB-less agent chat by its own URL', async () => {

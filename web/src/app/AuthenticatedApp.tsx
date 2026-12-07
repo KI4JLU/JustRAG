@@ -149,6 +149,14 @@ function AuthenticatedAppInner() {
   const onAgent = view === 'agent-start' || !!agentEntry;
   const onTopic = view === 'kb' || (view === 'chat' && !agentEntry);
   const [agentDraftKey, setAgentDraftKey] = useState(0);
+  const [admittedDraft, setAdmittedDraft] = useState<{ chatId: string; key: number } | null>(null);
+  // Once the saved route owns this composer, a later visit to /chat needs a fresh draft.
+  if (agentEntry && admittedDraft?.chatId === agentEntry.id && agentDraftKey === admittedDraft.key) {
+    setAgentDraftKey(agentDraftKey + 1);
+  }
+  const agentViewKey = agentEntry
+    ? (agentEntry.id === admittedDraft?.chatId ? admittedDraft.key : agentEntry.id)
+    : agentDraftKey;
 
   /* The advanced settings page (RAG settings, evals, workflow; KbSettingsPanel)
    * deliberately has NO URL: it is experimental and partly deprecated, so it
@@ -678,11 +686,14 @@ function AuthenticatedAppInner() {
   let active: AppChromeView | null = null;
   let main: ReactNode;
   if (onAgent) {
-    main = agent ? <AgentChatView key={agentEntry?.id ?? agentDraftKey} agent={agent} entry={agentEntry} topics={topics} onNewChat={hostActions.newChat}
+    main = agent ? <AgentChatView key={agentViewKey} agent={agent} entry={agentEntry} topics={topics} onNewChat={hostActions.newChat}
       topicsStatus={kbMgmt.kbsStatus} reloadTopics={kbMgmt.fetchKBs} resolveTopic={kbMgmt.resolveKbForRoute}
       onEntry={entry => {
         remember(entry.id, entry.kbId, entry);
-        if (!agentEntry) navigateTo({ view: 'chat', chatId: entry.id }, { replace: true, keepSearch: true });
+        if (!agentEntry) {
+          setAdmittedDraft({ chatId: entry.id, key: agentDraftKey });
+          navigateTo({ view: 'chat', chatId: entry.id }, { replace: true, keepSearch: true });
+        }
       }} /> : <ChatLoadingStage />;
   } else if (view === 'notifications') {
     active = 'notifications';
