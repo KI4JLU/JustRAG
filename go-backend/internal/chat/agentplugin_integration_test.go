@@ -81,9 +81,10 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	}
 	var mw auth.Middleware
 	mux := http.NewServeMux()
-	for _, pattern := range []string{"GET /admin", "POST /admin", "GET /admin/{id}", "DELETE /admin/{id}", "PUT /admin/{id}", "POST /admin/{id}/sync", "POST /admin/{id}/activate"} {
+	for _, pattern := range []string{"GET /api/admin/agent-plugins", "POST /api/admin/agent-plugins", "GET /api/admin/agent-plugins/{id}", "DELETE /api/admin/agent-plugins/{id}", "PUT /api/admin/agent-plugins/{id}", "POST /api/admin/agent-plugins/{id}/sync", "POST /api/admin/agent-plugins/{id}/activate"} {
 		mux.Handle(pattern, mw.RequireRole(auth.RoleAdmin)(http.HandlerFunc(h.AdminPlugins)))
 	}
+	mux.HandleFunc("/api/admin/agent-plugins/{id}/{action}", h.AdminPlugins)
 	mux.HandleFunc("/user/{agentId}", h.UserPlugins)
 	call := func(method, path, role, body string, want int) string {
 		t.Helper()
@@ -108,12 +109,12 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	allow := fmt.Sprintf("[%q]", source)
 	policy(allow)
 	create := fmt.Sprintf(`{"name":"Studies","branch":"main","repository_url":%q}`, source+"/test")
-	call("POST", "/admin", "user", create, 403)
-	call("POST", "/admin", "admin", strings.Replace(create, source, "https://other.example", 1), 403)
+	call("POST", "/api/admin/agent-plugins", "user", create, 403)
+	call("POST", "/api/admin/agent-plugins", "admin", strings.Replace(create, source, "https://other.example", 1), 403)
 	var created struct{ ID string }
-	require.NoError(t, json.Unmarshal([]byte(call("POST", "/admin", "admin", create, 201)), &created))
+	require.NoError(t, json.Unmarshal([]byte(call("POST", "/api/admin/agent-plugins", "admin", create, 201)), &created))
 	id := created.ID
-	path := "/admin/" + id
+	path := "/api/admin/agent-plugins/" + id
 	t.Cleanup(func() { _, _ = f.pool.Exec(context.Background(), `DELETE FROM harness_plugins WHERE id=$1`, id) })
 	call("POST", path+"/sync", "admin", "", 200)
 	detail := call("GET", path, "admin", "", 200)
@@ -131,6 +132,13 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 	call("POST", path+"/sync", "admin", "", 200)
 	activate(commit, 204)
 	activate(first, 204)
+	// A GET pattern also accepts HEAD, including requests carrying a valid write body.
+	call("HEAD", "/api/admin/agent-plugins", "admin", create, 200)
+	call("HEAD", path, "admin", fmt.Sprintf(`{"commit":%q}`, commit), 200)
+	call("POST", path+"/unknown", "admin", fmt.Sprintf(`{"commit":%q}`, commit), 405)
+	call("PUT", path+"/sync", "admin", "", 405)
+	call("PATCH", "/user/atlas", "user", "", 405)
+	require.Contains(t, call("GET", path, "admin", "", 200), fmt.Sprintf(`"live_commit":%q`, first))
 	save := fmt.Sprintf(`{"enabled":true,"available_to":"admins","connectors":[{"name":"wiki","url":%q,"enabled":true,"policy":"always_ask","bearer_token":"demo-token"}]}`, endpoint.URL)
 	call("PUT", path, "admin", save, 204)
 	require.JSONEq(t, "[]", call("GET", "/user/atlas", "user", "", 200))

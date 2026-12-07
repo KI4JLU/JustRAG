@@ -30,7 +30,8 @@ func (h *AgentChatHandler) UserPlugins(w http.ResponseWriter, r *http.Request) {
 	list := []userPlugin{}
 	var id string
 	var enabled *bool
-	if r.Method == "PUT" {
+	switch r.Method {
+	case http.MethodPut:
 		var in struct {
 			ID      string `json:"id"`
 			Enabled *bool  `json:"enabled"`
@@ -45,6 +46,10 @@ func (h *AgentChatHandler) UserPlugins(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, enabled = v.String(), in.Enabled
+	case http.MethodGet, http.MethodHead:
+	default:
+		writeAgentChatError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
 	}
 	err := pgx.BeginFunc(ctx, h.d.Store.pool, func(tx pgx.Tx) error {
 		sources, err := pluginSources(ctx, tx, enabled != nil)

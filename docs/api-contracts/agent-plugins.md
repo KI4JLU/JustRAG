@@ -45,7 +45,7 @@ Activation authorizes the prose in AGENTS.md, agent bodies and skill bodies as i
 
 ## Admin API
 
-All paths use the prefix `/api/admin/agent-plugins`. Writes and audit records commit together. The item ID is a UUID. Source, branch and display name are fixed at creation.
+All paths use the prefix `/api/admin/agent-plugins`. HEAD on the collection or item returns the GET status and headers. Writes and audit records commit together. The item ID is a UUID. Source, branch and display name are fixed at creation.
 
 | Method and suffix | Request | Successful response |
 | --- | --- | --- |
