@@ -108,9 +108,9 @@ func NewResearchExecutionHandler(
 
 			if event.Report != "" {
 				lastReport = event.Report
-			}
-			if len(event.Findings) > 0 {
-				lastFindings = append(lastFindings, event.Findings...)
+				// The report's event carries every finding; the "finding"
+				// events before it repeat them one by one.
+				lastFindings = event.Findings
 			}
 		}
 
