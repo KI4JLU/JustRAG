@@ -1,3 +1,5 @@
+//go:build chromium
+
 package fetcher
 
 // stealthScript is injected via page.EvalOnNewDocument BEFORE navigation in
