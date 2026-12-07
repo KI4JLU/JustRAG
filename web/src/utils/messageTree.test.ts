@@ -147,6 +147,26 @@ describe('findDefaultLeaf', () => {
 // ---------------------------------------------------------------------------
 // addMessageToTree
 // ---------------------------------------------------------------------------
+// Oracle for the frozen chat copy (go-backend/internal/chat/feedback_copy.go,
+// TestFrozenCopyFollowsTheRatedBranch uses the same fixture): the view follows
+// parent pointers only, so a chat whose messages have none shows its newest
+// answer alone, and the copy of that answer holds exactly that.
+describe('parentless chat (frozen copy parity)', () => {
+  it('shows the rated answer alone for Q1, A1, Q2, A2 without parents', () => {
+    const at = (s: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString();
+    const rows: Message[] = [
+      { ...msg('q1', 'user'), createdAt: at(0) },
+      { ...msg('a1', 'ai'), createdAt: at(1) },
+      { ...msg('q2', 'user'), createdAt: at(2) },
+      { ...msg('a2', 'ai'), createdAt: at(3) },
+    ];
+    const map = buildMessageMap(rows);
+    const leaf = findDefaultLeaf(map);
+    expect(leaf).toBe('a2');
+    expect(getPathToRoot(map, leaf).map(m => m.id)).toEqual(['a2']);
+  });
+});
+
 describe('addMessageToTree', () => {
   it('adds a new message and updates parent childIds', () => {
     const map = buildMessageMap(linearMessages);
