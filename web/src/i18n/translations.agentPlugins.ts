@@ -54,6 +54,7 @@ export const agentPluginTranslations = {
     pluginRunningConnector: { de: 'Nutze Konnektor', en: 'Using connector' },
     pluginSubagentStart: { de: 'Unteragent gestartet', en: 'Subagent started' },
     pluginSubagentEnd: { de: 'Unteragent beendet', en: 'Subagent finished' },
+    pluginConnectorWarning: { de: 'Konnektorwarnung', en: 'Connector warning' },
     pluginSkillLoad: { de: 'Skill geladen', en: 'Skill loaded' },
     pluginSubagent: { de: 'Unteragent', en: 'Subagent' },
     pluginResource: { de: 'Datei', en: 'File' },

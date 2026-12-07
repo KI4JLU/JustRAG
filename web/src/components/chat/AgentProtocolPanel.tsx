@@ -21,7 +21,7 @@ interface ProtocolPage {
 }
 
 const detailLabels: Record<string, string> = {
-  plugin_id: 'pluginId', agent: 'pluginSubagent', skill: 'pluginSkill', resource: 'pluginResource',
+  plugin_id: 'pluginId', connector: 'pluginConnector', agent: 'pluginSubagent', skill: 'pluginSkill', resource: 'pluginResource',
   model: 'agentLogModel', prompt_tokens: 'agentLogInput', cached_tokens: 'agentLogCached', completion_tokens: 'agentLogOutput',
   approved: 'agentLogApproved', scope: 'agentLogScope', automatic: 'agentLogAutomatic', tool: 'agentLogTool',
   status: 'agentLogStatus', size_bytes: 'agentLogBytes', truncated: 'agentLogTruncated', preview: 'agentLogPreview',
@@ -30,6 +30,7 @@ const detailLabels: Record<string, string> = {
 };
 
 const eventLabels: Record<string, string> = {
+  'agent.connector_warning': 'pluginConnectorWarning',
   'agent.subagent_start': 'pluginSubagentStart', 'agent.subagent_end': 'pluginSubagentEnd', 'agent.skill_load': 'pluginSkillLoad',
 };
 

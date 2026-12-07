@@ -43,6 +43,7 @@ it('groups a subagent run with its skill, end status and plugin-scoped step coun
     { ...base, id: 'b', type: 'agent.skill_load', details: { skill: 'werktage', resource: 'beispiel.txt' } },
     { ...base, id: 'c', type: 'agent.subagent_end', details: { status: 'step_limit_reached' } },
     { ...base, id: 'd', actor: 'atlas', type: 'agent.skill_load', details: { skill: 'other' } },
+    { ...base, id: 'e', actor: 'atlas', type: 'agent.connector_warning', details: { connector: 'wiki', reason: 'invalid_input_schema' } },
   ] } });
   render(<AgentProtocolPanel chatId="chat" />);
   const group = within(await screen.findByRole('list', { name: actor }));
@@ -51,5 +52,11 @@ it('groups a subagent run with its skill, end status and plugin-scoped step coun
     expect(group.getByText(text)).toBeVisible();
   }
   expect(group.queryByText('other')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'pluginConnectorWarning' }));
+  const warnings = within(screen.getByRole('list', { name: 'agentLogEvents' }));
+  expect(warnings.getAllByRole('listitem')).toHaveLength(1);
+  for (const text of ['pluginConnectorWarning', 'pluginConnector', 'wiki', 'invalid_input_schema']) {
+    expect(warnings.getByText(text)).toBeVisible();
+  }
   expect(screen.getAllByTitle(actor).some(el => el.textContent?.includes('Steps: 3'))).toBe(true);
 });
