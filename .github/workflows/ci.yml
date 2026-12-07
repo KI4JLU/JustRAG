@@ -60,10 +60,10 @@ jobs:
       run:
         working-directory: go-backend
     services:
-      # pgvector-enabled Postgres backing the `integration`-tagged
-      # cascade/vector/kg/tabular/processor tests. Hosts two databases (justrag +
-      # justrag_vector, created in the migrate step below) because cmd/migrate
-      # deliberately skips the vector migration tree on single-DB setups.
+      # pgvector-enabled Postgres backing the `integration`-tagged tests.
+      # Hosts two databases (justrag + justrag_vector, created in the migrate
+      # step below) because cmd/migrate deliberately skips the vector migration
+      # tree on single-DB setups.
       # Pinned to the same pgvector build and Postgres major as the compose
       # files so CI cannot pass against a different engine than production.
       postgres:
@@ -140,28 +140,33 @@ jobs:
             go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
           fi
           govulncheck ./...
-      - name: test (race)
-        run: go test -race -count=1 ./...
-      - name: migrate (integration DBs)
+      - name: migrate (test DBs)
         env:
           PGPASSWORD: justrag
         run: |
           psql -h localhost -U justrag -d justrag -c "CREATE DATABASE justrag_vector OWNER justrag"
           go run ./cmd/migrate
-      - name: test (integration, DB-backed)
-        run: go test -tags integration -race -count=1 ./internal/cascade/... ./internal/vector/... ./internal/kg/... ./internal/tabular/... ./internal/processor/... ./internal/adminkboverview/... ./internal/adminglobalkbs/... ./internal/kbmembers/... ./internal/kb/... ./internal/authhandler/... ./internal/kbvisibility/... ./internal/kbsubs/... ./internal/usage/... ./internal/kbinvites/... ./internal/syncsched/... ./internal/sheetsource/... ./internal/files/... ./internal/eval/... ./internal/ragassamples/... ./internal/adminagentmetrics/... ./internal/userfiles/... ./internal/codeexec/... ./internal/globalsearch/... ./internal/kbfilters/... ./internal/owuicompat/... ./internal/adminconfigs/... ./internal/glossaryaccess/... ./internal/glossarymembers/... ./internal/translator/... ./internal/adminusers/... ./internal/users/... ./internal/migrate/...
+      # Every package runs exactly once, unit and integration tests together
+      # (the tag only adds files), so a new package needs no entry here. A
+      # package that cannot share the database with others goes into the
+      # pattern AND into a step of its own below.
+      - name: test (race)
+        run: |
+          set -o pipefail
+          pkgs=$(go list ./... | grep -vE '/internal/(chat|adkbridge|agui|notifications|chatturn)(/|$)')
+          go test -tags integration -race -count=1 $pkgs
       # On their own, one package at a time: their tests drop throwaway schemas
       # whose foreign keys point at public.users, which deadlocks with a
       # package that deletes users at the same time.
-      - name: test (integration, throwaway schemas)
+      - name: test (race, throwaway schemas)
         run: go test -tags integration -race -count=1 -p 1 ./internal/chat/... ./internal/adkbridge/... ./internal/agui/...
       # On its own: a broadcast fans out over the whole users table, which
       # the packages above create and delete rows in concurrently.
-      - name: test (integration, notifications)
+      - name: test (race, notifications)
         run: go test -tags integration -race -count=1 ./internal/notifications/...
       # On its own: the sweeper settles every expired turn in the database,
       # including those of other packages' tests.
-      - name: test (integration, chat turns)
+      - name: test (race, chat turns)
         run: go test -tags integration -race -count=1 ./internal/chatturn/...
       - name: benchmark smoke
         run: go test -run='^$' -bench=. -benchtime=1x -benchmem ./...
