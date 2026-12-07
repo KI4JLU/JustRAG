@@ -1,3 +1,4 @@
+//nolint:bodyclose // the request helpers close every body through t.Cleanup
 package runner
 
 import (
@@ -533,6 +534,7 @@ func TestRefusedBeforeClaim(t *testing.T) {
 }
 
 func testRefusedBeforeClaim(t *testing.T, set func(*Config)) {
+	t.Helper()
 	cfg := testConfig(t)
 	set(&cfg)
 	url := serve(t, cfg) // single use: a refusal that claims breaks the last step

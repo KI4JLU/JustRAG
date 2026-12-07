@@ -1,3 +1,4 @@
+//nolint:thelper // the poolTest callbacks are test bodies, not helpers
 package manager
 
 import (
