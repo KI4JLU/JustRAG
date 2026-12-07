@@ -110,65 +110,18 @@ const feedbackAncestry = `
 	SELECT role, content, created_at, sources, structured_table FROM path
 	WHERE role IN ('user', 'ai') ORDER BY depth DESC`
 
-// legacyTranscript reads an unthreaded chat up to the rated message, oldest
-// first, when the whole chat has no parent pointer at all; otherwise it
-// returns no rows.
-const legacyTranscript = `
-	SELECT m.role, m.content, m.created_at, m.sources, m.structured_table
-	FROM messages m, (SELECT created_at, id FROM messages WHERE id = $1 AND chat_id = $2) rated
-	WHERE m.chat_id = $2 AND (m.created_at, m.id) <= (rated.created_at, rated.id)
-	  AND NOT EXISTS (SELECT 1 FROM messages t WHERE t.chat_id = $2 AND t.parent_message_id IS NOT NULL)
-	ORDER BY m.created_at, m.id`
-
-// feedbackTranscript returns the messages a frozen copy of messageID holds.
-//
-// The rule is the conversation view's: the rated message and its ancestors
-// (feedbackAncestry). An answer without a parent is a root, and its copy is
-// the answer alone — anything earlier in the chat may belong to another
-// branch the person never saw next to it.
-//
-// The one exception is a positively identified legacy chat: no message of
-// the chat has a parent pointer (written before branching or by a client
-// that sends none), and the messages up to the rated one alternate question
-// and answer, beginning with a question and ending with the rated answer.
-// Such a transcript is unambiguous: there are no versions, so the
-// chronological prefix is the conversation. Any other shape — one parent
-// pointer anywhere, two questions or answers in a row, another role —
-// keeps the answer alone.
+// feedbackTranscript returns the messages a frozen copy of messageID holds:
+// exactly what the conversation view shows for it, the rated message and its
+// ancestors (feedbackAncestry). The view follows parent pointers only
+// (getPathToRoot), so an answer without a parent is a root and its copy is
+// the answer alone — also in a chat written before branching, where the view
+// shows nothing earlier next to it either.
 func feedbackTranscript(ctx context.Context, tx pgx.Tx, messageID, chatID string) ([]transcriptRow, error) {
 	path, err := pgxutil.QueryRows[transcriptRow](ctx, tx, feedbackAncestry, messageID, chatID)
 	if err != nil {
 		return nil, fmt.Errorf("load feedback transcript: %w", err)
 	}
-	if len(path) != 1 {
-		return path, nil
-	}
-	legacy, err := pgxutil.QueryRows[transcriptRow](ctx, tx, legacyTranscript, messageID, chatID)
-	if err != nil {
-		return nil, fmt.Errorf("load legacy feedback transcript: %w", err)
-	}
-	if unambiguousLegacy(legacy) {
-		return legacy, nil
-	}
 	return path, nil
-}
-
-// unambiguousLegacy reports whether rows (oldest first, ending with the rated
-// answer) alternate user and ai strictly, starting with user.
-func unambiguousLegacy(rows []transcriptRow) bool {
-	if len(rows) < 2 || len(rows)%2 != 0 {
-		return false
-	}
-	for i, r := range rows {
-		want := "user"
-		if i%2 == 1 {
-			want = "ai"
-		}
-		if r.Role != want {
-			return false
-		}
-	}
-	return true
 }
 
 func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, redact bool) (feedbackCopy, error) {

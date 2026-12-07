@@ -254,10 +254,11 @@ func newChat(t *testing.T, pool *pgxpool.Pool, kbID, userID string) string {
 }
 
 // Oracle: the conversation view (getPathToRoot in web/src/utils/messageTree.ts)
-// shows a message with its ancestors only. A frozen copy holds the same
-// messages: never a sibling version, never another branch's turns — and
-// reconstructs a chat chronologically only when no message has a parent
-// and question and answer alternate (feedbackTranscript's doc).
+// shows a message with its ancestors only, following parent pointers. A
+// frozen copy holds the same messages: never a sibling version, never another
+// branch's turns, and for parentless messages the rated one alone — the view
+// opens such a chat on its newest leaf and shows that message by itself
+// (web/src/utils/messageTree.test.ts pins the view's side of this fixture).
 func TestFrozenCopyFollowsTheRatedBranch(t *testing.T) {
 	pool := testPool(t)
 	f := newFixture(t, pool)
@@ -282,18 +283,17 @@ func TestFrozenCopyFollowsTheRatedBranch(t *testing.T) {
 			t.Errorf("copy = %q; want Q and the rated version", got)
 		}
 	})
-	t.Run("an unthreaded alternating chat is copied chronologically", func(t *testing.T) {
+	t.Run("an unthreaded alternating chat copies the answer alone", func(t *testing.T) {
 		c := newChat(t, pool, f.kb, f.alice)
 		insertMessage(t, pool, c, "user", "Q1", nil, 0)
 		insertMessage(t, pool, c, "ai", "A1", nil, 1)
 		insertMessage(t, pool, c, "user", "Q2", nil, 2)
 		a2 := insertMessage(t, pool, c, "ai", "A2", nil, 3)
-		insertMessage(t, pool, c, "user", "Q3 after", nil, 4)
-		if got := copiedContents(t, pool, a2, c, f.alice); !equal(got, []string{"Q1", "A1", "Q2", "A2"}) {
-			t.Errorf("copy = %q; want the prefix up to the rated answer", got)
+		if got := copiedContents(t, pool, a2, c, f.alice); !equal(got, []string{"A2"}) {
+			t.Errorf("copy = %q; want the rated answer alone, as the view shows it", got)
 		}
 	})
-	t.Run("an unthreaded chat with two answers in a row is ambiguous", func(t *testing.T) {
+	t.Run("an unthreaded chat with two answers in a row copies the answer alone", func(t *testing.T) {
 		c := newChat(t, pool, f.kb, f.alice)
 		insertMessage(t, pool, c, "user", "Q1", nil, 0)
 		insertMessage(t, pool, c, "ai", "A1 other version", nil, 1)
