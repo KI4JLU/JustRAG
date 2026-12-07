@@ -245,7 +245,13 @@ export function useKnowledgeBases({
       const replace = (list: KnowledgeBase[]) => list.map(k => (k.id === row.id ? row : k));
       setKbs(replace);
       setGlobalKbs(replace);
-      setCurrentKb(prev => (prev && prev.id === row.id ? row : prev));
+      // Only a real change replaces the open topic: a new object re-runs its
+      // file fetch (useKbLifecycle), which would reselect excluded sources.
+      setCurrentKb(prev => {
+        if (!prev || prev.id !== row.id) return prev;
+        const next = { ...prev, ...row };
+        return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+      });
     } catch (err: unknown) {
       console.error('Failed to re-read KB:', err);
     }

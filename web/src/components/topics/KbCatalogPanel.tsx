@@ -13,6 +13,8 @@ import { TitleCardMeta } from '../kbSettings/assistant/StartPageParts';
 import { categoryDotColor } from '../kbSettings/assistant/startPageModel';
 
 interface KbCatalogPanelProps {
+    /** Re-reads the catalog when it changes (a topic was edited in the admin console). */
+    revision?: number;
     /** Called after every successful subscribe/unsubscribe toggle, so the
      * caller can refetch the topic lists — a subscription moves a topic into
      * (or out of) „Geteiltes Wissen". */
@@ -77,7 +79,7 @@ const INITIAL_VISIBLE = 8;
  * topics in Discover" row sets — see `KbSearchContext` for why the two are
  * separate, and for the TODO that marks it as a reversible assumption.
  */
-export default function KbCatalogPanel({ onSubscriptionChange, onOpenKb, topicFilter, viewMode = 'card' }: KbCatalogPanelProps) {
+export default function KbCatalogPanel({ onSubscriptionChange, onOpenKb, topicFilter, viewMode = 'card', revision }: KbCatalogPanelProps) {
     const { t } = useTheme();
     const toast = useToast();
     const { catalogQuery: query } = useKbSearch();
@@ -123,7 +125,7 @@ export default function KbCatalogPanel({ onSubscriptionChange, onOpenKb, topicFi
                 .finally(() => setLoading(false));
         }, SEARCH_DEBOUNCE_MS);
         return () => clearTimeout(handle);
-    }, [query, activeCategory]);
+    }, [query, activeCategory, revision]);
 
     // The identity of the current result set, and therefore of the fold. Two
     // fields joined by a character neither can contain on its own — a category

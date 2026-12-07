@@ -28,8 +28,13 @@ interface AdminKbSettingsDialogProps {
  * running preview of the topic lowers every request, so both are refused up
  * front instead of opening an editor whose saves fail. The role preview stays
  * on the topic: it shows the topic as a member sees it, which needs the topic
- * open. Closing tells the app (`onTopicSettingsEdited`), so the KB lists and
- * an open topic re-read what was saved here.
+ * open. Leaving it — closed, or unmounted with the console by browser Back —
+ * tells the app (`onTopicSettingsEdited`), so the KB lists, Discover and an
+ * open topic re-read what was saved here.
+ *
+ * The permission draft holds only the fields the admin changed, laid over the
+ * latest server flags: a title save that brings back another admin's change
+ * shows it instead of turning it into an unsaved edit.
  */
 export function AdminKbSettingsDialog({ kbId, onClose, onChanged }: AdminKbSettingsDialogProps) {
     const { t } = useTheme();
@@ -37,11 +42,14 @@ export function AdminKbSettingsDialog({ kbId, onClose, onChanged }: AdminKbSetti
     const { user } = useAuth();
     const nav = useOptionalAppNav();
     const [kb, setKb] = useState<KnowledgeBase | null>(null);
-    const [flags, setFlags] = useState<KbSourceFlags>(() => sourceFlagsOf(null));
+    const [edits, setEdits] = useState<Partial<KbSourceFlags>>({});
     // Read through refs so `update` keeps one identity: the assistant store depends on it.
     const onChangedRef = useRef(onChanged);
     const onCloseRef = useRef(onClose);
     useEffect(() => { onChangedRef.current = onChanged; onCloseRef.current = onClose; });
+    const navRef = useRef(nav);
+    useEffect(() => { navRef.current = nav; });
+    useEffect(() => () => navRef.current?.onTopicSettingsEdited?.(kbId), [kbId]);
 
     useEffect(() => {
         let cancelled = false;
@@ -54,7 +62,7 @@ export function AdminKbSettingsDialog({ kbId, onClose, onChanged }: AdminKbSetti
                     return;
                 }
                 setKb(res.data);
-                setFlags(sourceFlagsOf(res.data));
+                setEdits({});
             })
             .catch((err: unknown) => {
                 if (cancelled) return;
@@ -64,13 +72,17 @@ export function AdminKbSettingsDialog({ kbId, onClose, onChanged }: AdminKbSetti
         return () => { cancelled = true; };
     }, [kbId, t, toast, user?.role, user?.id]);
 
-    // `syncFlags`: a permission save takes the server's flags as the new draft;
-    // any other save keeps the draft, so an unsaved permission edit survives it.
-    const patchKb = useCallback(async (data: Record<string, unknown>, syncFlags = false): Promise<boolean> => {
+    // A permission save drops the edits it sent (unless changed again while it ran);
+    // any other save keeps them, so an unsaved permission edit survives it.
+    const patchKb = useCallback(async (data: Record<string, unknown>): Promise<boolean> => {
         try {
             const res = await axios.patch<KnowledgeBase>(`${API_BASE_URL}/api/kb/${kbId}`, data);
             setKb(res.data);
-            if (syncFlags) setFlags(sourceFlagsOf(res.data));
+            setEdits(prev => {
+                const next = { ...prev };
+                for (const [f, v] of Object.entries(data)) if (next[f as keyof KbSourceFlags] === v) delete next[f as keyof KbSourceFlags];
+                return next;
+            });
             onChangedRef.current?.(res.data);
             return true;
         } catch (err: unknown) {
@@ -79,25 +91,20 @@ export function AdminKbSettingsDialog({ kbId, onClose, onChanged }: AdminKbSetti
             return false;
         }
     }, [kbId, t, toast]);
-    const update = useCallback((data: Record<string, unknown>) => patchKb(data), [patchKb]);
 
     if (!kb) return null;
     const saved = sourceFlagsOf(kb);
+    const flags: KbSourceFlags = { ...saved, ...edits };
+    const patch = sourceFlagsPatch(saved, flags);
     return (
         <KbSettingsDialog
             kb={kb}
             flags={flags}
-            onFlagsChange={setFlags}
-            dirty={sourceFlagsPatch(saved, flags) !== null}
-            onSave={async () => {
-                const patch = sourceFlagsPatch(saved, flags);
-                return patch ? patchKb(patch, true) : true;
-            }}
-            onUpdateKb={update}
-            onClose={() => {
-                nav?.onTopicSettingsEdited?.(kbId);
-                onClose();
-            }}
+            onFlagsChange={(next) => setEdits(sourceFlagsPatch(saved, next) ?? {})}
+            dirty={patch !== null}
+            onSave={async () => (patch ? patchKb(patch) : true)}
+            onUpdateKb={patchKb}
+            onClose={onClose}
             previewable={false}
         />
     );

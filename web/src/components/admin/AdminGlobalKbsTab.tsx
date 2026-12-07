@@ -329,7 +329,8 @@ export default function AdminGlobalKbsTab() {
                     kbId={editingId}
                     onClose={() => {
                         setEditingId(null);
-                        void reloadCategories(editingId);
+                        // Busy until the re-read lands: the menu must not PUT the stale list meanwhile.
+                        void exclusive(editingId, () => reloadCategories(editingId));
                     }}
                     onChanged={(kb) => setGlobalKbs(prev => prev.map(k => (k.id === kb.id
                         ? { ...k, name: kb.name, description: kb.description, headerText: kb.headerText }

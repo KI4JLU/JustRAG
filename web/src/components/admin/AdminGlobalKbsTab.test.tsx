@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
+import { Button } from '@ki4jlu/design-system';
 import AdminGlobalKbsTab from './AdminGlobalKbsTab';
 import { translations } from '../../i18n/translations';
 
@@ -41,9 +42,9 @@ vi.mock('../topics/KbSettingsDialog', () => ({
     }) => (
         <div role="dialog" aria-label="kb-settings" data-dirty={String(dirty)}>
             {kb.name}
-            <button onClick={() => onFlagsChange({ ...flags, viewerSeeSources: !flags.viewerSeeSources })}>toggle-flag</button>
-            <button onClick={() => { void onUpdateKb({ name: 'Renamed' }); }}>rename</button>
-            <button onClick={onClose}>close</button>
+            <Button onClick={() => onFlagsChange({ ...flags, viewerSeeSources: !flags.viewerSeeSources })}>toggle-flag</Button>
+            <Button onClick={() => { void onUpdateKb({ name: 'Renamed' }); }}>rename</Button>
+            <Button onClick={onClose}>close</Button>
         </div>
     ),
 }));
@@ -150,21 +151,67 @@ describe('AdminGlobalKbsTab', () => {
 
     // ORACLE: the settings window saves the category with the start page; the row menu's category
     // checks must show that after it closes, or unchecking one would PUT a stale list.
-    it('re-reads the row categories after the settings close', async () => {
+    // ORACLE: only what this admin changed is a draft; a permission another admin saved meanwhile, returned
+    // by a title save, is the server state and must not show up as an unsaved change.
+    it('takes another admin\'s permission change from a title save as saved, not as a draft', async () => {
         const base = mockedAxios.get.getMockImplementation()!;
         mockedAxios.get.mockImplementation((url: string, ...rest) => url.endsWith('/api/kb/kb-1')
-            ? Promise.resolve({ data: { id: 'kb-1', name: 'IT-Handbuch', visibility: 'public' } })
+            ? Promise.resolve({ data: { id: 'kb-1', name: 'IT-Handbuch', visibility: 'public', viewerSeeSources: false } })
             : base(url, ...rest));
+        mockedAxios.patch.mockResolvedValue({ data: { id: 'kb-1', name: 'Renamed', visibility: 'public', viewerSeeSources: true } });
         renderTab();
 
         await openRowMenu();
         await userEvent.click(await screen.findByRole('menuitem', { name: translations.edit.en }));
         const dialog = await screen.findByRole('dialog', { name: 'kb-settings' });
-        const categoryReads = () => mockedAxios.get.mock.calls.filter(([u]) => String(u).endsWith('/api/kb/kb-1/categories')).length;
-        const before = categoryReads();
+        expect(dialog).toHaveAttribute('data-dirty', 'false');
+        await userEvent.click(within(dialog).getByRole('button', { name: 'rename' }));
+        await waitFor(() => expect(screen.getByRole('dialog', { name: 'kb-settings' })).toHaveTextContent('Renamed'));
+        expect(screen.getByRole('dialog', { name: 'kb-settings' })).toHaveAttribute('data-dirty', 'false');
+    });
+
+    it('re-reads the row categories after the settings close, with the menu locked meanwhile', async () => {
+        let reread: ((v: { data: unknown }) => void) | null = null;
+        let editorOpened = false;
+        mockedAxios.get.mockImplementation((url: string) => {
+            if (url.includes('/api/admin/kb-categories')) {
+                return Promise.resolve({ data: [{ id: 'cat-a', name: 'Alpha', sortOrder: 0 }, { id: 'cat-b', name: 'Beta', sortOrder: 1 }] });
+            }
+            if (url.endsWith('/api/kb/kb-1')) {
+                editorOpened = true;
+                return Promise.resolve({ data: { id: 'kb-1', name: 'IT-Handbuch', visibility: 'public' } });
+            }
+            if (url.endsWith('/api/kb/kb-1/categories')) {
+                // First read: Alpha. The read after the editor closes waits for the test.
+                return editorOpened
+                    ? new Promise(resolve => { reread = resolve; })
+                    : Promise.resolve({ data: [{ id: 'cat-a', name: 'Alpha' }] });
+            }
+            return Promise.resolve({
+                data: [{ id: 'kb-1', name: 'IT-Handbuch', createdAt: '2026-01-01T00:00:00Z', autoSubscribe: false }],
+            });
+        });
+        renderTab();
+
+        await openRowMenu();
+        await userEvent.click(await screen.findByRole('menuitem', { name: translations.edit.en }));
+        const dialog = await screen.findByRole('dialog', { name: 'kb-settings' });
         await userEvent.click(within(dialog).getByRole('button', { name: 'close' }));
-        await waitFor(() => expect(categoryReads()).toBe(before + 1));
-        expect(screen.queryByRole('dialog', { name: 'kb-settings' })).toBeNull();
+        await waitFor(() => expect(reread).not.toBeNull());
+
+        // The editor saved Beta; until the re-read lands, unchecking the stale Alpha must not be possible.
+        await openCategories();
+        expect(await screen.findByRole('menuitem', { name: /Alpha/i })).toHaveAttribute('aria-disabled', 'true');
+        await userEvent.keyboard('{Escape}');
+        await userEvent.keyboard('{Escape}');
+
+        reread!({ data: [{ id: 'cat-b', name: 'Beta' }] });
+        await waitFor(async () => {
+            await openCategories();
+            expect(await screen.findByRole('menuitem', { name: /Beta/i })).toHaveAttribute('aria-current', 'true');
+        });
+        expect(screen.getByRole('menuitem', { name: /Alpha/i })).not.toHaveAttribute('aria-disabled', 'true');
+        expect(mockedAxios.put).not.toHaveBeenCalled();
     });
 
     // ORACLE: the developer's ruling of 2026-10-26: the „show in everyone's overview" switch is an entry of the

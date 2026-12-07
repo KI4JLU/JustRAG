@@ -130,7 +130,8 @@ function AuthenticatedAppInner() {
 
   // Local state kept here to avoid circular deps with useKnowledgeBases
   const [currentKb, setCurrentKb] = useState<KnowledgeBase | null>(null);
-  // Bumped when the open topic's settings were saved from the admin console.
+  // Bumped when a topic's settings were edited from the admin console: the
+  // open topic's start page and the Discover catalog re-read.
   const [topicSettingsRevision, setTopicSettingsRevision] = useState(0);
   // A chat URL (`/c/<id>`) names the chat alone; its topic is the chat's own.
   const routeChatId = route.view === 'chat' ? route.chatId : null;
@@ -434,9 +435,8 @@ function AuthenticatedAppInner() {
   const appNav: AppNavContextValue = {
     onTopicSettingsEdited: (kbId) => {
       void kbMgmt.fetchKBs({ silent: true });
-      if (currentKb?.id !== kbId) return;
-      void kbMgmt.refreshKb(kbId);
       setTopicSettingsRevision(n => n + 1);
+      if (currentKb?.id === kbId) void kbMgmt.refreshKb(kbId);
     },
     onViewMyTopics: goHome,
     onViewSharedTopics: () => navigateTo({ view: 'shared-topics' }),
@@ -647,6 +647,7 @@ function AuthenticatedAppInner() {
       <DiscoverView
         onSubscriptionChange={() => { kbMgmt.fetchKBs(); }}
         onOpenKbById={kbMgmt.handleOpenKbById}
+        catalogRevision={topicSettingsRevision}
       />
     );
   } else if (view === 'translator') {
