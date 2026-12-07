@@ -6,7 +6,53 @@ on:
     branches: ["main", "development"]
 
 jobs:
+  # Decides which of the go/web jobs run. They are gated with job-level `if:`
+  # instead of workflow-level `paths:` because a skipped job still reports a
+  # (successful) status, while a workflow that never starts leaves required
+  # checks pending forever and blocks the merge.
+  #
+  # Only pull requests are filtered. On a push, paths-filter compares main with
+  # the default branch (development), an empty diff right after a release merge,
+  # and development with the previous push only, so a web-only push could turn a
+  # broken Go build green. go/web therefore run unless this job SUCCEEDED and
+  # said no: skipped (push) or failed (API error) means run, because a skipped
+  # required check counts as passed.
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            go:
+              - 'go-backend/**'
+              # Read by Go tests: CSP hash + app shell, route drift, golden
+              # set loader, parser fixtures.
+              - 'web/index.html'
+              - 'API.md'
+              - 'eval/golden/**'
+              - 'test/fixtures/**'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'web/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'scripts/check_csp_hash.mjs'
+              # The CSP hash check compares web/dist against this file.
+              - 'go-backend/internal/middleware/security.go'
+              - '.github/workflows/ci.yml'
+
   go:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,6 +91,8 @@ jobs:
       TEST_VECTOR_DSN: postgres://justrag:justrag@localhost:5432/justrag_vector
       # CI-only dummy; config.Load requires >=32 chars even for cmd/migrate.
       JWT_SECRET: ci-only-Jwt-secret-0123456789-abcdef
+      # Used by both the cache key and the install step.
+      GOVULNCHECK_VERSION: v1.6.0
     steps:
       - uses: actions/checkout@v6
       # v6 is the first node24 release; v5 runs on the deprecated node20.
@@ -73,14 +121,22 @@ jobs:
           # toolchain from setup-go instead (matches local `go install` setups).
           install-mode: goinstall
           working-directory: go-backend
+      - name: cache govulncheck binary
+        id: govulncheck-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/go/bin/govulncheck
+          key: govulncheck-${{ env.GOVULNCHECK_VERSION }}-${{ runner.os }}-${{ hashFiles('go-backend/go.mod') }}
       - name: govulncheck
         # Pinned like every other tool in this workflow (golangci-lint v2.1.6,
         # the Go toolchain via go.mod). @latest would let an upstream release
-        # change CI's pass/fail behaviour without a commit here; bump this line
-        # deliberately. The vulnerability DATABASE is still fetched fresh on
+        # change CI's pass/fail behaviour without a commit here; bump
+        # GOVULNCHECK_VERSION deliberately. The vulnerability DATABASE is still fetched fresh on
         # every run, so pinning the binary does not staleness-freeze findings.
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.6.0
+          if [ "${{ steps.govulncheck-cache.outputs.cache-hit }}" != "true" ]; then
+            go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
+          fi
           govulncheck ./...
       - name: test (race)
         run: go test -race -count=1 ./...
@@ -105,6 +161,8 @@ jobs:
         run: go test -run='^$' -bench=. -benchtime=1x -benchmem ./...
 
   web:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -137,11 +195,26 @@ jobs:
         run: cd web && npm run lint
       - name: test
         run: cd web && npm run test
+      - name: resolve playwright version
+        id: playwright
+        run: cd web && echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: cache playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-chromium
       - name: install chromium for the story suite
         # Only the browser, and only chromium: vitest.config.ts's `storybook`
         # project declares exactly one instance. `--with-deps` pulls the shared
         # libraries the headless browser needs on the runner image.
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: cd web && npx playwright install --with-deps chromium
+      - name: install chromium system libraries (cached browser)
+        # The browser binary comes from the cache; the apt libraries it links
+        # against do not survive between runners.
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: cd web && npx playwright install-deps chromium
       - name: test (stories)
         # ADDED with card KI-780, and the reason is the point of that card.
         # The story suite is the only place a RESPONSIVE assertion can run:
