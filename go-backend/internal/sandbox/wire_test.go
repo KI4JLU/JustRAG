@@ -134,3 +134,69 @@ func TestWriteSizeMismatch(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+// endless yields prefix and then 'x' for ever; it fails the test once far more
+// than any limit was read, so a missing bound cannot hang the suite.
+type endless struct {
+	t      *testing.T
+	prefix io.Reader
+	read   int
+}
+
+func (e *endless) Read(b []byte) (int, error) {
+	if n, _ := e.prefix.Read(b); n > 0 {
+		return n, nil
+	}
+	if e.read > 8<<20 {
+		e.t.Error("kept reading an endless part")
+		return 0, io.ErrUnexpectedEOF
+	}
+	for i := range b {
+		b[i] = 'x'
+	}
+	e.read += len(b)
+	return len(b), nil
+}
+
+func TestEndlessPart(t *testing.T) {
+	const part = "--b\r\nContent-Disposition: form-data; name=\"meta\"\r\n\r\n"
+	stream := func() *multipart.Reader {
+		return multipart.NewReader(&endless{t: t, prefix: strings.NewReader(part)}, "b")
+	}
+	var m RunMeta
+	if err := ReadHead(stream(), "meta", &m, 100); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("head: %v", err)
+	}
+	if err := ReadHead(stream(), "result", &m, 100); !errors.Is(err, ErrMalformed) {
+		t.Errorf("wrong head: %v", err)
+	}
+	err := ReadFiles(stream(), []FileInfo{{Name: "a"}}, 100, func(_ FileInfo, r io.Reader) error {
+		_, err := io.Copy(io.Discard, r)
+		return err
+	})
+	if !errors.Is(err, ErrTooLarge) {
+		t.Errorf("file: %v", err)
+	}
+}
+
+func TestReadFilesCountsWireBytes(t *testing.T) {
+	// Six wire bytes that a decoding reader would count as two.
+	body := "--b\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n=41=42\r\n--b--\r\n"
+	var got []byte
+	err := ReadFiles(multipart.NewReader(strings.NewReader(body), "b"), []FileInfo{{Name: "a"}}, 6, func(_ FileInfo, r io.Reader) (err error) {
+		got, err = io.ReadAll(r)
+		return err
+	})
+	if err != nil || string(got) != "=41=42" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
+func TestReadFilesMissingTerminator(t *testing.T) {
+	files := []File{memFile("a", "1")}
+	buf, b := build(t, RunMeta{}, files)
+	cut := bytes.TrimSuffix(buf.Bytes(), []byte("--\r\n"))
+	if err := readAll(t, cut, b, infosOf(files), 10, nil); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("got %v", err)
+	}
+}

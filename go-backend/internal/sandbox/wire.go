@@ -6,6 +6,11 @@
 // multipart filename encoding is involved. Either peer may be hostile or die
 // mid-stream: readers count real bytes, fail with ErrMalformed/ErrTooLarge and
 // never buffer file contents.
+//
+// The readers bound what they read of a part, not the preamble, part headers
+// and framing around it. The caller must bound the whole body (for example
+// with http.MaxBytesReader) and, on error, close the body and not read on:
+// multipart skips the rest of an unfinished part without a limit.
 package sandbox
 
 import (
@@ -37,7 +42,8 @@ var (
 	ErrMalformed = errors.New("sandbox: malformed message")
 )
 
-// FileInfo describes one file; the bytes follow as a part.
+// FileInfo describes one file; the bytes follow as a part. Size is only what
+// the sender declared: reading does not verify it.
 type FileInfo struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
@@ -114,13 +120,12 @@ func copyFile(dst io.Writer, f File) error {
 }
 
 // ReadHead reads the first part, which must be named headName, as JSON of at
-// most maxBytes.
+// most maxBytes. The caller bounds the whole stream, see the package comment.
 func ReadHead(r *multipart.Reader, headName string, head any, maxBytes int64) error {
-	p, err := r.NextPart()
+	p, err := r.NextRawPart()
 	if err != nil {
 		return malformed(err)
 	}
-	defer p.Close()
 	if p.FormName() != headName {
 		return fmt.Errorf("%w: unexpected head part", ErrMalformed)
 	}
@@ -140,11 +145,12 @@ func ReadHead(r *multipart.Reader, headName string, head any, maxBytes int64) er
 // ReadFiles hands each file's stream to each, in the order of infos. Real
 // bytes are counted against maxTotal, not the declared Size; bytes each leaves
 // unread are drained (within the limit) so they still count. A missing,
-// truncated or surplus part is ErrMalformed.
+// truncated or surplus part is ErrMalformed. The caller bounds the whole
+// stream, see the package comment.
 func ReadFiles(r *multipart.Reader, infos []FileInfo, maxTotal int64, each func(FileInfo, io.Reader) error) error {
 	remaining := maxTotal
 	for _, fi := range infos {
-		p, err := r.NextPart()
+		p, err := r.NextRawPart()
 		if err != nil {
 			return malformed(err)
 		}
@@ -153,13 +159,15 @@ func ReadFiles(r *multipart.Reader, infos []FileInfo, maxTotal int64, each func(
 		if err == nil {
 			_, err = io.Copy(io.Discard, lr)
 		}
-		p.Close()
 		if err != nil {
 			return err
 		}
 	}
-	// No limit applies to what follows: read no body bytes, only the framing.
-	if _, err := r.NextPart(); !errors.Is(err, io.EOF) {
+	// Only the closing boundary gives a plain io.EOF; a stream that just stops
+	// gives a wrapped one. (multipart also reports a plain io.EOF when the
+	// stream stops right after a full "--boundary" line; every file is complete
+	// by then, and HTTP reports a cut body itself.)
+	if _, err := r.NextRawPart(); err != io.EOF {
 		if err == nil {
 			return fmt.Errorf("%w: surplus part", ErrMalformed)
 		}
@@ -199,5 +207,5 @@ func malformed(err error) error {
 	if errors.Is(err, ErrTooLarge) || errors.Is(err, ErrMalformed) {
 		return err
 	}
-	return fmt.Errorf("%w: %v", ErrMalformed, err)
+	return fmt.Errorf("%w: %w", ErrMalformed, err) // keeps *http.MaxBytesError visible
 }
