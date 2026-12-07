@@ -236,6 +236,21 @@ export function useKnowledgeBases({
     return row;
   }, [setCurrentKb]);
 
+  // Re-read one KB after its settings changed elsewhere (the admin console):
+  // the lists and, when it is the open one, the open topic follow.
+  const refreshKb = useCallback(async (kbId: string) => {
+    try {
+      const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${kbId}`);
+      const row = res.data;
+      const replace = (list: KnowledgeBase[]) => list.map(k => (k.id === row.id ? row : k));
+      setKbs(replace);
+      setGlobalKbs(replace);
+      setCurrentKb(prev => (prev && prev.id === row.id ? row : prev));
+    } catch (err: unknown) {
+      console.error('Failed to re-read KB:', err);
+    }
+  }, [setCurrentKb]);
+
   // Thin caller: removeKb (useKbRemoval) owns the delete-vs-leave decision,
   // the confirmation dialog(s), and the request. This only reacts to the
   // outcome — updating the local list and navigating home on success,
@@ -332,7 +347,7 @@ export function useKnowledgeBases({
 
   return {
     kbs, setKbs, globalKbs, setGlobalKbs, kbsStatus,
-    fetchKBs, handleCreateKB, applyKbSelection, handleSelectKB, handleOpenKbById, resolveKbForRoute, isKbDenied, handleRenameKB, saveKbSettings, handleDeleteKB, removingKb,
+    fetchKBs, handleCreateKB, applyKbSelection, handleSelectKB, handleOpenKbById, resolveKbForRoute, isKbDenied, handleRenameKB, saveKbSettings, refreshKb, handleDeleteKB, removingKb,
     handleToggleFavorite, handleDeleteGlobalKB,
   };
 }

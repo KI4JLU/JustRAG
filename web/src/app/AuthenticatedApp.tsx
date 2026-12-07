@@ -130,6 +130,8 @@ function AuthenticatedAppInner() {
 
   // Local state kept here to avoid circular deps with useKnowledgeBases
   const [currentKb, setCurrentKb] = useState<KnowledgeBase | null>(null);
+  // Bumped when the open topic's settings were saved from the admin console.
+  const [topicSettingsRevision, setTopicSettingsRevision] = useState(0);
   // A chat URL (`/c/<id>`) names the chat alone; its topic is the chat's own.
   const routeChatId = route.view === 'chat' ? route.chatId : null;
   const chatTopic = useChatTopic(routeChatId);
@@ -430,6 +432,12 @@ function AuthenticatedAppInner() {
    * home branch before too, so nothing about re-render behaviour changes, and
    * a memo here would have to sit above every early return for no gain. */
   const appNav: AppNavContextValue = {
+    onTopicSettingsEdited: (kbId) => {
+      void kbMgmt.fetchKBs({ silent: true });
+      if (currentKb?.id !== kbId) return;
+      void kbMgmt.refreshKb(kbId);
+      setTopicSettingsRevision(n => n + 1);
+    },
     onViewMyTopics: goHome,
     onViewSharedTopics: () => navigateTo({ view: 'shared-topics' }),
     onViewDiscover: () => navigateTo({ view: 'discover' }),
@@ -609,6 +617,7 @@ function AuthenticatedAppInner() {
       setSystemPromptOpen: topicSettings.setOpen,
       systemPromptSection: topicSettings.section,
       setSystemPromptSection: topicSettings.setSection,
+      settingsRevision: topicSettingsRevision,
     };
 
     topic = {

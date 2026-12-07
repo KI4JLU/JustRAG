@@ -110,6 +110,20 @@ export default function AdminGlobalKbsTab() {
        (`KBOverviewDashboard`, POST /api/admin/kb/{id}/publish, admin or
        superadmin). The backend endpoint is untouched. */
 
+    // The settings window saves the category with the start page: re-read the
+    // row's assignment after it closes, or the menu below would PUT a stale list.
+    const reloadCategories = async (kbId: string) => {
+        try {
+            const res = await axios.get(`${API_BASE_URL}/api/kb/${kbId}/categories`);
+            const ids = (res.data as KbCategory[]).map(c => c.id);
+            setKbCategoryIds(prev => ({ ...prev, [kbId]: ids }));
+            setKbCategoryLoadFailed(prev => ({ ...prev, [kbId]: false }));
+        } catch (err: unknown) {
+            console.error(err);
+            setKbCategoryLoadFailed(prev => ({ ...prev, [kbId]: true }));
+        }
+    };
+
     const handleDelete = async (id: string) => {
         if (!await showConfirm(t('confirmDeleteGlobalKb'), undefined, { tone: 'destructive', confirmLabel: t('delete') })) return;
         try {
@@ -313,7 +327,10 @@ export default function AdminGlobalKbsTab() {
             {editingId && (
                 <AdminKbSettingsDialog
                     kbId={editingId}
-                    onClose={() => setEditingId(null)}
+                    onClose={() => {
+                        setEditingId(null);
+                        void reloadCategories(editingId);
+                    }}
                     onChanged={(kb) => setGlobalKbs(prev => prev.map(k => (k.id === kb.id
                         ? { ...k, name: kb.name, description: kb.description, headerText: kb.headerText }
                         : k)))}

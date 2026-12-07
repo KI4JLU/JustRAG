@@ -28,9 +28,24 @@ vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toastMock }));
 vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => modalMock }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => authMock }));
-// The topic's own settings window is tested on its own; here it only shows which topic it got.
+// The topic's own settings window is tested on its own; here it shows which topic it got, whether a
+// permission draft is pending, and drives a permission edit, a title save and closing.
 vi.mock('../topics/KbSettingsDialog', () => ({
-    KbSettingsDialog: ({ kb }: { kb: { name: string } }) => <div role="dialog" aria-label="kb-settings">{kb.name}</div>,
+    KbSettingsDialog: ({ kb, flags, onFlagsChange, onUpdateKb, onClose, dirty }: {
+        kb: { name: string };
+        flags: Record<string, boolean>;
+        onFlagsChange: (next: Record<string, boolean>) => void;
+        onUpdateKb: (update: Record<string, unknown>) => Promise<boolean>;
+        onClose: () => void;
+        dirty: boolean;
+    }) => (
+        <div role="dialog" aria-label="kb-settings" data-dirty={String(dirty)}>
+            {kb.name}
+            <button onClick={() => onFlagsChange({ ...flags, viewerSeeSources: !flags.viewerSeeSources })}>toggle-flag</button>
+            <button onClick={() => { void onUpdateKb({ name: 'Renamed' }); }}>rename</button>
+            <button onClick={onClose}>close</button>
+        </div>
+    ),
 }));
 
 describe('AdminGlobalKbsTab', () => {
@@ -96,6 +111,60 @@ describe('AdminGlobalKbsTab', () => {
         await userEvent.click(await screen.findByRole('menuitem', { name: translations.edit.en }));
         expect(await screen.findByRole('dialog', { name: 'kb-settings' })).toHaveTextContent('IT-Handbuch');
         expect(mockedAxios.get).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-1$/));
+    });
+
+    // ORACLE: kbaccess.EffectiveRole — an explicit membership wins over the system admin rung, so a system
+    // admin with a view row cannot save the settings; the console says so instead of opening the editor.
+    it('refuses Edit while the admin holds a lower membership in the topic', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation((url: string, ...rest) => url.endsWith('/api/kb/kb-1')
+            ? Promise.resolve({ data: { id: 'kb-1', name: 'IT-Handbuch', visibility: 'public', myRole: 'view' } })
+            : base(url, ...rest));
+        renderTab();
+
+        await openRowMenu();
+        await userEvent.click(await screen.findByRole('menuitem', { name: translations.edit.en }));
+        await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(translations.adminKbEditMemberRole.en));
+        expect(screen.queryByRole('dialog', { name: 'kb-settings' })).toBeNull();
+    });
+
+    // ORACLE: a save of the title (or a restore) PATCHes the KB too; an unsaved permission edit is the
+    // admin's draft and must survive it.
+    it('keeps an unsaved permission edit across a title save', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation((url: string, ...rest) => url.endsWith('/api/kb/kb-1')
+            ? Promise.resolve({ data: { id: 'kb-1', name: 'IT-Handbuch', visibility: 'public' } })
+            : base(url, ...rest));
+        mockedAxios.patch.mockResolvedValue({ data: { id: 'kb-1', name: 'Renamed', visibility: 'public' } });
+        renderTab();
+
+        await openRowMenu();
+        await userEvent.click(await screen.findByRole('menuitem', { name: translations.edit.en }));
+        const dialog = await screen.findByRole('dialog', { name: 'kb-settings' });
+        await userEvent.click(within(dialog).getByRole('button', { name: 'toggle-flag' }));
+        expect(dialog).toHaveAttribute('data-dirty', 'true');
+        await userEvent.click(within(dialog).getByRole('button', { name: 'rename' }));
+        await waitFor(() => expect(screen.getByRole('dialog', { name: 'kb-settings' })).toHaveTextContent('Renamed'));
+        expect(screen.getByRole('dialog', { name: 'kb-settings' })).toHaveAttribute('data-dirty', 'true');
+    });
+
+    // ORACLE: the settings window saves the category with the start page; the row menu's category
+    // checks must show that after it closes, or unchecking one would PUT a stale list.
+    it('re-reads the row categories after the settings close', async () => {
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation((url: string, ...rest) => url.endsWith('/api/kb/kb-1')
+            ? Promise.resolve({ data: { id: 'kb-1', name: 'IT-Handbuch', visibility: 'public' } })
+            : base(url, ...rest));
+        renderTab();
+
+        await openRowMenu();
+        await userEvent.click(await screen.findByRole('menuitem', { name: translations.edit.en }));
+        const dialog = await screen.findByRole('dialog', { name: 'kb-settings' });
+        const categoryReads = () => mockedAxios.get.mock.calls.filter(([u]) => String(u).endsWith('/api/kb/kb-1/categories')).length;
+        const before = categoryReads();
+        await userEvent.click(within(dialog).getByRole('button', { name: 'close' }));
+        await waitFor(() => expect(categoryReads()).toBe(before + 1));
+        expect(screen.queryByRole('dialog', { name: 'kb-settings' })).toBeNull();
     });
 
     // ORACLE: the developer's ruling of 2026-10-26: the „show in everyone's overview" switch is an entry of the

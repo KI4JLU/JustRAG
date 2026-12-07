@@ -1378,6 +1378,8 @@ export const translations = {
     confirmDeleteProvider: { de: 'Bist du sicher, dass du diesen Anbieter löschen möchtest?', en: 'Are you sure you want to delete this provider?' },
     confirmReembedAll: { de: 'Alle Quellen in allen Themen werden neu verarbeitet. Das kann lange dauern und beeinträchtigt vorübergehend die Suchqualität.\n\nBist du sicher?', en: 'This will re-process all sources across ALL topics. This may take a long time and will temporarily affect search quality.\n\nAre you sure you want to continue?' },
     globalKbDeleteError: { de: 'Fehler beim Löschen des globalen Themas', en: 'Error deleting global topic' },
+    adminKbEditMemberRole: { de: 'Du bist Mitglied dieses Themas mit einer niedrigeren Rolle, und die gilt hier. Um es als Admin zu bearbeiten, lass deine Rolle im Thema anheben oder verlasse es.', en: 'You are a member of this topic with a lower role, and that role applies here. Ask a topic admin to raise it, or leave the topic to edit it as an admin.' },
+    adminKbEditPreviewActive: { de: 'Für dieses Thema läuft gerade eine Vorschau. Beende sie, um seine Einstellungen zu bearbeiten.', en: 'A preview of this topic is running. End it to edit the topic settings.' },
 
     // Export errors
     docxExportFailed: { de: 'DOCX-Export fehlgeschlagen', en: 'DOCX export failed' },

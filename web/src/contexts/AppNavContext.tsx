@@ -67,6 +67,11 @@ export interface AppNavContextValue {
    * KB-Übersicht — its one entry point, for system admins.
    */
   onOpenRagSettings: (kb: { id: string; name: string }) => void;
+  /**
+   * A topic's settings were edited outside its own view (the admin console's
+   * Globale Themen): the KB lists, the open topic and its start page re-read.
+   */
+  onTopicSettingsEdited?: (kbId: string) => void;
   /** „Benachrichtigungen" — the page behind the sidebar's bell. Optional: shells without the bell omit it. */
   onViewNotifications?: () => void;
   /** Open a chat by its id alone (a notification's „Chat öffnen"); the chat knows its topic. */
@@ -77,6 +82,11 @@ const AppNavContext = createContext<AppNavContextValue | null>(null);
 
 export function AppNavProvider({ value, children }: { value: AppNavContextValue; children: ReactNode }) {
   return <AppNavContext.Provider value={value}>{children}</AppNavContext.Provider>;
+}
+
+/** The context where it may be absent (the admin console renders in tests without it). */
+export function useOptionalAppNav(): AppNavContextValue | null {
+  return useContext(AppNavContext);
 }
 
 export function useAppNav(): AppNavContextValue {

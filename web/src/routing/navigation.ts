@@ -96,10 +96,16 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
 export function useAppRoute(): AppRoute {
   const router = useRouter();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  return useMemo(() => {
-    const [, params, found] = router.getMatchedRoutes(pathname);
-    return routeFromMatch(found ? { routeId: found.id as AppRouteId, params } : null);
-  }, [router, pathname]);
+  return useMemo(() => routeFromPath(router, pathname), [router, pathname]);
+}
+
+/** The view a path names, matched by `router`. */
+export function routeFromPath(router: Pick<ReturnType<typeof useRouter>, 'getMatchedRoutes'>, pathname: string): AppRoute {
+  const [, params, found] = router.getMatchedRoutes(pathname);
+  // A fuzzy match leaves the rest of the path in `**` (`/kb/<id>/admin`, the
+  // retired editor): that URL names no view.
+  if ((params as Record<string, string | undefined>)['**']) return routeFromMatch(null);
+  return routeFromMatch(found ? { routeId: found.id as AppRouteId, params } : null);
 }
 
 /**
