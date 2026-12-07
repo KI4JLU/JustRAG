@@ -106,7 +106,7 @@ export function NotificationPreferencesSection() {
           )}
         />
       )}
-      {NOTIFICATION_TYPES.filter((type) => isSystemAdmin || !ADMIN_NOTIFICATION_TYPES.has(type)).map((type) => {
+      {NOTIFICATION_TYPES.filter((type) => type !== 'tech_report_received' && type !== 'tech_report_resolved' && (isSystemAdmin || !ADMIN_NOTIFICATION_TYPES.has(type))).map((type) => {
         const labelId = `settings-notif-${type}`;
         return (
           <SettingsRow

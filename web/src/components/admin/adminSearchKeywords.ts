@@ -26,6 +26,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'webSearchEnabled',
     ],
     agent: [...AGENT_SEARCH_KEYS],
+    'tech-reports': ['techReportsTitle', 'techKind', 'techModel', 'techStatus', 'techPeriod', 'techNote', 'techIssue'],
     approvals: ['apprOpen', 'apprDecided', 'apprAccept', 'apprDecline', 'apprRequestReview', 'apprKeywords'],
     site: [
         'namesSection', 'institutionNameLabel', 'systemNameLabel', 'assistantNameLabel',

@@ -1,3 +1,4 @@
+import { userErrorMessage } from '../utils/userErrors';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import axios from 'axios';
 import type { Message, MessageSource, MessageVerification, StructuredTable, KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, MessageConflict, MessageAttachment, TrajectoryEvent, FeedbackDetails } from '../types';
@@ -584,14 +585,18 @@ export function useChat({
   }, [draft, handleSendMessage]);
 
   const handleFeedback = useCallback(async (messageId: string, feedback: 'positive' | 'negative' | null, comment?: string, details?: FeedbackDetails) => {
-    if (!currentKb || !activeChatIdRef.current) return;
+    const chatId = activeChatIdRef.current;
+    if (!chatId) return;
+    const path = currentKb ? `/api/kb/${currentKb.id}/chats` : '/api/library/chats';
     try {
-      await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/chats/${activeChatIdRef.current}/messages/${messageId}/feedback`,
+      await axios.post(`${API_BASE_URL}${path}/${chatId}/messages/${messageId}/feedback`,
         {
           feedback,
           ...(comment !== undefined ? { comment } : {}),
           ...(details?.reason ? { reason: details.reason } : {}),
-          ...(details?.shared ? { shared: true } : {}),
+          ...(details?.copyChat ? { copyChat: true } : {}),
+          ...(details?.named ? { named: true } : {}),
+          ...(details?.technicalKind ? { technicalKind: details.technicalKind } : {}),
         }
       );
       // Update local message tree
@@ -599,13 +604,13 @@ export function useChat({
         const updated = new Map(prev);
         const msg = updated.get(messageId);
         if (msg) {
-          updated.set(messageId, { ...msg, feedback, feedbackComment: comment, feedbackReason: details?.reason, feedbackShared: details?.shared });
+          updated.set(messageId, { ...msg, feedback, feedbackComment: comment, feedbackReason: details?.reason, feedbackShared: details?.copyChat });
         }
         return updated;
       });
     } catch (error: unknown) {
       console.error('Failed to submit feedback', error);
-      toast.error(t('feedbackError'));
+      toast.error(userErrorMessage(error, t, { fallbackKey: 'feedbackError' }));
     }
   }, [currentKb, setMessageTree, t, toast]);
 

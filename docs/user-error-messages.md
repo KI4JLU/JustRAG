@@ -123,6 +123,10 @@ this table only maps each code to the message the web client shows.
 | `too_large_for_context` | 422, 400 in library chat | The documents do not fit the answer model's budget | upload: `errorTooLongForContext`; send: `chatAttachmentsTooLongTogether` ([S7](#2-shared-messages)) |
 | `parse_timeout` | 422 | Reading the file took longer than the server allows | `errorParseTimeout` ([S8](#2-shared-messages)) |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
+| `invalid_update_interval` | 400 | The topic interval must be 1–36 months | `updateIntervalInvalid` |
+| `invalid_technical_kind` | 400 | Unknown or misplaced technical-report kind | `techInvalidKind` |
+| `invalid_tech_report_filter` | 400 | Invalid queue filter | `techInvalidFilter` |
+| `invalid_tech_report_update` | 400 | Invalid status, note or issue URL | `techInvalidUpdate` |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
 | `translator_model_failed` | 502 | The translation model could not answer, or answered with no usable result | `errorTranslatorModelFailed`: Das Sprachmodell konnte nicht antworten. Bitte versuche es erneut. / The language model could not answer. Please try again. |
 | `translator_model_timeout` | 504 | The model did not answer in time (30 seconds plus 10 ms per character sent, at most 110 s) | `errorTranslatorModelTimeout`: Das Sprachmodell hat zu lange gebraucht. Bitte versuche es gleich noch einmal. / The language model took too long. Please try again in a moment. |

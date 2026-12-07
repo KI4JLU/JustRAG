@@ -1140,11 +1140,16 @@ export interface SearchResponse {
 export type KbSettingsSection = 'start' | 'behavior' | 'roles' | 'members' | 'versions' | 'feedback' | 'publication';
 
 /** Reasons a negative answer feedback can carry (backend chat.FeedbackReasons). */
-export const FEEDBACK_REASONS = ['wrong', 'incomplete', 'outdated', 'wrong_source', 'off_topic'] as const;
+export const FEEDBACK_REASONS = ['wrong', 'incomplete', 'outdated', 'wrong_source', 'off_topic', 'technical'] as const;
 export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
 
 /** The extras a feedback comment carries beside the rating. */
+export const TECHNICAL_KINDS = ['truncated', 'formatting', 'language', 'source_link', 'other'] as const;
+export type TechnicalKind = (typeof TECHNICAL_KINDS)[number];
+
 export interface FeedbackDetails {
     reason?: FeedbackReason;
-    shared?: boolean;
+    copyChat?: boolean;
+    named?: boolean;
+    technicalKind?: TechnicalKind;
 }

@@ -14,7 +14,7 @@ export const USER_SETTINGS_SEARCH_KEYS: Record<SettingsTab, readonly string[]> =
     notifications: [
         'notifPrefKbUpdated', 'notifPrefSourceUpdated', 'notifPrefKbShared', 'notifPrefKbRoleChanged', 'notifPrefKbRemoved', 'notifPrefChatShared',
         'notifPrefIngestCompleted', 'notifPrefIngestFailed', 'notifPrefAnnouncement', 'notifPrefRelease',
-        'notifPrefFeedbackReceived', 'notifPrefFeedbackResolved', 'notifPrefRatingRequested',
+        'notifPrefFeedbackReceived', 'notifPrefFeedbackResolved', 'notifPrefRatingRequested', 'notifPrefKbUpdateDue',
         'notifPrefPubProposed', 'notifPrefPubReviewRequested', 'notifPrefPubRecommendation',
         'notifPrefPubReviewDue', 'notifPrefPubAccepted', 'notifPrefPubDeclined',
         'notifDeliveryEmail', 'notifEmailAddressLabel',

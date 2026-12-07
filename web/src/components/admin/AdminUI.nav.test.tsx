@@ -74,7 +74,7 @@ describe('AdminUI navigation — groups', () => {
         expect(rowsOf('adminNavGroupConfig')).toEqual(['adminTabAiModels', 'adminTabAuth', 'adminTabSearch', 'adminTabAgents', 'adminTabSettings', 'adminTabExtensions', 'systemNotice']);
         expect(rowsOf('adminNavGroupKbs')).toEqual(['adminTabKbOverview', 'adminTabGlobalKbs', 'apprTitle', 'adminTabTemplates']);
         expect(rowsOf('adminNavGroupUsers')).toEqual(['adminTabUsers', 'adminTabRoles']);
-        expect(rowsOf('adminNavGroupMonitoring')).toEqual(['adminTabHealth', 'evalRunner']);
+        expect(rowsOf('adminNavGroupMonitoring')).toEqual(['adminTabHealth', 'techReportsTitle', 'evalRunner']);
     });
 
     it('leaves out what an admin may not use, and keeps the groups', () => {
@@ -82,7 +82,7 @@ describe('AdminUI navigation — groups', () => {
         // The system notice is the one site setting an admin edits (PUT /api/admin/system-notice).
         expect(rowsOf('adminNavGroupConfig')).toEqual(['adminTabAiModels', 'systemNotice']);
         expect(rowsOf('adminNavGroupKbs')).toEqual(['adminTabKbOverview', 'adminTabGlobalKbs', 'apprTitle', 'adminTabTemplates']);
-        expect(rowsOf('adminNavGroupMonitoring')).toEqual(['adminTabHealth']);
+        expect(rowsOf('adminNavGroupMonitoring')).toEqual(['adminTabHealth', 'techReportsTitle']);
     });
 });
 

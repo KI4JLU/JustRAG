@@ -10,7 +10,8 @@ import { API_BASE_URL } from '../api';
 export const NOTIFICATION_TYPES = [
   'kb_updated', 'source_updated', 'kb_shared', 'kb_role_changed', 'kb_removed', 'chat_shared',
   'ingest_completed', 'ingest_failed',
-  'feedback_received', 'feedback_resolved', 'rating_requested',
+  'feedback_received', 'feedback_resolved', 'rating_requested', 'kb_update_due',
+  'tech_report_received', 'tech_report_resolved',
   'publication_proposed', 'publication_review_requested', 'publication_recommendation',
   'publication_review_due', 'publication_accepted', 'publication_declined',
   'announcement', 'release',

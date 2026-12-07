@@ -10,8 +10,9 @@ import { useToast } from '../../../contexts/ToastContext';
 import { FooterActions } from '../../admin/FooterActions';
 import type { KbSettingsSection } from '../../../types';
 import {
-    RESOLUTION_ACTIONS, fetchFeedbackItem, resolveFeedback, type FeedbackItemDetail, type ResolutionAction,
+    RESOLUTION_ACTIONS, fetchFeedbackItem, fetchTopicSnapshot, resolveFeedback, type FeedbackItemDetail, type ResolutionAction,
 } from '../../../publication/api';
+import { ChatCopyDialog } from '../../publication/ChatCopyDialog';
 import { Stars } from '../../publication/parts';
 import { fill, formatDate } from '../../../publication/format';
 
@@ -35,6 +36,8 @@ export function FeedbackDetail({ kbId, itemId, footerSlot, onBack, onOpenSection
     const [item, setItem] = useState<FeedbackItemDetail | null>(null);
     const [failed, setFailed] = useState(false);
     const [resolving, setResolving] = useState(false);
+    const [copyOpen, setCopyOpen] = useState(false);
+    const loadCopy = useCallback((signal: AbortSignal) => fetchTopicSnapshot(kbId, itemId, signal), [kbId, itemId]);
     const [busy, setBusy] = useState(false);
 
     const load = useCallback(() => {
@@ -84,7 +87,21 @@ export function FeedbackDetail({ kbId, itemId, footerSlot, onBack, onOpenSection
             {item && (
                 <div className="grid grid-cols-1 gap-5 @3xl:grid-cols-[1.35fr_1fr]">
                     <div className="flex min-w-0 flex-col gap-4">
-                        {item.kind === 'answer' && (
+                        {item.snapshot && (
+                            <Card className="flex flex-col items-start gap-3 p-4">
+                                <p className="m-0 text-sm text-on-surface">{[
+                                    fill(t('feedbackSnapshotSummary'), {
+                                        q: item.snapshot.questions, a: item.snapshot.answers, s: item.snapshot.sources,
+                                        date: formatDate(item.snapshot.createdAt, language),
+                                    }),
+                                    item.snapshot.settingsVersion === undefined ? t('feedbackSnapshotNoVersion')
+                                        : fill(t('feedbackSnapshotVersion'), { v: item.snapshot.settingsVersion }),
+                                ].join(' · ')}</p>
+                                <Button variant="outline" onClick={() => setCopyOpen(true)}>{t('feedbackOpenCopy')}</Button>
+                                {copyOpen && <ChatCopyDialog load={loadCopy} onClose={() => setCopyOpen(false)} />}
+                            </Card>
+                        )}
+                        {item.kind === 'answer' && !item.snapshot && (
                             <section className="flex flex-col gap-2" aria-labelledby="fb-qa">
                                 <h3 id="fb-qa" className="m-0 flex flex-wrap items-baseline gap-x-2 text-base font-semibold text-on-surface">
                                     {t('fbQuestionAnswer')}
@@ -150,10 +167,13 @@ export function FeedbackDetail({ kbId, itemId, footerSlot, onBack, onOpenSection
                                 </span>
                                 <p className="m-0 text-sm text-on-surface">{item.comment ? `„${item.comment}“` : t('fbNoComment')}</p>
                                 <span className="text-label-sm text-on-surface-variant">
-                                    {item.relatedOpen.length > 0
-                                        ? fill(t(item.relatedOpen.length === 1 ? 'fbRelatedOne' : 'fbRelatedMany'), { n: item.relatedOpen.length })
-                                        : t('fbAnonymous')}
+                                    {item.reporterName || t('fbAnonymous')}
                                 </span>
+                                {item.relatedOpen.length > 0 && (
+                                    <span className="text-label-sm text-on-surface-variant">
+                                        {fill(t(item.relatedOpen.length === 1 ? 'fbRelatedOne' : 'fbRelatedMany'), { n: item.relatedOpen.length })}
+                                    </span>
+                                )}
                             </Card>
                         </section>
                         {item.open && (

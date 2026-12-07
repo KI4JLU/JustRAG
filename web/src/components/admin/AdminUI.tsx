@@ -31,6 +31,8 @@ import AdminAgentTab from './AdminAgentTab';
 import AdminEvalTab from './AdminEvalTab';
 import AdminGlobalKbsTab from './AdminGlobalKbsTab';
 import AdminTemplatesTab from './AdminTemplatesTab';
+import { fetchTechReportCount } from '../../publication/techReports';
+import { TechReportsSection } from './techReports/TechReportsSection';
 import { ApprovalsSection } from './approvals/ApprovalsSection';
 import { fetchOpenCount } from '../../publication/api';
 import ReembedSection from './ReembedSection';
@@ -157,7 +159,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         // The system notice is the one site setting admins edit (PUT /api/admin/system-notice).
         ...(isAdmin ? ['notice', 'kb-overview'] as const : []),
         'global-kbs',
-        ...(isAdmin ? ['approvals', 'templates', 'users', 'roles', 'health'] as const : []),
+        ...(isAdmin ? ['approvals', 'templates', 'users', 'roles', 'health', 'tech-reports'] as const : []),
         ...(isSuperadmin ? ['eval'] as const : []),
     ];
     const activeTab: AdminTab = visibleTabs.includes(section) ? section : 'configs';
@@ -186,6 +188,11 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     // Open publication proposals: the count at the end of „Freigaben" in the nav.
     const [openProposals, setOpenProposals] = useState(0);
     // Freigaben has footer actions only while a proposal is open.
+    const [openTechReports, setOpenTechReports] = useState(0);
+    const refreshTechCount = useCallback(() => {
+        if (isAdmin) fetchTechReportCount().then(setOpenTechReports, () => setOpenTechReports(0));
+    }, [isAdmin]);
+    useEffect(() => { if (open) refreshTechCount(); }, [open, refreshTechCount]);
     const [proposalOpen, setProposalOpen] = useState(false);
     const refreshProposalCount = useCallback(() => {
         if (!isAdmin) return;
@@ -672,6 +679,8 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                         onEditGlobalKb={onEditGlobalKb && ((kb) => { onOpenChange(false); onEditGlobalKb(kb); })}
                     />
                 );
+            case 'tech-reports':
+                return <TechReportsSection count={openTechReports} refreshCount={refreshTechCount} />;
             case 'approvals':
                 return <ApprovalsSection footerSlot={footerSlot} onCountChange={refreshProposalCount} onDetailChange={setProposalOpen} />;
             case 'templates':
@@ -697,6 +706,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         users: { icon: UserPlus, label: t('adminTabUsers'), group: t('adminNavGroupUsers') },
         roles: { icon: ShieldUser, label: t('adminTabRoles'), group: t('adminNavGroupUsers') },
         health: { icon: Activity, label: t('adminTabHealth'), group: t('adminNavGroupMonitoring') },
+        'tech-reports': { icon: Inbox, label: t('techReportsTitle'), group: t('adminNavGroupMonitoring') },
         eval: { icon: Activity, label: t('evalRunner'), group: t('adminNavGroupMonitoring') },
     };
 
@@ -713,6 +723,9 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
             icon: <Icon aria-hidden="true" />,
             ...(tab === 'approvals' && openProposals > 0
                 ? { count: openProposals, countLabel: t('apprCountLabel').replace('{n}', String(openProposals)) }
+                : {}),
+            ...(tab === 'tech-reports' && openTechReports > 0
+                ? { count: openTechReports, countLabel: t('techOpenCount').replace('{n}', String(openTechReports)) }
                 : {}),
             content: <div className="admin-section pt-6">{content(tab)}</div>,
         };

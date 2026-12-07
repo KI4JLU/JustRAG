@@ -184,8 +184,7 @@ Two prompts of the publication process sit in the chat (`components/publication`
   (not owner or KB admin, no preview) after their third chat in the topic, until they rated it.
   „Später" hides it for seven days, ✕ for good (per browser).
 
-The answer feedback popover (thumbs) offers reason chips on a negative feedback and the opt-in
-„Frage und Antwort mitsenden" (ticked by default, to encourage sharing; the giver can untick it).
+The negative answer feedback popover offers reason chips, „Kopie dieses Chats mitsenden“ (on by default) and „Namen mitsenden“ (off by default). „Technisches Problem“ adds a kind selector, includes a read-only copy and sends the report to system admins.
 
 ### Overlays in the chat
 
@@ -265,8 +264,8 @@ and the user has topic-settings rights. Navigating to another topic drops the pa
 | `behavior` | `kbSettings/assistant/BehaviorSection` | Role editor, role preview, template details with copy |
 | `roles` | `kbSettings/KbRolesRightsTab` (source permissions per role) | — |
 | `members` | `kbSettings/KbMembersPanel` | „Add members" with tabs `usernames` and `links` |
-| `feedback` | `kbSettings/feedback/FeedbackSection` | Rating and answer-feedback summary, „Häufige Ursachen", item list (`Offen`/`Erledigt`/`Positiv`/`Alle`) → item detail (`FeedbackDetail`, breadcrumb „Feedback · Rückmeldung vom …") → „Rückmeldung erledigen" dialog. Owns the footer; givers stay anonymous |
-| `publication` | `kbSettings/publication/PublicationSection` | Readiness checkup (content + group test), category input, note, „Zur Veröffentlichung vorschlagen"; an open proposal shows its progress and „Vorschlag zurückziehen"; a public topic its state. Owns the footer |
+| `feedback` | `kbSettings/feedback/FeedbackSection` | Rating and answer-feedback summary, „Häufige Ursachen", item list (`Offen`/`Erledigt`/`Positiv`/`Alle`) → item detail (`FeedbackDetail`, breadcrumb „Feedback · Rückmeldung vom …") → „Rückmeldung erledigen" dialog. Owns the footer. The detail shows the name only with consent and opens a read-only chat copy with frozen citation passages when available |
+| `publication` | `kbSettings/publication/PublicationSection` | Readiness checkup (content + group test), category input, note, „Zur Veröffentlichung vorschlagen"; an open proposal shows its progress and „Vorschlag zurückziehen"; a public topic its state. Owners and KB admins edit the freshness interval here. Owns the footer |
 | `versions` | `kbSettings/assistant/VersionHistorySection` | Expandable version details |
 
 `start`, `behavior` and `versions` wait for the assistant settings to load and offer a retry on
@@ -293,6 +292,7 @@ A section the user may not see falls back to `configs`.
 | `users` | `admin/AdminUsersTab` | Admin | User details (sign-in method, status, open link); „Konto anlegen" (footer, while local login is on) → create form → the setup link, shown once; edit a local account; setup/reset link; disable/enable. While the server can send mail (`GET /api/admin/users/mail-status`) the create form shows „Einladung per E-Mail senden“ once an e-mail address is entered (on by default), and the link view a „Per E-Mail senden“ footer action next to „Link kopieren“ and „Fertig“ for an account with an address (mails the link on screen, nothing new is issued). The link itself sits read-only in the body. A sent mail shows as an alert naming the address the server sent it to; a delivery failure (`email_send_failed`) shows why and that the link still works; no answer at all says the outcome is unknown and the link still works; any other refusal shows its message alone, and after `account_no_email`, `email_invalid` or `email_unavailable` the send action goes away; a link that is no longer open (`password_link_stale`) leaves only the hint to create a new one and „Fertig“. A create answer that arrives after the admin left the form opens no link view: a toast says where the invitation went, or that the setup link is in the account's action menu. Editing the address of an account with an open link says that a new address makes that link invalid (the server spends it). Admins manage users and api-users, admin and superadmin accounts only a superadmin (`utils/accountManagement.ts`). The seed accounts (`admin`, `ilias-lfassistant`) are marked „Systemkonto“ and offer only details and editing name and e-mail (enable, if one was disabled before) |
 | `roles` | `admin/AdminRolesTab` | Admin | System roles, topic roles and glossary roles (read-only tables) |
 | `health` | `components/admin/SystemHealthDashboard.tsx` | Admin | `ReembedSection` (superadmin) |
+| `tech-reports` | `admin/techReports/TechReportsSection` | Admin | Monitoring → „Technische Meldungen“ with open-group badge. Filter by status, kind, model and time range. Open a group to review individual copies and save status, note and issue link. |
 | `eval` | `admin/AdminEvalTab` | Superadmin | Run comparison panel |
 
 "Admin" includes superadmin.

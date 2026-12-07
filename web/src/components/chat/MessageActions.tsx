@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Copy, Pencil, GitBranch, RefreshCw, ThumbsUp, ThumbsDown, ExternalLink, Network } from 'lucide-react';
 import { Button, Checkbox, MessageAction, MessageActions as DsMessageActions, Textarea, filterChipVariants } from '@ki4jlu/design-system';
-import { FEEDBACK_REASONS, type FeedbackDetails, type FeedbackReason, type Message } from '../../types';
+import { FEEDBACK_REASONS, TECHNICAL_KINDS, type FeedbackDetails, type FeedbackReason, type Message, type TechnicalKind } from '../../types';
 import { HAPTIC_PATTERNS, triggerHaptic } from '../../utils/haptics';
 import { openExternal } from '../../utils/openExternal';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -28,6 +28,7 @@ interface MessageActionsProps {
      * that start a new turn — regenerate, branch — are disabled until it ends.
      */
     turnRunning?: boolean;
+    negativeFeedbackRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
 const MAX_COMMENT_LEN = 2000;
@@ -37,17 +38,20 @@ interface FeedbackThumbsProps {
     onFeedback: (feedback: 'positive' | 'negative' | null, comment?: string, details?: FeedbackDetails) => void;
     onOpenChange: (open: boolean) => void;
     t: (key: string) => string;
+    negativeFeedbackRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
-function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbsProps) {
+function FeedbackThumbs({ message, onFeedback, onOpenChange, t, negativeFeedbackRef }: FeedbackThumbsProps) {
     const [pendingRating, setPendingRating] = useState<'positive' | 'negative' | null>(null);
     const [comment, setComment] = useState('');
     const [reason, setReason] = useState<FeedbackReason | null>(null);
-    // Ticked by default to encourage sharing (the owners can only act on what they see); the
-    // giver can untick it. Sent only with a comment, so a bare thumb shares nothing.
-    const [shared, setShared] = useState(true);
+    const [copyChat, setCopyChat] = useState(true);
+    const [named, setNamed] = useState(false);
+    const [technicalKind, setTechnicalKind] = useState<TechnicalKind>('other');
+    const technical = reason === 'technical';
     const positiveRef = useRef<HTMLButtonElement>(null);
-    const negativeRef = useRef<HTMLButtonElement>(null);
+    const fallbackNegativeRef = useRef<HTMLButtonElement>(null);
+    const negativeRef = negativeFeedbackRef ?? fallbackNegativeRef;
     // Anchor the comment popover to whichever thumb opened it (§6: open from the thumb).
     const activeTriggerRef = pendingRating === 'negative' ? negativeRef : positiveRef;
     const open = pendingRating !== null;
@@ -60,16 +64,26 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
         setPendingRating(null);
         setComment('');
         setReason(null);
-        setShared(true);
+        setCopyChat(true);
+        setNamed(false);
+        setTechnicalKind('other');
     };
 
     const submitWithComment = () => {
         if (pendingRating === null) return;
         const trimmed = comment.trim();
-        // The extras only when there are any: a plain comment stays a plain comment.
-        const details: FeedbackDetails = { ...(pendingRating === 'negative' && reason ? { reason } : {}), ...(shared ? { shared } : {}) };
-        if (Object.keys(details).length) onFeedback(pendingRating, trimmed.length > 0 ? trimmed : undefined, details);
-        else onFeedback(pendingRating, trimmed.length > 0 ? trimmed : undefined);
+        const text = trimmed || undefined;
+        if (pendingRating === 'negative') {
+            const details: FeedbackDetails = {
+                ...(reason ? { reason } : {}),
+                ...(technical ? { technicalKind } : {}),
+                copyChat: technical || copyChat,
+                named,
+            };
+            onFeedback(pendingRating, text, details);
+        } else if (text) {
+            onFeedback(pendingRating, text);
+        }
         closePopover();
     };
 
@@ -81,13 +95,15 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
             setComment('');
             return;
         }
-        // First click: send the rating immediately AND open the comment box.
+        // The negative rating waits for the reason and consent choices.
         triggerHaptic(HAPTIC_PATTERNS.action);
-        onFeedback(rating);
+        if (rating === 'positive') onFeedback(rating);
         setPendingRating(rating);
         setComment('');
         setReason(null);
-        setShared(true);
+        setCopyChat(true);
+        setNamed(false);
+        setTechnicalKind('other');
     };
 
     return (
@@ -123,6 +139,7 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
                         {pendingRating === 'negative' ? t('feedbackTitleNegative') : t('feedbackTitlePositive')}
                     </p>
                     {pendingRating === 'negative' && (
+                        <>
                         <div role="group" aria-label={t('feedbackReasonGroup')} className="flex flex-wrap gap-1.5">
                             {FEEDBACK_REASONS.map((r) => (
                                 // eslint-disable-next-line design-system/no-raw-ui-elements -- optional pick: FilterChips always has one chip on
@@ -137,6 +154,18 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
                                 </button>
                             ))}
                         </div>
+                        <p className="m-0 text-xs text-on-surface-variant">{t('feedbackTechnicalHint')}</p>
+                        {technical && (
+                            <div role="group" aria-label={t('techKind')} className="flex flex-wrap gap-1.5">
+                                {TECHNICAL_KINDS.map((kind) => (
+                                    // eslint-disable-next-line design-system/no-raw-ui-elements -- shares the reason-chip pattern
+                                    <button key={kind} type="button" aria-pressed={technicalKind === kind}
+                                        className={filterChipVariants({ active: technicalKind === kind })}
+                                        onClick={() => setTechnicalKind(kind)}>{t(`techKind_${kind}`)}</button>
+                                ))}
+                            </div>
+                        )}
+                        </>
                     )}
                     {/* eslint-disable-next-line jsx-a11y/no-autofocus */}
                     <Textarea autoFocus
@@ -145,13 +174,24 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
                         placeholder={t('feedbackCommentPlaceholder')}
                         rows={3}
                     />
-                    <label className="flex items-start gap-2 text-sm text-on-surface">
-                        <Checkbox checked={shared} onCheckedChange={(v) => setShared(v === true)} className="mt-0.5" />
-                        <span className="flex flex-col gap-0.5">
-                            {t('feedbackShareLabel')}
-                            <span className="text-xs text-on-surface-variant">{t('feedbackShareHint')}</span>
-                        </span>
-                    </label>
+                    {pendingRating === 'negative' && (
+                        <>
+                            <label className="flex items-start gap-2 text-sm text-on-surface">
+                                <Checkbox checked={technical || copyChat} disabled={technical} onCheckedChange={(v) => setCopyChat(v === true)} className="mt-0.5" />
+                                <span className="flex flex-col gap-0.5">
+                                    {t('feedbackShareLabel')}
+                                    <span className="text-xs text-on-surface-variant">{t(technical ? 'feedbackTechCopyHint' : 'feedbackShareHint')}</span>
+                                </span>
+                            </label>
+                            <label className="flex items-start gap-2 text-sm text-on-surface">
+                                <Checkbox checked={named} onCheckedChange={(v) => setNamed(v === true)} className="mt-0.5" />
+                                <span className="flex flex-col gap-0.5">
+                                    {t('feedbackNameLabel')}
+                                    <span className="text-xs text-on-surface-variant">{t(technical ? 'feedbackTechNameHint' : 'feedbackNameHint')}</span>
+                                </span>
+                            </label>
+                        </>
+                    )}
                     <div className="flex items-center justify-between gap-2">
                         <span className="text-xs text-on-surface-variant">
                             {comment.length} / {MAX_COMMENT_LEN}
@@ -171,7 +211,7 @@ function FeedbackThumbs({ message, onFeedback, onOpenChange, t }: FeedbackThumbs
     );
 }
 
-export function MessageActions({ message, onEdit, onFork, onRegenerate, onFeedback, onViewGraph, canCopy, kbId, questionText, contentRef, onPopoverOpenChange, turnRunning = false }: MessageActionsProps) {
+export function MessageActions({ message, onEdit, onFork, onRegenerate, onFeedback, onViewGraph, canCopy, kbId, questionText, contentRef, onPopoverOpenChange, turnRunning = false, negativeFeedbackRef }: MessageActionsProps) {
     const { t } = useTheme();
     const rules = useMessageActionRules(message, { onEdit, onFork, onRegenerate, onFeedback, onViewGraph, contentRef });
     const exporter = useMessageExport(message);
@@ -201,7 +241,7 @@ export function MessageActions({ message, onEdit, onFork, onRegenerate, onFeedba
                 </MessageAction>
             )}
             {rules.feedback && onFeedback && (
-                <FeedbackThumbs message={message} onFeedback={onFeedback} onOpenChange={setFeedbackOpen} t={t} />
+                <FeedbackThumbs negativeFeedbackRef={negativeFeedbackRef} message={message} onFeedback={onFeedback} onOpenChange={setFeedbackOpen} t={t} />
             )}
             {rules.regenerate && onRegenerate && (
                 <MessageAction tooltip={t('regenerateResponse')} onClick={act(onRegenerate)} disabled={turnRunning}>

@@ -25,7 +25,7 @@ export const KB_SETTINGS_SEARCH_KEYS: Record<KbSettingsSection, readonly string[
         'roleLabel', 'newInviteLink', 'inviteLinkTitle', 'activeInviteLinks', 'byUsername',
     ],
     feedback: ['fbTopicRating', 'fbAnswerFeedback', 'fbOpenItems', 'fbCauses', 'fbItems', 'fbKeywords'],
-    publication: ['pubGroupContent', 'pubGroupTesting', 'pubPropose', 'pubNoteLabel', 'pubRule_category', 'pubKeywords'],
+    publication: ['pubGroupContent', 'pubGroupTesting', 'pubPropose', 'pubNoteLabel', 'pubRule_category', 'pubKeywords', 'updateIntervalLabel', 'updateIntervalUnit'],
     // Every field a version can change (Titel, Farben, Systemprompt, …), as its changes list them.
     versions: ['asstRestore', 'asstAllChanges', ...Object.keys(assistantTranslations).filter(k => k.startsWith('asstField_'))],
 };

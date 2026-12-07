@@ -15,12 +15,11 @@ export const publicationTranslations = {
     feedbackReason_outdated: { de: 'Veraltet', en: 'Outdated' },
     feedbackReason_wrong_source: { de: 'Falsche Quelle', en: 'Wrong source' },
     feedbackReason_off_topic: { de: 'Thema verfehlt', en: 'Off topic' },
-    feedbackShareLabel: { de: 'Frage und Antwort mitsenden', en: 'Include question and answer' },
+    feedbackShareLabel: { de: 'Kopie dieses Chats mitsenden', en: 'Include a copy of this chat' },
     feedbackShareHint: {
-        de: 'Die Verantwortlichen des Themas sehen dann, worauf sich deine Rückmeldung bezieht. Deinen Namen sehen sie nicht.',
-        en: 'The topic’s owners then see what your feedback refers to. They do not see your name.',
+        de: 'Die Verantwortlichen des Themas erhalten eine schreibgeschützte Kopie des Chats bis zu dieser Antwort, mit Quellen. Sie bleibt erhalten, auch wenn du den Chat löschst.',
+        en: 'The topic’s owners receive a read-only copy of the chat up to this answer, with sources. The copy is kept even if you delete the chat.',
     },
-
     // Topic rating card
     rateTitle: { de: 'Wie hilfreich ist „{kb}“ für dich?', en: 'How helpful is “{kb}” for you?' },
     rateIntro: {
@@ -237,7 +236,7 @@ export const publicationTranslations = {
     fbEmptyTitle: { de: 'Keine Rückmeldungen', en: 'No feedback' },
     fbEmpty: { de: 'Hier ist noch nichts.', en: 'Nothing here yet.' },
     fbLoadMore: { de: 'Mehr laden', en: 'Load more' },
-    fbFooterPrivacy: { de: 'Nur Owner und KB-Admins sehen Feedback. Namen werden nie angezeigt.', en: 'Only owners and topic admins see feedback. Names are never shown.' },
+    fbFooterPrivacy: { de: 'Nur Owner und KB-Admins sehen Feedback. Namen nur, wenn die Person sie mitgesendet hat.', en: 'Only owners and topic admins see feedback. Names only when the person chose to send them.' },
     fbRatingNoComment: { de: '{n} von 5 Sternen, ohne Kommentar', en: '{n} of 5 stars, no comment' },
     fbHelpfulNoComment: { de: 'Hilfreich, ohne Kommentar', en: 'Helpful, no comment' },
     fbUnhelpfulNoComment: { de: 'Nicht hilfreich, ohne Kommentar', en: 'Not helpful, no comment' },
@@ -270,7 +269,7 @@ export const publicationTranslations = {
     fbNoComment: { de: 'Ohne Kommentar', en: 'No comment' },
     fbRelatedOne: { de: '1 weitere offene Rückmeldung nennt dieselbe Quelle', en: '1 more open piece of feedback names the same source' },
     fbRelatedMany: { de: '{n} weitere offene Rückmeldungen nennen dieselbe Quelle', en: '{n} more open pieces of feedback name the same source' },
-    fbAnonymous: { de: 'Ein Mitglied, anonym', en: 'A member, anonymous' },
+    fbAnonymous: { de: 'Ein Mitglied (anonym)', en: 'A member (anonymous)' },
     fbWhatToDo: { de: 'Was du tun kannst', en: 'What you can do' },
     fbDoSource: { de: 'Quelle aktualisieren', en: 'Update the source' },
     fbDoSourceHint: { de: 'Lade eine neuere Fassung im Quellen-Bereich des Themas hoch und ersetze die alte.', en: 'Upload a newer version in the topic’s sources area and replace the old one.' },

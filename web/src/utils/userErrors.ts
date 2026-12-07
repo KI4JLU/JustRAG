@@ -69,6 +69,10 @@ const CODE_KEYS: Record<string, string> = {
   folder_name_taken: 'filesFolderNameTaken',
   source_paused: 'webSourcePaused',
   source_syncing: 'webSourceSyncing',
+  invalid_update_interval: 'updateIntervalInvalid',
+  invalid_technical_kind: 'techInvalidKind',
+  invalid_tech_report_filter: 'techInvalidFilter',
+  invalid_tech_report_update: 'techInvalidUpdate',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */

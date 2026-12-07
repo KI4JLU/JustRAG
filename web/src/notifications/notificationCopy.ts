@@ -154,6 +154,16 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
         body: str(d.note) ? `„${str(d.note)}"` : t('notifFeedbackResolvedBody'),
         action: openTopic,
       };
+    case 'kb_update_due':
+      return {
+        title: fill(t('notifKbUpdateDueTitle'), { kb: kb ?? '' }),
+        body: fill(t('notifKbUpdateDueBody'), { n: Number(d.months) }),
+        action: openTopic,
+      };
+    case 'tech_report_received':
+      return { title: t('notifTechReportReceived') };
+    case 'tech_report_resolved':
+      return { title: t('notifTechReportResolved') };
     case 'rating_requested':
       return {
         title: fill(t('notifRatingRequestedTitle'), { kb: kb ?? '' }),
@@ -246,6 +256,9 @@ export const TYPE_PREF_LABEL_KEYS: Record<NotificationType, string> = {
   feedback_received: 'notifPrefFeedbackReceived',
   feedback_resolved: 'notifPrefFeedbackResolved',
   rating_requested: 'notifPrefRatingRequested',
+  kb_update_due: 'notifPrefKbUpdateDue',
+  tech_report_received: 'notifTechReportReceived',
+  tech_report_resolved: 'notifTechReportResolved',
   publication_proposed: 'notifPrefPubProposed',
   publication_review_requested: 'notifPrefPubReviewRequested',
   publication_recommendation: 'notifPrefPubRecommendation',

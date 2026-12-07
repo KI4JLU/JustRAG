@@ -1,4 +1,5 @@
 import axios from 'axios';
+import type { Message } from '../types';
 import { API_BASE_URL } from '../api';
 
 /*
@@ -60,6 +61,7 @@ export interface FeedbackItem {
     stars?: number;
     reason?: string;
     comment?: string;
+    reporterName?: string;
     shared: boolean;
     question?: string;
     createdAt: string;
@@ -84,6 +86,7 @@ export interface FeedbackItemDetail extends FeedbackItem {
     sources?: CitedFile[];
     roleId?: string;
     settingsVersion?: number;
+    snapshot?: SnapshotSummary;
     relatedOpen: string[];
 }
 
@@ -248,3 +251,29 @@ export const requestReviews = (id: string, userIds: string[], dueDays: number, n
 export const remindReviewer = (id: string, reviewId: string) => axios.post(`${admin}/${id}/reviews/${reviewId}/remind`);
 export const fetchGlobalChecks = () =>
     axios.get<Record<string, CheckupSummary>>(`${API_BASE_URL}/api/admin/global-kbs/checkup`).then(r => r.data);
+
+export interface SnapshotSummary {
+    questions: number;
+    answers: number;
+    sources: number;
+    createdAt: string;
+    settingsVersion?: number;
+}
+
+export interface FeedbackSnapshot extends SnapshotSummary {
+    messages: (Omit<Message, 'sources'> & { sources: Message['sources'] | null })[];
+}
+
+export async function fetchTopicSnapshot(kbId: string, itemId: string, signal: AbortSignal) {
+    const { data } = await axios.get<FeedbackSnapshot>(`${API_BASE_URL}/api/kb/${kbId}/feedback/items/${encodeURIComponent(itemId)}/snapshot`, { signal });
+    return data;
+}
+
+export async function fetchUpdateInterval(kbId: string, signal: AbortSignal) {
+    const { data } = await axios.get<{ updateIntervalMonths: number }>(`${API_BASE_URL}/api/kb/${kbId}/update-interval`, { signal });
+    return data.updateIntervalMonths;
+}
+
+export async function saveUpdateInterval(kbId: string, updateIntervalMonths: number) {
+    await axios.put(`${API_BASE_URL}/api/kb/${kbId}/update-interval`, { updateIntervalMonths });
+}

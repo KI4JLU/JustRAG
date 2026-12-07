@@ -15,6 +15,7 @@ import {
     fetchPublication, isOpenStatus, proposePublication, remindRaters, withdrawProposal,
     type CheckupRule, type Proposal, type PublicationView,
 } from '../../../publication/api';
+import { UpdateInterval } from './UpdateInterval';
 import { RuleMark, Stars } from '../../publication/parts';
 import { fill, formatAverage, formatDate, ruleDetail, ruleLabel, statusLabel, statusTone } from '../../../publication/format';
 
@@ -185,6 +186,7 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
             )}
 
             <StatusCard view={view} met={met} total={rules.length} ready={ready} />
+            <UpdateInterval key={kbId} kbId={kbId} />
 
             {open && proposal && <ProposalProgress proposal={proposal} />}
 
