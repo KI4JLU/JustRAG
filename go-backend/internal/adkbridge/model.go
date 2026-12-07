@@ -73,6 +73,9 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 				return
 			}
 			out, err := convertResponse(resp)
+			if err == nil {
+				out.ModelVersion = chatReq.Model
+			}
 			yield(out, err)
 			return
 		}
@@ -94,11 +97,15 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 		calls         = map[int]*ai.ToolCall{}
 		finish        string
 		filter        ai.ThinkTagFilter
+		usage         *ai.ChatUsage
 	)
 	for chunk := range ch {
 		if chunk.Err != nil {
 			yield(nil, fmt.Errorf("adkbridge: stream aborted: %w", chunk.Err))
 			return
+		}
+		if chunk.Usage != nil {
+			usage = chunk.Usage
 		}
 		if r := firstNonEmpty(chunk.ReasoningContent, chunk.Reasoning); r != "" {
 			thought.WriteString(r)
@@ -165,9 +172,13 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 		ordered = append(ordered, *calls[i])
 	}
 	final := &model.LLMResponse{
+		ModelVersion: chatReq.Model,
 		Content:      assembleContent(thought.String(), text.String(), ordered),
 		FinishReason: mapFinish(finish),
 		TurnComplete: true,
+	}
+	if usage != nil {
+		final.UsageMetadata = usageMetadata(*usage)
 	}
 	yield(final, nil)
 }
@@ -196,15 +207,20 @@ func convertResponse(resp *ai.ChatResponse) (*model.LLMResponse, error) {
 		FinishReason: mapFinish(ch.FinishReason),
 		TurnComplete: true,
 	}
-	if u := resp.Usage; u.TotalTokens > 0 {
-		out.UsageMetadata = &genai.GenerateContentResponseUsageMetadata{
-			PromptTokenCount:        int32(u.PromptTokens),
-			CandidatesTokenCount:    int32(u.CompletionTokens),
-			TotalTokenCount:         int32(u.TotalTokens),
-			CachedContentTokenCount: int32(u.CachedTokens()),
-		}
-	}
+	out.UsageMetadata = usageMetadata(resp.Usage)
 	return out, nil
+}
+
+func usageMetadata(u ai.ChatUsage) *genai.GenerateContentResponseUsageMetadata {
+	if u == (ai.ChatUsage{}) {
+		return nil
+	}
+	return &genai.GenerateContentResponseUsageMetadata{
+		PromptTokenCount:        int32(u.PromptTokens),
+		CandidatesTokenCount:    int32(u.CompletionTokens),
+		TotalTokenCount:         int32(u.TotalTokens),
+		CachedContentTokenCount: int32(u.CachedTokens()),
+	}
 }
 
 func assembleContent(thought, text string, calls []ai.ToolCall) *genai.Content {

@@ -12,7 +12,7 @@ one before changing a feature**:
 | `docs/glossary-access.md` | Translator glossary roles + resolution ladder, visibility (private / global), adding people (bulk, pending invites, invite links), ownership transfer |
 | `docs/ui-views.md` | Every view of the web app: URL, component, shell, URL dialogs and their sections, gates |
 | `docs/eval-cli.md` | Every `cmd/eval` / `cmd/eval-gen` flag and mode (judge, pairwise, production-context overlays, trajectory, multi-turn, policy) |
-| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0130**) |
+| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0132**) |
 | `docs/feature-recipes.md` | Enablement toggle blocks per gated feature (flag order, SQL grants, ops sequences) |
 | `docs/retrieval.md` / `docs/agent-orchestration.md` | Mechanism + rationale for the retrieval pipeline / orchestrators and chat features |
 | `docs/api-contracts/` | Frontend contracts (agent chat, SSE early open, user file library, owui compat, translator, …) |
@@ -27,7 +27,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 `docs/feature-reference.md`.
 
 **Chat**
-- `agent_chat_enabled` (global-only, off) — Atlas Agent discovery, per-user agent threads and detached AG-UI turns with an optional read-only KB. Mig 0130, `internal/chat/agentchat_{definition,surface}.go`, `docs/api-contracts/agent-chat.md`.
+- `agent_chat_enabled` (global-only, off) — Atlas Agent discovery, per-user agent threads and detached AG-UI turns with an optional read-only KB. Admin settings and the owner-scoped Agent-Protokoll use the same gate. Migs 0130/0132, `internal/chat/agentchat_{definition,surface,settings,protocol,protocol_store}.go`, `docs/api-contracts/agent-chat.md`.
 - `chat_async_turns_enabled` (global-only, off) — resumable chat turns with durable checkpoints, explicit cancel and per-user limits. Mig 0126, `internal/chatturn`, contract `docs/api-contracts/async-chat-turns.md`.
 - `chat_agent_chat_enabled` (off, per-KB) — AG-UI agent chat `POST /api/kb/{id}/agui/chat` on ADK (`internal/chat/agentchat_*.go`, `internal/adkbridge`, `internal/agui`; the last two must not import `chat`). Contract `docs/api-contracts/agent-chat.md`. Mig 0082/0083.
 - `chat_sse_early_open_enabled` (off, per-KB) — opens SSE before retrieval, pings, late errors become an error frame. `internal/chat/sse_turn.go`.
@@ -41,6 +41,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 - `chat_answer_tools_by_route` (global-only, `{}`) — per-route answer-tool allowlists, enforced at catalog AND dispatch; an unclassified turn gets no tools once any route is configured.
 - `chat_web_search_enabled` (global-only, off) — per-turn `webSearch` opt-in.
 - `chat_sql_query_enabled` (global-only, off) — `sql_query` tool; **not a security boundary** (see Local dev setup).
+- `agent_chat_allow_chat_approval` (global-only, on) — chat-scoped approval for Atlas Python. Mig 0131 persists tool grants, the agent step count, paused limit and private continuation state. `internal/chat/agentchat_{execution,steps}.go`.
 - `chat_code_exec_enabled` (global-only, off) — `code_exec` tool: Python in a one-run gVisor pod without network; needs `SANDBOX_URL` + `SANDBOX_TOKEN` and a chat that attaches a `codeexec.Turn` (topic chats and planners do not). Contract `docs/api-contracts/code-exec.md`, runbook `docs/runbooks/code-exec-sandbox.md`. `internal/codeexec`, `internal/sandbox`.
 - `chat_answer_degenerate_run_limit` (global-only, 400 runes, `0` = off) — guard against degenerate repeated output on every answer surface. `internal/chat/degenerate_guard.go`.
 - `chat_compare_*` (off) — in-chat single-file comparison (`internal/chatattach`).
@@ -109,6 +110,7 @@ go run ./cmd/migrate                # apply pending migrations (idempotent, up-o
 go run ./cmd/migrate --status       # applied version per DB (main + vector)
 go run ./cmd/server                 # HTTP server on :3000
 go run ./cmd/worker                 # Asynq worker
+go run ./cmd/cacheprobe             # opt-in gateway prompt-cache probe (docs/feature-reference.md)
 go test ./...                       # add -race for the race detector
 go test ./internal/chat -run TestNeedsGraphTraversal -v
 ./cmd/eval/eval --golden ../eval/golden/<set>.jsonl [--production-context] [--judge]
@@ -175,7 +177,7 @@ Details: `docs/feature-reference.md` § Environment variables.
 | Cluster | Packages |
 |---|---|
 | Wire / HTTP | `app`, `httputil`, `middleware`, `auth`, `authhandler`, `localauth`, `apikeyauth`, `sserelay`, `requestid` |
-| Chat orchestration | `chat` (orchestrators, agent definitions and threads, trajectory, gates, post-response), `chatturn` (admission, checkpoints, replay and cancellation), `chatpolicy`, `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
+| Chat orchestration | `chat` (orchestrators, agent settings, threads and admin protocol, trajectory, gates, post-response), `chatturn` (admission, checkpoints, replay and cancellation), `chatpolicy`, `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
 | Retrieval / ingest | `vector`, `ai`, `splitter`, `processor` (incl. KG write path), `parser` (+ `parser/docling`), `pptx`, `sheetsource`, `tabular` (+ `profile`, `render`, `ingest`, `sqlcheck`, `sqlexec`), `promptsafety`, `libscreen`, `libfacts` |
 | Tools (MCP) | `mcp`, `mcp/builtin`, `codeexec`, `sandbox` (+ `runner`, `manager`), `sessionmem`, `aibudget` |
 | Knowledge graph | `kg` (read path), `kggraph`, `kgevents`, `canonicalize`, `community` |
@@ -211,7 +213,7 @@ A task that needs no reasoning wraps its context in `ai.WithoutThinking`: a mode
 ## Observability
 
 - Every request carries `X-Request-Id` through `context.Context`; log with `logctx.From(ctx)` (adds `request_id`, `user_id`, `kb_id`). Trace one request: `docker compose logs go-server go-worker | jq 'select(.request_id == "<id>")'`.
-- Prometheus metrics prefixed `rag_` at admin-protected `GET /metrics` (`internal/observability/metrics.go`). Changing a metric's label set breaks dashboards — call it out in the upgrade notes.
+- Prometheus metrics prefixed `rag_` at admin-protected `GET /metrics` (`internal/observability/metrics.go`). Prompt-cache usage is recorded in `rag_llm_prompt_tokens_total{model,path}` and `rag_llm_cached_prompt_tokens_total{model,path}`. Changing a metric's label set breaks dashboards — call it out in the upgrade notes.
 - OpenTelemetry is opt-in via `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`; `trace_id` is persisted per AI message for the Langfuse deep link (`langfuse_base_url`).
 
 ## Git Policy

@@ -18,3 +18,18 @@ func TestTokenIsTrimmed(t *testing.T) {
 		}
 	}
 }
+
+func TestManagerRequiresPinnedRunner(t *testing.T) {
+	t.Setenv("SANDBOX_TOKEN", strings.Repeat("x", 32))
+	t.Setenv("SANDBOX_RUNTIME_CLASS", "") // the next check
+	for _, tc := range []struct{ image, want string }{
+		{"registry/runner:latest", "SANDBOX_RUNNER_IMAGE"},
+		{"registry/runner@sha256:REPLACE_ME", "SANDBOX_RUNNER_IMAGE"},
+		{"registry/runner@sha256:" + strings.Repeat("1", 64), "SANDBOX_RUNTIME_CLASS"},
+	} {
+		t.Setenv("SANDBOX_RUNNER_IMAGE", tc.image)
+		if err := run(); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.image, err)
+		}
+	}
+}
