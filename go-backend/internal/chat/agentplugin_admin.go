@@ -1,0 +1,267 @@
+package chat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/justrag/go-backend/internal/agentplugin"
+	"github.com/justrag/go-backend/internal/agui"
+	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/authhandler"
+	"github.com/justrag/go-backend/internal/gitrepo"
+	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/pgxutil"
+)
+
+var pluginCommit = regexp.MustCompile(`^[a-f0-9]{40}$`)
+
+func pluginPayload(w http.ResponseWriter, r *http.Request, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(dst) != nil || dec.Decode(new(any)) != io.EOF {
+		return errPluginInput
+	}
+	return nil
+}
+
+func pluginReply(w http.ResponseWriter, r *http.Request, status int, v any, err error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errPluginMissing
+	}
+	if err != nil {
+		writeAsyncAgentError(r.Context(), w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	if status == 204 {
+		w.WriteHeader(status)
+		return
+	}
+	httputil.WriteJSONCtx(r.Context(), w, status, v)
+}
+
+// AdminPlugins serves the system-admin plugin catalog and its commit lifecycle.
+func (h *AgentChatHandler) AdminPlugins(w http.ResponseWriter, r *http.Request) {
+	if !h.agentSurfaceEnabled(w, r) {
+		return
+	}
+	ctx := r.Context()
+	var id string
+	if path := r.PathValue("id"); path != "" {
+		v, err := uuid.Parse(path)
+		if err != nil {
+			pluginReply(w, r, 0, nil, errPluginMissing)
+			return
+		}
+		id = v.String()
+	}
+	if r.Method == "GET" {
+		if id == "" {
+			rows, err := h.d.Store.pool.Query(ctx, pluginSummarySQL+" ORDER BY lower(p.name),p.id")
+			if err != nil {
+				pluginReply(w, r, 0, nil, err)
+				return
+			}
+			result, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pluginSummary, error) { return scanPlugin(row) })
+			pluginReply(w, r, 200, result, err)
+			return
+		}
+		var d pluginDetail
+		err := pgx.BeginTxFunc(ctx, h.d.Store.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
+			var err error
+			d, err = readPlugin(ctx, tx, id)
+			return err
+		})
+		pluginReply(w, r, 200, d, err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	var result any
+	status := 204
+	err := pgx.BeginFunc(ctx, h.d.Store.pool, func(tx pgx.Tx) error {
+		action := "create"
+		diff := map[string]any{}
+		if id == "" {
+			var err error
+			id, err = createPlugin(ctx, tx, w, r, diff)
+			if err != nil {
+				return err
+			}
+			status = 201
+			result = map[string]string{"id": id}
+		} else {
+			var src, branch string
+			if err := tx.QueryRow(ctx, `SELECT repository_url,branch FROM harness_plugins WHERE id=$1 FOR UPDATE`, id).Scan(&src, &branch); err != nil {
+				return err
+			}
+			switch {
+			case r.Method == "DELETE":
+				action = "delete"
+				if _, err := tx.Exec(ctx, `DELETE FROM harness_plugins WHERE id=$1`, id); err != nil {
+					return err
+				}
+			case r.Method == "PUT":
+				action = "update"
+				if err := updatePlugin(ctx, tx, id, w, r, diff); err != nil {
+					return err
+				}
+			case strings.HasSuffix(r.URL.Path, "/sync"):
+				action = "sync"
+				commit, err := h.syncPlugin(ctx, tx, id, src, branch)
+				if err != nil {
+					return err
+				}
+				diff["commit"] = commit
+				status = 200
+				result = diff
+			default:
+				action = "activate"
+				var in struct {
+					Commit string `json:"commit"`
+				}
+				if pluginPayload(w, r, &in) != nil || !pluginCommit.MatchString(in.Commit) {
+					return errPluginInput
+				}
+				if err := checkPluginSource(ctx, tx, src); err != nil {
+					return err
+				}
+				tag, err := tx.Exec(ctx, `UPDATE harness_plugins SET live_commit=$2 WHERE id=$1 AND EXISTS(SELECT 1 FROM harness_plugin_snapshots WHERE plugin_id=$1 AND commit=$2)`, id, in.Commit)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() != 1 {
+					return errPluginMissing
+				}
+				diff["commit"] = in.Commit
+			}
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO admin_audit_logs(operator_id,action,target_type,target_id,diff) VALUES ($1,$2,'harness_plugin',$3,$4)`, auth.UserFromContext(ctx).ID, "agent_plugin."+action, id, diff)
+		return err
+	})
+	pluginReply(w, r, status, result, err)
+}
+
+func createPlugin(ctx context.Context, tx pgx.Tx, w http.ResponseWriter, r *http.Request, diff map[string]any) (string, error) {
+	var in struct {
+		Name       string `json:"name"`
+		Repository string `json:"repository_url"`
+		Branch     string `json:"branch"`
+	}
+	if err := pluginPayload(w, r, &in); err != nil {
+		return "", err
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" || utf8.RuneCountInString(in.Name) > 100 || strings.ContainsRune(in.Name, 0) || !gitrepo.ValidPluginBranch(in.Branch) || !agentplugin.ValidURL(in.Repository) {
+		return "", errPluginInput
+	}
+	if err := checkPluginSource(ctx, tx, in.Repository); err != nil {
+		return "", err
+	}
+	var id string
+	err := tx.QueryRow(ctx, `INSERT INTO harness_plugins(name,repository_url,branch) VALUES($1,$2,$3) RETURNING id::text`, in.Name, in.Repository, in.Branch).Scan(&id)
+	if pgxutil.IsUniqueViolation(err) {
+		return "", &agui.InputError{Status: 409, Code: "agent_plugin_exists"}
+	}
+	if err != nil {
+		return "", err
+	}
+
+	diff["name"], diff["repository_url"], diff["branch"] = in.Name, in.Repository, in.Branch
+	return id, nil
+}
+
+func (h *AgentChatHandler) syncPlugin(ctx context.Context, tx pgx.Tx, id, src, branch string) (string, error) {
+	if err := checkPluginSource(ctx, tx, src); err != nil {
+		return "", err
+	}
+	fetch := h.d.pluginFetch
+	if fetch == nil {
+		fetch = gitrepo.FetchPlugin
+	}
+	commit, files, err := fetch(ctx, src, branch)
+	if err != nil || !pluginCommit.MatchString(commit) {
+		return "", &agui.InputError{Status: 422, Code: "agent_plugin_fetch_failed"}
+	}
+	snap, err := agentplugin.Parse(files)
+	if err != nil {
+		return "", &agui.InputError{Status: 422, Code: "agent_plugin_invalid_snapshot"}
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO harness_plugin_snapshots(plugin_id,commit,content) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, id, commit, snap); err != nil {
+		return "", err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE harness_plugins SET newest_commit=$2 WHERE id=$1`, id, commit); err != nil {
+		return "", err
+	}
+
+	return commit, nil
+}
+
+type connectorUpdate struct {
+	Name    string  `json:"name"`
+	URL     string  `json:"url"`
+	Enabled *bool   `json:"enabled"`
+	Policy  string  `json:"policy"`
+	Bearer  *string `json:"bearer_token"`
+}
+
+func updatePlugin(ctx context.Context, tx pgx.Tx, id string, w http.ResponseWriter, r *http.Request, diff map[string]any) error {
+	var in struct {
+		Enabled     *bool             `json:"enabled"`
+		AvailableTo string            `json:"available_to"`
+		Connectors  []connectorUpdate `json:"connectors"`
+	}
+	if pluginPayload(w, r, &in) != nil || in.Enabled == nil || in.AvailableTo != "admins" && in.AvailableTo != "all" || len(in.Connectors) > 16 {
+		return errPluginInput
+	}
+	if _, err := tx.Exec(ctx, `UPDATE harness_plugins SET enabled=$2,available_to=$3 WHERE id=$1`, id, *in.Enabled, in.AvailableTo); err != nil {
+		return err
+	}
+	seen := map[[2]string]bool{}
+	for _, c := range in.Connectors {
+		key := [2]string{c.Name, c.URL}
+		if seen[key] || c.Enabled == nil || c.Policy != "always_allow" && c.Policy != "always_ask" {
+			return errPluginInput
+		}
+		seen[key] = true
+		var secret *string
+		if c.Bearer != nil {
+			if len(*c.Bearer) > 4096 || strings.ContainsAny(*c.Bearer, "\r\n\x00") {
+				return errPluginInput
+			}
+			v, err := authhandler.EncryptProviderSecret(*c.Bearer)
+			if err != nil {
+				return &agui.InputError{Status: 503, Code: "agent_plugin_secret_unavailable"}
+			}
+			secret = &v
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO harness_plugin_connectors(plugin_id,name,url,enabled,policy,secret)
+   SELECT $1,$2,$3,$4,$5,COALESCE($6::text,'') WHERE EXISTS(
+   SELECT 1 FROM harness_plugin_snapshots s JOIN harness_plugins p ON p.id=s.plugin_id
+   WHERE p.id=$1 AND s.commit IN(p.live_commit,p.newest_commit) AND s.content->'connectors'->$2->>'url'=$3)
+   ON CONFLICT(plugin_id,name,url) DO UPDATE SET enabled=EXCLUDED.enabled,policy=EXCLUDED.policy,secret=COALESCE($6,harness_plugin_connectors.secret)`, id, c.Name, c.URL, *c.Enabled, c.Policy, secret)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return errPluginInput
+		}
+	}
+	diff["enabled"], diff["available_to"] = *in.Enabled, in.AvailableTo
+	changes := make([]map[string]any, 0, len(in.Connectors))
+	for _, c := range in.Connectors {
+		changes = append(changes, map[string]any{"name": c.Name, "url": c.URL, "policy": c.Policy, "enabled": *c.Enabled, "credential_updated": c.Bearer != nil})
+	}
+	diff["connectors"] = changes
+	return nil
+}

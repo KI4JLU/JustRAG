@@ -1,0 +1,220 @@
+package agentplugin
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const MaxFiles = 128
+const MaxFile = 64 << 10
+const MaxTotal = 512 << 10
+
+var slug = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+type Manifest struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Version     string `json:"version"`
+}
+type Agent struct {
+	Name        string   `yaml:"name" json:"name"`
+	Description string   `yaml:"description" json:"description"`
+	MaxSteps    *int     `yaml:"max_steps" json:"max_steps"`
+	Tools       []string `yaml:"tools" json:"tools"`
+	Body        string   `yaml:"-" json:"body"`
+	Path        string   `yaml:"-" json:"path"`
+}
+type Skill struct {
+	Name        string            `yaml:"name" json:"name"`
+	Description string            `yaml:"description" json:"description"`
+	Body        string            `yaml:"-" json:"body"`
+	Files       map[string]string `yaml:"-" json:"files"`
+}
+type Connector struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+type Snapshot struct {
+	Manifest    Manifest             `json:"manifest"`
+	Instruction string               `json:"instruction"`
+	Agents      []Agent              `json:"agents"`
+	Skills      []Skill              `json:"skills"`
+	Connectors  map[string]Connector `json:"connectors"`
+	Warnings    []string             `json:"warnings"`
+}
+
+func Relevant(path string) bool {
+	return path == "plugin.json" || path == ".claude-plugin/plugin.json" || path == "AGENTS.md" || path == ".mcp.json" || strings.HasPrefix(path, "agents/") || strings.HasPrefix(path, "skills/")
+}
+
+func strictJSON(src string, dst any) error {
+	// Plugin JSON consists only of objects and strings. Reject ambiguous duplicate
+	// fields before encoding/json can silently choose one of the values.
+	tokens := json.NewDecoder(strings.NewReader(src))
+	if err := checkJSONObject(tokens, 0); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(strings.NewReader(src))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return errors.New("expected one JSON document")
+	}
+	return nil
+}
+
+func checkJSONObject(dec *json.Decoder, depth int) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if value, ok := tok.(string); ok && depth > 0 && !strings.ContainsRune(value, 0) {
+		return nil
+	}
+	if tok != json.Delim('{') || depth > 3 {
+		return errors.New("expected a plugin JSON object or text")
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := tok.(string)
+		if !ok || seen[strings.ToLower(key)] {
+			return errors.New("duplicate plugin JSON key")
+		}
+		seen[strings.ToLower(key)] = true
+		if err := checkJSONObject(dec, depth+1); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token()
+	return err
+}
+
+func markdown(src string, dst any) (string, error) {
+	s := strings.ReplaceAll(src, "\r\n", "\n")
+	rest, ok := strings.CutPrefix(s, "---\n")
+	head, body, end := strings.Cut(rest, "\n---\n")
+	if !ok || !end || len(head) > 4096 || strings.TrimSpace(body) == "" {
+		return "", errors.New("expected bounded frontmatter and a nonempty body")
+	}
+	dec := yaml.NewDecoder(strings.NewReader(head))
+	dec.KnownFields(true)
+	if err := dec.Decode(dst); err != nil {
+		return "", err
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return "", errors.New("expected one YAML document")
+	}
+	return body, nil
+}
+func metadata(name, desc string) bool {
+	return slug.MatchString(name) && strings.TrimSpace(desc) != "" && !strings.ContainsRune(desc, 0) && utf8.RuneCountInString(desc) <= 500
+}
+
+func Parse(files map[string]string) (Snapshot, error) {
+	s := Snapshot{Agents: []Agent{}, Skills: []Skill{}, Connectors: map[string]Connector{}, Warnings: []string{}}
+	total := 0
+	resources := map[string]map[string]string{}
+	seen := map[string]bool{}
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		body := files[p]
+		total += len(body)
+		if !fs.ValidPath(p) || len(p) > 240 || strings.ContainsAny(p, "\\\x00") || len(files) > MaxFiles || len(body) > MaxFile || total > MaxTotal || !utf8.ValidString(body) || strings.ContainsRune(body, 0) {
+			return s, errors.New("invalid plugin file or size limit exceeded")
+		}
+		parts := strings.Split(p, "/")
+		switch {
+		case p == "AGENTS.md":
+			s.Instruction = body
+		case p == "plugin.json" || p == ".claude-plugin/plugin.json":
+			if p == ".claude-plugin/plugin.json" {
+				if _, ok := files["plugin.json"]; ok {
+					s.Warnings = append(s.Warnings, "plugin.json takes precedence over .claude-plugin/plugin.json")
+					continue
+				}
+			}
+			if strictJSON(body, &s.Manifest) != nil || strings.TrimSpace(s.Manifest.Name) == "" || utf8.RuneCountInString(s.Manifest.Name) > 100 || utf8.RuneCountInString(s.Manifest.Version) > 100 || utf8.RuneCountInString(s.Manifest.Description) > 1000 {
+				return s, errors.New("invalid plugin manifest")
+			}
+		case p == ".mcp.json":
+			var m struct {
+				Servers map[string]Connector `json:"mcpServers"`
+			}
+			if strictJSON(body, &m) != nil || m.Servers == nil || len(m.Servers) > 8 {
+				return s, errors.New("invalid .mcp.json")
+			}
+			for name, c := range m.Servers {
+				if !slug.MatchString(name) || c.Type != "http" || !ValidURL(c.URL) {
+					return s, errors.New("expected a named HTTPS MCP connector")
+				}
+			}
+			s.Connectors = m.Servers
+		case parts[0] == "agents":
+			var a Agent
+			if len(parts) != 2 || !strings.HasSuffix(p, ".md") {
+				return s, errors.New("expected agents/*.md")
+			}
+			b, err := markdown(body, &a)
+			if err != nil || !metadata(a.Name, a.Description) || seen["agent/"+a.Name] || a.MaxSteps != nil && (*a.MaxSteps < 1 || *a.MaxSteps > 1000) || len(s.Agents) >= 16 {
+				return s, fmt.Errorf("invalid agent %s", p)
+			}
+			for _, tool := range a.Tools {
+				if !slices.Contains([]string{"kb_search", "load_skill"}, tool) {
+					return s, fmt.Errorf("unsupported subagent tool in %s", p)
+				}
+			}
+			seen["agent/"+a.Name] = true
+			a.Path = p
+			a.Body = b
+			s.Agents = append(s.Agents, a)
+		case parts[0] == "skills":
+			if len(parts) < 3 || !slug.MatchString(parts[1]) {
+				return s, errors.New("invalid skill path")
+			}
+			if len(parts) == 3 && parts[2] == "SKILL.md" {
+				var skill Skill
+				b, err := markdown(body, &skill)
+				if err != nil || !metadata(skill.Name, skill.Description) || skill.Name != parts[1] || len(s.Skills) >= 32 {
+					return s, fmt.Errorf("invalid skill %s", p)
+				}
+				skill.Body = b
+				s.Skills = append(s.Skills, skill)
+			} else {
+				if resources[parts[1]] == nil {
+					resources[parts[1]] = map[string]string{}
+				}
+				resources[parts[1]][strings.Join(parts[2:], "/")] = body
+			}
+		}
+	}
+	for i := range s.Skills {
+		skill := &s.Skills[i]
+		skill.Files = resources[skill.Name]
+		if skill.Files == nil {
+			skill.Files = map[string]string{}
+		}
+		delete(resources, skill.Name)
+	}
+	if len(resources) > 0 {
+		return s, errors.New("missing SKILL.md for skill resources")
+	}
+	if len(s.Agents)+len(s.Skills)+len(s.Connectors) == 0 && strings.TrimSpace(s.Instruction) == "" {
+		return s, errors.New("empty plugin")
+	}
+	return s, nil
+}

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/justrag/go-backend/internal/agentplugin"
 	"github.com/justrag/go-backend/internal/chatpolicy"
 	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/localauth"
@@ -26,6 +27,7 @@ var globalValidators = map[string]func(string) error{
 	"chat_answer_tools_by_route": chatpolicy.ValidateAnswerToolsByRouteJSON,
 	"user_file_quota_bytes":      validateUserFileQuotaBytes,
 
+	agentplugin.SourcesKey:                func(v string) error { _, err := agentplugin.ParseSources(v); return err },
 	"agent_compaction_enabled":            validateBool,
 	"agent_compaction_threshold_percent":  validateIntRange(1, 99),
 	"agent_compaction_model":              validateMaxRunes(256),

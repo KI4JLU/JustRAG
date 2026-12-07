@@ -1581,6 +1581,15 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("POST /api/kb/{id}/chat", chatRL.Middleware(rc.kbUseChain(chatHandler.SendMessage)))
 	// Agentic chat (AG-UI). 404 unless chat_agent_chat_enabled is on for the
 	// KB; same auth + KB-view chain and "chat" rate limiter as the route above.
+	rc.mux.Handle("GET /api/admin/agent-plugins", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("POST /api/admin/agent-plugins", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("GET /api/admin/agent-plugins/{id}", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("PUT /api/admin/agent-plugins/{id}", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("DELETE /api/admin/agent-plugins/{id}", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/sync", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/activate", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("GET /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))
+	rc.mux.Handle("PUT /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))
 	rc.mux.Handle("GET /api/admin/agents", rc.adminChain(agentChat.AdminAgents))
 	rc.mux.Handle("PUT /api/admin/agents/{agentId}", rc.adminChain(agentChat.UpdateAgent))
 	rc.mux.Handle("GET /api/chats/{id}/agent-events", rc.adminChain(agentChat.AgentEvents))
