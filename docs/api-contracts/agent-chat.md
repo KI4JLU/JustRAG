@@ -56,6 +56,8 @@ Start a conversation with `POST /api/agents/atlas/agui/chat` and an AG-UI
   require the owner's current KB view permission. A revoked owner gets 403, a
   missing chat or KB gets 404, and history lists and live `chat.turn` notifications
   omit inaccessible threads. Research status and report export by chat ID apply the same check.
+  Each retrieval, including a model-requested follow-up search, checks current
+  access. A revoked view role stops the turn with the existing `stopped` status.
 
 Before streaming, the agent POST returns `404 not_found` for a disabled or
 unknown agent (likewise the agent history route), `404 thread_not_found` for

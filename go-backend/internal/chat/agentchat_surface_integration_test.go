@@ -11,11 +11,14 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chatturn"
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/stretchr/testify/require"
 )
@@ -177,4 +180,73 @@ func TestIndependentAgentResume(t *testing.T) {
 	require.Equal(t, turns[0].QuestionMessageID, paused.QuestionMessageID)
 	require.False(t, turns[1].ApprovalPending)
 	require.Equal(t, 1, f.count(t, "SELECT count(*) FROM usage_events WHERE user_id=$1", f.userID))
+}
+
+func TestIndependentAgentRevocationDuringRetrieval(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		name := "follow-up search"
+		if first {
+			name = "initial search"
+		}
+		t.Run(name, func(t *testing.T) {
+			var searches, models atomic.Int32
+			provider := &asyncAgentProvider{}
+			f := newAsyncAgentFixture(t, provider, func(d *AgentChatDeps) {
+				d.SiteConfig.(*asyncAgentSettings).mapReader["agent_chat_enabled"] = "true"
+				prepare := d.prepare
+				d.prepare = func(ctx context.Context, p ChatContextParams) (*ChatContext, error) {
+					searches.Add(1)
+					return prepare(ctx, p)
+				}
+				build := d.modelFor
+				d.modelFor = func(ctx context.Context, modelKB string) (*adkbridge.Model, error) {
+					kbID := kbaccess.AccessFromContext(ctx).KB.ID
+					userID := auth.UserFromContext(ctx).ID
+					revoke := func(ctx context.Context) error {
+						_, err := d.Store.pool.Exec(ctx, "DELETE FROM kb_members WHERE kb_id=$1 AND user_id=$2", kbID, userID)
+						return err
+					}
+					if first {
+						if err := revoke(ctx); err != nil {
+							return nil, err
+						}
+					}
+					provider.stream = func(ctx context.Context, _ ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+						if err := ctx.Err(); err != nil {
+							return nil, err
+						}
+						if models.Add(1) != 1 {
+							return nil, errors.New("unexpected model round trip")
+						}
+						if err := revoke(ctx); err != nil {
+							return nil, err
+						}
+						ch := make(chan ai.StreamChunk, 1)
+						ch <- ai.StreamChunk{FinishReason: "tool_calls", Done: true, ToolCallDeltas: []ai.ToolCallDelta{
+							{ID: "fresh", Name: "kb_search", Type: "function", Arguments: `{"query":"fresh chunks"}`},
+						}}
+						close(ch)
+						return ch, nil
+					}
+					return build(ctx, modelKB)
+				}
+			})
+			question := agentUserMsg("", "Search for a source")
+			question["forwardedProps"] = map[string]any{"kbId": f.kbID}
+			resp, _ := surfaceRequest(t, f.server, "/api/agents/atlas/agui/chat", f.userID, question)
+			// Revocation can also close the HTTP attachment. The durable state
+			// distinguishes an intentional access stop from a generic tool error.
+			var turnID string
+			require.NoError(t, f.pool.QueryRow(t.Context(), "SELECT id::text FROM chat_turns WHERE user_id=$1", f.userID).Scan(&turnID))
+			require.Eventually(t, func() bool {
+				return f.count(t, "SELECT count(*) FROM chat_turns WHERE id=$1 AND status='stopped'", turnID) == 1
+			}, 5*time.Second, 25*time.Millisecond, "HTTP %d", resp.StatusCode)
+			want := int32(1)
+			if first {
+				want = 0
+			}
+			require.Equal(t, want, searches.Load())
+			require.Equal(t, want, models.Load())
+		})
+	}
 }

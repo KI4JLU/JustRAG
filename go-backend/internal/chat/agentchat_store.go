@@ -70,3 +70,15 @@ func (s *PGStore) GetAgentChats(ctx context.Context, userID, agentID string) ([]
 	}
 	return chats, nil
 }
+
+// canSearchAgentKB reads the current system and membership roles in one
+// statement scoped by the KB and user primary keys.
+func (s *PGStore) canSearchAgentKB(ctx context.Context, userID, kbID string) (bool, error) {
+	const sql = `WITH ` + kbaccess.UserVisibleKBsCTE + `
+		SELECT EXISTS (SELECT 1 FROM visible_kbs WHERE id = $2 AND role IS NOT NULL)`
+	var allowed bool
+	if err := s.pool.QueryRow(ctx, sql, userID, kbID).Scan(&allowed); err != nil {
+		return false, fmt.Errorf("check agent retrieval access: %w", err)
+	}
+	return allowed, nil
+}
