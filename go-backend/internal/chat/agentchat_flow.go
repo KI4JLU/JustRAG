@@ -99,7 +99,7 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	var afterTools []llmagent.AfterToolCallback
 	if deps.Instruction != "" {
 		afterTools = []llmagent.AfterToolCallback{capAgentToolResult}
-		callbacks = append(callbacks, measureContextPrefix)
+		callbacks = append(callbacks, retriever.measureContextPrefix)
 	}
 	answerAgent, err := llmagent.New(llmagent.Config{
 		Name:        "answer",
