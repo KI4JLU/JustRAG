@@ -121,7 +121,7 @@ default page size is 50 and the allowed range is 1–100. Invalid pagination
 returns 400 `invalid_agent_pagination`. Each page reports session-wide
 `steps` keyed by agent ID, including zero for an idle root. The root count
 includes calls reserved by step enforcement, including a failed call.
-For earlier histories and subagents, stored answer-model responses supply the count. Compaction calls consume zero steps.
+Plugin subagents have their own reservation counters, including failed provider calls. Stored answer-model responses supply counts for histories without a reservation counter. Compaction calls consume zero steps for every agent.
 A response and its tool calls are distinct rows, even when they share an ADK
 event. An automatic confirmation uses its tool call's timestamp and appears
 after that call. Refresh from the first page when a live turn settles to pick
