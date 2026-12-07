@@ -1,10 +1,10 @@
 # Independent agent chat context
 
-Applies to threads created via `POST /api/agents/{agentId}/agui/chat`. Both context endpoints require authentication, ownership, the global `agent_chat_enabled` gate, current agent availability and current view access to any attached topic.
+Applies to threads created via `POST /api/agents/{agentId}/agui/chat`. Both context endpoints require authentication, ownership, the global `agent_chat_enabled` gate and current view access to any attached topic.
 
 ## Composer and summary cards
 
-`GET /api/chats/{id}/context` returns 200 with the following shape. Values below illustrate a thread after one compaction.
+`GET /api/chats/{id}/context` returns 200 with the following shape. Owners can read stored context when the agent is unavailable to them. Values below illustrate a thread after one compaction.
 
 ```json
 {
@@ -32,7 +32,7 @@ Applies to threads created via `POST /api/agents/{agentId}/agui/chat`. Both cont
 
 ## Manual compaction and progress
 
-`POST /api/chats/{id}/context/compact` takes no body and shares the `agent_generate` budget of 10 requests/minute per authenticated user. Exhausting it returns 429 with `Retry-After`. On success it returns the same 200 snapshot as GET. It takes the chat row lock also used by turn admission. A running or queued turn blocks this action. An idle thread with an unresolved approval can compact a self-contained prefix before the pending call. The approval is still resumable.
+`POST /api/chats/{id}/context/compact` takes no body and shares the `agent_generate` budget of 10 requests/minute per authenticated user. Exhausting it returns 429 with `Retry-After`. Current agent availability is required. An unavailable agent returns 404 `thread_not_found` before model access. Reaching the answer-step limit alone still allows compaction. On success it returns the same 200 snapshot as GET. It takes the chat row lock also used by turn admission. A running or queued turn blocks this action. An idle thread with an unresolved approval can compact a self-contained prefix before the pending call. The approval is still resumable.
 
 During an agent turn, replayable AG-UI `CUSTOM` frames carry:
 
@@ -48,7 +48,7 @@ A recovered running `STATE_SNAPSHOT` includes `contextCompacting: true` while th
 | --- | --- | --- |
 | 401 | `unauthenticated` | Sign in. |
 | 403 | `forbidden` | Access to the attached topic is unavailable. |
-| 404 | `thread_not_found` | The ID is invalid, missing, owned by someone else, outside the agent surface, the agent is unavailable to the caller, or the surface is disabled. |
+| 404 | `thread_not_found` | The ID is invalid, missing, owned by someone else, outside the agent surface, or the surface is disabled. POST also returns this when the agent is unavailable to the caller. |
 | 409 | `context_busy` | A turn or another maintenance request has the thread. Retry after it settles. |
 | 409 | `context_nothing_to_compact` | There is no eligible older prefix beyond the retained tail. |
 | 409 | `context_compaction_disabled` | The global compaction switch is off. |
