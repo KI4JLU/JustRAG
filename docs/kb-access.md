@@ -235,7 +235,11 @@ KB-Übersicht)
   the row. Ending the review (submitted, deadline, decision, withdrawal, direct publication) deletes
   only the row with its `review_id` (`kbvisibility.RevokeReviewGrantTx`). Every permanent grant —
   `/members`, an invite link, a pending invite, ownership transfer, unpublish — clears `review_id`
-  and `expires_at`, so a role the owner gave the reviewer meanwhile stays. Removing the row also
+  and `expires_at`, so a role the owner gave the reviewer meanwhile stays. Those routes tell
+  access and membership apart: bulk add and `PUT /members` ask `kbmembers.PermanentRole`, and the
+  invite preview/redeem read only an active row (`kbinvites.LinkTarget.Temporary` marks a review
+  grant), so a reviewer is invited and added like a newcomer, and an expired one sees a revoked
+  link like an outsider. Removing the row also
   drops the reviewer's topic filters (`kbfilters.ForgetKB`). A recommendation after the deadline is
   refused (`409 publication_review_closed`).
 - A direct publish (`POST /api/admin/kb/{id}/publish`) closes an open proposal of the topic in the

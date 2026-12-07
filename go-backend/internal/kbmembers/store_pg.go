@@ -51,6 +51,7 @@ type Member struct {
 type Store interface {
 	ListMembers(ctx context.Context, kbID string) ([]Member, error)
 	GetRole(ctx context.Context, kbID, userID string) (string, error)
+	PermanentRole(ctx context.Context, kbID, userID string) (string, error)
 	SetRole(ctx context.Context, kbID, userID, role, grantedBy string) error
 	RemoveMember(ctx context.Context, kbID, userID string) error
 	TransferOwner(ctx context.Context, kbID, newOwnerID string) error
@@ -97,6 +98,25 @@ func (s *PGStore) GetRole(ctx context.Context, kbID, userID string) (string, err
 	}
 	if err != nil {
 		return "", fmt.Errorf("GetRole: %w", err)
+	}
+	return role, nil
+}
+
+// PermanentRole returns userID's permanent kb_members role on kbID, or
+// ErrNotFound when the user has no row or only an expert review's temporary
+// view access (review_id set, active or expired). Adding someone (BulkInvite,
+// SetMember) asks this, not GetRole: a temporary reviewer added permanently
+// is a new member and gets the permanent grant (SetRole clears the tie).
+func (s *PGStore) PermanentRole(ctx context.Context, kbID, userID string) (string, error) {
+	var role string
+	err := s.pool.QueryRow(ctx,
+		`SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid AND review_id IS NULL`,
+		kbID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("PermanentRole: %w", err)
 	}
 	return role, nil
 }

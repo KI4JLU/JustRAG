@@ -888,7 +888,9 @@ leaves that user's chats intact; `DELETE /membership` (self-service leave)
 deletes them, and `GET /membership/impact` returns the chat count backing the
 confirmation dialog. The member list sits behind `admin`, not `view`: on a
 published global KB every authenticated caller resolves to `view`, and the
-roster is not theirs to read.
+roster is not theirs to read. An expert review's temporary view access is no
+membership here: `POST /members/bulk` adds such a reviewer (`shared`, not
+`alreadyHadAccess`), and both routes make the grant permanent.
 
 An invite link is a permanent, revocable credential that grants the role it
 was minted with. The two token routes are deliberately not KB-gated — the
@@ -909,6 +911,9 @@ with a subscription or `auto_subscribe`); `canSubscribe` whether a subscription 
 block (`roleName` only while the start page offers no further roles). For a
 revoked link the caller has no access to, the answer is `{status, kbName, role,
 isFavorite: false, inOverview: false, canSubscribe: false}` and nothing else. Unknown token: 404.
+An expert review's temporary view access counts for `role` while it lasts (an
+expired one is no access) but is no membership: the link still offers such a
+reviewer an `invite`, and redeeming it makes the grant permanent with the link's role.
 
 `POST /invites/{token}/redeem` joins with the link's role. A link never changes
 an existing membership, up or down: a member gets `alreadyMember: true` with

@@ -32,6 +32,9 @@ type mockStore struct {
 	// tests, which look up several different users' existing membership in
 	// one request.
 	roles map[string]string
+	// temporary marks users in roles whose row is an expert review's
+	// temporary access (PermanentRole reports none).
+	temporary map[string]bool
 
 	setRoleErr   error
 	setRoleCall  bool
@@ -62,6 +65,15 @@ func (m *mockStore) GetRole(_ context.Context, _ string, userID string) (string,
 		return "", kbmembers.ErrNotFound
 	}
 	return m.role, m.roleErr
+}
+
+// PermanentRole is GetRole minus the users in temporary (an expert
+// review's access, which PermanentRole does not count).
+func (m *mockStore) PermanentRole(ctx context.Context, kbID, userID string) (string, error) {
+	if m.temporary[userID] {
+		return "", kbmembers.ErrNotFound
+	}
+	return m.GetRole(ctx, kbID, userID)
 }
 
 func (m *mockStore) SetRole(_ context.Context, _ string, userID string, _ string, _ string) error {
@@ -506,6 +518,40 @@ func TestBulkInvite_Categorizes(t *testing.T) {
 	}
 	if len(store.setRoleCalls) != 1 || store.setRoleCalls[0] != "user-alice" {
 		t.Errorf("SetRole calls = %v, want [user-alice]", store.setRoleCalls)
+	}
+}
+
+// Oracle: BulkInvite's doc — only a permanent membership is access already
+// had. An expert reviewer whose row is temporary (Store.PermanentRole
+// reports none) is added with the chosen role through SetRole, which makes
+// the grant permanent.
+func TestBulkInvite_TemporaryReviewerGetsPermanentGrant(t *testing.T) {
+	store := &mockStore{
+		roles:     map[string]string{"user-rev": kbaccess.RoleView},
+		temporary: map[string]bool{"user-rev": true},
+	}
+	pending := &mockPending{knownUsers: map[string]string{"rev": "user-rev"}}
+	handler := kbmembers.NewHandler(store, pending)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/members/bulk",
+		bytes.NewBufferString(`{"usernames":["rev"],"role":"edit"}`))
+	req.SetPathValue("id", "kb-1")
+	req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleOwner, "owner-1"))
+	rr := httptest.NewRecorder()
+	handler.BulkInvite(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var got kbmembers.BulkInviteResult
+	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got.Shared) != 1 || got.Shared[0] != "rev" || len(got.AlreadyHadAccess) != 0 {
+		t.Errorf("result = %+v, want rev shared", got)
+	}
+	if len(store.setRoleCalls) != 1 || store.setRoleCalls[0] != "user-rev" {
+		t.Errorf("SetRole calls = %v, want [user-rev]", store.setRoleCalls)
 	}
 }
 
