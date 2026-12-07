@@ -1070,6 +1070,20 @@ describe('Atlas agent chat in the shell', () => {
     expect(screen.getByText(CHATS[0].title)).toBeVisible();
   });
 
+  it('pages a large topic list and finds a topic on the last page from the keyboard', async () => {
+    const topics = Array.from({ length: 450 }, (_, i) => ({ ...KB1, name: `Topic ${i}`, id: String(i) }));
+    enable(url => url.endsWith('/api/kb') ? topics : undefined);
+    window.history.replaceState(null, '', '/chat');
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: translations.agentTopic.de }, SLOW));
+    expect(screen.getAllByRole('option').length).toBeLessThan(40);
+    const input = screen.getByRole('combobox', { name: translations.filesPickTopic.de });
+    await userEvent.type(input, '449');
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    await userEvent.keyboard('{ArrowDown}{Enter}');
+    expect(screen.getByRole('button', { name: 'Topic 449' })).toBeVisible();
+  });
+
   it('merges both histories and opens a KB-less agent chat by its own URL', async () => {
     enable(url => url.endsWith('/api/chats') ? { chats: [CHATS[0]], nextCursor: null } : undefined);
     render(<App />);
