@@ -40,6 +40,9 @@ export function ApprovalsSection({ footerSlot, onCountChange, onDetailChange }: 
 
     const load = useCallback(() => {
         const gen = ++generation.current;
+        // A „Mehr laden" of the previous load never reaches its own reset
+        // (its generation is gone), so the first-page load clears it.
+        setLoadingMore(false);
         setFailed(false);
         setItems(null);
         setNextCursor(undefined);
@@ -51,7 +54,7 @@ export function ApprovalsSection({ footerSlot, onCountChange, onDetailChange }: 
     }, [state]);
 
     const loadMore = () => {
-        if (!nextCursor) return;
+        if (!nextCursor || loadingMore) return;
         const gen = generation.current;
         setLoadingMore(true);
         fetchQueue(state, nextCursor).then((page) => {

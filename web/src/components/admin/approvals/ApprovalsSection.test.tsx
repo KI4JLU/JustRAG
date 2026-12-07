@@ -38,4 +38,23 @@ describe('ApprovalsSection paging', () => {
         expect(screen.getByText('Thema 79')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'fbLoadMore' })).toBeNull();
     });
+
+    // Oracle: a filter switch starts a new first-page load; the „Mehr laden"
+    // still pending for the previous filter belongs to a dead generation and
+    // must not keep the new list's button disabled.
+    it('re-enables „Mehr laden" when the filter switches during a pending page', async () => {
+        const open = Array.from({ length: 50 }, (_, i) => proposal(i));
+        const decided = Array.from({ length: 50 }, (_, i) => proposal(100 + i));
+        vi.mocked(api.fetchQueue).mockImplementation((state, cursor) => {
+            if (cursor === 'o1') return new Promise(() => {}); // never settles
+            return Promise.resolve(state === 'open' ? { items: open, nextCursor: 'o1' } : { items: decided, nextCursor: 'd1' });
+        });
+        render(<ApprovalsSection footerSlot={null} onCountChange={() => {}} onDetailChange={() => {}} />);
+
+        fireEvent.click(await screen.findByRole('button', { name: 'fbLoadMore' }));
+        expect(screen.getByRole('button', { name: 'fbLoadMore' })).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'apprDecided' }));
+        expect(await screen.findByText('Thema 100')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'fbLoadMore' })).toBeEnabled();
+    });
 });
