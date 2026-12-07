@@ -266,7 +266,7 @@ and the user has topic-settings rights. Navigating to another topic drops the pa
 | `behavior` | `kbSettings/assistant/BehaviorSection` | Role editor, role preview, template details with copy |
 | `roles` | `kbSettings/KbRolesRightsTab` (source permissions per role) | — |
 | `members` | `kbSettings/KbMembersPanel` | „Add members" with tabs `usernames` and `links` |
-| `feedback` | `kbSettings/feedback/FeedbackSection` | Rating and answer-feedback summary, „Häufige Ursachen", item list (`Offen`/`Erledigt`/`Positiv`/`Alle`) → item detail (`FeedbackDetail`, breadcrumb „Feedback · Rückmeldung vom …") → „Rückmeldung erledigen" dialog. Owns the footer. The detail shows the name only with consent and opens a read-only chat copy with frozen citation passages when available |
+| `feedback` | `kbSettings/feedback/FeedbackSection` | Rating and answer-feedback summary, „Häufige Ursachen", item list (`Offen`/`Erledigt`/`Positiv`/`Alle`, paged by the server's cursor, „Mehr laden" one page at a time) → item detail (`FeedbackDetail`, breadcrumb „Feedback · Rückmeldung vom …") → „Rückmeldung erledigen" dialog. Owns the footer. The detail shows the name only with consent and opens a read-only chat copy with frozen citation passages when available |
 | `publication` | `kbSettings/publication/PublicationSection` | Readiness checkup (content + group test), category input, note, „Zur Veröffentlichung vorschlagen"; an open proposal shows its progress and „Vorschlag zurückziehen"; a public topic its state. Owners and KB admins edit the freshness interval here. Owns the footer |
 | `versions` | `kbSettings/assistant/VersionHistorySection` | Expandable version details |
 

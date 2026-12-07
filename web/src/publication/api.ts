@@ -219,8 +219,10 @@ export const saveRating = (kbId: string, stars: number, comment: string) =>
 
 // Feedback (owner, KB admins)
 export const fetchFeedbackSummary = (kbId: string) => axios.get<FeedbackSummary>(`${kb(kbId)}/feedback/summary`).then(r => r.data);
-export const fetchFeedbackItems = (kbId: string, state: FeedbackState, before?: string) =>
-    axios.get<{ items: FeedbackItem[] }>(`${kb(kbId)}/feedback/items`, { params: { state, before, limit: 50 } }).then(r => r.data.items);
+/** One page of the feedback list, newest first; `nextCursor` fetches the next one. */
+export interface FeedbackItemsPage { items: FeedbackItem[]; nextCursor?: string }
+export const fetchFeedbackItems = (kbId: string, state: FeedbackState, cursor?: string) =>
+    axios.get<FeedbackItemsPage>(`${kb(kbId)}/feedback/items`, { params: { state, cursor, limit: 50 } }).then(r => r.data);
 export const fetchFeedbackItem = (kbId: string, itemId: string) =>
     axios.get<FeedbackItemDetail>(`${kb(kbId)}/feedback/items/${encodeURIComponent(itemId)}`).then(r => r.data);
 /** How many items one resolve call may close (POST …/feedback/resolve). */

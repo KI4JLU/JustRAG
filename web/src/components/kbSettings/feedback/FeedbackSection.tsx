@@ -36,7 +36,12 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
     const [summary, setSummary] = useState<FeedbackSummary | null>(null);
     const [state, setState] = useState<FeedbackState>('open');
     const [items, setItems] = useState<FeedbackItem[] | null>(null);
-    const [more, setMore] = useState(false);
+    // The cursor of the next page (null on the last one) and whether that
+    // page is being fetched: one request per cursor, the button disabled
+    // meanwhile, so a double click cannot append a page twice.
+    const [nextCursor, setNextCursor] = useState<string | null>(null);
+    const [loadingMore, setLoadingMore] = useState(false);
+    const moreInFlight = useRef<string | null>(null);
     const [failed, setFailed] = useState(false);
     const [openItem, setOpenItem] = useState<string | null>(null);
     // Every load (topic, filter, retry, back from an item) starts a new
@@ -47,25 +52,41 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
 
     const load = useCallback(() => {
         const gen = ++generation.current;
+        moreInFlight.current = null;
+        setLoadingMore(false);
         setFailed(false);
         setItems(null);
-        Promise.all([fetchFeedbackSummary(kbId), fetchFeedbackItems(kbId, state)]).then(([s, list]) => {
+        setNextCursor(null);
+        Promise.all([fetchFeedbackSummary(kbId), fetchFeedbackItems(kbId, state)]).then(([s, page]) => {
             if (gen !== generation.current) return;
             setSummary(s);
-            setItems(list);
-            setMore(list.length === 50);
+            setItems(page.items);
+            setNextCursor(page.nextCursor ?? null);
         }, () => { if (gen === generation.current) setFailed(true); });
     }, [kbId, state]);
     useEffect(load, [load]);
+    // The load of the topic and filter on screen now. A mutation that
+    // finishes after a filter or topic switch refreshes through this, never
+    // through the load its own render captured (which would bring the old
+    // filter back under a fresh generation).
+    const loadCurrent = useRef(load);
+    useEffect(() => { loadCurrent.current = load; }, [load]);
 
     const loadMore = () => {
-        if (!items?.length) return;
+        const cursor = nextCursor;
+        if (!cursor || moreInFlight.current === cursor) return;
+        moreInFlight.current = cursor;
+        setLoadingMore(true);
         const gen = generation.current;
-        fetchFeedbackItems(kbId, state, items[items.length - 1].createdAt).then((next) => {
+        fetchFeedbackItems(kbId, state, cursor).then((page) => {
             if (gen !== generation.current) return;
-            setItems((prev) => [...(prev ?? []), ...next]);
-            setMore(next.length === 50);
-        }, () => { if (gen === generation.current) toast.error(t('fbLoadFailed')); });
+            setItems((prev) => [...(prev ?? []), ...page.items]);
+            setNextCursor(page.nextCursor ?? null);
+        }, () => { if (gen === generation.current) toast.error(t('fbLoadFailed')); }).finally(() => {
+            if (gen !== generation.current) return;
+            moreInFlight.current = null;
+            setLoadingMore(false);
+        });
     };
 
     if (openItem) {
@@ -74,7 +95,7 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
                 kbId={kbId}
                 itemId={openItem}
                 footerSlot={footerSlot}
-                onBack={() => { setOpenItem(null); load(); }}
+                onBack={() => { setOpenItem(null); loadCurrent.current(); }}
                 onOpenSection={onOpenSection}
             />
         );
@@ -99,7 +120,7 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
     const quickDismiss = async (item: FeedbackItem) => {
         try {
             await resolveFeedback(kbId, { itemIds: [item.id], action: 'no_change', note: '', notify: false });
-            load();
+            loadCurrent.current();
         } catch {
             toast.error(t('fbResolveFailed'));
         }
@@ -215,7 +236,11 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
                                 <FeedbackRow key={item.id} item={item} onOpen={() => setOpenItem(item.id)} onDismiss={() => void quickDismiss(item)} />
                             ))}
                         </ItemGroup>
-                        {more && <Button variant="outline" className="self-start" onClick={loadMore}>{t('fbLoadMore')}</Button>}
+                        {nextCursor && (
+                            <Button variant="outline" className="self-start" onClick={loadMore} disabled={loadingMore}>
+                                {t('fbLoadMore')}
+                            </Button>
+                        )}
                     </>
                 )}
             </section>
