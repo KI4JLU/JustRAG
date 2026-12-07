@@ -18,6 +18,9 @@ const ToolApprovalEvent = "justrag.tool_approval.v1"
 
 // ReplayState is the protocol state saved beside a detached run's text.
 type ReplayState struct {
+	// Claimed tool interrupts and their decisions, committed at resume admission.
+	// Private checkpoint data, including for a queued or stopped resume.
+	ToolDecisions           map[string]string     `json:"toolDecisions,omitempty"`
 	AutoApprovedToolCallIDs []string              `json:"autoApprovedToolCallIds,omitempty"`
 	Files                   []codeexec.OutputFile `json:"files,omitempty"`
 	StepLimit               int                   `json:"stepLimit,omitempty"`
