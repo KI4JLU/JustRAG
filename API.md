@@ -302,6 +302,10 @@ session routes:
   the caller's `kb_members` row (`role`: their own role on the KB now, `null`
   once they are no member); absent when nobody else did (the creator's own
   owner row, an invite link, rows from before invitations were tracked).
+- `chatReadOnly`: `true` while the caller's chats on the KB are read-only —
+  their role is a self-join (`POST /kb/{id}/join`) and the public KB is staged
+  (`is_published = false`); the chat routes then answer
+  `403 kb_not_published_readonly`. Absent otherwise and in a role preview.
 
 #### Previewing a KB as another role
 
@@ -1036,6 +1040,15 @@ Web chat and agent chat return `403 {"code":"kb_join_required","error":…}`
 when a published public topic is accessible through implicit view alone.
 The caller can join through `POST /kb/{id}/join` and retry.
 
+While a public topic is staged (`is_published = false`), a caller who joined
+it themselves keeps reading it and their chats on it, but every route on
+`kbUseChain` — sending (also editing and regenerating), attachments, answer
+feedback, generate, export, research, web search — and
+`POST /chats/{id}/branch` answer
+`403 {"code":"kb_not_published_readonly","error":…}` until it is published
+again (`chatReadOnly` on the KB). Explicit members, KB admins and owners and
+system admins are not affected.
+
 | Method | Path |
 |---|---|
 | GET | `/kb/{id}/chats` |
@@ -1073,7 +1086,7 @@ The caller can join through `POST /kb/{id}/join` and retry.
 - `PUT /chats/pin-order` (authenticated) with `{"chatIds": [...], "sectionId"}` saves the caller's own order of the chats of one section, front to back (the web UI sends it after a drag); without `sectionId` it is the order of "Angepinnt". The body is that section's whole order: a chat of it that is left out loses its place, and ids that are not the caller's chats in that section are ignored. The chat lists then carry `pinPosition` (1 = first) on those chats. A kept chat without `pinPosition` — added since the last save — sorts before the ordered ones, newest first. `204`; `400` for more than 500 ids or a malformed id.
 - `GET /chat-sections` (authenticated) lists the caller's own sections of the chat history in their order: `id`, `name`, `createdAt`. `POST /chat-sections` with `{"name"}` creates one (`201` with the section; `409` at 50 sections), `PATCH /chat-sections/{id}` with `{"name"}` renames it and `DELETE /chat-sections/{id}` removes it (`204` each); the chats of a deleted section go back to the plain history. `PUT /chat-sections/order` with `{"sectionIds": [...]}` saves the caller's own order of their sections, front to back (`204`; `400` for more than 50 ids or a malformed one): a section left out loses its place, ids that are not the caller's sections are ignored, and a section without a place — added since the last save — is listed after the ordered ones, oldest first. A name is one line of 1 to 60 characters (`400` otherwise). `404` when the section is not the caller's, does not exist, or the id is malformed.
 - `GET /chats/{id}` (authenticated, owner) returns one of the caller's chats as a row of the chat list, without `hasBranches`: `id`, `kbId` (`""` for a library chat), `title`, `type`, timestamps, `branchedFromChatId` when set. It lets a link name a chat by its id alone (the web UI's `/c/<chat>` URLs). `404` when the chat is not the caller's, does not exist, or the id is malformed.
-- `POST /chats/{id}/branch` (authenticated, owner) with `{"messageId"}` copies the conversation from its first message down to that message — the path only, not sibling versions — into a new chat of the caller in the same KB, and answers `201` with the new chat (`branchedFromChatId` = `{id}`) plus `copiedMessageId`, the copy of `messageId`. Without `messageId` the branch is empty (no `copiedMessageId`). The web UI branches for every way of taking a conversation elsewhere: "Verzweigen" at an answer; "Antwort neu generieren" at its question, then answers the copied question with `regenerateOfMessageId`; editing a question at the turn before it (empty for the first question), then sends the edit under `copiedMessageId`. Feedback is not copied; chat attachments are re-linked. `400` for a malformed `messageId`, `404` when the chat is not the caller's, is not an ordinary KB chat (library chats, research sessions and agent chats cannot be branched: their state is more than the message chain), or the message is not in it. The branch is a new chat in the parent's KB, so the caller must still be allowed to chat there (the rule of `kbUseChain`): `403 {code: "kb_join_required"}` when only a published public topic's implicit view is left (after leaving it), `403` without a role on the KB; a chat started in a preview needs a role that may still preview.
+- `POST /chats/{id}/branch` (authenticated, owner) with `{"messageId"}` copies the conversation from its first message down to that message — the path only, not sibling versions — into a new chat of the caller in the same KB, and answers `201` with the new chat (`branchedFromChatId` = `{id}`) plus `copiedMessageId`, the copy of `messageId`. Without `messageId` the branch is empty (no `copiedMessageId`). The web UI branches for every way of taking a conversation elsewhere: "Verzweigen" at an answer; "Antwort neu generieren" at its question, then answers the copied question with `regenerateOfMessageId`; editing a question at the turn before it (empty for the first question), then sends the edit under `copiedMessageId`. Feedback is not copied; chat attachments are re-linked. `400` for a malformed `messageId`, `404` when the chat is not the caller's, is not an ordinary KB chat (library chats, research sessions and agent chats cannot be branched: their state is more than the message chain), or the message is not in it. The branch is a new chat in the parent's KB, so the caller must still be allowed to chat there (the rule of `kbUseChain`): `403 {code: "kb_join_required"}` when only a published public topic's implicit view is left (after leaving it), `403 {code: "kb_not_published_readonly"}` for a self-joined reader of a staged topic, `403` without a role on the KB; a chat started in a preview needs a role that may still preview.
 - `POST /kb/{id}/agui/chat` (KB view, `chat` rate limit) is the agent chat (AG-UI in, SSE out); `404` unless `chat_agent_chat_enabled` is on for the KB. Contract: [`docs/api-contracts/agent-chat.md`](docs/api-contracts/agent-chat.md).
 - `POST /kb/{id}/chat/attachment` (KB view, `chat` rate limit) uploads a document for in-chat comparison against the KB (parsed in memory, held 24 h, never ingested); `503` unless `chat_compare_enabled`. Refusals carry a `code`: `413 file_too_large` (`limitBytes` = `chat_compare_max_file_bytes`), `415 unsupported_file_type`, `422 file_unreadable` (the parser failed) or `no_text`, `400 invalid_upload`.
 
@@ -1555,7 +1568,8 @@ Model IDs are exposed as `kb-{uuid}` and map directly to knowledge bases.
 `GET /openai/v1/models` lists the key owner’s memberships. System admins also
 receive all public KBs, including staged ones. Chat completions on a public
 topic require membership for ordinary callers. Implicit public view alone
-returns 403 with an instruction to join in the web app.
+returns 403 with an instruction to join in the web app; a self-joined reader
+of a staged topic gets 403 too until it is published again.
 
 ### Source attribution
 

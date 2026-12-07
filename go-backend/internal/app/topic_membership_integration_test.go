@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -147,4 +148,79 @@ func TestTopicMembershipSurfaces(t *testing.T) {
 			t.Errorf("join %s preview %q: status %d, want %d, body %s", tc.id, tc.preview, w.Code, tc.want, w.Body)
 		}
 	}
+}
+
+// Oracle: kbaccess.StagedReadOnly over the real stores — while a public
+// topic is staged, its self-joined reader still reads it (GET on the view
+// chain, the KB payload with chatReadOnly) but is refused the use chain with
+// kb_not_published_readonly; an explicit viewer is not; publishing again
+// lifts the refusal.
+func TestStagedSelfJoinReadOnly(t *testing.T) {
+	host, port, name := os.Getenv("DB_HOST"), os.Getenv("DB_PORT"), os.Getenv("DB_NAME")
+	if host == "" || port == "" || name == "" {
+		t.Skip("topic membership tests require DB_* env")
+	}
+	ctx := context.Background()
+	dsn := (&url.URL{Scheme: "postgres", Host: host + ":" + port, Path: name,
+		User: url.UserPassword(os.Getenv("DB_USER"), os.Getenv("DB_PASSWORD"))}).String()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reader, viewer := uuid.NewString(), uuid.NewString()
+	for _, id := range []string{reader, viewer} {
+		exec(`INSERT INTO users (id, username, password_hash, role) VALUES ($1, $2, 'x', 'user')`, id, id)
+		t.Cleanup(func() { exec(`DELETE FROM users WHERE id = $1`, id) })
+	}
+	topicID := uuid.NewString()
+	exec(`INSERT INTO knowledge_bases (id, name, visibility, is_published) VALUES ($1, 'read-only test', 'public', true)`, topicID)
+	t.Cleanup(func() { exec(`DELETE FROM knowledge_bases WHERE id = $1`, topicID) })
+	if _, err := kbmembers.NewStore(pool).JoinPublicKB(ctx, topicID, reader, auth.RoleUser); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1, $2, 'view')`, topicID, viewer)
+
+	mw := kbaccess.NewMiddleware(kbaccess.NewStore(pool))
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	use, read := mw.RequireKBUse()(ok), mw.RequireKBRole(kbaccess.RoleView)(ok)
+	kbs := kb.NewStore(pool)
+	check := func(stage string, userID string, wantUse int, wantReadOnly bool) {
+		t.Helper()
+		serve := func(h http.Handler, method string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(method, "/api/kb/"+topicID+"/chat", nil)
+			r.SetPathValue("id", topicID)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), &auth.Claims{ID: userID, Role: auth.RoleUser})))
+			return w
+		}
+		if w := serve(use, http.MethodPost); w.Code != wantUse ||
+			(wantUse == http.StatusForbidden) != strings.Contains(w.Body.String(), kbaccess.NotPublishedReadOnlyCode) {
+			t.Errorf("%s: use by %s = %d %s, want %d", stage, userID, w.Code, w.Body, wantUse)
+		}
+		if w := serve(read, http.MethodGet); w.Code != http.StatusOK {
+			t.Errorf("%s: read by %s = %d, want 200", stage, userID, w.Code)
+		}
+		row, err := kbs.GetKnowledgeBase(ctx, topicID, userID)
+		if err != nil || row == nil {
+			t.Fatalf("%s: GetKnowledgeBase = %v, %v", stage, row, err)
+		}
+		row.ResolveCapabilities(auth.RoleUser)
+		if row.ChatReadOnly != wantReadOnly {
+			t.Errorf("%s: chatReadOnly for %s = %v, want %v", stage, userID, row.ChatReadOnly, wantReadOnly)
+		}
+	}
+
+	check("published", reader, http.StatusOK, false)
+	exec(`UPDATE knowledge_bases SET is_published = false WHERE id = $1`, topicID)
+	check("staged", reader, http.StatusForbidden, true)
+	check("staged", viewer, http.StatusOK, false)
+	exec(`UPDATE knowledge_bases SET is_published = true WHERE id = $1`, topicID)
+	check("published again", reader, http.StatusOK, false)
 }

@@ -123,6 +123,15 @@ type KBRow struct {
 	EffectiveRole string          `json:"effectiveRole,omitempty"`
 	RoleOrigin    string          `json:"roleOrigin,omitempty"`
 	RoleGrantedBy json.RawMessage `json:"roleGrantedBy,omitempty"`
+	// ChatReadOnly: the caller reads this KB and their chats on it but may
+	// not use it for now (kbaccess.StagedReadOnly) — their role is a
+	// self-join and the public KB is staged. The web chat and the
+	// OpenAI-compatible chat refuse with kb_not_published_readonly until it
+	// is published again. Set with Capabilities, never in a preview.
+	ChatReadOnly bool `json:"chatReadOnly,omitempty"`
+	// joinedPublic is kb_members.joined_public of MyRole's row, read by
+	// resolveRole for ChatReadOnly.
+	joinedPublic bool
 	// PreviewRole is the role GET /api/kb/{id} was previewed as
 	// (kbaccess.PreviewRoleHeader); EffectiveRole and Capabilities are then
 	// that role's. Absent outside a preview.
@@ -205,6 +214,7 @@ func (r *KBRow) resolveRole(sysRole, preview string) {
 	caps := kbaccess.CapabilitiesFor(kb, role)
 	r.Capabilities = &caps
 	r.EffectiveRole, r.RoleOrigin = role, origin
+	r.ChatReadOnly = r.PreviewRole == "" && kbaccess.StagedReadOnly(kb, sysRole, memberRole, r.joinedPublic)
 }
 
 // ResolveAllCapabilities runs ResolveCapabilities over a list response.

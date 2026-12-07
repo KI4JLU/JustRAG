@@ -47,6 +47,10 @@ func (d *openaiDeps) GetKBRole(ctx context.Context, kbID, userID string) (string
 	return d.kbAccessStore.GetKBRole(ctx, kbID, userID)
 }
 
+func (d *openaiDeps) IsSelfJoined(ctx context.Context, kbID, userID string) (bool, error) {
+	return d.kbAccessStore.IsSelfJoined(ctx, kbID, userID)
+}
+
 // serverInfra holds all shared infrastructure connections created during server startup.
 type serverInfra struct {
 	db          *database.DB

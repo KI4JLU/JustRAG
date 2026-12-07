@@ -915,7 +915,8 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 // kbaccess.RequireKBUse) to the chat's KB, which the branch route does not
 // pass through: some role on the ladder, and more than the implicit view of
 // a published public KB (403 kb_join_required, which the client answers with
-// its join offer). A chat started in a preview keeps the preview's rule
+// its join offer), and not a self-join of a staged KB (403
+// kb_not_published_readonly). A chat started in a preview keeps the preview's rule
 // instead: the caller must still be allowed to preview. It answers and
 // returns false when the branch is refused. Without a KB access store it
 // fails closed.
@@ -960,8 +961,20 @@ func (h *Handler) branchAllowed(w http.ResponseWriter, r *http.Request, chatID s
 		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
 	case preview == "" && kbaccess.RequiresJoin(kb, user.Role, memberRole):
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.JoinRequiredCode, "Join this topic to use it")
-	default:
+	case preview != "":
 		return true
+	default:
+		readOnly, err := kbaccess.LookupStagedReadOnly(ctx, h.kbAccess, kb, user.Role, memberRole, user.ID)
+		if err != nil {
+			logctx.From(ctx).Error("chat.branch: resolve self-join", "error", err, "chat_id", chatID)
+			httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to branch chat")
+			return false
+		}
+		if !readOnly {
+			return true
+		}
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.NotPublishedReadOnlyCode,
+			"This topic is not published at the moment; its chats are read-only")
 	}
 	return false
 }

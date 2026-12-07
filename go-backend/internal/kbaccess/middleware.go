@@ -75,6 +75,13 @@ func (a *KBAccessResult) Capabilities() Capabilities {
 type KBStore interface {
 	GetKBByID(ctx context.Context, id string) (*KnowledgeBase, error)
 	GetKBRole(ctx context.Context, kbID, userID string) (string, error)
+	SelfJoinReader
+}
+
+// SelfJoinReader answers whether a caller's kb_members row is a self-join
+// of a public KB (kb_members.joined_public), for StagedReadOnly.
+type SelfJoinReader interface {
+	IsSelfJoined(ctx context.Context, kbID, userID string) (bool, error)
 }
 
 // Middleware holds the dependencies for KB access checks.
@@ -159,6 +166,39 @@ const JoinRequiredCode = "kb_join_required"
 func RequiresJoin(kb *KnowledgeBase, sysRole, memberRole string) bool {
 	_, origin := ResolveRole(kb, sysRole, memberRole)
 	return origin == OriginPublic
+}
+
+// NotPublishedReadOnlyCode is the error code of a refusal that lasts while a
+// public KB is staged (not published): the caller still reads the KB and
+// their chats on it, and may use it again once it is published.
+const NotPublishedReadOnlyCode = "kb_not_published_readonly"
+
+// StagedReadOnly reports whether the caller may read kb but not use it for
+// now: their role is a self-joined view membership (joinedPublic, from
+// kb_members.joined_public) and the public KB is staged. Explicit members,
+// KB admins and owners and system admins use a staged KB as before. The
+// chat surfaces refuse such a caller with NotPublishedReadOnlyCode, where
+// they refuse RequiresJoin.
+func StagedReadOnly(kb *KnowledgeBase, sysRole, memberRole string, joinedPublic bool) bool {
+	if !joinedPublic || !kb.IsGlobal || kb.IsPublished {
+		return false
+	}
+	role, origin := ResolveRole(kb, sysRole, memberRole)
+	return origin == OriginMember && role == RoleView
+}
+
+// LookupStagedReadOnly is StagedReadOnly for a caller whose joined_public is
+// not loaded yet: it asks s only when the answer can be true (a view row on
+// a staged public KB), so the common request costs no extra query.
+func LookupStagedReadOnly(ctx context.Context, s SelfJoinReader, kb *KnowledgeBase, sysRole, memberRole, userID string) (bool, error) {
+	if !StagedReadOnly(kb, sysRole, memberRole, true) {
+		return false, nil
+	}
+	joined, err := s.IsSelfJoined(ctx, kb.ID, userID)
+	if err != nil {
+		return false, fmt.Errorf("kbaccess: self-join of %s: %w", kb.ID, err)
+	}
+	return joined, nil
 }
 
 // Capabilities is what a caller may do with a KB's sources, resolved from
@@ -386,7 +426,9 @@ func (m *Middleware) RequireKBRole(required string) func(http.Handler) http.Hand
 // Using a KB takes a membership: the implicit view every user holds on a
 // published public KB (OriginPublic) is enough to read it and for the agent
 // surfaces (/api/v1, MCP), not to chat with it. Such a caller gets 403 with
-// code JoinRequiredCode, so the client can offer to join (Atlas#145).
+// code JoinRequiredCode, so the client can offer to join (Atlas#145). A
+// self-joined reader of a staged public KB (StagedReadOnly) gets 403 with
+// NotPublishedReadOnlyCode until the KB is published again.
 func (m *Middleware) RequireKBUse() func(http.Handler) http.Handler {
 	return m.resolveKBMember(true, func(_ string, _ *KnowledgeBase, _, role string) bool {
 		return AtLeast(role, RoleView)
@@ -418,7 +460,9 @@ func (m *Middleware) resolveKB(previewWrites bool, allow func(sysRole string, kb
 }
 
 // resolveKBMember is resolveKB that also refuses a caller whose role is only
-// the implicit public view (RequiresJoin) with 403 JoinRequiredCode.
+// the implicit public view (RequiresJoin) with 403 JoinRequiredCode, and a
+// self-joined reader of a staged KB (StagedReadOnly) with 403
+// NotPublishedReadOnlyCode.
 func (m *Middleware) resolveKBMember(previewWrites bool, allow func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool) func(http.Handler) http.Handler {
 	return m.resolveKBGate(previewWrites, true, allow)
 }
@@ -473,6 +517,19 @@ func (m *Middleware) resolveKBGate(previewWrites, needsMember bool, allow func(s
 				httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, JoinRequiredCode,
 					"Join this topic to use it")
 				return
+			}
+			if needsMember && preview == "" {
+				readOnly, err := LookupStagedReadOnly(ctx, m.store, kb, user.Role, memberRole, user.ID)
+				if err != nil {
+					httputil.WriteJSONCtx(ctx, w, http.StatusInternalServerError,
+						map[string]string{"error": "Internal Server Error"})
+					return
+				}
+				if readOnly {
+					httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, NotPublishedReadOnlyCode,
+						"This topic is not published at the moment; its chats are read-only")
+					return
+				}
 			}
 			if preview != "" {
 				if !MayPreview(role) {

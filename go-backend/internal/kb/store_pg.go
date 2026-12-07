@@ -152,7 +152,8 @@ const kbSelectColsNoAlias = `id, name, user_id, description,
        editor_preview_sources, editor_download_sources, editor_see_citations,
        NULL::text AS owner_first_name, NULL::text AS owner_last_name, NULL::text AS owner_username`
 
-// kbMembershipCols surfaces the caller's own role (my_role), who granted it
+// kbMembershipCols surfaces the caller's own role (my_role), whether that row
+// is a self-join of a public topic (my_joined_public), who granted it
 // (my_role_granted_by: kb_members.created_by as {firstName, lastName,
 // username, role} — role is the granter's own role on the KB now, null when
 // they are no member any more — NULL when nobody else did — the creator's own owner row, an
@@ -171,6 +172,8 @@ func kbMembershipCols(userIDParam string) string {
 	return `,
        (SELECT m.role FROM kb_members m
          WHERE m.kb_id = kb.id AND m.user_id = ` + userIDParam + ` AND ` + kbaccess.ActiveMemberSQL("m") + `) AS my_role,
+       COALESCE((SELECT m.joined_public FROM kb_members m
+         WHERE m.kb_id = kb.id AND m.user_id = ` + userIDParam + ` AND ` + kbaccess.ActiveMemberSQL("m") + `), false) AS my_joined_public,
        (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = kb.id)         AS member_count,
        (SELECT json_build_object('firstName', g.first_name, 'lastName', g.last_name, 'username', g.username, 'role', gr.role)
           FROM kb_members gm
@@ -264,6 +267,7 @@ type kbListRow struct {
 	TurnCount           int                 `db:"turn_count"`
 	LastActivityAt      *time.Time          `db:"last_activity_at"`
 	MyRole              *string             `db:"my_role"`
+	MyJoinedPublic      bool                `db:"my_joined_public"`
 	MyRoleGrantedBy     []byte              `db:"my_role_granted_by"`
 	MemberCount         int                 `db:"member_count"`
 	Category            []byte              `db:"category"`
@@ -285,6 +289,7 @@ func toKBRowWithStats(r kbListRow) KBRow {
 	row.TurnCount = r.TurnCount
 	row.LastActivityAt = r.LastActivityAt
 	row.MyRole = r.MyRole
+	row.joinedPublic = r.MyJoinedPublic
 	if len(r.MyRoleGrantedBy) > 0 {
 		row.RoleGrantedBy = json.RawMessage(r.MyRoleGrantedBy)
 	}

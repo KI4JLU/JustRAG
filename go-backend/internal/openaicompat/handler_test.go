@@ -31,6 +31,7 @@ type mockStore struct {
 	globalKBs    []kb.KBRow
 	kbByID       *kbaccess.KnowledgeBase
 	kbRole       string
+	selfJoined   bool
 	systemPrompt *string
 	err          error
 }
@@ -49,6 +50,10 @@ func (m *mockStore) GetKBByID(_ context.Context, _ string) (*kbaccess.KnowledgeB
 
 func (m *mockStore) GetKBRole(_ context.Context, _, _ string) (string, error) {
 	return m.kbRole, m.err
+}
+
+func (m *mockStore) IsSelfJoined(context.Context, string, string) (bool, error) {
+	return m.selfJoined, m.err
 }
 
 func (m *mockStore) GetKBSystemPrompt(_ context.Context, _ string) (*string, error) {
@@ -484,6 +489,45 @@ func TestChatCompletions_RecordsOneUsageEvent(t *testing.T) {
 	}
 	if events[0].UserID != testUserID {
 		t.Errorf("user_id: got %q, want %q", events[0].UserID, testUserID)
+	}
+}
+
+// Oracle: kbaccess.StagedReadOnly — on a staged public topic a self-joined
+// reader is refused before the turn is accepted (403, no usage event); an
+// explicit viewer of the same topic is accepted (the turn then fails in the
+// searcher with 500, as in TestChatCompletions_RecordsOneUsageEvent).
+func TestChatCompletions_StagedSelfJoinReadOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		selfJoined bool
+		wantCode   int
+		wantEvents int
+	}{
+		{"self-joined reader", true, http.StatusForbidden, 0},
+		{"explicit viewer", false, http.StatusInternalServerError, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &fakeUsageRecorder{}
+			store := &mockStore{
+				kbByID:     &kbaccess.KnowledgeBase{ID: testKBID, IsGlobal: true, IsPublished: false},
+				kbRole:     "view",
+				selfJoined: tc.selfJoined,
+			}
+			h := openaicompat.NewHandler(store, nil, erroringSearcher{})
+			h.SetUsageRecorder(rec)
+			body := map[string]any{
+				"model":    "kb-" + testKBID,
+				"messages": []map[string]string{{"role": "user", "content": "hallo"}},
+			}
+			req := newRequest(http.MethodPost, "/openai/v1/chat/completions", body)
+			req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: testUserID, Username: "u", Role: "user"}))
+			rr := httptest.NewRecorder()
+			h.ChatCompletions(rr, req)
+			if rr.Code != tc.wantCode || len(rec.snapshot()) != tc.wantEvents {
+				t.Fatalf("got %d with %d usage events, want %d with %d: %s",
+					rr.Code, len(rec.snapshot()), tc.wantCode, tc.wantEvents, rr.Body.String())
+			}
+		})
 	}
 }
 

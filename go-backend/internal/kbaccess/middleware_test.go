@@ -24,6 +24,8 @@ const (
 type mockStore struct {
 	kb   *kbaccess.KnowledgeBase
 	role string
+	// selfJoined: the role row is a self-join (kb_members.joined_public).
+	selfJoined bool
 }
 
 func (m *mockStore) GetKBByID(context.Context, string) (*kbaccess.KnowledgeBase, error) {
@@ -32,6 +34,10 @@ func (m *mockStore) GetKBByID(context.Context, string) (*kbaccess.KnowledgeBase,
 
 func (m *mockStore) GetKBRole(context.Context, string, string) (string, error) {
 	return m.role, nil
+}
+
+func (m *mockStore) IsSelfJoined(context.Context, string, string) (bool, error) {
+	return m.selfJoined && m.role != "", nil
 }
 
 // claimsCtx injects auth.Claims into a context via auth.WithUser.
@@ -325,6 +331,56 @@ func TestRequireKBUseNeedsMembership(t *testing.T) {
 			}
 			if got := strings.Contains(rr.Body.String(), kbaccess.JoinRequiredCode); got != c.wantCode {
 				t.Errorf("body %s: join code present = %v, want %v", rr.Body, got, c.wantCode)
+			}
+		})
+	}
+}
+
+// TestRequireKBUseStagedSelfJoin: while a public KB is staged, a self-joined
+// reader keeps reading it but may not use it. Oracle: kbaccess.StagedReadOnly's
+// doc — only a self-joined view row on a staged public KB is refused, with
+// NotPublishedReadOnlyCode; explicit viewers, higher roles, system admins
+// and a published KB are not.
+func TestRequireKBUseStagedSelfJoin(t *testing.T) {
+	cases := []struct {
+		name       string
+		sysRole    string
+		member     string
+		selfJoined bool
+		published  bool
+		gate       string
+		want       int
+		wantCode   bool
+	}{
+		{"self-joined reader may not use", auth.RoleUser, kbaccess.RoleView, true, false, "use", http.StatusForbidden, true},
+		{"self-joined reader still reads", auth.RoleUser, kbaccess.RoleView, true, false, "view", http.StatusOK, false},
+		{"explicit viewer uses", auth.RoleUser, kbaccess.RoleView, false, false, "use", http.StatusOK, false},
+		{"KB admin uses", auth.RoleUser, kbaccess.RoleAdmin, false, false, "use", http.StatusOK, false},
+		{"system admin uses", auth.RoleAdmin, "", false, false, "use", http.StatusOK, false},
+		{"self-joined reader of a published KB uses", auth.RoleUser, kbaccess.RoleView, true, true, "use", http.StatusOK, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mw := kbaccess.NewMiddleware(&mockStore{
+				kb:         &kbaccess.KnowledgeBase{ID: kbID, IsGlobal: true, IsPublished: c.published},
+				role:       c.member,
+				selfJoined: c.selfJoined,
+			})
+			h := mw.RequireKBRole(kbaccess.RoleView)(okHandler)
+			method := http.MethodGet
+			if c.gate == "use" {
+				h, method = mw.RequireKBUse()(okHandler), http.MethodPost
+			}
+			req := httptest.NewRequest(method, "/api/kb/"+kbID+"/chat", nil)
+			req.SetPathValue("id", kbID)
+			req = req.WithContext(claimsCtx(req.Context(), auth.Claims{ID: userID, Role: c.sysRole}))
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != c.want {
+				t.Fatalf("status = %d, want %d (body %s)", rr.Code, c.want, rr.Body)
+			}
+			if got := strings.Contains(rr.Body.String(), kbaccess.NotPublishedReadOnlyCode); got != c.wantCode {
+				t.Errorf("body %s: read-only code present = %v, want %v", rr.Body, got, c.wantCode)
 			}
 		})
 	}

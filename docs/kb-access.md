@@ -68,6 +68,13 @@ Consequences:
 - `kbUseChain` (web chat, generate, export, research) returns `403 kb_join_required`
   when public view is the caller’s sole access. OpenAI-compatible chat completions
   also require the caller to join in this case.
+- While a public topic is staged, a self-joined reader (`joined_public`, role `view`) keeps
+  reading it and their chats but may not use it: `kbUseChain`, `POST /api/chats/{id}/branch`
+  and OpenAI-compatible chat completions answer `403 kb_not_published_readonly`
+  (`kbaccess.StagedReadOnly`, checked where `kb_join_required` is). Explicit members, KB
+  admins and owners and system admins are unaffected; the KB payload carries
+  `chatReadOnly` so the web app shows the chat read-only. `/api/v1` and MCP keep serving the
+  member role as before (they do not apply the join rule either).
 - The API-key surfaces under `/api/v1` and MCP accept implicit public view.
   `GET /api/v1/kb` combines all published public topics with the caller’s
   memberships and paginates the combined list.
@@ -288,7 +295,8 @@ KB-Übersicht)
   and higher roles persist. Chats are kept.
 - `kbvisibility.Unpublish` is the only path that makes a public topic private, and it
   revokes them in the same transaction. Staging a public topic (the catalog toggle,
-  `is_published = false`) does not revoke them: joined readers keep it while it is staged.
+  `is_published = false`) does not revoke them: joined readers keep reading it and their
+  chats, read-only, while it is staged (see the role ladder's consequences).
 - The impact endpoint counts the memberships subject to revocation.
 
 **Joining and leaving**
@@ -306,7 +314,8 @@ KB-Übersicht)
   the caller's chats, ADK sessions and agent runs. `DELETE /api/kb/{id}/membership` always
   deletes them (the route's meaning before `/leave`).
 - Retained chats can be read but not continued or branched without access: the branch route
-  (`POST /api/chats/{id}/branch`) applies the `kbUseChain` rule to the parent's KB.
+  (`POST /api/chats/{id}/branch`) applies the `kbUseChain` rule to the parent's KB, the
+  staged read-only rule included.
 - Migrations 0130/0131 convert explicit public subscriptions and past non-preview
   chats on **published** public topics into viewer memberships where no membership exists
   (never for system admins). Staged topics get none; automatic subscriptions alone grant none.

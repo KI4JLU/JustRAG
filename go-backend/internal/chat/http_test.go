@@ -687,8 +687,13 @@ func TestBranchChat_NotFound(t *testing.T) {
 
 // branchKBAccess is a kbaccess.KBStore over one KB and the caller's row on it.
 type branchKBAccess struct {
-	kb   *kbaccess.KnowledgeBase
-	role string
+	kb         *kbaccess.KnowledgeBase
+	role       string
+	selfJoined bool
+}
+
+func (s branchKBAccess) IsSelfJoined(context.Context, string, string) (bool, error) {
+	return s.selfJoined, nil
 }
 
 func (s branchKBAccess) GetKBByID(_ context.Context, id string) (*kbaccess.KnowledgeBase, error) {
@@ -714,11 +719,14 @@ func branchParent(preview *string) *chat.ChatRow {
 // Oracle: the use rule of the KB chat routes (kbaccess.RequireKBUse) applied
 // to the parent's KB — after leaving, a retained chat cannot be branched: a
 // published public topic answers kb_join_required, a private one a plain
-// 403; a member, a system admin and a preview chat of an admin may branch;
+// 403; a self-joined reader of a staged topic kb_not_published_readonly
+// (kbaccess.StagedReadOnly); a member, an explicit viewer of a staged topic,
+// a system admin and a preview chat of an admin may branch;
 // someone else's chat is a 404. None of the refusals reaches the store.
 func TestBranchChat_EnforcesUseRule(t *testing.T) {
 	preview := "view"
 	private := &kbaccess.KnowledgeBase{ID: "kb-1"}
+	staged := &kbaccess.KnowledgeBase{ID: "kb-1", IsGlobal: true}
 	for _, tc := range []struct {
 		name     string
 		parent   *chat.ChatRow
@@ -736,6 +744,8 @@ func TestBranchChat_EnforcesUseRule(t *testing.T) {
 		{"member", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: private, role: "view"}), testUser(), http.StatusCreated, ""},
 		{"system admin", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: publicKB()}), &auth.Claims{ID: "user-1", Role: auth.RoleAdmin}, http.StatusCreated, ""},
 		{"preview by an admin", branchParent(&preview), chat.WithKBAccess(branchKBAccess{kb: private, role: "admin"}), testUser(), http.StatusCreated, ""},
+		{"self-joined reader of a staged topic", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: staged, role: "view", selfJoined: true}), testUser(), http.StatusForbidden, "kb_not_published_readonly"},
+		{"explicit viewer of a staged topic", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: staged, role: "view"}), testUser(), http.StatusCreated, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &mockStore{chat: tc.parent}

@@ -37,6 +37,7 @@ type Store interface {
 	ListGlobalKnowledgeBases(ctx context.Context, userID string, isAdmin bool) ([]kb.KBRow, error)
 	GetKBByID(ctx context.Context, id string) (*kbaccess.KnowledgeBase, error)
 	GetKBRole(ctx context.Context, kbID, userID string) (string, error)
+	kbaccess.SelfJoinReader
 	GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error)
 }
 
@@ -275,6 +276,15 @@ func (h *Handler) checkKBAccess(ctx context.Context, kbID, userID, userRole stri
 	// implicit public view (Atlas#145).
 	if kbaccess.RequiresJoin(kbRow, userRole, memberRole) {
 		return http.StatusForbidden, "join this topic in the web app to chat with it", kbaccess.Capabilities{}
+	}
+	// A self-joined reader of a staged topic keeps reading it, not chatting
+	// (kbaccess.StagedReadOnly, as on the web chat).
+	readOnly, err := kbaccess.LookupStagedReadOnly(ctx, h.store, kbRow, userRole, memberRole, userID)
+	if err != nil {
+		return http.StatusInternalServerError, "internal server error", kbaccess.Capabilities{}
+	}
+	if readOnly {
+		return http.StatusForbidden, "this topic is not published at the moment; chatting with it is paused", kbaccess.Capabilities{}
 	}
 
 	return 0, "", kbaccess.CapabilitiesFor(kbRow, role)
