@@ -1,19 +1,28 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
+import axios, { AxiosError } from 'axios';
+import type { KnowledgeBase } from '../../types';
+import { useFileManagement } from '../../hooks/useFileManagement';
+import { useLibraryFiles } from '../../hooks/useLibraryFiles';
+import { translations } from '../../i18n/translations';
 import { TextSourceModal, TextSourceViewer } from './TextSourceModal';
 
 vi.mock('../../contexts/ThemeContext', () => ({
-  useTheme: () => ({ t: (key: string) => key, language: 'de' }),
+  useTheme: () => ({ t: (key: string) => (key.startsWith('textDuplicate') || key === 'errorAlreadyInKb') ? translations[key as keyof typeof translations].en : key, language: 'de' }),
+}));
+
+vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm: vi.fn() }) }));
+vi.mock('../../contexts/KbCoreContext', () => ({
+  useKbCore: () => ({ kbMgmt: { kbs: [{ id: 'other', name: 'History' }], globalKbs: [] } }),
 }));
 
 vi.mock('../../contexts/AuthContext', () => ({
   useOptionalSiteConfigs: () => ({ confluence_base_url: 'https://confluence.example.com/confluence' }),
 }));
-vi.mock('../../contexts/ToastContext', () => ({
-  useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }),
-}));
+const toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() };
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toast }));
 
 // The editor is a Tiptap surface the jsdom suite cannot drive (and the pinned
 // DS release predates it); a textarea stands in with the same value contract.
@@ -31,7 +40,7 @@ function Harness({ onAdd, title = '', content = '' }: { onAdd: () => void; title
   const [cv, setCv] = useState(content);
   return (
     <TextSourceModal
-      show onClose={() => {}} onTextSourceAdd={onAdd}
+      show onClose={() => {}} onTextSourceAdd={async () => { onAdd(); return 'added'; }}
       textSourceTitle={tv} setTextSourceTitle={setTv}
       textSourceContent={cv} setTextSourceContent={setCv}
     />
@@ -112,5 +121,118 @@ describe('TextSourceViewer origin link', () => {
   it('names Confluence for a Confluence file', () => {
     viewer('confluence', 'https://elsewhere.example.org/x');
     expect(screen.getByRole('link', { name: 'openInConfluence' })).toBeInTheDocument();
+  });
+});
+
+const kb = { id: 'topic' } as KnowledgeBase;
+
+function AddTextFlow() {
+  const fileMgmt = useFileManagement({ currentKb: kb });
+  const [open, setOpen] = useState(true);
+  return (<>
+    {open && <TextSourceModal
+      show onClose={() => setOpen(false)} onTextSourceAdd={fileMgmt.handleTextSourceAdd}
+      textSourceTitle={fileMgmt.textSourceTitle} setTextSourceTitle={fileMgmt.setTextSourceTitle}
+      textSourceContent={fileMgmt.textSourceContent} setTextSourceContent={fileMgmt.setTextSourceContent}
+    />}
+    <ul aria-label="Sources">{fileMgmt.files.map(file => <li key={file.id}>{file.name}</li>)}</ul>
+  </>);
+}
+
+describe('adding duplicate text', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function submitDuplicate(kbId = 'other') {
+    const file = {
+      id: 'library', name: 'Original.md', createdAt: '2026-10-26T12:00:00Z',
+      kbs: [{ kbId, fileId: 'copy', status: 'completed' }],
+    };
+    const refusal = Object.assign(new AxiosError(), { response: { status: 409, data: { code: 'duplicate_content', file } } });
+    const post = vi.spyOn(axios, 'post').mockRejectedValueOnce(refusal);
+    render(<AddTextFlow />);
+    await userEvent.type(screen.getByRole('textbox', { name: 'textTitle' }), 'New');
+    await userEvent.type(screen.getByRole('textbox', { name: 'textContent' }), 'The text');
+    await userEvent.click(screen.getByRole('button', { name: 'addTextSource' }));
+    await screen.findByText(/Used in: History/);
+    expect(screen.getByRole('dialog', { name: 'Text already exists' })).toHaveAccessibleDescription(
+      'This text already exists in your files as “Original.md” (added 26.10.2026). Used in: History.',
+    );
+    expect(post).toHaveBeenNthCalledWith(1, expect.stringMatching(/\/api\/kb\/topic\/text$/), { title: 'New.md', content: 'The text' });
+    return post;
+  }
+
+  it.each([
+    ['Use the existing file', 'use_existing'],
+    ['Add as a new file', 'create_new'],
+  ])('repeats the request for “%s” and refreshes the lists', async (action, choice) => {
+    const post = await submitDuplicate();
+    post.mockResolvedValueOnce({ data: { id: 'new-copy' } });
+    const original = { id: 'library', name: 'Original.md', kbs: [] };
+    const links = [{ kbId: 'topic', fileId: 'new-copy', status: 'completed' }];
+    const after = choice === 'use_existing'
+      ? [{ ...original, kbs: links }]
+      : [original, { id: 'independent', name: 'New.md', kbs: links }];
+    let libraryReads = 0;
+    const fetched = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+      if (url.endsWith('/api/library/files')) {
+        const items = ++libraryReads === 1 ? [original] : after;
+        return { data: { items, total: items.length } };
+      }
+      if (url.includes('/api/kb/topic/files?')) return { data: [{ id: 'new-copy', name: 'New.md', status: 'completed' }] };
+      return { data: { items: [] } };
+    });
+    const library = renderHook(() => useLibraryFiles({ withSources: true }));
+    await waitFor(() => expect(library.result.current.status).toBe('ready'));
+    expect(library.result.current.files).toEqual([original]);
+    await userEvent.click(screen.getByRole('button', { name: action }));
+    expect(post).toHaveBeenNthCalledWith(2, expect.stringMatching(/\/api\/kb\/topic\/text$/), {
+      title: 'New.md', content: 'The text', onDuplicate: choice, duplicateOf: 'library',
+    });
+    expect(fetched).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/topic\/files\?limit=10000$/), expect.anything());
+    expect(screen.getByRole('list', { name: 'Sources' })).toHaveTextContent('New.md');
+    await waitFor(() => expect(library.result.current.files).toEqual(after));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('returns to the filled draft when the offered file disappeared', async () => {
+    const post = await submitDuplicate();
+    post.mockRejectedValueOnce(Object.assign(new AxiosError(), { response: { status: 409, data: { code: 'duplicate_file_unavailable' } } }));
+    await userEvent.click(screen.getByRole('button', { name: 'Use the existing file' }));
+    expect(screen.queryByRole('dialog', { name: 'Text already exists' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'textTitle' })).toHaveValue('New');
+    expect(screen.getByRole('textbox', { name: 'textContent' })).toHaveValue('The text');
+    expect(toast.error).toHaveBeenLastCalledWith(translations.textDuplicateUnavailable.en);
+    expect(post).toHaveBeenCalledTimes(2);
+
+    post.mockResolvedValueOnce({ data: { id: 'fresh' } });
+    vi.spyOn(axios, 'get').mockResolvedValueOnce({ data: [] });
+    await userEvent.click(screen.getByRole('button', { name: 'addTextSource' }));
+    expect(post).toHaveBeenNthCalledWith(3, expect.stringMatching(/\/api\/kb\/topic\/text$/), { title: 'New.md', content: 'The text' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('closes the dialog and shows the source added in another tab', async () => {
+    const post = await submitDuplicate();
+    post.mockRejectedValueOnce(Object.assign(new AxiosError(), { response: { status: 409, data: { code: 'already_in_kb', fileId: 'other-copy' } } }));
+    const fetched = vi.spyOn(axios, 'get').mockResolvedValueOnce({ data: [{ id: 'other-copy', name: 'Other tab.md', status: 'completed' }] });
+    await userEvent.click(screen.getByRole('button', { name: 'Add as a new file' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(fetched).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/topic\/files\?limit=10000$/), expect.anything());
+    expect(screen.getByRole('list', { name: 'Sources' })).toHaveTextContent('Other tab.md');
+    expect(toast.error).toHaveBeenLastCalledWith('“New.md” is already in this topic.');
+  });
+
+  it('shows a linked topic outside the overview', async () => {
+    const usage = vi.spyOn(axios, 'get').mockResolvedValueOnce({ data: { kbs: [{ id: 'unsubscribed', name: 'History' }] } });
+    await submitDuplicate('unsubscribed');
+    expect(usage).toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/files\/library\/usage$/));
+  });
+
+  it('returns to the filled form on cancel', async () => {
+    const post = await submitDuplicate();
+    await userEvent.click(screen.getByRole('button', { name: 'cancel' }));
+    expect(screen.getByRole('textbox', { name: 'textTitle' })).toHaveValue('New');
+    expect(screen.getByRole('textbox', { name: 'textContent' })).toHaveValue('The text');
+    expect(post).toHaveBeenCalledTimes(1);
   });
 });

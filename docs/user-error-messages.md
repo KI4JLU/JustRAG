@@ -140,6 +140,8 @@ three chat turn translations below are implemented in the web app.
 | `file_name_too_long` | 400 | The file name exceeds 255 bytes | `errorFileNameTooLong` ([S6b](#2-shared-messages)) |
 | `too_large_for_context` | 422, 400 in library chat | The documents do not fit the answer model's budget | upload: `errorTooLongForContext`; send: `chatAttachmentsTooLongTogether` ([S7](#2-shared-messages)) |
 | `parse_timeout` | 422 | Reading the file took longer than the server allows | `errorParseTimeout` ([S8](#2-shared-messages)) |
+| `duplicate_content` | 409 | The add-text dialog shows the existing library file and offers reuse or a separate new file | `textDuplicateTitle` |
+| `duplicate_file_unavailable` | 409 | The confirmed file is no longer available. Return to the filled draft so the user can add the text again. | `textDuplicateUnavailable` |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
 | `translator_model_failed` | 502 | The translation model could not answer, or answered with no usable result | `errorTranslatorModelFailed`: Das Sprachmodell konnte nicht antworten. Bitte versuche es erneut. / The language model could not answer. Please try again. |

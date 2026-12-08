@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import axios from 'axios';
 import { offerVersion } from '../components/files/versionStore';
-import type { VersionCandidate } from './useLibraryFiles';
+import { notifyLibraryChanged, type LibraryFile, type VersionCandidate } from './useLibraryFiles';
 import type { KnowledgeBase, FileEntry } from '../types';
 import { API_BASE_URL } from '../api';
 import { MAX_FILES_PER_KB, MAX_FILES_PER_GLOBAL_KB } from '../constants';
@@ -12,6 +12,10 @@ import { isForbidden } from '../utils/apiError';
 import { uploadFailureMessage, userErrorMessage } from '../utils/userErrors';
 import { markdownSourceTitle } from '../utils/textSourceTitle';
 import { unlistableKbId } from '../utils/kbAccess';
+
+export interface TextDuplicateChoice { onDuplicate: 'use_existing' | 'create_new'; duplicateOf: string }
+export type DuplicateTextFile = Pick<LibraryFile, 'id' | 'name' | 'createdAt' | 'kbs'>;
+export type AddTextResult = 'added' | 'failed' | 'duplicate_file_unavailable' | 'already_in_kb' | DuplicateTextFile;
 
 interface UseFileManagementParams {
   currentKb: KnowledgeBase | null;
@@ -323,23 +327,33 @@ export function useFileManagement({ currentKb, confirmUpload, userId }: UseFileM
     await uploadFilesBatch(dropped);
   }, [currentKb, uploadFilesBatch]);
 
-  const handleTextSourceAdd = useCallback(async () => {
-    if (!currentKb || !textSourceContent.trim()) return;
+  const handleTextSourceAdd = useCallback(async (decision?: TextDuplicateChoice): Promise<AddTextResult> => {
+    if (!currentKb || !textSourceContent.trim()) return 'failed';
 
     setUploading(true);
-
+    const title = markdownSourceTitle(textSourceTitle);
     try {
       await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/text`, {
-        // `.md` suffix: marks the source as markdown for the preview.
-        title: markdownSourceTitle(textSourceTitle),
-        content: textSourceContent
+        title, content: textSourceContent, ...decision,
       });
       await fetchFiles(currentKb.id);
+      notifyLibraryChanged(currentKb.id);
+      if (currentKb.id !== openKbId.current) return 'failed';
       setTextSourceTitle('');
       setTextSourceContent('');
-    } catch (err: unknown) {
-      console.error('Text source add failed:', err);
-      toast.error(userErrorMessage(err, t, { fallbackKey: 'addTextFailed' }));
+      return 'added';
+    } catch (err) {
+      if (currentKb.id !== openKbId.current) return 'failed';
+      const response = axios.isAxiosError<{ code?: string; file?: DuplicateTextFile }>(err) ? err.response : undefined;
+      const conflict = response?.status === 409 ? response.data : undefined;
+      if (conflict?.code === 'duplicate_content' && Array.isArray(conflict.file?.kbs)) return conflict.file;
+      toast.error(userErrorMessage(err, t, { name: title, fallbackKey: 'addTextFailed' }));
+      if (decision && conflict?.code === 'duplicate_file_unavailable') return 'duplicate_file_unavailable';
+      if (decision && conflict?.code === 'already_in_kb') {
+        await fetchFiles(currentKb.id);
+        return currentKb.id === openKbId.current ? 'already_in_kb' : 'failed';
+      }
+      return 'failed';
     } finally {
       setUploading(false);
     }

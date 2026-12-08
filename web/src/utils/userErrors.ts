@@ -35,6 +35,8 @@ const CODE_KEYS: Record<string, string> = {
   file_name_too_long: 'errorFileNameTooLong',
   parse_timeout: 'errorParseTimeout',
   already_in_kb: 'errorAlreadyInKb',
+  duplicate_content: 'textDuplicateTitle',
+  duplicate_file_unavailable: 'textDuplicateUnavailable',
   too_large_for_context: 'errorTooLongForContext',
   invalid_upload: 'errorUploadFailed',
   translator_model_failed: 'errorTranslatorModelFailed',

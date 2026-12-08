@@ -199,6 +199,7 @@ action needs the site flag `chat_web_search_enabled`.
 |---|---|---|
 | Topic settings | `components/topics/KbSettingsDialog.tsx` | The gear, the first-source prompt, a topic card; `?topic=` |
 | Add source | `TextSourceModal`, `CrawlModal`, `RssModal`, `ConfluenceModal` (connection, space, scope, options, confirmation), `GitRepoModal` | The sources column, with `addSources`. Confluence, git and web search need their site flags. Upload opens the system file picker or takes a drop. |
+| Existing text | `TextSourceModal` | Adding text already listed in Files shows its name, date and linked topics. Use the existing file or add a new file, or cancel to return to the draft. If the file disappears, the form keeps the draft and explains how to add it again. If another tab already added the source, the dialog closes and Sources reloads. |
 | Source details | `SourceDetailsModal` | An RSS, Confluence or git source row |
 | Hover preview | `sidebar/SourceHoverPreview` | A file or synced-source row |
 | Text viewer | `TextSourceViewer` (`sidebar/TextSourceModal.tsx`) | See file previews; also shows a document's extracted text |
