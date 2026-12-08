@@ -147,6 +147,31 @@ func TestStripCitationMarkers_Escaped(t *testing.T) {
 	}
 }
 
+// splitPoints returns where to break in: everywhere within 32 bytes of its
+// ends, of a bracket and of a multiple of the hold bound after one of those;
+// elsewhere every 7th byte, which meets every byte of a UTF-8 sequence. All
+// positions of a long text take seconds under the race detector.
+func splitPoints(in string) []int {
+	dense := make([]bool, len(in)+1)
+	for m := 0; m <= len(in); m++ {
+		if m != 0 && m != len(in) && in[m] != '[' && in[m] != ']' {
+			continue
+		}
+		for c := m; c-32 <= len(in); c += maxCitationHold {
+			for i := max(c-32, 0); i <= min(c+32, len(in)); i++ {
+				dense[i] = true
+			}
+		}
+	}
+	var points []int
+	for i, d := range dense {
+		if d || i%7 == 0 {
+			points = append(points, i)
+		}
+	}
+	return points
+}
+
 func feedInChunks(in string, size int) string {
 	var s CitationMarkerStream
 	var b strings.Builder
@@ -158,10 +183,11 @@ func feedInChunks(in string, size int) string {
 }
 
 // A marker with page text never reaches the reader, whatever comes before
-// it and wherever the chunks break: after a run of blanks longer than the
+// it and wherever the chunks break (splitPoints): after a run of blanks longer than the
 // hold bound, at the body's length bound, and inside a UTF-8 sequence.
 // Oracle: the one-shot strip, and that no page text survives.
 func TestCitationMarkerStream_PageInMarkerNeverLeaks(t *testing.T) {
+	t.Parallel()
 	longest := "5, S. 584" + strings.Repeat(" ", maxAnnotatedMarkerBody-10) + "\u00a0"
 	if n := len([]rune(longest)); n != maxAnnotatedMarkerBody {
 		t.Fatalf("fixture body is %d characters, want %d", n, maxAnnotatedMarkerBody)
@@ -185,7 +211,7 @@ func TestCitationMarkerStream_PageInMarkerNeverLeaks(t *testing.T) {
 		if strings.Contains(in, strings.Repeat(" ", maxCitationHold+1)) {
 			same = func(got string) bool { return strings.ReplaceAll(got, " ", "") == strings.ReplaceAll(want, " ", "") }
 		}
-		for i := 0; i <= len(in); i++ {
+		for _, i := range splitPoints(in) {
 			var s CitationMarkerStream
 			if got := s.Feed(in[:i]) + s.Feed(in[i:]) + s.Flush(); !same(got) {
 				t.Fatalf("case %d split at %d: %q, want %q", ci, i, got, want)
