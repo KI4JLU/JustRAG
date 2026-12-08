@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/justrag/go-backend/internal/httpclient"
@@ -151,6 +152,17 @@ func (c *ConfluenceClient) ListSpaces(ctx context.Context) ([]map[string]any, er
 		return nil, err
 	}
 	return extractResults(body)
+}
+
+// GetSpaceName calls GET /rest/api/space/{spaceKey} and returns the space's
+// name ("" when the response carries none).
+func (c *ConfluenceClient) GetSpaceName(ctx context.Context, spaceKey string) (string, error) {
+	body, err := c.get(ctx, "/rest/api/space/"+url.PathEscape(spaceKey))
+	if err != nil {
+		return "", err
+	}
+	name, _ := body["name"].(string)
+	return strings.TrimSpace(name), nil
 }
 
 // ListSpacePages calls GET /rest/api/space/{spaceKey}/content and returns pages.

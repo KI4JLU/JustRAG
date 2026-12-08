@@ -145,6 +145,8 @@ func syncConfluenceSource(ctx context.Context, deps SyncDeps, sourceID string) e
 		return handleFetchFailure(ctx, deps, client, conn, source, err)
 	}
 
+	refreshSourceNames(ctx, deps, client, source, currentPages)
+
 	slog.Info("confluence pages fetched",
 		"sourceId", sourceID,
 		"spaceKey", source.SpaceKey,
@@ -621,6 +623,30 @@ func getBaseURL(ctx context.Context, store ConfluenceStore) string {
 		return ""
 	}
 	return strings.TrimRight(*val, "/")
+}
+
+// refreshSourceNames keeps the names the source list shows in step with
+// Confluence: the space's name and, for a subtree source, its root page's
+// title (fetchPages returns the root first). Best effort — a name that cannot
+// be read keeps the stored one, and nothing here may fail the sync.
+func refreshSourceNames(ctx context.Context, deps SyncDeps, client *ConfluenceClient, source *ConfluenceSourceRow, pages []ConfluencePage) {
+	var upd ConfluenceSourceUpdate
+	if name, err := client.GetSpaceName(ctx, source.SpaceKey); err != nil {
+		slog.Debug("could not read the Confluence space name", "sourceId", source.ID, "error", err)
+	} else if name != "" && (source.SpaceName == nil || *source.SpaceName != name) {
+		upd.SpaceName = &name
+	}
+	if source.RootPageID != nil && *source.RootPageID != "" && len(pages) > 0 && pages[0].ID == *source.RootPageID {
+		if title := strings.TrimSpace(pages[0].Title); title != "" && (source.RootPageTitle == nil || *source.RootPageTitle != title) {
+			upd.RootPageTitle = &title
+		}
+	}
+	if upd.SpaceName == nil && upd.RootPageTitle == nil {
+		return
+	}
+	if _, err := deps.Store.UpdateConfluenceSource(ctx, source.ID, upd); err != nil {
+		slog.Debug("could not store the Confluence source names", "sourceId", source.ID, "error", err)
+	}
 }
 
 // fetchPages fetches the appropriate pages based on source configuration.

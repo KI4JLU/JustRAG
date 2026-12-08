@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hibiken/asynq"
 	"github.com/justrag/go-backend/internal/auth"
@@ -41,10 +43,16 @@ type ConfluenceSourceRow struct {
 	KbID string `json:"kbId"                db:"kb_id"`
 	// ConnectionID is nil once the connection was removed (or its user
 	// deleted): the source keeps its files and reports Issue instead.
-	ConnectionID        *string    `json:"connectionId"        db:"connection_id"`
-	SpaceKey            string     `json:"spaceKey"            db:"space_key"`
-	RootPageID          *string    `json:"rootPageId"          db:"root_page_id"`
-	RootPageTitle       *string    `json:"rootPageTitle"       db:"root_page_title"`
+	ConnectionID  *string `json:"connectionId"        db:"connection_id"`
+	SpaceKey      string  `json:"spaceKey"            db:"space_key"`
+	RootPageID    *string `json:"rootPageId"          db:"root_page_id"`
+	RootPageTitle *string `json:"rootPageTitle"       db:"root_page_title"`
+	// SpaceName is the space's name in Confluence (refreshed by every sync),
+	// DisplayName the name the user gave the source. Title is the one to show:
+	// display name, else root page title, else space name, else space key.
+	SpaceName           *string    `json:"spaceName"           db:"space_name"`
+	DisplayName         *string    `json:"displayName"         db:"display_name"`
+	Title               string     `json:"title"               db:"title"`
 	IncludeAttachments  bool       `json:"includeAttachments"  db:"include_attachments"`
 	SyncSchedule        string     `json:"syncSchedule"        db:"sync_schedule"`
 	NextSyncAt          *time.Time `json:"nextSyncAt"          db:"next_sync_at"`
@@ -71,6 +79,22 @@ const (
 	IssueConnectionError   = "connection_error"
 )
 
+// maxSourceNameLen bounds a name the user types for a source.
+const maxSourceNameLen = 200
+
+// cleanSourceName trims a name from a request. ok is false for one that is too
+// long; a nil name stays nil and a blank one becomes "" (clear).
+func cleanSourceName(name *string) (cleaned *string, ok bool) {
+	if name == nil {
+		return nil, true
+	}
+	t := strings.TrimSpace(*name)
+	if utf8.RuneCountInString(t) > maxSourceNameLen {
+		return nil, false
+	}
+	return &t, true
+}
+
 // ConfluenceSourceUpdate carries optional fields for a PATCH update.
 // NextSyncAt is a double pointer so "leave untouched" (nil) and "set to
 // NULL" (non-nil pointing at a nil *time.Time) are both expressible.
@@ -78,6 +102,8 @@ type ConfluenceSourceUpdate struct {
 	SpaceKey            *string
 	RootPageID          *string
 	RootPageTitle       *string
+	SpaceName           *string // "" clears
+	DisplayName         *string // "" clears: the source reads by its page or space name again
 	IncludeAttachments  *bool
 	SyncSchedule        *string
 	NextSyncAt          **time.Time
@@ -355,6 +381,8 @@ type createSourceRequest struct {
 	SpaceKey           string  `json:"spaceKey"`
 	RootPageID         *string `json:"rootPageId"`
 	RootPageTitle      *string `json:"rootPageTitle"`
+	SpaceName          *string `json:"spaceName"`
+	DisplayName        *string `json:"displayName"`
 	IncludeAttachments bool    `json:"includeAttachments"`
 	SyncSchedule       *string `json:"syncSchedule"`
 }
@@ -399,10 +427,17 @@ func (h *Handler) CreateSource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	displayName, ok := cleanSourceName(body.DisplayName)
+	if !ok {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "displayName is too long")
+		return
+	}
+
 	// A first sync that was not queued is already logged; the endpoint still
 	// answers 201 (the source exists and can be synced from the UI).
 	source, _, err := h.importer().createSource(ctx, kbID, body.ConnectionID, body.SpaceKey,
-		body.RootPageID, body.RootPageTitle, body.IncludeAttachments, syncSchedule)
+		body.RootPageID, body.RootPageTitle, body.IncludeAttachments, syncSchedule,
+		sourceNames{space: body.SpaceName, display: displayName})
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to create Confluence source")
 		return
@@ -438,6 +473,7 @@ type updateSourceRequest struct {
 	SpaceKey           *string `json:"spaceKey"`
 	RootPageID         *string `json:"rootPageId"`
 	RootPageTitle      *string `json:"rootPageTitle"`
+	DisplayName        *string `json:"displayName"`
 	IncludeAttachments *bool   `json:"includeAttachments"`
 	SyncSchedule       *string `json:"syncSchedule"`
 	Status             *string `json:"status"`
@@ -476,6 +512,12 @@ func (h *Handler) UpdateSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	displayName, ok := cleanSourceName(body.DisplayName)
+	if !ok {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "displayName is too long")
+		return
+	}
+
 	// Validate status if provided.
 	if body.Status != nil && *body.Status != "active" && *body.Status != "paused" {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, `status must be "active" or "paused"`)
@@ -486,9 +528,16 @@ func (h *Handler) UpdateSource(w http.ResponseWriter, r *http.Request) {
 		SpaceKey:           body.SpaceKey,
 		RootPageID:         body.RootPageID,
 		RootPageTitle:      body.RootPageTitle,
+		DisplayName:        displayName,
 		IncludeAttachments: body.IncludeAttachments,
 		SyncSchedule:       body.SyncSchedule,
 		Status:             body.Status,
+	}
+
+	// The stored name is the old space's; the next sync reads the new one.
+	if body.SpaceKey != nil && *body.SpaceKey != existing.SpaceKey {
+		noName := ""
+		updates.SpaceName = &noName
 	}
 
 	// A schedule change takes effect immediately: clearing next_sync_at makes

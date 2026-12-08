@@ -105,7 +105,9 @@ type subRow struct {
 
 // syncedSubsSQL lists the subscriptions of one kind in the topics the owner
 // owns (the rule a fetched web page's library file follows), with their
-// files' count, size and newest time. %[1]s is the source table, %[2]s the
+// files' count, size and newest time. Oldest first: groupSources takes the
+// title of the first row, and a Confluence source can have another name in
+// each topic. %[1]s is the source table, %[2]s the
 // files column that points at it, %[3]s the key, %[4]s the title and %[5]s
 // the URL expressions over s.
 const syncedSubsSQL = `
@@ -115,7 +117,8 @@ const syncedSubsSQL = `
 	  JOIN kb_members m ON m.kb_id = s.kb_id AND m.user_id = $1::uuid AND m.role = 'owner'
 	  LEFT JOIN LATERAL (
 	        SELECT count(*)::int AS n, COALESCE(sum(size), 0)::bigint AS bytes, max(created_at) AS newest
-	          FROM files WHERE %[2]s = s.id) f ON true`
+	          FROM files WHERE %[2]s = s.id) f ON true
+	 ORDER BY s.created_at, s.id`
 
 // ListSources returns the caller's synced sources, newest first.
 func (s *PGSourceStore) ListSources(ctx context.Context, ownerID string) ([]Source, error) {
@@ -126,7 +129,8 @@ func (s *PGSourceStore) ListSources(ctx context.Context, ownerID string) ([]Sour
 			// Keyed by the owner, not the connection: the connection goes away and
 			// comes back (Atlas#289) and the source must keep its folder.
 			"COALESCE(s.owner_user_id, s.kb_id)::text || '/' || s.space_key || '/' || COALESCE(s.root_page_id, '')",
-			"s.space_key || COALESCE(' / ' || NULLIF(s.root_page_title, ''), '')", "''"},
+			// The title the topic shows (confluence.confluenceSourceTitleSQL).
+			"COALESCE(NULLIF(s.display_name, ''), NULLIF(s.root_page_title, ''), NULLIF(s.space_name, ''), s.space_key)", "''"},
 		{SourceGit, "git_repo_sources", "git_repo_source_id",
 			"s.repo_url || '@' || COALESCE(s.branch, '')", "''", "s.repo_url"},
 	}
