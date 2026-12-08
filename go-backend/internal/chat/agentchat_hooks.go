@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
 	"github.com/google/uuid"
@@ -50,6 +51,8 @@ type agentChatHooks struct {
 	newThread bool
 	// userMsgID is the user message TurnStarted wrote ("" on a resume).
 	userMsgID string
+	// started is when this run began; the stored answer says how long it took.
+	started time.Time
 	// threadID and parentMsgID anchor the floor retrieval's condenser:
 	// the resolved chat and the message this turn's question replies to
 	// (nil on a new thread or a resume — nothing to condense against).
@@ -100,6 +103,7 @@ func (h *agentChatHooks) ResolveThread(ctx context.Context, sc adkbridge.Scope, 
 // records the turn in the usage ledger. A resume (userText "") does none of
 // that: its question is already stored and its turn already counted.
 func (h *agentChatHooks) TurnStarted(ctx context.Context, sc adkbridge.Scope, threadID, runID, userText string) error {
+	h.started = time.Now()
 	if userText == "" {
 		// A resume continues a turn already counted (Ruling P2-R14).
 		return nil
@@ -181,6 +185,7 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 	if err != nil {
 		logctx.From(ctx).Warn("agentchat: read skill steps", "chat_id", threadID, "error", err)
 	}
+	steps = append(steps, workedStep(h.started))
 	msg, err := h.store.AddMessage(ctx, AddMessageParams{
 		ChatID:          threadID,
 		Role:            "ai",
@@ -253,6 +258,20 @@ func linkedAgentQuestion(ctx context.Context, db agentChatQuery, chatID, runID s
 		return nil, fmt.Errorf("find linked agent question: %w", err)
 	}
 	return id, nil
+}
+
+// AgentWorkedStage is the trajectory stage that carries how long the agent
+// worked on an answer (DurationMs). It is the last step of the answer.
+const AgentWorkedStage = "agent_worked"
+
+// workedStep is the agent_worked step of a run that began at started; a run
+// without a known start reports no duration.
+func workedStep(started time.Time) TrajectoryEvent {
+	step := TrajectoryEvent{Stage: AgentWorkedStage}
+	if !started.IsZero() {
+		step.DurationMs = max(time.Since(started).Milliseconds(), 1)
+	}
+	return step
 }
 
 // AgentSkillLoadStage is the trajectory stage of one skill the agent loaded
