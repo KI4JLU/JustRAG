@@ -232,6 +232,9 @@ jobs:
       # including those of other packages' tests.
       - name: test (race, chat turns)
         run: go test -tags integration -race -count=1 ./internal/chatturn/...
+      # Its memory test is left out of race builds.
+      - name: test (sheetsource, no race)
+        run: go test -tags integration -count=1 ./internal/sheetsource
       - name: save go cache
         if: github.ref == 'refs/heads/development' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

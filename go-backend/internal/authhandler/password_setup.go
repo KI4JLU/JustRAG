@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/localauth"
@@ -206,7 +204,7 @@ func (h *Handler) CompletePasswordSetup(w http.ResponseWriter, r *http.Request) 
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadRequest, "password_invalid", msg)
 		return
 	}
-	hashed, err := bcrypt.GenerateFromPassword([]byte(req.Password), localauth.BcryptCost)
+	hashed, err := localauth.HashPassword(req.Password)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("hash password: %w", err))
 		return
@@ -225,7 +223,7 @@ func (h *Handler) CompletePasswordSetup(w http.ResponseWriter, r *http.Request) 
 	// The new password raises the session generation in the same
 	// transaction, which ends every old session — also a token a login got
 	// from the old hash just before the commit.
-	err = store.SetPasswordByToken(ctx, tokenHash, string(hashed), check)
+	err = store.SetPasswordByToken(ctx, tokenHash, hashed, check)
 	var linkErr *setupLinkError
 	switch {
 	case errors.As(err, &linkErr):

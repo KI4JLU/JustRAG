@@ -14,8 +14,11 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 // EnabledKey is the global-only site_config key that switches local password
@@ -91,6 +94,24 @@ const (
 
 // BcryptCost is the cost new local passwords are hashed with.
 const BcryptCost = 12
+
+var hashCost = BcryptCost
+
+// HashPassword hashes a new local password.
+func HashPassword(pw string) (string, error) {
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), hashCost)
+	return string(h), err
+}
+
+// UseFastHashInTests lowers the cost of HashPassword for a test binary: one
+// hash at BcryptCost takes seconds under the race detector. Call it from an
+// init of the test package. It panics anywhere else.
+func UseFastHashInTests() {
+	if !testing.Testing() {
+		panic("localauth: UseFastHashInTests called outside a test")
+	}
+	hashCost = bcrypt.MinCost
+}
 
 // ValidatePassword returns a user-facing reason when pw is not acceptable as
 // a new password, or "" when it is.

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 type reader struct {
@@ -83,5 +85,18 @@ func TestIsReservedUsername(t *testing.T) {
 		if got := IsReservedUsername(name); got != want {
 			t.Errorf("IsReservedUsername(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// Oracle: the cost bcrypt reads back. This package leaves UseFastHashInTests
+// alone, so this is the hash production writes.
+func TestHashPasswordCost(t *testing.T) {
+	t.Parallel()
+	hash, err := HashPassword("a password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost, err := bcrypt.Cost([]byte(hash)); err != nil || cost != 12 {
+		t.Fatalf("cost = %d, %v; want 12", cost, err)
 	}
 }
