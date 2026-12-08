@@ -48,7 +48,14 @@ type contextView struct {
 	Shares      contextShares `json:"shares"`
 	Messages    int           `json:"messageCount"`
 	Calls       int           `json:"toolCallCount"`
+	ToolUse     []contextTool `json:"toolUse"`
 	Compactions []contextCard `json:"compactions"`
+}
+
+// contextTool is one tool the agent called in the thread, and how often.
+type contextTool struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
 }
 
 func covers(r *session.EventCompaction, ev *session.Event) bool {
@@ -154,10 +161,14 @@ type contextSnapshot struct {
 	cards  []contextCard
 	latest map[[2]string]*session.EventCompaction
 	events []*session.Event
+	tools  []contextTool
 }
 
 func buildContextView(s contextSnapshot, settings contextSettings, instruction string, showSources bool) contextView {
-	view := contextView{Threshold: settings.percent, Enabled: settings.enabled, Compactions: []contextCard{}}
+	view := contextView{Threshold: settings.percent, Enabled: settings.enabled, ToolUse: s.tools, Compactions: []contextCard{}}
+	if view.ToolUse == nil {
+		view.ToolUse = []contextTool{}
+	}
 	var weights [4]int
 	weights[0] = utf8.RuneCountInString(instruction)
 	if s.prefix != nil {
