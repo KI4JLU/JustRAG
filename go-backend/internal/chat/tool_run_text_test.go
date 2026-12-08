@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/vector"
 )
@@ -68,8 +69,9 @@ func TestStringifyToolResult_ChunkReadFullText(t *testing.T) {
 	}
 }
 
-// A plan passes a remote tool its own chat_id, a built-in never the model's.
-func TestRunTool_ChatIDOfRemoteTools(t *testing.T) {
+// A remote tool gets the chat_id the model gave it and never ours; a built-in
+// never gets the model's.
+func TestChatIDOfRemoteTools(t *testing.T) {
 	var gotArgs map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -107,7 +109,32 @@ func TestRunTool_ChatIDOfRemoteTools(t *testing.T) {
 			t.Fatalf("%s: %v", tool, err)
 		}
 		if gotArgs["chat_id"] != want || gotArgs["kb_id"] != "kb-1" {
-			t.Errorf("%s got %v, want chat_id %v and kb_id kb-1", tool, gotArgs, want)
+			t.Errorf("plan: %s got %v, want chat_id %v and kb_id kb-1", tool, gotArgs, want)
+		}
+	}
+
+	for _, tc := range []struct {
+		tool, args string
+		want       any
+	}{
+		{"send", `{"chat_id":"room-7","kb_id":"kb-2"}`, "room-7"},
+		{"local", `{"chat_id":"room-7","kb_id":"kb-2"}`, "our-chat"},
+	} {
+		gotArgs = nil
+		runner := &fakeRoundRunner{rounds: [][]roundStreamEvent{
+			{
+				{ToolCallDeltas: []ai.ToolCallDelta{{ID: "c1", Type: "function", Name: tc.tool, Arguments: tc.args}}},
+				{FinishReason: "tool_calls", Done: true},
+			},
+			{{Content: "ok"}, {FinishReason: "stop", Done: true}},
+		}}
+		if err := runAnswerWithToolsWithRunner(context.Background(), runAnswerInput{
+			Tools: d.AnswerToolCatalog("kb-1"), Dispatcher: d, KbID: "kb-1", ChatID: "our-chat", MaxRounds: 2,
+		}, runner, func(ai.StreamEvent) {}, nil); err != nil {
+			t.Fatalf("%s: %v", tc.tool, err)
+		}
+		if gotArgs["chat_id"] != tc.want || gotArgs["kb_id"] != "kb-1" {
+			t.Errorf("answer tools: %s got %v, want chat_id %v and kb_id kb-1", tc.tool, gotArgs, tc.want)
 		}
 	}
 }
