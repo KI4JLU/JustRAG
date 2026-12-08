@@ -27,6 +27,8 @@ export const agentContextTranslations = {
   contextRetry: { de: 'Kontext neu laden', en: 'Reload context' },
   contextActionError: { de: 'Die Nachrichten konnten nicht zusammengefasst werden. Versuche es erneut.', en: 'The messages could not be summarized. Try again.' },
   contextCompacting: { de: 'Fasse ältere Nachrichten zusammen, damit der Chat weiterlaufen kann …', en: 'Summarizing older messages so the chat can continue …' },
+  contextCompactingFull: { de: 'Der Kontext ist fast voll. Atlas fasst gerade ältere Nachrichten zusammen.', en: 'The context is almost full. Atlas is summarizing older messages.' },
+  contextCompactingFooter: { de: 'Atlas fasst gerade ältere Nachrichten zusammen.', en: 'Atlas is summarizing older messages.' },
   contextDivider: { de: '{n} ältere Nachrichten zusammengefasst', en: '{n} older messages summarized' },
   contextDividerOne: { de: '1 ältere Nachricht zusammengefasst', en: '1 older message summarized' },
   contextSummary: { de: 'Zusammenfassung', en: 'Summary' },

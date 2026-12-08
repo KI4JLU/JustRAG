@@ -95,7 +95,7 @@ describe('agent chat context', () => {
     }
     for (const label of ['62 % belegt', '38 Nachrichten', '4 Aufrufe', 'Zusammenfassen ab 80 %']) expect(panel.getByText(label)).toBeVisible();
     expect(panel.getByRole('meter')).toHaveAttribute('aria-valuenow', '62');
-    expect(panel.getByText(/Wird es voll/)).toBeVisible();
+    expect(panel.getByText(/Bei langen Chats/)).toBeVisible();
     expect(action()).toBeEnabled();
     await keyboard.keyboard('{Escape}');
     await waitFor(() => expect(ring).toHaveFocus());
@@ -150,7 +150,7 @@ describe('agent chat context', () => {
     expect(divider.compareDocumentPosition(screen.getByText('Dritte Nachricht')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const disclosure = screen.getByRole('button', { name: 'Zusammenfassung' });
     expect(disclosure).toHaveAccessibleDescription(translations.contextContinues.de);
-    fireEvent.click(disclosure);
+    // The summary made just now is open.
     expect(screen.getByText('<b>Protokoll [1]</b>')).toBeVisible();
     expect(screen.getByText('Betont').tagName).toBe('EM');
     expect(screen.getByText('1 Datei')).toBeVisible();

@@ -145,10 +145,11 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   const workingFor = useWorkingFor(workStart);
   const contextIndicator = <AgentContextIndicator context={context} running={chat.loading || marker?.turn?.status === 'running'}
     canCompact={!agentUnavailable} />;
+  const warningLevel = !!context.snapshot && context.snapshot.usedPercent >= context.snapshot.thresholdPercent;
   const dividers = useMemo(() => contextDividers(chat.messages, context.snapshot?.compactions), [chat.messages, context.snapshot?.compactions]);
   const summaryAt = (boundary: number) => {
     const cards = dividers.get(boundary);
-    return cards && <AgentSummaryCards cards={cards} seeCitations={!kbId || (!!kb && rights.seeCitations)} />;
+    return cards && <AgentSummaryCards cards={cards} fresh={context.summarized} seeCitations={!kbId || (!!kb && rights.seeCitations)} />;
   };
   const { openKbFile, previewHost } = useLibraryPreview({ canDownload: !!kb && rights.downloadSources });
   const openSource = useCallback((id: string, name: string, page?: number, focus?: PdfFocus) => {
@@ -165,7 +166,7 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
         content: <AgentProtocolPanel key={marker?.turn?.revision ?? 0} chatId={entry.id} /> }] : undefined}
       filesPanel={<LibrarySidePanel chatFiles={<AgentFileSection messages={chat.messages} />} kbId={kbId ?? ''} canAdd={false} canAttach={false}
         canPreviewIn={id => id !== kbId || (!!kb && rights.previewSources)} />}>
-      <ChatStage className="relative isolate" width={width} empty={!entry && !chat.messages.length} footer={t('agentChatFooter')}
+      <ChatStage className="relative isolate" width={width} empty={!entry && !chat.messages.length} footer={context.compacting ? t(warningLevel ? 'contextCompactingFull' : 'contextCompactingFooter') : t('agentChatFooter')}
         header={entry?.kbId ? (kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> :
           resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
           // A topic picked in the + menu, before the first message binds it.

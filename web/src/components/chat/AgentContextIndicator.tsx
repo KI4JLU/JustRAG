@@ -1,4 +1,4 @@
-import { useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { AccentSwatch, Alert, AlertDescription, Button, Item, ItemContent, ItemDescription, ItemGroup,
   ItemTitle, Popover, PopoverBody, PopoverContent, PopoverAction, PopoverFooter, PopoverHeader, PopoverTitle, PopoverTrigger,
   Separator, Skeleton, Spinner, Stack } from '@ki4jlu/design-system';
@@ -31,6 +31,8 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
   const reasonId = useId();
   const composer = useRef<HTMLFormElement | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const summarizing = useRef(false);
   if (context.loading) return <Skeleton aria-label={t('loading')} className="size-8 rounded-full" />;
   if (context.loadError) {
     const label = `${userErrorMessage(context.loadError, t, { fallbackKey: 'contextLoadError' })} ${t('historyRetry')}`;
@@ -53,7 +55,13 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
   const reason = running || context.compacting ? t('contextBusy') : short ? t('contextNothing') : undefined;
   const error = !context.compacting && actionError && userErrorMessage(actionError, t, { fallbackKey: 'contextActionError' });
   const percent = new Intl.NumberFormat(language, { style: 'percent' });
-  return <Popover>
+  // The status note in the transcript takes over while Atlas summarises; a refusal reopens the popover.
+  const compact = async () => {
+    summarizing.current = true;
+    setOpen(false);
+    if (!await context.compact()) setOpen(true);
+  };
+  return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <Button type="button" variant="ghost" size="icon" aria-label={title} title={title}
         ref={node => {
@@ -67,8 +75,9 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
     </PopoverTrigger>
     <PopoverContent side="top" align="end" collisionPadding={16} padding="none" size="lg" aria-label={t('contextTitle')}
       onCloseAutoFocus={event => {
-        // After compaction the trigger can disappear below 31%. Return to the message field.
-        if (composer.current?.isConnected && !trigger.current) {
+        // The trigger can disappear below 31% once the summary is done. Return to the message field.
+        if (composer.current?.isConnected && (summarizing.current || !trigger.current)) {
+          summarizing.current = false;
           event.preventDefault();
           composer.current.querySelector('textarea')?.focus();
         }
@@ -103,7 +112,7 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
       </PopoverBody>
       {canCompact && <PopoverFooter>
         <Button type="button" size="sm" disabled={!!reason || blocked}
-          aria-describedby={error || reason ? reasonId : undefined} onClick={context.compact}>{t('contextCompact')}</Button>
+          aria-describedby={error || reason ? reasonId : undefined} onClick={() => void compact()}>{t('contextCompact')}</Button>
       </PopoverFooter>}
     </PopoverContent>
   </Popover>;
@@ -111,7 +120,9 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
 
 export function AgentCompactionNote() {
   const { t } = useTheme();
-  return <div role="status" className="flex items-center gap-3 rounded-xl bg-surface-container-low px-3.5 py-2.5 text-[13.5px]">
+  const note = useRef<HTMLDivElement>(null);
+  useEffect(() => note.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' }), []);
+  return <div ref={note} role="status" className="flex items-center gap-3 rounded-xl bg-surface-container-low px-3.5 py-2.5 text-[13.5px]">
     <Spinner aria-hidden="true" className="size-4 text-on-surface-variant" />
     <span className="flex-1">{t('contextCompacting')}</span>
   </div>;

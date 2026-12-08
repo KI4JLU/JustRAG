@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { ListCollapse } from 'lucide-react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger, Badge, Card, Stack } from '@ki4jlu/design-system';
 import ReactMarkdown from 'react-markdown';
@@ -9,13 +10,24 @@ import type { ContextCompaction } from '../../hooks/useAgentContext';
 const REMARK = [remarkGfm];
 const DISALLOWED = ['img'];
 
-export function AgentSummaryCards({ cards, seeCitations }: { cards: ContextCompaction[]; seeCitations: boolean }) {
+/** Brings a summary the user just asked for into view: it sits above the messages Atlas kept. */
+function Reveal() {
+  const mark = useRef<HTMLSpanElement>(null);
+  useEffect(() => mark.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' }), []);
+  return <span ref={mark} aria-hidden="true" className="sr-only" />;
+}
+
+export function AgentSummaryCards({ cards, seeCitations, fresh }: { cards: ContextCompaction[]; seeCitations: boolean;
+  /** The summary made in this session opens; one the user asked for also scrolls into view. */
+  fresh?: { id: string; manual: boolean } }) {
   const { t, language } = useTheme();
   const time = new Intl.DateTimeFormat(language, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   return cards.map(card => {
     const { messages, files, sources } = card.counts;
     const divider = t(messages === 1 ? 'contextDividerOne' : 'contextDivider').replace('{n}', String(messages));
+    const isFresh = fresh?.id === card.id;
     return <Stack key={card.id} gap="md" className="transcript-row">
+      {isFresh && fresh.manual && <Reveal />}
       <div role="status" className="flex items-center gap-3 text-[13px] text-on-surface-variant">
         <span aria-hidden="true" className="h-px flex-1 bg-outline-variant" />
         <span className="flex items-center gap-1.5"><ListCollapse aria-hidden="true" className="size-3.5" />
@@ -23,7 +35,7 @@ export function AgentSummaryCards({ cards, seeCitations }: { cards: ContextCompa
         <span aria-hidden="true" className="h-px flex-1 bg-outline-variant" />
       </div>
       <Card className="px-4 py-1">
-        <Accordion type="single" collapsible>
+        <Accordion type="single" collapsible defaultValue={isFresh ? card.id : undefined}>
           <AccordionItem value={card.id}>
             <AccordionTrigger aria-label={t('contextSummary')} aria-describedby={`context-summary-description-${card.id}`}>
               <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3">
