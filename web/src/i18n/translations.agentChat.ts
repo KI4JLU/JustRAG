@@ -31,6 +31,7 @@ export const agentChatTranslations = {
     agentLimitExplanation: { de: 'Der Agent hat sein Limit von {n} Schritten pro Chat erreicht und pausiert. Die bisherigen Ergebnisse bleiben erhalten. Starte für alles Weitere einen neuen Chat.', en: 'The agent has reached its limit of {n} steps. You can still read this chat.' },
     agentStartNew: { de: 'Neuen Chat starten', en: 'Start a new chat' },
     agentUploadStorageNotice: { de: 'Beim Senden werden die Anhänge in deiner Bibliothek gespeichert. Sie bleiben dort, auch wenn die Nachricht nicht gesendet oder der Chat gelöscht wird. Du kannst sie unter „Dateien“ löschen.', en: 'When you send, attachments are saved to your library. They stay there even if the message fails or the chat is deleted. You can delete them under Files.' },
+    agentAttachMenu: { de: 'Dateien anhängen', en: 'Attach files' },
     agentAttachFiles: { de: 'Dateien anhängen und in deiner Bibliothek speichern', en: 'Attach files and save them in your library' },
     agentDownload: { de: '{name} herunterladen', en: 'Download {name}' },
     agentOutputFiles: { de: 'Erstellte Dateien', en: 'Generated files' },

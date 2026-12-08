@@ -44,7 +44,7 @@ function AttachButton({ locked, attachmentsRef, confirm, menuItems }: {
   return <PromptInputActionMenu>
     <PromptInputActionMenuTrigger className="size-10" disabled={locked} title={t('attachFiles')} aria-label={t('attachFiles')} />
     <PromptInputActionMenuContent align="start">
-      <PromptInputActionAddAttachments label={t('agentAttachFiles')} />
+      <PromptInputActionAddAttachments label={t('agentAttachMenu')} />
       {menuItems}
     </PromptInputActionMenuContent>
   </PromptInputActionMenu>;
