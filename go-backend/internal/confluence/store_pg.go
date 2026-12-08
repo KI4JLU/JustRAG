@@ -228,6 +228,34 @@ func (s *PGStore) UpdateConfluenceConnection(ctx context.Context, id string, upd
 		return &r, nil
 	}
 
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("UpdateConfluenceConnection: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// A flagged connection that works again clears the error its sources
+	// reported because of it, like a re-attach does. scope_inaccessible stays:
+	// those pages are gone until a sync brings them back.
+	if updates.Status != nil && *updates.Status == "active" {
+		// Connection row first: the syncs of one user heal it side by side, and
+		// deleting it locks in the same order.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM confluence_connections WHERE id = $1 FOR UPDATE`, id); err != nil {
+			return nil, fmt.Errorf("UpdateConfluenceConnection: lock: %w", err)
+		}
+		const clearSQL = `
+			UPDATE confluence_sources s
+			   SET status = 'active', error_message = NULL, consecutive_failures = 0
+			  FROM confluence_connections c
+			 WHERE c.id = $1 AND c.status <> 'active'
+			   AND s.connection_id = c.id
+			   AND s.status = 'error'
+			   AND s.error_message IS DISTINCT FROM '` + errMsgScopeInaccessible + `'`
+		if _, err := tx.Exec(ctx, clearSQL, id); err != nil {
+			return nil, fmt.Errorf("UpdateConfluenceConnection: clear source errors: %w", err)
+		}
+	}
+
 	args = append(args, id)
 	sql := fmt.Sprintf(`
 		UPDATE confluence_connections
@@ -237,12 +265,15 @@ func (s *PGStore) UpdateConfluenceConnection(ctx context.Context, id string, upd
 		          last_verified_at, created_at`,
 		strings.Join(setClauses, ", "), argIdx)
 
-	rows, err := pgxutil.QueryRows[confluenceConnectionRow](ctx, s.pool, sql, args...)
+	rows, err := pgxutil.QueryRows[confluenceConnectionRow](ctx, tx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("UpdateConfluenceConnection: %w", err)
 	}
 	if len(rows) == 0 {
 		return nil, nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("UpdateConfluenceConnection: commit: %w", err)
 	}
 	r := toConfluenceConnectionRow(rows[0])
 	return &r, nil

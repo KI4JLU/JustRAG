@@ -11,8 +11,12 @@
 --     (internal/confluence: sources list `issue`, sync error class).
 --   * owner_user_id remembers whose credential the source belongs to, so a
 --     new connection of that user re-attaches the orphaned sources
---     (ReattachOrphanedConfluenceSources). SET NULL on user deletion: the
+--     (PGStore.CreateConfluenceConnection). SET NULL on user deletion: the
 --     sources stay, nobody can re-attach them.
+--
+-- Rolling back to an older binary: it cannot read a NULL connection_id, so the
+-- source list of a KB with a detached source fails until that source is
+-- re-attached or deleted.
 --
 -- confluence_sources is small (hundreds of rows); plain statements are fine.
 ALTER TABLE confluence_sources

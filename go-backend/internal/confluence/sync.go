@@ -416,8 +416,8 @@ var (
 	// errConnectionMissing: the source has no connection (removed, or its
 	// user deleted).
 	errConnectionMissing = errors.New("confluence connection missing")
-	// errConnectionUnusable: the connection exists but is not active, or its
-	// token cannot be decrypted / has no base URL to talk to.
+	// errConnectionUnusable: the connection is flagged and its token still does
+	// not verify, or the token cannot be decrypted / has no base URL to talk to.
 	errConnectionUnusable = errors.New("confluence connection unusable")
 	// errTokenUndecryptable is an errConnectionUnusable whose stored token can
 	// no longer be decrypted (the signing secret changed).
@@ -449,9 +449,6 @@ func createClientForSync(ctx context.Context, deps SyncDeps, source *ConfluenceS
 	if conn == nil {
 		return nil, nil, errConnectionMissing
 	}
-	if conn.Status != "active" {
-		return nil, conn, fmt.Errorf("%w: connection is %s", errConnectionUnusable, conn.Status)
-	}
 
 	plaintext, err := DecryptToken(conn.Token, deps.JWTSecret)
 	if err != nil {
@@ -463,7 +460,34 @@ func createClientForSync(ctx context.Context, deps SyncDeps, source *ConfluenceS
 		return nil, conn, fmt.Errorf("%w: confluence_base_url not configured", errConnectionUnusable)
 	}
 
-	return NewConfluenceClient(*baseURL, plaintext), conn, nil
+	client := NewConfluenceClient(*baseURL, plaintext)
+	if conn.Status != "active" {
+		// One rejected call flags the connection, and that call may have been
+		// a passing fault (a proxy that dropped the token for a night). Ask
+		// again on every run, so the sources recover without their owner.
+		if err := client.VerifyConnection(ctx); err != nil {
+			return nil, conn, fmt.Errorf("%w: connection is %s: %v", errConnectionUnusable, conn.Status, err)
+		}
+		markConnectionHealthy(ctx, deps.Store, conn)
+	}
+	return client, conn, nil
+}
+
+// markConnectionHealthy sets a flagged connection back to 'active' after its
+// token verified again. Best effort, and only for the token that was checked.
+func markConnectionHealthy(ctx context.Context, store ConfluenceStore, conn *ConfluenceConnectionRow) {
+	if cur, err := store.GetConfluenceConnectionByID(ctx, conn.ID); err != nil || cur == nil || cur.Token != conn.Token {
+		return
+	}
+	status, noError, now := "active", "", time.Now().UTC()
+	if _, err := store.UpdateConfluenceConnection(ctx, conn.ID, ConfluenceConnectionUpdate{
+		Status:         &status,
+		ErrorMessage:   &noError,
+		LastVerifiedAt: &now,
+	}); err != nil {
+		slog.Warn("failed to mark confluence connection as active again",
+			"connectionId", conn.ID, "error", err)
+	}
 }
 
 // markConnectionRejected flips a connection to 'error' after Confluence
@@ -577,17 +601,15 @@ func handleScopeInaccessible(ctx context.Context, deps SyncDeps, source *Conflue
 
 	status := "error"
 	msg := errMsgScopeInaccessible
-	failures := source.ConsecutiveFailures + 1
 	zero := 0
 	now := time.Now().UTC()
 	_, _ = deps.Store.UpdateConfluenceSource(ctx, source.ID, ConfluenceSourceUpdate{
-		Status:              &status,
-		ErrorMessage:        &msg,
-		ConsecutiveFailures: &failures,
-		PageCount:           &zero,
-		SyncProgress:        &zero,
-		SyncTotal:           &zero,
-		LastSyncedAt:        &now,
+		Status:       &status,
+		ErrorMessage: &msg,
+		PageCount:    &zero,
+		SyncProgress: &zero,
+		SyncTotal:    &zero,
+		LastSyncedAt: &now,
 	})
 	return fmt.Errorf("%w: %w", asynq.SkipRetry, cause)
 }
@@ -1012,7 +1034,9 @@ func invalidateQueryCaches(ctx context.Context, deps SyncDeps, rows []Confluence
 }
 
 // recordSyncFailure updates the source with error status and increments the
-// consecutive failure counter. Auto-pauses after 5 failures.
+// consecutive failure counter. Auto-pauses after 5 failures. A failure that
+// never pauses is not counted either: otherwise the first network error after
+// a week without a token would pause the source.
 func recordSyncFailure(ctx context.Context, store ConfluenceStore, source *ConfluenceSourceRow, syncErr error) error {
 	failures := source.ConsecutiveFailures + 1
 	status := "error"
@@ -1023,7 +1047,9 @@ func recordSyncFailure(ctx context.Context, store ConfluenceStore, source *Confl
 		errors.Is(syncErr, errConnectionUnusable) ||
 		errors.Is(syncErr, ErrConfluenceAuthFailed)
 	keepScheduled := credentialProblem || errors.Is(syncErr, errCleanupIncomplete)
-	if failures >= 5 && !keepScheduled {
+	if keepScheduled {
+		failures = source.ConsecutiveFailures
+	} else if failures >= 5 {
 		status = "paused"
 	}
 	errMsg := syncErr.Error()

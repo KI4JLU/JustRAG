@@ -217,3 +217,44 @@ func TestInactiveConnectionIsReportedOnItsSources(t *testing.T) {
 		t.Errorf("issue = %q after the connection healed, want none", *got.Issue)
 	}
 }
+
+// Renewing or verifying the token of a flagged connection clears the error its
+// sources showed for it. A paused source stays paused, "pages removed" stays
+// true until a sync, and verifying a healthy connection touches nothing.
+func TestHealedConnectionClearsItsSourcesErrors(t *testing.T) {
+	pool := openMainPool(t)
+	ctx := context.Background()
+	store := confluence.NewStore(pool)
+	bad, good := "error", "active"
+
+	for name, tc := range map[string]struct {
+		connStatus, status, message, want string
+		wantFailures                      int
+	}{
+		"credential error":    {bad, "error", "confluence connection unusable", "active", 0},
+		"paused":              {bad, "paused", "boom", "paused", 4},
+		"lost access":         {bad, "error", "scope_inaccessible", "error", 4},
+		"connection was fine": {good, "error", "confluence returned status 503", "error", 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, source := seedSourceWithFile(t, store, seedKB(t, pool), seedUser(t, pool, "owner"))
+			failures := 4
+			if _, err := store.UpdateConfluenceConnection(ctx, conn.ID, confluence.ConfluenceConnectionUpdate{Status: &tc.connStatus}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.UpdateConfluenceSource(ctx, source.ID, confluence.ConfluenceSourceUpdate{
+				Status: &tc.status, ErrorMessage: &tc.message, ConsecutiveFailures: &failures,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := store.UpdateConfluenceConnection(ctx, conn.ID, confluence.ConfluenceConnectionUpdate{Status: &good}); err != nil {
+				t.Fatalf("heal connection: %v", err)
+			}
+			got := sourceByID(t, store, source.ID)
+			if got.Status != tc.want || got.ConsecutiveFailures != tc.wantFailures {
+				t.Errorf("source = %s with %d failures, want %s with %d", got.Status, got.ConsecutiveFailures, tc.want, tc.wantFailures)
+			}
+		})
+	}
+}

@@ -83,6 +83,16 @@ func (s *credStore) lastStatus() string {
 	}
 	return ""
 }
+
+// lastFailures is the failure counter the source ends up with.
+func (s *credStore) lastFailures() int {
+	for i := len(s.sourceEdits) - 1; i >= 0; i-- {
+		if s.sourceEdits[i].ConsecutiveFailures != nil {
+			return *s.sourceEdits[i].ConsecutiveFailures
+		}
+	}
+	return s.source.ConsecutiveFailures
+}
 func (s *credStore) lastMessage() string {
 	for i := len(s.sourceEdits) - 1; i >= 0; i-- {
 		if s.sourceEdits[i].ErrorMessage != nil {
@@ -154,12 +164,12 @@ func (c *recordingCache) InvalidateQueryCache(_ context.Context, kbID string) er
 }
 
 func TestSync_NoConnectionKeepsFilesAndReportsError(t *testing.T) {
-	srv := confluenceStub(t, 200, 200)
+	srv := confluenceStub(t, http.StatusUnauthorized, 200)
 	root := "123"
 	for name, mutate := range map[string]func(*credStore){
 		"connection removed (NULL)": func(s *credStore) { s.source.ConnectionID = nil },
 		"connection row gone":       func(s *credStore) { s.conn = nil },
-		"connection not active":     func(s *credStore) { s.conn.Status = "error" },
+		"flagged, still rejected":   func(s *credStore) { s.conn.Status = "error" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := newCredStore(t, srv, &root)
@@ -179,6 +189,10 @@ func TestSync_NoConnectionKeepsFilesAndReportsError(t *testing.T) {
 			// ConsecutiveFailures was 4: a fifth credential failure must not pause.
 			if got := store.lastStatus(); got != "error" {
 				t.Errorf("status = %q, want error (a credential problem never auto-pauses)", got)
+			}
+			// Nor may it count: the next network error would pause the source.
+			if got := store.lastFailures(); got != 4 {
+				t.Errorf("consecutive failures = %d, want the 4 it had", got)
 			}
 		})
 	}
@@ -510,5 +524,39 @@ func TestSync_StaleRejectionDoesNotFlagRenewedConnection(t *testing.T) {
 
 	if len(store.connEdits) != 0 {
 		t.Errorf("connection edits %+v: the renewed token was never rejected", store.connEdits)
+	}
+}
+
+// One rejected call flags the connection. When the token works again the next
+// sync notices by itself: no owner has to press Verify after a proxy fault.
+func TestSync_FlaggedConnectionHealsWhenTheTokenWorks(t *testing.T) {
+	srv := confluenceStub(t, 200, 200)
+	store := newCredStore(t, srv, nil)
+	store.conn.Status = "error"
+	store.files = nil
+
+	if err := syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if len(store.connEdits) != 1 || store.connEdits[0].Status == nil || *store.connEdits[0].Status != "active" {
+		t.Errorf("connection edits = %+v, want one flip back to active", store.connEdits)
+	}
+	if got := store.lastStatus(); got != "active" {
+		t.Errorf("source status = %q, want active", got)
+	}
+}
+
+// Lost access never pauses the source, so it must not count towards the pause.
+func TestSync_ScopeLossDoesNotCountTowardsThePause(t *testing.T) {
+	srv := confluenceStub(t, 200, http.StatusNotFound)
+	store := newCredStore(t, srv, nil)
+
+	_ = syncConfluenceSource(context.Background(), syncDeps(store), credTestSourceID)
+
+	if got := store.lastMessage(); got != errMsgScopeInaccessible {
+		t.Fatalf("message = %q, want %q", got, errMsgScopeInaccessible)
+	}
+	if got := store.lastFailures(); got != 4 {
+		t.Errorf("consecutive failures = %d, want the 4 it had", got)
 	}
 }
