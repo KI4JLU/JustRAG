@@ -154,6 +154,9 @@ function stepFor(t: T, e: TrajectoryEvent, key: string, teamTurn: boolean, hasLa
     const queries = queriesOf(e);
     const files = filesOf(e);
     switch (e.stage) {
+        case 'agent_skill_load':
+            // A skill of a plugin, loaded by the agent: the skill's name is the step's one line.
+            return { ...base, kind: 'tool', title: t('pluginSkillLoad'), summary: e.query || undefined };
         case 'plan':
             if (e.decision === 'team_route') {
                 return { ...base, kind: 'team', title: t('stepTeamRoute'), summary: queries.join(', ') || undefined, rationale: e.reason || undefined };

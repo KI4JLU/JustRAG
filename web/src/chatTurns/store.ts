@@ -750,7 +750,12 @@ export class ChatTurnStore {
             } else if (typeof event.type === 'string' && event.type.startsWith('TOOL_CALL_') && !answer.reconciled) {
               const pluginActivity = plugins.receive(event);
               if (pluginActivity !== answer.patch.pluginActivity) {
-                this.publish(chatId, { ...answer, patch: { ...answer.patch, pluginActivity } });
+                // A named skill becomes a step at once; the stored answer carries the same step.
+                const steps = answer.patch.trajectory ?? [];
+                const skill = pluginActivity?.kind === 'skill' ? pluginActivity.name : undefined;
+                const trajectory = skill && !steps.some(step => step.stage === 'agent_skill_load' && step.query === skill)
+                  ? [...steps, { stage: 'agent_skill_load', query: skill }] : answer.patch.trajectory;
+                this.publish(chatId, { ...answer, patch: { ...answer.patch, pluginActivity, trajectory } });
               }
             } else if (event.type === 'REASONING_MESSAGE_CONTENT') {
               this.publish(chatId, applyAnswerFrame(answer, { reasoning: event.delta }));

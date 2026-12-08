@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { Alert, Badge, Button, FilterChips, PanelSection, SidebarScrollArea, Skeleton, Stack } from '@ki4jlu/design-system';
+import { Alert, Badge, Button, FilterChips, PanelSection, SidebarPanel, Skeleton, Stack } from '@ki4jlu/design-system';
 import axios from 'axios';
 import { API_BASE_URL } from '../../api';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -73,7 +73,7 @@ const EventRow = memo(function EventRow({ event, clock }: { event: ProtocolEvent
         <strong title={event.type}>{eventLabels[event.type] ? t(eventLabels[event.type]) : event.type}</strong>
         <Badge title={event.actor}>{actorLabel(event.actor, t)}</Badge>
       </Stack>
-      <dl>{Object.entries(protocolDetails(event, t)).filter(([key, value]) => key !== 'resource' || value !== '').map(([key, value]) => <div key={key}>
+      <dl className="m-0">{Object.entries(protocolDetails(event, t)).filter(([key, value]) => key !== 'resource' || value !== '').map(([key, value]) => <div key={key}>
         <dt className="inline">{detailLabels[key] ? t(detailLabels[key]) : key}</dt>{' · '}
         <dd className="inline whitespace-pre-wrap">{typeof value === 'boolean' ? t(value ? 'agentYes' : 'agentNo')
           : typeof value === 'object' ? JSON.stringify(value) : String(value)}</dd>
@@ -124,18 +124,18 @@ export function AgentProtocolPanel({ chatId }: { chatId: string }) {
   }, [rows, shown, filter]);
   const clock = useMemo(() => new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'medium' }), [language]);
 
-  return <SidebarScrollArea><PanelSection title={t('agentProtocol')} aside={<Badge>Admin</Badge>}>
-    <Stack gap="md">
+  return <SidebarPanel title={t('agentProtocol')} titleAside={<Badge>Admin</Badge>}>
+    <Stack gap="md" className="px-2.5 pt-2 text-sm">
       {page && <>
         <small>{t('agentLogChat')} · {page.chat_id}</small>
         <Stack direction="row" gap="sm" wrap>{Object.entries(page.steps).map(([agent, steps]) =>
           <Badge key={agent} title={agent}>{actorLabel(agent, t)} · {t('agentStepsCount').replace('{n}', String(steps))}</Badge>)}</Stack>
         <FilterChips aria-label={t('agentLogFilter')} options={options} value={filter}
           onValueChange={value => { setFilter(value); setShown(CHUNK); }} />
-        {count ? <Stack asChild gap="md"><ol aria-label={t('agentLogEvents')}>
+        {count ? <Stack asChild gap="md"><ol aria-label={t('agentLogEvents')} className="m-0 list-none p-0">
           {groups.map(group => group.length === 1 ? <EventRow key={group[0].id} event={group[0]} clock={clock} />
             : <li key={group[0].id}><PanelSection title={actorLabel(group[0].actor, t)}>
-              <Stack asChild gap="sm"><ol aria-label={group[0].actor}>{group.map(event => <EventRow key={event.id} event={event} clock={clock} />)}</ol></Stack>
+              <Stack asChild gap="sm"><ol aria-label={group[0].actor} className="m-0 list-none p-0">{group.map(event => <EventRow key={event.id} event={event} clock={clock} />)}</ol></Stack>
             </PanelSection></li>)}
         </ol></Stack> : <p>{t('agentLogEmpty')}</p>}
       </>}
@@ -148,5 +148,5 @@ export function AgentProtocolPanel({ chatId }: { chatId: string }) {
       }}>
         {t(error ? 'agentLogRetry' : 'agentLogMore')}</Button> : null}
     </Stack>
-  </PanelSection></SidebarScrollArea>;
+  </SidebarPanel>;
 }
