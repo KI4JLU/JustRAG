@@ -98,13 +98,11 @@ export const HistoryRow = memo(function HistoryRow({
             title={text}
             titleTestId="history-item-title"
             onOpen={() => onOpen(item)}
-            // The answer's state sits on the chat icon; the type icon stays at the end:
-            // the agent's for an agent chat, else the overview of the chat's topic.
+            // The answer's state sits on the chat icon; the overview icon stays at the end.
+            // A chat without a topic keeps the slot empty, so every title ends at the same place.
             status={turn.status}
             statusLabel={turn.label}
-            indicator={agent
-                ? <Bot size={16} {...(chat.agentName ? { role: 'img', 'aria-label': chat.agentName } : { 'aria-hidden': true })} />
-                : <OverviewIcon size={16} aria-hidden="true" />}
+            indicator={chat.kbId ? <OverviewIcon size={16} aria-hidden="true" /> : <span aria-hidden="true" />}
             active={active}
             actionsLabel={t('chatActions')}
             actions={[
