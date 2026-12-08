@@ -73,13 +73,12 @@ describe('agent chat context', () => {
     expect(ring.querySelector('span')?.style.background).toContain(usedPercent >= 80 ? '--color-warning' : '--color-primary');
   });
 
-  it.each([80, 73])('draws the configured %i percent tick independently of the 62 percent usage arc', async thresholdPercent => {
-    request.mockResolvedValue(Response.json({ ...initial, thresholdPercent }));
+  it('draws the usage arc alone: the ring carries no threshold tick', async () => {
     mount();
     const ring = await screen.findByRole('button', { name: 'Kontext: 62 % belegt' });
     const paint = ring.querySelector('span')?.style.background;
-    expect(paint).toContain(`conic-gradient(from ${thresholdPercent / 100}turn, currentColor`);
     expect(paint).toContain('var(--color-primary) 62%');
+    expect(paint).not.toContain('currentColor');
   });
 
   it('opens the context breakdown from the keyboard and returns focus on Escape', async () => {
