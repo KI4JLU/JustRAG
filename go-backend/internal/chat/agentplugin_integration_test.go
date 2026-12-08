@@ -242,6 +242,11 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 		WHERE m.chat_id=$1 AND m.role='ai' AND step->>'stage'=$2`, f.chatID, AgentSkillLoadStage).Scan(&skillSteps, &unnamed))
 	require.Equal(t, 2, skillSteps) // "Calendar ready" and "Friday" each loaded "deadlines" once; the paused answer loaded none
 	require.Zero(t, unnamed)
+	var timed int
+	require.NoError(t, f.pool.QueryRow(ctx, `
+		SELECT count(*) FROM messages m, jsonb_array_elements(m.trajectory) step
+		WHERE m.chat_id=$1 AND step->>'stage'=$2 AND (step->>'duration_ms')::bigint > 0`, f.chatID, AgentWorkedStage).Scan(&timed))
+	require.Equal(t, 3, timed) // every settled answer, the paused one included
 	_, err = f.pool.Exec(ctx, `UPDATE users SET role='admin' WHERE id=$1`, f.userID)
 	require.NoError(t, err)
 	resp, wire = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/agent-events", f.userID, nil)
