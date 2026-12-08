@@ -234,6 +234,14 @@ func TestPluginLifecycleAndChat(t *testing.T) {
 
 	raw, _ := json.Marshal(reqs[0].Messages)
 	require.Contains(t, string(raw), "Use the semester calendar.")
+	// The answers keep the skills they loaded as steps; resource reads are not steps.
+	var skillSteps, unnamed int
+	require.NoError(t, f.pool.QueryRow(ctx, `
+		SELECT count(*), count(*) FILTER (WHERE COALESCE(step->>'query','') = '')
+		FROM messages m, jsonb_array_elements(m.trajectory) step
+		WHERE m.chat_id=$1 AND m.role='ai' AND step->>'stage'=$2`, f.chatID, AgentSkillLoadStage).Scan(&skillSteps, &unnamed))
+	require.Equal(t, 2, skillSteps) // "Calendar ready" and "Friday" each loaded "deadlines" once; the paused answer loaded none
+	require.Zero(t, unnamed)
 	_, err = f.pool.Exec(ctx, `UPDATE users SET role='admin' WHERE id=$1`, f.userID)
 	require.NoError(t, err)
 	resp, wire = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/agent-events", f.userID, nil)
