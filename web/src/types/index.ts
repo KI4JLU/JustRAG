@@ -769,10 +769,16 @@ export interface ConfluenceConnection {
     createdAt: string;
 }
 
+/** Why a Confluence source cannot sync, derived by the backend from its credential. */
+export type ConfluenceSourceIssue = 'connection_missing' | 'connection_error';
+
 export interface ConfluenceSource {
     id: string;
     kbId: string;
-    connectionId: string;
+    /** null once the connection was removed: the source keeps its pages and reports `issue`. */
+    connectionId: string | null;
+    /** null = the credential is fine. */
+    issue: ConfluenceSourceIssue | null;
     spaceKey: string;
     rootPageId: string | null;
     rootPageTitle: string | null;

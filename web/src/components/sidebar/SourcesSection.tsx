@@ -10,7 +10,7 @@ import { sourceIconFor, sourceTypeLabel } from './sourceIconFor';
 import { SourceHoverPreview, SyncedSourceHoverPreview } from './SourceHoverPreview';
 import { useSourcePreviews } from '../../hooks/sourcePreviews';
 import { cardFiles, confluenceKey, feedExcluded, feedKey, fileKey, gitKey, syncedExcluded, webKey, type SourceKey } from './sourceSelection';
-import { SOURCE_SYNC_ERROR_KEY, SOURCE_TYPE_CHIP, displayedRssFeed, displayedWebSource, sourceDetailsTitle, type SyncedSourceTarget } from '../sources/sourceDetails';
+import { SOURCE_TYPE_CHIP, displayedRssFeed, displayedWebSource, sourceDetailsTitle, syncedSourceErrorKey, type SyncedSourceTarget } from '../sources/sourceDetails';
 import { INGEST_STAGE_LABEL_KEYS } from '../../utils/ingestStages';
 import type { PendingUpload } from '../../hooks/useFileManagement';
 import { fillTemplate } from '../../utils/sourceDisplay';
@@ -165,9 +165,10 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
         return n > 0 ? fillTemplate(t('sourceEntriesProcessing'), { count: n }) : undefined;
     };
     // A source's errorMessage is the remote system's text: never shown.
-    const errorOf = (kind: SyncedSourceTarget['kind'], source: { status: string }) => (source.status === 'error'
-        ? t(SOURCE_SYNC_ERROR_KEY[kind])
-        : undefined);
+    const errorOf = (target: SyncedSourceTarget) => {
+        const key = syncedSourceErrorKey(target);
+        return key ? t(key) : undefined;
+    };
 
     /* The management actions of a synced source, in its ⋯ menu: sync now,
        pause/resume, the schedule as a submenu, remove. */
@@ -299,8 +300,8 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             iconText={SOURCE_TYPE_CHIP.rss}
                             title={sourceDetailsTitle(target)}
                             onOpen={() => onViewSource(target)}
-                            error={errorOf('rss', feed)}
-                            busy={errorOf('rss', feed) ? undefined : syncedBusy(pollingFeedIds?.has(feed.id) ?? false, files.filter(f => f.rssFeedId === feed.id))}
+                            error={errorOf({ kind: 'rss', source: feed })}
+                            busy={errorOf({ kind: 'rss', source: feed }) ? undefined : syncedBusy(pollingFeedIds?.has(feed.id) ?? false, files.filter(f => f.rssFeedId === feed.id))}
                             actionsLabel={t('sourceActions')}
                             actions={[
                                 { label: t('sourceDetails'), icon: <Info size={16} aria-hidden="true" />, onSelect: () => onViewSource(target) },
@@ -337,8 +338,8 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             iconText={SOURCE_TYPE_CHIP.confluence}
                             title={sourceDetailsTitle(target)}
                             onOpen={() => onViewSource(target)}
-                            error={errorOf('confluence', source)}
-                            busy={errorOf('confluence', source) ? undefined : syncedBusy(source.status === 'syncing', files.filter(f => f.confluenceSourceId === source.id))}
+                            error={errorOf({ kind: 'confluence', source: source })}
+                            busy={errorOf({ kind: 'confluence', source: source }) ? undefined : syncedBusy(source.status === 'syncing', files.filter(f => f.confluenceSourceId === source.id))}
                             actionsLabel={t('sourceActions')}
                             actions={[
                                 { label: t('sourceDetails'), icon: <Info size={16} aria-hidden="true" />, onSelect: () => onViewSource(target) },
@@ -370,8 +371,8 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             iconText={SOURCE_TYPE_CHIP.git}
                             title={sourceDetailsTitle(target)}
                             onOpen={() => onViewSource(target)}
-                            error={errorOf('git', source)}
-                            busy={errorOf('git', source) ? undefined : syncedBusy(source.status === 'syncing', files.filter(f => f.gitRepoSourceId === source.id))}
+                            error={errorOf({ kind: 'git', source: source })}
+                            busy={errorOf({ kind: 'git', source: source }) ? undefined : syncedBusy(source.status === 'syncing', files.filter(f => f.gitRepoSourceId === source.id))}
                             actionsLabel={t('sourceActions')}
                             actions={[
                                 { label: t('sourceDetails'), icon: <Info size={16} aria-hidden="true" />, onSelect: () => onViewSource(target) },
@@ -402,8 +403,8 @@ const SourcesSectionComp: React.FC<SourcesSectionProps> = ({
                             iconText={SOURCE_TYPE_CHIP.web}
                             title={sourceDetailsTitle(target)}
                             onOpen={() => onViewSource(target)}
-                            error={errorOf('web', source)}
-                            busy={errorOf('web', source) ? undefined : syncedBusy(source.status === 'syncing' || (syncingWebSourceIds?.has(source.id) ?? false), files.filter(f => f.webSourceId === source.id))}
+                            error={errorOf({ kind: 'web', source: source })}
+                            busy={errorOf({ kind: 'web', source: source }) ? undefined : syncedBusy(source.status === 'syncing' || (syncingWebSourceIds?.has(source.id) ?? false), files.filter(f => f.webSourceId === source.id))}
                             actionsLabel={t('sourceActions')}
                             actions={[
                                 { label: t('sourceDetails'), icon: <Info size={16} aria-hidden="true" />, onSelect: () => onViewSource(target) },
