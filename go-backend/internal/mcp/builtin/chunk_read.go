@@ -36,11 +36,8 @@ type ChunkReader interface {
 }
 
 // NewChunkRead builds the chunk_read tool. Returns the target chunk
-// + up to N neighbours on each side, in source order. The "source
-// order" guarantee is best-effort: it relies on chunks being
-// inserted sequentially during ingestion (chunk table has no
-// explicit position column today). Re-ingestion that reorders
-// chunks would invalidate this for the affected file.
+// + up to N neighbours on each side, in document order (the chunkIndex
+// ingestion stores in the chunk metadata).
 func NewChunkRead(svc ChunkReader) mcp.Tool {
 	return mcp.Tool{
 		Name:        "chunk_read",
@@ -74,7 +71,7 @@ func chunkReadHandler(svc ChunkReader) mcp.ToolHandlerFunc {
 				"depth":          args.Depth,
 				"target_chunk":   args.ChunkID,
 				"navigation":     "sibling",
-				"position_basis": "created_at",
+				"position_basis": "chunk_index",
 			},
 		}
 		for _, r := range rows {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/justrag/go-backend/internal/mcp"
 )
@@ -62,11 +63,9 @@ func documentOutlineHandler(svc OutlineFetcher) mcp.ToolHandlerFunc {
 		if err != nil {
 			return mcp.ToolResult{}, fmt.Errorf("document_outline: %w", err)
 		}
-		// Outline lives in Meta because mcp.ResultChunk is shaped for
-		// chunk content, not heading lists. The frontend / agent
-		// pulls headings from `meta.outline` and renders them inline.
+		// Text is what the model reads: no caller passes Meta on to it.
 		return mcp.ToolResult{
-			Chunks: nil,
+			Text: outlineText(breadcrumbs),
 			Meta: map[string]any{
 				"file_id":         args.FileID,
 				"outline":         breadcrumbs,
@@ -76,4 +75,26 @@ func documentOutlineHandler(svc OutlineFetcher) mcp.ToolHandlerFunc {
 			},
 		}, nil
 	}
+}
+
+// outlineMaxBytes caps the outline text a long document hands the model.
+const outlineMaxBytes = 8192
+
+// outlineText renders one breadcrumb per line, whole lines only.
+func outlineText(breadcrumbs []string) string {
+	if len(breadcrumbs) == 0 {
+		return "No headings are stored for this document."
+	}
+	var b strings.Builder
+	for i, h := range breadcrumbs {
+		if b.Len()+len(h)+1 > outlineMaxBytes {
+			fmt.Fprintf(&b, "\n[truncated: first %d of %d headings]", i, len(breadcrumbs))
+			break
+		}
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(h)
+	}
+	return b.String()
 }

@@ -3,8 +3,11 @@ package vector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // ChunkRow is the minimal shape the AP-B1 chunk_read and
@@ -19,21 +22,24 @@ type ChunkRow struct {
 	Metadata         map[string]any
 }
 
+// chunkDocumentOrderSQL sorts a file's leaf chunks in document order.
+// created_at is NOT an order: one ingest batch writes its chunks in one
+// transaction, so they share one now(). Rows without a numeric chunkIndex
+// sort last.
+const chunkDocumentOrderSQL = `CASE WHEN (metadata->>'chunkIndex') ~ '^[0-9]{1,9}$'
+	THEN (metadata->>'chunkIndex')::int END ASC NULLS LAST, created_at, id`
+
 // LookupChunkNeighbors returns the chunk identified by chunkID plus
-// up to `depth` chunks before and after it in the same file. The
-// "before/after" ordering uses `created_at` ASC because the chunk
-// table doesn't carry an explicit position column — chunks are
-// inserted sequentially during ingestion, so created_at is a
-// reliable proxy for source order. Documented soft contract: a
-// re-ingestion that reshuffles chunks would invalidate this; in
-// practice ingestion is sequential per file.
+// up to `depth` chunks before and after it in the same file, in
+// document order (chunkDocumentOrderSQL). Only leaf chunks are
+// siblings; a RAPTOR or community summary has no position in the
+// document and comes back alone.
 //
 // direction is "prev_sibling" | "next_sibling" | "both" (case-
 // insensitive). depth is clamped to [1, 10].
 //
-// The target chunk itself is always included as the first element
-// (or the middle, when direction=both). Returns an empty slice + nil
-// error when chunkID is not found — the caller surfaces "no chunk".
+// Returns an empty slice + nil error when chunkID is not found — the
+// caller surfaces "no chunk".
 func (s *SearchService) LookupChunkNeighbors(ctx context.Context, kbID, chunkID, direction string, depth int) ([]ChunkRow, error) {
 	if kbID == "" || chunkID == "" {
 		return nil, fmt.Errorf("chunk_read: kb_id and chunk_id required")
@@ -59,71 +65,54 @@ func (s *SearchService) LookupChunkNeighbors(ctx context.Context, kbID, chunkID,
 		return nil, err
 	}
 
-	// Locate the target's file_id + created_at. Two queries instead of
-	// one window-function query because the latter is more fragile
-	// across the dim-keyed tables (each is a separate physical table).
-	var fileID string
-	var createdAt any // pgx scans timestamp into time.Time but we treat it opaquely
-	err = s.vectorDB.QueryRow(ctx,
-		fmt.Sprintf(`SELECT file_id::text, created_at FROM "%s" WHERE id = $1::uuid AND kb_id = $2::uuid`, tableName),
-		chunkID, kbID,
-	).Scan(&fileID, &createdAt)
-	if err != nil {
-		// pgx returns ErrNoRows here when the chunk doesn't exist.
-		// Surface as empty result rather than error — the LLM should
-		// see a clean "not found" instead of a stack trace.
+	self, err := s.fetchByID(ctx, tableName, kbID, chunkID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-
-	out := []ChunkRow{}
-	if dir == "prev_sibling" || dir == "both" {
-		prev, err := s.fetchNeighbors(ctx, tableName, kbID, fileID, createdAt, depth, true /*before*/)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, prev...)
+	if err != nil {
+		return nil, fmt.Errorf("chunk_read: fetch chunk: %w", err)
 	}
 
-	// Self
-	self, err := s.fetchByID(ctx, tableName, kbID, chunkID)
-	if err == nil {
-		out = append(out, self)
+	before, after := depth, depth
+	switch dir {
+	case "prev_sibling":
+		after = 0
+	case "next_sibling":
+		before = 0
 	}
-
-	if dir == "next_sibling" || dir == "both" {
-		next, err := s.fetchNeighbors(ctx, tableName, kbID, fileID, createdAt, depth, false /*after*/)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, next...)
+	out, err := s.fetchSiblings(ctx, tableName, kbID, self.FileID, chunkID, before, after)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 { // not a leaf
+		return []ChunkRow{self}, nil
 	}
 	return out, nil
 }
 
-// fetchNeighbors returns up to `depth` rows before or after the
-// target chunk's created_at, ordered chronologically (so the result
-// reads in source order regardless of which side we're fetching).
-func (s *SearchService) fetchNeighbors(ctx context.Context, tableName, kbID, fileID string, pivot any, depth int, before bool) ([]ChunkRow, error) {
-	cmp := ">"
-	order := "ASC"
-	if before {
-		cmp = "<"
-		order = "DESC"
-	}
+// fetchSiblings returns the leaf chunk chunkID with up to `before` leaves
+// ahead of it and `after` behind it, in document order. Empty when chunkID is
+// not a leaf of the file.
+func (s *SearchService) fetchSiblings(ctx context.Context, tableName, kbID, fileID, chunkID string, before, after int) ([]ChunkRow, error) {
 	rows, err := s.vectorDB.Query(ctx, fmt.Sprintf(
-		`SELECT id::text, file_id::text, content, COALESCE(contextual_prefix, ''), COALESCE(metadata, '{}'::text)
-		 FROM %s
-		 WHERE kb_id = $1::uuid AND file_id = $2::uuid AND created_at %s $3
-		 ORDER BY created_at %s
-		 LIMIT $4`,
-		tableName, cmp, order),
-		kbID, fileID, pivot, depth)
+		`WITH ordered AS (
+			SELECT id, row_number() OVER (ORDER BY %[2]s) AS pos
+			  FROM "%[1]s"
+			 WHERE kb_id = $1::uuid AND file_id = $2::uuid AND node_kind = 'leaf'
+		)
+		SELECT c.id::text, c.file_id::text, c.content, COALESCE(c.contextual_prefix, ''), COALESCE(c.metadata::text, '{}')
+		  FROM ordered t
+		  JOIN ordered o ON o.pos BETWEEN t.pos - $4::int AND t.pos + $5::int
+		  JOIN "%[1]s" c ON c.id = o.id
+		 WHERE t.id = $3::uuid
+		 ORDER BY o.pos`, tableName, chunkDocumentOrderSQL),
+		kbID, fileID, chunkID, before, after)
 	if err != nil {
-		return nil, fmt.Errorf("chunk_read: fetch neighbors: %w", err)
+		return nil, fmt.Errorf("chunk_read: fetch siblings: %w", err)
 	}
 	defer rows.Close()
 
-	out := make([]ChunkRow, 0, depth)
+	out := make([]ChunkRow, 0, before+after+1)
 	for rows.Next() {
 		var r ChunkRow
 		var metaRaw string
@@ -136,14 +125,6 @@ func (s *SearchService) fetchNeighbors(ctx context.Context, tableName, kbID, fil
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("chunk_read: rows: %w", err)
 	}
-	// "before" results were fetched DESC for the LIMIT to grab the
-	// closest siblings; reverse so the final order is chronological
-	// (same as "after" results), giving the LLM a left-to-right read.
-	if before {
-		for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-			out[i], out[j] = out[j], out[i]
-		}
-	}
 	return out, nil
 }
 
@@ -151,8 +132,8 @@ func (s *SearchService) fetchByID(ctx context.Context, tableName, kbID, chunkID 
 	var r ChunkRow
 	var metaRaw string
 	err := s.vectorDB.QueryRow(ctx, fmt.Sprintf(
-		`SELECT id::text, file_id::text, content, COALESCE(contextual_prefix, ''), COALESCE(metadata, '{}'::text)
-		 FROM %s WHERE id = $1::uuid AND kb_id = $2::uuid`, tableName),
+		`SELECT id::text, file_id::text, content, COALESCE(contextual_prefix, ''), COALESCE(metadata::text, '{}')
+		 FROM "%s" WHERE id = $1::uuid AND kb_id = $2::uuid`, tableName),
 		chunkID, kbID,
 	).Scan(&r.ID, &r.FileID, &r.Content, &r.ContextualPrefix, &metaRaw)
 	if err != nil {
@@ -182,10 +163,10 @@ func (s *SearchService) DocumentOutline(ctx context.Context, kbID, fileID string
 		return nil, err
 	}
 	rows, err := s.vectorDB.Query(ctx, fmt.Sprintf(
-		`SELECT COALESCE(metadata, '{}'::text)
-		 FROM %s
-		 WHERE kb_id = $1::uuid AND file_id = $2::uuid
-		 ORDER BY created_at ASC`, tableName),
+		`SELECT COALESCE(metadata::text, '{}')
+		 FROM "%s"
+		 WHERE kb_id = $1::uuid AND file_id = $2::uuid AND node_kind = 'leaf'
+		 ORDER BY %s`, tableName, chunkDocumentOrderSQL),
 		kbID, fileID)
 	if err != nil {
 		return nil, fmt.Errorf("document_outline: query: %w", err)

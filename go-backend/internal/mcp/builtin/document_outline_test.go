@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -27,10 +28,8 @@ func TestDocumentOutline_RequiresFileID(t *testing.T) {
 	}
 }
 
-// TestDocumentOutline_HeadingsInMeta: the tool returns headings in
-// `Meta["outline"]`, not in Chunks — the result type is meant for
-// chunk content, but headings are a list. The frontend reads
-// `meta.outline` directly. Pin the wire shape.
+// TestDocumentOutline_HeadingsInMeta: next to the text, the headings are a
+// list in `Meta["outline"]`, never Chunks — those are chunk content.
 func TestDocumentOutline_HeadingsInMeta(t *testing.T) {
 	t.Parallel()
 	fake := &fakeOutlineFetcher{
@@ -55,5 +54,47 @@ func TestDocumentOutline_HeadingsInMeta(t *testing.T) {
 	}
 	if got.Meta["heading_count"].(int) != 3 {
 		t.Errorf("heading_count mismatch: %v", got.Meta["heading_count"])
+	}
+}
+
+// The model only reads Text, Chunks and Structured; an outline that lives in
+// Meta alone reaches no model.
+func TestDocumentOutline_TextCarriesHeadings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		headings []string
+		want     string
+	}{
+		{"headings", []string{"Chapter 1", "Chapter 1 / Section 1.2"}, "Chapter 1\nChapter 1 / Section 1.2"},
+		{"none", nil, "No headings are stored for this document."},
+	} {
+		got, err := NewDocumentOutline(&fakeOutlineFetcher{headings: tc.headings}).Handler.Invoke(context.Background(),
+			json.RawMessage(`{"file_id":"f1","kb_id":"kb-1"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Text != tc.want {
+			t.Errorf("%s: text %q, want %q", tc.name, got.Text, tc.want)
+		}
+	}
+}
+
+func TestDocumentOutline_TextCapped(t *testing.T) {
+	t.Parallel()
+	headings := make([]string, 1000)
+	for i := range headings {
+		headings[i] = strings.Repeat("ä", 50)
+	}
+	got, err := NewDocumentOutline(&fakeOutlineFetcher{headings: headings}).Handler.Invoke(context.Background(),
+		json.RawMessage(`{"file_id":"f1","kb_id":"kb-1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Text) > outlineMaxBytes+100 {
+		t.Errorf("text is %d bytes, cap %d", len(got.Text), outlineMaxBytes)
+	}
+	if !strings.Contains(got.Text, "of 1000 headings]") {
+		t.Errorf("no truncation note: %q", got.Text[len(got.Text)-80:])
 	}
 }

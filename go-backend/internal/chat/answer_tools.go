@@ -18,13 +18,13 @@ import (
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/safego"
+	"github.com/justrag/go-backend/internal/vector"
 )
 
 // answerToolChunksMaxBytes caps the per-tool-result Content for chunk-shaped
-// tools (kb_search etc.). 4 KB is enough for ~5-8 typical chunks at the
-// preview length below; the LLM can chunk_read for full text if it
-// decides it needs more.
-const answerToolChunksMaxBytes = 4096
+// tools (kb_search etc.). 5 KB is enough for about 12 chunks at the
+// preview length below, each with its ids (~100 bytes).
+const answerToolChunksMaxBytes = 5120
 
 // answerToolChunkPreviewBytes is the per-chunk content slice we serialize
 // when rendering a list. Larger than the chunk render's source content
@@ -35,7 +35,7 @@ const answerToolChunkPreviewBytes = 300
 // error into the string the answer-tools loop puts on the role:"tool"
 // message content. The provider sees a single string per tool call, so
 // chunk-shaped tools (kb_search, keyword_search, chunk_read,
-// document_outline, graph_search) get rendered as a numbered Markdown
+// graph_search) get rendered as a numbered Markdown
 // list and capped at answerToolChunksMaxBytes.
 //
 // Precedence:
@@ -66,7 +66,7 @@ func stringifyToolResult(res DispatchedToolResult, dispatchErr error) (string, e
 		var b strings.Builder
 		truncated := false
 		for i, c := range res.Chunks {
-			entry := fmt.Sprintf("%d. %s — %s\n", i+1, c.FileName, truncatePreview(c.Content, answerToolChunkPreviewBytes))
+			entry := fmt.Sprintf("%d. %s%s — %s\n", i+1, c.FileName, chunkIDLabel(c), truncatePreview(c.Content, answerToolChunkPreviewBytes))
 			if b.Len()+len(entry) > answerToolChunksMaxBytes {
 				truncated = true
 				break
@@ -79,6 +79,16 @@ func stringifyToolResult(res DispatchedToolResult, dispatchErr error) (string, e
 		return b.String(), nil
 	}
 	return "(empty result)", nil
+}
+
+// chunkIDLabel names the ids the model needs to follow up on a chunk with
+// chunk_read (chunk_id) or document_outline (file_id). Empty when the tool
+// returned none.
+func chunkIDLabel(c vector.SearchChunk) string {
+	if c.ID == "" || c.FileID == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (chunk_id: %s, file_id: %s)", c.ID, c.FileID)
 }
 
 // truncatePreview shortens s to at most maxBytes bytes without splitting
