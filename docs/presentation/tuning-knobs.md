@@ -12,7 +12,7 @@ Quelle der Wahrheit ist immer der Go-Code:
 
 **Konvention für ungültige Werte:** Out-of-range oder unparsbare Werte werden in der Regel still auf den Default zurückgesetzt; die ausführliche Logik steht in `readBool` / `readInt` / `readFloat` in `chat/siteconfig.go`. Operatoren sehen einen verworfenen Wert nicht im UI — Sanity-Check über `cmd/eval` oder im Log.
 
-**Modell-Resolutionskette (Fast-Tier):** Bei jedem `*_model`-Knob gilt: per-Task-Wert → `model_tier_fast` → leer (Caller fällt auf das KB-Chat-Modell zurück). Das heißt: `model_tier_fast` einmal setzen reicht, um sechs+ Fast-Tier-Tasks gleichzeitig auf ein kleines Modell zu pinnen.
+**Modell-Resolutionskette (Fast-Tier):** Bei jedem `*_model`-Knob gilt: per-Task-Wert → `model_tier_fast` → leer (Caller fällt auf das Standard-Chat-Modell zurück). Das heißt: `model_tier_fast` einmal setzen reicht, um sechs+ Fast-Tier-Tasks gleichzeitig auf ein kleines Modell zu pinnen.
 
 ---
 

@@ -217,7 +217,7 @@ Errors: 400 `{"error":"userFileIds must contain 1-100 ids"}`, 401, 403 (no `edit
 
 ### POST /api/kb/{id}/chat/attachments with `{"userFileId"}` (attach by id)
 
-Attaches one of the caller's library files to the composer without a re-upload (drag from Dateien into the prompt input). Body `{"userFileId": string}`, `Content-Type: application/json`. Owner-only like the library routes. No file record or KB copy is created and nothing is indexed (a first read may fill the file's parsed-text cache), so it is **not** gated by `addSources`; it works wherever chat attachments are on. `{id}` only decides the token budget (the KB answer model's).
+Attaches one of the caller's library files to the composer without a re-upload (drag from Dateien into the prompt input). Body `{"userFileId": string}`, `Content-Type: application/json`. Owner-only like the library routes. No file record or KB copy is created and nothing is indexed (a first read may fill the file's parsed-text cache), so it is **not** gated by `addSources`; it works wherever chat attachments are on. The token budget is the default chat model's.
 
 200: `{"id","name","mime","size","tokens"}` — the same body as the multipart upload; send `id` in `attachmentIds` of `POST /api/kb/{id}/chat`. Errors: `400 {"error":"invalid request body"}` (not exactly one JSON object, or over 4 KiB); `404 {"error":"file not found"}` for a malformed, missing or foreign id; `415 unsupported_file_type`, `422 file_unreadable` / `no_text` / `parse_timeout` / `too_large_for_context` (with `tokens`, `limit`), `503` when chat attachments are not wired — as for an upload (API.md, "Chat attachments as context").
 

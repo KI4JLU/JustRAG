@@ -304,7 +304,7 @@ func (h *Handler) runPostResponseTasks(
 			if validatorEnabled {
 				// Phase 2 §B: the n-gram pass + semantic-similarity fallback.
 				// SemanticConfig threshold below is the cosine floor; an embed
-				// callback is bound to the per-KB embedding model so the
+				// callback is bound to the default embedding model so the
 				// answer-window vector and the source-chunk vector live in
 				// the same space. ai.GenerateEmbedding is symmetric — the
 				// answer window is generated prose, not a query, so the

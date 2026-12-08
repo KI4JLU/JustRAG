@@ -25,14 +25,8 @@ func (s scriptedModelStore) provider() (*ai.AIProviderInfo, error) {
 func (s scriptedModelStore) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
 	return s.provider()
 }
-func (s scriptedModelStore) GetAIProviderByID(context.Context, string) (*ai.AIProviderInfo, error) {
-	return s.provider()
-}
 func (scriptedModelStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: "fake-model"}}, nil
-}
-func (scriptedModelStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // A model can call a tool that no catalog offered it. code_exec then refuses,

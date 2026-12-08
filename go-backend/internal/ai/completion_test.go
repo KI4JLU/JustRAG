@@ -57,7 +57,6 @@ func resolverForServer(srv *httptest.Server, model string, extraModels ...string
 		modelsByProv: map[string][]AIModelInfo{
 			"prov-test": models,
 		},
-		kbOverrides: map[string]*KBModelOverrides{},
 	}
 	return NewConfigResolver(store)
 }

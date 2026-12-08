@@ -20,7 +20,7 @@ var kbDescriptionSpec = &StructuredSpec{
 
 // GenerateKBDescription writes a description draft for a topic from its
 // title and one excerpt per document. modelOverride is the caller's fast-tier pick
-// (empty = the KB chat model). The text is returned trimmed and unvalidated —
+// (empty = the default chat model). The text is returned trimmed and unvalidated —
 // the caller checks it before serving; a malformed answer is asked for once
 // more, then ErrMalformedJSON.
 func GenerateKBDescription(ctx context.Context, resolver *ConfigResolver, kbID, modelOverride, title string, docs []prompts.StarterDoc, lang string) (string, error) {

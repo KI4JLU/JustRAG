@@ -43,7 +43,7 @@ var (
 
 func TestUpdateKB_Rename_AdminMemberForbidden(t *testing.T) {
 	st := &recordingUpdateStore{mockUpdateStore: mockUpdateStore{kb: makeKBRow("kb-1", "New")}}
-	h := kb.NewUpdateHandler(st, nil)
+	h := kb.NewUpdateHandler(st)
 
 	w := patchKB(t, h, map[string]any{"name": "New"}, privateKB, kbaccess.RoleAdmin, auth.RoleUser)
 
@@ -57,7 +57,7 @@ func TestUpdateKB_Rename_AdminMemberForbidden(t *testing.T) {
 
 func TestUpdateKB_Rename_AdminMemberMayStillEditOtherFields(t *testing.T) {
 	st := &recordingUpdateStore{mockUpdateStore: mockUpdateStore{kb: makeKBRow("kb-1", "Old")}}
-	h := kb.NewUpdateHandler(st, nil)
+	h := kb.NewUpdateHandler(st)
 
 	w := patchKB(t, h, map[string]any{"description": "d"}, privateKB, kbaccess.RoleAdmin, auth.RoleUser)
 
@@ -68,7 +68,7 @@ func TestUpdateKB_Rename_AdminMemberMayStillEditOtherFields(t *testing.T) {
 
 func TestUpdateKB_Rename_OwnerAllowed(t *testing.T) {
 	st := &recordingUpdateStore{mockUpdateStore: mockUpdateStore{kb: makeKBRow("kb-1", "New")}}
-	h := kb.NewUpdateHandler(st, nil)
+	h := kb.NewUpdateHandler(st)
 
 	w := patchKB(t, h, map[string]any{"name": "New"}, privateKB, kbaccess.RoleOwner, auth.RoleUser)
 
@@ -79,7 +79,7 @@ func TestUpdateKB_Rename_OwnerAllowed(t *testing.T) {
 
 func TestUpdateKB_Rename_PublicKBSystemAdminAllowed(t *testing.T) {
 	st := &recordingUpdateStore{mockUpdateStore: mockUpdateStore{kb: makeKBRow("kb-1", "New")}}
-	h := kb.NewUpdateHandler(st, nil)
+	h := kb.NewUpdateHandler(st)
 
 	w := patchKB(t, h, map[string]any{"name": "New"}, publicKB, kbaccess.RoleAdmin, auth.RoleAdmin)
 
@@ -90,7 +90,7 @@ func TestUpdateKB_Rename_PublicKBSystemAdminAllowed(t *testing.T) {
 
 func TestUpdateKB_Rename_PublicKBMemberAdminForbidden(t *testing.T) {
 	st := &recordingUpdateStore{mockUpdateStore: mockUpdateStore{kb: makeKBRow("kb-1", "New")}}
-	h := kb.NewUpdateHandler(st, nil)
+	h := kb.NewUpdateHandler(st)
 
 	w := patchKB(t, h, map[string]any{"name": "New"}, publicKB, kbaccess.RoleAdmin, auth.RoleUser)
 
@@ -101,7 +101,7 @@ func TestUpdateKB_Rename_PublicKBMemberAdminForbidden(t *testing.T) {
 
 func TestUpdateKB_Rename_EmptyNameRejected(t *testing.T) {
 	st := &recordingUpdateStore{mockUpdateStore: mockUpdateStore{kb: makeKBRow("kb-1", "x")}}
-	h := kb.NewUpdateHandler(st, nil)
+	h := kb.NewUpdateHandler(st)
 
 	w := patchKB(t, h, map[string]any{"name": "   "}, privateKB, kbaccess.RoleOwner, auth.RoleUser)
 
@@ -115,7 +115,7 @@ func TestUpdateKB_Rename_EmptyNameRejected(t *testing.T) {
 
 func TestUpdateKB_Rename_NameIsTrimmed(t *testing.T) {
 	st := &recordingUpdateStore{mockUpdateStore: mockUpdateStore{kb: makeKBRow("kb-1", "New name")}}
-	h := kb.NewUpdateHandler(st, nil)
+	h := kb.NewUpdateHandler(st)
 
 	w := patchKB(t, h, map[string]any{"name": "  New name \n"}, privateKB, kbaccess.RoleOwner, auth.RoleUser)
 
