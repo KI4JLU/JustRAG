@@ -464,6 +464,7 @@ func RunWorker(cfg *config.Config) error {
 		Storage:      stor,
 		ChunkService: chunkService,
 		TableDropper: tableDropper,
+		QueryCache:   searchService,
 	})))
 
 	// Git-repo sync: clone/pull repository, diff against stored SHAs, enqueue changed files.

@@ -1,6 +1,9 @@
 package siteconfig
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRegistry_IsPerKB(t *testing.T) {
 	if !IsPerKB("rerank_blend_alpha") {
@@ -166,21 +169,11 @@ func TestTabularRouterKeysAreRegistered(t *testing.T) {
 		t.Error("chat_tabular_router_enabled must be per-KB overridable")
 	}
 
-	modelFld, ok := Field("chat_tabular_router_model")
-	if !ok {
-		t.Fatal("registry has no chat_tabular_router_model")
-	}
-	if modelFld.Type != FieldString {
-		t.Errorf("chat_tabular_router_model.Type = %q, want FieldString", modelFld.Type)
-	}
-	if modelFld.Group != "Tabular" {
-		t.Errorf("chat_tabular_router_model.Group = %q, want Tabular", modelFld.Group)
-	}
-	if modelFld.RequiresReingest {
-		t.Error("chat_tabular_router_model must not require reingest")
-	}
-	if !IsPerKB("chat_tabular_router_model") {
-		t.Error("chat_tabular_router_model must be per-KB overridable")
+	// A KB has no model of its own: the fast-tier model keys are global only.
+	for _, k := range []string{"chat_tabular_router_model", "chat_corpus_table_model", "tabular_profile_model"} {
+		if IsPerKB(k) {
+			t.Errorf("%s must not be per-KB overridable", k)
+		}
 	}
 }
 
@@ -211,5 +204,14 @@ func TestChatTabularGuidanceMaxTokensIsRegistered(t *testing.T) {
 	}
 	if !IsPerKB("chat_tabular_guidance_max_tokens") {
 		t.Error("chat_tabular_guidance_max_tokens must be per-KB overridable")
+	}
+}
+
+// A KB has no model of its own: no per-KB registry key may pick a model.
+func TestNoPerKBModelKeys(t *testing.T) {
+	for _, f := range All() {
+		if strings.HasSuffix(f.Key, "_model") || strings.HasSuffix(f.Key, "_models") || f.Key == "model_tier_fast" {
+			t.Errorf("%s must not be per-KB overridable: a KB has no model of its own", f.Key)
+		}
 	}
 }

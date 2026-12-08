@@ -20,8 +20,8 @@ type SearchInvoker interface {
 //
 // PlanningModel is the optional model override forwarded into
 // SearchOptions so HyDE / multi-query / step-back inherit the
-// orchestrator's planning model rather than the KB's default chat
-// model. Empty preserves KB defaults.
+// orchestrator's planning model rather than the default chat
+// model. Empty keeps the default chat model.
 type RetrieverAgent struct {
 	Searcher      SearchInvoker
 	PlanningModel string

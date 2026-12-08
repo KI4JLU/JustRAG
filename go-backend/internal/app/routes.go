@@ -923,7 +923,7 @@ func (a libraryAdapter) VersionCandidates(ctx context.Context, ownerID, id strin
 
 func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	kbHandler := kb.NewHandler(rc.kbStore)
-	kbUpdateHandler := kb.NewUpdateHandler(rc.kbStore, func(kbID string) { rc.aiResolver.Invalidate(kbID) })
+	kbUpdateHandler := kb.NewUpdateHandler(rc.kbStore)
 	kbDeleteHandler := kb.NewDeleteHandler(rc.cascadeDeleter)
 
 	// Four-role member management (Task 6 of the KB-role-model plan).
@@ -1632,7 +1632,7 @@ func registerFileRoutes(rc *routeCtx) {
 
 // registerRoleWriterRoutes mounts the role edit screen's AI help: one
 // synchronous LLM call each, for KB admins, on the generate budget, on the
-// fast tier (model_tier_fast, else the KB's chat model).
+// fast tier (model_tier_fast, else the default chat model).
 func registerRoleWriterRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimiter) {
 	h := kbbehavior.NewRoleWriterHandler(rc.aiResolver, func(ctx context.Context) string {
 		return chat.ChatModelTierFast(ctx, rc.chatStore)
