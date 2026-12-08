@@ -62,7 +62,8 @@ async function openEditor() {
     await userEvent.click(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' }));
     await screen.findByRole('button', { name: 'Jetzt synchronisieren' });
 }
-async function tab(name: string) { await userEvent.click(screen.getByRole('tab', { name })); }
+async function tab(name: string) { await userEvent.click(screen.getByRole('tab', { name: new RegExp('^' + name) })); }
+const editAgent = async () => userEvent.click(await screen.findByRole('button', { name: 'Atlas bearbeiten' }));
 async function select(label: string, option: string) {
     fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
     await userEvent.click(screen.getByRole('option', { name: option }));
@@ -72,10 +73,12 @@ it('opens an empty catalog, saves only source prefixes and explains a source ref
     catalog = [];
     open();
     expect(await screen.findByText(/Noch keine Plugins/)).toBeVisible();
+    await editAgent();
     change('Freigegebene Git-Quellen', 'https://git.example\n https://other.example/team ');
     await userEvent.click(footer().getByRole('button', { name: 'Einstellungen speichern' }));
     expect(axios.post).toHaveBeenLastCalledWith(expect.stringMatching(/site-config$/),
         { configs: { agent_plugin_allowed_sources: '["https://git.example","https://other.example/team"]' } });
+    await click('Fertig');
     await userEvent.click(footer().getByRole('button', { name: 'Plugin hinzufügen' }));
     change('Name', 'Studienhilfe');
     change('Repository-URL', 'https://unlisted.example/study');
@@ -94,10 +97,10 @@ it('renders a large catalog, with source, counts, state and a lightweight edit a
     open();
     // The rows arrive in chunks over later turns: a slow runner needs more than the default second.
     const last = await screen.findByRole('button', { name: 'Bearbeiten · Plugin 109' }, { timeout: 10_000 });
-    const row = within(last.closest<HTMLElement>('[data-slot="settings-row"]')!);
-    expect(row.getByText('Synchronisiert')).toBeVisible();
-    expect(row.getByText('https://git.example/study · main')).toBeVisible();
-    expect(row.getByText('1 Agent · 1 Skill · 1 Konnektor')).toBeVisible();
+    const row = within(last.closest<HTMLElement>('[data-slot="item"]')!);
+    expect(row.getByText('Deaktiviert')).toBeVisible();
+    expect(row.getByText('git.example/study')).toBeVisible();
+    expect(row.getByText('· main · 1 Agent · 1 Skill · 1 Konnektor · Alle Nutzer')).toBeVisible();
     expect(row.queryByRole('combobox')).toBeNull();
 });
 
@@ -105,9 +108,11 @@ it('lets an admin manage plugins and reserves global configuration edits for sup
     render(<AdminUI open section="agents" onOpenChange={vi.fn()} onSectionChange={vi.fn()}
         user={{ id: 'a', username: 'admin', role: 'admin' }} />);
     expect(await screen.findByRole('button', { name: 'Bearbeiten · Studienhilfe' })).toBeVisible();
+    await editAgent();
     expect(screen.getByLabelText('Freigegebene Git-Quellen')).toHaveAttribute('readonly');
     expect(screen.getByRole('switch', { name: 'Agenten-Chat aktivieren' })).toBeDisabled();
     expect(await screen.findByDisplayValue('Atlas')).toBeEnabled();
+    await click('Fertig');
     await click('Bearbeiten · Studienhilfe');
     expect(await screen.findByRole('switch', { name: 'Plugin aktivieren' })).toBeEnabled();
 });
@@ -126,20 +131,22 @@ it('syncs a draft, reviews escaped files and warnings, activates the reviewed SH
     await openEditor();
     await click('Jetzt synchronisieren');
     expect(await screen.findByText(theme.t('pluginWaiting'))).toBeVisible();
+    await tab('Inhalt');
     expect(screen.getByText('Warnung ' + markup)).toBeVisible();
-    expect(screen.getByText('7')).toBeVisible();
-    await click('agents/rechner.md');
     expect(screen.getByText('Agent ' + markup)).toBeVisible();
-    await tab('Skills');
     await click('skills/tage/SKILL.md');
-    await click('skills/tage/scripts/tage.py');
     expect(screen.getByText('Skill ' + markup)).toBeVisible();
+    await click('skills/tage/scripts/tage.py');
     expect(screen.getByText('Script ' + markup)).toBeVisible();
     expect(screen.getByText(theme.t('pluginScriptNote'))).toBeVisible();
-    await tab('Inhalt');
     await click('AGENTS.md');
     expect(screen.getByText('Shared ' + markup)).toBeVisible();
     expect(screen.queryByRole('img', { name: 'Repository example' })).toBeNull();
+    await tab('Agenten');
+    expect(screen.getByText('Max. 7 Schritte')).toBeVisible();
+    await tab('Skills');
+    expect(screen.getByText('mit Skript')).toBeVisible();
+    await tab('Übersicht');
     await click('Aktivieren');
     const rollback = await screen.findByRole('button', { name: 'Diese Version aktivieren' });
     expect(axios.post).toHaveBeenLastCalledWith(itemUrl + '/activate', { commit: next });
@@ -161,12 +168,11 @@ it.each([
     detail = { ...detail, live: { ...snapshot, agents: [liveAgent] }, draft: { ...snapshot, agents: [draftAgent] },
         state: 'draft', newest_commit: next };
     await openEditor();
-    const permissions = () => within(screen.getByText('Werkzeuge').closest<HTMLElement>('[data-slot="settings-row"]')!);
-    expect(permissions().getByText(label)).toBeVisible();
-    expect(permissions().getByText('Aktiver Commit · load_skill (Standard)')).toBeVisible();
+    await tab('Agenten');
+    expect(screen.getByText(`Werkzeuge: ${label} · Aktiver Commit: load_skill (Standard)`)).toBeVisible();
     await select('Version ansehen', 'Aktiver Commit');
-    expect(permissions().getByText('load_skill (Standard)')).toBeVisible();
-    expect(permissions().getByText('Entwurf · ' + label)).toBeVisible();
+    await tab('Agenten');
+    expect(screen.getByText(`Werkzeuge: load_skill (Standard) · Entwurf: ${label}`)).toBeVisible();
 });
 
 it.each(['keep', 'replace', 'clear'])('saves availability and connector changes with %s token semantics', async mode => {
@@ -180,7 +186,7 @@ it.each(['keep', 'replace', 'clear'])('saves availability and connector changes 
     expect(screen.getByText(theme.t('pluginStored'))).toBeVisible();
     if (mode === 'replace') change('Bearer-Token', 'new-write-only-value');
     if (mode === 'clear') await userEvent.click(screen.getByRole('switch', { name: theme.t('pluginClear') }));
-    await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
+    await userEvent.click(footer().getByRole('button', { name: 'Einstellungen speichern' }));
     expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { enabled: true, available_to: 'admins', connectors: [
         { name: 'wiki', url: 'https://wiki.example/new', enabled: true, policy: 'always_allow',
             ...(mode === 'clear' && { bearer_token: '' }), ...(mode === 'replace' && { bearer_token: 'new-write-only-value' }) },
@@ -201,7 +207,7 @@ it('retains policy edits and discards a pending token when settings search leave
     await screen.findByRole('button', { name: 'Jetzt synchronisieren' });
     await tab('Konnektoren');
     expect(screen.getByLabelText('Bearer-Token')).toHaveValue('');
-    await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
+    await userEvent.click(footer().getByRole('button', { name: 'Einstellungen speichern' }));
     expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { connectors: [
         { name: 'wiki', url: 'https://wiki.example/new', enabled: false, policy: 'always_allow' },
     ] });
@@ -212,23 +218,23 @@ it('clears a token-only change on tab exit and after a failed save', async () =>
     await tab('Konnektoren');
     change('Bearer-Token', 'first-write-only-value');
     await tab('Skills');
-    expect(footer().getByRole('button', { name: 'Speichern' })).toBeDisabled();
+    expect(footer().getByRole('button', { name: 'Einstellungen speichern' })).toBeDisabled();
     await tab('Konnektoren');
     expect(screen.getByLabelText('Bearer-Token')).toHaveValue('');
 
     change('Bearer-Token', 'second-write-only-value');
     vi.mocked(axios.put).mockRejectedValueOnce({ isAxiosError: true, config: { data: 'second-write-only-value' },
         response: { status: 503, data: { error: 'agent_plugin_secret_unavailable' } } });
-    await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
+    await userEvent.click(footer().getByRole('button', { name: 'Einstellungen speichern' }));
     expect(await screen.findByText(theme.t('pluginSecretError'))).toBeVisible();
     expect(screen.getByLabelText('Bearer-Token')).toHaveValue('');
-    expect(footer().getByRole('button', { name: 'Speichern' })).toBeDisabled();
+    expect(footer().getByRole('button', { name: 'Einstellungen speichern' })).toBeDisabled();
 });
 
 it('omits unchanged connectors from an availability-only save', async () => {
     await openEditor();
     await select('Verfügbar für', 'Nur Admins');
-    await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
+    await userEvent.click(footer().getByRole('button', { name: 'Einstellungen speichern' }));
     expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { available_to: 'admins' });
 });
 
@@ -288,7 +294,7 @@ it.each(['keep', 'clear', 'replace'])('updates the branch and schedule with %s r
     await userEvent.click(screen.getByRole('switch', { name: 'Automatisch aktivieren' }));
     if (mode === 'replace') change('Repository-Token', 'replacement');
     if (mode === 'clear') await userEvent.click(screen.getByRole('switch', { name: theme.t('pluginClearGitToken') }));
-    await userEvent.click(footer().getByRole('button', { name: 'Speichern' }));
+    await userEvent.click(footer().getByRole('button', { name: 'Einstellungen speichern' }));
     expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { branch: 'stable', sync_schedule: 'nightly', auto_activate: true,
         ...(mode !== 'keep' && { credential: { token: mode === 'clear' ? '' : 'replacement' } }) });
     expect(modal.showConfirm).not.toHaveBeenCalled();
@@ -307,10 +313,10 @@ it('forgets a repository token across settings navigation and after a failed sav
     change('Repository-Token', 'before-failure');
     vi.mocked(axios.put).mockRejectedValueOnce({ isAxiosError: true, config: { data: 'before-failure' },
         response: { status: 503, data: { error: 'agent_plugin_secret_unavailable' } } });
-    await click('Speichern');
+    await click('Einstellungen speichern');
     expect(await screen.findByText(theme.t('pluginSecretError'))).toBeVisible();
     expect(screen.getByLabelText('Repository-Token')).toHaveValue('');
-    await click('Speichern');
+    await click('Einstellungen speichern');
     expect(axios.put).toHaveBeenLastCalledWith(itemUrl, { branch: 'stable' });
 });
 
@@ -323,10 +329,10 @@ it('confirms moving repositories before saving and never transfers credentials o
     change('Repository-URL', 'https://git.example/other');
     expect(screen.getByLabelText('Repository-Token')).toBeDisabled();
     modal.showConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-    await click('Speichern');
+    await click('Einstellungen speichern');
     expect(modal.showConfirm).toHaveBeenLastCalledWith(theme.t('pluginMoveWarning'), theme.t('pluginMoveTitle'), expect.objectContaining({ tone: 'destructive' }));
     expect(axios.put).not.toHaveBeenCalled();
-    await click('Speichern');
+    await click('Einstellungen speichern');
     expect(axios.put).toHaveBeenCalledExactlyOnceWith(itemUrl, { repository_url: 'https://git.example/other' });
 });
 
@@ -365,8 +371,7 @@ it('shows a failed sync independently of an outstanding draft in the catalog and
         last_sync_status: 'failed', last_sync_error: 'agent_plugin_queue_unavailable', last_sync_at: '2026-12-07T06:00:00Z' });
     open();
     expect(await screen.findByText('Prüfung ausstehend')).toBeVisible();
-    expect(screen.getByText(/Webhook · Fehlgeschlagen/)).toBeVisible();
-    expect(screen.getByText(theme.t('pluginQueueUnavailable'))).toBeVisible();
+    expect(screen.getByText('Sync fehlgeschlagen')).toBeVisible();
     await click('Bearbeiten · Studienhilfe');
     expect(await screen.findByText(/Webhook · Fehlgeschlagen/)).toBeVisible();
     expect(screen.getByText(theme.t('pluginQueueUnavailable'))).toBeVisible();

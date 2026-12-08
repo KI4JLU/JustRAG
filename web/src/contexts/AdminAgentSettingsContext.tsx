@@ -57,6 +57,8 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
         : !!pluginForm && (pluginForm.enabled !== undefined || pluginForm.availability !== undefined
             || pluginForm.repository !== undefined || pluginForm.branch !== undefined
             || pluginForm.schedule !== undefined || pluginForm.autoActivate !== undefined || Object.keys(pluginForm.connectors).length > 0);
+    // The list of agents, or the Atlas Agent's own page.
+    const [view, setView] = useState<'list' | 'agent'>('list');
     const rules = {
         name: (v: string) => !validAgentText(v, 1, 100) && t('admAgentNameError'),
         description: (v: string) => !validAgentText(v, 0, 1000) && t('admAgentDescriptionError'),
@@ -123,6 +125,7 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
         setAgent(null);
         setDraft(null);
         setLoadError(null);
+        setView('list');
         clearAll();
     });
     useEffect(() => {
@@ -179,11 +182,17 @@ function useAgentSettings(active: boolean, canWriteGlobal: boolean, onEditStateC
         setLoadError(null);
         setAttempt(n => n + 1);
     };
+    /** Back to the saved values, on the way back to the list. */
+    function discard() {
+        if (agent) setDraft(agentDraft(agent.settings));
+        setFlags(savedFlags);
+        clearAll();
+    }
     function restore() {
         if (agent) setDraft(agentDraft(agent.defaults));
         clearAll();
     }
-    return { canWriteGlobal, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, retry,
+    return { canWriteGlobal, view, setView, flags, setFlags, enabled, agent, draft, loadError, dirty, saving, errors, save, edit, restore, discard, retry,
         pluginForm, setPluginForm, pluginBusy, setPluginBusy, pluginDirty };
 }
 

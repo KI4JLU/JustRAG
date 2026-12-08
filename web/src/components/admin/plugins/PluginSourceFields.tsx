@@ -17,6 +17,7 @@ export function PluginSourceFields({ form, detail, busy, credential }: {
     const repository = form.repository ?? detail?.repository_url ?? '';
     const changedSource = !!detail && repository.trim() !== detail.repository_url;
     return <>
+        <PanelSection title={t('pluginSource')}>
         <FieldRow required type="url" label={t('pluginRepo')} value={repository} disabled={busy}
             onChange={event => {
                 const value = event.target.value;
@@ -28,6 +29,7 @@ export function PluginSourceFields({ form, detail, busy, credential }: {
                 const value = event.target.value;
                 setPluginForm(form.kind === 'edit' && detail?.branch === value ? { ...form, branch: undefined } : { ...form, branch: value });
             }} />
+        </PanelSection>
         <PanelSection title={t('pluginCredentials')} hint={t(changedSource ? 'pluginCredentialAfterMove' : 'pluginCredentialHelp')}>
             <FieldRow label={t('pluginGitUsername')} ref={username} autoComplete="off" disabled={busy || changedSource || remove} />
             <FieldRow label={t('pluginGitToken')} type="password" autoComplete="new-password" ref={token}

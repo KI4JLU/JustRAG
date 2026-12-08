@@ -36,7 +36,12 @@ const approval = () => screen.getByRole('switch', { name: '„In diesem Chat erl
 const configUrl = expect.stringMatching(/\/api\/site-config$/);
 const updateUrl = expect.stringMatching(/\/api\/admin\/agents\/atlas$/);
 const edit = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
-const open = (role = 'superadmin') => render(<AdminHarness section="agents" userRole={role} />);
+const editAgent = async () => userEvent.click(await screen.findByRole('button', { name: /bearbeiten$/ }));
+const open = async (role = 'superadmin') => {
+    const view = render(<AdminHarness section="agents" userRole={role} />);
+    await editAgent();
+    return view;
+};
 
 function responses(config: Record<string, string>, item = agent) {
     vi.mocked(axios.get).mockImplementation(async url => {
@@ -58,8 +63,15 @@ beforeEach(() => {
 });
 
 it('loads the main agent even when its availability is off and displays its runtime capabilities', async () => {
-    const view = open();
+    const view = render(<AdminHarness section="agents" userRole="superadmin" />);
     expect(view.baseElement.querySelector('[aria-busy="true"]')).toBeInTheDocument();
+    // The list shows the agent as one row: name, description, model and limit, availability.
+    expect(await screen.findByText('Beratung')).toBeVisible();
+    expect(screen.getByText('Für Fragen')).toBeVisible();
+    expect(screen.getByText(/^active-answer-model · max\. 20 Schritte/)).toBeVisible();
+    expect(screen.getByText('Aus')).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Beratung bearbeiten' }));
     expect(await screen.findByDisplayValue('Beratung')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Verfügbar für' })).toHaveTextContent('Aus');
     expect(screen.getByText('active-answer-model')).toBeVisible();
@@ -70,7 +82,7 @@ it('loads the main agent even when its availability is off and displays its runt
 });
 
 it.each(['admin', 'superadmin'])('saves all four fields from the footer as %s and displays the normalized response', async role => {
-    open(role);
+    await open(role);
     await screen.findByDisplayValue('Beratung');
     const unicodeName = '🌱'.repeat(100);
     const unicodeDescription = '🌍'.repeat(1000);
@@ -91,7 +103,7 @@ it.each(['admin', 'superadmin'])('saves all four fields from the footer as %s an
 });
 
 it('marks invalid fields, focuses the first error and keeps all edits local', async () => {
-    open();
+    await open();
     await screen.findByDisplayValue('Beratung');
     edit(name(), ' ');
     edit(description(), '🌱'.repeat(1001));
@@ -112,7 +124,7 @@ it('marks invalid fields, focuses the first error and keeps all edits local', as
 });
 
 it.each(['admin', 'superadmin'])('stages the server defaults for %s until Save', async role => {
-    open(role);
+    await open(role);
     await screen.findByDisplayValue('Beratung');
     await userEvent.click(screen.getByRole('button', { name: 'Agenten-Standardwerte wiederherstellen' }));
     expect(name()).toHaveValue(agent.defaults.name);
@@ -127,7 +139,7 @@ it.each(['admin', 'superadmin'])('stages the server defaults for %s until Save',
 
 it('shows both saved global switches as read-only to an admin when chat is off', async () => {
     responses({ agent_chat_enabled: 'false', agent_chat_allow_chat_approval: 'true' });
-    open('admin');
+    await open('admin');
     expect(await screen.findByText(theme.t('admAgentChatOff'))).toBeVisible();
     expect(screen.getByText(theme.t('admAgentSwitchPermission'))).toBeVisible();
     for (const control of [gate(), approval()]) {
@@ -144,7 +156,7 @@ it('shows both saved global switches as read-only to an admin when chat is off',
 });
 
 it('excludes staged global changes from an admin save if permissions change in an open dialog', async () => {
-    const view = open();
+    const view = await open();
     await screen.findByDisplayValue('Beratung');
     await userEvent.click(approval());
     expect(save()).toBeEnabled();
@@ -164,7 +176,7 @@ it('excludes staged global changes from an admin save if permissions change in a
 
 it('keeps the gated endpoint idle until enabled, and saves only the two edited flags', async () => {
     responses({ unrelated: 'keep' }, { ...agent, model: '' });
-    open();
+    await open();
     expect(await screen.findByText('Der Agenten-Chat ist ausgeschaltet und für niemanden sichtbar.')).toBeVisible();
     expect(gate()).not.toBeChecked();
     expect(approval()).toBeChecked();
@@ -182,7 +194,7 @@ it('keeps the gated endpoint idle until enabled, and saves only the two edited f
 });
 
 it('refreshes discovery once for a combined save and skips approval-only changes or failed writes', async () => {
-    open();
+    await open();
     await screen.findByDisplayValue('Beratung');
     await userEvent.click(approval());
     await userEvent.click(save());
@@ -202,7 +214,7 @@ it('refreshes discovery once for a combined save and skips approval-only changes
 });
 
 it('retains the unsaved switch when disabling fails after a successful agent save', async () => {
-    open();
+    await open();
     await screen.findByDisplayValue('Beratung');
     edit(steps(), '1');
     await userEvent.click(gate());
@@ -223,7 +235,7 @@ it('maps a server validation error and keeps the draft for correction', async ()
     vi.mocked(axios.put).mockRejectedValueOnce({
         isAxiosError: true, response: { status: 400, data: { error: 'invalid_agent_settings' } },
     });
-    open();
+    await open();
     await screen.findByDisplayValue('Beratung');
     edit(name(), 'Neu');
     await userEvent.click(save());
@@ -234,7 +246,7 @@ it('maps a server validation error and keeps the draft for correction', async ()
 });
 
 it('retains the unsaved draft while dialog search shows another section', async () => {
-    open();
+    await open();
     await screen.findByDisplayValue('Beratung');
     edit(name(), 'Entwurf');
     const search = screen.getByRole('searchbox');
@@ -251,6 +263,7 @@ it('asks before closing with unsaved edits', async () => {
     const onOpenChange = vi.fn();
     render(<AdminUI open onOpenChange={onOpenChange} section="agents" onSectionChange={vi.fn()}
         user={{ id: '1', username: 'admin', role: 'superadmin' }} />);
+    await editAgent();
     await screen.findByDisplayValue('Beratung');
     edit(name(), 'Entwurf');
     modal.showConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
@@ -264,9 +277,17 @@ it('asks before closing with unsaved edits', async () => {
 });
 
 it('retries a failed agent load while keeping a staged approval change', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({ data: { agent_chat_enabled: 'true' } })
-        .mockRejectedValueOnce(new TypeError('network'));
-    open();
+    // Fail the first read of the agent, whatever else the section loads beside it.
+    let failed = false;
+    vi.mocked(axios.get).mockImplementation(async url => {
+        if (url.endsWith('/site-config')) return { data: { agent_chat_enabled: 'true' } };
+        if (url.endsWith('/admin/agents')) {
+            if (!failed) { failed = true; throw new TypeError('network'); }
+            return { data: [agent] };
+        }
+        return { data: [] };
+    });
+    await open();
     expect(await screen.findByText(theme.t('errorServiceUnavailable'))).toBeVisible();
     await userEvent.click(approval());
     await userEvent.click(screen.getByRole('button', { name: theme.t('refresh') }));

@@ -29,7 +29,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
     agents: [
         'adminTabAgents', 'adminAtlasAgent', 'admAgentChat', 'admAgentGate', 'admAgentApproval',
         'asstName', 'asstDescription', 'admAgentModel', 'admAgentTools', 'admAgentCode', 'admAgentTopicSearch',
-        'plugins', 'pluginAdd', 'pluginSources', 'pluginRepo', 'pluginBranch', 'pluginSync', 'pluginEnabled',
+        'plugins', 'pluginAdd', 'pluginSources', 'pluginSource', 'pluginAvailability', 'pluginOverview', 'pluginRepo', 'pluginBranch', 'pluginSync', 'pluginEnabled',
         'pluginCredentials', 'pluginGitUsername', 'pluginGitToken', 'pluginClearGitToken', 'pluginAutomaticSync', 'pluginSchedule', 'pluginAutoActivate',
         'pluginManual', 'pluginNightly', 'pluginWebhook', 'pluginWebhookUrl', 'pluginWebhookSecret', 'pluginWebhookRotate',
         'pluginWebhookDisable', 'pluginWebhookEnable', 'pluginLastSync', 'pluginNeedsReview',
