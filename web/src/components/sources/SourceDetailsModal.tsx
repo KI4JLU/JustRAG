@@ -107,6 +107,8 @@ export const SourceDetailsModal: React.FC<SourceDetailsModalProps> = ({ target, 
                     subtitle={(
                         <span data-testid="source-details-summary">
                             {kindLabel}
+                            {/* The title no longer names the space: two "Handbuch" trees would read the same. */}
+                            {target.kind === 'confluence' && <> {target.source.spaceName ? `${target.source.spaceName} (${target.source.spaceKey})` : target.source.spaceKey}</>}
                             <span aria-hidden="true"> · </span>
                             {count} {countLabel}
                             <span aria-hidden="true"> · </span>
