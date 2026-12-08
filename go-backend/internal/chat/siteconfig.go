@@ -386,7 +386,7 @@ func ChatFactualityVerifierAlwaysRun(ctx context.Context, reader SiteConfigReade
 }
 
 // ChatFactualityVerifierModel returns the LLM model override for the
-// verifier call. Empty string = caller falls back to the KB default
+// verifier call. Empty string = caller falls back to the default
 // chat model. Falls back through the fast-tier chain (per-task →
 // `model_tier_fast` → empty). Tunable via
 // "chat_factuality_verifier_model".
@@ -493,7 +493,7 @@ func ChatSelfRAGEnabled(ctx context.Context, reader SiteConfigReader) bool {
 
 // ChatSelfRAGModel returns the LLM model override for Self-RAG.
 // Falls back through the fast-tier chain (per-task →
-// `model_tier_fast` → empty). When still empty the caller uses the
+// `model_tier_fast` → empty). When still empty the caller uses
 // the default chat model. Same model class as the factuality verifier —
 // Gemma/Qwen3 4B handles the structured-output verification well
 // enough.
@@ -942,7 +942,7 @@ func ChatGraphRoutingPPRTripleFilterEnabled(ctx context.Context, reader SiteConf
 }
 
 // ChatGraphRoutingPPRTripleFilterModel resolves the fast-tier model for the
-// triple-filter via the per-task key → model_tier_fast → KB default chain.
+// triple-filter via the per-task key → model_tier_fast → default chat model chain.
 func ChatGraphRoutingPPRTripleFilterModel(ctx context.Context, reader SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, reader, "chat_graph_routing_ppr_triple_filter_model")
 }

@@ -1700,8 +1700,8 @@ type kgChunkPersister interface {
 }
 
 // kgCacheModel is the model string the KG extraction cache keys on: the model
-// the completion actually runs (an empty or unknown override falls back to the
-// the default chat model), so two KBs with different effective models never share an
+// the completion actually runs (an empty or unknown override falls back to
+// the default chat model), so extractions by different models never share an
 // entry. ok=false means the effective model cannot be determined and the cache
 // must be bypassed.
 func (p *Processor) kgCacheModel(ctx context.Context, kbID, model string) (string, bool) {

@@ -49,7 +49,7 @@ type TrajectoryRunDeps struct {
 	SearchService  vector.Searcher
 	SiteReader     chat.SiteConfigReader
 	KbSystemPrompt func(ctx context.Context, kbID string) string // may be nil
-	PlanningModel  string                                        // empty = inherit KB default
+	PlanningModel  string                                        // empty = default chat model
 	// TabularRouter wires the deterministic spreadsheet path (design §5.1)
 	// into the two trajectory modes that carry a TabularRouter field on
 	// their params struct — TrajectoryModeOff (chat.ChatContextParams) and

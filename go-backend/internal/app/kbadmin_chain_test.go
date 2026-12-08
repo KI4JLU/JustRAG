@@ -25,17 +25,15 @@ func (s kbStoreStub) GetKBRole(_ context.Context, _, _ string) (string, error) {
 	return s.role, nil
 }
 
-// buildAdminChain mirrors routes.go's kbAdminChain composition without the
-// outer Authenticate wrapper. The test injects the user into the request
-// context directly via auth.WithUser, so Authenticate (which only sets a
-// user from a valid JWT) is not needed and would reject every request with
+// buildAdminChain calls the production composition (kbAdminInner in routes.go)
+// without the outer Authenticate wrapper. The test injects the user into the
+// request context directly via auth.WithUser, so Authenticate (which only sets
+// a user from a valid JWT) is not needed and would reject every request with
 // 401. kbAdminChain is the plain four-role gate — no system-role term — and
 // carries the per-KB decisions any KB admin may make (rename, membership,
 // categories, canonicalize, community build, tabular rematerialize).
 func buildAdminChain(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.Handler {
-	return func(h http.HandlerFunc) http.Handler {
-		return kbMw.RequireKBRole(kbaccess.RoleAdmin)(http.HandlerFunc(h))
-	}
+	return kbAdminInner(kbMw)
 }
 
 // buildAdvancedChain calls THE production composition (kbAdvancedInner in

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -160,7 +161,7 @@ func runFP(t *testing.T, cfg map[string]string, mode *fpMode, withBuilder error)
 	if errors.Is(withBuilder, errRealRaptor) {
 		chunkSz = 128 // enough leaves to clear raptor_min_chunks
 	}
-	err = p.ProcessFile(context.Background(), ProcessFileInput{
+	err = p.ProcessFile(ai.WithRetryBaseDelay(context.Background(), time.Millisecond), ProcessFileInput{
 		FileID: uuid.NewString(), FilePath: fpDoc(t), FileName: "doc.txt", MimeType: "text/plain",
 		KBID: kbID, UserFileID: "uf-1", OwnerUserID: "o1", ChunkSize: chunkSz,
 	})

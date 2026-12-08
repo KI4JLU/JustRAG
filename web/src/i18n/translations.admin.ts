@@ -1,5 +1,5 @@
 /**
- * Strings of the admin console (components/admin, pages/GlobalKbSettings) that
+ * Strings of the admin console (components/admin) that
  * used to be hardcoded in the components. Spread into `translations`;
  * placeholders in braces are replaced at the call site. Values the admin types
  * or the backend sends (model names, site_config keys, queue names, URLs) stay
@@ -101,6 +101,4 @@ export const adminTranslations = {
     admTtsModelN: { de: 'TTS-Modell {n}', en: 'TTS model {n}' },
     admSttModelN: { de: 'STT-Modell {n}', en: 'STT model {n}' },
 
-    // Global topic editor (pages/GlobalKbSettings)
-    admSyncNow: { de: 'Synchronisieren', en: 'Sync' },
 };
