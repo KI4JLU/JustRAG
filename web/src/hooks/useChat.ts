@@ -128,8 +128,11 @@ export function useChat({
     setActiveChatId(id);
   }, [draft, setActiveChatId]);
   // The same, for a first send whose chat is no longer on screen.
+  // The new-chat visit each topic's pending first send was made from.
+  const firstSendVisit = useRef(new Map<string, number>());
   const moveDraftToCreatedChat = useCallback((kbId: string, id: string) => {
-    draft.moveParked(draftKeyFor(kbId, null), draftKeyFor(null, id));
+    const visit = firstSendVisit.current.get(kbId);
+    if (visit !== undefined) draft.moveParked(draftKeyFor(kbId, null), draftKeyFor(null, id), visit);
   }, [draft]);
 
   // The composer shows the draft of the open chat. Switching chats does it in
@@ -545,8 +548,9 @@ export function useChat({
     };
 
     // Both blob conversion and branch creation can finish after another edit.
+    // An upload-only start sends the topic's instruction, not the composer's text.
     let clearedRevision: number | undefined;
-    if (draft.getRevision() === revision && draft.get() === text) {
+    if (uploadStart == null && draft.getRevision() === revision && draft.get() === text) {
       draft.set('');
       clearedRevision = draft.getRevision();
     }
@@ -561,6 +565,8 @@ export function useChat({
     // Resolves as soon as the server accepted the turn, not when the answer
     // has finished streaming: the composer clears its attachments on that.
     const selection = selectSeqRef.current;
+    const origin = draft.getKey();
+    if (!activeChatIdRef.current) firstSendVisit.current.set(currentKb.id, draft.visit());
     // Until the server stored the question its text is in no draft (cleared
     // here, never in the composer, or replaced by newer typing): a session that
     // ends now (the request fails with a 401) takes it along from here.
@@ -577,8 +583,10 @@ export function useChat({
           // unless they moved to another chat or edited the draft meanwhile.
           // A text that never was in the composer (an edited question) comes
           // back only into an empty one.
-          if (!accepted && uploadStart == null && selection === selectSeqRef.current
-            && (clearedRevision !== undefined ? draft.getRevision() === clearedRevision : !draft.hasText())) draft.set(text);
+          if (!accepted && uploadStart == null) {
+            if (selection !== selectSeqRef.current) draft.restore(origin, text);
+            else if (clearedRevision !== undefined ? draft.getRevision() === clearedRevision : !draft.hasText()) draft.set(text);
+          }
           settle(accepted);
         }, () => settle(false));
     });
@@ -667,8 +675,12 @@ export function useChat({
     }
     // The first question belongs at the root of its empty branch. No revision
     // matches, so the composer keeps its text.
-    await handleSendMessage({ preventDefault() {} } as React.FormEvent,
+    const branchId = activeChatIdRef.current;
+    const sent = await handleSendMessage({ preventDefault() {} } as React.FormEvent,
       { parentId: copied ?? null, text: newContent, revision: -1, attachments: msg.attachments });
+    // Not sent before it left (no source selected, a turn running): the edit
+    // waits in the branch's composer, if that is empty.
+    if (!sent && activeChatIdRef.current === branchId) draft.restore(draftKeyFor(null, branchId), newContent);
   }, [messageTreeRef, draft, openBranch, handleSendMessage]);
 
   const handleForkFromMessage = useCallback(async (messageId: string) => {

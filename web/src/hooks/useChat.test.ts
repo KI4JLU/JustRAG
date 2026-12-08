@@ -868,6 +868,9 @@ describe('useChat composer draft per chat', () => {
 
   it('files text typed after a first send under its chat when the user left before the id came', async () => {
     const { result } = renderUseChat();
+    streamSend.mockReturnValueOnce(new Promise<boolean>(() => {}));
+    act(() => { result.current.draft.set('first question'); });
+    act(() => { void result.current.handleSendMessage({ preventDefault() {} } as React.FormEvent); });
     act(() => { result.current.draft.set('typed while it streams'); });
     await openChat(result, 'other');
     act(() => { streamProps.current?.onHiddenChatCreated?.('kb1', 'created'); });
@@ -875,6 +878,21 @@ describe('useChat composer draft per chat', () => {
     expect(result.current.draft.get()).toBe('');
     await openChat(result, 'created');
     expect(result.current.draft.get()).toBe('typed while it streams');
+  });
+
+  it('puts a question refused after the user left back into its own chat', async () => {
+    const { result } = renderUseChat();
+    await openChat(result, 'a');
+    let finish!: (accepted: boolean) => void;
+    streamSend.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    act(() => { result.current.draft.set('question in a'); });
+    let send!: Promise<boolean>;
+    act(() => { send = result.current.handleSendMessage({ preventDefault() {} } as React.FormEvent); });
+    await openChat(result, 'b');
+    await act(async () => { finish(false); await send; });
+    expect(result.current.draft.get()).toBe('');
+    await openChat(result, 'a');
+    expect(result.current.draft.get()).toBe('question in a');
   });
 
   it('forgets the draft of a deleted chat', async () => {
@@ -993,6 +1011,19 @@ describe('useChat composer draft across a session end', () => {
     expect(takeStashedDrafts('u1')).toEqual({ 'new:kb1': 'submitted question\n\nnext thought' });
     await act(async () => { finish(false); await send; });
     expect(result.current.draft.get()).toBe('next thought');
+  });
+
+  it('keeps the composer text when an upload-only start sends the topic\'s instruction', async () => {
+    const { result } = renderUseChat();
+    streamSend.mockResolvedValueOnce(true);
+    act(() => { result.current.draft.set('my own words'); });
+    const revision = result.current.draft.getRevision();
+    await act(async () => {
+      await result.current.handleSendMessage({ preventDefault() {} } as React.FormEvent,
+        { text: 'my own words', revision, uploadStart: 'Fasse die Datei zusammen' });
+    });
+    expect(streamSend).toHaveBeenCalledWith(expect.anything(), 'Fasse die Datei zusammen', null, undefined, expect.anything());
+    expect(result.current.draft.get()).toBe('my own words');
   });
 
   it('parks nothing once the server accepted the turn', async () => {

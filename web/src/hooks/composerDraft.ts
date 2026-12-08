@@ -18,6 +18,9 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
   // Texts of turns that left the composer and are not accepted yet, one per
   // send. They are in no slot, so a session that ends meanwhile takes them along.
   const inflight = new Map<symbol, { key: string; text: string }>();
+  // How often each slot was opened: a late first-send id only claims the
+  // new-chat text of the visit that sent it, not a later new chat's.
+  const visits = new Map<string, number>();
   const listeners = new Set<() => void>();
   const notifyAll = () => listeners.forEach(notify => notify());
   const park = (slot: string, value: string) => {
@@ -41,6 +44,7 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
       if (next === key) return;
       park(key, text);
       key = next;
+      visits.set(next, (visits.get(next) ?? 0) + 1);
       text = parked.get(next) ?? '';
       parked.delete(next);
       revision++;
@@ -54,10 +58,13 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
       parked.delete(next);
       key = next;
     },
+    /** Which visit of its slot the composer is in (see `moveParked`). */
+    visit: () => visits.get(key) ?? 0,
     /** A chat got its id while its composer was not on screen: what was
-     * typed into its new-chat slot after the send is that chat's. */
-    moveParked(from: string, to: string) {
-      if (from === key) return;
+     * typed into its new-chat slot after the send is that chat's — unless the
+     * slot was opened again since (`visit` from the send), as another chat's. */
+    moveParked(from: string, to: string, visit: number) {
+      if (from === key || (visits.get(from) ?? 0) !== visit) return;
       const value = parked.get(from);
       if (value === undefined) return;
       parked.delete(from);
@@ -66,6 +73,18 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
         return;
       }
       parked.set(to, value);
+    },
+    /** A refused text back in the slot it was sent from, if that is empty. */
+    restore(slot: string, value: string) {
+      if (value.trim().length === 0) return;
+      if (slot === key) {
+        if (text.trim().length > 0) return;
+        text = value;
+        revision++;
+        notifyAll();
+      } else if (!parked.has(slot)) {
+        parked.set(slot, value);
+      }
     },
     /** Forgets a slot — its chat is gone. */
     drop(slot: string) {

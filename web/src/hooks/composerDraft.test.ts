@@ -131,9 +131,10 @@ describe('createComposerDraft.entries and hydrate', () => {
 
   it('moves a parked new-chat text to the chat its send created', () => {
     const draft = createComposerDraft(NEW);
+    const visit = draft.visit();
     draft.set('typed after the send');
     draft.switchTo(B);
-    draft.moveParked(NEW, A);
+    draft.moveParked(NEW, A, visit);
     expect(draft.entries()).toEqual({ [A]: 'typed after the send' });
     draft.switchTo(NEW);
     expect(draft.get()).toBe('');
@@ -141,10 +142,30 @@ describe('createComposerDraft.entries and hydrate', () => {
     expect(draft.get()).toBe('typed after the send');
   });
 
+  it('does not hand a later new chat\'s text to an earlier send', () => {
+    const draft = createComposerDraft(NEW);
+    const visit = draft.visit();
+    draft.switchTo(B);
+    draft.switchTo(NEW);
+    draft.set('a different new chat');
+    draft.switchTo(B);
+    draft.moveParked(NEW, A, visit);
+    expect(draft.entries()).toEqual({ [NEW]: 'a different new chat' });
+  });
+
+  it('restores a refused text into its slot only when that is empty', () => {
+    const draft = createComposerDraft(A);
+    draft.switchTo(B);
+    draft.restore(A, 'refused question');
+    draft.set('typed in b');
+    draft.restore(B, 'other refused');
+    expect(draft.entries()).toEqual({ [A]: 'refused question', [B]: 'typed in b' });
+  });
+
   it('leaves a new-chat text on screen where it is', () => {
     const draft = createComposerDraft(NEW);
     draft.set('on screen');
-    draft.moveParked(NEW, A);
+    draft.moveParked(NEW, A, draft.visit());
     expect(draft.get()).toBe('on screen');
     expect(draft.entries()).toEqual({ [NEW]: 'on screen' });
   });
