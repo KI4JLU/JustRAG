@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -124,6 +125,29 @@ func TestAgentContextRecall(t *testing.T) {
 	resp, body = surfaceRequest(t, f.server, path+"/compact", f.userID, map[string]any{})
 	require.Equal(t, 404, resp.StatusCode)
 	require.Contains(t, body, "thread_not_found")
+}
+
+func TestAgentContextSummaryFailure(t *testing.T) {
+	const route = "/api/agents/atlas/agui/chat"
+	client := &agentFakeClient{}
+	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
+		d.SiteConfig.(*asyncAgentSettings).mapReader["agent_chat_enabled"] = "true"
+		d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
+			return nil, errors.New("api error 403: model not available")
+		}
+	})
+	id := ""
+	for range 3 {
+		resp, wire := surfaceRequest(t, f.server, route, f.userID, agentUserMsg(id, "An earlier exchange"))
+		require.Contains(t, wire, "RUN_FINISHED")
+		if id == "" {
+			id = resp.Header.Get("X-Chat-Id")
+		}
+	}
+	resp, body := surfaceRequest(t, f.server, "/api/chats/"+id+"/context/compact", f.userID, map[string]any{})
+	require.Equal(t, 502, resp.StatusCode, body)
+	require.Contains(t, body, "context_summary_failed")
+	require.NotContains(t, body, "403")
 }
 
 func TestAgentContextPendingApproval(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
 
@@ -178,6 +179,11 @@ func (h *AgentChatHandler) CompactAgentContext(w http.ResponseWriter, r *http.Re
 		}
 		return nil
 	})
+	if errors.Is(err, errAgentSummaryFailed) {
+		logctx.From(ctx).Error("agent context summary failed", "chat_id", sc.ChatID, "error", err)
+		writeAgentChatError(w, http.StatusBadGateway, "context_summary_failed")
+		return
+	}
 	if err != nil {
 		writeAsyncAgentError(ctx, w, err)
 		return
