@@ -229,7 +229,7 @@ func runEvalWithProductionJudge(
 // and judgeCompleterAdapter, scoped per KB so model selection follows KB config)
 // ---------------------------------------------------------------------------
 
-// inprocAnswerCompleterForKB generates answers using the KB's default model.
+// inprocAnswerCompleterForKB generates answers using the default chat model.
 type inprocAnswerCompleterForKB struct {
 	resolver *ai.ConfigResolver
 	kbID     string
