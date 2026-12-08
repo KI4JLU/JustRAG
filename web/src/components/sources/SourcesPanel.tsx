@@ -61,7 +61,7 @@ const SourcesPanelComp: React.FC = () => {
         crawlMaxPages, setCrawlMaxPages,
         toolLoading, handleToolSubmit, crawlResults, searchResults,
         handlePreviewSource,
-        webResearchRunning, webResearchStatus, webResearchProgress, handleCancelWebResearch,
+        webResearchRunning, webResearchStatus, webResearchProgress, webResearchCanCancel, handleCancelWebResearch,
         setShowWebResults, sourcesAddedCount,
     } = webTools;
 
@@ -275,6 +275,7 @@ const SourcesPanelComp: React.FC = () => {
                                     webResearchRunning,
                                     webResearchStatus,
                                     webResearchProgress,
+                                    webResearchCanCancel,
                                     onCancelWebResearch: handleCancelWebResearch,
                                     hasResults: searchResults.length > 0 || crawlResults.length > 0,
                                     onOpenWebResults: handleOpenWebResults,

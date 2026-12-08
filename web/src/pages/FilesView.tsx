@@ -16,6 +16,7 @@ import { FilesRaster } from '../components/files/FilesRaster';
 import { DEFAULT_SORT, buildRows, buildSourceRows, buildTree, folderPaths, isSourceRowId, sortTree, sourceRowId, topicIndex, type FileRow, type FileSort, type FolderRow, type SourceRow, type TopicInfo } from '../components/files/filesModel';
 import { fileKindOf, fileTitle, type FileKindFilter } from '../components/files/fileKinds';
 import { useStoredFlag } from '../hooks/useStoredFlag';
+import { announceResearchRun, type ResearchRun } from '../hooks/useWebResearch';
 import {
     addLibraryFilesToKb, createLibraryFolder, deleteLibraryFile, deleteLibraryFolder, deleteLibrarySource, fetchLibraryUsage, moveLibraryFiles,
     moveLibrarySources, renameLibraryFolder, unlinkKbCopy, uploadLibraryFile, useLibraryFiles,
@@ -81,8 +82,8 @@ export interface FilesViewProps {
 }
 
 export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
-    const { t } = useTheme();
-    const { user } = useAuth();
+    const { t, language } = useTheme();
+    const { user, siteConfigs } = useAuth();
     const toast = useToast();
     const { showConfirm, showPrompt } = useModalContext();
     const { files, folders, sources, status, reload } = useLibraryFiles({ withSources: true });
@@ -178,6 +179,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     // Files a newer version replaces (some file's replacesId points at them).
     const replacedIds = useMemo(() => new Set(files.flatMap(f => (f.replacesId ? [f.replacesId] : []))), [files]);
     const addTargets = useMemo(() => [...index.values()].filter(x => x.canAdd), [index]);
+    const addKbIds = useMemo(() => new Set(addTargets.map(x => x.id)), [addTargets]);
 
     const fail = (err: unknown) => { toast.error(userErrorMessage(err, t)); };
 
@@ -314,6 +316,37 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
             a.click();
             setTimeout(() => URL.revokeObjectURL(url), 0);
         } catch (err) { fail(err); }
+    };
+
+    // A research report as Word (the server renders the stored Markdown).
+    const exportDocx = async (file: LibraryFile) => {
+        try {
+            const res = await axios.get(`${API_BASE_URL}/api/library/files/${file.id}/docx`, { responseType: 'blob' });
+            const url = URL.createObjectURL(res.data as Blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${fileTitle(file)}.docx`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 0);
+        } catch (err) { fail(err); }
+    };
+
+    // Runs a report's web research again in the topic it ran in: the new
+    // report becomes this one's newer version and takes its place there.
+    const rerunResearch = async (file: LibraryFile) => {
+        const meta = file.research;
+        if (!meta?.kbId) return;
+        try {
+            const { data: run } = await axios.post<ResearchRun>(`${API_BASE_URL}/api/kb/${meta.kbId}/web-research`, {
+                topic: meta.goal, language, maxSteps: 10, replacesFileId: file.id,
+            });
+            // The topic's Sources panel follows it at once, also while it is the open topic.
+            announceResearchRun({ ...run, kbId: run.kbId ?? meta.kbId });
+            const kb = kbs.find(k => k.id === meta.kbId);
+            toast.success(kb ? fillTemplate(t('researchRunAgainStarted'), { kb: kb.name }) : t('researchRunAgainStartedNoKb'));
+        } catch (err) {
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'webResearchFailed' }));
+        }
     };
 
     const upload = async (list: FileList | null) => {
@@ -571,6 +604,9 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             onPreview={openPreview}
                             onDelete={(f) => { void remove([f]); }}
                             onReplace={(f) => openReplace({ oldFile: { id: f.id, name: f.name } })}
+                            onExportDocx={(f) => { void exportDocx(f); }}
+                            onRerunResearch={siteConfigs?.web_search_enabled === 'true' ? (f) => { void rerunResearch(f); } : undefined}
+                            rerunKbIds={addKbIds}
                             replacedIds={replacedIds}
                             onRenameFolder={(f) => { void renameFolder(f); }}
                             onDeleteFolder={(f) => { void removeFolder(f); }}

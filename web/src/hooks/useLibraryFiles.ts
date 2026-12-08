@@ -16,6 +16,18 @@ export interface LibraryKbLink {
     status: string;
 }
 
+/** The web research run that wrote a research report (`research_runs`). */
+export interface LibraryResearchMeta {
+    runId: string;
+    goal: string;
+    mode: 'web' | 'kb';
+    language: string;
+    /** The topic it ran in; absent once that topic is gone. */
+    kbId?: string;
+    createdAt: string;
+    urls: string[];
+}
+
 export interface LibraryFile {
     id: string;
     name: string;
@@ -24,10 +36,13 @@ export interface LibraryFile {
     createdAt: string;
     /**
      * Where the file came from: an upload, a pasted text, a fetched (`url`) or
-     * crawled (`crawl`) web page. A web page is stored as Markdown, so only
-     * this marks it. Optional: an older server does not send it.
+     * crawled (`crawl`) web page, a web research report (`research`). A web
+     * page is stored as Markdown, so only this marks it. Optional: an older
+     * server does not send it.
      */
-    origin?: 'upload' | 'text' | 'url' | 'crawl';
+    origin?: 'upload' | 'text' | 'url' | 'crawl' | 'research';
+    /** A research report's run: goal, topic, date, cited pages (migration 0132). */
+    research?: LibraryResearchMeta;
     kbs: LibraryKbLink[];
     /** The folder the file sits in; absent at the top level. */
     folderId?: string;
