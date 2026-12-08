@@ -95,9 +95,10 @@ type ToolResult struct {
 // the model nothing was found. The planner keeps it out of the answer sources.
 const MetaNoEvidence = "no_evidence"
 
-// MetaTargetChunk in ToolResult.Meta is the id of the chunk the model asked to
-// read. Answer tools render such a result in full text instead of previews.
-const MetaTargetChunk = "target_chunk"
+// MetaFullText set to true in ToolResult.Meta marks Chunks the model asked to
+// read: answer tools render them in full instead of as previews, then Text as
+// a note. The tool itself caps their size.
+const MetaFullText = "full_text"
 
 // ResultChunk is the minimal kb_search-shaped chunk surfaced through
 // the tool layer. It mirrors vector.SearchChunk's user-facing fields

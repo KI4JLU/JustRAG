@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/vector"
@@ -63,15 +67,20 @@ func chunkReadHandler(svc ChunkReader) mcp.ToolHandlerFunc {
 		if err != nil {
 			return mcp.ToolResult{}, fmt.Errorf("chunk_read: %w", err)
 		}
+		total := len(rows)
+		rows, note := capChunkRead(rows, args.ChunkID)
 		out := mcp.ToolResult{
+			Text:   note,
 			Chunks: make([]mcp.ResultChunk, 0, len(rows)),
 			Meta: map[string]any{
-				"chunk_count":       len(rows),
-				"direction":         args.Direction,
-				"depth":             args.Depth,
-				mcp.MetaTargetChunk: args.ChunkID,
-				"navigation":        "sibling",
-				"position_basis":    "chunk_index",
+				"chunk_count":    len(rows),
+				"chunks_found":   total,
+				"direction":      args.Direction,
+				"depth":          args.Depth,
+				"target_chunk":   args.ChunkID,
+				"navigation":     "sibling",
+				"position_basis": "chunk_index",
+				mcp.MetaFullText: true,
 			},
 		}
 		for _, r := range rows {
@@ -84,4 +93,52 @@ func chunkReadHandler(svc ChunkReader) mcp.ToolHandlerFunc {
 		}
 		return out, nil
 	}
+}
+
+// chunkReadMaxBytes caps the text one chunk_read call hands the model, on
+// every surface.
+const chunkReadMaxBytes = 12288
+
+// chunkReadLabelBytes is about what a chunk's two ids and their labels add.
+const chunkReadLabelBytes = 128
+
+// capChunkRead cuts rows, which are in document order, to chunkReadMaxBytes.
+// It keeps the target and the neighbours closest to it, without a gap, and
+// returns a note for the model when something is missing.
+func capChunkRead(rows []vector.ChunkRow, target string) ([]vector.ChunkRow, string) {
+	if len(rows) == 0 {
+		return rows, ""
+	}
+	// The lookup takes every spelling uuid.Parse does; rows carry the canonical one.
+	if id, err := uuid.Parse(target); err == nil {
+		target = id.String()
+	}
+	at := max(0, slices.IndexFunc(rows, func(r vector.ChunkRow) bool { return r.ID == target }))
+	if self := rows[at]; len(self.Content) > chunkReadMaxBytes {
+		self.Content = strings.ToValidUTF8(self.Content[:chunkReadMaxBytes], "")
+		return []vector.ChunkRow{self}, "[truncated: the chunk is longer than one result]"
+	}
+
+	size := func(r vector.ChunkRow) int { return len(r.Content) + len(r.FileName) + chunkReadLabelBytes }
+	used := size(rows[at])
+	lo, hi := at, at+1 // rows[lo:hi] is kept
+	fits := func(i int) bool {
+		if i < 0 || i >= len(rows) || used+size(rows[i]) > chunkReadMaxBytes {
+			return false
+		}
+		used += size(rows[i])
+		return true
+	}
+	for before, after := true, true; before || after; {
+		if before = before && fits(lo-1); before {
+			lo--
+		}
+		if after = after && fits(hi); after {
+			hi++
+		}
+	}
+	if hi-lo == len(rows) {
+		return rows, ""
+	}
+	return rows[lo:hi], fmt.Sprintf("[truncated: %d of %d chunks; call chunk_read with the first or last chunk_id to read on]", hi-lo, len(rows))
 }

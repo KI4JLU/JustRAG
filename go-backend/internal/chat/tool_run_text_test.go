@@ -3,10 +3,8 @@ package chat
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -49,46 +47,24 @@ func TestRunTool_TextResults(t *testing.T) {
 	}
 }
 
-// chunk_read exists to read past the preview: full text, and over the cap the
-// target with its closest neighbours.
+// chunk_read exists to read past the preview: its chunks come in full text,
+// followed by the tool's own note.
 func TestStringifyToolResult_ChunkReadFullText(t *testing.T) {
-	read := func(size, n int, target string) string {
-		chunks := make([]vector.SearchChunk, n)
-		for i := range chunks {
-			id := fmt.Sprintf("c%02d", i)
-			chunks[i] = vector.SearchChunk{ID: id, FileID: "f", FileName: "a.pdf", Content: strings.Repeat("x", size) + "end-" + id}
-		}
-		got, err := stringifyToolResult(DispatchedToolResult{Chunks: chunks, Meta: map[string]any{mcp.MetaTargetChunk: target}}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(got) > answerToolReadMaxBytes+200 {
-			t.Errorf("%d bytes, cap %d", len(got), answerToolReadMaxBytes)
-		}
-		return got
+	long := strings.Repeat("x", 2*answerToolChunksMaxBytes)
+	got, err := stringifyToolResult(DispatchedToolResult{
+		Text: "[note]",
+		Chunks: []vector.SearchChunk{
+			{ID: "c1", FileID: "f", FileName: "a.pdf", Content: long},
+			{ID: "c2", FileID: "f", FileName: "a.pdf", Content: "end"},
+		},
+		Meta: map[string]any{mcp.MetaFullText: true},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	if got := read(2000, 3, "c01"); !strings.Contains(got, "end-c00") || !strings.Contains(got, "end-c01") ||
-		!strings.Contains(got, "end-c02") || strings.Contains(got, "[truncated") {
-		t.Errorf("three chunks under the cap are cut: %q", got)
-	}
-
-	got := read(2000, 21, "c10")
-	var shown []string
-	for i := range 21 {
-		if id := fmt.Sprintf("c%02d", i); strings.Contains(got, "end-"+id) {
-			shown = append(shown, id)
-		}
-	}
-	if want := []string{"c07", "c08", "c09", "c10", "c11", "c12"}; !slices.Equal(shown, want) {
-		t.Errorf("shown %v, want %v", shown, want)
-	}
-	if strings.Index(got, "end-c07") > strings.Index(got, "end-c12") || !strings.Contains(got, "[truncated: 6 of 21") {
-		t.Errorf("order or note wrong: %q", got[len(got)-120:])
-	}
-
-	if got := read(20000, 1, "c00"); !strings.Contains(got, "[truncated") {
-		t.Error("an oversized chunk has no truncation note")
+	want := "a.pdf (chunk_id: c1, file_id: f):\n" + long + "\n\na.pdf (chunk_id: c2, file_id: f):\nend\n\n[note]"
+	if got != want {
+		t.Errorf("got %d bytes ending %q, want %d", len(got), got[max(0, len(got)-80):], len(want))
 	}
 }
 

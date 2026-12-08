@@ -87,7 +87,13 @@ func (d *MCPDispatcher) PlanToolCatalog(kbID string) []prompts.PlanToolEntry {
 		// them out here so the catalog stays focused on retrieval
 		// + computation tools. code_exec only works in a chat that
 		// attaches a codeexec.Turn, which no planner path does.
-		if t.Name == "memory_read" || t.Name == "memory_write" || t.Name == "code_exec" || d.gatedOff(t.Name) {
+		// chunk_read / document_outline need an id from a search
+		// result, and neither the planner nor the critic sees one.
+		switch t.Name {
+		case "memory_read", "memory_write", "code_exec", "chunk_read", "document_outline":
+			continue
+		}
+		if d.gatedOff(t.Name) {
 			continue
 		}
 		out = append(out, prompts.PlanToolEntry{
