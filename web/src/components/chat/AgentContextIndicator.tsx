@@ -1,6 +1,6 @@
 import { useId, useRef } from 'react';
 import { AccentSwatch, Alert, AlertDescription, Button, Item, ItemContent, ItemDescription, ItemGroup,
-  ItemTitle, Popover, PopoverBody, PopoverContent, PopoverAction, PopoverFooter, PopoverHeader, PopoverTitle, PopoverTrigger,
+  ItemTitle, Popover, PopoverBody, PopoverContent, PopoverAction, PopoverHeader, PopoverTitle, PopoverTrigger,
   Separator, Skeleton, Spinner, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { AgentContextSnapshot, useAgentContext } from '../../hooks/useAgentContext';
@@ -99,12 +99,12 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
           {canCompact && (error || reason) && <Alert id={reasonId} tone={error ? 'warning' : 'neutral'} live={error ? 'assertive' : 'off'}>
             <AlertDescription>{error || reason}</AlertDescription>
           </Alert>}
+          {canCompact && <Stack direction="row" justify="end">
+            <Button type="button" size="sm" disabled={!!reason || blocked}
+              aria-describedby={error || reason ? reasonId : undefined} onClick={context.compact}>{t('contextCompact')}</Button>
+          </Stack>}
         </Stack>
       </PopoverBody>
-      {canCompact && <PopoverFooter>
-        <Button type="button" size="sm" disabled={!!reason || blocked}
-          aria-describedby={error || reason ? reasonId : undefined} onClick={context.compact}>{t('contextCompact')}</Button>
-      </PopoverFooter>}
     </PopoverContent>
   </Popover>;
 }
