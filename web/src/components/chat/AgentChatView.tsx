@@ -1,6 +1,7 @@
-import { ClipboardList } from 'lucide-react';
+import { ArrowUp, ClipboardList } from 'lucide-react';
 import { approvalKey } from '../../chatTurns/agent';
 import { AgentComposerForm } from './AgentComposerForm';
+import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { AgentFileSection } from './AgentFiles';
 import { AgentProtocolPanel } from './AgentProtocolPanel';
 import { ApprovalResult } from './AgentApproval';
@@ -13,7 +14,7 @@ import { contextDividers } from './contextDividers';
 import { useAgentContext } from '../../hooks/useAgentContext';
 import { AgentInterruptCard } from './AgentInterruptCard';
 import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, Notice, PromptInputSubmit, PromptInputTextarea,
+import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, InputGroupAddon, Notice, PromptInputAdaptiveTextarea, PromptInputSubmit,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
   MessageScrollerButton, Skeleton, Spinner, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -54,15 +55,22 @@ function AgentComposer({ chat, paused, contextIndicator }: { chat: ReturnType<ty
   const text = useSyncExternalStore(draft.subscribe, draft.get);
   const locked = paused || chatLoadFailed;
   const placeholder = t(paused ? 'agentWaiting' : 'agentPrompt');
+  const { notch, observeNotch } = useComposerNotch();
+  // Laid out like the topic chat's composer: controls in the bottom corners, the text between them.
   return (
-    <AgentComposerForm chat={chat} locked={locked}>
-      <PromptInputTextarea id="chat-message-input" ref={textareaRef} value={text}
+    <AgentComposerForm chat={chat} locked={locked} actionsRef={observeNotch('left')}>
+      <PromptInputAdaptiveTextarea id="chat-message-input" ref={textareaRef} value={text} className="px-4 text-base leading-normal"
         aria-label={t('agentPrompt')} aria-description={paused ? placeholder : undefined} placeholder={placeholder} disabled={locked}
+        enterKeyHint="send" rows={1} inlineLeft={notch.left} inlineRight={notch.right} laneHeight={48} maxHeight={240}
         onChange={event => draft.set(event.target.value)} />
-      {contextIndicator}
-      {canStopTurn ? <PromptInputSubmit type="button" status="streaming" disabled={stoppingTurn}
-        aria-label={t('chatTurnStop')} onClick={stopTurn} /> :
-        <PromptInputSubmit aria-label={t('sendMessage')} disabled={locked || loading || !text.trim()} />}
+      <InputGroupAddon align="inline-end" ref={observeNotch('right')} className="absolute right-3 bottom-1 gap-1 p-0">
+        {contextIndicator}
+        {canStopTurn ? <PromptInputSubmit className="size-10" type="button" status="streaming" disabled={stoppingTurn}
+          aria-label={t('chatTurnStop')} onClick={stopTurn} /> :
+          <PromptInputSubmit className="size-10" aria-label={t('sendMessage')} disabled={locked || loading || !text.trim()}>
+            <ArrowUp aria-hidden="true" />
+          </PromptInputSubmit>}
+      </InputGroupAddon>
     </AgentComposerForm>
   );
 }
