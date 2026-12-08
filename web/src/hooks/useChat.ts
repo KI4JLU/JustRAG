@@ -128,11 +128,10 @@ export function useChat({
     setActiveChatId(id);
   }, [draft, setActiveChatId]);
   // The same, for a first send whose chat is no longer on screen.
-  // The new-chat visit each topic's pending first send was made from.
-  const firstSendVisit = useRef(new Map<string, number>());
-  const moveDraftToCreatedChat = useCallback((kbId: string, id: string) => {
-    const visit = firstSendVisit.current.get(kbId);
-    if (visit !== undefined) draft.moveParked(draftKeyFor(kbId, null), draftKeyFor(null, id), visit);
+  // Each first send remembers the new-chat visit it was made from.
+  const onFirstSend = useCallback((kbId: string) => {
+    const visit = draft.visit();
+    return (id: string) => draft.moveParked(draftKeyFor(kbId, null), draftKeyFor(null, id), visit);
   }, [draft]);
 
   // The composer shows the draft of the open chat. Switching chats does it in
@@ -229,7 +228,7 @@ export function useChat({
     currentKb, files, enhance,
     reasoningEnabled, webSearchEnabled, reasoningLevel, language,
     setMessageTree, messageTreeRef, setActiveLeafId,
-    activeChatIdRef, currentKbIdRef, setActiveChatId: setActiveChatIdFromStream, onHiddenChatCreated: moveDraftToCreatedChat, addChat,
+    activeChatIdRef, currentKbIdRef, setActiveChatId: setActiveChatIdFromStream, onFirstSend, addChat,
     fetchChats, fetchChatsTimerRef, reconcileAnswer,
     t, turns, onBusy,
   });
@@ -566,7 +565,6 @@ export function useChat({
     // has finished streaming: the composer clears its attachments on that.
     const selection = selectSeqRef.current;
     const origin = draft.getKey();
-    if (!activeChatIdRef.current) firstSendVisit.current.set(currentKb.id, draft.visit());
     // Until the server stored the question its text is in no draft (cleared
     // here, never in the composer, or replaced by newer typing): a session that
     // ends now (the request fails with a 401) takes it along from here.

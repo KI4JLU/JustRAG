@@ -28,7 +28,7 @@ vi.mock('../contexts/ToastContext', () => ({
 }));
 // The props useChat handed to the stream: a first send's new chat id arrives
 // through its setActiveChatId, not through a handler of the hook.
-const streamProps: { current: { setActiveChatId: (id: string | null) => void; onHiddenChatCreated?: (kbId: string, id: string) => void } | null } = { current: null };
+const streamProps: { current: { setActiveChatId: (id: string | null) => void; onFirstSend?: (kbId: string) => ((id: string) => void) | undefined } | null } = { current: null };
 vi.mock('./useChatStream', () => ({
   useChatStream: (props: { setActiveChatId: (id: string | null) => void }) => ({
     ...(streamProps.current = props, {}),
@@ -868,12 +868,11 @@ describe('useChat composer draft per chat', () => {
 
   it('files text typed after a first send under its chat when the user left before the id came', async () => {
     const { result } = renderUseChat();
-    streamSend.mockReturnValueOnce(new Promise<boolean>(() => {}));
-    act(() => { result.current.draft.set('first question'); });
-    act(() => { void result.current.handleSendMessage({ preventDefault() {} } as React.FormEvent); });
+    // The stream starts a first send in the new-chat slot.
+    const named = streamProps.current?.onFirstSend?.('kb1');
     act(() => { result.current.draft.set('typed while it streams'); });
     await openChat(result, 'other');
-    act(() => { streamProps.current?.onHiddenChatCreated?.('kb1', 'created'); });
+    act(() => { named?.('created'); });
     act(() => { result.current.handleNewChat(); });
     expect(result.current.draft.get()).toBe('');
     await openChat(result, 'created');
@@ -893,6 +892,22 @@ describe('useChat composer draft per chat', () => {
     expect(result.current.draft.get()).toBe('');
     await openChat(result, 'a');
     expect(result.current.draft.get()).toBe('question in a');
+  });
+
+  it('gives each of two overlapping first sends only its own follow-up', async () => {
+    const { result } = renderUseChat();
+    const namedA = streamProps.current?.onFirstSend?.('kb1');
+    await openChat(result, 'other');
+    act(() => { result.current.handleNewChat(); });
+    const namedB = streamProps.current?.onFirstSend?.('kb1');
+    act(() => { result.current.draft.set('follow-up for b'); });
+    await openChat(result, 'other');
+    act(() => { namedA?.('chat-a'); });
+    act(() => { namedB?.('chat-b'); });
+    await openChat(result, 'chat-a');
+    expect(result.current.draft.get()).toBe('');
+    await openChat(result, 'chat-b');
+    expect(result.current.draft.get()).toBe('follow-up for b');
   });
 
   it('forgets the draft of a deleted chat', async () => {
