@@ -73,7 +73,7 @@ export const HistoryRow = memo(function HistoryRow({
     const agent = chat.type === 'agent';
     // Filing actions are available for chats attached to a topic.
     const canFile = !agent || !!chat.kbId;
-    const Icon = agent ? Bot : item.branched ? GitBranch : KIND_ICON[item.kind];
+    const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
     // A leading emoji in the title becomes the card's icon.
     const { emoji, text } = splitLeadingEmoji(item.title);
     const OverviewIcon = OVERVIEW_ICON[overview];
@@ -96,13 +96,15 @@ export const HistoryRow = memo(function HistoryRow({
             className="history-row"
             icon={emoji ?? <Icon />}
             title={text}
-            meta={chat.agentName}
             titleTestId="history-item-title"
             onOpen={() => onOpen(item)}
-            // The answer's state sits on the chat icon; the overview icon stays at the end.
+            // The answer's state sits on the chat icon; the type icon stays at the end:
+            // the agent's for an agent chat, else the overview of the chat's topic.
             status={turn.status}
             statusLabel={turn.label}
-            indicator={chat.kbId ? <OverviewIcon size={16} aria-hidden="true" /> : undefined}
+            indicator={agent
+                ? <Bot size={16} {...(chat.agentName ? { role: 'img', 'aria-label': chat.agentName } : { 'aria-hidden': true })} />
+                : <OverviewIcon size={16} aria-hidden="true" />}
             active={active}
             actionsLabel={t('chatActions')}
             actions={[
@@ -153,14 +155,15 @@ export function HistoryPreview({ item, overview }: Pick<HistoryRowProps, 'item' 
     const { t, language } = useTheme();
     const { previewLabel } = useHistoryTurn(item);
     const OverviewIcon = OVERVIEW_ICON[overview];
+    const chat = item.source as ChatListEntry;
     return (
         <SidebarCardPreview
             data-testid="history-preview"
             title={item.title}
             lines={[
                 ...(previewLabel ? [{ text: <span className="whitespace-normal">{previewLabel}</span> }] : []),
-                { icon: <OverviewIcon aria-hidden="true" />, text: (item.source as ChatListEntry).kbId
-                    ? `${t(OVERVIEW_LABEL[overview])} · ${(item.source as ChatListEntry).kbName}` : (item.source as ChatListEntry).agentName ?? '' },
+                ...(chat.agentName ? [{ icon: <Bot aria-hidden="true" />, text: chat.agentName }] : []),
+                ...(chat.kbId ? [{ icon: <OverviewIcon aria-hidden="true" />, text: `${t(OVERVIEW_LABEL[overview])} · ${chat.kbName}` }] : []),
                 { text: `${t('historyFilterActivity')}: ${new Date(item.updatedAt).toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })}` },
             ]}
         />
