@@ -356,6 +356,8 @@ func TestContextSnapshotLoadsOnlyUncoveredResults(t *testing.T) {
 			require.Equal(t, "Summary 1", view.Compactions[0].Summary)
 			require.Equal(t, "Summary 3", view.Compactions[2].Summary)
 			require.Equal(t, 2, view.Calls)
+			// Calls count, responses do not: row 3 is the thread's one call.
+			require.Equal(t, []contextTool{{Name: "code_exec", Count: 1}}, view.ToolUse)
 		})
 	}
 }
