@@ -1,4 +1,4 @@
-import { ArrowUp, ClipboardList } from 'lucide-react';
+import { ArrowUp, Check, ClipboardList, Home } from 'lucide-react';
 import { approvalKey } from '../../chatTurns/agent';
 import { AgentComposerForm } from './AgentComposerForm';
 import { useComposerNotch } from '../../hooks/useComposerNotch';
@@ -14,7 +14,7 @@ import { contextDividers } from './contextDividers';
 import { useAgentContext } from '../../hooks/useAgentContext';
 import { AgentInterruptCard } from './AgentInterruptCard';
 import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, InputGroupAddon, Notice, PromptInputAdaptiveTextarea, PromptInputSubmit,
+import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, InputGroupAddon, Notice, PromptInputActionMenuItem, PromptInputAdaptiveTextarea, PromptInputSubmit,
   MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
   MessageScrollerButton, Skeleton, Spinner, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -49,7 +49,7 @@ interface Props {
 const NO_FILES: FileEntry[] = [];
 const pluginActivityLabels = { skill: 'pluginLoadingSkill', subagent: 'pluginRunningAgent', connector: 'pluginRunningConnector' };
 
-function AgentComposer({ chat, paused, contextIndicator }: { chat: ReturnType<typeof useChat>; paused: boolean; contextIndicator: ReactNode }) {
+function AgentComposer({ chat, paused, contextIndicator, menuItems }: { chat: ReturnType<typeof useChat>; paused: boolean; contextIndicator: ReactNode; menuItems?: ReactNode }) {
   const { t } = useTheme();
   const { draft, textareaRef, chatLoadFailed, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
   const text = useSyncExternalStore(draft.subscribe, draft.get);
@@ -58,7 +58,7 @@ function AgentComposer({ chat, paused, contextIndicator }: { chat: ReturnType<ty
   const { notch, observeNotch } = useComposerNotch();
   // Laid out like the topic chat's composer: controls in the bottom corners, the text between them.
   return (
-    <AgentComposerForm chat={chat} locked={locked} actionsRef={observeNotch('left')}>
+    <AgentComposerForm chat={chat} locked={locked} actionsRef={observeNotch('left')} menuItems={menuItems}>
       <PromptInputAdaptiveTextarea id="chat-message-input" ref={textareaRef} value={text} className="px-4 text-base leading-normal"
         aria-label={t('agentPrompt')} aria-description={paused ? placeholder : undefined} placeholder={placeholder} disabled={locked}
         enterKeyHint="send" rows={1} inlineLeft={notch.left} inlineRight={notch.right} laneHeight={48} maxHeight={240}
@@ -85,6 +85,7 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   const [width] = useChatWidth();
   const [autoScroll] = useAutoScrollEnabled();
   const [picked, setPicked] = useState<string>();
+  const [topicOpen, setTopicOpen] = useState(false);
   const kbId = entry?.kbId || picked;
   const [resolved, setResolved] = useState<KnowledgeBase | null>();
   const kb = kbId ? topics.get(kbId) ?? (resolved?.id === kbId ? resolved : undefined) : undefined;
@@ -154,14 +155,26 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
       <ChatStage width={width} empty={!entry && !chat.messages.length} footer={t('agentChatFooter')}
         header={entry?.kbId ? (kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> :
           resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
-          readOnly ? undefined : <AgentTopicPicker topics={topics} status={topicsStatus} selected={kb} disabled={chat.loading || paused}
-            onSelect={setPicked} retry={reloadTopics} />}
+          // A topic picked in the + menu, before the first message binds it.
+          !readOnly && kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> : undefined}
         composer={readOnly ? <Alert id="chat-message-input" tabIndex={-1} live={entry?.canSend === false ? 'off' : 'polite'} tone={agentUnavailable ? 'neutral' : 'warning'}>
           <AlertTitle>{t('agentReadOnly')}</AlertTitle>
           <AlertDescription>{agentUnavailable ? t('agentHistoricalReadOnly')
             : stepLimit != null ? t('agentLimitExplanation').replace('{n}', String(stepLimit)) : t('agentLimitTitle')}</AlertDescription>
           <AlertAction>{contextIndicator}{onNewChat && <Button onClick={onNewChat}>{t('agentStartNew')}</Button>}</AlertAction>
-        </Alert> : <AgentComposer chat={chat} paused={paused} contextIndicator={contextIndicator} />}>
+        </Alert> : <>
+          <AgentComposer chat={chat} paused={paused} contextIndicator={contextIndicator}
+            menuItems={entry?.kbId ? undefined : <PromptInputActionMenuItem role="menuitemcheckbox" aria-checked={!!kb} selected={!!kb}
+              disabled={chat.loading || paused}
+              // After the menu's own close: Radix hands focus back to the trigger first, then the dialog takes it.
+              onSelect={() => setTimeout(() => setTopicOpen(true), 0)}>
+              <Home className="mr-2 size-4" aria-hidden="true" />
+              <span className="flex-1">{t('agentTopic')}</span>
+              {kb && <Check size={14} aria-hidden="true" />}
+            </PromptInputActionMenuItem>} />
+          {!entry?.kbId && <AgentTopicPicker topics={topics} status={topicsStatus} open={topicOpen} onOpenChange={setTopicOpen}
+            onSelect={setPicked} retry={reloadTopics} />}
+        </>}>
         {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
           <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :
           !entry && !chat.messages.length ? <ChatStageColumn><h1>{agent.name}</h1></ChatStageColumn> : (

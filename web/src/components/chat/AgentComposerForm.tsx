@@ -17,13 +17,15 @@ interface Props {
   locked: boolean;
   /** Measures the + group for the textarea's notch (useComposerNotch). */
   actionsRef: (el: HTMLDivElement | null) => void | (() => void);
+  /** Further entries of the + menu, below „attach files" (the topic). */
+  menuItems?: ReactNode;
   children: ReactNode;
 }
 
 type Files = ReturnType<typeof usePromptInputAttachments>;
 
-function AttachButton({ locked, attachmentsRef, confirm }: {
-  locked: boolean; attachmentsRef: RefObject<Files | null>; confirm: () => Promise<boolean>;
+function AttachButton({ locked, attachmentsRef, confirm, menuItems }: {
+  locked: boolean; attachmentsRef: RefObject<Files | null>; confirm: () => Promise<boolean>; menuItems?: ReactNode;
 }) {
   const { t } = useTheme();
   const attachments = usePromptInputAttachments();
@@ -43,11 +45,12 @@ function AttachButton({ locked, attachmentsRef, confirm }: {
     <PromptInputActionMenuTrigger className="size-10" disabled={locked} title={t('attachFiles')} aria-label={t('attachFiles')} />
     <PromptInputActionMenuContent align="start">
       <PromptInputActionAddAttachments label={t('agentAttachFiles')} />
+      {menuItems}
     </PromptInputActionMenuContent>
   </PromptInputActionMenu>;
 }
 
-export function AgentComposerForm({ chat, locked, actionsRef, children }: Props) {
+export function AgentComposerForm({ chat, locked, actionsRef, menuItems, children }: Props) {
   const { t, language } = useTheme();
   const { user } = useAuth();
   const notice = useUploadStorageNotice(user.id, 'agent');
@@ -105,7 +108,7 @@ export function AgentComposerForm({ chat, locked, actionsRef, children }: Props)
     <PromptInputAttachments className="order-first basis-full flex-nowrap overflow-x-auto border-b border-outline-variant px-3 pt-3 pb-2">{file => <PromptInputAttachment data={file} className="shrink-0"
       status={uploading?.has(file.id) ? 'uploading' : undefined} statusMessage={t('chatAttachmentUploading')} />}</PromptInputAttachments>
     <InputGroupAddon align="inline-start" ref={actionsRef} className="absolute bottom-1 left-3 p-0">
-      <AttachButton locked={locked} attachmentsRef={currentFiles} confirm={notice.confirm} />
+      <AttachButton locked={locked} attachmentsRef={currentFiles} confirm={notice.confirm} menuItems={menuItems} />
     </InputGroupAddon>
     {children}
   </PromptInput>;
