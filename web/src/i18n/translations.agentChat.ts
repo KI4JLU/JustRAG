@@ -39,6 +39,8 @@ export const agentChatTranslations = {
     agentCloseProtocol: { de: 'Agent-Protokoll schließen', en: 'Close agent log' },
     agentLogChat: { de: 'Chat', en: 'Chat' },
     agentStepsCount: { de: 'Schritte: {n}', en: 'Steps: {n}' },
+    agentLogUser: { de: 'Nutzer:in', en: 'User' },
+    agentLogPrivacy: { de: 'Modellnamen und Token sehen nur Admins. Nutzer:innen sehen sie nie.', en: 'Only admins see model names and tokens. Users never see them.' },
     agentLogAll: { de: 'Alle', en: 'All' },
     agentLogFilter: { de: 'Ereignisart filtern', en: 'Filter by event type' },
     agentLogEvents: { de: 'Ereignisse', en: 'Events' },
