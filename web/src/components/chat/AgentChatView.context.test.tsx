@@ -38,7 +38,7 @@ const messages: Message[] = [
 ];
 const card: ContextCompaction = {
   id: 'summary', at: '2026-12-07T11:00:00Z', through: messages[1].createdAt!,
-  summary: '<b>Protokoll [1]</b>\n\n*Betont*', counts: { messages: 2, files: 1, sources: 2 },
+  summary: '<b>Protokoll [1]</b>\n\n*Betont*', counts: { messages: 2, files: 1, sources: 2, tokensBefore: 12400, tokensAfter: 610 },
 };
 const initial: AgentContextSnapshot = { enabled: true, usedPercent: 62, thresholdPercent: 80,
   messageCount: 38, toolCallCount: 4, shares: { instructions: 6, history: 31, kb: 15, tools: 10, free: 38 }, compactions: [] };
@@ -143,14 +143,17 @@ describe('agent chat context', () => {
     expect(screen.queryByRole('button', { name: /^Kontext:/ })).not.toBeInTheDocument();
     expect(screen.queryByText(note)).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Atlas fragen' })).toHaveFocus());
-    const divider = screen.getByText(/2 ältere Nachrichten zusammengefasst/);
+    // The separator line is the only trace; its text opens the summary.
+    const divider = screen.getByRole('button', { name: /2 ältere Nachrichten zusammengefasst/ });
     const time = new Intl.DateTimeFormat('de', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(card.at));
-    expect(divider).toHaveTextContent(`2 ältere Nachrichten zusammengefasst · ${time}`);
+    expect(divider).toHaveTextContent(`· ${time}`);
+    const size = new Intl.NumberFormat('de', { notation: 'compact', maximumFractionDigits: 1 });
+    expect(within(divider).getByLabelText(`von ${size.format(12400)} auf ${size.format(610)} Token verkleinert`)).toBeInTheDocument();
     expect(screen.getByText('Zweite Nachricht').compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(divider.compareDocumentPosition(screen.getByText('Dritte Nachricht')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const disclosure = screen.getByRole('button', { name: 'Zusammenfassung' });
-    expect(disclosure).toHaveAccessibleDescription(translations.contextContinues.de);
     // The summary made just now is open.
+    expect(divider).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(translations.contextContinues.de)).toBeVisible();
     expect(screen.getByText('<b>Protokoll [1]</b>')).toBeVisible();
     expect(screen.getByText('Betont').tagName).toBe('EM');
     expect(screen.getByText('1 Datei')).toBeVisible();
@@ -162,7 +165,7 @@ describe('agent chat context', () => {
       { ...card, summary: undefined, counts: { messages: 2, files: 0, sources: 0 } },
     ] }));
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Zusammenfassung' }));
+    fireEvent.click(await screen.findByRole('button', { name: /2 ältere Nachrichten zusammengefasst/ }));
     expect(screen.getByText(translations.contextRestricted.de)).toBeVisible();
     expect(screen.queryByText(/Erhalten:/)).not.toBeInTheDocument();
   });
@@ -176,7 +179,8 @@ describe('agent chat context', () => {
     await open();
     fireEvent.click(action());
     expect(await screen.findByRole('alert')).toHaveTextContent(translations[key].de);
-    expect(action().hasAttribute('disabled')).toBe(blocked);
+    // The popover closes for the request and reopens with the refusal.
+    await waitFor(() => expect(action().hasAttribute('disabled')).toBe(blocked));
     expect(screen.queryByText(note)).not.toBeInTheDocument();
   });
 
@@ -190,7 +194,7 @@ describe('agent chat context', () => {
       act(() => setKbPreview({ kbId: 'topic', role: 'view', ownRole: 'owner' }));
       await screen.findByRole('button', { name: 'Kontext: 51 % belegt' });
       await act(async () => finish(Response.json({ ...initial, compactions: [card] })));
-      expect(screen.queryByRole('button', { name: 'Zusammenfassung' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /zusammengefasst/ })).not.toBeInTheDocument();
       await open();
       fireEvent.click(action());
       expect(await screen.findByRole('alert')).toHaveTextContent(translations.agentPreviewUnavailable.de);

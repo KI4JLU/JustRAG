@@ -10,7 +10,7 @@ export interface ContextCompaction {
   through: string;
   at: string;
   summary?: string;
-  counts: { messages: number; files: number; sources: number };
+  counts: { messages: number; files: number; sources: number; tokensBefore?: number; tokensAfter?: number };
 }
 
 export interface AgentContextSnapshot {

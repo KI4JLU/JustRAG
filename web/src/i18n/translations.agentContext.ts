@@ -31,6 +31,8 @@ export const agentContextTranslations = {
   contextCompactingFooter: { de: 'Atlas fasst gerade ältere Nachrichten zusammen.', en: 'Atlas is summarizing older messages.' },
   contextDivider: { de: '{n} ältere Nachrichten zusammengefasst', en: '{n} older messages summarized' },
   contextDividerOne: { de: '1 ältere Nachricht zusammengefasst', en: '1 older message summarized' },
+  contextTokens: { de: 'Token', en: 'tokens' },
+  contextTokensSaved: { de: 'von {before} auf {after} Token verkleinert', en: 'reduced from {before} to {after} tokens' },
   contextSummary: { de: 'Zusammenfassung', en: 'Summary' },
   contextContinues: { de: 'Damit arbeitet Atlas ab hier weiter', en: 'Atlas uses this summary from here on' },
   contextRestricted: { de: 'Die Zusammenfassung wird für diesen Chat nicht angezeigt.', en: 'The summary is hidden for this chat.' },
