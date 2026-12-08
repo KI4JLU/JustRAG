@@ -145,11 +145,8 @@ func (d *MCPDispatcher) AnswerToolCatalog(kbID string) []ai.ChatTool {
 // the Text or Structured payload in a single synthetic chunk so
 // the plan-execute accumulator can read it.
 func (d *MCPDispatcher) RunTool(ctx context.Context, kbID, tool string, args map[string]any, query string) ([]vector.SearchChunk, error) {
-	if args == nil {
-		args = map[string]any{}
-	}
 	// kb_id is injected here so the LLM never has to know its own KB.
-	args["kb_id"] = kbID
+	args = mcp.SetScopeArgs(args, kbID, "")
 	// Convenience: if the args don't carry a "query" but the executor
 	// has one (from buildNodeQuery), forward it. Tools that don't
 	// declare a query input ignore it via the schema.

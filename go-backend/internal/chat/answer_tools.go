@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/vector"
@@ -470,22 +471,14 @@ func previewArgs(raw string) string {
 // {"kb_id": ..., "chat_id": ...} payload — the tool's own arg validator
 // will surface a clear error if other required fields are missing.
 func injectInjectedIDs(rawArgs, kbID, chatID string) json.RawMessage {
-	if kbID == "" && chatID == "" {
-		return json.RawMessage(rawArgs)
-	}
 	args := map[string]any{}
 	if rawArgs != "" {
 		_ = json.Unmarshal([]byte(rawArgs), &args)
 	}
-	if kbID != "" {
-		args["kb_id"] = kbID
-	}
-	if chatID != "" {
-		args["chat_id"] = chatID
-	}
+	args = mcp.SetScopeArgs(args, kbID, chatID)
 	out, err := json.Marshal(args)
-	if err != nil {
-		return json.RawMessage(rawArgs)
+	if err != nil { // unreachable: args came from JSON; never pass the model's ids on
+		return json.RawMessage(`{}`)
 	}
 	return out
 }
