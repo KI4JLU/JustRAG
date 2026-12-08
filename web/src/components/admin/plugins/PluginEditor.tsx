@@ -160,6 +160,7 @@ function Editor({ detail, url, onBack, form, footerSlot, onSync, syncError }: Ed
     }
 
     const overview = <Stack>
+        <p className="m-0 text-sm text-on-surface-variant">{t('pluginFooterHint')}</p>
         <PanelSection title={t('pluginAvailability')}>
             <SettingsRow label={t('pluginEnabled')} labelId={id + '-enabled'} description={<span id={id + '-enabled-help'}>{t('pluginEnabledHelp')}</span>}
                 control={<Switch aria-labelledby={id + '-enabled'} aria-describedby={id + '-enabled-help'} checked={enabled} disabled={busy}
@@ -196,7 +197,6 @@ function Editor({ detail, url, onBack, form, footerSlot, onSync, syncError }: Ed
             otherSnapshot={review === 'draft' ? detail.live : detail.draft} otherLabel={t(review === 'draft' ? 'pluginLive' : 'pluginDraft')}
             credentialFormRef={bindCredentialForm} onTokenChange={updatePendingTokens} onSave={save} />
         <FooterActions slot={footerSlot}>
-            <small className="mr-auto hidden min-w-0 text-on-surface-variant lg:block">{t('pluginFooterHint')}</small>
             <Button variant="ghost" className="text-error" onClick={remove} disabled={busy}>{t('pluginDelete')}</Button>
             <Button variant="outline" onClick={onBack} disabled={busy}>{t(dirty ? 'cancel' : 'done')}</Button>
             <Button variant="outline" disabled={busy || dirty} onClick={onSync}><RefreshCw aria-hidden="true" />{t('pluginSync')}</Button>
