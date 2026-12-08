@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -400,7 +401,7 @@ func runAnswerWithToolsWithRunner(
 				})
 			}
 			res, derr := in.Dispatcher.Dispatch(ctx, in.KbID, c.Function.Name,
-				injectInjectedIDs(c.Function.Arguments, in.KbID, in.ChatID))
+				injectInjectedIDs(c.Function.Arguments, in.KbID, in.ChatID, isRemoteTool(in.Tools, c.Function.Name)))
 			content, sErr := stringifyToolResult(res, derr)
 			if sErr != nil {
 				return fmt.Errorf("answer_tools: stringify tool %s: %w", c.Function.Name, sErr)
@@ -474,9 +475,9 @@ func previewArgs(raw string) string {
 //     document_outline, graph_search.
 //   - chat_id: memory_read, memory_write.
 //
-// Both fields are injected unconditionally when non-empty so AnswerToolCatalog
-// can keep exposing all tools without the dispatcher having to branch
-// per-tool. The plan-execute path does the same via MCPDispatcher.RunTool
+// Every built-in tool gets both fields when non-empty, so AnswerToolCatalog
+// can expose all of them without a branch per tool. A remote tool gets kb_id
+// only and keeps its own chat_id (mcp.SetRemoteScopeArgs). The plan-execute path does the same via MCPDispatcher.RunTool
 // (kb_id only — that path doesn't currently expose memory tools); the
 // answer-tools loop has to do it inline because it calls Dispatch
 // directly.
@@ -484,17 +485,27 @@ func previewArgs(raw string) string {
 // On malformed upstream JSON the function falls back to a minimal
 // {"kb_id": ..., "chat_id": ...} payload — the tool's own arg validator
 // will surface a clear error if other required fields are missing.
-func injectInjectedIDs(rawArgs, kbID, chatID string) json.RawMessage {
+func injectInjectedIDs(rawArgs, kbID, chatID string, remote bool) json.RawMessage {
 	args := map[string]any{}
 	if rawArgs != "" {
 		_ = json.Unmarshal([]byte(rawArgs), &args)
 	}
-	args = mcp.SetScopeArgs(args, kbID, chatID)
+	if remote {
+		args = mcp.SetRemoteScopeArgs(args, kbID)
+	} else {
+		args = mcp.SetScopeArgs(args, kbID, chatID)
+	}
 	out, err := json.Marshal(args)
 	if err != nil { // unreachable: args came from JSON; never pass the model's ids on
 		return json.RawMessage(`{}`)
 	}
 	return out
+}
+
+// isRemoteTool looks name up in the turn's catalog. A tool that is not in it
+// counts as built-in, which never trusts the model's ids.
+func isRemoteTool(tools []ai.ChatTool, name string) bool {
+	return slices.ContainsFunc(tools, func(t ai.ChatTool) bool { return t.Remote && t.Function.Name == name })
 }
 
 // previewContent is the trajectory-emit-safe preview of a stringified

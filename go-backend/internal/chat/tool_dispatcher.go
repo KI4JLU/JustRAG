@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/justrag/go-backend/internal/ai"
@@ -138,6 +137,7 @@ func (d *MCPDispatcher) AnswerToolCatalog(kbID string) []ai.ChatTool {
 				Description: t.Description,
 				Parameters:  t.InputSchema,
 			},
+			Remote: t.IsRemote(),
 		})
 	}
 	return out
@@ -154,16 +154,10 @@ func (d *MCPDispatcher) AnswerToolCatalog(kbID string) []ai.ChatTool {
 // the plan-execute accumulator can read it.
 func (d *MCPDispatcher) RunTool(ctx context.Context, kbID, tool string, args map[string]any, query string) ([]vector.SearchChunk, error) {
 	// kb_id is injected here so the LLM never has to know its own KB.
-	// A remote tool's chat_id is a parameter of that server (a messenger's
-	// chat, say), and a plan has no chat id of ours to put there: keep it.
-	remoteChatID, keepChatID := args["chat_id"]
-	if keepChatID {
-		t, found := d.lookupTool(kbID, tool)
-		keepChatID = found && strings.HasPrefix(t.Origin, "remote:")
-	}
-	args = mcp.SetScopeArgs(args, kbID, "")
-	if keepChatID {
-		args["chat_id"] = remoteChatID
+	if t, found := d.lookupTool(kbID, tool); found && t.IsRemote() {
+		args = mcp.SetRemoteScopeArgs(args, kbID)
+	} else {
+		args = mcp.SetScopeArgs(args, kbID, "")
 	}
 	// Convenience: if the args don't carry a "query" but the executor
 	// has one (from buildNodeQuery), forward it. Tools that don't

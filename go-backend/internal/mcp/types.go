@@ -17,6 +17,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -46,6 +47,9 @@ type Tool struct {
 	// Timeout bounds one call; 0 means DefaultToolCallTimeout.
 	Timeout time.Duration `json:"-"`
 }
+
+// IsRemote reports whether the tool runs on a remote MCP server.
+func (t Tool) IsRemote() bool { return strings.HasPrefix(t.Origin, "remote:") }
 
 // VisibleError is a tool error whose Msg is safe to show the model and the
 // client. Err keeps the cause for logs and errors.Is (a wrapped

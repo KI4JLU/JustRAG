@@ -25,7 +25,7 @@ func TestToolDispatch_ModelCannotPickTheKB(t *testing.T) {
 	d := &MCPDispatcher{Registry: reg}
 	ctx := context.Background()
 
-	if _, err := d.Dispatch(ctx, "kb-1", "probe", injectInjectedIDs("{\"Kb_id\":\"kb-2\"}", "kb-1", "")); err != nil {
+	if _, err := d.Dispatch(ctx, "kb-1", "probe", injectInjectedIDs("{\"Kb_id\":\"kb-2\"}", "kb-1", "", false)); err != nil {
 		t.Fatal(err)
 	}
 	if gotKB != "kb-1" {
@@ -42,7 +42,7 @@ func TestToolDispatch_ModelCannotPickTheKB(t *testing.T) {
 // "null" is valid JSON and decodes a map to nil.
 func TestInjectInjectedIDs_NullArguments(t *testing.T) {
 	t.Parallel()
-	if got := string(injectInjectedIDs("null", "kb-1", "")); got != `{"kb_id":"kb-1"}` {
+	if got := string(injectInjectedIDs("null", "kb-1", "", false)); got != `{"kb_id":"kb-1"}` {
 		t.Errorf("got %s", got)
 	}
 }
