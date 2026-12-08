@@ -20,6 +20,14 @@ import (
 // connection as 'error' so the Profile UI reflects reality.
 var ErrConfluenceAuthFailed = errors.New("confluence authentication failed")
 
+// ErrConfluenceNotAccessible marks a 403 or 404 for one resource: the token
+// may be fine, this page or space is not (or no longer) reachable with it.
+// A 403 carries ErrConfluenceAuthFailed as well, so every caller that only
+// looks for auth failures behaves as before; the sync uses this one, after
+// checking that the token itself still works, to tell "the user lost access
+// to this scope" from "the credential is broken".
+var ErrConfluenceNotAccessible = errors.New("confluence resource not accessible")
+
 // ConfluenceClient is a thin REST client for the Confluence Server/Data Center API.
 type ConfluenceClient struct {
 	baseURL string
@@ -54,8 +62,14 @@ func (c *ConfluenceClient) get(ctx context.Context, path string) (map[string]any
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("confluence returned status %d: %w: %w", resp.StatusCode, ErrConfluenceAuthFailed, ErrConfluenceNotAccessible)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("confluence returned status %d: %w", resp.StatusCode, ErrConfluenceAuthFailed)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("confluence returned status %d: %w", resp.StatusCode, ErrConfluenceNotAccessible)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("confluence returned status %d", resp.StatusCode)
@@ -70,9 +84,36 @@ func (c *ConfluenceClient) get(ctx context.Context, path string) (map[string]any
 
 // VerifyConnection calls GET /rest/api/user/current and returns an error if the
 // token is invalid or the request fails.
+//
+// A 200 is not enough: when the token stops reaching Confluence (a proxy
+// that drops it, a deployment that falls back to anonymous access) the
+// endpoint still answers 200 with an anonymous user. That is not a working
+// credential, and the sync deletes files on the strength of this check, so
+// an anonymous answer is reported as ErrConfluenceAuthFailed.
 func (c *ConfluenceClient) VerifyConnection(ctx context.Context) error {
-	_, err := c.get(ctx, "/rest/api/user/current")
-	return err
+	body, err := c.get(ctx, "/rest/api/user/current")
+	if err != nil {
+		return err
+	}
+	if !isAuthenticatedUser(body) {
+		return fmt.Errorf("confluence answered as an anonymous user: %w", ErrConfluenceAuthFailed)
+	}
+	return nil
+}
+
+// isAuthenticatedUser reports whether a /rest/api/user/current body names a
+// real user: not type "anonymous", and at least one identifier (Data Center
+// username / userKey, Cloud accountId).
+func isAuthenticatedUser(body map[string]any) bool {
+	if t, _ := body["type"].(string); t == "anonymous" {
+		return false
+	}
+	for _, k := range []string{"username", "userKey", "accountId"} {
+		if v, _ := body[k].(string); v != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // LookupUser resolves a ri:userkey (Data Center/Server) or ri:account-id
