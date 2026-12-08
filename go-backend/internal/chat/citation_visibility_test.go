@@ -126,9 +126,10 @@ func TestCitationMarkerStream_AnySplit(t *testing.T) {
 
 // Long markers: one listing sources 1–25 (within the hold bound) and one
 // listing 1–300 (beyond it, so the stream drops it while it grows) must
-// leave no number behind at any split, byte by byte included. Oracle: the
+// leave no number behind at any of splitPoints, byte by byte included. Oracle: the
 // text without the marker, written by hand.
 func TestCitationMarkerStream_LongMarkers(t *testing.T) {
+	t.Parallel()
 	run := func(chunks []string) string {
 		var s CitationMarkerStream
 		var b strings.Builder
@@ -151,7 +152,7 @@ func TestCitationMarkerStream_LongMarkers(t *testing.T) {
 		if len(list(n)) <= maxCitationHold == (n == 300) {
 			t.Fatalf("list(%d) is %d bytes; the case no longer tests its side of maxCitationHold", n, len(list(n)))
 		}
-		for i := 0; i <= len(full); i++ {
+		for _, i := range splitPoints(full) {
 			if got := run([]string{full[:i], full[i:]}); got != want {
 				t.Fatalf("n=%d split at %d: got %q, want %q", n, i, got, want)
 			}

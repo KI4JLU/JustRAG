@@ -260,6 +260,7 @@ func (f *revokedKB) GetKBRole(context.Context, string, string) (string, error) {
 }
 
 func TestStreamClosesWhenKBViewIsRevoked(t *testing.T) {
+	t.Parallel()
 	// Oracle: a running stream stops itself after its periodic role check
 	// sees the caller has lost KB view access.
 	_, _, relay := testRelay(t)
@@ -343,6 +344,7 @@ func (w slowReplayWriter) Write(p []byte) (int, error) {
 }
 
 func TestStreamChecksPermissionsBetweenSlowFrames(t *testing.T) {
+	t.Parallel()
 	// Oracle: after a slow write crosses the poll deadline, the second frame
 	// in the same Redis batch never reaches a reader whose KB access is gone.
 	_, _, relay := testRelay(t)

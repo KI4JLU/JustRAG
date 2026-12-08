@@ -322,7 +322,7 @@ Implementation: `internal/chat/dag_critic_adapter.go`.
 
 ### Eval regression gate (local / manual)
 
-There is **no** GitHub Actions eval workflow. The golden sets are private (gitignored under `eval/golden/`) and the eval needs live LLM + embedding infra that GitHub-hosted runners lack, so regression-gating is manual: run `cmd/eval` against the golden set and diff the result against the committed config snapshots in `eval/golden/snapshots/` (see that directory's README). **Why a gate at all:** retrieval regressions are silent — a one-line change to the BM25 query builder can drop nDCG by 5pp without any test failing. CI (`.github/workflows/test.yml`) covers vet / govulncheck / race tests / benchmark smoke only.
+There is **no** GitHub Actions eval workflow. The golden sets are private (gitignored under `eval/golden/`) and the eval needs live LLM + embedding infra that GitHub-hosted runners lack, so regression-gating is manual: run `cmd/eval` against the golden set and diff the result against the committed config snapshots in `eval/golden/snapshots/` (see that directory's README). **Why a gate at all:** retrieval regressions are silent — a one-line change to the BM25 query builder can drop nDCG by 5pp without any test failing. CI (`.github/workflows/ci.yml`) covers lint / govulncheck / race tests only.
 
 ### Online faithfulness metric
 
