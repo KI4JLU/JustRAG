@@ -323,7 +323,7 @@ function AuthenticatedAppInner() {
    * outside the admin console's audience or for a topic that is not public.
    * The server refuses these anyway; this keeps the UI from rendering a page
    * whose every request fails. (The admin console itself is a dialog with its
-   * own parameter, `?admin=`, guarded in AppUserMenu.) */
+   * own parameter, `?admin=`, guarded in AppAccountDialogs.) */
   const redirect: Parameters<typeof navigateTo>[0] | null =
     onAgent && !visibleAgent && (agentEntry || (agent === null && !discoveryFailed)) ? { view: 'my-topics' }
     : view === 'not-found' ? { view: 'my-topics' }

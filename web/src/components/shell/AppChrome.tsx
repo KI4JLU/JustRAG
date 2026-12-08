@@ -29,6 +29,7 @@ import { KbDataProvider, type KbDataContextValue } from '../../contexts/KbDataCo
 import { KbLayoutProvider, type KbLayoutContextValue } from '../../contexts/KbLayoutContext';
 import { useAccountSearchGroup } from '../../hooks/useAccountSearchGroup';
 import { AppUserMenu } from './AppUserMenu';
+import { AppAccountDialogs } from './AppAccountDialogs';
 import { ChromeSheetContext, type ChromeSheetConfig } from './chromeSheetContext';
 import { AppLogo } from './AppLogo';
 import { SearchNavRow, SearchPalette } from '../search/SearchPalette';
@@ -602,6 +603,8 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
         <SearchPalette>{topic ? inTopic(<TopicSearch />) : globalSearch}</SearchPalette>
         <DesktopMenuCommands />
       </AppShellLayout>
+      {/* Beside the shell: the sidebar is not mounted while its drawer is closed. */}
+      <AppAccountDialogs />
       </ChromeSheetContext.Provider>
     </InsideFrameContext.Provider>
   );

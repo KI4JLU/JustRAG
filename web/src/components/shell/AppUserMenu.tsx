@@ -1,4 +1,3 @@
-import { lazy, Suspense, useEffect } from 'react';
 import {
     DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger,
     SidebarUserMenu,
@@ -9,41 +8,28 @@ import {
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useAppNav } from '../../contexts/AppNavContext';
-import { UserSettingsModal } from '../settings/UserSettingsModal';
-import { openSettingsDialog, setSettingsDialogOpen, setSettingsDialogTab, useSettingsDialog } from '../../hooks/settingsDialog';
-import { openAdminDialog, setAdminDialogOpen, setAdminDialogSection, stripAdminDialog, useAdminDialog } from '../../hooks/adminDialog';
+import { openSettingsDialog } from '../../hooks/settingsDialog';
+import { openAdminDialog } from '../../hooks/adminDialog';
 import { roleLabel } from '../../utils/roleLabel';
 import { useOptionalNotifications } from '../../notifications/notificationsContextValue';
-
-// The admin console and its tabs load only when it is opened.
-const AdminUI = lazy(() => import('../admin/AdminUI'));
 
 /**
  * The user menu of every sidebar (AppChrome's pages and the topic view):
  * account actions, „Benachrichtigungen" (the page, with the unread count),
- * „Einstellungen", which opens the settings window
- * (UserSettingsModal — colour scheme, language, profile), „Admin-Einstellungen"
- * for system admins (AdminUI, the same dialog), and „Hilfe" with the legal
+ * „Einstellungen" and, for system admins, „Admin-Einstellungen" (both open
+ * a dialog that AppAccountDialogs renders), and „Hilfe" with the legal
  * pages. Before „Hilfe" those were linked only from the login
  * page's footer, so a signed-in user had no way to reach them.
  */
 export function AppUserMenu() {
     const { t } = useTheme();
-    const settingsDialog = useSettingsDialog();
-    const adminDialog = useAdminDialog();
     const { user, logout } = useAuth();
-    const { agentChatEnabled, onViewProfile, onViewNotifications, onViewLegal, onEditGlobalKb, onOpenRagSettings } = useAppNav();
+    const { onViewProfile, onViewNotifications, onViewLegal } = useAppNav();
     // Outside a NotificationsProvider (shell stories) the item has no count.
     const unread = useOptionalNotifications()?.unread?.count ?? 0;
     const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
-    // `?admin=` is for system admins: for anyone else it is ignored and taken off the URL.
-    useEffect(() => {
-        if (user && !isSystemAdmin && adminDialog.open) stripAdminDialog();
-    }, [user, isSystemAdmin, adminDialog.open]);
-
 
     return (
-        <>
         <SidebarUserMenu
             initials={(user?.username ?? '').slice(0, 2).toUpperCase()}
             name={`@${user?.username}`}
@@ -126,21 +112,5 @@ export function AppUserMenu() {
                 {t('logout')}
             </DropdownMenuItem>
         </SidebarUserMenu>
-        <UserSettingsModal agentChatEnabled={agentChatEnabled} open={settingsDialog.open} onOpenChange={setSettingsDialogOpen} tab={settingsDialog.tab} onTabChange={setSettingsDialogTab} />
-        {/* Mounted only while open: it fetches its section's data on mount. */}
-        {isSystemAdmin && user && adminDialog.open && (
-            <Suspense fallback={null}>
-                <AdminUI
-                    open
-                    onOpenChange={setAdminDialogOpen}
-                    section={adminDialog.section}
-                    onSectionChange={setAdminDialogSection}
-                    user={user}
-                    onEditGlobalKb={onEditGlobalKb}
-                    onOpenRagSettings={onOpenRagSettings}
-                />
-            </Suspense>
-        )}
-        </>
     );
 }
