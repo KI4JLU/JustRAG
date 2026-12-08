@@ -284,7 +284,7 @@ func TestGenerateEmbeddings_RateLimitIsRetried(t *testing.T) {
 	})
 
 	resolver := ai.NewConfigResolver(&dimsMockStore{baseURL: srv.URL, dims: 0})
-	got, err := ai.GenerateEmbeddings(context.Background(), resolver, []string{"hello"}, "", nil)
+	got, err := ai.GenerateEmbeddings(ai.WithRetryBaseDelay(context.Background(), time.Millisecond), resolver, []string{"hello"}, "", nil)
 	if err != nil {
 		t.Fatalf("expected retry to succeed after 429, got error: %v", err)
 	}

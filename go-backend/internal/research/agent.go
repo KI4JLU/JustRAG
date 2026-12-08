@@ -170,6 +170,9 @@ func (a *Agent) Run(ctx context.Context) <-chan ProgressEvent {
 				if !a.hasPendingSteps() {
 					a.state.Status = StatusPlanning
 					a.planNextSteps(ctx)
+					if a.state.Status == StatusComplete {
+						break // the planner has nothing left to search
+					}
 				}
 
 				if a.isAborted(ctx) {
@@ -572,10 +575,11 @@ func (a *Agent) generateReport(ctx context.Context) {
 	if err != nil || result == nil {
 		report := a.fallbackReport()
 		a.emit(ProgressEvent{
-			Type:    "complete",
-			Message: "Research complete (fallback report)",
-			Report:  report,
-			Plan:    a.state.Plan,
+			Type:     "complete",
+			Message:  "Research complete (fallback report)",
+			Report:   report,
+			Findings: a.state.Findings,
+			Plan:     a.state.Plan,
 		})
 		a.state.Status = StatusComplete
 		return

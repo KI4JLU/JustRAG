@@ -82,7 +82,7 @@ export function useConfluenceSources({ currentKb, fetchFiles }: UseConfluenceSou
         sources: rawSources, kbId: currentKb?.id, fetchSources, fetchFiles,
     });
 
-    const addSource = useCallback(async (data: { spaceKey: string; rootPageId?: string; rootPageTitle?: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule }) => {
+    const addSource = useCallback(async (data: { spaceKey: string; spaceName?: string; rootPageId?: string; rootPageTitle?: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule }) => {
         const connectionId = confluenceConnection?.connection?.id;
         if (!currentKb || !connectionId) return;
         setConfluenceLoading(true);
@@ -99,7 +99,7 @@ export function useConfluenceSources({ currentKb, fetchFiles }: UseConfluenceSou
         }
     }, [currentKb, confluenceConnection, awaitSync, t, toast]);
 
-    const updateSource = useCallback(async (sourceId: string, updates: { syncSchedule?: SyncSchedule; status?: 'active' | 'paused'; includeAttachments?: boolean }) => {
+    const updateSource = useCallback(async (sourceId: string, updates: { syncSchedule?: SyncSchedule; status?: 'active' | 'paused'; includeAttachments?: boolean; displayName?: string }) => {
         if (!currentKb) return;
         setConfluenceSources(prev => prev.map(s => s.id === sourceId ? { ...s, ...updates } : s));
         try {

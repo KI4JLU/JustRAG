@@ -29,8 +29,10 @@ func TestStuckFilesSQL_UsesDatabaseClock(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var kbID string
-	if err := tx.QueryRow(ctx, `SELECT id FROM knowledge_bases LIMIT 1`).Scan(&kbID); err != nil {
-		t.Skipf("needs at least one knowledge base: %v", err)
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO knowledge_bases (name, visibility) VALUES ('stuck-files', 'public')
+		RETURNING id::text`).Scan(&kbID); err != nil {
+		t.Fatalf("seed kb: %v", err)
 	}
 
 	insert := func(name, progressAt, createdAt string) string {
@@ -57,9 +59,10 @@ func TestStuckFilesSQL_UsesDatabaseClock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stuckFilesSQL rows: %v", err)
 	}
-	// The returned ids are what the sweep reports to the notifier.
-	if len(marked) != 2 || !slices.Contains(marked, stale) || !slices.Contains(marked, neverProgressed) {
-		t.Fatalf("returned %v, want exactly [%s %s]", marked, stale, neverProgressed)
+	// The returned ids are what the sweep reports to the notifier. Other
+	// packages' tests share the database, so their rows may be among them.
+	if slices.Contains(marked, fresh) || !slices.Contains(marked, stale) || !slices.Contains(marked, neverProgressed) {
+		t.Fatalf("returned %v, want %s and %s but not %s", marked, stale, neverProgressed, fresh)
 	}
 
 	status := func(id string) (string, *string) {

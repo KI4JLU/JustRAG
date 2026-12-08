@@ -1,5 +1,5 @@
 import React, { memo, useState, useCallback, useEffect, useMemo } from 'react';
-import type { FileEntry } from '../../types';
+import type { ConfluenceSource, FileEntry } from '../../types';
 import { useKbCore } from '../../contexts/KbCoreContext';
 import { useKbData } from '../../contexts/KbDataContext';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -26,7 +26,11 @@ import { useToast } from '../../contexts/ToastContext';
 import { addLibraryFilesToKb, notifyLibraryChanged } from '../../hooks/useLibraryFiles';
 import { FILE_AND_LIBRARY_DRAG_TYPES, LIBRARY_DRAG_TYPE, parseLibraryDrag } from '../files/libraryDrag';
 import { fillTemplate } from '../../utils/sourceDisplay';
+import { confluenceSourceTitle } from './sourceDetails';
 import { userErrorMessage } from '../../utils/userErrors';
+
+/** The longest name a source can be given (the API's limit). */
+const MAX_SOURCE_NAME = 200;
 
 /** How long the row of a dropped, already-added source stays marked. */
 const SOURCE_HIGHLIGHT_MS = 2400;
@@ -34,7 +38,7 @@ const SOURCE_HIGHLIGHT_MS = 2400;
 const SourcesPanelComp: React.FC = () => {
     const { t } = useTheme();
     const { currentKb } = useKbCore();
-    const { showConfirm } = useModalContext();
+    const { showConfirm, showPrompt } = useModalContext();
     const {
         fileMgmt, webTools,
         rssFeeds, rssLoading, addRssFeed, updateRssFeed, deleteRssFeeds, pollFeedNow, pollingFeedIds,
@@ -129,6 +133,15 @@ const SourcesPanelComp: React.FC = () => {
     const detailsRef = useSourceDetails();
     // A dialog left open must not reappear when the user comes back to this KB.
     useEffect(() => closeSourceDetails, []);
+    /** Asks for a name of the source's own; an empty one goes back to the automatic name. */
+    const renameConfluenceSource = useCallback(async (source: ConfluenceSource) => {
+        const current = confluenceSourceTitle(source);
+        const name = await showPrompt(t('sourceNamePrompt'), current, t('rename'), {
+            validate: (v) => (v.trim().length > MAX_SOURCE_NAME ? t('sourceNameTooLong') : null),
+        });
+        if (name === null || name.trim() === current) return;
+        updateConfluenceSource(source.id, { displayName: name.trim() });
+    }, [showPrompt, t, updateConfluenceSource]);
     const viewingSource: SyncedSourceTarget | null = (() => {
         if (!detailsRef) return null;
         if (detailsRef.kind === 'rss') {
@@ -415,6 +428,10 @@ const SourcesPanelComp: React.FC = () => {
                             : syncGitRepoNow(id),
                         );
                     } : undefined}
+                    // Only a Confluence source can be given a name; the others take theirs from the remote.
+                    onRename={canManage && viewingSource.kind === 'confluence'
+                        ? () => { void renameConfluenceSource(viewingSource.source); }
+                        : undefined}
                     onClose={closeSourceDetails}
                 />
             )}

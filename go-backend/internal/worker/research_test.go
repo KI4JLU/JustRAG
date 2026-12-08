@@ -213,7 +213,8 @@ func TestResearchJob_CompleteStoresLibrarySource(t *testing.T) {
 	agent := scriptedAgent{events: []research.ProgressEvent{
 		{Type: "searching", Message: "suche"},
 		{Type: "finding", Findings: []research.Finding{{Content: "f", Sources: []research.SourceRef{{FileName: "Seite", URL: "https://x.example/a"}}}}},
-		{Type: "complete", Report: "Der Bericht."},
+		// As the agent does: the report's event carries every finding again.
+		{Type: "complete", Report: "Der Bericht.", Findings: []research.Finding{{Content: "f", Sources: []research.SourceRef{{FileName: "Seite", URL: "https://x.example/a"}}}}},
 	}}
 	f, h := newResearchFixture(t, agent, true)
 	if err := h(context.Background(), researchTask(t)); err != nil {

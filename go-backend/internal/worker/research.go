@@ -190,9 +190,9 @@ func (d ResearchDeps) execute(jobCtx context.Context, run *research.Run, agent R
 		d.keepProgress(ctx, run.ID, event)
 		if event.Report != "" {
 			report = event.Report
-		}
-		if len(event.Findings) > 0 {
-			findings = append(findings, event.Findings...)
+			// The report's event carries every finding; the "finding"
+			// events before it repeat them one by one.
+			findings = event.Findings
 		}
 		switch event.Type {
 		case "error":

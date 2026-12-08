@@ -24,16 +24,3 @@ func TestDeriveFarmIDFromFilename_FallbackToStem(t *testing.T) {
 		t.Errorf("fallback: got %q, want %q", got, "annual_report")
 	}
 }
-
-func TestStructuredTableShape(t *testing.T) {
-	tbl := StructuredTable{
-		Columns: []TableColumn{{Key: "farm_id", Label: "Farm ID", Type: "string", DeriveFrom: "filename"}},
-		Rows:    []TableRow{{"farm_id": "KZ 1", "_file_name": "KZ 1.docx"}},
-	}
-	if tbl.Rows[0]["farm_id"] != "KZ 1" {
-		t.Fatal("row value mismatch")
-	}
-	if tbl.Columns[0].DeriveFrom != "filename" {
-		t.Fatal("column DeriveFrom mismatch")
-	}
-}

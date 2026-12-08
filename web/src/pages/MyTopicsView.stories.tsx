@@ -234,7 +234,6 @@ function MyTopicsViewHarness(args: MyTopicsViewStoryArgs) {
             onViewTranslator: idle(),
             onViewFiles: () => {},
             onViewProfile: args.onViewProfile,
-            onEditGlobalKb: idle(),
             onViewLegal: idle(),
             // The header search's destinations (KI-837).
             onOpenTopic: args.onOpenTopic,

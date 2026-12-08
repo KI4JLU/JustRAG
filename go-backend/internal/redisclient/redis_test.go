@@ -2,6 +2,7 @@ package redisclient_test
 
 import (
 	"context"
+	"net"
 	"testing"
 
 	"github.com/justrag/go-backend/internal/config"
@@ -9,14 +10,17 @@ import (
 )
 
 func TestNewClient_InvalidAddress(t *testing.T) {
-	cfg := config.RedisConfig{
-		Host: "nonexistent-host",
-		Port: 9999,
-		DB:   0,
+	// A local port nobody listens on: refused at once, no DNS lookup.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	cfg := config.RedisConfig{Host: "127.0.0.1", Port: port}
 
 	client := redisclient.New(cfg)
-	err := client.Ping(context.Background())
+	err = client.Ping(context.Background())
 	if err == nil {
 		t.Fatal("expected ping to fail for invalid address")
 	}

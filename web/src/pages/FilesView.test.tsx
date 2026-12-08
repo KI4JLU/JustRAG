@@ -43,6 +43,7 @@ vi.mock('../utils/dates', async (importOriginal) => {
 const site = vi.hoisted(() => ({ configs: {} as Record<string, string> }));
 vi.mock('../contexts/AuthContext', () => ({
     useAuth: () => ({ user: { id: 'u1', username: 'grace', role: 'user' }, siteConfigs: site.configs }),
+    useOptionalSiteConfigs: () => site.configs,
 }));
 
 function memoryStorage(): Storage {
