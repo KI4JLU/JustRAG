@@ -1,7 +1,7 @@
 import { ShortcutHint } from '../ui/ShortcutHint';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Bot, GitBranch, SquarePen, Trash2, Pencil, FolderPlus, ArrowUp, ArrowDown, ChevronsDownUp, RotateCw,
+    GitBranch, SquarePen, Trash2, Pencil, FolderPlus, ArrowUp, ArrowDown, ChevronsDownUp, RotateCw,
 } from 'lucide-react';
 import {
     Button, HoverPreview, HoverPreviewGroup, SidebarAction, SidebarCardGroup, SidebarCardList, Skeleton,
@@ -486,7 +486,7 @@ export function NewChatButton({ onStarted }: { onStarted: () => void }) {
 const HistoryRailRow = memo(function HistoryRailRow({ item, active, overview, onOpen }: Pick<HistoryRowProps, 'item' | 'active' | 'overview' | 'onOpen'>) {
     const turn = useHistoryTurn(item);
     const agentName = (item.source as ChatListEntry).agentName;
-    const Icon = agentName ? Bot : item.branched ? GitBranch : KIND_ICON[item.kind];
+    const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
     const label = [item.title, agentName, turn.label].filter(Boolean).join(' · ');
     return (
         <li>
