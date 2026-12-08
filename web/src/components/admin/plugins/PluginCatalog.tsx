@@ -67,7 +67,7 @@ const PluginRow = memo(function PluginRow({ item, onEdit, restoreFocus }: { item
         item.connector_count > 0 && countLabel(t, item.connector_count, 'pluginConnector', 'pluginConnectors'),
         t(item.available_to === 'admins' ? 'admAgentAdmins' : 'admAgentAll'),
     ].filter(Boolean).join(' · ');
-    return <Item size="sm" role="listitem" className="rounded-none border-b border-outline-variant px-0 [content-visibility:auto] [contain-intrinsic-size:auto_5rem]">
+    return <Item size="sm" role="listitem" className="rounded-none border-transparent border-b-outline-variant px-0 [content-visibility:auto] [contain-intrinsic-size:auto_5rem]">
         <ItemMedia><IconTile tone="primary" size="lg"><Puzzle aria-hidden="true" /></IconTile></ItemMedia>
         <ItemContent>
             <ItemTitle className="break-all">{item.name}</ItemTitle>

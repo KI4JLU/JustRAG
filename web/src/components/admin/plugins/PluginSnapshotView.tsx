@@ -28,12 +28,17 @@ function snapshotFiles(snapshot: PluginSnapshot): PluginFile[] {
     return files;
 }
 
-const FileButton = memo(function FileButton({ file, selected, onSelect }: { file: PluginFile; selected: boolean; onSelect: (path: string) => void }) {
+/** One file under its folder: the folder is named once, above its first file. */
+const FileButton = memo(function FileButton({ file, folder, selected, onSelect }: {
+    file: PluginFile; folder: string | null; selected: boolean; onSelect: (path: string) => void;
+}) {
+    const name = file.path.slice(file.path.lastIndexOf('/') + 1);
     return <li>
+        {folder && <div className="px-2 pt-2 pb-1 font-mono text-xs break-all text-on-surface-variant">{folder}/</div>}
         <Button type="button" variant={selected ? 'secondary' : 'ghost'} size="sm" aria-current={selected ? 'true' : undefined}
-            className="w-full justify-start" title={file.path} onClick={() => onSelect(file.path)}>
+            aria-label={file.path} className="w-full justify-start" title={file.path} onClick={() => onSelect(file.path)}>
             <FileText aria-hidden="true" />
-            <span className="min-w-0 truncate font-mono text-xs">{file.path}</span>
+            <span className="min-w-0 truncate font-mono text-xs">{name}</span>
         </Button>
     </li>;
 });
@@ -52,7 +57,12 @@ function FileBrowser({ snapshot }: { snapshot: PluginSnapshot }) {
         <div className="flex flex-col gap-4 md:flex-row">
             <nav aria-label={t('pluginFiles')} className="md:w-64 md:shrink-0">
                 <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-                    {files.slice(0, count).map(item => <FileButton key={item.path} file={item} selected={item.path === file.path} onSelect={setPicked} />)}
+                    {files.slice(0, count).map((item, index) => {
+                        const folder = item.path.slice(0, Math.max(0, item.path.lastIndexOf('/')));
+                        const previous = index > 0 ? files[index - 1].path : '';
+                        const shown = folder && folder !== previous.slice(0, Math.max(0, previous.lastIndexOf('/'))) ? folder : null;
+                        return <FileButton key={item.path} file={item} folder={shown} selected={item.path === file.path} onSelect={setPicked} />;
+                    })}
                 </ul>
             </nav>
             <div className="min-w-0 flex-1 overflow-hidden rounded-xl border border-outline-variant">
@@ -68,7 +78,7 @@ function toolList(agent: SnapshotAgent, t: (key: string) => string) {
     return [...new Set(agent.tools)].sort().join(', ') || t('admAgentNoTools');
 }
 
-const ROW = 'rounded-none border-b border-outline-variant px-0';
+const ROW = 'rounded-none border-transparent border-b-outline-variant px-0';
 
 function AgentRow({ agent, other, otherLabel }: { agent: SnapshotAgent; other?: SnapshotAgent; otherLabel: string }) {
     const { t } = useTheme();
