@@ -3,6 +3,7 @@ export const agentContextTranslations = {
   contextRing: { de: 'Kontext: {n} % belegt', en: 'Context: {n}% used' },
   contextUsed: { de: '{n} % belegt', en: '{n}% used' },
   contextThreshold: { de: 'Zusammenfassen ab {n} %', en: 'Summarize at {n}%' },
+  contextInstructionsHint: { de: 'Systemanweisung des Atlas Agent, Beschreibungen der Plugins und Skills', en: 'System instructions of the Atlas Agent, descriptions of plugins and skills' },
   contextInstructions: { de: 'Anweisungen und Plugins', en: 'Instructions and plugins' },
   contextHistory: { de: 'Chatverlauf', en: 'Chat history' },
   contextMessages: { de: '{n} Nachrichten', en: '{n} messages' },

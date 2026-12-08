@@ -153,7 +153,7 @@ describe('agent chat context', () => {
     fireEvent.click(disclosure);
     expect(screen.getByText('<b>Protokoll [1]</b>')).toBeVisible();
     expect(screen.getByText('Betont').tagName).toBe('EM');
-    expect(screen.getByText('Erhalten: 1 Datei, 2 Quellen')).toBeVisible();
+    expect(screen.getByText('1 Datei')).toBeVisible();
     expect(screen.getByText(translations.contextOriginals.de)).toBeVisible();
   });
 

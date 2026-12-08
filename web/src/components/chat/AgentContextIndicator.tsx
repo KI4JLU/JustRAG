@@ -1,7 +1,7 @@
 import { useId, useRef } from 'react';
-import { AccentSwatch, Alert, AlertDescription, Badge, Button, Item, ItemContent, ItemDescription, ItemGroup,
+import { AccentSwatch, Alert, AlertDescription, Button, Item, ItemContent, ItemDescription, ItemGroup,
   ItemTitle, Popover, PopoverBody, PopoverContent, PopoverAction, PopoverFooter, PopoverHeader, PopoverTitle, PopoverTrigger,
-  Separator, Skeleton, Stack } from '@ki4jlu/design-system';
+  Separator, Skeleton, Spinner, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { AgentContextSnapshot, useAgentContext } from '../../hooks/useAgentContext';
 import { userErrorMessage } from '../../utils/userErrors';
@@ -76,7 +76,7 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
       }}>
       <PopoverHeader>
         <PopoverTitle>{t('contextTitle')}</PopoverTitle>
-        <PopoverAction><Badge tone={warning ? 'warning' : 'primary'}>{t('contextUsed').replace('{n}', used)}</Badge></PopoverAction>
+        <PopoverAction><span className={'text-[13px] ' + (warning ? 'text-warning' : 'text-on-surface-variant')}>{t('contextUsed').replace('{n}', used)}</span></PopoverAction>
       </PopoverHeader>
       <PopoverBody>
         <Stack gap="sm" className="p-3">
@@ -89,20 +89,21 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
               <AccentSwatch accent="standard" style={{ background: color }} />
               <ItemContent>
                 <ItemTitle>{t(label)}</ItemTitle>
+                {key === 'instructions' && <ItemDescription>{t('contextInstructionsHint')}</ItemDescription>}
                 {key === 'history' && <ItemDescription>{t(data.messageCount === 1 ? 'contextMessage' : 'contextMessages').replace('{n}', String(data.messageCount))}</ItemDescription>}
                 {key === 'tools' && <ItemDescription>{t(data.toolCallCount === 1 ? 'contextCall' : 'contextCalls').replace('{n}', String(data.toolCallCount))}</ItemDescription>}
               </ItemContent>
               <span>{percent.format(data.shares[key] / 100)}</span>
             </Item>)}
           </ItemGroup>
-          <p>{t('contextExplanation')}</p>
+          <p className="m-0 rounded-xl bg-surface-container-low px-3 py-2.5 text-xs leading-normal text-on-surface-variant">{t('contextExplanation')}</p>
           {canCompact && (error || reason) && <Alert id={reasonId} tone={error ? 'warning' : 'neutral'} live={error ? 'assertive' : 'off'}>
             <AlertDescription>{error || reason}</AlertDescription>
           </Alert>}
         </Stack>
       </PopoverBody>
       {canCompact && <PopoverFooter>
-        <Button type="button" variant="ghost" disabled={!!reason || blocked}
+        <Button type="button" size="sm" disabled={!!reason || blocked}
           aria-describedby={error || reason ? reasonId : undefined} onClick={context.compact}>{t('contextCompact')}</Button>
       </PopoverFooter>}
     </PopoverContent>
@@ -111,5 +112,8 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
 
 export function AgentCompactionNote() {
   const { t } = useTheme();
-  return <Alert tone="info" live="polite"><AlertDescription>{t('contextCompacting')}</AlertDescription></Alert>;
+  return <div role="status" className="flex items-center gap-3 rounded-xl bg-surface-container-low px-3.5 py-2.5 text-[13.5px]">
+    <Spinner aria-hidden="true" className="size-4 text-on-surface-variant" />
+    <span className="flex-1">{t('contextCompacting')}</span>
+  </div>;
 }
