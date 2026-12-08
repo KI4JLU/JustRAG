@@ -17,6 +17,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -46,6 +47,9 @@ type Tool struct {
 	// Timeout bounds one call; 0 means DefaultToolCallTimeout.
 	Timeout time.Duration `json:"-"`
 }
+
+// IsRemote reports whether the tool runs on a remote MCP server.
+func (t Tool) IsRemote() bool { return strings.HasPrefix(t.Origin, "remote:") }
 
 // VisibleError is a tool error whose Msg is safe to show the model and the
 // client. Err keeps the cause for logs and errors.Is (a wrapped
@@ -90,6 +94,15 @@ type ToolResult struct {
 	Structured json.RawMessage `json:"structured,omitempty"`
 	Meta       map[string]any  `json:"meta,omitempty"`
 }
+
+// MetaNoEvidence set to true in ToolResult.Meta marks a Text that only tells
+// the model nothing was found. The planner keeps it out of the answer sources.
+const MetaNoEvidence = "no_evidence"
+
+// MetaFullText set to true in ToolResult.Meta marks Chunks the model asked to
+// read: answer tools render them in full instead of as previews, then Text as
+// a note. The tool itself caps their size.
+const MetaFullText = "full_text"
 
 // ResultChunk is the minimal kb_search-shaped chunk surfaced through
 // the tool layer. It mirrors vector.SearchChunk's user-facing fields

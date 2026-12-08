@@ -336,7 +336,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 		// inside PATCH /api/kb/{id}: the `name` field is owner-only
 		// (system admin on a public KB) — see kbaccess.CanRename.
 		kbAdminChain: func(h http.HandlerFunc) http.Handler {
-			return authMiddleware.Authenticate(kbMw.RequireKBRole(kbaccess.RoleAdmin)(http.HandlerFunc(h)))
+			return authMiddleware.Authenticate(kbAdminInner(kbMw)(h))
 		},
 		// kbAdvancedChain gates the KB "advanced settings" surface
 		// (KbSettingsPanel: RAG settings, Agenten & Teams, Evals, Workflow)
@@ -2021,6 +2021,15 @@ func addSourcesInner(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.Hand
 func manageSourcesInner(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.Handler {
 	return func(h http.HandlerFunc) http.Handler {
 		return kbMw.RequireKBCapability(kbaccess.RoleEdit, kbaccess.CapManageSources)(h)
+	}
+}
+
+// kbAdminInner is the authorization core of kbAdminChain, without the outer
+// Authenticate wrapper. A named function so the chain tests exercise what is
+// installed, not a copy of it (see kbAdvancedInner).
+func kbAdminInner(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.Handler {
+	return func(h http.HandlerFunc) http.Handler {
+		return kbMw.RequireKBRole(kbaccess.RoleAdmin)(h)
 	}
 }
 

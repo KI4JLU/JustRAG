@@ -141,6 +141,8 @@ type ChatMessage struct {
 type ChatTool struct {
 	Type     string           `json:"type"` // always "function"
 	Function ChatToolFunction `json:"function"`
+	// Remote marks a tool of a remote MCP server; never sent to the model.
+	Remote bool `json:"-"`
 }
 
 // ChatToolFunction is the schema-side definition the model sees: a name,

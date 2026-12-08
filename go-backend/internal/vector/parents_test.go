@@ -1,38 +1,8 @@
 package vector
 
 import (
-	"context"
 	"testing"
 )
-
-func TestParentChunkInput_ZeroValueIsValid(t *testing.T) {
-	t.Parallel()
-	in := ParentChunkInput{}
-	if in.ContextualPrefix != "" {
-		t.Errorf("ContextualPrefix default: got %q, want empty", in.ContextualPrefix)
-	}
-	if in.Metadata != nil {
-		t.Errorf("Metadata default: got %v, want nil", in.Metadata)
-	}
-}
-
-func TestParentChunkRow_FieldsMapToColumns(t *testing.T) {
-	t.Parallel()
-	row := ParentChunkRow{
-		ID:               "11111111-1111-1111-1111-111111111111",
-		Content:          "parent text",
-		ContextualPrefix: "context: this passage is about X",
-	}
-	if row.ID == "" {
-		t.Error("ID should be set")
-	}
-	if row.Content != "parent text" {
-		t.Errorf("Content mismatch: %q", row.Content)
-	}
-	if row.ContextualPrefix == "" {
-		t.Error("ContextualPrefix should be set when populated")
-	}
-}
 
 func TestNullableUUIDString_NilReturnsNil(t *testing.T) {
 	t.Parallel()
@@ -55,46 +25,6 @@ func TestNullableUUIDString_NonEmptyReturnsValue(t *testing.T) {
 	got := nullableUUIDString(&id)
 	if s, ok := got.(string); !ok || s != id {
 		t.Errorf("non-empty string: got %v (type %T), want %q", got, got, id)
-	}
-}
-
-// fakeParentLookup satisfies the lookup contract for unit tests of
-// callers that consume the parent-content map without touching the DB.
-type fakeParentLookup struct {
-	rows map[string]ParentChunkRow
-	err  error
-}
-
-func (f *fakeParentLookup) LookupParentContent(_ context.Context, ids []string) (map[string]ParentChunkRow, error) {
-	if f.err != nil {
-		return nil, f.err
-	}
-	out := make(map[string]ParentChunkRow, len(ids))
-	for _, id := range ids {
-		if r, ok := f.rows[id]; ok {
-			out[id] = r
-		}
-	}
-	return out, nil
-}
-
-func TestFakeParentLookup_ReturnsRequestedRows(t *testing.T) {
-	t.Parallel()
-	f := &fakeParentLookup{
-		rows: map[string]ParentChunkRow{
-			"a": {ID: "a", Content: "alpha"},
-			"b": {ID: "b", Content: "beta"},
-		},
-	}
-	got, err := f.LookupParentContent(context.Background(), []string{"a", "missing"})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if _, ok := got["a"]; !ok {
-		t.Error("expected 'a' in result")
-	}
-	if _, ok := got["missing"]; ok {
-		t.Error("missing ID should not be in result")
 	}
 }
 

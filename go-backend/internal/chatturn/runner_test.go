@@ -246,6 +246,7 @@ func TestRunnerShutdown(t *testing.T) {
 }
 
 func TestRunnerCheckpointAndCancel(t *testing.T) {
+	t.Parallel()
 	// Oracle: confirmed cancellation settles the last text, but a rejected
 	// owner fence cancels local work without attempting a stale final write.
 	for _, tc := range []struct {
@@ -336,32 +337,36 @@ func TestRunnerDeadline(t *testing.T) {
 }
 
 func TestShutdownTimesOutWhileExecutorUnwinds(t *testing.T) {
-	// Oracle: a settled turn is still active until its executor returns.
-	// Shutdown reports its bounded timeout while a provider ignores cancel.
-	store := &runnerFake{settled: make(chan settledTurn, 1)}
-	r := NewRunner(t.Context(), store, &relayFake{}, settings{"chat_async_turns_enabled": "true"})
-	started, release := make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() {
-		close(release)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		require.NoError(t, r.Shutdown(ctx))
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		// Oracle: a settled turn is still active until its executor returns.
+		// Shutdown reports its bounded timeout while a provider ignores cancel.
+		store := &runnerFake{settled: make(chan settledTurn, 1)}
+		r := NewRunner(t.Context(), store, &relayFake{}, settings{"chat_async_turns_enabled": "true"})
+		started, release := make(chan struct{}), make(chan struct{})
+		t.Cleanup(func() {
+			close(release)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			require.NoError(t, r.Shutdown(ctx))
+		})
+		_, _, err := r.Start(t.Context(), admission(), func(ctx context.Context, _ Snapshot, _ *Sink) error {
+			close(started)
+			<-ctx.Done()
+			<-release
+			return ctx.Err()
+		})
+		require.NoError(t, err)
+		getWithin(t, started)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, r.Shutdown(ctx), context.DeadlineExceeded)
+		require.Equal(t, Interrupted, getWithin(t, store.settled).ending.reason)
 	})
-	_, _, err := r.Start(t.Context(), admission(), func(ctx context.Context, _ Snapshot, _ *Sink) error {
-		close(started)
-		<-ctx.Done()
-		<-release
-		return ctx.Err()
-	})
-	require.NoError(t, err)
-	getWithin(t, started)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, r.Shutdown(ctx), context.DeadlineExceeded)
-	require.Equal(t, Interrupted, getWithin(t, store.settled).ending.reason)
 }
 
 func TestRunnerCancelsPostWorkOnAccessLoss(t *testing.T) {
+	t.Parallel()
 	// Oracle: the post context is cancelled by the permission poll and the
 	// only settlement closes the window at the first answer's cursor and text.
 	var revoked atomic.Bool
@@ -416,6 +421,7 @@ func TestRunnerCancelsPostWorkOnAccessLoss(t *testing.T) {
 }
 
 func TestRunnerQueuedTurn(t *testing.T) {
+	t.Parallel()
 	// Oracle: a queued turn runs its work only after the store reports the
 	// start, with the start's deadline; a cancel while queued settles it as
 	// stopped without running the work; a freed local slot polls at once.
@@ -427,6 +433,7 @@ func TestRunnerQueuedTurn(t *testing.T) {
 	cfg := settings{"chat_async_turns_enabled": "true", "chat_turn_max_concurrent_per_user": "2"}
 
 	t.Run("starts when a slot frees", func(t *testing.T) {
+		t.Parallel()
 		var free atomic.Bool
 		attempts := make(chan struct{}, 16)
 		deadline := time.Now().Add(time.Hour)
@@ -461,6 +468,7 @@ func TestRunnerQueuedTurn(t *testing.T) {
 	})
 
 	t.Run("cancel while queued", func(t *testing.T) {
+		t.Parallel()
 		var cancelled atomic.Bool
 		store := &runnerFake{settled: make(chan settledTurn, 1), admitFn: queuedAdmit}
 		store.startFn = func(lease, int, time.Duration) (startResult, error) {
@@ -481,6 +489,7 @@ func TestRunnerQueuedTurn(t *testing.T) {
 	})
 
 	t.Run("an unreadable limit queues and keeps the turn waiting", func(t *testing.T) {
+		t.Parallel()
 		limits := make(chan int, 16)
 		store := &runnerFake{settled: make(chan settledTurn, 1)}
 		store.admitFn = func(in Admission, limit int, runtime time.Duration) (Snapshot, lease, error) {
@@ -502,27 +511,31 @@ func TestRunnerQueuedTurn(t *testing.T) {
 	})
 
 	t.Run("a slow config read leaves the renewal its budget", func(t *testing.T) {
-		renewals := make(chan error, 16)
-		store := &runnerFake{settled: make(chan settledTurn, 1), admitFn: queuedAdmit}
-		store.startCtx = func(ctx context.Context) { renewals <- ctx.Err() }
-		store.startFn = func(lease, int, time.Duration) (startResult, error) { return startResult{}, nil }
-		blocking := blockingLimit{settings: cfg, release: make(chan struct{})}
-		r := NewRunner(t.Context(), store, &relayFake{}, blocking)
-		_, _, err := r.Start(t.Context(), admission(), func(context.Context, Snapshot, *Sink) error { return nil })
-		require.NoError(t, err)
-		select {
-		case err := <-renewals:
-			require.NoError(t, err, "the renewal must not inherit the expired config budget")
-		case <-time.After(databaseTimeout + time.Second):
-			t.Fatal("no lease renewal")
-		}
-		close(blocking.release)
-		shutdownCtx, cancel := context.WithCancel(t.Context())
-		cancel()
-		require.NoError(t, r.Shutdown(shutdownCtx))
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			renewals := make(chan error, 16)
+			store := &runnerFake{settled: make(chan settledTurn, 1), admitFn: queuedAdmit}
+			store.startCtx = func(ctx context.Context) { renewals <- ctx.Err() }
+			store.startFn = func(lease, int, time.Duration) (startResult, error) { return startResult{}, nil }
+			blocking := blockingLimit{settings: cfg, release: make(chan struct{})}
+			r := NewRunner(t.Context(), store, &relayFake{}, blocking)
+			_, _, err := r.Start(t.Context(), admission(), func(context.Context, Snapshot, *Sink) error { return nil })
+			require.NoError(t, err)
+			select {
+			case err := <-renewals:
+				require.NoError(t, err, "the renewal must not inherit the expired config budget")
+			case <-time.After(databaseTimeout + time.Second):
+				t.Fatal("no lease renewal")
+			}
+			close(blocking.release)
+			shutdownCtx, cancel := context.WithCancel(t.Context())
+			cancel()
+			require.NoError(t, r.Shutdown(shutdownCtx))
+		})
 	})
 
 	t.Run("a retried start keeps the renewed lease", func(t *testing.T) {
+		t.Parallel()
 		// The start committed long ago, but the retry renewed the lease: a
 		// failed checkpoint must not make the worker give the turn up.
 		failed := make(chan struct{})
@@ -552,6 +565,7 @@ func TestRunnerQueuedTurn(t *testing.T) {
 	})
 
 	t.Run("access is checked again at the start", func(t *testing.T) {
+		t.Parallel()
 		store := &runnerFake{settled: make(chan settledTurn, 1), admitFn: queuedAdmit}
 		store.startFn = func(lease, int, time.Duration) (startResult, error) {
 			return startResult{started: true, startedAt: time.Now(), deadline: time.Now().Add(time.Hour)}, nil
@@ -574,6 +588,7 @@ func TestRunnerQueuedTurn(t *testing.T) {
 	})
 
 	t.Run("local finish nudges the queue", func(t *testing.T) {
+		t.Parallel()
 		attempts := make(chan struct{}, 16)
 		store := &runnerFake{settled: make(chan settledTurn, 2)}
 		release := make(chan struct{})

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildCitationModel, cleanSourceTitle, originUrlOf, parseTableChunk, recordForSpan, sourceKind, withoutOriginLine } from './sourceDisplay';
+import { buildCitationModel, cleanSourceTitle, isConfluenceUrl, originUrlOf, parseTableChunk, recordForSpan, sourceKind, withoutOriginLine } from './sourceDisplay';
 
 const src = (index: number, fileName: string, fileId = fileName, pages?: number[]) => ({ index, fileName, fileId, content: '', score: 0.5, pages });
 
@@ -69,5 +69,25 @@ describe('origin line', () => {
     const text = '# Title\n\nSource: https://wiki.example/x\n\nBody';
     expect(originUrlOf(text)).toBe('https://wiki.example/x');
     expect(withoutOriginLine(text)).toBe('# Title\n\nBody');
+  });
+});
+
+describe('isConfluenceUrl', () => {
+  it('matches links under the base URL only', () => {
+    const base = 'https://confluence.example.com/confluence/';
+    expect(isConfluenceUrl('https://confluence.example.com/confluence/display/A/B', base)).toBe(true);
+    expect(isConfluenceUrl('https://confluence.example.com/confluence', base)).toBe(true);
+    expect(isConfluenceUrl('https://en.wikipedia.org/wiki/Tetris', base)).toBe(false);
+    expect(isConfluenceUrl('https://confluence.example.com/confluence-old/x', base)).toBe(false);
+    expect(isConfluenceUrl('https://other.org/confluence/x', base)).toBe(false);
+  });
+  it('is false without a usable base URL', () => {
+    expect(isConfluenceUrl('https://x.atlassian.net/wiki/spaces/A', undefined)).toBe(false);
+    expect(isConfluenceUrl('https://x.org/a', 'not a url')).toBe(false);
+    // An address that is no web address cannot be the base.
+    expect(isConfluenceUrl('https://confluence.example.com/docs/page', 'ftp://confluence.example.com/docs')).toBe(false);
+    expect(isConfluenceUrl('ftp://confluence.example.com/docs/page', 'https://confluence.example.com/docs')).toBe(false);
+    // http and https of one host are the same system.
+    expect(isConfluenceUrl('http://confluence.example.com/docs/page', 'https://confluence.example.com/docs')).toBe(true);
   });
 });

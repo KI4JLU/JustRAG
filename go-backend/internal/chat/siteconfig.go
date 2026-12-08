@@ -194,16 +194,6 @@ func CitationValidationEnabled(ctx context.Context, reader SiteConfigReader) boo
 	return readBool(ctx, reader, "citation_validation_enabled", true)
 }
 
-// AdaptiveRoutingEnabled reports whether the Phase 2 §C tiered routing
-// should fire. When true, PrepareChatContext disables CRAG for queries
-// the Phase 1 classifier labeled QueryTypeLookup (and that didn't carry
-// an explicit Enhance setting from the caller). Default off — existing
-// deployments are bit-for-bit unchanged. Tunable via site_configs key
-// "adaptive_routing_enabled".
-func AdaptiveRoutingEnabled(ctx context.Context, reader SiteConfigReader) bool {
-	return readBool(ctx, reader, "adaptive_routing_enabled", false)
-}
-
 // RAGASSamplingEnabled reports whether the production-traffic RAGAS sampling
 // task should fire on completed chat responses. When true, runPostResponseTasks
 // rolls a per-response dice against RAGASSamplingRate and enqueues an Asynq
