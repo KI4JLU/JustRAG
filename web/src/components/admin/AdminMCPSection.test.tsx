@@ -23,7 +23,7 @@ const status = {
 };
 const footer = () => within(document.querySelector<HTMLElement>('[data-slot="settings-dialog-footer"]')!);
 const save = () => footer().getByRole('button', { name: 'Einstellungen speichern' });
-const add = () => footer().getByRole('button', { name: 'Server hinzufügen' });
+const add = () => screen.getByRole('button', { name: 'Server hinzufügen' });
 const renderTools = () => render(<AdminHarness section="mcp" userRole="superadmin" />);
 
 async function stageBearer() {
@@ -50,7 +50,7 @@ describe('MCP settings', () => {
         expect(code).toHaveAttribute('aria-checked', 'true');
         await userEvent.click(code);
         await userEvent.click(screen.getByRole('switch', { name: /chat_use_mcp_tools/ }));
-        await userEvent.click(screen.getByRole('button', { name: /Katalog.*Erreichbar/ }));
+        await userEvent.click(screen.getByRole('button', { name: 'Werkzeuge von Katalog anzeigen' }));
         expect(screen.getByText('catalog_search')).toBeInTheDocument();
         vi.mocked(axios.post).mockResolvedValue({ data: { chat_use_mcp_tools: 'true', chat_code_exec_enabled: 'false' } });
         await userEvent.click(save());
@@ -84,7 +84,6 @@ describe('MCP settings', () => {
         });
         expect(axios.post).toHaveBeenNthCalledWith(2, expect.stringMatching(/\/api\/admin\/mcp\/reload$/),
             undefined, { signal: expect.any(AbortSignal) });
-        await userEvent.click(screen.getByRole('button', { name: /Wetter.*Nicht erreichbar/ }));
         expect(screen.getByText('Timeout')).toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', { name: /Als JSON bearbeiten/ }));
         expect(screen.getByRole('textbox', { name: /Als JSON bearbeiten/ })).toHaveValue(JSON.stringify([maskedCatalog, maskedWeather]));
@@ -111,7 +110,7 @@ describe('MCP settings', () => {
         await screen.findByText('kb_search');
         await userEvent.click(add());
         await userEvent.type(screen.getByLabelText('Servername'), 'Entwurf');
-        await userEvent.click(footer().getByRole('button', { name: 'Abbrechen' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Abbrechen' }));
         await userEvent.click(add());
         expect(screen.getByLabelText('Servername')).toHaveValue('');
         await userEvent.type(screen.getByLabelText('Servername'), 'Dokumente');
@@ -122,6 +121,17 @@ describe('MCP settings', () => {
             masked, { name: 'Dokumente', url: 'https://docs.example/mcp' },
         ], null, 2));
         expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('removes a server from its menu and saves the list without it', async () => {
+        renderTools();
+        await screen.findByText('kb_search');
+        await userEvent.click(screen.getByRole('button', { name: 'Weitere Aktionen für Katalog' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: 'Server entfernen' }));
+        expect(screen.queryByText('Katalog')).toBeNull();
+        vi.mocked(axios.post).mockResolvedValueOnce({ data: { mcp_servers: '[]' } }).mockResolvedValueOnce({ data: { ...status, servers: [], server_spec: [] } });
+        await userEvent.click(save());
+        expect(axios.post).toHaveBeenNthCalledWith(1, expect.stringMatching(/\/api\/site-config$/), { configs: { mcp_servers: '[]' } });
     });
 
     it('retains staged edits through section and search navigation until saved', async () => {
@@ -198,7 +208,7 @@ describe('MCP settings', () => {
         expect(save()).toBeDisabled();
         expect(add()).toBeDisabled();
         expect(screen.getByText('Gib ein gültiges JSON-Array ein.')).toBeInTheDocument();
-        const check = () => footer().getByRole('button', { name: 'Status prüfen' });
+        const check = () => screen.getByRole('button', { name: 'Status prüfen' });
         vi.mocked(axios.post).mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ data: status });
         await userEvent.click(check());
         expect(await screen.findByText(/Der Serverstatus konnte nicht geladen werden/)).toBeInTheDocument();
