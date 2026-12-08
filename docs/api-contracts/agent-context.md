@@ -52,6 +52,7 @@ A recovered running `STATE_SNAPSHOT` includes `contextCompacting: true` while th
 | 409 | `context_busy` | A turn or another maintenance request has the thread. Retry after it settles. |
 | 409 | `context_nothing_to_compact` | There is no eligible older prefix beyond the retained tail. |
 | 409 | `context_compaction_disabled` | The global compaction switch is off. |
+| 502 | `context_summary_failed` | The summarizer call failed or returned an incomplete summary (for example a summary model the provider key cannot use). Nothing was stored. |
 | 409 | `not_available_in_preview` | Manual compaction requires the normal owner view. |
 | 429 | Rate limiter response | Wait before requesting another generation. |
 
