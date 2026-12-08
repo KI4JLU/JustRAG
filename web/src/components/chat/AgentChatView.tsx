@@ -4,6 +4,7 @@ import { AgentComposerForm } from './AgentComposerForm';
 import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { AgentFileSection } from './AgentFiles';
 import { AgentProtocolPanel } from './AgentProtocolPanel';
+import { StartGlow, TitleCard } from '../kbSettings/assistant/StartPageParts';
 import { AgentWorkContext, useWorkingFor } from '../agentSteps/workTime';
 import { ApprovalResult } from './AgentApproval';
 import { useAgentActivity } from '../../hooks/useAgentActivity';
@@ -37,7 +38,7 @@ import { LibrarySidePanel } from '../files/LibrarySidePanel';
 import { useLibraryPreview } from '../files/useLibraryPreview';
 
 interface Props {
-  agent: Pick<ChatAgent, 'id' | 'name'>;
+  agent: Pick<ChatAgent, 'id' | 'name'> & Partial<Pick<ChatAgent, 'description'>>;
   entry: ChatEntry | null;
   topics: ReadonlyMap<string, KnowledgeBase>;
   topicsStatus: 'loading' | 'loaded' | 'failed';
@@ -164,7 +165,7 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
         content: <AgentProtocolPanel key={marker?.turn?.revision ?? 0} chatId={entry.id} /> }] : undefined}
       filesPanel={<LibrarySidePanel chatFiles={<AgentFileSection messages={chat.messages} />} kbId={kbId ?? ''} canAdd={false} canAttach={false}
         canPreviewIn={id => id !== kbId || (!!kb && rights.previewSources)} />}>
-      <ChatStage width={width} empty={!entry && !chat.messages.length} footer={t('agentChatFooter')}
+      <ChatStage className="relative isolate" width={width} empty={!entry && !chat.messages.length} footer={t('agentChatFooter')}
         header={entry?.kbId ? (kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> :
           resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
           // A topic picked in the + menu, before the first message binds it.
@@ -188,7 +189,13 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
         </>}>
         {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
           <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :
-          !entry && !chat.messages.length ? <ChatStageColumn><h1>{agent.name}</h1></ChatStageColumn> : (
+          !entry && !chat.messages.length ? <>
+            {/* The start page of a topic chat: its glow and title block, for the agent. */}
+            <StartGlow category={null} />
+            <ChatStageColumn><div className="w-full max-w-2xl px-4 text-left">
+              <TitleCard title={agent.name} category={null} description={agent.description ?? ''} />
+            </div></ChatStageColumn>
+          </> : (
             <MessageScrollerProvider key={chat.transcriptKey} autoScroll={autoScroll} defaultScrollPosition="last-anchor">
               <MessageScroller>
                 <MessageScrollerViewport>
