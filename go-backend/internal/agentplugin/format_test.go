@@ -34,3 +34,16 @@ func TestSourceBoundary(t *testing.T) {
 		require.False(t, Allowed(entries, src))
 	}
 }
+
+func TestManifestIgnoresClaudeCodeFields(t *testing.T) {
+	files := map[string]string{"skills/study/SKILL.md": exampleSkill,
+		".claude-plugin/plugin.json": `{"name":"study","description":"d","version":"7.0.2","author":{"name":"A","email":"a@example.org"},"license":"MIT","keywords":["skills","tdd"]}`}
+	s, err := Parse(files)
+	require.NoError(t, err)
+	require.Equal(t, Manifest{Name: "study", Description: "d", Version: "7.0.2"}, s.Manifest)
+	for _, src := range []string{`{"name":"a","Name":"b"}`, `{"name":"a"} {}`, `{"name":7}`, `{"description":"no name"}`, `["name"]`} {
+		files[".claude-plugin/plugin.json"] = src
+		_, err := Parse(files)
+		require.Error(t, err, src)
+	}
+}
