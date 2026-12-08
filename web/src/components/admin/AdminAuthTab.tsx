@@ -174,7 +174,6 @@ function renderOidcFields(form: FormData, setForm: SetForm, v: AuthValidation, t
                 label={t('oidcClientSecret')}
                 type="password"
                 value={cfg.clientSecret}
-                placeholder="********"
                 help={t('oidcClientSecretHelp')}
                 onChange={e => setForm({ ...form, config: { ...cfg, clientSecret: e.target.value } })}
             />
