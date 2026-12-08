@@ -29,9 +29,11 @@ class NoopIntersectionObserver {
 }
 globalThis.IntersectionObserver ??= NoopIntersectionObserver as unknown as typeof IntersectionObserver;
 // …and reads its breakpoint options through matchMedia, which jsdom lacks too.
-// A default that matches nothing; suites that test media queries stub their own.
+// The default is the desktop arrangement (`min-width` matches, nothing else does), as in
+// `stubViewport()`: the design system picks its narrow layouts in JavaScript, and there the
+// navigation of a settings window is a level of its own. Narrow suites call `stubViewport(false)`.
 window.matchMedia ??= ((query: string) => ({
-  matches: false,
+  matches: query.includes('min-width'),
   media: query,
   onchange: null,
   addListener: () => {},
