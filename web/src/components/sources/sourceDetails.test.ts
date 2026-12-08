@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ConfluenceSource, GitRepoSource } from '../../types';
-import { crawledPageTitle, syncedSourceErrorKey } from './sourceDetails';
+import { confluenceSourceTitle, crawledPageTitle, sourceDetailsTitle, syncedSourceErrorKey } from './sourceDetails';
 
 describe('crawledPageTitle', () => {
     it('drops the address hash and the extension a crawl gives a page', () => {
@@ -39,5 +39,25 @@ describe('syncedSourceErrorKey', () => {
     it('keeps the per-kind message for the other kinds', () => {
         const git = { kind: 'git' as const, source: { status: 'error' } as GitRepoSource };
         expect(syncedSourceErrorKey(git)).toBe('gitRepoSyncError');
+    });
+});
+
+describe('confluenceSourceTitle', () => {
+    const src = (over: Partial<ConfluenceSource>) => ({ spaceKey: 'VERW002', rootPageTitle: null, spaceName: null, displayName: null, ...over });
+
+    it('reads by the name the user gave, else the page, else the space name, else the key', () => {
+        expect(confluenceSourceTitle(src({ displayName: 'Mein Name', rootPageTitle: 'Handbuch', spaceName: 'Verwaltung' }))).toBe('Mein Name');
+        expect(confluenceSourceTitle(src({ rootPageTitle: 'Handbuch', spaceName: 'Verwaltung' }))).toBe('Handbuch');
+        expect(confluenceSourceTitle(src({ spaceName: 'Verwaltung' }))).toBe('Verwaltung');
+        expect(confluenceSourceTitle(src({}))).toBe('VERW002');
+    });
+
+    it('skips blank names, and an older backend without the fields still reads by the key', () => {
+        expect(confluenceSourceTitle(src({ displayName: '  ', rootPageTitle: '', spaceName: 'Verwaltung' }))).toBe('Verwaltung');
+        expect(confluenceSourceTitle({ spaceKey: 'VERW002' } as ConfluenceSource)).toBe('VERW002');
+    });
+
+    it('is the title of the details dialog', () => {
+        expect(sourceDetailsTitle({ kind: 'confluence', source: src({ spaceName: 'Verwaltung' }) as ConfluenceSource })).toBe('Verwaltung');
     });
 });

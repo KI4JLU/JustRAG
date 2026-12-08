@@ -16,7 +16,7 @@ import { useUploadStorageNotice } from '../hooks/useUploadStorageNotice';
 import { useToast } from '../contexts/ToastContext';
 import { ConfluenceModal } from '../components/sidebar/ConfluenceModal';
 import { SyncScheduleSelect } from '../components/sidebar/SyncScheduleSelect';
-import { syncedSourceErrorKey } from '../components/sources/sourceDetails';
+import { confluenceSourceTitle, syncedSourceErrorKey } from '../components/sources/sourceDetails';
 import { errorInfo, uploadFailureMessage, userErrorMessage } from '../utils/userErrors';
 
 interface GlobalKbSettingsProps {
@@ -356,7 +356,7 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
         }
     };
 
-    const handleAddConfluenceSource = async (data: { spaceKey: string; rootPageId?: string; rootPageTitle?: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule; connectionId: string }) => {
+    const handleAddConfluenceSource = async (data: { spaceKey: string; spaceName?: string; rootPageId?: string; rootPageTitle?: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule; connectionId: string }) => {
         setConfluenceLoading(true);
         try {
             await axios.post(`${API_BASE_URL}/api/kb/${kb.id}/confluence-sources`, data);
@@ -809,7 +809,7 @@ export const GlobalKbSettings: React.FC<GlobalKbSettingsProps> = ({ kb, onBack, 
                                         }}>
                                             <div style={{ flex: 1, minWidth: 0 }}>
                                                 <div style={{ fontSize: '0.8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                    {source.spaceKey}{source.rootPageTitle ? ` / ${source.rootPageTitle}` : ''}
+                                                    {confluenceSourceTitle(source)}
                                                 </div>
                                                 <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>{source.status} · {source.pageCount} {t('pages')}</div>
                                                 {syncedSourceErrorKey({ kind: 'confluence', source }) && (

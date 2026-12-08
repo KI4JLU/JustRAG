@@ -782,6 +782,10 @@ export interface ConfluenceSource {
     spaceKey: string;
     rootPageId: string | null;
     rootPageTitle: string | null;
+    /** The space's name in Confluence, refreshed by every sync. */
+    spaceName?: string | null;
+    /** The name the user gave the source; it wins over the page and space names. */
+    displayName?: string | null;
     includeAttachments: boolean;
     syncSchedule: SyncSchedule;
     nextSyncAt: string | null;
