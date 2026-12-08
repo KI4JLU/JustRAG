@@ -76,6 +76,53 @@ func strictJSON(src string, dst any) error {
 	return nil
 }
 
+// manifestJSON reads the three fields Atlas uses and ignores the others a
+// Claude Code manifest carries (author, homepage, keywords …). A repeated
+// top-level key stays an error: encoding/json would silently pick one.
+func manifestJSON(src string, m *Manifest) error {
+	dec := json.NewDecoder(strings.NewReader(src))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return errors.New("expected a plugin manifest object")
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		key, _ := tok.(string)
+		if seen[strings.ToLower(key)] {
+			return errors.New("duplicate plugin JSON key")
+		}
+		seen[strings.ToLower(key)] = true
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
+			return err
+		}
+		var dst *string
+		switch key {
+		case "name":
+			dst = &m.Name
+		case "description":
+			dst = &m.Description
+		case "version":
+			dst = &m.Version
+		}
+		if dst != nil {
+			if err := json.Unmarshal(raw, dst); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return errors.New("expected one JSON document")
+	}
+	return nil
+}
+
 func checkJSONObject(dec *json.Decoder, depth int) error {
 	tok, err := dec.Token()
 	if err != nil {
@@ -149,7 +196,7 @@ func Parse(files map[string]string) (Snapshot, error) {
 					continue
 				}
 			}
-			if strictJSON(body, &s.Manifest) != nil || strings.TrimSpace(s.Manifest.Name) == "" || utf8.RuneCountInString(s.Manifest.Name) > 100 || utf8.RuneCountInString(s.Manifest.Version) > 100 || utf8.RuneCountInString(s.Manifest.Description) > 1000 {
+			if manifestJSON(body, &s.Manifest) != nil || strings.TrimSpace(s.Manifest.Name) == "" || utf8.RuneCountInString(s.Manifest.Name) > 100 || utf8.RuneCountInString(s.Manifest.Version) > 100 || utf8.RuneCountInString(s.Manifest.Description) > 1000 {
 				return s, errors.New("invalid plugin manifest")
 			}
 		case p == ".mcp.json":
