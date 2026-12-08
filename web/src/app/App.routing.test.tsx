@@ -1081,7 +1081,7 @@ describe('Atlas agent chat in the shell', () => {
     enable(url => url.endsWith('/api/chats') ? { chats: [entry, CHATS[0]], nextCursor: null } : undefined);
     render(<App />);
     const row = await screen.findByText(entry.title, { selector: '[data-testid="history-item-title"]' }, SLOW);
-    expect(within(row.closest('li')!).getByText(agent.name)).toBeInTheDocument();
+    expect(within(row.closest('li')!).getByLabelText(agent.name)).toBeInTheDocument();
     expect(screen.getByText(CHATS[0].title)).toBeInTheDocument();
     await userEvent.click(row);
     expect(await screen.findByText(ANSWERS[C9])).toBeVisible();
@@ -1454,7 +1454,7 @@ describe('Atlas agent chat in the shell', () => {
     render(<App />);
     if (origin === 'sidebar') {
       const row = await screen.findByText(entry.title, { selector: '[data-testid="history-item-title"]' }, SLOW);
-      expect(within(row.closest('li')!).getByText(historical.agentName)).toBeVisible();
+      expect(within(row.closest('li')!).getByLabelText(historical.agentName)).toBeVisible();
       await userEvent.click(row);
     }
     expect(await screen.findByText(ANSWERS[C9], {}, SLOW)).toBeVisible();
