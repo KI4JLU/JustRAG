@@ -30,6 +30,7 @@ type agentChatStore interface {
 	agentTurnQuestion(ctx context.Context, chatID, runID string) (*string, error)
 	addAgentQuestion(ctx context.Context, runID string, p AddMessageParams) (*MessageRow, error)
 	AddMessage(ctx context.Context, p AddMessageParams) (*MessageRow, error)
+	agentSkillSteps(ctx context.Context, chatID string) ([]TrajectoryEvent, error)
 }
 
 // agentChatHooks maps AG-UI threads onto chats (threadId = chat id) and
@@ -175,6 +176,11 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 	if h.retriever != nil {
 		sources = h.retriever.Sources()
 	}
+	// The answer is worth more than its step list: a failed read leaves the steps out.
+	steps, err := h.store.agentSkillSteps(ctx, threadID)
+	if err != nil {
+		logctx.From(ctx).Warn("agentchat: read skill steps", "chat_id", threadID, "error", err)
+	}
 	msg, err := h.store.AddMessage(ctx, AddMessageParams{
 		ChatID:          threadID,
 		Role:            "ai",
@@ -182,6 +188,7 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 		Sources:         sources,
 		Reasoning:       reasoning,
 		ParentMessageID: parent,
+		Trajectory:      steps,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agentchat: store answer: %w", err)
@@ -246,4 +253,52 @@ func linkedAgentQuestion(ctx context.Context, db agentChatQuery, chatID, runID s
 		return nil, fmt.Errorf("find linked agent question: %w", err)
 	}
 	return id, nil
+}
+
+// AgentSkillLoadStage is the trajectory stage of one skill the agent loaded
+// for an answer; Query carries the skill's name.
+const AgentSkillLoadStage = "agent_skill_load"
+
+// agentSkillSteps lists the skills loaded for the answer that is about to be
+// stored: see skillSteps.
+func (s *PGStore) agentSkillSteps(ctx context.Context, chatID string) ([]TrajectoryEvent, error) {
+	return skillSteps(ctx, s.pool, chatID, nil)
+}
+
+type skillStepQuery interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// skillSteps lists the skills loaded since the turn's question, one step per
+// skill in loading order. The question is the last user message before the
+// answer row (answerID), or the chat's last one while no answer row exists.
+// Reads of a skill's resource files are not steps.
+func skillSteps(ctx context.Context, db skillStepQuery, chatID string, answerID *string) ([]TrajectoryEvent, error) {
+	rows, err := db.Query(ctx, `
+		SELECT e.details->>'skill'
+		FROM harness_plugin_events e
+		WHERE e.chat_id = $1::uuid AND e.kind = 'agent.skill_load'
+		  AND COALESCE(e.details->>'resource', '') = ''
+		  AND e.ts >= (
+			SELECT max(q.created_at) FROM messages q
+			WHERE q.chat_id = $1::uuid AND q.role = 'user'
+			  AND ($2::uuid IS NULL OR q.created_at <= (SELECT a.created_at FROM messages a WHERE a.id = $2::uuid)))
+		ORDER BY e.ts, e.id`, chatID, answerID)
+	if err != nil {
+		return nil, fmt.Errorf("agentchat: skill steps: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[*string])
+	if err != nil {
+		return nil, fmt.Errorf("agentchat: skill steps: %w", err)
+	}
+	var steps []TrajectoryEvent
+	seen := map[string]bool{}
+	for _, name := range names {
+		if name == nil || *name == "" || seen[*name] {
+			continue
+		}
+		seen[*name] = true
+		steps = append(steps, TrajectoryEvent{Stage: AgentSkillLoadStage, Step: len(steps) + 1, Query: *name})
+	}
+	return steps, nil
 }
