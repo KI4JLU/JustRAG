@@ -14,8 +14,8 @@ export const agentContextTranslations = {
   contextCall: { de: '1 Aufruf', en: '1 call' },
   contextFree: { de: 'Frei', en: 'Free' },
   contextExplanation: {
-    de: 'Wird es voll, fasst Atlas ältere Nachrichten zusammen. Quellen, Dateien und offene Aufgaben bleiben erhalten. Du kannst einfach weiterschreiben.',
-    en: 'When space runs low, Atlas summarizes older messages. Sources, files and open tasks are preserved. You can keep writing.',
+    de: 'Bei langen Chats fasst Atlas ältere Nachrichten zusammen. Quellen, Dateien und offene Aufgaben bleiben erhalten. Du kannst nahtlos weiterschreiben.',
+    en: 'In long chats, Atlas summarizes older messages. Sources, files and open tasks are preserved. You can keep writing seamlessly.',
   },
   contextCompact: { de: 'Jetzt zusammenfassen', en: 'Summarize now' },
   contextBusy: { de: 'Warte, bis der laufende Vorgang abgeschlossen ist.', en: 'Wait for the current operation to finish.' },
