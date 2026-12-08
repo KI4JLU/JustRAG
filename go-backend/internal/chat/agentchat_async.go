@@ -303,6 +303,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	in types.RunAgentInput, msg *genai.Content, props agentChatProps, reader SiteConfigReader, searcher vector.Searcher, hooks *agentChatHooks) error {
 	sc.ChatID, in.ThreadID, in.RunID = turn.ChatID, turn.ChatID, turn.AGUI.RunID
 	hooks.threadID = turn.ChatID
+	started := time.Now()
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
@@ -445,7 +446,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		}
 		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
 			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning, AttachmentIDs: codeOutputIDs(outputs),
-			Trajectory: steps,
+			Trajectory: append(steps, workedStep(started)),
 		}, nil, nil); err != nil {
 			return err
 		}
