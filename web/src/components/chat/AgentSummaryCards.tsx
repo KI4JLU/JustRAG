@@ -1,7 +1,13 @@
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger, Card, CardContent, CardDescription,
   Separator, Stack } from '@ki4jlu/design-system';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { ContextCompaction } from '../../hooks/useAgentContext';
+
+// Markdown only: raw HTML in a summary stays text and no image is loaded.
+const REMARK = [remarkGfm];
+const DISALLOWED = ['img'];
 
 export function AgentSummaryCards({ cards, seeCitations }: { cards: ContextCompaction[]; seeCitations: boolean }) {
   const { t, language } = useTheme();
@@ -24,7 +30,9 @@ export function AgentSummaryCards({ cards, seeCitations }: { cards: ContextCompa
             <AccordionContent>
               <Stack gap="sm">
                 {seeCitations && card.summary !== undefined ? <>
-                  <p className="whitespace-pre-wrap break-words">{card.summary}</p>
+                  <div className="markdown-content break-words">
+                    <ReactMarkdown remarkPlugins={REMARK} disallowedElements={DISALLOWED} unwrapDisallowed>{card.summary}</ReactMarkdown>
+                  </div>
                   <CardDescription>{t('contextRetained')
                     .replace('{files}', t(files === 1 ? 'filesCountOne' : 'filesCount').replace('{n}', String(files)))
                     .replace('{sources}', t(sources === 1 ? 'contextSource' : 'contextSources').replace('{n}', String(sources)))}</CardDescription>

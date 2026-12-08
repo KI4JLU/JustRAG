@@ -38,7 +38,7 @@ const messages: Message[] = [
 ];
 const card: ContextCompaction = {
   id: 'summary', at: '2026-12-07T11:00:00Z', through: messages[1].createdAt!,
-  summary: '<b>Protokoll [1]</b>', counts: { messages: 2, files: 1, sources: 2 },
+  summary: '<b>Protokoll [1]</b>\n\n*Betont*', counts: { messages: 2, files: 1, sources: 2 },
 };
 const initial: AgentContextSnapshot = { enabled: true, usedPercent: 62, thresholdPercent: 80,
   messageCount: 38, toolCallCount: 4, shares: { instructions: 6, history: 31, kb: 15, tools: 10, free: 38 }, compactions: [] };
@@ -152,6 +152,7 @@ describe('agent chat context', () => {
     expect(disclosure).toHaveAccessibleDescription(translations.contextContinues.de);
     fireEvent.click(disclosure);
     expect(screen.getByText('<b>Protokoll [1]</b>')).toBeVisible();
+    expect(screen.getByText('Betont').tagName).toBe('EM');
     expect(screen.getByText('Erhalten: 1 Datei, 2 Quellen')).toBeVisible();
     expect(screen.getByText(translations.contextOriginals.de)).toBeVisible();
   });

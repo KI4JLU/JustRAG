@@ -1,6 +1,6 @@
 import { useId, useRef } from 'react';
 import { AccentSwatch, Alert, AlertDescription, Badge, Button, Item, ItemContent, ItemDescription, ItemGroup,
-  ItemTitle, Popover, PopoverBody, PopoverContent, PopoverFooter, PopoverHeader, PopoverTitle, PopoverTrigger,
+  ItemTitle, Popover, PopoverBody, PopoverContent, PopoverAction, PopoverFooter, PopoverHeader, PopoverTitle, PopoverTrigger,
   Separator, Skeleton, Stack } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { AgentContextSnapshot, useAgentContext } from '../../hooks/useAgentContext';
@@ -76,7 +76,7 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
       }}>
       <PopoverHeader>
         <PopoverTitle>{t('contextTitle')}</PopoverTitle>
-        <Badge tone={warning ? 'warning' : 'primary'}>{t('contextUsed').replace('{n}', used)}</Badge>
+        <PopoverAction><Badge tone={warning ? 'warning' : 'primary'}>{t('contextUsed').replace('{n}', used)}</Badge></PopoverAction>
       </PopoverHeader>
       <PopoverBody>
         <Stack gap="sm" className="p-3">

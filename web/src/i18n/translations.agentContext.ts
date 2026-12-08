@@ -20,6 +20,7 @@ export const agentContextTranslations = {
   contextBusy: { de: 'Warte, bis der laufende Vorgang abgeschlossen ist.', en: 'Wait for the current operation to finish.' },
   contextNothing: { de: 'Es gibt noch keine älteren Nachrichten zum Zusammenfassen.', en: 'There are no older messages to summarize yet.' },
   contextDisabled: { de: 'Das Zusammenfassen ist deaktiviert.', en: 'Summarization is disabled.' },
+  contextSummaryFailed: { de: 'Die Zusammenfassung ist gerade nicht verfügbar. Versuche es später erneut.', en: 'Summarization is unavailable right now. Try again later.' },
   agentPreviewUnavailable: { de: 'Diese Aktion ist in der Vorschau nicht verfügbar. Verlasse die Vorschau, um fortzufahren.', en: 'This action is unavailable in preview. Leave preview to continue.' },
   contextLoadError: { de: 'Der Chatkontext konnte nicht geladen werden.', en: 'The chat context could not be loaded.' },
   contextRetry: { de: 'Kontext neu laden', en: 'Reload context' },
