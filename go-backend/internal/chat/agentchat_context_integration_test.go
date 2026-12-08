@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -91,12 +92,16 @@ func TestAgentContextRecall(t *testing.T) {
 	resp, body := surfaceRequest(t, f.server, path, f.userID, nil)
 	require.Equal(t, 200, resp.StatusCode, body)
 	require.NotContains(t, body, "private-summary-model")
-	require.NotContains(t, body, "okens")
+	// The provider's usage stays internal; the card carries only size estimates.
+	require.NotContains(t, body, "TokenCount")
+	require.NotContains(t, body, "usageMetadata")
 	var v contextView
 	require.NoError(t, json.Unmarshal([]byte(body), &v))
 	require.NotEmpty(t, v.Compactions)
 	require.Equal(t, summary, v.Compactions[0].Summary)
 	require.Positive(t, v.Compactions[0].Counts.Messages)
+	require.Positive(t, v.Compactions[0].Counts.TokensBefore)
+	require.Equal(t, (utf8.RuneCountInString(summary)+3)/4, v.Compactions[0].Counts.TokensAfter)
 	require.Equal(t, 100, v.Shares.Instructions+v.Shares.KB+v.Shares.Tools+v.Shares.History+v.Shares.Free)
 	require.Positive(t, f.count(t, `SELECT count(*) FROM adk_events WHERE session_id=$1 AND body::text LIKE '%Earlier background.%'`, id))
 	require.Positive(t, f.count(t, `SELECT count(*) FROM adk_events WHERE session_id=$1 AND body->'customMetadata'->>'eventType'='session.context_compaction' AND body->>'modelVersion'='private-summary-model' AND body->'usageMetadata'->>'totalTokenCount'='42'`, id))
