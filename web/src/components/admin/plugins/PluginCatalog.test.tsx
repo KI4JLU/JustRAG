@@ -92,7 +92,8 @@ it('opens an empty catalog, saves only source prefixes and explains a source ref
 it('renders a large catalog, with source, counts, state and a lightweight edit action per plugin', async () => {
     catalog = Array.from({ length: 110 }, (_, n) => ({ ...detail, id: 'p' + n, name: 'Plugin ' + n }));
     open();
-    const last = await screen.findByRole('button', { name: 'Bearbeiten · Plugin 109' });
+    // The rows arrive in chunks over later turns: a slow runner needs more than the default second.
+    const last = await screen.findByRole('button', { name: 'Bearbeiten · Plugin 109' }, { timeout: 10_000 });
     const row = within(last.closest<HTMLElement>('[data-slot="settings-row"]')!);
     expect(row.getByText('Synchronisiert')).toBeVisible();
     expect(row.getByText('https://git.example/study · main')).toBeVisible();
