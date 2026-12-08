@@ -66,19 +66,20 @@ func chunkReadHandler(svc ChunkReader) mcp.ToolHandlerFunc {
 		out := mcp.ToolResult{
 			Chunks: make([]mcp.ResultChunk, 0, len(rows)),
 			Meta: map[string]any{
-				"chunk_count":    len(rows),
-				"direction":      args.Direction,
-				"depth":          args.Depth,
-				"target_chunk":   args.ChunkID,
-				"navigation":     "sibling",
-				"position_basis": "chunk_index",
+				"chunk_count":       len(rows),
+				"direction":         args.Direction,
+				"depth":             args.Depth,
+				mcp.MetaTargetChunk: args.ChunkID,
+				"navigation":        "sibling",
+				"position_basis":    "chunk_index",
 			},
 		}
 		for _, r := range rows {
 			out.Chunks = append(out.Chunks, mcp.ResultChunk{
-				ID:      r.ID,
-				FileID:  r.FileID,
-				Content: r.Content,
+				ID:       r.ID,
+				FileID:   r.FileID,
+				FileName: r.FileName,
+				Content:  r.Content,
 			})
 		}
 		return out, nil

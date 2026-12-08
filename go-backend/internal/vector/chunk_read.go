@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/justrag/go-backend/internal/logctx"
 )
 
 // ChunkRow is the minimal shape the AP-B1 chunk_read and
@@ -17,6 +20,7 @@ import (
 type ChunkRow struct {
 	ID               string
 	FileID           string
+	FileName         string // empty when the name lookup failed
 	Content          string
 	ContextualPrefix string
 	Metadata         map[string]any
@@ -38,8 +42,9 @@ const chunkDocumentOrderSQL = `CASE WHEN (metadata->>'chunkIndex') ~ '^[0-9]{1,9
 // direction is "prev_sibling" | "next_sibling" | "both" (case-
 // insensitive). depth is clamped to [1, 10].
 //
-// Returns an empty slice + nil error when chunkID is not found — the
-// caller surfaces "no chunk".
+// Returns an empty slice + nil error when chunkID is not found or is no
+// UUID — the caller surfaces "no chunk". The DAG planner writes ids before
+// any search ran, and one node error aborts its whole plan.
 func (s *SearchService) LookupChunkNeighbors(ctx context.Context, kbID, chunkID, direction string, depth int) ([]ChunkRow, error) {
 	if kbID == "" || chunkID == "" {
 		return nil, fmt.Errorf("chunk_read: kb_id and chunk_id required")
@@ -59,6 +64,12 @@ func (s *SearchService) LookupChunkNeighbors(ctx context.Context, kbID, chunkID,
 	default:
 		return nil, fmt.Errorf("chunk_read: invalid direction %q (want prev_sibling|next_sibling|both)", direction)
 	}
+
+	parsed, err := uuid.Parse(chunkID)
+	if err != nil {
+		return nil, nil
+	}
+	chunkID = parsed.String()
 
 	tableName, err := s.resolveKBChunkTable(ctx, kbID)
 	if err != nil {
@@ -85,9 +96,25 @@ func (s *SearchService) LookupChunkNeighbors(ctx context.Context, kbID, chunkID,
 		return nil, err
 	}
 	if len(out) == 0 { // not a leaf
-		return []ChunkRow{self}, nil
+		out = []ChunkRow{self}
+	}
+	name := s.fileNameOrEmpty(ctx, self.FileID)
+	for i := range out {
+		out[i].FileName = name
 	}
 	return out, nil
+}
+
+// fileNameOrEmpty labels a tool result. Pass only a file id read from a chunk
+// of the turn's KB: the lookup itself is not scoped to one. A failed lookup
+// costs the label, not the result.
+func (s *SearchService) fileNameOrEmpty(ctx context.Context, fileID string) string {
+	names, err := s.lookupFileNames(ctx, []RankedDoc{{FileID: fileID}})
+	if err != nil {
+		logctx.From(ctx).Warn("chunk tools: file name lookup failed", "file_id", fileID, "error", err)
+		return ""
+	}
+	return names[fileID]
 }
 
 // fetchSiblings returns the leaf chunk chunkID with up to `before` leaves
@@ -143,7 +170,7 @@ func (s *SearchService) fetchByID(ctx context.Context, tableName, kbID, chunkID 
 	return r, nil
 }
 
-// DocumentOutline returns a synthetic outline of the file built from
+// DocumentOutline returns the file's name and a synthetic outline built from
 // the per-chunk `sections` breadcrumbs the processor populates
 // during ingestion (see internal/processor/sections.go). Each entry
 // is one heading line as the LLM would read it ("# Chapter 1 / ##
@@ -154,13 +181,22 @@ func (s *SearchService) fetchByID(ctx context.Context, tableName, kbID, chunkID 
 // It's an outline reconstructed from breadcrumbs, accurate enough to
 // let the agent navigate "go to the section about X" in long
 // documents without re-parsing the source file.
-func (s *SearchService) DocumentOutline(ctx context.Context, kbID, fileID string) ([]string, error) {
+//
+// A fileID that is unknown or no UUID has no headings; it is not an error
+// (see LookupChunkNeighbors). The name comes with headings only: they prove
+// that the file belongs to the KB.
+func (s *SearchService) DocumentOutline(ctx context.Context, kbID, fileID string) (fileName string, headings []string, err error) {
 	if kbID == "" || fileID == "" {
-		return nil, fmt.Errorf("document_outline: kb_id and file_id required")
+		return "", nil, fmt.Errorf("document_outline: kb_id and file_id required")
 	}
+	parsed, err := uuid.Parse(fileID)
+	if err != nil {
+		return "", nil, nil
+	}
+	fileID = parsed.String()
 	tableName, err := s.resolveKBChunkTable(ctx, kbID)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	rows, err := s.vectorDB.Query(ctx, fmt.Sprintf(
 		`SELECT COALESCE(metadata::text, '{}')
@@ -169,7 +205,7 @@ func (s *SearchService) DocumentOutline(ctx context.Context, kbID, fileID string
 		 ORDER BY %s`, tableName, chunkDocumentOrderSQL),
 		kbID, fileID)
 	if err != nil {
-		return nil, fmt.Errorf("document_outline: query: %w", err)
+		return "", nil, fmt.Errorf("document_outline: query: %w", err)
 	}
 	defer rows.Close()
 
@@ -178,7 +214,7 @@ func (s *SearchService) DocumentOutline(ctx context.Context, kbID, fileID string
 	for rows.Next() {
 		var metaRaw string
 		if err := rows.Scan(&metaRaw); err != nil {
-			return nil, fmt.Errorf("document_outline: scan: %w", err)
+			return "", nil, fmt.Errorf("document_outline: scan: %w", err)
 		}
 		meta := parseMetadataString(metaRaw)
 		sections, ok := meta["sections"].([]any)
@@ -199,9 +235,12 @@ func (s *SearchService) DocumentOutline(ctx context.Context, kbID, fileID string
 		lastBreadcrumb = breadcrumb
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("document_outline: rows: %w", err)
+		return "", nil, fmt.Errorf("document_outline: rows: %w", err)
 	}
-	return seen, nil
+	if len(seen) == 0 {
+		return "", nil, nil
+	}
+	return s.fileNameOrEmpty(ctx, fileID), seen, nil
 }
 
 // parseMetadataString tolerates both empty / null payloads and

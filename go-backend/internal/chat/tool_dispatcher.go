@@ -2,8 +2,10 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/justrag/go-backend/internal/ai"
@@ -146,7 +148,17 @@ func (d *MCPDispatcher) AnswerToolCatalog(kbID string) []ai.ChatTool {
 // the plan-execute accumulator can read it.
 func (d *MCPDispatcher) RunTool(ctx context.Context, kbID, tool string, args map[string]any, query string) ([]vector.SearchChunk, error) {
 	// kb_id is injected here so the LLM never has to know its own KB.
+	// A remote tool's chat_id is a parameter of that server (a messenger's
+	// chat, say), and a plan has no chat id of ours to put there: keep it.
+	remoteChatID, keepChatID := args["chat_id"]
+	if keepChatID {
+		t, found := d.lookupTool(kbID, tool)
+		keepChatID = found && strings.HasPrefix(t.Origin, "remote:")
+	}
 	args = mcp.SetScopeArgs(args, kbID, "")
+	if keepChatID {
+		args["chat_id"] = remoteChatID
+	}
 	// Convenience: if the args don't carry a "query" but the executor
 	// has one (from buildNodeQuery), forward it. Tools that don't
 	// declare a query input ignore it via the schema.
@@ -164,10 +176,13 @@ func (d *MCPDispatcher) RunTool(ctx context.Context, kbID, tool string, args map
 	if len(res.Chunks) > 0 {
 		return res.Chunks, nil
 	}
+	if none, _ := res.Meta[mcp.MetaNoEvidence].(bool); none {
+		return nil, nil
+	}
 	// Non-chunk tool output: synthesize a single chunk so downstream
 	// dedup / scoring code paths that assume []SearchChunk don't need
-	// a special case. ID is "tool:<name>" so deduplicateChunks doesn't
-	// collapse the result with a real chunk that happens to share ID.
+	// a special case. The content hash in the ID keeps deduplicateChunks
+	// from dropping a second, different result of the same tool.
 	body := res.Text
 	if body == "" && len(res.Structured) > 0 {
 		body = string(res.Structured)
@@ -175,11 +190,19 @@ func (d *MCPDispatcher) RunTool(ctx context.Context, kbID, tool string, args map
 	if body == "" {
 		return nil, nil
 	}
+	sum := sha256.Sum256([]byte(body))
 	return []vector.SearchChunk{{
-		ID:      "tool:" + tool,
+		ID:      fmt.Sprintf("tool:%s:%x", tool, sum[:8]),
 		Content: body,
 		Score:   1.0,
 	}}, nil
+}
+
+func (d *MCPDispatcher) lookupTool(kbID, name string) (mcp.Tool, bool) {
+	if d == nil || d.Registry == nil {
+		return mcp.Tool{}, false
+	}
+	return d.Registry.Get(kbID, name)
 }
 
 // vectorChunksFromMCP rebuilds vector.SearchChunk values from the

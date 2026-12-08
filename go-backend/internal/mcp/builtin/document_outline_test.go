@@ -5,18 +5,21 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/justrag/go-backend/internal/mcp"
 )
 
 type fakeOutlineFetcher struct {
+	name     string
 	headings []string
 	gotKbID  string
 	gotFile  string
 }
 
-func (f *fakeOutlineFetcher) DocumentOutline(_ context.Context, kbID, fileID string) ([]string, error) {
+func (f *fakeOutlineFetcher) DocumentOutline(_ context.Context, kbID, fileID string) (string, []string, error) {
 	f.gotKbID = kbID
 	f.gotFile = fileID
-	return f.headings, nil
+	return f.name, f.headings, nil
 }
 
 func TestDocumentOutline_RequiresFileID(t *testing.T) {
@@ -63,19 +66,24 @@ func TestDocumentOutline_TextCarriesHeadings(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
+		file     string
 		headings []string
 		want     string
 	}{
-		{"headings", []string{"Chapter 1", "Chapter 1 / Section 1.2"}, "Chapter 1\nChapter 1 / Section 1.2"},
-		{"none", nil, "No headings are stored for this document."},
+		{"headings", "", []string{"Chapter 1", "Chapter 1 / Section 1.2"}, "Chapter 1\nChapter 1 / Section 1.2"},
+		{"named file", "a.pdf", []string{"Chapter 1"}, "Document: a.pdf\nChapter 1"},
+		{"none", "", nil, "No headings found for this file_id."},
 	} {
-		got, err := NewDocumentOutline(&fakeOutlineFetcher{headings: tc.headings}).Handler.Invoke(context.Background(),
+		got, err := NewDocumentOutline(&fakeOutlineFetcher{name: tc.file, headings: tc.headings}).Handler.Invoke(context.Background(),
 			json.RawMessage(`{"file_id":"f1","kb_id":"kb-1"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got.Text != tc.want {
 			t.Errorf("%s: text %q, want %q", tc.name, got.Text, tc.want)
+		}
+		if none := got.Meta[mcp.MetaNoEvidence]; none != (len(tc.headings) == 0) {
+			t.Errorf("%s: %s = %v", tc.name, mcp.MetaNoEvidence, none)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -106,18 +107,72 @@ func TestLookupChunkNeighbors_DocumentOrder(t *testing.T) {
 	if err != nil || len(rows) != 0 {
 		t.Errorf("unknown chunk: got %v, %v; want no rows, no error", rows, err)
 	}
-	if _, err := svc.LookupChunkNeighbors(context.Background(), kbID, "not-a-uuid", "both", 1); err == nil {
+	rows, err = svc.LookupChunkNeighbors(context.Background(), kbID, "<result of n1>", "both", 1)
+	if err != nil || len(rows) != 0 {
+		t.Errorf("malformed chunk id: got %v, %v; want no rows, no error", rows, err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := svc.LookupChunkNeighbors(canceled, kbID, ids["c2"], "both", 1); err == nil {
 		t.Error("a database error must not read as an unknown chunk")
 	}
 }
 
 func TestDocumentOutline_DocumentOrder(t *testing.T) {
 	svc, kbID, fileID, _ := seedChunkReadFile(t)
-	got, err := svc.DocumentOutline(context.Background(), kbID, fileID)
+	_, got, err := svc.DocumentOutline(context.Background(), kbID, fileID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"A", "A / A.1", "B", "B / B.1"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
+	}
+
+	_, got, err = svc.DocumentOutline(context.Background(), kbID, "report.pdf")
+	if err != nil || len(got) != 0 {
+		t.Errorf("malformed file id: got %v, %v; want no headings, no error", got, err)
+	}
+}
+
+// The tools name the file from the main DB.
+func TestChunkTools_FileName(t *testing.T) {
+	svc, kbID, fileID, ids := seedChunkReadFile(t)
+	mainPool, _ := openBM25TestPools(t)
+	svc.mainDB = mainPool
+	ctx := context.Background()
+	if _, err := mainPool.Exec(ctx, `INSERT INTO knowledge_bases (id, name) VALUES ($1::uuid, 'chunk tools test')`, kbID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = mainPool.Exec(ctx, `DELETE FROM files WHERE id = $1::uuid`, fileID)
+		_, _ = mainPool.Exec(ctx, `DELETE FROM knowledge_bases WHERE id = $1::uuid`, kbID)
+	})
+	if _, err := mainPool.Exec(ctx, `INSERT INTO files (id, kb_id, name, type) VALUES ($1::uuid, $2::uuid, 'report.pdf', 'application/pdf')`, fileID, kbID); err != nil {
+		t.Fatal(err)
+	}
+
+	name, _, err := svc.DocumentOutline(ctx, kbID, fileID)
+	if err != nil || name != "report.pdf" {
+		t.Errorf("outline: name %q, %v", name, err)
+	}
+	rows, err := svc.LookupChunkNeighbors(ctx, kbID, ids["c2"], "both", 1)
+	if err != nil || len(rows) != 3 || rows[0].FileName != "report.pdf" {
+		t.Errorf("chunk_read: %+v, %v", rows, err)
+	}
+}
+
+// A KB re-embedded with another dimension is found again once its cache entry
+// has expired.
+func TestResolveKBChunkTable_ExpiredEntry(t *testing.T) {
+	svc, kbID, _, _ := seedChunkReadFile(t)
+	for _, tc := range []struct {
+		age  time.Duration
+		want string
+	}{{0, "document_chunks"}, {2 * kbTableCacheTTL, "document_chunks_8"}} {
+		svc.kbTableCache.m.Store(kbID, kbTableEntry{table: "document_chunks", expires: time.Now().Add(kbTableCacheTTL - tc.age)})
+		got, err := svc.resolveKBChunkTable(context.Background(), kbID)
+		if err != nil || got != tc.want {
+			t.Errorf("entry aged %v: got %q, %v; want %q", tc.age, got, err, tc.want)
+		}
 	}
 }

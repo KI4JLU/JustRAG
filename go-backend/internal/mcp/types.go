@@ -91,6 +91,14 @@ type ToolResult struct {
 	Meta       map[string]any  `json:"meta,omitempty"`
 }
 
+// MetaNoEvidence set to true in ToolResult.Meta marks a Text that only tells
+// the model nothing was found. The planner keeps it out of the answer sources.
+const MetaNoEvidence = "no_evidence"
+
+// MetaTargetChunk in ToolResult.Meta is the id of the chunk the model asked to
+// read. Answer tools render such a result in full text instead of previews.
+const MetaTargetChunk = "target_chunk"
+
 // ResultChunk is the minimal kb_search-shaped chunk surfaced through
 // the tool layer. It mirrors vector.SearchChunk's user-facing fields
 // without dragging the full struct into the mcp package's import graph

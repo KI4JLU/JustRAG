@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -32,6 +33,9 @@ const answerToolChunksMaxBytes = 5120
 // is fine — the cap above clips the assembled output.
 const answerToolChunkPreviewBytes = 300
 
+// answerToolReadMaxBytes caps a chunk_read result, which carries full text.
+const answerToolReadMaxBytes = 12288
+
 // stringifyToolResult converts a DispatchedToolResult plus an optional dispatch
 // error into the string the answer-tools loop puts on the role:"tool"
 // message content. The provider sees a single string per tool call, so
@@ -44,6 +48,7 @@ const answerToolChunkPreviewBytes = 300
 //	dispatchErr != nil    → {"error": "<message>"}        (loop continues)
 //	res.Text != ""        → res.Text                       (calculator, etc.)
 //	res.Structured != nil → string(res.Structured)         (sql_query rows)
+//	chunk_read            → full text (renderChunkRead)
 //	res.Chunks != nil     → numbered Markdown list, capped (retrieval tools)
 //	else                  → "(empty result)"
 //
@@ -63,6 +68,9 @@ func stringifyToolResult(res DispatchedToolResult, dispatchErr error) (string, e
 	if len(res.Structured) > 0 {
 		return string(res.Structured), nil
 	}
+	if target, ok := res.Meta[mcp.MetaTargetChunk].(string); ok && len(res.Chunks) > 0 {
+		return renderChunkRead(res.Chunks, target), nil
+	}
 	if len(res.Chunks) > 0 {
 		var b strings.Builder
 		truncated := false
@@ -80,6 +88,44 @@ func stringifyToolResult(res DispatchedToolResult, dispatchErr error) (string, e
 		return b.String(), nil
 	}
 	return "(empty result)", nil
+}
+
+// renderChunkRead renders chunks, which are in document order, in full text.
+// When they exceed answerToolReadMaxBytes it keeps the target and the
+// neighbours closest to it, without a gap.
+func renderChunkRead(chunks []vector.SearchChunk, target string) string {
+	at := max(0, slices.IndexFunc(chunks, func(c vector.SearchChunk) bool { return strings.EqualFold(c.ID, target) }))
+	entry := func(c vector.SearchChunk) string {
+		return fmt.Sprintf("%s%s:\n%s\n\n", c.FileName, chunkIDLabel(c), c.Content)
+	}
+	out := entry(chunks[at])
+	if len(out) > answerToolReadMaxBytes {
+		return truncatePreview(out, answerToolReadMaxBytes) + "\n[truncated: the chunk is longer than one result]"
+	}
+	lo, hi := at, at+1 // chunks[lo:hi] is rendered
+	before, after := true, true
+	for before || after {
+		if before = before && lo > 0; before {
+			if e := entry(chunks[lo-1]); len(out)+len(e) <= answerToolReadMaxBytes {
+				out = e + out
+				lo--
+			} else {
+				before = false
+			}
+		}
+		if after = after && hi < len(chunks); after {
+			if e := entry(chunks[hi]); len(out)+len(e) <= answerToolReadMaxBytes {
+				out += e
+				hi++
+			} else {
+				after = false
+			}
+		}
+	}
+	if shown := hi - lo; shown < len(chunks) {
+		out += fmt.Sprintf("[truncated: %d of %d chunks; call chunk_read with the first or last chunk_id to read on]", shown, len(chunks))
+	}
+	return out
 }
 
 // chunkIDLabel names the ids the model needs to follow up on a chunk with
