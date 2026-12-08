@@ -122,14 +122,14 @@ describe('AgentSteps in an agent chat', () => {
 
     it('heads a finished answer with the time worked and unfolds its steps', () => {
         render(<Harness reasoning="Überlegung" trajectory={[{ stage: 'agent_skill_load', query: 'brainstorming' }, { stage: 'agent_worked', duration_ms: 29_000 }]} />);
-        const header = screen.getByRole('button', { name: 'Hat 29 Sek. gearbeitet' });
+        const header = screen.getByRole('button', { name: '29 Sek. gearbeitet' });
         fireEvent.click(header);
         expect(screen.getByText('Skill geladen')).toBeVisible();
     });
 
     it('shows the time alone when the answer has no step', () => {
         render(<Harness trajectory={[{ stage: 'agent_worked', duration_ms: 139_000 }]} />);
-        expect(screen.getByText('Hat 2 Min. 19 Sek. gearbeitet')).toBeVisible();
+        expect(screen.getByText('2 Min. 19 Sek. gearbeitet')).toBeVisible();
         expect(screen.queryByRole('button')).toBeNull();
     });
 

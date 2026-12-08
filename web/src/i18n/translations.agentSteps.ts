@@ -33,7 +33,7 @@ export const agentStepsTranslations = {
 
     // Thinking
     agentWorking: { de: 'Arbeitet seit {d}', en: 'Working for {d}' },
-    agentWorked: { de: 'Hat {d} gearbeitet', en: 'Worked for {d}' },
+    agentWorked: { de: '{d} gearbeitet', en: 'Has worked for {d}' },
     workSeconds: { de: '{s} Sek.', en: '{s}s' },
     workMinutes: { de: '{m} Min. {s} Sek.', en: '{m}m {s}s' },
     stepThinking: { de: 'Nachgedacht', en: 'Thought' },

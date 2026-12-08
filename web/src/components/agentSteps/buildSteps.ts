@@ -95,7 +95,7 @@ export function firstLine(text: string): string {
     return line.replace(/^(#{1,6}\s+|[-*+]\s+|>\s+|\d+[.)]\s+)/, '').replace(/[*_`]/g, '');
 }
 
-const TOOL_TITLE: Record<string, string> = {
+export const TOOL_TITLE: Record<string, string> = {
     kb_search: 'stepToolKbSearch',
     graph_search: 'stepToolGraphSearch',
     web_search: 'stepToolWebSearch',
