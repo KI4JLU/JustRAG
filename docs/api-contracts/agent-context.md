@@ -19,7 +19,7 @@ Applies to threads created via `POST /api/agents/{agentId}/agui/chat`. Both cont
     "at": "2026-12-07T13:32:02Z",
     "through": "2026-12-07T13:30:01Z",
     "summary": "Use the submission date in [7] handbook.pdf.",
-    "counts": {"messages": 38, "files": 1, "sources": 1}
+    "counts": {"messages": 38, "files": 1, "sources": 1, "tokensBefore": 12400, "tokensAfter": 610}
   }]
 }
 ```
@@ -27,7 +27,7 @@ Applies to threads created via `POST /api/agents/{agentId}/agui/chat`. Both cont
 - Draw the ring from `usedPercent`, with the marker at `thresholdPercent` when `enabled`. Each integer share is a percentage of the whole window. The five shares sum to 100. They estimate prompt size using four characters per token, including the latest answer's instruction, tool declarations and retrieval floor. The provider and ADK can count a request differently.
 - The popover labels are instructions and plugins, chat history (including the rolling summary), attached topic excerpts (including `kb_search` results), other tool results, and free space. Plugin instructions, the skill catalog and slash-loaded skill bodies count as instructions. Responses from `load_skill`, connectors and delegated agents count as tools. `messageCount` counts raw conversation messages still in context. `toolCallCount` counts raw tool responses across both tool-related categories.
 - Cards are ordered oldest first. Use the event `id` for deduplication, `through` for positioning a divider after covered history, and localize `at` for its time label. Display `summary` as untrusted text. It is the prose stored for the model. Raw messages remain available through the messages endpoint. An empty list means no compaction has been stored.
-- Counts describe the inclusive covered range, excluding events kept raw. A later rolling summary can include messages from an earlier card. File and source counts refer to distinct files and numbered references from stored source lists. Source numbering is per invocation. When topic citation access is restricted, omit the text card (`summary` is absent) and source/file chips (both counts are zero). There is no open-task count.
+- Counts describe the inclusive covered range, excluding events kept raw. A later rolling summary can include messages from an earlier card. File and source counts refer to distinct files and numbered references from stored source lists. Source numbering is per invocation. When topic citation access is restricted, omit the text card (`summary` is absent) and source/file chips (both counts are zero). There is no open-task count. `tokensBefore` and `tokensAfter` estimate the size of the covered events and of their summary at four characters per token, the measure the ring uses; they are not provider usage, and cards written before the fields existed omit them.
 - An empty or short thread can have little enough context to display 0% after rounding. Refresh on thread open, on a compaction finish, and after turn settlement.
 
 ## Manual compaction and progress
