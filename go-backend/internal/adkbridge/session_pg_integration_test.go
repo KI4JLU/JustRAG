@@ -3,7 +3,8 @@
 package adkbridge
 
 import (
-	"reflect"
+	"bytes"
+	"encoding/json"
 	"testing"
 
 	"google.golang.org/adk/v2/session"
@@ -50,7 +51,10 @@ func TestPGSessionCompactionRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	events := got.Session.Events()
-	if events.Len() != 2 || events.At(0).ID != raw.ID || !reflect.DeepEqual(events.At(1).Actions.Compaction, summary.Actions.Compaction) {
-		t.Fatalf("unexpected replay: %#v", events)
+	// Compared as JSON: a time.Time read back in UTC is not DeepEqual to the local one it was written from.
+	want, _ := json.Marshal(summary.Actions.Compaction)
+	have, _ := json.Marshal(events.At(1).Actions.Compaction)
+	if events.Len() != 2 || events.At(0).ID != raw.ID || !bytes.Equal(have, want) {
+		t.Fatalf("unexpected replay: %s, want %s", have, want)
 	}
 }
