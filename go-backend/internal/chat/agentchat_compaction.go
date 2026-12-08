@@ -30,6 +30,10 @@ import (
 const agentTailSize = 4
 const contextCompactionType = "session.context_compaction"
 
+// errAgentSummaryFailed marks a summarizer call that failed or came back
+// incomplete, so a manual request can name the cause instead of a 500.
+var errAgentSummaryFailed = errors.New("agent context summary failed")
+
 type contextSettings struct {
 	enabled         bool
 	window, percent int
@@ -307,7 +311,7 @@ func (c *agentCompactor) SummarizeEvents(ctx context.Context, window []*session.
 	}
 	if err != nil {
 		c.unfinished(ctx)
-		c.attemptErr = err
+		c.attemptErr = fmt.Errorf("%w: %w", errAgentSummaryFailed, err)
 		return result, err
 	}
 	text := r.Content
