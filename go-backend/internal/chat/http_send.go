@@ -1241,7 +1241,7 @@ func (h *Handler) tryDeepChat(
 		// AP-D3: inter-level critic. Wired only when DAG mode is
 		// also on (the critic operates on DAG levels). The model
 		// override falls back to the planning model, which itself
-		// falls back to the KB default — three-layer resolution.
+		// falls back to the default chat model — three-layer resolution.
 		if planExecuteParams.DAG && ChatPlanExecuteDAGIterative(ctx, h.siteConfigReader) {
 			criticModel := ChatPlanExecuteDAGIterativeModel(ctx, h.siteConfigReader)
 			if criticModel == "" {

@@ -24,14 +24,8 @@ type researchConfigStore struct{ baseURL string }
 func (s researchConfigStore) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
 	return &ai.AIProviderInfo{ID: "p", BaseURL: s.baseURL, APIKey: "k"}, nil
 }
-func (s researchConfigStore) GetAIProviderByID(ctx context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return s.GetActiveAIProvider(ctx)
-}
 func (researchConfigStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: "fake-model"}}, nil
-}
-func (researchConfigStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 type oneChunkSearcher struct{}
