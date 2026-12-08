@@ -36,7 +36,7 @@ const FileButton = memo(function FileButton({ file, folder, selected, onSelect }
     return <li>
         {folder && <div className="px-2 pt-2 pb-1 font-mono text-xs break-all text-on-surface-variant">{folder}/</div>}
         <Button type="button" variant={selected ? 'secondary' : 'ghost'} size="sm" aria-current={selected ? 'true' : undefined}
-            aria-label={file.path} className="w-full justify-start" title={file.path} onClick={() => onSelect(file.path)}>
+            aria-label={file.path} className="w-full justify-start" onClick={() => onSelect(file.path)}>
             <FileText aria-hidden="true" />
             <span className="min-w-0 truncate font-mono text-xs">{name}</span>
         </Button>
