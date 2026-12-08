@@ -439,8 +439,13 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 				return err
 			}
 		}
+		steps, err := skillSteps(ctx, tx, turn.ChatID, &answerID)
+		if err != nil {
+			return err
+		}
 		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
 			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning, AttachmentIDs: codeOutputIDs(outputs),
+			Trajectory: steps,
 		}, nil, nil); err != nil {
 			return err
 		}
