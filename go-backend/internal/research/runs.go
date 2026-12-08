@@ -1,0 +1,216 @@
+package research
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/justrag/go-backend/internal/jobs"
+)
+
+// Run statuses (research_runs.status, migration 0132).
+const (
+	RunRunning   = "running"
+	RunComplete  = "complete"
+	RunCancelled = "cancelled"
+	RunFailed    = "failed"
+)
+
+// runStaleAfter is when a run still marked running counts as gone: its
+// worker died without finishing it. The job's own timeout plus a margin for
+// the queue wait.
+var runStaleAfter = jobs.TimeoutFor(jobs.TypeResearchExecution) + 30*time.Minute
+
+// Run is one research run (a research_runs row).
+type Run struct {
+	ID       string `json:"id"`
+	UserID   string `json:"-"`
+	KBID     string `json:"kbId,omitempty"`
+	Goal     string `json:"goal"`
+	Mode     string `json:"mode"`
+	Language string `json:"language"`
+	MaxSteps int    `json:"-"`
+	Status   string `json:"status"`
+	Error    string `json:"error,omitempty"`
+	// Progress is the latest progress event the worker published (a
+	// ProgressEvent), for a client that subscribes after the run started.
+	Progress json.RawMessage `json:"progress,omitempty"`
+	// UserFileID is the report's library file, set once the run completed.
+	UserFileID string `json:"userFileId,omitempty"`
+	// ReplacesUserFileID is the earlier report this run is a new version of.
+	ReplacesUserFileID string     `json:"replacesFileId,omitempty"`
+	CreatedAt          time.Time  `json:"createdAt"`
+	FinishedAt         *time.Time `json:"finishedAt,omitempty"`
+}
+
+// NewRun is the insert payload of a run.
+type NewRun struct {
+	UserID, KBID, Goal, Mode, Language string
+	MaxSteps                           int
+	ReplacesUserFileID                 string // "" for a first run
+	// MaxRunning caps the user's runs still working, this one included;
+	// 0 = no cap. Create returns ErrBusy at the cap.
+	MaxRunning int
+}
+
+// ErrBusy is Create's answer when the user runs MaxRunning runs already.
+var ErrBusy = errors.New("research: too many runs at a time")
+
+// RunStore keeps research runs (research_runs).
+type RunStore struct{ pool *pgxpool.Pool }
+
+// NewRunStore creates a RunStore over the main pool.
+func NewRunStore(pool *pgxpool.Pool) *RunStore { return &RunStore{pool: pool} }
+
+const runCols = `id::text, user_id::text, COALESCE(kb_id::text, ''), goal, mode, language, max_steps,
+	status, COALESCE(error, ''), progress, COALESCE(user_file_id::text, ''),
+	COALESCE(replaces_user_file_id::text, ''), created_at, finished_at`
+
+func scanRun(row pgx.Row) (*Run, error) {
+	var r Run
+	var progress []byte
+	if err := row.Scan(&r.ID, &r.UserID, &r.KBID, &r.Goal, &r.Mode, &r.Language, &r.MaxSteps,
+		&r.Status, &r.Error, &progress, &r.UserFileID, &r.ReplacesUserFileID, &r.CreatedAt, &r.FinishedAt); err != nil {
+		return nil, err
+	}
+	if len(progress) > 0 {
+		r.Progress = progress
+	}
+	return &r, nil
+}
+
+// Create inserts a running run. With n.MaxRunning the count and the insert
+// are one transaction under a per-user advisory lock, so two requests at
+// once cannot both pass the cap.
+func (s *RunStore) Create(ctx context.Context, n NewRun) (*Run, error) {
+	var replaces *string
+	if n.ReplacesUserFileID != "" {
+		replaces = &n.ReplacesUserFileID
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("create research run: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if n.MaxRunning > 0 {
+		// Two statements: the count's snapshot must be taken after the lock
+		// is held (one statement's snapshot predates its own lock wait).
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('research_runs:' || $1, 0))`, n.UserID); err != nil {
+			return nil, fmt.Errorf("create research run: lock: %w", err)
+		}
+		var running int
+		if err := tx.QueryRow(ctx, `SELECT count(*)::int FROM research_runs
+			WHERE user_id = $1::uuid AND status = 'running'
+			  AND created_at > now() - make_interval(secs => $2)`,
+			n.UserID, runStaleAfter.Seconds()).Scan(&running); err != nil {
+			return nil, fmt.Errorf("create research run: count: %w", err)
+		}
+		if running >= n.MaxRunning {
+			return nil, ErrBusy
+		}
+	}
+	r, err := scanRun(tx.QueryRow(ctx, `
+		INSERT INTO research_runs (user_id, kb_id, goal, mode, language, max_steps, replaces_user_file_id)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::uuid)
+		RETURNING `+runCols,
+		n.UserID, n.KBID, n.Goal, n.Mode, n.Language, n.MaxSteps, replaces))
+	if err != nil {
+		return nil, fmt.Errorf("create research run: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("create research run: commit: %w", err)
+	}
+	return r, nil
+}
+
+// Get returns run id, or nil when there is none (a malformed id included).
+// A running run older than runStaleAfter is reported as failed.
+func (s *RunStore) Get(ctx context.Context, id string) (*Run, error) {
+	if _, err := uuid.Parse(id); err != nil {
+		return nil, nil
+	}
+	r, err := scanRun(s.pool.QueryRow(ctx, `SELECT `+runCols+` FROM research_runs WHERE id = $1::uuid`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get research run: %w", err)
+	}
+	if r.Status == RunRunning && time.Since(r.CreatedAt) > runStaleAfter {
+		r.Status = RunFailed
+	}
+	return r, nil
+}
+
+// ListRunning returns userID's runs still working in kbID, oldest first.
+func (s *RunStore) ListRunning(ctx context.Context, userID, kbID string) ([]Run, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+runCols+` FROM research_runs
+		WHERE user_id = $1::uuid AND kb_id = $2::uuid AND status = 'running'
+		  AND created_at > now() - make_interval(secs => $3)
+		ORDER BY created_at, id`, userID, kbID, runStaleAfter.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("list research runs: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Run, error) {
+		r, err := scanRun(row)
+		if err != nil {
+			return Run{}, err
+		}
+		return *r, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list research runs: %w", err)
+	}
+	return out, nil
+}
+
+// SetProgress stores the latest progress event of a running run.
+func (s *RunStore) SetProgress(ctx context.Context, id string, event []byte) error {
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE research_runs SET progress = $2::jsonb WHERE id = $1::uuid AND status = 'running'`, id, event); err != nil {
+		return fmt.Errorf("set research progress: %w", err)
+	}
+	return nil
+}
+
+// Complete marks a running run complete with the library file it wrote and
+// the addresses its report cites.
+func (s *RunStore) Complete(ctx context.Context, id, userFileID string, urls []string) error {
+	if urls == nil {
+		urls = []string{}
+	}
+	raw, err := json.Marshal(urls)
+	if err != nil {
+		return fmt.Errorf("complete research run: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE research_runs
+		SET status = 'complete', user_file_id = $2::uuid, source_urls = $3::jsonb, finished_at = now(), error = NULL
+		WHERE id = $1::uuid AND status = 'running'`, id, userFileID, raw); err != nil {
+		return fmt.Errorf("complete research run: %w", err)
+	}
+	return nil
+}
+
+// End marks a running run cancelled or failed; msg is the reason ("" for
+// none). A run that ended already keeps its status.
+func (s *RunStore) End(ctx context.Context, id, status, msg string) error {
+	if status != RunCancelled && status != RunFailed {
+		return fmt.Errorf("end research run: status %q", status)
+	}
+	var reason *string
+	if msg != "" {
+		reason = &msg
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE research_runs
+		SET status = $2, error = $3, finished_at = now()
+		WHERE id = $1::uuid AND status = 'running'`, id, status, reason); err != nil {
+		return fmt.Errorf("end research run: %w", err)
+	}
+	return nil
+}

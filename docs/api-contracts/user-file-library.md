@@ -20,16 +20,22 @@ UserFile = {
   mime: string,
   size: number,          // bytes
   createdAt: string,     // RFC 3339
-  origin: "upload" | "text" | "url" | "crawl",
+  origin: "upload" | "text" | "url" | "crawl" | "research",
                          // where it came from, set at creation (a dedup hit keeps the first, unless an upload or text hits a page the list hides, see "Synced sources"):
                          // upload (also chat attachments, Open WebUI files), a text source,
                          // a fetched (url) or crawled/searched (crawl) web page — stored as
-                         // Markdown, so origin, not name or mime, marks it as a web page
+                         // Markdown, so origin, not name or mime, marks it as a web page;
+                         // research = a web research report (migration 0132)
   kbs: KBLink[],         // always present, [] when in no KB
+  research?: ResearchMeta, // only on a research report: the run that wrote it
   folderId?: string,     // the library folder it sits in; omitted at the top level
   replacesId?: string    // the older library file this one replaces (POST …/replace)
 }
 KBLink  = { kbId: string, fileId: string, status: string }
+ResearchMeta = { runId: string, goal: string, mode: "web" | "kb", language: string,
+                 kbId?: string,     // the topic it ran in; omitted once that topic is gone
+                 createdAt: string, // when the run started (RFC 3339)
+                 urls: string[] }   // the web pages its report cites
 Folder  = { id: string, name: string, parentId?: string, createdAt: string }
           // fileId = the KB's indexed copy (files row); status = that copy's ingest
           // status (pending | processing | completed | partial | error).
@@ -173,6 +179,34 @@ Topics that subscribe to the same feed, space or repository share one entry. Its
 ### POST /api/kb/{id}/text (changed)
 
 A text source is a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown` — the same rule for adoption; deduplicated by content per author, a dedup hit keeping the existing name; quota-charged before hashing) and the KB row is its copy (`origin: "text"`, `userFileId` set, `name` = the title). Same refusals as before, plus `409 {"error":"already_in_kb","code":"already_in_kb","fileId"}` for the same text twice in one KB and `413 quota_exceeded`.
+
+### POST /api/kb/{id}/web-research (changed, migration 0132)
+
+A web research run ends as a library source, not a chat (API.md "Research and export" has the
+run endpoints). The finished report is a Markdown library file of the runner (`origin:
+"research"`, named after the goal with `.md`, deduplicated by content, quota-charged; a dedup hit
+on the caller's own upload or text becomes that report, `origin` included) — the
+goal as its title, the report, then the cited pages as a numbered `Sources`/`Quellen` list —
+and the KB row is its copy (`origin: "research"`, `uploadedBy` = the runner, `name` = the goal),
+parsed, screened and indexed like a text source, so a chat in that topic can cite it. When the
+runner may no longer add sources to the topic by the time the run ends, the report is in the
+library only. Like any library file it can be moved into folders, adopted into other topics and
+deleted (`cascade.DeleteUserFile`, which removes its run too). Running it again
+(`replacesFileId`) makes a new library file that `replacesId` the old one; in the topic of the
+run its copy takes the old copy's place once indexed, other topics keep the old version until
+the library's replace moves them. `GET /api/library/files/{id}/docx` exports a report as Word.
+
+The research chats from before (`chats.type` `research` / `academic-research`) are moved by the
+worker's maintenance (`research.LegacyChatBackfill`, after start and hourly while any are left,
+one worker at a time): each report becomes such a library file of the chat's owner, outside the
+quota, with a run row as its metadata (`kb_id` = the chat's topic, so it can run again there).
+It gets **no topic copy**: a research chat was private to its author, so its report is not made a
+source other members see; the owner can add it from the library. Follow-up turns asked in the
+chat are kept in the file after the report (`## Nachfragen`), and the academic import's paper
+list becomes the source list (a DOI without address as `https://doi.org/…`). A chat idle for less
+than 3 hours is left for a later pass (an old worker may still be writing it during a rolling
+upgrade), and a chat that changed while it was moved stays. Then the chat goes. A chat without a
+report is deleted. Search no longer offers these chats meanwhile.
 
 ### POST /api/kb/{id}/fetch-url, POST /api/kb/{id}/add-sources (changed)
 

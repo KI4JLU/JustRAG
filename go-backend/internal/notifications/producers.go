@@ -103,6 +103,15 @@ func (p *Producers) FileFinished(ctx context.Context, fileID string) {
 			if details {
 				ev.FileID = fileID
 			}
+			if f.origin == originResearch {
+				// A research report: its own entry, never coalesced with
+				// uploads — the user waited for this one.
+				data["goal"] = f.name
+				ev.Type, ev.CoalesceKey = TypeResearchCompleted, ""
+				if failed {
+					ev.Type = TypeResearchFailed
+				}
+			}
 			for _, id := range p.svc.Notify(ctx, ev, f.uploadedBy) {
 				told[id] = true
 			}
@@ -363,6 +372,44 @@ func (p *Producers) kbTitle(ctx context.Context, kbID string) (string, bool) {
 		return "", false
 	}
 	return title, true
+}
+
+// originResearch is files.origin of a web research report (Atlas#314).
+const originResearch = "research"
+
+// ResearchFailed tells userID that their web research in kbID ended
+// without a report (the agent failed, or storing the report did). A
+// completed run is reported by FileFinished once its report is indexed.
+func (p *Producers) ResearchFailed(ctx context.Context, userID, kbID, goal string) {
+	if p == nil || p.svc == nil || userID == "" {
+		return
+	}
+	data := map[string]any{"goal": goal}
+	if kbID != "" {
+		if title, ok := p.kbTitle(ctx, kbID); ok {
+			data["kbTitle"] = title
+		}
+	}
+	p.svc.Notify(ctx, Event{Type: TypeResearchFailed, KBID: kbID, Data: data}, userID)
+}
+
+// ResearchCompleted reports a finished research run whose report no ingest
+// follows: it stays in the library only (kbID ""), or the topic kbID holds
+// the same report already. A report being indexed is reported by
+// FileFinished instead.
+func (p *Producers) ResearchCompleted(ctx context.Context, userID, kbID, goal string) {
+	if p == nil || p.svc == nil || userID == "" {
+		return
+	}
+	data := map[string]any{"goal": goal}
+	if kbID != "" {
+		if title, ok := p.kbTitle(ctx, kbID); ok {
+			data["kbTitle"] = title
+		} else {
+			kbID = ""
+		}
+	}
+	p.svc.Notify(ctx, Event{Type: TypeResearchCompleted, KBID: kbID, Data: data}, userID)
 }
 
 // ChatShared reports that actorID shared a chat with the recipients. It has

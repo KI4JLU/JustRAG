@@ -51,12 +51,22 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 | `chat_shared` | shares | `chatTitle` | no (no producer yet: chat sharing ships later) |
 | `ingest_completed` | processing | `kbTitle`, `count`, `fileName?` (only while `count` = 1) | yes, one unread entry per topic |
 | `ingest_failed` | processing | `kbTitle`, `fileName?`, `reason?` (server error text) | no |
+| `research_completed` | processing | `kbTitle`, `goal`, `fileName?`; `fileId` = the report's copy in the topic | no |
+| `research_failed` | processing | `kbTitle?`, `goal`, `reason?` (only when indexing the report failed) | no |
 | `announcement` | announcements | `title?`, `text`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
 | `release` | announcements | `version` (e.g. `v26.12.1`) | no |
 
 `fileName`, `reason` and `fileId` are left out when the uploader's current role may not see the
 topic's sources; render a generic text then ("Eine Datei …"). An uploader who lost access to the
 topic gets no entry at all.
+
+`research_completed` goes to the user who ran a web research once its report (a library source,
+see [`user-file-library.md`](user-file-library.md)) is indexed in the topic; it replaces the
+`ingest_completed` that file would get. A report that is not indexed again — kept in the library
+only (no `kbId`, no `kbTitle`), or already in the topic from an earlier run — is reported when the
+run ends. `research_failed` goes to them when the run ended without
+a report, the report could not be stored, or its indexing failed. A cancelled run reports nothing,
+and neither do the reports migration 0132 moved out of old research chats.
 
 `kb_role_changed` is written when someone else raised or lowered the user's role, including an
 ownership transfer to them (`role` = `owner`) and a removal from a public topic, which leaves

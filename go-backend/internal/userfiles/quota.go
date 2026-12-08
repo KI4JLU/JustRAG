@@ -55,10 +55,22 @@ type Ingester struct {
 	store Store
 	stor  storage.Storage
 	quota QuotaReader
+	// unmetered skips the quota check (Unmetered).
+	unmetered bool
 }
 
 func NewIngester(store Store, stor storage.Storage, quota QuotaReader) *Ingester {
 	return &Ingester{store: store, stor: stor, quota: quota}
+}
+
+// Unmetered returns an Ingester that stores without the quota check, for a
+// one-time migration of what users have already (old research chats become
+// library files): the data was theirs before, and a full library must not
+// make it vanish.
+func (in *Ingester) Unmetered() *Ingester {
+	c := *in
+	c.unmetered = true
+	return &c
 }
 
 // Ingest stores up as a library file of ownerID. The caller still owns (and
@@ -84,9 +96,13 @@ func (in *Ingester) IngestScoped(ctx context.Context, ownerID string, up *upload
 func (in *Ingester) ingest(ctx context.Context, ownerID string, up *uploadcheck.Upload, scope, origin string) (*UserFile, bool, error) {
 	size := up.Header.Size
 
-	quota, err := EffectiveQuota(ctx, in.store, in.quota, ownerID)
-	if err != nil {
-		return nil, false, err
+	var quota int64
+	if !in.unmetered {
+		q, err := EffectiveQuota(ctx, in.store, in.quota, ownerID)
+		if err != nil {
+			return nil, false, err
+		}
+		quota = q
 	}
 	if quota > 0 {
 		used, err := in.store.UsedBytes(ctx, ownerID)

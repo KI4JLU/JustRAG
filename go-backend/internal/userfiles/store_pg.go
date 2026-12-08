@@ -51,7 +51,8 @@ type UserFile struct {
 	Scope     string    `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
 	// Origin is where the file came from (migration 0122): OriginUpload,
-	// OriginText, OriginURL or OriginCrawl. Set when the row is created.
+	// OriginText, OriginURL, OriginCrawl or OriginResearch. Set when the
+	// row is created.
 	Origin string `json:"origin"`
 	// FolderID is the library folder the file sits in (migration 0116);
 	// omitted at the top level.
@@ -76,6 +77,21 @@ type UserFile struct {
 	Pages   *int     `json:"pages,omitempty"`
 	Summary *string  `json:"summary,omitempty"`
 	KBs     []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
+	// Research is the run that wrote a research report (OriginResearch,
+	// migration 0132), filled by Get/List; omitted for other files.
+	Research *ResearchMeta `json:"research,omitempty"`
+}
+
+// ResearchMeta is what a research report's library entry shows about the
+// run that wrote it (research_runs).
+type ResearchMeta struct {
+	RunID     string    `json:"runId"`
+	Goal      string    `json:"goal"`
+	Mode      string    `json:"mode"`
+	Language  string    `json:"language"`
+	KBID      string    `json:"kbId,omitempty"` // the topic it ran in; omitted once that is gone
+	CreatedAt time.Time `json:"createdAt"`
+	URLs      []string  `json:"urls"`
 }
 
 // IsLibrary reports whether f is a library file (not a chat attachment).
@@ -110,9 +126,11 @@ type NewUserFile struct {
 	StoragePath string
 	// Scope is ScopeLibrary (the default when empty) or ScopeChat.
 	Scope string
-	// Origin is OriginUpload (the default when empty), OriginText, OriginURL
-	// or OriginCrawl. A dedup hit keeps the existing row's origin, unless an
-	// upload or text hits a page the library does not list (listedFileSQL).
+	// Origin is OriginUpload (the default when empty), OriginText, OriginURL,
+	// OriginCrawl or OriginResearch. A dedup hit keeps the existing row's
+	// origin, unless an upload or text hits a page the library does not list
+	// (listedFileSQL), or a research report hits an upload, a text or such a
+	// page.
 	Origin string
 }
 
@@ -123,6 +141,8 @@ const (
 	OriginText   = "text"
 	OriginURL    = "url"
 	OriginCrawl  = "crawl"
+	// OriginResearch is a web research report (migration 0132, Atlas#314).
+	OriginResearch = "research"
 )
 
 // Store is the library data layer. PGStore is its only implementation.
@@ -280,6 +300,18 @@ func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (
 			return nil, false, fmt.Errorf("list deduplicated page: %w", err)
 		}
 	}
+	if scope == ScopeLibrary && f.Origin == OriginResearch && row.Origin != OriginResearch {
+		// A research report whose bytes the user already holds as an upload,
+		// a text or a hidden page becomes that report: otherwise the library
+		// would show it without the run that wrote it (no rerun, no export).
+		// A listed URL or crawl page keeps its origin, its source syncs it.
+		if _, err := s.pool.Exec(ctx,
+			`UPDATE user_files uf SET origin = 'research' WHERE uf.id = $1::uuid AND uf.owner_user_id = $2::uuid
+			    AND (uf.origin IN ('upload', 'text') OR NOT (`+listedFileSQL+`))`,
+			row.ID, f.OwnerUserID); err != nil {
+			return nil, false, fmt.Errorf("mark deduplicated research report: %w", err)
+		}
+	}
 	// The dedup hit may already be linked into KBs; report them like Get does.
 	row, err = s.Get(ctx, f.OwnerUserID, row.ID)
 	if errors.Is(err, ErrNotFound) {
@@ -304,6 +336,9 @@ func (s *PGStore) Get(ctx context.Context, ownerID, id string) (*UserFile, error
 		return nil, err
 	}
 	if err := s.fillKBs(ctx, []UserFile{*f}, func(i int, l KBLink) { f.KBs = append(f.KBs, l) }); err != nil {
+		return nil, err
+	}
+	if err := s.fillResearch(ctx, []UserFile{*f}, func(_ int, m *ResearchMeta) { f.Research = m }); err != nil {
 		return nil, err
 	}
 	return f, nil
@@ -337,7 +372,48 @@ func (s *PGStore) List(ctx context.Context, ownerID string, limit, offset int) (
 	if err := s.fillKBs(ctx, items, func(i int, l KBLink) { items[i].KBs = append(items[i].KBs, l) }); err != nil {
 		return nil, 0, err
 	}
+	if err := s.fillResearch(ctx, items, func(i int, m *ResearchMeta) { items[i].Research = m }); err != nil {
+		return nil, 0, err
+	}
 	return items, total, nil
+}
+
+// fillResearch loads the runs that wrote the research reports among files
+// with one query and calls set(index, meta) for each.
+func (s *PGStore) fillResearch(ctx context.Context, files []UserFile, set func(i int, m *ResearchMeta)) error {
+	idx := map[string]int{}
+	var ids []string
+	for i, f := range files {
+		if f.Origin == OriginResearch {
+			ids = append(ids, f.ID)
+			idx[f.ID] = i
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ON (user_file_id) user_file_id::text, id::text, goal, mode, language,
+		       COALESCE(kb_id::text, ''), created_at, source_urls
+		  FROM research_runs WHERE user_file_id = ANY($1::uuid[])
+		 ORDER BY user_file_id, created_at DESC`, ids)
+	if err != nil {
+		return fmt.Errorf("load research runs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ufID string
+		var raw []byte
+		m := &ResearchMeta{}
+		if err := rows.Scan(&ufID, &m.RunID, &m.Goal, &m.Mode, &m.Language, &m.KBID, &m.CreatedAt, &raw); err != nil {
+			return fmt.Errorf("load research runs: %w", err)
+		}
+		if err := json.Unmarshal(raw, &m.URLs); err != nil || m.URLs == nil {
+			m.URLs = []string{}
+		}
+		set(idx[ufID], m)
+	}
+	return rows.Err()
 }
 
 // listedFileSQL keeps a library file (alias uf) in the caller's list unless

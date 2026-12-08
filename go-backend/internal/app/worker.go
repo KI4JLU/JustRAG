@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/admineval"
@@ -33,6 +35,7 @@ import (
 	"github.com/justrag/go-backend/internal/gitrepo"
 	"github.com/justrag/go-backend/internal/jobs"
 	"github.com/justrag/go-backend/internal/kb"
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/kbconfig"
 	"github.com/justrag/go-backend/internal/kg"
@@ -50,6 +53,7 @@ import (
 	"github.com/justrag/go-backend/internal/processor"
 	"github.com/justrag/go-backend/internal/ragassamples"
 	"github.com/justrag/go-backend/internal/redisclient"
+	"github.com/justrag/go-backend/internal/research"
 	"github.com/justrag/go-backend/internal/rss"
 	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/siteconfig"
@@ -367,7 +371,27 @@ func RunWorker(cfg *config.Config) error {
 	proc.SetKGEventPublisher(kgevents.NewPublisher(rdb.Client))
 	proc.SetKGDeleter(kg.NewPgStore(db.Main))
 	proc.SetKGCache(processor.NewKGCache(db.Main))
-	mux.HandleFunc(jobs.TypeResearchExecution, worker.Instrument(worker.NewResearchExecutionHandler(aiResolver, searchService, rdb.Client, chatStore, sharedFetcher)))
+	// Web research: the report becomes a library file of the runner and a
+	// source of the topic the run was started from (Atlas#314).
+	researchLibrary := userfiles.NewStore(db.Main)
+	researchIngester := userfiles.NewIngester(researchLibrary, stor, userFileQuota{reader: chatStore})
+	researchSourceAccess := researchAccess{pool: db.Main, kbs: kbaccess.NewStore(db.Main)}
+	// The old research chats become library files (maintenance loop):
+	// unmetered, they were the users' already; library only, no topic copy.
+	legacyResearchBackfill := research.NewLegacyChatBackfill(db.Main,
+		files.NewResearchSourceWriter(filesStore, researchIngester.Unmetered(), researchLibrary, swapFinalizer, rssClient, swapDeleter))
+	mux.HandleFunc(jobs.TypeResearchExecution, worker.Instrument(worker.NewResearchExecutionHandler(worker.ResearchDeps{
+		Resolver: aiResolver,
+		Search:   searchService,
+		Redis:    rdb.Client,
+		Config:   chatStore,
+		Fetcher:  sharedFetcher,
+		Runs:     research.NewRunStore(db.Main),
+		Writer: files.NewResearchSourceWriter(filesStore, researchIngester,
+			researchLibrary, swapFinalizer, rssClient, swapDeleter),
+		Access:   researchSourceAccess,
+		Notifier: notifyProducers,
+	})))
 	// RAGAS sampling persists each judged sample to ragas_samples (migration
 	// 0072) in addition to the Prometheus histograms, so a score can be
 	// attributed to a KB, a message and a judge model after the fact.
@@ -647,17 +671,18 @@ func RunWorker(cfg *config.Config) error {
 		bm25Refresher := vector.NewBM25StatsRefresher(db.Vector, db.Main)
 		bm25Refresher.ModeEnabled = bm25ScoringModeEnabledAnywhere(db.Main)
 		stopMaintenance = worker.StartMaintenance(ctx, worker.MaintenanceConfig{
-			MainDB:                db.Main,
-			VectorDB:              db.Vector,
-			StuckFileTimeout:      cfg.StuckFileTimeout,
-			TabularOrphanSweeper:  tabular.NewOrphanSweeper(db.Main),
-			UserFileOrphanSweeper: userFileSweeper,
-			LegacyCrawlBackfill:   files.NewLegacyCrawlBackfill(db.Main, stor),
-			AgentRunExpirer:       adkbridge.NewRunStore(db.Main, 24*time.Hour),
-			BM25StatsRefresher:    bm25Refresher,
-			RagasStore:            ragasStore,
-			NotificationPruner:    notifications.NewStore(db.Main),
-			FileFinished:          notifyProducers.FileFinished,
+			MainDB:                 db.Main,
+			VectorDB:               db.Vector,
+			StuckFileTimeout:       cfg.StuckFileTimeout,
+			TabularOrphanSweeper:   tabular.NewOrphanSweeper(db.Main),
+			UserFileOrphanSweeper:  userFileSweeper,
+			LegacyCrawlBackfill:    files.NewLegacyCrawlBackfill(db.Main, stor),
+			LegacyResearchBackfill: legacyResearchBackfill,
+			AgentRunExpirer:        adkbridge.NewRunStore(db.Main, 24*time.Hour),
+			BM25StatsRefresher:     bm25Refresher,
+			RagasStore:             ragasStore,
+			NotificationPruner:     notifications.NewStore(db.Main),
+			FileFinished:           notifyProducers.FileFinished,
 			// Read per pass, not once here: retention is a knob an operator
 			// may want to lower after noticing the table's size, and a
 			// worker restart should not be the price of that.
@@ -1052,4 +1077,35 @@ func readDoclingOptions(ctx context.Context, scr siteConfigReaderForDocling, res
 		}
 	}
 	return opts
+}
+
+// researchAccess tells the research job whether its runner may still add
+// sources to the run's topic: kbaccess.EffectiveRole (the one ladder) and
+// the topic's capabilities, as the route that started the run checked.
+type researchAccess struct {
+	pool *pgxpool.Pool
+	kbs  *kbaccess.PGStore
+}
+
+func (a researchAccess) CanAddSources(ctx context.Context, kbID, userID string) (bool, error) {
+	kb, err := a.kbs.GetKBByID(ctx, kbID)
+	if err != nil {
+		return false, fmt.Errorf("load topic: %w", err)
+	}
+	if kb == nil {
+		return false, nil
+	}
+	var sysRole string
+	err = a.pool.QueryRow(ctx, `SELECT role FROM users WHERE id = $1::uuid AND disabled_at IS NULL`, userID).Scan(&sysRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load user role: %w", err)
+	}
+	member, err := a.kbs.GetKBRole(ctx, kbID, userID)
+	if err != nil {
+		return false, fmt.Errorf("load topic role: %w", err)
+	}
+	return kbaccess.CapabilitiesFor(kb, kbaccess.EffectiveRole(kb, sysRole, member)).AddSources, nil
 }

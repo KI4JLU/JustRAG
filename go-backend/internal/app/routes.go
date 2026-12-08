@@ -1671,42 +1671,6 @@ func registerContentGenRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimi
 	}
 }
 
-// dispatchResearchAction resolves the request-time conflict between the
-// /api/research/deep/{deepChatId} subtree and the action endpoints
-// /api/research/{researchId}/{status|report}. Both share the same
-// 4-segment shape, so ServeMux can't disambiguate them statically (see
-// the comment at the registration site).
-//
-// The literal "deep" can never collide with a real session ID: research
-// session IDs are the `chats.id` column, typed `uuid PRIMARY KEY DEFAULT
-// gen_random_uuid()` (migration 0000). Postgres rejects any non-UUID value
-// for that column, so a generated ID equal to "deep" is impossible at the
-// schema level — this is a hard guarantee, not a naming convention.
-func dispatchResearchAction(h *research.Handler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		researchID := r.PathValue("researchId")
-		action := r.PathValue("action")
-
-		if researchID == "deep" {
-			// Path is /api/research/deep/{deepChatId}; the captured
-			// {action} segment is actually the deep chat ID.
-			r.SetPathValue("deepChatId", action)
-			h.DeepChatSSE(w, r)
-			return
-		}
-
-		switch action {
-		case "status":
-			h.GetStatus(w, r)
-		case "report":
-			r.SetPathValue("sessionId", researchID)
-			h.ExportReport(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	}
-}
-
 func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimiter) {
 	relay := sserelay.New(rc.infra.rdb.Client, rc.infra.asynqClient)
 	// Wire the shared SSE relay into the KG graph handler so the /graph/stream
@@ -1714,7 +1678,8 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	if rc.kgGraphHandler != nil {
 		rc.kgGraphHandler.SetRelay(relay)
 	}
-	researchHandler := research.NewHandler(rc.chatStore, relay, rc.aiResolver, rc.searchService, rc.infra.rdb.Client)
+	researchHandler := research.NewHandler(research.NewRunStore(rc.infra.db.Main), relay, rc.infra.asynqClient,
+		rc.infra.rdb.Client, rc.chatStore, userfiles.NewStore(rc.infra.db.Main), rc.infra.stor)
 
 	// Misc endpoints — enhance, export (auth required)
 	miscHandler := misc.NewHandler(rc.aiResolver)
@@ -1733,20 +1698,16 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	// Legacy routes (kept for backwards compat with any direct API callers).
 	rc.mux.Handle("POST /api/research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.ResearchBibtex)))
 
-	// Research endpoints sharing /api/research/{x}/{y}.
-	//
-	// Go's ServeMux refuses to register both
-	//   GET /api/research/deep/{deepChatId}
-	//   GET /api/research/{researchId}/{status|report}
-	// because /api/research/deep/status matches both with no clear winner
-	// (literal "deep" wins segment 3, literal "status" wins segment 4) —
-	// it panics at startup. The single combined pattern below dispatches
-	// at request time instead. A real research session ID is a UUID, so
-	// the literal "deep" cannot collide with one in practice.
-	rc.mux.Handle("GET /api/research/{researchId}/{action}", rc.authMw.Authenticate(http.HandlerFunc(dispatchResearchAction(researchHandler))))
-	rc.mux.Handle("POST /api/kb/{id}/research", researchRL.Middleware(rc.kbUseChain(researchHandler.StartResearch)))
-	rc.mux.Handle("POST /api/kb/{id}/web-research", researchRL.Middleware(rc.kbUseChain(researchHandler.StartWebResearch)))
-	rc.mux.Handle("POST /api/research/{researchId}/abort", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.Abort)))
+	// Web research (Atlas#314): a run is a job of its own whose report ends
+	// as a library source of the topic, so starting one is gated like adding
+	// a source. The stream only listens: closing it does not stop the run,
+	// the cancel button (abort) does.
+	rc.mux.Handle("POST /api/kb/{id}/web-research", researchRL.Middleware(rc.kbAddSourcesChain(researchHandler.StartWebResearch)))
+	rc.mux.Handle("GET /api/kb/{id}/research-runs", rc.kbViewChain(researchHandler.ListRunning))
+	rc.mux.Handle("GET /api/research/{runId}/status", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.GetStatus)))
+	rc.mux.Handle("GET /api/research/{runId}/events", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.Events)))
+	rc.mux.Handle("POST /api/research/{runId}/abort", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.Abort)))
+	rc.mux.Handle("GET /api/library/files/{id}/docx", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.ExportLibraryReport)))
 }
 
 func registerPublicAPIRoutes(rc *routeCtx, apiRL *middleware.RedisRateLimiter) {
@@ -1762,7 +1723,7 @@ func registerPublicAPIRoutes(rc *routeCtx, apiRL *middleware.RedisRateLimiter) {
 	rc.mux.Handle("POST /openai/v1/chat/completions", apiRL.Middleware(apiKeyAuth.Authenticate(http.HandlerFunc(openaiHandler.ChatCompletions))))
 
 	publicHandler := publicapi.NewHandler(&publicAPIDeps{PGStore: rc.chatStore, kbStore: rc.kbStore}, rc.aiResolver, rc.searchService)
-	publicHandler.SetResearchDeps(rc.chatStore, rc.infra.rdb.Client)
+	publicHandler.SetResearchDeps(rc.infra.rdb.Client)
 	publicHandler.SetUsageRecorder(usage.NewRecorder(rc.infra.db.Main))
 	publicHandler.SetFileDates(&fileDatesAdapter{store: rc.filesStore})
 	// Only for the degenerate-run guard's limit — this surface otherwise
