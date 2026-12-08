@@ -12,6 +12,8 @@ export interface ChromeSheetConfig {
   closeLabel: string;
   /** The button's icon. */
   icon: ReactNode;
+  /** Also on a wide screen, as the card at the top right (the chat's details). Default: phone only. */
+  wide?: boolean;
 }
 
 export interface ChromeSheetContextValue {

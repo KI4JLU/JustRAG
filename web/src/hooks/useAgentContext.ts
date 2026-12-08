@@ -20,6 +20,8 @@ export interface AgentContextSnapshot {
   shares: Record<'instructions' | 'history' | 'kb' | 'tools' | 'free', number>;
   messageCount: number;
   toolCallCount: number;
+  /** Every tool that answered in the thread, with its count; absent from an older server. */
+  toolUse?: { name: string; count: number }[];
   compactions: ContextCompaction[];
 }
 

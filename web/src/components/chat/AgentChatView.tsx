@@ -1,4 +1,6 @@
-import { ArrowUp, Check, ClipboardList, Home } from 'lucide-react';
+import { ArrowUp, Check, ClipboardList, Home, SquareMenu } from 'lucide-react';
+import { AgentChatDetails } from './AgentChatDetails';
+import { ChromeSheet } from '../shell/ChromeSheet';
 import { approvalKey } from '../../chatTurns/agent';
 import { AgentComposerForm } from './AgentComposerForm';
 import { useComposerNotch } from '../../hooks/useComposerNotch';
@@ -49,6 +51,8 @@ interface Props {
 }
 
 const NO_FILES: FileEntry[] = [];
+// One element for every render: the frame keeps the sheet's config while it does not change.
+const detailsIcon = <SquareMenu aria-hidden="true" />;
 const pluginActivityLabels = { skill: 'pluginLoadingSkill', subagent: 'pluginRunningAgent', connector: 'pluginRunningConnector' };
 
 function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: { chat: ReturnType<typeof useChat>; paused: boolean; limited?: boolean; contextIndicator: ReactNode; menuItems?: ReactNode }) {
@@ -237,6 +241,11 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
             </MessageScrollerProvider>
           )}
       </ChatStage>
+      <ChromeSheet wide label={t('detailsTitle')} title={t('detailsTitle')} openLabel={t('detailsOpen')} closeLabel={t('detailsClose')} icon={detailsIcon}>
+        {() => <AgentChatDetails agentName={agent.name} messages={chat.messages} startedAt={entry?.createdAt} kb={kb} toolUse={context.snapshot?.toolUse}
+          status={!entry && !chat.messages.length ? 'idle' : limited ? 'limit' : readOnly ? 'readOnly' : paused ? 'waiting' :
+            chat.loading || marker?.turn?.status === 'running' ? 'answering' : 'ready'} />}
+      </ChromeSheet>
       <ChatSwitchShortcut composer={chat.textareaRef} busy={chat.loading} transcriptKey={chat.transcriptKey} loadFailed={chat.chatLoadFailed} />
       {previewHost}
     </ChatContentPanel>
