@@ -74,6 +74,7 @@ describe('agent chat context', () => {
   });
 
   it('draws the usage arc alone: the ring carries no threshold tick', async () => {
+    request.mockResolvedValue(Response.json(initial));
     mount();
     const ring = await screen.findByRole('button', { name: 'Kontext: 62 % belegt' });
     const paint = ring.querySelector('span')?.style.background;
