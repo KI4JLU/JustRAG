@@ -11,6 +11,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/pgxutil"
+	"github.com/justrag/go-backend/internal/userfiles"
 )
 
 // PGStore is a PostgreSQL-backed implementation of files.Store and
@@ -124,6 +125,31 @@ func (s *PGStore) GetKBCopy(ctx context.Context, kbID, userFileID string) (strin
 
 // CreateFile inserts a new file record with status 'pending' and returns the created row.
 func (s *PGStore) CreateFile(ctx context.Context, data CreateFileData) (*FileRecord, error) {
+	if data.TextContentHash == "" {
+		return insertFile(ctx, s.pool, data)
+	}
+	// Two confirmations can pass preflight together. Take the lock only for
+	// the topic insert, then check again against a fresh transaction snapshot.
+	var rec *FileRecord
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		key := "files.text:" + data.KbID + ":" + data.UploadedBy + ":" + data.TextContentHash
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key); err != nil {
+			return err
+		}
+		id, err := userfiles.TopicCopyByHash(ctx, tx, data.KbID, data.UploadedBy, data.TextContentHash)
+		if err != nil {
+			return err
+		}
+		if id != "" {
+			return &alreadyInKBError{FileID: id}
+		}
+		rec, err = insertFile(ctx, tx, data)
+		return err
+	})
+	return rec, err
+}
+
+func insertFile(ctx context.Context, q pgxutil.Querier, data CreateFileData) (*FileRecord, error) {
 	var sqlStr string
 	var args []any
 
@@ -145,7 +171,7 @@ func (s *PGStore) CreateFile(ctx context.Context, data CreateFileData) (*FileRec
 		args = []any{data.KbID, data.Name, data.Type, data.Size, data.Origin, data.StoragePath, data.PublishedAt, data.UploadedBy, data.UserFileID, data.WebCrawlID}
 	}
 
-	rows, err := pgxutil.QueryRows[createFileDBRow](ctx, s.pool, sqlStr, args...)
+	rows, err := pgxutil.QueryRows[createFileDBRow](ctx, q, sqlStr, args...)
 	if err != nil {
 		return nil, fmt.Errorf("CreateFile: %w", err)
 	}

@@ -26,6 +26,11 @@ var ErrNotFound = errors.New("user file not found")
 // ErrInvalidName means a rename target is empty or longer than 255 bytes.
 var ErrInvalidName = errors.New("invalid file name")
 
+// DuplicateTextError carries the listed file that won an ordinary text insert.
+type DuplicateTextError struct{ File *UserFile }
+
+func (e *DuplicateTextError) Error() string { return "duplicate text content" }
+
 const maxNameBytes = 255
 
 // Scopes of a user_files row (migration 0090).
@@ -102,12 +107,13 @@ type KBUsage struct {
 
 // NewUserFile is the insert payload.
 type NewUserFile struct {
-	ID          string // caller-generated (uuid.New) so the blob key is known before insert
-	OwnerUserID string
-	Name, Mime  string
-	Size        int64
-	SHA256      string
-	StoragePath string
+	SeparateCopy bool   // an explicitly independent row and blob for identical text
+	ID           string // caller-generated (uuid.New) so the blob key is known before insert
+	OwnerUserID  string
+	Name, Mime   string
+	Size         int64
+	SHA256       string
+	StoragePath  string
 	// Scope is ScopeLibrary (the default when empty) or ScopeChat.
 	Scope string
 	// Origin is OriginUpload (the default when empty), OriginText, OriginURL
@@ -127,9 +133,9 @@ const (
 
 // Store is the library data layer. PGStore is its only implementation.
 type Store interface {
-	// Insert inserts f. If (owner, sha256) already exists it inserts nothing
-	// and returns the EXISTING row with created=false; a library insert that
-	// hits a chat attachment promotes it to the library first.
+	// Insert creates a SeparateCopy independently. An ordinary text insert that
+	// hits a listed file returns *DuplicateTextError. Other dedup hits return
+	// the existing file with created=false, promoting hidden files when needed.
 	Insert(ctx context.Context, f NewUserFile) (row *UserFile, created bool, err error)
 	// Get returns the owner's file (ErrNotFound for a missing id OR another
 	// owner's id), library file or chat attachment alike.
@@ -226,11 +232,11 @@ var errDedupRowVanished = errors.New("user file dedup row vanished")
 
 func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (*UserFile, bool, error) {
 	row, err := scanFile(s.pool.QueryRow(ctx, `
-		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope, origin)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9)
+		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope, origin, separate_copy_id)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $10 THEN $1::uuid END)
 		ON CONFLICT ON CONSTRAINT user_files_owner_sha256_key DO NOTHING
 		RETURNING `+fileCols,
-		f.ID, f.OwnerUserID, f.Name, f.Mime, f.Size, f.SHA256, f.StoragePath, scope, f.Origin))
+		f.ID, f.OwnerUserID, f.Name, f.Mime, f.Size, f.SHA256, f.StoragePath, scope, f.Origin, f.SeparateCopy))
 	if err == nil {
 		return row, true, nil
 	}
@@ -238,7 +244,7 @@ func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (
 		return nil, false, err
 	}
 	row, err = scanFile(s.pool.QueryRow(ctx,
-		`SELECT `+fileCols+` FROM user_files WHERE owner_user_id = $1::uuid AND sha256 = $2`,
+		`SELECT `+fileCols+` FROM user_files WHERE id = (SELECT id FROM ordinary_user_file_hashes WHERE owner_user_id = $1::uuid AND sha256 = $2)`,
 		f.OwnerUserID, f.SHA256))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, errDedupRowVanished
@@ -246,10 +252,13 @@ func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (
 	if err != nil {
 		return nil, false, err
 	}
+	if scope == ScopeLibrary && f.Origin == OriginText {
+		return s.resolveTextConflict(ctx, f.OwnerUserID, row.ID)
+	}
 	switch {
 	case scope == ScopeLibrary && row.Scope == ScopeChat:
 		// Uploading bytes to the library that the user already attached in a
-		// chat makes that attachment a library file (one row per owner and hash).
+		// chat makes that attachment a library file (ordinary uploads deduplicate across scopes).
 		if err := s.Promote(ctx, f.OwnerUserID, row.ID); err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return nil, false, errDedupRowVanished
@@ -271,7 +280,7 @@ func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (
 			return nil, false, errDedupRowVanished
 		}
 	}
-	if scope == ScopeLibrary && (f.Origin == OriginUpload || f.Origin == OriginText) {
+	if scope == ScopeLibrary && f.Origin == OriginUpload {
 		// The user now keeps these bytes as a file of their own: a page the
 		// list hides takes the new origin, or the upload would not show up.
 		if _, err := s.pool.Exec(ctx,
@@ -291,12 +300,66 @@ func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (
 	return row, false, nil
 }
 
+// A hidden match may become a personal file. Only the request that actually
+// promotes it can link it without confirmation. A competing text insert
+// sees the listed row and gets the same choice as a preflight hit.
+func (s *PGStore) resolveTextConflict(ctx context.Context, ownerID, id string) (*UserFile, bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE user_files uf SET scope = 'library',
+		origin = CASE WHEN `+listedFileSQL+` THEN uf.origin ELSE 'text' END
+		WHERE uf.id = $1::uuid AND uf.owner_user_id = $2::uuid
+		  AND (uf.scope = 'chat' OR NOT (`+listedFileSQL+`))`, id, ownerID)
+	if err != nil {
+		return nil, false, err
+	}
+	file, err := s.Get(ctx, ownerID, id)
+	if errors.Is(err, ErrNotFound) {
+		return nil, false, errDedupRowVanished
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, false, &DuplicateTextError{File: file}
+	}
+	return file, false, nil
+}
+
 func (s *PGStore) Get(ctx context.Context, ownerID, id string) (*UserFile, error) {
 	if !validID(id) {
 		return nil, ErrNotFound
 	}
-	f, err := scanFile(s.pool.QueryRow(ctx,
+	return s.fileWithKBs(ctx, s.pool.QueryRow(ctx,
 		`SELECT `+fileCols+` FROM user_files WHERE id = $1::uuid AND owner_user_id = $2::uuid`, id, ownerID))
+}
+
+// GetKBCopyByHash also finds a topic copy backed by an independent library file.
+func (s *PGStore) GetKBCopyByHash(ctx context.Context, kbID, ownerID, hash string) (string, error) {
+	return TopicCopyByHash(ctx, s.pool, kbID, ownerID, hash)
+}
+
+// TopicCopyByHash runs on the pool during preflight and inside the topic insert transaction.
+func TopicCopyByHash(ctx context.Context, q pgxutil.Querier, kbID, ownerID, hash string) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `SELECT f.id::text FROM files f JOIN user_files uf ON uf.id = f.user_file_id
+		WHERE f.kb_id = $1 AND uf.owner_user_id = $2 AND uf.sha256 = $3
+		ORDER BY f.created_at, f.id LIMIT 1`, kbID, ownerID, hash).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// ListedByHash returns the preferred listed match if present, else the ordinary
+// listed row, else the oldest listed copy (id breaks ties), or ErrNotFound.
+func (s *PGStore) ListedByHash(ctx context.Context, ownerID, hash, preferredID string) (*UserFile, error) {
+	return s.fileWithKBs(ctx, s.pool.QueryRow(ctx,
+		`SELECT `+fileCols+` FROM user_files uf WHERE uf.owner_user_id = $1::uuid AND uf.sha256 = $2
+		AND uf.scope = 'library' AND `+listedFileSQL+`
+		ORDER BY (uf.id::text = $3) DESC, (uf.separate_copy_id IS NOT NULL), uf.created_at, uf.id LIMIT 1`, ownerID, hash, preferredID))
+}
+
+func (s *PGStore) fileWithKBs(ctx context.Context, row pgx.Row) (*UserFile, error) {
+	f, err := scanFile(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

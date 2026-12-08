@@ -24,14 +24,15 @@ const rehomeAttempts = 3
 
 // snapshotCopy is one KB copy of a web snapshot that has to change owner.
 type snapshotCopy struct {
-	FileID      string // files.id (the KB copy)
-	UserFileID  string // the current owner's library file
-	Name, Mime  string // the KB copy's name and type, never the owner's library name
-	Size        int64
-	SHA256      string
-	StoragePath string
-	Origin      string // the KB copy's origin, url or crawl: the moved library file's origin
-	Busy        bool   // pending or processing: its ingest may still read the old blob
+	FileID       string // files.id (the KB copy)
+	UserFileID   string // the current owner's library file
+	Name, Mime   string // the KB copy's name and type, never the owner's library name
+	Size         int64
+	SHA256       string
+	StoragePath  string
+	Origin       string // the KB copy's origin, url or crawl: the moved library file's origin
+	SeparateCopy bool
+	Busy         bool // pending or processing: its ingest may still read the old blob
 }
 
 // errDuplicateInKB: the topic already holds the new owner's copy of the same
@@ -99,7 +100,7 @@ func (d *Deleter) rehome(ctx context.Context, kbID, from, to string, public bool
 
 func (d *Deleter) webSnapshotCopies(ctx context.Context, kbID, owner string) ([]snapshotCopy, error) {
 	rows, err := d.mainDB.Query(ctx, `
-		SELECT f.id::text, uf.id::text, f.name, f.type, uf.size, uf.sha256, uf.storage_path, f.origin,
+		SELECT f.id::text, uf.id::text, f.name, f.type, uf.size, uf.sha256, uf.storage_path, f.origin, uf.separate_copy_id IS NOT NULL,
 		       COALESCE(f.status, '') IN ('pending','processing')
 		FROM files f JOIN user_files uf ON uf.id = f.user_file_id
 		WHERE f.kb_id = $1::uuid AND uf.owner_user_id = $2::uuid AND f.origin IN `+webOriginsSQL,
@@ -109,7 +110,7 @@ func (d *Deleter) webSnapshotCopies(ctx context.Context, kbID, owner string) ([]
 	}
 	copies, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (snapshotCopy, error) {
 		var c snapshotCopy
-		err := r.Scan(&c.FileID, &c.UserFileID, &c.Name, &c.Mime, &c.Size, &c.SHA256, &c.StoragePath, &c.Origin, &c.Busy)
+		err := r.Scan(&c.FileID, &c.UserFileID, &c.Name, &c.Mime, &c.Size, &c.SHA256, &c.StoragePath, &c.Origin, &c.SeparateCopy, &c.Busy)
 		return c, err
 	})
 	if err != nil {
@@ -193,6 +194,10 @@ func (d *Deleter) rehomeOne(ctx context.Context, kbID, from, to string, public b
 		d.dropUnusedTarget(ctx, to, target.ID, newBlob)
 		return false, err // nil: the copy changed meanwhile (deleted, relinked), nothing left to move
 	}
+	if c.SeparateCopy {
+		// The former owner explicitly kept this independent library file.
+		return true, nil
+	}
 	if c.Busy {
 		// Its ingest may still read the old blob or write the old file's parse
 		// cache: leave from's file in place (an unused file costs quota only).
@@ -213,14 +218,18 @@ type rehomeTarget struct{ ID, StoragePath string }
 // call wrote and owns, "" when an existing row won.
 func (d *Deleter) targetFile(ctx context.Context, to string, c snapshotCopy) (rehomeTarget, string, error) {
 	var t rehomeTarget
-	err := d.mainDB.QueryRow(ctx, `
-		SELECT id::text, storage_path FROM user_files
+	// Preserve independent snapshots across owners, even if the destination
+	// already has an ordinary file with the same bytes.
+	if !c.SeparateCopy {
+		err := d.mainDB.QueryRow(ctx, `
+		SELECT id::text, storage_path FROM ordinary_user_file_hashes
 		WHERE owner_user_id = $1::uuid AND sha256 = $2`, to, c.SHA256).Scan(&t.ID, &t.StoragePath)
-	if err == nil {
-		return t, "", nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return t, "", fmt.Errorf("find target: %w", err)
+		if err == nil {
+			return t, "", nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return t, "", fmt.Errorf("find target: %w", err)
+		}
 	}
 
 	id := uuid.NewString()
@@ -238,11 +247,11 @@ func (d *Deleter) targetFile(ctx context.Context, to string, c snapshotCopy) (re
 	// conflict and is returned by the same statement (the no-op update makes
 	// RETURNING see it); rehomeOne promotes it with the relink.
 	err = d.mainDB.QueryRow(ctx, `
-		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope, origin)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, 'library', $8)
+		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope, origin, separate_copy_id)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, 'library', $8, CASE WHEN $9 THEN $1::uuid END)
 		ON CONFLICT ON CONSTRAINT user_files_owner_sha256_key DO UPDATE SET scope = user_files.scope
 		RETURNING id::text, storage_path`,
-		id, to, c.Name, c.Mime, c.Size, c.SHA256, path, c.Origin).Scan(&t.ID, &t.StoragePath)
+		id, to, c.Name, c.Mime, c.Size, c.SHA256, path, c.Origin, c.SeparateCopy).Scan(&t.ID, &t.StoragePath)
 	if err != nil {
 		d.deleteBlob(ctx, path)
 		return t, "", fmt.Errorf("insert target: %w", err)
