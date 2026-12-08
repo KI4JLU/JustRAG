@@ -19,6 +19,10 @@ type contextCounts struct {
 	Messages int `json:"messages"`
 	Files    int `json:"files"`
 	Sources  int `json:"sources"`
+	// Estimated size of the summarised events and of their summary, at the
+	// four characters per token the context ring uses. Zero on older cards.
+	TokensBefore int `json:"tokensBefore,omitempty"`
+	TokensAfter  int `json:"tokensAfter,omitempty"`
 }
 
 type contextCard struct {
@@ -67,10 +71,12 @@ func compactionCard(ev *session.Event, prior []*session.Event) contextCard {
 	r := ev.Actions.Compaction
 	card := contextCard{ID: ev.ID, At: ev.Timestamp, Through: r.EndTimestamp, Summary: contentTextOf(r.CompactedContent)}
 	files, sources := map[string]bool{}, map[string]bool{}
+	before := 0
 	for _, e := range prior {
 		if e.Actions.Compaction != nil || !covers(r, e) {
 			continue
 		}
+		before += eventRunes(e)
 		if isConversationMessage(e) {
 			card.Counts.Messages++
 		}
@@ -84,8 +90,33 @@ func compactionCard(ev *session.Event, prior []*session.Event) contextCard {
 		}
 	}
 	card.Counts.Files, card.Counts.Sources = len(files), len(sources)
+	card.Counts.TokensBefore, card.Counts.TokensAfter = runeTokens(before), runeTokens(utf8.RuneCountInString(card.Summary))
 	return card
 }
+
+// eventRunes is the history weight of one event: text, calls and tool results, without thoughts.
+func eventRunes(e *session.Event) int {
+	if e.Content == nil {
+		return 0
+	}
+	n := 0
+	for _, p := range e.Content.Parts {
+		switch {
+		case p == nil:
+		case p.FunctionResponse != nil:
+			part, _ := json.Marshal(p.FunctionResponse.Response)
+			n += utf8.RuneCount(part)
+		case p.FunctionCall != nil:
+			part, _ := json.Marshal(p.FunctionCall)
+			n += utf8.RuneCount(part)
+		case !p.Thought:
+			n += utf8.RuneCountInString(p.Text)
+		}
+	}
+	return n
+}
+
+func runeTokens(runes int) int { return (runes + 3) / 4 }
 
 func contextFileKey(s ChatSource) string {
 	if s.FileID != "" {
