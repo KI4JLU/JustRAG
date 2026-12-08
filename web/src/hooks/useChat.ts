@@ -127,6 +127,10 @@ export function useChat({
     if (id) draft.rekey(draftKeyFor(currentKbIdRef.current, id));
     setActiveChatId(id);
   }, [draft, setActiveChatId]);
+  // The same, for a first send whose chat is no longer on screen.
+  const moveDraftToCreatedChat = useCallback((kbId: string, id: string) => {
+    draft.moveParked(draftKeyFor(kbId, null), draftKeyFor(null, id));
+  }, [draft]);
 
   // The composer shows the draft of the open chat. Switching chats does it in
   // the handlers below; this follows a topic switch that left the chat as it
@@ -222,7 +226,7 @@ export function useChat({
     currentKb, files, enhance,
     reasoningEnabled, webSearchEnabled, reasoningLevel, language,
     setMessageTree, messageTreeRef, setActiveLeafId,
-    activeChatIdRef, currentKbIdRef, setActiveChatId: setActiveChatIdFromStream, addChat,
+    activeChatIdRef, currentKbIdRef, setActiveChatId: setActiveChatIdFromStream, onHiddenChatCreated: moveDraftToCreatedChat, addChat,
     fetchChats, fetchChatsTimerRef, reconcileAnswer,
     t, turns, onBusy,
   });
@@ -464,9 +468,10 @@ export function useChat({
     if (activeChatIdRef.current === id) {
       handleNewChat();
     }
-    draft.drop(draftKeyFor(null, id));
     try {
       await axios.delete(`${API_BASE_URL}/api/chats/${id}`);
+      // Only now: a chat that comes back keeps its text.
+      draft.drop(draftKeyFor(null, id));
     } catch {
       setChats(snapshot);
       toast.error(t('deleteChatError'));
@@ -482,9 +487,9 @@ export function useChat({
     let snapshot: ChatEntry[] = [];
     setChats(prev => { snapshot = prev; return prev.filter(c => !ids.includes(c.id)); });
     if (activeChatIdRef.current && ids.includes(activeChatIdRef.current)) handleNewChat();
-    for (const id of ids) draft.drop(draftKeyFor(null, id));
     const results = await Promise.allSettled(ids.map(id => axios.delete(`${API_BASE_URL}/api/chats/${id}`)));
     const failed = new Set(ids.filter((_, i) => results[i].status === 'rejected'));
+    for (const id of ids) if (!failed.has(id)) draft.drop(draftKeyFor(null, id));
     if (failed.size > 0) {
       setChats(prev => [...prev, ...snapshot.filter(c => failed.has(c.id))]
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
@@ -556,20 +561,24 @@ export function useChat({
     // Resolves as soon as the server accepted the turn, not when the answer
     // has finished streaming: the composer clears its attachments on that.
     const selection = selectSeqRef.current;
-    // Until the server stored the question its text is in no draft: a session
-    // that ends now (the request fails with a 401) takes it along from here.
-    const inflight = clearedRevision !== undefined && uploadStart == null;
-    if (inflight) draft.markInflight(text);
+    // Until the server stored the question its text is in no draft (cleared
+    // here, never in the composer, or replaced by newer typing): a session that
+    // ends now (the request fails with a 401) takes it along from here.
+    const inflight = uploadStart == null && (clearedRevision !== undefined || draft.get() !== text)
+      ? draft.markInflight(text) : null;
     return new Promise<boolean>(resolve => {
       const settle = (accepted: boolean) => {
-        if (inflight) draft.clearInflight();
+        if (inflight) draft.clearInflight(inflight);
         resolve(accepted);
       };
       Promise.resolve(stream.handleSendMessage(e, userMessage, activeLeafId, parentId, { ...sendOpts, onAccepted: () => { failedRegenerate.current = null; settle(true); } }))
         .then(accepted => {
           // The question was not stored: give the user their text back too —
           // unless they moved to another chat or edited the draft meanwhile.
-          if (!accepted && uploadStart == null && selection === selectSeqRef.current && draft.getRevision() === clearedRevision) draft.set(text);
+          // A text that never was in the composer (an edited question) comes
+          // back only into an empty one.
+          if (!accepted && uploadStart == null && selection === selectSeqRef.current
+            && (clearedRevision !== undefined ? draft.getRevision() === clearedRevision : !draft.hasText())) draft.set(text);
           settle(accepted);
         }, () => settle(false));
     });
@@ -647,13 +656,19 @@ export function useChat({
     const msg = messageTreeRef.current.get(messageId);
     if (!msg || !newContent.trim()) return;
     setEditingMessageId(null);
-    draft.set(newContent);
-    const revision = draft.getRevision();
+    // The edited question goes out on its own: the composer's unsent text is a
+    // follow-up, and it moves into the branch with it.
+    const chatId = activeChatIdRef.current;
     const copied = await openBranch(msg.parentMessageId ?? null);
-    if (copied === null) return;
-    // The first question belongs at the root of its empty branch.
+    if (copied === null) {
+      // Not branched: the edit stays at hand unless the composer has text.
+      if (activeChatIdRef.current === chatId && !draft.hasText()) draft.set(newContent);
+      return;
+    }
+    // The first question belongs at the root of its empty branch. No revision
+    // matches, so the composer keeps its text.
     await handleSendMessage({ preventDefault() {} } as React.FormEvent,
-      { parentId: copied ?? null, text: newContent, revision, attachments: msg.attachments });
+      { parentId: copied ?? null, text: newContent, revision: -1, attachments: msg.attachments });
   }, [messageTreeRef, draft, openBranch, handleSendMessage]);
 
   const handleForkFromMessage = useCallback(async (messageId: string) => {

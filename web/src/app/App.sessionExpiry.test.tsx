@@ -203,6 +203,32 @@ describe('App — the composer’s unsent text when the session ends', () => {
     expect(takeStashedDrafts('u1')).toEqual({ 'chat:a': 'unsent text' });
   });
 
+  it('is parked for this tab\'s user when another tab signed in since', async () => {
+    signIn('local');
+    render(<App />);
+    await screen.findByText('signed-in app');
+    unregister = typeIntoComposer();
+    localStorage.setItem('token', 'new-token');
+
+    expire('old-token');
+
+    expect(reloadPage).toHaveBeenCalledTimes(1);
+    expect(takeStashedDrafts('u2')).toBeNull();
+    expect(sessionStorage.getItem(COMPOSER_DRAFTS_KEY)).toBeNull();
+  });
+
+  it('comes back to the same account after another tab renewed its session', async () => {
+    signIn('local');
+    render(<App />);
+    await screen.findByText('signed-in app');
+    unregister = typeIntoComposer();
+    localStorage.setItem('token', 'new-token');
+
+    expire('old-token');
+
+    expect(takeStashedDrafts('u1')).toEqual({ 'chat:a': 'unsent text' });
+  });
+
   it('is not parked when a late 401 for an earlier session is ignored', async () => {
     localStorage.setItem('token', 'new-token');
     localStorage.setItem('user', JSON.stringify({ id: 'u1', username: 'alice', role: 'user', authMethod: 'local' }));

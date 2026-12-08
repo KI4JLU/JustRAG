@@ -64,6 +64,14 @@ describe('composer draft stash', () => {
     expect(storage.getItem(COMPOSER_DRAFTS_KEY)).toBeNull();
   });
 
+  it('keeps an earlier stash when the session ends before a composer opened', () => {
+    unregister = registerLiveDrafts('u1', () => ({ 'chat:a': 'text of a' }));
+    stashLiveDrafts();
+    unregister();
+    stashLiveDrafts();
+    expect(takeStashedDrafts('u1')).toEqual({ 'chat:a': 'text of a' });
+  });
+
   it('forgets a composer that unregistered', () => {
     const off = registerLiveDrafts('u1', () => ({ 'chat:a': 'text of a' }));
     off();

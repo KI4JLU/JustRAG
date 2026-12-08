@@ -37,8 +37,11 @@ export function stashLiveDrafts(): void {
   const s = sessionStore();
   if (!s) return;
   try {
-    const drafts = live?.entries() ?? {};
-    if (!live || Object.keys(drafts).length === 0) {
+    // No composer yet (the app is still loading): an earlier stash stays
+    // for the login that follows.
+    if (!live) return;
+    const drafts = live.entries();
+    if (Object.keys(drafts).length === 0) {
       s.removeItem(COMPOSER_DRAFTS_KEY);
       return;
     }

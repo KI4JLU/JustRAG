@@ -108,13 +108,45 @@ describe('createComposerDraft.entries and hydrate', () => {
   it('lists a turn in flight, in front of what was typed after it', () => {
     const draft = createComposerDraft(NEW);
     draft.set('the sent question');
-    draft.markInflight(draft.get());
+    const sent = draft.markInflight(draft.get());
     draft.set('');
     expect(draft.entries()).toEqual({ [NEW]: 'the sent question' });
     draft.set('and the next');
     expect(draft.entries()).toEqual({ [NEW]: 'the sent question\n\nand the next' });
-    draft.clearInflight();
+    draft.clearInflight(sent);
     expect(draft.entries()).toEqual({ [NEW]: 'and the next' });
+  });
+
+  it('keeps each send in flight until that send settles', () => {
+    const draft = createComposerDraft(A);
+    const first = draft.markInflight('question in a');
+    draft.switchTo(B);
+    const second = draft.markInflight('question in b');
+    expect(draft.entries()).toEqual({ [A]: 'question in a', [B]: 'question in b' });
+    draft.clearInflight(first);
+    expect(draft.entries()).toEqual({ [B]: 'question in b' });
+    draft.clearInflight(second);
+    expect(draft.entries()).toEqual({});
+  });
+
+  it('moves a parked new-chat text to the chat its send created', () => {
+    const draft = createComposerDraft(NEW);
+    draft.set('typed after the send');
+    draft.switchTo(B);
+    draft.moveParked(NEW, A);
+    expect(draft.entries()).toEqual({ [A]: 'typed after the send' });
+    draft.switchTo(NEW);
+    expect(draft.get()).toBe('');
+    draft.switchTo(A);
+    expect(draft.get()).toBe('typed after the send');
+  });
+
+  it('leaves a new-chat text on screen where it is', () => {
+    const draft = createComposerDraft(NEW);
+    draft.set('on screen');
+    draft.moveParked(NEW, A);
+    expect(draft.get()).toBe('on screen');
+    expect(draft.entries()).toEqual({ [NEW]: 'on screen' });
   });
 
   it('files an in-flight turn under the slot it was sent from', () => {

@@ -215,6 +215,9 @@ export function AppRoot() {
     const stored = localStorage.getItem('token');
     if (stored && stored !== current) {
       expiring.current = true;
+      // Kept for this tab's user: the same account gets its text back after
+      // the reload, another one has it deleted unread.
+      stashLiveDrafts();
       reloadPage();
       return;
     }

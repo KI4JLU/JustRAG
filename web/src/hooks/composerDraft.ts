@@ -15,9 +15,9 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
   let revision = 0;
   // Texts of every slot but the current one. Only non-blank texts are kept.
   const parked = new Map<string, string>();
-  // The text of a turn that left the composer and is not accepted yet. It is
-  // not in any slot, so a session that ends meanwhile would take it along.
-  let inflight: { key: string; text: string } | null = null;
+  // Texts of turns that left the composer and are not accepted yet, one per
+  // send. They are in no slot, so a session that ends meanwhile takes them along.
+  const inflight = new Map<symbol, { key: string; text: string }>();
   const listeners = new Set<() => void>();
   const notifyAll = () => listeners.forEach(notify => notify());
   const park = (slot: string, value: string) => {
@@ -54,6 +54,19 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
       parked.delete(next);
       key = next;
     },
+    /** A chat got its id while its composer was not on screen: what was
+     * typed into its new-chat slot after the send is that chat's. */
+    moveParked(from: string, to: string) {
+      if (from === key) return;
+      const value = parked.get(from);
+      if (value === undefined) return;
+      parked.delete(from);
+      if (to === key) {
+        if (text.trim().length === 0) { text = value; revision++; notifyAll(); }
+        return;
+      }
+      parked.set(to, value);
+    },
     /** Forgets a slot — its chat is gone. */
     drop(slot: string) {
       if (slot === key) {
@@ -65,15 +78,22 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
       }
       parked.delete(slot);
     },
-    markInflight(sent: string) { inflight = { key, text: sent }; },
-    clearInflight() { inflight = null; },
+    /** Holds a sent text until the server took it; returns the handle that
+     * releases it. Each send has its own. */
+    markInflight(sent: string): symbol {
+      const id = Symbol('inflight');
+      inflight.set(id, { key, text: sent });
+      return id;
+    },
+    clearInflight(id: symbol) { inflight.delete(id); },
     /** Every unsent text by slot, the turn in flight included. */
     entries(): Record<string, string> {
       const all: Record<string, string> = Object.fromEntries(parked);
       if (text.trim().length > 0) all[key] = text;
-      if (inflight && inflight.text.trim().length > 0) {
-        const typed = all[inflight.key];
-        all[inflight.key] = typed ? `${inflight.text}\n\n${typed}` : inflight.text;
+      for (const sent of inflight.values()) {
+        if (sent.text.trim().length === 0) continue;
+        const typed = all[sent.key];
+        all[sent.key] = typed ? `${sent.text}\n\n${typed}` : sent.text;
       }
       return all;
     },

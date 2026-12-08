@@ -28,7 +28,7 @@ vi.mock('../contexts/ToastContext', () => ({
 }));
 // The props useChat handed to the stream: a first send's new chat id arrives
 // through its setActiveChatId, not through a handler of the hook.
-const streamProps: { current: { setActiveChatId: (id: string | null) => void } | null } = { current: null };
+const streamProps: { current: { setActiveChatId: (id: string | null) => void; onHiddenChatCreated?: (kbId: string, id: string) => void } | null } = { current: null };
 vi.mock('./useChatStream', () => ({
   useChatStream: (props: { setActiveChatId: (id: string | null) => void }) => ({
     ...(streamProps.current = props, {}),
@@ -87,6 +87,21 @@ describe('history mutation outcomes', () => {
       expect(await result.current.handleDeleteChats(['a', 'b'], pending)).toEqual(['a']);
     });
     expect(pending).toHaveBeenCalledExactlyOnceWith(['a', 'b']);
+  });
+
+  it('keeps the drafts of chats whose deletion failed', async () => {
+    const { result } = renderUseChat();
+    act(() => {
+      result.current.draft.switchTo('chat:a');
+      result.current.draft.set('text of a');
+      result.current.draft.switchTo('chat:b');
+      result.current.draft.set('text of b');
+      result.current.draft.switchTo('new:kb1');
+    });
+    showConfirm.mockResolvedValueOnce(true);
+    mockedAxios.delete.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('refused'));
+    await act(async () => { await result.current.handleDeleteChats(['a', 'b']); });
+    expect(result.current.draft.entries()).toEqual({ 'chat:b': 'text of b' });
   });
 });
 
@@ -851,6 +866,17 @@ describe('useChat composer draft per chat', () => {
     expect(result.current.draft.get()).toBe('typed while it streams');
   });
 
+  it('files text typed after a first send under its chat when the user left before the id came', async () => {
+    const { result } = renderUseChat();
+    act(() => { result.current.draft.set('typed while it streams'); });
+    await openChat(result, 'other');
+    act(() => { streamProps.current?.onHiddenChatCreated?.('kb1', 'created'); });
+    act(() => { result.current.handleNewChat(); });
+    expect(result.current.draft.get()).toBe('');
+    await openChat(result, 'created');
+    expect(result.current.draft.get()).toBe('typed while it streams');
+  });
+
   it('forgets the draft of a deleted chat', async () => {
     const { result } = renderUseChat();
     await openChat(result, 'a');
@@ -861,6 +887,38 @@ describe('useChat composer draft per chat', () => {
     await act(async () => { await result.current.handleDeleteChat('a', { stopPropagation() {} } as React.MouseEvent); });
     await openChat(result, 'a');
     expect(result.current.draft.get()).toBe('');
+  });
+
+  it('sends an edited question without touching the follow-up in the composer', async () => {
+    const U1 = '11111111-1111-4111-8111-111111111111';
+    const { result } = renderUseChat();
+    streamSend.mockResolvedValueOnce(true);
+    mockBranch(undefined, []);
+    act(() => {
+      result.current.setActiveChatId(ORIGINAL_CHAT);
+      result.current.setMessageTree(new Map([[U1, { id: U1, role: 'user', content: 'Alte Frage', childIds: [] }]]));
+      result.current.setActiveLeafId(U1);
+    });
+    act(() => { result.current.draft.set('a follow-up'); });
+    await act(async () => { await result.current.handleEditSubmit(U1, 'Neu formulierte Frage'); });
+    expect(streamSend).toHaveBeenCalledWith(expect.anything(), 'Neu formulierte Frage', expect.anything(), null, expect.anything());
+    expect(result.current.activeChatId).toBe(BRANCH_CHAT);
+    expect(result.current.draft.get()).toBe('a follow-up');
+    expect(result.current.draft.entries()).toEqual({ [`chat:${BRANCH_CHAT}`]: 'a follow-up' });
+  });
+
+  it('keeps the follow-up in the chat when the edit could not branch', async () => {
+    const U1 = '11111111-1111-4111-8111-111111111111';
+    const { result } = renderUseChat();
+    mockedAxios.post.mockRejectedValueOnce(new Error('offline'));
+    act(() => {
+      result.current.setActiveChatId(ORIGINAL_CHAT);
+      result.current.setMessageTree(new Map([[U1, { id: U1, role: 'user', content: 'Alte Frage', childIds: [] }]]));
+    });
+    act(() => { result.current.draft.set('a follow-up'); });
+    await act(async () => { await result.current.handleEditSubmit(U1, 'Neu formulierte Frage'); });
+    expect(streamSend).not.toHaveBeenCalled();
+    expect(result.current.draft.get()).toBe('a follow-up');
   });
 
   it('takes the edited text along into its branch and leaves no draft behind', async () => {
@@ -915,6 +973,26 @@ describe('useChat composer draft across a session end', () => {
     expect(takeStashedDrafts('u1')).toEqual({ 'new:kb1': 'The question that was being sent' });
 
     await act(async () => { finish(false); await send; });
+  });
+
+  it('parks a submitted question the user already replaced with new typing', async () => {
+    const { stashLiveDrafts, takeStashedDrafts } = await import('../utils/composerDraftStash');
+    const { result } = renderUseChat(undefined, 'u1');
+    let finish!: (accepted: boolean) => void;
+    streamSend.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    act(() => { result.current.draft.set('submitted question'); });
+    const revision = result.current.draft.getRevision();
+    // The composer captured its text, then the user typed on (attachments still converting).
+    act(() => { result.current.draft.set('next thought'); });
+    let send!: Promise<boolean>;
+    act(() => {
+      send = result.current.handleSendMessage({ preventDefault() {} } as React.FormEvent, { text: 'submitted question', revision });
+    });
+    expect(result.current.draft.get()).toBe('next thought');
+    stashLiveDrafts();
+    expect(takeStashedDrafts('u1')).toEqual({ 'new:kb1': 'submitted question\n\nnext thought' });
+    await act(async () => { finish(false); await send; });
+    expect(result.current.draft.get()).toBe('next thought');
   });
 
   it('parks nothing once the server accepted the turn', async () => {
