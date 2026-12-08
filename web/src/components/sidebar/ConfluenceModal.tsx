@@ -13,7 +13,7 @@ interface ConfluenceModalProps {
     confluenceConnection: ConfluenceConnectionInfo | null;
     confluenceLoading: boolean;
     onSaveConnection: (token: string, displayName?: string) => Promise<void>;
-    onAddSource: (data: { spaceKey: string; rootPageId?: string; rootPageTitle?: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule }) => void;
+    onAddSource: (data: { spaceKey: string; spaceName?: string; rootPageId?: string; rootPageTitle?: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule }) => void;
     fetchSpaces: () => Promise<ConfluenceSpace[]>;
     fetchSpacePages: (spaceKey: string) => Promise<ConfluencePage[]>;
     fetchPageChildren: (pageId: string) => Promise<ConfluencePage[]>;
@@ -222,9 +222,12 @@ const ConfluenceModalComp: React.FC<ConfluenceModalProps> = ({
     }, [rootPages, fetchPageChildren]);
 
     const handleAddSource = useCallback(() => {
-        const baseData: { spaceKey: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule } = {
+        const baseData: { spaceKey: string; spaceName?: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule } = {
             spaceKey: selectedSpace,
         };
+        // So the new source reads by the space's name, not its key, before the first sync lands.
+        const spaceName = spaces.find(s => s.key === selectedSpace)?.name;
+        if (spaceName) baseData.spaceName = spaceName;
         if (includeAttachments) baseData.includeAttachments = true;
         if (syncSchedule !== 'manual') baseData.syncSchedule = syncSchedule;
 
@@ -236,7 +239,7 @@ const ConfluenceModalComp: React.FC<ConfluenceModalProps> = ({
             onAddSource(baseData);
         }
         onClose();
-    }, [selectedSpace, scopeMode, selectedPages, includeAttachments, syncSchedule, onAddSource, onClose]);
+    }, [selectedSpace, spaces, scopeMode, selectedPages, includeAttachments, syncSchedule, onAddSource, onClose]);
 
     const togglePageSelection = useCallback((page: { id: string; title: string }) => {
         setSelectedPages(prev => {

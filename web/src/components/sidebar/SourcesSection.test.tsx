@@ -48,7 +48,7 @@ const makeRssFeed = (over: Partial<RssFeed> = {}): RssFeed => ({
 });
 
 const makeConfluenceSource = (over: Partial<ConfluenceSource> = {}): ConfluenceSource => ({
-  id: 'conf-1', kbId: 'kb-1', connectionId: 'conn-1', spaceKey: 'ENG', rootPageId: null,
+  id: 'conf-1', kbId: 'kb-1', connectionId: 'conn-1', issue: null, spaceKey: 'ENG', rootPageId: null,
   rootPageTitle: null, includeAttachments: false, syncSchedule: 'manual', nextSyncAt: null,
   status: 'active', errorMessage: null, consecutiveFailures: 0, lastSyncedAt: null,
   pageCount: 0, syncProgress: 0, syncTotal: 0, createdAt: '2026-06-12T00:00:00Z',
@@ -204,6 +204,14 @@ describe('SourcesSection synced source rows', () => {
     // Oracle: docs/user-error-messages.md A22 — the kind's message, never the stored text.
     expect(screen.getByRole('button', { name: 'acme/repo' })).toHaveAccessibleDescription('gitRepoSyncError');
     expect(screen.queryByText(/authentication required/)).not.toBeInTheDocument();
+  });
+
+  // A source whose connection is gone is idle, not failed: the backend flags it
+  // (`issue`) and the row says why, whatever its sync status is.
+  it('flags a Confluence source without a connection on its row', () => {
+    render(<SourcesSection {...baseProps} files={[]} confluenceSources={[makeConfluenceSource({ connectionId: null, issue: 'connection_missing' })]} />);
+    expect(screen.getByRole('listitem')).toHaveAttribute('data-error');
+    expect(screen.getByRole('button', { name: 'ENG' })).toHaveAccessibleDescription('confluenceSourceConnectionMissing');
   });
 
   it.each([

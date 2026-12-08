@@ -1,4 +1,7 @@
-//go:build integration
+// Not under the race detector, which makes it 13 times slower and finds
+// nothing in one goroutine. CI runs this package once more without it.
+
+//go:build integration && !race
 
 package sheetsource
 
