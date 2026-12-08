@@ -1287,3 +1287,29 @@ func TestCreateSource_StoresNames(t *testing.T) {
 		t.Fatalf("stored names = %+v, want Engineering and the trimmed display name", u)
 	}
 }
+
+// Pointing a source at another space drops the old space's name, else the
+// source keeps reading by it until the next sync.
+func TestUpdateSource_NewSpaceDropsTheOldName(t *testing.T) {
+	same := makeSource().SpaceKey
+	for name, tc := range map[string]struct {
+		key       string
+		wantClear bool
+	}{
+		"another space": {same + "X", true},
+		"same space":    {same, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &mockStore{source: makeSource(), updatedSrc: makeSource()}
+			h := confluence.NewHandler(store, testJWTSecret)
+			req := withKBAccess(newRequest(http.MethodPatch, "/api/kb/"+testKBID+"/confluence-sources/"+testSourceID, map[string]any{"spaceKey": tc.key}), testKBID)
+			if rr := serveSourceID(testSourceID, h.UpdateSource, req); rr.Code != http.StatusOK {
+				t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+			}
+			got := store.lastUpdate.SpaceName
+			if cleared := got != nil && *got == ""; cleared != tc.wantClear {
+				t.Errorf("SpaceName update = %v, want cleared = %v", got, tc.wantClear)
+			}
+		})
+	}
+}

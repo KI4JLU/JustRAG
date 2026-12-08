@@ -534,6 +534,12 @@ func (h *Handler) UpdateSource(w http.ResponseWriter, r *http.Request) {
 		Status:             body.Status,
 	}
 
+	// The stored name is the old space's; the next sync reads the new one.
+	if body.SpaceKey != nil && *body.SpaceKey != existing.SpaceKey {
+		noName := ""
+		updates.SpaceName = &noName
+	}
+
 	// A schedule change takes effect immediately: clearing next_sync_at makes
 	// the sweeper re-stamp on its next tick. Leaving the old stamp in place
 	// would leave a source on its previous cadence until the next slot fires.

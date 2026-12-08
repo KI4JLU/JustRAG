@@ -398,3 +398,32 @@ func TestSources_ConfluenceTitleFollowsTheNameLadder(t *testing.T) {
 		}
 	}
 }
+
+// The same space in two topics is one library entry. It reads by the name in
+// the topic that added it first, whichever row was written last.
+func TestSources_ConfluenceTitleIsTheOldestTopics(t *testing.T) {
+	pool := openMainPool(t)
+	ctx := context.Background()
+	owner := seedUser(t, pool)
+	older, newer := seedKB(t, pool), seedKB(t, pool)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kb := range []string{newer, older} {
+		exec(`INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'owner')`, kb, owner)
+		t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM kb_members WHERE kb_id = $1::uuid`, kb) }) //nolint:errcheck
+	}
+	exec(`INSERT INTO confluence_sources (kb_id, space_key, owner_user_id, display_name, created_at) VALUES
+		($1::uuid, 'ENG', $3::uuid, 'Newer', now()), ($2::uuid, 'ENG', $3::uuid, 'Older', now() - interval '1 day')`, newer, older, owner)
+
+	list, err := userfiles.NewSourceStore(pool).ListSources(ctx, owner)
+	if err != nil {
+		t.Fatalf("ListSources: %v", err)
+	}
+	if len(list) != 1 || list[0].Title != "Older" || len(list[0].KBs) != 2 {
+		t.Fatalf("sources = %+v, want one entry of both topics titled Older", list)
+	}
+}
