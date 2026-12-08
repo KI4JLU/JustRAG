@@ -1,18 +1,97 @@
-// One draft per useChat instance. It survives composer unmounts while only
-// the input and its buttons subscribe to changes.
-export function createComposerDraft() {
+/** Where a draft lives: one slot per chat, and one per topic for a chat that
+ * does not exist yet. Chat ids are unique across topics, so the topic only
+ * matters for the new-chat slot. */
+export function draftKeyFor(kbId: string | null | undefined, chatId: string | null | undefined): string {
+  return chatId ? `chat:${chatId}` : `new:${kbId ?? ''}`;
+}
+
+// One composer draft per useChat instance, one text per chat. The store shows
+// the text of the current slot; `switchTo` parks it and loads another slot's.
+// It survives composer unmounts while only the input and its buttons
+// subscribe to changes.
+export function createComposerDraft(initialKey: string = draftKeyFor(null, null)) {
+  let key = initialKey;
   let text = '';
   let revision = 0;
+  // Texts of every slot but the current one. Only non-blank texts are kept.
+  const parked = new Map<string, string>();
+  // The text of a turn that left the composer and is not accepted yet. It is
+  // not in any slot, so a session that ends meanwhile would take it along.
+  let inflight: { key: string; text: string } | null = null;
   const listeners = new Set<() => void>();
+  const notifyAll = () => listeners.forEach(notify => notify());
+  const park = (slot: string, value: string) => {
+    if (value.trim().length > 0) parked.set(slot, value);
+    else parked.delete(slot);
+  };
   return {
     get: () => text,
     getRevision: () => revision,
+    getKey: () => key,
     hasText: () => text.trim().length > 0,
     set(value: string) {
       if (value === text) return;
       text = value;
       revision++;
-      listeners.forEach(notify => notify());
+      notifyAll();
+    },
+    /** Shows another slot's text and parks the current one. The revision
+     * moves, so a request made for the old text (improve-draft) is dropped. */
+    switchTo(next: string) {
+      if (next === key) return;
+      park(key, text);
+      key = next;
+      text = parked.get(next) ?? '';
+      parked.delete(next);
+      revision++;
+      notifyAll();
+    },
+    /** The text on screen becomes `next`'s: the chat it is typed into got an
+     * id (first send), or a branch took its place. Neither text nor revision
+     * moves — a send in flight judges its draft by them. */
+    rekey(next: string) {
+      if (next === key) return;
+      parked.delete(next);
+      key = next;
+    },
+    /** Forgets a slot — its chat is gone. */
+    drop(slot: string) {
+      if (slot === key) {
+        if (text === '') return;
+        text = '';
+        revision++;
+        notifyAll();
+        return;
+      }
+      parked.delete(slot);
+    },
+    markInflight(sent: string) { inflight = { key, text: sent }; },
+    clearInflight() { inflight = null; },
+    /** Every unsent text by slot, the turn in flight included. */
+    entries(): Record<string, string> {
+      const all: Record<string, string> = Object.fromEntries(parked);
+      if (text.trim().length > 0) all[key] = text;
+      if (inflight && inflight.text.trim().length > 0) {
+        const typed = all[inflight.key];
+        all[inflight.key] = typed ? `${inflight.text}\n\n${typed}` : inflight.text;
+      }
+      return all;
+    },
+    /** Takes texts saved earlier. A slot already holding text keeps it. */
+    hydrate(saved: Record<string, string>) {
+      let shown = false;
+      for (const [slot, value] of Object.entries(saved)) {
+        if (value.trim().length === 0) continue;
+        if (slot === key) {
+          if (text.trim().length === 0) { text = value; shown = true; }
+        } else if (!parked.has(slot)) {
+          parked.set(slot, value);
+        }
+      }
+      if (shown) {
+        revision++;
+        notifyAll();
+      }
     },
     subscribe(notify: () => void) {
       listeners.add(notify);
@@ -20,3 +99,5 @@ export function createComposerDraft() {
     },
   };
 }
+
+export type ComposerDraft = ReturnType<typeof createComposerDraft>;

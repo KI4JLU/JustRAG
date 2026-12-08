@@ -1,0 +1,146 @@
+import { describe, it, expect, vi } from 'vitest';
+import { createComposerDraft, draftKeyFor } from './composerDraft';
+
+const A = draftKeyFor('kb1', 'a');
+const B = draftKeyFor('kb1', 'b');
+const NEW = draftKeyFor('kb1', null);
+
+describe('draftKeyFor', () => {
+  it('keys a chat by its id and a new chat by its topic', () => {
+    expect(draftKeyFor('kb1', 'a')).toBe(draftKeyFor('kb2', 'a'));
+    expect(draftKeyFor('kb1', null)).not.toBe(draftKeyFor('kb2', null));
+    expect(draftKeyFor('kb1', null)).not.toBe(draftKeyFor('kb1', 'a'));
+  });
+});
+
+describe('createComposerDraft: one text per slot', () => {
+  it('shows each slot its own text when switching back and forth', () => {
+    const draft = createComposerDraft(NEW);
+    draft.set('new chat text');
+    draft.switchTo(A);
+    expect(draft.get()).toBe('');
+    draft.set('text of a');
+    draft.switchTo(B);
+    expect(draft.get()).toBe('');
+    draft.switchTo(A);
+    expect(draft.get()).toBe('text of a');
+    draft.switchTo(NEW);
+    expect(draft.get()).toBe('new chat text');
+  });
+
+  it('does nothing when the slot is already shown', () => {
+    const draft = createComposerDraft(A);
+    draft.set('typed');
+    const revision = draft.getRevision();
+    const listener = vi.fn();
+    draft.subscribe(listener);
+    draft.switchTo(A);
+    expect(draft.get()).toBe('typed');
+    expect(draft.getRevision()).toBe(revision);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('moves the revision and notifies on a switch, so a request for the old text is dropped', () => {
+    const draft = createComposerDraft(A);
+    draft.set('typed');
+    const revision = draft.getRevision();
+    const listener = vi.fn();
+    draft.subscribe(listener);
+    draft.switchTo(B);
+    expect(draft.getRevision()).toBeGreaterThan(revision);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not keep a blank text', () => {
+    const draft = createComposerDraft(A);
+    draft.set('   ');
+    draft.switchTo(B);
+    expect(draft.entries()).toEqual({});
+  });
+});
+
+describe('createComposerDraft.rekey', () => {
+  it('moves the text on screen to the new slot without touching text or revision', () => {
+    const draft = createComposerDraft(NEW);
+    draft.set('typed while the answer streams');
+    const revision = draft.getRevision();
+    const listener = vi.fn();
+    draft.subscribe(listener);
+    draft.rekey(A);
+    expect(draft.get()).toBe('typed while the answer streams');
+    expect(draft.getRevision()).toBe(revision);
+    expect(listener).not.toHaveBeenCalled();
+    draft.switchTo(B);
+    draft.switchTo(NEW);
+    expect(draft.get()).toBe('');
+    draft.switchTo(A);
+    expect(draft.get()).toBe('typed while the answer streams');
+  });
+});
+
+describe('createComposerDraft.drop', () => {
+  it('forgets a parked slot', () => {
+    const draft = createComposerDraft(A);
+    draft.set('text of a');
+    draft.switchTo(B);
+    draft.drop(A);
+    draft.switchTo(A);
+    expect(draft.get()).toBe('');
+  });
+
+  it('empties the slot on screen', () => {
+    const draft = createComposerDraft(A);
+    draft.set('text of a');
+    draft.drop(A);
+    expect(draft.get()).toBe('');
+  });
+});
+
+describe('createComposerDraft.entries and hydrate', () => {
+  it('lists every unsent text, the one on screen included', () => {
+    const draft = createComposerDraft(A);
+    draft.set('text of a');
+    draft.switchTo(B);
+    draft.set('text of b');
+    expect(draft.entries()).toEqual({ [A]: 'text of a', [B]: 'text of b' });
+  });
+
+  it('lists a turn in flight, in front of what was typed after it', () => {
+    const draft = createComposerDraft(NEW);
+    draft.set('the sent question');
+    draft.markInflight(draft.get());
+    draft.set('');
+    expect(draft.entries()).toEqual({ [NEW]: 'the sent question' });
+    draft.set('and the next');
+    expect(draft.entries()).toEqual({ [NEW]: 'the sent question\n\nand the next' });
+    draft.clearInflight();
+    expect(draft.entries()).toEqual({ [NEW]: 'and the next' });
+  });
+
+  it('files an in-flight turn under the slot it was sent from', () => {
+    const draft = createComposerDraft(NEW);
+    draft.markInflight('the sent question');
+    draft.rekey(A);
+    draft.switchTo(B);
+    expect(draft.entries()).toEqual({ [NEW]: 'the sent question' });
+  });
+
+  it('shows saved text in the slot on screen and parks the rest', () => {
+    const draft = createComposerDraft(A);
+    draft.hydrate({ [A]: 'saved a', [B]: 'saved b' });
+    expect(draft.get()).toBe('saved a');
+    draft.switchTo(B);
+    expect(draft.get()).toBe('saved b');
+  });
+
+  it('keeps what is already typed over saved text', () => {
+    const draft = createComposerDraft(A);
+    draft.set('typed');
+    draft.switchTo(B);
+    draft.set('typed b');
+    draft.hydrate({ [A]: 'saved a', [B]: 'saved b' });
+    expect(draft.get()).toBe('typed b');
+    draft.switchTo(A);
+    expect(draft.get()).toBe('typed');
+  });
+});

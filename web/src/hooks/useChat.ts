@@ -12,7 +12,8 @@ import { useToast } from '../contexts/ToastContext';
 import { nextChatRead } from '../utils/chatReadSequence';
 import { chatSourceSelection } from '../utils/kbAccess';
 import { addMessageToTree, updateMessageInTree, buildMessageMap, getPathToRoot, findDefaultLeaf, isTempMessageId, nearestPersistedAncestorId } from '../utils/messageTree';
-import { createComposerDraft } from './composerDraft';
+import { createComposerDraft, draftKeyFor } from './composerDraft';
+import { registerLiveDrafts, takeStashedDrafts } from '../utils/composerDraftStash';
 import { useMessageTree } from './useMessageTree';
 import { useChatStream, type RegenerateSend } from './useChatStream';
 import { alignKbPreviewWithChat } from '../preview/kbPreview';
@@ -45,6 +46,8 @@ interface UseChatParams {
   onResearchLoaded?: () => void;
   onOpenRunningTurn?: (chatId: string) => void;
   chatVisible?: boolean;
+  /** The signed-in user: unsent composer text survives the end of a session for the same user only. */
+  userId?: string;
 }
 
 interface RegenerateAttempt {
@@ -65,7 +68,7 @@ interface ComposerSubmission {
 export function useChat({
   currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
-  onResearchLoaded, onInsert, onOpenRunningTurn, chatVisible = true,
+  onResearchLoaded, onInsert, onOpenRunningTurn, chatVisible = true, userId,
 }: UseChatParams) {
   const { language, t } = useTheme();
 
@@ -83,7 +86,7 @@ export function useChat({
   // Editing state
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
 
-  const [draft] = useState(createComposerDraft);
+  const [draft] = useState(() => createComposerDraft(draftKeyFor(currentKb?.id, null)));
 
   // The role a NEW chat starts in (a role card on the start page). Sent
   // with the turn that opens the chat; the chat then carries it
@@ -118,6 +121,29 @@ export function useChat({
     activeChatIdRef.current = id;
     setActiveChatIdState(id);
   }, []);
+  // The stream names a first send's new chat: the text typed meanwhile is
+  // that chat's, so it moves to the chat's slot without being swapped out.
+  const setActiveChatIdFromStream = useCallback((id: string | null) => {
+    if (id) draft.rekey(draftKeyFor(currentKbIdRef.current, id));
+    setActiveChatId(id);
+  }, [draft, setActiveChatId]);
+
+  // The composer shows the draft of the open chat. Switching chats does it in
+  // the handlers below; this follows a topic switch that left the chat as it
+  // was (the new-chat slot is per topic).
+  useEffect(() => {
+    draft.switchTo(draftKeyFor(currentKb?.id, activeChatIdRef.current));
+  }, [draft, currentKb?.id]);
+
+  // Unsent text of a session that ended: parked when it ended, taken back by
+  // this user's composer (utils/composerDraftStash.ts).
+  useEffect(() => {
+    if (!userId) return undefined;
+    const unregister = registerLiveDrafts(userId, draft.entries);
+    const stashed = takeStashedDrafts(userId);
+    if (stashed) draft.hydrate(stashed);
+    return unregister;
+  }, [draft, userId]);
 
   // Research session loaded from history
   const [loadedResearchSession, setLoadedResearchSession] = useState<{
@@ -196,7 +222,7 @@ export function useChat({
     currentKb, files, enhance,
     reasoningEnabled, webSearchEnabled, reasoningLevel, language,
     setMessageTree, messageTreeRef, setActiveLeafId,
-    activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
+    activeChatIdRef, currentKbIdRef, setActiveChatId: setActiveChatIdFromStream, addChat,
     fetchChats, fetchChatsTimerRef, reconcileAnswer,
     t, turns, onBusy,
   });
@@ -257,7 +283,7 @@ export function useChat({
   // sending is locked; selecting it again retries.
   const [chatLoadStatus, setChatLoadStatus] = useState<'idle' | 'loading' | 'failed' | 'missing'>('idle');
   const chatLoadFailed = chatLoadStatus === 'failed' || chatLoadStatus === 'missing';
-  const handleSelectChat = useCallback(async (chat: ChatEntry): Promise<boolean> => {
+  const handleSelectChat = useCallback(async (chat: ChatEntry, opts?: { carryDraft?: boolean }): Promise<boolean> => {
     alignKbPreviewWithChat(chat);
     if (chat.type === 'research') {
       try {
@@ -287,6 +313,10 @@ export function useChat({
     turns?.resumeRead(chat.id);
     selectedChat.current = chat;
     setActiveChatId(chat.id);
+    // A branch takes the text that was being sent or edited along; any other
+    // chat shows its own draft.
+    if (opts?.carryDraft) draft.rekey(draftKeyFor(null, chat.id));
+    else draft.switchTo(draftKeyFor(null, chat.id));
     // The send lock covers the load; an earlier failure is no longer this chat's.
     chatSwitchingRef.current = true;
     setChatLoadStatus('loading');
@@ -332,7 +362,7 @@ export function useChat({
     } finally {
       if (seq === selectSeqRef.current) pendingTranscript.current = null;
     }
-  }, [onResearchLoaded, leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, toast, t, turns]);
+  }, [onResearchLoaded, leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, draft, toast, t, turns]);
 
   // The store only publishes data for this chat. The selection guard also
   // covers work already queued when the user selected another transcript.
@@ -416,6 +446,7 @@ export function useChat({
     chatSwitchingRef.current = false;
     setChatLoadStatus('idle');
     setActiveChatId(null);
+    draft.switchTo(draftKeyFor(currentKbIdRef.current, null));
     setPendingRoleId(null);
     setRoleStart(null);
     setMessageTree(new Map());
@@ -423,7 +454,7 @@ export function useChat({
     setEditingMessageId(null);
     setLoadedResearchSession(null);
     focusPrompt();
-  }, [leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, focusPrompt]);
+  }, [leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, draft, focusPrompt]);
 
   const handleDeleteChat = useCallback(async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -433,13 +464,14 @@ export function useChat({
     if (activeChatIdRef.current === id) {
       handleNewChat();
     }
+    draft.drop(draftKeyFor(null, id));
     try {
       await axios.delete(`${API_BASE_URL}/api/chats/${id}`);
     } catch {
       setChats(snapshot);
       toast.error(t('deleteChatError'));
     }
-  }, [handleNewChat, showConfirm, t, toast]);
+  }, [handleNewChat, draft, showConfirm, t, toast]);
 
   // Batch delete from the history selection mode: one confirmation, optimistic
   // removal, and only the chats whose DELETE failed come back.
@@ -450,6 +482,7 @@ export function useChat({
     let snapshot: ChatEntry[] = [];
     setChats(prev => { snapshot = prev; return prev.filter(c => !ids.includes(c.id)); });
     if (activeChatIdRef.current && ids.includes(activeChatIdRef.current)) handleNewChat();
+    for (const id of ids) draft.drop(draftKeyFor(null, id));
     const results = await Promise.allSettled(ids.map(id => axios.delete(`${API_BASE_URL}/api/chats/${id}`)));
     const failed = new Set(ids.filter((_, i) => results[i].status === 'rejected'));
     if (failed.size > 0) {
@@ -458,7 +491,7 @@ export function useChat({
       toast.error(t('deleteChatError'));
     }
     return ids.filter(id => !failed.has(id));
-  }, [handleNewChat, showConfirm, t, toast]);
+  }, [handleNewChat, draft, showConfirm, t, toast]);
 
   // Rename from the history list: prompt with the current title, optimistic
   // update, roll back on a failed PATCH.
@@ -523,14 +556,22 @@ export function useChat({
     // Resolves as soon as the server accepted the turn, not when the answer
     // has finished streaming: the composer clears its attachments on that.
     const selection = selectSeqRef.current;
+    // Until the server stored the question its text is in no draft: a session
+    // that ends now (the request fails with a 401) takes it along from here.
+    const inflight = clearedRevision !== undefined && uploadStart == null;
+    if (inflight) draft.markInflight(text);
     return new Promise<boolean>(resolve => {
-      Promise.resolve(stream.handleSendMessage(e, userMessage, activeLeafId, parentId, { ...sendOpts, onAccepted: () => { failedRegenerate.current = null; resolve(true); } }))
+      const settle = (accepted: boolean) => {
+        if (inflight) draft.clearInflight();
+        resolve(accepted);
+      };
+      Promise.resolve(stream.handleSendMessage(e, userMessage, activeLeafId, parentId, { ...sendOpts, onAccepted: () => { failedRegenerate.current = null; settle(true); } }))
         .then(accepted => {
           // The question was not stored: give the user their text back too —
           // unless they moved to another chat or edited the draft meanwhile.
           if (!accepted && uploadStart == null && selection === selectSeqRef.current && draft.getRevision() === clearedRevision) draft.set(text);
-          resolve(accepted);
-        }, () => resolve(false));
+          settle(accepted);
+        }, () => settle(false));
     });
   }, [draft, currentKb, loading, files, activeLeafId, stream, pendingRoleId, chatLoadFailed, toast, t]);
 
@@ -548,7 +589,7 @@ export function useChat({
     setRoleStart(start);
     const text = start.kind === 'task' ? start.text.trim() : '';
     if (!text || !start.send || !chatSourceSelection(currentKb, files).canSend) {
-      draft.set(text);
+      if (text) draft.set(text);
       if (start.kind !== 'file') requestAnimationFrame(() => textareaRef.current?.focus());
       return;
     }
@@ -593,7 +634,7 @@ export function useChat({
       if (activeChatIdRef.current !== chatId) return null;
       // Failed (toasted; the branch stays open, empty and locked) or
       // overtaken by another selection: the caller must not send.
-      if (!(await handleSelectChat(branch))) return null;
+      if (!(await handleSelectChat(branch, { carryDraft: true }))) return null;
       return copiedMessageId;
     } catch (err: unknown) {
       console.error('Failed to branch chat:', err);
