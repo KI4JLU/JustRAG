@@ -1,5 +1,5 @@
-import { Accordion, AccordionContent, AccordionItem, AccordionTrigger, Card, CardContent, CardDescription,
-  Separator, Stack } from '@ki4jlu/design-system';
+import { ListCollapse } from 'lucide-react';
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger, Badge, Card, Stack } from '@ki4jlu/design-system';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -15,34 +15,40 @@ export function AgentSummaryCards({ cards, seeCitations }: { cards: ContextCompa
   return cards.map(card => {
     const { messages, files, sources } = card.counts;
     const divider = t(messages === 1 ? 'contextDividerOne' : 'contextDivider').replace('{n}', String(messages));
-    return <Stack key={card.id} gap="sm" className="transcript-row">
-      <Separator />
-      <small>{divider} · <time dateTime={card.at}>{time.format(new Date(card.at))}</time></small>
-      <Card><CardContent>
+    return <Stack key={card.id} gap="md" className="transcript-row">
+      <div role="status" className="flex items-center gap-3 text-[13px] text-on-surface-variant">
+        <span aria-hidden="true" className="h-px flex-1 bg-outline-variant" />
+        <span className="flex items-center gap-1.5"><ListCollapse aria-hidden="true" className="size-3.5" />
+          {divider} · <time dateTime={card.at}>{time.format(new Date(card.at))}</time></span>
+        <span aria-hidden="true" className="h-px flex-1 bg-outline-variant" />
+      </div>
+      <Card className="px-4 py-1">
         <Accordion type="single" collapsible>
           <AccordionItem value={card.id}>
             <AccordionTrigger aria-label={t('contextSummary')} aria-describedby={`context-summary-description-${card.id}`}>
-              <Stack asChild gap="none" align="start"><span>
-                <span>{t('contextSummary')}</span>
-                <small id={`context-summary-description-${card.id}`}>{t('contextContinues')}</small>
-              </span></Stack>
+              <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3">
+                <span className="text-sm font-semibold">{t('contextSummary')}</span>
+                <small id={`context-summary-description-${card.id}`} className="text-xs font-normal text-on-surface-variant">{t('contextContinues')}</small>
+              </span>
             </AccordionTrigger>
             <AccordionContent>
               <Stack gap="sm">
                 {seeCitations && card.summary !== undefined ? <>
-                  <div className="markdown-content break-words">
+                  <div className="markdown-content break-words text-sm">
                     <ReactMarkdown remarkPlugins={REMARK} disallowedElements={DISALLOWED} unwrapDisallowed>{card.summary}</ReactMarkdown>
                   </div>
-                  <CardDescription>{t('contextRetained')
-                    .replace('{files}', t(files === 1 ? 'filesCountOne' : 'filesCount').replace('{n}', String(files)))
-                    .replace('{sources}', t(sources === 1 ? 'contextSource' : 'contextSources').replace('{n}', String(sources)))}</CardDescription>
+                  <Stack direction="row" gap="sm" wrap align="center" className="text-xs text-on-surface-variant">
+                    <span>{t('contextKept')}</span>
+                    <Badge>{t(files === 1 ? 'filesCountOne' : 'filesCount').replace('{n}', String(files))}</Badge>
+                    <Badge>{t(sources === 1 ? 'contextSource' : 'contextSources').replace('{n}', String(sources))}</Badge>
+                  </Stack>
                 </> : <p>{t('contextRestricted')}</p>}
-                <CardDescription>{t('contextOriginals')}</CardDescription>
+                <small className="text-xs text-on-surface-variant">{t('contextOriginals')}</small>
               </Stack>
             </AccordionContent>
           </AccordionItem>
         </Accordion>
-      </CardContent></Card>
+      </Card>
     </Stack>;
   });
 }

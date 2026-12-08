@@ -1287,7 +1287,7 @@ describe('Atlas agent chat in the shell', () => {
     });
     window.history.replaceState(null, '', chatUrl(C9));
     const app = render(<App />);
-    const show = await screen.findByRole('button', { name: translations.agentShowCode.de }, SLOW);
+    const show = await screen.findByRole('button', { name: new RegExp('^' + translations.agentShowCode.de) }, SLOW);
     expect(screen.getByPlaceholderText(translations.agentWaiting.de)).toBeDisabled();
     if (!allowChat) expect(screen.queryByRole('button', { name: translations.agentAllowChat.de })).toBeNull();
     show.focus();
@@ -1366,7 +1366,7 @@ describe('Atlas agent chat in the shell', () => {
     expect(sessionStorage.getItem('other-setting')).toBe('keep');
   });
 
-  it.each([true, false])('replaces the composer on snapshot or admission refusal (reload: %s)', async reload => {
+  it.each([true, false])('pauses the composer on snapshot or admission refusal (reload: %s)', async reload => {
     let limited = reload;
     const rows = [{ id: 'q', role: 'user', content: 'Frage' }, { id: 'a', parentMessageId: 'q', role: 'ai', content: 'Antwort', turnStatus: 'finished' }];
     enable(url => url.endsWith('/messages') ? rows : undefined);
@@ -1384,8 +1384,9 @@ describe('Atlas agent chat in the shell', () => {
     window.history.replaceState(null, '', chatUrl(C9));
     render(<App />);
     if (!reload) await userEvent.type(await screen.findByRole('textbox', { name: translations.agentPrompt.de }), 'Mehr{Enter}');
-    expect(await screen.findByText(translations.agentReadOnly.de, {}, SLOW)).toBeVisible();
-    expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
+    // The warning stands in the transcript; the composer stays in place, switched off.
+    expect(await screen.findByText(translations.agentLimitTitle.de, {}, SLOW)).toBeVisible();
+    expect(screen.getByPlaceholderText(translations.agentChatPaused.de)).toBeDisabled();
     expect(await screen.findByText(translations.agentLimitExplanation.de.replace('{n}', '25'))).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: translations.agentStartNew.de }));
     expect(await screen.findByPlaceholderText(translations.agentPrompt.de)).toBeEnabled();

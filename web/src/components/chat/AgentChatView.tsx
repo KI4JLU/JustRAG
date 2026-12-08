@@ -50,18 +50,19 @@ interface Props {
 const NO_FILES: FileEntry[] = [];
 const pluginActivityLabels = { skill: 'pluginLoadingSkill', subagent: 'pluginRunningAgent', connector: 'pluginRunningConnector' };
 
-function AgentComposer({ chat, paused, contextIndicator, menuItems }: { chat: ReturnType<typeof useChat>; paused: boolean; contextIndicator: ReactNode; menuItems?: ReactNode }) {
+function AgentComposer({ chat, paused, limited, contextIndicator, menuItems }: { chat: ReturnType<typeof useChat>; paused: boolean; limited?: boolean; contextIndicator: ReactNode; menuItems?: ReactNode }) {
   const { t } = useTheme();
   const { draft, textareaRef, chatLoadFailed, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
   const text = useSyncExternalStore(draft.subscribe, draft.get);
-  const locked = paused || chatLoadFailed;
-  const placeholder = t(paused ? 'agentWaiting' : 'agentPrompt');
+  const locked = paused || !!limited || chatLoadFailed;
+  // At its step limit the chat stays readable and the composer stays in place, switched off.
+  const placeholder = t(limited ? 'agentChatPaused' : paused ? 'agentWaiting' : 'agentPrompt');
   const { notch, observeNotch } = useComposerNotch();
   // Laid out like the topic chat's composer: controls in the bottom corners, the text between them.
   return (
     <AgentComposerForm chat={chat} locked={locked} actionsRef={observeNotch('left')} menuItems={menuItems}>
       <PromptInputAdaptiveTextarea id="chat-message-input" ref={textareaRef} value={text} className="px-4 text-base leading-normal"
-        aria-label={t('agentPrompt')} aria-description={paused ? placeholder : undefined} placeholder={placeholder} disabled={locked}
+        aria-label={t('agentPrompt')} aria-description={paused || limited ? placeholder : undefined} placeholder={placeholder} disabled={locked}
         enterKeyHint="send" rows={1} inlineLeft={notch.left} inlineRight={notch.right} laneHeight={48} maxHeight={240}
         onChange={event => draft.set(event.target.value)} />
       <InputGroupAddon align="inline-end" ref={observeNotch('right')} className="absolute right-3 bottom-1 gap-1 p-0">
@@ -131,6 +132,8 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   const rights = kbSourceRights(kb ?? null);
   const context = useAgentContext(entry?.id, entry?.kbId, marker?.turn);
   const agentUnavailable = entry?.sendDisabledReason === 'agent_unavailable';
+  // The step limit pauses the chat; any other read-only chat has no composer at all.
+  const limited = stepLimit !== undefined && entry?.canSend !== false;
   // When the agent began the answer it is writing: the step header counts up from here.
   const [workStart, setWorkStart] = useState<number | null>(null);
   useEffect(() => {
@@ -166,13 +169,12 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
           resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
           // A topic picked in the + menu, before the first message binds it.
           !readOnly && kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> : undefined}
-        composer={readOnly ? <Alert id="chat-message-input" tabIndex={-1} live={entry?.canSend === false ? 'off' : 'polite'} tone={agentUnavailable ? 'neutral' : 'warning'}>
+        composer={readOnly && !limited ? <Alert id="chat-message-input" tabIndex={-1} live="off" tone={agentUnavailable ? 'neutral' : 'warning'}>
           <AlertTitle>{t('agentReadOnly')}</AlertTitle>
-          <AlertDescription>{agentUnavailable ? t('agentHistoricalReadOnly')
-            : stepLimit != null ? t('agentLimitExplanation').replace('{n}', String(stepLimit)) : t('agentLimitTitle')}</AlertDescription>
+          <AlertDescription>{agentUnavailable ? t('agentHistoricalReadOnly') : t('agentLimitTitle')}</AlertDescription>
           <AlertAction>{contextIndicator}{onNewChat && <Button onClick={onNewChat}>{t('agentStartNew')}</Button>}</AlertAction>
         </Alert> : <>
-          <AgentComposer chat={chat} paused={paused} contextIndicator={contextIndicator}
+          <AgentComposer chat={chat} paused={paused} limited={limited} contextIndicator={contextIndicator}
             menuItems={entry?.kbId ? undefined : <PromptInputActionMenuItem role="menuitemcheckbox" aria-checked={!!kb} selected={!!kb}
               disabled={chat.loading || paused}
               // After the menu's own close: Radix hands focus back to the trigger first, then the dialog takes it.
@@ -213,6 +215,11 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
                         </MessageScrollerItem>{summaryAt(index + 1)}</Fragment>;
                       })}
                       {context.compacting && <AgentCompactionNote />}
+                      {limited && <Alert tone="warning" live="polite">
+                        <AlertTitle>{t('agentLimitTitle')}</AlertTitle>
+                        {stepLimit != null && <AlertDescription>{t('agentLimitExplanation').replace('{n}', String(stepLimit))}</AlertDescription>}
+                        {onNewChat && <AlertAction><Button onClick={onNewChat}>{t('agentStartNew')}</Button></AlertAction>}
+                      </Alert>}
                       {!readOnly && paused && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} kbId={kbId} selectQuestion={chat.setActiveLeafId} />}
                     </MessageScrollerContent>
                   </ChatStageColumn>

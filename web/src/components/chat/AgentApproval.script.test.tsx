@@ -22,7 +22,7 @@ it('shows the resolved command and exact inputs; expands the escaped, bounded se
   expect(screen.getByText(preview.stdin)).toBeVisible();
   expect(screen.getByTitle(preview.commit)).toHaveTextContent('aaaaaaaa');
   expect(screen.queryByText(preview.script)).toBeNull();
-  const button = screen.getByRole('button', { name: translations.agentShowCode.en });
+  const button = screen.getByRole('button', { name: new RegExp('^' + translations.agentShowCode.en) });
   fireEvent.click(button);
   expect(button).toHaveAttribute('aria-expanded', 'true');
   expect(screen.getByText(preview.script)).toBeVisible();

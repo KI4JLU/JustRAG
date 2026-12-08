@@ -31,8 +31,9 @@ export const agentContextTranslations = {
   contextSummary: { de: 'Zusammenfassung', en: 'Summary' },
   contextContinues: { de: 'Damit arbeitet Atlas ab hier weiter', en: 'Atlas uses this summary from here on' },
   contextRestricted: { de: 'Die Zusammenfassung wird für diesen Chat nicht angezeigt.', en: 'The summary is hidden for this chat.' },
+  contextKept: { de: 'Erhalten:', en: 'Retained:' },
   contextRetained: { de: 'Erhalten: {files}, {sources}', en: 'Retained: {files}, {sources}' },
   contextSources: { de: '{n} Quellen', en: '{n} sources' },
   contextSource: { de: '1 Quelle', en: '1 source' },
-  contextOriginals: { de: 'Die ursprünglichen Nachrichten stehen weiter oben im Verlauf.', en: 'The original messages are still available earlier in the chat.' },
+  contextOriginals: { de: 'Die ursprünglichen Nachrichten stehen weiter oben im Verlauf. Atlas sieht ab hier nur noch die Zusammenfassung.', en: 'The original messages are still available earlier in the chat. From here on Atlas only sees the summary.' },
 };

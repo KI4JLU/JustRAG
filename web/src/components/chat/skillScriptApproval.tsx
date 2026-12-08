@@ -34,11 +34,11 @@ export function skillScriptApproval(pause: AgentInterrupt, allowChat: boolean, t
     previewNote: preview.script_truncated ? t('pluginScriptTruncated').replace('{size}', String(preview.script_size_bytes)) : undefined,
     policy: allowChat ? t('pluginScriptChatHint') : undefined,
     details: <Stack gap="sm" className="break-all">
-      <small>{preview.path} · <code title={preview.commit}>{preview.commit.slice(0, 8)}</code></small>
-      <strong>{t('pluginScriptCommands')}</strong>
-      <pre className="whitespace-pre-wrap"><code>{preview.command}</code></pre>
-      {preview.args.length > 0 && <span>{t('pluginScriptArgs')} · <code>{JSON.stringify(preview.args)}</code></span>}
-      {preview.stdin && <Stack gap="sm"><strong>{t('pluginScriptInput')}</strong><pre className="whitespace-pre-wrap">{preview.stdin}</pre></Stack>}
+      <span className="text-xs font-medium text-on-surface-variant">{t('pluginScriptCommands')}</span>
+      <pre className="m-0 flex gap-2 rounded-xl bg-surface-container px-3 py-2 font-mono text-[13px] whitespace-pre-wrap"><span aria-hidden="true" className="text-on-surface-variant">$</span><code>{preview.command}</code></pre>
+      <small className="text-on-surface-variant">{preview.path} · <code title={preview.commit}>{preview.commit.slice(0, 8)}</code></small>
+      {preview.args.length > 0 && <small className="text-on-surface-variant">{t('pluginScriptArgs')} · <code>{JSON.stringify(preview.args)}</code></small>}
+      {preview.stdin && <Stack gap="sm"><span className="text-xs font-medium text-on-surface-variant">{t('pluginScriptInput')}</span><pre className="m-0 whitespace-pre-wrap">{preview.stdin}</pre></Stack>}
     </Stack>,
   };
 }
