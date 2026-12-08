@@ -148,9 +148,14 @@ function useMcpSettings(active: boolean, onEditStateChange: (state: AgentEditSta
         edit('mcp_servers', JSON.stringify([...servers, server], null, 2));
         setDraft(null);
     }
+    function removeServer(server: McpServerSpec) {
+        const key = serverKey(server);
+        pendingTokens.current.delete(key);
+        edit('mcp_servers', JSON.stringify(servers.filter(other => serverKey(other) !== key), null, 2));
+    }
     return {
         saved, changes, configError, status, statusError, checking, saving, draft, setDraft, raw, servers, error,
-        edit, editServers, enabled, checkServers, save, openForm, addServer, retry: () => setAttempt(n => n + 1),
+        edit, editServers, enabled, checkServers, save, openForm, addServer, removeServer, retry: () => setAttempt(n => n + 1),
     };
 }
 
