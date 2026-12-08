@@ -4,6 +4,7 @@ import { AgentComposerForm } from './AgentComposerForm';
 import { useComposerNotch } from '../../hooks/useComposerNotch';
 import { AgentFileSection } from './AgentFiles';
 import { AgentProtocolPanel } from './AgentProtocolPanel';
+import { AgentWorkContext, useWorkingFor } from '../agentSteps/workTime';
 import { ApprovalResult } from './AgentApproval';
 import { useAgentActivity } from '../../hooks/useAgentActivity';
 import { useAuth } from '../../contexts/AuthContext';
@@ -130,6 +131,14 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
   const rights = kbSourceRights(kb ?? null);
   const context = useAgentContext(entry?.id, entry?.kbId, marker?.turn);
   const agentUnavailable = entry?.sendDisabledReason === 'agent_unavailable';
+  // When the agent began the answer it is writing: the step header counts up from here.
+  const [workStart, setWorkStart] = useState<number | null>(null);
+  useEffect(() => {
+    // The clock is read when the answer starts, which only an effect may do.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setWorkStart(chat.loading ? Date.now() : null);
+  }, [chat.loading]);
+  const workingFor = useWorkingFor(workStart);
   const contextIndicator = <AgentContextIndicator context={context} running={chat.loading || marker?.turn?.status === 'running'}
     canCompact={!agentUnavailable} />;
   const dividers = useMemo(() => contextDividers(chat.messages, context.snapshot?.compactions), [chat.messages, context.snapshot?.compactions]);
@@ -190,13 +199,16 @@ export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics
                         const latest = index === chat.messages.length - 1;
                         return <Fragment key={id}><MessageScrollerItem messageId={id} scrollAnchor={message.role === 'user'} className="transcript-row">
                           {latest && chat.loading && message.role === 'ai' && !message.content && !message.turnQueued ?
-                            <Stack direction="row" gap="sm" align="center">
+                            <Stack direction="row" gap="sm" align="center" className="text-sm text-on-surface-variant">
                               <Spinner variant="dots" label={t('preparingAnswer')} />
+                              {workingFor && <span>{workingFor}</span>}
                               {activity && <span role="status">{t(pluginActivityLabels[activity.kind])}{activity.name && ' · ' + activity.name}</span>}
                             </Stack> :
-                            <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
-                              kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && !message.sources?.length} onPdfOpen={preview} onPreviewSource={preview}
-                              sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />}
+                            <AgentWorkContext.Provider value={latest && chat.loading && message.role === 'ai' ? workStart : null}>
+                              <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
+                                kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && !message.sources?.length} onPdfOpen={preview} onPreviewSource={preview}
+                                sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />
+                            </AgentWorkContext.Provider>}
                           {message.id && byQuestion.get(message.id)?.map(approval => <ApprovalResult key={approvalKey(approval)} approval={approval} />)}
                         </MessageScrollerItem>{summaryAt(index + 1)}</Fragment>;
                       })}

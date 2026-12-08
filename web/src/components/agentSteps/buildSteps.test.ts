@@ -286,3 +286,9 @@ describe('a skill the agent loaded', () => {
         ]);
     });
 });
+
+describe('the time an agent worked', () => {
+    it('is not a row of its own', () => {
+        expect(buildSteps([{ stage: 'agent_worked', duration_ms: 29_000 }], undefined, de)).toEqual([]);
+    });
+});
