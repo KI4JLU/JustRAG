@@ -118,6 +118,8 @@ func (h *AgentChatHandler) fetchSnapshot(ctx context.Context, tx pgx.Tx, id, tri
 	snap, parseErr := agentplugin.Parse(files)
 	if parseErr != nil {
 		result.code = "agent_plugin_invalid_snapshot"
+		// The parser's reasons name at most a repository path; the admin response carries only the code.
+		logctx.From(ctx).Warn("agent plugin snapshot rejected", "plugin_id", id, "commit", commit, "trigger", trigger, "error", parseErr)
 		if trigger == "manual" {
 			return result, &agui.InputError{Status: 422, Code: result.code}
 		}
