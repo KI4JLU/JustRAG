@@ -1,0 +1,54 @@
+id: RUN_STARTED_1000000000000
+data: {"type":"RUN_STARTED","timestamp":1000000000000,"threadId":"00000000-0000-4000-8000-100000000000","runId":"00000000-0000-4000-8000-100000000001"}
+
+id: STEP_STARTED_1000000000000
+data: {"type":"STEP_STARTED","timestamp":1000000000000,"stepName":"agentchat/retrieve"}
+
+id: STEP_FINISHED_1000000000000
+data: {"type":"STEP_FINISHED","timestamp":1000000000000,"stepName":"agentchat/retrieve"}
+
+id: STEP_STARTED_1000000000000
+data: {"type":"STEP_STARTED","timestamp":1000000000000,"stepName":"agentchat/answer"}
+
+id: TOOL_CALL_START_1000000000000
+data: {"type":"TOOL_CALL_START","timestamp":1000000000000,"toolCallId":"call-1","toolCallName":"kb_search"}
+
+id: TOOL_CALL_ARGS_1000000000000
+data: {"type":"TOOL_CALL_ARGS","timestamp":1000000000000,"toolCallId":"call-1","delta":"{\"query\":\"Mensa\"}"}
+
+id: TOOL_CALL_END_1000000000000
+data: {"type":"TOOL_CALL_END","timestamp":1000000000000,"toolCallId":"call-1"}
+
+id: TOOL_CALL_RESULT_1000000000000
+data: {"type":"TOOL_CALL_RESULT","timestamp":1000000000000,"messageId":"00000000-0000-4000-8000-100000000002","toolCallId":"call-1","content":"{\"chunks\":[{\"id\":\"00000000-0000-4000-8000-100000000003\",\"file_id\":\"f1\",\"file_name\":\"mensa.pdf\",\"content\":\"Die Mensa öffnet um 11 Uhr.\",\"score\":0.9}],\"result\":\"[1] [Source: mensa.pdf]\\nDie Mensa öffnet um 11 Uhr.\"}","role":"tool"}
+
+id: CUSTOM_1000000000000
+data: {"type":"CUSTOM","timestamp":1000000000000,"name":"justrag.tool_chunks.v1","value":{"chunks":[{"id":"00000000-0000-4000-8000-100000000003","file_id":"f1","file_name":"mensa.pdf","content":"Die Mensa öffnet um 11 Uhr.","score":0.9}],"toolCallId":"call-1"}}
+
+id: TEXT_MESSAGE_START_1000000000000
+data: {"type":"TEXT_MESSAGE_START","timestamp":1000000000000,"messageId":"00000000-0000-4000-8000-100000000004","role":"assistant"}
+
+id: TEXT_MESSAGE_CONTENT_1000000000000
+data: {"type":"TEXT_MESSAGE_CONTENT","timestamp":1000000000000,"messageId":"00000000-0000-4000-8000-100000000004","delta":"Um 11 Uhr [1]."}
+
+id: TEXT_MESSAGE_END_1000000000000
+data: {"type":"TEXT_MESSAGE_END","timestamp":1000000000000,"messageId":"00000000-0000-4000-8000-100000000004"}
+
+id: STEP_FINISHED_1000000000000
+data: {"type":"STEP_FINISHED","timestamp":1000000000000,"stepName":"agentchat/answer"}
+
+id: STEP_STARTED_1000000000000
+data: {"type":"STEP_STARTED","timestamp":1000000000000,"stepName":"agentchat/sources"}
+
+id: CUSTOM_1000000000000
+data: {"type":"CUSTOM","timestamp":1000000000000,"name":"justrag.sources.v1","value":[{"index":1,"fileName":"mensa.pdf","fileId":"f1","content":"Die Mensa öffnet um 11 Uhr.","score":0.9,"pages":null}]}
+
+id: STEP_FINISHED_1000000000000
+data: {"type":"STEP_FINISHED","timestamp":1000000000000,"stepName":"agentchat/sources"}
+
+id: CUSTOM_1000000000000
+data: {"type":"CUSTOM","timestamp":1000000000000,"name":"justrag.message.v1","value":{"aiMessageId":"00000000-0000-4000-8000-100000000005","chatId":"00000000-0000-4000-8000-100000000000"}}
+
+id: RUN_FINISHED_1000000000000
+data: {"type":"RUN_FINISHED","timestamp":1000000000000,"threadId":"00000000-0000-4000-8000-100000000000","runId":"00000000-0000-4000-8000-100000000001","outcome":{"type":"success"}}
+

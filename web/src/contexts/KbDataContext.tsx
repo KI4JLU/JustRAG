@@ -24,8 +24,8 @@ export interface KbDataContextValue {
   fetchConfluenceSources: (kbId?: string) => void;
   fetchConfluenceConnectionInfo: () => void;
   saveConfluenceConnection: (token: string, displayName?: string) => Promise<void>;
-  addConfluenceSource: (data: { connectionId: string; spaceKey: string; rootPageId?: string; rootPageTitle?: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule }) => void;
-  updateConfluenceSource: (sourceId: string, updates: { includeAttachments?: boolean; syncSchedule?: SyncSchedule; status?: 'active' | 'paused' }) => void;
+  addConfluenceSource: (data: { connectionId: string; spaceKey: string; spaceName?: string; rootPageId?: string; rootPageTitle?: string; includeAttachments?: boolean; syncSchedule?: SyncSchedule }) => void;
+  updateConfluenceSource: (sourceId: string, updates: { includeAttachments?: boolean; syncSchedule?: SyncSchedule; status?: 'active' | 'paused'; displayName?: string }) => void;
   deleteConfluenceSources: (sourceIds: string[]) => Promise<void>;
   syncConfluenceNow: (sourceId: string) => void;
   fetchConfluenceSpaces: () => Promise<ConfluenceSpace[]>;

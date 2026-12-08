@@ -48,6 +48,8 @@ import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
 import { TranslatorView } from '../pages/TranslatorView';
 import { NotificationsView } from '../pages/NotificationsView';
+import { ChatTurnSession } from '../chatTurns/ChatTurnSession';
+import { useChatTurns } from '../chatTurns/context';
 import { NotificationsProvider } from '../notifications/NotificationsContext';
 import { FilesView } from '../pages/FilesView';
 import { VersionDialogs } from '../components/files/VersionDialogs';
@@ -96,14 +98,18 @@ export default function AuthenticatedApp() {
    * KI-740 diff. If an unauthenticated surface ever does need a confirm
    * dialog, it has the same latent bug and the same fix applies.
    */
+  const { user } = useAuth();
+
   return (
     <ModalProvider>
       {/* Over every view: the AI-use notice until the user accepted it. */}
       <PolicyAcceptanceGate>
         {/* One notification stream per tab, for every authenticated view. */}
-        <NotificationsProvider>
-          <AuthenticatedAppInner />
-        </NotificationsProvider>
+        <ChatTurnSession key={user?.id}>
+          <NotificationsProvider>
+            <AuthenticatedAppInner />
+          </NotificationsProvider>
+        </ChatTurnSession>
       </PolicyAcceptanceGate>
       <UploadStorageNoticeDialog />
       {/* „Neue Version?" after an upload, „Durch neuere Version ersetzen" (Atlas#242). */}
@@ -173,7 +179,10 @@ function AuthenticatedAppInner() {
 
   const historyWrites = useRef<ChatHistoryWrites>(null);
   const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
+  const openRunningTurn = useCallback((chatId: string) => navigateTo({ view: 'chat', chatId }), [navigateTo]);
   const chat = useChat({
+    onOpenRunningTurn: openRunningTurn,
+    chatVisible: onTopic,
     onInsert: insertChat,
     currentKb, files: fileMgmt.files, enhance: kbSettings.enhance,
     reasoningEnabled: kbSettings.reasoningEnabled,
@@ -476,8 +485,10 @@ function AuthenticatedAppInner() {
   const openingChat = !!searchEntry || routeChatPending || chat.chatLoadStatus === 'loading';
   const verifyingActiveChat = searchEntry && routeChatId === chat.activeChatId && searchEntry.kbId === currentKbId;
   const topicKb = onTopic ? (verifyingActiveChat ? currentKb : routeKb) : null;
+  const turns = useChatTurns();
   const hostActions = {
     openChat: (c) => {
+      if (c.id === chat.activeChatId && !chat.chatLoadFailed) turns?.resumeRead(c.id);
       if (topicKb && !searchEntry && c.kbId === topicKb.id) {
         // The chat already on screen is not loaded again: that would replace
         // the local state of a running answer. Unless its load failed: then

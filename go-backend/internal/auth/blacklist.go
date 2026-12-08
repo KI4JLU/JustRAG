@@ -197,6 +197,9 @@ type CheckAllResult struct {
 	// UserCutoffLegacy is true when that cutoff was written by a server that
 	// does not raise session generations (no matching marker).
 	UserCutoffLegacy bool
+	// Unavailable is true when Redis could not answer the blacklist or boot
+	// check, so a refusal may only be the fail-closed default.
+	Unavailable bool
 }
 
 // CheckAll performs all three token validity checks in a single Redis pipeline.
@@ -229,6 +232,7 @@ func (b *Blacklist) CheckAll(ctx context.Context, jti, userID string, tokenIAT i
 			IsTokenBeforeServerBoot: b.IsTokenBeforeServerBoot(ctx, tokenIAT),
 			UserCutoffMs:            cutoff,
 			UserCutoffLegacy:        cutoff != 0 && legacyCutoff(raw, marker),
+			Unavailable:             true,
 		}
 	}
 
@@ -238,6 +242,7 @@ func (b *Blacklist) CheckAll(ctx context.Context, jti, userID string, tokenIAT i
 	count, err := existsCmd.Result()
 	if err != nil {
 		result.IsBlacklisted = b.isProduction
+		result.Unavailable = true
 	} else {
 		result.IsBlacklisted = count > 0
 	}
@@ -264,6 +269,7 @@ func (b *Blacklist) CheckAll(ctx context.Context, jti, userID string, tokenIAT i
 			result.IsTokenBeforeServerBoot = false
 		} else {
 			result.IsTokenBeforeServerBoot = b.isProduction
+			result.Unavailable = true
 		}
 	} else {
 		if bootTime, parseErr := strconv.ParseInt(val, 10, 64); parseErr == nil {

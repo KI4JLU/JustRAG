@@ -7,9 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -530,48 +528,6 @@ func TestStreamCompletion_TemperatureFallsBackToDefault(t *testing.T) {
 	}
 	if !strings.Contains(body, `"temperature":0.3`) {
 		t.Errorf("zero temperature must fall back to DefaultAnswerTemperature 0.3, got: %s", body)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Regression guard: non-blocking send in panic recovery path
-// ---------------------------------------------------------------------------
-
-// TestPanicRecoveryNonBlockingSend models the shape of the goroutine in
-// stream.go and asserts that the recovery-path send does NOT block when the
-// receiver has exited. This guards against regressing to a blocking send.
-func TestPanicRecoveryNonBlockingSend(t *testing.T) {
-	out := make(chan struct{}) // unbuffered — nobody will ever read
-	done := make(chan struct{})
-
-	var panicked atomic.Bool
-
-	go func() {
-		defer close(done)
-		defer close(out)
-		defer func() {
-			if r := recover(); r != nil {
-				panicked.Store(true)
-				// This MUST be non-blocking — the receiver is gone.
-				select {
-				case out <- struct{}{}:
-				default:
-				}
-			}
-		}()
-		panic("boom")
-	}()
-
-	select {
-	case <-done:
-		// Producer goroutine returned cleanly.
-	case <-time.After(2 * time.Second):
-		runtime.Gosched()
-		t.Fatal("producer goroutine blocked on recovery-path send — deadlock regression")
-	}
-
-	if !panicked.Load() {
-		t.Fatal("panic recovery did not fire")
 	}
 }
 

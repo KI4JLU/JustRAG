@@ -62,6 +62,9 @@ SSE `{"error"}` frame) also carries a stable `code`. Clients map the code, never
 
 | `code` | Status | Meaning |
 |---|---|---|
+| `chat_turn_busy` | 409 | Async chat admission found a running turn in this chat. The body includes `runningTurnId`. |
+| `chat_turn_limit` | 429 | Async chat admission found the user's turn queue full (10 waiting turns). |
+| `chat_turn_config_unavailable` | 503 | The async admission flag could not be read. Retry the streaming send with the same `Idempotency-Key`. |
 | `file_too_large` | `413` | The file exceeds an upload size limit; `limitBytes` names the limit |
 | `quota_exceeded` | `413` | The user's file library quota is full (also in `error`, see "User file library") |
 | `kb_full` | `400` | The KB has reached its file count or total size limit |
@@ -996,6 +999,11 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | GET | `/chats` |
 | GET | `/chats/{id}` |
 | GET | `/chats/{id}/messages` |
+| GET | `/chats/{id}/turns` |
+| GET | `/chats/{id}/turns/{turnId}/stream` |
+| POST | `/chats/{id}/turns/{turnId}/cancel` |
+| POST | `/chats/{id}/read` |
+| POST | `/chats/{id}/unread` |
 | PATCH | `/chats/{id}` |
 | GET | `/chat-sections` |
 | POST | `/chat-sections` |
@@ -1013,18 +1021,46 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | POST | `/kb/{id}/chat/attachment` |
 | POST | `/kb/{id}/chat/attachments` |
 
+- With `chat_async_turns_enabled` on, `POST /kb/{id}/chat?stream=true` admits a
+  send or regenerate and attaches to its SSE stream. An optional quoted
+  `Idempotency-Key` lets the user retry the same turn. The POST returns
+  `X-Chat-Id` and `X-Chat-Turn-Id` and sends an unnumbered `admitted` event
+  before reading from the replay buffer. The initial status is `running`. A send over the
+  user's concurrency limit is queued (`queued: true`) and starts when a slot frees. A busy
+  chat returns 409 `chat_turn_busy` with `runningTurnId`. A full queue returns 429
+  `chat_turn_limit`. Both refusals precede message and usage writes.
+- `GET /chats/{id}/messages` includes `turnStatus` and optional `turnReason`
+  on AI messages from async turns. Stopped and failed replies retain their
+  saved partial content. The chat owner can still read KB chat history after
+  losing KB view access, with topic citations removed.
+- `GET /chats/{id}/turns` lists turn snapshots newest first. Optional `turnId` selects one snapshot.
+- `GET /chats/{id}/turns/{turnId}/stream` replays SSE frames after `Last-Event-ID` or `after`, then tails the turn.
+- `POST /chats/{id}/turns/{turnId}/cancel` records an idempotent request to stop a turn.
+
+  These routes require chat ownership and current KB view access on KB chats.
+  Attach also rechecks the authenticated session and KB access during streaming. Stored preview roles cap the
+  view, including citation access. See the [async chat turn contract](docs/api-contracts/async-chat-turns.md).
+
 - `GET /kb/{id}/chats` lists the caller's chats in the KB, newest first. A chat made by branching carries `branchedFromChatId` (the chat it was copied from, which may have been deleted since). A chat whose messages fork inside it — two messages under one parent, as edits, regenerations and forks made before branching opened a new chat left them; prompt-enhancement rows do not count — carries `hasBranches: true`. A chat started in a role (`roleId` on `POST /kb/{id}/chat`, see "Behavior: roles and rules") carries `roleId`. A chat started in a preview (`X-KB-Preview-Role`, § "Previewing a KB as another role") carries `previewRole` (`view` | `edit`): its later turns and every read of its messages (`GET /chats/{id}/messages`) are served as that role, with or without the header, capped at the caller's current role; a turn previewing another role, or a preview turn in an ordinary chat, is `409 {"error": "chat was not started in this preview"}`. Branches keep `previewRole`; the agent chat does not continue such a chat. These keys are omitted when they do not apply.
 - `GET /chats` (authenticated) lists the caller's chats across every topic they can still open, newest activity first: every chat the caller keeps at hand (pinned or filed in a section; at most 500), and of the others the 200 most recently active. Each row is a row of `GET /kb/{id}/chats` plus the topic it belongs to: `kbName`, `kbVisibility` (`private` or `public`) and `kbRole`, the caller's effective role on the topic (`view`, `edit`, `admin`, `owner`). A chat in a topic the caller can no longer open (membership removed, topic unpublished) is not listed, and neither are library chats (`GET /library/chats`). The web UI's sidebar history reads it.
   - Pass `limit` (integer 1–200) to request a page. The response is `{"chats":[],"kept":[],"nextCursor":null}`. `chats` contains up to `limit` plain history rows. The first page includes up to 500 unfiltered kept rows, newest activity first. Later pages omit `kept`. All rows use the same fields as the bare array.
   - `sort=activity` (default) orders by `updatedAt`, and `sort=created` orders by `createdAt`. Both sort descending and break ties by descending chat ID. Send the opaque `nextCursor` as `cursor` with the same sort and filters to continue. A null cursor marks the last page. With `sort=activity` the key moves: a chat that gets activity after its page was read jumps above the cursor and no later page returns it, so refetch the first page when activity changes (or page by `sort=created`, whose key is fixed).
   - Combine `kbId` (topic UUID), `section` (`my-topics`, `shared-topics`, or `discover`), and `since` (inclusive RFC 3339 lower bound on `updatedAt` in either sort). Private topics are in `my-topics` for an owner and `shared-topics` otherwise. Public topics in the caller's subscribed overview are in `shared-topics`, and other visible public topics are in `discover`.
   - Invalid paging parameters or a cursor issued for a different sort return `400`. Without `limit`, the endpoint returns the original bare array. Both response forms use `Cache-Control: no-cache`.
+- Topic, shared and library chat history rows include `turn` (the latest turn's `id`, `status`, nullable `reason` and `revision`, or null), `manualUnread`, its `manualUnreadRevision`, `unread` (the manual flag is set or the latest completed revision is newer than the owner's read revision), and the per-chat `seq`.
+- `POST /chats/{id}/unread` (authenticated, owner) takes no body and sets the manual unread flag. `POST /chats/{id}/read` advances the acknowledged completion revision across devices. Automatic receipts send `{"revision":2,"manual_unread_revision":0}` using the observed `manualUnreadRevision` to clear the manual flag only if it still matches. An explicit menu action omits `manual_unread_revision` to clear the flag unconditionally. Use `revision: 0` to clear the flag without acknowledging a completion. Both actions return 204 with the resulting `X-Chat-Manual-Unread-Revision` header and leave the chat's activity order intact. Committed changes use `chat.turn` on `GET /notifications/stream`, including for chats with `"turn":null`. See [Turn state in the history](docs/api-contracts/async-chat-turns.md#turn-state-in-the-history).
 - `PUT /chats/{id}/pin` (authenticated, owner) keeps a chat at hand in the caller's history: in the built-in "Angepinnt", or with the optional body `{"sectionId"}` in one of the caller's own sections (`/chat-sections`); a chat kept already moves there. `DELETE /chats/{id}/pin` lets it go back to the plain history. Both answer `204` and are idempotent, and neither changes `updatedAt`. Keeping a kept chat leaves its first `pinnedAt`; it keeps its place in the order below only while it stays in the same section. The chat lists (`GET /chats`, `GET /kb/{id}/chats`) carry `pinnedAt` on a kept chat, and `sectionId` when it is in a section; both are omitted otherwise. `400` for a malformed `sectionId`; `404` when the chat or the section is not the caller's, does not exist, or the chat id is malformed.
 - `PUT /chats/pin-order` (authenticated) with `{"chatIds": [...], "sectionId"}` saves the caller's own order of the chats of one section, front to back (the web UI sends it after a drag); without `sectionId` it is the order of "Angepinnt". The body is that section's whole order: a chat of it that is left out loses its place, and ids that are not the caller's chats in that section are ignored. The chat lists then carry `pinPosition` (1 = first) on those chats. A kept chat without `pinPosition` — added since the last save — sorts before the ordered ones, newest first. `204`; `400` for more than 500 ids or a malformed id.
 - `GET /chat-sections` (authenticated) lists the caller's own sections of the chat history in their order: `id`, `name`, `createdAt`. `POST /chat-sections` with `{"name"}` creates one (`201` with the section; `409` at 50 sections), `PATCH /chat-sections/{id}` with `{"name"}` renames it and `DELETE /chat-sections/{id}` removes it (`204` each); the chats of a deleted section go back to the plain history. `PUT /chat-sections/order` with `{"sectionIds": [...]}` saves the caller's own order of their sections, front to back (`204`; `400` for more than 50 ids or a malformed one): a section left out loses its place, ids that are not the caller's sections are ignored, and a section without a place — added since the last save — is listed after the ordered ones, oldest first. A name is one line of 1 to 60 characters (`400` otherwise). `404` when the section is not the caller's, does not exist, or the id is malformed.
 - `GET /chats/{id}` (authenticated, owner) returns one of the caller's chats as a row of the chat list, without `hasBranches`: `id`, `kbId` (`""` for a library chat), `title`, `type`, timestamps, `branchedFromChatId` when set. It lets a link name a chat by its id alone (the web UI's `/c/<chat>` URLs). `404` when the chat is not the caller's, does not exist, or the id is malformed.
 - `POST /chats/{id}/branch` (authenticated, owner) with `{"messageId"}` copies the conversation from its first message down to that message — the path only, not sibling versions — into a new chat of the caller in the same KB, and answers `201` with the new chat (`branchedFromChatId` = `{id}`) plus `copiedMessageId`, the copy of `messageId`. Without `messageId` the branch is empty (no `copiedMessageId`). The web UI branches for every way of taking a conversation elsewhere: "Verzweigen" at an answer; "Antwort neu generieren" at its question, then answers the copied question with `regenerateOfMessageId`; editing a question at the turn before it (empty for the first question), then sends the edit under `copiedMessageId`. Feedback is not copied; chat attachments are re-linked. `400` for a malformed `messageId`, `404` when the chat is not the caller's, is not an ordinary KB chat (library chats, research sessions and agent chats cannot be branched: their state is more than the message chain), or the message is not in it.
-- `POST /kb/{id}/agui/chat` (KB view, `chat` rate limit) is the agent chat (AG-UI in, SSE out); `404` unless `chat_agent_chat_enabled` is on for the KB. Contract: [`docs/api-contracts/agent-chat.md`](docs/api-contracts/agent-chat.md).
+- `POST /kb/{id}/agui/chat` (KB view, `chat` rate limit) is the agent chat
+  (AG-UI `RunAgentInput`, SSE response). It returns 404 unless
+  `chat_agent_chat_enabled` is on for the KB. With `chat_async_turns_enabled`
+  on, it admits an agent turn and returns `X-Chat-Id` and `X-Chat-Turn-Id`.
+  Use the shared turn routes to replay, recover a snapshot or cancel it.
+  Approval resumes create a new turn under the same question with no
+  additional usage charge. See the [agent chat contract](docs/api-contracts/agent-chat.md).
 - `POST /kb/{id}/chat/attachment` (KB view, `chat` rate limit) uploads a document for in-chat comparison against the KB (parsed in memory, held 24 h, never ingested); `503` unless `chat_compare_enabled`. Refusals carry a `code`: `413 file_too_large` (`limitBytes` = `chat_compare_max_file_bytes`), `415 unsupported_file_type`, `422 file_unreadable` (the parser failed) or `no_text`, `400 invalid_upload`.
 
 **Chat attachments as context.** `POST /kb/{id}/chat/attachments` (KB view, `chat_attachments`
@@ -1271,6 +1307,10 @@ A page `add-sources` adds without a crawl (a web search result) is no web source
 | POST | `/kb/{id}/confluence-sources/{sourceId}/sync` |
 
 `GET /confluence/spaces/{spaceKey}/pages/all` returns every page of a space with its ancestor titles, for the import dialog's client-side search.
+
+A source outlives its connection. `DELETE /confluence/connections/{id}` (and deleting the user) only detaches the connection: the sources keep their pages and files, `connectionId` becomes `null`, and creating a new connection for the same user re-attaches them (clearing a connection error, keeping a paused state; no sync is queued, the next scheduled or manual sync imports only what changed). Every source in `GET /kb/{id}/confluence-sources` carries `issue`: `"connection_missing"` (no connection), `"connection_error"` (the connection is not `active`: token rejected, undecryptable, failed verification) or `null`. A source whose connection is unusable stays on its schedule with `status: "error"` and is never auto-paused for it; every sync checks the token of a flagged connection again and sets the connection back to `active` when it works. A flagged connection that becomes `active` (a sync, verify, a new token) clears the error of its sources, except `scope_inaccessible`. When the token still works but the source's root page or space answers 403/404 (the user lost the right to read it in Confluence), the next sync deletes the source's files and sets `status: "error"`, `errorMessage: "scope_inaccessible"`; if the token itself is rejected the files stay.
+
+A source has a name to show: `title` is `displayName` (the name the user gave it, set with `PATCH` `displayName`; `""` clears it, at most 200 characters), else `rootPageTitle`, else `spaceName` (the space's name in Confluence, sent on create as `spaceName` and refreshed by every sync), else `spaceKey`. A sync also refreshes `rootPageTitle` of a subtree source.
 
 `GET /kb/{id}/confluence-sources` needs KB view and `seeSources`; `POST /kb/{id}/confluence-sources` (create) needs KB edit and `addSources`; `PATCH`, `DELETE` and `…/sync` need `manageSources` (see Source permissions).
 

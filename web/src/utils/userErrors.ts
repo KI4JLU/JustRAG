@@ -22,6 +22,9 @@ export interface ErrorInfo {
 
 /** Error code → translation key. Keys with `{name}` need the file name. */
 const CODE_KEYS: Record<string, string> = {
+  chat_turn_busy: 'chatTurnBusy',
+  chat_turn_limit: 'chatTurnLimit',
+  chat_turn_config_unavailable: 'chatTurnConfigUnavailable',
   file_too_large: 'errorFileTooLarge',
   quota_exceeded: 'errorQuotaExceeded',
   kb_full: 'errorKbFull',

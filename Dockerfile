@@ -61,6 +61,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -trimpath -ldflags "-s -w" \
     -o /migrate ./cmd/migrate/
 
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath -ldflags "-s -w" \
+    -o /sandbox-manager ./cmd/sandbox-manager/
+
 # ── Stage 3: Runtime image ───────────────────────────────────────────────────
 FROM alpine:3.24
 RUN apk --no-cache add \
@@ -96,6 +100,7 @@ ENV TMPDIR=/app/tmp
 COPY --from=builder /server  /app/server
 COPY --from=builder /worker  /app/worker
 COPY --from=builder /migrate /app/migrate
+COPY --from=builder /sandbox-manager /app/sandbox-manager
 
 # Pre-built React SPA — served by Go at /client/dist in production
 COPY --from=frontend /app/web/dist /app/client/dist

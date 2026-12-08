@@ -130,7 +130,7 @@ func TestHooksRememberHistoryAnchor(t *testing.T) {
 	if _, err := h.ResolveThread(context.Background(), adkbridge.Scope{UserID: "u1", KBID: "kb1"}, "8d1c4b3e-0f5a-4d7e-9a61-2b7c3d4e5f60", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.storeUserMessage(context.Background(), adkbridge.Scope{UserID: "u1", KBID: "kb1"}, "8d1c4b3e-0f5a-4d7e-9a61-2b7c3d4e5f60", "Und am Samstag?"); err != nil {
+	if err := h.storeUserMessage(context.Background(), adkbridge.Scope{UserID: "u1", KBID: "kb1"}, "8d1c4b3e-0f5a-4d7e-9a61-2b7c3d4e5f60", "run", "Und am Samstag?"); err != nil {
 		t.Fatal(err)
 	}
 	if h.threadID != "8d1c4b3e-0f5a-4d7e-9a61-2b7c3d4e5f60" || h.parentMsgID == nil || *h.parentMsgID != "m9" {
@@ -177,6 +177,14 @@ func (s *hooksStore) DeleteChat(context.Context, string) error { return nil }
 func (s *hooksStore) LastMessageID(context.Context, string) (*string, error) {
 	return &s.last, nil
 }
+func (*hooksStore) agentTurnQuestion(context.Context, string, string) (*string, error) {
+	return nil, nil
+}
+
+func (s *hooksStore) addAgentQuestion(ctx context.Context, _ string, p AddMessageParams) (*MessageRow, error) {
+	return s.AddMessage(ctx, p)
+}
+
 func (s *hooksStore) AddMessage(context.Context, AddMessageParams) (*MessageRow, error) {
 	return &MessageRow{ID: "m10"}, nil
 }

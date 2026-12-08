@@ -35,12 +35,14 @@ e2e/.auth/
 # The frontend developer builds against these API contracts.
 !/docs/api-contracts/
 /docs/api-contracts/*
+!/docs/api-contracts/async-chat-turns.md
 !/docs/api-contracts/user-file-library.md
 !/docs/api-contracts/agent-chat.md
 !/docs/api-contracts/chat-sse-early-open.md
 !/docs/api-contracts/owui-compat.md
 !/docs/api-contracts/translator.md
 !/docs/api-contracts/notifications.md
+!/docs/api-contracts/code-exec.md
 !/docs/runbooks/
 /docs/runbooks/*
 !/docs/runbooks/hnsw-reindex.md
@@ -51,6 +53,7 @@ e2e/.auth/
 !/docs/runbooks/migration-rollback.md
 !/docs/runbooks/stuck-quick-jobs.md
 !/docs/runbooks/spreadsheet-ingest-ops.md
+!/docs/runbooks/code-exec-sandbox.md
 .playwright-mcp
 .tmp/
 /example/

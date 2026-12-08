@@ -105,13 +105,31 @@ context window), and attachments may use at most half of it
 as an attachment. Added to the topic as a source, it is split into passages and
 searched instead, so there is no such limit.
 
+### Answer notices
+
+The answer and its history preview use the same translated notice. The answer
+keeps its saved partial text and offers **Continue** after a stop or **Retry**
+after a failure.
+
+| Outcome | Translation key | German | English |
+|---|---|---|---|
+| Stopped | `chatTurnStopped` | Die Antwort wurde gestoppt. | The answer was stopped. |
+| Interrupted | `chatTurnInterrupted` | Die Antwort wurde unterbrochen, weil die Verbindung zum Server unterbrochen wurde. | The answer was interrupted because the connection to the server was lost. |
+| Timed out | `chatTurnTimeout` | Die Antwort wurde abgebrochen, weil das Zeitlimit erreicht wurde. | The answer was cut short because it reached the time limit. |
+| Error | `chatTurnError` | Die Antwort konnte wegen eines Fehlers nicht vollständig erstellt werden. | An error prevented the answer from being completed. |
+
 ## 3. Error codes
 
 `API.md` § "Error codes" holds the API contract (which route sends which code);
-this table only maps each code to the message the web client shows.
+this table maps codes to client messages. Async KB chat checks the running-chat
+and per-user limits before writing a chat, a message or a usage event. The
+three chat turn translations below are implemented in the web app.
 
 | `code` | Status | Meaning | Message |
 |---|---|---|---|
+| `chat_turn_busy` | 409 | The chat has a running turn. `runningTurnId` identifies it. | `chatTurnBusy` — In diesem Chat läuft bereits eine Antwort. / An answer is already running in this chat. |
+| `chat_turn_limit` | 429 | All of the user's turn slots are in use. | `chatTurnLimit` — Du hast zu viele laufende Antworten. Warte, bis eine fertig ist. / You have too many answers running. Wait for one to finish. |
+| `chat_turn_config_unavailable` | 503 | The async turn setting could not be read. Retry with the same `Idempotency-Key`. | `chatTurnConfigUnavailable` — Der Chat ist vorübergehend nicht verfügbar. Versuche es erneut. / Chat is temporarily unavailable. Try again. |
 | `file_too_large` | 413 | The file exceeds an upload size limit; `limitBytes` names the limit | `errorFileTooLargeLimit`, without a limit `errorFileTooLarge` ([S1](#2-shared-messages)) |
 | `quota_exceeded` | 413 | The user's file library quota is full | `errorQuotaExceeded` ([S2](#2-shared-messages)) |
 | `kb_full` | 400 | The topic has reached its file count or total size limit | `errorKbFull` ([S3](#2-shared-messages)) |
@@ -207,7 +225,7 @@ Chat, composer, upload, sources sidebar, login, profile pages.
 | A18 | `components/sidebar/SourcesSection.tsx:95` | File status `error` with a known `errorStage` | The stage's label | `fileError*` (S16) | (unchanged) | (unchanged) | done |
 | A19 | `components/sidebar/SourcesSection.tsx:96`, `:116` | File status `error`; the message per stage (S16a–S16h), the raw-text tooltip is gone | Bei der Verarbeitung ist etwas schiefgelaufen. Versuche es erneut. (unknown stage) | `fileError*` (S16) | (section 2) | (section 2) | done |
 | A20 | `components/sidebar/SourcesSection.tsx:149`; `components/sources/SourceDetailsModal.tsx:134` (key from `sources/sourceDetails.ts`) | RSS feed in status `error`; the stored `errorMessage` is never shown | Der RSS-Feed konnte nicht abgerufen werden. … | `rssFeedSyncError` | Der RSS-Feed konnte nicht abgerufen werden. Prüfe die Adresse oder versuche es später erneut. | The RSS feed could not be fetched. Check the address or try again later. | done |
-| A21 | `components/sidebar/SourcesSection.tsx:149`; `components/sources/SourceDetailsModal.tsx:134` | Confluence source in status `error`; the stored `errorMessage` is never shown | Die Confluence-Quelle konnte nicht synchronisiert werden. … | `confluenceSourceSyncError` | Die Confluence-Quelle konnte nicht synchronisiert werden. Prüfe deine Confluence-Verbindung. | The Confluence source could not be synced. Check your Confluence connection. | done |
+| A21 | `components/sidebar/SourcesSection.tsx:149`; `components/sources/SourceDetailsModal.tsx:134` (key from `syncedSourceErrorKey`) | Confluence source in status `error`; the stored `errorMessage` is never shown. Coded exceptions: `issue` `connection_missing` → `confluenceSourceConnectionMissing`, `connection_error` → `confluenceSourceConnectionError` (both also on an idle source), `errorMessage` `scope_inaccessible` → `confluenceSourceScopeInaccessible` | Die Confluence-Quelle konnte nicht synchronisiert werden. … | `confluenceSourceSyncError` | Die Confluence-Quelle konnte nicht synchronisiert werden. Prüfe deine Confluence-Verbindung. | The Confluence source could not be synced. Check your Confluence connection. | done |
 | A22 | `components/sidebar/SourcesSection.tsx:149`; `components/sources/SourceDetailsModal.tsx:134` | Git repository in status `error`; the stored `errorMessage` is never shown | Das Repository konnte nicht synchronisiert werden. … | `gitRepoSyncError` | Das Repository konnte nicht synchronisiert werden. Prüfe die Adresse und das Zugriffstoken. | The repository could not be synced. Check the address and the access token. | done |
 | A23 | `pages/Login.tsx:158` (`utils/loginErrors.ts` `loginErrorKey`) | 401 wrong user name or password; 400 malformed name or password; any other uncoded 4xx | Ungültiger Benutzername oder Passwort | `invalidCredentials` | Ungültiger Benutzername oder Passwort | Invalid username or password | done |
 | A24 | `pages/Login.tsx:158` | 403 or 429 | The case's message | S12, S13 | (section 2) | (section 2) | done |
@@ -365,7 +383,7 @@ codes. A code in parentheses is the `code` the response now carries.
 - `chat/http_send.go:1449`, `:1458`, `:1482`, `:1590`; `chat/http_send_helpers.go:853`, `:863`, `:887`, `:954` – SSE frames `failed to run AI stream`, `failed to start AI stream`, `AI stream interrupted`, `failed to save AI message`
 - `chat/library_http.go:317–330` – library-chat error, as JSON or SSE frame, with `code` where one applies; `:378` 400 (`too_large_for_context`), `:380` 400 (`no_text`); no web UI calls library chat yet
 - `processor/processor.go:898`, `:935`, `:1104`, `:1398`, `:1481`, `:1505`; `worker/handlers.go:44`; `files/http_retry.go:116` – English `files.error_message` texts; the web client no longer shows them (A19)
-- RSS, Confluence and Git sources' `error_message` and the Confluence connection's `errorMessage` – free text from the remote system; the web client no longer shows them (A20–A22, A41, A42). A code would let the client say *why* a sync failed; the decrypt failure is still detected by its English text (D12)
+- RSS, Confluence and Git sources' `error_message` (Confluence's `issue` and the `scope_inaccessible` code are coded and shown, A21) and the Confluence connection's `errorMessage` – free text from the remote system; the web client no longer shows them (A20–A22, A41, A42). A code would let the client say *why* a sync failed; the decrypt failure is still detected by its English text (D12)
 
 ## 6. Summary
 

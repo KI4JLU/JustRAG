@@ -298,3 +298,16 @@ func TestPoolSizingValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestSandboxFromEnv(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-that-is-at-least-32-characters-long")
+	t.Setenv("SANDBOX_URL", " http://sandbox:8080\n")
+	t.Setenv("SANDBOX_TOKEN", "secret\n")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SandboxURL != "http://sandbox:8080" || cfg.SandboxToken != "secret" {
+		t.Errorf("got %q and %q, want both trimmed", cfg.SandboxURL, cfg.SandboxToken)
+	}
+}

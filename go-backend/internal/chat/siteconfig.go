@@ -8,6 +8,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chatpolicy"
+	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/siteconfig"
 )
@@ -16,10 +17,8 @@ import (
 // Reader interfaces
 // ---------------------------------------------------------------------------
 
-// SiteConfigReader is the minimal site-config interface the chat layer needs.
-type SiteConfigReader interface {
-	GetSiteConfigValue(ctx context.Context, key string) (*string, error)
-}
+// SiteConfigReader is the single-key reader used by the chat layer.
+type SiteConfigReader = siteconfig.Reader
 
 // siteConfigBatchReader aliases the shared siteconfig.BatchReader. The single
 // source of truth lives in internal/siteconfig so a method-signature change on
@@ -29,36 +28,6 @@ type siteConfigBatchReader = siteconfig.BatchReader
 // ---------------------------------------------------------------------------
 // Generic helpers
 // ---------------------------------------------------------------------------
-
-// parseBool parses a trimmed, case-insensitive "true"/"1"/"false"/"0" into a
-// bool, falling back to def when v is nil or unparseable. Operators may set
-// "True", " false ", etc.; everything else returns def.
-func parseBool(v *string, def bool) bool {
-	if v == nil {
-		return def
-	}
-	switch strings.ToLower(strings.TrimSpace(*v)) {
-	case "true", "1":
-		return true
-	case "false", "0":
-		return false
-	default:
-		return def
-	}
-}
-
-// parseInt parses a trimmed integer clamped to [lo, hi]. Falls back to def
-// when v is nil, doesn't parse, or sits outside [lo, hi].
-func parseInt(v *string, def, lo, hi int) int {
-	if v == nil {
-		return def
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(*v))
-	if err != nil || n < lo || n > hi {
-		return def
-	}
-	return n
-}
 
 // parseFloat parses a trimmed float clamped to [lo, hi]. Falls back to def
 // when v is nil, doesn't parse, or sits outside [lo, hi].
@@ -81,33 +50,20 @@ func parseString(v *string) string {
 	return strings.TrimSpace(*v)
 }
 
-// readBool returns the parsed boolean value of key, or def when the reader is
-// nil, the key is missing, the read errors, or the value parses to neither
-// "true"/"1" nor "false"/"0". Comparison is case-insensitive and
-// whitespace-trimmed so operators can set "True", " false ", etc.
-func readBool(ctx context.Context, r SiteConfigReader, key string, def bool) bool {
-	if r == nil {
-		return def
-	}
-	v, err := r.GetSiteConfigValue(ctx, key)
-	if err != nil {
-		return def
-	}
-	return parseBool(v, def)
+func parseBool(v *string, def bool) bool {
+	return siteconfig.ParseBool(v, def)
 }
 
-// readInt returns the parsed integer value of key, clamped to [lo, hi]. Falls
-// back to def when the reader is nil, the key is missing, the read errors,
-// the value doesn't parse, or the parsed value is outside [lo, hi].
+func parseInt(v *string, def, lo, hi int) int {
+	return siteconfig.ParseInt(v, def, lo, hi)
+}
+
+func readBool(ctx context.Context, r SiteConfigReader, key string, def bool) bool {
+	return siteconfig.ReadBool(ctx, r, key, def)
+}
+
 func readInt(ctx context.Context, r SiteConfigReader, key string, def, lo, hi int) int {
-	if r == nil {
-		return def
-	}
-	v, err := r.GetSiteConfigValue(ctx, key)
-	if err != nil {
-		return def
-	}
-	return parseInt(v, def, lo, hi)
+	return siteconfig.ReadInt(ctx, r, key, def, lo, hi)
 }
 
 // readFloat returns the parsed float value of key, clamped to [lo, hi]. Falls
@@ -236,16 +192,6 @@ func FactcheckEnabled(ctx context.Context, reader SiteConfigReader) bool {
 // → on (matches the no-row-set production case).
 func CitationValidationEnabled(ctx context.Context, reader SiteConfigReader) bool {
 	return readBool(ctx, reader, "citation_validation_enabled", true)
-}
-
-// AdaptiveRoutingEnabled reports whether the Phase 2 §C tiered routing
-// should fire. When true, PrepareChatContext disables CRAG for queries
-// the Phase 1 classifier labeled QueryTypeLookup (and that didn't carry
-// an explicit Enhance setting from the caller). Default off — existing
-// deployments are bit-for-bit unchanged. Tunable via site_configs key
-// "adaptive_routing_enabled".
-func AdaptiveRoutingEnabled(ctx context.Context, reader SiteConfigReader) bool {
-	return readBool(ctx, reader, "adaptive_routing_enabled", false)
 }
 
 // RAGASSamplingEnabled reports whether the production-traffic RAGAS sampling
@@ -1081,16 +1027,18 @@ func ChatPlanExecuteToolAware(ctx context.Context, reader SiteConfigReader) bool
 	return readBool(ctx, reader, "chat_plan_execute_tool_aware", false)
 }
 
-// ChatCodeExecEnabled gates the AP-B2 code_exec MCP tool. Default
-// false. Tunable via "chat_code_exec_enabled". The site_config gate
-// is evaluated at every tool invocation (not at registry
-// construction) so an admin can flip it at runtime without restart.
-// Operators MUST verify the gVisor runtime + container image are
-// configured before flipping this — the tool returns "disabled"
-// errors on each call until then, but enabling it without the
-// runtime in place will surface a docker-run failure to the user.
+// ChatCodeExecEnabled is the switch of the code_exec tool
+// ("chat_code_exec_enabled"): GLOBAL-ONLY, default off, read at every call.
+// The tool also needs the sandbox service, see ChatCodeExecAvailable.
 func ChatCodeExecEnabled(ctx context.Context, reader SiteConfigReader) bool {
 	return readBool(ctx, reader, "chat_code_exec_enabled", false)
+}
+
+// ChatCodeExecAvailable reports whether code_exec can work: the switch is on
+// and the sandbox is configured (exec is nil otherwise). A chat offers the
+// tool only then.
+func ChatCodeExecAvailable(ctx context.Context, reader SiteConfigReader, exec *codeexec.Executor) bool {
+	return exec != nil && ChatCodeExecEnabled(ctx, reader)
 }
 
 // ChatSQLQueryEnabled gates the sql_query MCP tool. GLOBAL-ONLY (no

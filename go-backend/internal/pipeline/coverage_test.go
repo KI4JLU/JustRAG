@@ -171,6 +171,10 @@ func stringLit(e ast.Expr) (string, bool) {
 // without either a NodeSpec or an entry here fails this test — which is the
 // point.
 var ignoredKeys = map[string]string{
+	"chat_async_turns_enabled":            "global-only async turn admission",
+	"chat_turn_max_concurrent_per_user":   "global-only async turn admission",
+	"chat_turn_max_runtime_seconds":       "global-only async turn deadline",
+	"chat_turn_max_runtime_agent_seconds": "global-only async turn deadline",
 	// Model/tier plumbing — a property of a node, not a node.
 	"model_tier_fast":                "model selection, not a pipeline stage",
 	"chat_corpus_table_model":        "model selection",
@@ -204,6 +208,7 @@ var ignoredKeys = map[string]string{
 	// Admin gate for the per-turn web-search opt-in (privileged web_search
 	// tool): a security gate on the answer node's tool catalog, global-only.
 	"chat_web_search_enabled": "security gate for the per-turn web_search opt-in, global-only",
+	"chat_code_exec_enabled":  "switch of the general chat's code_exec tool, which no topic pipeline can call, global-only",
 	"chat_sql_query_enabled":  "security gate for the sql_query tool (unscoped cross-user reads), global-only",
 
 	// Observability / sampling — no user-visible pipeline stage.

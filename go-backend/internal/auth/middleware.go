@@ -2,8 +2,11 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/logctx"
@@ -80,7 +83,7 @@ func (m *Middleware) Authenticate(next http.Handler) http.Handler {
 			httputil.WriteJSONCtx(ctx, w, http.StatusUnauthorized, map[string]string{"error": "Token issued before server restart"})
 			return
 		}
-		switch verdict, err := m.checkSession(ctx, claims, checks); verdict {
+		switch verdict, err := m.checkSession(ctx, claims, checks, sessionCached); verdict {
 		case sessionUnknown:
 			// Fail closed, but as a temporary failure.
 			logctx.From(ctx).ErrorContext(ctx, "auth.session_version_unavailable", "user_id", claims.ID, "jti", claims.JTI, "error", err)
@@ -130,7 +133,7 @@ func (m *Middleware) OptionalAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if verdict, _ := m.checkSession(ctx, claims, checks); verdict != sessionValid {
+		if verdict, _ := m.checkSession(ctx, claims, checks, sessionCached); verdict != sessionValid {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -141,6 +144,44 @@ func (m *Middleware) OptionalAuth(next http.Handler) http.Handler {
 	})
 }
 
+// ErrSessionDenied marks a revalidation that found the session ended. Any
+// other revalidation error means the session could not be checked.
+var ErrSessionDenied = errors.New("session ended")
+
+// RevalidateSession checks whether an authenticated JWT may still authorize
+// a long-lived request. Role changes and account disablement end the session
+// in the same transaction, so the original role is usable only on a match.
+func (m *Middleware) RevalidateSession(ctx context.Context, claims *Claims) error {
+	return m.revalidateSession(ctx, claims, sessionStream)
+}
+
+// RevalidateSessionForWrite checks the session immediately before a side
+// effect. It starts its own generation read even if a poll is in flight.
+func (m *Middleware) RevalidateSessionForWrite(ctx context.Context, claims *Claims) error {
+	return m.revalidateSession(ctx, claims, sessionWrite)
+}
+
+func (m *Middleware) revalidateSession(ctx context.Context, claims *Claims, mode sessionCheckMode) error {
+	if time.Now().Unix() >= claims.ExpiresAt {
+		return fmt.Errorf("authentication expired: %w", ErrSessionDenied)
+	}
+	checks := m.blacklist.CheckAll(ctx, claims.JTI, claims.ID, claims.IssuedAt)
+	if checks.IsBlacklisted || checks.IsTokenBeforeServerBoot {
+		if checks.Unavailable {
+			return errors.New("authentication could not be checked")
+		}
+		return fmt.Errorf("authentication revoked: %w", ErrSessionDenied)
+	}
+	verdict, err := m.checkSession(ctx, claims, checks, mode)
+	if err != nil {
+		return fmt.Errorf("revalidate authentication: %w", err)
+	}
+	if verdict != sessionValid {
+		return fmt.Errorf("authentication invalidated: %w", ErrSessionDenied)
+	}
+	return nil
+}
+
 // sessionVerdict is checkSession's answer.
 type sessionVerdict int
 
@@ -148,6 +189,14 @@ const (
 	sessionValid   sessionVerdict = iota
 	sessionEnded                  // revoked: password, role or name changed, account disabled or deleted
 	sessionUnknown                // the generation could not be read
+)
+
+type sessionCheckMode int
+
+const (
+	sessionCached sessionCheckMode = iota
+	sessionStream
+	sessionWrite
 )
 
 // checkSession decides whether the token's session is still the user's.
@@ -168,7 +217,7 @@ const (
 // written by a server that does not raise generations (rolling upgrade), with
 // no generation-aware marker. Every cutoff tells the generation cache that a
 // revocation happened.
-func (m *Middleware) checkSession(ctx context.Context, claims *Claims, checks CheckAllResult) (sessionVerdict, error) {
+func (m *Middleware) checkSession(ctx context.Context, claims *Claims, checks CheckAllResult, mode sessionCheckMode) (sessionVerdict, error) {
 	versions := m.blacklist.SessionVersions()
 	if versions != nil {
 		versions.ObserveCutoff(claims.ID, checks.UserCutoffMs)
@@ -184,7 +233,22 @@ func (m *Middleware) checkSession(ctx context.Context, claims *Claims, checks Ch
 		// No generation source configured (unit tests): the cutoff alone.
 		return sessionValid, nil
 	}
-	ok, err := versions.Matches(ctx, claims.ID, checks.UserCutoffMs, claims.SessionVersion)
+	var ok bool
+	var err error
+	switch mode {
+	case sessionWrite:
+		var entry *sessionVersionEntry
+		entry, err = versions.readUnshared(ctx, claims.ID, checks.UserCutoffMs)
+		ok = entry != nil && entry.found && entry.version == claims.SessionVersion
+	case sessionStream:
+		// Check the row even when Redis has no cutoff (or it's been lost).
+		// Simultaneous streams for one user can share a fresh read.
+		var entry *sessionVersionEntry
+		entry, _, err = versions.read(ctx, claims.ID, checks.UserCutoffMs, "stream")
+		ok = entry != nil && entry.found && entry.version == claims.SessionVersion
+	default:
+		ok, err = versions.Matches(ctx, claims.ID, checks.UserCutoffMs, claims.SessionVersion)
+	}
 	switch {
 	case err != nil:
 		return sessionUnknown, err

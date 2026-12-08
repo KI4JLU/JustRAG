@@ -193,7 +193,32 @@ export interface InjectionDetail {
     screened_at?: string;
 }
 
+export type ChatTurnStatus = 'running' | 'finished' | 'stopped' | 'failed';
+export type ChatTurnReason = 'error' | 'timeout' | 'interrupted';
+
+export interface ChatTurnSummary {
+    id: string;
+    status: ChatTurnStatus;
+    reason: ChatTurnReason | null;
+    revision: number;
+    /** The agent paused this finished turn for the user's answer; reading the chat keeps it. */
+    approvalPending?: boolean;
+    seq?: number;
+}
+
+export interface ChatTurnEvent {
+    chatId: string;
+    kbId: string | null;
+    turn: ChatTurnSummary | null;
+    unread: boolean;
+    manualUnread?: boolean;
+    manualUnreadRevision?: number;
+    seq?: number;
+}
+
 export interface Message {
+    /** Client-only action on a branch whose regenerate send failed. */
+    retryRegenerate?: boolean;
     id?: string;              // DB UUID, undefined during streaming
     /** When the message was written (ISO); set locally for a message of this session. */
     createdAt?: string;
@@ -211,6 +236,10 @@ export interface Message {
     isEnhanced?: boolean;
     reasoning?: string;
     followUpQuestions?: string[];
+    turnStatus?: ChatTurnStatus;
+    turnReason?: ChatTurnReason | null;
+    /** A running async answer that waits for one of the user's turn slots. */
+    turnQueued?: boolean;
     childIds?: string[];      // Computed client-side
     feedback?: 'positive' | 'negative' | null;
     feedbackComment?: string;
@@ -573,6 +602,11 @@ export interface TabularFileDetail {
 }
 
 export interface ChatEntry {
+    turn?: ChatTurnSummary | null;
+    unread?: boolean;
+    manualUnread?: boolean;
+    manualUnreadRevision?: number;
+    seq?: number;
     id: string;
     kbId: string;
     userId: string;
@@ -580,7 +614,7 @@ export interface ChatEntry {
     // The backend stores and returns 'academic-research' (hyphen, API.md) for
     // chats of the removed academic import; history shows them as research.
     // The underscore spelling is still admitted for older client values.
-    type?: 'chat' | 'research' | 'academic_research' | 'academic-research';
+    type?: 'chat' | 'library' | 'research' | 'academic_research' | 'academic-research';
     createdAt: string;
     updatedAt: string;
     /** The role the chat was started in (a starter question with a role,
@@ -723,13 +757,23 @@ export interface ConfluenceConnection {
     createdAt: string;
 }
 
+/** Why a Confluence source cannot sync, derived by the backend from its credential. */
+export type ConfluenceSourceIssue = 'connection_missing' | 'connection_error';
+
 export interface ConfluenceSource {
     id: string;
     kbId: string;
-    connectionId: string;
+    /** null once the connection was removed: the source keeps its pages and reports `issue`. */
+    connectionId: string | null;
+    /** null = the credential is fine. */
+    issue: ConfluenceSourceIssue | null;
     spaceKey: string;
     rootPageId: string | null;
     rootPageTitle: string | null;
+    /** The space's name in Confluence, refreshed by every sync. */
+    spaceName?: string | null;
+    /** The name the user gave the source; it wins over the page and space names. */
+    displayName?: string | null;
     includeAttachments: boolean;
     syncSchedule: SyncSchedule;
     nextSyncAt: string | null;

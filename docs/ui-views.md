@@ -68,7 +68,7 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 | Logo | The configured app name. Inside a topic it is a button to `/`. |
 | Bell | `components/notifications/NotificationBell.tsx`, between the logo and the collapse button (DS `sidebarHeaderActions`); in the collapsed rail directly under the expand button. See „Notifications" below |
 | Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`), „Dateien" (`/files`), „Übersetzung" (`/translator`; only while the extension is on for the user: `GET /api/translator/config` answers `enabled`) |
-| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename. The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. |
+| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename. The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. A row shows one state in place of its chat icon: a dashed circle in the accent colour for a running answer, a question mark while an agent waits for the user (until answered, even once read), a red alert mark for a failed unread answer, a green check for a finished unread one; a read chat with nothing waiting shows its icon. The row menu marks the chat read or unread across devices. Its hover preview shows the same stopped or reason-specific failure notice as the answer. |
 | Footer | The user menu (`components/shell/AppUserMenu.tsx`); it also hosts the `?settings=` and `?admin=` dialogs |
 
 **User menu**
@@ -155,6 +155,13 @@ system admins on a public topic they hold no explicit membership in. They gate t
 card actions, the first-source pencil and `?topic=`.
 
 ### Chat states
+
+Opening a chat with a running answer restores its saved text and resumes the stream.
+The composer can stop the turn. Stopped answers keep their partial text and have no
+button. Failed answers keep their partial text, show the reason and offer
+**Retry**; neither shows the "no matching sources" line. The history clears the unread marker when that revision is shown in
+the open transcript. The **Open running answer** action in a busy-chat toast
+opens that chat and selects the running answer.
 
 All inside `ChatView`.
 
