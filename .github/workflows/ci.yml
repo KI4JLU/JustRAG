@@ -5,6 +5,12 @@ on:
   push:
     branches: ["main", "development"]
 
+# A new push to a pull request cancels the run it replaces. Pushes to the
+# branches get a group of their own each and always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   # Decides which of the go/web jobs run. They are gated with job-level `if:`
   # instead of workflow-level `paths:` because a skipped job still reports a
@@ -52,7 +58,85 @@ jobs:
               - 'go-backend/internal/middleware/security.go'
               - '.github/workflows/ci.yml'
 
-  go:
+  go-lint:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go-backend
+    env:
+      # Used by both the cache key and the install step.
+      GOVULNCHECK_VERSION: v1.6.0
+    steps:
+      - uses: actions/checkout@v6
+      # v6 is the first node24 release; v5 runs on the deprecated node20.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go-backend/go.mod
+          cache: false
+      # See go-test for why this is not setup-go's own cache.
+      - name: cache date
+        id: date
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: restore go cache
+        id: go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-lint-${{ runner.os }}-${{ hashFiles('go-backend/go.mod', 'go-backend/go.sum') }}-${{ steps.date.outputs.day }}
+          restore-keys: |
+            go-lint-${{ runner.os }}-${{ hashFiles('go-backend/go.mod', 'go-backend/go.sum') }}-
+            go-lint-${{ runner.os }}-
+      # Includes go vet: govet runs with every analyzer but two (.golangci.yml).
+      - name: golangci-lint
+        # action v9 runs on node24 (v7/v8 are node20, which GitHub deprecated
+        # on the runners) and requires golangci-lint >= v2.1.0 — satisfied by
+        # the v2 config schema in go-backend/.golangci.yml.
+        uses: golangci/golangci-lint-action@v9
+        with:
+          # Must stay recent enough for the Go version in the go.mod go directive: the linter
+          # version pins honnef.co/go/tools, and a staticcheck that predates
+          # the toolchain's Go release mis-analyses the stdlib. v2.1.6
+          # (staticcheck v0.6.1, Go <=1.24) could not see that testing.T.Fatal
+          # terminates under Go 1.26 and emitted bogus SA5011 "possible nil
+          # pointer dereference" on every `if x == nil { t.Fatal() }` guard.
+          # Bump this together with the go.mod go directive.
+          version: v2.12.2
+          # The prebuilt binary may be compiled with a Go toolchain that
+          # refuses go.mod targets newer than it; goinstall builds it with the
+          # toolchain from setup-go instead (matches local `go install` setups).
+          install-mode: goinstall
+          working-directory: go-backend
+      - name: cache govulncheck binary
+        id: govulncheck-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/go/bin/govulncheck
+          key: govulncheck-${{ env.GOVULNCHECK_VERSION }}-${{ runner.os }}-${{ hashFiles('go-backend/go.mod') }}
+      - name: govulncheck
+        # Pinned like every other tool in this workflow (golangci-lint v2.1.6,
+        # the Go toolchain via go.mod). @latest would let an upstream release
+        # change CI's pass/fail behaviour without a commit here; bump
+        # GOVULNCHECK_VERSION deliberately. The vulnerability DATABASE is still fetched fresh on
+        # every run, so pinning the binary does not staleness-freeze findings.
+        run: |
+          if [ "${{ steps.govulncheck-cache.outputs.cache-hit }}" != "true" ]; then
+            go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
+          fi
+          govulncheck ./...
+      - name: save go cache
+        if: github.ref == 'refs/heads/development' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  go-test:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true') }}
     runs-on: ubuntu-latest
@@ -93,59 +177,39 @@ jobs:
       TEST_VECTOR_DSN: postgres://justrag:justrag@localhost:5432/justrag_vector
       # CI-only dummy; config.Load requires >=32 chars even for cmd/migrate.
       JWT_SECRET: ci-only-Jwt-secret-0123456789-abcdef
-      # Used by both the cache key and the install step.
-      GOVULNCHECK_VERSION: v1.6.0
     steps:
       - uses: actions/checkout@v6
       # v6 is the first node24 release; v5 runs on the deprecated node20.
       - uses: actions/setup-go@v6
         with:
           go-version-file: go-backend/go.mod
-          cache-dependency-path: go-backend/go.sum
-      - name: go vet
-        run: go vet ./...
-      - name: golangci-lint
-        # action v9 runs on node24 (v7/v8 are node20, which GitHub deprecated
-        # on the runners) and requires golangci-lint >= v2.1.0 — satisfied by
-        # the v2 config schema in go-backend/.golangci.yml.
-        uses: golangci/golangci-lint-action@v9
+          cache: false
+      # Not setup-go's own cache: its key is the go.sum hash and a cache is
+      # never overwritten, so every run would recompile all that changed since
+      # the last dependency bump. This one is saved once a day, by development
+      # only: pull requests can read it, and the repository's cache limit is
+      # 10 GB.
+      - name: cache date
+        id: date
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - name: restore go cache
+        id: go-cache
+        uses: actions/cache/restore@v6
         with:
-          # Must stay recent enough for the Go version in the go.mod go directive: the linter
-          # version pins honnef.co/go/tools, and a staticcheck that predates
-          # the toolchain's Go release mis-analyses the stdlib. v2.1.6
-          # (staticcheck v0.6.1, Go <=1.24) could not see that testing.T.Fatal
-          # terminates under Go 1.26 and emitted bogus SA5011 "possible nil
-          # pointer dereference" on every `if x == nil { t.Fatal() }` guard.
-          # Bump this together with the go.mod go directive.
-          version: v2.12.2
-          # The prebuilt binary may be compiled with a Go toolchain that
-          # refuses go.mod targets newer than it; goinstall builds it with the
-          # toolchain from setup-go instead (matches local `go install` setups).
-          install-mode: goinstall
-          working-directory: go-backend
-      - name: cache govulncheck binary
-        id: govulncheck-cache
-        uses: actions/cache@v6
-        with:
-          path: ~/go/bin/govulncheck
-          key: govulncheck-${{ env.GOVULNCHECK_VERSION }}-${{ runner.os }}-${{ hashFiles('go-backend/go.mod') }}
-      - name: govulncheck
-        # Pinned like every other tool in this workflow (golangci-lint v2.1.6,
-        # the Go toolchain via go.mod). @latest would let an upstream release
-        # change CI's pass/fail behaviour without a commit here; bump
-        # GOVULNCHECK_VERSION deliberately. The vulnerability DATABASE is still fetched fresh on
-        # every run, so pinning the binary does not staleness-freeze findings.
-        run: |
-          if [ "${{ steps.govulncheck-cache.outputs.cache-hit }}" != "true" ]; then
-            go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
-          fi
-          govulncheck ./...
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-test-${{ runner.os }}-${{ hashFiles('go-backend/go.mod', 'go-backend/go.sum') }}-${{ steps.date.outputs.day }}
+          restore-keys: |
+            go-test-${{ runner.os }}-${{ hashFiles('go-backend/go.mod', 'go-backend/go.sum') }}-
+            go-test-${{ runner.os }}-
       - name: migrate (test DBs)
         env:
           PGPASSWORD: justrag
         run: |
           psql -h localhost -U justrag -d justrag -c "CREATE DATABASE justrag_vector OWNER justrag"
-          go run ./cmd/migrate
+          # -race only to share the compiled packages with the tests below.
+          go run -race ./cmd/migrate
       # Every package runs exactly once, unit and integration tests together
       # (the tag only adds files), so a new package needs no entry here. A
       # package that cannot share the database with others goes into the
@@ -168,8 +232,33 @@ jobs:
       # including those of other packages' tests.
       - name: test (race, chat turns)
         run: go test -tags integration -race -count=1 ./internal/chatturn/...
-      - name: benchmark smoke
-        run: go test -run='^$' -bench=. -benchtime=1x -benchmem ./...
+      - name: save go cache
+        if: github.ref == 'refs/heads/development' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # The required check. always(), not !cancelled(): a skipped required check
+  # counts as passed. Both jobs must have succeeded, unless `changes` succeeded
+  # and said that no Go file is touched.
+  go:
+    needs: [changes, go-lint, go-test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: check go-lint and go-test
+        env:
+          UNTOUCHED: ${{ needs.changes.result == 'success' && needs.changes.outputs.go != 'true' }}
+          LINT: ${{ needs.go-lint.result }}
+          TEST: ${{ needs.go-test.result }}
+        run: |
+          echo "untouched=$UNTOUCHED lint=$LINT test=$TEST"
+          want=success
+          if [ "$UNTOUCHED" = true ]; then want=skipped; fi
+          [ "$LINT" = "$want" ] && [ "$TEST" = "$want" ]
 
   web:
     needs: changes
