@@ -341,16 +341,26 @@ func appendNewSources(to, add []ReportSource) []ReportSource {
 
 // move writes c's report as a library file, records its run and deletes the
 // chat; gone is false when the chat changed meanwhile and stays (its run
-// row and file stay too; the next pass sees the chat again).
+// row and file stay too; the next pass sees the chat again). A later pass
+// over such a chat writes its new content as a new version of the file the
+// earlier pass wrote, and moves the run row to it: the library shows one
+// report with its earlier version, not two unrelated ones.
 func (b *LegacyChatBackfill) move(ctx context.Context, c legacyChat, conv legacyConversion) (gone bool, err error) {
 	mode := "kb"
 	if len(conv.sources) > 0 {
 		mode = "web"
 	}
+	var earlier string
+	if err := b.pool.QueryRow(ctx, `
+		SELECT COALESCE((SELECT user_file_id::text FROM research_runs WHERE legacy_chat_id = $1::uuid), '')`,
+		c.ID).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("find earlier pass: %w", err)
+	}
 	saved, err := b.writer.WriteReport(ctx, files.ResearchReport{
-		OwnerID:  c.UserID,
-		Goal:     conv.goal,
-		Markdown: ReportMarkdown(conv.goal, "de", conv.report, conv.sources),
+		OwnerID:            c.UserID,
+		Goal:               conv.goal,
+		Markdown:           ReportMarkdown(conv.goal, "de", conv.report, conv.sources),
+		ReplacesUserFileID: earlier,
 	})
 	if err != nil {
 		return false, err
@@ -367,7 +377,9 @@ func (b *LegacyChatBackfill) move(ctx context.Context, c legacyChat, conv legacy
 		INSERT INTO research_runs (user_id, kb_id, goal, mode, language, status, source_urls,
 		                           user_file_id, legacy_chat_id, created_at, finished_at)
 		VALUES ($1::uuid, $2::uuid, $3, $4, 'de', 'complete', $5::jsonb, $6::uuid, $7::uuid, $8, $9)
-		ON CONFLICT (legacy_chat_id) WHERE legacy_chat_id IS NOT NULL DO NOTHING`,
+		ON CONFLICT (legacy_chat_id) WHERE legacy_chat_id IS NOT NULL DO UPDATE
+		SET goal = EXCLUDED.goal, mode = EXCLUDED.mode, source_urls = EXCLUDED.source_urls,
+		    user_file_id = EXCLUDED.user_file_id, finished_at = EXCLUDED.finished_at`,
 		c.UserID, kb, conv.goal, mode, urls, saved.UserFileID, c.ID, c.CreatedAt, c.UpdatedAt); err != nil {
 		return false, fmt.Errorf("record run: %w", err)
 	}

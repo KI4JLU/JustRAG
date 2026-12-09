@@ -50,7 +50,7 @@ func main() {
 	concurrency := flag.Int("concurrency", 1, "Concurrent questions (currently ignored; reserved)")
 	singleID := flag.String("question-id", "", "If set, run only the question with this id")
 	judge := flag.Bool("judge", false, "Run LLM-as-judge evaluation (answer generation + faithfulness + answer relevance + context precision)")
-	judgeModel := flag.String("judge-model", "", "Model override for judge prompts; empty = use the KB's default chat model")
+	judgeModel := flag.String("judge-model", "", "Model override for judge prompts; empty = use the default chat model")
 	productionContext := flag.Bool("production-context", false, "When set, retrieval and answer generation run through chat.PrepareChatContext (production parity: CRAG, enumeration pre-pass, contextual prefix, sandwich order, abstain/low-confidence notices).")
 	enhance := flag.String("enhance", "", `Query-enhancement mode: "rewrite", "expand", "spell", or "" (none).`)
 	hyde := flag.Bool("hyde", false, "Enable HyDE query expansion (production-context mode only for CRAG/enumeration interplay).")

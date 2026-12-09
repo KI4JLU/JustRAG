@@ -536,7 +536,7 @@ func resolveKGExtractionEnabled(ctx context.Context, reader SiteConfigReader) bo
 }
 
 // resolveKGExtractionModel returns the model override used by the
-// KG extractor. Empty falls back to the KB's default chat model.
+// KG extractor. Empty falls back to the default chat model.
 // Resolves through the P7 fast-tier chain: per-task
 // `kg_extraction_model` → `model_tier_fast` → empty. Operators
 // usually point this at a small fast model — extraction is
@@ -547,7 +547,7 @@ func resolveKGExtractionModel(ctx context.Context, reader SiteConfigReader) stri
 
 // resolveEnrichmentModel returns the model override used for
 // chunk-context generation during ingestion. Empty string means
-// "use the KB's default chat model" (handled inside
+// "use the default chat model" (handled inside
 // ai.GenerateChunkContext). Resolves through the P7 fast-tier
 // chain: per-task `contextual_enrichment_model` →
 // `model_tier_fast` → empty.
@@ -562,7 +562,7 @@ func resolveHyPEEnabled(ctx context.Context, reader SiteConfigReader) bool {
 }
 
 // resolveHyPEModel returns the model override used by the HyPE question
-// generator. Empty falls back to the KB's default chat model. Resolves
+// generator. Empty falls back to the default chat model. Resolves
 // through the P7 fast-tier chain: per-task `hype_model` →
 // `model_tier_fast` → empty.
 func resolveHyPEModel(ctx context.Context, reader SiteConfigReader) string {
@@ -1700,8 +1700,8 @@ type kgChunkPersister interface {
 }
 
 // kgCacheModel is the model string the KG extraction cache keys on: the model
-// the completion actually runs (an empty or unknown override falls back to the
-// KB chat model), so two KBs with different effective models never share an
+// the completion actually runs (an empty or unknown override falls back to
+// the default chat model), so extractions by different models never share an
 // entry. ok=false means the effective model cannot be determined and the cache
 // must be bypassed.
 func (p *Processor) kgCacheModel(ctx context.Context, kbID, model string) (string, bool) {

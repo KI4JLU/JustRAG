@@ -371,8 +371,9 @@ const ConfluenceModalComp: React.FC<ConfluenceModalProps> = ({
                 </ol>
             )}
 
-            <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: 4, display: 'block' }}>{t('confluencePatLabel')}</label>
+            <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: 4, display: 'block' }} htmlFor="confluence-pat">{t('confluencePatLabel')}</label>
             <input
+                id="confluence-pat"
                 type="password"
                 value={pat}
                 onChange={e => setPat(e.target.value)}
@@ -380,7 +381,6 @@ const ConfluenceModalComp: React.FC<ConfluenceModalProps> = ({
                 className="sidebar-left__tools-input"
                 // eslint-disable-next-line jsx-a11y/no-autofocus -- focus first field on dialog open (WAI-ARIA dialog pattern)
                 autoFocus
-                placeholder="••••••••••••"
             />
             <button
                 onClick={handleSaveConnection}

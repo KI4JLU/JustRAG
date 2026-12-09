@@ -75,7 +75,7 @@ type chatAttachmentResponse struct {
 // has, see attachLibraryFile), stored as a chat-scoped user file (or the caller's
 // existing file with the same bytes), parsed and counted now, so a file the
 // chat cannot use is refused before the message is sent. KB-scoped because
-// the token budget is the KB answer model's; nothing KB-bound is stored.
+// the token budget is the default chat model's; nothing KB-bound is stored.
 // Auth + KB view are enforced by the route chain.
 func (h *Handler) UploadChatAttachment(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()

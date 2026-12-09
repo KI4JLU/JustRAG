@@ -78,7 +78,7 @@ type UserFile struct {
 	Summary *string  `json:"summary,omitempty"`
 	KBs     []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
 	// Research is the run that wrote a research report (OriginResearch,
-	// migration 0132), filled by Get/List; omitted for other files.
+	// migration 0133), filled by Get/List; omitted for other files.
 	Research *ResearchMeta `json:"research,omitempty"`
 }
 
@@ -141,7 +141,7 @@ const (
 	OriginText   = "text"
 	OriginURL    = "url"
 	OriginCrawl  = "crawl"
-	// OriginResearch is a web research report (migration 0132, Atlas#314).
+	// OriginResearch is a web research report (migration 0133, Atlas#314).
 	OriginResearch = "research"
 )
 

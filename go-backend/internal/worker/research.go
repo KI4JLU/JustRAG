@@ -130,6 +130,7 @@ func NewResearchExecutionHandler(d ResearchDeps) asynq.HandlerFunc {
 			return nil
 		case run.KBID == "":
 			d.end(ctx, run, research.RunFailed, "topic deleted")
+			d.notifyFailed(ctx, run)
 			return nil
 		case storing(run.Progress):
 			// An earlier attempt stopped while storing its report: it may be
@@ -169,7 +170,7 @@ func detached(ctx context.Context, d time.Duration) (context.Context, context.Ca
 // execute runs the agent for run and ends the run. It returns an error only
 // when the worker shut down under the run: the job is then retried and the
 // run, still running, starts again.
-func (d ResearchDeps) execute(jobCtx context.Context, run *research.Run, agent ResearchAgent) error {
+func (d ResearchDeps) execute(jobCtx context.Context, run *research.Run, agent ResearchAgent) (err error) {
 	log := slog.With("runId", run.ID, "kbId", run.KBID)
 	log.Info("research worker: starting", "maxSteps", run.MaxSteps, "mode", run.Mode)
 
@@ -204,7 +205,13 @@ func (d ResearchDeps) execute(jobCtx context.Context, run *research.Run, agent R
 	// The run's own bookkeeping outlives a cancelled job context.
 	bg, cancelBg := detached(ctx, storeTimeout)
 	defer cancelBg()
-	defer d.publishJSON(ctx, channel, nil) // __done__, last
+	// __done__, last — not when the job is retried: the run goes on, and
+	// a listener must not take the closed stream for its end.
+	defer func() {
+		if err == nil {
+			d.publishJSON(ctx, channel, nil)
+		}
+	}()
 
 	// The cancel button wins over anything the agent still produced (a
 	// fallback report written while it was being cancelled).
@@ -296,10 +303,39 @@ func (d ResearchDeps) store(ctx context.Context, run *research.Run, report strin
 	if err != nil {
 		return files.SavedReport{}, err
 	}
-	if err := d.Runs.Complete(ctx, run.ID, saved.UserFileID, research.SourceURLs(sources)); err != nil {
-		return files.SavedReport{}, err
-	}
+	// The report is stored (and its copy may be queued for ingest): from
+	// here the run counts as a success whatever its row says, so the runner
+	// is never told "failed" about a report in their library.
+	d.complete(ctx, run, saved.UserFileID, research.SourceURLs(sources))
 	return saved, nil
+}
+
+// completeAttempts bounds the tries to record a stored report on its run.
+const completeAttempts = 3
+
+// complete records the stored report on run, retrying a failed write. When
+// that still fails the run is ended failed without telling anyone: the
+// report is in the library, it only misses the run's metadata (rerun,
+// export details), and a run left "running" would hold one of the runner's
+// MaxRunningPerUser slots until it goes stale.
+func (d ResearchDeps) complete(ctx context.Context, run *research.Run, userFileID string, urls []string) {
+	var err error
+	for attempt := 1; attempt <= completeAttempts; attempt++ {
+		if err = d.Runs.Complete(ctx, run.ID, userFileID, urls); err == nil || errors.Is(err, research.ErrNotRunning) {
+			break
+		}
+		if attempt < completeAttempts {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Duration(attempt) * time.Second):
+			}
+		}
+	}
+	if err == nil {
+		return
+	}
+	slog.Error("research worker: report stored but the run not completed", "runId", run.ID, "userFileId", userFileID, "error", err)
+	d.end(ctx, run, research.RunFailed, "recording the stored report failed")
 }
 
 // aborted reports whether the cancel button set run's abort key.

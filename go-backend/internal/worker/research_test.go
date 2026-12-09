@@ -32,6 +32,9 @@ type fakeRuns struct {
 	urls      []string
 	ended     string
 	endMsg    string
+	// completeErr is what Complete answers; completeCalls counts the tries.
+	completeErr   error
+	completeCalls int
 }
 
 func (f *fakeRuns) Get(context.Context, string) (*research.Run, error) {
@@ -50,6 +53,10 @@ func (f *fakeRuns) SetProgress(_ context.Context, _ string, ev []byte) error {
 }
 
 func (f *fakeRuns) Complete(_ context.Context, _ string, userFileID string, urls []string) error {
+	f.completeCalls++
+	if f.completeErr != nil {
+		return f.completeErr
+	}
 	f.completed, f.urls = userFileID, urls
 	return nil
 }
@@ -395,5 +402,71 @@ func TestResearchJob_LegacyPayloadSkipsRetry(t *testing.T) {
 	err := h(context.Background(), asynq.NewTask(jobs.TypeResearchExecution, []byte(`{"researchId":"r","sessionId":"s"}`)))
 	if !errors.Is(err, asynq.SkipRetry) {
 		t.Fatalf("err = %v, want SkipRetry", err)
+	}
+}
+
+// Oracle: finding "library file, topic copy and run status can disagree" —
+// once the report is stored the run is a success for the runner: a run row
+// that cannot be completed ends failed, but nobody is told "failed" (the
+// copy's ingest end tells research_completed) and the saved frame goes out.
+func TestResearchJob_CompleteFailureKeepsStoredReport(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		err   error
+		calls int
+	}{
+		{"not running", research.ErrNotRunning, 1},
+		{"db error", errors.New("conn reset"), completeAttempts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, h := newResearchFixture(t, scriptedAgent{events: []research.ProgressEvent{{Type: "complete", Report: "R"}}}, true)
+			f.runs.completeErr = tc.err
+			f.writer.saved = &files.SavedReport{UserFileID: "uf-1", CopyID: "copy-1", Indexing: true}
+			if err := h(context.Background(), researchTask(t)); err != nil {
+				t.Fatal(err)
+			}
+			if f.runs.completeCalls != tc.calls {
+				t.Fatalf("Complete tried %d times, want %d", f.runs.completeCalls, tc.calls)
+			}
+			if f.runs.ended != research.RunFailed || len(f.notifier.failed) != 0 {
+				t.Fatalf("ended %q, failed notifications %v", f.runs.ended, f.notifier.failed)
+			}
+			msgs := f.msgs()
+			if len(msgs) < 2 || !strings.Contains(msgs[len(msgs)-2], `"type":"saved"`) {
+				t.Fatalf("published = %v", msgs)
+			}
+		})
+	}
+}
+
+// Oracle: finding "on worker shutdown the progress stream ends" — a job
+// that is retried publishes no __done__: listeners keep waiting for the run.
+func TestResearchJob_ShutdownPublishesNoDone(t *testing.T) {
+	f, h := newResearchFixture(t, scriptedAgent{waitCancel: true}, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { errc <- h(ctx, researchTask(t)) }()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	if err := <-errc; err == nil {
+		t.Fatal("want an error so the job is retried")
+	}
+	for _, m := range f.msgs() {
+		if m == "__done__" {
+			t.Fatal("__done__ published for a run that goes on")
+		}
+	}
+}
+
+// Oracle: finding "a run whose topic was deleted while queued ends silently"
+// — it ends failed and the runner is told, like every other failure.
+func TestResearchJob_DeletedTopicNotifies(t *testing.T) {
+	f, h := newResearchFixture(t, scriptedAgent{events: []research.ProgressEvent{{Type: "complete", Report: "R"}}}, true)
+	f.runs.run.KBID = ""
+	if err := h(context.Background(), researchTask(t)); err != nil {
+		t.Fatal(err)
+	}
+	if f.runs.ended != research.RunFailed || len(f.notifier.failed) != 1 || f.writer.got != nil {
+		t.Fatalf("ended %q notified %v written %v", f.runs.ended, f.notifier.failed, f.writer.got)
 	}
 }

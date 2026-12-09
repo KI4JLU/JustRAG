@@ -27,16 +27,9 @@ type fakeAIConfig struct{ baseURL string }
 func (s fakeAIConfig) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
 	return &ai.AIProviderInfo{ID: "p1", Name: "test", APIKey: "k", BaseURL: s.baseURL}, nil
 }
-func (s fakeAIConfig) GetAIProviderByID(context.Context, string) (*ai.AIProviderInfo, error) {
-	return &ai.AIProviderInfo{ID: "p1", Name: "test", APIKey: "k", BaseURL: s.baseURL}, nil
-}
 func (s fakeAIConfig) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: "fake-model"}}, nil
 }
-func (s fakeAIConfig) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
-}
-
 func citingResolver(t *testing.T) *ai.ConfigResolver {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

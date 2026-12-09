@@ -387,7 +387,10 @@ func RunWorker(cfg *config.Config) error {
 		Config:   chatStore,
 		Fetcher:  sharedFetcher,
 		Runs:     research.NewRunStore(db.Main),
-		Writer: files.NewResearchSourceWriter(filesStore, researchIngester,
+		// Unmetered: the quota is checked when the run starts
+		// (research.Handler.SetQuotaCheck); a library that filled up during
+		// the run must not throw away its finished report.
+		Writer: files.NewResearchSourceWriter(filesStore, researchIngester.Unmetered(),
 			researchLibrary, swapFinalizer, rssClient, swapDeleter),
 		Access:   researchSourceAccess,
 		Notifier: notifyProducers,

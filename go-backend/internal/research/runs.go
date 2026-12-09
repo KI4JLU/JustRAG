@@ -14,7 +14,7 @@ import (
 	"github.com/justrag/go-backend/internal/jobs"
 )
 
-// Run statuses (research_runs.status, migration 0132).
+// Run statuses (research_runs.status, migration 0133).
 const (
 	RunRunning   = "running"
 	RunComplete  = "complete"
@@ -61,6 +61,10 @@ type NewRun struct {
 
 // ErrBusy is Create's answer when the user runs MaxRunning runs already.
 var ErrBusy = errors.New("research: too many runs at a time")
+
+// ErrNotRunning is Complete's answer when the run is no longer running (it
+// ended meanwhile, or is gone).
+var ErrNotRunning = errors.New("research: run is not running")
 
 // RunStore keeps research runs (research_runs).
 type RunStore struct{ pool *pgxpool.Pool }
@@ -180,7 +184,7 @@ func (s *RunStore) SetProgress(ctx context.Context, id string, event []byte) err
 }
 
 // Complete marks a running run complete with the library file it wrote and
-// the addresses its report cites.
+// the addresses its report cites; ErrNotRunning when it is not running.
 func (s *RunStore) Complete(ctx context.Context, id, userFileID string, urls []string) error {
 	if urls == nil {
 		urls = []string{}
@@ -189,10 +193,14 @@ func (s *RunStore) Complete(ctx context.Context, id, userFileID string, urls []s
 	if err != nil {
 		return fmt.Errorf("complete research run: %w", err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE research_runs
+	tag, err := s.pool.Exec(ctx, `UPDATE research_runs
 		SET status = 'complete', user_file_id = $2::uuid, source_urls = $3::jsonb, finished_at = now(), error = NULL
-		WHERE id = $1::uuid AND status = 'running'`, id, userFileID, raw); err != nil {
+		WHERE id = $1::uuid AND status = 'running'`, id, userFileID, raw)
+	if err != nil {
 		return fmt.Errorf("complete research run: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotRunning
 	}
 	return nil
 }
