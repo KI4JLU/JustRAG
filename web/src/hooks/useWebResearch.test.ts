@@ -358,6 +358,18 @@ describe('waitForRunEnd', () => {
       await vi.advanceTimersByTimeAsync(15_000);
       await expect(done).resolves.toBe(true);
 
+      // Each tick's abort listener goes with the tick: none pile up.
+      const signal = new AbortController().signal;
+      const add = vi.spyOn(signal, 'addEventListener');
+      const remove = vi.spyOn(signal, 'removeEventListener');
+      status = 'running';
+      const long = waitForRunEnd('run-1', signal);
+      await vi.advanceTimersByTimeAsync(45_000);
+      status = 'complete';
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(long).resolves.toBe(true);
+      expect(remove).toHaveBeenCalledTimes(add.mock.calls.length);
+
       const ctrl = new AbortController();
       const stopped = waitForRunEnd('run-1', ctrl.signal);
       ctrl.abort();

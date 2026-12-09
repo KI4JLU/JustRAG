@@ -99,8 +99,11 @@ const RUN_END_POLL_MS = 15_000;
 export async function waitForRunEnd(id: string, signal: AbortSignal): Promise<boolean> {
   while (!signal.aborted) {
     await new Promise<void>(resolve => {
-      const timer = setTimeout(resolve, RUN_END_POLL_MS);
-      signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+      // One listener per wait, removed when the timer fires: a long run
+      // would otherwise pile one up on the signal every tick.
+      const onAbort = () => { clearTimeout(timer); resolve(); };
+      const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, RUN_END_POLL_MS);
+      signal.addEventListener('abort', onAbort, { once: true });
     });
     if (signal.aborted) return false;
     try {
