@@ -605,6 +605,7 @@ export const translations = {
     researchDisconnected: { de: 'Der Fortschritt ist gerade nicht abrufbar. Die Recherche läuft weiter.', en: 'Progress cannot be read right now. The research keeps running.' },
     researchInBackground: { de: 'Läuft weiter, auch wenn du die Seite schließt.', en: 'Keeps running even if you close the page.' },
     researchBusy: { de: 'Es laufen schon drei Webrecherchen. Warte, bis eine fertig ist.', en: 'Three web research runs are already running. Wait until one has finished.' },
+    researchCancelTooLate: { de: 'Zu spät zum Abbrechen: Der Bericht wird schon gespeichert.', en: 'Too late to cancel: the report is already being saved.' },
     webResearchCancelFailed: { de: 'Die Recherche konnte nicht abgebrochen werden. Bitte versuche es erneut.', en: 'The research could not be cancelled. Please try again.' },
     webResearchFailed: { de: 'Die Webrecherche konnte nicht abgeschlossen werden. Bitte versuche es erneut.', en: 'The web research could not be completed. Please try again.' },
     cancelResearch: { de: 'Abbrechen', en: 'Cancel' },
