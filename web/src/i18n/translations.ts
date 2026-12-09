@@ -599,6 +599,18 @@ export const translations = {
     researchGenerating: { de: 'Erstelle Bericht...', en: 'Generating report...' },
     researchComplete: { de: 'Recherche abgeschlossen!', en: 'Research complete!' },
     researchCancelled: { de: 'Recherche abgebrochen', en: 'Research cancelled' },
+    researchCancelling: { de: 'Wird abgebrochen …', en: 'Cancelling …' },
+    researchExportDocx: { de: 'Als Word-Dokument exportieren', en: 'Export as Word document' },
+    researchRunAgain: { de: 'Erneut recherchieren', en: 'Research again' },
+    researchRunAgainStarted: { de: 'Die Recherche läuft. Der neue Bericht ersetzt diesen in „{kb}".', en: 'The research is running. The new report replaces this one in "{kb}".' },
+    researchRunAgainStartedNoKb: { de: 'Die Recherche läuft. Der neue Bericht ersetzt diesen.', en: 'The research is running. The new report replaces this one.' },
+    researchSaving: { de: 'Speichere Bericht …', en: 'Saving the report …' },
+    researchSaved: { de: 'Der Bericht liegt in deiner Bibliothek und wird als Quelle verarbeitet.', en: 'The report is in your library and is being processed as a source.' },
+    researchSavedLibrary: { de: 'Der Bericht liegt in deiner Bibliothek.', en: 'The report is in your library.' },
+    researchDisconnected: { de: 'Der Fortschritt ist gerade nicht abrufbar. Die Recherche läuft weiter.', en: 'Progress cannot be read right now. The research keeps running.' },
+    researchInBackground: { de: 'Läuft weiter, auch wenn du die Seite schließt.', en: 'Keeps running even if you close the page.' },
+    researchBusy: { de: 'Es laufen schon drei Webrecherchen. Warte, bis eine fertig ist.', en: 'Three web research runs are already running. Wait until one has finished.' },
+    webResearchCancelFailed: { de: 'Die Recherche konnte nicht abgebrochen werden. Bitte versuche es erneut.', en: 'The research could not be cancelled. Please try again.' },
     webResearchFailed: { de: 'Die Webrecherche konnte nicht abgeschlossen werden. Bitte versuche es erneut.', en: 'The web research could not be completed. Please try again.' },
     cancelResearch: { de: 'Abbrechen', en: 'Cancel' },
 
@@ -1348,7 +1360,6 @@ export const translations = {
 
     // Data loading errors
     chatListLoadError: { de: 'Fehler beim Laden der Chat-Liste', en: 'Error loading chat list' },
-    researchLoadError: { de: 'Fehler beim Laden der Recherche-Sitzung', en: 'Error loading research session' },
     feedbackError: { de: 'Feedback konnte nicht gesendet werden', en: 'Failed to submit feedback' },
     feedbackCommentPlaceholder: { de: 'Optionaler Kommentar (max. 2000 Zeichen)', en: 'Optional comment (max 2000 chars)' },
     feedbackCommentSubmit: { de: 'Senden', en: 'Send' },

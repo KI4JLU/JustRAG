@@ -123,8 +123,6 @@ interface UseChatRouteParams {
  *
  * Waits while the topic is not yet the one the URL names: opening a topic
  * starts a new chat, which would otherwise undo a chat selected before it.
- * Only normal chats are shown in a topic; a URL naming a research session
- * falls back to the topic.
  */
 export function useChatRoute(p: UseChatRouteParams) {
   const { t } = useTheme();

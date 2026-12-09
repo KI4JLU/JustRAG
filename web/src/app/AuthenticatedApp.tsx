@@ -374,7 +374,6 @@ function AuthenticatedAppInner() {
     openKbById: kbMgmt.handleOpenKbById,
     previewSource: webTools.handlePreviewSource,
     openChatRoute,
-    selectChat: chat.handleSelectChat,
   });
 
   // Lifecycle effects

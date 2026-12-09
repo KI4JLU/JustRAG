@@ -4,7 +4,7 @@ import type { KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, ChatTurnSummar
 import { API_BASE_URL } from '../api';
 import { useChatTurnMarker, useChatTurns } from '../chatTurns/context';
 import { mergeTurnAnswer, type TurnAnswer } from '../chatTurns/answer';
-import { fetchChatMessages, type RawChatMessage } from '../chatTurns/messages';
+import { fetchChatMessages } from '../chatTurns/messages';
 import { useTheme } from '../contexts/ThemeContext';
 
 import { useModalContext } from '../contexts/ModalContext';
@@ -43,7 +43,6 @@ interface UseChatParams {
   webSearchEnabled: boolean | undefined;
   reasoningLevel: 'low' | 'medium' | 'high';
   onInsert?: (row: ChatListEntry) => void;
-  onResearchLoaded?: () => void;
   onOpenRunningTurn?: (chatId: string) => void;
   chatVisible?: boolean;
   /** The signed-in user: unsent composer text survives the end of a session for the same user only. */
@@ -68,7 +67,7 @@ interface ComposerSubmission {
 export function useChat({
   currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
-  onResearchLoaded, onInsert, onOpenRunningTurn, chatVisible = true, userId,
+  onInsert, onOpenRunningTurn, chatVisible = true, userId,
 }: UseChatParams) {
   const { language, t } = useTheme();
 
@@ -151,10 +150,6 @@ export function useChat({
     return unregister;
   }, [draft, userId]);
 
-  // Research session loaded from history
-  const [loadedResearchSession, setLoadedResearchSession] = useState<{
-    id: string; goal: string; report: string; findings: { content: string; sources: { fileName: string; fileId: string; pages?: number[] }[]; relevanceScore: number }[];
-  } | null>(null);
 
   const fetchChats = useCallback(async (kbId: string, signal?: AbortSignal) => {
     try {
@@ -291,28 +286,6 @@ export function useChat({
   const chatLoadFailed = chatLoadStatus === 'failed' || chatLoadStatus === 'missing';
   const handleSelectChat = useCallback(async (chat: ChatEntry, opts?: { carryDraft?: boolean }): Promise<boolean> => {
     alignKbPreviewWithChat(chat);
-    if (chat.type === 'research') {
-      try {
-        const res = await axios.get(`${API_BASE_URL}/api/chats/${chat.id}/messages`);
-        const msgs = Array.isArray(res.data) ? res.data : [];
-        const userMsg = msgs.find((m: RawChatMessage) => m.role === 'user');
-        const aiMsg = msgs.find((m: RawChatMessage) => m.role === 'ai');
-        const goal = userMsg?.content || '';
-        const report = aiMsg?.content || '';
-        type ResearchFinding = { content: string; sources: { fileName: string; fileId: string; pages?: number[] }[]; relevanceScore: number };
-        let findings: ResearchFinding[] = [];
-        try {
-          findings = aiMsg?.sources ? (typeof aiMsg.sources === 'string' ? JSON.parse(aiMsg.sources) : aiMsg.sources) as ResearchFinding[] : [];
-        } catch { findings = []; }
-        setLoadedResearchSession({ id: chat.id, goal, report, findings });
-        onResearchLoaded?.();
-      } catch (err: unknown) {
-        console.error('Failed to load research session:', err);
-        toast.error(t('researchLoadError'));
-      }
-      return false;
-    }
-
     leaveChat();
     failedRegenerate.current = null;
     if (chat.seq !== undefined || !turns?.marker(chat.id)) turns?.observeRows([chat], nextChatRead());
@@ -368,7 +341,7 @@ export function useChat({
     } finally {
       if (seq === selectSeqRef.current) pendingTranscript.current = null;
     }
-  }, [onResearchLoaded, leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, draft, toast, t, turns]);
+  }, [leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, draft, toast, t, turns]);
 
   // The store only publishes data for this chat. The selection guard also
   // covers work already queued when the user selected another transcript.
@@ -458,7 +431,6 @@ export function useChat({
     setMessageTree(new Map());
     setActiveLeafId(null);
     setEditingMessageId(null);
-    setLoadedResearchSession(null);
     focusPrompt();
   }, [leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, draft, focusPrompt]);
 
@@ -787,9 +759,6 @@ export function useChat({
     chatLoadStatus,
     chatLoadFailed,
     setActiveChatId,
-    // Research
-    loadedResearchSession,
-    setLoadedResearchSession,
     // Refs
     textareaRef,
     selectionGeneration: selectSeqRef,
@@ -836,7 +805,6 @@ export function useChat({
     activeChatId,
     chatLoadStatus,
     chatLoadFailed,
-    loadedResearchSession,
     transcriptKey,
     handleSelectChat,
     retryChatLoad,
