@@ -60,12 +60,6 @@ type kbFullRow struct {
 	Visibility     string    `db:"visibility"`
 	IsPublished    bool      `db:"is_published"`
 	Language       string    `db:"language"`
-	AIConfigID     *string   `db:"ai_config_id"`
-	ChatModel      *string   `db:"chat_model"`
-	EmbeddingModel *string   `db:"embedding_model"`
-	RerankModel    *string   `db:"rerank_model"`
-	TTSModel       *string   `db:"tts_model"`
-	SttModel       *string   `db:"stt_model"`
 	SystemPrompt   *string   `db:"system_prompt"`
 	HeaderText     *string   `db:"header_text"`
 	ExamplePrompts *string   `db:"example_prompts"`
@@ -91,7 +85,7 @@ type kbFullRow struct {
 
 const kbSelectCols = `kb.id, kb.name, kb.user_id, kb.description,
        (kb.visibility = 'public') AS is_global, kb.visibility, kb.is_published,
-       kb.language, kb.ai_config_id, kb.chat_model, kb.embedding_model, kb.rerank_model, kb.tts_model, kb.stt_model,
+       kb.language,
        kb.system_prompt, kb.header_text, kb.example_prompts,
        kb.chunk_size, kb.chunk_overlap, kb.created_at,
        kb.viewer_see_sources, kb.viewer_preview_sources, kb.viewer_download_sources,
@@ -146,7 +140,7 @@ const kbStatsJoins = `
 
 const kbSelectColsNoAlias = `id, name, user_id, description,
        (visibility = 'public') AS is_global, visibility, is_published,
-       language, ai_config_id, chat_model, embedding_model, rerank_model, tts_model, stt_model,
+       language,
        system_prompt, header_text, example_prompts, chunk_size, chunk_overlap, created_at,
        viewer_see_sources, viewer_preview_sources, viewer_download_sources,
        viewer_see_citations, editor_see_sources, editor_add_sources,
@@ -223,12 +217,6 @@ func toKBRow(r kbFullRow) KBRow {
 		Visibility:     r.Visibility,
 		IsPublished:    r.IsPublished,
 		Language:       r.Language,
-		AIConfigID:     r.AIConfigID,
-		ChatModel:      r.ChatModel,
-		EmbeddingModel: r.EmbeddingModel,
-		RerankModel:    r.RerankModel,
-		TTSModel:       r.TTSModel,
-		SttModel:       r.SttModel,
 		SystemPrompt:   r.SystemPrompt,
 		HeaderText:     r.HeaderText,
 		ExamplePrompts: r.ExamplePrompts,
@@ -613,12 +601,6 @@ func (s *PGStore) UpdateKnowledgeBase(ctx context.Context, id string, data KBUpd
 	}
 	addOrNull(b, "header_text", data.HeaderText, data.NullFields, "headerText")
 	addOrNull(b, "example_prompts", data.ExamplePrompts, data.NullFields, "examplePrompts")
-	addOrNull(b, "tts_model", data.TTSModel, data.NullFields, "ttsModel")
-	addOrNull(b, "stt_model", data.SttModel, data.NullFields, "sttModel")
-	addOrNull(b, "ai_config_id", data.AIConfigID, data.NullFields, "aiConfigId")
-	addOrNull(b, "chat_model", data.ChatModel, data.NullFields, "chatModel")
-	addOrNull(b, "embedding_model", data.EmbeddingModel, data.NullFields, "embeddingModel")
-	addOrNull(b, "rerank_model", data.RerankModel, data.NullFields, "rerankModel")
 	if data.ChunkSize != nil {
 		b.Add("chunk_size = $%d", *data.ChunkSize)
 	}

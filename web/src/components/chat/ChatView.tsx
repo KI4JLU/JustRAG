@@ -136,7 +136,7 @@ const ChatViewComp = () => {
   // AuthenticatedApp).
   const webSearchAvailable = isChatWebSearchAvailable(siteConfigs);
   const webSearchOn = webSearchAvailable && webSearch;
-  const { systemPromptOpen: showSystemPrompt, setSystemPromptOpen: setShowSystemPrompt, systemPromptSection, setSystemPromptSection } = useKbLayout();
+  const { systemPromptOpen: showSystemPrompt, setSystemPromptOpen: setShowSystemPrompt, systemPromptSection, setSystemPromptSection, settingsRevision } = useKbLayout();
 
   // The composer's notch around its two control groups (useComposerNotch).
   const { notch, observeNotch } = useComposerNotch();
@@ -211,7 +211,7 @@ const ChatViewComp = () => {
   // The line under the title: the topic's own description, else the default line.
   const shownDescription = currentKb?.description?.trim() || t('kbHeaderDefault');
   // The role badge also reads the start page's roles in a saved conversation.
-  const { startPage, loading: startPageLoading, shape: startShape } = useKbStartPage(currentKb?.id, showSystemPrompt);
+  const { startPage, loading: startPageLoading, shape: startShape } = useKbStartPage(currentKb?.id, `${showSystemPrompt}|${settingsRevision}`);
   const configuredStart = startPage?.configured ? startPage : null;
   // How an empty chat starts — the input field, role cards, an upload area or
   // the first-source prompt — is known only once the start page and the file

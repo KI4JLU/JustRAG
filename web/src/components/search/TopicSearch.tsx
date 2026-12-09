@@ -8,8 +8,9 @@ import { useKbCore } from '../../contexts/KbCoreContext';
 import { useKbChat } from '../../contexts/KbChatContext';
 import { useKbData } from '../../contexts/KbDataContext';
 import { useAppNav } from '../../contexts/AppNavContext';
-import { chatEntryFromTarget, type SearchChatTarget, type SearchSourceTarget } from '../../hooks/useSearchNavigation';
+import type { SearchChatTarget, SearchSourceTarget } from '../../hooks/useSearchNavigation';
 import { useKbSourceRights } from '../../hooks/useKbSourceRights';
+import { isLegacyResearchChat } from '../history/historyItems';
 
 /* ---------------------------------------------------------------------------
  * The topic header's scoped search.
@@ -113,23 +114,16 @@ export function TopicSearch() {
   }, [kbId, appNav, handlePreviewSource]);
 
   const openChat = useCallback((target: SearchChatTarget) => {
-    if (target.type === 'chat' || target.kbId !== kbId) {
-      appNav.onOpenChat(target);
-      return;
-    }
-    // Legacy research sessions in this topic open in place.
-    const entry = chats.find((c) => c.id === target.chatId) ?? chatEntryFromTarget(target);
-    // Same rule as HistoryPanel.openItem: the chat already on screen is not
-    // reloaded (a reload rebuilds the tree under a running answer).
-    if (entry.id !== activeChatId || chatLoadFailed) void handleSelectChat(entry);
-  }, [kbId, appNav, chats, activeChatId, chatLoadFailed, handleSelectChat]);
+    appNav.onOpenChat(target);
+  }, [appNav]);
 
   /* The empty field offers a new chat, the topic's three most recent
      conversations — the same entries, opened the same way, as the history
      sidebar (HistoryPanel.openItem: the chat on screen is not reloaded) — and
      the account group, ending with „Abmelden". */
   const defaultGroups = useMemo<SearchDefaultGroup[]>(() => {
-    const recent = [...chats]
+    const recent = chats
+      .filter(c => !isLegacyResearchChat(c.type))
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
       .slice(0, 3);
     return [
