@@ -153,6 +153,7 @@ function AuthenticatedAppInner() {
    * it, by its breadcrumb or the browser's back, returns to the KB-Übersicht,
    * and any other navigation closes it. */
   const router = useRouter();
+  const currentLocation = useCallback(() => router.history.location.href, [router]);
   const advanced = (useLocation().state as { ragSettingsKb?: { id: string; name: string } } | undefined)?.ragSettingsKb ?? null;
   const openAdvancedSettings = useCallback((kb: { id: string; name: string }) => {
     router.history.push(router.history.location.href, { ragSettingsKb: { id: kb.id, name: kb.name } });
@@ -373,6 +374,7 @@ function AuthenticatedAppInner() {
     openKbById: kbMgmt.handleOpenKbById,
     previewSource: webTools.handlePreviewSource,
     openChatRoute,
+    currentLocation,
   });
 
   // Lifecycle effects

@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderInput, FolderPlus, LayoutGrid, List, Plus, Search, Trash2, Upload } from 'lucide-react';
 import {
     Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
@@ -16,7 +16,7 @@ import { FilesRaster } from '../components/files/FilesRaster';
 import { DEFAULT_SORT, buildRows, buildSourceRows, buildTree, folderPaths, isSourceRowId, sortTree, sourceRowId, topicIndex, type FileRow, type FileSort, type FolderRow, type SourceRow, type TopicInfo } from '../components/files/filesModel';
 import { fileKindOf, fileTitle, type FileKindFilter } from '../components/files/fileKinds';
 import { useStoredFlag } from '../hooks/useStoredFlag';
-import { announceResearchRun, type ResearchRun } from '../hooks/useWebResearch';
+import { announceResearchRun, waitForRunEnd, type ResearchRun } from '../hooks/useWebResearch';
 import {
     addLibraryFilesToKb, createLibraryFolder, deleteLibraryFile, deleteLibraryFolder, deleteLibrarySource, fetchLibraryUsage, moveLibraryFiles,
     moveLibrarySources, renameLibraryFolder, unlinkKbCopy, uploadLibraryFile, useLibraryFiles,
@@ -87,6 +87,16 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     const toast = useToast();
     const { showConfirm, showPrompt } = useModalContext();
     const { files, folders, sources, status, reload } = useLibraryFiles({ withSources: true });
+    // Runs started here with "run again": once one ends, the list is read
+    // again (silently), so the new report shows without leaving the view.
+    const rerunWatches = useRef(new Set<AbortController>());
+    useEffect(() => {
+        const watches = rerunWatches.current;
+        return () => {
+            for (const c of watches) c.abort();
+            watches.clear();
+        };
+    }, []);
     const [filter, setFilter] = useState<Filter>('all');
     const [query, setQuery] = useState('');
     const [raster, setRaster] = useStoredFlag('files.viewRaster', false);
@@ -346,6 +356,12 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
             });
             // The topic's Sources panel follows it at once, also while it is the open topic.
             announceResearchRun({ ...run, kbId: run.kbId ?? meta.kbId });
+            const watch = new AbortController();
+            rerunWatches.current.add(watch);
+            void waitForRunEnd(run.id, watch.signal).then(ended => {
+                rerunWatches.current.delete(watch);
+                if (ended) reload({ silent: true });
+            });
             const kb = kbs.find(k => k.id === meta.kbId);
             toast.success(kb ? fillTemplate(t('researchRunAgainStarted'), { kb: kb.name }) : t('researchRunAgainStartedNoKb'));
         } catch (err) {
