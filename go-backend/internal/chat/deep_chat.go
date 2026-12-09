@@ -201,39 +201,50 @@ func RunDeepChat(
 // Helpers
 // ---------------------------------------------------------------------------
 
-// deduplicateChunks merges two chunk slices, removing duplicates by
-// (FileID, chunkIndex). When chunkIndex is not available, deduplication
-// falls back to matching by chunk ID.
+// deduplicateChunks merges two chunk slices, removing duplicates by chunk ID
+// and by (FileID, chunkIndex). Tool results carry no metadata, so only the ID
+// matches them to a search hit; the search hit then takes the place of the
+// tool's copy, because it has the page numbers.
 func deduplicateChunks(a, b []vector.SearchChunk) []vector.SearchChunk {
 	type key struct {
 		fileID     string
 		chunkIndex int
-		hasIndex   bool
+	}
+	type entry struct {
+		pos      int // in result
+		hasIndex bool
 	}
 
 	seen := make(map[key]struct{}, len(a)+len(b))
-	// seenIDs is the fallback bucket for chunks missing a chunkIndex. Most
-	// production chunks carry one, so allocate lazily on the first miss to
-	// avoid the second map's overhead on the common path.
-	var seenIDs map[string]struct{}
+	seenIDs := make(map[string]entry, len(a)+len(b))
 	result := make([]vector.SearchChunk, 0, len(a)+len(b))
 
 	add := func(c vector.SearchChunk) {
 		ci, hasCI := extractChunkIndex(c.Metadata)
+		k := key{fileID: c.FileID, chunkIndex: ci}
 		if hasCI {
-			k := key{fileID: c.FileID, chunkIndex: ci, hasIndex: true}
 			if _, dup := seen[k]; dup {
 				return
 			}
+		}
+		pos := len(result)
+		// An empty ID identifies nothing once there is an index.
+		byID := c.ID != "" || !hasCI
+		if byID {
+			if prev, dup := seenIDs[c.ID]; dup {
+				if prev.hasIndex || !hasCI {
+					return
+				}
+				pos = prev.pos
+			}
+			seenIDs[c.ID] = entry{pos: pos, hasIndex: hasCI}
+		}
+		if hasCI {
 			seen[k] = struct{}{}
-		} else {
-			if seenIDs == nil {
-				seenIDs = make(map[string]struct{}, 8)
-			}
-			if _, dup := seenIDs[c.ID]; dup {
-				return
-			}
-			seenIDs[c.ID] = struct{}{}
+		}
+		if pos < len(result) {
+			result[pos] = c
+			return
 		}
 		result = append(result, c)
 	}

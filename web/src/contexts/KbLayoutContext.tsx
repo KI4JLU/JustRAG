@@ -12,6 +12,8 @@ export interface KbLayoutContextValue {
   /** Its open section — `?topic=<section>` in the URL: Startseite from the gear, Mitglieder from „Teilen". */
   systemPromptSection: KbSettingsSection;
   setSystemPromptSection: (section: KbSettingsSection) => void;
+  /** Bumped when the open topic's settings were saved outside this dialog (admin console): its start page re-reads. */
+  settingsRevision: number;
 }
 
 const KbLayoutContext = createContext<KbLayoutContextValue | null>(null);

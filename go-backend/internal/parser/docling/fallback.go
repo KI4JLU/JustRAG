@@ -3,6 +3,7 @@ package docling
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/parser"
@@ -19,6 +20,11 @@ type FallbackParser struct {
 	Label    string
 	Primary  parser.Parser
 	Fallback parser.Parser
+	// PrimaryTimeout, when > 0, bounds the Primary parse on its own, so a
+	// slow sidecar leaves the Fallback the rest of the caller's budget (a
+	// library parse on the request path runs under one timeout). 0 = the
+	// caller's context only, as in the worker.
+	PrimaryTimeout time.Duration
 }
 
 // label is the identity used in Name() and the fallback warn line.
@@ -53,7 +59,12 @@ func (p *FallbackParser) Parse(ctx context.Context, pctx parser.ParseContext) (*
 		}
 		return p.Fallback.Parse(ctx, pctx)
 	}
-	res, err := p.Primary.Parse(ctx, pctx)
+	primaryCtx, cancel := ctx, context.CancelFunc(func() {})
+	if p.PrimaryTimeout > 0 {
+		primaryCtx, cancel = context.WithTimeout(ctx, p.PrimaryTimeout)
+	}
+	res, err := p.Primary.Parse(primaryCtx, pctx)
+	cancel()
 	if err == nil {
 		return res, nil
 	}

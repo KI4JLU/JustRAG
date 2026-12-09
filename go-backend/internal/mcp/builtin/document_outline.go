@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/justrag/go-backend/internal/mcp"
 )
@@ -24,7 +25,7 @@ const documentOutlineInputSchema = `{
 
 // OutlineFetcher is the SearchService surface document_outline needs.
 type OutlineFetcher interface {
-	DocumentOutline(ctx context.Context, kbID, fileID string) ([]string, error)
+	DocumentOutline(ctx context.Context, kbID, fileID string) (fileName string, headings []string, err error)
 }
 
 // NewDocumentOutline builds the document_outline tool. Returns the
@@ -58,22 +59,47 @@ func documentOutlineHandler(svc OutlineFetcher) mcp.ToolHandlerFunc {
 		if args.KbID == "" {
 			return mcp.ToolResult{}, fmt.Errorf("document_outline: kb_id was not injected by the orchestrator")
 		}
-		breadcrumbs, err := svc.DocumentOutline(ctx, args.KbID, args.FileID)
+		fileName, breadcrumbs, err := svc.DocumentOutline(ctx, args.KbID, args.FileID)
 		if err != nil {
 			return mcp.ToolResult{}, fmt.Errorf("document_outline: %w", err)
 		}
-		// Outline lives in Meta because mcp.ResultChunk is shaped for
-		// chunk content, not heading lists. The frontend / agent
-		// pulls headings from `meta.outline` and renders them inline.
+		// Text is what the model reads: no caller passes Meta on to it.
 		return mcp.ToolResult{
-			Chunks: nil,
+			Text: outlineText(fileName, breadcrumbs),
 			Meta: map[string]any{
-				"file_id":         args.FileID,
-				"outline":         breadcrumbs,
-				"heading_count":   len(breadcrumbs),
-				"position_basis":  "chunk_breadcrumbs",
-				"limitation_note": "headings inside a single chunk are NOT surfaced",
+				"file_id":          args.FileID,
+				"outline":          breadcrumbs,
+				"heading_count":    len(breadcrumbs),
+				"position_basis":   "chunk_breadcrumbs",
+				"limitation_note":  "headings inside a single chunk are NOT surfaced",
+				mcp.MetaNoEvidence: len(breadcrumbs) == 0,
 			},
 		}, nil
 	}
+}
+
+// outlineMaxBytes caps the outline text a long document hands the model.
+const outlineMaxBytes = 8192
+
+// outlineText renders one breadcrumb per line, whole lines only, under the
+// document's name: an answer can hold the outlines of several documents.
+func outlineText(fileName string, breadcrumbs []string) string {
+	if len(breadcrumbs) == 0 {
+		return "No headings found for this file_id."
+	}
+	var b strings.Builder
+	if fileName != "" {
+		fmt.Fprintf(&b, "Document: %s\n", fileName)
+	}
+	for i, h := range breadcrumbs {
+		if b.Len()+len(h)+1 > outlineMaxBytes {
+			fmt.Fprintf(&b, "\n[truncated: first %d of %d headings]", i, len(breadcrumbs))
+			break
+		}
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(h)
+	}
+	return b.String()
 }

@@ -221,6 +221,7 @@ func modelReply(w http.ResponseWriter, content string) {
 }
 
 func TestAsyncKBChatDisconnectRetryAndResume(t *testing.T) {
+	t.Parallel()
 	// Two HTTP readers share Redis and PostgreSQL. The test pauses both
 	// generation and follow-ups to observe the two durable commits.
 	f := newAsyncChatFixture(t)
@@ -332,6 +333,7 @@ func TestAsyncKBChatDisconnectRetryAndResume(t *testing.T) {
 }
 
 func TestAsyncKBChatCancelAndRegenerate(t *testing.T) {
+	t.Parallel()
 	f := newAsyncChatFixture(t)
 	answerSent := make(chan struct{}, 1)
 	var calls atomic.Int32
@@ -395,6 +397,7 @@ func TestAsyncKBChatCancelAndRegenerate(t *testing.T) {
 }
 
 func TestAsyncKBChatExecutionScenarios(t *testing.T) {
+	t.Parallel()
 	// Oracle: every detached dispatch reaches its expected stage, settles
 	// with the correct budget, and sends the terminal controls.
 	for _, tc := range []struct {
@@ -494,6 +497,7 @@ func TestAsyncKBChatExecutionScenarios(t *testing.T) {
 }
 
 func TestAsyncKBChatPreviewProjection(t *testing.T) {
+	t.Parallel()
 	f := newAsyncChatFixture(t)
 	model := multipassTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Stream bool }
@@ -550,6 +554,7 @@ func TestAsyncKBChatFailedTextIsVisibleAndExcluded(t *testing.T) {
 }
 
 func TestAsyncKBRevocationClosesStreamStopsTurnAndRedactsHistory(t *testing.T) {
+	t.Parallel()
 	// Turn routes require current view access. The owner's message history
 	// uses development's read-time redaction and retains the stopped answer.
 	f := newAsyncChatFixture(t)
@@ -619,6 +624,7 @@ func TestAsyncKBRevocationClosesStreamStopsTurnAndRedactsHistory(t *testing.T) {
 }
 
 func TestAsyncGuardReplayMatchesCheckpoint(t *testing.T) {
+	t.Parallel()
 	// Oracle: the split run streams a prefix of underscores before the
 	// guard trips. Applying the numbered replacement must reconstruct the
 	// snapshot byte for byte, for both source visibility projections.
@@ -679,6 +685,7 @@ func TestAsyncGuardReplayMatchesCheckpoint(t *testing.T) {
 }
 
 func TestAsyncKBStreamClosesOnSystemRoleDemotion(t *testing.T) {
+	t.Parallel()
 	// Oracle: a warm stream authenticated as superadmin loses its session
 	// at the permission poll after demotion, even without a Redis cutoff.
 	f := newAsyncChatFixture(t)
@@ -721,6 +728,7 @@ func (c fixedRouterCandidates) ListKBRouterCandidates(context.Context, string) (
 }
 
 func TestAsyncKBRetryAndCapsSkipPaidRouter(t *testing.T) {
+	t.Parallel()
 	// Oracle: exactly one paid classification for the admitted new chat.
 	// An authorized retry returns its IDs, and both busy/full rejections
 	// happen without another call even though auto-routing was requested.
@@ -783,6 +791,7 @@ func TestAsyncKBRetryAndCapsSkipPaidRouter(t *testing.T) {
 }
 
 func TestAsyncRefinementMetadataCommitsWithText(t *testing.T) {
+	t.Parallel()
 	// Oracle: a failed text write rolls back the post cursor, projection,
 	// verification and late trajectory together. A successful write moves
 	// all of them to the revised answer.
@@ -900,6 +909,7 @@ func TestAsyncRefinementMetadataCommitsWithText(t *testing.T) {
 }
 
 func TestAsyncNewChatCanRecoverWhenFirstRelayBatchIsMissing(t *testing.T) {
+	t.Parallel()
 	// Oracle: a new POST immediately identifies the committed chat and turn
 	// despite a failed Redis read. Those IDs reach a Postgres snapshot.
 	f := newAsyncChatFixture(t)
@@ -927,6 +937,7 @@ func TestAsyncNewChatCanRecoverWhenFirstRelayBatchIsMissing(t *testing.T) {
 }
 
 func TestAsyncRetrySurvivesWebSearchBeingDisabled(t *testing.T) {
+	t.Parallel()
 	// Oracle: disabling web search rejects a new key, but the original key
 	// reattaches to the admitted turn without another answer call.
 	f := newAsyncChatFixture(t)
@@ -968,6 +979,7 @@ func TestAsyncRetrySurvivesWebSearchBeingDisabled(t *testing.T) {
 }
 
 func TestAsyncRestrictedReplayMatchesStoredProjection(t *testing.T) {
+	t.Parallel()
 	// Oracle: a metadata frame flushes the trailing space before the
 	// citation arrives. Reconstructing the numbered frames must produce
 	// exactly the saved restricted text at the same cursor.

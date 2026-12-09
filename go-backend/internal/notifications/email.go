@@ -170,6 +170,36 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 		if reason := dataString(d, "reason"); reason != "" {
 			line += "\nGrund: " + reason
 		}
+	case TypeResearchCompleted:
+		goal := dataString(d, "goal")
+		subject = "Webrecherche fertig"
+		report := "Der Bericht deiner Webrecherche"
+		if goal != "" {
+			subject = fmt.Sprintf("Webrecherche fertig: %s", goal)
+			report = fmt.Sprintf("Der Bericht zu „%s“", goal)
+		}
+		if kb != "" {
+			line = fmt.Sprintf("%s liegt in deiner Bibliothek und ist in „%s“ durchsuchbar.", report, kb)
+		} else {
+			// Library only: the topic was full or is no longer open to the user.
+			line = report + " liegt in deiner Bibliothek."
+		}
+	case TypeResearchFailed:
+		goal := dataString(d, "goal")
+		where := ""
+		if kb != "" {
+			where = fmt.Sprintf(" in „%s“", kb)
+		}
+		subject = "Webrecherche fehlgeschlagen"
+		if goal != "" {
+			subject = fmt.Sprintf("Webrecherche fehlgeschlagen: %s", goal)
+			line = fmt.Sprintf("Die Webrecherche zu „%s“%s hat keinen Bericht ergeben.", goal, where)
+		} else {
+			line = fmt.Sprintf("Eine Webrecherche%s hat keinen Bericht ergeben.", where)
+		}
+		if reason := dataString(d, "reason"); reason != "" {
+			line += "\nGrund: " + reason
+		}
 	case TypeAnnouncement:
 		subject = nonEmpty(dataString(d, "title"), "Ankündigung")
 		line = dataString(d, "text")

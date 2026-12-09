@@ -49,16 +49,6 @@ type aiModelInfoRow struct {
 	IsDefault     bool `db:"is_default"`
 }
 
-// kbModelOverridesRow is an internal struct for scanning model-override columns on knowledge_bases.
-type kbModelOverridesRow struct {
-	AIConfigID     *string `db:"ai_config_id"`
-	ChatModel      *string `db:"chat_model"`
-	EmbeddingModel *string `db:"embedding_model"`
-	RerankModel    *string `db:"rerank_model"`
-	TtsModel       *string `db:"tts_model"`
-	SttModel       *string `db:"stt_model"`
-}
-
 // derefBaseURL returns the string value of a *string base_url, or empty string when nil.
 func derefBaseURL(p *string) string {
 	if p == nil {
@@ -90,25 +80,6 @@ func (s *PGStore) GetActiveAIProvider(ctx context.Context) (*AIProviderInfo, err
 	}, nil
 }
 
-// GetAIProviderByID returns the provider with the given ID.
-// Returns nil, nil when the provider does not exist.
-func (s *PGStore) GetAIProviderByID(ctx context.Context, id string) (*AIProviderInfo, error) {
-	r, err := pgxutil.QueryOne[aiProviderInfoRow](ctx, s.pool,
-		`SELECT id, name, api_key, base_url FROM ai_providers WHERE id = $1`, id)
-	if err != nil {
-		return nil, fmt.Errorf("GetAIProviderByID: %w", err)
-	}
-	if r == nil {
-		return nil, nil
-	}
-	return &AIProviderInfo{
-		ID:      r.ID,
-		Name:    r.Name,
-		APIKey:  r.APIKey,
-		BaseURL: derefBaseURL(r.BaseURL),
-	}, nil
-}
-
 // GetAIModelsByProvider returns all models belonging to providerID.
 func (s *PGStore) GetAIModelsByProvider(ctx context.Context, providerID string) ([]AIModelInfo, error) {
 	rows, err := pgxutil.QueryRows[aiModelInfoRow](ctx, s.pool,
@@ -124,26 +95,4 @@ func (s *PGStore) GetAIModelsByProvider(ctx context.Context, providerID string) 
 		result[i] = AIModelInfo(r)
 	}
 	return result, nil
-}
-
-// GetKBModelOverrides returns the AI-related override columns for the KB with kbID.
-// Returns nil, nil when the KB does not exist.
-func (s *PGStore) GetKBModelOverrides(ctx context.Context, kbID string) (*KBModelOverrides, error) {
-	r, err := pgxutil.QueryOne[kbModelOverridesRow](ctx, s.pool,
-		`SELECT ai_config_id, chat_model, embedding_model, rerank_model, tts_model, stt_model
-		 FROM knowledge_bases WHERE id = $1`, kbID)
-	if err != nil {
-		return nil, fmt.Errorf("GetKBModelOverrides: %w", err)
-	}
-	if r == nil {
-		return nil, nil
-	}
-	return &KBModelOverrides{
-		AIConfigID:     r.AIConfigID,
-		ChatModel:      r.ChatModel,
-		EmbeddingModel: r.EmbeddingModel,
-		RerankModel:    r.RerankModel,
-		TtsModel:       r.TtsModel,
-		SttModel:       r.SttModel,
-	}, nil
 }

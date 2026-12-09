@@ -175,7 +175,7 @@ func TestLoadCRAGConfig_GraderModelTierFallback(t *testing.T) {
 		t.Errorf("per-task should win: got graderModel=%q, want explicit-grader", cfg.graderModel)
 	}
 
-	// neither → empty (caller falls back to KB chat model)
+	// neither → empty (caller falls back to the default chat model)
 	r = stubReader{vals: map[string]string{"crag_enabled": "true"}}
 	cfg = loadCRAGConfig(context.Background(), r)
 	if cfg.graderModel != "" {

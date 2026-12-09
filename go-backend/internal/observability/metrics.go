@@ -530,11 +530,12 @@ func RecordSearchDimMismatch() {
 // --- Reranker health --------------------------------------------------------
 
 // RerankerDegenerateStddevThreshold is the stddev floor below which the
-// reranker score distribution is considered collapsed/degenerate. Set at
-// 2.5x the empirically observed Qwen3-Reranker-via-vLLM-pooling collapse
-// band (~0.02), tight enough that bge-v2-m3 healthy distributions never
-// trigger, loose enough to catch other models exhibiting the same failure.
-const RerankerDegenerateStddevThreshold = 0.05
+// reranker score distribution is considered collapsed/degenerate. A collapsed
+// Qwen3-Reranker (vLLM pooling) sits at ~0.01-0.02. Healthy jina-reranker-v3
+// raw scores (negative ones kept) for a question the KB cannot answer spread
+// with a stddev of 0.037-0.041 over 50 chunks (measured 2026-12-09), so the
+// former 0.05 raised the alarm on ordinary off-topic questions.
+const RerankerDegenerateStddevThreshold = 0.03
 
 var (
 	rerankerScoreStddev = promauto.NewHistogram(
