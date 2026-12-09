@@ -19,7 +19,7 @@ import (
 type SpanConfig struct {
 	// Model is the fast-tier chat model for the quote-extraction call;
 	// empty falls through GenerateCompletionStructured's own resolution
-	// (the KB's chat model). Callers resolve this via
+	// (the default chat model). Callers resolve this via
 	// ChatCitationSpansModel before constructing SpanConfig.
 	Model string
 	// MaxSources caps how many distinct cited sources get one

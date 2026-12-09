@@ -26,8 +26,7 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/files` | `files` | `pages/FilesView.tsx` | `AppFrame` |
 | `/kb/<id>` | `kb` | `components/chat/ChatView.tsx` on a new chat | `AppFrame` with a topic |
 | `/chat` | `agent-start` | `components/chat/AgentChatView.tsx` on a new Atlas Agent chat | `AppFrame` |
-| `/c/<id>` | `chat` | The saved chat selects `components/chat/ChatView.tsx` for a topic chat or `components/chat/AgentChatView.tsx` for Atlas Agent | `AppFrame` |
-| `/kb/<id>/admin` | `global-kb-settings` | `pages/GlobalKbSettings.tsx` | Full page |
+| `/c/<id>` | `chat` | The saved chat selects `components/chat/ChatView.tsx` for a topic chat (the chat names its topic) or `components/chat/AgentChatView.tsx` for Atlas Agent | `AppFrame` |
 | `/terms`, `/privacy`, `/accessibility` | same as path | `pages/LegalPage.tsx` | Full page |
 | `/setup-password#token=…` | — (`AppRoot` renders it before the route table, signed in or not) | `pages/SetupPassword.tsx` | Full page |
 | Anything else, or an id segment that is no id | `not-found` | See redirects | — |
@@ -42,8 +41,6 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | A chat URL that names no chat of its topic | `/kb/<id>` |
 | The open chat is deleted | `/kb/<id>` |
 | The first answer in a new chat | `/c/<id>`, keeping the query string |
-| `/kb/<id>/admin` for a user who is not a system admin | `/` |
-| `/kb/<id>/admin` for a topic that is not public | `/kb/<id>` |
 
 Signed out, the URL stays as requested and the login screen shows; the legal pages render, and
 a join link is replaced with `/`.
@@ -142,6 +139,9 @@ Categories are the platform's; each user chooses which chips show.
   opens the sources list's preview dialogs on the library routes; a spreadsheet shows the tables of a
   topic copy that finished embedding, else a hint. Dropping a file that already is a source on the
   sources list marks its row for a moment instead of adding it again.
+  A web research report (`origin: research`) shows as its goal; its „…" menu adds „Als
+  Word-Dokument exportieren" and, while web search is on and its topic exists, „Erneut
+  recherchieren" (a new run in that topic whose report replaces this one there).
 - Access rules: `docs/kb-access.md`.
 
 ## Atlas Agent chat
@@ -216,7 +216,7 @@ action needs the site flag `chat_web_search_enabled`.
 | PDF preview | `PdfPreviewModal` | See file previews |
 | Media preview | `MediaPreviewModal` | See file previews |
 | Table preview | `tablePreview/TablePreviewDialog` (sheet tabs, row details) | A spreadsheet source |
-| Web results | `WebResultsEditor` (full screen) | Opens when a crawl or a fast source search finishes; reopened from the crawl dialog or the sources search box. On a phone, choosing a result switches from the list to the editor. Deep research shows its progress in the sources column instead. |
+| Web results | `WebResultsEditor` (full screen) | Opens when a crawl or a fast source search finishes; reopened from the crawl dialog or the sources search box. On a phone, choosing a result switches from the list to the editor. Deep research shows its progress in the sources column instead: the run is the server's, so the line comes back after a reload and only „Abbrechen" stops it; its report lands in the library and the topic's sources. |
 
 **File previews** open from: a file row, an entry in a synced source's details, a search hit
 (global or topic), a cited source's full view, a citation in the comparison view, a finished
@@ -294,7 +294,7 @@ A section the user may not see falls back to `configs`.
 | `extensions` | `admin/AdminExtensionsTab` | Superadmin | One block per extension; „Übersetzung": on/off (`translator_enabled`), default target language (`translator_default_target_lang`), the Fast Tier model in use (read-only) |
 | `notice` | `admin/AdminSystemNoticeTab` | Admin | — |
 | `kb-overview` | `components/admin/KBOverviewDashboard.tsx` | Admin | Publish (non-public topics), transfer ownership and delete by typed name (both superadmin), „RAG-Settings" (deprecated) |
-| `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with impact and owner picker; opens the public-topic editor |
+| `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with impact and owner picker; „Bearbeiten" opens the topic's „Thema-Einstellungen" over the console (`admin/AdminKbSettingsDialog`), without membership; refused with a notice while the admin holds a lower membership in the topic or previews it. Leaving it (closed, or by browser Back) re-reads the KB lists, Discover, the open topic and its start page |
 | `templates` | `admin/AdminTemplatesTab` | Admin | Tabs `roles` and `categories`; role-template editor |
 | `users` | `admin/AdminUsersTab` | Admin | User details (sign-in method, status, open link); „Konto anlegen" (footer, while local login is on) → create form → the setup link, shown once; edit a local account; setup/reset link; disable/enable. While the server can send mail (`GET /api/admin/users/mail-status`) the create form shows „Einladung per E-Mail senden“ once an e-mail address is entered (on by default), and the link view a „Per E-Mail senden“ footer action next to „Link kopieren“ and „Fertig“ for an account with an address (mails the link on screen, nothing new is issued). The link itself sits read-only in the body. A sent mail shows as an alert naming the address the server sent it to; a delivery failure (`email_send_failed`) shows why and that the link still works; no answer at all says the outcome is unknown and the link still works; any other refusal shows its message alone, and after `account_no_email`, `email_invalid` or `email_unavailable` the send action goes away; a link that is no longer open (`password_link_stale`) leaves only the hint to create a new one and „Fertig“. A create answer that arrives after the admin left the form opens no link view: a toast says where the invitation went, or that the setup link is in the account's action menu. Editing the address of an account with an open link says that a new address makes that link invalid (the server spends it). Admins manage users and api-users, admin and superadmin accounts only a superadmin (`utils/accountManagement.ts`). The seed accounts (`admin`, `ilias-lfassistant`) are marked „Systemkonto“ and offer only details and editing name and e-mail (enable, if one was disabled before) |
 | `roles` | `admin/AdminRolesTab` | Admin | System roles, topic roles and glossary roles (read-only tables) |
@@ -307,7 +307,6 @@ A section the user may not see falls back to `configs`.
 
 | Page | Reached from | Content |
 |---|---|---|
-| Public-topic editor (`GlobalKbSettings`) | Admin console → `global-kbs`; `/kb/<id>/admin` directly | Settings of a public topic; can open `ConfluenceModal` when Confluence is enabled. Back goes to `/`. |
 | RAG settings (`kbSettings/KbSettingsPanel`), deprecated | Admin console → `kb-overview` → row menu „RAG-Settings", for the admin's own, shared and public topics | Tabs `settings`, `evals`, `workflow`. Loading and error states; a 403 shows „Keine Berechtigung". Choosing a workflow preset opens a change preview first; selecting a workflow node opens its inspector. The breadcrumb goes back to the admin console's KB overview. |
 | Legal (`LegalPage`) | User menu → Hilfe; the login footer; the policy notice (terms and privacy, new tab) | Terms, privacy, accessibility |
 

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 
 	"github.com/hibiken/asynq"
 
@@ -72,7 +74,7 @@ func (im *Importer) Import(ctx context.Context, userID, kbID, spaceKey string, r
 	if conn == nil {
 		return "", ErrNoConnection
 	}
-	source, queued, err := im.createSource(ctx, kbID, conn.ID, spaceKey, rootPageID, nil, false, syncwindow.ScheduleManual)
+	source, queued, err := im.createSource(ctx, kbID, conn.ID, spaceKey, rootPageID, nil, false, syncwindow.ScheduleManual, sourceNames{})
 	if err != nil {
 		return "", err
 	}
@@ -82,17 +84,45 @@ func (im *Importer) Import(ctx context.Context, userID, kbID, spaceKey string, r
 	return source.ID, nil
 }
 
+// sourceNames are the names a caller may hand to a new source.
+type sourceNames struct{ space, display *string }
+
+// update returns the update that stores the names, nil when there are none.
+func (n sourceNames) update() *ConfluenceSourceUpdate {
+	var u ConfluenceSourceUpdate
+	if n.space != nil && strings.TrimSpace(*n.space) != "" {
+		u.SpaceName = n.space
+	}
+	if n.display != nil && *n.display != "" {
+		u.DisplayName = n.display
+	}
+	if u.SpaceName == nil && u.DisplayName == nil {
+		return nil
+	}
+	return &u
+}
+
 // createSource persists a source and enqueues its initial sync job so the
 // worker fetches pages immediately. Callers have already authorised the
 // connection and validated the schedule. queued reports whether the first
 // sync task was enqueued; a failed enqueue is logged, not returned.
 func (im *Importer) createSource(ctx context.Context, kbID, connectionID, spaceKey string,
-	rootPageID, rootPageTitle *string, includeAttachments bool, syncSchedule string,
+	rootPageID, rootPageTitle *string, includeAttachments bool, syncSchedule string, names sourceNames,
 ) (source *ConfluenceSourceRow, queued bool, err error) {
 	source, err = im.store.CreateConfluenceSource(ctx, kbID, connectionID, spaceKey,
 		rootPageID, rootPageTitle, includeAttachments, syncSchedule)
 	if err != nil {
 		return nil, false, fmt.Errorf("confluence: create source: %w", err)
+	}
+	// The names the caller already knows, so the list never shows the bare
+	// space key; the first sync refreshes them. Best effort: the source is
+	// created either way.
+	if upd := names.update(); upd != nil {
+		if named, uerr := im.store.UpdateConfluenceSource(ctx, source.ID, *upd); uerr != nil {
+			slog.Warn("failed to store the names of a new Confluence source", "sourceId", source.ID, "error", uerr)
+		} else if named != nil {
+			source = named
+		}
 	}
 
 	if im.enq != nil {

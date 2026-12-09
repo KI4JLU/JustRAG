@@ -40,7 +40,7 @@ function response(over: Partial<SearchResponse> = {}): { data: SearchResponse } 
 
 const TOPIC = { id: 'kb-1', name: 'Prüfungsordnungen', description: 'Alle Ordnungen', visibility: 'public', role: 'view', match: 'prefix' as const };
 const SOURCE = { id: 'f-1', name: 'PO-2024.pdf', type: 'pdf', kbId: 'kb-1', kbName: 'Prüfungsordnungen', match: 'fuzzy' as const };
-const CHAT = { id: 'c-1', title: 'Prüfungsfragen', type: 'research' as const, kbId: 'kb-1', kbName: 'Prüfungsordnungen', updatedAt: '2026-09-20T10:00:00Z', match: 'substring' as const };
+const CHAT = { id: 'c-1', title: 'Prüfungsfragen', type: 'chat' as const, kbId: 'kb-1', kbName: 'Prüfungsordnungen', updatedAt: '2026-09-20T10:00:00Z', match: 'substring' as const };
 const MESSAGE = { id: 'm-1', chatId: 'c-2', chatTitle: 'Modulwahl', chatType: 'chat' as const, kbId: 'kb-1', kbName: 'Prüfungsordnungen', role: 'ai' as const, snippet: 'laut Prüfungsordnung', createdAt: '2026-09-20T10:00:00Z' };
 
 /** A promise the test resolves by hand, to order competing responses. */

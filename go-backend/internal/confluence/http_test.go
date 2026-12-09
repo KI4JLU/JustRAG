@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -197,7 +198,7 @@ func makeSource() *confluence.ConfluenceSourceRow {
 	return &confluence.ConfluenceSourceRow{
 		ID:                  testSourceID,
 		KbID:                testKBID,
-		ConnectionID:        testConnID,
+		ConnectionID:        strPtr(testConnID),
 		SpaceKey:            "ENG",
 		IncludeAttachments:  false,
 		Status:              "active",
@@ -1180,5 +1181,135 @@ func TestListAllSpacePages_EmptyReturnsArrayNotNull(t *testing.T) {
 	body = strings.TrimRight(body, "\n")
 	if body != "[]" {
 		t.Errorf("expected response body %q, got %q", "[]", body)
+	}
+}
+
+func TestVerifyConnection_AnonymousIsRejected(t *testing.T) {
+	for name, body := range map[string]string{
+		"anonymous type": `{"type":"anonymous","displayName":"Anonymous"}`,
+		"no identifier":  `{}`,
+		"empty username": `{"username":""}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			err := confluence.NewConfluenceClient(srv.URL, "t").VerifyConnection(context.Background())
+			if !errors.Is(err, confluence.ErrConfluenceAuthFailed) {
+				t.Errorf("err = %v, want ErrConfluenceAuthFailed", err)
+			}
+		})
+	}
+}
+
+// Renewing the token of a connection flagged 'error' makes it usable again:
+// the sync refuses every non-active connection, so without this the new token
+// would sit unused until the user also pressed Verify.
+func TestUpdateConnection_NewTokenRestoresActive(t *testing.T) {
+	fakeCF := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"username":"alice"}`))
+	}))
+	defer fakeCF.Close()
+
+	conn := makeEncryptedConn(t)
+	conn.Status = "error"
+	store := &mockStore{
+		conn:        conn,
+		updatedConn: conn,
+		siteConfigs: map[string]*string{
+			"confluence_enabled":  strPtr("true"),
+			"confluence_base_url": strPtr(fakeCF.URL),
+		},
+	}
+	h := confluence.NewHandler(store, testJWTSecret)
+
+	req := withUser(newRequest(http.MethodPut, "/api/confluence/connections/"+testConnID, map[string]any{"token": "fresh-token"}), testUserID)
+	rr := serveConnID(testConnID, h.UpdateConnection, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	u := store.lastConnUpdate
+	if u == nil || u.Status == nil || *u.Status != "active" || u.ErrorMessage == nil || *u.ErrorMessage != "" {
+		t.Errorf("update = %+v, want status active and the error cleared", u)
+	}
+}
+
+// A user-given name is trimmed, a blank one clears it, an overlong one is
+// refused, and leaving it out changes nothing.
+func TestUpdateSource_DisplayName(t *testing.T) {
+	long := strings.Repeat("ä", 201)
+	for name, tc := range map[string]struct {
+		body     map[string]any
+		wantCode int
+		want     *string // the update the store should see
+	}{
+		"trimmed":   {map[string]any{"displayName": "  Handbuch HRZ "}, http.StatusOK, strPtr("Handbuch HRZ")},
+		"blank":     {map[string]any{"displayName": "   "}, http.StatusOK, strPtr("")},
+		"absent":    {map[string]any{"syncSchedule": "daily"}, http.StatusOK, nil},
+		"too long":  {map[string]any{"displayName": long}, http.StatusBadRequest, nil},
+		"just fits": {map[string]any{"displayName": strings.Repeat("ä", 200)}, http.StatusOK, strPtr(strings.Repeat("ä", 200))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &mockStore{source: makeSource(), updatedSrc: makeSource()}
+			h := confluence.NewHandler(store, testJWTSecret)
+			req := withKBAccess(newRequest(http.MethodPatch, "/api/kb/"+testKBID+"/confluence-sources/"+testSourceID, tc.body), testKBID)
+			rr := serveSourceID(testSourceID, h.UpdateSource, req)
+			if rr.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d: %s", rr.Code, tc.wantCode, rr.Body.String())
+			}
+			got := store.lastUpdate.DisplayName
+			switch {
+			case tc.want == nil && got != nil:
+				t.Errorf("DisplayName = %q, want untouched", *got)
+			case tc.want != nil && (got == nil || *got != *tc.want):
+				t.Errorf("DisplayName = %v, want %q", got, *tc.want)
+			}
+		})
+	}
+}
+
+// The names the add dialog already knows are stored with the new source, so
+// its first appearance in the list is not the bare space key.
+func TestCreateSource_StoresNames(t *testing.T) {
+	store := &mockStore{source: makeSource(), updatedSrc: makeSource()}
+	h := confluence.NewHandler(store, testJWTSecret)
+	body := map[string]any{"connectionId": testConnID, "spaceKey": "ENG", "spaceName": "Engineering", "displayName": " Mein Name "}
+	req := withKBAccess(newRequest(http.MethodPost, "/api/kb/"+testKBID+"/confluence-sources", body), testKBID)
+	rr := httptest.NewRecorder()
+	h.CreateSource(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+	u := store.lastUpdate
+	if u.SpaceName == nil || *u.SpaceName != "Engineering" || u.DisplayName == nil || *u.DisplayName != "Mein Name" {
+		t.Fatalf("stored names = %+v, want Engineering and the trimmed display name", u)
+	}
+}
+
+// Pointing a source at another space drops the old space's name, else the
+// source keeps reading by it until the next sync.
+func TestUpdateSource_NewSpaceDropsTheOldName(t *testing.T) {
+	same := makeSource().SpaceKey
+	for name, tc := range map[string]struct {
+		key       string
+		wantClear bool
+	}{
+		"another space": {same + "X", true},
+		"same space":    {same, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &mockStore{source: makeSource(), updatedSrc: makeSource()}
+			h := confluence.NewHandler(store, testJWTSecret)
+			req := withKBAccess(newRequest(http.MethodPatch, "/api/kb/"+testKBID+"/confluence-sources/"+testSourceID, map[string]any{"spaceKey": tc.key}), testKBID)
+			if rr := serveSourceID(testSourceID, h.UpdateSource, req); rr.Code != http.StatusOK {
+				t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+			}
+			got := store.lastUpdate.SpaceName
+			if cleared := got != nil && *got == ""; cleared != tc.wantClear {
+				t.Errorf("SpaceName update = %v, want cleared = %v", got, tc.wantClear)
+			}
+		})
 	}
 }

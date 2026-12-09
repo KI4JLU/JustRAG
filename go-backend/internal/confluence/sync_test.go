@@ -127,7 +127,7 @@ func TestDeleteConfluenceFilesDropsTablesBeforeDeletingRows(t *testing.T) {
 	}
 	files := []ConfluenceFileRow{{ID: "file-1"}, {ID: "file-2"}}
 
-	if err := deleteConfluenceFiles(context.Background(), deps, files); err != nil {
+	if err := deleteConfluenceFiles(context.Background(), deps, files, false); err != nil {
 		t.Fatalf("deleteConfluenceFiles: %v", err)
 	}
 
@@ -157,7 +157,7 @@ func TestDeleteConfluenceFilesNilDropperIsNoop(t *testing.T) {
 	}
 	files := []ConfluenceFileRow{{ID: "file-1"}}
 
-	if err := deleteConfluenceFiles(context.Background(), deps, files); err != nil {
+	if err := deleteConfluenceFiles(context.Background(), deps, files, false); err != nil {
 		t.Fatalf("deleteConfluenceFiles: %v", err)
 	}
 	if want := []string{"file-1"}; !reflect.DeepEqual(store.deletedIDs, want) {
@@ -178,7 +178,7 @@ func TestDeleteConfluenceFilesEmptyIsNoop(t *testing.T) {
 		TableDropper: dropper,
 	}
 
-	if err := deleteConfluenceFiles(context.Background(), deps, nil); err != nil {
+	if err := deleteConfluenceFiles(context.Background(), deps, nil, false); err != nil {
 		t.Fatalf("deleteConfluenceFiles: %v", err)
 	}
 	if len(events) != 0 {

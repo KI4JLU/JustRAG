@@ -174,11 +174,11 @@ func TestRerank_ParsesResults(t *testing.T) {
 	if resp.Results[0].Index != 2 {
 		t.Errorf("expected first result index 2, got %d", resp.Results[0].Index)
 	}
-	if resp.Results[0].RelevanceScore != 0.95 {
-		t.Errorf("expected relevance_score 0.95, got %f", resp.Results[0].RelevanceScore)
+	if got := resp.Results[0].NormalizedScore(); got != 0.95 {
+		t.Errorf("expected relevance_score 0.95, got %f", got)
 	}
-	if resp.Results[1].Score != 0.42 {
-		t.Errorf("expected score 0.42, got %f", resp.Results[1].Score)
+	if got := resp.Results[1].NormalizedScore(); got != 0.42 {
+		t.Errorf("expected score 0.42, got %f", got)
 	}
 }
 

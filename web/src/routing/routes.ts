@@ -42,15 +42,13 @@ function buildRouteTree(rootComponent: RouteComponent) {
   const terms = createRoute({ getParentRoute: () => rootRoute, path: '/terms' });
   const privacy = createRoute({ getParentRoute: () => rootRoute, path: '/privacy' });
   const accessibility = createRoute({ getParentRoute: () => rootRoute, path: '/accessibility' });
-  // The system-admin editor of a public topic (GlobalKbSettings).
-  const globalKbSettings = createRoute({ getParentRoute: () => rootRoute, path: '/kb/$kbId/admin' });
   const kb = createRoute({ getParentRoute: () => rootRoute, path: '/kb/$kbId' });
   // A chat by its id alone: the chat knows its topic (GET /api/chats/{id}).
   const chat = createRoute({ getParentRoute: () => rootRoute, path: '/c/$chatId' });
 
   return rootRoute.addChildren([
     myTopics, agentStart, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
-    globalKbSettings, kb, chat, notifications,
+    kb, chat, notifications,
   ]);
 }
 
