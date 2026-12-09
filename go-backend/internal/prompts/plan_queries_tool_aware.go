@@ -49,7 +49,7 @@ Regeln:
 - "args": JSON-Objekt mit den vom Werkzeug-Schema verlangten Feldern. "kb_id" wird automatisch ergänzt — NICHT angeben.
 - depends_on: IDs anderer Knoten, deren Antwort vorausgesetzt wird; bei unabhängigen Knoten leer.
 - KEINE Zyklen. Selbstreferenz ist verboten.
-- Wähle "calculator" für reine Arithmetik, "keyword_search" für exakte Phrasen, "kb_search" für inhaltliche Suche, "document_outline" zum Navigieren in langen Dokumenten, "chunk_read" zum Erweitern eines bekannten Chunks.
+- Wähle "calculator" für reine Arithmetik, "keyword_search" für exakte Phrasen, "kb_search" für inhaltliche Suche.
 - rationale: ein Satz, max. 200 Zeichen.`
 	}
 	return `You are a search planner that picks tools per step. Decompose the user question into a directed acyclic graph (DAG) of 1–6 nodes. For each node, pick the right tool from the catalog.
@@ -69,7 +69,7 @@ Rules:
 - "args": JSON object matching the tool's input schema. "kb_id" is injected automatically — do NOT include it.
 - depends_on: ids whose answers this node needs; empty for independent nodes.
 - NO cycles. Self-references are forbidden.
-- Pick "calculator" for pure arithmetic, "keyword_search" for exact phrases, "kb_search" for content search, "document_outline" to navigate long documents, "chunk_read" to expand context around a known chunk.
+- Pick "calculator" for pure arithmetic, "keyword_search" for exact phrases, "kb_search" for content search.
 - rationale: one sentence, max 200 characters.`
 }
 

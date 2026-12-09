@@ -29,7 +29,7 @@ type AIModelInput struct {
 	// absent = unknown. Ignored for every other model category.
 	ContextWindow int `json:"contextWindow,omitempty"`
 	// IsDefault makes this model the provider's default of its kind: the one
-	// a KB without its own model override uses. If several models of one
+	// every KB uses. If several models of one
 	// kind are flagged, the first wins. If none is flagged, a save keeps the
 	// previous default when it is still in the list, else the first model.
 	IsDefault bool `json:"isDefault,omitempty"`

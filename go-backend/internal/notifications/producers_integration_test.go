@@ -13,6 +13,7 @@ package notifications_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -61,6 +62,32 @@ func makeFile(t *testing.T, pool *pgxpool.Pool, kbID, uploader, status, origin s
 		        CASE WHEN $3::text = 'error' THEN 'Embedding service unavailable' END)`,
 		id, kbID, status, origin, uploader); err != nil {
 		t.Fatalf("insert file: %v", err)
+	}
+	return id
+}
+
+// makeReportCopy inserts the topic copy of a research report: a library
+// file of runner, a run that wrote it and ended finishedAgo ago, and the
+// copy (origin research) in kbID uploaded by uploader.
+func makeReportCopy(t *testing.T, pool *pgxpool.Pool, kbID, runner, uploader, status string, finishedAgo time.Duration) string {
+	t.Helper()
+	ctx := context.Background()
+	var ufID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO user_files (owner_user_id, name, mime, size, sha256, storage_path, origin)
+		VALUES ($1::uuid, 'bericht.md', 'text/markdown', 1, md5(random()::text), 'p', 'research')
+		RETURNING id::text`, runner).Scan(&ufID); err != nil {
+		t.Fatalf("insert library file: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO research_runs (user_id, kb_id, goal, status, user_file_id, finished_at)
+		VALUES ($1::uuid, $2::uuid, 'g', 'complete', $3::uuid, now() - make_interval(secs => $4))`,
+		runner, kbID, ufID, finishedAgo.Seconds()); err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	id := makeFile(t, pool, kbID, uploader, status, "research")
+	if _, err := pool.Exec(ctx, `UPDATE files SET user_file_id = $2::uuid WHERE id = $1::uuid`, id, ufID); err != nil {
+		t.Fatalf("link copy: %v", err)
 	}
 	return id
 }
@@ -341,5 +368,67 @@ func TestAnnounceReleaseUsesTheReleaseVersion(t *testing.T) {
 	}
 	if n != 1 || got != v {
 		t.Fatalf("release entries = %d (%q), want one for %s", n, got, v)
+	}
+}
+
+// Oracle: the contract's research rows — the indexing of a report a run just
+// wrote tells its runner research_completed (one entry per report, with the
+// goal) instead of ingest_completed; a failed indexing stays ingest_failed
+// (the report is in the library); a re-ingest long after the run, or a file
+// of origin research no run wrote, is an ordinary ingest_completed; a report
+// without an uploader tells the runner nothing; ResearchFailed reports a run
+// that ended without a report.
+func TestFileFinishedResearchReport(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	p := newProducers(pool)
+	runner := makeUser(t, pool, "")
+	kb := makeKB(t, pool, runner, "private", false)
+
+	p.FileFinished(ctx, makeReportCopy(t, pool, kb, runner, runner, "completed", time.Minute))
+	p.FileFinished(ctx, makeReportCopy(t, pool, kb, runner, runner, "completed", time.Minute))
+	if got := entries(t, pool, runner); got["research_completed"] != 2 || len(got) != 1 {
+		t.Fatalf("runner: %v", got)
+	}
+	var rows int
+	var goal string
+	if err := pool.QueryRow(ctx, `SELECT count(*)::int, max(data->>'goal') FROM notifications WHERE user_id = $1 AND type = 'research_completed'`, runner).Scan(&rows, &goal); err != nil || rows != 2 || goal != "bericht.pdf" {
+		t.Fatalf("research entries: %d rows, goal %q, %v; want two uncoalesced entries naming the goal", rows, goal, err)
+	}
+
+	p.FileFinished(ctx, makeReportCopy(t, pool, kb, runner, runner, "error", time.Minute))
+	if got := entries(t, pool, runner); got["research_failed"] != 0 || got["ingest_failed"] != 1 {
+		t.Fatalf("runner after failed indexing: %v", got)
+	}
+
+	before := entries(t, pool, runner)
+	p.FileFinished(ctx, makeReportCopy(t, pool, kb, runner, runner, "completed", 48*time.Hour))
+	p.FileFinished(ctx, makeFile(t, pool, kb, runner, "completed", "research"))
+	if got := entries(t, pool, runner); got["research_completed"] != before["research_completed"] || got["ingest_completed"] == 0 {
+		t.Fatalf("a re-ingest or a file no run wrote: %v", got)
+	}
+
+	before = entries(t, pool, runner)
+	p.FileFinished(ctx, makeReportCopy(t, pool, kb, runner, "", "completed", time.Minute))
+	if got := entries(t, pool, runner); got["research_completed"] != before["research_completed"] {
+		t.Fatalf("a migrated report told its runner: %v", got)
+	}
+
+	p.ResearchFailed(ctx, runner, kb, "Klimawandel")
+	var kbTitle string
+	if err := pool.QueryRow(ctx, `SELECT data->>'kbTitle' FROM notifications WHERE user_id = $1 AND type = 'research_failed' AND data->>'goal' = 'Klimawandel'`, runner).Scan(&kbTitle); err != nil || kbTitle == "" {
+		t.Fatalf("ResearchFailed entry: kbTitle %q, %v", kbTitle, err)
+	}
+
+	// A report no ingest follows: ResearchCompleted tells the runner, with
+	// the topic when the report is searchable there, without it otherwise.
+	p.ResearchCompleted(ctx, runner, kb, "Im Thema")
+	p.ResearchCompleted(ctx, runner, "", "Nur Bibliothek")
+	var inTopic, libOnly string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(kb_id::text, ''), COALESCE(data->>'kbTitle', '') FROM notifications WHERE user_id = $1 AND type = 'research_completed' AND data->>'goal' = 'Im Thema'`, runner).Scan(&inTopic, &kbTitle); err != nil || inTopic != kb || kbTitle == "" {
+		t.Fatalf("ResearchCompleted in topic: kb %q title %q, %v", inTopic, kbTitle, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(kb_id::text, '') || COALESCE(data->>'kbTitle', '') FROM notifications WHERE user_id = $1 AND type = 'research_completed' AND data->>'goal' = 'Nur Bibliothek'`, runner).Scan(&libOnly); err != nil || libOnly != "" {
+		t.Fatalf("ResearchCompleted library only: topic %q, %v", libOnly, err)
 	}
 }

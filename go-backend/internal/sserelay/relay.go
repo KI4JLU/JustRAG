@@ -25,7 +25,8 @@ type Options struct {
 	// Channel is the Redis pub/sub channel to subscribe to (e.g. "research:abc-123").
 	Channel string
 	// AbortKey is the Redis key set to "1" when the client disconnects, signalling
-	// the worker to stop processing.
+	// the worker to stop processing. Empty: a disconnect stops only the relay,
+	// the worker keeps going (a job that outlives its browser).
 	AbortKey string
 	// JobType is the Asynq task type to enqueue (e.g. "research:run").
 	JobType string
@@ -40,6 +41,11 @@ type Options struct {
 	// SkipEnqueue, when true, skips enqueueing a worker job. Use this when the
 	// job was already enqueued by a prior request (e.g. deep-chat SSE relay).
 	SkipEnqueue bool
+	// AfterSubscribe, when set, runs once the subscription is confirmed and
+	// before the first relayed event: a late subscriber writes the state it
+	// may have missed there, without losing an event published meanwhile.
+	// Returning false ends the relay (the job is over already).
+	AfterSubscribe func(w http.ResponseWriter) bool
 }
 
 // Relay holds the shared dependencies used across relay runs.
@@ -94,6 +100,10 @@ func (r *Relay) Run(ctx context.Context, w http.ResponseWriter, opts Options) er
 
 	ch := sub.Channel()
 
+	if opts.AfterSubscribe != nil && !opts.AfterSubscribe(w) {
+		return nil
+	}
+
 	// Enqueue the worker job (unless the caller has already done so).
 	if !opts.SkipEnqueue {
 		_, err := r.asynqClient.Enqueue(
@@ -117,11 +127,7 @@ func (r *Relay) Run(ctx context.Context, w http.ResponseWriter, opts Options) er
 		select {
 		case <-ctx.Done():
 			// Client disconnected — signal the worker to abort.
-			// ctx is already cancelled; WithoutCancel gives us a fresh non-cancellable
-			// context that still carries trace / request-id values.
-			abortCtx, abortCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			r.redis.Set(abortCtx, opts.AbortKey, "1", 24*time.Hour)
-			abortCancel()
+			r.signalAbort(ctx, opts)
 			return nil
 
 		case msg, ok := <-ch:
@@ -165,10 +171,21 @@ func (r *Relay) Run(ctx context.Context, w http.ResponseWriter, opts Options) er
 // a server error.
 func (r *Relay) abortOnWriteError(ctx context.Context, opts Options, err error) error {
 	logctx.From(ctx).Debug("sserelay: SSE write failed (likely client disconnect); aborting relay", "error", err)
+	r.signalAbort(ctx, opts)
+	return nil
+}
+
+// signalAbort sets opts.AbortKey after the client went away; nothing when
+// the job does not stop with its client (no AbortKey).
+func (r *Relay) signalAbort(ctx context.Context, opts Options) {
+	if opts.AbortKey == "" {
+		return
+	}
+	// ctx is already cancelled; WithoutCancel gives a fresh context that
+	// still carries trace / request-id values.
 	abortCtx, abortCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer abortCancel()
 	r.redis.Set(abortCtx, opts.AbortKey, "1", 24*time.Hour)
-	return nil
 }
 
 // SSE frame delimiters, kept as package-level byte slices so each frame write

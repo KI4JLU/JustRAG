@@ -129,6 +129,23 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
         action: openTopic,
       };
     }
+    case 'research_completed': {
+      const goal = str(d.goal);
+      return {
+        title: goal ? fill(t('notifResearchDoneTitle'), { goal }) : t('notifResearchDoneTitleNoGoal'),
+        body: kb ? fill(t('notifResearchDoneBody'), { kb }) : t('notifResearchDoneBodyNoKb'),
+        action: openTopic,
+      };
+    }
+    case 'research_failed': {
+      const goal = str(d.goal);
+      const reason = str(d.reason);
+      return {
+        title: goal ? fill(t('notifResearchFailedTitle'), { goal }) : t('notifResearchFailedTitleNoGoal'),
+        body: reason ? `${fill(t('notifIngestFailedReason'), { reason })} ${t('notifResearchFailedBody')}` : t('notifResearchFailedBody'),
+        action: openTopic,
+      };
+    }
     case 'announcement': {
       const text = str(d.text);
       const href = safeLink(str(d.linkUrl));
@@ -174,6 +191,8 @@ export const TYPE_PREF_LABEL_KEYS: Record<NotificationType, string> = {
   chat_shared: 'notifPrefChatShared',
   ingest_completed: 'notifPrefIngestCompleted',
   ingest_failed: 'notifPrefIngestFailed',
+  research_completed: 'notifPrefResearchCompleted',
+  research_failed: 'notifPrefResearchFailed',
   announcement: 'notifPrefAnnouncement',
   release: 'notifPrefRelease',
 };
