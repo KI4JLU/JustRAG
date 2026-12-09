@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // answerServer is a streaming chat endpoint whose n-th request (from 0) is
@@ -307,5 +308,58 @@ func TestReasoningTokens(t *testing.T) {
 	}
 	if got := reasoningTokens(2, 400); got != 100 {
 		t.Errorf("runes dominate: %d", got)
+	}
+}
+
+// When the fallback runs on an endpoint that thinks despite the switch, its
+// reasoning stays reasoning: only the prefill's output is answer by definition.
+func TestStreamAnswer_FallbackReasoningStaysReasoning(t *testing.T) {
+	withBudget(t, 5)
+	fake := &answerServer{reply: func(n int, w http.ResponseWriter, r *http.Request) {
+		if n == 0 {
+			writeSSE(w, r, thinkingDeltas(500)...)
+			return
+		}
+		writeSSE(w, r, map[string]string{"reasoning_content": "still thinking"}, map[string]string{"content": "answer"})
+	}}
+	srv := buildChatServer(t, fake.handler)
+	reasoning, content := streamAnswerText(t, resolverWithModel(srv.URL, "gemma-fallback-thinks", true), "medium")
+	if content != "answer" {
+		t.Errorf("content = %q, want only the answer", content)
+	}
+	if !strings.HasSuffix(reasoning, "still thinking") {
+		t.Errorf("reasoning = %q, want the fallback's reasoning kept as reasoning", reasoning)
+	}
+}
+
+// A consumer that stops reading, has its context cancelled and then drains the
+// stream must end on an error, not on a closed channel that looks finished.
+func TestStreamAnswer_CancelLeavesTerminalError(t *testing.T) {
+	withBudget(t, 100000)
+	fake := &answerServer{reply: func(_ int, w http.ResponseWriter, r *http.Request) {
+		writeSSE(w, r, thinkingDeltas(500)...)
+	}}
+	srv := buildChatServer(t, fake.handler)
+	resolver := resolverWithModel(srv.URL, "qwen-cancel", true)
+	config, err := resolver.Resolve(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch, err := StreamAnswer(ctx, config, ChatRequest{Model: "qwen-cancel", ReasoningEffort: "medium",
+		Messages: []ChatMessage{{Role: "user", Content: "q"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-ch
+	time.Sleep(50 * time.Millisecond) // the stream goroutine blocks on a full channel
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+	var last StreamChunk
+	for c := range ch {
+		last = c
+	}
+	if !last.Done || last.Err == nil {
+		t.Errorf("last chunk = %+v, want Done with an error", last)
 	}
 }

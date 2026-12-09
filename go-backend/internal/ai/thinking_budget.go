@@ -83,10 +83,7 @@ func StreamAnswer(ctx context.Context, config *ResolvedConfig, req ChatRequest) 
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("thinking budget stream panic recovered", "error", r, "stack", string(debug.Stack()))
-				select {
-				case out <- StreamChunk{Done: true, Err: fmt.Errorf("ai: thinking budget stream panic: %v", r)}:
-				default:
-				}
+				sendTerminal(out, StreamChunk{Done: true, Err: fmt.Errorf("ai: thinking budget stream panic: %v", r)})
 			}
 		}()
 		runBudgetedStream(ctx, cancelFirst, client, config, req, first, budget, out)
@@ -114,14 +111,22 @@ func startAnswerStream(ctx context.Context, client *Client, config *ResolvedConf
 
 // runBudgetedStream forwards first to out until the thinking ends or exceeds
 // budget; in the latter case it cancels first and forwards the continuation.
-func runBudgetedStream(ctx context.Context, cancelFirst context.CancelFunc, client *Client, config *ResolvedConfig, req ChatRequest, first <-chan StreamChunk, budget int, out chan<- StreamChunk) {
+func runBudgetedStream(ctx context.Context, cancelFirst context.CancelFunc, client *Client, config *ResolvedConfig, req ChatRequest, first <-chan StreamChunk, budget int, out chan StreamChunk) {
+	// send gives up when ctx ends, but leaves a terminal chunk with the error
+	// first: a consumer still draining out must not mistake the closed channel
+	// for a finished answer.
 	send := func(c StreamChunk) bool {
 		select {
 		case out <- c:
 			return true
 		case <-ctx.Done():
-			return false
 		}
+		err := c.Err
+		if !c.Done || err == nil {
+			err = ctx.Err()
+		}
+		sendTerminal(out, StreamChunk{Done: true, Err: err})
+		return false
 	}
 
 	var reasoning strings.Builder
@@ -168,10 +173,12 @@ func runBudgetedStream(ctx context.Context, cancelFirst context.CancelFunc, clie
 		return
 	}
 	for chunk := range cont {
-		// Everything after the cut is answer. A reasoning parser that does not
-		// know the thinking was closed in the prompt may still label it
-		// reasoning: hand it on as content.
-		if r := chunk.ReasoningContent; r != "" {
+		// After the prefill everything is answer: the thinking was closed in
+		// the prompt, and a reasoning parser that does not know that may still
+		// label it reasoning, so hand it on as content. The thinking-off
+		// fallback's reasoning (an endpoint that ignores the switch) stays
+		// reasoning.
+		if r := chunk.ReasoningContent; r != "" && how == "prefill" {
 			chunk.Content = r + chunk.Content
 			chunk.ReasoningContent, chunk.Reasoning = "", ""
 		}
