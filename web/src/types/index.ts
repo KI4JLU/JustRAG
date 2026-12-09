@@ -361,11 +361,6 @@ export interface KnowledgeBase {
     isPublished?: boolean;
     headerText?: string | null;
     examplePrompts?: string | null;
-    aiConfigId: string | null;
-    chatModel: string | null;
-    embeddingModel: string | null;
-    rerankModel: string | null;
-    ttsModel: string | null;
     language?: 'en' | 'de';
     systemPrompt?: string | null;
     // Card information-scent metadata (improvement #6) — returned by the KB list

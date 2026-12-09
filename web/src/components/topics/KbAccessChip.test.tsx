@@ -18,7 +18,7 @@ vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string
 function kb(over: Partial<KnowledgeBase>): KnowledgeBase {
   return {
     id: 'kb-1', name: 'Plone', description: null, userId: 'other', createdAt: '2026-01-05T09:00:00Z',
-    isPro: false, aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+    isPro: false, 
     visibility: 'private', memberCount: 3, effectiveRole: 'owner', roleOrigin: 'superadmin',
     capabilities: { seeSources: true, addSources: true, previewSources: true, downloadSources: true, seeCitations: true, manageSources: true },
     ...over,
