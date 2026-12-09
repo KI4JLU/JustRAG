@@ -191,7 +191,7 @@ export default function AdminConfigsTab({
             catalogue.push({ value: m.value, label: m.label });
         }
         return [
-            { value: '', label: t('useKbDefaultModel') },
+            { value: '', label: t('useDefaultModel') },
             // If the saved value isn't in the catalogue (model removed or
             // renamed), keep it as an extra option so it stays visible until
             // the admin actively changes it.
@@ -635,7 +635,7 @@ export default function AdminConfigsTab({
                             key={job.key}
                             label={t(job.labelKey)}
                             help={t(job.helpKey)}
-                            placeholder={t('useKbDefaultModel')}
+                            placeholder={t('useDefaultModel')}
                             value={siteConfigs[job.key] || ''}
                             onValueChange={value => setSiteConfigs(prev => ({ ...prev, [job.key]: value }))}
                             options={modelOptions(siteConfigs[job.key] || '')}
@@ -645,7 +645,7 @@ export default function AdminConfigsTab({
                     <SelectFieldRow
                         label={t('modelTierFast')}
                         help={t('modelTierFastHelp')}
-                        placeholder={t('useKbDefaultModel')}
+                        placeholder={t('useDefaultModel')}
                         value={siteConfigs.model_tier_fast || ''}
                         onValueChange={value => setSiteConfigs(prev => ({ ...prev, model_tier_fast: value }))}
                         options={modelOptions(siteConfigs.model_tier_fast || '')}
