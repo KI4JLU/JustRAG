@@ -64,7 +64,7 @@ function memoryStorage(): Storage {
 const KB = {
   id: '11111111-1111-4111-8111-111111111111', name: 'Prüfungsordnungen', description: null, userId: 'user-1',
   createdAt: '2026-01-01T00:00:00Z', isPro: false, isGlobal: false, myRole: 'owner',
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
 };
 
 const USER_TURN = 'Wie lange dauert die mündliche Prüfung?';

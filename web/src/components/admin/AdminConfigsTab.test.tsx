@@ -401,7 +401,7 @@ describe('AdminConfigsTab — per-job model selects', () => {
         // the item with value '' still exists so the choice can be taken back.
         renderTab({ showForm: false });
         expect(screen.getByRole('combobox', { name: tMock('cragGraderModel') }))
-            .toHaveTextContent(tMock('useKbDefaultModel'));
+            .toHaveTextContent(tMock('useDefaultModel'));
     });
 
     it('shows a stored value even when it is no longer in the catalogue', () => {
@@ -442,7 +442,7 @@ describe('AdminConfigsTab — per-job model selects', () => {
         await userEvent.click(screen.getByRole('combobox', { name: tMock('modelTierFast') }));
         const options = await screen.findAllByRole('option');
         expect(options.map(o => o.textContent)).toEqual([
-            tMock('useKbDefaultModel'),
+            tMock('useDefaultModel'),
             'gemma-4-26b (HRZ vLLM)',
             'qwen3-32b (HRZ vLLM)',
         ]);
@@ -456,7 +456,7 @@ describe('AdminConfigsTab — per-job model selects', () => {
         const { latestSiteConfigs } = renderTab({ showForm: false, siteConfigs: { model_tier_fast: 'qwen3-32b' } });
 
         await userEvent.click(screen.getByRole('combobox', { name: tMock('modelTierFast') }));
-        await userEvent.click(await screen.findByRole('option', { name: tMock('useKbDefaultModel') }));
+        await userEvent.click(await screen.findByRole('option', { name: tMock('useDefaultModel') }));
 
         expect(latestSiteConfigs().model_tier_fast).toBe('');
     });
@@ -485,7 +485,7 @@ describe('AdminConfigsTab — submit', () => {
         renderTab({ showForm: false });
 
         await userEvent.click(screen.getByRole('combobox', { name: tMock('modelTierFast') }));
-        await userEvent.click(await screen.findByRole('option', { name: tMock('useKbDefaultModel') }));
+        await userEvent.click(await screen.findByRole('option', { name: tMock('useDefaultModel') }));
         expect(onSiteConfigSubmit).not.toHaveBeenCalled();
 
         await userEvent.click(screen.getByRole('button', { name: new RegExp(tMock('saveSettings'), 'i') }));

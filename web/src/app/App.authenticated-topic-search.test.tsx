@@ -85,7 +85,7 @@ function memoryStorage(): Storage {
 const kb = (id: string, name: string) => ({
   id, name, description: null, userId: 'user-1',
   createdAt: '2026-01-01T00:00:00Z', isPro: false, isGlobal: false, myRole: 'owner',
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
 });
 const KB1 = kb('11111111-1111-4111-8111-111111111111', 'Prüfungsordnungen');
 const KB2 = kb('22222222-2222-4222-8222-222222222222', 'Statistik');
