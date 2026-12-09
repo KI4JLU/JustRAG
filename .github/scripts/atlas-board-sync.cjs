@@ -163,6 +163,7 @@ class Atlas {
             parent { number state repository { nameWithOwner } }
             subIssuesSummary { total completed }
             timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) {
+              totalCount
               nodes { ... on CrossReferencedEvent { source { ... on PullRequest { ${PR_FIELDS} } } } }
             }
             projectItems(first: 20) {
@@ -190,6 +191,7 @@ class Atlas {
     return [...byId.values()].filter(
       (p) =>
         p.state === 'OPEN' &&
+        p.repository.nameWithOwner.startsWith(`${ORG}/`) &&
         trusted(p, p.repository.nameWithOwner) &&
         parseRefs(p.body).has(issue.number),
     );
@@ -215,6 +217,11 @@ class Atlas {
       const board = await this.project();
       const status = issue.projectItems.nodes.find((i) => i.project.id === board.id)?.status?.name;
       const ours = [STATUS_IN_PROGRESS, STATUS_IN_REVIEW].some((s) => s.toLowerCase() === status?.toLowerCase());
+      const timeline = issue.timelineItems;
+      const truncated = (timeline?.totalCount ?? 0) > (timeline?.nodes?.length ?? 0);
+      if (abandoned && ours && truncated) {
+        return this.core.warning(`Atlas#${number}: 100+ references, an older open PR may be missed, status unchanged`);
+      }
       if (abandoned && ours) {
         // Todo is not a status this script otherwise needs: a board without it
         // only gets a warning.
