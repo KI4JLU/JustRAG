@@ -15,8 +15,9 @@ Four roles, strictly ordered: `view < edit < admin < owner`.
 | `owner` | Everything, plus rename. At most one per KB (partial unique index); a public KB has none. Moves only through the transfer endpoint, never through `/members`. |
 
 **Rename** (`name`) is the one field of `PATCH /api/kb/{id}` that is stricter than the route's
-`admin` gate (`kbaccess.CanRename`). UI mirror `canRenameKb`: the pencil on the topic card; public
-KBs also have the name field in `GlobalKbSettings`.
+`admin` gate (`kbaccess.CanRename`). UI mirror `canRenameKb`: the pencil on the topic card.
+System admins edit a public KB's settings from the admin console („Globale Themen" → Bearbeiten),
+which opens the topic's own settings window without a membership.
 
 - Private KB: `owner` only (superadmin resolves to owner).
 - Public KB: system `admin` / `superadmin` only.
@@ -77,8 +78,8 @@ Consequences:
   downstream (`CapabilitiesFor`, the citation filters, the source gates) needs no preview logic.
 - `kbaccess.PreviewedRole` only ever lowers a role; an invalid value is a 400, a caller below
   admin a 403.
-- A preview may only read, except through `RequireKBUse` (`kbUseChain`: chat, generate, export,
-  research), so it changes neither the KB nor the caller's membership, subscription or filters.
+- A preview may only read, except through `RequireKBUse` (`kbUseChain`: chat, generate, export),
+  so it changes neither the KB nor the caller's membership, subscription or filters.
 - Chats started in a preview store the role (`chats.preview_role`, mig 0108); their later turns
   (`WithPreview`) and message reads (`kbaccess.ResolvePreviewCapabilities`) apply it again,
   capped by `StoredPreviewRole` (the lower of the stored role and the caller's current one, so a

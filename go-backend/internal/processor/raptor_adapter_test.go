@@ -23,16 +23,8 @@ func (s reasoningModelStore) GetActiveAIProvider(context.Context) (*ai.AIProvide
 	return s.provider(), nil
 }
 
-func (s reasoningModelStore) GetAIProviderByID(context.Context, string) (*ai.AIProviderInfo, error) {
-	return s.provider(), nil
-}
-
 func (reasoningModelStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: "fast-model", IsReasoning: true}}, nil
-}
-
-func (reasoningModelStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // A RAPTOR summary is a fast-tier task: a reasoning-flagged model is asked not

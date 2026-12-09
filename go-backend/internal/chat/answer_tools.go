@@ -11,20 +11,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/mcp"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/safego"
+	"github.com/justrag/go-backend/internal/vector"
 )
 
 // answerToolChunksMaxBytes caps the per-tool-result Content for chunk-shaped
-// tools (kb_search etc.). 4 KB is enough for ~5-8 typical chunks at the
-// preview length below; the LLM can chunk_read for full text if it
-// decides it needs more.
-const answerToolChunksMaxBytes = 4096
+// tools (kb_search etc.). 5 KB is enough for about 12 chunks at the
+// preview length below, each with its ids (~100 bytes).
+const answerToolChunksMaxBytes = 5120
 
 // answerToolChunkPreviewBytes is the per-chunk content slice we serialize
 // when rendering a list. Larger than the chunk render's source content
@@ -34,13 +36,13 @@ const answerToolChunkPreviewBytes = 300
 // stringifyToolResult converts a DispatchedToolResult plus an optional dispatch
 // error into the string the answer-tools loop puts on the role:"tool"
 // message content. The provider sees a single string per tool call, so
-// chunk-shaped tools (kb_search, keyword_search, chunk_read,
-// document_outline, graph_search) get rendered as a numbered Markdown
-// list and capped at answerToolChunksMaxBytes.
+// retrieval tools (kb_search, keyword_search) get rendered as a numbered
+// Markdown list and capped at answerToolChunksMaxBytes.
 //
 // Precedence:
 //
 //	dispatchErr != nil    → {"error": "<message>"}        (loop continues)
+//	mcp.MetaFullText      → chunks in full, then res.Text  (chunk_read)
 //	res.Text != ""        → res.Text                       (calculator, etc.)
 //	res.Structured != nil → string(res.Structured)         (sql_query rows)
 //	res.Chunks != nil     → numbered Markdown list, capped (retrieval tools)
@@ -56,6 +58,9 @@ func stringifyToolResult(res DispatchedToolResult, dispatchErr error) (string, e
 		}
 		return string(payload), nil
 	}
+	if full, _ := res.Meta[mcp.MetaFullText].(bool); full && len(res.Chunks) > 0 {
+		return renderFullText(res.Chunks, res.Text), nil
+	}
 	if res.Text != "" {
 		return res.Text, nil
 	}
@@ -66,7 +71,7 @@ func stringifyToolResult(res DispatchedToolResult, dispatchErr error) (string, e
 		var b strings.Builder
 		truncated := false
 		for i, c := range res.Chunks {
-			entry := fmt.Sprintf("%d. %s — %s\n", i+1, c.FileName, truncatePreview(c.Content, answerToolChunkPreviewBytes))
+			entry := fmt.Sprintf("%d. %s%s — %s\n", i+1, c.FileName, chunkIDLabel(c), truncatePreview(c.Content, answerToolChunkPreviewBytes))
 			if b.Len()+len(entry) > answerToolChunksMaxBytes {
 				truncated = true
 				break
@@ -79,6 +84,27 @@ func stringifyToolResult(res DispatchedToolResult, dispatchErr error) (string, e
 		return b.String(), nil
 	}
 	return "(empty result)", nil
+}
+
+// renderFullText renders chunks in full, each under its file name and ids,
+// and then the tool's note. The tool has capped them.
+func renderFullText(chunks []vector.SearchChunk, note string) string {
+	var b strings.Builder
+	for _, c := range chunks {
+		fmt.Fprintf(&b, "%s%s:\n%s\n\n", c.FileName, chunkIDLabel(c), c.Content)
+	}
+	b.WriteString(note)
+	return b.String()
+}
+
+// chunkIDLabel names the ids the model needs to follow up on a chunk with
+// chunk_read (chunk_id) or document_outline (file_id). Empty when the tool
+// returned none.
+func chunkIDLabel(c vector.SearchChunk) string {
+	if c.ID == "" || c.FileID == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (chunk_id: %s, file_id: %s)", c.ID, c.FileID)
 }
 
 // truncatePreview shortens s to at most maxBytes bytes without splitting
@@ -375,7 +401,7 @@ func runAnswerWithToolsWithRunner(
 				})
 			}
 			res, derr := in.Dispatcher.Dispatch(ctx, in.KbID, c.Function.Name,
-				injectInjectedIDs(c.Function.Arguments, in.KbID, in.ChatID))
+				injectInjectedIDs(c.Function.Arguments, in.KbID, in.ChatID, isRemoteTool(in.Tools, c.Function.Name)))
 			content, sErr := stringifyToolResult(res, derr)
 			if sErr != nil {
 				return fmt.Errorf("answer_tools: stringify tool %s: %w", c.Function.Name, sErr)
@@ -449,9 +475,9 @@ func previewArgs(raw string) string {
 //     document_outline, graph_search.
 //   - chat_id: memory_read, memory_write.
 //
-// Both fields are injected unconditionally when non-empty so AnswerToolCatalog
-// can keep exposing all tools without the dispatcher having to branch
-// per-tool. The plan-execute path does the same via MCPDispatcher.RunTool
+// Every built-in tool gets both fields when non-empty, so AnswerToolCatalog
+// can expose all of them without a branch per tool. A remote tool gets kb_id
+// only and keeps its own chat_id (mcp.SetRemoteScopeArgs). The plan-execute path does the same via MCPDispatcher.RunTool
 // (kb_id only — that path doesn't currently expose memory tools); the
 // answer-tools loop has to do it inline because it calls Dispatch
 // directly.
@@ -459,25 +485,27 @@ func previewArgs(raw string) string {
 // On malformed upstream JSON the function falls back to a minimal
 // {"kb_id": ..., "chat_id": ...} payload — the tool's own arg validator
 // will surface a clear error if other required fields are missing.
-func injectInjectedIDs(rawArgs, kbID, chatID string) json.RawMessage {
-	if kbID == "" && chatID == "" {
-		return json.RawMessage(rawArgs)
-	}
+func injectInjectedIDs(rawArgs, kbID, chatID string, remote bool) json.RawMessage {
 	args := map[string]any{}
 	if rawArgs != "" {
 		_ = json.Unmarshal([]byte(rawArgs), &args)
 	}
-	if kbID != "" {
-		args["kb_id"] = kbID
-	}
-	if chatID != "" {
-		args["chat_id"] = chatID
+	if remote {
+		args = mcp.SetRemoteScopeArgs(args, kbID)
+	} else {
+		args = mcp.SetScopeArgs(args, kbID, chatID)
 	}
 	out, err := json.Marshal(args)
-	if err != nil {
-		return json.RawMessage(rawArgs)
+	if err != nil { // unreachable: args came from JSON; never pass the model's ids on
+		return json.RawMessage(`{}`)
 	}
 	return out
+}
+
+// isRemoteTool looks name up in the turn's catalog. A tool that is not in it
+// counts as built-in, which never trusts the model's ids.
+func isRemoteTool(tools []ai.ChatTool, name string) bool {
+	return slices.ContainsFunc(tools, func(t ai.ChatTool) bool { return t.Remote && t.Function.Name == name })
 }
 
 // previewContent is the trajectory-emit-safe preview of a stringified

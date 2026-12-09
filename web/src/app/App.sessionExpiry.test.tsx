@@ -8,6 +8,7 @@ import { translations } from '../i18n/translations';
 import { goToSsoLogin, reloadPage } from '../routing/sessionExpiry';
 import { POST_LOGIN_PATH_KEY } from '../routing/postLoginPath';
 import { SESSION_KEY } from '../components/translator/translatorSessionStorage';
+import { COMPOSER_DRAFTS_KEY, registerLiveDrafts, takeStashedDrafts } from '../utils/composerDraftStash';
 
 /* What a 401 does to a signed-in app: the session ended, the user did not log
  * out. Renders the real App and Login; the signed-in half is a stub, since
@@ -166,6 +167,88 @@ describe('App — the translator’s text when the session ends', () => {
     expire('old-token');
 
     expect(sessionStorage.getItem(SESSION_KEY)).not.toBeNull();
+  });
+});
+
+/** The composer of the signed-in app has unsent text (the app itself is a stub here). */
+function typeIntoComposer(userId = 'u1') {
+  return registerLiveDrafts(userId, () => ({ 'chat:a': 'unsent text' }));
+}
+
+describe('App — the composer’s unsent text when the session ends', () => {
+  let unregister: () => void;
+  afterEach(() => { unregister?.(); });
+
+  it('is parked when a 401 ends the session, for a password user', async () => {
+    signIn('local');
+    render(<App />);
+    await screen.findByText('signed-in app');
+    unregister = typeIntoComposer();
+
+    expire();
+
+    expect(await screen.findByText(translations.sessionExpired.en)).toBeInTheDocument();
+    expect(takeStashedDrafts('u1')).toEqual({ 'chat:a': 'unsent text' });
+  });
+
+  it('is parked when a 401 sends an SSO user to sign in again', async () => {
+    signIn('oidc');
+    render(<App />);
+    await screen.findByText('signed-in app');
+    unregister = typeIntoComposer();
+
+    expire();
+
+    expect(goToSsoLogin).toHaveBeenCalledTimes(1);
+    expect(takeStashedDrafts('u1')).toEqual({ 'chat:a': 'unsent text' });
+  });
+
+  it('is parked for this tab\'s user when another tab signed in since', async () => {
+    signIn('local');
+    render(<App />);
+    await screen.findByText('signed-in app');
+    unregister = typeIntoComposer();
+    localStorage.setItem('token', 'new-token');
+
+    expire('old-token');
+
+    expect(reloadPage).toHaveBeenCalledTimes(1);
+    expect(takeStashedDrafts('u2')).toBeNull();
+    expect(sessionStorage.getItem(COMPOSER_DRAFTS_KEY)).toBeNull();
+  });
+
+  it('comes back to the same account after another tab renewed its session', async () => {
+    signIn('local');
+    render(<App />);
+    await screen.findByText('signed-in app');
+    unregister = typeIntoComposer();
+    localStorage.setItem('token', 'new-token');
+
+    expire('old-token');
+
+    expect(takeStashedDrafts('u1')).toEqual({ 'chat:a': 'unsent text' });
+  });
+
+  it('is not parked when a late 401 for an earlier session is ignored', async () => {
+    localStorage.setItem('token', 'new-token');
+    localStorage.setItem('user', JSON.stringify({ id: 'u1', username: 'alice', role: 'user', authMethod: 'local' }));
+    render(<App />);
+    await screen.findByText('signed-in app');
+    unregister = typeIntoComposer();
+
+    expire('old-token');
+
+    expect(sessionStorage.getItem(COMPOSER_DRAFTS_KEY)).toBeNull();
+  });
+
+  it('is forgotten on logout, even when an earlier session left some', async () => {
+    signIn('local');
+    sessionStorage.setItem(COMPOSER_DRAFTS_KEY, JSON.stringify({ userId: 'u1', drafts: { 'chat:a': 'old' } }));
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'log out' }));
+
+    expect(await screen.findByLabelText(translations.username.en)).toBeInTheDocument();
+    expect(sessionStorage.getItem(COMPOSER_DRAFTS_KEY)).toBeNull();
   });
 });
 
