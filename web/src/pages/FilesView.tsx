@@ -333,12 +333,16 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
 
     // Runs a report's web research again in the topic it ran in: the new
     // report becomes this one's newer version and takes its place there.
+    // Re-runs whose start request is out: a second click must not start a second run.
+    const rerunning = useRef(new Set<string>());
     const rerunResearch = async (file: LibraryFile) => {
         const meta = file.research;
-        if (!meta?.kbId) return;
+        if (!meta?.kbId || rerunning.current.has(file.id)) return;
+        rerunning.current.add(file.id);
         try {
+            // In the report's own language, so the new version replaces it in kind.
             const { data: run } = await axios.post<ResearchRun>(`${API_BASE_URL}/api/kb/${meta.kbId}/web-research`, {
-                topic: meta.goal, language, maxSteps: 10, replacesFileId: file.id,
+                topic: meta.goal, language: meta.language || language, maxSteps: 10, replacesFileId: file.id,
             });
             // The topic's Sources panel follows it at once, also while it is the open topic.
             announceResearchRun({ ...run, kbId: run.kbId ?? meta.kbId });
@@ -346,6 +350,8 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
             toast.success(kb ? fillTemplate(t('researchRunAgainStarted'), { kb: kb.name }) : t('researchRunAgainStartedNoKb'));
         } catch (err) {
             toast.error(userErrorMessage(err, t, { fallbackKey: 'webResearchFailed' }));
+        } finally {
+            rerunning.current.delete(file.id);
         }
     };
 

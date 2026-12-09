@@ -611,7 +611,7 @@ export interface ChatEntry {
     kbId: string;
     userId: string;
     title: string;
-    // Research reports are library files since migration 0132; the worker
+    // Research reports are library files since migration 0133; the worker
     // moves the old 'research' / 'academic-research' chats (hyphen, API.md)
     // into the library, and history hides one it has not moved yet.
     type?: 'chat' | 'library' | 'research' | 'academic_research' | 'academic-research';

@@ -55,7 +55,7 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
     const primary = usePrimaryAction();
 
     // Chats only: an old research chat the worker has not moved into the
-    // library yet (migration 0132) has no view.
+    // library yet (migration 0133) has no view.
     const allItems = useMemo(
         () => chats.map(chatHistoryItem).filter(item => item.kind === 'chat'),
         [chats],

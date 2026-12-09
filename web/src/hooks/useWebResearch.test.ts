@@ -96,7 +96,8 @@ describe('useWebResearch', () => {
       '/events': () => sse({ type: 'snapshot', run: { ...RUN, status: 'complete', userFileId: 'uf-1' } }),
     });
     const { result, fetchFiles } = setup();
-    await waitFor(() => expect(result.current.status).toBe('researchSavedLibrary'));
+    // Not „only in your library": the topic may well have its copy.
+    await waitFor(() => expect(result.current.status).toBe('researchComplete'));
     expect(result.current.running).toBe(false);
     expect(fetchFiles).toHaveBeenCalledWith('kb-1');
   });
@@ -211,7 +212,10 @@ describe('useWebResearch', () => {
     expect(result.current.canCancel).toBe(false);
     rerender({ current: { id: 'kb-2', name: 'L' } as KnowledgeBase });
     await waitFor(() => expect(events.some(u => u.includes('/run-2/'))).toBe(true));
-    await act(async () => { answer?.(json(RUN, 202)); await started; });
+    let queued: boolean | undefined;
+    await act(async () => { answer?.(json(RUN, 202)); queued = await started; });
+    // false: the caller must not clear the input, which is the new topic's now.
+    expect(queued).toBe(false);
     expect(events.some(u => u.includes('/run-1/'))).toBe(false);
     expect(result.current.canCancel).toBe(true);
   });
@@ -257,5 +261,54 @@ describe('useWebResearch', () => {
     expect(result.current.canCancel).toBe(true);
     act(() => { announceResearchRun({ ...RUN, id: 'run-other', kbId: 'kb-x' }); });
     expect(vi.mocked(authFetch).mock.calls.some(([u]) => String(u).includes('run-other'))).toBe(false);
+  });
+
+  // Oracle: review of PR #302 — a run whose progress cannot be read is still
+  // asked for now and then: its end shows, and cancelling it ends too.
+  describe('after the progress is lost', () => {
+    async function lose(status: () => Response, extra: Record<string, Route> = {}) {
+      route({
+        '/research-runs': () => json({ runs: [RUN] }),
+        '/events': () => json({ error: 'down' }, 500),
+        '/status': status,
+        ...extra,
+      });
+      vi.useFakeTimers();
+      const hook = setup();
+      for (let i = 0; i < 40 && hook.result.current.status !== 'researchDisconnected'; i++) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      }
+      expect(hook.result.current.status).toBe('researchDisconnected');
+      return hook;
+    }
+
+    it('shows the run\'s end once its status tells it', async () => {
+      let done = false;
+      try {
+        const { result, fetchFiles } = await lose(() => json(done ? { ...RUN, status: 'complete', userFileId: 'uf-1' } : RUN));
+        done = true;
+        await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+        expect(result.current.status).toBe('researchComplete');
+        expect(result.current.running).toBe(false);
+        expect(fetchFiles).toHaveBeenCalledWith('kb-1');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('ends a cancelled run without a stream', async () => {
+      let cancelled = false;
+      try {
+        const { result } = await lose(() => json(cancelled ? { ...RUN, status: 'cancelled' } : RUN), {
+          '/abort': () => { cancelled = true; return json({ success: true }); },
+        });
+        await act(async () => { await result.current.cancel(); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+        expect(result.current.status).toBe('researchCancelled');
+        expect(result.current.running).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

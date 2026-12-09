@@ -629,7 +629,7 @@ describe('FilesView', () => {
         await userEvent.click(screen.getByRole('menuitem', { name: 'Research again' }));
         await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
             expect.stringMatching(/\/api\/kb\/kb-a\/web-research$/),
-            { topic: 'Klimawandel', language: 'en', maxSteps: 10, replacesFileId: 'r1' },
+            { topic: 'Klimawandel', language: 'de', maxSteps: 10, replacesFileId: 'r1' },
         ));
 
         // Another file has neither entry.

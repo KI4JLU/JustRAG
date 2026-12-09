@@ -41,7 +41,7 @@ export interface LibraryFile {
      * server does not send it.
      */
     origin?: 'upload' | 'text' | 'url' | 'crawl' | 'research';
-    /** A research report's run: goal, topic, date, cited pages (migration 0132). */
+    /** A research report's run: goal, topic, date, cited pages (migration 0133). */
     research?: LibraryResearchMeta;
     kbs: LibraryKbLink[];
     /** The folder the file sits in; absent at the top level. */

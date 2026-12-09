@@ -52,6 +52,8 @@ const SAVED_LINGER_MS = 8000;
 const RECONNECT_MS = 2000;
 /** Failed tries in a row before the panel says it lost the run's progress. */
 const MAX_RECONNECTS = 5;
+/** After that the run's status is still asked now and then, so its end shows. */
+const DISCONNECTED_POLL_MS = 30000;
 
 /**
  * Runs started elsewhere in the app (the library's "Research again") are
@@ -154,7 +156,8 @@ export function useWebResearch({ currentKb, fetchFiles, language, t, onError }: 
     switch (run.status) {
       case 'complete':
         if (copied !== false) void latest.current.fetchFiles(kbId);
-        finish(kbId, copied ? 'researchSaved' : 'researchSavedLibrary', SAVED_LINGER_MS);
+        // A status that does not say where the report went gets the neutral line.
+        finish(kbId, copied === undefined ? 'researchComplete' : copied ? 'researchSaved' : 'researchSavedLibrary', SAVED_LINGER_MS);
         break;
       case 'cancelled':
         finish(kbId, 'researchCancelled');
@@ -163,12 +166,6 @@ export function useWebResearch({ currentKb, fetchFiles, language, t, onError }: 
         finish(kbId, 'webResearchFailed');
     }
   }, [finish]);
-
-  /** The run still works but its progress cannot be read: keep it, so it can be cancelled. */
-  const disconnected = useCallback(() => {
-    stopListening();
-    setStatus(latest.current.t('researchDisconnected'));
-  }, [stopListening]);
 
   const applyProgress = useCallback((ev: ResearchEvent) => {
     if (ev.stepNumber !== undefined && ev.totalSteps !== undefined && ev.totalSteps > 0) {
@@ -183,13 +180,24 @@ export function useWebResearch({ currentKb, fetchFiles, language, t, onError }: 
   const reconcileRef = useRef<(id: string, kbId: string, attempt: number) => void>(() => {});
 
   /** Runs fn later if the run is still the one shown in the same topic. */
-  const later = useCallback((id: string, fn: () => void) => {
+  const later = useCallback((id: string, fn: () => void, delay = RECONNECT_MS) => {
     const gen = genRef.current;
     clearTimeout(retryRef.current);
     retryRef.current = setTimeout(() => {
       if (genRef.current === gen && runIdRef.current === id) fn();
-    }, RECONNECT_MS);
+    }, delay);
   }, []);
+
+  /**
+   * The run still works but its progress cannot be read: keep it, so it can
+   * be cancelled, and ask its status now and then, so its end still shows
+   * (and a stream that works again takes over).
+   */
+  const disconnected = useCallback((id: string, kbId: string) => {
+    stopListening();
+    setStatus(latest.current.t('researchDisconnected'));
+    later(id, () => reconcileRef.current(id, kbId, 0), DISCONNECTED_POLL_MS);
+  }, [stopListening, later]);
 
   /**
    * The stream ended without the run's end (a dropped connection, the
@@ -219,7 +227,7 @@ export function useWebResearch({ currentKb, fetchFiles, language, t, onError }: 
           return;
         }
         if (attempt >= MAX_RECONNECTS) {
-          disconnected();
+          disconnected(id, kbId);
           return;
         }
         later(id, () => reconcileRef.current(id, kbId, attempt + 1));
@@ -284,7 +292,7 @@ export function useWebResearch({ currentKb, fetchFiles, language, t, onError }: 
       // A stream that delivered something worked: count only failures in a row.
       const next = heard ? 0 : attempt + 1;
       if (next > MAX_RECONNECTS) {
-        disconnected();
+        disconnected(id, kbId);
         return;
       }
       // After a stream that worked the status is asked at once (it may tell
@@ -357,7 +365,11 @@ export function useWebResearch({ currentKb, fetchFiles, language, t, onError }: 
     clearTimeout(retryRef.current);
   }, []);
 
-  /** Starts a run on topic; true once it is queued. */
+  /**
+   * Starts a run on topic; true once it is queued while its topic is still
+   * open (the caller may then clear its input: after a topic switch the
+   * input is the new topic's).
+   */
   const start = useCallback(async (topic: string): Promise<boolean> => {
     if (!currentKb || !topic.trim()) return false;
     const id = currentKb.id;
@@ -377,7 +389,7 @@ export function useWebResearch({ currentKb, fetchFiles, language, t, onError }: 
       const run = await res.json() as ResearchRun;
       // The topic changed meanwhile: the run works on in its own topic
       // and shows there when that topic is opened again.
-      if (genRef.current !== gen) return true;
+      if (genRef.current !== gen) return false;
       startingRef.current = false;
       attach(run, id);
       return true;
@@ -395,19 +407,24 @@ export function useWebResearch({ currentKb, fetchFiles, language, t, onError }: 
     }
   }, [currentKb, language, attach]);
 
-  /** The cancel button: the server stops the run; its stream reports the end. */
+  /**
+   * The cancel button: the server stops the run; its stream reports the end.
+   * Without a stream (progress lost) the run's status is asked instead.
+   */
   const cancel = useCallback(async () => {
     if (!runId) return;
     const before = status;
+    const kb = kbId;
     setStatus(latest.current.t('researchCancelling'));
     try {
       const res = await authFetch(`${API_BASE_URL}/api/research/${runId}/abort`, { method: 'POST' });
       if (!res.ok) throw await httpErrorFrom(res);
+      if (kb && runIdRef.current === runId && !streamRef.current) reconcileRef.current(runId, kb, 0);
     } catch (err) {
       if (runIdRef.current === runId) setStatus(before);
       latest.current.onError(userErrorMessage(err, latest.current.t, { fallbackKey: 'webResearchCancelFailed' }));
     }
-  }, [runId, status]);
+  }, [runId, status, kbId]);
 
   return { running, status, progress, start, cancel, canCancel: runId !== null };
 }
