@@ -1033,7 +1033,12 @@ func (h *Handler) writeJSONResponse(ctx context.Context, w http.ResponseWriter, 
 
 	nonStreamStart := time.Now()
 	shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, systemPrompt, p.history, p.userMessage)
-	result, err := ai.GenerateCompletionWithHistory(ctx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel != "")
+	genCtx := ctx
+	if p.reasoningLevel == "" {
+		// Reasoning off means off: a reasoning-flagged model thinks by default.
+		genCtx = ai.WithoutThinking(ctx)
+	}
+	result, err := ai.GenerateCompletionWithHistory(genCtx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel != "")
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: generate completion", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to generate response")

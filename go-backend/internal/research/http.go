@@ -1,5 +1,5 @@
 // Package research implements web research: the research agent and its
-// HTTP endpoints. A run is a research-execution job; its report ends as a
+// HTTP endpoints. A run is a research-run job; its report ends as a
 // library source of the topic it was started from (Atlas#314).
 package research
 
@@ -42,7 +42,8 @@ type Runs interface {
 	Create(ctx context.Context, n NewRun) (*Run, error)
 	Get(ctx context.Context, id string) (*Run, error)
 	ListRunning(ctx context.Context, userID, kbID string) ([]Run, error)
-	End(ctx context.Context, id, status, msg string) error
+	End(ctx context.Context, id, status, msg string) (bool, error)
+	Cancel(ctx context.Context, id string) (bool, error)
 }
 
 // Library reads the caller's library files (*userfiles.PGStore).
@@ -223,7 +224,12 @@ func (h *Handler) StartWebResearch(w http.ResponseWriter, r *http.Request) {
 			asynq.Timeout(jobs.TimeoutFor(jobs.TypeResearchExecution)))
 	}
 	if err != nil {
-		if endErr := h.runs.End(context.WithoutCancel(ctx), run.ID, RunFailed, "could not be queued"); endErr != nil {
+		// Detached so a client gone meanwhile cannot leave the run counting
+		// toward the cap; bounded so a full pool cannot hold the handler.
+		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		_, endErr := h.runs.End(endCtx, run.ID, RunFailed, "could not be queued")
+		cancel()
+		if endErr != nil {
 			logctx.From(ctx).Warn("research: end unqueued run", "runId", run.ID, "error", endErr)
 		}
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("research: enqueue: %w", err))
@@ -318,7 +324,10 @@ func (h *Handler) Events(w http.ResponseWriter, r *http.Request) {
 			// either in the snapshot or still to come on the channel.
 			fresh, err := h.runs.Get(ctx, run.ID)
 			if err != nil || fresh == nil {
-				fresh = run
+				// The run may have ended before the subscription, and only
+				// this read would show it: close, so the client asks
+				// /status now instead of waiting for an end already sent.
+				return false
 			}
 			frame, _ := json.Marshal(map[string]any{"type": "snapshot", "run": fresh})
 			if _, err := w.Write([]byte("data: " + string(frame) + "\n\n")); err != nil {
@@ -337,7 +346,10 @@ func (h *Handler) Events(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 // Abort handles POST /api/research/{runId}/abort, the cancel button: the
-// worker stops at its next check and the run ends cancelled.
+// run ends cancelled at once, and the worker stops at its next check and
+// stores nothing. Once the report is being stored it is too late (409
+// research_storing): Cancel and the worker's MarkStoring compete for the
+// row, and only one of them wins.
 func (h *Handler) Abort(w http.ResponseWriter, r *http.Request) {
 	_, run := h.ownRun(w, r)
 	if run == nil {
@@ -348,11 +360,34 @@ func (h *Handler) Abort(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"success": true, "status": run.Status})
 		return
 	}
-	if err := h.redis.Set(ctx, AbortKeyOf(run.ID), "1", 24*time.Hour).Err(); err != nil {
-		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to set abort signal")
+	cancelled, err := h.runs.Cancel(ctx, run.ID)
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"success": true, "status": run.Status})
+	if !cancelled {
+		fresh, err := h.runs.Get(ctx, run.ID)
+		if err != nil {
+			httputil.WriteInternalErrorCtx(ctx, w, err)
+			return
+		}
+		if fresh == nil {
+			// Deleted meanwhile (with its report or topic owner).
+			httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "research run not found")
+			return
+		}
+		if fresh.Status == RunRunning {
+			httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "research_storing", "the report is being stored")
+			return
+		}
+		httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"success": true, "status": fresh.Status})
+		return
+	}
+	// The row says cancelled already; the key only stops the agent sooner.
+	if err := h.redis.Set(ctx, AbortKeyOf(run.ID), "1", 24*time.Hour).Err(); err != nil {
+		logctx.From(ctx).Warn("research: set abort key", "runId", run.ID, "error", err)
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"success": true, "status": RunCancelled})
 }
 
 // ---------------------------------------------------------------------------

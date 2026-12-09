@@ -403,6 +403,8 @@ func (p *Producers) ResearchFailed(ctx context.Context, userID, kbID, goal strin
 	if kbID != "" {
 		if title, ok := p.kbTitle(ctx, kbID); ok {
 			data["kbTitle"] = title
+		} else {
+			kbID = "" // the topic is gone: its id would fail the entry's FK
 		}
 	}
 	p.svc.Notify(ctx, Event{Type: TypeResearchFailed, KBID: kbID, Data: data}, userID)

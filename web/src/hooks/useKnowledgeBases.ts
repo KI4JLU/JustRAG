@@ -153,9 +153,14 @@ export function useKnowledgeBases({
     }
   }, [setCurrentKb, toast, t]);
 
-  const handleOpenKbById = useCallback(async (id: string) => {
+  // `isCurrent` lets a caller that opens the topic for a later step (a search
+  // hit) drop a late response: when the user has picked something else since,
+  // the topic is neither selected nor navigated to, and this resolves null.
+  const handleOpenKbById = useCallback(async (id: string, isCurrent?: () => boolean) => {
     const kb = await fetchAccessibleKb(id);
-    if (kb) handleSelectKB(kb);
+    if (!kb) return null;
+    if (isCurrent && !isCurrent()) return null;
+    handleSelectKB(kb);
     return kb;
   }, [fetchAccessibleKb, handleSelectKB]);
 

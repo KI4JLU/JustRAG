@@ -176,6 +176,7 @@ three chat turn translations below are implemented in the web app.
 | `source_paused` | 409 | `POST /kb/{id}/web-sources/{sourceId}/sync` on a paused web source | `webSourcePaused` (the row offers „Fortsetzen" instead) |
 | `source_syncing` | 409 | `PATCH /kb/{id}/web-sources/{sourceId}` with a `status` while the source syncs | `webSourceSyncing` |
 | `research_busy` | 429 | `POST /kb/{id}/web-research` while the caller has 3 web research runs working | `researchBusy` |
+| `research_storing` | 409 | `POST /research/{runId}/abort` after the worker began storing the report | `researchCancelTooLate` |
 | `folder_name_taken` | 409 | A library folder of this name already exists at that level | `filesFolderNameTaken` (the folder-name prompt checks it as typed; this is the fallback) |
 
 On a chat send, every file code other than `too_large_for_context` shows

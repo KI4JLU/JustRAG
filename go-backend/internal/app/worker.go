@@ -360,7 +360,7 @@ func RunWorker(cfg *config.Config) error {
 	// unmetered, they were the users' already; library only, no topic copy.
 	legacyResearchBackfill := research.NewLegacyChatBackfill(db.Main,
 		files.NewResearchSourceWriter(filesStore, researchIngester.Unmetered(), researchLibrary, swapFinalizer, rssClient, swapDeleter))
-	mux.HandleFunc(jobs.TypeResearchExecution, worker.Instrument(worker.NewResearchExecutionHandler(worker.ResearchDeps{
+	researchHandler := worker.Instrument(worker.NewResearchExecutionHandler(worker.ResearchDeps{
 		Resolver: aiResolver,
 		Search:   searchService,
 		Redis:    rdb.Client,
@@ -374,7 +374,11 @@ func RunWorker(cfg *config.Config) error {
 			researchLibrary, swapFinalizer, rssClient, swapDeleter),
 		Access:   researchSourceAccess,
 		Notifier: notifyProducers,
-	})))
+	}))
+	mux.HandleFunc(jobs.TypeResearchExecution, researchHandler)
+	// A chat-based task an old server queued has no runId: the handler drops
+	// it without a retry.
+	mux.HandleFunc(jobs.TypeResearchExecutionLegacy, researchHandler)
 	// RAGAS sampling persists each judged sample to ragas_samples (migration
 	// 0072) in addition to the Prometheus histograms, so a score can be
 	// attributed to a KB, a message and a judge model after the fact.
