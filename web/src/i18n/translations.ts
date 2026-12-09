@@ -522,11 +522,6 @@ export const translations = {
 
     // Chat Area
     proSearch: { de: 'Pro-Suche', en: 'Pro Search' },
-    aiProvider: { de: 'KI-PROVIDER', en: 'AI PROVIDER' },
-    chatModel: { de: 'CHAT-MODELL', en: 'CHAT MODEL' },
-    embeddingModel: { de: 'EMBEDDING-MODELL', en: 'EMBEDDING MODEL' },
-    rerankModel: { de: 'RERANK-MODELL', en: 'RERANK MODEL' },
-    ttsModel: { de: 'TTS-MODELL', en: 'TTS MODEL' },
     promptSuggestions: { de: 'Vorschläge', en: 'Suggestions' },
     promptSuggestionsLoading: { de: 'Vorschläge werden geladen', en: 'Loading suggestions' },
     promptSuggestionsHint: { de: 'Fragevorschläge unter dem Eingabefeld eines neuen Chats.', en: 'Suggested questions under the input of a new chat.' },
@@ -1133,7 +1128,6 @@ export const translations = {
     resizeRightSidebar: { de: 'Rechte Seitenleiste Größe ändern', en: 'Resize right sidebar' },
 
     // KB settings errors
-    embeddingModelChangeConfirm: { de: 'Das Ändern des Embedding-Modells erfordert die Neuberechnung aller Embeddings für dieses Thema. Dies wird im Hintergrund gestartet und der Fortschritt wird angezeigt. Fortfahren?', en: 'Changing the embedding model requires recalculating all embeddings for this topic. This will be started in the background and progress will be shown. Continue?' },
     settingsUpdateError: { de: 'Fehler beim Aktualisieren der Einstellungen', en: 'Error updating settings' },
     standard: { de: 'Standard', en: 'Default' },
 
@@ -1866,13 +1860,13 @@ export const translations = {
     // Models per job (per-task model overrides moved from Agent tab)
     modelsPerJob: { de: 'Modelle pro Aufgabe', en: 'Models per job' },
     modelsPerJobDesc: {
-        de: 'Optionale Modell-Overrides für einzelne Hintergrund-Jobs. Leer = Standard-Chat-Modell des Themas (bzw. der globale Fast-Tier-Default, falls gesetzt).',
+        de: 'Optionale Modell-Overrides für einzelne Hintergrund-Jobs. Leer = Standard-Chat-Modell (bzw. der globale Fast-Tier-Default, falls gesetzt).',
         en: 'Optional model overrides for individual background jobs. Empty = use the topic’s default chat model (or the global fast-tier default if set).',
     },
     modelTierFast: { de: 'Globaler Fast-Tier-Default', en: 'Global fast-tier default' },
     modelTierFastHelp: {
-        de: 'Deployment-weiter Default für alle Fast-Tier-Aufgaben (CRAG-Grader, KG-Extraktor, kontextuelle Anreicherung, Self-RAG-Verifier, DAG-Critic, Longmem-Extraktor, Themen-Router, RAPTOR-Summariser). Per-Job-Overrides oben haben Vorrang. Leer = jede Aufgabe fällt auf das Chat-Modell des Themas zurück.',
-        en: 'Deployment-wide default for every fast-tier task (CRAG grader, KG extractor, contextual enricher, Self-RAG verifier, DAG critic, longmem extractor, topic router, RAPTOR summariser). Per-job overrides above win. Empty = each task falls back to the topic’s chat model.',
+        de: 'Deployment-weiter Default für alle Fast-Tier-Aufgaben (CRAG-Grader, KG-Extraktor, kontextuelle Anreicherung, Self-RAG-Verifier, DAG-Critic, Longmem-Extraktor, Themen-Router, RAPTOR-Summariser). Per-Job-Overrides oben haben Vorrang. Leer = jede Aufgabe fällt auf das Standard-Chat-Modell zurück.',
+        en: 'Deployment-wide default for every fast-tier task (CRAG grader, KG extractor, contextual enricher, Self-RAG verifier, DAG critic, longmem extractor, topic router, RAPTOR summariser). Per-job overrides above win. Empty = each task falls back to the default chat model.',
     },
 
     // Auth Tab
@@ -2114,13 +2108,13 @@ export const translations = {
     },
     cragGraderModel: { de: 'CRAG: Grader-Modell', en: 'CRAG: grader model' },
     cragGraderModelHelp: {
-        de: 'Optionales kleines/schnelles Modell, das nur für die Relevanzbewertung benutzt wird (z.B. gpt-4o-mini, gemma-3-4b). Leer = Standard-Chat-Modell des Themas. Spart Kosten und Latenz.',
+        de: 'Optionales kleines/schnelles Modell, das nur für die Relevanzbewertung benutzt wird (z.B. gpt-4o-mini, gemma-3-4b). Leer = Standard-Chat-Modell. Spart Kosten und Latenz.',
         en: 'Optional small/fast model used only for the relevance grader (e.g. gpt-4o-mini, gemma-3-4b). Empty = use the topic’s default chat model. Cuts cost and latency.',
     },
     contextualEnrichment: { de: 'Kontextuelle Chunk-Anreicherung', en: 'Contextual Chunk Enrichment' },
     contextualEnrichmentHelp: { de: 'Beim Importieren wird jeder Chunk per LLM mit einer Kontextbeschreibung angereichert, um die Suchgenauigkeit zu verbessern. Erhöht die Verarbeitungszeit und API-Kosten. Gilt nur für neu importierte Quellen.', en: 'During ingestion, each chunk is enriched with an LLM-generated context description to improve search accuracy. Increases processing time and API costs. Only applies to newly ingested sources.' },
     contextualEnrichmentModel: { de: 'Modell für kontextuelle Anreicherung', en: 'Contextual enrichment model' },
-    contextualEnrichmentModelHelp: { de: 'Modell, das während der Ingestion für die Chunk-Kontextgenerierung verwendet wird. Leer = Standard-Chat-Modell des Themas. Ein kleineres/schnelleres Modell hält den Ingestion-Durchsatz hoch.', en: "Model used to generate chunk context during ingestion. Empty = use the topic’s default chat model. A smaller/faster model keeps ingestion throughput high." },
+    contextualEnrichmentModelHelp: { de: 'Modell, das während der Ingestion für die Chunk-Kontextgenerierung verwendet wird. Leer = Standard-Chat-Modell. Ein kleineres/schnelleres Modell hält den Ingestion-Durchsatz hoch.', en: "Model used to generate chunk context during ingestion. Empty = use the topic’s default chat model. A smaller/faster model keeps ingestion throughput high." },
     fileInjectionFlagged: { de: 'Verdächtiger Text', en: 'Suspicious text' },
     fileInjectionFlaggedHelp: { de: 'Ihr Text enthält Formulierungen, die wie Anweisungen an die KI aussehen (mögliche Prompt-Injection). Nur ein Hinweis: Die Quellen werden normal importiert und durchsucht.', en: 'Their text contains phrases that read like instructions to the AI (possible prompt injection). Advisory only: the sources are indexed and searched as usual.' },
     fileInjectionSummaryOne: { de: '1 Quelle mit verdächtigem Text', en: '1 source with suspicious text' },
@@ -2147,7 +2141,7 @@ export const translations = {
         de: 'Anzahl der Chunks pro Embedding-API-Aufruf während der Ingestion. Der wichtigste Durchsatz-Regler für Massen-Re-Ingests (z. B. nach einem Embedder-Wechsel). Standard 20 — auf das Batch-Limit des Embedding-Anbieters abstimmen.',
         en: "Number of chunks sent per embedding API call during ingestion. The main throughput knob for bulk re-ingests (e.g. after an embedder change). Default 20 — set to match the embedding provider's batch limit.",
     },
-    useKbDefaultModel: { de: 'Standardmodell des Themas verwenden', en: "Use the topic’s default model" },
+    useDefaultModel: { de: 'Standardmodell verwenden', en: "Use the default model" },
     factcheckInChat: { de: 'Antworten im Chat verifizieren', en: 'Verify answers in chat' },
     factcheckInChatHelp: { de: 'Führt eine Verifizierung jeder Antwort nach dem Streaming durch; das Ergebnis erscheint als Badge neben den Zitaten.', en: 'Runs a verification pass on every answer after streaming completes; the result appears as a badge next to citations.' },
     chatTurnBudgetSeconds: { de: 'Turn-Budget: Wall-Clock (Sekunden)', en: 'Turn budget: wall-clock (seconds)' },
@@ -2187,7 +2181,7 @@ export const translations = {
     },
     chatSelfRAGModel: { de: 'Self-RAG Modell-Override', en: 'Self-RAG model override' },
     chatSelfRAGModelHelp: {
-        de: 'LLM für die Self-RAG-Verifikation. Leer = Standard-Chat-Modell des Themas. Empfohlen: Gemma/Qwen3 4B-Klasse — Strukturierte-Output-Aufgabe, kein Reasoning.',
+        de: 'LLM für die Self-RAG-Verifikation. Leer = Standard-Chat-Modell. Empfohlen: Gemma/Qwen3 4B-Klasse — Strukturierte-Output-Aufgabe, kein Reasoning.',
         en: 'LLM used for Self-RAG verification. Empty = the topic’s default chat model. Recommended: Gemma/Qwen3 4B class — structured-output task, not reasoning.',
     },
     agentSectionLongmem: { de: 'Long-Term-Memory', en: 'Long-term memory' },
@@ -2213,7 +2207,7 @@ export const translations = {
     },
     chatLongmemExtractionModel: { de: 'Modell-Override für Fakten-Extraktion', en: 'Model override for fact extraction' },
     chatLongmemExtractionModelHelp: {
-        de: 'LLM für die Salient-Fact-Extraktion. Leer = Standard-Chat-Modell des Themas. Empfohlen: kleines schnelles Modell — die Aufgabe ist Structured-Output, nicht Reasoning.',
+        de: 'LLM für die Salient-Fact-Extraktion. Leer = Standard-Chat-Modell. Empfohlen: kleines schnelles Modell — die Aufgabe ist Structured-Output, nicht Reasoning.',
         en: 'LLM used for salient-fact extraction. Empty = the topic’s default chat model. Recommended: a small fast model — the task is structured output, not reasoning.',
     },
     chatGraphRoutingEnabled: { de: 'Graph-Routing (GraphRAG-Heuristik)', en: 'Graph routing (GraphRAG heuristic)' },
@@ -2228,7 +2222,7 @@ export const translations = {
     },
     kgExtractionModel: { de: 'KG-Extraktor: Modell-Override', en: 'KG extractor: model override' },
     kgExtractionModelHelp: {
-        de: 'Modell für die KG-Extraktion. Leer = Standard-Chat-Modell des Themas. Empfohlen: ein kleines schnelles Modell — die Aufgabe ist Structured-Output, nicht Reasoning.',
+        de: 'Modell für die KG-Extraktion. Leer = Standard-Chat-Modell. Empfohlen: ein kleines schnelles Modell — die Aufgabe ist Structured-Output, nicht Reasoning.',
         en: 'Model used for KG extraction. Empty = the topic’s default chat model. Recommended: a small fast model — the task is structured output, not reasoning.',
     },
     raptorEnabled: { de: 'RAPTOR hierarchische Indizierung', en: 'RAPTOR hierarchical indexing' },
@@ -2253,8 +2247,8 @@ export const translations = {
     },
     raptorSummaryModel: { de: 'RAPTOR: Zusammenfassungs-Modell', en: 'RAPTOR: summary model' },
     raptorSummaryModelHelp: {
-        de: 'Per-Task-Override für das Zusammenfassungs-LLM. Leer → Fast-Tier-Resolver (per-task → model_tier_fast → Chat-Modell des Themas). Aufgabe ist Structured-Output (≤4 Sätze, Entitäten/Daten erhalten) — ein kleines schnelles Modell genügt.',
-        en: 'Per-task override for the summary LLM. Empty → fast-tier resolver (per-task → model_tier_fast → the topic’s chat model). Task is constrained-output (≤4 sentences, preserve entities/dates) — a small fast model does well.',
+        de: 'Per-Task-Override für das Zusammenfassungs-LLM. Leer → Fast-Tier-Resolver (per-task → model_tier_fast → Standard-Chat-Modell). Aufgabe ist Structured-Output (≤4 Sätze, Entitäten/Daten erhalten) — ein kleines schnelles Modell genügt.',
+        en: 'Per-task override for the summary LLM. Empty → fast-tier resolver (per-task → model_tier_fast → the default chat model). Task is constrained-output (≤4 sentences, preserve entities/dates) — a small fast model does well.',
     },
     raptorParentChildConflict: {
         de: 'Konflikt mit Parent-Child-Chunking — RAPTOR wird beim Ingest übersprungen, solange parent_child_enabled aktiv ist.',
@@ -2337,8 +2331,8 @@ export const translations = {
     },
     chatCorpusTableModel: { de: 'Korpus-Tabelle: Modell-Override', en: 'Corpus table: model override' },
     chatCorpusTableModelHelp: {
-        de: 'Modell für Spaltenplanung + Extraktion pro Quelle. Fällt zurück auf model_tier_fast, dann das Chat-Modell des Themas.',
-        en: 'Model for column planning + per-source extraction. Falls through to model_tier_fast, then the topic’s chat model.',
+        de: 'Modell für Spaltenplanung + Extraktion pro Quelle. Fällt zurück auf model_tier_fast, dann das Standard-Chat-Modell.',
+        en: 'Model for column planning + per-source extraction. Falls through to model_tier_fast, then the default chat model.',
     },
     chatCorpusTableMaxFiles: { de: 'Korpus-Tabelle: max. Quellen', en: 'Corpus table: max sources' },
     chatCorpusTableMaxFilesHelp: {
@@ -2408,7 +2402,7 @@ export const translations = {
     ragasSamplingEnabled: { de: 'RAGAS-Sampling (kontinuierliche Qualitätsmessung)', en: 'RAGAS sampling (continuous quality measurement)' },
     ragasSamplingEnabledHelp: {
         de: 'Wenn aktiviert: für einen konfigurierbaren Anteil der abgeschlossenen Chat-Antworten (s. Rate unten) wird ein Hintergrund-Asynq-Task auf QueueBatch eingereiht, der den bestehenden eval.Judge gegen die Antwort laufen lässt (Faithfulness, Answer-Relevance, Context-Precision). Ergebnisse landen als Prometheus-Histogramme `rag_ragas_*_score` plus Outcome-Counter `rag_ragas_sample_total{outcome}`. Standard: aus. Kosten: drei zusätzliche LLM-Aufrufe pro gesamplete Antwort (mit dem im Thema konfigurierten Chat-Modell, Temperature=0.0 für Reproduzierbarkeit). Drop-in für Drift-Erkennung im Produktionsverkehr — den Goldenset-Eval ersetzt es nicht.',
-        en: 'When on: for a configurable fraction of completed chat responses (see rate below), a background Asynq task on QueueBatch runs the existing eval.Judge against the response (faithfulness, answer relevance, context precision). Results land as Prometheus histograms `rag_ragas_*_score` plus the outcome counter `rag_ragas_sample_total{outcome}`. Default: off. Cost: three additional LLM calls per sampled response (using the chat model configured per topic at temperature=0.0 for reproducibility). Drop-in for production-traffic drift detection — does not replace the golden-set eval.',
+        en: 'When on: for a configurable fraction of completed chat responses (see rate below), a background Asynq task on QueueBatch runs the existing eval.Judge against the response (faithfulness, answer relevance, context precision). Results land as Prometheus histograms `rag_ragas_*_score` plus the outcome counter `rag_ragas_sample_total{outcome}`. Default: off. Cost: three additional LLM calls per sampled response (using the default chat model at temperature=0.0 for reproducibility). Drop-in for production-traffic drift detection — does not replace the golden-set eval.',
     },
     ragasSamplingRate: { de: 'RAGAS-Sampling-Rate', en: 'RAGAS sampling rate' },
     ragasSamplingRateHelp: {
@@ -2442,7 +2436,7 @@ export const translations = {
     },
     chatConflictModel: { de: 'Widersprüche: Modell', en: 'Conflicts: model' },
     chatConflictModelHelp: {
-        de: 'Fast-Tier-Modell für den Vergleichsaufruf. Leer lassen, um model_tier_fast zu verwenden (und ersatzweise das Chat-Modell des Themas).',
+        de: 'Fast-Tier-Modell für den Vergleichsaufruf. Leer lassen, um model_tier_fast zu verwenden (und ersatzweise das Standard-Chat-Modell).',
         en: 'Fast-tier model for the comparison call. Leave empty to use model_tier_fast (falling back to the topic\'s chat model).',
     },
     chatConflictMaxChunks: { de: 'Widersprüche: max. Quellen', en: 'Conflicts: max sources' },
@@ -2881,8 +2875,8 @@ export const translations = {
     },
     queryDecomposeModel: { de: 'Decomposition: Modell-Override', en: 'Decomposition: model override' },
     queryDecomposeModelHelp: {
-        de: 'LLM für die Sub-Frage-Decomposition. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Chat-Modell des Themas). Aufgabe ist Structured-Output (2-4 Strings), keine Reasoning — ein kleines schnelles Modell genügt.',
-        en: 'LLM used for sub-question decomposition. Empty = fast-tier resolver (per-task → model_tier_fast → the topic’s chat model). The task is structured output (2-4 strings), not reasoning — a small fast model does well.',
+        de: 'LLM für die Sub-Frage-Decomposition. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Standard-Chat-Modell). Aufgabe ist Structured-Output (2-4 Strings), keine Reasoning — ein kleines schnelles Modell genügt.',
+        en: 'LLM used for sub-question decomposition. Empty = fast-tier resolver (per-task → model_tier_fast → the default chat model). The task is structured output (2-4 strings), not reasoning — a small fast model does well.',
     },
 
     // ---------------------------------------------------------------
@@ -2900,8 +2894,8 @@ export const translations = {
     },
     chatLongmemConflictModel: { de: 'Konflikt-Klassifikator: Modell-Override', en: 'Conflict classifier: model override' },
     chatLongmemConflictModelHelp: {
-        de: 'LLM für den Konflikt-Klassifikator. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Chat-Modell des Themas). Aufgabe ist Structured-Output (ein JSON-Verdict), kein Reasoning.',
-        en: 'LLM used for the conflict classifier. Empty = fast-tier resolver (per-task → model_tier_fast → the topic’s chat model). The task is structured output (one JSON verdict), not reasoning.',
+        de: 'LLM für den Konflikt-Klassifikator. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Standard-Chat-Modell). Aufgabe ist Structured-Output (ein JSON-Verdict), kein Reasoning.',
+        en: 'LLM used for the conflict classifier. Empty = fast-tier resolver (per-task → model_tier_fast → the default chat model). The task is structured output (one JSON verdict), not reasoning.',
     },
     chatLongmemConflictCandidates: { de: 'Konflikt-Kandidatenpool-Größe', en: 'Conflict candidate pool size' },
     chatLongmemConflictCandidatesHelp: {
@@ -3019,8 +3013,8 @@ export const translations = {
     },
     chatContextCompressionModel: { de: 'Kompression: Modell-Override', en: 'Compression: model override' },
     chatContextCompressionModelHelp: {
-        de: 'LLM für den Evidentialitäts-Klassifikator. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Chat-Modell des Themas). Aufgabe ist Structured-Output (ein JSON-Objekt mit N Floats), kein Reasoning — ein kleines schnelles Modell reicht.',
-        en: 'LLM used for the evidentiality classifier. Empty = fast-tier resolver (per-task → model_tier_fast → the topic’s chat model). The task is constrained output (one JSON object with N floats), not reasoning — a small fast model is sufficient.',
+        de: 'LLM für den Evidentialitäts-Klassifikator. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Standard-Chat-Modell). Aufgabe ist Structured-Output (ein JSON-Objekt mit N Floats), kein Reasoning — ein kleines schnelles Modell reicht.',
+        en: 'LLM used for the evidentiality classifier. Empty = fast-tier resolver (per-task → model_tier_fast → the default chat model). The task is constrained output (one JSON object with N floats), not reasoning — a small fast model is sufficient.',
     },
 
     // ---------------------------------------------------------------
