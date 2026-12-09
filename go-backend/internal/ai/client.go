@@ -221,6 +221,12 @@ type ChatRequest struct {
 	// enable_thinking, so the switch must be sent explicitly. nil → dropped via
 	// omitempty (non-reasoning calls keep their original request bytes).
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+	// ContinueFinalMessage and AddGenerationPrompt are vLLM extensions: with
+	// continue_final_message=true and add_generation_prompt=false the model
+	// continues the last (assistant) message instead of starting a new turn.
+	// Only the thinking-budget continuation sets them (thinking_budget.go).
+	ContinueFinalMessage bool  `json:"continue_final_message,omitempty"`
+	AddGenerationPrompt  *bool `json:"add_generation_prompt,omitempty"`
 }
 
 // ThinkingChatTemplateKwargs returns the chat_template_kwargs that switch a
