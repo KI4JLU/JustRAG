@@ -164,28 +164,8 @@ func RunWorker(cfg *config.Config) error {
 	if dc := buildDoclingClient(ctx, chatStore, aiResolver); dc != nil {
 		doclingClient = dc
 		parseIdentity = "docling:" + dc.BaseURL()
-		doclingFront = append(doclingFront,
-			&docling.FallbackParser{
-				Primary:  &docling.DoclingPDFParser{Client: dc},
-				Fallback: &parser.PDFParser{},
-			},
-			&docling.FallbackParser{
-				Primary:  &docling.DoclingDocxParser{Client: dc},
-				Fallback: &parser.DocxParser{},
-			},
-			&docling.FallbackParser{
-				Primary:  &docling.DoclingPptxParser{Client: dc},
-				Fallback: &parser.PptxParser{},
-			},
-		)
-		// Only intercept standalone image uploads when captioning is on: with
-		// it off, Docling would add nothing over the cheaper Tesseract-only
-		// ImageParser, so we leave that path unchanged.
+		doclingFront = append(doclingFront, doclingFrontParsers(dc, 0)...)
 		if dc.Options.PictureDescription {
-			doclingFront = append(doclingFront, &docling.FallbackParser{
-				Primary:  &docling.DoclingImageParser{Client: dc},
-				Fallback: &parser.ImageParser{},
-			})
 			slog.Info("docling image captioning enabled for standalone image uploads")
 		}
 		// Both enrichments fail the whole document when the sidecar cannot
