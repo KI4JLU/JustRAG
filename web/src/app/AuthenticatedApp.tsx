@@ -36,6 +36,7 @@ import { useWebSources } from '../hooks/useWebSources';
 import { useViewState } from '../hooks/useViewState';
 import { useLocation, useRouter } from '@tanstack/react-router';
 import { useAppNavigate, useAppRoute } from '../routing/navigation';
+import { LEGAL_PATHS } from '../routing/legal';
 import { useKbSettings } from '../hooks/useKbSettings';
 import { useKbLifecycle } from '../hooks/useKbLifecycle';
 import { openTopicSettings, useTopicSettings } from '../hooks/useTopicSettings';
@@ -61,7 +62,6 @@ import { TopicModals } from '../components/topics/TopicModals';
 // Lazy load heavy components
 const KbSettingsPanel = lazy(() => import('../components/kbSettings/KbSettingsPanel').then(module => ({ default: module.KbSettingsPanel })));
 
-import { LegalPage } from '../pages/LegalPage';
 import { PolicyAcceptanceGate } from '../components/shell/PolicyAcceptanceDialog';
 import { JoinInviteDialog } from '../components/shell/JoinInviteDialog';
 import { JoinGlossaryDialog } from '../components/shell/JoinGlossaryDialog';
@@ -78,26 +78,11 @@ const LoadingFallback = () => (
 );
 
 export default function AuthenticatedApp() {
-  /* `ToastProvider` and `ToastContainer` used to be here, inside
-   * `ModalProvider`. They moved up to App.tsx's root (card KI-740) because
-   * this component is only the AUTHENTICATED half of the tree, and
-   * `LegalPage` — rendered by `Login` on the unauthenticated route — calls
-   * `useToast()`, so the legal pages threw before login. They are NOT
-   * duplicated here: exactly one provider and one container exist in the
-   * tree, and a nested second provider would split the toast store in two.
-   *
-   * `ModalProvider` stays. It has the identical shape — mounted on the
-   * authenticated half only — but no current trigger: the app components
-   * `Login` renders are `Footer`, `FieldRow` and `LegalPage` (everything
-   * else in it comes from @ki4jlu/design-system), and none of those three,
-   * nor `AppUpdateProvider`, imports `contexts/ModalContext` at all. Every
-   * `useModalContext()` call site sits inside this authenticated tree —
-   * `grep -rn "useModalContext()" src` is the check, and it is a grep and
-   * not a number here on purpose, so it cannot go stale. Moving the
-   * provider anyway would have been a second, unmotivated change in the
-   * KI-740 diff. If an unauthenticated surface ever does need a confirm
-   * dialog, it has the same latent bug and the same fix applies.
-   */
+  /* The toast provider sits at the root (AppRoot), not here: the public
+   * pages outside this tree (the login, the legal pages, the password setup)
+   * toast too, and a second provider would split the store in two.
+   * `ModalProvider` stays here: every `useModalContext()` call site is inside
+   * this signed-in tree (`grep -rn "useModalContext()" src`). */
   const { user } = useAuth();
 
   return (
@@ -448,7 +433,9 @@ function AuthenticatedAppInner() {
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
-    onViewLegal: (page) => navigateTo({ view: page }),
+    // A new tab: the legal pages are public, outside this tree, so the same tab
+    // would unmount the app with its unsent drafts and running answers.
+    onViewLegal: (page) => { window.open(router.buildLocation({ to: LEGAL_PATHS[page] }).href, '_blank', 'noopener'); },
     onOpenTopic: searchNav.openTopic,
     onOpenSource: (source) => { void searchNav.openSource(source); },
     onOpenChat: (target) => { void searchNav.openChat(target); },
@@ -543,10 +530,6 @@ function AuthenticatedAppInner() {
         </div>
       </div>
     );
-  }
-
-  if (view === 'terms' || view === 'privacy' || view === 'accessibility') {
-    return <LegalPage page={view} onBack={goHome} siteConfigs={siteConfigs} />;
   }
 
   /* The overview pages and the topic view share ONE shell (`AppFrame`),

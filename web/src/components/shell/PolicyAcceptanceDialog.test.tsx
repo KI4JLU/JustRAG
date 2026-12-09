@@ -27,10 +27,6 @@ const toast = { info: vi.fn(), error: vi.fn(), success: vi.fn(), warning: vi.fn(
 vi.mock('../../contexts/ToastContext', () => ({
     useToast: () => toast,
 }));
-let pathname = '/';
-vi.mock('@tanstack/react-router', () => ({
-    useLocation: () => ({ pathname }),
-}));
 
 const required = (version: string) => ({ data: { version, required: true } });
 
@@ -41,19 +37,10 @@ describe('PolicyAcceptanceGate', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
         vi.resetAllMocks();
-        pathname = '/';
     });
 
     it('shows nothing when no acceptance is required', async () => {
         (axios.get as Mock).mockResolvedValue({ data: { version: '', required: false } });
-        renderGate();
-        await waitFor(() => expect(axios.get).toHaveBeenCalled());
-        expect(screen.queryByText('policyNoticeTitle')).not.toBeInTheDocument();
-    });
-
-    it('stays off on the legal pages it links to', async () => {
-        pathname = '/terms';
-        (axios.get as Mock).mockResolvedValue(required('v1'));
         renderGate();
         await waitFor(() => expect(axios.get).toHaveBeenCalled());
         expect(screen.queryByText('policyNoticeTitle')).not.toBeInTheDocument();
@@ -97,7 +84,7 @@ describe('PolicyAcceptanceGate', () => {
         expect(axios.post).toHaveBeenLastCalledWith(expect.any(String), { version: 'v2' });
     });
 
-    it('links the legal pages in a new tab, where the gate stays off', async () => {
+    it('links the legal pages in a new tab (public, outside the gate: routing/legal.ts)', async () => {
         (axios.get as Mock).mockResolvedValue(required('v1'));
         renderGate();
         const terms = await screen.findByRole('link', { name: /^termsOfUseTitle ?\(opensInNewTab\)$/ });

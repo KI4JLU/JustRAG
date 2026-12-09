@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import axios from 'axios';
 import { installKbPreviewInterceptor, setKbPreview } from '../preview/kbPreview';
 import { Loader2 } from 'lucide-react';
-import { useRouterState } from '@tanstack/react-router';
+import { useRouter, useRouterState } from '@tanstack/react-router';
 import type { User as UserType } from '../types';
 import { API_BASE_URL } from '../api';
 import { SITE_CONFIG_UPDATED_EVENT } from '../utils/siteConfigEvents';
@@ -20,9 +20,12 @@ import { goToSsoLogin, reloadPage, startSsoReauth } from '../routing/sessionExpi
 import { discardStashedDrafts, stashLiveDrafts } from '../utils/composerDraftStash';
 import { clearStoredSession } from '../components/translator/translatorSessionStorage';
 import { SETUP_PASSWORD_PATH } from '../utils/accountManagement';
+import { isLegalPage } from '../routing/legal';
+import { routeFromPath, useAppRoute } from '../routing/navigation';
 // Lazy load
 const Login = lazy(() => import('../pages/Login'));
 const SetupPassword = lazy(() => import('../pages/SetupPassword'));
+const LegalPage = lazy(() => import('../pages/LegalPage').then((m) => ({ default: m.LegalPage })));
 const AuthenticatedApp = lazy(() => import('./AuthenticatedApp'));
 
 const LoadingFallback = () => (
@@ -65,7 +68,14 @@ export function AppRoot() {
   useVersionCheck();
   // The password setup page a setup/reset link opens: public, and shown signed
   // in or not (an admin may open a link in their own browser to try it).
-  const onSetupPasswordPage = useRouterState({ select: (s) => s.location.pathname }) === SETUP_PASSWORD_PATH;
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const onSetupPasswordPage = pathname === SETUP_PASSWORD_PATH;
+  // The legal pages: public, the same page signed in or out — rendered before
+  // the login / signed-in split, so neither redirects away from them and the
+  // AI-use notice (inside the signed-in app) never covers them.
+  const route = useAppRoute();
+  const legalPage = isLegalPage(route.view) ? route.view : null;
+  const router = useRouter();
 
   // Auth state
   const [user, setUser] = useState<UserType | null>(() => {
@@ -94,6 +104,16 @@ export function AppRoot() {
   // 401 handlers are registered in an effect, and a request a child sends
   // right after a login is answered through the ones registered before it.
   const tokenRef = useRef(token);
+  // Leaving the signed-in app for a legal page in the same tab (Back, a typed
+  // URL) unmounts it, since the legal pages are outside it: its unsent composer
+  // text is parked as at the end of a session and comes back with the app
+  // (utils/composerDraftStash.ts). In render, before the unmount clears it.
+  const [shownLegal, setShownLegal] = useState(legalPage);
+  if (shownLegal !== legalPage) {
+    if (legalPage && !shownLegal && token && user) stashLiveDrafts();
+    setShownLegal(legalPage);
+  }
+
   const applyToken = useCallback((next: string | null) => {
     tokenRef.current = next;
     setToken(next);
@@ -243,7 +263,12 @@ export function AppRoot() {
     localStorage.removeItem('user');
     clearStoredSession();
 
-    if (userRef.current?.authMethod === 'oidc'
+    // On a public page (a legal page) an expired session does not interrupt
+    // the reader: the session ends here, and the login follows when they
+    // leave the page.
+    // Read off the address bar, not the last render: on Back the URL is
+    // already the legal page's while the app is still on screen.
+    if (userRef.current?.authMethod === 'oidc' && !isLegalPage(routeFromPath(router, window.location.pathname).view)
       && startSsoReauth(window.location.pathname + window.location.search)) {
       // The page is going away. Should it still be here after
       // SSO_LEAVE_TIMEOUT_MS — the navigation did not happen, or the browser
@@ -256,7 +281,7 @@ export function AppRoot() {
     }
 
     showSessionExpiredLogin();
-  }, [showSessionExpiredLogin]);
+  }, [showSessionExpiredLogin, router]);
 
   // Keep the site config fresh while the app is open, so the system notice
   // follows its setting — switched on or off in the admin dialog or through
@@ -418,7 +443,9 @@ export function AppRoot() {
             * --------------------------------------------------------------- */}
           <ToastProvider muteErrors={areErrorToastsMuted}>
             <Suspense fallback={<LoadingFallback />}>
-              {onSetupPasswordPage ? (
+              {legalPage ? (
+                <LegalPage page={legalPage} siteConfigs={siteConfigs} />
+              ) : onSetupPasswordPage ? (
                 <SetupPassword siteConfigs={siteConfigs} signedInAs={token && user ? user.username : undefined} onSignOut={handleLogout} />
               ) : (!token || !user) ? (
                 <Login
