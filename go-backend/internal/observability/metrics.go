@@ -138,6 +138,30 @@ var completionDuration = promauto.NewHistogramVec(
 	[]string{"stream"},
 )
 
+var (
+	promptTokens = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name:        "rag_llm_prompt_tokens_total",
+		Help:        "Prompt tokens reported by the model provider, including cached tokens.",
+		ConstLabels: commonLabels,
+	}, []string{"model", "path"})
+	cachedPromptTokens = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name:        "rag_llm_cached_prompt_tokens_total",
+		Help:        "Prompt tokens the model provider reports as cache hits.",
+		ConstLabels: commonLabels,
+	}, []string{"model", "path"})
+)
+
+// RecordPromptTokens adds one model call's reported usage. The path is completion or stream.
+func RecordPromptTokens(model, path string, prompt, cached int) {
+	// A provider with missing usage contributes nothing. Negative counters from
+	// malformed upstream responses must never be passed to Prometheus Add.
+	if prompt <= 0 && cached <= 0 {
+		return
+	}
+	promptTokens.WithLabelValues(model, path).Add(float64(max(0, prompt)))
+	cachedPromptTokens.WithLabelValues(model, path).Add(float64(max(0, cached)))
+}
+
 // RecordCompletion records one completed LLM call (streaming or not).
 func RecordCompletion(stream bool, durationSeconds float64) {
 	completionDuration.WithLabelValues(strconv.FormatBool(stream)).Observe(durationSeconds)

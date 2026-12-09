@@ -89,6 +89,7 @@ func TestMetricsExposed_HaveExpectedNamesAndPrefix(t *testing.T) {
 	RecordSearch("de", 1, 0.5, 0.1)
 	RecordFactcheck(true, 90, 0.2)
 	RecordCompletion(false, 0.3)
+	RecordPromptTokens("test", "stream", 10, 2)
 	RecordLowConfidence()
 	RecordEmbeddingCacheHit()
 	RecordEmbeddingCacheMiss()
@@ -106,6 +107,8 @@ func TestMetricsExposed_HaveExpectedNamesAndPrefix(t *testing.T) {
 		"rag_factcheck_score",
 		"rag_factcheck_duration_seconds",
 		"rag_completion_duration_seconds",
+		"rag_llm_prompt_tokens_total",
+		"rag_llm_cached_prompt_tokens_total",
 		"rag_low_confidence_answers_total",
 		"rag_embedding_cache_hits_total",
 		"rag_embedding_cache_misses_total",
