@@ -123,7 +123,7 @@ function Harness({ onOpenTopic }: StoryArgs) {
         <AppNavProvider
           value={{
             onViewMyTopics: idle(), onViewSharedTopics: idle(), onViewDiscover: idle(), onViewFiles: idle(), onViewTranslator: idle(), onViewProfile: idle(),
-            onEditGlobalKb: idle(), onViewLegal: idle(), onOpenTopic, onOpenSource: idle(), onOpenChat: idle(),
+            onViewLegal: idle(), onOpenTopic, onOpenSource: idle(), onOpenChat: idle(),
             onOpenTopicSettings: idle(), onOpenRagSettings: idle(), onViewNotifications: idle(), onOpenChatById: idle(),
           }}
         >

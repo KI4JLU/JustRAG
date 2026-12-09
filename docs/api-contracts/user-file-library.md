@@ -20,16 +20,22 @@ UserFile = {
   mime: string,
   size: number,          // bytes
   createdAt: string,     // RFC 3339
-  origin: "upload" | "text" | "url" | "crawl",
+  origin: "upload" | "text" | "url" | "crawl" | "research",
                          // where it came from, set at creation (a dedup hit keeps the first, unless an upload or text hits a page the list hides, see "Synced sources"):
                          // upload (also chat attachments, Open WebUI files), a text source,
                          // a fetched (url) or crawled/searched (crawl) web page — stored as
-                         // Markdown, so origin, not name or mime, marks it as a web page
+                         // Markdown, so origin, not name or mime, marks it as a web page;
+                         // research = a web research report (migration 0133)
   kbs: KBLink[],         // always present, [] when in no KB
+  research?: ResearchMeta, // only on a research report: the run that wrote it
   folderId?: string,     // the library folder it sits in; omitted at the top level
   replacesId?: string    // the older library file this one replaces (POST …/replace)
 }
 KBLink  = { kbId: string, fileId: string, status: string }
+ResearchMeta = { runId: string, goal: string, mode: "web" | "kb", language: string,
+                 kbId?: string,     // the topic it ran in; omitted once that topic is gone
+                 createdAt: string, // when the run started (RFC 3339)
+                 urls: string[] }   // the web pages its report cites
 Folder  = { id: string, name: string, parentId?: string, createdAt: string }
           // fileId = the KB's indexed copy (files row); status = that copy's ingest
           // status (pending | processing | completed | partial | error).
@@ -174,6 +180,35 @@ Topics that subscribe to the same feed, space or repository share one entry. Its
 
 A text source is a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown` — the same rule for adoption; deduplicated by content per author, a dedup hit keeping the existing name; quota-charged before hashing) and the KB row is its copy (`origin: "text"`, `userFileId` set, `name` = the title). Same refusals as before, plus `409 {"error":"already_in_kb","code":"already_in_kb","fileId"}` for the same text twice in one KB and `413 quota_exceeded`.
 
+### POST /api/kb/{id}/web-research (changed, migration 0133)
+
+A web research run ends as a library source, not a chat (API.md "Research and export" has the
+run endpoints). The finished report is a Markdown library file of the runner (`origin:
+"research"`, named after the goal with `.md`, deduplicated by content, quota-charged — a full library refuses the start with `413
+quota_exceeded`, and a run that started stores its report even past the quota; a dedup hit
+on the caller's own upload or text becomes that report, `origin` included) — the
+goal as its title, the report, then the cited pages as a numbered `Sources`/`Quellen` list —
+and the KB row is its copy (`origin: "research"`, `uploadedBy` = the runner, `name` = the goal),
+parsed, screened and indexed like a text source, so a chat in that topic can cite it. When the
+runner may no longer add sources to the topic by the time the run ends, the report is in the
+library only. Like any library file it can be moved into folders, adopted into other topics and
+deleted (`cascade.DeleteUserFile`, which removes its run too). Running it again
+(`replacesFileId`) makes a new library file that `replacesId` the old one; in the topic of the
+run its copy takes the old copy's place once indexed, other topics keep the old version until
+the library's replace moves them. `GET /api/library/files/{id}/docx` exports a report as Word.
+
+The research chats from before (`chats.type` `research` / `academic-research`) are moved by the
+worker's maintenance (`research.LegacyChatBackfill`, after start and hourly while any are left,
+one worker at a time): each report becomes such a library file of the chat's owner, outside the
+quota, with a run row as its metadata (`kb_id` = the chat's topic, so it can run again there).
+It gets **no topic copy**: a research chat was private to its author, so its report is not made a
+source other members see; the owner can add it from the library. Follow-up turns asked in the
+chat are kept in the file after the report (`## Nachfragen`), and the academic import's paper
+list becomes the source list (a DOI without address as `https://doi.org/…`). A chat idle for less
+than 3 hours is left for a later pass (an old worker may still be writing it during a rolling
+upgrade), and a chat that changed while it was moved stays. Then the chat goes. A chat without a
+report is deleted. Search no longer offers these chats meanwhile.
+
 ### POST /api/kb/{id}/fetch-url, POST /api/kb/{id}/add-sources (changed)
 
 Each fetched, crawled or searched page is a library file of the topic's owner (on a public topic, which has no owner, of the importer), quota-charged to that owner; the KB row is its copy (`origin` `url` / `crawl`, `uploadedBy` = importer, `userFileId`). Every import is a snapshot: changed content makes a new library file, unchanged content is a dedup hit — `fetch-url` answers `409 already_in_kb`, `add-sources` reports the page under `skipped: [{"title","reason":"already_in_kb"}]` and adds the others. `413 quota_exceeded` stops the request (usage numbers only when the caller is the owner; pages before it stay added — re-read the list). A library file created by a failed import is removed again. `add-sources` takes an optional `"crawl": {"startUrl"}`: the topic records the call as one crawl (`web_crawls`) and its page copies point at it, so the library lists the crawl as one entry (see Synced sources). A call that adds no page (all skipped, or the first one failed) leaves no crawl. Every `fetch-url` page with an http(s) address is a web source of its own (`kind: page`, migration 0125), with `origin: url`. A page `add-sources` adds without a crawl (a web search result, `origin: url`) is not: the client sends its text, which the user may have edited, and a sync would replace it with the fetched page; every stored text page starts with `# <title>` and `Source: <url>`. A topic's web sources are managed like its RSS feeds (`/api/kb/{id}/web-sources`: schedule, pause, sync now, remove; API.md "Web sources"): a sync re-fetches each page, and a changed page becomes a new library file of its owner that replaces the old one in that topic (as `POST /api/library/files/{id}/replace` with `deleteOld`). In the library a web source is one entry like a crawl (its `kbs[].sourceId` is the web source id). Pages added before crawls were recorded get theirs from the worker's maintenance (once per start, `files.LegacyCrawlBackfill`): the pages of one topic and importer added within two minutes of each other are one crawl, named by the common prefix of their addresses (the `Source:` line of each page: scheme, host and the path segments they share); a group of one page (a web search result), a group across several hosts (a web search) or a page without an address stays under its topic.
@@ -217,7 +252,7 @@ Errors: 400 `{"error":"userFileIds must contain 1-100 ids"}`, 401, 403 (no `edit
 
 ### POST /api/kb/{id}/chat/attachments with `{"userFileId"}` (attach by id)
 
-Attaches one of the caller's library files to the composer without a re-upload (drag from Dateien into the prompt input). Body `{"userFileId": string}`, `Content-Type: application/json`. Owner-only like the library routes. No file record or KB copy is created and nothing is indexed (a first read may fill the file's parsed-text cache), so it is **not** gated by `addSources`; it works wherever chat attachments are on. `{id}` only decides the token budget (the KB answer model's).
+Attaches one of the caller's library files to the composer without a re-upload (drag from Dateien into the prompt input). Body `{"userFileId": string}`, `Content-Type: application/json`. Owner-only like the library routes. No file record or KB copy is created and nothing is indexed (a first read may fill the file's parsed-text cache), so it is **not** gated by `addSources`; it works wherever chat attachments are on. The token budget is the default chat model's.
 
 200: `{"id","name","mime","size","tokens"}` — the same body as the multipart upload; send `id` in `attachmentIds` of `POST /api/kb/{id}/chat`. Errors: `400 {"error":"invalid request body"}` (not exactly one JSON object, or over 4 KiB); `404 {"error":"file not found"}` for a malformed, missing or foreign id; `415 unsupported_file_type`, `422 file_unreadable` / `no_text` / `parse_timeout` / `too_large_for_context` (with `tokens`, `limit`), `503` when chat attachments are not wired — as for an upload (API.md, "Chat attachments as context").
 

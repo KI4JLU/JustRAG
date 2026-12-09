@@ -24,7 +24,7 @@ const MaxRoleWriterTopicRunes = 255
 // the client puts the result into its draft.
 type RoleWriterHandler struct {
 	resolver *ai.ConfigResolver
-	// model picks the model per request ("" = the KB's chat model): the
+	// model picks the model per request ("" = the default chat model): the
 	// fast tier, since a reasoning chat model spends most of a call thinking.
 	model func(context.Context) string
 }

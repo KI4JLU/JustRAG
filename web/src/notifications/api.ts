@@ -9,7 +9,7 @@ import { API_BASE_URL } from '../api';
 
 export const NOTIFICATION_TYPES = [
   'kb_updated', 'source_updated', 'kb_shared', 'kb_role_changed', 'kb_removed', 'chat_shared',
-  'ingest_completed', 'ingest_failed', 'announcement', 'release',
+  'ingest_completed', 'ingest_failed', 'research_completed', 'research_failed', 'announcement', 'release',
 ] as const;
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
 

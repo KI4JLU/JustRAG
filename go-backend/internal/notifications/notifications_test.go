@@ -22,6 +22,7 @@ func TestTypeCategories(t *testing.T) {
 		TypeKBUpdated: CategoryTopics, TypeSourceUpdated: CategoryTopics,
 		TypeKBShared: CategoryShares, TypeKBRemoved: CategoryShares, TypeKBRoleChanged: CategoryShares, TypeChatShared: CategoryShares,
 		TypeIngestCompleted: CategoryProcessing, TypeIngestFailed: CategoryProcessing,
+		TypeResearchCompleted: CategoryProcessing, TypeResearchFailed: CategoryProcessing,
 		TypeAnnouncement: CategoryAnnouncements, TypeRelease: CategoryAnnouncements,
 	}
 	if len(AllTypes) != len(want) {
@@ -125,6 +126,19 @@ func TestRenderEmail(t *testing.T) {
 		"kbTitle": "K", "count": float64(3)}}, "A", "")
 	if !strings.Contains(body, "3 Dateien") || strings.Contains(body, "/notifications") {
 		t.Errorf("coalesced ingest body: %q", body)
+	}
+	subject, body := RenderEmail(Notification{Type: TypeResearchCompleted, Data: map[string]any{
+		"kbTitle": "K", "goal": "Klimawandel"}}, "A", "")
+	if subject != "[A] Webrecherche fertig: Klimawandel" || !strings.Contains(body, "„Klimawandel“") || !strings.Contains(body, "„K“") {
+		t.Errorf("research completed: %q / %q", subject, body)
+	}
+	_, body = RenderEmail(Notification{Type: TypeResearchCompleted, Data: map[string]any{"goal": "Klimawandel"}}, "A", "")
+	if !strings.Contains(body, "liegt in deiner Bibliothek.") || strings.Contains(body, "durchsuchbar") {
+		t.Errorf("research completed, library only: %q", body)
+	}
+	_, body = RenderEmail(Notification{Type: TypeResearchFailed, Data: map[string]any{"goal": "G", "reason": "kaputt"}}, "A", "")
+	if !strings.Contains(body, "„G“ hat keinen") || !strings.Contains(body, "Grund: kaputt") {
+		t.Errorf("research failed: %q", body)
 	}
 }
 

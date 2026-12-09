@@ -102,16 +102,6 @@ func defaultModel(models []AIModelInfo) AIModelInfo {
 	return models[0]
 }
 
-// KBModelOverrides holds the optional model-name overrides stored on a KB row.
-type KBModelOverrides struct {
-	AIConfigID     *string
-	ChatModel      *string
-	EmbeddingModel *string
-	RerankModel    *string
-	TtsModel       *string
-	SttModel       *string
-}
-
 // ---------------------------------------------------------------------------
 // ConfigStore interface
 // ---------------------------------------------------------------------------
@@ -122,16 +112,8 @@ type ConfigStore interface {
 	// Returns nil, nil when no active provider exists.
 	GetActiveAIProvider(ctx context.Context) (*AIProviderInfo, error)
 
-	// GetAIProviderByID returns the provider with the given ID.
-	// Returns nil, nil when the provider does not exist.
-	GetAIProviderByID(ctx context.Context, id string) (*AIProviderInfo, error)
-
 	// GetAIModelsByProvider returns all models belonging to providerID.
 	GetAIModelsByProvider(ctx context.Context, providerID string) ([]AIModelInfo, error)
-
-	// GetKBModelOverrides returns the AI-related override columns for the KB with kbID.
-	// Returns nil, nil when the KB does not exist.
-	GetKBModelOverrides(ctx context.Context, kbID string) (*KBModelOverrides, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -147,8 +129,9 @@ type cacheEntry struct {
 // ConfigResolver
 // ---------------------------------------------------------------------------
 
-// ConfigResolver resolves AI provider configuration for a given (optional) KB,
-// with a short-lived in-memory cache keyed by KB ID (or "global").
+// ConfigResolver resolves the AI provider configuration: the active provider
+// and, per kind, its default model. No KB overrides either; a KB has no model
+// of its own. The result is cached briefly in memory.
 type ConfigResolver struct {
 	store ConfigStore
 	mu    sync.RWMutex
@@ -174,12 +157,13 @@ func NewConfigResolver(store ConfigStore) *ConfigResolver {
 	}
 }
 
-// Resolve returns a ResolvedConfig for kbID. When kbID is empty the global
-// active provider is used. Results are cached for cacheTTL. Concurrent
-// requests for the same key are coalesced via singleflight to prevent
-// cache stampedes on expiry.
-func (r *ConfigResolver) Resolve(ctx context.Context, kbID string) (*ResolvedConfig, error) {
-	key := cacheKey(kbID)
+// Resolve returns the ResolvedConfig of the active provider. The KB id is
+// accepted so call sites keep naming the KB they work for, but a KB has no
+// model of its own and the result is the same for every KB. Results are
+// cached for cacheTTL. Concurrent requests are coalesced via singleflight to
+// prevent cache stampedes on expiry.
+func (r *ConfigResolver) Resolve(ctx context.Context, _ string) (*ResolvedConfig, error) {
+	const key = "active"
 
 	// Fast path: cache hit.
 	r.mu.RLock()
@@ -208,7 +192,7 @@ func (r *ConfigResolver) Resolve(ctx context.Context, kbID string) (*ResolvedCon
 		resolveCtx, resolveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer resolveCancel()
 
-		cfg, err := r.resolve(resolveCtx, kbID)
+		cfg, err := r.resolve(resolveCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -231,14 +215,6 @@ func (r *ConfigResolver) Resolve(ctx context.Context, kbID string) (*ResolvedCon
 	}
 }
 
-// Invalidate removes the cached entry for kbID (or the global entry when kbID
-// is empty).
-func (r *ConfigResolver) Invalidate(kbID string) {
-	r.mu.Lock()
-	delete(r.cache, cacheKey(kbID))
-	r.mu.Unlock()
-}
-
 // InvalidateAll clears the entire cache.
 func (r *ConfigResolver) InvalidateAll() {
 	r.mu.Lock()
@@ -250,46 +226,23 @@ func (r *ConfigResolver) InvalidateAll() {
 // Internal resolution logic
 // ---------------------------------------------------------------------------
 
-func (r *ConfigResolver) resolve(ctx context.Context, kbID string) (*ResolvedConfig, error) {
-	var overrides *KBModelOverrides
-
-	// Step 1: if a KB ID was provided, fetch its model overrides.
-	if kbID != "" {
-		var err error
-		overrides, err = r.store.GetKBModelOverrides(ctx, kbID)
-		if err != nil {
-			return nil, fmt.Errorf("ai: get KB model overrides: %w", err)
-		}
-		// overrides may be nil if the KB doesn't exist; we fall through to global.
-	}
-
-	// Step 2: determine the provider to use.
-	var provider *AIProviderInfo
-	if overrides != nil && overrides.AIConfigID != nil {
-		var err error
-		provider, err = r.store.GetAIProviderByID(ctx, *overrides.AIConfigID)
-		if err != nil {
-			return nil, fmt.Errorf("ai: get provider by id: %w", err)
-		}
-	}
-	if provider == nil {
-		var err error
-		provider, err = r.store.GetActiveAIProvider(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("ai: get active provider: %w", err)
-		}
+func (r *ConfigResolver) resolve(ctx context.Context) (*ResolvedConfig, error) {
+	// Step 1: the provider is the active one.
+	provider, err := r.store.GetActiveAIProvider(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("ai: get active provider: %w", err)
 	}
 	if provider == nil {
 		return nil, ErrNoActiveProvider
 	}
 
-	// Step 3: load models for the resolved provider.
+	// Step 2: load models for the resolved provider.
 	models, err := r.store.GetAIModelsByProvider(ctx, provider.ID)
 	if err != nil {
 		return nil, fmt.Errorf("ai: get models for provider: %w", err)
 	}
 
-	// Step 4: classify models.
+	// Step 3: classify models.
 	var chatModels, embeddingModels, rerankModels, ttsModels, sttModels []AIModelInfo
 	for _, m := range models {
 		switch {
@@ -314,7 +267,7 @@ func (r *ConfigResolver) resolve(ctx context.Context, kbID string) (*ResolvedCon
 		}
 	}
 
-	// Step 5: pick defaults from provider model lists.
+	// Step 4: pick defaults from provider model lists.
 	cfg := &ResolvedConfig{
 		ProviderID:      provider.ID,
 		ProviderName:    provider.Name,
@@ -352,48 +305,12 @@ func (r *ConfigResolver) resolve(ctx context.Context, kbID string) (*ResolvedCon
 		cfg.SttModel = defaultModel(sttModels).Name
 	}
 
-	// Step 6: apply KB overrides where set.
-	if overrides != nil {
-		if overrides.ChatModel != nil && *overrides.ChatModel != "" {
-			cfg.ChatModel = *overrides.ChatModel
-		}
-		if overrides.EmbeddingModel != nil && *overrides.EmbeddingModel != "" {
-			cfg.EmbeddingModel = *overrides.EmbeddingModel
-			// Re-resolve dimensions for the override model. Unknown names
-			// (models not in this provider's list) fall back to 0 = auto —
-			// we can't know the native size, so we must not send a guess.
-			cfg.EmbeddingDimensions = 0
-			for _, m := range embeddingModels {
-				if m.Name == cfg.EmbeddingModel {
-					cfg.EmbeddingDimensions = m.Dimensions
-					break
-				}
-			}
-		}
-		if overrides.RerankModel != nil && *overrides.RerankModel != "" {
-			cfg.RerankModel = *overrides.RerankModel
-		}
-		if overrides.TtsModel != nil && *overrides.TtsModel != "" {
-			cfg.TtsModel = *overrides.TtsModel
-		}
-		if overrides.SttModel != nil && *overrides.SttModel != "" {
-			cfg.SttModel = *overrides.SttModel
-		}
-	}
-
 	return cfg, nil
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-func cacheKey(kbID string) string {
-	if kbID == "" {
-		return "global"
-	}
-	return "kb:" + kbID
-}
 
 // normalizeBaseURL ensures the base URL has a trailing slash and falls back to
 // the OpenAI default when empty.

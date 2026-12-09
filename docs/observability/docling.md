@@ -45,6 +45,14 @@ which parsers get registered). **Every other `docling_*` key is re-read on each
 conversion**, so an admin-panel edit applies to the next file without a worker
 restart.
 
+The server uses Docling too: library chat and chat attachments parse through
+the same Docling-first parsers (`doclingFrontParsers`, `internal/app`). The
+server reads `docling_enabled` / `docling_base_url` at its own start, so
+turning Docling on needs a server restart as well, and the server pods must
+reach the sidecar. There each Docling attempt is bounded by
+`chat.LibraryDoclingTimeout` (80 s) inside the 120 s request-path parse, so the
+built-in fallback still runs when the sidecar is slow.
+
 ## Health check
 
 ```
