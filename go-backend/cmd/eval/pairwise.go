@@ -102,7 +102,7 @@ func readReportFile(path string) (*eval.Report, error) {
 func writePairwiseSummary(w io.Writer, res *eval.PairwiseResult, pathA, pathB, judgeModel string) error {
 	model := judgeModel
 	if model == "" {
-		model = "(KB default chat model)"
+		model = "(the default chat model)"
 	}
 	judged := res.Wins + res.Ties + res.Losses
 	if _, err := fmt.Fprintf(w, `Pairwise preference judge (position-debiased: every pair judged in both orders)

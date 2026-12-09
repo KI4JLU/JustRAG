@@ -98,7 +98,7 @@ describe('ConfluenceModal failsafe', () => {
     await screen.findByText('confluenceTokenInvalidTitle');
 
     // User pastes a fresh token and clicks "Retry with new token".
-    const input = screen.getByPlaceholderText('••••••••••••');
+    const input = screen.getByLabelText('confluencePatLabel');
     await user.type(input, 'new-token-1234');
     await user.click(screen.getByText('confluenceRetryAfterReconnect'));
 
@@ -125,5 +125,23 @@ describe('ConfluenceModal page tree errors', () => {
     await user.click(screen.getByText('specificPageTree'));
     await screen.findByText('confluencePagesLoadError');
     expect(screen.queryByText(/space ENG not found upstream/)).not.toBeInTheDocument();
+  });
+});
+
+// The new source reads by the space's name, not its key, from the first
+// moment — before a sync has refreshed the names.
+describe('ConfluenceModal adding a space', () => {
+  it('hands the space\'s name along with its key', async () => {
+    const user = userEvent.setup();
+    const fetchSpaces = vi.fn().mockResolvedValue([{ key: 'VERW002', name: 'Verwaltung' }]);
+    const onAddSource = vi.fn();
+    render(<ConfluenceModal {...baseProps} fetchSpaces={fetchSpaces} onAddSource={onAddSource} />);
+
+    await user.click(await screen.findByText('Verwaltung'));
+    await user.click(screen.getByText('wizardNext')); // space -> scope (whole space)
+    await user.click(screen.getByText('wizardNext')); // scope -> options
+    await user.click(screen.getByText('addConfluenceSource'));
+
+    expect(onAddSource).toHaveBeenCalledWith({ spaceKey: 'VERW002', spaceName: 'Verwaltung' });
   });
 });

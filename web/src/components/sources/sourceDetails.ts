@@ -29,11 +29,38 @@ export const SOURCE_SYNC_ERROR_KEY: Record<SyncedSourceTarget['kind'], string> =
     web: 'webSourceSyncError',
 };
 
+/**
+ * The message key of a synced source that cannot sync, or undefined when it is
+ * fine. A Confluence source can also fail without status `error`: its
+ * connection was removed or rejected (`issue`), which the source reports even
+ * while it is idle. `scope_inaccessible` is the one errorMessage the backend
+ * sets as a code: the token works but the user lost access to the space or
+ * page, so its pages were removed. Any other errorMessage stays unshown.
+ */
+export function syncedSourceErrorKey(target: SyncedSourceTarget): string | undefined {
+    if (target.kind === 'confluence') {
+        const { issue, status, errorMessage } = target.source;
+        if (issue === 'connection_missing') return 'confluenceSourceConnectionMissing';
+        if (issue === 'connection_error') return 'confluenceSourceConnectionError';
+        if (status === 'error' && errorMessage === 'scope_inaccessible') return 'confluenceSourceScopeInaccessible';
+    }
+    return target.source.status === 'error' ? SOURCE_SYNC_ERROR_KEY[target.kind] : undefined;
+}
+
+/**
+ * A Confluence source's name: the one the user gave it, else its root page's
+ * title, else its space's name, else the space key. Mirrors `title` in the
+ * API (and the library list), but is derived here so a rename shows at once.
+ */
+export function confluenceSourceTitle(source: Pick<ConfluenceSource, 'displayName' | 'rootPageTitle' | 'spaceName' | 'spaceKey'>): string {
+    return source.displayName?.trim() || source.rootPageTitle?.trim() || source.spaceName?.trim() || source.spaceKey;
+}
+
 export function sourceDetailsTitle(target: SourceDetailsTarget): string {
     switch (target.kind) {
         case 'rss': return target.source.title || target.source.url;
         case 'web': return webSourceTitle(target.source.url);
-        case 'confluence': return `${target.source.spaceKey}${target.source.rootPageTitle ? ` / ${target.source.rootPageTitle}` : ''}`;
+        case 'confluence': return confluenceSourceTitle(target.source);
         case 'git': {
             const repo = target.source.repoUrl.replace(/\.git$/, '').split('/').slice(-2).join('/');
             return `${repo}${target.source.branch ? ` @ ${target.source.branch}` : ''}`;

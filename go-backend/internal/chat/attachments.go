@@ -444,7 +444,7 @@ type attachmentLimits struct {
 	cfg            *ai.ResolvedConfig
 }
 
-// resolveAttachmentLimits sizes the document budget from the KB answer
+// resolveAttachmentLimits sizes the document budget from the default chat
 // model's context window: the admin-set ai_models.context_window, else the
 // window the provider reports (vLLM max_model_len, LiteLLM /model/info;
 // cached per provider), else chat_attachments_fallback_context_window.

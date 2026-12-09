@@ -20,14 +20,8 @@ type runConfigStore struct{ baseURL string }
 func (s runConfigStore) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
 	return &ai.AIProviderInfo{ID: "p", BaseURL: s.baseURL, APIKey: "k"}, nil
 }
-func (s runConfigStore) GetAIProviderByID(ctx context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return s.GetActiveAIProvider(ctx)
-}
 func (runConfigStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: "fake-model"}}, nil
-}
-func (runConfigStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // scriptedSearcher finds a chunk in call n when hits[n] is set.

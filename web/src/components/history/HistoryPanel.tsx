@@ -55,9 +55,8 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav, onOpenAgent }) => 
     } = useChatHistory();
     const primary = usePrimaryAction();
 
-    // Chats only: research entries (and older academic ones) opened report views that no
-    // longer exist, and loading one as a chat does nothing. The data stays on
-    // the server.
+    // Chats only: an old research chat the worker has not moved into the
+    // library yet (migration 0133) has no view.
     const allItems = useMemo(
         () => chats.map(chatHistoryItem).filter(item => item.kind === 'chat'),
         [chats],

@@ -130,6 +130,14 @@ func BlendRerankScores(docs []RankedDoc, rerankScores map[int]float64, alpha flo
 	if len(docs) == 0 {
 		return docs
 	}
+	unscored := fillMissingRerankScores(rerankScores, len(docs))
+	var rrf []float64
+	if len(unscored) > 0 && alpha > 0 {
+		rrf = make([]float64, len(docs))
+		for i := range docs {
+			rrf[i] = docs[i].Score
+		}
+	}
 
 	if alpha >= 1.0 {
 		// Pure rerank: raw reranker output is the final order. No blend,
@@ -139,6 +147,7 @@ func BlendRerankScores(docs []RankedDoc, rerankScores map[int]float64, alpha flo
 			docs[i].RerankScore = rerankScore
 			docs[i].Score = rerankScore
 		}
+		sinkUnscored(docs, rrf, unscored)
 		slices.SortFunc(docs, func(a, b RankedDoc) int { return cmp.Compare(b.Score, a.Score) })
 		return docs
 	}
@@ -180,16 +189,71 @@ func BlendRerankScores(docs []RankedDoc, rerankScores map[int]float64, alpha flo
 		docs[i].RerankScore = rawRerank // keep raw for telemetry
 		docs[i].Score = alpha*normalizedRerank + (1-alpha)*normalizedRRF
 	}
+	if alpha > 0 {
+		sinkUnscored(docs, rrf, unscored)
+	}
 
 	slices.SortFunc(docs, func(a, b RankedDoc) int { return cmp.Compare(b.Score, a.Score) })
 	return docs
 }
 
+// fillMissingRerankScores gives documents the reranker did not return the
+// lowest returned score (scores can be negative, so the map's zero value would
+// rank them above scored documents) and reports which indices it filled.
+func fillMissingRerankScores(scores map[int]float64, n int) map[int]bool {
+	if len(scores) == 0 || len(scores) >= n {
+		return nil
+	}
+	lowest := math.Inf(1)
+	for _, s := range scores {
+		lowest = min(lowest, s)
+	}
+	filled := make(map[int]bool, n-len(scores))
+	for i := range n {
+		if _, ok := scores[i]; !ok {
+			scores[i] = lowest
+			filled[i] = true
+		}
+	}
+	return filled
+}
+
+// sinkUnscored places the documents the reranker returned no score for below
+// every scored one, in their RRF order: a blend with a strong RRF score, or a
+// tie with the lowest raw score, would otherwise lift them above documents
+// the reranker did judge. docs is still in input order (index = rerank index).
+func sinkUnscored(docs []RankedDoc, rrf []float64, unscored map[int]bool) {
+	if len(unscored) == 0 || len(unscored) == len(docs) {
+		return
+	}
+	floor := math.Inf(1)
+	minRRF, maxRRF := math.Inf(1), math.Inf(-1)
+	for i := range docs {
+		if unscored[i] {
+			minRRF, maxRRF = min(minRRF, rrf[i]), max(maxRRF, rrf[i])
+			continue
+		}
+		floor = min(floor, docs[i].Score)
+	}
+	for i := range docs {
+		if !unscored[i] {
+			continue
+		}
+		// floor-1 .. floor-0.5, ordered by RRF.
+		share := 0.0
+		if maxRRF > minRRF {
+			share = (rrf[i] - minRRF) / (maxRRF - minRRF)
+		}
+		docs[i].Score = floor - 1 + share/2
+	}
+}
+
 // ApplyScoreDrop performs elbow detection on a sorted (descending) slice of docs.
 // Starting from index 1, if any doc's score drops below threshold * docs[0].Score,
-// the slice is cut at that index and the prefix is returned.
+// the slice is cut at that index and the prefix is returned. A negative top
+// score (raw reranker scores at alpha 1) has no meaningful share: no cut.
 func ApplyScoreDrop(docs []RankedDoc, threshold float64) []RankedDoc {
-	if len(docs) == 0 {
+	if len(docs) == 0 || docs[0].Score < 0 {
 		return docs
 	}
 	cutoff := len(docs)
@@ -351,6 +415,7 @@ func ApplyBM25Floor(
 
 	// Map each of the top-N distinct files to its best (highest-BM25-ranked)
 	// chunk ID. That chunk ID is what we'll protect — not just the file.
+	// bm25FloorCandidateIDs mirrors this selection for the rerank pool cap.
 	for _, kd := range keywordDocs {
 		if kd.FileID == "" || seenFile[kd.FileID] {
 			continue

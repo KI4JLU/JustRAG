@@ -1,5 +1,5 @@
 import { createContext, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef } from 'react';
-import { Download, Ellipsis, Eye, Folder, Pencil, Replace, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
+import { Download, Ellipsis, Eye, FileText, Folder, Pencil, Replace, RotateCw, SquareArrowOutUpRight, Trash2 } from 'lucide-react';
 import {
     TreeGrid, TreeGridCell, TreeGridCellButton, TreeGridCollection, TreeGridHeaderCell, TreeGridHeaderCheckbox, TreeGridHeaderRow, TreeGridSortButton,
     TreeGridIndent, TreeGridRow, TreeGridRowCheckbox, TreeGridRowCheckboxSpacer, TreeGridRowExpansionSpacer, TreeGridRowExpansionTrigger,
@@ -46,6 +46,12 @@ export interface FilesTreeGridProps {
     onDelete: (file: LibraryFile) => void;
     /** Opens „Durch neuere Version ersetzen" for a file. */
     onReplace: (file: LibraryFile) => void;
+    /** A research report as a Word document. */
+    onExportDocx: (file: LibraryFile) => void;
+    /** Runs a research report's web research again; absent while it cannot run (web search off). */
+    onRerunResearch?: (file: LibraryFile) => void;
+    /** Topics a report may run again in (the caller may add sources there). */
+    rerunKbIds?: ReadonlySet<string>;
     /** Files a newer version replaces: they carry a „Neuere Version" mark. */
     replacedIds: Set<string>;
     onRenameFolder: (folder: FolderRow) => void;
@@ -60,6 +66,7 @@ export interface FilesTreeGridProps {
 interface RowEnv {
     drag: FolderMoveDrag;
     replacedIds: Set<string>;
+    rerunKbIds: ReadonlySet<string>;
     language: ReturnType<typeof useTheme>['language'];
     t: ReturnType<typeof useTheme>['t'];
     act: {
@@ -69,6 +76,9 @@ interface RowEnv {
         preview: (file: LibraryFile, trigger?: HTMLElement | null) => void;
         remove: (file: LibraryFile) => void;
         replace: (file: LibraryFile) => void;
+        exportDocx: (file: LibraryFile) => void;
+        /** Null while a report cannot run again. */
+        rerun: ((file: LibraryFile) => void) | null;
         renameFolder: (folder: FolderRow) => void;
         deleteFolder: (folder: FolderRow) => void;
         previewSource: (row: SourceRow, trigger?: HTMLElement | null) => void;
@@ -78,6 +88,7 @@ interface RowEnv {
 }
 
 const RowEnvContext = createContext<RowEnv | null>(null);
+const NO_KBS: ReadonlySet<string> = new Set();
 
 export function FilesTreeGrid(props: FilesTreeGridProps) {
     const { rows, selected, onSelectedChange, sort, onSortChange, drag, replacedIds } = props;
@@ -109,13 +120,22 @@ export function FilesTreeGrid(props: FilesTreeGridProps) {
         preview: (file, trigger) => latest.current.props.onPreview(file, trigger),
         remove: (file) => latest.current.props.onDelete(file),
         replace: (file) => latest.current.props.onReplace(file),
+        exportDocx: (file) => latest.current.props.onExportDocx(file),
+        rerun: null,
         renameFolder: (folder) => latest.current.props.onRenameFolder(folder),
         deleteFolder: (folder) => latest.current.props.onDeleteFolder(folder),
         removeSource: (row) => latest.current.props.onDeleteSource(row),
         previewSource: (row, trigger) => latest.current.props.onPreviewSource(row, trigger),
         fileOf: (id) => latest.current.fileById.get(id),
     }), []);
-    const env = useMemo<RowEnv>(() => ({ drag, replacedIds, language, t, act }), [drag, replacedIds, language, t, act]);
+    // Whether a report may run again is a fact of the view (web search on), not of each render's closure.
+    const canRerun = !!props.onRerunResearch;
+    const rowAct = useMemo<RowEnv['act']>(() => ({
+        ...act,
+        rerun: canRerun ? (file) => latest.current.props.onRerunResearch?.(file) : null,
+    }), [act, canRerun]);
+    const rerunKbIds = props.rerunKbIds ?? NO_KBS;
+    const env = useMemo<RowEnv>(() => ({ drag, replacedIds, rerunKbIds, language, t, act: rowAct }), [drag, replacedIds, rerunKbIds, language, t, rowAct]);
     // Stable: the grid memoises each row on this function.
     const renderRow = useCallback((row: FileRow) => <GridRow row={row} />, []);
 
@@ -367,7 +387,7 @@ function fileTopics(row: Extract<FileRow, { kind: 'file' }>): TopicInfo[] {
 }
 
 function FileGridRow({ row }: { row: Extract<FileRow, { kind: 'file' }> }) {
-    const { drag, replacedIds, language, t, act } = useRowEnv();
+    const { drag, replacedIds, rerunKbIds, language, t, act } = useRowEnv();
     const item = useMemo(() => ({ id: row.id, name: fileTitle(row.file), file: row.file }), [row.id, row.file]);
     const source = useDragSource(drag, item);
     return (
@@ -405,7 +425,8 @@ function FileGridRow({ row }: { row: Extract<FileRow, { kind: 'file' }> }) {
             <TreeGridCell muted>{formatRelative(row.file.createdAt, language)}</TreeGridCell>
             <TreeGridCell muted align="end">{formatSize(row.file.size, language)}</TreeGridCell>
             <TreeGridCell align="end" className="gap-1">
-                <RowActions file={row.file} onPreview={act.preview} onReplace={act.replace} onDownload={act.download} onDelete={act.remove} />
+                <RowActions file={row.file} onPreview={act.preview} onReplace={act.replace} onDownload={act.download} onDelete={act.remove}
+                    onExportDocx={act.exportDocx} onRerun={act.rerun} rerunKbIds={rerunKbIds} />
             </TreeGridCell>
         </TreeGridRow>
     );
@@ -464,13 +485,21 @@ function TopicsChip({ topics, opens }: {
 }
 
 /** A file row's actions behind one „…" button. */
-function RowActions({ file, onPreview, onReplace, onDownload, onDelete }: {
+function RowActions({ file, onPreview, onReplace, onDownload, onDelete, onExportDocx, onRerun, rerunKbIds }: {
     file: LibraryFile;
     onPreview: FilesTreeGridProps['onPreview'];
     onReplace: (file: LibraryFile) => void;
     onDownload: (file: LibraryFile) => void;
     onDelete: (file: LibraryFile) => void;
+    onExportDocx: (file: LibraryFile) => void;
+    onRerun: ((file: LibraryFile) => void) | null;
+    rerunKbIds: ReadonlySet<string>;
 }) {
+    const report = file.origin === 'research';
+    // Running again is a web research in the topic it ran in (the new
+    // version goes there), so it needs a web report and that topic's addSources.
+    const kbId = file.research?.kbId;
+    const rerun = report && onRerun && file.research?.mode === 'web' && kbId && rerunKbIds.has(kbId) ? onRerun : null;
     const { t } = useTheme();
     const trigger = useRef<HTMLButtonElement>(null);
     return (
@@ -493,6 +522,18 @@ function RowActions({ file, onPreview, onReplace, onDownload, onDelete }: {
                     <Download aria-hidden="true" />
                     {t('download')}
                 </DropdownMenuItem>
+                {report && (
+                    <DropdownMenuItem onSelect={() => onExportDocx(file)}>
+                        <FileText aria-hidden="true" />
+                        {t('researchExportDocx')}
+                    </DropdownMenuItem>
+                )}
+                {rerun && (
+                    <DropdownMenuItem onSelect={() => rerun(file)}>
+                        <RotateCw aria-hidden="true" />
+                        {t('researchRunAgain')}
+                    </DropdownMenuItem>
+                )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem variant="destructive" onSelect={() => onDelete(file)}>
                     <Trash2 aria-hidden="true" />

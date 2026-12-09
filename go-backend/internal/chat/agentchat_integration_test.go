@@ -110,7 +110,7 @@ CREATE TABLE usage_events (
 	if _, err := pool.Exec(ctx, stubs); err != nil {
 		t.Fatalf("create stubs: %v", err)
 	}
-	for _, m := range []string{"0082_adk_sessions.sql", "0083_agent_runs.sql", "0126_chat_turns.sql", "0127_async_agent_runs.sql", "0129_inline_agent_question.sql", "0130_agent_chat.sql", "0134_agent_plugins.sql"} {
+	for _, m := range []string{"0082_adk_sessions.sql", "0083_agent_runs.sql", "0126_chat_turns.sql", "0127_async_agent_runs.sql", "0129_inline_agent_question.sql", "0130_agent_chat.sql", "0137_agent_plugins.sql"} {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "migrations", "main", m))
 		if err != nil {
 			t.Fatalf("read %s: %v", m, err)

@@ -420,7 +420,7 @@ func stripThinkTags(text string) (reasoning, content string) {
 
 // EffectiveChatModel returns the chat model a completion call with
 // modelOverride actually uses: the override when the resolved provider offers
-// it, otherwise the KB's resolved ChatModel (also for an empty override). It
+// it, otherwise the default ChatModel (also for an empty override). It
 // is the single selection rule shared by the completion entry points and by
 // callers (the index fingerprint) that must know which model really ran.
 func (c *ResolvedConfig) EffectiveChatModel(modelOverride string) string {

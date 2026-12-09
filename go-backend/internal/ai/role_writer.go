@@ -55,7 +55,7 @@ type RoleDraft struct {
 var ErrEmptyRoleDraft = errors.New("ai: role writer returned no prompt")
 
 // GenerateRolePrompt writes a KB role — a name and a role prompt — from a
-// short description, in lang ("de" or "en"). model "" = the KB's chat model.
+// short description, in lang ("de" or "en"). model "" = the default chat model.
 // topic (the KB's name) may be empty.
 func GenerateRolePrompt(ctx context.Context, resolver *ConfigResolver, kbID, model, topic, description, lang string) (RoleDraft, error) {
 	user := description
