@@ -329,9 +329,9 @@ type Store interface {
 	// BranchChat copies chatID's conversation from its first message down to
 	// messageID into a new chat of the same user and KB, branched from
 	// chatID; an empty messageID copies nothing (a branch before the first
-	// question). Ordinary KB chats only. store.ErrNotFound when the chat is
-	// not the user's or not branchable (library, research, agent chat), or
-	// the message is not in it.
+	// question). Independent agents also copy their committed session history.
+	// A live agent turn or approval returns errAgentBranchBusy. Unsupported
+	// chats, foreign chats and messages outside the chat return store.ErrNotFound.
 	BranchChat(ctx context.Context, chatID, messageID, userID string) (*BranchResult, error)
 	GetChatMessages(ctx context.Context, chatID string) ([]MessageRow, error)
 	GetMessageAncestors(ctx context.Context, messageID, chatID string) ([]MessageRow, error)
