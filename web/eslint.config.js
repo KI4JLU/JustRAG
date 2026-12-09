@@ -51,6 +51,10 @@ export default defineConfig([
       // to exist before there is anything to re-skin.
       'design-system/layout-only-classname': 'error',
       'design-system/no-hardcoded-colors': 'error',
+      // A page's controls go into the DS PageToolbar under the header, never
+      // beside the title: a hand-built row pushed the file library's controls
+      // out of the viewport.
+      'design-system/no-page-header-actions': 'error',
       'design-system/no-masked-placeholder': 'error',
     },
   },
