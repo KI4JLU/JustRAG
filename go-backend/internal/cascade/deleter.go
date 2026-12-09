@@ -400,7 +400,7 @@ func (d *Deleter) DeleteUserFile(ctx context.Context, ownerID, userFileID string
 		`DELETE FROM message_attachments WHERE user_file_id = $1::uuid`, userFileID); err != nil {
 		return fmt.Errorf("cascade DeleteUserFile: delete message links: %w", err)
 	}
-	// The research run that wrote it (migration 0132; its FK cascades, and
+	// The research run that wrote it (migration 0133; its FK cascades, and
 	// a run that names it as the earlier version sets null, but the delete
 	// does not lean on either).
 	for _, q := range researchRunsOfUserFile {
@@ -723,7 +723,7 @@ ON CONFLICT (glossary_id, user_id) DO UPDATE SET role = 'owner'`
 
 // researchRunsOfUserFile ($1 = a library file about to be deleted): the
 // run that wrote it goes, a run that named it as the earlier version
-// forgets it (migration 0132).
+// forgets it (migration 0133).
 var researchRunsOfUserFile = []string{
 	`DELETE FROM research_runs WHERE user_file_id = $1::uuid`,
 	`UPDATE research_runs SET replaces_user_file_id = NULL WHERE replaces_user_file_id = $1::uuid`,
@@ -769,7 +769,7 @@ func kbDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM generated_content WHERE kb_id = $1`, []any{kbID}},
 		// A research run's report is a library file that outlives the topic,
-		// and so does the run as its metadata (migration 0132).
+		// and so does the run as its metadata (migration 0133).
 		{`UPDATE research_runs SET kb_id = NULL WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_base_shares WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM global_kb_editors WHERE kb_id = $1`, []any{kbID}},
@@ -876,7 +876,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		txStep{`DELETE FROM glossary_invite_redemptions WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM glossary_members WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM user_file_folders WHERE owner_user_id = $1`, []any{userID}},
-		// The user's research runs (migration 0132); their reports went with
+		// The user's research runs (migration 0133); their reports went with
 		// the library files above.
 		txStep{`DELETE FROM research_runs WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM users WHERE id = $1`, []any{userID}},

@@ -376,7 +376,7 @@ enumeration-labeled questions:
 ## Judge mode
 
 Opt-in LLM-as-judge evaluation is available via `--judge`. When enabled, the
-runner generates an answer per question (using the KB's chat model) and
+runner generates an answer per question (using the default chat model) and
 evaluates it against three metrics, plus a fourth when the row carries
 `expected_points`:
 
@@ -390,7 +390,7 @@ evaluates it against three metrics, plus a fourth when the row carries
   the answer states or restates equivalently. See "Coverage judge" below.
 
 Use `--judge-model <name>` to run judge prompts on a specific (typically
-smaller/cheaper) model; empty falls back to the KB's chat model.
+smaller/cheaper) model; empty falls back to the default chat model.
 
 Judge calls use temperature 0 for determinism. All metrics are optional and
 run independently — a single judge failure is captured in

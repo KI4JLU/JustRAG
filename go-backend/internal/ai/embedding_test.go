@@ -31,18 +31,10 @@ func (s *embeddingMockStore) GetActiveAIProvider(_ context.Context) (*ai.AIProvi
 	}, nil
 }
 
-func (s *embeddingMockStore) GetAIProviderByID(_ context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return nil, nil
-}
-
 func (s *embeddingMockStore) GetAIModelsByProvider(_ context.Context, _ string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{
 		{Name: "text-embedding-3-small", IsEmbedding: true},
 	}, nil
-}
-
-func (s *embeddingMockStore) GetKBModelOverrides(_ context.Context, _ string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // newEmbeddingResolver creates a ConfigResolver backed by embeddingMockStore

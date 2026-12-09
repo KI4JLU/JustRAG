@@ -64,7 +64,7 @@ type MaintenanceConfig struct {
 	LegacyCrawlBackfill interface{ Run(ctx context.Context) }
 
 	// LegacyResearchBackfill turns the research chats from before reports
-	// became library files (migration 0132) into library files, after start
+	// became library files (migration 0133) into library files, after start
 	// and hourly while any are left. Nil disables it.
 	LegacyResearchBackfill interface{ Run(ctx context.Context) }
 

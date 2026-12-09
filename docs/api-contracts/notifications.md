@@ -66,7 +66,7 @@ see [`user-file-library.md`](user-file-library.md)) is indexed in the topic; it 
 only (no `kbId`, no `kbTitle`), or already in the topic from an earlier run — is reported when the
 run ends. `research_failed` goes to them when the run ended without
 a report, the report could not be stored, or its indexing failed. A cancelled run reports nothing,
-and neither do the reports migration 0132 moved out of old research chats.
+and neither do the reports migration 0133 moved out of old research chats.
 
 `kb_role_changed` is written when someone else raised or lowered the user's role, including an
 ownership transfer to them (`role` = `owner`) and a removal from a public topic, which leaves

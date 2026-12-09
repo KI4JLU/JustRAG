@@ -811,7 +811,7 @@ the app, and search is no exception.
   full-text hits.
 - `chats[].type` and `messages[].chatType` are `chats.type` as stored,
   `chat` in practice: web research reports are library files since
-  migration 0132, which turned the old `research` and `academic-research`
+  migration 0133, which turned the old `research` and `academic-research`
   chats into library files. `messages[].role` is
   `messages.role` as stored: `user` or `ai` (not `assistant`).
 - `messages[].snippet` is **plain text**, never HTML: one fragment of about
@@ -1068,8 +1068,8 @@ Every user's personal file library; a KB's indexed copy references a library fil
 rate limit) uploads one file (multipart field `file`) that the user attaches in the composer. The
 file is stored as one of the user's own files — hidden from the library list, owner-only, counted
 against the library quota, deduplicated by content — and never indexed. It is parsed and counted
-now, so a file the chat cannot use is refused before the message is sent. `{id}` decides the token
-budget (the KB's answer model); nothing about the KB is stored with the file.
+now, so a file the chat cannot use is refused before the message is sent. The token
+budget is the default chat model's; nothing about the KB is stored with the file.
 
 | Status | When |
 |---|---|
@@ -1089,7 +1089,7 @@ wherever chat attachments are. It runs the upload's text and budget checks and a
 the same body as the upload; `id` goes into `attachmentIds`. `400` for a malformed body, `404` when
 the id is malformed or not the caller's file; `415` / `422` / `503` as above.
 
-The budget is `chat_attachments_context_share` (default 0.5) of the KB answer model's context
+The budget is `chat_attachments_context_share` (default 0.5) of the default chat model's context
 window: `ai_models.context_window` (set per model in the admin provider panel), else the window the
 provider reports (vLLM `max_model_len` in `GET /models`, a LiteLLM proxy's `GET /model/info`
 `max_input_tokens`; looked up once an hour per provider), else
@@ -1206,7 +1206,7 @@ anew. Requires `admin` on the KB and counts against the `generate` rate limit.
 open an empty chat with: `{"questions": ["…"]}`. Requires `view` on the KB and
 counts against its own `starter_questions` rate limit (30 / min per client IP,
 not shared with `generate`). The questions are generated afresh on every call
-by the fast-tier model (`model_tier_fast`, else the KB's chat model) at a
+by the fast-tier model (`model_tier_fast`, else the default chat model) at a
 sampling temperature, so every empty chat gets other ones. Input: the KB name,
 the role the chat starts in (`roleId`; omitted, unknown or removed = the KB's
 active role: its name, description and role prompt) and one excerpt per
@@ -1265,7 +1265,7 @@ All `generate/*` routes need KB view and use the `generate` rate limit. `briefin
 | POST | `/kb/{id}/export/bibtex` |
 | POST | `/research/{sessionId}/bibtex` |
 
-Web research (migration 0132) is a job of its own whose report ends as a
+Web research (migration 0133) is a job of its own whose report ends as a
 **library source**: a library file of the runner with `origin: "research"`
 and a copy in the topic it was started from, indexed and citable like a
 text source. The run goes on without the browser; only the cancel button
@@ -1478,7 +1478,7 @@ All admin routes need a system role of `admin` or `superadmin`; these are **supe
 
   **Links by e-mail.** `GET /admin/users/mail-status` answers `{available}`: whether the server can mail links (SMTP set up through `SMTP_*`, and a public URL for the link, `APP_PUBLIC_URL` or the first `ALLOWED_ORIGINS`). `POST /admin/users` with `"sendEmail": true` also mails the setup link to the new account's `email`. A mail that cannot go out at all is refused before the account exists, and before the other profile checks: `409 email_unavailable`, `400 account_no_email` (no `email` in the body), `400 email_invalid` (not one bare address, or longer than 254 bytes). Once the account exists, a failed delivery never loses it: the answer is still `201` with `user` and `passwordLink`, plus `email: {sent: true, to}` (`to` is the address the mail went to) or `email: {sent: false, code: "email_send_failed"}`; `email` is absent without `sendEmail`. `POST /admin/users/{id}/password-link/email` with `{token}` mails the account's open link — the one the token from the create or `password-link` answer belongs to — to the account's address and answers `200 {to}`, the address it went to. It issues nothing new, so the copy the admin holds stays valid. The checks run in this order: the rules of issuing a link (`403`, `404`, `409 not_local_account` / `system_account` / `account_disabled` / `local_auth_disabled`), `409 email_unavailable`, then the link (`409 password_link_stale`: used, replaced or expired), then the address (`409 account_no_email`, `409 email_invalid`); a failed delivery is `502 email_send_failed` (the link stays open; hand it on by copy). The mail is plain text, German first, then English (users keep their language only in the browser), with the link `<public URL>/setup-password#token=…`, its expiry in the chat's time zone (`chat_date_timezone`, default Europe/Berlin) and the app name (`institution_name` + `system_name`, else `APP_NAME_*`). It goes out inside the request, bounded to 20 seconds, and still goes out when the client disconnects; the token is never logged nor queued. A failure is logged with the delivery stage and the numeric SMTP reply code only, never the reply text (a relay can echo the message, link included); the mailer's error text itself carries no more than that, so no log or job record can hold the reply.
 - `GET /admin/configs/{id}/model-info` lists the provider's models (`GET /models`) as `{"models": [{"id", "contextWindow"}]}`, with the context window where the server reports one (vLLM: `max_model_len`); `502` when the provider cannot be reached. The admin saves a window per chat model as `contextWindow` in the `chat_models` entries of `POST`/`PATCH /admin/configs` (0 or absent = unknown, at most 10 000 000).
-- **Default model per kind.** Every model entry in the `chat_models`, `reasoning_models`, `embedding_models`, `rerank_models`, `tts_models` and `stt_models` lists of `GET /admin/configs` carries `isDefault`: the provider's default of that kind, the model a KB without its own model setting uses. Each non-empty kind has exactly one (chat and reasoning models are one kind, so the flag shows on the same model in both lists). `POST`/`PATCH /admin/configs` take `isDefault: true` on one entry of a list to make it the default; if several entries are flagged, the first wins. A list sent without a flag keeps the current default when that model is still in the list, otherwise the first model in the list becomes the default — so an admin UI that does not know the flag yet changes nothing by saving. Changing the default embedding model affects every KB without its own embedding model and needs a re-embed (`POST /admin/reembed-all`).
+- **Default model per kind.** Every model entry in the `chat_models`, `reasoning_models`, `embedding_models`, `rerank_models`, `tts_models` and `stt_models` lists of `GET /admin/configs` carries `isDefault`: the provider's default of that kind, the model every KB uses. Each non-empty kind has exactly one (chat and reasoning models are one kind, so the flag shows on the same model in both lists). `POST`/`PATCH /admin/configs` take `isDefault: true` on one entry of a list to make it the default; if several entries are flagged, the first wins. A list sent without a flag keeps the current default when that model is still in the list, otherwise the first model in the list becomes the default — so an admin UI that does not know the flag yet changes nothing by saving. Changing the default embedding model affects every KB without its own embedding model and needs a re-embed (`POST /admin/reembed-all`).
 - `GET /admin/global-kbs` lists the public KBs, each with `fileCount` and `lastIngestedAt` (omitted before the first successful ingest) — the two „Entdecken" card fields the admin list checks for completeness.
 - `/admin/role-templates` is „Vorlagen" › Rollen, the template roles of the catalog (`role_templates`; migration 0100 writes the default set — `chat` (the default), `summary` and `it` (Support), both starting with a sent instruction, and `filecheck` — and deletes the earlier `research`, `tutor`, `admin`, `editor`, moving the topics and chats that used them to `chat`; templates an admin created stay). `GET` lists them in display order as `[{id, icon, isDefault, enabled, name: {de, en}, description: {de, en}, prompt: {de, en}, cover: {from, to}, start, usedBy}]` — `usedBy` counts the KBs that use the role as their active role or on a start page card. `POST` (create; the server picks the `id`, `t-` + 8 hex) and `PUT /{roleId}` take the same shape without `id`/`usedBy` and answer with the list. `lang` (`de`, the default, or `en`) names the language the admin wrote in; after the save the server translates that language's texts into the other one in the background (fast-tier model, no KB), and until then — or when the translation fails — the other language keeps its texts, an empty German text taking the English one. `start` is how a chat in the role starts where a KB sets up none of its own (`null` = the input field): `{kind: "input"|"task"|"file", text: {de, en}, send, instruction: {de, en}, suggestions: {questionsOn, questionMode, dynamicCount, fixedQuestions: {de: [], en: []}}}`, checked like a shown start page card in both languages; the catalog (`GET /kb-behavior/catalog`) serves it per role in the asked language, shaped like a start page `roleStarts` entry. `400` for an unknown `icon` or `lang`, a missing name or prompt in `lang`, a name over 80, a description over 200 or a prompt over 8000 characters, a `cover` colour that is not `#RRGGBB`, a disabled default, or `isDefault: false` on the default (another role takes it instead — setting `isDefault` on one clears it on the previous). An empty English text falls back to the German one. `enabled: false` stops offering the role for new picks; KBs and chats that use it keep it, and the catalog still lists it with `enabled: false`. `DELETE /{roleId}`: `400` for the default, `409` while `usedBy > 0`. `PUT /order` takes `{ids}` naming every role once. A change reaches the other server and worker instances within 30 seconds.
 - `GET /admin/kb-overview` is the KB-Übersicht (activity, freshness, sync status, RAGAS, injection flags per KB).
@@ -1555,7 +1555,7 @@ Notes:
 
 - `GET /api/v1/kb` rows carry the `capabilities` object (`seeSources`, `addSources`, `previewSources`, `downloadSources`, `seeCitations`, `manageSources`) resolved for the API key's owner, the same shape as the web API's KB list. The `api-user` system role adds no KB rights of its own; only the owner's KB roles count.
 - KB permissions are still enforced. A file selection (`selectedFileIds` on `POST /kb/{id}/chat`, `fileIds` on `POST /api/v1/kb/{id}/research`) is not gated by the per-KB source permissions: any caller with KB view access may restrict a turn to chosen files.
-- `POST /api/v1/kb/{id}/research` supports streaming and non-streaming behavior. It returns the report and stores nothing (no chat, no `sessionId`; before migration 0132 it saved a `research` chat).
+- `POST /api/v1/kb/{id}/research` supports streaming and non-streaming behavior. It returns the report and stores nothing (no chat, no `sessionId`; before migration 0133 it saved a `research` chat).
 - Streaming responses (`POST /kb/{id}/chat` with `stream`, `POST /kb/{id}/research`) may carry SSE comment lines (`: ping`) in silent phases (model reasoning, slow tool calls): a keep-alive per the WHATWG SSE spec, carrying no `data:` payload. Clients that only parse `data:` lines are unaffected.
 - `POST /api/v1/kb/{id}/mcp` exposes the KB as an MCP server with the single tool `ask_kb` (KB view); `404` unless `mcp_server_enabled` is on.
 - Citations follow the key owner's `seeCitations` on the KB: without it, `POST /kb/{id}/chat`, `GET /kb/{id}/chats/{chatId}/messages` and `ask_kb` return no sources and no `[n]` markers (see the web API's [Citations](#citations)).

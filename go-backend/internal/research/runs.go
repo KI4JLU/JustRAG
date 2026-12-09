@@ -14,7 +14,7 @@ import (
 	"github.com/justrag/go-backend/internal/jobs"
 )
 
-// Run statuses (research_runs.status, migration 0132).
+// Run statuses (research_runs.status, migration 0133).
 const (
 	RunRunning   = "running"
 	RunComplete  = "complete"

@@ -25,7 +25,7 @@ UserFile = {
                          // upload (also chat attachments, Open WebUI files), a text source,
                          // a fetched (url) or crawled/searched (crawl) web page — stored as
                          // Markdown, so origin, not name or mime, marks it as a web page;
-                         // research = a web research report (migration 0132)
+                         // research = a web research report (migration 0133)
   kbs: KBLink[],         // always present, [] when in no KB
   research?: ResearchMeta, // only on a research report: the run that wrote it
   folderId?: string,     // the library folder it sits in; omitted at the top level
@@ -180,7 +180,7 @@ Topics that subscribe to the same feed, space or repository share one entry. Its
 
 A text source is a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown` — the same rule for adoption; deduplicated by content per author, a dedup hit keeping the existing name; quota-charged before hashing) and the KB row is its copy (`origin: "text"`, `userFileId` set, `name` = the title). Same refusals as before, plus `409 {"error":"already_in_kb","code":"already_in_kb","fileId"}` for the same text twice in one KB and `413 quota_exceeded`.
 
-### POST /api/kb/{id}/web-research (changed, migration 0132)
+### POST /api/kb/{id}/web-research (changed, migration 0133)
 
 A web research run ends as a library source, not a chat (API.md "Research and export" has the
 run endpoints). The finished report is a Markdown library file of the runner (`origin:
@@ -251,7 +251,7 @@ Errors: 400 `{"error":"userFileIds must contain 1-100 ids"}`, 401, 403 (no `edit
 
 ### POST /api/kb/{id}/chat/attachments with `{"userFileId"}` (attach by id)
 
-Attaches one of the caller's library files to the composer without a re-upload (drag from Dateien into the prompt input). Body `{"userFileId": string}`, `Content-Type: application/json`. Owner-only like the library routes. No file record or KB copy is created and nothing is indexed (a first read may fill the file's parsed-text cache), so it is **not** gated by `addSources`; it works wherever chat attachments are on. `{id}` only decides the token budget (the KB answer model's).
+Attaches one of the caller's library files to the composer without a re-upload (drag from Dateien into the prompt input). Body `{"userFileId": string}`, `Content-Type: application/json`. Owner-only like the library routes. No file record or KB copy is created and nothing is indexed (a first read may fill the file's parsed-text cache), so it is **not** gated by `addSources`; it works wherever chat attachments are on. The token budget is the default chat model's.
 
 200: `{"id","name","mime","size","tokens"}` — the same body as the multipart upload; send `id` in `attachmentIds` of `POST /api/kb/{id}/chat`. Errors: `400 {"error":"invalid request body"}` (not exactly one JSON object, or over 4 KiB); `404 {"error":"file not found"}` for a malformed, missing or foreign id; `415 unsupported_file_type`, `422 file_unreadable` / `no_text` / `parse_timeout` / `too_large_for_context` (with `tokens`, `limit`), `503` when chat attachments are not wired — as for an upload (API.md, "Chat attachments as context").
 

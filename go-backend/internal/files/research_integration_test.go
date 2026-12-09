@@ -84,7 +84,7 @@ func TestResearchReportTakesOverIdenticalUpload(t *testing.T) {
 	}
 }
 
-// Oracle: migration 0132 — 'research' is a library origin, an unknown one
+// Oracle: migration 0133 — 'research' is a library origin, an unknown one
 // is still refused.
 func TestResearchOriginCheck(t *testing.T) {
 	pool := openMainPool(t)

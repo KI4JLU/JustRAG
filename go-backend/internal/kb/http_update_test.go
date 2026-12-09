@@ -126,7 +126,7 @@ func TestUpdateKB_Valid(t *testing.T) {
 	store := &mockUpdateStore{
 		kb: makeKBRow("kb-1", "Updated KB"),
 	}
-	h := kb.NewUpdateHandler(store, nil)
+	h := kb.NewUpdateHandler(store)
 
 	body := map[string]any{"name": "Updated KB"}
 	b, _ := json.Marshal(body)
@@ -158,7 +158,7 @@ func TestUpdateKB_Valid(t *testing.T) {
 // TestUpdateKB_NotFound checks that store.ErrNotFound yields 404.
 func TestUpdateKB_NotFound(t *testing.T) {
 	mockStore := &mockUpdateStore{err: store.ErrNotFound}
-	h := kb.NewUpdateHandler(mockStore, nil)
+	h := kb.NewUpdateHandler(mockStore)
 
 	body := map[string]any{"name": "Ghost KB"}
 	b, _ := json.Marshal(body)
@@ -186,7 +186,7 @@ func TestUpdateKB_ReturnsTheCallerAwareRow(t *testing.T) {
 	reread.FileCount = 7
 	reread.UserFilters = &kb.UserFilters{IsFavorite: true, UserCategoryIDs: []string{"cat-1"}}
 	st := &mockUpdateStore{kb: returning, reread: reread}
-	h := kb.NewUpdateHandler(st, nil)
+	h := kb.NewUpdateHandler(st)
 
 	r := httptest.NewRequest(http.MethodPatch, "/api/kb/kb-1", strings.NewReader(`{"description":"d"}`))
 	r = injectKBAccess(r, "kb-1")
@@ -218,7 +218,7 @@ func TestUpdateKB_ReturnsTheCallerAwareRow(t *testing.T) {
 // A KB deleted between the write and the re-read is a 404, and a failed
 // re-read is a 500 — never a silent fallback to the incomplete RETURNING row.
 func TestUpdateKB_RereadFailures(t *testing.T) {
-	h := kb.NewUpdateHandler(&goneAfterUpdateStore{&mockUpdateStore{kb: makeKBRow("kb-1", "x")}}, nil)
+	h := kb.NewUpdateHandler(&goneAfterUpdateStore{&mockUpdateStore{kb: makeKBRow("kb-1", "x")}})
 	r := injectKBAccess(httptest.NewRequest(http.MethodPatch, "/api/kb/kb-1", strings.NewReader(`{}`)), "kb-1")
 	w := httptest.NewRecorder()
 	h.UpdateKB(w, r)
@@ -227,7 +227,7 @@ func TestUpdateKB_RereadFailures(t *testing.T) {
 	}
 
 	broken := &mockUpdateStore{kb: makeKBRow("kb-1", "x"), rereadErr: errors.New("db down")}
-	h = kb.NewUpdateHandler(broken, nil)
+	h = kb.NewUpdateHandler(broken)
 	r = injectKBAccess(httptest.NewRequest(http.MethodPatch, "/api/kb/kb-1", strings.NewReader(`{}`)), "kb-1")
 	w = httptest.NewRecorder()
 	h.UpdateKB(w, r)
@@ -246,7 +246,7 @@ func (g *goneAfterUpdateStore) GetKnowledgeBase(_ context.Context, _, _ string) 
 // TestUpdateKB_InvalidBody checks that a malformed body yields 400.
 func TestUpdateKB_InvalidBody(t *testing.T) {
 	store := &mockUpdateStore{}
-	h := kb.NewUpdateHandler(store, nil)
+	h := kb.NewUpdateHandler(store)
 
 	r := httptest.NewRequest(http.MethodPatch, "/api/kb/kb-1", bytes.NewReader([]byte("not-json")))
 	r.Header.Set("Content-Type", "application/json")
@@ -272,7 +272,7 @@ func TestListFiles_DefaultPagination(t *testing.T) {
 		makeFileRow("f-2", "report.pdf"),
 	}
 	store := &mockUpdateStore{files: files, total: 2}
-	h := kb.NewUpdateHandler(store, nil)
+	h := kb.NewUpdateHandler(store)
 
 	r := httptest.NewRequest(http.MethodGet, "/api/kb/kb-1/files", nil)
 	r = injectKBAccess(r, "kb-1")
@@ -301,7 +301,7 @@ func TestListFiles_DefaultPagination(t *testing.T) {
 // TestListFiles_CustomPagination checks that explicit limit/offset query params are forwarded.
 func TestListFiles_CustomPagination(t *testing.T) {
 	store := &mockUpdateStore{files: []kb.FileRow{makeFileRow("f-3", "extra.pdf")}, total: 10}
-	h := kb.NewUpdateHandler(store, nil)
+	h := kb.NewUpdateHandler(store)
 
 	r := httptest.NewRequest(http.MethodGet, "/api/kb/kb-1/files?limit=5&offset=5", nil)
 	r = injectKBAccess(r, "kb-1")
@@ -326,7 +326,7 @@ func TestListFiles_CustomPagination(t *testing.T) {
 // TestListFiles_EmptyResult checks that an empty file list returns an empty array (not null).
 func TestListFiles_EmptyResult(t *testing.T) {
 	store := &mockUpdateStore{files: nil, total: 0}
-	h := kb.NewUpdateHandler(store, nil)
+	h := kb.NewUpdateHandler(store)
 
 	r := httptest.NewRequest(http.MethodGet, "/api/kb/kb-1/files", nil)
 	r = injectKBAccess(r, "kb-1")
@@ -362,7 +362,7 @@ func TestListFiles_ErrorFieldsSerialized(t *testing.T) {
 	good := makeFileRow("f-good", "fine.pdf")
 
 	store := &mockUpdateStore{files: []kb.FileRow{bad, good}, total: 2}
-	h := kb.NewUpdateHandler(store, nil)
+	h := kb.NewUpdateHandler(store)
 
 	r := httptest.NewRequest(http.MethodGet, "/api/kb/kb-1/files", nil)
 	r = injectKBAccess(r, "kb-1")
@@ -394,7 +394,7 @@ func TestListFiles_StageFieldsSerialized(t *testing.T) {
 	idle := makeFileRow("f-idle", "done.pdf")
 
 	store := &mockUpdateStore{files: []kb.FileRow{active, idle}, total: 2}
-	h := kb.NewUpdateHandler(store, nil)
+	h := kb.NewUpdateHandler(store)
 
 	r := httptest.NewRequest(http.MethodGet, "/api/kb/kb-1/files", nil)
 	r = injectKBAccess(r, "kb-1")
@@ -424,7 +424,7 @@ func TestListFiles_StageFieldsSerialized(t *testing.T) {
 
 func listFilesAs(t *testing.T, st *mockUpdateStore, role string, withAccess bool) []map[string]any {
 	t.Helper()
-	h := kb.NewUpdateHandler(st, nil)
+	h := kb.NewUpdateHandler(st)
 	req := httptest.NewRequest(http.MethodGet, "/api/kb/kb-1/files", nil)
 	req.SetPathValue("id", "kb-1")
 	if withAccess {
@@ -489,7 +489,7 @@ func TestListFiles_UserFileID(t *testing.T) {
 	uf := "7b0c9f64-2b1e-4a39-9d51-0a6a1f0e2c11"
 	linked.UserFileID = &uf
 	store := &mockUpdateStore{files: []kb.FileRow{linked, makeFileRow("f-2", "b.pdf")}, total: 2}
-	h := kb.NewUpdateHandler(store, nil)
+	h := kb.NewUpdateHandler(store)
 	r := injectKBAccess(httptest.NewRequest(http.MethodGet, "/api/kb/kb-1/files", nil), "kb-1")
 	w := httptest.NewRecorder()
 	h.ListFiles(w, r)

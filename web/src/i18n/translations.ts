@@ -30,7 +30,6 @@ export const translations = {
     loginWelcome: { de: 'Willkommen', en: 'Welcome' },
     loginSubtitle: { de: 'Melde dich an, um fortzufahren', en: 'Log in to continue' },
     username: { de: 'Benutzername', en: 'Username' },
-    enterUsername: { de: 'Gib deinen Benutzernamen ein', en: 'Enter your username' },
     password: { de: 'Passwort', en: 'Password' },
     login: { de: 'Anmelden', en: 'Login' },
     sessionExpired: { de: 'Deine Sitzung ist abgelaufen. Bitte melde dich erneut an.', en: 'Your session has expired. Please sign in again.' },
