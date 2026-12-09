@@ -691,12 +691,8 @@ func (s *PGStore) SetPinnedOrder(ctx context.Context, userID string, sectionID *
 // are re-linked (not copied: the files are the user's, and the chat that
 // reads them is what changes). One transaction: no half-copied chat on error.
 //
-// Only an ordinary KB chat can be branched — its whole state is the parent
-// chain copied here. Not a library chat (its file selection lives in
-// chat_file_refs), not a research session (goal and report carry no parent
-// link, so the chain would lose the goal), and not an agent chat (the model's
-// history lives in its ADK session, keyed by the chat id, which a copy of the
-// rows would not carry over).
+// Independent agent chats also carry the selected runs' session history.
+// Legacy KB agent, library and research chats each have a different history model.
 //
 // An empty messageID copies no message: the branch before the first
 // question (editing the first question opens one).
@@ -706,17 +702,29 @@ func (s *PGStore) SetPinnedOrder(ctx context.Context, userID string, sectionID *
 func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID string) (*BranchResult, error) {
 	var out *BranchResult
 	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var branchable bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM chats c
-				WHERE c.id = $1 AND c.user_id = $2 AND c.kb_id IS NOT NULL AND c.type = 'chat'
-				  AND NOT EXISTS (SELECT 1 FROM adk_sessions s WHERE s.app_name = $3 AND s.id = c.id::text))`,
-			chatID, userID, agentChatApp).Scan(&branchable); err != nil {
-			return fmt.Errorf("check chat: %w", err)
-		}
-		if !branchable {
+		// Serialize the cut with agent turn admission and manual compaction.
+		var kind string
+		var readable bool
+		err := tx.QueryRow(ctx, `WITH `+kbaccess.UserVisibleKBsCTE+`
+			SELECT c.type, c.type <> 'agent' OR c.kb_id IS NULL OR EXISTS (
+				SELECT 1 FROM visible_kbs v WHERE v.id=c.kb_id AND v.role IS NOT NULL)
+			FROM chats c WHERE c.user_id=$1 AND c.id=$2 AND (c.type='agent'
+				OR (c.type='chat' AND c.kb_id IS NOT NULL AND NOT EXISTS (
+					SELECT 1 FROM adk_sessions s WHERE s.app_name=$3 AND s.id=c.id::text)))
+			FOR NO KEY UPDATE OF c`, userID, chatID, agentChatApp).Scan(&kind, &readable)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("chat %s: %w", chatID, store.ErrNotFound)
+		}
+		if err != nil {
+			return fmt.Errorf("lock branch source: %w", err)
+		}
+		if !readable {
+			return chatturn.ErrAccessDenied
+		}
+		if kind == "agent" {
+			if err := checkAgentBranchIdle(ctx, tx, chatID, userID); err != nil {
+				return err
+			}
 		}
 
 		// The path: messageID and its ancestors, never leaving the chat (the
@@ -735,8 +743,8 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 		}
 
 		row, err := pgxutil.QueryOne[chatDBRow](ctx, tx, `
-			INSERT INTO chats (kb_id, user_id, title, type, branched_from_chat_id, role_id, preview_role)
-			SELECT kb_id, user_id, title, type, id, role_id, preview_role
+			INSERT INTO chats (kb_id, user_id, title, type, branched_from_chat_id, role_id, preview_role, harness_agent_id, harness_steps)
+			SELECT kb_id, user_id, title, type, id, role_id, preview_role, harness_agent_id, harness_steps
 			FROM chats WHERE id = $1
 			RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role, harness_agent_id`,
 			chatID)
@@ -767,6 +775,11 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 			JOIN message_attachments a ON a.message_id = map.old_id`,
 			oldIDs, newIDs); err != nil {
 			return fmt.Errorf("link attachments: %w", err)
+		}
+		if kind == "agent" {
+			if err := copyAgentSession(ctx, tx, userID, chatID, row.ID, oldIDs, newIDs); err != nil {
+				return err
+			}
 		}
 		out = &BranchResult{ChatRow: toChatRow(*row)}
 		if len(newIDs) > 0 {

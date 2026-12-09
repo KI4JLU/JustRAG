@@ -559,6 +559,7 @@ func approvalFreeTools(tools []tool.Tool) []tool.Tool {
 
 // agentChatProps holds validated request options and server-selected turn configuration.
 type agentChatProps struct {
+	parentID, regenerateID    string
 	plugins                   *pluginTurn
 	resumeTools               []string
 	contextEmit               agui.Emit

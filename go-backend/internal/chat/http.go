@@ -18,6 +18,7 @@ import (
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chatattach"
+	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kg"
@@ -936,6 +937,14 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 
 	row, err := h.store.BranchChat(r.Context(), chatID, messageID, user.ID)
 	if err != nil {
+		if errors.Is(err, chatturn.ErrAccessDenied) {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusForbidden, "knowledge base access required")
+			return
+		}
+		if errors.Is(err, errAgentBranchBusy) {
+			httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusConflict, "agent_branch_busy", "settle the active agent turn or approval before branching")
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
 			return

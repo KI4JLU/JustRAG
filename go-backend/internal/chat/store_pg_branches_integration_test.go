@@ -145,11 +145,8 @@ func TestPGStore_BranchChatOwnerAndChatOnly(t *testing.T) {
 	_ = ownerA
 }
 
-// Oracle: the chat variants whose state is not just the parent chain, as
-// seeded — a research session (goal and report without parent links) and an
-// agent chat (an ADK session keyed by the chat id) — are refused, not copied
-// half.
-func TestPGStore_BranchChatRefusesResearchAndAgentChats(t *testing.T) {
+// Oracle: only ordinary KB chats and independent agents support this copy.
+func TestPGStore_BranchChatRefusesResearchLibraryAndLegacyAgents(t *testing.T) {
 	pool := conflictTestPool(t)
 	s := NewStore(pool)
 	ctx := context.Background()
@@ -165,6 +162,15 @@ func TestPGStore_BranchChatRefusesResearchAndAgentChats(t *testing.T) {
 	}
 	if _, err := s.BranchChat(ctx, research, report.ID, ownerR); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("research chat: err = %v, want ErrNotFound", err)
+	}
+
+	library := seedChat(t, pool, "branch-library")
+	_, ownerL := chatOwner(t, pool, library)
+	if _, err := pool.Exec(ctx, `UPDATE chats SET type='library',kb_id=NULL WHERE id=$1`, library); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BranchChat(ctx, library, "", ownerL); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("library chat: err = %v, want ErrNotFound", err)
 	}
 
 	agent := seedChat(t, pool, "branch-agent")
