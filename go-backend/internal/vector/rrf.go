@@ -130,6 +130,7 @@ func BlendRerankScores(docs []RankedDoc, rerankScores map[int]float64, alpha flo
 	if len(docs) == 0 {
 		return docs
 	}
+	fillMissingRerankScores(rerankScores, len(docs))
 
 	if alpha >= 1.0 {
 		// Pure rerank: raw reranker output is the final order. No blend,
@@ -185,11 +186,30 @@ func BlendRerankScores(docs []RankedDoc, rerankScores map[int]float64, alpha flo
 	return docs
 }
 
+// fillMissingRerankScores gives documents the reranker did not return the
+// lowest returned score. Scores can be negative, so the map's zero value would
+// rank them above documents the reranker did score.
+func fillMissingRerankScores(scores map[int]float64, n int) {
+	if len(scores) == 0 || len(scores) >= n {
+		return
+	}
+	lowest := math.Inf(1)
+	for _, s := range scores {
+		lowest = min(lowest, s)
+	}
+	for i := range n {
+		if _, ok := scores[i]; !ok {
+			scores[i] = lowest
+		}
+	}
+}
+
 // ApplyScoreDrop performs elbow detection on a sorted (descending) slice of docs.
 // Starting from index 1, if any doc's score drops below threshold * docs[0].Score,
-// the slice is cut at that index and the prefix is returned.
+// the slice is cut at that index and the prefix is returned. A negative top
+// score (raw reranker scores at alpha 1) has no meaningful share: no cut.
 func ApplyScoreDrop(docs []RankedDoc, threshold float64) []RankedDoc {
-	if len(docs) == 0 {
+	if len(docs) == 0 || docs[0].Score < 0 {
 		return docs
 	}
 	cutoff := len(docs)

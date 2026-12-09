@@ -1107,3 +1107,22 @@ func TestEffectiveRerankAlphaForQuery_GatedToLookupRoute(t *testing.T) {
 		t.Errorf("entity override must NOT apply when route is unknown: got %v, want 0.8 (inherit global)", got)
 	}
 }
+
+// A document the reranker left out must not beat one it scored negative.
+func TestBlendRerankScores_MissingScoreRanksLowest(t *testing.T) {
+	for _, alpha := range []float64{0.8, 1} {
+		docs := []RankedDoc{{ID: "missing", Score: 1}, {ID: "top", Score: 1}, {ID: "low", Score: 1}, {ID: "lowest", Score: 1}}
+		got := BlendRerankScores(docs, map[int]float64{1: -0.1, 2: -0.2, 3: -0.4}, alpha)
+		if got[0].ID != "top" || got[1].ID != "low" {
+			t.Errorf("alpha %v: order %s, %s, %s, %s", alpha, got[0].ID, got[1].ID, got[2].ID, got[3].ID)
+		}
+	}
+}
+
+// The threshold is a share of the top score, which means nothing at or below 0.
+func TestApplyScoreDrop_NegativeTopKeepsDocs(t *testing.T) {
+	docs := []RankedDoc{{ID: "a", Score: -0.10}, {ID: "b", Score: -0.11}}
+	if got := ApplyScoreDrop(docs, 0.5); len(got) != 2 {
+		t.Errorf("kept %d docs, want 2", len(got))
+	}
+}

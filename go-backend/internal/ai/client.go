@@ -461,10 +461,10 @@ type RerankResult struct {
 	Score          float64 `json:"score"`
 }
 
-// NormalizedScore returns RelevanceScore when positive, otherwise Score.
-// Mirrors the ChatUsage.CachedTokens() pattern for provider-shape normalization.
+// NormalizedScore returns RelevanceScore when set, otherwise Score. Negative
+// scores are valid: jina-reranker-v3 returns them for most documents.
 func (r RerankResult) NormalizedScore() float64 {
-	if r.RelevanceScore > 0 {
+	if r.RelevanceScore != 0 {
 		return r.RelevanceScore
 	}
 	return r.Score

@@ -273,3 +273,25 @@ func assertRRFFallback(t *testing.T, scores []RerankScore, count int) {
 		}
 	}
 }
+
+// jina-reranker-v3 returns negative scores for most documents; their order
+// must survive.
+func TestRerank_KeepsNegativeScores(t *testing.T) {
+	srv := httptest.NewServer(rerankHandler([]map[string]any{
+		{"index": 0, "relevance_score": 0.31},
+		{"index": 1, "relevance_score": -0.02},
+		{"index": 2, "relevance_score": -0.14},
+	}))
+	defer srv.Close()
+
+	scores, err := Rerank(context.Background(), newRerankResolver(srv.URL, "jina-reranker-v3"),
+		"query", []string{"a", "b", "c"}, "", 0, RerankOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []float64{0.31, -0.02, -0.14} {
+		if scores[i].Score != want {
+			t.Errorf("score %d = %v, want %v", i, scores[i].Score, want)
+		}
+	}
+}
