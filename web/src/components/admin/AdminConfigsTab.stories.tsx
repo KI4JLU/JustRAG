@@ -351,7 +351,7 @@ export const ConfigsList: Story = {
  * No configurations — a fresh deployment, before anyone has entered a
  * provider. The per-job selects still render, with nothing but the
  * fall-through option, which is the state that makes the placeholder wording
- * ("Standardmodell des Themas verwenden") the only thing on eight triggers.
+ * ("Standardmodell verwenden") the only thing on eight triggers.
  */
 export const ConfigsEmpty: Story = {
     args: { configs: [], availableChatModels: [], initialSiteConfigs: {} },

@@ -70,7 +70,7 @@ let kbOverrides: Partial<KnowledgeBase> = {};
 const currentKb = (): KnowledgeBase => ({
   id: 'kb1', name: 'Handbuch', description: null, userId: 'someone-else',
   createdAt: '2026-01-01', isPro: false, isGlobal: false,
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
   capabilities,
   ...kbOverrides,
 });
