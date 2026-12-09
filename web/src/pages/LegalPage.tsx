@@ -117,6 +117,7 @@ export function LegalPage({ page, onBack, siteConfigs }: LegalPageProps) {
       <Container size="content" className="flex flex-col gap-stack-lg py-gutter md:py-margin-page">
         <PageHeader
           title={t(titleKeys[page])}
+          // eslint-disable-next-line design-system/no-page-header-actions -- the back button becomes a breadcrumb in its own change
           actions={
             <Button variant="outline" size="sm" onClick={onBack}>
               <ArrowLeft size={16} />
