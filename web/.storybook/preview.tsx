@@ -2,6 +2,7 @@ import type { Decorator, Preview } from '@storybook/react-vite';
 import { ThemeProvider } from '../src/contexts/ThemeContext';
 import { ToastProvider } from '../src/contexts/ToastContext';
 import { RouterHarness } from '../src/test/router';
+import { WCAG_TAGS } from '../src/a11y/report';
 import { installApiMock, type ApiMockParameters } from './mockApi';
 import './preview.css';
 
@@ -120,11 +121,16 @@ const preview: Preview = {
       },
     },
     // 'todo' (the design system's setting too): axe findings surface as amber
-    // markers in the Storybook sidebar and do NOT fail the CLI run. Turning
-    // them into errors would gate this repo's pre-existing a11y backlog on a
-    // brand-new tool, which is not this card's job.
+    // markers in the Storybook sidebar and the addon itself does not fail the
+    // run. The failing is a11yRatchet.setup.ts's job (a Vitest setup file of
+    // the two test projects): a violation that is not in src/a11y/baseline.json
+    // fails its story, so the existing backlog does not block anything and
+    // cannot grow.
+    // The WCAG 2.1 A/AA tags are the same set the page scan uses, so a rule
+    // means the same thing in both and best-practice rules stay out.
     a11y: {
       test: 'todo',
+      options: { runOnly: { type: 'tag', values: WCAG_TAGS } },
     },
   },
   tags: ['autodocs'],

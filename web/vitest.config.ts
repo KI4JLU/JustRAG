@@ -6,6 +6,7 @@ import path from 'node:path';
 import { storybookTest } from '@storybook/addon-vitest/vitest-plugin';
 import { playwright } from '@vitest/browser-playwright';
 import { STORYBOOK_ENV_DEFINE, STORYBOOK_ENV_PREFIX } from './.storybook/env';
+import { a11yStory } from './src/a11y/storyRatchet';
 const dirname = typeof __dirname !== 'undefined' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
 /* ---------------------------------------------------------------------------
@@ -35,14 +36,15 @@ const dirname = typeof __dirname !== 'undefined' ? __dirname : path.dirname(file
 
 /**
  * The browser project, parameterised by Storybook config dir. Two instances
- * below: `storybook` (every story, light mode, a11y as sidebar markers) and
- * `storybook-dark-a11y` (the `a11y-dark`-tagged stories only, dark mode,
- * axe violations fail). The browser, viewport, CSS and env settings are
- * identical by construction — one function, two calls — so the dark run can
- * never disagree with the light run about anything but theme and gate.
- * .storybook/dark/preview.tsx explains the two overrides.
+ * below: `storybook` (every story, light mode) and `storybook-dark` (every
+ * story, dark mode). Both run the a11y ratchet after each story
+ * (.storybook/a11yRatchet.setup.ts): a violation that is not on the baseline in
+ * src/a11y/baseline.json fails the story. The browser, viewport, CSS and env
+ * settings are identical by construction — one function, two calls — so the
+ * dark run can never disagree with the light run about anything but theme.
+ * .storybook-dark/preview.tsx explains what differs.
  */
-function storybookProject(name: string, configDir: string, tags?: { include: string[] }) {
+function storybookProject(name: string, configDir: string) {
   return {
     extends: true as const,
     plugins: [
@@ -55,8 +57,7 @@ function storybookProject(name: string, configDir: string, tags?: { include: str
       // The plugin will run tests for the stories defined in your Storybook config
       // See options at: https://storybook.js.org/docs/next/writing-tests/integrations/vitest-addon#storybooktest
       storybookTest({
-        configDir: path.join(dirname, configDir),
-        ...(tags ? { tags } : {})
+        configDir: path.join(dirname, configDir)
       })],
     // Same same-origin API base, and the same deliberate refusal to read the
     // developer's own VITE_* env, that Storybook itself uses. Both settings
@@ -75,6 +76,8 @@ function storybookProject(name: string, configDir: string, tags?: { include: str
     },
     test: {
       name,
+      // The a11y ratchet, after every story's test.
+      setupFiles: ['.storybook/a11yRatchet.setup.ts'],
       // Explicit, not inherited: the jsdom project switches CSS processing
       // off and a story without the stylesheet renders unstyled.
       css: true,
@@ -82,6 +85,8 @@ function storybookProject(name: string, configDir: string, tags?: { include: str
         enabled: true,
         headless: true,
         provider: playwright({}),
+        // Sends each story's axe result to src/a11y/storyRatchet.ts (Node).
+        commands: { a11yStory },
         // Desktop, explicitly: every story here is a full PAGE, and the
         // LegalPage story measures the content column's computed max-width.
         // At the browser-mode default (414px wide) the column would be
@@ -126,7 +131,7 @@ export default defineConfig({
       }
     },
     storybookProject('storybook', '.storybook'),
-    storybookProject('storybook-dark-a11y', '.storybook-dark', { include: ['a11y-dark'] }),
+    storybookProject('storybook-dark', '.storybook-dark'),
     {
       // Accessibility scans of the BUILT app in a real browser (src/a11y). Node
       // environment: the files drive Chromium through `playwright`, they are not
