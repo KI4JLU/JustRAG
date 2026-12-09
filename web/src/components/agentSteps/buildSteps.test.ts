@@ -276,3 +276,19 @@ describe('firstLine', () => {
         expect(firstLine('1. Schritt')).toBe('Schritt');
     });
 });
+
+describe('a skill the agent loaded', () => {
+    it('is one step named after the skill, before the thinking row', () => {
+        const steps = buildSteps([{ stage: 'agent_skill_load', step: 1, query: 'brainstorming' }], 'Überlegung', de);
+        expect(steps.map(step => [step.kind, step.title, step.summary])).toEqual([
+            ['tool', 'Skill geladen', 'brainstorming'],
+            ['thinking', steps[1].title, steps[1].summary],
+        ]);
+    });
+});
+
+describe('the time an agent worked', () => {
+    it('is not a row of its own', () => {
+        expect(buildSteps([{ stage: 'agent_worked', duration_ms: 29_000 }], undefined, de)).toEqual([]);
+    });
+});

@@ -151,6 +151,12 @@ afterEach(() => {
 /** The lazy AuthenticatedApp chunk is a real module load; see the sibling suites. */
 const SLOW = { timeout: 15000 };
 
+// „Thema anhängen" sits in the composer's + menu.
+async function openTopicPicker() {
+  await userEvent.click(await screen.findByRole('button', { name: translations.attachFiles.de }, SLOW));
+  await userEvent.click(await screen.findByRole('menuitemcheckbox', { name: translations.agentTopic.de }));
+}
+
 const heading = (key: keyof typeof translations) =>
   screen.findByRole('heading', { level: 1, name: translations[key].de }, SLOW);
 
@@ -1031,7 +1037,7 @@ describe('Atlas agent chat in the shell', () => {
     const input = await screen.findByRole('textbox', { name: translations.agentPrompt.de });
     expect(path()).toBe('/chat');
     if (attach) {
-      await userEvent.click(screen.getByRole('button', { name: translations.agentTopic.de }));
+      await openTopicPicker();
       await userEvent.click(await screen.findByRole('option', { name: KB1.name }));
     }
     await userEvent.type(input, 'Was bedeutet das?{Enter}');
@@ -1062,13 +1068,13 @@ describe('Atlas agent chat in the shell', () => {
     enable(url => url.endsWith('/api/kb') ? topics : undefined);
     window.history.replaceState(null, '', '/chat');
     render(<App />);
-    await userEvent.click(await screen.findByRole('button', { name: translations.agentTopic.de }, SLOW));
-    expect(screen.getAllByRole('option').length).toBeLessThan(40);
+    await openTopicPicker();
+    expect((await screen.findAllByRole('option')).length).toBeLessThan(40);
     const input = screen.getByRole('combobox', { name: translations.filesPickTopic.de });
     await userEvent.type(input, '449');
     expect(screen.getAllByRole('option')).toHaveLength(1);
     await userEvent.keyboard('{ArrowDown}{Enter}');
-    expect(screen.getByRole('button', { name: 'Topic 449' })).toBeVisible();
+    expect(await screen.findByText(translations.agentBoundTopic.de.replace('{name}', 'Topic 449'))).toBeVisible();
   });
 
   it('lists both kinds of chat from the paged history and opens a KB-less agent chat by its own URL', async () => {
@@ -1131,7 +1137,7 @@ describe('Atlas agent chat in the shell', () => {
     window.history.replaceState(null, '', chatUrl(C9));
     render(<App />);
     const input = await screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
-    await userEvent.click(screen.getByRole('button', { name: translations.agentTopic.de }));
+    await openTopicPicker();
     await userEvent.click(await screen.findByRole('option', { name: other.name }));
     await userEvent.type(input, 'Neue Frage{Enter}');
     expect(await screen.findByText(translations.agentTopicMismatch.de)).toBeVisible();
@@ -1151,14 +1157,13 @@ describe('Atlas agent chat in the shell', () => {
     });
     window.history.replaceState(null, '', '/chat');
     render(<App />);
-    const picker = await screen.findByRole('button', { name: translations.agentTopic.de }, SLOW);
-    await userEvent.click(picker);
+    await openTopicPicker();
     await userEvent.click(await screen.findByRole('option', { name: KB1.name }));
     const input = screen.getByRole('textbox', { name: translations.agentPrompt.de });
     await userEvent.type(input, 'Was nun?{Enter}');
     expect(await screen.findByText(translations.agentTopicGone.de)).toBeVisible();
     expect(input).toHaveValue('Was nun?');
-    await userEvent.click(screen.getByRole('button', { name: translations.agentTopic.de }));
+    await openTopicPicker();
     expect(await screen.findByRole('option', { name: translations.agentNoTopic.de })).toBeVisible();
     expect(screen.queryByRole('option', { name: KB1.name })).toBeNull();
   });
@@ -1282,7 +1287,7 @@ describe('Atlas agent chat in the shell', () => {
     });
     window.history.replaceState(null, '', chatUrl(C9));
     const app = render(<App />);
-    const show = await screen.findByRole('button', { name: translations.agentShowCode.de }, SLOW);
+    const show = await screen.findByRole('button', { name: new RegExp('^' + translations.agentShowCode.de) }, SLOW);
     expect(screen.getByPlaceholderText(translations.agentWaiting.de)).toBeDisabled();
     if (!allowChat) expect(screen.queryByRole('button', { name: translations.agentAllowChat.de })).toBeNull();
     show.focus();
@@ -1337,6 +1342,7 @@ describe('Atlas agent chat in the shell', () => {
       { runId: 'r2', toolCallId: 'same', tool: 'mcp_archive_lookup', interruptId: 'i2', approved: true, scope: 'chat', automatic: false },
       { runId: 'r2', toolCallId: 'next', tool: 'code_exec', approved: true, scope: 'chat', automatic: true },
       { runId: 'r3', toolCallId: 'last', tool: 'mcp_archive_lookup', interruptId: 'i3', approved: false, scope: 'once', automatic: false },
+      { runId: 'r4', toolCallId: 'script', tool: 'run_skill_script', approved: true, scope: 'chat', automatic: true },
     ];
     enable(url => url.endsWith('/messages') ? [
       { id: 'prev', role: 'user', content: 'Erste Frage' },
@@ -1350,7 +1356,8 @@ describe('Atlas agent chat in the shell', () => {
     const question = await screen.findByText('Zweite Frage', {}, SLOW);
     const row = within(question.closest('.transcript-row')! as HTMLElement);
     expect(row.getByText(translations.agentAllowedOnce.de)).toBeVisible();
-    expect(row.getAllByText(translations.agentAllowedChat.de)).toHaveLength(2);
+    expect(row.getAllByText(translations.agentAllowedChat.de)).toHaveLength(3);
+    expect(row.getByText(translations.pluginScriptTool.de)).toBeVisible();
     expect(row.getByText('mcp_archive_lookup')).toBeVisible();
     expect(row.getByText(translations.agentToolDenied.de.replace('{tool}', 'mcp_archive_lookup'))).toBeVisible();
     expect(row.getByText(translations.agentDenied.de)).toBeVisible();
@@ -1359,7 +1366,7 @@ describe('Atlas agent chat in the shell', () => {
     expect(sessionStorage.getItem('other-setting')).toBe('keep');
   });
 
-  it.each([true, false])('replaces the composer on snapshot or admission refusal (reload: %s)', async reload => {
+  it.each([true, false])('pauses the composer on snapshot or admission refusal (reload: %s)', async reload => {
     let limited = reload;
     const rows = [{ id: 'q', role: 'user', content: 'Frage' }, { id: 'a', parentMessageId: 'q', role: 'ai', content: 'Antwort', turnStatus: 'finished' }];
     enable(url => url.endsWith('/messages') ? rows : undefined);
@@ -1377,8 +1384,9 @@ describe('Atlas agent chat in the shell', () => {
     window.history.replaceState(null, '', chatUrl(C9));
     render(<App />);
     if (!reload) await userEvent.type(await screen.findByRole('textbox', { name: translations.agentPrompt.de }), 'Mehr{Enter}');
-    expect(await screen.findByText(translations.agentReadOnly.de, {}, SLOW)).toBeVisible();
-    expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
+    // The warning stands in the transcript; the composer stays in place, switched off.
+    expect(await screen.findByText(translations.agentLimitTitle.de, {}, SLOW)).toBeVisible();
+    expect(screen.getByPlaceholderText(translations.agentChatPaused.de)).toBeDisabled();
     expect(await screen.findByText(translations.agentLimitExplanation.de.replace('{n}', '25'))).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: translations.agentStartNew.de }));
     expect(await screen.findByPlaceholderText(translations.agentPrompt.de)).toBeEnabled();

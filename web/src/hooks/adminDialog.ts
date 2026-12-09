@@ -2,7 +2,7 @@ import { createUrlDialog } from '../routing/urlDialog';
 
 /*
  * Open state of the admin settings dialog (`AdminUI`), shared by the one component that renders
- * it (`AppUserMenu`, mounted once per page) and the controls that open it (the user menu's
+ * it (`AppAccountDialogs`, mounted once per page) and the controls that open it (the user menu's
  * „Admin-Einstellungen" item, the ⌘K account group).
  *
  * BACKED BY THE URL: `?admin=<section>` on any page opens the dialog over whatever view is

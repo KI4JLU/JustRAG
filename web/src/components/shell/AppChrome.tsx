@@ -29,6 +29,7 @@ import { KbDataProvider, type KbDataContextValue } from '../../contexts/KbDataCo
 import { KbLayoutProvider, type KbLayoutContextValue } from '../../contexts/KbLayoutContext';
 import { useAccountSearchGroup } from '../../hooks/useAccountSearchGroup';
 import { AppUserMenu } from './AppUserMenu';
+import { AppAccountDialogs } from './AppAccountDialogs';
 import { ChromeSheetContext, type ChromeSheetConfig } from './chromeSheetContext';
 import { AppLogo } from './AppLogo';
 import { SearchNavRow, SearchPalette } from '../search/SearchPalette';
@@ -489,6 +490,9 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
     collapseLabel: sheet.closeLabel,
     closeLabel: sheet.closeLabel,
     toggleIcon: sheet.icon,
+    // The details card's width on the canvas; a phone's sheet spans the screen.
+    width: sheet.wide ? 340 : undefined,
+    toggleTooltip: sheet.wide ? <span className="block font-semibold">{sheet.title}</span> : undefined,
   } : undefined) : seeSources ? {
     content: inTopic(<SourcesPanel />),
     // The column's title sits in its header row, beside the collapse toggle.
@@ -585,7 +589,7 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
         collapseLabel={t('collapseNavigation')}
         expandLabel={t('expandNavigation')}
         rightPanel={rightPanel}
-        showRight={topic ? undefined : false}
+        showRight={topic || sheet?.wide ? undefined : false}
         mobileTabs={topic ? topicTabs : overviewTabs}
         activeMobileTab={topic ? topicTab : overviewTab}
         onMobileTabChange={topic ? handleTopicTabChange : setOverviewTab}
@@ -602,6 +606,8 @@ export function AppFrame({ active, contentId, topic = null, chatLabel, children 
         <SearchPalette>{topic ? inTopic(<TopicSearch />) : globalSearch}</SearchPalette>
         <DesktopMenuCommands />
       </AppShellLayout>
+      {/* Beside the shell: the sidebar is not mounted while its drawer is closed. */}
+      <AppAccountDialogs />
       </ChromeSheetContext.Provider>
     </InsideFrameContext.Provider>
   );

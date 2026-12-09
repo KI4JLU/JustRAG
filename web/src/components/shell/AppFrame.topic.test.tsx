@@ -82,6 +82,7 @@ vi.mock('../../contexts/KbSearchContext', () => ({
 vi.mock('../../hooks/useAccountSearchGroup', () => ({ useAccountSearchGroup: () => ({ heading: '', items: [] }) }));
 vi.mock('../search/GlobalSearch', () => ({ GlobalSearch: () => null }));
 vi.mock('./AppUserMenu', () => ({ AppUserMenu: () => null }));
+vi.mock('./AppAccountDialogs', () => ({ AppAccountDialogs: () => null }));
 vi.mock('../search/SearchPalette', () => ({
   SearchNavRow: () => null,
   // Closed at rest, like the real palette: its content is not in the document.

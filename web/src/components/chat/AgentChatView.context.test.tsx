@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProgressRing, SegmentedMeter } from '@ki4jlu/design-system';
 import type { ReactNode } from 'react';
 import { createComposerDraft } from '../../hooks/composerDraft';
 import type { AgentContextSnapshot, ContextCompaction } from '../../hooks/useAgentContext';
@@ -11,10 +12,15 @@ import { translations } from '../../i18n/translations';
 import type { ChatEntry, Message } from '../../types';
 import { AgentChatView } from './AgentChatView';
 
+vi.mock(import('@ki4jlu/design-system'), async importOriginal => {
+  const ds = await importOriginal();
+  return { ...ds, ProgressRing: vi.fn(ds.ProgressRing), SegmentedMeter: vi.fn(ds.SegmentedMeter) };
+});
+
 const { request } = vi.hoisted(() => ({ request: vi.fn<typeof fetch>() }));
 vi.mock('../../api', () => ({ API_BASE_URL: '', authFetch: request }));
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({
-  language: 'de', t: (key: string) => translations[key as keyof typeof translations]?.de ?? key,
+  language, t: (key: string) => translations[key as keyof typeof translations]?.[language] ?? key,
 }) }));
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', role: 'user' } }) }));
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }) }));
@@ -38,10 +44,11 @@ const messages: Message[] = [
 ];
 const card: ContextCompaction = {
   id: 'summary', at: '2026-12-07T11:00:00Z', through: messages[1].createdAt!,
-  summary: '<b>Protokoll [1]</b>\n\n*Betont*', counts: { messages: 2, files: 1, sources: 2 },
+  summary: '<b>Protokoll [1]</b>\n\n*Betont*', counts: { messages: 2, files: 1, sources: 2, tokensBefore: 12400, tokensAfter: 610 },
 };
 const initial: AgentContextSnapshot = { enabled: true, usedPercent: 62, thresholdPercent: 80,
   messageCount: 38, toolCallCount: 4, shares: { instructions: 6, history: 31, kb: 15, tools: 10, free: 38 }, compactions: [] };
+let language: 'de' | 'en';
 let store: ChatTurnStore;
 function mount(chat = entry) {
   return render(<ChatTurnContext.Provider value={store}>
@@ -53,8 +60,11 @@ const action = () => screen.getByRole('button', { name: 'Jetzt zusammenfassen' }
 const open = async () => fireEvent.click(await screen.findByRole('button', { name: /Kontext: .* % belegt/ }));
 const note = 'Fasse ältere Nachrichten zusammen, damit der Chat weiterlaufen kann …';
 beforeEach(() => {
+  language = 'de';
   store = new ChatTurnStore();
   request.mockReset();
+  vi.mocked(ProgressRing).mockClear();
+  vi.mocked(SegmentedMeter).mockClear();
 });
 afterEach(() => store.disconnect());
 
@@ -64,14 +74,28 @@ describe('agent chat context', () => {
     mount();
     await waitFor(() => expect(screen.queryByLabelText(translations.loading.de)).not.toBeInTheDocument());
     expect(screen.queryByRole('button', { name: /^Kontext:/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
   });
 
-  it.each([31, 79, 80, 81])('shows %i percent and changes tone at the configured threshold', async usedPercent => {
-    request.mockResolvedValue(Response.json({ ...initial, usedPercent }));
-    mount();
-    const ring = await screen.findByRole('button', { name: `Kontext: ${usedPercent} % belegt` });
-    expect(ring.querySelector('span')?.style.background).toContain(usedPercent >= 80 ? '--color-warning' : '--color-primary');
-  });
+  it.each([[31, 80, 'default'], [72, 73, 'default'], [73, 73, 'warning'], [81, 80, 'warning']] as const)(
+    'shows %i percent with a threshold of %i and %s tone', async (usedPercent, thresholdPercent, tone) => {
+      request.mockResolvedValue(Response.json({
+        ...initial, usedPercent, thresholdPercent,
+        shares: { ...initial.shares, history: usedPercent - 31, free: 100 - usedPercent },
+      }));
+      mount();
+      const name = `Kontext: ${usedPercent} % belegt`;
+      const trigger = await screen.findByRole('button', { name });
+      expect(within(trigger).getByRole('progressbar', { name })).toHaveAttribute('aria-valuenow', String(usedPercent));
+      expect(vi.mocked(ProgressRing).mock.lastCall?.[0]).toMatchObject({ tone });
+      // The ring shows usage only; the threshold is marked on the meter in the popover.
+      expect(vi.mocked(ProgressRing).mock.lastCall?.[0].threshold).toBeUndefined();
+      fireEvent.click(trigger);
+      const label = `Zusammenfassen ab ${thresholdPercent} %`;
+      expect(screen.getByText(label)).toBeVisible();
+      expect(vi.mocked(SegmentedMeter).mock.lastCall?.[0].threshold).toEqual({ value: thresholdPercent, label });
+    },
+  );
 
   it('opens the context breakdown from the keyboard and returns focus on Escape', async () => {
     const keyboard = userEvent.setup();
@@ -81,15 +105,37 @@ describe('agent chat context', () => {
     ring.focus();
     await keyboard.keyboard('{Enter}');
     const panel = within(screen.getByRole('dialog', { name: 'Kontext dieses Chats' }));
+    const rows = within(panel.getByRole('list')).getAllByRole('listitem');
+    expect(rows).toHaveLength(5);
     for (const [label, share] of [['Anweisungen und Plugins', 6], ['Chatverlauf', 31], ['Ausschnitte aus Themen', 15], ['Ergebnisse von Werkzeugen', 10], ['Frei', 38]] as const) {
-      expect(panel.getByText(label).closest('[data-slot="item"]')).toHaveTextContent(`${share} %`);
+      const row = rows.find(item => within(item).queryByText(label));
+      expect(row).toHaveTextContent(`${share} %`);
     }
     for (const label of ['62 % belegt', '38 Nachrichten', '4 Aufrufe', 'Zusammenfassen ab 80 %']) expect(panel.getByText(label)).toBeVisible();
-    expect(panel.getByRole('meter')).toHaveAttribute('aria-valuenow', '62');
-    expect(panel.getByText(/Wird es voll/)).toBeVisible();
+    expect(panel.getByRole('img', { name: /Anweisungen und Plugins.*Frei/ })).toBeVisible();
+    expect(panel.getByText(/Bei langen Chats/)).toBeVisible();
     expect(action()).toBeEnabled();
     await keyboard.keyboard('{Escape}');
     await waitFor(() => expect(ring).toHaveFocus());
+  });
+
+  it('keeps the zero free share and formats the full context and singular counts in English', async () => {
+    language = 'en';
+    request.mockResolvedValue(Response.json({
+      ...initial, usedPercent: 100, messageCount: 1, toolCallCount: 1,
+      shares: { ...initial.shares, history: 69, free: 0 },
+    }));
+    mount();
+    const name = 'Context: 100% used';
+    const trigger = await screen.findByRole('button', { name });
+    expect(within(trigger).getByRole('progressbar', { name })).toHaveAttribute('aria-valuenow', '100');
+    fireEvent.click(trigger);
+    const legend = within(screen.getByRole('list'));
+    expect(legend.getAllByRole('listitem')).toHaveLength(5);
+    for (const text of ['Chat history', '69%', '1 message', 'Tool results', '1 call', 'Free', '0%']) {
+      expect(legend.getByText(text)).toBeVisible();
+    }
+    expect(screen.getByText('Summarize at 80%')).toBeVisible();
   });
 
   it('shows saved context without a compaction action when the agent is unavailable', async () => {
@@ -98,7 +144,8 @@ describe('agent chat context', () => {
     expect(screen.getByText('Erste Nachricht')).toBeVisible();
     expect(screen.getByText(translations.agentHistoricalReadOnly.de)).toBeVisible();
     await open();
-    expect(screen.getByRole('meter')).toHaveAttribute('aria-valuenow', '62');
+    expect(screen.getByRole('progressbar', { name: 'Kontext: 62 % belegt' })).toHaveAttribute('aria-valuenow', '62');
+    expect(screen.getByRole('list')).toHaveTextContent('Chatverlauf');
     expect(screen.queryByRole('button', { name: 'Jetzt zusammenfassen' })).toBeNull();
     expect(request.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true);
   });
@@ -134,17 +181,22 @@ describe('agent chat context', () => {
     expect(screen.queryByRole('button', { name: /^Kontext:/ })).not.toBeInTheDocument();
     expect(screen.queryByText(note)).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Atlas fragen' })).toHaveFocus());
-    const divider = screen.getByText(/2 ältere Nachrichten zusammengefasst/);
+    // The separator line is the only trace; its text opens the summary.
+    const divider = screen.getByRole('button', { name: /2 ältere Nachrichten zusammengefasst/ });
     const time = new Intl.DateTimeFormat('de', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(card.at));
-    expect(divider).toHaveTextContent(`2 ältere Nachrichten zusammengefasst · ${time}`);
+    expect(divider).toHaveTextContent(`· ${time}`);
+    const size = new Intl.NumberFormat('de', { notation: 'compact', maximumFractionDigits: 1 });
+    expect(within(divider).getByLabelText(`von ${size.format(12400)} auf ${size.format(610)} Token verkleinert`)).toBeInTheDocument();
     expect(screen.getByText('Zweite Nachricht').compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(divider.compareDocumentPosition(screen.getByText('Dritte Nachricht')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const disclosure = screen.getByRole('button', { name: 'Zusammenfassung' });
-    expect(disclosure).toHaveAccessibleDescription(translations.contextContinues.de);
-    fireEvent.click(disclosure);
-    expect(screen.getByText('<b>Protokoll [1]</b>')).toBeVisible();
+    // The summary made just now is open.
+    expect(divider).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(translations.contextContinues.de)).toBeVisible();
+    // Markdown only: raw HTML in a summary is dropped, its text stays.
+    expect(screen.getByText('Protokoll [1]')).toBeVisible();
+    expect(screen.getByText('Protokoll [1]').closest('b')).toBeNull();
     expect(screen.getByText('Betont').tagName).toBe('EM');
-    expect(screen.getByText('Erhalten: 1 Datei, 2 Quellen')).toBeVisible();
+    expect(screen.getByText('1 Datei')).toBeVisible();
     expect(screen.getByText(translations.contextOriginals.de)).toBeVisible();
   });
 
@@ -153,7 +205,7 @@ describe('agent chat context', () => {
       { ...card, summary: undefined, counts: { messages: 2, files: 0, sources: 0 } },
     ] }));
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Zusammenfassung' }));
+    fireEvent.click(await screen.findByRole('button', { name: /2 ältere Nachrichten zusammengefasst/ }));
     expect(screen.getByText(translations.contextRestricted.de)).toBeVisible();
     expect(screen.queryByText(/Erhalten:/)).not.toBeInTheDocument();
   });
@@ -167,7 +219,8 @@ describe('agent chat context', () => {
     await open();
     fireEvent.click(action());
     expect(await screen.findByRole('alert')).toHaveTextContent(translations[key].de);
-    expect(action().hasAttribute('disabled')).toBe(blocked);
+    // The popover closes for the request and reopens with the refusal.
+    await waitFor(() => expect(action().hasAttribute('disabled')).toBe(blocked));
     expect(screen.queryByText(note)).not.toBeInTheDocument();
   });
 
@@ -181,7 +234,7 @@ describe('agent chat context', () => {
       act(() => setKbPreview({ kbId: 'topic', role: 'view', ownRole: 'owner' }));
       await screen.findByRole('button', { name: 'Kontext: 51 % belegt' });
       await act(async () => finish(Response.json({ ...initial, compactions: [card] })));
-      expect(screen.queryByRole('button', { name: 'Zusammenfassung' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /zusammengefasst/ })).not.toBeInTheDocument();
       await open();
       fireEvent.click(action());
       expect(await screen.findByRole('alert')).toHaveTextContent(translations.agentPreviewUnavailable.de);

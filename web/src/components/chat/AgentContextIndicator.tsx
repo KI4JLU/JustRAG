@@ -1,36 +1,19 @@
-import { useId, useRef } from 'react';
-import { AccentSwatch, Alert, AlertDescription, Badge, Button, Item, ItemContent, ItemDescription, ItemGroup,
-  ItemTitle, Popover, PopoverBody, PopoverContent, PopoverAction, PopoverFooter, PopoverHeader, PopoverTitle, PopoverTrigger,
-  Separator, Skeleton, Stack } from '@ki4jlu/design-system';
+import { useEffect, useId, useRef, useState } from 'react';
+import {
+  Alert, AlertDescription, Badge, Button, Popover, PopoverAction, PopoverBody, PopoverContent, PopoverFooter, PopoverHeader, PopoverTitle, PopoverTrigger, ProgressRing, SegmentedMeter, SegmentedMeterLegend,
+  Skeleton, Spinner, Stack, type SegmentedMeterShare,
+} from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
-import type { AgentContextSnapshot, useAgentContext } from '../../hooks/useAgentContext';
+import type { useAgentContext } from '../../hooks/useAgentContext';
 import { userErrorMessage } from '../../utils/userErrors';
-
-const categories = [
-  ['instructions', 'contextInstructions', 'var(--color-chart-1)'],
-  ['history', 'contextHistory', 'var(--color-chart-2)'],
-  ['kb', 'contextTopics', 'var(--color-chart-3)'],
-  ['tools', 'contextTools', 'var(--color-chart-4)'],
-  ['free', 'contextFree', 'var(--color-chart-track)'],
-] as const;
-
-function shareBar({ shares, thresholdPercent }: AgentContextSnapshot) {
-  let start = 0;
-  const segments = categories.map(([key, , color]) => {
-    const end = start + shares[key];
-    const segment = `${color} ${start}% ${end}%`;
-    start = end;
-    return segment;
-  });
-  const mark = `${thresholdPercent}%`;
-  return `linear-gradient(to right, transparent ${mark}, currentColor ${mark} calc(${mark} + 2px), transparent calc(${mark} + 2px)), linear-gradient(to right, ${segments.join(', ')})`;
-}
 
 export function AgentContextIndicator({ context, running, canCompact }: { context: ReturnType<typeof useAgentContext>; running: boolean; canCompact: boolean }) {
   const { t, language } = useTheme();
   const reasonId = useId();
   const composer = useRef<HTMLFormElement | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const summarizing = useRef(false);
   if (context.loading) return <Skeleton aria-label={t('loading')} className="size-8 rounded-full" />;
   if (context.loadError) {
     const label = `${userErrorMessage(context.loadError, t, { fallbackKey: 'contextLoadError' })} ${t('historyRetry')}`;
@@ -51,56 +34,61 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
   const reason = running || context.compacting ? t('contextBusy') : short ? t('contextNothing') : undefined;
   const error = !context.compacting && actionError && userErrorMessage(actionError, t, { fallbackKey: 'contextActionError' });
   const percent = new Intl.NumberFormat(language, { style: 'percent' });
-  return <Popover>
+  const freeLabel = t('contextFree');
+  const formatPercent = (value: number) => percent.format(value / 100);
+  const segments: SegmentedMeterShare[] = [
+    { label: t('contextInstructions'), value: data.shares.instructions, tone: 'chart-1', description: t('contextInstructionsHint') },
+    { label: t('contextHistory'), value: data.shares.history, tone: 'chart-2',
+      description: t(data.messageCount === 1 ? 'contextMessage' : 'contextMessages').replace('{n}', String(data.messageCount)) },
+    { label: t('contextTopics'), value: data.shares.kb, tone: 'chart-3' },
+    { label: t('contextTools'), value: data.shares.tools, tone: 'chart-4',
+      description: t(data.toolCallCount === 1 ? 'contextCall' : 'contextCalls').replace('{n}', String(data.toolCallCount)) },
+  ];
+  // The status note in the transcript takes over while Atlas summarises; a refusal reopens the popover.
+  const compact = async () => {
+    summarizing.current = true;
+    setOpen(false);
+    if (!await context.compact()) setOpen(true);
+  };
+  return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
-      <Button type="button" variant="ghost" size="icon" aria-label={title} title={title}
+      <Button type="button" variant="ghost" size="icon" className="size-9" aria-label={title} title={title}
         ref={node => {
           trigger.current = node;
           if (node) composer.current = node.form;
         }}>
-        <AccentSwatch accent="standard" className="size-5 border-2 border-transparent forced-colors:border-[ButtonText]" style={{
-          background: `linear-gradient(var(--color-surface),var(--color-surface)) padding-box, conic-gradient(var(--color-${warning ? 'warning' : 'primary'}) ${used}%, var(--color-outline-variant) ${used}%) border-box`,
-        }} />
+        <ProgressRing size="xs" value={data.usedPercent}
+          tone={warning ? 'warning' : 'default'} format={formatPercent} aria-label={title} />
       </Button>
     </PopoverTrigger>
     <PopoverContent side="top" align="end" collisionPadding={16} padding="none" size="lg" aria-label={t('contextTitle')}
       onCloseAutoFocus={event => {
-        // After compaction the trigger can disappear below 31%. Return to the message field.
-        if (composer.current?.isConnected && !trigger.current) {
+        // The trigger can disappear below 31% once the summary is done. Return to the message field.
+        if (composer.current?.isConnected && (summarizing.current || !trigger.current)) {
+          summarizing.current = false;
           event.preventDefault();
           composer.current.querySelector('textarea')?.focus();
         }
       }}>
       <PopoverHeader>
         <PopoverTitle>{t('contextTitle')}</PopoverTitle>
-        <PopoverAction><Badge tone={warning ? 'warning' : 'primary'}>{t('contextUsed').replace('{n}', used)}</Badge></PopoverAction>
+        <PopoverAction><Badge appearance="text" tone={warning ? 'warning' : 'neutral'}>{t('contextUsed').replace('{n}', used)}</Badge></PopoverAction>
       </PopoverHeader>
       <PopoverBody>
         <Stack gap="sm" className="p-3">
-          <Separator role="meter" aria-label={t('contextTitle')} aria-valuenow={data.usedPercent} aria-valuemin={0} aria-valuemax={100}
-            aria-valuetext={t('contextUsed').replace('{n}', used)} className="data-[orientation=horizontal]:h-2 rounded-full"
-            style={{ background: shareBar(data) }} />
-          <small>{t('contextThreshold').replace('{n}', String(data.thresholdPercent))}</small>
-          <ItemGroup>
-            {categories.map(([key, label, color]) => <Item key={key} size="sm">
-              <AccentSwatch accent="standard" style={{ background: color }} />
-              <ItemContent>
-                <ItemTitle>{t(label)}</ItemTitle>
-                {key === 'history' && <ItemDescription>{t(data.messageCount === 1 ? 'contextMessage' : 'contextMessages').replace('{n}', String(data.messageCount))}</ItemDescription>}
-                {key === 'tools' && <ItemDescription>{t(data.toolCallCount === 1 ? 'contextCall' : 'contextCalls').replace('{n}', String(data.toolCallCount))}</ItemDescription>}
-              </ItemContent>
-              <span>{percent.format(data.shares[key] / 100)}</span>
-            </Item>)}
-          </ItemGroup>
-          <p>{t('contextExplanation')}</p>
+          <SegmentedMeter segments={segments} freeLabel={freeLabel} format={formatPercent}
+            threshold={{ value: data.thresholdPercent, label: t('contextThreshold').replace('{n}', String(data.thresholdPercent)) }}>
+            <SegmentedMeterLegend format={formatPercent} />
+          </SegmentedMeter>
+          <Alert icon={null}><AlertDescription>{t('contextExplanation')}</AlertDescription></Alert>
           {canCompact && (error || reason) && <Alert id={reasonId} tone={error ? 'warning' : 'neutral'} live={error ? 'assertive' : 'off'}>
             <AlertDescription>{error || reason}</AlertDescription>
           </Alert>}
         </Stack>
       </PopoverBody>
       {canCompact && <PopoverFooter>
-        <Button type="button" variant="ghost" disabled={!!reason || blocked}
-          aria-describedby={error || reason ? reasonId : undefined} onClick={context.compact}>{t('contextCompact')}</Button>
+        <Button type="button" size="sm" disabled={!!reason || blocked}
+          aria-describedby={error || reason ? reasonId : undefined} onClick={() => void compact()}>{t('contextCompact')}</Button>
       </PopoverFooter>}
     </PopoverContent>
   </Popover>;
@@ -108,5 +96,9 @@ export function AgentContextIndicator({ context, running, canCompact }: { contex
 
 export function AgentCompactionNote() {
   const { t } = useTheme();
-  return <Alert tone="info" live="polite"><AlertDescription>{t('contextCompacting')}</AlertDescription></Alert>;
+  const note = useRef<HTMLDivElement>(null);
+  useEffect(() => note.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' }), []);
+  return <Alert ref={note} live="polite" icon={<Spinner aria-hidden="true" />}>
+    <AlertDescription>{t('contextCompacting')}</AlertDescription>
+  </Alert>;
 }

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useState } from 'react';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { AgentSteps, type AgentStepsProps } from './AgentSteps';
+import { AgentWorkContext } from './workTime';
 import { translations } from '../../i18n/translations';
 import * as ThemeContext from '../../contexts/ThemeContext';
 import type { TrajectoryEvent } from '../../types';
@@ -113,5 +114,28 @@ describe('AgentSteps', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Made a plan, ran 1 search and 2 more steps' }));
         expect(screen.getByText('Research round 1')).toBeInTheDocument();
         expect(screen.getByText('Thought')).toBeInTheDocument();
+    });
+});
+
+describe('AgentSteps in an agent chat', () => {
+    beforeEach(() => useLang('de'));
+
+    it('heads a finished answer with the time worked and unfolds its steps', () => {
+        render(<Harness reasoning="Überlegung" trajectory={[{ stage: 'agent_skill_load', query: 'brainstorming' }, { stage: 'agent_worked', duration_ms: 29_000 }]} />);
+        const header = screen.getByRole('button', { name: '29 Sek. gearbeitet' });
+        fireEvent.click(header);
+        expect(screen.getByText('Skill geladen')).toBeVisible();
+    });
+
+    it('shows the time alone when the answer has no step', () => {
+        render(<Harness trajectory={[{ stage: 'agent_worked', duration_ms: 139_000 }]} />);
+        expect(screen.getByText('2 Min. 19 Sek. gearbeitet')).toBeVisible();
+        expect(screen.queryByRole('button')).toBeNull();
+    });
+
+    it('counts up while the agent works', () => {
+        useLang('en');
+        render(<AgentWorkContext.Provider value={Date.now() - 12_000}><Harness reasoning="Thinking" working thinkingLive /></AgentWorkContext.Provider>);
+        expect(screen.getByRole('button', { name: /^Working for 1[23]s$/ })).toBeVisible();
     });
 });

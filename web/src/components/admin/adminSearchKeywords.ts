@@ -29,6 +29,12 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
     agents: [
         'adminTabAgents', 'adminAtlasAgent', 'admAgentChat', 'admAgentGate', 'admAgentApproval',
         'asstName', 'asstDescription', 'admAgentModel', 'admAgentTools', 'admAgentCode', 'admAgentTopicSearch',
+        'plugins', 'pluginAdd', 'pluginSources', 'pluginSource', 'pluginAvailability', 'pluginOverview', 'pluginRepo', 'pluginBranch', 'pluginSync', 'pluginEnabled',
+        'pluginCredentials', 'pluginGitUsername', 'pluginGitToken', 'pluginClearGitToken', 'pluginAutomaticSync', 'pluginSchedule', 'pluginAutoActivate',
+        'pluginManual', 'pluginNightly', 'pluginWebhook', 'pluginWebhookUrl', 'pluginWebhookSecret', 'pluginWebhookRotate',
+        'pluginWebhookDisable', 'pluginWebhookEnable', 'pluginLastSync', 'pluginNeedsReview',
+        'pluginLive', 'pluginNewest', 'pluginDraft', 'pluginReview', 'pluginHistory', 'pluginSkills', 'pluginAgents',
+        'pluginConnectors', 'pluginContent', 'pluginPolicy', 'pluginToken', 'pluginClear', 'pluginDelete', 'enabled',
         'admAgentSteps', 'admAgentUnlimited', 'admAgentAvailability', 'admAgentAll', 'admAgentAdmins', 'admAgentRestore',
     ],
     mcp: ['admMcpTitle', 'admMcpUseRegistry', ...Object.values(MCP_BUILTIN_LABELS), 'admMcpInternal', 'admMcpExternal',
@@ -81,7 +87,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
 const OLD_TOPIC_WORDS = ['KB', 'Knowledge Base', 'Wissensdatenbank', 'Wissensbasis', 'Wissensbank'] as const;
 const FIXED_WORDS: Partial<Record<AdminSection, readonly string[]>> = {
     auth: ['LDAP', 'OIDC'],
-    agents: ['agent_chat_enabled', 'agent_chat_allow_chat_approval', 'max_steps'],
+    agents: ['agent_chat_enabled', 'agent_chat_allow_chat_approval', 'agent_plugin_allowed_sources', 'max_steps'],
     'kb-overview': ['Web', 'API', ...OLD_TOPIC_WORDS, 'Dateien', 'Files'],
     'global-kbs': [...OLD_TOPIC_WORDS],
     mcp: ['mcp_servers', 'chat_use_mcp_tools', 'chat_code_exec_enabled', ...Object.keys(MCP_BUILTIN_LABELS)],

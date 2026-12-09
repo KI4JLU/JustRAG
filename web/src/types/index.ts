@@ -148,6 +148,8 @@ export interface TrajectoryEvent {
     // backend when zero, so both are optional.
     limit?: number;
     run_length?: number;
+    // agent_worked: how long the agent worked on the answer, in ms.
+    duration_ms?: number;
     // longcontext_reduce: findings the token budget cut from the tail.
     dropped?: number;
     // orchestrator_policy: the 0-based chat_orchestrator_policy rule index.
@@ -227,6 +229,8 @@ export interface ToolApproval {
 }
 
 export interface Message {
+    /** Ephemeral label for the agent chat's existing typing indicator. */
+    pluginActivity?: import('../chatTurns/pluginActivity').PluginActivity;
     toolApprovals?: ToolApproval[];
     /** Client-only action on a branch whose regenerate send failed. */
     retryRegenerate?: boolean;

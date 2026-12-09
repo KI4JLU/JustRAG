@@ -323,7 +323,7 @@ function AuthenticatedAppInner() {
    * replacing the URL: an unknown path (the old public-topic editor
    * `/kb/<id>/admin` among them), a chat that cannot be opened, an invite link.
    * (The admin console itself is a dialog with its own parameter, `?admin=`,
-   * guarded in AppUserMenu.) */
+   * guarded in AppAccountDialogs.) */
   const redirect: Parameters<typeof navigateTo>[0] | null =
     onAgent && !visibleAgent && (agentEntry || (agent === null && !discoveryFailed)) ? { view: 'my-topics' }
     : view === 'not-found' ? { view: 'my-topics' }

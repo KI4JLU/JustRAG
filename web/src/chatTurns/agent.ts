@@ -11,7 +11,7 @@ export interface AgentInterrupt {
     actions?: { id: string; label: string }[];
     tool?: string;
     allowChat?: boolean;
-    request?: { originalFunctionCall?: { name?: string; args?: Record<string, unknown> } };
+    request?: { toolConfirmation?: { payload?: unknown }; originalFunctionCall?: { name?: string; args?: Record<string, unknown> } };
   };
 }
 
