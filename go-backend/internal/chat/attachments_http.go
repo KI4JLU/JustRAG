@@ -78,6 +78,10 @@ type chatAttachmentResponse struct {
 // the token budget is the default chat model's; nothing KB-bound is stored.
 // Auth + KB view are enforced by the route chain.
 func (h *Handler) UploadChatAttachment(w http.ResponseWriter, r *http.Request) {
+	// The file is parsed before the answer (Docling, then the built-in
+	// fallback, up to libraryParseTimeout), which can outlast the server's
+	// global WriteTimeout; past it the connection would be dropped silently.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(attachmentUploadWriteTimeout))
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)
 	if user == nil {
@@ -174,6 +178,11 @@ func (h *Handler) UploadChatAttachment(w http.ResponseWriter, r *http.Request) {
 		InjectionFlag: uf.InjectionFlag, InjectionDetail: uf.InjectionDetail,
 	})
 }
+
+// attachmentUploadWriteTimeout bounds an attachment upload's answer: the
+// parse budget plus a minute for storing, counting and a slow client. Below
+// nginx's proxy_read_timeout (300 s).
+const attachmentUploadWriteTimeout = libraryParseTimeout + time.Minute
 
 // attachLibraryRequestMaxBytes caps the JSON body of an attach by id.
 const attachLibraryRequestMaxBytes = 4 << 10

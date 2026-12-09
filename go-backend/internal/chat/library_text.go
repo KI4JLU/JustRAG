@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/justrag/go-backend/internal/libfacts"
@@ -40,6 +41,10 @@ const (
 	// libraryParseTimeout bounds one server-side parse (pdftotext, OCR
 	// fallback, …) of one library file on the request path.
 	libraryParseTimeout = 120 * time.Second
+	// LibraryDoclingTimeout bounds the Docling attempt inside one library
+	// parse, so the built-in parser still has the rest of libraryParseTimeout
+	// when the sidecar is slow or down.
+	LibraryDoclingTimeout = 80 * time.Second
 	// libraryParseConcurrency caps concurrent server-side library parses per
 	// process (one LibraryTextSource is wired per process): OCR on a web pod
 	// is CPU-heavy, and cache hits never take a slot.
@@ -62,6 +67,69 @@ type LibraryTextSource struct {
 	// facts keeps library files' token and page counts (Atlas#244); a file
 	// read here without them gets them recorded. nil records none.
 	facts libfacts.Store
+	// degraded holds fallback parses (Docling failed) for degradedReuseTTL:
+	// they are not cached in storage, so Docling is tried again later, but
+	// the send right after an upload must not wait for Docling twice.
+	degradedMu sync.Mutex
+	degraded   map[string]degradedEntry
+	now        func() time.Time
+}
+
+const (
+	// degradedReuseTTL is how long a fallback parse is reused per process.
+	degradedReuseTTL = 10 * time.Minute
+	// degradedReuseMax bounds the reused fallback parses per process.
+	degradedReuseMax = 256
+)
+
+type degradedEntry struct {
+	res     *parser.ParseResult
+	expires time.Time
+}
+
+func (s *LibraryTextSource) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// recentDegraded returns the fallback parse of fileID kept by keepDegraded,
+// if it has not expired.
+func (s *LibraryTextSource) recentDegraded(fileID string) *parser.ParseResult {
+	s.degradedMu.Lock()
+	defer s.degradedMu.Unlock()
+	e, ok := s.degraded[fileID]
+	if !ok {
+		return nil
+	}
+	if !s.clock().Before(e.expires) {
+		delete(s.degraded, fileID)
+		return nil
+	}
+	return e.res
+}
+
+// keepDegraded keeps a fallback parse for degradedReuseTTL. When the map is
+// full after dropping expired entries, the parse is not kept.
+func (s *LibraryTextSource) keepDegraded(fileID string, res *parser.ParseResult) {
+	s.degradedMu.Lock()
+	defer s.degradedMu.Unlock()
+	now := s.clock()
+	if s.degraded == nil {
+		s.degraded = make(map[string]degradedEntry)
+	}
+	if len(s.degraded) >= degradedReuseMax {
+		for id, e := range s.degraded {
+			if !now.Before(e.expires) {
+				delete(s.degraded, id)
+			}
+		}
+		if len(s.degraded) >= degradedReuseMax {
+			return
+		}
+	}
+	s.degraded[fileID] = degradedEntry{res: res, expires: now.Add(degradedReuseTTL)}
 }
 
 // SetFacts makes Text record a library file's token and page counts when it
@@ -178,6 +246,9 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 	if p == nil {
 		return nil, ErrUnsupportedType
 	}
+	if res := s.recentDegraded(uf.ID); res != nil {
+		return res, nil
+	}
 	if s.sem != nil {
 		select {
 		case s.sem <- struct{}{}:
@@ -213,7 +284,9 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 	}
 	s.ensureScreened(ctx, uf, res)
 	s.ensureCounts(ctx, uf, res)
-	if !res.Degraded {
+	if res.Degraded {
+		s.keepDegraded(uf.ID, res)
+	} else {
 		if raw, merr := json.Marshal(res); merr == nil {
 			// Own budget: the parse may have used nearly all of pctx.
 			wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), libraryCacheWriteTimeout)

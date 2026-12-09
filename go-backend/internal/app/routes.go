@@ -82,6 +82,7 @@ import (
 	"github.com/justrag/go-backend/internal/openaicompat"
 	"github.com/justrag/go-backend/internal/owuicompat"
 	"github.com/justrag/go-backend/internal/parser"
+	"github.com/justrag/go-backend/internal/parser/docling"
 	"github.com/justrag/go-backend/internal/pipeline"
 	"github.com/justrag/go-backend/internal/policyaccept"
 	"github.com/justrag/go-backend/internal/prompts"
@@ -2114,11 +2115,23 @@ func registerOWUICompatRoutes(rc *routeCtx) {
 }
 
 // libraryTextSource is the text source of library chat and chat
-// attachments: the built-in parser factory, and screening each library file
-// once for prompt injection (Atlas#246).
+// attachments: the parsers of the ingest (Docling first when docling_enabled,
+// read at startup like the worker), and screening each library file once for
+// prompt injection (Atlas#246).
 func libraryTextSource(rc *routeCtx) *chat.LibraryTextSource {
-	src := chat.NewLibraryTextSource(rc.infra.stor, parser.DefaultFactoryWith(nil))
+	dc := buildDoclingClient(context.Background(), rc.chatStore, rc.aiResolver)
+	if dc != nil {
+		slog.Info("docling parser enabled for library text and chat attachments", "base_url", dc.BaseURL())
+	}
+	src := chat.NewLibraryTextSource(rc.infra.stor, libraryParserFactory(dc))
 	src.SetScreening(libscreen.NewStore(rc.infra.db.Main), rc.chatStore)
 	src.SetFacts(libfacts.NewStore(rc.infra.db.Main))
 	return src
+}
+
+// libraryParserFactory is the parser factory of library text: the built-in
+// parsers behind the Docling ones (none when dc is nil), each Docling attempt
+// bounded by chat.LibraryDoclingTimeout.
+func libraryParserFactory(dc *docling.Client) *parser.Factory {
+	return parser.DefaultFactoryWith(nil, doclingFrontParsers(dc, chat.LibraryDoclingTimeout)...)
 }
