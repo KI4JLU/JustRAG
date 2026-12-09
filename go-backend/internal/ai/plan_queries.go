@@ -189,7 +189,7 @@ func PlanQueriesDAGToolAware(ctx context.Context, resolver *ConfigResolver, kbID
 	// per-tool JSON object (map[string]any). Strict-mode json_schema
 	// requires `additionalProperties: false` on every object level,
 	// which would force args to be empty and break calculator /
-	// sql_query / chunk_read nodes whose arguments carry the work.
+	// sql_query / keyword_search nodes whose arguments carry the work.
 	res, err := resolver.completionFn(ctx, user, sys, kbID, modelOverride)
 	if err != nil {
 		return Plan{}, fmt.Errorf("plan_queries_dag_tool_aware: completion: %w", err)

@@ -27,18 +27,10 @@ func (s *dimsMockStore) GetActiveAIProvider(_ context.Context) (*ai.AIProviderIn
 	return &ai.AIProviderInfo{ID: "prov-1", Name: "test", APIKey: "k", BaseURL: s.baseURL}, nil
 }
 
-func (s *dimsMockStore) GetAIProviderByID(_ context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return nil, nil
-}
-
 func (s *dimsMockStore) GetAIModelsByProvider(_ context.Context, _ string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{
 		{Name: "qwen3-embedding-8b", IsEmbedding: true, Dimensions: s.dims},
 	}, nil
-}
-
-func (s *dimsMockStore) GetKBModelOverrides(_ context.Context, _ string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // decodeEmbeddingBody parses the raw JSON request body into a generic map so

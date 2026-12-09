@@ -19,9 +19,9 @@
 // EXPLAIN evidence that messages_content_fts_idx (migration 0085) is used.
 //
 // Fixtures write the values production writes: AI messages have
-// role = 'ai' (internal/chat), academic research chats
-// type = 'academic-research' (written by the removed academic import; such
-// chats still exist).
+// role = 'ai' (internal/chat); old research chats keep type 'research' or
+// 'academic-research' until the worker's backfill moves them into the
+// library (research.LegacyChatBackfill), and search never offers them.
 //
 // Helpers (testPool, marker, insertUser, insertKB, insertMember, insertFile,
 // unlikeMarker, requirePlanTests) live in store_pg_integration_test.go. Chats and messages
@@ -266,8 +266,10 @@ func TestMessageHitIsBestPerChat(t *testing.T) {
 	best := insertMessage(t, pool, long, "ai", term+" "+term+" "+term+" ist das Thema")
 	insertMessage(t, pool, long, "user", "Danke, das war alles")
 	insertMessage(t, pool, long, "user", "Noch einmal "+term)
-	other := insertChat(t, pool, kbID, caller.UserID, "Andere", "research")
+	other := insertChat(t, pool, kbID, caller.UserID, "Andere", "chat")
 	otherMsg := insertMessage(t, pool, other, "ai", "Bericht: "+term)
+	legacy := insertChat(t, pool, kbID, caller.UserID, "Alte Recherche", "research")
+	insertMessage(t, pool, legacy, "ai", "Bericht: "+term)
 
 	got, err := store.Search(ctx, caller, globalsearch.Query{Text: term, Limit: 20})
 	if err != nil {
@@ -283,8 +285,11 @@ func TestMessageHitIsBestPerChat(t *testing.T) {
 	if byChat[long].ID != best {
 		t.Errorf("long chat's hit = %s, want the best-ranked message %s", byChat[long].ID, best)
 	}
-	if byChat[other].ID != otherMsg || byChat[other].ChatType != "research" || byChat[other].Role != "ai" {
-		t.Errorf("other chat's hit = %+v, want message %s (research, ai)", byChat[other], otherMsg)
+	if byChat[other].ID != otherMsg || byChat[other].ChatType != "chat" || byChat[other].Role != "ai" {
+		t.Errorf("other chat's hit = %+v, want message %s (chat, ai)", byChat[other], otherMsg)
+	}
+	if _, ok := byChat[legacy]; ok {
+		t.Errorf("an old research chat's message was offered: %+v", byChat[legacy])
 	}
 
 	var rBest, rOnce float64
@@ -419,7 +424,8 @@ func TestChatTitleMatching(t *testing.T) {
 	kbID := insertKB(t, pool, kbSpec{name: unlikeMarker(m) + "-titles", visibility: "private"})
 
 	prefix := insertChat(t, pool, kbID, caller.UserID, "Statistik Klausur", "chat")
-	substr := insertChat(t, pool, kbID, caller.UserID, "Fragen zur Statistik", "academic-research")
+	substr := insertChat(t, pool, kbID, caller.UserID, "Fragen zur Statistik", "chat")
+	insertChat(t, pool, kbID, caller.UserID, "Statistik-Recherche", "academic-research") // never offered
 	fuzzy := insertChat(t, pool, kbID, caller.UserID, "Statsitik Übung", "chat")
 	insertChat(t, pool, kbID, caller.UserID, "Sportmedizin", "chat")
 
@@ -429,11 +435,11 @@ func TestChatTitleMatching(t *testing.T) {
 	}
 	want := []struct{ id, match, typ string }{
 		{prefix, globalsearch.MatchPrefix, "chat"},
-		{substr, globalsearch.MatchSubstring, "academic-research"},
+		{substr, globalsearch.MatchSubstring, "chat"},
 		{fuzzy, globalsearch.MatchFuzzy, "chat"},
 	}
 	if len(got.Chats) != len(want) {
-		t.Fatalf("chats = %+v, want exactly prefix, substring, fuzzy (Sportmedizin must not match)", got.Chats)
+		t.Fatalf("chats = %+v, want exactly prefix, substring, fuzzy (Sportmedizin must not match, the research chat is not offered)", got.Chats)
 	}
 	for i, w := range want {
 		h := got.Chats[i]

@@ -45,9 +45,11 @@ func TestAnswerToolCatalog_ExcludesCodeExec(t *testing.T) {
 	}
 }
 
-func TestPlanToolCatalogExcludesCodeExec(t *testing.T) {
+// chunk_read and document_outline need an id from a search result, which a
+// planner never sees.
+func TestPlanToolCatalogExcludesUnusableTools(t *testing.T) {
 	reg := mcp.NewRegistry()
-	for _, name := range []string{"calculator", "code_exec"} {
+	for _, name := range []string{"calculator", "code_exec", "chunk_read", "document_outline"} {
 		reg.RegisterBuiltin(mcp.Tool{Name: name})
 	}
 	catalog := NewMCPDispatcher(reg).PlanToolCatalog("kb-1")

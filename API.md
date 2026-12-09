@@ -322,8 +322,8 @@ never grants more than the caller has.
 - A preview only reads. A `POST` / `PUT` / `PATCH` / `DELETE` is
   `403 {"error": "Not available in a preview"}`, except on the routes that
   use a KB without changing it: `POST /kb/{id}/chat`, `/chat/attachment(s)`,
-  message feedback, `generate/*`, `export/*`, `websearch`, `research` and
-  `web-research`.
+  message feedback, `generate/*`, `export/*` and `websearch`. Starting a
+  web research (`web-research`) adds a source, so a preview may not.
 - A chat sent in a preview is a real chat of the caller, stored with
   `previewRole` (§ Chat). `POST /kb/{id}/agui/chat` refuses a preview with
   `409 {"error": "not_available_in_preview"}`.
@@ -373,8 +373,8 @@ What is withheld, per surface:
 | `POST /openai/v1/chat/completions` | no `context.citations`, no `annotations`, markers removed from the content (streaming and not) |
 
 Always visible: KB owner, KB admin, superadmin, system admin on a public KB
-(they always hold `seeCitations`). Not covered: the research endpoints
-(`/kb/{id}/research`, `/api/v1/kb/{id}/research`, research reports) and the
+(they always hold `seeCitations`). Not covered: `/api/v1/kb/{id}/research`
+(a web research report is a library source, cited like any other) and the
 generated-content (`generate/*`) routes, which still name their sources, and
 the Open WebUI surface (`/owui`), whose collections belong to the key's own
 service user. The model may still name a document in the prose of its
@@ -809,9 +809,10 @@ the app, and search is no exception.
 - `match` on topics, sources and chats is one of `prefix`, `substring`,
   `fuzzy` (see above). Message hits carry no `match`: they are always
   full-text hits.
-- `chats[].type` and `messages[].chatType` are `chats.type` as stored:
-  `chat`, `research` or `academic-research` (hyphen; only on chats from
-  before the academic import was removed). `messages[].role` is
+- `chats[].type` and `messages[].chatType` are `chats.type` as stored,
+  `chat` in practice: web research reports are library files since
+  migration 0133, which turned the old `research` and `academic-research`
+  chats into library files. `messages[].role` is
   `messages.role` as stored: `user` or `ai` (not `assistant`).
 - `messages[].snippet` is **plain text**, never HTML: one fragment of about
   8–20 words around the best match, whitespace-collapsed. Each matched word is
@@ -1084,8 +1085,8 @@ Every user's personal file library; a KB's indexed copy references a library fil
 rate limit) uploads one file (multipart field `file`) that the user attaches in the composer. The
 file is stored as one of the user's own files — hidden from the library list, owner-only, counted
 against the library quota, deduplicated by content — and never indexed. It is parsed and counted
-now, so a file the chat cannot use is refused before the message is sent. `{id}` decides the token
-budget (the KB's answer model); nothing about the KB is stored with the file.
+now, so a file the chat cannot use is refused before the message is sent. The token
+budget is the default chat model's; nothing about the KB is stored with the file.
 
 | Status | When |
 |---|---|
@@ -1105,7 +1106,7 @@ wherever chat attachments are. It runs the upload's text and budget checks and a
 the same body as the upload; `id` goes into `attachmentIds`. `400` for a malformed body, `404` when
 the id is malformed or not the caller's file; `415` / `422` / `503` as above.
 
-The budget is `chat_attachments_context_share` (default 0.5) of the KB answer model's context
+The budget is `chat_attachments_context_share` (default 0.5) of the default chat model's context
 window: `ai_models.context_window` (set per model in the admin provider panel), else the window the
 provider reports (vLLM `max_model_len` in `GET /models`, a LiteLLM proxy's `GET /model/info`
 `max_input_tokens`; looked up once an hour per provider), else
@@ -1222,7 +1223,7 @@ anew. Requires `admin` on the KB and counts against the `generate` rate limit.
 open an empty chat with: `{"questions": ["…"]}`. Requires `view` on the KB and
 counts against its own `starter_questions` rate limit (30 / min per client IP,
 not shared with `generate`). The questions are generated afresh on every call
-by the fast-tier model (`model_tier_fast`, else the KB's chat model) at a
+by the fast-tier model (`model_tier_fast`, else the default chat model) at a
 sampling temperature, so every empty chat gets other ones. Input: the KB name,
 the role the chat starts in (`roleId`; omitted, unknown or removed = the KB's
 active role: its name, description and role prompt) and one excerpt per
@@ -1271,15 +1272,67 @@ All `generate/*` routes need KB view and use the `generate` rate limit. `briefin
 | Method | Path |
 |---|---|
 | POST | `/enhance` |
-| POST | `/kb/{id}/research` |
 | POST | `/kb/{id}/web-research` |
-| GET | `/research/{researchId}/status` |
-| GET | `/research/{researchId}/report` |
-| GET | `/research/deep/{deepChatId}` |
-| POST | `/research/{researchId}/abort` |
+| GET | `/kb/{id}/research-runs` |
+| GET | `/research/{runId}/status` |
+| GET | `/research/{runId}/events` |
+| POST | `/research/{runId}/abort` |
+| GET | `/library/files/{id}/docx` |
 | POST | `/kb/{id}/export/docx` |
 | POST | `/kb/{id}/export/bibtex` |
 | POST | `/research/{sessionId}/bibtex` |
+
+Web research (migration 0133) is a job of its own whose report ends as a
+**library source**: a library file of the runner with `origin: "research"`
+and a copy in the topic it was started from, indexed and citable like a
+text source. The run goes on without the browser; only the cancel button
+stops it.
+
+- `POST /kb/{id}/web-research` `{topic, maxSteps?, language?, replacesFileId?}`
+  (gated like adding a source: KB edit with `addSources`; not in a role
+  preview; `research` rate limit) answers `202` with the run
+  `{id, kbId, goal, mode: "web", language, status: "running", createdAt, replacesFileId?}`
+  and queues it. `403` while `web_search_enabled` is off, `400` for an
+  empty topic or one over 2000 characters (counted in runes), `404` when
+  `replacesFileId` is not a research report in the caller's library, `429
+  {"code": "research_busy"}` while the caller has 3 runs working (in any
+  topic), `413 {"code": "quota_exceeded"}` (the library upload's body) when
+  the caller's library is full. The quota is checked only here: a run that
+  started stores its report even if the library filled up meanwhile.
+  `replacesFileId` runs a report again: the new report records the
+  old one as its earlier version (`replacesId`) and, in this topic, its
+  copy takes the old copy's place once indexed (the old library file stays).
+- `GET /kb/{id}/research-runs` (KB view): `{runs: [Run]}`, the caller's
+  runs still working in the topic, with `progress` (the latest progress
+  event), so the Sources panel shows them again after a reload.
+- `GET /research/{runId}/status` (the runner; a superadmin may read any):
+  the run. `status` is `running`, `complete` (with `userFileId`),
+  `cancelled` or `failed` (with `error`); a run whose worker died counts as
+  `failed` once it is older than the job timeout.
+- `GET /research/{runId}/events` (the runner): an SSE stream that opens with
+  `{"type":"snapshot","run":Run}` and then relays the worker's progress
+  events (`started`, `planning`, `searching`, `synthesizing`, `finding`,
+  `complete` with the report, `error`, `cancelled`), then
+  `{"type":"saved","userFileId","fileId?"}` once the report is stored
+  (`fileId` = the topic copy; absent when the runner may no longer add
+  sources there or the topic is at its file limits, then the report is in
+  the library only). An `error` frame alone does not end the run: the relay
+  also sends one when the worker was silent for 10 minutes; the client asks
+  `…/status` once the stream closed. The stream ends
+  when the run does; for a run that ended already, after the snapshot.
+  Closing it does not stop the run.
+- `POST /research/{runId}/abort` (the runner): the cancel button; `200
+  {success, status}`. The run ends `cancelled` at its next check and stores
+  nothing, also a report the agent had begun. A worker that shuts down
+  under a run does not cancel it: the job is retried.
+- `GET /library/files/{id}/docx` (owner): a research report of the caller's
+  library as a Word document; `404` for any other file, `413` for a report
+  over 4 MiB.
+- The runner is told when the report is indexed (`research_completed`; at
+  the end of the run when it is kept in the library only or the topic holds
+  it already) or
+  when the run failed (`research_failed`), see
+  [`docs/api-contracts/notifications.md`](docs/api-contracts/notifications.md).
 
 ### RSS
 
@@ -1324,6 +1377,10 @@ A page `add-sources` adds without a crawl (a web search result) is no web source
 | POST | `/kb/{id}/confluence-sources/{sourceId}/sync` |
 
 `GET /confluence/spaces/{spaceKey}/pages/all` returns every page of a space with its ancestor titles, for the import dialog's client-side search.
+
+A source outlives its connection. `DELETE /confluence/connections/{id}` (and deleting the user) only detaches the connection: the sources keep their pages and files, `connectionId` becomes `null`, and creating a new connection for the same user re-attaches them (clearing a connection error, keeping a paused state; no sync is queued, the next scheduled or manual sync imports only what changed). Every source in `GET /kb/{id}/confluence-sources` carries `issue`: `"connection_missing"` (no connection), `"connection_error"` (the connection is not `active`: token rejected, undecryptable, failed verification) or `null`. A source whose connection is unusable stays on its schedule with `status: "error"` and is never auto-paused for it; every sync checks the token of a flagged connection again and sets the connection back to `active` when it works. A flagged connection that becomes `active` (a sync, verify, a new token) clears the error of its sources, except `scope_inaccessible`. When the token still works but the source's root page or space answers 403/404 (the user lost the right to read it in Confluence), the next sync deletes the source's files and sets `status: "error"`, `errorMessage: "scope_inaccessible"`; if the token itself is rejected the files stay.
+
+A source has a name to show: `title` is `displayName` (the name the user gave it, set with `PATCH` `displayName`; `""` clears it, at most 200 characters), else `rootPageTitle`, else `spaceName` (the space's name in Confluence, sent on create as `spaceName` and refreshed by every sync), else `spaceKey`. A sync also refreshes `rootPageTitle` of a subtree source.
 
 `GET /kb/{id}/confluence-sources` needs KB view and `seeSources`; `POST /kb/{id}/confluence-sources` (create) needs KB edit and `addSources`; `PATCH`, `DELETE` and `…/sync` need `manageSources` (see Source permissions).
 
@@ -1453,7 +1510,7 @@ All admin routes need a system role of `admin` or `superadmin`; these are **supe
 
   **Links by e-mail.** `GET /admin/users/mail-status` answers `{available}`: whether the server can mail links (SMTP set up through `SMTP_*`, and a public URL for the link, `APP_PUBLIC_URL` or the first `ALLOWED_ORIGINS`). `POST /admin/users` with `"sendEmail": true` also mails the setup link to the new account's `email`. A mail that cannot go out at all is refused before the account exists, and before the other profile checks: `409 email_unavailable`, `400 account_no_email` (no `email` in the body), `400 email_invalid` (not one bare address, or longer than 254 bytes). Once the account exists, a failed delivery never loses it: the answer is still `201` with `user` and `passwordLink`, plus `email: {sent: true, to}` (`to` is the address the mail went to) or `email: {sent: false, code: "email_send_failed"}`; `email` is absent without `sendEmail`. `POST /admin/users/{id}/password-link/email` with `{token}` mails the account's open link — the one the token from the create or `password-link` answer belongs to — to the account's address and answers `200 {to}`, the address it went to. It issues nothing new, so the copy the admin holds stays valid. The checks run in this order: the rules of issuing a link (`403`, `404`, `409 not_local_account` / `system_account` / `account_disabled` / `local_auth_disabled`), `409 email_unavailable`, then the link (`409 password_link_stale`: used, replaced or expired), then the address (`409 account_no_email`, `409 email_invalid`); a failed delivery is `502 email_send_failed` (the link stays open; hand it on by copy). The mail is plain text, German first, then English (users keep their language only in the browser), with the link `<public URL>/setup-password#token=…`, its expiry in the chat's time zone (`chat_date_timezone`, default Europe/Berlin) and the app name (`institution_name` + `system_name`, else `APP_NAME_*`). It goes out inside the request, bounded to 20 seconds, and still goes out when the client disconnects; the token is never logged nor queued. A failure is logged with the delivery stage and the numeric SMTP reply code only, never the reply text (a relay can echo the message, link included); the mailer's error text itself carries no more than that, so no log or job record can hold the reply.
 - `GET /admin/configs/{id}/model-info` lists the provider's models (`GET /models`) as `{"models": [{"id", "contextWindow"}]}`, with the context window where the server reports one (vLLM: `max_model_len`); `502` when the provider cannot be reached. The admin saves a window per chat model as `contextWindow` in the `chat_models` entries of `POST`/`PATCH /admin/configs` (0 or absent = unknown, at most 10 000 000).
-- **Default model per kind.** Every model entry in the `chat_models`, `reasoning_models`, `embedding_models`, `rerank_models`, `tts_models` and `stt_models` lists of `GET /admin/configs` carries `isDefault`: the provider's default of that kind, the model a KB without its own model setting uses. Each non-empty kind has exactly one (chat and reasoning models are one kind, so the flag shows on the same model in both lists). `POST`/`PATCH /admin/configs` take `isDefault: true` on one entry of a list to make it the default; if several entries are flagged, the first wins. A list sent without a flag keeps the current default when that model is still in the list, otherwise the first model in the list becomes the default — so an admin UI that does not know the flag yet changes nothing by saving. Changing the default embedding model affects every KB without its own embedding model and needs a re-embed (`POST /admin/reembed-all`).
+- **Default model per kind.** Every model entry in the `chat_models`, `reasoning_models`, `embedding_models`, `rerank_models`, `tts_models` and `stt_models` lists of `GET /admin/configs` carries `isDefault`: the provider's default of that kind, the model every KB uses. Each non-empty kind has exactly one (chat and reasoning models are one kind, so the flag shows on the same model in both lists). `POST`/`PATCH /admin/configs` take `isDefault: true` on one entry of a list to make it the default; if several entries are flagged, the first wins. A list sent without a flag keeps the current default when that model is still in the list, otherwise the first model in the list becomes the default — so an admin UI that does not know the flag yet changes nothing by saving. Changing the default embedding model affects every KB without its own embedding model and needs a re-embed (`POST /admin/reembed-all`).
 - `GET /admin/global-kbs` lists the public KBs, each with `fileCount` and `lastIngestedAt` (omitted before the first successful ingest) — the two „Entdecken" card fields the admin list checks for completeness.
 - `/admin/role-templates` is „Vorlagen" › Rollen, the template roles of the catalog (`role_templates`; migration 0100 writes the default set — `chat` (the default), `summary` and `it` (Support), both starting with a sent instruction, and `filecheck` — and deletes the earlier `research`, `tutor`, `admin`, `editor`, moving the topics and chats that used them to `chat`; templates an admin created stay). `GET` lists them in display order as `[{id, icon, isDefault, enabled, name: {de, en}, description: {de, en}, prompt: {de, en}, cover: {from, to}, start, usedBy}]` — `usedBy` counts the KBs that use the role as their active role or on a start page card. `POST` (create; the server picks the `id`, `t-` + 8 hex) and `PUT /{roleId}` take the same shape without `id`/`usedBy` and answer with the list. `lang` (`de`, the default, or `en`) names the language the admin wrote in; after the save the server translates that language's texts into the other one in the background (fast-tier model, no KB), and until then — or when the translation fails — the other language keeps its texts, an empty German text taking the English one. `start` is how a chat in the role starts where a KB sets up none of its own (`null` = the input field): `{kind: "input"|"task"|"file", text: {de, en}, send, instruction: {de, en}, suggestions: {questionsOn, questionMode, dynamicCount, fixedQuestions: {de: [], en: []}}}`, checked like a shown start page card in both languages; the catalog (`GET /kb-behavior/catalog`) serves it per role in the asked language, shaped like a start page `roleStarts` entry. `400` for an unknown `icon` or `lang`, a missing name or prompt in `lang`, a name over 80, a description over 200 or a prompt over 8000 characters, a `cover` colour that is not `#RRGGBB`, a disabled default, or `isDefault: false` on the default (another role takes it instead — setting `isDefault` on one clears it on the previous). An empty English text falls back to the German one. `enabled: false` stops offering the role for new picks; KBs and chats that use it keep it, and the catalog still lists it with `enabled: false`. `DELETE /{roleId}`: `400` for the default, `409` while `usedBy > 0`. `PUT /order` takes `{ids}` naming every role once. A change reaches the other server and worker instances within 30 seconds.
 - `GET /admin/kb-overview` is the KB-Übersicht (activity, freshness, sync status, RAGAS, injection flags per KB).
@@ -1529,8 +1586,8 @@ All routes below are under `/api/v1` and require `Authorization: Bearer <api-key
 Notes:
 
 - `GET /api/v1/kb` rows carry the `capabilities` object (`seeSources`, `addSources`, `previewSources`, `downloadSources`, `seeCitations`, `manageSources`) resolved for the API key's owner, the same shape as the web API's KB list. The `api-user` system role adds no KB rights of its own; only the owner's KB roles count.
-- KB permissions are still enforced. A file selection (`selectedFileIds` on `POST /kb/{id}/chat`, `fileIds` on `POST /kb/{id}/research`) is not gated by the per-KB source permissions: any caller with KB view access may restrict a turn to chosen files.
-- `POST /api/v1/kb/{id}/research` supports streaming and non-streaming behavior.
+- KB permissions are still enforced. A file selection (`selectedFileIds` on `POST /kb/{id}/chat`, `fileIds` on `POST /api/v1/kb/{id}/research`) is not gated by the per-KB source permissions: any caller with KB view access may restrict a turn to chosen files.
+- `POST /api/v1/kb/{id}/research` supports streaming and non-streaming behavior. It returns the report and stores nothing (no chat, no `sessionId`; before migration 0133 it saved a `research` chat).
 - Streaming responses (`POST /kb/{id}/chat` with `stream`, `POST /kb/{id}/research`) may carry SSE comment lines (`: ping`) in silent phases (model reasoning, slow tool calls): a keep-alive per the WHATWG SSE spec, carrying no `data:` payload. Clients that only parse `data:` lines are unaffected.
 - `POST /api/v1/kb/{id}/mcp` exposes the KB as an MCP server with the single tool `ask_kb` (KB view); `404` unless `mcp_server_enabled` is on.
 - Citations follow the key owner's `seeCitations` on the KB: without it, `POST /kb/{id}/chat`, `GET /kb/{id}/chats/{chatId}/messages` and `ask_kb` return no sources and no `[n]` markers (see the web API's [Citations](#citations)).
@@ -1653,7 +1710,7 @@ The Go server applies per-category Redis-backed rate limits:
 |---|---|---|
 | login | 5 / 15 min, failures only | `POST /api/auth/login`, `PATCH /api/users/{id}` (wrong `currentPassword`), `POST /api/auth/password-setup*` (unknown link) |
 | chat | 20 / min | `POST /api/kb/{id}/chat` |
-| research | 5 / min | `POST /api/kb/{id}/research`, `POST /api/kb/{id}/web-research` |
+| research | 5 / min | `POST /api/kb/{id}/web-research` |
 | generate | 10 / min | `POST /api/kb/{id}/generate/*`, `POST /api/kb/{id}/behavior/role-writer/*`, `POST /api/kb/{id}/description/generate` |
 | starter_questions | 30 / min | `GET /api/kb/{id}/starter-questions` |
 | api | 100 / min | `/api/v1/*`, `/openai/v1/*` |

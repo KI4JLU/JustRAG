@@ -116,8 +116,9 @@ type SourceHit struct {
 type ChatHit struct {
 	ID    string `json:"id"    db:"id"`
 	Title string `json:"title" db:"title"`
-	// Type is chats.type as stored: chat, research or academic-research
-	// (hyphen; only chats from before the academic import was removed).
+	// Type is chats.type as stored: never "research" or "academic-research"
+	// (research reports are library files; the worker moves those old chats
+	// into the library, and search skips any it has not moved yet).
 	Type      string    `json:"type"      db:"type"`
 	KBID      string    `json:"kbId"      db:"kb_id"`
 	KBName    string    `json:"kbName"    db:"kb_name"`

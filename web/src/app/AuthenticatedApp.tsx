@@ -62,7 +62,6 @@ import { ChatView } from '../components/chat/ChatView';
 import { TopicModals } from '../components/topics/TopicModals';
 
 // Lazy load heavy components
-const GlobalKbSettings = lazy(() => import('../pages/GlobalKbSettings').then(module => ({ default: module.GlobalKbSettings })));
 const KbSettingsPanel = lazy(() => import('../components/kbSettings/KbSettingsPanel').then(module => ({ default: module.KbSettingsPanel })));
 
 import { LegalPage } from '../pages/LegalPage';
@@ -140,12 +139,14 @@ function AuthenticatedAppInner() {
 
   // Local state kept here to avoid circular deps with useKnowledgeBases
   const [currentKb, setCurrentKb] = useState<KnowledgeBase | null>(null);
+  // Bumped when a topic's settings were edited from the admin console: the
+  // open topic's start page and the Discover catalog re-read.
+  const [topicSettingsRevision, setTopicSettingsRevision] = useState(0);
   // A chat URL (`/c/<id>`) names the chat alone; its topic is the chat's own.
   const routeChatId = route.view === 'chat' ? route.chatId : null;
   const chatTopic = useChatTopic(routeChatId);
   /** A topic's view: its new chat (`/kb/<id>`) or one of its chats (`/c/<id>`). */
   const agentEntry = chatTopic.topic?.status === 'found' && chatTopic.topic.entry?.type === 'agent' ? chatTopic.topic.entry : null;
-  const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
   const { agent, failed: discoveryFailed, retry: retryDiscovery } = useChatAgent();
   const visibleAgent = agentEntry
     ? (agentEntry.agentId && agentEntry.agentName && agentEntry.canSend !== undefined
@@ -199,6 +200,7 @@ function AuthenticatedAppInner() {
   const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
   const openRunningTurn = useCallback((chatId: string) => navigateTo({ view: 'chat', chatId }), [navigateTo]);
   const chat = useChat({
+    userId: user?.id,
     onOpenRunningTurn: openRunningTurn,
     chatVisible: onTopic,
     onInsert: insertChat,
@@ -311,7 +313,7 @@ function AuthenticatedAppInner() {
       // The server's spelling of the id (e.g. an upper-case UUID typed into
       // the URL) — otherwise the two ids never agree and this runs forever.
       const r = sync.route;
-      if (kb.id !== routeKbId && (r.view === 'kb' || r.view === 'global-kb-settings')) {
+      if (kb.id !== routeKbId && r.view === 'kb') {
         sync.navigateTo({ view: r.view, kbId: kb.id }, { replace: true });
       }
     });
@@ -319,11 +321,10 @@ function AuthenticatedAppInner() {
   }, [routeKbId, currentKbId, searchEntry, remember, isKbDenied, resetChat, setChats]);
 
   /* URLs the signed-in user may not open land somewhere they may, by
-   * replacing the URL: an unknown path, and the public-topic editor for anyone
-   * outside the admin console's audience or for a topic that is not public.
-   * The server refuses these anyway; this keeps the UI from rendering a page
-   * whose every request fails. (The admin console itself is a dialog with its
-   * own parameter, `?admin=`, guarded in AppAccountDialogs.) */
+   * replacing the URL: an unknown path (the old public-topic editor
+   * `/kb/<id>/admin` among them), a chat that cannot be opened, an invite link.
+   * (The admin console itself is a dialog with its own parameter, `?admin=`,
+   * guarded in AppAccountDialogs.) */
   const redirect: Parameters<typeof navigateTo>[0] | null =
     onAgent && !visibleAgent && (agentEntry || (agent === null && !discoveryFailed)) ? { view: 'my-topics' }
     : view === 'not-found' ? { view: 'my-topics' }
@@ -332,8 +333,6 @@ function AuthenticatedAppInner() {
       || (routeChatId === chat.activeChatId && chat.chatLoadStatus === 'missing')) ? { view: 'my-topics' }
     // A glossary invite link reached inside the running app: its token goes to the join dialog (below).
     : view === 'join-glossary' ? { view: 'my-topics' }
-    : view === 'global-kb-settings' && !isSystemAdmin ? { view: 'my-topics' }
-    : view === 'global-kb-settings' && routeKb && !routeKb.isGlobal ? { view: 'kb', kbId: routeKb.id }
     : null;
   // A dead URL is replaced, so back does not return to it. That holds for a
   // chat lookup that merely FAILED (network, 5xx) too: pushed, back would land
@@ -395,7 +394,6 @@ function AuthenticatedAppInner() {
     openKbById: kbMgmt.handleOpenKbById,
     previewSource: webTools.handlePreviewSource,
     openChatRoute,
-    selectChat: chat.handleSelectChat,
   });
 
   // Lifecycle effects
@@ -465,6 +463,11 @@ function AuthenticatedAppInner() {
    * a memo here would have to sit above every early return for no gain. */
   const appNav: AppNavContextValue = {
     agentChatEnabled: !!agent,
+    onTopicSettingsEdited: (kbId) => {
+      void kbMgmt.fetchKBs({ silent: true });
+      setTopicSettingsRevision(n => n + 1);
+      if (currentKb?.id === kbId) void kbMgmt.refreshKb(kbId);
+    },
     onViewMyTopics: goHome,
     onViewSharedTopics: () => navigateTo({ view: 'shared-topics' }),
     onViewDiscover: () => navigateTo({ view: 'discover' }),
@@ -473,7 +476,6 @@ function AuthenticatedAppInner() {
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
-    onEditGlobalKb: (kb) => kbMgmt.handleOpenGlobalKbSettings(kb.id),
     onViewLegal: (page) => navigateTo({ view: page }),
     onOpenTopic: searchNav.openTopic,
     onOpenSource: (source) => { void searchNav.openSource(source); },
@@ -559,22 +561,6 @@ function AuthenticatedAppInner() {
   if (redirect) return <LoadingFallback />;
 
   // Early returns for non-KB views
-  if (view === 'global-kb-settings' && routeKb) {
-    return (
-      <Suspense fallback={<div className="loading-spinner"><Loader2 className="animate-spin" /></div>}>
-        <GlobalKbSettings
-          kb={routeKb}
-          onBack={() => { kbMgmt.fetchKBs(); goHome(); }}
-          onOpenKb={() => { kbMgmt.handleSelectKB(routeKb); }}
-          onUpdate={(updated) => {
-            setCurrentKb(updated);
-            kbMgmt.setGlobalKbs(prev => prev.map(k => k.id === updated.id ? updated : k));
-          }}
-        />
-      </Suspense>
-    );
-  }
-
   // Per-KB RAG settings / evals / workflow — the URL-less page above
   // (`advanced`). The operator tuning surface; every endpoint it calls is
   // kbAdvancedChain. Entry point: „RAG-Settings" in the row menu of the admin
@@ -677,6 +663,7 @@ function AuthenticatedAppInner() {
       setSystemPromptOpen: topicSettings.setOpen,
       systemPromptSection: topicSettings.section,
       setSystemPromptSection: topicSettings.setSection,
+      settingsRevision: topicSettingsRevision,
     };
 
     topic = {
@@ -727,6 +714,7 @@ function AuthenticatedAppInner() {
       <DiscoverView
         onSubscriptionChange={() => { kbMgmt.fetchKBs(); }}
         onOpenKbById={kbMgmt.handleOpenKbById}
+        catalogRevision={topicSettingsRevision}
       />
     );
   } else if (view === 'translator') {

@@ -404,3 +404,23 @@ func TextLibraryName(title string) string {
 	}
 	return name + ext
 }
+
+// ResearchLibraryName is a research report's name in the library: its goal
+// as TextLibraryName shapes a title, always with ".md" (the report is
+// Markdown, whatever the goal ends in).
+func ResearchLibraryName(goal string) string {
+	name := strings.NewReplacer("/", "-", "\\", "-", "\n", " ", "\r", " ").Replace(strings.TrimSpace(goal))
+	const ext = ".md"
+	limit := maxNameBytes - len(ext)
+	if len(name) > limit {
+		cut := limit
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = strings.TrimSpace(name[:cut])
+	}
+	if name == "" {
+		name = "research"
+	}
+	return name + ext
+}

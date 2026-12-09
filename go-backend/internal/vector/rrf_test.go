@@ -1107,3 +1107,41 @@ func TestEffectiveRerankAlphaForQuery_GatedToLookupRoute(t *testing.T) {
 		t.Errorf("entity override must NOT apply when route is unknown: got %v, want 0.8 (inherit global)", got)
 	}
 }
+
+// A document the reranker left out must not beat one it scored negative.
+func TestBlendRerankScores_MissingScoreRanksLowest(t *testing.T) {
+	for _, alpha := range []float64{0.8, 1} {
+		docs := []RankedDoc{{ID: "missing", Score: 1}, {ID: "top", Score: 1}, {ID: "low", Score: 1}, {ID: "lowest", Score: 1}}
+		got := BlendRerankScores(docs, map[int]float64{1: -0.1, 2: -0.2, 3: -0.4}, alpha)
+		if got[0].ID != "top" || got[1].ID != "low" {
+			t.Errorf("alpha %v: order %s, %s, %s, %s", alpha, got[0].ID, got[1].ID, got[2].ID, got[3].ID)
+		}
+	}
+}
+
+// The threshold is a share of the top score, which means nothing at or below 0.
+func TestApplyScoreDrop_NegativeTopKeepsDocs(t *testing.T) {
+	docs := []RankedDoc{{ID: "a", Score: -0.10}, {ID: "b", Score: -0.11}}
+	if got := ApplyScoreDrop(docs, 0.5); len(got) != 2 {
+		t.Errorf("kept %d docs, want 2", len(got))
+	}
+}
+
+// A chunk the reranker returned no score for must not end above a scored one
+// in the blended order, whatever its RRF score; at alpha 0 the reranker has no
+// say and RRF order stays.
+func TestBlendRerankScores_UnscoredBelowScoredWithStrongRRF(t *testing.T) {
+	newDocs := func() []RankedDoc {
+		return []RankedDoc{{ID: "missing", Score: .03}, {ID: "a", Score: .02}, {ID: "b", Score: .015}, {ID: "c", Score: .01}}
+	}
+	scores := func() map[int]float64 { return map[int]float64{1: -.1, 2: -.2, 3: -.4} }
+	for _, alpha := range []float64{0.5, 0.8, 1} {
+		got := BlendRerankScores(newDocs(), scores(), alpha)
+		if got[len(got)-1].ID != "missing" {
+			t.Errorf("alpha %v: order %s %s %s %s, want the unscored chunk last", alpha, got[0].ID, got[1].ID, got[2].ID, got[3].ID)
+		}
+	}
+	if got := BlendRerankScores(newDocs(), scores(), 0); got[0].ID != "missing" {
+		t.Errorf("alpha 0: first = %s, want RRF order (missing first)", got[0].ID)
+	}
+}

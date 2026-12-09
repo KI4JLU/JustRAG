@@ -41,6 +41,9 @@ interface UseChatStreamParams {
   activeChatIdRef: React.MutableRefObject<string | null>;
   currentKbIdRef: React.RefObject<string | undefined>;
   setActiveChatId: (id: string | null) => void;
+  /** Called as a first send starts; what it returns runs if the send names
+   *  its new chat after the user left it. */
+  onFirstSend?: (kbId: string) => ((chatId: string) => void) | undefined;
   addChat: (chat: ChatEntry) => void;
   reconcileAnswer: (chatId: string, answerId: string) => Promise<void>;
   fetchChats: (kbId: string) => Promise<void>;
@@ -66,7 +69,7 @@ export function useChatStream({
   agent, currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel, language,
   setMessageTree, messageTreeRef, setActiveLeafId,
-  activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
+  activeChatIdRef, currentKbIdRef, setActiveChatId, onFirstSend, addChat,
   fetchChats, fetchChatsTimerRef, reconcileAnswer,
   t, turns, onBusy,
 }: UseChatStreamParams) {
@@ -178,6 +181,7 @@ export function useChatStream({
     setActiveLeafId(tempAiMsgId);
     const thisRequestId = ++requestIdRef.current;
     let originChatId = activeChatIdRef.current;
+    const onHiddenChatCreated = originChatId || !currentKb ? undefined : onFirstSend?.(currentKb.id);
     const preview = getKbPreview();
     const previewRole = preview && preview.kbId === kbId ? preview.role : null;
     const originSelection = selectionRef.current;
@@ -188,6 +192,7 @@ export function useChatStream({
       const visible = !leftChat() && !abortController.signal.aborted;
       originChatId = id;
       if (visible) setActiveChatId(id);
+      else if (!abortController.signal.aborted) onHiddenChatCreated?.(id);
       const now = new Date().toISOString();
       if (!agent && kbId && !abortController.signal.aborted) addChat({
         id, kbId, userId: '', title: userMessage.substring(0, 50), createdAt: now, updatedAt: now,
@@ -558,7 +563,7 @@ export function useChatStream({
       }
     }
     return accepted;
-  }, [agent, currentKb, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, setActiveLeafId, addChat, setMessageTree, turns, onBusy]);
+  }, [agent, currentKb, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, onFirstSend, setActiveLeafId, addChat, setMessageTree, turns, onBusy]);
 
   const cancelStream = useCallback(() => {
     chatAbortRef.current?.abort();

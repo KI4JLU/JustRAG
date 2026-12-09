@@ -83,7 +83,7 @@ type starterQuestionsResponse struct {
 
 // StarterQuestions handles GET /api/kb/{id}/starter-questions?lang=de|en&roleId=:
 // questions to open an empty chat with, generated afresh on every call by
-// the fast-tier model (model_tier_fast, else the KB chat model) from the
+// the fast-tier model (model_tier_fast, else the default chat model) from the
 // KB's name, the role the chat starts in (roleId, else the active role) and
 // one excerpt each of up to starterDocLimit documents picked at random.
 // Behind the KB view chain and the dedicated
@@ -162,7 +162,7 @@ func (h *Handler) StarterQuestions(w http.ResponseWriter, r *http.Request) {
 }
 
 // generateStarterQuestions runs one generation: excerpts (best effort), the
-// model call on model (the resolved fast tier; "" = KB chat model), then
+// model call on model (the resolved fast tier; "" = the default chat model), then
 // validation. Zero valid questions is a failure, so it is cached as one
 // (briefly) rather than as an empty answer for an hour. Questions generated
 // from file names alone because the excerpt read failed are marked degraded,

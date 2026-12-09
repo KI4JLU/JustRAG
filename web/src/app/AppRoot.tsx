@@ -17,6 +17,7 @@ import { ToastStack } from '../components/ui/ToastStack';
 import { AppUpdateProvider } from '../contexts/AppUpdateContext';
 import { useVersionCheck } from '../hooks/useVersionCheck';
 import { goToSsoLogin, reloadPage, startSsoReauth } from '../routing/sessionExpiry';
+import { discardStashedDrafts, stashLiveDrafts } from '../utils/composerDraftStash';
 import { clearStoredSession } from '../components/translator/translatorSessionStorage';
 import { SETUP_PASSWORD_PATH } from '../utils/accountManagement';
 // Lazy load
@@ -162,6 +163,8 @@ export function AppRoot() {
     localStorage.removeItem('user');
     // The translator's text is the signed-in user's: the next one in this tab must not find it.
     clearStoredSession();
+    // A deliberate logout leaves no composer text behind.
+    discardStashedDrafts();
 
     if (wasOidc) {
       // Top-level nav to the OIDC logout endpoint — it discovers the IdP's
@@ -221,6 +224,9 @@ export function AppRoot() {
     const stored = localStorage.getItem('token');
     if (stored && stored !== current) {
       expiring.current = true;
+      // Kept for this tab's user: the same account gets its text back after
+      // the reload, another one has it deleted unread.
+      stashLiveDrafts();
       reloadPage();
       return;
     }
@@ -238,6 +244,9 @@ export function AppRoot() {
     expiring.current = true;
     errorToastsMuted.current = true;
     window.clearTimeout(unmuteTimer.current);
+
+    // The composer's unsent text outlives the session (utils/composerDraftStash.ts).
+    stashLiveDrafts();
 
     localStorage.removeItem('token');
     localStorage.removeItem('user');
