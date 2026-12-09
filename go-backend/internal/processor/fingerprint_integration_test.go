@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -85,14 +86,8 @@ type fpURLStore struct{ url string }
 func (s fpURLStore) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
 	return &ai.AIProviderInfo{ID: "p1", Name: "t", APIKey: "k", BaseURL: s.url}, nil
 }
-func (s fpURLStore) GetAIProviderByID(ctx context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return s.GetActiveAIProvider(ctx)
-}
 func (fpURLStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: "chat-m"}, {Name: "emb", IsEmbedding: true, Dimensions: fpEmbedDim}}, nil
-}
-func (fpURLStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 type fpRaptor struct {
@@ -166,7 +161,7 @@ func runFP(t *testing.T, cfg map[string]string, mode *fpMode, withBuilder error)
 	if errors.Is(withBuilder, errRealRaptor) {
 		chunkSz = 128 // enough leaves to clear raptor_min_chunks
 	}
-	err = p.ProcessFile(context.Background(), ProcessFileInput{
+	err = p.ProcessFile(ai.WithRetryBaseDelay(context.Background(), time.Millisecond), ProcessFileInput{
 		FileID: uuid.NewString(), FilePath: fpDoc(t), FileName: "doc.txt", MimeType: "text/plain",
 		KBID: kbID, UserFileID: "uf-1", OwnerUserID: "o1", ChunkSize: chunkSz,
 	})

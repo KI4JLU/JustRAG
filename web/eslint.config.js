@@ -51,6 +51,7 @@ export default defineConfig([
       // to exist before there is anything to re-skin.
       'design-system/layout-only-classname': 'error',
       'design-system/no-hardcoded-colors': 'error',
+      'design-system/no-masked-placeholder': 'error',
     },
   },
   {

@@ -1512,23 +1512,6 @@
             "type": "string",
             "nullable": true
           },
-          "aiConfigId": {
-            "type": "string",
-            "format": "uuid",
-            "nullable": true
-          },
-          "chatModel": {
-            "type": "string",
-            "nullable": true
-          },
-          "embeddingModel": {
-            "type": "string",
-            "nullable": true
-          },
-          "rerankModel": {
-            "type": "string",
-            "nullable": true
-          },
           "chunkSize": {
             "type": "integer",
             "nullable": true

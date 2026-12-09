@@ -26,7 +26,6 @@ func resolverWithModel(srvURL, model string, reasoning bool) *ConfigResolver {
 		modelsByProv: map[string][]AIModelInfo{
 			"prov-test": {{Name: model, IsReasoning: reasoning}},
 		},
-		kbOverrides: map[string]*KBModelOverrides{},
 	})
 }
 

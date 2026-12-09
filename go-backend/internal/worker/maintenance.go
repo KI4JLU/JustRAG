@@ -63,6 +63,11 @@ type MaintenanceConfig struct {
 	// were recorded (migration 0123), once per start. Nil disables it.
 	LegacyCrawlBackfill interface{ Run(ctx context.Context) }
 
+	// LegacyResearchBackfill turns the research chats from before reports
+	// became library files (migration 0133) into library files, after start
+	// and hourly while any are left. Nil disables it.
+	LegacyResearchBackfill interface{ Run(ctx context.Context) }
+
 	// TabularOrphanInterval is how often the tabular orphan-table sweep
 	// runs. Default: 6 hours.
 	TabularOrphanInterval time.Duration
@@ -403,6 +408,12 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 	if cfg.LegacyCrawlBackfill != nil {
 		launch("legacy_crawl_backfill", func() {
 			cfg.LegacyCrawlBackfill.Run(ctx)
+		})
+	}
+
+	if cfg.LegacyResearchBackfill != nil {
+		launch("legacy_research_backfill", func() {
+			cfg.LegacyResearchBackfill.Run(ctx)
 		})
 	}
 

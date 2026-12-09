@@ -352,13 +352,12 @@ func (h *Handler) applyUpdate(w http.ResponseWriter, r *http.Request, viewer *au
 		// offline brute-force if the hash table ever leaks. The login path
 		// (authhandler) uses CompareHashAndPassword which reads the cost from
 		// the stored hash, so older cost-10 hashes keep working.
-		hashed, err := bcrypt.GenerateFromPassword([]byte(*body.Password), localauth.BcryptCost)
+		hashed, err := localauth.HashPassword(*body.Password)
 		if err != nil {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to hash password")
 			return
 		}
-		s := string(hashed)
-		update.PasswordHash = &s
+		update.PasswordHash = &hashed
 	}
 
 	var (

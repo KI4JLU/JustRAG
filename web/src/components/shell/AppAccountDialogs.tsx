@@ -21,7 +21,7 @@ export function AppAccountDialogs() {
     const settingsDialog = useSettingsDialog();
     const adminDialog = useAdminDialog();
     const { user } = useAuth();
-    const { agentChatEnabled, onEditGlobalKb, onOpenRagSettings } = useAppNav();
+    const { agentChatEnabled, onOpenRagSettings } = useAppNav();
     const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
     // `?admin=` is for system admins: for anyone else it is ignored and taken off the URL.
     useEffect(() => {
@@ -40,7 +40,6 @@ export function AppAccountDialogs() {
                         section={adminDialog.section}
                         onSectionChange={setAdminDialogSection}
                         user={user}
-                        onEditGlobalKb={onEditGlobalKb}
                         onOpenRagSettings={onOpenRagSettings}
                     />
                 </Suspense>

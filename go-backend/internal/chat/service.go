@@ -1298,7 +1298,7 @@ func PrepareChatContext(
 			ctx, aiResolver,
 			params.SearchQuery, contextText,
 			params.KbID, params.Language,
-			ChatEnumerationModel(ctx, siteConfig), // fast-tier chain; empty = KB chat model
+			ChatEnumerationModel(ctx, siteConfig), // fast-tier chain; empty = the default chat model
 			preSeeded,
 			seedMeta,
 		)

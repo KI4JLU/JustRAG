@@ -262,6 +262,7 @@ func blockedAgentAnswer(release <-chan struct{}) func(context.Context, ai.ChatRe
 }
 
 func TestAsyncAgentDisconnectReplayAndFinalSave(t *testing.T) {
+	t.Parallel()
 	// A second attachment tails from the first text cursor while work continues.
 	release := make(chan struct{})
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: blockedAgentAnswer(release)})
@@ -317,6 +318,7 @@ func TestAsyncAgentDisconnectReplayAndFinalSave(t *testing.T) {
 }
 
 func TestAsyncAgentCancelWinsAndStoppedTextEntersHistory(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	requests := make(chan ai.ChatRequest, 2)
 	var calls atomic.Int32
@@ -354,6 +356,7 @@ func TestAsyncAgentCancelWinsAndStoppedTextEntersHistory(t *testing.T) {
 }
 
 func TestAsyncAgentPauseAndResumeNewTurn(t *testing.T) {
+	t.Parallel()
 	f := newAsyncAgentFixture(t, nil, func(d *AgentChatDeps) {
 		d.prepare = func(context.Context, ChatContextParams) (*ChatContext, error) { return &ChatContext{}, nil }
 	})
@@ -396,6 +399,7 @@ func TestAsyncAgentPauseAndResumeNewTurn(t *testing.T) {
 }
 
 func TestAsyncAgentHonoursTurnBudget(t *testing.T) {
+	t.Parallel()
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: blockedAgentAnswer(make(chan struct{}))})
 	f.settings.mapReader["chat_turn_budget_seconds"] = "1"
 	resp := f.sendAgent(t, agentUserMsg(f.chatID, "Question over the time budget"), "budget")
@@ -407,6 +411,7 @@ func TestAsyncAgentHonoursTurnBudget(t *testing.T) {
 }
 
 func TestAsyncAgentStopsOnRevokedAccessWithoutAttachment(t *testing.T) {
+	t.Parallel()
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: blockedAgentAnswer(make(chan struct{}))})
 	resp := f.sendAgent(t, agentUserMsg(f.chatID, "Question in a private KB"), "revoke")
 	agentReadThrough(t, bufio.NewScanner(resp.Body), `"delta":"First half. "`)
@@ -423,6 +428,7 @@ func TestAsyncAgentStopsOnRevokedAccessWithoutAttachment(t *testing.T) {
 }
 
 func TestAsyncAgentCancelsInFlightTool(t *testing.T) {
+	t.Parallel()
 	toolStarted := make(chan struct{})
 	requests := make(chan ai.ChatRequest, 2)
 	var modelCalls atomic.Int32
@@ -479,6 +485,7 @@ func TestAsyncAgentCancelsInFlightTool(t *testing.T) {
 }
 
 func TestAsyncAgentFailureKeepsQuestionAndExcludesPartial(t *testing.T) {
+	t.Parallel()
 	requests := make(chan ai.ChatRequest, 2)
 	var calls atomic.Int32
 	provider := &asyncAgentProvider{stream: func(_ context.Context, r ai.ChatRequest) (<-chan ai.StreamChunk, error) {
@@ -523,6 +530,7 @@ func TestAsyncAgentSavesWithoutAnAttachment(t *testing.T) {
 }
 
 func TestAsyncAgentExpiredPauseIsClosed(t *testing.T) {
+	t.Parallel()
 	f := newAsyncAgentFixture(t, nil, func(d *AgentChatDeps) {
 		d.prepare = func(context.Context, ChatContextParams) (*ChatContext, error) { return &ChatContext{}, nil }
 	})
@@ -561,6 +569,7 @@ func TestAsyncAgentRechecksAccessBeforeFinalSave(t *testing.T) {
 }
 
 func TestAsyncAgentRestrictedReplayAndSnapshot(t *testing.T) {
+	t.Parallel()
 	provider := &asyncAgentProvider{stream: func(_ context.Context, _ ai.ChatRequest) (<-chan ai.StreamChunk, error) {
 		ch := make(chan ai.StreamChunk, 3)
 		ch <- ai.StreamChunk{Content: "Cited answer ["}
@@ -616,6 +625,7 @@ func agentApprovalFromWire(t *testing.T, thread, wire string) map[string]any {
 }
 
 func TestAgentApprovalAcrossAsyncFlagTransitions(t *testing.T) {
+	t.Parallel()
 	// Either stream can resume the same approval, charge the original question
 	// once, and save the confirmation directly under that question.
 	for _, pauseAsync := range []bool{false, true} {
@@ -655,6 +665,7 @@ func TestAgentApprovalAcrossAsyncFlagTransitions(t *testing.T) {
 }
 
 func TestAgentApprovalRechecksWriteAccessAtDispatch(t *testing.T) {
+	t.Parallel()
 	// Downgrade the role or revoke addSources after the HTTP role has been
 	// captured. Detached runner view checks still pass and the resume finishes
 	// with a refusal and zero library writes.
@@ -702,6 +713,7 @@ func TestAgentApprovalRechecksWriteAccessAtDispatch(t *testing.T) {
 }
 
 func TestAgentApprovalRevalidatesSessionAtWriteDispatch(t *testing.T) {
+	t.Parallel()
 	// Oracle: a model built after authentication demotes or disables the
 	// account before ADK sees the approval. Even with view access and
 	// without a stream authorization poll, no library write may dispatch.
@@ -744,6 +756,7 @@ func TestAgentApprovalRevalidatesSessionAtWriteDispatch(t *testing.T) {
 }
 
 func TestAgentDetachedResumeFindsInlineQuestionAcrossTabs(t *testing.T) {
+	t.Parallel()
 	// Oracle: the run's persisted question wins even if a different tab
 	// stored identical text first. An old pause needs a unique match to
 	// the invocation input. Ambiguity leaves the pause open and makes no write.
@@ -798,6 +811,7 @@ func TestAgentDetachedResumeFindsInlineQuestionAcrossTabs(t *testing.T) {
 }
 
 func TestAsyncAgentResumeSettlesBeforeFirstFrame(t *testing.T) {
+	t.Parallel()
 	// An executor can fail before emitting anything. The synthetic RUN_STARTED
 	// must still name the parent recorded in the admission transaction.
 	var builds atomic.Int32
@@ -827,6 +841,7 @@ func TestAsyncAgentResumeSettlesBeforeFirstFrame(t *testing.T) {
 }
 
 func TestAsyncAgentKeepsBoundedCommittedHistory(t *testing.T) {
+	t.Parallel()
 	// The production answer request sees the latest prior question and answer
 	// capped at 200 runes each. The current question is kept intact, and
 	// old raw tool events are never decoded, even in a long thread.
@@ -874,6 +889,7 @@ func TestAsyncAgentKeepsBoundedCommittedHistory(t *testing.T) {
 }
 
 func TestAsyncAgentReasoningSnapshotAfterEviction(t *testing.T) {
+	t.Parallel()
 	// After losing the reasoning start frames, the durable snapshot supplies
 	// the active step and message ID for the first retained reasoning delta.
 	release := make(chan struct{})

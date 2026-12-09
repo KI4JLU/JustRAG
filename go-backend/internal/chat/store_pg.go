@@ -38,8 +38,6 @@ type siteConfigStoreCacheEntry struct {
 }
 
 // PGStore is a PostgreSQL-backed implementation of the chat Store interface.
-// It also satisfies research.ResearchStore via the additional methods
-// CreateResearchSession, SaveResearchResults, and GetSiteConfigValue.
 type PGStore struct {
 	pool *pgxpool.Pool
 
@@ -1264,78 +1262,8 @@ func (s *PGStore) KBHasRole(ctx context.Context, kbID, roleID string) (bool, err
 	return kbbehavior.HasRole(ctx, s.pool, kbID, roleID)
 }
 
-// ---------------------------------------------------------------------------
-// research.ResearchStore helpers — included here because they operate on
-// the same chats/messages tables and share the internal scan structs.
-// ---------------------------------------------------------------------------
-
-// CreateResearchSession inserts a new chat row with the given type (e.g.
-// "research") and returns the created row.
-func (s *PGStore) CreateResearchSession(ctx context.Context, kbID, userID, goal, sessionType string) (*ChatRow, error) {
-	const sql = `
-		INSERT INTO chats (kb_id, user_id, title, type)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role, harness_agent_id`
-
-	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, kbID, userID, goal, sessionType)
-	if err != nil {
-		return nil, fmt.Errorf("CreateResearchSession: %w", err)
-	}
-	if row == nil {
-		return nil, fmt.Errorf("CreateResearchSession: no row returned")
-	}
-	r := toChatRow(*row)
-	return &r, nil
-}
-
-// SaveResearchResults saves the final research report and findings to the DB
-// in a single transaction:
-//   - inserts a "user" message containing the goal
-//   - inserts an "assistant" message containing the report (with findings as sources)
-//   - bumps the chat's updated_at timestamp
-func (s *PGStore) SaveResearchResults(ctx context.Context, chatID, goal, report string, findings any) error {
-	var sourcesJSON []byte
-	if findings != nil {
-		var err error
-		sourcesJSON, err = json.Marshal(findings)
-		if err != nil {
-			return fmt.Errorf("SaveResearchResults marshal findings: %w", err)
-		}
-	}
-
-	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		// User message (the research goal).
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO messages (chat_id, role, content) VALUES ($1, 'user', $2)`,
-			chatID, goal,
-		); err != nil {
-			return fmt.Errorf("SaveResearchResults insert user msg: %w", err)
-		}
-
-		// AI message (the report). Role must be 'ai' — not 'assistant' — to
-		// match the convention used by the chat handler (http_send.go) and
-		// expected by the frontend when loading saved research sessions.
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO messages (chat_id, role, content, sources) VALUES ($1, 'ai', $2, $3::jsonb)`,
-			chatID, report, sourcesJSON,
-		); err != nil {
-			return fmt.Errorf("SaveResearchResults insert assistant msg: %w", err)
-		}
-
-		// Bump the chat's updated_at.
-		if _, err := tx.Exec(ctx,
-			`UPDATE chats SET updated_at = NOW() WHERE id = $1`,
-			chatID,
-		); err != nil {
-			return fmt.Errorf("SaveResearchResults update chat: %w", err)
-		}
-
-		return nil
-	})
-}
-
 // GetSiteConfigValue returns the value for a single site_configs key, or nil
-// if the key does not exist. Included here to satisfy research.ResearchStore.
+// if the key does not exist.
 // Served from the in-memory whole-table snapshot — see loadSiteConfigSnapshot.
 func (s *PGStore) GetSiteConfigValue(ctx context.Context, key string) (*string, error) {
 	snap, err := s.loadSiteConfigSnapshot(ctx)
