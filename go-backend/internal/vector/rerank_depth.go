@@ -41,3 +41,16 @@ func EffectiveRerankDepth(cfg KBVectorConfig, queryType string, limit int, reran
 	}
 	return depth
 }
+
+// capRerankPool keeps the best depth candidates of the RRF-sorted fused list
+// for the reranker. Every arm fetches depth candidates, so two arms (more with
+// multi-query or sub-queries) fuse to up to twice that; without the cap the
+// reranker scored all of them on every turn. Long-context mode keeps its wide
+// pool. The fused list is sorted by RRF score, so the tail cut is the least
+// relevant by both arms.
+func capRerankPool(fused []RankedDoc, depth int, longContext bool) []RankedDoc {
+	if longContext || depth <= 0 || len(fused) <= depth {
+		return fused
+	}
+	return fused[:depth]
+}

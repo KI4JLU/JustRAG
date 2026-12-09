@@ -1097,6 +1097,10 @@ func (s *SearchService) Search(ctx context.Context, kbID, query string, limit in
 		// references) but the intermediate `prefix + "\n\n" + content`
 		// allocation is eliminated, which at 25 docs per search adds up
 		// under load.
+		if capped := capRerankPool(fused, searchLimit, opts.LongContextMode); len(capped) < len(fused) {
+			stageLog = append(stageLog, "rerank_pool_cut", len(fused)-len(capped))
+			fused = capped
+		}
 		docs := buildRerankDocs(fused)
 		rerankCtx, cancelRerank := context.WithTimeout(ctx, rerankTimeout)
 		rerankScores, err := ai.Rerank(rerankCtx, s.aiResolver, finalQuery, docs, kbID, 0, ai.RerankOptions{
