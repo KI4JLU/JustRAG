@@ -55,15 +55,7 @@ func (noProviderConfigStore) GetActiveAIProvider(context.Context) (*ai.AIProvide
 	return nil, nil
 }
 
-func (noProviderConfigStore) GetAIProviderByID(context.Context, string) (*ai.AIProviderInfo, error) {
-	return nil, nil
-}
-
 func (noProviderConfigStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
-	return nil, nil
-}
-
-func (noProviderConfigStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
 	return nil, nil
 }
 

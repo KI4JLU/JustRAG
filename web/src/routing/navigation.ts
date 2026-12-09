@@ -10,7 +10,7 @@ export type PageView =
   | 'notifications';
 
 /** Views of one topic; the topic id is part of the URL. */
-export type KbScopedView = 'kb' | 'global-kb-settings';
+export type KbScopedView = 'kb';
 
 /** The view the current URL names. */
 export type AppRoute =
@@ -19,7 +19,6 @@ export type AppRoute =
   | { view: 'kb'; kbId: string }
   /** An existing chat; its topic is the chat's own (resolved by AuthenticatedApp). */
   | { view: 'chat'; chatId: string }
-  | { view: 'global-kb-settings'; kbId: string }
   /** A glossary invite link reached inside the running app; its token is the path's. */
   | { view: 'join-glossary'; token: string }
   /** No route matched, or a parameter is not one the page knows. */
@@ -31,8 +30,7 @@ export type AppView = AppRoute['view'];
 export type AppTarget =
   | { view: PageView }
   | { view: 'kb'; kbId: string }
-  | { view: 'chat'; chatId: string }
-  | { view: 'global-kb-settings'; kbId: string };
+  | { view: 'chat'; chatId: string };
 
 export interface AppNavigateOptions {
   /** Replace the current history entry instead of adding one. */
@@ -74,7 +72,6 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/terms': return { view: 'terms' };
     case '/privacy': return { view: 'privacy' };
     case '/accessibility': return { view: 'accessibility' };
-    case '/kb/$kbId/admin': return withId(params.kbId, (kbId) => ({ view: 'global-kb-settings', kbId }));
     case '/kb/$kbId': return withId(params.kbId, (kbId) => ({ view: 'kb', kbId }));
     case '/c/$chatId': return withId(params.chatId, (chatId) => ({ view: 'chat', chatId }));
     // The root alone: no child route matched the path.
@@ -100,10 +97,16 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
 export function useAppRoute(): AppRoute {
   const router = useRouter();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  return useMemo(() => {
-    const [, params, found] = router.getMatchedRoutes(pathname);
-    return routeFromMatch(found ? { routeId: found.id as AppRouteId, params } : null);
-  }, [router, pathname]);
+  return useMemo(() => routeFromPath(router, pathname), [router, pathname]);
+}
+
+/** The view a path names, matched by `router`. */
+export function routeFromPath(router: Pick<ReturnType<typeof useRouter>, 'getMatchedRoutes'>, pathname: string): AppRoute {
+  const [, params, found] = router.getMatchedRoutes(pathname);
+  // A fuzzy match leaves the rest of the path in `**` (`/kb/<id>/admin`, the
+  // retired editor): that URL names no view.
+  if ((params as Record<string, string | undefined>)['**']) return routeFromMatch(null);
+  return routeFromMatch(found ? { routeId: found.id as AppRouteId, params } : null);
 }
 
 /**
@@ -127,9 +130,6 @@ export function useAppNavigate(): AppNavigate {
       case 'terms': void navigate({ to: '/terms', replace }); return;
       case 'privacy': void navigate({ to: '/privacy', replace }); return;
       case 'accessibility': void navigate({ to: '/accessibility', replace }); return;
-      case 'global-kb-settings':
-        void navigate({ to: '/kb/$kbId/admin', params: { kbId: toShortId(target.kbId) }, replace });
-        return;
       case 'kb': void navigate({ to: '/kb/$kbId', params: { kbId: toShortId(target.kbId) }, replace }); return;
       case 'chat':
         void navigate({ to: '/c/$chatId', params: { chatId: toShortId(target.chatId) }, replace, ...(opts?.keepSearch ? { search: true } : {}) });

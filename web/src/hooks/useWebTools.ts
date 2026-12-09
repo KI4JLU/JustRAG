@@ -3,13 +3,13 @@ import type { PreviewBack } from '../components/preview/PreviewHeader';
 import axios from 'axios';
 import type { FileEntry, KnowledgeBase } from '../types';
 import { crawlRecord } from '../utils/crawlRecord';
-import { API_BASE_URL, authFetch } from '../api';
+import { API_BASE_URL } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
+import { useWebResearch } from './useWebResearch';
 import { useToast } from '../contexts/ToastContext';
-import { parseSseStream } from '../utils/sseParser';
 import { previewKindOf } from '../utils/previewKind';
 import { withTruncationNote } from '../utils/previewText';
-import { httpErrorFrom, userErrorMessage } from '../utils/userErrors';
+import { userErrorMessage } from '../utils/userErrors';
 import type { MediaKind } from '../components/preview/MediaPreviewModal';
 import type { PdfFocus } from '../utils/passageMarks';
 
@@ -53,109 +53,20 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
   const [showWebResults, setShowWebResults] = useState(false);
   const [sourcesAddedCount, setSourcesAddedCount] = useState(0);
 
-  const [webResearchRunning, setWebResearchRunning] = useState(false);
-  const [webResearchStatus, setWebResearchStatus] = useState<string | null>(null);
-  const [webResearchProgress, setWebResearchProgress] = useState<{ step: number; total: number }>({ step: 0, total: 10 });
-  const webResearchAbortRef = useRef<AbortController | null>(null);
-  const statusClearTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  // Cleanup timer on unmount
-  useEffect(() => {
-    return () => {
-      clearTimeout(statusClearTimerRef.current);
-    };
-  }, []);
+  // Web research is a run of its own on the server (useWebResearch): the
+  // tab may close, the report still ends up in the library and the topic.
+  const research = useWebResearch({ currentKb, fetchFiles, language, t, onError: toast.error });
+  const webResearchRunning = research.running;
+  const webResearchStatus = research.status;
+  const webResearchProgress = research.progress;
+  const startResearch = research.start;
 
   const handleWebResearch = useCallback(async () => {
-    if (!currentKb || !toolInput.trim()) return;
+    if (await startResearch(toolInput)) setToolInput('');
+  }, [startResearch, toolInput]);
 
-    const abortController = new AbortController();
-    webResearchAbortRef.current = abortController;
-    setWebResearchRunning(true);
-    setWebResearchStatus(t('researchSearching'));
-    setWebResearchProgress({ step: 0, total: 10 });
-
-    try {
-      const response = await authFetch(`${API_BASE_URL}/api/kb/${currentKb.id}/web-research?stream=true`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          topic: toolInput.trim(),
-          language,
-          maxSteps: 10,
-        }),
-        signal: abortController.signal,
-      });
-
-      if (!response.ok) throw await httpErrorFrom(response);
-
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error('No response body');
-
-      await parseSseStream(reader, {
-        onEvent: (data: unknown) => {
-          const event = data as Record<string, unknown>;
-
-          if (event.stepNumber !== undefined && event.totalSteps !== undefined) {
-            setWebResearchProgress({ step: event.stepNumber as number, total: event.totalSteps as number });
-          }
-
-          switch (event.type) {
-            case 'searching':
-              setWebResearchStatus(t('researchSearching'));
-              break;
-            case 'web_fetching':
-            case 'reading':
-              setWebResearchStatus(t('researchReading'));
-              break;
-            case 'synthesizing':
-              setWebResearchStatus(t('researchSynthesizing'));
-              break;
-            case 'generating_report':
-              setWebResearchStatus(t('researchGenerating'));
-              break;
-            case 'complete':
-              setWebResearchStatus(t('researchComplete'));
-              break;
-            case 'file_created':
-              fetchFiles(currentKb.id);
-              break;
-            case 'error':
-              // The frame's message is the backend's own text: never shown.
-              setWebResearchStatus(t('webResearchFailed'));
-              break;
-          }
-        },
-      });
-
-      setToolInput('');
-    } catch (err: unknown) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setWebResearchStatus(t('researchCancelled'));
-      } else {
-        console.error('Web research failed:', err);
-        const msg = userErrorMessage(err, t, { fallbackKey: 'webResearchFailed' });
-        setWebResearchStatus(msg);
-        toast.error(msg);
-      }
-    } finally {
-      setWebResearchRunning(false);
-      webResearchAbortRef.current = null;
-      clearTimeout(statusClearTimerRef.current);
-      statusClearTimerRef.current = setTimeout(() => {
-        setWebResearchStatus(null);
-        statusClearTimerRef.current = undefined;
-      }, 3000);
-    }
-  }, [currentKb, toolInput, language, t, toast, fetchFiles]);
-
-  const handleCancelWebResearch = useCallback(() => {
-    if (webResearchAbortRef.current) {
-      webResearchAbortRef.current.abort();
-    }
-  }, []);
+  const handleCancelWebResearch = research.cancel;
+  const webResearchCanCancel = research.canCancel;
 
   const handleToolSubmit = useCallback(async (tabOverride?: 'websearch' | 'crawl' | 'research' | 'rss', inputOverride?: string) => {
     const input = inputOverride ?? toolInput;
@@ -473,7 +384,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     tabularFile, showTabularModal, setShowTabularModal,
     mediaPreview, closeMediaPreview,
     toolLoading, showWebResults, setShowWebResults,
-    webResearchRunning, webResearchStatus, webResearchProgress,
+    webResearchRunning, webResearchStatus, webResearchProgress, webResearchCanCancel,
     handleWebResearch, handleCancelWebResearch, handleToolSubmit,
     handleAddSources, handleUpdateWebResult, handleStartEditWebResult,
     handlePdfSourceOpen, handlePreviewSource, handlePreviewUserFile,
@@ -485,7 +396,7 @@ export function useWebTools({ currentKb, fetchFiles, files = [] }: UseWebToolsPa
     tabularFile, showTabularModal,
     mediaPreview, closeMediaPreview,
     toolLoading, showWebResults,
-    webResearchRunning, webResearchStatus, webResearchProgress,
+    webResearchRunning, webResearchStatus, webResearchProgress, webResearchCanCancel,
     handleWebResearch, handleCancelWebResearch, handleToolSubmit,
     handleAddSources, handleUpdateWebResult, handleStartEditWebResult,
     handlePdfSourceOpen, handlePreviewSource, handlePreviewUserFile

@@ -121,8 +121,9 @@ func TestSyncUpdatesAttachmentsOfUnchangedPageWithoutText(t *testing.T) {
 			srv := httptest.NewServer(mux)
 			defer srv.Close()
 
+			connID := "conn-1"
 			store := &attachmentSyncStore{
-				source:  &ConfluenceSourceRow{ID: "src-1", KbID: "kb-1", SpaceKey: "S", Status: "active", IncludeAttachments: tc.include},
+				source:  &ConfluenceSourceRow{ID: "src-1", KbID: "kb-1", ConnectionID: &connID, SpaceKey: "S", Status: "active", IncludeAttachments: tc.include},
 				rows:    tc.rows,
 				baseURL: srv.URL,
 			}

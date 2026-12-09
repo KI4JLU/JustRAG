@@ -1,7 +1,6 @@
 import { useCallback } from 'react';
 import type { ChatEntry, KnowledgeBase, SearchChatType } from '../types';
 import { kbSourceRights } from '../utils/kbAccess';
-import { fetchChat } from './useChatRoute';
 
 export interface SearchChatTarget {
   chatId: string;
@@ -25,8 +24,6 @@ interface UseSearchNavigationParams {
   previewSource: (id: string, name: string) => void;
   /** Remember the row and navigate directly to the chat. */
   openChatRoute: (entry: ChatEntry, verifyAccess: boolean) => void;
-  /** Open a legacy research session after selecting its topic. */
-  selectChat: (entry: ChatEntry) => Promise<unknown> | void;
 }
 
 /**
@@ -47,12 +44,7 @@ export function chatEntryFromTarget(target: SearchChatTarget): ChatEntry {
   };
 }
 
-async function fetchChatEntry(chatId: string): Promise<ChatEntry | null> {
-  const fetched = await fetchChat(chatId);
-  return fetched.kind === 'found' ? fetched.entry : null;
-}
-
-export function useSearchNavigation({ openKbById, previewSource, openChatRoute, selectChat }: UseSearchNavigationParams) {
+export function useSearchNavigation({ openKbById, previewSource, openChatRoute }: UseSearchNavigationParams) {
   const openTopic = useCallback((kbId: string) => {
     void openKbById(kbId);
   }, [openKbById]);
@@ -67,21 +59,9 @@ export function useSearchNavigation({ openKbById, previewSource, openChatRoute, 
     previewSource(source.id, source.name);
   }, [openKbById, previewSource]);
 
-  const openChat = useCallback(async (target: SearchChatTarget) => {
-    if (target.type === 'chat') {
-      openChatRoute(chatEntryFromTarget(target), true);
-      return;
-    }
-    const [opened, listed] = await Promise.all([
-      openKbById(target.kbId),
-      fetchChatEntry(target.chatId),
-    ]);
-    if (!opened) return;
-    const entry: ChatEntry = listed ?? chatEntryFromTarget(target);
-    // Only now: `handleNewChat` ran inside `openKbById`, so this selection is
-    // the last write to the chat state rather than the first.
-    await selectChat(entry);
-  }, [openKbById, openChatRoute, selectChat]);
+  const openChat = useCallback((target: SearchChatTarget) => {
+    openChatRoute(chatEntryFromTarget(target), true);
+  }, [openChatRoute]);
 
   return { openTopic, openSource, openChat };
 }

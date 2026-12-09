@@ -9,15 +9,9 @@ import (
 	"os"
 
 	"github.com/justrag/go-backend/internal/config"
+	"github.com/justrag/go-backend/internal/localauth"
 	"golang.org/x/crypto/bcrypt"
 )
-
-// Cost 12 (~250ms) defends the seeded passwords — hand-picked low-entropy
-// secrets — against offline brute-force if the hash leaks. Seed runs once at
-// migrate-time so the latency is irrelevant. Login (authhandler) uses
-// CompareHashAndPassword which reads cost from the stored hash, so existing
-// cost-10 admin hashes from prior deployments keep working.
-const bcryptCost = 12
 
 // bcryptMaxPasswordBytes is the longest password bcrypt reads.
 const bcryptMaxPasswordBytes = 72
@@ -175,11 +169,11 @@ func seedOne(ctx context.Context, db *sql.DB, u seedUser) (written bool, err err
 		return false, fmt.Errorf("seed: password for %s: %w", u.username, bcrypt.ErrPasswordTooLong)
 	}
 	hash := func() (string, error) {
-		h, err := bcrypt.GenerateFromPassword([]byte(u.password), bcryptCost)
+		h, err := localauth.HashPassword(u.password)
 		if err != nil {
 			return "", fmt.Errorf("seed: hash password for %s: %w", u.username, err)
 		}
-		return string(h), nil
+		return h, nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

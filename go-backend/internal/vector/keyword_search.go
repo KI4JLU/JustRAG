@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/pgxutil"
@@ -29,15 +30,20 @@ func dimFromTableName(tableName string) int {
 
 // kbTableCache memoises kb_id → chunks-table-name lookups so the
 // AP-B1 tools (keyword_search, chunk_read, document_outline) don't
-// pay a discovery query per call. The cache is process-wide and
-// invalidated on KB re-ingestion via InvalidateKBChunkTable. KBs
-// can in principle be moved between dim tables (admin re-ingests
-// after switching embedding model), but those migrations are rare
-// enough that an explicit invalidate is acceptable.
+// pay a discovery query per call. A re-ingest after an embedder switch
+// moves a KB to another dim table. It runs in the worker, which cannot
+// reach this cache, so entries expire after kbTableCacheTTL.
 //
-// Keyed on kb_id, value is the table name (e.g. "document_chunks_4096").
+// Keyed on kb_id, value is a kbTableEntry.
 type kbTableCache struct {
 	m sync.Map
+}
+
+const kbTableCacheTTL = time.Minute
+
+type kbTableEntry struct {
+	table   string // e.g. "document_chunks_4096"
+	expires time.Time
 }
 
 // resolveKBChunkTable returns the chunks-table that holds the KB's
@@ -49,7 +55,9 @@ type kbTableCache struct {
 // table.
 func (s *SearchService) resolveKBChunkTable(ctx context.Context, kbID string) (string, error) {
 	if v, ok := s.kbTableCache.m.Load(kbID); ok {
-		return v.(string), nil
+		if e := v.(kbTableEntry); time.Now().Before(e.expires) {
+			return e.table, nil
+		}
 	}
 	if s.chunkSvc == nil {
 		return "", fmt.Errorf("resolve_kb_chunk_table: chunkSvc not configured")
@@ -77,19 +85,11 @@ func (s *SearchService) resolveKBChunkTable(ctx context.Context, kbID string) (s
 			kbID,
 		).Scan(&probe)
 		if err == nil {
-			s.kbTableCache.m.Store(kbID, table)
+			s.kbTableCache.m.Store(kbID, kbTableEntry{table: table, expires: time.Now().Add(kbTableCacheTTL)})
 			return table, nil
 		}
 	}
 	return "", fmt.Errorf("resolve_kb_chunk_table: no chunks for kb %s in any dim table", kbID)
-}
-
-// InvalidateKBChunkTable drops the cached entry for kbID. Called by
-// the worker after re-ingestion that may have changed the active
-// embedding dimension. Cheap: a Map.Delete on a missing key is a
-// no-op.
-func (s *SearchService) InvalidateKBChunkTable(kbID string) {
-	s.kbTableCache.m.Delete(kbID)
 }
 
 // CountMentions returns the number of chunks in the KB whose content
@@ -139,8 +139,8 @@ func (s *SearchService) CountMentions(ctx context.Context, kbID, pattern string)
 // of text.
 //
 // Note: there's still ONE network call hidden in resolveKBChunkTable
-// (a probe query). After the first call per KB the cache short-
-// circuits subsequent calls to a sync.Map lookup.
+// (a probe query). The cache short-circuits further calls within
+// kbTableCacheTTL to a sync.Map lookup.
 func (s *SearchService) KeywordSearch(ctx context.Context, kbID, query string, limit int, fileIDs []string) ([]SearchChunk, error) {
 	if kbID == "" {
 		return nil, fmt.Errorf("keyword_search: kb_id required")

@@ -417,7 +417,7 @@ func TestEnrichmentModel_TierFallback(t *testing.T) {
 	// neither
 	r = &fakeSiteConfigReader{values: map[string]*string{}}
 	if got := EnrichmentModel(context.Background(), r); got != "" {
-		t.Errorf("neither set should yield empty (caller falls back to KB default), got %q", got)
+		t.Errorf("neither set should yield empty (caller falls back to the default chat model), got %q", got)
 	}
 }
 

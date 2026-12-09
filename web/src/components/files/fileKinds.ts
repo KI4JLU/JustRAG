@@ -34,6 +34,8 @@ export function fileBadge(file: Pick<LibraryFile, 'name' | 'mime' | 'origin'>): 
  * blobs apart); it shows as its title.
  */
 export function fileTitle(file: Pick<LibraryFile, 'name' | 'origin'>): string {
+    // A research report is stored as „<goal>.md"; it shows as its goal.
+    if (file.origin === 'research') return file.name.replace(/\.md$/i, '');
     if (file.origin !== 'url' && file.origin !== 'crawl') return file.name;
     return file.name.replace(/_[0-9a-f]{8}(?=\.[^.]+$|$)/, '').replace(/\.md$/i, '');
 }
