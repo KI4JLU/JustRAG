@@ -33,9 +33,8 @@ func NewRAGASSampleHandler(completer eval.Completer, store ragassamples.Store) a
 }
 
 // NewRAGASSampleHandlerForResolver is the production factory: it wraps the
-// per-KB chat-model resolver in a per-sample Completer adapter. Each task
-// constructs its own adapter so the resolver's KbID-keyed model selection
-// takes effect — different KBs may run the judge against different models.
+// AI config resolver in a per-sample Completer adapter. The judge runs on the
+// default chat model, whichever KB the sample came from.
 // store may be nil (persistence not wired, e.g. a worker with no main pool),
 // in which case the task degrades to the pre-0072 Prometheus-only behaviour.
 func NewRAGASSampleHandlerForResolver(resolver *ai.ConfigResolver, store ragassamples.Store) asynq.HandlerFunc {
@@ -154,8 +153,8 @@ func runJudge(ctx context.Context, judge *eval.Judge, completer eval.Completer, 
 }
 
 // perSampleCompleter is a thin eval.Completer wrapper around
-// ai.GenerateCompletion bound to a specific KbID. Constructed per
-// task so each sample resolves its KB's configured chat model.
+// ai.GenerateCompletion bound to the sample's KbID. It runs
+// the default chat model.
 type perSampleCompleter struct {
 	resolver *ai.ConfigResolver
 	kbID     string
@@ -167,7 +166,7 @@ func (c perSampleCompleter) Complete(ctx context.Context, prompt, systemPrompt s
 	// numerically comparable to the offline eval. ai.GenerateCompletion
 	// hardcodes temperature=0.2 — fine for answer generation but wrong
 	// for scored judge prompts. The empty modelOverride keeps the
-	// per-KB chat model.
+	// default chat model.
 	res, err := ai.GenerateCompletionWithModelDeterministic(ctx, c.resolver, prompt, systemPrompt, c.kbID, false, "")
 	if err != nil {
 		return "", err
@@ -177,7 +176,7 @@ func (c perSampleCompleter) Complete(ctx context.Context, prompt, systemPrompt s
 
 // JudgeModel reports the model this completer's judge prompts run against, so
 // the persisted row records which judge produced the scores. It resolves the
-// same way Complete does (the KB's chat model, no override); the resolver
+// same way Complete does (the default chat model, no override); the resolver
 // caches, so this is not a second round trip in practice. A resolve failure
 // yields "" rather than an error — an unattributed row still beats no row.
 func (c perSampleCompleter) JudgeModel(ctx context.Context) string {

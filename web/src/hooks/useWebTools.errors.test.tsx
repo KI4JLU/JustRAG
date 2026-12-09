@@ -75,21 +75,8 @@ describe.each([400, 404])('useWebTools on an uncoded %i', (status) => {
   });
 });
 
+// The run's own stream (frames, reattach, cancel): useWebResearch.test.ts.
 describe('useWebTools web research', () => {
-  it('shows webResearchFailed for an SSE error frame, not its message', async () => {
-    const body = new ReadableStream({
-      start(c) {
-        c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'error', message: RAW })}\n\n`));
-        c.close();
-      },
-    });
-    vi.mocked(authFetch).mockResolvedValue(new Response(body, { status: 200 }));
-    const { result } = setup();
-    act(() => result.current.setToolInput('topic'));
-    await act(async () => { await result.current.handleWebResearch(); });
-    expect(result.current.webResearchStatus).toBe('webResearchFailed');
-  });
-
   it('shows the service message when no response arrives', async () => {
     vi.mocked(authFetch).mockRejectedValue(new TypeError('Failed to fetch'));
     const { result } = setup();

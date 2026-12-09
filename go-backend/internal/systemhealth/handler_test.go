@@ -58,13 +58,7 @@ type noConfigStore struct{}
 func (s *noConfigStore) GetActiveAIProvider(_ context.Context) (*ai.AIProviderInfo, error) {
 	return nil, nil
 }
-func (s *noConfigStore) GetAIProviderByID(_ context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return nil, nil
-}
 func (s *noConfigStore) GetAIModelsByProvider(_ context.Context, _ string) ([]ai.AIModelInfo, error) {
-	return nil, nil
-}
-func (s *noConfigStore) GetKBModelOverrides(_ context.Context, _ string) (*ai.KBModelOverrides, error) {
 	return nil, nil
 }
 

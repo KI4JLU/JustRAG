@@ -52,7 +52,6 @@ func setThinkingInput(in FingerprintInputs, key, mode string) {
 var fingerprintExcluded = map[string]string{
 	"tabular_profile_llm_enabled":        "spreadsheets are never copied (P2-R3)",
 	"tabular_profile_llm_threshold":      "spreadsheets are never copied (P2-R3)",
-	"tabular_profile_model":              "spreadsheets are never copied (P2-R3)",
 	"tabular_profile_sample_rows":        "spreadsheets are never copied (P2-R3)",
 	"tabular_max_rows":                   "spreadsheets are never copied (P2-R3)",
 	"tabular_embed_max_rows":             "spreadsheets are never copied (P2-R3)",
