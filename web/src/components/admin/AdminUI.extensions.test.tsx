@@ -128,7 +128,7 @@ describe('admin search keywords — Erweiterungen', () => {
         expect(keys).toEqual(expect.arrayContaining([
             'extensionTranslation', 'translatorEnabled', 'translatorDefaultTargetLanguage', 'translatorModel',
         ]));
-        expect(adminSectionKeywords((k) => k).extensions).toEqual([...keys]);
+        expect(adminSectionKeywords('extensions', (k) => k)).toEqual([...keys]);
     });
 
     it('has a section in the URL list, after the other configuration sections', () => {

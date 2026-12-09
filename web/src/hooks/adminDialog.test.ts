@@ -36,6 +36,8 @@ describe('reading the URL', () => {
     });
 
     it.each([
+        ['/?admin=agents', 'agents'],
+        ['/?admin=mcp', 'mcp'],
         ['/?admin=agent', 'agent'],
         ['/?admin', 'configs'],
         ['/?admin=', 'configs'],

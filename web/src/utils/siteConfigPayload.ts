@@ -1,10 +1,8 @@
-/**
- * Site-config keys that one control writes on its own, at once (the local-login
- * switch in the login-providers section). A section that saves its whole config
- * snapshot must leave them out: a snapshot loaded before the switch was flipped
- * would write the old value back.
- */
-export const OWN_WRITER_KEYS: readonly string[] = ['local_auth_enabled'];
+/** The login switch and the agent and MCP pages save independently of the bulk settings forms. */
+export const OWN_WRITER_KEYS: readonly string[] = [
+    'agent_chat_enabled', 'agent_chat_allow_chat_approval',
+    'local_auth_enabled', 'mcp_servers', 'chat_use_mcp_tools', 'chat_code_exec_enabled',
+];
 
 /** The configs a bulk save sends: everything but the keys with their own writer. */
 export function bulkSiteConfigPayload(configs: Record<string, string>): Record<string, string> {

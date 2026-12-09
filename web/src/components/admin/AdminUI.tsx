@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import axios from 'axios';
-import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone, Puzzle } from 'lucide-react';
+import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone, Puzzle, Bot, Wrench } from 'lucide-react';
 import { Button, SettingsDialog, type SettingsSection } from '@ki4jlu/design-system';
 import { userErrorMessage } from '../../utils/userErrors';
 import { API_BASE_URL } from '../../api';
@@ -27,6 +27,11 @@ import { loadTranslatorConfig } from '../translator/translatorConfig';
 import AdminSystemNoticeTab from './AdminSystemNoticeTab';
 import type { SystemNoticeTemplate } from '../../utils/systemNoticeTemplates';
 import AdminSearchTab from './AdminSearchTab';
+import AdminAgentsTab from './AdminAgentsTab';
+import { AgentSettingsProvider, type AgentEditState } from '../../contexts/AdminAgentSettingsContext';
+import { LeaveGuard } from '../ui/LeaveGuard';
+import { McpSettingsProvider } from '../../contexts/AdminMcpSettingsContext';
+import AdminMCPSection from './AdminMCPSection';
 import AdminAgentTab from './AdminAgentTab';
 import AdminEvalTab from './AdminEvalTab';
 import AdminGlobalKbsTab from './AdminGlobalKbsTab';
@@ -131,26 +136,30 @@ interface AdminUIProps {
  * The admin console (user menu → „Admin-Einstellungen"), on the DS `SettingsDialog`
  * like the user and KB settings. Sections sit under the old page's nav groups
  * as dialog group headings: configuration, knowledge bases (overview, then
- * public KBs), users, monitoring. A system admin sees what the routes
- * let them use; the rest (authentication, search, agents, settings, eval) is
- * superadmin-only.
+ * public KBs), users, monitoring. Navigation and search share the same visible sections.
  *
  * Mount it only while open: it fetches the open section's data on mount.
  */
 export default function AdminUI({ open, onOpenChange, section, onSectionChange, user, onOpenRagSettings }: AdminUIProps) {
     // Opens filling the window (1rem inside it); the toggle restores the plain `xl` window.
     const [maximized, setMaximized] = useState(true);
+    const [agentEditState, setAgentEditState] = useState<AgentEditState>('clean');
+    const [mcpEditState, setMcpEditState] = useState<AgentEditState>('clean');
+    const saving = agentEditState === 'saving' || mcpEditState === 'saving';
+    const hasEdits = agentEditState !== 'clean' || mcpEditState !== 'clean';
+    const leaving = useRef(false);
+    useEffect(() => { if (hasEdits) leaving.current = false; }, [hasEdits]);
     const toast = useToast();
     const { t } = useTheme();
     const { showConfirm } = useModalContext();
 
-    // Authentication, search, agents, settings and eval are superadmin-only
-    // (their routes sit on superadminChain); an admin would only collect 403s.
     const isSuperadmin = user.role === 'superadmin';
     const isAdmin = isSuperadmin || user.role === 'admin';
     const visibleTabs: AdminTab[] = [
         'configs',
-        ...(isSuperadmin ? ['auth', 'search', 'agent', 'site', 'extensions'] as const : []),
+        ...(isSuperadmin ? ['auth', 'search'] as const : []),
+        ...(isAdmin ? ['agents'] as const : []),
+        ...(isSuperadmin ? ['mcp', 'agent', 'site', 'extensions'] as const : []),
         // The system notice is the one site setting admins edit (PUT /api/admin/system-notice).
         ...(isAdmin ? ['notice', 'kb-overview'] as const : []),
         'global-kbs',
@@ -274,7 +283,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         e.preventDefault();
         const prev = { ...siteConfigs };
         try {
-            // The local-login switch saves itself; a stale copy here must not overwrite it.
+            // Independently saved settings are excluded from this snapshot.
             await axios.post(`${API_BASE_URL}/api/site-config`, { configs: bulkSiteConfigPayload(siteConfigs) });
             // AppRoot's copy feeds the shell: hand it the saved names, so the
             // app name (logo, tab title) changes without a reload. Only the
@@ -638,6 +647,10 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 return <AdminSystemNoticeTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSystemNoticeSubmit} footerSlot={footerSlot} onSaveTemplates={handleSaveSystemNoticeTemplates} />;
             case 'search':
                 return <AdminSearchTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSiteConfigSubmit} footerSlot={footerSlot} />;
+            case 'agents':
+                return <AdminAgentsTab footerSlot={footerSlot} />;
+            case 'mcp':
+                return <AdminMCPSection footerSlot={footerSlot} />;
             case 'agent':
                 return <AdminAgentTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSiteConfigSubmit} footerSlot={footerSlot} />;
             case 'health':
@@ -651,7 +664,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 // The RAG configuration is its own full-page view. Unlike a
                 // public KB's editor below it keeps the console in the URL:
                 // leaving it returns to this list.
-                return <KBOverviewDashboard onOpenRagSettings={onOpenRagSettings} />;
+                return <KBOverviewDashboard onOpenRagSettings={onOpenRagSettings && (kb => void leave(() => onOpenRagSettings(kb)))} />;
             case 'global-kbs':
                 // Editing a public KB opens its settings over the console.
                 return <AdminGlobalKbsTab />;
@@ -667,7 +680,9 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         configs: { icon: Cpu, label: t('adminTabAiModels'), group: t('adminNavGroupConfig') },
         auth: { icon: ShieldCheck, label: t('adminTabAuth'), group: t('adminNavGroupConfig') },
         search: { icon: Search, label: t('adminTabSearch'), group: t('adminNavGroupConfig') },
-        agent: { icon: FileText, label: t('adminTabAgents'), group: t('adminNavGroupConfig') },
+        agents: { icon: Bot, label: t('adminTabAgents'), group: t('adminNavGroupConfig') },
+        mcp: { icon: Wrench, label: t('admMcpTitle'), group: t('adminNavGroupConfig') },
+        agent: { icon: FileText, label: t('adminTabAgentsLegacy'), group: t('adminNavGroupConfig') },
         site: { icon: Settings, label: t('adminTabSettings'), group: t('adminNavGroupConfig') },
         extensions: { icon: Puzzle, label: t('adminTabExtensions'), group: t('adminNavGroupConfig') },
         notice: { icon: Megaphone, label: t('systemNotice'), group: t('adminNavGroupConfig') },
@@ -681,15 +696,13 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     };
 
     // The dialog's search finds a section by its name and by the labels of what is inside it.
-    const keywords = adminSectionKeywords(t);
-
     const sections: SettingsSection[] = visibleTabs.map((tab) => {
         const { icon: Icon, label, group } = sectionMeta[tab];
         return {
             value: tab,
             label,
             group,
-            keywords: keywords[tab],
+            keywords: adminSectionKeywords(tab, t),
             icon: <Icon aria-hidden="true" />,
             content: <div className="admin-section pt-6">{content(tab)}</div>,
         };
@@ -700,7 +713,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     // Speichern; the users section its „Konto anlegen"); AdminUI adds „hinzufügen" to the
     // two sections that list configurations.
     const addLabel = activeTab === 'configs' ? t('addConfig') : activeTab === 'auth' ? t('addProvider') : null;
-    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent';
+    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent' || activeTab === 'mcp' || activeTab === 'agents';
     const footerSlotElement = (
         <div ref={setFooterSlot} className="ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end" />
     );
@@ -718,29 +731,42 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         </>
     ) : footerSlotElement;
 
+    const confirmLeave = () => saving ? Promise.resolve(false)
+        : showConfirm(t('kbSettingsDiscardMessage'), t('kbSettingsDiscardTitle'), {
+            tone: 'destructive', confirmLabel: t('kbSettingsDiscardConfirm'),
+        });
+    async function leave(onLeave: () => void) {
+        if (hasEdits && !await confirmLeave()) return;
+        leaving.current = true;
+        onLeave();
+    }
+
     return (
-        <>
-            <SettingsDialog
-                open={open}
-                onOpenChange={onOpenChange}
-                value={activeTab}
-                onValueChange={(v) => {
-                    resetForm();
-                    onSectionChange(v as AdminSection);
-                }}
-                size="xl"
-                title={t('adminDashboard')}
-                closeLabel={t('close')}
-                maximizable
-                maximized={maximized}
-                onMaximizedChange={setMaximized}
-                maximizeLabel={t('dialogMaximize')}
-                restoreLabel={t('dialogRestore')}
-                searchPlaceholder={t('settingsSearch')}
-                emptyLabel={t('settingsNoMatch')}
-                sections={sections}
-                footer={footer}
-            />
+        <AgentSettingsProvider active={open && activeTab === 'agents'} canWriteGlobal={isSuperadmin} onEditStateChange={setAgentEditState}>
+            {hasEdits && <LeaveGuard when allow={leaving} confirm={confirmLeave} />}
+            <McpSettingsProvider active={open && activeTab === 'mcp'} onEditStateChange={setMcpEditState}>
+                <SettingsDialog
+                    open={open}
+                    onOpenChange={next => next ? onOpenChange(true) : void leave(() => onOpenChange(false))}
+                    value={activeTab}
+                    onValueChange={(v) => {
+                        resetForm();
+                        onSectionChange(v as AdminSection);
+                    }}
+                    size="xl"
+                    title={t('adminDashboard')}
+                    closeLabel={t('close')}
+                    maximizable
+                    maximized={maximized}
+                    onMaximizedChange={setMaximized}
+                    maximizeLabel={t('dialogMaximize')}
+                    restoreLabel={t('dialogRestore')}
+                    searchPlaceholder={t('settingsSearch')}
+                    emptyLabel={t('settingsNoMatch')}
+                    sections={sections}
+                    footer={footer}
+                />
+            </McpSettingsProvider>
 
             <style>{`
                 .result-card {
@@ -760,6 +786,6 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                     color: var(--text-secondary);
                 }
             `}</style>
-        </>
+        </AgentSettingsProvider>
     );
 }

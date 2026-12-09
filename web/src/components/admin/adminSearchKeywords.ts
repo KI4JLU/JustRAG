@@ -1,6 +1,7 @@
 import type { AdminSection } from '../../hooks/adminDialog';
 import { RIGHT_LABEL_KEY } from '../../utils/kbRoleRights';
 import { GLOSSARY_RIGHT_LABEL_KEY } from '../../utils/glossaryRoleRights';
+import { MCP_BUILTIN_LABELS } from './mcpServers';
 import { AGENT_SEARCH_KEYS } from './agentSections';
 
 /*
@@ -25,6 +26,14 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'webSearchSection', 'googleSearchApiKey', 'googleSearchCx',
         'webSearchEnabled',
     ],
+    agents: [
+        'adminTabAgents', 'adminAtlasAgent', 'admAgentChat', 'admAgentGate', 'admAgentApproval',
+        'asstName', 'asstDescription', 'admAgentModel', 'admAgentTools', 'admAgentCode', 'admAgentTopicSearch',
+        'admAgentSteps', 'admAgentUnlimited', 'admAgentAvailability', 'admAgentAll', 'admAgentAdmins', 'admAgentRestore',
+    ],
+    mcp: ['admMcpTitle', 'admMcpUseRegistry', ...Object.values(MCP_BUILTIN_LABELS), 'admMcpInternal', 'admMcpExternal',
+        'admMcpAddServer', 'admMcpName', 'admMcpUrl', 'admMcpAuth', 'admMcpToken', 'admMcpBearer',
+        'admMcpServersLabel', 'admMcpCheck'],
     agent: [...AGENT_SEARCH_KEYS],
     site: [
         'namesSection', 'institutionNameLabel', 'systemNameLabel', 'assistantNameLabel',
@@ -72,17 +81,15 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
 const OLD_TOPIC_WORDS = ['KB', 'Knowledge Base', 'Wissensdatenbank', 'Wissensbasis', 'Wissensbank'] as const;
 const FIXED_WORDS: Partial<Record<AdminSection, readonly string[]>> = {
     auth: ['LDAP', 'OIDC'],
+    agents: ['agent_chat_enabled', 'agent_chat_allow_chat_approval', 'max_steps'],
     'kb-overview': ['Web', 'API', ...OLD_TOPIC_WORDS, 'Dateien', 'Files'],
     'global-kbs': [...OLD_TOPIC_WORDS],
+    mcp: ['mcp_servers', 'chat_use_mcp_tools', 'chat_code_exec_enabled', ...Object.keys(MCP_BUILTIN_LABELS)],
     agent: ['KB-Router', 'KB router'],
     health: ['System Health', 'Queue', 'Redis', 'CPU', 'Knowledge Bases', 'Dateien', 'Files'],
 };
 
-/** The search keywords of every section, in the session language. */
-export function adminSectionKeywords(t: (key: string) => string): Record<AdminSection, string[]> {
-    const out = {} as Record<AdminSection, string[]>;
-    for (const section of Object.keys(ADMIN_SEARCH_KEYS) as AdminSection[]) {
-        out[section] = [...ADMIN_SEARCH_KEYS[section].map(t), ...(FIXED_WORDS[section] ?? [])];
-    }
-    return out;
+/** Called for each visible section when building the dialog's navigation and search. */
+export function adminSectionKeywords(section: AdminSection, t: (key: string) => string): string[] {
+    return [...ADMIN_SEARCH_KEYS[section].map(t), ...(FIXED_WORDS[section] ?? [])];
 }
