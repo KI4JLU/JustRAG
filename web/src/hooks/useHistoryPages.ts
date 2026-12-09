@@ -147,7 +147,14 @@ export function useHistoryPages(
     if (request.current) request.current.refreshPending = true;
     else void read(null, loaded.pages, true, loaded.pages, true);
   }, [read, loaded.pages]);
-  useEffect(() => turns?.subscribeHistory(refreshHistoryWhenIdle), [turns, refreshHistoryWhenIdle]);
+  useEffect(() => {
+    const unsubscribe = turns?.subscribeHistory(refreshHistoryWhenIdle);
+    window.addEventListener('justrag:agents-changed', refreshHistoryWhenIdle);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener('justrag:agents-changed', refreshHistoryWhenIdle);
+    };
+  }, [turns, refreshHistoryWhenIdle]);
 
   const loadMore = useCallback(() => {
     if (request.current) {

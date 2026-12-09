@@ -5,7 +5,7 @@ import { fromShortId, toShortId } from './shortId';
 
 /** Views with no parameter of their own. */
 export type PageView =
-  | 'my-topics' | 'shared-topics' | 'discover' | 'files' | 'translator'
+  | 'agent-start' | 'my-topics' | 'shared-topics' | 'discover' | 'files' | 'translator'
   | 'terms' | 'privacy' | 'accessibility'
   | 'notifications';
 
@@ -62,6 +62,7 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
   const { routeId, params } = match;
   switch (routeId) {
     case '/': return { view: 'my-topics' };
+    case '/chat': return { view: 'agent-start' };
     case '/shared': return { view: 'shared-topics' };
     case '/discover': return { view: 'discover' };
     case '/translator': return { view: 'translator' };
@@ -120,6 +121,7 @@ export function useAppNavigate(): AppNavigate {
     const replace = opts?.replace;
     switch (target.view) {
       case 'my-topics': void navigate({ to: '/', replace }); return;
+      case 'agent-start': void navigate({ to: '/chat', replace }); return;
       case 'shared-topics': void navigate({ to: '/shared', replace }); return;
       case 'discover': void navigate({ to: '/discover', replace }); return;
       case 'translator': void navigate({ to: '/translator', replace }); return;

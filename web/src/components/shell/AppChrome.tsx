@@ -153,6 +153,7 @@ export function AppChrome({ active, contentId, children }: AppChromeProps) {
 }
 
 export interface AppFrameProps {
+  chatLabel?: string;
   /** The current overview page, or null inside a topic (and while one loads). */
   active: AppChromeView | null;
   /** The skip link's target on an overview page; defaults to the page's entry in `CONTENT_IDS`. */
@@ -233,12 +234,12 @@ function FrameNavigation({ active, showContent }: { active: AppChromeView | null
 
 }
 
-export function AppFrame({ active, contentId, topic = null, children }: AppFrameProps) {
+export function AppFrame({ active, contentId, topic = null, chatLabel, children }: AppFrameProps) {
   const { t } = useTheme();
   const { user, siteConfigs } = useAuth();
   const {
     onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewFiles, onViewTranslator,
-    onOpenTopic, onOpenSource, onOpenChat,
+    onOpenTopic, onOpenSource, onOpenChat, agentChatEnabled,
   } = useAppNav();
   // The translation extension's entry shows only while it is switched on for this user. What the
   // server says belongs to the signed-in user, so it is read again when another one signs in.
@@ -408,7 +409,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
      on the overview pages. Choosing a hit navigates through `AppNavContext`. */
   const globalSearch = (
     <div className="w-full" data-testid="app-chrome-search">
-      <GlobalSearch
+      <GlobalSearch agentChatEnabled={agentChatEnabled}
         ref={searchRef}
         defaultGroups={searchDefaults}
         query={query}
@@ -539,7 +540,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         logo={logo}
         // The chat history sits below the primary navigation, in one column,
         // on every view.
-        nav={<HistoryPanel nav={nav} />}
+        nav={<HistoryPanel nav={nav} onOpenAgent={showContent} />}
         // The same user menu on every view; it stays reachable in the
         // collapsed rail as the avatar.
         sidebarFooter={<AppUserMenu />}
@@ -548,7 +549,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         // Below lg: the drawer's bottom button (a new chat in a topic, else a
         // new topic); using it closes the drawer.
         sidebarNarrowAction={(
-          <NewChatButton onStarted={topic ? () => handleTopicTabChange('chat') : showContent} />
+          <NewChatButton onStarted={topic && !agentChatEnabled ? () => handleTopicTabChange('chat') : showContent} />
         )}
         navLabel={t('mainNavigation')}
         // `useSidebarCollapse` stores „collapsed"; the shell wants „open". The
@@ -566,8 +567,8 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         // The overview pages have no bar: navigation and search are in the
         // sidebar, and the page brings its own heading. A topic has one, for
         // its breadcrumb and settings.
-        bar={topic !== null}
-        pageLabel={pageLabel}
+        bar={topic !== null || !!chatLabel}
+        pageLabel={chatLabel ?? pageLabel}
         // The caller's Berechtigung (and the way into the preview), then the
         // settings gear for those who may open it. The chip only on a topic
         // others use too (shared or public): on a personal one there is no
@@ -599,7 +600,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         {/* The search is a palette, opened by „Suchen" in the nav or ⌘K: the
             topic's own search inside a topic, the global one elsewhere. */}
         <SearchPalette>{topic ? inTopic(<TopicSearch />) : globalSearch}</SearchPalette>
-        {topic && inTopic(<DesktopMenuCommands />)}
+        <DesktopMenuCommands />
       </AppShellLayout>
       </ChromeSheetContext.Provider>
     </InsideFrameContext.Provider>

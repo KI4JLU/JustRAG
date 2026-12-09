@@ -35,11 +35,12 @@ const LOCKED_GROUPS = [RECENT_KEY];
 
 
 interface HistoryPanelProps {
+    onOpenAgent?: () => void;
     /** The app's primary navigation rows, shown above the chat list (and in the collapsed rail). */
     nav?: React.ReactNode;
 }
 
-const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
+const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav, onOpenAgent }) => {
     const { t, language } = useTheme();
     const isMobile = useIsMobileContext();
     // TRUE, sobald `SidePanel` die Spalte als 60px-Schiene rendert. Nicht
@@ -134,8 +135,10 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
     };
 
     const openItem = useCallback((item: HistoryItem) => {
-        openChat(item.source as ChatListEntry);
-    }, [openChat]);
+        const row = item.source as ChatListEntry;
+        if (row.type === 'agent') onOpenAgent?.();
+        openChat(row);
+    }, [openChat, onOpenAgent]);
 
     // Delete mode, as in the sources list: off by default, so the chat cards
     // carry no checkbox. A card's Delete action starts it with that card
@@ -451,9 +454,8 @@ function HistoryPageEnd({ status, loadMore, retry, rail }: Pick<ReturnType<typeo
 export const HistoryPanel = memo(HistoryPanelComp);
 
 /**
- * The sidebar's primary action, always in the same place: „Neuer Chat" inside
- * a topic, „Neues Thema" while none is open. A chat needs a topic, and a
- * row that came and went would move everything below it.
+ * The sidebar starts a chat when the host offers one, or creates a topic
+ * from the same row. The menu and narrow drawer use the same action.
  */
 function usePrimaryAction() {
     const { t } = useTheme();
@@ -482,8 +484,9 @@ export function NewChatButton({ onStarted }: { onStarted: () => void }) {
 
 const HistoryRailRow = memo(function HistoryRailRow({ item, active, overview, onOpen }: Pick<HistoryRowProps, 'item' | 'active' | 'overview' | 'onOpen'>) {
     const turn = useHistoryTurn(item);
+    const agentName = (item.source as ChatListEntry).agentName;
     const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
-    const label = turn.label ? `${item.title} · ${turn.label}` : item.title;
+    const label = [item.title, agentName, turn.label].filter(Boolean).join(' · ');
     return (
         <li>
             <HoverPreview content={<HistoryPreview item={item} overview={overview} />}>

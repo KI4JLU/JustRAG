@@ -1,0 +1,175 @@
+import { ClipboardList } from 'lucide-react';
+import { approvalKey } from '../../chatTurns/agent';
+import { AgentComposerForm } from './AgentComposerForm';
+import { AgentFileSection } from './AgentFiles';
+import { AgentProtocolPanel } from './AgentProtocolPanel';
+import { ApprovalResult } from './AgentApproval';
+import { useAgentActivity } from '../../hooks/useAgentActivity';
+import { useAuth } from '../../contexts/AuthContext';
+import { ChatSwitchShortcut } from '../history/ChatSwitchShortcut';
+import { AgentInterruptCard } from './AgentInterruptCard';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Alert, AlertAction, AlertDescription, AlertTitle, Badge, Button, ChatStage, ChatStageColumn, Notice, PromptInputSubmit, PromptInputTextarea,
+  MessageScroller, MessageScrollerProvider, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem,
+  MessageScrollerButton, Skeleton, Spinner } from '@ki4jlu/design-system';
+import { useTheme } from '../../contexts/ThemeContext';
+import { useChat } from '../../hooks/useChat';
+import { fetchChat } from '../../hooks/useChatRoute';
+import type { ChatAgent } from '../../hooks/useChatAgent';
+import { useChatTurnMarker } from '../../chatTurns/context';
+import { useAutoScrollEnabled, useChatWidth } from '../../hooks/useChatSuggestionPrefs';
+import { messageSectionKey, useMessageSections } from '../../hooks/useMessageSections';
+import { useVisibleTurnRead } from '../../hooks/useVisibleTurnRead';
+import type { ChatEntry, FileEntry, KnowledgeBase } from '../../types';
+import type { PdfFocus } from '../../utils/passageMarks';
+import { kbSourceRights } from '../../utils/kbAccess';
+import { ChatContentPanel } from './ChatContentPanel';
+import { AgentTopicPicker } from './AgentTopicPicker';
+import { ChatLoadingStage } from './ChatTranscriptSkeleton';
+import MessageBubble from './MessageBubble';
+import { LibrarySidePanel } from '../files/LibrarySidePanel';
+import { useLibraryPreview } from '../files/useLibraryPreview';
+
+interface Props {
+  agent: Pick<ChatAgent, 'id' | 'name'>;
+  entry: ChatEntry | null;
+  topics: ReadonlyMap<string, KnowledgeBase>;
+  topicsStatus: 'loading' | 'loaded' | 'failed';
+  reloadTopics: () => void;
+  resolveTopic: (id: string) => Promise<KnowledgeBase | null>;
+  onNewChat?: () => void;
+  onEntry: (entry: ChatEntry) => void;
+}
+
+const NO_FILES: FileEntry[] = [];
+
+function AgentComposer({ chat, paused }: { chat: ReturnType<typeof useChat>; paused: boolean }) {
+  const { t } = useTheme();
+  const { draft, textareaRef, chatLoadFailed, canStopTurn, stoppingTurn, stopTurn, loading } = chat;
+  const text = useSyncExternalStore(draft.subscribe, draft.get);
+  const locked = paused || chatLoadFailed;
+  const placeholder = t(paused ? 'agentWaiting' : 'agentPrompt');
+  return (
+    <AgentComposerForm chat={chat} locked={locked}>
+      <PromptInputTextarea id="chat-message-input" ref={textareaRef} value={text}
+        aria-label={t('agentPrompt')} aria-description={paused ? placeholder : undefined} placeholder={placeholder} disabled={locked}
+        onChange={event => draft.set(event.target.value)} />
+      {canStopTurn ? <PromptInputSubmit type="button" status="streaming" disabled={stoppingTurn}
+        aria-label={t('chatTurnStop')} onClick={stopTurn} /> :
+        <PromptInputSubmit aria-label={t('sendMessage')} disabled={locked || loading || !text.trim()} />}
+    </AgentComposerForm>
+  );
+}
+
+/** One mounted view owns one chat or one blank draft. Its first admission replaces the draft URL. */
+export function AgentChatView({ agent, entry, topics, topicsStatus, reloadTopics, resolveTopic, onEntry, onNewChat }: Props) {
+  const { t } = useTheme();
+  const { user } = useAuth();
+  const isAdmin = user.role === 'admin' || user.role === 'superadmin';
+  const { stepLimit, byQuestion } = useAgentActivity(entry?.id);
+  const readOnly = entry?.canSend === false || stepLimit !== undefined;
+  const [width] = useChatWidth();
+  const [autoScroll] = useAutoScrollEnabled();
+  const [picked, setPicked] = useState<string>();
+  const kbId = entry?.kbId || picked;
+  const [resolved, setResolved] = useState<KnowledgeBase | null>();
+  const kb = kbId ? topics.get(kbId) ?? (resolved?.id === kbId ? resolved : undefined) : undefined;
+  useEffect(() => {
+    if (!kbId || topics.has(kbId) || topicsStatus === 'loading') return;
+    let active = true;
+    void resolveTopic(kbId).then(result => { if (active) setResolved(result); });
+    return () => { active = false; };
+  }, [kbId, topics, topicsStatus, resolveTopic]);
+
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const target = useMemo(() => ({
+    agentId: agent.id, kbId,
+    onAdmitted: (row: ChatEntry) => {
+      if (mounted.current && (!entry || entry.kbId !== row.kbId)) onEntry(entry ? { ...entry, kbId: row.kbId } : { ...row, agentName: agent.name, canSend: true });
+    },
+    onKbUnavailable: () => {
+      if (!mounted.current) return;
+      setPicked(undefined);
+      reloadTopics();
+    },
+    onKbMismatch: () => {
+      if (entry) void fetchChat(entry.id).then(result => {
+        if (mounted.current && result.kind === 'found') onEntry(result.entry);
+      });
+    },
+  }), [agent.id, agent.name, kbId, entry, onEntry, reloadTopics]);
+  const chat = useChat({ agent: target, currentKb: kb ?? null, files: NO_FILES, enhance: null,
+    reasoningEnabled: false, webSearchEnabled: undefined, reasoningLevel: 'low' });
+  const select = useEffectEvent((row: ChatEntry | null) => {
+    if (row) void chat.handleSelectChat(row);
+    else chat.handleNewChat();
+  });
+  const initialEntry = useRef(entry);
+  useEffect(() => { select(initialEntry.current); }, []);
+  const loading = !!entry && (chat.activeChatId !== entry.id || chat.chatLoadStatus === 'loading');
+  useVisibleTurnRead(loading, chat.markShownTurnRead);
+  const marker = useChatTurnMarker(chat.activeChatId);
+  const paused = !!marker?.turn?.approvalPending;
+  const sections = useMessageSections();
+  const rights = kbSourceRights(kb ?? null);
+  const { openKbFile, previewHost } = useLibraryPreview({ canDownload: !!kb && rights.downloadSources });
+  const openSource = useCallback((id: string, name: string, page?: number, focus?: PdfFocus) => {
+    if (kbId && kb && rights.previewSources) openKbFile({ id, name, mime: '', kbId, page, focus });
+  }, [kbId, kb, rights.previewSources, openKbFile]);
+  const preview = kb && rights.previewSources ? openSource : undefined;
+  if (loading) return <ChatLoadingStage />;
+
+  return (
+    <ChatContentPanel messages={chat.messages} transcriptKey={chat.transcriptKey} seeCitations={!kbId || (!!kb && rights.seeCitations)}
+      sourceProps={{ canPreview: !!kb && rights.previewSources, canDownload: !!kb && rights.downloadSources, onPdfOpen: preview, onPreviewSource: preview }}
+      extraEntries={isAdmin && entry ? [{ id: 'agent-protocol', label: t('agentProtocol'), closeLabel: t('agentCloseProtocol'),
+        shortcut: 'P', icon: <ClipboardList aria-hidden="true" />, badge: 'Admin',
+        content: <AgentProtocolPanel key={marker?.turn?.revision ?? 0} chatId={entry.id} /> }] : undefined}
+      filesPanel={<LibrarySidePanel chatFiles={<AgentFileSection messages={chat.messages} />} kbId={kbId ?? ''} canAdd={false} canAttach={false}
+        canPreviewIn={id => id !== kbId || (!!kb && rights.previewSources)} />}>
+      <ChatStage width={width} empty={!entry && !chat.messages.length} footer={t('agentChatFooter')}
+        header={entry?.kbId ? (kb ? <Badge>{t('agentBoundTopic').replace('{name}', kb.name)}</Badge> :
+          resolved === null ? <Notice>{t('agentBoundTopicGone')}</Notice> : <Skeleton aria-label={t('loading')} className="h-6 w-32" />) :
+          readOnly ? undefined : <AgentTopicPicker topics={topics} status={topicsStatus} selected={kb} disabled={chat.loading || paused}
+            onSelect={setPicked} retry={reloadTopics} />}
+        composer={readOnly ? <Alert id="chat-message-input" tabIndex={-1} live={entry?.canSend === false ? 'off' : 'polite'} tone={entry?.sendDisabledReason === 'agent_unavailable' ? 'neutral' : 'warning'}>
+          <AlertTitle>{t('agentReadOnly')}</AlertTitle>
+          <AlertDescription>{entry?.sendDisabledReason === 'agent_unavailable' ? t('agentHistoricalReadOnly')
+            : stepLimit != null ? t('agentLimitExplanation').replace('{n}', String(stepLimit)) : t('agentLimitTitle')}</AlertDescription>
+          {onNewChat && <AlertAction><Button onClick={onNewChat}>{t('agentStartNew')}</Button></AlertAction>}
+        </Alert> : <AgentComposer chat={chat} paused={paused} />}>
+        {chat.chatLoadFailed ? <ChatStageColumn><Notice>{t('chatMessagesUnavailable')}</Notice>
+          <Button onClick={chat.retryChatLoad}>{t('chatReloadMessages')}</Button></ChatStageColumn> :
+          !entry && !chat.messages.length ? <ChatStageColumn><h1>{agent.name}</h1></ChatStageColumn> : (
+            <MessageScrollerProvider key={chat.transcriptKey} autoScroll={autoScroll} defaultScrollPosition="last-anchor">
+              <MessageScroller>
+                <MessageScrollerViewport>
+                  <ChatStageColumn asChild>
+                    <MessageScrollerContent className="transcript" aria-busy={chat.loading}>
+                      {chat.messages.map((message, index) => {
+                        const id = messageSectionKey(message);
+                        const latest = index === chat.messages.length - 1;
+                        return <MessageScrollerItem key={id} messageId={id} scrollAnchor={message.role === 'user'} className="transcript-row">
+                          {latest && chat.loading && message.role === 'ai' && !message.content && !message.turnQueued ?
+                            <Spinner variant="dots" label={t('preparingAnswer')} /> :
+                            <MessageBubble message={message} blockRemoteMedia isLatest={latest} isStreaming={latest && chat.loading}
+                              kbId={kbId} showCitations={!kbId || (!!kb && rights.seeCitations)} literalBrackets={!kbId && !message.sources?.length} onPdfOpen={preview} onPreviewSource={preview}
+                              sourcesOpen={sections.isOpen(id, 'sources')} reasoningOpen={sections.isOpen(id, 'reasoning')} onToggleSection={sections.toggle} />}
+                          {message.id && byQuestion.get(message.id)?.map(approval => <ApprovalResult key={approvalKey(approval)} approval={approval} />)}
+                        </MessageScrollerItem>;
+                      })}
+                      {!readOnly && paused && entry && marker?.turn && <AgentInterruptCard key={marker.turn.id} chatId={entry.id} turnId={marker.turn.id} agentId={agent.id} kbId={kbId} selectQuestion={chat.setActiveLeafId} />}
+                    </MessageScrollerContent>
+                  </ChatStageColumn>
+                </MessageScrollerViewport>
+                <MessageScrollerButton />
+              </MessageScroller>
+            </MessageScrollerProvider>
+          )}
+      </ChatStage>
+      <ChatSwitchShortcut composer={chat.textareaRef} busy={chat.loading} transcriptKey={chat.transcriptKey} loadFailed={chat.chatLoadFailed} />
+      {previewHost}
+    </ChatContentPanel>
+  );
+}

@@ -1,3 +1,4 @@
+import { useChatHistory } from '../../contexts/ChatHistoryContext';
 import { forwardRef, useCallback, useMemo, useState } from 'react';
 import { MessageSquare, MessageSquarePlus } from 'lucide-react';
 import { GlobalSearch, type SearchDefaultGroup } from './GlobalSearch';
@@ -38,6 +39,7 @@ import { isLegacyResearchChat } from '../history/historyItems';
  * ------------------------------------------------------------------------- */
 
 export interface TopicSearchFieldProps {
+  agentChatEnabled?: boolean;
   kbId: string;
   kbName: string;
   onOpenTopic: (kbId: string) => void;
@@ -53,7 +55,7 @@ export interface TopicSearchFieldProps {
 
 export const TopicSearchField = forwardRef<HTMLInputElement, TopicSearchFieldProps>(
   function TopicSearchField(
-    { kbId, kbName, onOpenTopic, onOpenSource, canOpenOwnSources = true, onOpenChat, defaultGroups },
+    { kbId, kbName, onOpenTopic, onOpenSource, agentChatEnabled, canOpenOwnSources = true, onOpenChat, defaultGroups },
     ref,
   ) {
     const [query, setQuery] = useState('');
@@ -62,7 +64,7 @@ export const TopicSearchField = forwardRef<HTMLInputElement, TopicSearchFieldPro
          system sizes (28rem, shrinking to 8rem) and centres on the bar — the
          same recipe as AppChrome's field. */
       <div className="w-full" data-testid="topic-search">
-        <GlobalSearch
+        <GlobalSearch agentChatEnabled={agentChatEnabled}
           // A new topic is a new scope: remount, so no widening or result of
           // the previous topic survives the switch.
           key={kbId}
@@ -93,6 +95,7 @@ export function TopicSearch() {
   const { chat } = useKbChat();
   const { webTools } = useKbData();
   const appNav = useAppNav();
+  const { newChat } = useChatHistory();
   const kbId = currentKb.id;
   const { chats, activeChatId, chatLoadFailed, handleSelectChat, handleNewChat } = chat;
   const { t } = useTheme();
@@ -123,7 +126,7 @@ export function TopicSearch() {
      the account group, ending with „Abmelden". */
   const defaultGroups = useMemo<SearchDefaultGroup[]>(() => {
     const recent = chats
-      .filter(c => !isLegacyResearchChat(c.type))
+      .filter(c => !isLegacyResearchChat(c.type) && (c.type !== 'agent' || c.canSend !== undefined))
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
       .slice(0, 3);
     return [
@@ -133,7 +136,7 @@ export function TopicSearch() {
           id: 'new-chat',
           label: t('newChat'),
           icon: <MessageSquarePlus aria-hidden="true" />,
-          onSelect: handleNewChat,
+          onSelect: newChat ?? handleNewChat,
         }],
       },
       {
@@ -143,16 +146,17 @@ export function TopicSearch() {
           label: entry.title,
           icon: <MessageSquare aria-hidden="true" />,
           onSelect: () => {
+            if (entry.type === 'agent') { appNav.onOpenChatById?.(entry.id); return; }
             if (entry.id !== activeChatId || chatLoadFailed) void handleSelectChat(entry);
           },
         })),
       },
       accountSearchGroup,
     ];
-  }, [chats, activeChatId, chatLoadFailed, handleSelectChat, handleNewChat, t, accountSearchGroup]);
+  }, [chats, activeChatId, chatLoadFailed, handleSelectChat, handleNewChat, newChat, t, accountSearchGroup, appNav]);
 
   return (
-    <TopicSearchField
+    <TopicSearchField agentChatEnabled={appNav.agentChatEnabled}
       defaultGroups={defaultGroups}
       kbId={kbId}
       kbName={currentKb.name}

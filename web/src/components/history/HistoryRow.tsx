@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { ArrowDown, ArrowUp, FolderInput, FolderMinus, GitBranch, MailOpen, MessageSquareDot, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { Bot, ArrowDown, ArrowUp, FolderInput, FolderMinus, GitBranch, MailOpen, MessageSquareDot, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import { HoverPreview, SidebarCard, SidebarCardPreview, SortableItem } from '@ki4jlu/design-system';
 import type { ChatListEntry, ChatSection } from '../../types';
 import type { TopicSection } from '../../utils/topicSection';
@@ -69,6 +69,10 @@ export const HistoryRow = memo(function HistoryRow({
     const turn = useHistoryTurn(item);
     const turns = useChatTurns();
     const toast = useToast();
+    const chat = item.source as ChatListEntry;
+    const agent = chat.type === 'agent';
+    // Filing actions are available for chats attached to a topic.
+    const canFile = !agent || !!chat.kbId;
     const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
     // A leading emoji in the title becomes the card's icon.
     const { emoji, text } = splitLeadingEmoji(item.title);
@@ -95,20 +99,21 @@ export const HistoryRow = memo(function HistoryRow({
             titleTestId="history-item-title"
             onOpen={() => onOpen(item)}
             // The answer's state sits on the chat icon; the overview icon stays at the end.
+            // A chat without a topic keeps the slot empty, so every title ends at the same place.
             status={turn.status}
             statusLabel={turn.label}
-            indicator={<OverviewIcon size={16} aria-hidden="true" />}
+            indicator={chat.kbId ? <OverviewIcon size={16} aria-hidden="true" /> : <span aria-hidden="true" />}
             active={active}
             actionsLabel={t('chatActions')}
             actions={[
                 // „Pinned" is the built-in section only: a chat filed in one of
                 // the user's own can still be pinned, and is taken out of its
                 // section rather than unpinned.
-                kept === 'pinned'
+                ...(canFile ? [kept === 'pinned'
                     ? { label: t('unpinChat'), icon: <PinOff size={16} aria-hidden="true" />, onSelect: () => onPin(item.id, false) }
                     : { label: t('pinChat'), icon: <Pin size={16} aria-hidden="true" />, onSelect: () => onPin(item.id, true, null) },
                 ...(kept === 'section' ? [{ label: t('sectionRemoveFrom'), icon: <FolderMinus size={16} aria-hidden="true" />, onSelect: () => onPin(item.id, false) }] : []),
-                ...moveTo,
+                ...moveTo] : []),
                 // A kept chat is also sorted from here: dragging has no keyboard form.
                 ...(kept && sectionKey && count > 1 ? [
                     { label: t('movePinUp'), icon: <ArrowUp size={16} aria-hidden="true" />, disabled: place === 0, onSelect: () => onMove(sectionKey, item.id, -1) },
@@ -138,7 +143,7 @@ export const HistoryRow = memo(function HistoryRow({
     return (
         // Not while chats are being ticked for deletion.
         <HoverPreview content={<HistoryPreview item={item} overview={overview} />} disabled={selecting}>
-            <SortableItem value={item.id} asChild>{row}</SortableItem>
+            {canFile ? <SortableItem value={item.id} asChild>{row}</SortableItem> : row}
         </HoverPreview>
     );
 }, sameRow);
@@ -148,13 +153,15 @@ export function HistoryPreview({ item, overview }: Pick<HistoryRowProps, 'item' 
     const { t, language } = useTheme();
     const { previewLabel } = useHistoryTurn(item);
     const OverviewIcon = OVERVIEW_ICON[overview];
+    const chat = item.source as ChatListEntry;
     return (
         <SidebarCardPreview
             data-testid="history-preview"
             title={item.title}
             lines={[
                 ...(previewLabel ? [{ text: <span className="whitespace-normal">{previewLabel}</span> }] : []),
-                { icon: <OverviewIcon aria-hidden="true" />, text: `${t(OVERVIEW_LABEL[overview])} · ${(item.source as ChatListEntry).kbName}` },
+                ...(chat.agentName ? [{ icon: <Bot aria-hidden="true" />, text: chat.agentName }] : []),
+                ...(chat.kbId ? [{ icon: <OverviewIcon aria-hidden="true" />, text: `${t(OVERVIEW_LABEL[overview])} · ${chat.kbName}` }] : []),
                 { text: `${t('historyFilterActivity')}: ${new Date(item.updatedAt).toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })}` },
             ]}
         />

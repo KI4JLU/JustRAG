@@ -170,7 +170,7 @@ export interface StructuredTable {
     totalFiles: number;
 }
 
-/** A file attached to a user message (chat attachments as context). */
+/** An uploaded question attachment or a file generated with an agent answer. */
 export interface MessageAttachment {
     userFileId: string;
     name: string;
@@ -216,7 +216,18 @@ export interface ChatTurnEvent {
     seq?: number;
 }
 
+export interface ToolApproval {
+    runId: string;
+    toolCallId: string;
+    tool: string;
+    interruptId?: string;
+    approved: boolean;
+    scope: 'once' | 'chat';
+    automatic: boolean;
+}
+
 export interface Message {
+    toolApprovals?: ToolApproval[];
     /** Client-only action on a branch whose regenerate send failed. */
     retryRegenerate?: boolean;
     id?: string;              // DB UUID, undefined during streaming
@@ -230,7 +241,7 @@ export interface Message {
     role: 'user' | 'ai';
     content: string;
     sources?: MessageSource[];
-    // User messages: the files attached to them (GET /api/chats/{id}/messages).
+    // Library references on questions and agent answers (GET /api/chats/{id}/messages).
     attachments?: MessageAttachment[];
     structured_table?: StructuredTable | null;
     isEnhanced?: boolean;
@@ -606,10 +617,14 @@ export interface ChatEntry {
     kbId: string;
     userId: string;
     title: string;
+    agentId?: string;
+    agentName?: string;
+    canSend?: boolean;
+    sendDisabledReason?: 'agent_unavailable' | 'step_limit_reached';
     // Research reports are library files since migration 0133; the worker
     // moves the old 'research' / 'academic-research' chats (hyphen, API.md)
     // into the library, and history hides one it has not moved yet.
-    type?: 'chat' | 'library' | 'research' | 'academic_research' | 'academic-research';
+    type?: 'chat' | 'agent' | 'library' | 'research' | 'academic_research' | 'academic-research';
     createdAt: string;
     updatedAt: string;
     /** The role the chat was started in (a starter question with a role,
@@ -644,9 +659,9 @@ export interface ChatSection {
 /** A row of GET /api/chats: a chat with the topic it belongs to, as the caller sees it now. */
 export interface ChatListEntry extends ChatEntry {
     kbName: string;
-    kbVisibility: 'private' | 'public';
+    kbVisibility: 'private' | 'public' | '';
     /** The caller's effective role on the topic. */
-    kbRole: 'view' | 'edit' | 'admin' | 'owner';
+    kbRole: 'view' | 'edit' | 'admin' | 'owner' | '';
 }
 
 export interface FlashcardItem {
@@ -1098,7 +1113,7 @@ export interface WorkflowPresetApplyResult {
 export type SearchMatch = 'prefix' | 'substring' | 'fuzzy';
 
 /** `chats.type` as `chats[].type` and `messages[].chatType` report it (API.md). */
-export type SearchChatType = 'chat';
+export type SearchChatType = 'chat' | 'agent';
 
 export interface SearchTopicHit {
   id: string;

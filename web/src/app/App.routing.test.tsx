@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import App from './App';
+import { ChatTurnStore } from '../chatTurns/store';
 import { translations } from '../i18n/translations';
 import { POST_LOGIN_PATH_KEY } from '../routing/postLoginPath';
 import { toShortId } from '../routing/shortId';
@@ -974,4 +975,581 @@ describe('App routing — before sign-in', () => {
     expect(window.location.hash).toBe('');
     expect(sessionStorage.getItem(POST_LOGIN_PATH_KEY)).toBeNull();
   });
+});
+
+describe('Atlas agent chat in the shell', () => {
+  const agent = { id: 'atlas', name: 'Atlas Agent', description: '' };
+  const entry = { ...CHAT(C9, 'Atlas-Frage'), type: 'agent', kbId: '', kbName: '', kbVisibility: '', kbRole: '', agentId: agent.id, agentName: agent.name, canSend: true };
+  const enable = (extra?: (url: string) => unknown) => {
+    const fallback = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation(async (url: string, config: unknown) => {
+      const result = extra?.(url);
+      if (result !== undefined) return { data: result };
+      if (url.endsWith('/api/agents')) return { data: [agent] };
+      if (url.endsWith('/api/chats')) return { data: { chats: [entry], nextCursor: null } };
+      if (url.endsWith('/api/kb')) return { data: [KB1] };
+      if (url.endsWith(`/api/chats/${C9}`)) return { data: entry };
+      return fallback(url, config);
+    });
+  };
+  beforeEach(() => signIn());
+
+  it('keeps the overview and its new-topic action when discovery is empty', async () => {
+    window.history.replaceState(null, '', '/chat');
+    render(<App />);
+    await heading('myTopics');
+    expect(path()).toBe('/');
+    expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
+    expect(mockedGet.mock.calls.some(([url]) => url.endsWith('/api/agents/atlas/chats'))).toBe(false);
+  });
+
+  it.each([false, true])('starts from New Chat and sends a question (attach a topic: %s)', async attach => {
+    const rows = [
+      { id: 'q', role: 'user', content: 'Was bedeutet das?' },
+      { id: 'a', parentMessageId: 'q', role: 'ai', content: '', turnStatus: 'running' },
+    ];
+    enable(url => url.endsWith(`/api/chats/${C8}/messages`) ? rows : undefined);
+    const fallback = globalThis.fetch;
+    const posts: RequestInit[] = [];
+    let admit!: () => void;
+    const pending = new Promise<void>(resolve => { admit = resolve; });
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/agents/atlas/agui/chat')) {
+        posts.push(init!);
+        const body = new ReadableStream<Uint8Array>({ start(controller) {
+          controller.enqueue(new TextEncoder().encode('id: 1\ndata: {"type":"TEXT_MESSAGE_CONTENT","messageId":"a","delta":"Atlas antwortet."}\n\n'));
+        } });
+        return pending.then(() => new Response(body, { headers: { 'X-Chat-Id': C8, 'X-Chat-Turn-Id': 'turn' } }));
+      }
+      if (url.includes(`/api/chats/${C8}/turns`)) return Promise.resolve(Response.json([{ id: 'turn', chatId: C8,
+        questionMessageId: 'q', answerMessageId: 'a', cursor: 0, content: '', status: 'running',
+        completionRevision: 0, stateSnapshot: { snapshot: {} } }]));
+      return fallback(url, init);
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: translations.newChat.de }, SLOW));
+    const input = await screen.findByRole('textbox', { name: translations.agentPrompt.de });
+    expect(path()).toBe('/chat');
+    if (attach) {
+      await userEvent.click(screen.getByRole('button', { name: translations.agentTopic.de }));
+      await userEvent.click(await screen.findByRole('option', { name: KB1.name }));
+    }
+    await userEvent.type(input, 'Was bedeutet das?{Enter}');
+    await waitFor(() => expect(posts).toHaveLength(1));
+    await userEvent.type(input, 'Nächste Frage');
+    await act(async () => admit());
+    await waitFor(() => expect(path()).toBe(chatUrl(C8)));
+    expect(screen.getByRole('textbox', { name: translations.agentPrompt.de })).toBe(input);
+    expect(input).toHaveValue('Nächste Frage');
+    expect(await screen.findByText('Atlas antwortet.')).toBeVisible();
+    expect(within(screen.getByRole('main')).getAllByText('Was bedeutet das?')).toHaveLength(1);
+    const data = JSON.parse(posts[0].body as string);
+    expect(data.threadId).toBeUndefined();
+    expect(data.messages).toEqual([{ id: expect.any(String), role: 'user', content: 'Was bedeutet das?' }]);
+    expect(data.forwardedProps).toEqual(attach ? { language: 'de', kbId: KB_ID } : { language: 'de' });
+    if (attach) {
+      expect(await screen.findByText(translations.agentBoundTopic.de.replace('{name}', KB1.name))).toBeVisible();
+      expect(screen.queryByRole('button', { name: translations.agentTopic.de })).toBeNull();
+    }
+    await userEvent.click(screen.getByText(entry.title, { selector: '[data-testid="history-item-title"]' }));
+    expect(await screen.findByText(ANSWERS[C9])).toBeVisible();
+    expect(screen.getByRole('textbox', { name: translations.agentPrompt.de })).toHaveValue('');
+
+  });
+
+  it('pages a large topic list and finds a topic on the last page from the keyboard', async () => {
+    const topics = Array.from({ length: 450 }, (_, i) => ({ ...KB1, name: `Topic ${i}`, id: String(i) }));
+    enable(url => url.endsWith('/api/kb') ? topics : undefined);
+    window.history.replaceState(null, '', '/chat');
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: translations.agentTopic.de }, SLOW));
+    expect(screen.getAllByRole('option').length).toBeLessThan(40);
+    const input = screen.getByRole('combobox', { name: translations.filesPickTopic.de });
+    await userEvent.type(input, '449');
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    await userEvent.keyboard('{ArrowDown}{Enter}');
+    expect(screen.getByRole('button', { name: 'Topic 449' })).toBeVisible();
+  });
+
+  it('lists both kinds of chat from the paged history and opens a KB-less agent chat by its own URL', async () => {
+    enable(url => url.endsWith('/api/chats') ? { chats: [entry, CHATS[0]], nextCursor: null } : undefined);
+    render(<App />);
+    const row = await screen.findByText(entry.title, { selector: '[data-testid="history-item-title"]' }, SLOW);
+    expect(screen.getByText(CHATS[0].title)).toBeInTheDocument();
+    await userEvent.click(row);
+    expect(await screen.findByText(ANSWERS[C9])).toBeVisible();
+    expect(path()).toBe(chatUrl(C9));
+  });
+
+  it('reloads a bound topic, restores its citation and reattaches to the running answer', async () => {
+    const rows = [
+      { id: 'q', role: 'user', content: 'Frage' },
+      { id: 'a', parentMessageId: 'q', role: 'ai', content: '', turnStatus: 'running',
+        sources: JSON.stringify([{ index: 1, fileName: 'Prüfungen.pdf', fileId: 'file', content: 'Beleg', pages: [4], score: 1 }]) },
+    ];
+    enable(url => {
+      if (url.endsWith(`/api/chats/${C9}`)) return { ...entry, kbId: KB_ID };
+      if (url.endsWith(`/api/chats/${C9}/messages`)) return rows;
+    });
+    const stream = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('id: 5\ndata: {"type":"TEXT_MESSAGE_CONTENT","messageId":"a","delta":" weiter"}\n\n'));
+    } });
+    const fallback = globalThis.fetch;
+    const reattach = vi.fn();
+    const cancel = vi.fn();
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/turns/r/cancel')) { cancel(init?.method); return Promise.resolve(Response.json({ status: 'running' })); }
+      if (url.includes('/turns/r/stream')) { reattach(init); return Promise.resolve(new Response(stream)); }
+      if (url.includes('/turns')) return Promise.resolve(Response.json([{ id: 'r', chatId: C9, questionMessageId: 'q',
+        answerMessageId: 'a', cursor: 4, content: 'Belegt [1]', status: 'running', completionRevision: 0, stateSnapshot: { snapshot: {} } }]));
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    expect(await screen.findByText(/weiter/, {}, SLOW)).toBeVisible();
+    expect(reattach.mock.calls[0][0].headers.get('Last-Event-ID')).toBe('4');
+    expect(screen.getByRole('button', { name: 'Quelle 1: Prüfungen' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: translations.chatTurnStop.de }));
+    expect(cancel).toHaveBeenCalledWith('POST');
+  });
+
+  it('keeps the draft and recovers the permanent binding after a competing topic attachment', async () => {
+    let bound = false;
+    const other = { ...KB1, id: KB_GONE, name: 'Anderes Thema' };
+    enable(url => {
+      if (url.endsWith('/api/kb')) return [KB1, other];
+      if (url.endsWith(`/api/chats/${C9}`) && bound) return { ...entry, kbId: KB_ID };
+    });
+    const fallback = globalThis.fetch;
+    const post = vi.fn();
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/api/agents/atlas/agui/chat')) return fallback(url, init);
+      post(JSON.parse(String(init?.body)));
+      bound = true;
+      return Promise.resolve(Response.json({ error: 'thread_kb_mismatch' }, { status: 409 }));
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    const input = await screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
+    await userEvent.click(screen.getByRole('button', { name: translations.agentTopic.de }));
+    await userEvent.click(await screen.findByRole('option', { name: other.name }));
+    await userEvent.type(input, 'Neue Frage{Enter}');
+    expect(await screen.findByText(translations.agentTopicMismatch.de)).toBeVisible();
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ threadId: C9, forwardedProps: { kbId: other.id, language: 'de' } }));
+    expect(input).toHaveValue('Neue Frage');
+    expect(await screen.findByText(translations.agentBoundTopic.de.replace('{name}', KB1.name))).toBeVisible();
+  });
+
+  it('refreshes available topics and keeps the question when the chosen topic disappears', async () => {
+    let removed = false;
+    enable(url => url.endsWith('/api/kb') ? (removed ? [] : [KB1]) : undefined);
+    const fallback = globalThis.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/agui/chat')) return fallback(url, init);
+      removed = true;
+      return Promise.resolve(Response.json({ error: 'kb_not_found' }, { status: 404 }));
+    });
+    window.history.replaceState(null, '', '/chat');
+    render(<App />);
+    const picker = await screen.findByRole('button', { name: translations.agentTopic.de }, SLOW);
+    await userEvent.click(picker);
+    await userEvent.click(await screen.findByRole('option', { name: KB1.name }));
+    const input = screen.getByRole('textbox', { name: translations.agentPrompt.de });
+    await userEvent.type(input, 'Was nun?{Enter}');
+    expect(await screen.findByText(translations.agentTopicGone.de)).toBeVisible();
+    expect(input).toHaveValue('Was nun?');
+    await userEvent.click(screen.getByRole('button', { name: translations.agentTopic.de }));
+    expect(await screen.findByRole('option', { name: translations.agentNoTopic.de })).toBeVisible();
+    expect(screen.queryByRole('option', { name: KB1.name })).toBeNull();
+  });
+
+  it('opens the content panel on a phone and offers citations and files from the keyboard', async () => {
+    stubViewport(false);
+    enable();
+    window.history.replaceState(null, '', '/chat');
+    render(<App />);
+    await screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
+    const toggle = screen.getByRole('button', { name: translations.sidePanelShow.de });
+    toggle.focus();
+    await userEvent.keyboard('{Enter}');
+    const panel = await screen.findByRole('complementary', { name: translations.sidePanelLabel.de });
+    const citations = within(panel).getByRole('button', { name: /Quellenangaben/ });
+    expect(within(panel).getByRole('button', { name: /Dateien/ })).toBeVisible();
+    citations.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(within(panel).getByText(translations.sidePanelCitationsEmpty.de)).toBeVisible();
+  });
+
+  it('restores the draft and opens a pause reached in another tab', async () => {
+    let paused = false;
+    enable();
+    const fallback = fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/agui/chat')) {
+        paused = true;
+        return Promise.resolve(Response.json({ error: 'thread_has_open_interrupt' }, { status: 409 }));
+      }
+      if (url.includes('/turns')) return Promise.resolve(Response.json(paused ? [{
+        id: 'pause', chatId: C9, questionMessageId: C9 + '-u', answerMessageId: C9 + '-a', status: 'finished',
+        content: '', cursor: 9, completionRevision: 1, approvalPending: true, stateSnapshot: { snapshot: {
+          interrupts: [{ id: 'i', reason: 'no_files', message: 'Andere Sitzung wartet' }],
+        } },
+      }] : []));
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    const input = await screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
+    await userEvent.type(input, 'Noch eine Frage{Enter}');
+    expect(await screen.findByText('Andere Sitzung wartet')).toBeVisible();
+    expect(document.querySelector('.transcript')).not.toHaveTextContent('Noch eine Frage');
+    expect(input).toHaveValue('Noch eine Frage');
+  });
+
+  it('restores a read-only topic prompt and resumes the offered web search from the saved chat', async () => {
+    const interrupt = { id: 'suggest', reason: 'no_evidence', message: 'Im Web suchen?', metadata: { actions: [{ id: 'web', label: 'Web durchsuchen' }] } };
+    const rows = [{ id: 'q', role: 'user', content: 'Frage' }, { id: 'a', parentMessageId: 'q', role: 'ai', content: '', turnStatus: 'finished' }];
+    enable(url => {
+      if (url.endsWith(`/api/chats/${C9}`)) return { ...entry, kbId: KB_ID, turn: { id: 'paused', status: 'finished', revision: 1, approvalPending: true } };
+      if (url.endsWith(`/api/chats/${C9}/messages`)) return rows;
+    });
+    const resume = vi.fn();
+    const fallback = globalThis.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/agui/chat')) {
+        resume(JSON.parse(String(init?.body)));
+        rows.push({ id: 'a2', parentMessageId: 'q', role: 'ai', content: 'Fortgesetzte Antwort', turnStatus: 'finished' });
+        return Promise.resolve(new Response(null, { headers: { 'X-Chat-Id': C9, 'X-Chat-Turn-Id': 'next' } }));
+      }
+      if (url.includes('/turns')) {
+        const next = url.includes('turnId=next');
+        return Promise.resolve(Response.json([{ id: next ? 'next' : 'paused', chatId: C9, questionMessageId: 'q',
+          answerMessageId: next ? 'a2' : 'a', status: 'finished', content: next ? 'Fortgesetzte Antwort' : '',
+          cursor: 2, completionRevision: next ? 2 : 1, approvalPending: !next,
+          stateSnapshot: { snapshot: { interrupts: next ? [] : [interrupt] } } }]));
+      }
+      if (url.endsWith('/read')) return Promise.resolve(new Response(null, { status: 204 }));
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    const action = await screen.findByRole('button', { name: 'Web durchsuchen' }, SLOW);
+    expect(screen.getByRole('textbox', { name: translations.agentPrompt.de })).toBeDisabled();
+    await userEvent.click(action);
+    expect(resume).toHaveBeenCalledWith({ threadId: C9, forwardedProps: { language: 'de' }, messages: [],
+      resume: [{ interruptId: 'suggest', status: 'resolved', payload: { actionId: 'web' } }] });
+    expect(await screen.findByText('Fortgesetzte Antwort')).toBeVisible();
+    expect(screen.getByRole('textbox', { name: translations.agentPrompt.de })).toBeEnabled();
+  });
+
+  it.each([
+    ['agentAllowOnce', 'agentAllowedOnce', { approved: true, scope: 'once' }],
+    ['agentAllowChat', 'agentAllowedChat', { approved: true, scope: 'chat' }],
+    ['agentDeny', 'agentDenied', { approved: false }],
+  ] as const)('restores a Python approval, posts %s, and reconciles its optimistic result with the transcript', async (action, result, payload) => {
+    const code = 'print("<b>plain text</b>")';
+    const allowChat = action === 'agentAllowChat';
+    const interrupt = { id: 'i1', reason: 'tool_approval', toolCallId: 'call', metadata: { tool: 'code_exec', allowChat,
+      request: { originalFunctionCall: { args: { code } } } } };
+    let resumed = false;
+    const turn = () => ({ id: resumed ? 'resume' : 'pending', revision: resumed ? 2 : 1, status: 'finished', approvalPending: !resumed });
+    const answerId = () => resumed ? 'answer2' : 'answer';
+    const rows = () => [{ id: 'q', role: 'user', content: 'Rechnen', ...(resumed && { toolApprovals: [
+      { runId: 'original-run', toolCallId: 'call', interruptId: 'i1', tool: 'code_exec', automatic: false, scope: 'once', ...payload },
+    ] }) },
+      { id: 'answer', parentMessageId: 'q', role: 'ai', content: '', turnStatus: 'finished' },
+      ...(resumed ? [{ id: 'answer2', parentMessageId: 'q', role: 'ai', content: 'Fertig', turnStatus: 'finished' }] : [])];
+    enable(url => {
+      if (url.endsWith(`/api/chats/${C9}`)) return { ...entry, turn: turn() };
+      if (url.endsWith('/messages')) return rows();
+    });
+    const subscription = vi.spyOn(ChatTurnStore.prototype, 'subscribeAnswers');
+    let admit!: () => void;
+    const waitForAdmission = new Promise<void>(resolve => { admit = resolve; });
+    const post = vi.fn();
+    const fallback = fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/agui/chat')) {
+        post(JSON.parse(String(init?.body)));
+        resumed = true;
+        return waitForAdmission.then(() => new Response(null, { headers: { 'X-Chat-Id': C9, 'X-Chat-Turn-Id': turn().id } }));
+      }
+      if (url.includes('/turns')) return Promise.resolve(Response.json([{ ...turn(), chatId: C9, questionMessageId: 'q',
+        answerMessageId: answerId(), cursor: 9, completionRevision: turn().revision, content: resumed ? 'Fertig' : '',
+        stateSnapshot: { snapshot: { runId: resumed ? 'resume-run' : 'original-run', interrupts: resumed ? [] : [interrupt] } } }]));
+      if (url.endsWith('/read')) return Promise.resolve(new Response(null, { status: 204 }));
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    const app = render(<App />);
+    const show = await screen.findByRole('button', { name: translations.agentShowCode.de }, SLOW);
+    expect(screen.getByPlaceholderText(translations.agentWaiting.de)).toBeDisabled();
+    if (!allowChat) expect(screen.queryByRole('button', { name: translations.agentAllowChat.de })).toBeNull();
+    show.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(screen.getByText(code)).toBeVisible();
+    expect(screen.queryByText('plain text', { selector: 'b' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: translations[action].de }));
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ threadId: C9, resume: [{ interruptId: 'i1', status: 'resolved', payload }] }));
+    const optimisticCard = await screen.findByText(translations[result].de);
+    expect(optimisticCard).toBeVisible();
+    const session = subscription.mock.contexts.at(-1)!;
+    subscription.mockRestore();
+    if (!(session instanceof ChatTurnStore)) throw new Error('missing signed-in turn store');
+    act(() => session.receive({ chatId: C9, kbId: '', unread: true, turn: { id: 'resume', status: 'finished', reason: null, revision: 2 } }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: translations[action].de })).toBeNull());
+    await act(async () => admit());
+    expect(await screen.findByText(translations[result].de)).toBeVisible();
+    await screen.findByText('Fertig');
+    expect(screen.getAllByText(translations[result].de)).toEqual([optimisticCard]);
+    app.unmount();
+    render(<App />);
+    expect(await screen.findByText(translations[result].de)).toBeVisible();
+    if (!payload.approved) expect(screen.getByText(translations.agentCodeDenied.de)).toBeVisible();
+  });
+
+  it('withdraws an optimistic chat approval when the server refuses that scope', async () => {
+    const interrupt = { id: 'confirm', reason: 'tool_approval', toolCallId: 'call', metadata: { tool: 'mcp_archive_lookup', allowChat: true } };
+    enable();
+    const fallback = fetch;
+    let refuse!: (response: Response) => void;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/agui/chat')) return new Promise<Response>(resolve => { refuse = resolve; });
+      if (url.includes('/turns')) return Promise.resolve(Response.json([{ id: 'pause', chatId: C9, status: 'finished',
+        questionMessageId: C9 + '-u', answerMessageId: C9 + '-a', content: ANSWERS[C9], cursor: 9,
+        approvalPending: true, completionRevision: 1, stateSnapshot: { snapshot: { runId: 'original', interrupts: [interrupt] } } }]));
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: translations.agentAllowChat.de }, SLOW));
+    expect(screen.getByText(translations.agentAllowedChat.de)).toBeVisible();
+    await act(async () => refuse(Response.json({ error: 'chat_approval_disabled' }, { status: 409 })));
+    expect(await screen.findByRole('button', { name: translations.agentAllowOnce.de })).toBeEnabled();
+    expect(screen.queryByText(translations.agentAllowedChat.de)).toBeNull();
+    expect(screen.queryByRole('button', { name: translations.agentAllowChat.de })).toBeNull();
+    expect(screen.getByText(translations.agentChatApprovalDisabled.de)).toBeVisible();
+  });
+
+  it('restores several approval pauses under the original question on a fresh device', async () => {
+    const approvals = [
+      { runId: 'r1', toolCallId: 'same', tool: 'code_exec', interruptId: 'i1', approved: true, scope: 'once', automatic: false },
+      { runId: 'r2', toolCallId: 'same', tool: 'mcp_archive_lookup', interruptId: 'i2', approved: true, scope: 'chat', automatic: false },
+      { runId: 'r2', toolCallId: 'next', tool: 'code_exec', approved: true, scope: 'chat', automatic: true },
+      { runId: 'r3', toolCallId: 'last', tool: 'mcp_archive_lookup', interruptId: 'i3', approved: false, scope: 'once', automatic: false },
+    ];
+    enable(url => url.endsWith('/messages') ? [
+      { id: 'prev', role: 'user', content: 'Erste Frage' },
+      { id: 'q', parentMessageId: 'prev', role: 'user', content: 'Zweite Frage', toolApprovals: approvals },
+    ] : undefined);
+    const obsolete = 'justrag.agent.receipts.v1.old-user.old-chat';
+    sessionStorage.setItem(obsolete, 'obsolete');
+    sessionStorage.setItem('other-setting', 'keep');
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    const question = await screen.findByText('Zweite Frage', {}, SLOW);
+    const row = within(question.closest('.transcript-row')! as HTMLElement);
+    expect(row.getByText(translations.agentAllowedOnce.de)).toBeVisible();
+    expect(row.getAllByText(translations.agentAllowedChat.de)).toHaveLength(2);
+    expect(row.getByText('mcp_archive_lookup')).toBeVisible();
+    expect(row.getByText(translations.agentToolDenied.de.replace('{tool}', 'mcp_archive_lookup'))).toBeVisible();
+    expect(row.getByText(translations.agentDenied.de)).toBeVisible();
+    expect(screen.getByText('Erste Frage').closest('.transcript-row')).not.toHaveTextContent(translations.agentAllowedOnce.de);
+    expect(sessionStorage.getItem(obsolete)).toBeNull();
+    expect(sessionStorage.getItem('other-setting')).toBe('keep');
+  });
+
+  it.each([true, false])('replaces the composer on snapshot or admission refusal (reload: %s)', async reload => {
+    let limited = reload;
+    const rows = [{ id: 'q', role: 'user', content: 'Frage' }, { id: 'a', parentMessageId: 'q', role: 'ai', content: 'Antwort', turnStatus: 'finished' }];
+    enable(url => url.endsWith('/messages') ? rows : undefined);
+    const fallback = fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.includes('/turns')) return Promise.resolve(Response.json([{ id: 'r', chatId: C9, questionMessageId: 'q', answerMessageId: 'a',
+        content: 'Antwort', status: 'finished', cursor: 5, completionRevision: 1, stateSnapshot: { snapshot: {
+          ...(limited && { step_limit_reached: { limit: 25 } }) } } }]));
+      if (url.endsWith('/agui/chat')) {
+        limited = true;
+        return Promise.resolve(Response.json({ error: 'step_limit_reached' }, { status: 409 }));
+      }
+      return fallback(url, init);
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    if (!reload) await userEvent.type(await screen.findByRole('textbox', { name: translations.agentPrompt.de }), 'Mehr{Enter}');
+    expect(await screen.findByText(translations.agentReadOnly.de, {}, SLOW)).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
+    expect(await screen.findByText(translations.agentLimitExplanation.de.replace('{n}', '25'))).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: translations.agentStartNew.de }));
+    expect(await screen.findByPlaceholderText(translations.agentPrompt.de)).toBeEnabled();
+    expect(path()).toBe('/chat');
+  });
+
+  it.each(['user', 'admin', 'superadmin'])('opens a saved chat with protocol access for role %s', async role => {
+    signIn(role);
+    enable(url => url.includes('/agent-events?') ? { chat_id: C9, steps: { atlas: 2 }, next_cursor: null, events: [
+      { id: 'e', timestamp: '2026-12-07T10:42:00Z', actor: 'atlas', type: 'span.model_request_end', details: { model: 'private-model', prompt_tokens: 123 } },
+    ] } : undefined);
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    await screen.findByText(ANSWERS[C9], {}, SLOW);
+    await userEvent.click(screen.getByRole('button', { name: translations.sidePanelShow.de }));
+    expect(screen.queryByText('private-model')).toBeNull();
+    const button = screen.queryByRole('button', { name: /Agent-Protokoll/ });
+    if (role === 'user') {
+      expect(button).toBeNull();
+      expect(mockedGet.mock.calls.some(([url]) => url.includes('/agent-events'))).toBe(false);
+    } else {
+      expect(within(button!).getByText('Admin')).toBeVisible();
+      button!.focus();
+      await userEvent.keyboard('{Enter}');
+      expect(await screen.findByText('private-model')).toBeVisible();
+      expect(screen.getByText('123')).toBeVisible();
+    }
+  });
+
+  it('keeps an owned chat hidden when the global gate is unavailable to the user', async () => {
+    const hidden = { ...entry, kbId: KB_ID, canSend: undefined, agentName: undefined };
+    enable(url => {
+      if (url.endsWith('/api/agents')) return [];
+      if (url.endsWith('/api/chats')) return { chats: [hidden], nextCursor: null };
+      if (url.endsWith(`/api/chats/${C9}`)) return hidden;
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    await heading('myTopics');
+    expect(path()).toBe('/');
+    expect(screen.queryByText(ANSWERS[C9])).toBeNull();
+    expect(screen.queryByText(entry.title)).toBeNull();
+    expect(mockedGet.mock.calls.some(([url]) => url.includes('/agent-events'))).toBe(false);
+  });
+
+  it.each(['sidebar', 'url', 'admin'] as const)('opens an unavailable historical chat from %s', async origin => {
+    signIn(origin === 'admin' ? 'admin' : 'user');
+    const historical = { ...entry, canSend: false, agentName: 'Archiv-Agent', sendDisabledReason: 'agent_unavailable' };
+    enable(url => {
+      if (url.endsWith('/api/agents')) return [];
+      if (url.endsWith('/api/chats')) return { chats: [historical], nextCursor: null };
+      if (url.endsWith(`/api/chats/${C9}`)) return historical;
+    });
+    const pause = { id: 'i', reason: 'tool_approval', toolCallId: 'call', metadata: { tool: 'mcp_archive_lookup' } };
+    const fallback = fetch;
+    const post = vi.fn();
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.endsWith('/agui/chat')) post();
+      if (url.includes('/turns')) return Promise.resolve(Response.json([{ id: 'paused', chatId: C9, status: 'finished',
+        questionMessageId: C9 + '-u', answerMessageId: C9 + '-a', content: ANSWERS[C9], cursor: 9, approvalPending: true, completionRevision: 1,
+        stateSnapshot: { snapshot: { runId: 'run', interrupts: [pause], step_limit_reached: { limit: 1 } } } }]));
+      return fallback(url, init);
+    });
+    if (origin !== 'sidebar') window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    if (origin === 'sidebar') {
+      const row = await screen.findByText(entry.title, { selector: '[data-testid="history-item-title"]' }, SLOW);
+      await userEvent.click(row);
+    }
+    expect(await screen.findByText(ANSWERS[C9], {}, SLOW)).toBeVisible();
+    expect(path()).toBe(chatUrl(C9));
+    expect(screen.getByText(translations.agentHistoricalReadOnly.de)).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
+    for (const key of ['agentAllowOnce', 'agentAllowChat', 'agentDeny', 'agentTopic', 'agentStartNew', 'sendMessage'] as const) {
+      expect(screen.queryByRole('button', { name: translations[key].de })).toBeNull();
+    }
+    expect(post).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: translations.sidePanelShow.de }));
+    expect(!!screen.queryByRole('button', { name: /Agent-Protokoll/ })).toBe(origin === 'admin');
+  });
+
+  it('refreshes an open chat and its history row when the global gate changes', async () => {
+    let enabled = true;
+    const chat = () => ({ ...entry, kbId: KB_ID, canSend: enabled ? false : undefined,
+      agentName: enabled ? 'Archiv-Agent' : undefined, sendDisabledReason: enabled ? 'agent_unavailable' : undefined });
+    enable(url => {
+      if (url.endsWith('/api/agents')) return [];
+      if (url.endsWith('/api/chats')) return { chats: [chat()], nextCursor: null };
+      if (url.endsWith(`/api/chats/${C9}`)) return chat();
+    });
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    expect(await screen.findByText(translations.agentHistoricalReadOnly.de, {}, SLOW)).toBeVisible();
+    enabled = false;
+    act(() => { window.dispatchEvent(new Event('justrag:agents-changed')); });
+    await heading('myTopics');
+    expect(path()).toBe('/');
+    expect(screen.queryByText(entry.title)).toBeNull();
+    expect(screen.queryByText(ANSWERS[C9])).toBeNull();
+  });
+
+  it('opens a step-limited chat on a phone using the detail policy alone', async () => {
+    stubViewport(false);
+    enable(url => url.endsWith(`/api/chats/${C9}`) ? { ...entry, canSend: false, sendDisabledReason: 'step_limit_reached' } : undefined);
+    window.history.replaceState(null, '', chatUrl(C9));
+    render(<App />);
+    expect(await screen.findByText(translations.agentLimitTitle.de, {}, SLOW)).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: translations.agentPrompt.de })).toBeNull();
+    expect(screen.queryByRole('button', { name: translations.agentTopic.de })).toBeNull();
+    screen.getByRole('button', { name: translations.agentStartNew.de }).focus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByRole('textbox', { name: translations.agentPrompt.de })).toBeEnabled();
+  });
+
+  it('keeps removed and abandoned attachments out of the library', async () => {
+    signIn('user', 'local-agent-draft');
+    enable();
+    const upload = vi.spyOn(chatAttachments, 'uploadChatAttachment');
+    try {
+      window.history.replaceState(null, '', '/chat');
+      const app = render(<App />);
+      const picker = await screen.findByLabelText('Upload files', {}, SLOW);
+      const attach = () => fireEvent.change(picker, { target: { files: [new File(['42'], 'local.csv', { type: 'text/csv' })] } });
+      attach();
+      expect(await screen.findByText(translations.agentUploadStorageNotice.de)).toBeVisible();
+      await userEvent.keyboard('{Escape}');
+      await waitFor(() => expect(screen.queryByText('local.csv')).toBeNull());
+      attach();
+      await userEvent.click(await screen.findByRole('button', { name: translations.uploadStorageNoticeAccept.de }));
+      await userEvent.click(screen.getByRole('button', { name: 'Remove attachment' }));
+      expect(screen.queryByText('local.csv')).toBeNull();
+      attach();
+      expect(screen.getByText('local.csv')).toBeVisible();
+      app.unmount();
+      expect(upload).not.toHaveBeenCalled();
+    } finally { upload.mockRestore(); }
+  });
+
+  it('sends an uploaded library file by id on an independent question', async () => {
+    enable();
+    const upload = vi.spyOn(chatAttachments, 'uploadChatAttachment').mockResolvedValue({
+      id: 'owned', name: 'data.csv', mime: 'text/csv', size: 2,
+    });
+    const fallback = fetch;
+    const post = vi.fn();
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.startsWith('blob:')) return Promise.resolve({ blob: () => Promise.resolve(new Blob(['42'])) });
+      if (url.endsWith('/agui/chat')) {
+        post(JSON.parse(String(init?.body)));
+        return Promise.resolve(Response.json({ error: 'invalid_attachments' }, { status: 400 }));
+      }
+      return fallback(url, init);
+    });
+    try {
+      window.history.replaceState(null, '', '/chat');
+      render(<App />);
+      const input = await screen.findByRole('textbox', { name: translations.agentPrompt.de }, SLOW);
+      fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [new File(['42'], 'data.csv', { type: 'text/csv' })] } });
+      expect(await screen.findByText(translations.agentUploadStorageNotice.de)).toBeVisible();
+      expect(upload).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole('button', { name: translations.uploadStorageNoticeAccept.de }));
+      expect(upload).not.toHaveBeenCalled();
+      await userEvent.type(input, 'Summe?{Enter}');
+      await waitFor(() => expect(upload).toHaveBeenCalledWith(null, expect.objectContaining({ filename: 'data.csv' }), expect.any(Function), 'de'));
+      await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ forwardedProps: { language: 'de', attachmentIds: ['owned'] } })));
+      expect(await screen.findByText(translations.agentInvalidAttachments.de)).toBeVisible();
+      expect(input).toHaveValue('Summe?');
+      await userEvent.type(input, '{Enter}');
+      await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+      expect(upload).toHaveBeenCalledTimes(1);
+    } finally { upload.mockRestore(); }
+  });
+
 });

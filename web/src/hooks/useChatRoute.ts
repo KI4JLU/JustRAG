@@ -48,21 +48,31 @@ export function useChatTopic(routeChatId: string | null) {
   useEffect(() => { say.current = { t, toast }; });
 
   useEffect(() => {
-    if (!routeChatId || knownRef.current.has(routeChatId)) return;
-    let cancelled = false;
-    void fetchChat(routeChatId).then((fetched) => {
-      if (cancelled || knownRef.current.has(routeChatId)) return;
+    if (!routeChatId) return;
+    let version = 0;
+    const load = async (refresh: boolean) => {
+      const request = ++version;
+      const fetched = await fetchChat(routeChatId);
+      if (request !== version || (!refresh && knownRef.current.has(routeChatId))) return;
       const topic: ChatTopic = fetched.kind === 'failed' ? { status: 'failed' }
-        : fetched.kind === 'found' && fetched.entry.kbId ? { status: 'found', kbId: fetched.entry.kbId, entry: fetched.entry }
+        : fetched.kind === 'found' && (fetched.entry.kbId || fetched.entry.type === 'agent') ? { status: 'found', kbId: fetched.entry.kbId, entry: fetched.entry }
         : { status: 'missing' };
       if (topic.status !== 'found') say.current.toast.error(say.current.t('chatLoadError'));
-      setKnown((m) => new Map(m).set(routeChatId, topic));
-    });
+      setKnown(m => new Map(m).set(routeChatId, topic));
+    };
+    if (!knownRef.current.has(routeChatId)) void load(false);
+    const refreshPolicy = () => {
+      const current = knownRef.current.get(routeChatId);
+      if (!current || (current.status === 'found' && current.entry?.type === 'agent')) void load(true);
+    };
+    window.addEventListener('justrag:agents-changed', refreshPolicy);
     return () => {
-      cancelled = true;
-      // A failed lookup is not an answer: the next visit asks again.
+      version++;
+      window.removeEventListener('justrag:agents-changed', refreshPolicy);
+      // A later deep link needs current agent policy. A sidebar selection supplies its own row.
       setKnown((m) => {
-        if (m.get(routeChatId)?.status !== 'failed') return m;
+        const previous = m.get(routeChatId);
+        if (previous?.status !== 'failed' && !(previous?.status === 'found' && previous.entry?.type === 'agent')) return m;
         const next = new Map(m);
         next.delete(routeChatId);
         return next;

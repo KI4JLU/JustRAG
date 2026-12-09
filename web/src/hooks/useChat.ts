@@ -35,6 +35,7 @@ export type ChatRenameOutcome =
   | { status: 'cancelled' | 'failed' };
 
 interface UseChatParams {
+  agent?: import('./useChatAgent').AgentChatTarget;
   currentKb: KnowledgeBase | null;
   files: FileEntry[];
   enhance: 'rewrite' | 'expand' | 'spell' | null;
@@ -65,7 +66,7 @@ interface ComposerSubmission {
 }
 
 export function useChat({
-  currentKb, files, enhance,
+  agent, currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
   onInsert, onOpenRunningTurn, chatVisible = true, userId,
 }: UseChatParams) {
@@ -85,7 +86,10 @@ export function useChat({
   // Editing state
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
 
-  const [draft] = useState(() => createComposerDraft(draftKeyFor(currentKb?.id, null)));
+  // An agent chat's topic is a setting of the chat, not a place: its new-chat
+  // text stays put when the topic changes or disappears.
+  const draftKb = agent ? null : currentKb?.id;
+  const [draft] = useState(() => createComposerDraft(draftKeyFor(draftKb, null)));
 
   // The role a NEW chat starts in (a role card on the start page). Sent
   // with the turn that opens the chat; the chat then carries it
@@ -137,8 +141,8 @@ export function useChat({
   // the handlers below; this follows a topic switch that left the chat as it
   // was (the new-chat slot is per topic).
   useEffect(() => {
-    draft.switchTo(draftKeyFor(currentKb?.id, activeChatIdRef.current));
-  }, [draft, currentKb?.id]);
+    draft.switchTo(draftKeyFor(draftKb, activeChatIdRef.current));
+  }, [draft, draftKb]);
 
   // Unsent text of a session that ended: parked when it ended, taken back by
   // this user's composer (utils/composerDraftStash.ts).
@@ -220,7 +224,7 @@ export function useChat({
 
   // Compose: SSE streaming
   const stream = useChatStream({
-    currentKb, files, enhance,
+    agent, currentKb, files, enhance,
     reasoningEnabled, webSearchEnabled, reasoningLevel, language,
     setMessageTree, messageTreeRef, setActiveLeafId,
     activeChatIdRef, currentKbIdRef, setActiveChatId: setActiveChatIdFromStream, onFirstSend, addChat,
@@ -285,7 +289,7 @@ export function useChat({
   const [chatLoadStatus, setChatLoadStatus] = useState<'idle' | 'loading' | 'failed' | 'missing'>('idle');
   const chatLoadFailed = chatLoadStatus === 'failed' || chatLoadStatus === 'missing';
   const handleSelectChat = useCallback(async (chat: ChatEntry, opts?: { carryDraft?: boolean }): Promise<boolean> => {
-    alignKbPreviewWithChat(chat);
+    if (chat.type !== 'agent') alignKbPreviewWithChat(chat);
     leaveChat();
     failedRegenerate.current = null;
     if (chat.seq !== undefined || !turns?.marker(chat.id)) turns?.observeRows([chat], nextChatRead());
@@ -304,14 +308,16 @@ export function useChat({
     const known = turns?.marker(chat.id)?.turn;
     loadedTurn.current = null;
     try {
-      pendingTranscript.current = fetchChatMessages(chat.id);
+      pendingTranscript.current = chat.type === 'agent' && turns ? turns.readAgentMessages(chat.id) : fetchChatMessages(chat.id);
       const rawMessages = await pendingTranscript.current;
       if (overtaken()) return false;
       const newTree = buildMessageMap(rawMessages);
       const hint = turns?.marker(chat.id);
       const turn = hint?.turn;
       const hasRunningAnswer = rawMessages.some(message => message.turnStatus === 'running');
-      if (turn?.status === 'running' || (turn && hint?.unread) || hasRunningAnswer || (!turn && rawMessages.some(message => message.turnStatus))) {
+      if (chat.type === 'agent') {
+        turns?.open(chat.id, undefined, rawMessages);
+      } else if (turn?.status === 'running' || turn?.approvalPending || (turn && hint?.unread) || hasRunningAnswer || (!turn && rawMessages.some(message => message.turnStatus))) {
         const turnId = turn?.status === 'running' || !hasRunningAnswer ? turn?.id : undefined;
         turns?.open(chat.id, turnId, rawMessages, turn?.status === 'running' && hint?.unread);
       } else if (turn && known?.id === turn.id && known.revision === turn.revision) {
@@ -425,14 +431,14 @@ export function useChat({
     chatSwitchingRef.current = false;
     setChatLoadStatus('idle');
     setActiveChatId(null);
-    draft.switchTo(draftKeyFor(currentKbIdRef.current, null));
+    draft.switchTo(draftKeyFor(agent ? null : currentKbIdRef.current, null));
     setPendingRoleId(null);
     setRoleStart(null);
     setMessageTree(new Map());
     setActiveLeafId(null);
     setEditingMessageId(null);
     focusPrompt();
-  }, [leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, draft, focusPrompt]);
+  }, [agent, leaveChat, setActiveChatId, setMessageTree, setActiveLeafId, draft, focusPrompt]);
 
   const handleDeleteChat = useCallback(async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -503,7 +509,7 @@ export function useChat({
       toast.error(t('chatLoadError'));
       return false;
     }
-    if (!currentKb || loading || chatSwitchingRef.current) return false;
+    if ((!currentKb && !agent) || loading || chatSwitchingRef.current) return false;
 
     const { text, revision, attachments = [], parentId, uploadStart } = submitted ?? { text: draft.get(), revision: draft.getRevision() };
     const userMessage = (uploadStart ?? text).trim();
@@ -511,7 +517,7 @@ export function useChat({
 
     // Guard: require a sendable source selection before clearing input
     // (at least one selected file — unless the caller may not select at all).
-    if (!chatSourceSelection(currentKb, files).canSend) return false;
+    if (!agent && !chatSourceSelection(currentKb, files).canSend) return false;
 
     const sendOpts = {
       ...(attachments.length > 0 ? { attachmentIds: attachments.map(a => a.userFileId), attachments } : {}),
@@ -560,7 +566,7 @@ export function useChat({
           settle(accepted);
         }, () => settle(false));
     });
-  }, [draft, currentKb, loading, files, activeLeafId, stream, pendingRoleId, chatLoadFailed, toast, t]);
+  }, [draft, agent, currentKb, loading, files, activeLeafId, stream, pendingRoleId, chatLoadFailed, toast, t]);
 
   /**
    * A role card on the start page: a NEW chat in `start.roleId` (null = the
