@@ -154,6 +154,8 @@ A question can include file uploads from the composer. Selected files stay in th
 
 The read-only notice reflects agent unavailability before a step limit. A limit can arrive in the chat detail, a turn event or snapshot, or an HTTP 409 on send or resume. System admins can open **Agent-Protokoll** (P) in the content panel of a saved agent chat. The log shows step counts per agent and chronological, filterable events, including model names and token counts. It loads 50 events per page and refreshes when a turn settles.
 
+For saved agent chats, the composer shows a context ring above 30% usage when summarization is enabled. Its popover shows the percentages by category, the configured threshold and the action to summarize older messages. In a read-only chat, the ring remains available alongside the read-only notice. An unavailable agent hides the compaction action. An answer-step limit still permits compaction. The transcript announces summarization in progress, including on reconnect. Each saved summary follows the last covered message, with its local time and an expandable card. Restricted cards omit the summary text and retained file/source counts. Context refreshes on open, completed compaction and turn settlement. See the [context contract](api-contracts/agent-context.md).
+
 ## Topic view
 
 Rendered for `/kb/<id>` and `/c/<id>`. While the topic resolves, the main area shows a spinner for a new chat or a transcript skeleton for a saved chat.

@@ -22,6 +22,11 @@ export interface ErrorInfo {
 
 /** Error code → translation key. Keys with `{name}` need the file name. */
 const CODE_KEYS: Record<string, string> = {
+  context_busy: 'contextBusy',
+  context_nothing_to_compact: 'contextNothing',
+  context_compaction_disabled: 'contextDisabled',
+  context_summary_failed: 'contextSummaryFailed',
+  not_available_in_preview: 'agentPreviewUnavailable',
   invalid_agent_settings: 'errorInvalidAgentSettings',
   bad_resume: 'agentBadResume',
   invalid_attachments: 'agentInvalidAttachments',

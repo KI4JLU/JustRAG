@@ -19,7 +19,7 @@ interface TurnSnapshot {
   cursor: number;
   content: string;
   postResponsePending?: boolean;
-  stateSnapshot?: { snapshot?: AgentCheckpoint };
+  stateSnapshot?: { snapshot?: AgentCheckpoint & { contextCompacting?: boolean } };
   approvalPending?: boolean;
   queued?: boolean;
 }
@@ -599,6 +599,7 @@ export class ChatTurnStore {
       // Reset fields from discarded frames when replacing a checkpoint.
       ...savedAnswerMetadata(last), ...(files && { attachments: agentAttachments(files) }), isDeepSearch: last?.isDeepSearch,
     };
+    const skippedFrames = snapshot.cursor > attachment.cursor;
     attachment.cursor = snapshot.cursor;
     attachment.agui = Boolean(snapshot.stateSnapshot);
     this.rememberCompletion(chatId, snapshot.answerMessageId, snapshot.completionRevision, snapshot.status);
@@ -616,6 +617,12 @@ export class ChatTurnStore {
       runId: snapshot.stateSnapshot?.snapshot?.runId,
       turnId: snapshot.id, questionId: snapshot.questionMessageId, answerId: snapshot.answerMessageId,
       interrupts: snapshot.approvalPending ? snapshot.stateSnapshot?.snapshot?.interrupts : undefined,
+      ...(attachment.agui && { contextProgress: {
+        compacting: snapshot.status === 'running' && snapshot.stateSnapshot?.snapshot?.contextCompacting === true,
+        // A gap can skip the finish event. Refresh the context at the recovered checkpoint.
+        refreshKey: skippedFrames && snapshot.status === 'running'
+          ? `checkpoint-${snapshot.id}-${snapshot.cursor}` : previous?.contextProgress?.refreshKey,
+      } }),
       persistedPath: path, patch, revision: snapshot.completionRevision, saved: snapshot.status !== 'running',
       reconciled,
       stopping: snapshot.status === 'running' && previous?.stopping,
@@ -717,6 +724,13 @@ export class ChatTurnStore {
               this.publish(chatId, applyAnswerFrame(answer, { content: event.delta }));
             } else if (event.type === 'CUSTOM' && event.name === 'justrag.sources.v1') {
               this.publish(chatId, applyAnswerFrame(answer, { sources: event.value }));
+            } else if (event.type === 'CUSTOM' && event.name === 'justrag.context_compaction_started.v1') {
+              this.publish(chatId, { ...answer, contextProgress: { ...answer.contextProgress, compacting: true } });
+            } else if (event.type === 'CUSTOM' && event.name === 'justrag.context_compaction_finished.v1') {
+              const value = event.value as { compacted?: boolean; id?: string } | null;
+              this.publish(chatId, { ...answer, contextProgress: {
+                compacting: false, refreshKey: value?.compacted && value.id ? value.id : answer.contextProgress?.refreshKey,
+              } });
             } else if (event.type === 'CUSTOM' && event.name === 'justrag.files.v1' && Array.isArray(event.value)) {
               const attachments = agentAttachments(event.value);
               this.publish(chatId, { ...answer, patch: { ...answer.patch, attachments } });
