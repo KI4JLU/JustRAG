@@ -17,6 +17,7 @@ import (
 var errAgentStepLimit = errors.New("agent chat step limit reached")
 
 type agentSteps struct {
+	actor string
 	store *PGStore
 	turn  chatturn.Snapshot
 	limit *int
@@ -38,6 +39,17 @@ func checkAgentSteps(ctx context.Context, db agentChatQuery, chatID string, limi
 // count. Record the final step on its turn in the same statement for recovery.
 func (s *agentSteps) reserve(ctx context.Context) (bool, error) {
 	var last bool
+	if s.actor != "" {
+		err := s.store.pool.QueryRow(ctx, `INSERT INTO harness_plugin_steps AS p(chat_id,actor,steps)
+   SELECT t.chat_id,$3,1 FROM chat_turns t WHERE t.id=$2 AND t.chat_id=$1 AND t.status='running'
+     AND t.cancel_requested_at IS NULL AND t.deadline_at>clock_timestamp() AND t.lease_until>clock_timestamp()
+   ON CONFLICT(chat_id,actor) DO UPDATE SET steps=p.steps+1 WHERE $4::integer IS NULL OR p.steps<$4
+   RETURNING COALESCE(steps >= $4,false)`, s.turn.ChatID, s.turn.ID, s.actor, s.limit).Scan(&last)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, errAgentStepLimit
+		}
+		return last, err
+	}
 	err := s.store.pool.QueryRow(ctx, `WITH step AS (
         UPDATE chats c SET harness_steps=harness_steps+1,
             harness_paused_limit=CASE WHEN harness_steps+1 >= $3 THEN $3 END

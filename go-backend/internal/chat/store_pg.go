@@ -806,14 +806,28 @@ func branchPath(ctx context.Context, tx pgx.Tx, chatID, messageID string) ([]str
 }
 
 // GetChatMessages returns all messages for the given chatID, ordered by created_at ASC.
+//
+// An agent answer stored before the agent_worked step existed gets that step
+// here, from its finished turn's own times, so old threads show how long the
+// agent worked without a data migration. A stored step always wins.
 func (s *PGStore) GetChatMessages(ctx context.Context, chatID string) ([]MessageRow, error) {
 	const sql = `
-		SELECT id, chat_id, parent_message_id, role, content, sources,
-		       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
-		       verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at
-		FROM messages
-		WHERE chat_id = $1
-		ORDER BY created_at ASC`
+		SELECT m.id, m.chat_id, m.parent_message_id, m.role, m.content, m.sources,
+		       m.is_enhanced, m.enhanced_query, m.reasoning, m.feedback, m.feedback_comment, m.feedback_updated_at,
+		       m.verification, m.trace_id, m.structured_table, m.conflicts,
+		       CASE WHEN w.ms IS NOT NULL AND COALESCE(jsonb_typeof(m.trajectory), 'null') IN ('array', 'null')
+		                 AND NOT COALESCE(m.trajectory @> '[{"stage":"` + AgentWorkedStage + `"}]', false)
+		            THEN COALESCE(NULLIF(m.trajectory, 'null'), '[]') || jsonb_build_array(jsonb_build_object('stage', '` + AgentWorkedStage + `', 'duration_ms', w.ms))
+		            ELSE m.trajectory END AS trajectory,
+		       m.turn_status, m.turn_reason, m.created_at
+		FROM messages m
+		LEFT JOIN LATERAL (
+			SELECT GREATEST(1, round(extract(epoch FROM t.finished_at - COALESCE(t.dequeued_at, t.started_at)) * 1000))::bigint AS ms
+			FROM chat_turns t
+			WHERE t.answer_message_id = m.id AND t.kind = 'agent' AND t.status = 'finished' AND t.finished_at IS NOT NULL
+		) w ON true
+		WHERE m.chat_id = $1
+		ORDER BY m.created_at ASC`
 
 	rows, err := pgxutil.QueryRows[messageDBRow](ctx, s.pool, sql, chatID)
 	if err != nil {

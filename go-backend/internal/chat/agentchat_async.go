@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
@@ -194,6 +196,16 @@ func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scop
 			if err != nil {
 				return "", err
 			}
+			if props.agent != nil && !props.codeEnabled {
+				for i, entry := range in.Resume {
+					if msg.Parts[i].FunctionResponse.Response["confirmed"] == true && slices.ContainsFunc(parent.Interrupts, func(p adkbridge.OpenInterrupt) bool {
+						return p.ID == entry.InterruptID && (p.Tool == "code_exec" || p.Tool == skillScriptTool)
+					}) {
+						return "", &agui.InputError{Status: 409, Code: "code_exec_unavailable"}
+					}
+				}
+			}
+			bindScriptAnswers(parent, in.Resume, msg)
 			if grant {
 				if err := grantCodeApproval(ctx, tx, sc, parent, in.Resume); err != nil {
 					return "", err
@@ -291,6 +303,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	in types.RunAgentInput, msg *genai.Content, props agentChatProps, reader SiteConfigReader, searcher vector.Searcher, hooks *agentChatHooks) error {
 	sc.ChatID, in.ThreadID, in.RunID = turn.ChatID, turn.ChatID, turn.AGUI.RunID
 	hooks.threadID = turn.ChatID
+	started := time.Now()
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
@@ -341,9 +354,22 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	}
 	var codeTurn *codeexec.Turn
 	if props.agent != nil {
+		live, err := h.d.Store.livePlugins(ctx, sc.UserID)
+		if err != nil {
+			return err
+		}
+		if len(live) > 0 {
+			props.plugins = &pluginTurn{store: h.d.Store, plugins: live, chat: turn.ChatID, user: sc.UserID}
+			if len(in.Resume) == 0 {
+				words := strings.Fields(contentTextOf(msg))
+				if len(words) > 0 && strings.HasPrefix(words[0], "/") {
+					props.plugins.slash = strings.TrimPrefix(words[0], "/")
+				}
+			}
+		}
+		sc.ChatApproval = h.chatApproval(sc, sink)
 		props.steps = &agentSteps{store: h.d.Store, turn: turn, limit: props.agent.MaxSteps}
-		var err error
-		ctx, codeTurn, err = h.prepareCodeTurn(ctx, turn, &sc, &props, retriever, sink)
+		ctx, codeTurn, err = h.prepareCodeTurn(ctx, turn, &sc, &props, retriever)
 		if err != nil {
 			return err
 		}
@@ -363,7 +389,9 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	expires := time.Now().Add(h.d.Runs.TTL()).UTC().Format(time.RFC3339)
 	for i, in := range interrupts {
 		toolName, _ := in.Metadata["tool"].(string)
-		pending = append(pending, adkbridge.OpenInterrupt{Tool: toolName, ID: in.ID, Reason: in.Reason, ToolCallID: in.ToolCallID})
+		entry := adkbridge.OpenInterrupt{Tool: toolName, ID: in.ID, Reason: in.Reason, ToolCallID: in.ToolCallID}
+		bindScriptInterrupt(&entry, in.Metadata["request"])
+		pending = append(pending, entry)
 		interrupts[i].ExpiresAt = expires
 		if sc.AgentID != "" && in.Reason == "tool_approval" {
 			interrupts[i].Metadata["allowChat"] = h.offersChatApproval(ctx)
@@ -382,8 +410,13 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	var checkpoint *codeResume
 	if codeTurn != nil {
 		outputs = codeTurn.Outputs()
+	}
+	if sc.AgentID != "" {
 		if len(interrupts) > 0 && interrupts[0].Reason == "tool_approval" {
 			checkpoint = &codeResume{Outputs: outputs, Sources: sources}
+			for _, p := range pending {
+				checkpoint.Tools = append(checkpoint.Tools, p.Tool)
+			}
 			if retriever != nil {
 				checkpoint.Prompt = retriever.SystemPrompt()
 				for _, src := range sources {
@@ -407,8 +440,13 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 				return err
 			}
 		}
+		steps, err := skillSteps(ctx, tx, turn.ChatID, &answerID)
+		if err != nil {
+			return err
+		}
 		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
 			ChatID: turn.ChatID, Content: out.Text, Sources: sources, Reasoning: reasoning, AttachmentIDs: codeOutputIDs(outputs),
+			Trajectory: append(steps, workedStep(started)),
 		}, nil, nil); err != nil {
 			return err
 		}

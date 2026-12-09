@@ -677,3 +677,20 @@ func TestHeaderLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillScriptRun(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Reuse = true
+	url := serve(t, cfg)
+	spec := sandbox.SkillScript{Skill: "calendar", Path: "scripts/day.py", Args: []string{"two words", "-c"}, Stdin: "Friday"}
+	meta := sandbox.RunMeta{SkillScript: &spec}
+	script := input{"skills/calendar/scripts/day.py", "import os,sys,stat\nassert open('days.txt').read() == 'fr'\nassert (os.stat(sys.argv[0]).st_mode & 0o222) == 0\nfrom helper import suffix\nprint(sys.argv[1:], input(), open('../../a.csv').read()+suffix)\n"}
+	res, _ := run(t, url, meta, script, input{"skills/calendar/scripts/helper.py", "suffix = '!'"}, input{"skills/calendar/days.txt", "fr"}, input{"a.csv", "data"})
+	if res.Outcome != sandbox.OutcomeOK || res.Stdout != "['two words', '-c'] Friday data!\n" {
+		t.Fatalf("%+v", res)
+	}
+	for _, p := range []string{"../day.py", "scripts/../../day.py", "/tmp/day.py", "day.txt", "../../outside.py"} {
+		spec.Path = p
+		wantError(t, post(t, url, meta, script), 400, "bad_request")
+	}
+}

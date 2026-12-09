@@ -159,7 +159,7 @@ default page size is 50 and the allowed range is 1–100. Invalid pagination
 returns 400 `invalid_agent_pagination`. Each page reports session-wide
 `steps` keyed by agent ID, including zero for an idle root. The root count
 includes calls reserved by step enforcement, including a failed call.
-For earlier histories and subagents, stored answer-model responses supply the count. Compaction calls consume zero steps.
+Plugin subagents have their own reservation counters, including failed provider calls. Stored answer-model responses supply counts for histories without a reservation counter. Compaction calls consume zero steps for every agent.
 A response and its tool calls are distinct rows, even when they share an ADK
 event. An automatic confirmation uses its tool call's timestamp and appears
 after that call. Refresh from the first page when a live turn settles to pick
@@ -178,7 +178,7 @@ text. Unknown future event types can be skipped.
 | `agent.tool_result` | `tool`, `call_id`, `status` (`ok` or `error`), `size_bytes` of the output text, `preview`, `truncated` |
 | `session.turn_end` | Durable turn checkpoint with `status` (`finished`, `failed` or `stopped`), optional failure `reason`, and boolean `requires_action` indicating a pause at that time |
 | `session.context_compaction` | `model` identifies the summarizer. Stored usage supplies `prompt_tokens`, `cached_tokens`, and `completion_tokens`. `summarized_messages` counts covered messages when recorded. Missing fields are omitted. |
-| `agent.subagent_start`, `agent.subagent_end`, `agent.skill_load` | Reserved for subagents and skills. |
+| `agent.subagent_start`, `agent.subagent_end`, `agent.skill_load` | Subagent and skill events are defined in the [plugin contract](agent-plugins.md#agent-protokoll-and-errors). |
 
 Message, argument and result previews are limited to 512 Unicode code points.
 For a KB reader without citation visibility, successful non-memory tool results
@@ -773,3 +773,8 @@ For an async pause, reload the turn snapshot and check `approvalPending` and `st
 - Deleting the chat (`DELETE /api/chats/{id}`), leaving the KB, or deleting the KB also deletes the agent's stored conversation state for those chats.
 - Request-bound pauses can be restored from the client's stored interrupt event.
 - Usage: each new question counts once in the usage ledger (`surface: web`); resumes do not count.
+
+
+### Plugin script approval
+
+For `metadata.tool == "run_skill_script"`, the card displays the snapshot's command, source, plugin, skill and revision from `metadata.request.toolConfirmation.payload`. The existing resume shape and `allowChat` switch apply. Use the ordinary automatic approval event and file attachment events. The protocol tool-use, confirmation request and tool-result details include the script path. [Payload, size limits and grant scope](agent-plugins.md#running-a-skill-script)

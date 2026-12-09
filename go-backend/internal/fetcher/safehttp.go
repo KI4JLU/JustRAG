@@ -46,3 +46,16 @@ var safeTransport = sync.OnceValue(func() *http.Transport {
 	transport.IdleConnTimeout = 90 * time.Second
 	return transport
 })
+
+// DirectHTTPClient checks the destination at dial time, even when it matches
+// a configured proxy address. Plugin sync and MCP require this egress policy.
+func DirectHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: directTransport()}
+}
+
+var directTransport = sync.OnceValue(func() *http.Transport {
+	transport := safeTransport().Clone()
+	transport.Proxy = nil
+	transport.DialContext = guardedDialContext(5*time.Second, nil)
+	return transport
+})

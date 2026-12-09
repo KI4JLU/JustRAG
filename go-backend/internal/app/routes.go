@@ -1283,6 +1283,13 @@ func (rc *routeCtx) AgentGenerateChain(h http.HandlerFunc) http.Handler {
 	return rc.agentLimit("agent_generate", 10, h)
 }
 
+func (rc *routeCtx) pluginWebhookChain(h http.HandlerFunc) http.Handler {
+	limit := middleware.NewRedisRateLimiter(rc.infra.rdb.Client, middleware.RedisRateLimitConfig{
+		Max: 60, Window: time.Minute, Category: "plugin_webhook", FailClosed: true,
+	})
+	return limit.Middleware(h)
+}
+
 func (rc *routeCtx) agentLimit(category string, maxRequests int, h http.HandlerFunc) http.Handler {
 	limit := middleware.NewRedisRateLimiter(rc.infra.rdb.Client, middleware.RedisRateLimitConfig{
 		Max: maxRequests, Window: time.Minute, Category: category, Key: userRateKey,
@@ -1520,6 +1527,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	agentChatConfluence := confluence.NewStore(rc.infra.db.Main)
 	agentChat := chat.NewAgentChatHandler(chat.AgentChatDeps{
 		CodeExecutor:  codeExecutor,
+		PluginQueue:   rc.infra.asynqClient,
 		Store:         rc.chatStore,
 		SiteConfig:    rc.chatStore,
 		KBConfig:      rc.kbConfigStore,
@@ -1600,6 +1608,18 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("POST /api/kb/{id}/chat", chatRL.Middleware(rc.kbUseChain(chatHandler.SendMessage)))
 	// Agentic chat (AG-UI). 404 unless chat_agent_chat_enabled is on for the
 	// KB; same auth + KB-view chain and "chat" rate limiter as the route above.
+	rc.mux.Handle("GET /api/admin/agent-plugins", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("POST /api/admin/agent-plugins", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("GET /api/admin/agent-plugins/{id}", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("PUT /api/admin/agent-plugins/{id}", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("DELETE /api/admin/agent-plugins/{id}", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("POST /api/webhooks/agent-plugins/{id}", rc.pluginWebhookChain(agentChat.PluginWebhook))
+	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/webhook-secret", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("DELETE /api/admin/agent-plugins/{id}/webhook-secret", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/sync", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("POST /api/admin/agent-plugins/{id}/activate", rc.adminChain(agentChat.AdminPlugins))
+	rc.mux.Handle("GET /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))
+	rc.mux.Handle("PUT /api/agents/{agentId}/plugins", rc.authMw.Authenticate(http.HandlerFunc(agentChat.UserPlugins)))
 	rc.mux.Handle("GET /api/admin/agents", rc.adminChain(agentChat.AdminAgents))
 	rc.mux.Handle("PUT /api/admin/agents/{agentId}", rc.adminChain(agentChat.UpdateAgent))
 	rc.mux.Handle("GET /api/chats/{id}/agent-events", rc.adminChain(agentChat.AgentEvents))

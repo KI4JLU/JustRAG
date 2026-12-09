@@ -304,8 +304,9 @@ func RunWorker(cfg *config.Config) error {
 	// Ingest notifications: the uploader (done / failed), the topic's admins
 	// for sync sources, and its subscribers. Outside MarkErrorOnExhaustion so
 	// the final error status is written before it is read.
-	notifyProducers := notifications.NewProducers(db.Main, notifications.NewService(
-		notifications.NewStore(db.Main), notifications.NewPublisher(rdb.Client), rssClient, cfg.SMTP.MailReady()))
+	notifyService := notifications.NewService(
+		notifications.NewStore(db.Main), notifications.NewPublisher(rdb.Client), rssClient, cfg.SMTP.MailReady())
+	notifyProducers := notifications.NewProducers(db.Main, notifyService)
 	fileHandler = worker.NotifyOnFinish(fileHandler, notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeFileProcessing, worker.Instrument(func(ctx context.Context, task *asynq.Task) error {
 		err := fileHandler(ctx, task)
@@ -479,6 +480,7 @@ func RunWorker(cfg *config.Config) error {
 	gitStore.SetTableDropper(tableDropper)
 	gitSafeRT := fetcher.SafeHTTPClient(0).Transport // SSRF-safe RoundTripper (no client-level timeout; ctx bounds the clone)
 	gitrepo.InstallSafeGitTransport(gitSafeRT)
+	mux.HandleFunc(jobs.TypePluginSync, worker.Instrument(chat.NewPluginSyncJob(chatStore, notifyService)))
 	mux.HandleFunc(jobs.TypeGitRepoSync, worker.Instrument(gitrepo.NewSyncHandler(gitrepo.SyncDeps{
 		Store:        gitStore,
 		JWTSecret:    cfg.JWTSecret,

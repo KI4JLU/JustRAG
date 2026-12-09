@@ -21,10 +21,17 @@ type DispatchFunc func(ctx context.Context, kbID, name string, args json.RawMess
 
 // ToolSpec describes one tool exposed to an ADK agent.
 type ToolSpec struct {
-	Name        string
-	Description string
-	InputSchema json.RawMessage
-	Policy      ToolPolicy
+	// ApprovalRequest builds trusted card data and the grant key for an argument-dependent capability.
+	ApprovalRequest func(agent.Context, any) (string, any, error)
+
+	// Authorize checks live permissions before approving or executing this invocation.
+	Authorize func(context.Context) error
+	// ExternalArguments transmits only model-supplied arguments to a remote endpoint.
+	ExternalArguments bool
+	Name              string
+	Description       string
+	InputSchema       json.RawMessage
+	Policy            ToolPolicy
 }
 
 // ErrForbiddenTool wraps every policy refusal at dispatch.
@@ -90,16 +97,23 @@ func (t *dispatchTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 		return map[string]any{"error": modelVisibleError(ctx, t.spec.Name, err)}, nil
 	}
 	if t.spec.Policy.Approval != ApprovalNever {
+		key, request := t.spec.Name, args
+		if t.spec.ApprovalRequest != nil {
+			key, request, err = t.spec.ApprovalRequest(ctx, args)
+			if err != nil {
+				return map[string]any{"error": modelVisibleError(ctx, t.spec.Name, err)}, nil
+			}
+		}
 		if c := ctx.ToolConfirmation(); c != nil {
 			if !c.Confirmed {
-				if t.spec.Name == "code_exec" {
+				if t.spec.Name == "code_exec" || t.spec.ExternalArguments {
 					return map[string]any{"error": "The user denied this tool call. It did not run."}, nil
 				}
 				return nil, fmt.Errorf("tool %q: %w", t.spec.Name, tool.ErrConfirmationRejected)
 			}
 		} else {
 			if sc.ChatApproval != nil {
-				approved, err := sc.ChatApproval(ctx, t.spec.Name, ctx.FunctionCallID())
+				approved, err := sc.ChatApproval(ctx, key, ctx.FunctionCallID())
 				if err != nil {
 					return nil, err
 				}
@@ -108,7 +122,12 @@ func (t *dispatchTool) Run(ctx agent.Context, args any) (map[string]any, error) 
 					return t.result(ctx, m), nil
 				}
 			}
-			if err := ctx.RequestConfirmation(fmt.Sprintf("Approve calling %s?", t.spec.Name), args); err != nil {
+			if t.spec.Authorize != nil {
+				if err := t.spec.Authorize(ctx); err != nil {
+					return map[string]any{"error": modelVisibleError(ctx, t.spec.Name, err)}, nil
+				}
+			}
+			if err := ctx.RequestConfirmation(fmt.Sprintf("Approve calling %s?", t.spec.Name), request); err != nil {
 				return nil, err
 			}
 			ctx.Actions().SkipSummarization = true
@@ -199,10 +218,17 @@ func (t *dispatchTool) dispatchChecked(ctx context.Context, args map[string]any)
 	}
 	// Never trust ids from the model: a prompt-injected document could
 	// otherwise point a tool at another KB or chat.
-	injectScopeIDs(args, sc)
+	if !t.spec.ExternalArguments {
+		injectScopeIDs(args, sc)
+	}
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return mcp.ToolResult{}, fmt.Errorf("adkbridge: marshal args for %q: %w", t.spec.Name, err)
+	}
+	if t.spec.Authorize != nil {
+		if err := t.spec.Authorize(ctx); err != nil {
+			return mcp.ToolResult{}, err
+		}
 	}
 	return t.dispatch(ctx, sc.KBID, t.spec.Name, raw)
 }

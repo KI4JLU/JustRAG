@@ -843,6 +843,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		txStep{`DELETE FROM notifications WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notifications_withdrawn WHERE user_id = $1`, []any{userID}}, // migration 0110
 		txStep{`UPDATE notifications SET actor_id = NULL WHERE actor_id = $1`, []any{userID}},
+		txStep{`DELETE FROM harness_plugin_preferences WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notification_preferences WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notification_email_verifications WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM chat_read_state WHERE user_id = $1`, []any{userID}},

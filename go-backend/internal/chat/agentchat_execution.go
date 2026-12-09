@@ -39,7 +39,7 @@ func (h *AgentChatHandler) offersChatApproval(ctx context.Context) bool {
 
 func (h *AgentChatHandler) chatApproval(sc adkbridge.Scope, sink *chatturn.Sink) func(context.Context, string, string) (bool, error) {
 	return func(ctx context.Context, name, callID string) (bool, error) {
-		if name != "code_exec" {
+		if !chatGrantTool(name) && !strings.HasPrefix(name, skillGrantPrefix) {
 			return false, nil
 		}
 		var allowed bool
@@ -49,6 +49,9 @@ func (h *AgentChatHandler) chatApproval(sc adkbridge.Scope, sink *chatturn.Sink)
 			sc.ChatID, sc.UserID, sc.AgentID, name, chatApprovalKey).Scan(&allowed)
 		if err != nil || !allowed {
 			return false, err
+		}
+		if strings.HasPrefix(name, skillGrantPrefix) {
+			name = skillScriptTool
 		}
 		ev := events.NewCustomEvent(agui.ToolApprovalEvent, events.WithValue(map[string]any{
 			"tool": name, "toolCallId": callID, "approved": true, "scope": "chat", "automatic": true,
@@ -78,13 +81,6 @@ func (h *AgentChatHandler) prepareCodeInput(ctx context.Context, in types.RunAge
 	grant, err := validateCodeResume(in, msg, h.offersChatApproval(ctx))
 	if err != nil {
 		return false, err
-	}
-	if props.resumeAnswer && !props.codeEnabled {
-		for _, p := range msg.Parts {
-			if p.FunctionResponse.Response["confirmed"] == true {
-				return false, unavailable
-			}
-		}
 	}
 	return grant, nil
 }
@@ -119,30 +115,36 @@ func validateCodeResume(in types.RunAgentInput, msg *genai.Content, offer bool) 
 	return grant, nil
 }
 
-// Bind grants to the tool named by the committed interrupt, never a tool name
-// in the resume payload. Only code_exec currently accepts a chat allowance.
+func chatGrantTool(name string) bool { return name == "code_exec" || strings.HasPrefix(name, "mcp_") }
+
+// Bind each grant to the server's committed interrupt, never a client tool name.
 func grantCodeApproval(ctx context.Context, tx pgx.Tx, sc adkbridge.Scope, parent adkbridge.Run, entries []types.ResumeEntry) error {
 	for _, entry := range entries {
 		payload, _ := entry.Payload.(map[string]any)
 		if payload["scope"] != "chat" {
 			continue
 		}
-		if !slices.ContainsFunc(parent.Interrupts, func(p adkbridge.OpenInterrupt) bool {
-			return p.ID == entry.InterruptID && p.Reason == "tool_approval" && p.Tool == "code_exec"
-		}) {
+		i := slices.IndexFunc(parent.Interrupts, func(p adkbridge.OpenInterrupt) bool {
+			return p.ID == entry.InterruptID && p.Reason == "tool_approval" && (chatGrantTool(p.Tool) || p.Tool == skillScriptTool && strings.HasPrefix(p.GrantKey, skillGrantPrefix))
+		})
+		if i < 0 {
 			return &agui.InputError{Status: http.StatusBadRequest, Code: "bad_resume"}
 		}
-	}
-	tag, err := tx.Exec(ctx, `UPDATE chats SET harness_allowed_tools=CASE WHEN 'code_exec'=ANY(harness_allowed_tools)
-        THEN harness_allowed_tools ELSE array_append(harness_allowed_tools,'code_exec') END
-        WHERE id=$1 AND user_id=$2 AND harness_agent_id=$3 AND
-        COALESCE((SELECT NULLIF(btrim(value),'') FROM site_configs WHERE key=$4 FOR SHARE),'true')='true'`,
-		parent.ThreadID, sc.UserID, sc.AgentID, chatApprovalKey)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return &agui.InputError{Status: http.StatusForbidden, Code: "chat_approval_disabled"}
+		key := parent.Interrupts[i].Tool
+		if key == skillScriptTool {
+			key = parent.Interrupts[i].GrantKey
+		}
+		tag, err := tx.Exec(ctx, `UPDATE chats SET harness_allowed_tools=CASE WHEN $5=ANY(harness_allowed_tools)
+     THEN harness_allowed_tools ELSE array_append(harness_allowed_tools,$5) END
+     WHERE id=$1 AND user_id=$2 AND harness_agent_id=$3 AND
+     COALESCE((SELECT NULLIF(btrim(value),'') FROM site_configs WHERE key=$4 FOR SHARE),'true')='true'`,
+			parent.ThreadID, sc.UserID, sc.AgentID, chatApprovalKey, key)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return &agui.InputError{Status: http.StatusForbidden, Code: "chat_approval_disabled"}
+		}
 	}
 	return nil
 }
@@ -187,6 +189,7 @@ func checkAttachmentOwners(ctx context.Context, tx pgx.Tx, userID string, ids []
 // codeResume is private to the server. Evidence keeps the same numbers across
 // approval requests, including when a resumed model asks for more code.
 type codeResume struct {
+	Tools    []string
 	ChunkIDs []string
 	Outputs  []codeexec.OutputFile
 	Sources  []ChatSource
@@ -279,7 +282,7 @@ func codeTurnBudget(budget time.Duration, enabled bool) time.Duration {
 	return budget
 }
 
-func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Snapshot, sc *adkbridge.Scope, props *agentChatProps, retriever *AgentRetriever, sink *chatturn.Sink) (context.Context, *codeexec.Turn, error) {
+func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Snapshot, sc *adkbridge.Scope, props *agentChatProps, retriever *AgentRetriever) (context.Context, *codeexec.Turn, error) {
 	if !props.codeEnabled && !props.resumeAnswer {
 		return ctx, nil, nil
 	}
@@ -294,6 +297,7 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 		if prior == nil {
 			return ctx, nil, errors.New("missing code approval context")
 		}
+		props.resumeTools = prior.Tools
 		if retriever != nil {
 			if len(prior.ChunkIDs) != len(prior.Sources) {
 				return ctx, nil, errors.New("invalid code approval sources")
@@ -306,6 +310,9 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 			retriever.called = true
 		}
 	}
+	if !props.codeEnabled && (prior == nil || len(prior.Outputs) == 0) {
+		return ctx, nil, nil
+	}
 	codeTurn, manifest, err := h.codeTurn(ctx, *sc, prior)
 	props.fileInstruction = manifest
 	if err != nil {
@@ -313,7 +320,16 @@ func (h *AgentChatHandler) prepareCodeTurn(ctx context.Context, turn chatturn.Sn
 	}
 	if props.codeEnabled {
 		ctx = codeexec.WithTurn(ctx, codeTurn)
-		sc.ChatApproval = h.chatApproval(*sc, sink)
 	}
 	return ctx, codeTurn, nil
+}
+
+type disabledConnectorResume struct {
+	disabledCodeResume
+	name string
+}
+
+func (t disabledConnectorResume) Name() string { return t.name }
+func (t disabledConnectorResume) Run(agent.Context, any) (map[string]any, error) {
+	return map[string]any{"error": "Tool call did not run. Its availability or definition changed."}, nil
 }
