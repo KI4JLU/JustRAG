@@ -15,7 +15,12 @@ name: Atlas board sync
 #
 # pull_request_target runs this file and the script from the default branch
 # and never checks out PR code, so fork PRs can't reach the App key. The PR
-# body is read as data inside the script, never put into a shell.
+# body is read as data inside the script, never put into a shell. A PR from a
+# fork by someone outside the org changes nothing until a maintainer merges it.
+#
+# Concurrency is per PR: a run for one PR never drops the pending run of
+# another. Runs for two PRs naming the same issue may overlap, but each reads
+# every PR's state live, so both write the same status.
 
 on:
   pull_request_target:
