@@ -20,6 +20,7 @@ import (
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/jobs"
 	"github.com/justrag/go-backend/internal/research"
+	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/sserelay"
 	"github.com/justrag/go-backend/internal/userfiles"
 )
@@ -97,14 +98,14 @@ func (s *stubRuns) ListRunning(_ context.Context, userID, kb string) ([]research
 	return out, nil
 }
 
-func (s *stubRuns) End(_ context.Context, id, status, _ string) error {
+func (s *stubRuns) End(_ context.Context, id, status, _ string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ended[id] = status
 	if r, ok := s.runs[id]; ok {
 		r.Status = status
 	}
-	return nil
+	return true, nil
 }
 
 type stubEnqueuer struct {
@@ -461,10 +462,12 @@ func TestEvents_DisconnectWhileRunningSetsNoAbort(t *testing.T) {
 	req.SetPathValue("runId", runID)
 	req = withUser(req, runnerID)
 	exited := make(chan struct{})
-	go func() {
+	returned := false
+	safego.GoCtx(ctx, func() {
 		defer close(exited)
 		f.h.Events(httptest.NewRecorder(), req)
-	}()
+		returned = true // not reached when Events panics (safego recovers)
+	})
 	ch := research.ChannelOf(runID)
 	for i := 0; i < 200 && f.mr.PubSubNumSub(ch)[ch] == 0; i++ {
 		time.Sleep(10 * time.Millisecond)
@@ -474,6 +477,9 @@ func TestEvents_DisconnectWhileRunningSetsNoAbort(t *testing.T) {
 	case <-exited:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stream did not end after the client left")
+	}
+	if !returned {
+		t.Fatal("Events panicked")
 	}
 	if f.mr.Exists(research.AbortKeyOf(runID)) {
 		t.Fatal("a closed stream set the abort key")

@@ -271,19 +271,21 @@ func (s *RunStore) Complete(ctx context.Context, id, userFileID string, urls []s
 }
 
 // End marks a running run cancelled or failed; msg is the reason ("" for
-// none). A run that ended already keeps its status.
-func (s *RunStore) End(ctx context.Context, id, status, msg string) error {
+// none). A run that ended already keeps its status. False: it had ended
+// (the cancel button won), so nobody is to be told it failed.
+func (s *RunStore) End(ctx context.Context, id, status, msg string) (bool, error) {
 	if status != RunCancelled && status != RunFailed {
-		return fmt.Errorf("end research run: status %q", status)
+		return false, fmt.Errorf("end research run: status %q", status)
 	}
 	var reason *string
 	if msg != "" {
 		reason = &msg
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE research_runs
+	tag, err := s.pool.Exec(ctx, `UPDATE research_runs
 		SET status = $2, error = $3, finished_at = now()
-		WHERE id = $1::uuid AND status = 'running'`, id, status, reason); err != nil {
-		return fmt.Errorf("end research run: %w", err)
+		WHERE id = $1::uuid AND status = 'running'`, id, status, reason)
+	if err != nil {
+		return false, fmt.Errorf("end research run: %w", err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
 }

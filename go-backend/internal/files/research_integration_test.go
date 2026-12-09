@@ -136,8 +136,8 @@ func TestResearchRunsAndWriterEndToEnd(t *testing.T) {
 	if err := runs.Complete(ctx, run.ID, ufID, []string{"https://a.example/"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runs.End(ctx, run.ID, research.RunCancelled, "late"); err != nil {
-		t.Fatal(err)
+	if ended, err := runs.End(ctx, run.ID, research.RunCancelled, "late"); err != nil || ended {
+		t.Fatalf("end of a complete run = %v, %v; want it kept", ended, err)
 	}
 	got, err := runs.Get(ctx, run.ID)
 	if err != nil || got.Status != research.RunComplete || got.UserFileID != ufID || string(got.Progress) == "" {
@@ -352,6 +352,11 @@ func TestResearchRunsCancelStoringAndStaleness(t *testing.T) {
 	}
 	if ok, err := runs.MarkStoring(ctx, a.ID); err != nil || ok {
 		t.Fatalf("storing after cancel = %v, %v; want false", ok, err)
+	}
+	// The worker's failure after the cancel won changes nothing and tells
+	// nobody (End: false).
+	if ended, err := runs.End(ctx, a.ID, research.RunFailed, "LLM down"); err != nil || ended {
+		t.Fatalf("End after Cancel = %v, %v; want false", ended, err)
 	}
 	if ok, err := runs.Start(ctx, a.ID); err != nil || ok {
 		t.Fatalf("start after cancel = %v, %v; want false", ok, err)

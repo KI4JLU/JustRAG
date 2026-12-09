@@ -33,7 +33,7 @@ type ResearchRuns interface {
 	MarkStoring(ctx context.Context, id string) (bool, error)
 	SetProgress(ctx context.Context, id string, event []byte) error
 	Complete(ctx context.Context, id, userFileID string, urls []string) error
-	End(ctx context.Context, id, status, msg string) error
+	End(ctx context.Context, id, status, msg string) (bool, error)
 }
 
 // ResearchReportWriter stores a finished report as a library source
@@ -131,14 +131,12 @@ func NewResearchExecutionHandler(d ResearchDeps) asynq.HandlerFunc {
 			// Ended already (a retry after the end).
 			return nil
 		case run.KBID == "":
-			d.end(ctx, run, research.RunFailed, "topic deleted")
-			d.notifyFailed(ctx, run)
+			d.failRun(ctx, ctx, run, "topic deleted")
 			return nil
 		case research.Storing(run):
 			// An earlier attempt stopped while storing its report: it may be
 			// stored already, and a second report would be a duplicate.
-			d.end(ctx, run, research.RunFailed, "interrupted while storing the report")
-			d.notifyFailed(ctx, run)
+			d.failRun(ctx, ctx, run, "interrupted while storing the report")
 			return nil
 		}
 		return d.execute(ctx, run, newAgent(run, webClient))
@@ -220,8 +218,7 @@ func (d ResearchDeps) execute(jobCtx context.Context, run *research.Run, agent R
 		log.Info("research worker: cancelled")
 		return nil
 	case errors.Is(jobCtx.Err(), context.DeadlineExceeded):
-		d.end(ctx, run, research.RunFailed, "timed out")
-		d.notifyFailed(bg, run)
+		d.failRun(ctx, bg, run, "timed out")
 		log.Warn("research worker: timed out")
 		return nil
 	case jobCtx.Err() != nil:
@@ -230,16 +227,14 @@ func (d ResearchDeps) execute(jobCtx context.Context, run *research.Run, agent R
 		return fmt.Errorf("research: interrupted: %w", jobCtx.Err())
 	case cancelled:
 		// The agent stopped without the cancel button or a job end.
-		d.end(ctx, run, research.RunFailed, "research stopped")
-		d.notifyFailed(bg, run)
+		d.failRun(ctx, bg, run, "research stopped")
 		return nil
 	case report == "":
 		msg := agentErr
 		if msg == "" {
 			msg = "research produced no report"
 		}
-		d.end(ctx, run, research.RunFailed, msg)
-		d.notifyFailed(bg, run)
+		d.failRun(ctx, bg, run, msg)
 		log.Warn("research worker: failed", "error", msg)
 		return nil
 	}
@@ -249,8 +244,7 @@ func (d ResearchDeps) execute(jobCtx context.Context, run *research.Run, agent R
 	// button competes for the same row: if it won, store nothing.
 	marked, err := d.Runs.MarkStoring(bg, run.ID)
 	if err != nil {
-		d.end(ctx, run, research.RunFailed, "storing the report failed")
-		d.notifyFailed(bg, run)
+		d.failRun(ctx, bg, run, "storing the report failed")
 		log.Error("research worker: mark storing", "error", err)
 		return nil
 	}
@@ -260,8 +254,7 @@ func (d ResearchDeps) execute(jobCtx context.Context, run *research.Run, agent R
 	}
 	saved, err := d.store(bg, run, report, findings)
 	if err != nil {
-		d.end(ctx, run, research.RunFailed, "storing the report failed")
-		d.notifyFailed(bg, run)
+		d.failRun(ctx, bg, run, "storing the report failed")
 		d.publishJSON(ctx, channel, map[string]any{"type": "error", "message": "storing the report failed", "timestamp": time.Now().UnixMilli()})
 		log.Error("research worker: store report", "error", err)
 		return nil
@@ -348,11 +341,25 @@ func (d ResearchDeps) aborted(ctx context.Context, runID string) bool {
 	return err == nil && v != ""
 }
 
-func (d ResearchDeps) end(ctx context.Context, run *research.Run, status, msg string) {
+// end ends run and reports whether this call ended it: false when it had
+// ended already (the cancel button won the row). A failed write counts as
+// ended, so a real failure is still told.
+func (d ResearchDeps) end(ctx context.Context, run *research.Run, status, msg string) bool {
 	ctx, cancel := detached(ctx, bookkeepingTimeout)
 	defer cancel()
-	if err := d.Runs.End(ctx, run.ID, status, msg); err != nil {
+	ended, err := d.Runs.End(ctx, run.ID, status, msg)
+	if err != nil {
 		slog.Warn("research worker: end run", "runId", run.ID, "status", status, "error", err)
+		return true
+	}
+	return ended
+}
+
+// failRun ends run failed and tells the runner, unless it had ended already
+// (a cancelled run is not reported as failed).
+func (d ResearchDeps) failRun(ctx, notifyCtx context.Context, run *research.Run, msg string) {
+	if d.end(ctx, run, research.RunFailed, msg) {
+		d.notifyFailed(notifyCtx, run)
 	}
 }
 

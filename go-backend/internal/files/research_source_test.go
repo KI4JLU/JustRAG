@@ -244,9 +244,10 @@ func TestResearchSourceWriter_NewVersionAlreadyInTopicReplacesEarlierCopy(t *tes
 	}
 }
 
-// Oracle: the runner is told once the report is searchable. A copy of the
-// same report still being indexed for them is told by its ingest's end; a
-// failed one is queued again as the file retry does, and told likewise.
+// Oracle: the runner is told once the report is searchable. A failed copy
+// of the same report is queued again as the file retry does, and its
+// ingest's end tells them; a copy already being indexed may be a re-embed
+// that tells nobody (CodeRabbit on #314), so the run's end tells them.
 func TestResearchSourceWriter_ExistingCopyByState(t *testing.T) {
 	for _, tc := range []struct {
 		state    string
@@ -254,7 +255,8 @@ func TestResearchSourceWriter_ExistingCopyByState(t *testing.T) {
 		requeued bool
 	}{
 		{"completed", false, false},
-		{"processing", true, false},
+		{"processing", false, false},
+		{"pending", false, false},
 		{"error", true, true},
 	} {
 		t.Run(tc.state, func(t *testing.T) {

@@ -43,6 +43,8 @@ type fakeRuns struct {
 	cancelled bool
 	// cancelAtStoring: the cancel button wins the row against MarkStoring.
 	cancelAtStoring bool
+	// cancelledAtEnd: the cancel button ended the row before the worker's End.
+	cancelledAtEnd bool
 }
 
 func (f *fakeRuns) note(s string) {
@@ -88,9 +90,12 @@ func (f *fakeRuns) Complete(_ context.Context, _ string, userFileID string, urls
 	return nil
 }
 
-func (f *fakeRuns) End(_ context.Context, _ string, status, msg string) error {
+func (f *fakeRuns) End(_ context.Context, _ string, status, msg string) (bool, error) {
+	if f.cancelledAtEnd {
+		return false, nil
+	}
 	f.ended, f.endMsg = status, msg
-	return nil
+	return true, nil
 }
 
 type fakeWriter struct {
@@ -310,6 +315,20 @@ func TestResearchJob_FailureNotifies(t *testing.T) {
 	}
 	if len(f.notifier.failed) != 1 || f.notifier.failed[0] != rsUserID+":Klimawandel" {
 		t.Fatalf("notifications = %v", f.notifier.failed)
+	}
+}
+
+// Oracle: CodeRabbit on #314 — the cancel button ended the row before the
+// worker's failure (the abort key not yet set): the run stays cancelled and
+// nobody is told it failed.
+func TestResearchJob_FailureAfterCancelNotifiesNobody(t *testing.T) {
+	f, h := newResearchFixture(t, scriptedAgent{events: []research.ProgressEvent{{Type: "error", Message: "LLM down"}}}, true)
+	f.runs.cancelledAtEnd = true
+	if err := h(context.Background(), researchTask(t)); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.notifier.failed) != 0 {
+		t.Fatalf("failed notifications = %v, want none for a cancelled run", f.notifier.failed)
 	}
 }
 

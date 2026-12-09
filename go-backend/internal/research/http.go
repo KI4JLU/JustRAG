@@ -42,7 +42,7 @@ type Runs interface {
 	Create(ctx context.Context, n NewRun) (*Run, error)
 	Get(ctx context.Context, id string) (*Run, error)
 	ListRunning(ctx context.Context, userID, kbID string) ([]Run, error)
-	End(ctx context.Context, id, status, msg string) error
+	End(ctx context.Context, id, status, msg string) (bool, error)
 	Cancel(ctx context.Context, id string) (bool, error)
 }
 
@@ -227,7 +227,7 @@ func (h *Handler) StartWebResearch(w http.ResponseWriter, r *http.Request) {
 		// Detached so a client gone meanwhile cannot leave the run counting
 		// toward the cap; bounded so a full pool cannot hold the handler.
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		endErr := h.runs.End(endCtx, run.ID, RunFailed, "could not be queued")
+		_, endErr := h.runs.End(endCtx, run.ID, RunFailed, "could not be queued")
 		cancel()
 		if endErr != nil {
 			logctx.From(ctx).Warn("research: end unqueued run", "runId", run.ID, "error", endErr)

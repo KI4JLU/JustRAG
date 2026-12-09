@@ -209,8 +209,7 @@ func (w *ResearchSourceWriter) WriteReport(ctx context.Context, r ResearchReport
 // reuseCopy takes the topic's copy of this very report (an earlier run, or
 // a concurrent one, wrote the same text). It takes the earlier report's
 // place as a new copy would. Indexing tells the caller whether an ingest's
-// end will tell the runner: a copy still being indexed for them, or one
-// that had failed and is queued again. The report is stored either way, so
+// end will tell the runner: only a failed copy queued again here. The report is stored either way, so
 // a failure here only logs.
 func (w *ResearchSourceWriter) reuseCopy(ctx context.Context, r ResearchReport, uf *userfiles.UserFile, copyID, replaces string) SavedReport {
 	saved := SavedReport{UserFileID: uf.ID, CopyID: copyID}
@@ -227,9 +226,10 @@ func (w *ResearchSourceWriter) reuseCopy(ctx context.Context, r ResearchReport, 
 		return saved
 	}
 	toldAtEnd := r.UploaderID != "" && uploader == r.UploaderID
+	// Only an ingest queued here is known to tell the runner at its end: a
+	// copy already pending or processing may be a re-embed that tells
+	// nobody, so the run's end tells them (a rare double is the lesser harm).
 	switch status {
-	case "pending", "processing":
-		saved.Indexing = toldAtEnd
 	case "error":
 		// A failed copy is queued again, as the file's retry does.
 		if w.enq == nil {
