@@ -184,7 +184,8 @@ A text source is a library file of its author (named after the title: `/` and `\
 
 A web research run ends as a library source, not a chat (API.md "Research and export" has the
 run endpoints). The finished report is a Markdown library file of the runner (`origin:
-"research"`, named after the goal with `.md`, deduplicated by content, quota-charged; a dedup hit
+"research"`, named after the goal with `.md`, deduplicated by content, quota-charged — a full library refuses the start with `413
+quota_exceeded`, and a run that started stores its report even past the quota; a dedup hit
 on the caller's own upload or text becomes that report, `origin` included) — the
 goal as its title, the report, then the cited pages as a numbered `Sources`/`Quellen` list —
 and the KB row is its copy (`origin: "research"`, `uploadedBy` = the runner, `name` = the goal),

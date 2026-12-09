@@ -1678,8 +1678,13 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	if rc.kgGraphHandler != nil {
 		rc.kgGraphHandler.SetRelay(relay)
 	}
+	researchLibrary := userfiles.NewStore(rc.infra.db.Main)
 	researchHandler := research.NewHandler(research.NewRunStore(rc.infra.db.Main), relay, rc.infra.asynqClient,
-		rc.infra.rdb.Client, rc.chatStore, userfiles.NewStore(rc.infra.db.Main), rc.infra.stor)
+		rc.infra.rdb.Client, rc.chatStore, researchLibrary, rc.infra.stor)
+	researchQuota := userFileQuota{reader: rc.chatStore}
+	researchHandler.SetQuotaCheck(func(ctx context.Context, ownerID string) error {
+		return userfiles.CheckRoom(ctx, researchLibrary, researchQuota, ownerID, 0)
+	})
 
 	// Misc endpoints — enhance, export (auth required)
 	miscHandler := misc.NewHandler(rc.aiResolver)

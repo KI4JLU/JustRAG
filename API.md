@@ -1279,7 +1279,10 @@ stops it.
   empty topic or one over 2000 characters (counted in runes), `404` when
   `replacesFileId` is not a research report in the caller's library, `429
   {"code": "research_busy"}` while the caller has 3 runs working (in any
-  topic). `replacesFileId` runs a report again: the new report records the
+  topic), `413 {"code": "quota_exceeded"}` (the library upload's body) when
+  the caller's library is full. The quota is checked only here: a run that
+  started stores its report even if the library filled up meanwhile.
+  `replacesFileId` runs a report again: the new report records the
   old one as its earlier version (`replacesId`) and, in this topic, its
   copy takes the old copy's place once indexed (the old library file stays).
 - `GET /kb/{id}/research-runs` (KB view): `{runs: [Run]}`, the caller's

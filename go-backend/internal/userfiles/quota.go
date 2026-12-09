@@ -36,6 +36,34 @@ func EffectiveQuota(ctx context.Context, store Store, reader QuotaReader, ownerI
 	return reader.GlobalQuotaBytes(ctx), nil
 }
 
+// CheckRoom returns a *QuotaError when ownerID's library has no room for
+// add more bytes (add 0: when it is full already), else nil. The quota of
+// work whose size is not known yet (a research run) is checked this way up
+// front, before minutes of work.
+func CheckRoom(ctx context.Context, store Store, reader QuotaReader, ownerID string, add int64) error {
+	quota, err := EffectiveQuota(ctx, store, reader, ownerID)
+	if err != nil || quota <= 0 {
+		return err
+	}
+	used, err := store.UsedBytes(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	full := used >= quota
+	if add > 0 {
+		full = used+add > quota
+	}
+	if !full {
+		return nil
+	}
+	qe := &QuotaError{UsedBytes: used, QuotaBytes: quota}
+	if qe.ChatAttachmentBytes, err = store.ChatAttachmentBytes(ctx, ownerID); err != nil {
+		logctx.From(ctx).Warn("userfiles: read chat attachment bytes for the quota error", "error", err)
+		qe.ChatAttachmentBytes = 0
+	}
+	return qe
+}
+
 // QuotaError is returned by Ingest when the upload would exceed the quota.
 // ChatAttachmentBytes is the part of UsedBytes held by chat attachments: the
 // library list does not show them, so without it a user at quota could find

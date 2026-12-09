@@ -461,3 +461,41 @@ func TestGenerateDocx_NonEmpty(t *testing.T) {
 		t.Fatal("expected a ZIP (PK) document")
 	}
 }
+
+// Oracle: finding "a full library loses the whole report" — a runner whose
+// library is full is refused with the library upload's 413 before a run is
+// recorded or queued; a check that errs otherwise is a 500, no run either.
+func TestStartWebResearch_FullLibraryRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"full", &userfiles.QuotaError{UsedBytes: 10, QuotaBytes: 10}, http.StatusRequestEntityTooLarge},
+		{"check failed", errors.New("db down"), http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "true")
+			var owner string
+			f.h.SetQuotaCheck(func(_ context.Context, ownerID string) error { owner = ownerID; return tc.err })
+			w := httptest.NewRecorder()
+			f.h.StartWebResearch(w, startReq(`{"topic":"x"}`))
+			if w.Code != tc.want || owner != runnerID {
+				t.Fatalf("status = %d (checked %q), want %d: %s", w.Code, owner, tc.want, w.Body.String())
+			}
+			if tc.want == http.StatusRequestEntityTooLarge && !strings.Contains(w.Body.String(), `"code":"quota_exceeded"`) {
+				t.Fatalf("body = %s", w.Body.String())
+			}
+			if len(f.runs.created) != 0 || len(f.enq.tasks) != 0 {
+				t.Fatalf("side effects on refusal: runs %d, tasks %d", len(f.runs.created), len(f.enq.tasks))
+			}
+		})
+	}
+	f := newFixture(t, "true")
+	f.h.SetQuotaCheck(func(context.Context, string) error { return nil })
+	w := httptest.NewRecorder()
+	f.h.StartWebResearch(w, startReq(`{"topic":"x"}`))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("room left: status = %d", w.Code)
+	}
+}

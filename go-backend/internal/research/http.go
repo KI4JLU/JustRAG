@@ -69,6 +69,17 @@ type Handler struct {
 	config  websearch.ConfigReader
 	library Library
 	storage BlobReader
+	// quota reports a full library of the runner (*userfiles.QuotaError);
+	// nil = unchecked. See SetQuotaCheck.
+	quota func(ctx context.Context, ownerID string) error
+}
+
+// SetQuotaCheck makes StartWebResearch refuse a runner whose library is full
+// (413 quota_exceeded): the report becomes a library file, and a run takes
+// minutes of model work the full library would otherwise throw away at its
+// end. check returns a *userfiles.QuotaError for a full library.
+func (h *Handler) SetQuotaCheck(check func(ctx context.Context, ownerID string) error) {
+	h.quota = check
 }
 
 // NewHandler creates a Handler.
@@ -175,6 +186,18 @@ func (h *Handler) StartWebResearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		replaces = uf.ID
+	}
+
+	if h.quota != nil {
+		if err := h.quota(ctx, user.ID); err != nil {
+			var qe *userfiles.QuotaError
+			if errors.As(err, &qe) {
+				userfiles.WriteQuotaExceeded(ctx, w, qe)
+				return
+			}
+			httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("research: check library quota: %w", err))
+			return
+		}
 	}
 
 	run, err := h.runs.Create(ctx, NewRun{
@@ -287,6 +310,9 @@ func (h *Handler) Events(w http.ResponseWriter, r *http.Request) {
 		Channel:     ChannelOf(run.ID),
 		SkipEnqueue: true, // queued by StartWebResearch
 		// No AbortKey: a closed stream must not stop the run.
+		// A run may wait in the queue or work silently for a long time;
+		// only a run past any job's time is over (Get reports it failed).
+		InactivityTimeout: runStaleAfter,
 		AfterSubscribe: func(w http.ResponseWriter) bool {
 			// Read after subscribing, so an end published meanwhile is
 			// either in the snapshot or still to come on the channel.
