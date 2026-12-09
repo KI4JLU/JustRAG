@@ -182,6 +182,9 @@ export function useChat({
   const chatSwitchingRef = useRef(false);
 
   const selectSeqRef = useRef(0);
+  const unmountedRef = useRef(false);
+  // The answer a fork was made at: the first question in the fork follows it, and the server checks that.
+  const forkAnchor = useRef<{ chatId: string; messageId: string } | null>(null);
   const pendingTranscript = useRef<Promise<Message[]> | null>(null);
   // A chat reopened mid-generation may have loaded only the question. Merge
   // its saved answer after that load, preserving any newer local turn.
@@ -252,7 +255,10 @@ export function useChat({
     const fetchChatsTimer = fetchChatsTimerRef;
     const forkFocusTimer = forkFocusTimerRef;
     const chatAbort = chatAbortRef;
+    unmountedRef.current = false;
     return () => {
+      // A branch still being made must not load or send once the view is gone.
+      unmountedRef.current = true;
       clearTimeout(fetchChatsTimer.current);
       clearTimeout(forkFocusTimer.current);
       chatAbort.current?.abort();
@@ -511,7 +517,12 @@ export function useChat({
     }
     if ((!currentKb && !agent) || loading || chatSwitchingRef.current) return false;
 
-    const { text, revision, attachments = [], parentId, uploadStart } = submitted ?? { text: draft.get(), revision: draft.getRevision() };
+    const { text, revision, attachments = [], uploadStart } = submitted ?? { text: draft.get(), revision: draft.getRevision() };
+    // The first question typed into a fork of an agent chat names the answer it was forked at.
+    const anchor = forkAnchor.current;
+    forkAnchor.current = null;
+    const parentId = submitted?.parentId !== undefined ? submitted.parentId
+      : agent && anchor && anchor.chatId === activeChatIdRef.current && anchor.messageId === activeLeafId ? anchor.messageId : undefined;
     const userMessage = (uploadStart ?? text).trim();
     if (!userMessage) return false;
 
@@ -618,23 +629,30 @@ export function useChat({
     // While a chat loads, the id is already the new chat's and the screen
     // still shows the old one: a branch would copy the wrong chat.
     if (!chatId || chatSwitchingRef.current || (messageId && isTempMessageId(messageId))) return null;
+    const selection = selectSeqRef.current;
     try {
       const res = await axios.post(`${API_BASE_URL}/api/chats/${chatId}/branch`, messageId ? { messageId } : {});
       const { copiedMessageId, ...branch } = res.data as ChatEntry & { copiedMessageId?: string };
       addChat(branch);
-      // The user went elsewhere while the branch was made: it joins the
-      // history, but must not pull them back or send into it.
-      if (activeChatIdRef.current !== chatId) return null;
+      // The user went elsewhere while the branch was made (another chat, a new
+      // one, another view): it joins the history, but must not pull them back
+      // or send into it.
+      if (activeChatIdRef.current !== chatId || selection !== selectSeqRef.current || unmountedRef.current) {
+        agent?.onBranched?.(branch, false);
+        return null;
+      }
+      // An agent chat is a URL of its own: the frame moves there before the branch loads.
+      agent?.onBranched?.(branch, true);
       // Failed (toasted; the branch stays open, empty and locked) or
       // overtaken by another selection: the caller must not send.
-      if (!(await handleSelectChat(branch, { carryDraft: true }))) return null;
+      if (!(await handleSelectChat(branch, { carryDraft: true })) || unmountedRef.current) return null;
       return copiedMessageId;
     } catch (err: unknown) {
       console.error('Failed to branch chat:', err);
       toast.error(t('chatBranchFailed'));
       return null;
     }
-  }, [activeChatIdRef, handleSelectChat, toast, t, addChat]);
+  }, [activeChatIdRef, handleSelectChat, toast, t, addChat, agent]);
 
   const handleEditSubmit = useCallback(async (messageId: string, newContent: string) => {
     const msg = messageTreeRef.current.get(messageId);
@@ -660,9 +678,11 @@ export function useChat({
   }, [messageTreeRef, draft, openBranch, handleSendMessage]);
 
   const handleForkFromMessage = useCallback(async (messageId: string) => {
-    if (await openBranch(messageId) === null) return;
+    const copied = await openBranch(messageId);
+    if (copied === null) return;
+    if (copied && activeChatIdRef.current) forkAnchor.current = { chatId: activeChatIdRef.current, messageId: copied };
     forkFocusTimerRef.current = setTimeout(() => textareaRef.current?.focus(), 50);
-  }, [openBranch]);
+  }, [openBranch, activeChatIdRef]);
 
   /**
    * "Antwort neu generieren" — a second answer under the SAME question.

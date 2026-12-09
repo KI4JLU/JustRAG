@@ -154,7 +154,7 @@ function AuthenticatedAppInner() {
   const onAgent = view === 'agent-start' || !!agentEntry;
   const onTopic = view === 'kb' || (view === 'chat' && !agentEntry);
   const [agentDraftKey, setAgentDraftKey] = useState(0);
-  const [admittedDraft, setAdmittedDraft] = useState<{ chatId: string; key: number } | null>(null);
+  const [admittedDraft, setAdmittedDraft] = useState<{ chatId: string; key: number | string } | null>(null);
   // Once the saved route owns this composer, a later visit to /chat needs a fresh draft.
   if (agentEntry && admittedDraft?.chatId === agentEntry.id && agentDraftKey === admittedDraft.key) {
     setAgentDraftKey(agentDraftKey + 1);
@@ -672,6 +672,16 @@ function AuthenticatedAppInner() {
   if (onAgent) {
     main = visibleAgent ? <AgentChatView key={agentViewKey} agent={visibleAgent} entry={agentEntry} topics={topics} onNewChat={agent ? hostActions.newChat : undefined}
       topicsStatus={kbMgmt.kbsStatus} reloadTopics={kbMgmt.fetchKBs} resolveTopic={kbMgmt.resolveKbForRoute}
+      // A branch is shown by the view that made it (same key), so the turn it then starts keeps its stream.
+      onBranch={(entry, open) => {
+        // No turn is admitted for a plain fork: the branch joins the history here.
+        const topic = entry.kbId ? topics.get(entry.kbId) : undefined;
+        insertChat({ ...entry, kbName: topic?.name ?? '', kbVisibility: topic?.visibility ?? '', kbRole: topic?.myRole ?? '' });
+        remember(entry.id, entry.kbId, entry);
+        if (!open) return;
+        setAdmittedDraft({ chatId: entry.id, key: agentViewKey });
+        navigateTo({ view: 'chat', chatId: entry.id }, { keepSearch: true });
+      }}
       onEntry={entry => {
         remember(entry.id, entry.kbId, entry);
         if (!agentEntry) {

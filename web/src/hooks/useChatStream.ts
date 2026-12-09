@@ -227,7 +227,13 @@ export function useChatStream({
     try {
       const agentRequest = {
         ...(originChatId && { threadId: originChatId }),
-        forwardedProps: { language, ...(kbId && { kbId }), ...(opts?.attachmentIds?.length && { attachmentIds: opts.attachmentIds }) },
+        forwardedProps: {
+          language, ...(kbId && { kbId }), ...(opts?.attachmentIds?.length && { attachmentIds: opts.attachmentIds }),
+          // In a branch the server checks the anchor: a new answer names its stored question,
+          // an edited question the message it follows. An ordinary send follows the latest message.
+          ...(regenerateOf ? { regenerateOfMessageId: regenerateOf.aiMessageId }
+            : editParentId && parentId ? { parentId } : {}),
+        },
       };
       const body = JSON.stringify(agent ? { ...agentRequest, message: userMessage } : {
         message: userMessage,
@@ -262,7 +268,8 @@ export function useChatStream({
       if (regenerateRetry) regenerateRetry.request = attempt;
       else attempts.current.set(scope, attempt);
       const response = agent ? await postAgentTurn(agent.agentId, attempt.key, abortController.signal, {
-        ...agentRequest, messages: [{ id: attempt.key, role: 'user', content: userMessage }],
+        // A new answer sends no message: the question is the stored one.
+        ...agentRequest, messages: regenerateOf ? [] : [{ id: attempt.key, role: 'user', content: userMessage }],
       }) : await authFetch(`${API_BASE_URL}/api/kb/${kbId}/chat?stream=true`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `"${attempt.key}"` },

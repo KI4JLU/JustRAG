@@ -69,6 +69,9 @@ interface MessageBubbleProps {
      */
     showCitations?: boolean;
     literalBrackets?: boolean;
+    /** false leaves out the "no matching sources" note under an answer without
+     * cited sources — an agent answer often needs none. */
+    noSourcesNote?: boolean;
 }
 
 interface ConfidenceProps {
@@ -223,7 +226,7 @@ function ConflictsDetails({ conflicts, t }: { conflicts: MessageConflict[]; t: (
     );
 }
 
-function MessageBubble({ blockRemoteMedia, literalBrackets, message: rawMessage, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
+function MessageBubble({ blockRemoteMedia, literalBrackets, noSourcesNote = true, message: rawMessage, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
     const { t, language } = useTheme();
     // An answer without its citations for a caller who may not see them.
     // Everything below — rendering, copy and export — reads this one object.
@@ -553,7 +556,7 @@ function MessageBubble({ blockRemoteMedia, literalBrackets, message: rawMessage,
                                     <span className="font-medium">{t('answerSourcesToggle')} · {citationModel.cited.length}</span>
                                     <ChevronDown className="size-4 transition-transform motion-reduce:transition-none group-data-[state=open]:rotate-180" aria-hidden="true" />
                                 </SourcesTrigger>
-                            ) : turnNotice ? null : (
+                            ) : turnNotice || !noSourcesNote ? null : (
                                 // An answer without a cited source (a follow-up question, say).
                                 // Not under a stopped or failed answer: its notice says why it ended.
                                 <Badge appearance="text" tone="neutral" data-testid="no-sources">
