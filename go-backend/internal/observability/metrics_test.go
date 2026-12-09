@@ -667,9 +667,17 @@ func TestRecordAnswerDegenerate_CountsEveryAnsweringSurface(t *testing.T) {
 
 // Healthy jina-reranker-v3 scores for a question the KB cannot answer spread
 // with a stddev of 0.037-0.041 over 50 chunks (measured 2026-12-09); a
-// collapsed reranker sits at 0.01-0.02. The alarm must tell them apart.
-func TestRerankerDegenerateThreshold_SeparatesCollapseFromOffTopic(t *testing.T) {
-	if RerankerDegenerateStddevThreshold <= 0.02 || RerankerDegenerateStddevThreshold >= 0.037 {
-		t.Fatalf("threshold %v must lie between the collapse band (0.02) and healthy off-topic spread (0.037)", RerankerDegenerateStddevThreshold)
+// collapsed reranker sits at 0.01-0.02. The alarm counts the one, not the
+// other.
+func TestRecordRerankerHealth_CollapseCountsOffTopicDoesNot(t *testing.T) {
+	before := testutil.ToFloat64(rerankerDegenerateTotal)
+	RecordRerankerHealth(0.015)
+	if got := testutil.ToFloat64(rerankerDegenerateTotal); got != before+1 {
+		t.Fatalf("collapse 0.015: counter %v → %v, want +1", before, got)
+	}
+	before = testutil.ToFloat64(rerankerDegenerateTotal)
+	RecordRerankerHealth(0.037)
+	if got := testutil.ToFloat64(rerankerDegenerateTotal); got != before {
+		t.Fatalf("healthy off-topic 0.037: counter %v → %v, want unchanged", before, got)
 	}
 }
