@@ -95,6 +95,12 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	if deps.IncludeAnswerHistory {
 		history = llmagent.IncludeContentsDefault
 	}
+	callbacks := []llmagent.BeforeModelCallback{budget.beforeModel}
+	var afterTools []llmagent.AfterToolCallback
+	if deps.Instruction != "" {
+		afterTools = []llmagent.AfterToolCallback{retriever.recordSearchSources, capAgentToolResult}
+		callbacks = append(callbacks, measureContextPrefix)
+	}
 	answerAgent, err := llmagent.New(llmagent.Config{
 		Name:        "answer",
 		Description: "Answers the question using the conversation and any retrieved evidence.",
@@ -107,8 +113,9 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 		},
 		IncludeContents:      history,
 		Tools:                deps.Tools,
-		BeforeModelCallbacks: []llmagent.BeforeModelCallback{budget.beforeModel},
+		BeforeModelCallbacks: callbacks,
 		BeforeToolCallbacks:  []llmagent.BeforeToolCallback{budget.beforeTool},
+		AfterToolCallbacks:   afterTools,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("chat: answer agent: %w", err)
@@ -192,9 +199,18 @@ func agentRetrieveNode(r *AgentRetriever, files FileCounter) workflow.Node {
 			}
 			ev := session.NewEvent(ctx, ctx.InvocationID())
 			ev.Routes = []string{route}
-			// The searched (condensed) query: the dead end offers it to the
-			// web search, which sees no history to resolve a follow-up.
+			// The dead end offers the condensed query to web search, which has no history.
 			ev.Actions.StateDelta = map[string]any{AgentChatStateQuestion: query, AgentChatStateReason: route}
+			if sc, ok := adkbridge.ScopeFrom(ctx); ok && sc.AgentID != "" {
+				ev.Actions.StateDelta[contextSourceInvocation] = ev.InvocationID
+				var refs []map[string]any
+				for _, src := range r.Sources() {
+					refs = append(refs, contextSourceRef(src))
+				}
+				if len(refs) > 0 {
+					ev.CustomMetadata = map[string]any{contextRefsKey: refs}
+				}
+			}
 			if err := emit(ev); err != nil {
 				return "", err
 			}

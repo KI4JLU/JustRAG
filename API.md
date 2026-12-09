@@ -1000,6 +1000,8 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | GET | `/chats` |
 | GET | `/chats/{id}` |
 | GET | `/chats/{id}/messages` |
+| GET | `/chats/{id}/context` | Owner-readable independent agent context shares and summaries, including unavailable agents |
+| POST | `/chats/{id}/context/compact` | Compact an idle owned thread of an available agent (10 requests/minute per authenticated user, category `agent_generate`) |
 | GET | `/chats/{id}/agent-events` |
 | GET | `/chats/{id}/turns` |
 | GET | `/chats/{id}/turns/{turnId}/stream` |

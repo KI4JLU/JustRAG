@@ -1605,6 +1605,8 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("GET /api/chats/{id}/agent-events", rc.adminChain(agentChat.AgentEvents))
 	rc.mux.Handle("GET /api/agents", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ListAgents)))
 	rc.mux.Handle("GET /api/agents/{agentId}/chats", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ListAgentChats)))
+	rc.mux.Handle("GET /api/chats/{id}/context", rc.authMw.Authenticate(http.HandlerFunc(agentChat.GetAgentContext)))
+	rc.mux.Handle("POST /api/chats/{id}/context/compact", rc.AgentGenerateChain(agentChat.CompactAgentContext))
 	rc.mux.Handle("POST /api/agents/{agentId}/agui/chat", rc.agentChatChain(agentChat.SendAgent))
 	rc.mux.Handle("POST /api/kb/{id}/agui/chat", chatRL.Middleware(rc.kbUseChain(agentChat.ServeHTTP)))
 	// In-chat document comparison: upload a document to compare against the KB.

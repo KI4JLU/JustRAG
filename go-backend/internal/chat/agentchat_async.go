@@ -294,6 +294,8 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
+	emit := agentEventSink(sink)
+	props.contextEmit = emit
 	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props, hooks)
 	if retriever != nil {
 		var stop context.CancelCauseFunc
@@ -350,7 +352,7 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	if err != nil {
 		return fmt.Errorf("build detached agent: %w", err)
 	}
-	out, interrupts, err := agui.Run(ctx, runner, sc, in, msg, turn.AnswerMessageID, agentEventSink(sink))
+	out, interrupts, err := agui.Run(ctx, runner, sc, in, msg, turn.AnswerMessageID, emit)
 	if cause := context.Cause(ctx); cause != nil {
 		return cause
 	}

@@ -106,10 +106,10 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 		}
 		mw := multipart.NewWriter(w)
 		w.Header().Set("Content-Type", mw.FormDataContentType())
-		require.NoError(t, sandbox.Write(mw, "result", sandbox.RunResult{Outcome: sandbox.OutcomeOK, Files: []sandbox.FileInfo{out.FileInfo}}, []sandbox.File{out}))
+		require.NoError(t, sandbox.Write(mw, "result", sandbox.RunResult{Outcome: sandbox.OutcomeOK, Stdout: strings.Repeat("large stdout ", 1000), Files: []sandbox.FileInfo{out.FileInfo}}, []sandbox.File{out}))
 	}))
 	t.Cleanup(srv.Close)
-	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("c1"), codeCall("c2"), codeCall("c3"), codeCall("c4"), codeCall("c5"), agentTextTurn("42"), codeCall("next-question"), agentTextTurn("again"), codeCall("new-chat"), codeCall("after-disable"), agentTextTurn("unexpected execution")}}
+	client := &agentFakeClient{turns: [][]ai.StreamChunk{agentTextTurn("first"), agentTextTurn("second"), agentTextTurn("third"), codeCall("c1"), codeCall("c2"), codeCall("c3"), codeCall("c4"), codeCall("c5"), agentTextTurn("42"), codeCall("next-question"), agentTextTurn("again"), codeCall("new-chat"), codeCall("after-disable"), agentTextTurn("unexpected execution")}}
 	var ing *userfiles.Ingester
 	var library *userfiles.Handler
 	var deleter *cascade.Deleter
@@ -117,6 +117,9 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
 		cfg["agent_chat_enabled"] = "true"
 		cfg["chat_code_exec_enabled"] = "true"
+		d.summaryFor = func(context.Context, string, string) (*ai.CompletionResult, error) {
+			return &ai.CompletionResult{Content: "Earlier calculations."}, nil
+		}
 		blobs, err := storage.New(storage.Config{DataDir: t.TempDir()})
 		require.NoError(t, err)
 		deleter = cascade.New(d.Store.pool, nil, blobs)
@@ -134,12 +137,25 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	resp, wire := surfaceRequest(t, f.server, agentRoute, agentChatUser(t, f.pool), question)
 	require.Equal(t, 404, resp.StatusCode, wire)
 	require.Contains(t, wire, "attachment_not_found")
+	id := ""
+	for range 3 {
+		resp, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(id, "Earlier question"))
+		require.Contains(t, wire, "RUN_FINISHED")
+		id = resp.Header.Get("X-Chat-Id")
+	}
+	question["threadId"] = id
 	resp, wire = surfaceRequest(t, f.server, agentRoute, f.userID, question)
 	require.Equal(t, 200, resp.StatusCode, wire)
 	f.chatID = resp.Header.Get("X-Chat-Id")
 	entry := pendingCode(t, f, wire)
 	require.True(t, entry["metadata"].(map[string]any)["allowChat"].(bool))
 	require.Zero(t, calls.Load())
+	compact := func() {
+		t.Helper()
+		resp, body := surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/context/compact", f.userID, map[string]any{})
+		require.Equal(t, 200, resp.StatusCode, body)
+	}
+	compact()
 	_, wire = answerCode(t, f, entry, map[string]any{"approved": true, "scope": "once"})
 	entry = pendingCode(t, f, wire)
 	require.EqualValues(t, 1, calls.Load())
@@ -173,6 +189,18 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	require.Contains(t, wire, "justrag.files.v1")
 	require.Contains(t, wire, "justrag.message.v1")
 	require.EqualValues(t, 5, calls.Load())
+	var results []string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT array_agg(p->'functionResponse'->'response'->>'result')
+        FROM adk_events CROSS JOIN LATERAL jsonb_array_elements(body->'content'->'parts') p
+        WHERE session_id=$1 AND p->'functionResponse'->>'name'='code_exec' AND (p->'functionResponse'->'response') ? 'result'`, f.chatID).Scan(&results))
+	require.Len(t, results, 5)
+	for _, result := range results {
+		raw, err := json.Marshal(map[string]string{"result": result})
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(raw), 8<<10)
+		require.Contains(t, result, "large stdout")
+		require.Contains(t, result, "[Truncated:")
+	}
 	state := f.snapshots(t, f.server)[0].StateSnapshot.Snapshot.(map[string]any)
 	require.Contains(t, state["autoApprovedToolCallIds"], "c5")
 	_, wire = surfaceRequest(t, f.server, "/api/chats/"+f.chatID+"/messages", f.userID, nil)
@@ -190,19 +218,18 @@ func TestAgentSandboxApprovalAndFiles(t *testing.T) {
 	require.Equal(t, 200, w.Code)
 	require.Equal(t, "42", w.Body.String())
 	require.Contains(t, w.Header().Get("Content-Disposition"), "attachment")
+	priorDecisions := readQuestionApprovals(t, f)
+	compact()
+	require.Equal(t, priorDecisions, readQuestionApprovals(t, f))
 	_, wire = surfaceRequest(t, f.server, agentRoute, f.userID, agentUserMsg(f.chatID, "again"))
 	require.Contains(t, wire, "justrag.tool_approval.v1")
 	require.EqualValues(t, 6, calls.Load())
-	// Compaction appends a covering summary. Historical approvals are read
-	// independently of the prompt's compacted window.
-	_, err = f.pool.Exec(t.Context(), `INSERT INTO adk_events(app_name,user_id,session_id,id,ts,body)
-		SELECT $1,$2,$3,'summary',now(),jsonb_build_object('actions',jsonb_build_object('compaction',
-		    jsonb_build_object('startTimestamp',min(ts),'endTimestamp',max(ts),
-		    'compactedContent','{"parts":[{"text":"short summary"}]}'::jsonb)))
-		FROM adk_events WHERE app_name=$1 AND user_id=$2 AND session_id=$3`, agentChatApp, f.userID, f.chatID)
-	require.NoError(t, err)
 	history := readQuestionApprovals(t, f)
-	require.Len(t, history, 2)
+	require.Len(t, history, 5)
+	for _, prior := range history[:3] {
+		require.Empty(t, prior)
+	}
+	history = history[3:]
 	require.Len(t, history[0], 5)
 	for i, call := range []string{"c1", "c2", "c3", "c4", "c5"} {
 		d := history[0][i]
@@ -257,7 +284,7 @@ func testCodeTool(run func(context.Context, string) (string, error)) mcp.Tool {
 
 func TestAgentDeniedCodeWithTopic(t *testing.T) {
 	var calls atomic.Int32
-	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("pending"), agentTextTurn("Denied [1].")}}
+	client := &agentFakeClient{turns: [][]ai.StreamChunk{codeCall("pending"), agentToolTurn("resumed-search", "again"), agentTextTurn("Denied [1].")}}
 	f := newAsyncAgentFixture(t, &asyncAgentProvider{stream: client.StreamChatCompletion}, func(d *AgentChatDeps) {
 		cfg := d.SiteConfig.(*asyncAgentSettings).mapReader
 		cfg["agent_chat_enabled"] = "true"
@@ -273,6 +300,10 @@ func TestAgentDeniedCodeWithTopic(t *testing.T) {
 	f.chatID = resp.Header.Get("X-Chat-Id")
 	entry := pendingCode(t, f, wire)
 	require.False(t, entry["metadata"].(map[string]any)["allowChat"].(bool))
+	// Simulate a pause saved before the citation namespace was kept in state.
+	_, err := f.pool.Exec(t.Context(), `UPDATE adk_sessions SET state=state-$4::text
+  WHERE app_name=$1 AND user_id=$2 AND id=$3`, agentChatApp, f.userID, f.chatID, contextSourceInvocation)
+	require.NoError(t, err)
 	resp, wire = answerCode(t, f, entry, map[string]any{"approved": true, "scope": "chat"})
 	require.Equal(t, 403, resp.StatusCode, wire)
 	require.Contains(t, wire, "chat_approval_disabled")
@@ -283,7 +314,14 @@ func TestAgentDeniedCodeWithTopic(t *testing.T) {
 	require.Contains(t, wire, "justrag.sources.v1")
 	require.Zero(t, calls.Load())
 	reqs := client.requests()
-	require.Len(t, reqs, 2)
+	require.Len(t, reqs, 3)
+	// This repeated hit after resume still addresses the original floor's [1].
+	var origin, floor string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT
+  body->'customMetadata'->>'justrag.contextSourceInvocation',
+  (SELECT e.body->>'invocationId' FROM adk_events e WHERE e.session_id=$1 AND e.body->'customMetadata' ? 'justrag.contextSources')
+  FROM adk_events WHERE session_id=$1 AND body->'customMetadata'->'justrag.searchSources'->'resumed-search'->0->>'index'='1'`, f.chatID).Scan(&origin, &floor))
+	require.Equal(t, floor, origin)
 	raw, err := json.Marshal(reqs[1].Messages)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), "denied")
