@@ -37,10 +37,20 @@ var ErrUnparseable = errors.New("library file cannot be parsed")
 // libraryParseTimeout. Like ErrUnparseable it is a user-facing verdict.
 var ErrLibraryParseTimeout = errors.New("library file parse timed out")
 
+// ErrLibraryBusy means no parse slot freed within the admission wait. It is a
+// parse timeout to its callers (errors.Is): the user sees "took too long" and
+// may try again.
+var ErrLibraryBusy = fmt.Errorf("%w: no parse slot free", ErrLibraryParseTimeout)
+
 const (
 	// libraryParseTimeout bounds one server-side parse (pdftotext, OCR
 	// fallback, …) of one library file on the request path.
 	libraryParseTimeout = 120 * time.Second
+	// LibraryAdmissionWait bounds the wait for a parse slot on the request
+	// path. The composer uploads every attached file at once, and the
+	// upload's answer deadline (attachmentUploadWriteTimeout) counts the
+	// wait, the parse and the reply.
+	LibraryAdmissionWait = 45 * time.Second
 	// LibraryDoclingTimeout bounds the Docling attempt inside one library
 	// parse, so the built-in parser still has the rest of libraryParseTimeout
 	// when the sidecar is slow or down.
@@ -70,9 +80,11 @@ type LibraryTextSource struct {
 	// degraded holds fallback parses (Docling failed) for degradedReuseTTL:
 	// they are not cached in storage, so Docling is tried again later, but
 	// the send right after an upload must not wait for Docling twice.
-	degradedMu sync.Mutex
-	degraded   map[string]degradedEntry
-	now        func() time.Time
+	// admissionWait bounds the wait for a parse slot (0 = as long as ctx).
+	admissionWait time.Duration
+	degradedMu    sync.Mutex
+	degraded      map[string]degradedEntry
+	now           func() time.Time
 }
 
 const (
@@ -110,8 +122,8 @@ func (s *LibraryTextSource) recentDegraded(fileID string) *parser.ParseResult {
 	return e.res
 }
 
-// keepDegraded keeps a fallback parse for degradedReuseTTL. When the map is
-// full after dropping expired entries, the parse is not kept.
+// keepDegraded keeps a fallback parse for degradedReuseTTL. A full map drops
+// its expired entries, then its oldest one.
 func (s *LibraryTextSource) keepDegraded(fileID string, res *parser.ParseResult) {
 	s.degradedMu.Lock()
 	defer s.degradedMu.Unlock()
@@ -126,7 +138,13 @@ func (s *LibraryTextSource) keepDegraded(fileID string, res *parser.ParseResult)
 			}
 		}
 		if len(s.degraded) >= degradedReuseMax {
-			return
+			oldest, first := "", time.Time{}
+			for id, e := range s.degraded {
+				if oldest == "" || e.expires.Before(first) {
+					oldest, first = id, e.expires
+				}
+			}
+			delete(s.degraded, oldest)
 		}
 	}
 	s.degraded[fileID] = degradedEntry{res: res, expires: now.Add(degradedReuseTTL)}
@@ -205,10 +223,11 @@ func (s *LibraryTextSource) ensureScreened(ctx context.Context, uf *userfiles.Us
 // NewLibraryTextSource builds a source over the blob store and parser factory.
 func NewLibraryTextSource(stor storage.Storage, factory *parser.Factory) *LibraryTextSource {
 	return &LibraryTextSource{
-		stor:         stor,
-		factory:      factory,
-		sem:          make(chan struct{}, libraryParseConcurrency),
-		parseTimeout: libraryParseTimeout,
+		stor:          stor,
+		factory:       factory,
+		sem:           make(chan struct{}, libraryParseConcurrency),
+		parseTimeout:  libraryParseTimeout,
+		admissionWait: LibraryAdmissionWait,
 	}
 }
 
@@ -250,9 +269,18 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 		return res, nil
 	}
 	if s.sem != nil {
+		var busy <-chan time.Time
+		if s.admissionWait > 0 {
+			t := time.NewTimer(s.admissionWait)
+			defer t.Stop()
+			busy = t.C
+		}
 		select {
 		case s.sem <- struct{}{}:
 			defer func() { <-s.sem }()
+		case <-busy:
+			logctx.From(ctx).Warn("library text: no parse slot free", "user_file_id", uf.ID, "waited", s.admissionWait)
+			return nil, ErrLibraryBusy
 		case <-ctx.Done():
 			return nil, fmt.Errorf("library text %s: %w", uf.ID, ctx.Err())
 		}

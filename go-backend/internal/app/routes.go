@@ -1483,7 +1483,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		chat.WithLibraryChat(
 			rc.chatStore,
 			userfiles.NewStore(rc.infra.db.Main),
-			libraryTextSource(rc),
+			libraryTextSource(ctx, rc),
 		),
 		// Chat attachments (migration 0090): chat-scoped user files stored
 		// through the library ingester (shared quota and dedup), read with the
@@ -2118,8 +2118,12 @@ func registerOWUICompatRoutes(rc *routeCtx) {
 // attachments: the parsers of the ingest (Docling first when docling_enabled,
 // read at startup like the worker), and screening each library file once for
 // prompt injection (Atlas#246).
-func libraryTextSource(rc *routeCtx) *chat.LibraryTextSource {
-	dc := buildDoclingClient(context.Background(), rc.chatStore, rc.aiResolver)
+func libraryTextSource(ctx context.Context, rc *routeCtx) *chat.LibraryTextSource {
+	// The settings reads go to the database at startup: bounded, and
+	// cancelled with the startup context.
+	bctx, cancel := context.WithTimeout(ctx, doclingStartupTimeout)
+	dc := buildDoclingClient(bctx, rc.chatStore, rc.aiResolver)
+	cancel()
 	if dc != nil {
 		slog.Info("docling parser enabled for library text and chat attachments", "base_url", dc.BaseURL())
 	}
@@ -2128,6 +2132,10 @@ func libraryTextSource(rc *routeCtx) *chat.LibraryTextSource {
 	src.SetFacts(libfacts.NewStore(rc.infra.db.Main))
 	return src
 }
+
+// doclingStartupTimeout bounds the server's startup read of the docling_*
+// settings (a failed read leaves Docling off, as in the worker).
+const doclingStartupTimeout = 10 * time.Second
 
 // libraryParserFactory is the parser factory of library text: the built-in
 // parsers behind the Docling ones (none when dc is nil), each Docling attempt

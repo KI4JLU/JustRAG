@@ -179,10 +179,10 @@ func (h *Handler) UploadChatAttachment(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// attachmentUploadWriteTimeout bounds an attachment upload's answer: the
-// parse budget plus a minute for storing, counting and a slow client. Below
-// nginx's proxy_read_timeout (300 s).
-const attachmentUploadWriteTimeout = libraryParseTimeout + time.Minute
+// attachmentUploadWriteTimeout bounds an attachment upload's answer: the wait
+// for a parse slot, the parse budget, and a minute for storing, counting and
+// a slow client. Below nginx's proxy_read_timeout (300 s).
+const attachmentUploadWriteTimeout = LibraryAdmissionWait + libraryParseTimeout + time.Minute
 
 // attachLibraryRequestMaxBytes caps the JSON body of an attach by id.
 const attachLibraryRequestMaxBytes = 4 << 10
