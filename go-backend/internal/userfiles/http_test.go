@@ -564,3 +564,38 @@ func (s *fakeStore) SetReplaces(context.Context, string, string, string) error {
 func (s *fakeStore) VersionCandidates(context.Context, string, string) ([]VersionCandidate, error) {
 	return nil, nil
 }
+
+// Oracle: CheckRoom's doc — add 0 asks whether the library is full (used
+// reaches the quota), add > 0 whether add more bytes fit; no quota = room.
+func TestCheckRoom(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	st.rows["a"] = &UserFile{ID: "a", OwnerUserID: "o", Size: 6}
+	st.rows["c"] = &UserFile{ID: "c", OwnerUserID: "o", Size: 2, Scope: ScopeChat}
+	q := func(n int64) *int64 { return &n }
+	for _, tc := range []struct {
+		name  string
+		quota *int64
+		add   int64
+		full  bool
+	}{
+		{"no quota", nil, 0, false},
+		{"room left", q(9), 0, false},
+		{"exactly full", q(8), 0, true},
+		{"over", q(5), 0, true},
+		{"add fits exactly", q(10), 2, false},
+		{"add does not fit", q(10), 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st.override["o"] = tc.quota
+			err := CheckRoom(ctx, st, nil, "o", tc.add)
+			var qe *QuotaError
+			if got := errors.As(err, &qe); got != tc.full {
+				t.Fatalf("err = %v, want full %v", err, tc.full)
+			}
+			if tc.full && (qe.UsedBytes != 8 || qe.ChatAttachmentBytes != 2) {
+				t.Fatalf("quota error = %+v", qe)
+			}
+		})
+	}
+}
