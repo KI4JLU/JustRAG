@@ -67,6 +67,7 @@ var _ Store = (*PGStore)(nil)
 
 // chatDBRow is an internal struct with db tags for scanning the chats table.
 type chatDBRow struct {
+	AgentID   *string   `db:"harness_agent_id"`
 	ID        string    `db:"id"`
 	KbID      string    `db:"kb_id"`
 	UserID    string    `db:"user_id"`
@@ -112,7 +113,12 @@ type messageDBRow struct {
 }
 
 func toChatRow(r chatDBRow) ChatRow {
+	agentID := ""
+	if r.AgentID != nil {
+		agentID = *r.AgentID
+	}
 	return ChatRow{
+		AgentID:            agentID,
 		ID:                 r.ID,
 		KbID:               r.KbID,
 		UserID:             r.UserID,
@@ -266,7 +272,7 @@ type allChatsDBRow struct {
 
 const visibleChatHistory = `
 	SELECT c.id, c.kb_id, c.user_id, c.title, c.type, c.created_at, c.updated_at,
-	       c.branched_from_chat_id, c.role_id, c.preview_role, c.pinned_at, c.pin_position, c.section_id,
+	       c.branched_from_chat_id, c.role_id, c.preview_role, c.harness_agent_id, c.pinned_at, c.pin_position, c.section_id,
 	       v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role
 	FROM chats c
 	JOIN visible_kbs v ON v.id = c.kb_id
@@ -274,7 +280,7 @@ const visibleChatHistory = `
 
 const chatColumns = `
 	c.id, COALESCE(c.kb_id::text, '') AS kb_id, c.user_id, c.title, c.type,
-	c.created_at, c.updated_at, c.branched_from_chat_id, c.role_id, c.preview_role`
+	c.created_at, c.updated_at, c.branched_from_chat_id, c.role_id, c.preview_role, c.harness_agent_id`
 
 const historyChatColumns = chatColumns + `, c.pinned_at, c.pin_position, c.section_id::text AS section_id`
 
@@ -362,7 +368,7 @@ func (s *PGStore) CreateChat(ctx context.Context, kbID, userID, title string) (*
 	const sql = `
 		INSERT INTO chats (kb_id, user_id, title)
 		VALUES ($1, $2, $3)
-		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
+		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role, harness_agent_id`
 
 	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, kbID, userID, title)
 	if err != nil {
@@ -397,7 +403,7 @@ func createChatWithRole(ctx context.Context, q pgxutil.Querier, kbID *string, us
 	const sql = `
 		INSERT INTO chats (kb_id, user_id, title, role_id, preview_role)
 		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''))
-		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
+		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role, harness_agent_id`
 
 	row, err := pgxutil.QueryOne[chatDBRow](ctx, q, sql, kbID, userID, title, roleID, previewRole)
 	if err != nil {
@@ -416,7 +422,7 @@ func (s *PGStore) CreateChatWithID(ctx context.Context, id, kbID, userID, title 
 	const sql = `
 		INSERT INTO chats (id, kb_id, user_id, title)
 		VALUES ($1, $2, $3, $4)
-		RETURNING id, kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
+		RETURNING id, kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role, harness_agent_id`
 
 	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, id, kbID, userID, title)
 	if err != nil {
@@ -435,7 +441,7 @@ func (s *PGStore) CreateLibraryChat(ctx context.Context, userID, title string) (
 	const sql = `
 		INSERT INTO chats (kb_id, user_id, title, type)
 		VALUES (NULL, $1, $2, 'library')
-		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
+		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role, harness_agent_id`
 
 	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, userID, title)
 	if err != nil {
@@ -718,7 +724,7 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 			INSERT INTO chats (kb_id, user_id, title, type, branched_from_chat_id, role_id, preview_role)
 			SELECT kb_id, user_id, title, type, id, role_id, preview_role
 			FROM chats WHERE id = $1
-			RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`,
+			RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role, harness_agent_id`,
 			chatID)
 		if err != nil {
 			return fmt.Errorf("create chat: %w", err)

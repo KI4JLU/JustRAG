@@ -110,12 +110,16 @@ func (r *Runner) HistoryChanged(ctx context.Context, userID, chatID string) {
 
 // Enabled reports whether the global admission flag is set.
 func (r *Runner) Enabled(ctx context.Context) (bool, error) {
+	return r.gateEnabled(ctx, "chat_async_turns_enabled")
+}
+
+func (r *Runner) gateEnabled(ctx context.Context, key string) (bool, error) {
 	if r.cfg == nil {
 		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, databaseTimeout)
 	defer cancel()
-	value, err := r.cfg.GetSiteConfigValue(ctx, "chat_async_turns_enabled")
+	value, err := r.cfg.GetSiteConfigValue(ctx, key)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrConfigUnavailable, err)
 	}
@@ -172,7 +176,11 @@ func (r *Runner) Start(ctx context.Context, in Admission, work Work) (Snapshot, 
 	// request ID. A bounded context avoids an ambiguous commit on disconnect.
 	admitCtx, cancelAdmit := context.WithTimeout(context.WithoutCancel(ctx), admissionTimeout)
 	defer cancelAdmit()
-	enabled, err := r.Enabled(admitCtx)
+	gate := "chat_async_turns_enabled"
+	if in.IndependentAgent {
+		gate = "agent_chat_enabled"
+	}
+	enabled, err := r.gateEnabled(admitCtx, gate)
 	if err != nil {
 		return Snapshot{}, false, err
 	}
@@ -830,7 +838,7 @@ func invokeWork(ctx context.Context, work Work, turn Snapshot, sink *Sink) (err 
 func classifyEnding(ctx context.Context, err error) ending {
 	deadline, hasDeadline := ctx.Deadline()
 	switch cause := context.Cause(ctx); {
-	case errors.Is(cause, errStop):
+	case errors.Is(cause, errStop), errors.Is(err, ErrAccessDenied):
 		return ending{status: Stopped}
 	case errors.Is(cause, errShutdown), errors.Is(cause, errAccessUnchecked):
 		return ending{status: Failed, reason: Interrupted}

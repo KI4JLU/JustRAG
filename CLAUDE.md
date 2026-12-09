@@ -12,7 +12,7 @@ one before changing a feature**:
 | `docs/glossary-access.md` | Translator glossary roles + resolution ladder, visibility (private / global), adding people (bulk, pending invites, invite links), ownership transfer |
 | `docs/ui-views.md` | Every view of the web app: URL, component, shell, URL dialogs and their sections, gates |
 | `docs/eval-cli.md` | Every `cmd/eval` / `cmd/eval-gen` flag and mode (judge, pairwise, production-context overlays, trajectory, multi-turn, policy) |
-| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0133**) |
+| `go-backend/migrations/README.md` | Migration conventions + index of what each migration adds (latest: **0134**) |
 | `docs/feature-recipes.md` | Enablement toggle blocks per gated feature (flag order, SQL grants, ops sequences) |
 | `docs/retrieval.md` / `docs/agent-orchestration.md` | Mechanism + rationale for the retrieval pipeline / orchestrators and chat features |
 | `docs/api-contracts/` | Frontend contracts (agent chat, SSE early open, user file library, owui compat, translator, …) |
@@ -27,6 +27,7 @@ Set in the admin Agent panel; most chat features default **off**. One line each 
 `docs/feature-reference.md`.
 
 **Chat**
+- `agent_chat_enabled` (global-only, off) — Atlas Agent discovery, per-user agent threads and detached AG-UI turns with an optional read-only KB. Mig 0134, `internal/chat/agentchat_{definition,surface}.go`, `docs/api-contracts/agent-chat.md`.
 - `chat_async_turns_enabled` (global-only, off) — resumable chat turns with durable checkpoints, explicit cancel and per-user limits. Mig 0126, `internal/chatturn`, contract `docs/api-contracts/async-chat-turns.md`.
 - `chat_agent_chat_enabled` (off, per-KB) — AG-UI agent chat `POST /api/kb/{id}/agui/chat` on ADK (`internal/chat/agentchat_*.go`, `internal/adkbridge`, `internal/agui`; the last two must not import `chat`). Contract `docs/api-contracts/agent-chat.md`. Mig 0082/0083.
 - `chat_sse_early_open_enabled` (off, per-KB) — opens SSE before retrieval, pings, late errors become an error frame. `internal/chat/sse_turn.go`.
@@ -175,7 +176,7 @@ Details: `docs/feature-reference.md` § Environment variables.
 | Cluster | Packages |
 |---|---|
 | Wire / HTTP | `app`, `httputil`, `middleware`, `auth`, `authhandler`, `localauth`, `apikeyauth`, `sserelay`, `requestid` |
-| Chat orchestration | `chat` (orchestrators, trajectory, gates, post-response), `chatturn` (admission, checkpoints, replay and cancellation), `chatpolicy`, `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
+| Chat orchestration | `chat` (orchestrators, agent definitions and threads, trajectory, gates, post-response), `chatturn` (admission, checkpoints, replay and cancellation), `chatpolicy`, `kbbehavior` (roles, rules, the compiled KB prompt), `kbstartpage`, `kbassistant` (combined settings save + versions), `agents`, `prompts`, `longmem`, `chatattach`, `recencylister` (adapter to avoid a `chat`↔`mcp/builtin` cycle), `adkbridge`, `agui` |
 | Retrieval / ingest | `vector`, `ai`, `splitter`, `processor` (incl. KG write path), `parser` (+ `parser/docling`), `pptx`, `sheetsource`, `tabular` (+ `profile`, `render`, `ingest`, `sqlcheck`, `sqlexec`), `promptsafety`, `libscreen`, `libfacts` |
 | Tools (MCP) | `mcp`, `mcp/builtin`, `codeexec`, `sandbox` (+ `runner`, `manager`), `sessionmem`, `aibudget` |
 | Knowledge graph | `kg` (read path), `kggraph`, `kgevents`, `canonicalize`, `community` |

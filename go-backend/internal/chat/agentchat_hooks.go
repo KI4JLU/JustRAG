@@ -78,8 +78,18 @@ func (h *agentChatHooks) ResolveThread(ctx context.Context, sc adkbridge.Scope, 
 	}
 	// A chat started in a preview (chats.preview_role) is not continued
 	// here: the agent chat would answer it with the caller's own rights.
-	if c == nil || c.UserID != sc.UserID || c.KbID != sc.KBID || c.PreviewRole != nil {
+	if c == nil || c.UserID != sc.UserID || c.AgentID != sc.AgentID || c.PreviewRole != nil {
 		return "", agui.ErrThreadNotFound
+	}
+	// A retry of a threadless zero-KB request can arrive after this agent
+	// thread acquired a resource. Attach rechecks the current reader access.
+	if c.KbID != sc.KBID {
+		if sc.AgentID == "" {
+			return "", agui.ErrThreadNotFound
+		}
+		if sc.KBID != "" {
+			return "", errAgentKBMismatch
+		}
 	}
 	h.threadID = id
 	return id, nil
@@ -216,7 +226,7 @@ func (h *agentChatHooks) answerParent(ctx context.Context, threadID string) (*st
 	return h.store.LastMessageID(ctx, threadID)
 }
 
-type agentQuestionQuery interface {
+type agentChatQuery interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
@@ -224,7 +234,7 @@ func (s *PGStore) agentTurnQuestion(ctx context.Context, chatID, runID string) (
 	return linkedAgentQuestion(ctx, s.pool, chatID, runID)
 }
 
-func linkedAgentQuestion(ctx context.Context, db agentQuestionQuery, chatID, runID string) (*string, error) {
+func linkedAgentQuestion(ctx context.Context, db agentChatQuery, chatID, runID string) (*string, error) {
 	var id *string
 	err := db.QueryRow(ctx, `SELECT COALESCE(t.question_message_id, r.question_message_id)::text
 		FROM agent_runs r LEFT JOIN chat_turns t ON t.id = r.chat_turn_id

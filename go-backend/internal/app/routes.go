@@ -1273,6 +1273,23 @@ func registerChatTurnRoutes(ctx context.Context, rc *routeCtx, hook chatturn.Sta
 	return stop, runner, h
 }
 
+// The authenticated agent surface has two user-keyed Redis budgets.
+func (rc *routeCtx) agentChatChain(h http.HandlerFunc) http.Handler {
+	return rc.agentLimit("agent_chat", 20, h)
+}
+
+// AgentGenerateChain meters model-backed agent actions such as context compaction.
+func (rc *routeCtx) AgentGenerateChain(h http.HandlerFunc) http.Handler {
+	return rc.agentLimit("agent_generate", 10, h)
+}
+
+func (rc *routeCtx) agentLimit(category string, maxRequests int, h http.HandlerFunc) http.Handler {
+	limit := middleware.NewRedisRateLimiter(rc.infra.rdb.Client, middleware.RedisRateLimitConfig{
+		Max: maxRequests, Window: time.Minute, Category: category, Key: userRateKey,
+	})
+	return rc.authMw.Authenticate(limit.Middleware(h))
+}
+
 func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, generateRL *middleware.RedisRateLimiter, turnRunner *chatturn.Runner, turnReader *chatturn.Handler) {
 	// Phase 2 §2.1: build the MCP registry and register the in-process
 	// built-in tools (kb_search, web_search). Per-KB remote MCP servers
@@ -1581,6 +1598,9 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("POST /api/kb/{id}/chat", chatRL.Middleware(rc.kbUseChain(chatHandler.SendMessage)))
 	// Agentic chat (AG-UI). 404 unless chat_agent_chat_enabled is on for the
 	// KB; same auth + KB-view chain and "chat" rate limiter as the route above.
+	rc.mux.Handle("GET /api/agents", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ListAgents)))
+	rc.mux.Handle("GET /api/agents/{agentId}/chats", rc.authMw.Authenticate(http.HandlerFunc(agentChat.ListAgentChats)))
+	rc.mux.Handle("POST /api/agents/{agentId}/agui/chat", rc.agentChatChain(agentChat.SendAgent))
 	rc.mux.Handle("POST /api/kb/{id}/agui/chat", chatRL.Middleware(rc.kbUseChain(agentChat.ServeHTTP)))
 	// In-chat document comparison: upload a document to compare against the KB.
 	// Same auth + KB-view ACL chain and "chat" rate limiter as the chat send route —
