@@ -91,9 +91,9 @@ func TestRerank_ValidResponse_ReturnsNormalizedScores(t *testing.T) {
 	// Simulate a provider that uses "relevance_score" for the first result and
 	// "score" for the second.
 	results := []map[string]any{
-		{"index": 2, "relevance_score": 0.9, "score": 0.0},
-		{"index": 0, "relevance_score": 0.0, "score": 0.5},
-		{"index": 1, "relevance_score": 0.3, "score": 0.0},
+		{"index": 2, "relevance_score": 0.9},
+		{"index": 0, "score": 0.5},
+		{"index": 1, "relevance_score": 0.3},
 	}
 	srv := httptest.NewServer(rerankHandler(results))
 	defer srv.Close()
@@ -109,7 +109,7 @@ func TestRerank_ValidResponse_ReturnsNormalizedScores(t *testing.T) {
 		t.Fatalf("expected 3 scores, got %d", len(scores))
 	}
 
-	// First result: relevance_score 0.9 should win over score 0.0.
+	// First result: relevance_score 0.9.
 	if scores[0].Index != 2 {
 		t.Errorf("scores[0].Index = %d, want 2", scores[0].Index)
 	}
@@ -117,7 +117,7 @@ func TestRerank_ValidResponse_ReturnsNormalizedScores(t *testing.T) {
 		t.Errorf("scores[0].Score = %f, want 0.9", scores[0].Score)
 	}
 
-	// Second result: relevance_score is 0, so score 0.5 is used.
+	// Second result: no relevance_score, so score 0.5 is used.
 	if scores[1].Index != 0 {
 		t.Errorf("scores[1].Index = %d, want 0", scores[1].Index)
 	}
@@ -294,4 +294,42 @@ func TestRerank_KeepsNegativeScores(t *testing.T) {
 			t.Errorf("score %d = %v, want %v", i, scores[i].Score, want)
 		}
 	}
+}
+
+// A relevance_score of exactly 0 is a score, not a missing field: it must not
+// be replaced by another field.
+func TestRerank_ZeroRelevanceScoreIsAScore(t *testing.T) {
+	srv := httptest.NewServer(rerankHandler([]map[string]any{
+		{"index": 0, "relevance_score": 0.31},
+		{"index": 1, "relevance_score": 0.0, "score": 0.9},
+		{"index": 2, "relevance_score": -0.14},
+	}))
+	defer srv.Close()
+
+	scores, err := Rerank(context.Background(), newRerankResolver(srv.URL, "jina-reranker-v3"),
+		"query", []string{"a", "b", "c"}, "", 0, RerankOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scores[1].Score != 0 {
+		t.Fatalf("score 1 = %v, want 0", scores[1].Score)
+	}
+}
+
+// A result with no score at all is malformed: the whole response falls back
+// instead of ranking that document as if it scored 0.
+func TestRerank_ResultWithoutScoreFallsBack(t *testing.T) {
+	srv := httptest.NewServer(rerankHandler([]map[string]any{
+		{"index": 0, "relevance_score": 0.31},
+		{"index": 1},
+		{"index": 2, "relevance_score": -0.14},
+	}))
+	defer srv.Close()
+
+	scores, err := Rerank(context.Background(), newRerankResolver(srv.URL, "jina-reranker-v3"),
+		"query", []string{"a", "b", "c"}, "", 0, RerankOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRRFFallback(t, scores, 3)
 }
