@@ -138,6 +138,9 @@ Categories are the platform's; each user chooses which chips show.
   opens the sources list's preview dialogs on the library routes; a spreadsheet shows the tables of a
   topic copy that finished embedding, else a hint. Dropping a file that already is a source on the
   sources list marks its row for a moment instead of adding it again.
+  A web research report (`origin: research`) shows as its goal; its „…" menu adds „Als
+  Word-Dokument exportieren" and, while web search is on and its topic exists, „Erneut
+  recherchieren" (a new run in that topic whose report replaces this one there).
 - Access rules: `docs/kb-access.md`.
 
 ## Topic view
@@ -200,7 +203,7 @@ action needs the site flag `chat_web_search_enabled`.
 | PDF preview | `PdfPreviewModal` | See file previews |
 | Media preview | `MediaPreviewModal` | See file previews |
 | Table preview | `tablePreview/TablePreviewDialog` (sheet tabs, row details) | A spreadsheet source |
-| Web results | `WebResultsEditor` (full screen) | Opens when a crawl or a fast source search finishes; reopened from the crawl dialog or the sources search box. On a phone, choosing a result switches from the list to the editor. Deep research shows its progress in the sources column instead. |
+| Web results | `WebResultsEditor` (full screen) | Opens when a crawl or a fast source search finishes; reopened from the crawl dialog or the sources search box. On a phone, choosing a result switches from the list to the editor. Deep research shows its progress in the sources column instead: the run is the server's, so the line comes back after a reload and only „Abbrechen" stops it; its report lands in the library and the topic's sources. |
 
 **File previews** open from: a file row, an entry in a synced source's details, a search hit
 (global or topic), a cited source's full view, a citation in the comparison view, a finished

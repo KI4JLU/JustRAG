@@ -181,6 +181,7 @@ function AuthenticatedAppInner() {
   const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
   const openRunningTurn = useCallback((chatId: string) => navigateTo({ view: 'chat', chatId }), [navigateTo]);
   const chat = useChat({
+    userId: user?.id,
     onOpenRunningTurn: openRunningTurn,
     chatVisible: onTopic,
     onInsert: insertChat,
@@ -373,7 +374,6 @@ function AuthenticatedAppInner() {
     openKbById: kbMgmt.handleOpenKbById,
     previewSource: webTools.handlePreviewSource,
     openChatRoute,
-    selectChat: chat.handleSelectChat,
   });
 
   // Lifecycle effects
