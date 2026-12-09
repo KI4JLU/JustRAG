@@ -29,6 +29,8 @@ type ResearchSiteConfig interface {
 // ResearchRuns is the run store the research job needs (*research.RunStore).
 type ResearchRuns interface {
 	Get(ctx context.Context, id string) (*research.Run, error)
+	Start(ctx context.Context, id string) (bool, error)
+	MarkStoring(ctx context.Context, id string) (bool, error)
 	SetProgress(ctx context.Context, id string, event []byte) error
 	Complete(ctx context.Context, id, userFileID string, urls []string) error
 	End(ctx context.Context, id, status, msg string) error
@@ -61,7 +63,7 @@ type ResearchAgent interface {
 	Run(ctx context.Context) <-chan research.ProgressEvent
 }
 
-// ResearchDeps wires the research-execution job.
+// ResearchDeps wires the research-run job.
 type ResearchDeps struct {
 	Resolver *ai.ConfigResolver
 	Search   vector.Searcher
@@ -132,7 +134,7 @@ func NewResearchExecutionHandler(d ResearchDeps) asynq.HandlerFunc {
 			d.end(ctx, run, research.RunFailed, "topic deleted")
 			d.notifyFailed(ctx, run)
 			return nil
-		case storing(run.Progress):
+		case research.Storing(run):
 			// An earlier attempt stopped while storing its report: it may be
 			// stored already, and a second report would be a duplicate.
 			d.end(ctx, run, research.RunFailed, "interrupted while storing the report")
@@ -143,19 +145,8 @@ func NewResearchExecutionHandler(d ResearchDeps) asynq.HandlerFunc {
 	}
 }
 
-// storingProgress is the run's progress while its report is being stored.
-var storingProgress = []byte(`{"type":"storing"}`)
-
-// storing reports whether progress is storingProgress.
-func storing(progress json.RawMessage) bool {
-	var ev struct {
-		Type string `json:"type"`
-	}
-	return len(progress) > 0 && json.Unmarshal(progress, &ev) == nil && ev.Type == "storing"
-}
-
-// bookkeepingTimeout bounds each write the run does after its own context
-// may be gone (ending it, a progress event, the final publish).
+// bookkeepingTimeout bounds each write the run does: a progress event (on
+// the run's context), and ending it and the final publish (which outlive it).
 const bookkeepingTimeout = 10 * time.Second
 
 // storeTimeout bounds storing a finished report (library blob, rows, queue).
@@ -172,6 +163,13 @@ func detached(ctx context.Context, d time.Duration) (context.Context, context.Ca
 // run, still running, starts again.
 func (d ResearchDeps) execute(jobCtx context.Context, run *research.Run, agent ResearchAgent) (err error) {
 	log := slog.With("runId", run.ID, "kbId", run.KBID)
+	// The run's age counts from this attempt on (research.activeRunSQL).
+	if started, err := d.Runs.Start(jobCtx, run.ID); err != nil {
+		return fmt.Errorf("research: start run: %w", err)
+	} else if !started {
+		log.Info("research worker: ended before it started")
+		return nil
+	}
 	log.Info("research worker: starting", "maxSteps", run.MaxSteps, "mode", run.Mode)
 
 	// Cancelled only by the cancel button (the abort key), never by a
@@ -247,11 +245,17 @@ func (d ResearchDeps) execute(jobCtx context.Context, run *research.Run, agent R
 	}
 
 	// From here a retry must not run the agent again: it would store a
-	// second report (the handler ends such a run as failed).
-	if err := d.Runs.SetProgress(bg, run.ID, storingProgress); err != nil {
+	// second report (the handler ends such a run as failed). The cancel
+	// button competes for the same row: if it won, store nothing.
+	marked, err := d.Runs.MarkStoring(bg, run.ID)
+	if err != nil {
 		d.end(ctx, run, research.RunFailed, "storing the report failed")
 		d.notifyFailed(bg, run)
 		log.Error("research worker: mark storing", "error", err)
+		return nil
+	}
+	if !marked {
+		log.Info("research worker: cancelled before storing")
 		return nil
 	}
 	saved, err := d.store(bg, run, report, findings)
@@ -364,7 +368,16 @@ func (d ResearchDeps) publish(ctx context.Context, channel string, event researc
 		slog.Warn("research worker: marshal event failed", "error", err)
 		return
 	}
-	d.publishRaw(ctx, channel, string(raw))
+	// A progress event lives with the run: once the run's context is gone
+	// it is not worth waiting for (the client reconciles over /status).
+	if ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, bookkeepingTimeout)
+	defer cancel()
+	if err := d.Redis.Publish(ctx, channel, string(raw)).Err(); err != nil && ctx.Err() == nil {
+		slog.Warn("research worker: publish failed", "channel", channel, "error", err)
+	}
 }
 
 // publishJSON publishes v on channel; nil publishes the end marker the
@@ -395,10 +408,10 @@ func (d ResearchDeps) keepProgress(ctx context.Context, runID string, event rese
 	event.Report = ""
 	event.Findings = nil
 	raw, err := json.Marshal(event)
-	if err != nil {
-		return
+	if err != nil || ctx.Err() != nil {
+		return // as publish: progress lives with the run's context
 	}
-	ctx, cancel := detached(ctx, bookkeepingTimeout)
+	ctx, cancel := context.WithTimeout(ctx, bookkeepingTimeout)
 	defer cancel()
 	if err := d.Runs.SetProgress(ctx, runID, raw); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Warn("research worker: keep progress", "runId", runID, "error", err)

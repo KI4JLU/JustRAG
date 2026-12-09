@@ -39,6 +39,24 @@ type rsFiles struct {
 	markOK    bool
 	deleted   []string
 	full      bool // the topic is at its file caps
+	// states: copy id → ingest status (uploader "u"); reset: copies reset
+	// for a retry.
+	states map[string]string
+	reset  []string
+	// onCreate runs inside CreateFile (a concurrent writer's insert).
+	onCreate func()
+}
+
+func (f *rsFiles) CopyState(_ context.Context, id string) (string, string, error) {
+	if st, ok := f.states[id]; ok {
+		return st, "u", nil
+	}
+	return "completed", "u", nil
+}
+
+func (f *rsFiles) ResetFileForRetry(_ context.Context, id string) (bool, error) {
+	f.reset = append(f.reset, id)
+	return f.states[id] == "error", nil
 }
 
 func (f *rsFiles) KBHasRoomFor(context.Context, string, int64) (bool, error) {
@@ -46,6 +64,9 @@ func (f *rsFiles) KBHasRoomFor(context.Context, string, int64) (bool, error) {
 }
 
 func (f *rsFiles) CreateFile(_ context.Context, d CreateFileData) (*FileRecord, error) {
+	if f.onCreate != nil {
+		f.onCreate()
+	}
 	if f.createErr != nil {
 		return nil, f.createErr
 	}
@@ -213,6 +234,52 @@ func TestResearchSourceWriter_NewVersionAlreadyInTopicReplacesEarlierCopy(t *tes
 	}
 	if len(fs.created) != 0 || len(enq.tasks) != 0 {
 		t.Fatalf("created %v, tasks %d: want neither", fs.created, len(enq.tasks))
+	}
+}
+
+// Oracle: the runner is told once the report is searchable. A copy of the
+// same report still being indexed for them is told by its ingest's end; a
+// failed one is queued again as the file retry does, and told likewise.
+func TestResearchSourceWriter_ExistingCopyByState(t *testing.T) {
+	for _, tc := range []struct {
+		state    string
+		indexing bool
+		requeued bool
+	}{
+		{"completed", false, false},
+		{"processing", true, false},
+		{"error", true, true},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			lib := &rsLibrary{id: "uf"}
+			fs := &rsFiles{copies: map[string]string{"kb/uf": "have"}, states: map[string]string{"have": tc.state}}
+			enq := &rsEnq{}
+			w := NewResearchSourceWriter(fs, lib, nil, nil, enq, nil)
+			saved, err := w.WriteReport(context.Background(), ResearchReport{OwnerID: "u", UploaderID: "u", KBID: "kb", Goal: "g", Markdown: []byte("r")})
+			if err != nil || saved.CopyID != "have" || saved.Indexing != tc.indexing {
+				t.Fatalf("saved %+v err %v, want indexing %v", saved, err, tc.indexing)
+			}
+			if got := len(enq.tasks) == 1 && enq.tasks[0].Type() == jobs.TypeReEmbedding; got != tc.requeued {
+				t.Fatalf("requeued = %v (tasks %d), want %v", got, len(enq.tasks), tc.requeued)
+			}
+		})
+	}
+}
+
+// Oracle: a rerun's copy takes the earlier report's place however it was
+// found — also when a concurrent run of the same text inserted it first.
+func TestResearchSourceWriter_InsertConflictStillReplaces(t *testing.T) {
+	lib := &rsLibrary{id: "uf"}
+	fs := &rsFiles{copies: map[string]string{"kb/uf-old": "old-copy"}, createErr: &pgconn.PgError{Code: "23505"}, markOK: true}
+	fs.onCreate = func() { fs.copies["kb/uf"] = "theirs" }
+	fin := &rsFinalizer{}
+	w := NewResearchSourceWriter(fs, lib, &rsVersions{}, fin, &rsEnq{}, nil)
+	saved, err := w.WriteReport(context.Background(), ResearchReport{OwnerID: "u", UploaderID: "u", KBID: "kb", Goal: "g", Markdown: []byte("r"), ReplacesUserFileID: "uf-old"})
+	if err != nil || saved.CopyID != "theirs" {
+		t.Fatalf("saved %+v err %v", saved, err)
+	}
+	if len(fs.marked) != 1 || fs.marked[0] != [2]string{"theirs", "old-copy"} || len(fin.ids) != 1 {
+		t.Fatalf("marked %v finalized %v, want the found copy to replace the earlier one", fs.marked, fin.ids)
 	}
 }
 
