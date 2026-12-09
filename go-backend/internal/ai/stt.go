@@ -93,8 +93,8 @@ func audioMimeFromName(name string) string {
 }
 
 // TranscribeAudioFromPath transcribes an audio file using the OpenAI-compatible
-// /audio/transcriptions endpoint. The KB's configured stt_model is used (or the
-// global default if kbID is empty).
+// /audio/transcriptions endpoint. The active provider's default speech-to-text model
+// is used.
 //
 // mimeType is the original upload MIME type, used to label the multipart part
 // so that extension-less filenames or less common formats (.aac, .opus, …)

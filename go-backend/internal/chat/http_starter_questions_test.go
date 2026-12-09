@@ -109,14 +109,8 @@ type starterConfigStore struct{ baseURL string }
 func (s *starterConfigStore) GetActiveAIProvider(_ context.Context) (*ai.AIProviderInfo, error) {
 	return &ai.AIProviderInfo{ID: "p1", Name: "test", APIKey: "k", BaseURL: s.baseURL}, nil
 }
-func (s *starterConfigStore) GetAIProviderByID(_ context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return &ai.AIProviderInfo{ID: "p1", Name: "test", APIKey: "k", BaseURL: s.baseURL}, nil
-}
 func (s *starterConfigStore) GetAIModelsByProvider(_ context.Context, _ string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: "kb-chat-model"}, {Name: "fast-model"}, {Name: "fast-model-2"}, {Name: "embedder", IsEmbedding: true, Dimensions: 1024}}, nil
-}
-func (s *starterConfigStore) GetKBModelOverrides(_ context.Context, _ string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 const starterTestKB = "6f9619ff-8b86-d011-b42d-00c04fc964ff"
@@ -166,7 +160,7 @@ func getStarterQuestions(t *testing.T, h *Handler, kbID string, query ...string)
 // must be exactly the canned suggestions minus the ones the card's rules
 // reject (hand-picked below: a case/whitespace duplicate, a link, a
 // multi-line one, one over 120 runes); the request must name model_tier_fast's
-// model, not the KB chat model listed first; the prompt must carry the
+// model, not the default chat model listed first; the prompt must carry the
 // excerpt; the excerpt read must prefer the configured embedding dimension.
 // A repeat call must reach the model again: every empty chat gets its own
 // questions (developer ruling 28.10.2026).

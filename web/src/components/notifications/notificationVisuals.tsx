@@ -1,5 +1,5 @@
 import {
-  CircleCheck, FolderSync, Megaphone, MessageSquareShare, Rss, Sparkles, TriangleAlert, UserCog, UserMinus, UserPlus, Bell,
+  CircleCheck, FolderSync, Megaphone, MessageSquareShare, Rss, Sparkles, Telescope, TriangleAlert, UserCog, UserMinus, UserPlus, Bell,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { NotificationCategory } from '../../notifications/api';
@@ -17,6 +17,8 @@ const VISUALS: Record<string, { icon: ReactNode; tone: Tone }> = {
   chat_shared: { icon: <MessageSquareShare aria-hidden="true" />, tone: 'info' },
   ingest_completed: { icon: <CircleCheck aria-hidden="true" />, tone: 'success' },
   ingest_failed: { icon: <TriangleAlert aria-hidden="true" />, tone: 'error' },
+  research_completed: { icon: <Telescope aria-hidden="true" />, tone: 'success' },
+  research_failed: { icon: <TriangleAlert aria-hidden="true" />, tone: 'error' },
   announcement: { icon: <Megaphone aria-hidden="true" />, tone: 'warning' },
   release: { icon: <Sparkles aria-hidden="true" />, tone: 'warning' },
 };

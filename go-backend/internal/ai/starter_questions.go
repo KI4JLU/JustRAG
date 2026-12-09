@@ -28,7 +28,7 @@ const starterTemperature = 0.8
 // empty chat with, from the KB's name, one excerpt per document and the role
 // the chat is in (zero role = no role context).
 // modelOverride is the caller's fast-tier pick (model_tier_fast); empty falls
-// back to the KB chat model. The raw strings are returned unvalidated — the
+// back to the default chat model. The raw strings are returned unvalidated — the
 // caller filters them (length, URLs, duplicates) before serving. Unparseable
 // output yields an empty slice and no error; a transport error is returned
 // as is.

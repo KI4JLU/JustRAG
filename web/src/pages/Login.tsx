@@ -281,7 +281,6 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
                                     spellCheck={false}
                                     value={username}
                                     onChange={(e) => { setUsername(e.target.value); clearError('username'); }}
-                                    placeholder={t('enterUsername')}
                                     error={fieldErrors.username}
                                 />
                                 <FieldRow
@@ -291,7 +290,6 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
                                     autoComplete="current-password"
                                     value={password}
                                     onChange={(e) => { setPassword(e.target.value); clearError('password'); }}
-                                    placeholder="••••••••"
                                     error={fieldErrors.password}
                                 />
                                 <Button type="submit" disabled={loading} className="w-full">

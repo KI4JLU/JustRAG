@@ -64,16 +64,8 @@ func (m *mockConfigStore) GetActiveAIProvider(_ context.Context) (*ai.AIProvider
 	}, nil
 }
 
-func (m *mockConfigStore) GetAIProviderByID(_ context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return nil, nil
-}
-
 func (m *mockConfigStore) GetAIModelsByProvider(_ context.Context, _ string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: m.model}}, nil
-}
-
-func (m *mockConfigStore) GetKBModelOverrides(_ context.Context, _ string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // resolverForServer creates a ConfigResolver backed by a test HTTP server.
