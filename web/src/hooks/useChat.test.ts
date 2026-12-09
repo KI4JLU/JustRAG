@@ -767,3 +767,64 @@ describe('useChat.handleSelectChat — a late response of an earlier selection',
     expect(mockedAxios.post).not.toHaveBeenCalled();
   });
 });
+
+// An agent chat branches like a topic chat, with three differences the view
+// and the server need: the frame is told (it owns the URL), a branch the user
+// walked away from is not opened or sent into, and the first question typed
+// into a fork names the answer it was forked at.
+// Oracle: docs/api-contracts/agent-chat.md, "Branching".
+describe('useChat — branching an agent chat', () => {
+  const U1 = '11111111-1111-4111-8111-111111111111';
+  const A1 = '22222222-2222-4222-8222-222222222222';
+  const A1_COPY = '66666666-6666-4666-8666-666666666666';
+  const U1_COPY = '33333333-3333-4333-8333-333333333333';
+  const onBranched = vi.fn();
+  const agent = { agentId: 'atlas', onAdmitted: vi.fn(), onKbMismatch: vi.fn(), onKbUnavailable: vi.fn(), onBranched };
+  const renderAgentChat = () => {
+    const hook = renderHook(() => useChat({ agent, currentKb: null, files: [], enhance: null, reasoningEnabled: false, webSearchEnabled: undefined, reasoningLevel: 'low' }));
+    act(() => {
+      hook.result.current.setActiveChatId(ORIGINAL_CHAT);
+      hook.result.current.setMessageTree(new Map([
+        [U1, { id: U1, role: 'user', content: 'Frage', childIds: [A1] }],
+        [A1, { id: A1, role: 'ai', content: 'Antwort', parentMessageId: U1, childIds: [] }],
+      ]));
+      hook.result.current.setActiveLeafId(A1);
+    });
+    return hook;
+  };
+  const branchRow = { id: BRANCH_CHAT, kbId: '', userId: 'u1', title: 'Chat', type: 'agent', createdAt: '2026-01-01', updatedAt: '2026-01-01' };
+  const send = (result: { current: ReturnType<typeof useChat> }, text: string) =>
+    result.current.handleSendMessage({ preventDefault() {} } as React.FormEvent, { text, revision: result.current.draft.getRevision() });
+
+  it('tells the frame, and anchors only the first question of a fork', async () => {
+    const { result } = renderAgentChat();
+    mockedAxios.post.mockResolvedValueOnce({ data: { ...branchRow, copiedMessageId: A1_COPY } });
+    mockedAxios.get.mockResolvedValueOnce({ data: [{ id: A1_COPY, role: 'ai', content: 'Antwort' }] });
+    await act(async () => { await result.current.handleForkFromMessage(A1); });
+    expect(onBranched).toHaveBeenCalledWith(expect.objectContaining({ id: BRANCH_CHAT }), true);
+    expect(streamSend).not.toHaveBeenCalled();
+
+    streamSend.mockResolvedValue(true);
+    await act(async () => { await send(result, 'Erste Frage im Fork'); });
+    await act(async () => { await send(result, 'Zweite Frage'); });
+    expect(streamSend.mock.calls.map(call => call[3])).toEqual([A1_COPY, undefined]);
+  });
+
+  it.each(['a new chat', 'leaving the view'])('neither opens nor answers a branch made while %s', async how => {
+    const { result, unmount } = renderAgentChat();
+    let respond!: (value: unknown) => void;
+    mockedAxios.post.mockReturnValueOnce(new Promise(resolve => { respond = resolve; }) as never);
+    let regenerate!: Promise<void>;
+    act(() => { regenerate = result.current.handleRegenerate(A1); });
+    if (how === 'a new chat') act(() => { result.current.handleNewChat(); });
+    else unmount();
+    await act(async () => {
+      respond({ data: { ...branchRow, copiedMessageId: U1_COPY } });
+      await regenerate;
+    });
+    expect(onBranched).toHaveBeenCalledWith(expect.objectContaining({ id: BRANCH_CHAT }), false);
+    expect(onBranched).not.toHaveBeenCalledWith(expect.anything(), true);
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+    expect(streamSend).not.toHaveBeenCalled();
+  });
+});

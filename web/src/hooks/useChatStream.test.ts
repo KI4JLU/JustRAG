@@ -34,7 +34,7 @@ const files = [{ id: 'f1', selected: true }] as FileEntry[];
 
 /** Minimal stand-in for the tree-state slice `useMessageTree` normally owns,
  * so `result.current.messageTree` reflects what `handleSendMessage` wrote. */
-function useHarness(overrides: { webSearchEnabled?: boolean | undefined; kb?: KnowledgeBase; files?: FileEntry[]; fetchChats?: (kbId: string) => Promise<void> } = {}) {
+function useHarness(overrides: { webSearchEnabled?: boolean | undefined; kb?: KnowledgeBase; files?: FileEntry[]; fetchChats?: (kbId: string) => Promise<void>; agent?: boolean } = {}) {
   const [messageTree, setMessageTree] = useState<Map<string, Message>>(new Map());
   const messageTreeRef = useRef(messageTree);
   useEffect(() => { messageTreeRef.current = messageTree; }, [messageTree]);
@@ -43,6 +43,7 @@ function useHarness(overrides: { webSearchEnabled?: boolean | undefined; kb?: Kn
 
   const fetchChatsTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const stream = useChatStream({
+    ...(overrides.agent && { agent: { agentId: 'atlas', onAdmitted: () => {}, onKbMismatch: () => {}, onKbUnavailable: () => {} } }),
     currentKb: overrides.kb ?? kb,
     files: overrides.files ?? files,
     enhance: null,
@@ -499,5 +500,51 @@ describe('useChatStream — reasoning marker', () => {
     const ai = result.current.messageTree.get('ai-think');
     expect(ai?.reasoning).toBe('Ich prüfe die Frist.');
     expect(ai?.trajectory?.map(e => e.stage)).toEqual(['plan', 'reasoning', 'answer']);
+  });
+});
+
+// In a branch of an agent chat the server checks where a turn attaches: a new
+// answer names its stored question and sends no message, an edited question
+// names the message it follows. An ordinary send names nothing.
+// Oracle: docs/api-contracts/agent-chat.md, "Branching".
+describe('useChatStream.handleSendMessage — agent chat anchors', () => {
+  const send = async (result: { current: ReturnType<typeof useHarness> }, ...args: unknown[]) => {
+    authFetchMock.mockResolvedValueOnce({ ok: false, status: 500, json: async () => ({}), text: async () => '' } as unknown as Response);
+    await act(async () => {
+      await (result.current.stream.handleSendMessage as (...a: unknown[]) => Promise<boolean>)({ preventDefault: () => {} }, ...args);
+    });
+    const [url, init] = authFetchMock.mock.calls.at(-1) as [string, RequestInit];
+    expect(url).toContain('/api/agents/atlas/agui/chat');
+    return JSON.parse(init.body as string);
+  };
+  const seed = (result: { current: ReturnType<typeof useHarness> }) => act(() => {
+    result.current.setMessageTree(new Map<string, Message>([
+      ['u1', { id: 'u1', role: 'user', content: 'Frage', childIds: ['a1'] }],
+      ['a1', { id: 'a1', role: 'ai', content: 'Antwort', parentMessageId: 'u1', childIds: [] }],
+    ]));
+  });
+
+  it('names the stored question for a new answer and sends no message', async () => {
+    const { result } = renderHook(() => useHarness({ agent: true }));
+    seed(result);
+    const body = await send(result, 'Frage', 'u1', undefined, { regenerateOf: { aiMessageId: 'u1', userMessageId: 'u1' }, regenerateRetry: {} });
+    expect(body.forwardedProps.regenerateOfMessageId).toBe('u1');
+    expect(body.forwardedProps).not.toHaveProperty('parentId');
+    expect(body.messages).toEqual([]);
+  });
+
+  it('names the message an edited question follows', async () => {
+    const { result } = renderHook(() => useHarness({ agent: true }));
+    seed(result);
+    const body = await send(result, 'Neue Frage', 'a1', 'a1');
+    expect(body.forwardedProps.parentId).toBe('a1');
+    expect(body.messages).toHaveLength(1);
+  });
+
+  it('names nothing for an ordinary send and for an edited first question', async () => {
+    const { result } = renderHook(() => useHarness({ agent: true }));
+    seed(result);
+    expect((await send(result, 'Weiter', 'a1')).forwardedProps).not.toHaveProperty('parentId');
+    expect((await send(result, 'Erste Frage neu', null, null)).forwardedProps).not.toHaveProperty('parentId');
   });
 });
