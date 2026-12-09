@@ -591,8 +591,8 @@ const ChatViewComp = () => {
                       <DraftTextarea placeholder={chatPlaceholder} notch={notch} />
                       <InputGroupAddon id="chat-composer-tools" align="inline-end" ref={observeNotch('right')} className="absolute right-3 bottom-1 gap-1 p-0">
                         {(() => {
-                          const selectedConfig = availableConfigs.find(c => c.id === currentKb?.aiConfigId) || availableConfigs.find(c => c.is_active);
-                          const model = currentKb?.chatModel || (selectedConfig ? selectedConfig.chat_models[0] : null);
+                          const selectedConfig = availableConfigs.find(c => c.is_active);
+                          const model = selectedConfig ? selectedConfig.chat_models[0] : null;
                           const isReasoningCapable = selectedConfig?.reasoning_models?.includes(model || '') || false;
                           if (!isReasoningCapable) return null;
                           return (
