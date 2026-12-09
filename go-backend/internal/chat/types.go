@@ -205,11 +205,12 @@ type BranchResult struct {
 // the message hasn't run through the corresponding pipeline stage. The
 // frontend's `Message` interface depends on that shape (see the web/src/types module).
 type MessageRow struct {
-	ID              string  `json:"id" db:"id"`
-	ChatID          string  `json:"chatId" db:"chat_id"`
-	ParentMessageID *string `json:"parentMessageId" db:"parent_message_id"`
-	Role            string  `json:"role" db:"role"`
-	Content         string  `json:"content" db:"content"`
+	ToolApprovals   []ToolApprovalDecision `json:"toolApprovals,omitempty" db:"-"`
+	ID              string                 `json:"id" db:"id"`
+	ChatID          string                 `json:"chatId" db:"chat_id"`
+	ParentMessageID *string                `json:"parentMessageId" db:"parent_message_id"`
+	Role            string                 `json:"role" db:"role"`
+	Content         string                 `json:"content" db:"content"`
 	// Sources is passed through as stored, not re-encoded from a typed
 	// value. Research sessions reuse this column for their
 	// findings ([{content, sources, relevanceScore}]), which a []ChatSource

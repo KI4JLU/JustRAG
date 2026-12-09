@@ -41,11 +41,12 @@ type FileCounter func(ctx context.Context, kbID string) (int, error)
 
 // AgentFlowDeps are the per-turn dependencies of NewAgentFlow.
 type AgentFlowDeps struct {
-	Instruction string // agent definition; permits a direct answer without a retriever
-	Model       *adkbridge.Model
-	Retriever   *AgentRetriever
-	// Tools are the answer-time tools, approval-free only (kb_search via
-	// Retriever, memory_*; Ruling P2-R15).
+	ResumeAnswer    bool
+	FileInstruction string
+	Instruction     string // agent definition; permits a direct answer without a retriever
+	Model           model.LLM
+	Retriever       *AgentRetriever
+	// Tools are the allowlisted answer-time tools for this route.
 	Tools []tool.Tool
 	// FileCounter, when set, routes a KB with no files to no_files before
 	// retrieval. nil skips the check.
@@ -100,9 +101,9 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 		Model:       deps.Model,
 		InstructionProvider: func(agent.ReadonlyContext) (string, error) {
 			if retriever == nil {
-				return deps.Instruction, nil
+				return deps.Instruction + deps.FileInstruction, nil
 			}
-			return retriever.SystemPrompt(), nil
+			return retriever.SystemPrompt() + deps.FileInstruction, nil
 		},
 		IncludeContents:      history,
 		Tools:                deps.Tools,
@@ -112,7 +113,7 @@ func NewAgentFlow(deps AgentFlowDeps) (agent.Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chat: answer agent: %w", err)
 	}
-	if retriever == nil {
+	if retriever == nil || deps.ResumeAnswer {
 		return answerAgent, nil
 	}
 	answer, err := workflow.NewAgentNode(answerAgent, workflow.NodeConfig{})

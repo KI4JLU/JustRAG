@@ -30,7 +30,7 @@ SANDBOX_URL, SANDBOX_TOKEN                     # app server env: the sandbox ser
 chat_code_exec_enabled           = true        # GLOBAL-ONLY, default false
 ```
 
-No migration. First set up the sandbox and pass its acceptance script: `docs/runbooks/code-exec-sandbox.md`. Only a chat that attaches a `codeexec.Turn` can use the tool (`docs/api-contracts/code-exec.md`); the topic chats and planners cannot. A long run needs `chat_turn_budget_seconds` 0 or well above 150 in that chat.
+Migration 0135 adds independent chat approvals and step accounting. Atlas asks before running Python. Set `agent_chat_allow_chat_approval=false` to require a fresh decision on every call. First set up the sandbox and pass its acceptance script: `docs/runbooks/code-exec-sandbox.md`. Only a chat that attaches a `codeexec.Turn` can use the tool (`docs/api-contracts/code-exec.md`); the topic chats and planners cannot. For a full five-minute tool call, give the detached agent deadline enough time for model generation as well.
 
 ## Answer-time tool calling
 

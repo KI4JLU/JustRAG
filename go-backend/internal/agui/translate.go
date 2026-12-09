@@ -386,13 +386,10 @@ func (t *Translator) call(fc *genai.FunctionCall) error {
 	case toolconfirmation.FunctionCallName:
 		// ADK asks for approval before running a tool: an AG-UI interrupt.
 		in := types.Interrupt{ID: fc.ID, Reason: "tool_approval", Metadata: types.Metadata{"request": fc.Args}}
-		if orig, ok := fc.Args["originalFunctionCall"].(map[string]any); ok {
-			if id, ok := orig["id"].(string); ok {
-				in.ToolCallID = id
-			}
-			if name, ok := orig["name"].(string); ok {
-				in.Message = fmt.Sprintf("Approve calling %s?", name)
-			}
+		if orig, err := toolconfirmation.OriginalCallFrom(fc); err == nil && orig != nil {
+			in.ToolCallID = orig.ID
+			in.Message = fmt.Sprintf("Approve calling %s?", orig.Name)
+			in.Metadata["tool"] = orig.Name
 		}
 		t.interrupts = append(t.interrupts, in)
 		return nil

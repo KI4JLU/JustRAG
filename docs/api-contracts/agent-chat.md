@@ -421,16 +421,124 @@ data: {"type":"RUN_FINISHED","threadId":"a9670fd6-…","runId":"a4664f42-…","o
 
 Sending the same resume twice: the second answers `404 {"error":"no_open_interrupt"}` (recorded).
 
-### Tool-approval interrupts (generic shape, not sent in this phase)
+### Python approval on independent agent chats
 
-The AG-UI layer can also pause for a tool approval:
+Atlas offers the built-in `code_exec` when global `chat_code_exec_enabled=true`
+(default false) and both app settings `SANDBOX_URL` and `SANDBOX_TOKEN` are
+configured. The KB agent endpoint excludes this tool, including when both
+features are enabled. An attached KB on the independent endpoint supplies
+read-only evidence. Only the owner's chat attachments go into the sandbox.
+
+On a new question, optionally send
+`"forwardedProps":{"attachmentIds":["<user_files UUID>"]}`. Both library
+and chat-scoped rows are accepted. IDs must be distinct and owned by the
+caller. The existing `chat_attachments_max_per_message` limit applies.
+The server links these files to the question on admission. Later code runs
+receive stored originals from user and AI messages, newest message first.
+
+When the model requests Python, render each interrupt in
+`RUN_FINISHED.outcome.interrupts`. After reload use the pending turn's
+`stateSnapshot.snapshot.interrupts` from `GET /api/chats/{id}/turns`.
 
 ```json
-{"id":"<function-call id>","reason":"tool_approval","message":"Approve calling web_search?",
- "toolCallId":"<the tool call awaiting approval>","expiresAt":"…","metadata":{"request":{…}}}
+{"id":"approval-id","reason":"tool_approval","toolCallId":"call-id",
+ "message":"Approve calling code_exec?","expiresAt":"2026-12-08T12:00:00Z",
+ "metadata":{"tool":"code_exec","allowChat":true,
+ "request":{"originalFunctionCall":{"id":"call-id","name":"code_exec","args":{"code":"print(6 * 7)"}}}}}
 ```
 
-answered with `{"interruptId":"…","status":"resolved","payload":{"approved":true}}` (`status: "cancelled"` or `approved: false` rejects). **The agent chat never sends one in this phase**: its answer model gets only approval-free tools (`kb_search`, `memory_read`, `memory_write`); web search is reachable only through the dead-end `web` action. Clients may still handle the shape generically.
+Show the Python source as escaped text. Treat names, Python, program output
+and files as untrusted. Additional ADK metadata can be ignored. The source is
+stored in the owner's ADK events and the approval checkpoint for replay.
+The backend adds no code preview to the AI message or its trajectory.
+Ordinary model-authored answer text can itself contain code.
+
+Resume on the same agent POST. Use the interrupt ID for the decision and the
+tool call ID to correlate the card with the tool timeline. Answer the whole
+set of pending interrupts together. The server verifies ownership and claims
+that set exactly once. Use a quoted idempotency key for transport retries.
+
+```json
+{"threadId":"<chat UUID>","resume":[{"interruptId":"approval-id","status":"resolved",
+ "payload":{"approved":true,"scope":"once"}}]}
+```
+
+- **Allow once** sends `approved:true`. Scope defaults to `"once"`.
+- **Allow in this chat** sends `approved:true,scope:"chat"`. Show this
+  button only when `metadata.allowChat` is true. The global boolean
+  `agent_chat_allow_chat_approval` defaults to true and accepts
+  `"true"` or `"false"` through site configuration. Turning it off disables
+  new grants and use of existing grants. Turning it back on honors saved
+  grants. Each automatic approval emits a `CUSTOM` event
+  `justrag.tool_approval.v1` with
+  `{tool:"code_exec",toolCallId,approved:true,scope:"chat",automatic:true}`.
+  After reload, `stateSnapshot.snapshot.autoApprovedToolCallIds` lists those call IDs.
+  The UI can display “In diesem Chat erlaubt”. Each new chat starts without grants.
+- **Deny** sends `approved:false` or `status:"cancelled"`. The sandbox
+  receives zero calls for that decision. The model receives a refusal.
+
+After the final AI answer and attachments commit, `CUSTOM`
+`justrag.files.v1` carries an array of `{id,name,mime,size}` when there are
+outputs. `justrag.message.v1` identifies the answer. A pause preserves earlier
+output IDs and their sandbox aliases so a later approved call can read them.
+Reload the final AI message's `attachments` via `GET /api/chats/{id}/messages`
+(`userFileId,name,mime,size`). Download each file with the authenticated
+`GET /api/library/files/{id}/download`. Content deduplication can give several
+sandbox names one ID. History and the download header use the library row's
+name. Inline previews are limited to PNG and JPEG via an image element.
+
+### Completed tool approvals in the transcript
+
+`GET /api/chats/{id}/messages` adds an optional `toolApprovals` array to the
+original **user question** of an independent agent chat. The question ID is
+stable across pauses, resumes and multiple AI answers. The owner needs
+current view access to any attached topic. A fresh device can recover the
+decisions from earlier questions, including after context compaction.
+
+```json
+{"id":"question-id","role":"user","toolApprovals":[
+  {"runId":"run-1","toolCallId":"call-1","tool":"code_exec","interruptId":"approval-1","approved":true,"scope":"chat","automatic":false},
+  {"runId":"run-2","toolCallId":"call-2","tool":"code_exec","approved":true,"scope":"chat","automatic":true},
+  {"runId":"run-3","toolCallId":"call-3","tool":"mcp_archive_lookup","interruptId":"approval-3","approved":false,"scope":"once","automatic":false}
+]}
+```
+
+Match a card by the original `(runId,toolCallId)`. For a manual decision,
+`interruptId` identifies the resolved interrupt. For an automatic decision,
+match the call ID of the live `justrag.tool_approval.v1` in that run.
+A denial or cancellation has `approved:false,scope:"once"`. An allow has
+scope `once` or `chat`. Load pending requests and their arguments from the
+turn snapshot. The transcript returns the latest 256 decisions per chat in
+chronological order within each question, omits empty arrays and skips
+identifiers exceeding 1,024 UTF-8 bytes. Older confirmation events that
+predate scope recording use the protocol default `once`.
+
+### Chat step limit
+
+Atlas has no default limit. Each invocation of the answer or web-answer
+model consumes one step across the chat, including attempts that fail.
+Retrieval, approvals and tool dispatch consume zero. The server reads
+`MaxSteps` from the independent agent definition for each admission.
+The last permitted model call can finish an answer using its current evidence.
+The thread then stays read-only, including after reload. The terminal stream
+includes `CUSTOM justrag.step_limit_reached.v1` with `{"limit":25}`, and
+the turn's `stateSnapshot.snapshot.step_limit_reached` contains the same
+object. Render a paused composer and offer to start a new chat.
+Subsequent sends and resumes return HTTP 409 `{"error":"step_limit_reached"}`.
+
+A zero `chat_turn_budget_seconds` leaves the inner time budget unlimited.
+Positive budgets on code-enabled independent turns have a 300-second
+minimum to accommodate a sandbox call. The outer
+`chat_turn_max_runtime_agent_seconds` deadline and cancellation still apply.
+
+| HTTP | JSON `error` | Client action |
+|---|---|---|
+| 400 | `bad_resume` | Supply an explicit boolean decision on a resolved approval and a valid scope. |
+| 400 | `invalid_attachments` | Send distinct file UUIDs within the per-message limit, on a question. |
+| 403 | `chat_approval_disabled` | Hide the chat-wide option and ask for a one-time decision. The pause remains open. |
+| 404 | `attachment_not_found` | Remove the missing or unowned attachment. |
+| 409 | `code_exec_unavailable` | Remove attachments on a new question, or deny the pending code call. |
+| 409 | `step_limit_reached` | Show the paused state and offer a new chat. |
 
 ### 4. Cancel
 

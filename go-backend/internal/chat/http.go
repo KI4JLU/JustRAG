@@ -39,6 +39,7 @@ import (
 
 // Handler holds the dependencies for the chat CRUD endpoints.
 type Handler struct {
+	agentHistory       *PGStore
 	asyncTurns         *asyncKBTurns
 	store              Store
 	aiResolver         *ai.ConfigResolver
@@ -588,6 +589,17 @@ func (h *Handler) GetMessages(w http.ResponseWriter, r *http.Request) {
 		messages = []MessageRow{}
 	}
 	h.fillMessageAttachments(r.Context(), messages)
+	if chat.AgentID != "" && h.agentHistory != nil {
+		approvals, err := h.agentHistory.getToolApprovals(ctx, user.ID, chat.ID)
+		if err != nil {
+			logctx.From(ctx).Error("chat.get_messages: load tool approvals", "error", err, "chat_id", chat.ID)
+			httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to fetch messages")
+			return
+		}
+		for i := range messages {
+			messages[i].ToolApprovals = approvals[messages[i].ID]
+		}
+	}
 	// The first KB attachment commits with its question and turn. If the
 	// preflight saw an unbound agent, authorize again after loading the rows.
 	if chat.AgentID != "" && chat.KbID == "" {
