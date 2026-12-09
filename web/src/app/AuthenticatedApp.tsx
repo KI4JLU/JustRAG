@@ -4,7 +4,7 @@ import { BreadcrumbBack } from '@ki4jlu/design-system';
 import type { ChatEntry, KnowledgeBase } from '../types';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
-import { ModalProvider, useModalContext } from '../contexts/ModalContext';
+import { ModalProvider } from '../contexts/ModalContext';
 import { useToast } from '../contexts/ToastContext';
 import type { KbCoreContextValue } from '../contexts/KbCoreContext';
 import type { KbChatContextValue } from '../contexts/KbChatContext';
@@ -126,7 +126,6 @@ function AuthenticatedAppInner() {
   // `[data-theme="dark"]` for every OS-following user.
   const { resolvedTheme, t } = useTheme();
   const { user, token, siteConfigs } = useAuth();
-  const { showConfirm } = useModalContext();
   const toast = useToast();
 
   // The URL names the view (routing/routes.ts); `navigateTo` changes it.
@@ -181,6 +180,7 @@ function AuthenticatedAppInner() {
   const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
   const openRunningTurn = useCallback((chatId: string) => navigateTo({ view: 'chat', chatId }), [navigateTo]);
   const chat = useChat({
+    userId: user?.id,
     onOpenRunningTurn: openRunningTurn,
     chatVisible: onTopic,
     onInsert: insertChat,
@@ -373,7 +373,6 @@ function AuthenticatedAppInner() {
     openKbById: kbMgmt.handleOpenKbById,
     previewSource: webTools.handlePreviewSource,
     openChatRoute,
-    selectChat: chat.handleSelectChat,
   });
 
   // Lifecycle effects
@@ -413,12 +412,6 @@ function AuthenticatedAppInner() {
   // failed (already toasted), so a caller can keep its drafts on screen.
   const handleUpdateKBSettings = async (data: Record<string, unknown>): Promise<boolean> => {
     if (!currentKb) return false;
-
-    if (data.embeddingModel && data.embeddingModel !== currentKb.embeddingModel && currentKb.embeddingModel !== null) {
-      if (!await showConfirm(t('embeddingModelChangeConfirm'))) {
-        return false;
-      }
-    }
 
     try {
       await kbMgmt.saveKbSettings(currentKb.id, data);

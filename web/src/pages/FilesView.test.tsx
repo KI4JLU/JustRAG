@@ -40,9 +40,10 @@ vi.mock('../utils/dates', async (importOriginal) => {
     };
 });
 
+const site = vi.hoisted(() => ({ configs: {} as Record<string, string> }));
 vi.mock('../contexts/AuthContext', () => ({
-    useAuth: () => ({ user: { id: 'u1', username: 'grace', role: 'user' }, siteConfigs: {} }),
-    useOptionalSiteConfigs: () => ({}),
+    useAuth: () => ({ user: { id: 'u1', username: 'grace', role: 'user' }, siteConfigs: site.configs }),
+    useOptionalSiteConfigs: () => site.configs,
 }));
 
 function memoryStorage(): Storage {
@@ -59,7 +60,7 @@ function memoryStorage(): Storage {
 
 const kb = (id: string, name: string, manage: boolean): KnowledgeBase => ({
     id, name, description: null, userId: 'u1', createdAt: '2026-01-01T00:00:00Z', isPro: false,
-    aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+    
     capabilities: { seeSources: true, addSources: manage, previewSources: true, downloadSources: true, seeCitations: true, manageSources: manage },
 } as KnowledgeBase);
 
@@ -97,6 +98,7 @@ function renderView(onOpenKbById = vi.fn()) {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    site.configs = {};
     stubViewport();
     vi.stubGlobal('localStorage', memoryStorage());
     Element.prototype.scrollIntoView = vi.fn();
@@ -605,5 +607,68 @@ describe('FilesView', () => {
         await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
             expect.stringMatching(/\/api\/library\/files\/move$/), { ids: ['f2'], folderId: 'd2' },
         ));
+    });
+
+    // Oracle: API.md "Research and export" — a research report (origin
+    // research) exports as Word and, while web search is on, runs again in the
+    // topic it ran in as a new version of itself.
+    it('offers Word export and „Research again" on a research report', async () => {
+        site.configs = { web_search_enabled: 'true' };
+        const report = { id: 'r1', name: 'Klimawandel.md', mime: 'text/markdown', size: 900, createdAt: '2026-11-29T09:00:00Z',
+            origin: 'research', kbs: [{ kbId: 'kb-a', fileId: 'c9', status: 'completed' }],
+            research: { runId: 'run-1', goal: 'Klimawandel', mode: 'web', language: 'de', kbId: 'kb-a', createdAt: '2026-11-29T09:00:00Z', urls: [] } };
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+            url.endsWith('/api/library/files') ? { data: { items: [...FILES, report], total: FILES.length + 1 } } : base(url, ...rest as [])
+        ));
+        mockedAxios.post.mockResolvedValue({ data: { id: 'run-2', status: 'running' } });
+        renderView();
+        // Shown as its goal, without the stored „.md".
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Klimawandel' }));
+        expect(await screen.findByRole('menuitem', { name: 'Export as Word document' })).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('menuitem', { name: 'Research again' }));
+        await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
+            expect.stringMatching(/\/api\/kb\/kb-a\/web-research$/),
+            { topic: 'Klimawandel', language: 'de', maxSteps: 10, replacesFileId: 'r1' },
+        ));
+
+        // Another file has neither entry.
+        await userEvent.keyboard('{Escape}');
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Notizen.txt' }));
+        await screen.findByRole('menuitem', { name: 'Preview' });
+        expect(screen.queryByRole('menuitem', { name: 'Export as Word document' })).toBeNull();
+        expect(screen.queryByRole('menuitem', { name: 'Research again' })).toBeNull();
+    });
+
+    // Running again is a web research that adds a source to the report's
+    // topic: not for a migrated topic-research report, not without addSources there.
+    it.each([
+        ['a topic-research report', 'kb', 'kb-a'],
+        ['a report whose topic takes no new sources from the caller', 'web', 'kb-b'],
+    ])('offers no „Research again" for %s', async (_name, mode, kbId) => {
+        site.configs = { web_search_enabled: 'true' };
+        const report = { id: 'r1', name: 'Klimawandel.md', mime: 'text/markdown', size: 900, createdAt: '2026-11-29T09:00:00Z',
+            origin: 'research', kbs: [], research: { runId: 'run-1', goal: 'Klimawandel', mode, language: 'de', kbId, createdAt: '2026-11-29T09:00:00Z', urls: [] } };
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+            url.endsWith('/api/library/files') ? { data: { items: [report], total: 1 } } : base(url, ...rest as [])
+        ));
+        renderView();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Klimawandel' }));
+        expect(await screen.findByRole('menuitem', { name: 'Export as Word document' })).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', { name: 'Research again' })).toBeNull();
+    });
+
+    it('offers no „Research again" while web search is off', async () => {
+        const report = { id: 'r1', name: 'Klimawandel.md', mime: 'text/markdown', size: 900, createdAt: '2026-11-29T09:00:00Z',
+            origin: 'research', kbs: [], research: { runId: 'run-1', goal: 'Klimawandel', mode: 'web', language: 'de', kbId: 'kb-a', createdAt: '2026-11-29T09:00:00Z', urls: [] } };
+        const base = mockedAxios.get.getMockImplementation()!;
+        mockedAxios.get.mockImplementation(async (url: string, ...rest: unknown[]) => (
+            url.endsWith('/api/library/files') ? { data: { items: [report], total: 1 } } : base(url, ...rest as [])
+        ));
+        renderView();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Klimawandel' }));
+        expect(await screen.findByRole('menuitem', { name: 'Export as Word document' })).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', { name: 'Research again' })).toBeNull();
     });
 });

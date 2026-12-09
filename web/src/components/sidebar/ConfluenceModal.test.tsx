@@ -98,7 +98,7 @@ describe('ConfluenceModal failsafe', () => {
     await screen.findByText('confluenceTokenInvalidTitle');
 
     // User pastes a fresh token and clicks "Retry with new token".
-    const input = screen.getByPlaceholderText('••••••••••••');
+    const input = screen.getByLabelText('confluencePatLabel');
     await user.type(input, 'new-token-1234');
     await user.click(screen.getByText('confluenceRetryAfterReconnect'));
 

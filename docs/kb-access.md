@@ -78,8 +78,8 @@ Consequences:
   downstream (`CapabilitiesFor`, the citation filters, the source gates) needs no preview logic.
 - `kbaccess.PreviewedRole` only ever lowers a role; an invalid value is a 400, a caller below
   admin a 403.
-- A preview may only read, except through `RequireKBUse` (`kbUseChain`: chat, generate, export,
-  research), so it changes neither the KB nor the caller's membership, subscription or filters.
+- A preview may only read, except through `RequireKBUse` (`kbUseChain`: chat, generate, export),
+  so it changes neither the KB nor the caller's membership, subscription or filters.
 - Chats started in a preview store the role (`chats.preview_role`, mig 0108); their later turns
   (`WithPreview`) and message reads (`kbaccess.ResolvePreviewCapabilities`) apply it again,
   capped by `StoredPreviewRole` (the lower of the stored role and the caller's current one, so a

@@ -36,6 +36,34 @@ func EffectiveQuota(ctx context.Context, store Store, reader QuotaReader, ownerI
 	return reader.GlobalQuotaBytes(ctx), nil
 }
 
+// CheckRoom returns a *QuotaError when ownerID's library has no room for
+// add more bytes (add 0: when it is full already), else nil. The quota of
+// work whose size is not known yet (a research run) is checked this way up
+// front, before minutes of work.
+func CheckRoom(ctx context.Context, store Store, reader QuotaReader, ownerID string, add int64) error {
+	quota, err := EffectiveQuota(ctx, store, reader, ownerID)
+	if err != nil || quota <= 0 {
+		return err
+	}
+	used, err := store.UsedBytes(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	full := used >= quota
+	if add > 0 {
+		full = used+add > quota
+	}
+	if !full {
+		return nil
+	}
+	qe := &QuotaError{UsedBytes: used, QuotaBytes: quota}
+	if qe.ChatAttachmentBytes, err = store.ChatAttachmentBytes(ctx, ownerID); err != nil {
+		logctx.From(ctx).Warn("userfiles: read chat attachment bytes for the quota error", "error", err)
+		qe.ChatAttachmentBytes = 0
+	}
+	return qe
+}
+
 // QuotaError is returned by Ingest when the upload would exceed the quota.
 // ChatAttachmentBytes is the part of UsedBytes held by chat attachments: the
 // library list does not show them, so without it a user at quota could find
@@ -55,10 +83,22 @@ type Ingester struct {
 	store Store
 	stor  storage.Storage
 	quota QuotaReader
+	// unmetered skips the quota check (Unmetered).
+	unmetered bool
 }
 
 func NewIngester(store Store, stor storage.Storage, quota QuotaReader) *Ingester {
 	return &Ingester{store: store, stor: stor, quota: quota}
+}
+
+// Unmetered returns an Ingester that stores without the quota check, for a
+// one-time migration of what users have already (old research chats become
+// library files): the data was theirs before, and a full library must not
+// make it vanish.
+func (in *Ingester) Unmetered() *Ingester {
+	c := *in
+	c.unmetered = true
+	return &c
 }
 
 // Ingest stores up as a library file of ownerID. The caller still owns (and
@@ -90,9 +130,13 @@ func (in *Ingester) IngestScoped(ctx context.Context, ownerID string, up *upload
 func (in *Ingester) ingest(ctx context.Context, ownerID string, up *uploadcheck.Upload, scope, origin string, separateCopy bool) (*UserFile, bool, error) {
 	size := up.Header.Size
 
-	quota, err := EffectiveQuota(ctx, in.store, in.quota, ownerID)
-	if err != nil {
-		return nil, false, err
+	var quota int64
+	if !in.unmetered {
+		q, err := EffectiveQuota(ctx, in.store, in.quota, ownerID)
+		if err != nil {
+			return nil, false, err
+		}
+		quota = q
 	}
 	if quota > 0 {
 		used, err := in.store.UsedBytes(ctx, ownerID)

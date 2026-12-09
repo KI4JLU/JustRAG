@@ -264,6 +264,22 @@ func (s *PGStore) GetKBFileLimits(ctx context.Context, kbID string) (*KBFileLimi
 	return &KBFileLimits{FileCount: rows[0].FileCount, TotalSize: rows[0].TotalSize}, nil
 }
 
+// KBHasRoomFor reports whether kbID takes one more file of size bytes under
+// the per-topic caps of an upload (500 files, 1000 in a public topic; 500 MB).
+func (s *PGStore) KBHasRoomFor(ctx context.Context, kbID string, size int64) (bool, error) {
+	var limits KBFileLimits
+	var public bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT (SELECT count(*)::int FROM files WHERE kb_id = $1::uuid),
+		       (SELECT COALESCE(sum(size), 0)::bigint FROM files WHERE kb_id = $1::uuid),
+		       COALESCE((SELECT visibility = 'public' FROM knowledge_bases WHERE id = $1::uuid), false)`,
+		kbID).Scan(&limits.FileCount, &limits.TotalSize, &public)
+	if err != nil {
+		return false, fmt.Errorf("KBHasRoomFor: %w", err)
+	}
+	return !kbFileLimitReached(&limits, public, size), nil
+}
+
 // ---------------------------------------------------------------------------
 // processor.ProcessorStore — UpdateFileStatus / UpdateFileProgress
 // ---------------------------------------------------------------------------

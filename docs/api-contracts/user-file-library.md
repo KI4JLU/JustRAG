@@ -20,16 +20,22 @@ UserFile = {
   mime: string,
   size: number,          // bytes
   createdAt: string,     // RFC 3339
-  origin: "upload" | "text" | "url" | "crawl",
+  origin: "upload" | "text" | "url" | "crawl" | "research",
                          // where it came from, set at creation (a dedup hit keeps the first, unless an upload or text hits a page the list hides, see "Synced sources"):
                          // upload (also chat attachments, Open WebUI files), a text source,
                          // a fetched (url) or crawled/searched (crawl) web page — stored as
-                         // Markdown, so origin, not name or mime, marks it as a web page
+                         // Markdown, so origin, not name or mime, marks it as a web page;
+                         // research = a web research report (migration 0133)
   kbs: KBLink[],         // always present, [] when in no KB
+  research?: ResearchMeta, // only on a research report: the run that wrote it
   folderId?: string,     // the library folder it sits in; omitted at the top level
   replacesId?: string    // the older library file this one replaces (POST …/replace)
 }
 KBLink  = { kbId: string, fileId: string, status: string }
+ResearchMeta = { runId: string, goal: string, mode: "web" | "kb", language: string,
+                 kbId?: string,     // the topic it ran in; omitted once that topic is gone
+                 createdAt: string, // when the run started (RFC 3339)
+                 urls: string[] }   // the web pages its report cites
 Folder  = { id: string, name: string, parentId?: string, createdAt: string }
           // fileId = the KB's indexed copy (files row); status = that copy's ingest
           // status (pending | processing | completed | partial | error).
@@ -186,6 +192,35 @@ Repeat the title and content with `duplicateOf` set to the offered `file.id` and
 - `"create_new"` creates an independent library file with its own id, blob, current creation date, title-derived name and `origin: "text"`. The topic copy references the new id. The new file consumes its full size in quota and can be deleted independently.
 
 An absent, stale, foreign, hidden or mismatched confirmation id returns a fresh `409 duplicate_content` offer if a listed match exists. With no listed match, `use_existing` returns `409 {"code":"duplicate_file_unavailable","error":"duplicate_file_unavailable"}` without creating or charging a file. The same code covers deletion of the confirmed file during linking. The client returns to the filled draft so the author can submit it again. Without a choice, or with a stale `create_new` and no listed match, ordinary ingest applies, including attachment promotion and page origin updates. Other choice values (including `null`) return 400. A new file's name comes from the trimmed title with `/` and `\` replaced by `-`, shortened to 255 bytes and given a `.txt` suffix unless it ends in `.txt`, `.md` or `.markdown`. Success is 201 with the topic copy (`origin: "text"`, `userFileId`, submitted title as `name`). A new ingest can return `413 quota_exceeded`.
+
+### POST /api/kb/{id}/web-research (changed, migration 0133)
+
+A web research run ends as a library source, not a chat (API.md "Research and export" has the
+run endpoints). The finished report is a Markdown library file of the runner (`origin:
+"research"`, named after the goal with `.md`, deduplicated by content, quota-charged — a full library refuses the start with `413
+quota_exceeded`, and a run that started stores its report even past the quota; a dedup hit
+on the caller's own upload or text becomes that report, `origin` included) — the
+goal as its title, the report, then the cited pages as a numbered `Sources`/`Quellen` list —
+and the KB row is its copy (`origin: "research"`, `uploadedBy` = the runner, `name` = the goal),
+parsed, screened and indexed like a text source, so a chat in that topic can cite it. When the
+runner may no longer add sources to the topic by the time the run ends, the report is in the
+library only. Like any library file it can be moved into folders, adopted into other topics and
+deleted (`cascade.DeleteUserFile`, which removes its run too). Running it again
+(`replacesFileId`) makes a new library file that `replacesId` the old one; in the topic of the
+run its copy takes the old copy's place once indexed, other topics keep the old version until
+the library's replace moves them. `GET /api/library/files/{id}/docx` exports a report as Word.
+
+The research chats from before (`chats.type` `research` / `academic-research`) are moved by the
+worker's maintenance (`research.LegacyChatBackfill`, after start and hourly while any are left,
+one worker at a time): each report becomes such a library file of the chat's owner, outside the
+quota, with a run row as its metadata (`kb_id` = the chat's topic, so it can run again there).
+It gets **no topic copy**: a research chat was private to its author, so its report is not made a
+source other members see; the owner can add it from the library. Follow-up turns asked in the
+chat are kept in the file after the report (`## Nachfragen`), and the academic import's paper
+list becomes the source list (a DOI without address as `https://doi.org/…`). A chat idle for less
+than 3 hours is left for a later pass (an old worker may still be writing it during a rolling
+upgrade), and a chat that changed while it was moved stays. Then the chat goes. A chat without a
+report is deleted. Search no longer offers these chats meanwhile.
 
 ### POST /api/kb/{id}/fetch-url, POST /api/kb/{id}/add-sources (changed)
 

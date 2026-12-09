@@ -169,12 +169,11 @@
     gap: 8px;
 }
 
+/* Wraps: the saved message and the background hint are full sentences. */
 .sources-grid__research-text {
     font-size: 0.75rem;
     color: var(--color-on-surface-variant);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 .sources-grid__research-cancel {

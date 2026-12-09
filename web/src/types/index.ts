@@ -346,11 +346,6 @@ export interface KnowledgeBase {
     isPublished?: boolean;
     headerText?: string | null;
     examplePrompts?: string | null;
-    aiConfigId: string | null;
-    chatModel: string | null;
-    embeddingModel: string | null;
-    rerankModel: string | null;
-    ttsModel: string | null;
     language?: 'en' | 'de';
     systemPrompt?: string | null;
     // Card information-scent metadata (improvement #6) — returned by the KB list
@@ -611,9 +606,9 @@ export interface ChatEntry {
     kbId: string;
     userId: string;
     title: string;
-    // The backend stores and returns 'academic-research' (hyphen, API.md) for
-    // chats of the removed academic import; history shows them as research.
-    // The underscore spelling is still admitted for older client values.
+    // Research reports are library files since migration 0133; the worker
+    // moves the old 'research' / 'academic-research' chats (hyphen, API.md)
+    // into the library, and history hides one it has not moved yet.
     type?: 'chat' | 'library' | 'research' | 'academic_research' | 'academic-research';
     createdAt: string;
     updatedAt: string;
@@ -1102,8 +1097,8 @@ export interface WorkflowPresetApplyResult {
 /** How a topic, source or chat hit matched `q`. Message hits carry none. */
 export type SearchMatch = 'prefix' | 'substring' | 'fuzzy';
 
-/** `chats.type` as stored (hyphen, API.md), as `chats[].type` and `messages[].chatType` report it. */
-export type SearchChatType = 'chat' | 'research' | 'academic-research';
+/** `chats.type` as `chats[].type` and `messages[].chatType` report it (API.md). */
+export type SearchChatType = 'chat';
 
 export interface SearchTopicHit {
   id: string;
