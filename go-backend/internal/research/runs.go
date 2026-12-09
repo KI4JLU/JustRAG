@@ -23,9 +23,15 @@ const (
 )
 
 // runStaleAfter is when a run still marked running counts as gone: its
-// worker died without finishing it. The job's own timeout plus a margin for
-// the queue wait.
+// worker died without finishing it. Measured from the run's last start
+// (started_at), or from its creation while it waits in the queue: the job's
+// own timeout plus a margin.
 var runStaleAfter = jobs.TimeoutFor(jobs.TypeResearchExecution) + 30*time.Minute
+
+// activeRunSQL is the one definition of a run still working, shared by the
+// admission count, the running list and (in Go) Get. $1 is runStaleAfter in
+// seconds.
+const activeRunSQL = `status = 'running' AND COALESCE(started_at, created_at) > now() - make_interval(secs => $1)`
 
 // Run is one research run (a research_runs row).
 type Run struct {
@@ -46,6 +52,7 @@ type Run struct {
 	// ReplacesUserFileID is the earlier report this run is a new version of.
 	ReplacesUserFileID string     `json:"replacesFileId,omitempty"`
 	CreatedAt          time.Time  `json:"createdAt"`
+	StartedAt          *time.Time `json:"startedAt,omitempty"`
 	FinishedAt         *time.Time `json:"finishedAt,omitempty"`
 }
 
@@ -74,13 +81,13 @@ func NewRunStore(pool *pgxpool.Pool) *RunStore { return &RunStore{pool: pool} }
 
 const runCols = `id::text, user_id::text, COALESCE(kb_id::text, ''), goal, mode, language, max_steps,
 	status, COALESCE(error, ''), progress, COALESCE(user_file_id::text, ''),
-	COALESCE(replaces_user_file_id::text, ''), created_at, finished_at`
+	COALESCE(replaces_user_file_id::text, ''), created_at, started_at, finished_at`
 
 func scanRun(row pgx.Row) (*Run, error) {
 	var r Run
 	var progress []byte
 	if err := row.Scan(&r.ID, &r.UserID, &r.KBID, &r.Goal, &r.Mode, &r.Language, &r.MaxSteps,
-		&r.Status, &r.Error, &progress, &r.UserFileID, &r.ReplacesUserFileID, &r.CreatedAt, &r.FinishedAt); err != nil {
+		&r.Status, &r.Error, &progress, &r.UserFileID, &r.ReplacesUserFileID, &r.CreatedAt, &r.StartedAt, &r.FinishedAt); err != nil {
 		return nil, err
 	}
 	if len(progress) > 0 {
@@ -110,9 +117,8 @@ func (s *RunStore) Create(ctx context.Context, n NewRun) (*Run, error) {
 		}
 		var running int
 		if err := tx.QueryRow(ctx, `SELECT count(*)::int FROM research_runs
-			WHERE user_id = $1::uuid AND status = 'running'
-			  AND created_at > now() - make_interval(secs => $2)`,
-			n.UserID, runStaleAfter.Seconds()).Scan(&running); err != nil {
+			WHERE `+activeRunSQL+` AND user_id = $2::uuid`,
+			runStaleAfter.Seconds(), n.UserID).Scan(&running); err != nil {
 			return nil, fmt.Errorf("create research run: count: %w", err)
 		}
 		if running >= n.MaxRunning {
@@ -134,7 +140,8 @@ func (s *RunStore) Create(ctx context.Context, n NewRun) (*Run, error) {
 }
 
 // Get returns run id, or nil when there is none (a malformed id included).
-// A running run older than runStaleAfter is reported as failed.
+// A running run whose last start is older than runStaleAfter is reported as
+// failed (activeRunSQL).
 func (s *RunStore) Get(ctx context.Context, id string) (*Run, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, nil
@@ -146,7 +153,7 @@ func (s *RunStore) Get(ctx context.Context, id string) (*Run, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get research run: %w", err)
 	}
-	if r.Status == RunRunning && time.Since(r.CreatedAt) > runStaleAfter {
+	if r.Status == RunRunning && time.Since(r.lastStart()) > runStaleAfter {
 		r.Status = RunFailed
 	}
 	return r, nil
@@ -155,9 +162,8 @@ func (s *RunStore) Get(ctx context.Context, id string) (*Run, error) {
 // ListRunning returns userID's runs still working in kbID, oldest first.
 func (s *RunStore) ListRunning(ctx context.Context, userID, kbID string) ([]Run, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+runCols+` FROM research_runs
-		WHERE user_id = $1::uuid AND kb_id = $2::uuid AND status = 'running'
-		  AND created_at > now() - make_interval(secs => $3)
-		ORDER BY created_at, id`, userID, kbID, runStaleAfter.Seconds())
+		WHERE `+activeRunSQL+` AND user_id = $2::uuid AND kb_id = $3::uuid
+		ORDER BY created_at, id`, runStaleAfter.Seconds(), userID, kbID)
 	if err != nil {
 		return nil, fmt.Errorf("list research runs: %w", err)
 	}
@@ -172,6 +178,65 @@ func (s *RunStore) ListRunning(ctx context.Context, userID, kbID string) ([]Run,
 		return nil, fmt.Errorf("list research runs: %w", err)
 	}
 	return out, nil
+}
+
+// lastStart is when the run last began: its start, or its creation while it
+// waits in the queue (activeRunSQL's COALESCE).
+func (r *Run) lastStart() time.Time {
+	if r.StartedAt != nil {
+		return *r.StartedAt
+	}
+	return r.CreatedAt
+}
+
+// Start records that a worker begins executing run id (each attempt), so
+// its age counts from now. False: the run ended meanwhile (cancelled while
+// it waited in the queue).
+func (s *RunStore) Start(ctx context.Context, id string) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE research_runs SET started_at = now() WHERE id = $1::uuid AND status = 'running'`, id)
+	if err != nil {
+		return false, fmt.Errorf("start research run: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// storingType is the progress type of a run whose report is being stored.
+const storingType = "storing"
+
+// MarkStoring marks run id as storing its report: from then on it can no
+// longer be cancelled, and a retry does not run it again. False: the run
+// ended first (the cancel button won); store nothing then. Cancel and
+// MarkStoring are both one conditional update of the row, so exactly one
+// of them wins.
+func (s *RunStore) MarkStoring(ctx context.Context, id string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE research_runs SET progress = jsonb_build_object('type', $2::text)
+		WHERE id = $1::uuid AND status = 'running'`, id, storingType)
+	if err != nil {
+		return false, fmt.Errorf("mark research run storing: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// Cancel ends run id as cancelled unless its report is being stored
+// already (MarkStoring won). False: nothing was cancelled; the run is
+// storing or has ended.
+func (s *RunStore) Cancel(ctx context.Context, id string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE research_runs SET status = 'cancelled', error = NULL, finished_at = now()
+		WHERE id = $1::uuid AND status = 'running' AND progress->>'type' IS DISTINCT FROM $2`, id, storingType)
+	if err != nil {
+		return false, fmt.Errorf("cancel research run: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// Storing reports whether run's latest progress says its report is being
+// stored (MarkStoring).
+func Storing(run *Run) bool {
+	var ev struct {
+		Type string `json:"type"`
+	}
+	return run != nil && len(run.Progress) > 0 && json.Unmarshal(run.Progress, &ev) == nil && ev.Type == storingType
 }
 
 // SetProgress stores the latest progress event of a running run.
@@ -206,19 +271,21 @@ func (s *RunStore) Complete(ctx context.Context, id, userFileID string, urls []s
 }
 
 // End marks a running run cancelled or failed; msg is the reason ("" for
-// none). A run that ended already keeps its status.
-func (s *RunStore) End(ctx context.Context, id, status, msg string) error {
+// none). A run that ended already keeps its status. False: it had ended
+// (the cancel button won), so nobody is to be told it failed.
+func (s *RunStore) End(ctx context.Context, id, status, msg string) (bool, error) {
 	if status != RunCancelled && status != RunFailed {
-		return fmt.Errorf("end research run: status %q", status)
+		return false, fmt.Errorf("end research run: status %q", status)
 	}
 	var reason *string
 	if msg != "" {
 		reason = &msg
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE research_runs
+	tag, err := s.pool.Exec(ctx, `UPDATE research_runs
 		SET status = $2, error = $3, finished_at = now()
-		WHERE id = $1::uuid AND status = 'running'`, id, status, reason); err != nil {
-		return fmt.Errorf("end research run: %w", err)
+		WHERE id = $1::uuid AND status = 'running'`, id, status, reason)
+	if err != nil {
+		return false, fmt.Errorf("end research run: %w", err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
 }

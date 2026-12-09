@@ -373,8 +373,9 @@ What is withheld, per surface:
 | `POST /openai/v1/chat/completions` | no `context.citations`, no `annotations`, markers removed from the content (streaming and not) |
 
 Always visible: KB owner, KB admin, superadmin, system admin on a public KB
-(they always hold `seeCitations`). Not covered: `/api/v1/kb/{id}/research`
-(a web research report is a library source, cited like any other) and the
+(they always hold `seeCitations`). Not covered: `/api/v1/kb/{id}/research`,
+whose report is returned to the caller as it is and stored nowhere (it is
+not filtered), and the
 generated-content (`generate/*`) routes, which still name their sources, and
 the Open WebUI surface (`/owui`), whose collections belong to the key's own
 service user. The model may still name a document in the prose of its
@@ -1268,8 +1269,9 @@ All `generate/*` routes need KB view and use the `generate` rate limit. `briefin
 Web research (migration 0133) is a job of its own whose report ends as a
 **library source**: a library file of the runner with `origin: "research"`
 and a copy in the topic it was started from, indexed and citable like a
-text source. The run goes on without the browser; only the cancel button
-stops it.
+text source (that library source is cited like any other source of the
+topic). The run goes on without the browser; only the cancel button stops
+it.
 
 - `POST /kb/{id}/web-research` `{topic, maxSteps?, language?, replacesFileId?}`
   (gated like adding a source: KB edit with `addSources`; not in a role
@@ -1290,9 +1292,13 @@ stops it.
   event), so the Sources panel shows them again after a reload.
 - `GET /research/{runId}/status` (the runner; a superadmin may read any):
   the run. `status` is `running`, `complete` (with `userFileId`),
-  `cancelled` or `failed` (with `error`); a run whose worker died counts as
-  `failed` once it is older than the job timeout.
-- `GET /research/{runId}/events` (the runner): an SSE stream that opens with
+  `cancelled` or `failed` (usually with `error`; do not require it). A run
+  whose worker died counts as `failed`, without `error`, once its last start
+  (`startedAt`, else `createdAt` while it waits in the queue) is longer ago
+  than the job timeout (2 h) plus 30 minutes; it then also leaves the
+  running list and the cap. Stop polling at any status but `running`.
+- `GET /research/{runId}/events` (the runner; a superadmin may open any):
+  an SSE stream that opens with
   `{"type":"snapshot","run":Run}` and then relays the worker's progress
   events (`started`, `planning`, `searching`, `synthesizing`, `finding`,
   `complete` with the report, `error`, `cancelled`), then
@@ -1302,12 +1308,17 @@ stops it.
   the library only). An `error` frame alone does not end the run: the relay
   also sends one when the worker was silent for 10 minutes; the client asks
   `…/status` once the stream closed. The stream ends
-  when the run does; for a run that ended already, after the snapshot.
+  when the run does; for a run that ended already, after the snapshot; and
+  at once when the run cannot be read after subscribing (ask `…/status`).
   Closing it does not stop the run.
-- `POST /research/{runId}/abort` (the runner): the cancel button; `200
-  {success, status}`. The run ends `cancelled` at its next check and stores
-  nothing, also a report the agent had begun. A worker that shuts down
-  under a run does not cancel it: the job is retried.
+- `POST /research/{runId}/abort` (the runner; a superadmin may cancel
+  any): the cancel button; `200 {success, status: "cancelled"}`. The run
+  ends `cancelled` at once, the worker stops at its next check, and nothing
+  is stored, also a report the agent had begun. Once the worker began
+  storing the report it is too late: `409 {"code": "research_storing"}`
+  (the run completes). A run that ended already answers `200` with its
+  status. A worker that shuts down under a run does not cancel it: the job
+  is retried.
 - `GET /library/files/{id}/docx` (owner): a research report of the caller's
   library as a Word document; `404` for any other file, `413` for a report
   over 4 MiB.
