@@ -43,6 +43,9 @@ type ResearchFiles interface {
 	// ResetFileForRetry puts an errored file back to pending (false: it is
 	// not in error).
 	ResetFileForRetry(ctx context.Context, id string) (bool, error)
+	// MarkFileError puts a file back in error (a reset copy that could not
+	// be queued).
+	MarkFileError(ctx context.Context, fileID, stage, message string) error
 }
 
 // ResearchReport is a finished research run's report, to be stored.
@@ -240,6 +243,13 @@ func (w *ResearchSourceWriter) reuseCopy(ctx context.Context, r ResearchReport, 
 		}
 		if err := w.enqueueRetry(copyID, r, uf); err != nil {
 			slog.Warn("research report: requeue failed copy", "copyId", copyID, "error", err)
+			// Back to error, as the file retry does, so the copy does not
+			// sit in pending with no task behind it.
+			cctx, cancel := cleanupContext(ctx)
+			defer cancel()
+			if merr := w.files.MarkFileError(cctx, copyID, "queue", "Could not be queued for processing"); merr != nil {
+				slog.Warn("research report: revert unqueued copy", "copyId", copyID, "error", merr)
+			}
 			return saved
 		}
 		saved.Indexing = toldAtEnd

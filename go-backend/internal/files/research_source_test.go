@@ -43,6 +43,8 @@ type rsFiles struct {
 	// for a retry.
 	states map[string]string
 	reset  []string
+	// errored: copies put back in error.
+	errored []string
 	// onCreate runs inside CreateFile (a concurrent writer's insert).
 	onCreate func()
 }
@@ -57,6 +59,11 @@ func (f *rsFiles) CopyState(_ context.Context, id string) (string, string, error
 func (f *rsFiles) ResetFileForRetry(_ context.Context, id string) (bool, error) {
 	f.reset = append(f.reset, id)
 	return f.states[id] == "error", nil
+}
+
+func (f *rsFiles) MarkFileError(_ context.Context, id, _, _ string) error {
+	f.errored = append(f.errored, id)
+	return nil
 }
 
 func (f *rsFiles) KBHasRoomFor(context.Context, string, int64) (bool, error) {
@@ -263,6 +270,21 @@ func TestResearchSourceWriter_ExistingCopyByState(t *testing.T) {
 				t.Fatalf("requeued = %v (tasks %d), want %v", got, len(enq.tasks), tc.requeued)
 			}
 		})
+	}
+}
+
+// Oracle: the file retry endpoint — a reset copy that cannot be queued goes
+// back to error instead of sitting in pending with no task behind it.
+func TestResearchSourceWriter_FailedCopyUnqueuedBackToError(t *testing.T) {
+	lib := &rsLibrary{id: "uf"}
+	fs := &rsFiles{copies: map[string]string{"kb/uf": "have"}, states: map[string]string{"have": "error"}}
+	w := NewResearchSourceWriter(fs, lib, nil, nil, &rsEnq{err: errors.New("redis down")}, nil)
+	saved, err := w.WriteReport(context.Background(), ResearchReport{OwnerID: "u", UploaderID: "u", KBID: "kb", Goal: "g", Markdown: []byte("r")})
+	if err != nil || saved.CopyID != "have" || saved.Indexing {
+		t.Fatalf("saved %+v err %v, want the copy, not indexing", saved, err)
+	}
+	if len(fs.reset) != 1 || len(fs.errored) != 1 || fs.errored[0] != "have" {
+		t.Fatalf("reset %v errored %v, want the reset copy back in error", fs.reset, fs.errored)
 	}
 }
 

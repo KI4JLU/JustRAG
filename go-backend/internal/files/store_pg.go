@@ -238,8 +238,6 @@ func (s *PGStore) GetKBFileLimits(ctx context.Context, kbID string) (*KBFileLimi
 	return &KBFileLimits{FileCount: rows[0].FileCount, TotalSize: rows[0].TotalSize}, nil
 }
 
-// KBHasRoomFor reports whether kbID takes one more file of size bytes under
-// the per-topic caps of an upload (500 files, 1000 in a public topic; 500 MB).
 // CopyState returns a topic file's ingest status and uploader ("" for
 // none); status "" when the file is gone.
 func (s *PGStore) CopyState(ctx context.Context, id string) (status, uploadedBy string, err error) {
@@ -254,6 +252,8 @@ func (s *PGStore) CopyState(ctx context.Context, id string) (status, uploadedBy 
 	return status, uploadedBy, nil
 }
 
+// KBHasRoomFor reports whether kbID takes one more file of size bytes under
+// the per-topic caps of an upload (500 files, 1000 in a public topic; 500 MB).
 func (s *PGStore) KBHasRoomFor(ctx context.Context, kbID string, size int64) (bool, error) {
 	var limits KBFileLimits
 	var public bool

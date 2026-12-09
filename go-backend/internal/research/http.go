@@ -371,14 +371,16 @@ func (h *Handler) Abort(w http.ResponseWriter, r *http.Request) {
 			httputil.WriteInternalErrorCtx(ctx, w, err)
 			return
 		}
-		if fresh != nil && fresh.Status == RunRunning {
+		if fresh == nil {
+			// Deleted meanwhile (with its report or topic owner).
+			httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "research run not found")
+			return
+		}
+		if fresh.Status == RunRunning {
 			httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "research_storing", "the report is being stored")
 			return
 		}
-		if fresh != nil {
-			run = fresh
-		}
-		httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"success": true, "status": run.Status})
+		httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"success": true, "status": fresh.Status})
 		return
 	}
 	// The row says cancelled already; the key only stops the agent sooner.
