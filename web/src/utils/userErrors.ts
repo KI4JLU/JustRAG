@@ -77,6 +77,7 @@ const CODE_KEYS: Record<string, string> = {
   source_paused: 'webSourcePaused',
   source_syncing: 'webSourceSyncing',
   invalid_update_interval: 'updateIntervalInvalid',
+  update_interval_required: 'updateIntervalRequiredError',
   invalid_technical_kind: 'techInvalidKind',
   invalid_tech_report_filter: 'techInvalidFilter',
   invalid_tech_report_update: 'techInvalidUpdate',

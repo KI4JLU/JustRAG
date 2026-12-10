@@ -641,8 +641,10 @@ type ResolveResult struct {
 	Givers []string
 }
 
-// Resolve closes the items in one transaction. Items of other topics or
-// that do not count are skipped; none at all is ErrNotFound.
+// Resolve closes the items in one transaction. Items of other topics, that
+// do not count or that are already resolved (another admin, a stale view)
+// are skipped, so a resolution never overwrites an earlier one or notifies
+// a giver twice; none at all is ErrNotFound.
 func (s *PGStore) Resolve(ctx context.Context, kbID, actorID string, in ResolveInput) (*ResolveResult, error) {
 	var answerIDs, ratingIDs []string
 	for _, id := range in.ItemIDs {
@@ -702,6 +704,7 @@ func (s *PGStore) Resolve(ctx context.Context, kbID, actorID string, in ResolveI
 					WHERE m.kb_id = $1::uuid AND m.id = ANY($2::uuid[]) AND `+countedChat("m")+`
 					  AND NOT EXISTS (SELECT 1 FROM kb_feedback_snapshots s WHERE s.message_id = m.id AND NOT s.technical))
 				  AND m.feedback_reason IS DISTINCT FROM 'technical'
+				  AND m.feedback_resolution_id IS NULL
 				RETURNING c.user_id::text`, kbID, answerIDs, resID)
 			if err != nil {
 				return fmt.Errorf("resolve answers: %w", err)
@@ -713,7 +716,7 @@ func (s *PGStore) Resolve(ctx context.Context, kbID, actorID string, in ResolveI
 		if len(answerIDs) > 0 {
 			rows, err := tx.Query(ctx, `
 				UPDATE kb_feedback_snapshots s SET resolution_id = $3::uuid
-				WHERE NOT s.technical AND s.message_id IN (
+				WHERE NOT s.technical AND s.resolution_id IS NULL AND s.message_id IN (
 					SELECT m.id FROM kb_answer_feedback m
 					WHERE m.kb_id = $1::uuid AND m.id = ANY($2::uuid[]) AND `+countedChat("m")+`)
 				RETURNING COALESCE(s.user_id::text, '')`, kbID, answerIDs, resID)
@@ -728,6 +731,7 @@ func (s *PGStore) Resolve(ctx context.Context, kbID, actorID string, in ResolveI
 			rows, err := tx.Query(ctx, `
 				UPDATE kb_ratings r SET resolution_id = $3::uuid
 				WHERE r.kb_id = $1::uuid AND r.id = ANY($2::uuid[]) AND `+countedRater+`
+				  AND r.resolution_id IS NULL
 				RETURNING r.user_id::text`, kbID, ratingIDs, resID)
 			if err != nil {
 				return fmt.Errorf("resolve ratings: %w", err)

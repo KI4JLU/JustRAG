@@ -294,6 +294,13 @@ func (h *Handler) RemindRaters(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "knowledge base not found")
 		return
 	}
+	// The recipients are loaded before the weekly slot is taken: a failure
+	// here leaves the owner free to retry instead of locked out for a week.
+	users, err := h.store.UnratedUsers(ctx, id, ReadThresholds(ctx, h.cfg).RatingMaxAgeDays)
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
 	next, err := h.store.MarkReminded(ctx, id)
 	if errors.Is(err, ErrTooSoon) {
 		httputil.WriteJSONCtx(ctx, w, http.StatusConflict, map[string]any{
@@ -305,11 +312,6 @@ func (h *Handler) RemindRaters(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "knowledge base not found")
 		return
 	}
-	if err != nil {
-		httputil.WriteInternalErrorCtx(ctx, w, err)
-		return
-	}
-	users, err := h.store.UnratedUsers(ctx, id, ReadThresholds(ctx, h.cfg).RatingMaxAgeDays)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return

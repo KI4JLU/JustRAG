@@ -1139,7 +1139,7 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		TechnicalKind: body.TechnicalKind, Receipt: &receipt,
 	}
 	if in.CopyChat && chat.KbID != "" {
-		in.RedactCitations = !h.citationsVisibleAs(r.Context(), chat.KbID, user, preview)
+		in.CitationsHidden = !h.citationsVisibleAs(r.Context(), chat.KbID, user, preview)
 	}
 	if err := h.store.UpdateMessageFeedback(r.Context(), messageID, chatID, user.ID, in); err != nil {
 		if errors.Is(err, store.ErrNotFound) {

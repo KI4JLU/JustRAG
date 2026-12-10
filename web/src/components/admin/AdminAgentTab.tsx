@@ -9,6 +9,7 @@ import AdminMCPSection from './AdminMCPSection';
 import { FooterActions } from './FooterActions';
 import { SECTION_CONFIGS, type SectionId } from './agentSections';
 import { validatePolicyJSON, validateToolsByRouteJSON, previewPolicy, type PolicyEnabledMap } from './policyPreview';
+import { withRoles } from '../../publication/format';
 
 interface AdminAgentTabProps {
     siteConfigs: Record<string, string>;
@@ -1866,7 +1867,7 @@ export default function AdminAgentTab({ siteConfigs, setSiteConfigs, onSubmit, f
                 <Section title={t('agentSectionPublication')} {...sectionState('publication')}>
                     <FieldRow
                         label={t('pubCfgMinRatings')}
-                        help={t('pubCfgMinRatingsHelp')}
+                        help={withRoles(t, 'pubCfgMinRatingsHelp')}
                         type="number"
                         min={1}
                         max={1000}

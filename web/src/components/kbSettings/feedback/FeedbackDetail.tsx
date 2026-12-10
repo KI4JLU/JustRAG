@@ -10,9 +10,9 @@ import { useToast } from '../../../contexts/ToastContext';
 import { FooterActions } from '../../admin/FooterActions';
 import type { KbSettingsSection } from '../../../types';
 import {
-    RESOLUTION_ACTIONS, fetchFeedbackItem, resolveIds, fetchTopicSnapshot, resolveFeedback, type FeedbackItemDetail, type ResolutionAction,
+    RESOLUTION_ACTIONS, fetchFeedbackItem, resolveIds, resolveFeedback, type FeedbackItemDetail, type ResolutionAction,
 } from '../../../publication/api';
-import { ChatCopyDialog } from '../../publication/ChatCopyDialog';
+import { useAppNavigate } from '../../../routing/navigation';
 import { Stars } from '../../publication/parts';
 import { fill, formatDate } from '../../../publication/format';
 
@@ -36,8 +36,7 @@ export function FeedbackDetail({ kbId, itemId, footerSlot, onBack, onOpenSection
     const [item, setItem] = useState<FeedbackItemDetail | null>(null);
     const [failed, setFailed] = useState(false);
     const [resolving, setResolving] = useState(false);
-    const [copyOpen, setCopyOpen] = useState(false);
-    const loadCopy = useCallback((signal: AbortSignal) => fetchTopicSnapshot(kbId, itemId, signal), [kbId, itemId]);
+    const navigate = useAppNavigate();
     const [busy, setBusy] = useState(false);
 
     const load = useCallback(() => {
@@ -97,8 +96,7 @@ export function FeedbackDetail({ kbId, itemId, footerSlot, onBack, onOpenSection
                                     item.snapshot.settingsVersion === undefined ? t('feedbackSnapshotNoVersion')
                                         : fill(t('feedbackSnapshotVersion'), { v: item.snapshot.settingsVersion }),
                                 ].join(' · ')}</p>
-                                <Button variant="outline" onClick={() => setCopyOpen(true)}>{t('feedbackOpenCopy')}</Button>
-                                {copyOpen && <ChatCopyDialog load={loadCopy} onClose={() => setCopyOpen(false)} />}
+                                <Button variant="outline" onClick={() => navigate({ view: 'feedback-copy', topicId: kbId, itemId })}>{t('feedbackOpenCopy')}</Button>
                             </Card>
                         )}
                         {item.kind === 'answer' && !item.snapshot && (

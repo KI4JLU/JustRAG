@@ -49,6 +49,7 @@ import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
 import { TranslatorView } from '../pages/TranslatorView';
 import { NotificationsView } from '../pages/NotificationsView';
+import { ChatCopyRoute } from '../components/publication/ChatCopyRoute';
 import { ChatTurnSession } from '../chatTurns/ChatTurnSession';
 import { useChatTurns } from '../chatTurns/context';
 import { NotificationsProvider } from '../notifications/NotificationsContext';
@@ -642,7 +643,9 @@ function AuthenticatedAppInner() {
 
   let active: AppChromeView | null = null;
   let main: ReactNode;
-  if (view === 'notifications') {
+  if (route.view === 'feedback-copy' || route.view === 'tech-report-copy') {
+    main = <ChatCopyRoute route={route} />;
+  } else if (view === 'notifications') {
     active = 'notifications';
     main = <NotificationsView />;
   } else if (view === 'files') {

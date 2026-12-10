@@ -118,3 +118,61 @@ func TestRoleTemplates_AdminWrites(t *testing.T) {
 		t.Errorf("deleting an unused template: %v", err)
 	}
 }
+
+// Oracle: migration 0139 + kbbehavior.TemplateRules — a template's rules are
+// stored, listed and served by the catalog, and a KB answering in the role
+// compiles them; a template saved without rules keeps the catalog's defaults.
+func TestRoleTemplates_Rules(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	st := kbbehavior.NewTemplateStore(pool)
+	in := kbbehavior.TemplateInput{
+		Icon: "sparkles", Enabled: true,
+		Name: kbbehavior.Texts{DE: "IT-Regelrolle"}, Prompt: kbbehavior.Texts{DE: "Du prüfst Regeln."},
+		Cover: kbbehavior.Cover{From: "#112233", To: "#112233"},
+	}
+	id, err := st.Create(ctx, in)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Exec(context.Background(), `DELETE FROM role_templates WHERE id = $1`, id) //nolint:errcheck
+		_ = st.Refresh(context.Background())
+	})
+	listed := func() kbbehavior.AdminTemplate {
+		t.Helper()
+		list, err := st.List(ctx)
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		i := slices.IndexFunc(list, func(r kbbehavior.AdminTemplate) bool { return r.ID == id })
+		if i < 0 {
+			t.Fatal("created template not listed")
+		}
+		return list[i]
+	}
+	if got := listed(); got.Rules != nil {
+		t.Fatalf("rules of a template saved without = %+v, want nil", got.Rules)
+	}
+
+	in.Rules = &kbbehavior.TemplateRules{
+		Rules:       map[string]bool{"pages": false, "examples": true},
+		CustomRules: []kbbehavior.TemplateCustomRule{{ID: "r-1", Text: kbbehavior.Texts{DE: " Fristen fett. "}, On: true}},
+	}
+	if err := st.Update(ctx, id, in); err != nil {
+		t.Fatalf("update with rules: %v", err)
+	}
+	got := listed().Rules
+	if got == nil || !got.Rules["examples"] || got.Rules["pages"] || got.CustomRules[0].Text.DE != "Fristen fett." {
+		t.Fatalf("stored rules = %+v", got)
+	}
+	cat := kbbehavior.CatalogFor("en")
+	i := slices.IndexFunc(cat.Roles, func(r kbbehavior.CatalogRole) bool { return r.ID == id })
+	if i < 0 || len(cat.Roles[i].Rules.CustomRules) != 1 || cat.Roles[i].Rules.CustomRules[0].Text != "Fristen fett." {
+		t.Fatalf("catalog rules = %+v", cat.Roles[i].Rules)
+	}
+	p, _ := kbbehavior.Compile(kbbehavior.Behavior{ActiveRoleID: id}, "", "de")
+	if !strings.HasSuffix(p, "\n- Fristen fett.") || strings.Contains(p, "Seite oder Abschnitt") {
+		t.Fatalf("compiled = %q", p)
+	}
+}

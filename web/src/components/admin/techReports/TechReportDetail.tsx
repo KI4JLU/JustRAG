@@ -1,12 +1,12 @@
 import { memo, useCallback, useEffect, useId, useState } from 'react';
 import { Alert, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemSkeleton, ItemTitle, Textarea } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
-import { fetchTechGroup, fetchTechSnapshot, saveTechGroup, type TechGroup, type TechReport, type TechStatus } from '../../../publication/techReports';
+import { fetchTechGroup, saveTechGroup, type TechGroup, type TechReport, type TechStatus } from '../../../publication/techReports';
 import { fill, formatDate } from '../../../publication/format';
 import { openExternal } from '../../../utils/openExternal';
 import { userErrorMessage } from '../../../utils/userErrors';
 import { Choice } from '../../form/Choice';
-import { ChatCopyDialog } from '../../publication/ChatCopyDialog';
+import { useAppNavigate } from '../../../routing/navigation';
 
 /**
  * One technical report group: its status, note and issue link (the form) and
@@ -22,8 +22,9 @@ export function TechReportDetail({ id, onClose, onSaved }: { id: string; onClose
     const [loadingMore, setLoadingMore] = useState(false);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
-    const [reportId, setReportId] = useState<string | null>(null);
-    const loadCopy = useCallback((signal: AbortSignal) => fetchTechSnapshot(id, reportId!, signal), [id, reportId]);
+    const navigate = useAppNavigate();
+    // The copy opens as a chat, in place of the console; back returns here.
+    const openCopy = useCallback((reportId: string) => navigate({ view: 'tech-report-copy', groupId: id, reportId }), [navigate, id]);
     const form = useId();
     useEffect(() => {
         const abort = new AbortController();
@@ -72,11 +73,10 @@ export function TechReportDetail({ id, onClose, onSaved }: { id: string; onClose
                 {!group && !error && <ItemGroup aria-busy="true"><ItemSkeleton lines={3} /><ItemSkeleton lines={2} /></ItemGroup>}
                 {group && <>
                     <TechGroupForm formId={form} group={group} onSubmit={save} />
-                    <ReportList reports={reports} onOpen={setReportId} />
+                    <ReportList reports={reports} onOpen={openCopy} />
                     {nextCursor && (
                         <Button variant="outline" className="self-start" onClick={loadMore} disabled={loadingMore}>{t('fbLoadMore')}</Button>
                     )}
-                    {reportId && <ChatCopyDialog load={loadCopy} onClose={() => setReportId(null)} />}
                 </>}
                 <DialogFooter>
                     <Button variant="outline" onClick={onClose} disabled={busy}>{t('close')}</Button>

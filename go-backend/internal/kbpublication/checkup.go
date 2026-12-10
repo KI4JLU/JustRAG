@@ -11,6 +11,7 @@ package kbpublication
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -41,6 +42,38 @@ const (
 // not tell anyone what the topic is about.
 var placeholderNames = map[string]bool{"neues thema": true, "new topic": true}
 
+// Why the name rule is unmet (Rule.Reason).
+const (
+	NameMissing     = "missing" // empty or still the default name
+	NameTest        = "test"    // marked as a test topic
+	NamePersonTitle = "person"  // names a person by title or form of address
+)
+
+// testName matches a word that starts with "test" (Test, Rollen-Test,
+// Testthema, testing): a topic still being tried out is not ready for
+// everyone. Testat and Testament are words of their own.
+var testName = regexp.MustCompile(`(?i)(^|[^\p{L}])test`)
+var testWordExceptions = regexp.MustCompile(`(?i)(^|[^\p{L}])test(at|ament)`)
+
+// personTitle matches an academic title or a form of address, the way a
+// person is named in a topic name („Vorlesung Prof. Mustermann",
+// „Sprechstunde Frau Dr. Muster"). „Professur für …" names a unit, not a
+// person. A bare name without a title cannot be told from other words.
+var personTitle = regexp.MustCompile(`(?i)(^|[^\p{L}])(prof\.|prof($|[^\p{L}])|professor|professorin|dr\.|dr($|[^\p{L}])|herrn?($|[^\p{L}])|frau($|[^\p{L}])|pd($|[^\p{L}])|apl\.)`)
+
+// nameProblem reports why name may not be published, or "" when it may.
+func nameProblem(name string) string {
+	switch {
+	case name == "" || placeholderNames[strings.ToLower(name)]:
+		return NameMissing
+	case testName.MatchString(testWordExceptions.ReplaceAllString(name, "$1")):
+		return NameTest
+	case personTitle.MatchString(name):
+		return NamePersonTitle
+	}
+	return ""
+}
+
 // Rule is one checkup rule with what was measured.
 type Rule struct {
 	ID    string `json:"id"`
@@ -53,6 +86,8 @@ type Rule struct {
 	Detail    string   `json:"detail,omitempty"`
 	// Items lists names that explain an unmet rule (failed files).
 	Items []string `json:"items,omitempty"`
+	// Reason says why a text rule is unmet (the name rule: Name*).
+	Reason string `json:"reason,omitempty"`
 }
 
 // Signals are numbers the admins see next to the rules; they never block.
@@ -196,10 +231,8 @@ func (c *Checker) Summaries(ctx context.Context, topics []SummaryInput, th kbfee
 func evaluate(content *Content, rating kbfeedback.RatingSummary, overdue int, th kbfeedback.Thresholds, newCategory string) []Rule {
 	var rules []Rule
 	name := strings.TrimSpace(content.Name)
-	rules = append(rules, Rule{
-		ID: RuleName, Group: GroupContent, Detail: name,
-		Met: name != "" && !placeholderNames[strings.ToLower(name)],
-	})
+	problem := nameProblem(name)
+	rules = append(rules, Rule{ID: RuleName, Group: GroupContent, Detail: name, Met: problem == "", Reason: problem})
 	desc := strings.TrimSpace(content.Description)
 	if desc == "" {
 		desc = strings.TrimSpace(content.HeaderText)
@@ -207,9 +240,11 @@ func evaluate(content *Content, rating kbfeedback.RatingSummary, overdue int, th
 	rules = append(rules, Rule{
 		ID: RuleDescription, Group: GroupContent, Met: desc != "", Value: num(float64(len([]rune(desc)))),
 	})
-	cat := strings.Join(content.Categories, ", ")
+	// A proposal's category replaces the topic's categories on accept, so
+	// it is the one the checkup shows while the proposal is open.
+	cat := strings.TrimSpace(newCategory)
 	if cat == "" {
-		cat = strings.TrimSpace(newCategory)
+		cat = strings.Join(content.Categories, ", ")
 	}
 	rules = append(rules, Rule{ID: RuleCategory, Group: GroupContent, Met: cat != "", Detail: cat})
 	docs := Rule{ID: RuleDocuments, Group: GroupContent, Met: content.FileCount > 0, Value: num(float64(content.FileCount))}
@@ -294,7 +329,7 @@ func (c *Checker) signals(ctx context.Context, kbID string, th kbfeedback.Thresh
 		)
 		SELECT (SELECT COUNT(DISTINCT user_id)::int FROM counted WHERE created_at > now() - interval '30 days'),
 		       (SELECT COUNT(*)::int FROM counted WHERE created_at > now() - interval '30 days'),
-		       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = $1::uuid),
+		       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = $1::uuid AND review_id IS NULL),
 		       (SELECT COUNT(DISTINCT ct.user_id)::int FROM counted ct
 		        WHERE NOT EXISTS (SELECT 1 FROM kb_ratings r WHERE r.kb_id = $1::uuid AND r.user_id = ct.user_id
 		                            AND r.updated_at > now() - make_interval(days => $2)))`,

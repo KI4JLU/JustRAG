@@ -1,6 +1,9 @@
 import axios from 'axios';
 import { API_BASE_URL } from '../../api';
-import { DEFAULT_SUGGESTIONS, type EntryKind, type EntryStart, type Suggestions } from '../kbSettings/assistant/api';
+import {
+    DEFAULT_SUGGESTIONS, type BehaviorCatalog, type EntryKind, type EntryStart, type RuleSet, type Suggestions,
+} from '../kbSettings/assistant/api';
+import { defaultRules } from '../kbSettings/assistant/roleModel';
 
 /** One template text in the two prompt languages; an empty English text falls back to the German one. */
 export interface Texts {
@@ -22,6 +25,15 @@ export interface TemplateStart {
     suggestions: Omit<Suggestions, 'fixedQuestions'> & { fixedQuestions: { de: string[]; en: string[] } };
 }
 
+/**
+ * A template's rules: a topic role's rule set (RuleSet) with its own rules in
+ * both languages. A catalog rule `rules` does not name is off.
+ */
+export interface TemplateRules {
+    rules: Record<string, boolean>;
+    customRules: { id: string; text: Texts; on: boolean }[];
+}
+
 /** A role template as „Vorlagen" › Rollen writes it (PUT/POST /api/admin/role-templates). */
 export interface TemplateInput {
     /** The language the admin wrote in; the server translates the other one after the save. */
@@ -37,6 +49,8 @@ export interface TemplateInput {
     cover: { from: string; to: string };
     /** Null = the input field. */
     start: TemplateStart | null;
+    /** The rules a topic answering in the role uses; null = the catalog's defaults (never set). */
+    rules: TemplateRules | null;
 }
 
 /** As GET lists it: plus its id and how many topics use it. */
@@ -51,12 +65,12 @@ export const TEMPLATE_LIMITS = { name: 80, description: 200, prompt: 8000 } as c
 export const emptyTemplate = (): TemplateInput => ({
     icon: 'sparkles', isDefault: false, enabled: true,
     name: { de: '', en: '' }, description: { de: '', en: '' }, prompt: { de: '', en: '' },
-    cover: { from: '#0056B3', to: '#0056B3' }, start: null,
+    cover: { from: '#0056B3', to: '#0056B3' }, start: null, rules: null,
 });
 
 export const inputOf = (r: RoleTemplate): TemplateInput => ({
     icon: r.icon, isDefault: r.isDefault, enabled: r.enabled, name: r.name, description: r.description, prompt: r.prompt, cover: r.cover,
-    start: r.start ?? null,
+    start: r.start ?? null, rules: r.rules ?? null,
 });
 
 /** A text in lang; an empty English one shows the German (as topics compile it). */
@@ -94,6 +108,31 @@ export function withStart(start: TemplateStart | null, lang: Lang, e: EntryStart
         && s.dynamicCount === DEFAULT_SUGGESTIONS.dynamicCount && !s.fixedQuestions.de.length && !s.fixedQuestions.en.length
         && !next.text.de && !next.text.en && !next.instruction.de && !next.instruction.en;
     return plain ? null : next;
+}
+
+/** The template's rules in lang, as a topic role's set; never set = the catalog's defaults. */
+export function rulesIn(rules: TemplateRules | null, lang: Lang, catalog: BehaviorCatalog): RuleSet {
+    if (!rules) return defaultRules(catalog);
+    return { rules: { ...rules.rules }, customRules: rules.customRules.map(r => ({ id: r.id, text: textIn(r.text, lang), on: r.on })) };
+}
+
+/**
+ * The template's rules with `set` written in lang: the switches are shared,
+ * an own rule's text is lang's (the other language's is translated after the
+ * save; a new rule has none yet). A rule whose text was not changed keeps
+ * both stored texts — also an empty English one shown with its German
+ * fallback — so saving it never counts as a new text to translate.
+ */
+export function withRules(rules: TemplateRules | null, lang: Lang, set: RuleSet): TemplateRules {
+    const prev = new Map((rules?.customRules ?? []).map(r => [r.id, r.text]));
+    return {
+        rules: { ...set.rules },
+        customRules: set.customRules.map((r) => {
+            const stored = prev.get(r.id);
+            const text = stored && textIn(stored, lang) === r.text ? stored : { ...(stored ?? { de: '', en: '' }), [lang]: r.text };
+            return { id: r.id, on: r.on, text };
+        }),
+    };
 }
 
 /** Whether „Speichern" can run: the backend's required fields, in the written language. */

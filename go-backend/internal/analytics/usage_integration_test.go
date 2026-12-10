@@ -43,8 +43,8 @@ func TestTopicUsageSurvivesChatDeletion(t *testing.T) {
 	t.Cleanup(func() { exec(`DELETE FROM knowledge_bases WHERE id = $1`, kbID) })
 	t.Cleanup(func() { exec(`DELETE FROM chats WHERE kb_id = $1`, kbID) })
 
-	// Inserted after the migrations: migration 0139's triggers count them
-	// (0140 counted the history that existed when it ran).
+	// Inserted after the migrations: migration 0141's triggers count them
+	// (0142 counted the history that existed when it ran).
 	exec(`INSERT INTO chats (id, kb_id, user_id, created_at) VALUES ($1, $2, $3, '2999-10-01 09:00')`, chatID, kbID, user)
 	exec(`INSERT INTO messages (chat_id, role, content, created_at) VALUES
 		($1, 'user', 'q', '2999-10-01 09:00'), ($1, 'ai', 'a', '2999-10-02 09:00')`, chatID)

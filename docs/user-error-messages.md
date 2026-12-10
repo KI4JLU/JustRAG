@@ -145,7 +145,8 @@ three chat turn translations below are implemented in the web app.
 | `duplicate_content` | 409 | The add-text dialog shows the existing library file and offers reuse or a separate new file | `textDuplicateTitle` |
 | `duplicate_file_unavailable` | 409 | The confirmed file is no longer available. Return to the filled draft so the user can add the text again. | `textDuplicateUnavailable` |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
-| `invalid_update_interval` | 400 | The topic interval must be 1–36 months | `updateIntervalInvalid` |
+| `invalid_update_interval` | 400 | The topic interval must be 1–36 months, or null for none | `updateIntervalInvalid` |
+| `update_interval_required` | 409 | A shared or public topic cannot turn its interval off | `updateIntervalRequiredError` |
 | `invalid_technical_kind` | 400 | Unknown or misplaced technical-report kind | `techInvalidKind` |
 | `invalid_tech_report_filter` | 400 | Invalid queue filter | `techInvalidFilter` |
 | `invalid_tech_report_update` | 400 | Invalid status, note or issue URL | `techInvalidUpdate` |

@@ -6,9 +6,25 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
+
+// DefaultUpdateIntervalMonths is the interval of a shared or public topic
+// whose owners never chose one.
+const DefaultUpdateIntervalMonths = 6
+
+// UpdateIntervalRequiredSQL is true, over a knowledge_bases row aliased kb,
+// when the topic must have an update interval: it is shared or public.
+const UpdateIntervalRequiredSQL = `(kb.visibility = 'public' OR ` + kbaccess.SharedSQL + `)`
+
+// UpdateIntervalSQL is a topic's effective update interval over a
+// knowledge_bases row aliased kb: the stored one, else the default (the 6 is
+// DefaultUpdateIntervalMonths) once the interval is required. NULL means no
+// reminder and no due date, which only a private, unshared topic may have.
+const UpdateIntervalSQL = `COALESCE(kb.update_interval_months,
+	CASE WHEN ` + UpdateIntervalRequiredSQL + ` THEN 6 END)`
 
 type dueTopic struct {
 	ID     string `db:"id"`
@@ -16,6 +32,10 @@ type dueTopic struct {
 	Public bool   `db:"public"`
 	Months int    `db:"months"`
 }
+
+// updateDueBatch caps the topics one sweep claims, stalest first: one run
+// stays one short transaction and the rest follow on the next runs.
+const updateDueBatch = 50
 
 // SweepUpdateDue records at most one freshness reminder for the most recent
 // successful ingestion. Claim and recipient rows commit together, so another
@@ -40,7 +60,7 @@ func (p *Producers) recordUpdateDue(ctx context.Context) ([]Created, error) {
 		due, err := pgxutil.QueryRows[dueTopic](ctx, tx, `
 			WITH due AS (
 				SELECT kb.id, last.ingested_at,
-				       GREATEST(kb.update_interval_months,
+				       GREATEST(eff.months,
 				           (extract(year FROM age(now(), last.ingested_at)) * 12 +
 				            extract(month FROM age(now(), last.ingested_at)))::int) AS months
 				FROM knowledge_bases kb
@@ -48,9 +68,11 @@ func (p *Producers) recordUpdateDue(ctx context.Context) ([]Created, error) {
 					SELECT max(COALESCE(f.progress_updated_at, f.created_at))::timestamptz AS ingested_at
 					FROM files f WHERE f.kb_id = kb.id AND f.status IN ('completed', 'partial')
 				) last ON true
-				WHERE last.ingested_at + make_interval(months => kb.update_interval_months) < now()
+				CROSS JOIN LATERAL (SELECT `+UpdateIntervalSQL+` AS months) eff
+				WHERE last.ingested_at + make_interval(months => eff.months) < now()
 				  AND (kb.update_reminded_at IS NULL OR kb.update_reminded_at < last.ingested_at)
-				ORDER BY kb.id
+				ORDER BY last.ingested_at, kb.id
+				LIMIT `+fmt.Sprint(updateDueBatch)+`
 				FOR UPDATE OF kb SKIP LOCKED
 			)
 			UPDATE knowledge_bases kb SET update_reminded_at = due.ingested_at

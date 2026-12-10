@@ -284,3 +284,30 @@ describe('KbSettingsDialog adding members', () => {
         expect(screen.getByRole('button', { name: /save/ })).toBeInTheDocument();
     });
 });
+
+// Oracle: feedback only comes from members who do not manage the topic, so a
+// private topic only its owner belongs to has no Feedback section (Sten, 2026-12-10).
+describe('KbSettingsDialog feedback section', () => {
+    const dialog = (kb: Partial<KnowledgeBase>, initialSection?: 'feedback') => render(
+        <KbSettingsDialog
+            kb={{ id: 'kb-1', name: 'KB', description: null, myRole: 'owner', ...kb } as KnowledgeBase} initialSection={initialSection}
+            onSave={vi.fn(() => Promise.resolve(true))} onUpdateKb={vi.fn(() => Promise.resolve(true))}
+            onClose={vi.fn()} flags={{ ...SOURCE_FLAG_DEFAULTS }} onFlagsChange={vi.fn()} dirty={false}
+        />,
+    );
+
+    it('hides Feedback on a private topic only its owner belongs to, also when asked for it', () => {
+        dialog({ visibility: 'private', memberCount: 1 }, 'feedback');
+        expect(screen.queryByRole('button', { name: 'fbTitle' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('heading', { level: 2, name: 'fbTitle' })).not.toBeInTheDocument();
+    });
+
+    it('shows Feedback on a shared or public topic', () => {
+        const { unmount } = dialog({ visibility: 'private', memberCount: 3 });
+        expect(screen.getByRole('button', { name: 'fbTitle' })).toBeInTheDocument();
+        unmount();
+        dialog({ visibility: 'public', memberCount: 0 });
+        expect(screen.getByRole('button', { name: 'fbTitle' })).toBeInTheDocument();
+    });
+});
+

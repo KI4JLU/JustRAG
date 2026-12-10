@@ -70,8 +70,8 @@ ALTER TABLE message_feedback_events ADD COLUMN IF NOT EXISTS shared boolean;
 ALTER TABLE knowledge_bases ADD COLUMN IF NOT EXISTS rating_reminded_at timestamptz;
 
 -- A proposal to publish a private topic. At most one open proposal per topic.
--- new_category is a category name the proposer typed that does not exist yet;
--- accepting creates it.
+-- new_category is the category name the proposer typed; accepting links it
+-- (creating it when no category of that name exists yet).
 CREATE TABLE IF NOT EXISTS kb_publication_proposals (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     kb_id          uuid NOT NULL REFERENCES knowledge_bases(id) ON DELETE CASCADE,
