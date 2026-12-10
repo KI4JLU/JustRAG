@@ -23,11 +23,16 @@ import (
 const libPath = "library/user-1"
 
 type fakeLibrary struct {
-	known     map[string]*userfiles.UserFile // id -> file (owner implicitly user-1)
-	ingestErr error
-	ingested  *userfiles.UserFile
-	getErr    error // returned by Get for every id when set
-	getUsers  []string
+	copyByHash              string
+	listed                  *userfiles.UserFile
+	lookupOwner, lookupHash string
+	separateName            string
+	known                   map[string]*userfiles.UserFile // id -> file (owner implicitly user-1)
+	ingestErr               error
+	deduplicated            bool
+	ingested                *userfiles.UserFile
+	getErr                  error // returned by Get for every id when set
+	getUsers                []string
 	// ingestOwners records the owner of every Ingest call, ingestOrigins
 	// its library origin (upload for Ingest).
 	ingestOwners  []string
@@ -46,7 +51,24 @@ func (f *fakeLibrary) IngestOrigin(_ context.Context, owner string, _ *uploadche
 	if f.ingestErr != nil {
 		return nil, false, f.ingestErr
 	}
-	return f.ingested, true, nil
+	return f.ingested, !f.deduplicated, nil
+}
+
+func (f *fakeLibrary) GetKBCopyByHash(context.Context, string, string, string) (string, error) {
+	return f.copyByHash, nil
+}
+
+func (f *fakeLibrary) ListedByHash(_ context.Context, owner, hash, _ string) (*userfiles.UserFile, error) {
+	f.lookupOwner, f.lookupHash = owner, hash
+	if f.listed == nil {
+		return nil, userfiles.ErrNotFound
+	}
+	return f.listed, nil
+}
+
+func (f *fakeLibrary) IngestSeparateText(ctx context.Context, owner string, up *uploadcheck.Upload) (*userfiles.UserFile, bool, error) {
+	f.separateName = up.Header.Filename
+	return f.IngestOrigin(ctx, owner, up, userfiles.OriginText)
 }
 
 func (f *fakeLibrary) Get(_ context.Context, userID, id string) (*userfiles.UserFile, error) {

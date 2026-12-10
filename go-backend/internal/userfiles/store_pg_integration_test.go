@@ -296,3 +296,85 @@ func TestStoreListIDsByOwner(t *testing.T) {
 		t.Fatalf("empty: %#v %v", ids, err)
 	}
 }
+
+func TestListedByHash(t *testing.T) {
+	pool := openMainPool(t)
+	st := userfiles.NewStore(pool)
+	ctx := context.Background()
+	owner, other := seedUser(t, pool), seedUser(t, pool)
+	kb := seedKBNamed(t, pool, "linked topic", "public")
+	listed := mustInsert(t, st, newFile(owner, sha("1"), 5))
+	copyID := addCopy(t, pool, kb, listed.ID)
+	attachment := newFile(owner, sha("2"), 5)
+	attachment.Scope = userfiles.ScopeChat
+	mustInsert(t, st, attachment)
+	page := newFile(owner, sha("3"), 5)
+	page.Origin = userfiles.OriginURL
+	mustInsert(t, st, page)
+	pageCopy := addCopy(t, pool, kb, page.ID)
+	if _, err := pool.Exec(ctx, `UPDATE files SET origin='url' WHERE id=$1`, pageCopy); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.ListedByHash(ctx, owner, listed.SHA256, "")
+	if err != nil || got.ID != listed.ID || got.Name != listed.Name || !got.CreatedAt.Equal(listed.CreatedAt) ||
+		len(got.KBs) != 1 || got.KBs[0] != (userfiles.KBLink{KBID: kb, FileID: copyID, Status: "completed"}) {
+		t.Fatalf("listed file = %+v, err %v", got, err)
+	}
+	for _, tc := range []struct{ owner, hash string }{{other, listed.SHA256}, {owner, attachment.SHA256}, {owner, page.SHA256}, {owner, sha("4")}} {
+		if _, err := st.ListedByHash(ctx, tc.owner, tc.hash, listed.ID); !errors.Is(err, userfiles.ErrNotFound) {
+			t.Fatalf("lookup %+v: %v", tc, err)
+		}
+	}
+}
+
+func TestSeparateCopiesAndOrdinaryDedup(t *testing.T) {
+	pool := openMainPool(t)
+	st := userfiles.NewStore(pool)
+	ctx := context.Background()
+	owner := seedUser(t, pool)
+	hash := sha("d")
+	copyFile := newFile(owner, hash, 5)
+	copyFile.SeparateCopy = true
+	first := mustInsert(t, st, copyFile)
+	copyFile = newFile(owner, hash, 5)
+	copyFile.SeparateCopy = true
+	second := mustInsert(t, st, copyFile)
+	check := func(preferred, id string) {
+		t.Helper()
+		got, err := st.ListedByHash(ctx, owner, hash, preferred)
+		if err != nil || got.ID != id {
+			t.Fatalf("listed match for %q = %+v, %v; want %s", preferred, got, err, id)
+		}
+	}
+	check("", first.ID)
+	check(second.ID, second.ID)
+	ordinary := mustInsert(t, st, newFile(owner, hash, 5))
+	check("", ordinary.ID)
+	if candidates, err := st.VersionCandidates(ctx, owner, ordinary.ID); err != nil || len(candidates) != 0 {
+		t.Fatalf("identical versions = %v, %v", candidates, err)
+	}
+	check(uuid.NewString(), ordinary.ID)
+	check(first.ID, first.ID)
+	got, created, err := st.Insert(ctx, newFile(owner, hash, 5))
+	if err != nil || created || got.ID != ordinary.ID {
+		t.Fatalf("ordinary dedup = %+v, %v, %v", got, created, err)
+	}
+	found, err := userfiles.NewAdoptStore(pool).FindBySHA(ctx, owner, hash)
+	if err != nil || found.ID != ordinary.ID {
+		t.Fatalf("adoption = %+v, %v", found, err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM user_files WHERE id=$1`, ordinary.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("", first.ID)
+	found, err = userfiles.NewAdoptStore(pool).FindBySHA(ctx, owner, hash)
+	if err != nil || found != nil {
+		t.Fatalf("adoption with only separate copies = %+v, %v", found, err)
+	}
+	next := mustInsert(t, st, newFile(owner, hash, 5))
+	if next.ID == ordinary.ID || next.ID == first.ID || next.ID == second.ID {
+		t.Fatal("ordinary upload reused a separate or deleted row")
+	}
+	check("", next.ID)
+}

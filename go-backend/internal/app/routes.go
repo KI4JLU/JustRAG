@@ -876,7 +876,7 @@ func registerLibraryRoutes(rc *routeCtx) {
 	h := userfiles.NewHandler(store, ingester, rc.infra.stor, tabularUploadLimits{reader: rc.chatStore}, quota)
 	h.SetDeleter(rc.cascadeDeleter)
 	// KB uploads and add-from-library go through the same library.
-	rc.filesHandler.SetLibrary(libraryAdapter{Ingester: ingester, store: store})
+	rc.filesHandler.SetLibrary(libraryAdapter{Ingester: ingester, PGStore: store})
 	rc.filesHandler.SetAdopter(userfiles.NewAdopter(userfiles.NewAdoptStore(rc.infra.db.Main), store, rc.infra.stor, quota))
 	wrap := func(f http.HandlerFunc) http.Handler { return rc.authMw.Authenticate(f) }
 	rc.mux.Handle("GET /api/library/files", wrap(h.List))
@@ -911,15 +911,7 @@ func registerLibraryRoutes(rc *routeCtx) {
 // files.Library surface the KB file handlers need.
 type libraryAdapter struct {
 	*userfiles.Ingester
-	store userfiles.Store
-}
-
-func (a libraryAdapter) Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error) {
-	return a.store.Get(ctx, ownerID, id)
-}
-
-func (a libraryAdapter) VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error) {
-	return a.store.VersionCandidates(ctx, ownerID, id)
+	*userfiles.PGStore
 }
 
 func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
