@@ -25,6 +25,10 @@
 // parent epic once every sub-issue is closed. The board's own "Item closed"
 // workflow then moves the cards to Done.
 //
+// Issue status: GitHub keeps a status on the issue itself (the org's planning
+// statuses, shown on the cards) apart from the board's Status field. The web UI
+// sets both when a card moves; the API does not, so setStatus writes both.
+//
 // Logs carry issue and PR numbers only, never Atlas titles: this repo's
 // Action logs are public and Atlas is private.
 
@@ -132,6 +136,7 @@ class Atlas {
     this.core = core;
     this.repoFullName = repoFullName;
     this.board = null;
+    this.planningStatuses = undefined;
     this.closed = new Set();
   }
 
@@ -154,12 +159,51 @@ class Atlas {
     return this.board;
   }
 
+  // The org's issue statuses, or null when this token can't read them: the
+  // board then still moves, the cards just keep their old status pill.
+  async issueStatuses() {
+    if (this.planningStatuses !== undefined) return this.planningStatuses;
+    try {
+      const { organization } = await this.github.graphql(
+        `query($org: String!) { organization(login: $org) { planningStatuses(first: 50) { nodes { id name } } } }`,
+        { org: ORG },
+      );
+      this.planningStatuses = organization?.planningStatuses?.nodes ?? null;
+    } catch (e) {
+      this.core.warning(`issue statuses not readable, only the board is updated: ${e.message}`);
+      this.planningStatuses = null;
+    }
+    return this.planningStatuses;
+  }
+
+  async setIssueStatus(issue, name) {
+    const statuses = await this.issueStatuses();
+    if (!statuses) return;
+    const status = statuses.find((s) => s.name.toLowerCase() === name.toLowerCase());
+    if (!status) return this.core.warning(`issue status "${name}" not found in ${ORG}`);
+    if (issue.status?.id === status.id) return;
+    const change = `Atlas#${issue.number} issue status: ${issue.status?.name ?? 'none'} -> ${status.name}`;
+    if (DRY_RUN) return this.core.info(`[dry run] ${change}`);
+    try {
+      await this.github.graphql(
+        `mutation($issue: ID!, $status: ID!) {
+          setIssueStatus(input: { issueId: $issue, statusId: $status }) { clientMutationId }
+        }`,
+        { issue: issue.id, status: status.id },
+      );
+      this.core.info(change);
+    } catch (e) {
+      this.core.warning(`Atlas#${issue.number}: issue status not set: ${e.message}`);
+    }
+  }
+
   async issue(number) {
     const { repository } = await this.github.graphql(
       `query($owner: String!, $repo: String!, $number: Int!) {
         repository(owner: $owner, name: $repo) {
           issue(number: $number) {
             id number state
+            status { id name }
             parent { number state repository { nameWithOwner } }
             subIssuesSummary { total completed }
             timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) {
@@ -244,6 +288,7 @@ class Atlas {
     const option = board.options.find((o) => o.name.toLowerCase() === name.toLowerCase());
     if (!option) throw new Error(`Status option "${name}" not found on project ${PROJECT_NUMBER}`);
 
+    await this.setIssueStatus(issue, option.name);
     const item = issue.projectItems.nodes.find((i) => i.project.id === board.id);
     const current = item?.status?.name;
     if (current === option.name) return this.core.info(`Atlas#${issue.number}: already ${option.name}`);
