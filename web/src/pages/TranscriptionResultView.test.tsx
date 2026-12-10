@@ -220,6 +220,142 @@ describe('TranscriptionResultView', () => {
   });
 });
 
+describe('TranscriptionResultView: the Export tab', () => {
+  const readBlob = (blob: Blob): Promise<string> =>
+    new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(blob);
+    });
+
+  /** Collects what is downloaded: the file's name, its type and its text. */
+  function captureDownloads() {
+    const blobs: Blob[] = [];
+    const names: string[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      blobs.push(blob as Blob);
+      return 'blob:export';
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download);
+    });
+    return { blobs, names };
+  }
+
+  async function openExport() {
+    const view = renderResult();
+    await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabExport' }));
+    return view;
+  }
+
+  it('switches to the export and back, and the preview keeps its audio', async () => {
+    const { container } = await openExport();
+    const audio = container.querySelector('audio');
+    expect(audio).not.toBeNull();
+    // The preview is out of sight (and out of the tree of roles), the export is shown.
+    expect(screen.queryByRole('list', { name: 'transcriptionTranscriptLabel' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'transcriptionExportDownload' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabPreview' }));
+    expect(screen.getByRole('list', { name: 'transcriptionTranscriptLabel' })).toBeInTheDocument();
+    // The same audio element: playing was not cut off.
+    expect(container.querySelector('audio')).toBe(audio);
+  });
+
+  /** Opens the format menu of the download button and picks a format. */
+  async function pickFormat(label: string) {
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportChooseFormat' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: label }));
+  }
+
+  it('starts with the full text as Word, the preview being the record it is made from', async () => {
+    const downloads = captureDownloads();
+    await openExport();
+    const preview = screen.getByLabelText('transcriptionExportPreview');
+    // A line with the time and the speaker, the text under it.
+    expect(preview.textContent).toMatch(/^\[00:00:00\] Frau Becker:\nGuten Morgen und herzlich willkommen/);
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
+    await waitFor(() => expect(downloads.names).toEqual(['Sitzung.docx']));
+    expect(downloads.blobs.at(-1)?.type).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  });
+
+  it('saves the full text as PDF, Markdown or plain text, as chosen on the button', async () => {
+    const downloads = captureDownloads();
+    await openExport();
+
+    await pickFormat('PDF');
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
+    await waitFor(() => expect(downloads.names).toEqual(['Sitzung.pdf']));
+    expect(downloads.blobs.at(-1)?.type).toBe('application/pdf');
+
+    await pickFormat('Markdown');
+    const preview = screen.getByLabelText('transcriptionExportPreview');
+    expect(preview.textContent).toMatch(/^# Sitzung\n\n\*\*Frau Becker\*\* \[00:00:00\]\n\nGuten Morgen/);
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
+    await waitFor(() => expect(downloads.names).toEqual(['Sitzung.pdf', 'Sitzung.md']));
+
+    await pickFormat('TXT');
+    expect(preview.textContent).toMatch(/^\[00:00:00\] Frau Becker: Guten Morgen/);
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
+    await waitFor(() => expect(downloads.names).toEqual(['Sitzung.pdf', 'Sitzung.md', 'Sitzung.txt']));
+    expect(await readBlob(downloads.blobs.at(-1)!)).toBe(preview.textContent);
+  });
+
+  it('makes subtitles in SRT from the segments, and in WebVTT when chosen', async () => {
+    const downloads = captureDownloads();
+    await openExport();
+    await userEvent.click(screen.getByRole('button', { name: /transcriptionExportSubtitles/ }));
+    const preview = screen.getByLabelText('transcriptionExportPreview');
+    // ORACLE: the first segment of the fake server's result, 0 to 7.5 s.
+    expect(preview.textContent).toMatch(
+      /^1\n00:00:00,000 --> 00:00:07,500\nFrau Becker: Guten Morgen und herzlich willkommen zur heutigen Sitzung\.\n\n2\n00:00:07,500 --> 00:00:15,000/,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
+    await waitFor(() => expect(downloads.names).toEqual(['Sitzung.srt']));
+    expect(downloads.blobs.at(-1)?.type).toBe('application/x-subrip;charset=utf-8');
+
+    await pickFormat('WebVTT');
+    expect(preview.textContent).toMatch(/^WEBVTT\n\n00:00:00\.000 --> 00:00:07\.500/);
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
+    await waitFor(() => expect(downloads.names).toEqual(['Sitzung.srt', 'Sitzung.vtt']));
+  });
+
+  it('offers the raw data as JSON only, with the file, its language and the segments', async () => {
+    const downloads = captureDownloads();
+    await openExport();
+    await userEvent.click(screen.getByRole('button', { name: /transcriptionExportRaw/ }));
+    // One format: nothing to choose.
+    expect(screen.queryByRole('button', { name: 'transcriptionExportChooseFormat' })).toBeNull();
+    const data = JSON.parse(screen.getByLabelText('transcriptionExportPreview').textContent ?? '') as {
+      filename: string;
+      language: string;
+      duration: number;
+      segments: unknown[];
+    };
+    expect(data).toMatchObject({ filename: 'Sitzung.mp3', language: 'de', duration: 94 });
+    expect(data.segments).toHaveLength(10);
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
+    await waitFor(() => expect(downloads.names).toEqual(['Sitzung.json']));
+  });
+
+  it('shows the AI summary as not available yet, and does not let it be chosen', async () => {
+    await openExport();
+    const summary = screen.getByText('transcriptionExportSummary').closest('[aria-disabled]');
+    expect(summary).toHaveAttribute('aria-disabled', 'true');
+    // The full text is still the chosen document.
+    expect(screen.getByRole('button', { name: /transcriptionExportFull/ })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('copies what the preview shows and says so', async () => {
+    await openExport();
+    const text = screen.getByLabelText('transcriptionExportPreview').textContent;
+    await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportCopy' }));
+    expect(copyToClipboard).toHaveBeenCalledWith(text);
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('transcriptionCopied'));
+  });
+});
+
 // The player is the design system's; these only keep the calls honest.
 describe('TranscriptionResultView and the audio', () => {
   it('asks for the audio of the job that is shown', async () => {
