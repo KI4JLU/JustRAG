@@ -23,6 +23,7 @@ const VISUALS: Record<string, { icon: ReactNode; tone: Tone }> = {
   feedback_resolved: { icon: <CircleCheck aria-hidden="true" />, tone: 'success' },
   kb_update_due: { icon: <FolderSync aria-hidden="true" />, tone: 'warning' },
   tech_report_received: { icon: <Inbox aria-hidden="true" />, tone: 'info' },
+  tech_report_reviewing: { icon: <Telescope aria-hidden="true" />, tone: 'info' },
   tech_report_resolved: { icon: <CircleCheck aria-hidden="true" />, tone: 'success' },
   rating_requested: { icon: <Star aria-hidden="true" />, tone: 'warning' },
   publication_proposed: { icon: <Inbox aria-hidden="true" />, tone: 'info' },

@@ -443,8 +443,10 @@ describe('NotificationPreferencesSection', () => {
     const shared = screen.getByRole('combobox', { name: DE.notifPrefKbShared });
     expect(shared).toHaveTextContent(DE.notifDeliveryInApp);
     expect(screen.getByRole('combobox', { name: DE.notifPrefKbUpdated })).toHaveTextContent(DE.notifDeliveryOff);
-    // Configurable types, excluding the two only system admins receive (publication_proposed, publication_recommendation).
-    expect(screen.getAllByRole('combobox')).toHaveLength(20);
+    // Configurable types, excluding the two only system admins receive (publication_proposed,
+    // publication_recommendation) and the reporter's receipt (tech_report_received, in-app only).
+    expect(screen.getAllByRole('combobox')).toHaveLength(22);
+    expect(screen.getByRole('combobox', { name: DE.notifPrefTechReportReviewing })).toBeInTheDocument();
   });
 
   it('offers E-Mail when available and saves one type on change', async () => {

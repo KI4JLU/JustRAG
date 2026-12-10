@@ -30,6 +30,8 @@ export interface TechGroup {
     kbTitle?: string;
     reportedAt: string;
     count: number;
+    /** Set while the group is read: one state for all system admins; a new report unsets it. */
+    readAt?: string;
 }
 
 export async function fetchTechReportCount() {
@@ -50,6 +52,10 @@ export async function fetchTechGroup(id: string, signal: AbortSignal, cursor?: s
 
 export async function saveTechGroup(id: string, body: { status: TechStatus; note: string; issueUrl: string }) {
     await axios.patch(`${base}/${id}`, body);
+}
+
+export async function markTechRead(id: string, read: boolean) {
+    await axios.put(`${base}/${id}/read`, { read });
 }
 
 export async function fetchTechSnapshot(group: string, report: string, signal: AbortSignal) {

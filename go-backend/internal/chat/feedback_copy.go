@@ -204,7 +204,9 @@ func saveTechnicalReport(ctx context.Context, tx pgx.Tx, messageID string, in Fe
 	}
 	// A new occurrence within the same window puts a previously fixed
 	// problem back into the open queue.
-	if _, err := tx.Exec(ctx, `UPDATE tech_report_groups SET status = 'new' WHERE id = $1 AND status = 'resolved'`, groupID); err != nil {
+	// It is unread again for the admins either way.
+	if _, err := tx.Exec(ctx, `UPDATE tech_report_groups
+		SET status = CASE WHEN status = 'resolved' THEN 'new' ELSE status END, read_at = NULL WHERE id = $1`, groupID); err != nil {
 		return fmt.Errorf("reopen technical report group: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO tech_reports (message_id, group_id, duration_ms)

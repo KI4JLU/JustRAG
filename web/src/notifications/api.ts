@@ -11,7 +11,7 @@ export const NOTIFICATION_TYPES = [
   'kb_updated', 'source_updated', 'kb_shared', 'kb_role_changed', 'kb_removed', 'chat_shared',
   'ingest_completed', 'ingest_failed', 'research_completed', 'research_failed',
   'feedback_received', 'feedback_resolved', 'rating_requested', 'kb_update_due',
-  'tech_report_received', 'tech_report_resolved',
+  'tech_report_received', 'tech_report_reviewing', 'tech_report_resolved',
   'publication_proposed', 'publication_review_requested', 'publication_recommendation',
   'publication_review_due', 'publication_accepted', 'publication_declined',
   'announcement', 'release',
