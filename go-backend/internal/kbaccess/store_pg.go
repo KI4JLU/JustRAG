@@ -89,11 +89,12 @@ type kbRoleRow struct {
 }
 
 // GetKBRole returns the explicit kb_members role for (kbID, userID), or "" when
-// the user has no row. Implicit roles (superadmin, systemadmin on a public KB,
-// any user on a published public KB) are resolved in the middleware, not here —
-// the store answers only what is stored.
+// the user has no row or only an expired one (ActiveMemberSQL). Implicit roles
+// (superadmin, systemadmin on a public KB, any user on a published public KB)
+// are resolved in the middleware, not here — the store answers only what is
+// stored.
 func (s *PGStore) GetKBRole(ctx context.Context, kbID, userID string) (string, error) {
-	const sql = `SELECT role FROM kb_members WHERE kb_id = $1 AND user_id = $2 LIMIT 1`
+	const sql = `SELECT m.role FROM kb_members m WHERE m.kb_id = $1 AND m.user_id = $2 AND ` + activeMember + ` LIMIT 1`
 
 	rows, err := pgxutil.QueryRows[kbRoleRow](ctx, s.pool, sql, kbID, userID)
 	if err != nil {

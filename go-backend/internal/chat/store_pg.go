@@ -101,6 +101,9 @@ type messageDBRow struct {
 	Feedback          *string         `db:"feedback"`
 	FeedbackComment   *string         `db:"feedback_comment"`
 	FeedbackUpdatedAt *time.Time      `db:"feedback_updated_at"`
+	FeedbackReason    *string         `db:"feedback_reason"`
+	FeedbackNamed     bool            `db:"feedback_named"`
+	FeedbackShared    bool            `db:"feedback_shared"`
 	Verification      json.RawMessage `db:"verification"`
 	TraceID           *string         `db:"trace_id"`
 	TurnStatus        *string         `db:"turn_status"`
@@ -173,6 +176,9 @@ func toMessageRow(r messageDBRow) (MessageRow, error) {
 		Feedback:          r.Feedback,
 		FeedbackComment:   r.FeedbackComment,
 		FeedbackUpdatedAt: r.FeedbackUpdatedAt,
+		FeedbackReason:    r.FeedbackReason,
+		FeedbackShared:    r.FeedbackShared,
+		FeedbackNamed:     r.FeedbackNamed,
 		TraceID:           r.TraceID,
 		TurnStatus:        r.TurnStatus,
 		TurnReason:        r.TurnReason,
@@ -729,9 +735,9 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO messages (id, chat_id, parent_message_id, role, content, sources, is_enhanced, enhanced_query,
-			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at)
+			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, answer_diagnostics, turn_status, turn_reason, created_at)
 			SELECT map.new_id, $3, parent.new_id, m.role, m.content, m.sources, m.is_enhanced, m.enhanced_query,
-			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory,
+			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory, m.answer_diagnostics,
 			       CASE WHEN m.turn_status = 'running' THEN 'failed' ELSE m.turn_status END,
 			       CASE WHEN m.turn_status = 'running' THEN 'interrupted' ELSE m.turn_reason END, m.created_at
 			FROM unnest($1::uuid[], $2::uuid[]) AS map(old_id, new_id)
@@ -791,7 +797,7 @@ func branchPath(ctx context.Context, tx pgx.Tx, chatID, messageID string) ([]str
 func (s *PGStore) GetChatMessages(ctx context.Context, chatID string) ([]MessageRow, error) {
 	const sql = `
 		SELECT id, chat_id, parent_message_id, role, content, sources,
-		       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
+		       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
 		       verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at
 		FROM messages
 		WHERE chat_id = $1
@@ -818,13 +824,13 @@ func (s *PGStore) GetMessageAncestors(ctx context.Context, messageID, chatID str
 	const sql = `
 		WITH RECURSIVE message_tree AS (
 			SELECT id, chat_id, parent_message_id, role, content, sources,
-			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
+			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
 			       verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at
 			FROM messages
 			WHERE id = $1 AND chat_id = $2
 			UNION ALL
 			SELECT p.id, p.chat_id, p.parent_message_id, p.role, p.content, p.sources,
-			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at,
+			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at, p.feedback_reason, p.feedback_shared, p.feedback_named,
 			       p.verification, p.trace_id, p.structured_table, p.conflicts, p.trajectory, p.turn_status, p.turn_reason, p.created_at
 			FROM messages p
 			INNER JOIN message_tree mt ON mt.parent_message_id = p.id
@@ -887,20 +893,24 @@ func (s *PGStore) AddMessageTx(ctx context.Context, tx pgx.Tx, p AddMessageParam
 		return nil, err
 	}
 	const insertSQL = `
-		INSERT INTO messages (chat_id, role, content, sources, is_enhanced, enhanced_query, reasoning, parent_message_id, structured_table, conflicts, trajectory)
-		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7,
+		INSERT INTO messages (chat_id, role, content, sources, is_enhanced, enhanced_query, reasoning, parent_message_id, structured_table, conflicts, trajectory, answer_diagnostics)
+		VALUES ($1, $2::text, $3, $4::jsonb, $5, $6, $7,
 		        -- A parent outside this chat (or a missing one) is stored as
 		        -- NULL: a foreign parent would let a later ancestor walk start
 		        -- in another user's conversation.
 		        (SELECT pm.id FROM messages pm WHERE pm.id = $8::uuid AND pm.chat_id = $1::uuid),
-		        $9::jsonb, $10::jsonb, $11::jsonb)
+		        $9::jsonb, $10::jsonb, $11::jsonb,
+		        CASE WHEN $2::text = 'ai' THEN COALESCE($12::jsonb, '{}'::jsonb) ||
+		            jsonb_build_object('settingsVersion', (SELECT MAX(v.number)
+		                FROM chats c JOIN kb_settings_versions v ON v.kb_id = c.kb_id WHERE c.id = $1))
+		        END)
 		RETURNING id, chat_id, parent_message_id, role, content, sources,
-		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
+		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
 		          verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at`
 	const updateChatSQL = `UPDATE chats SET updated_at = NOW() WHERE id = $1`
 
 	row, err := pgxutil.QueryOne[messageDBRow](ctx, tx, insertSQL,
-		p.ChatID, p.Role, p.Content, payload.sources, p.IsEnhanced, p.EnhancedQuery, p.Reasoning, p.ParentMessageID, payload.table, payload.conflicts, payload.trajectory)
+		p.ChatID, p.Role, p.Content, payload.sources, p.IsEnhanced, p.EnhancedQuery, p.Reasoning, p.ParentMessageID, payload.table, payload.conflicts, payload.trajectory, payload.diagnostics)
 	if err != nil {
 		return nil, fmt.Errorf("AddMessage insert: %w", err)
 	}
@@ -925,7 +935,7 @@ func (s *PGStore) AddMessageTx(ctx context.Context, tx pgx.Tx, p AddMessageParam
 }
 
 type messagePayload struct {
-	sources, table, conflicts, trajectory []byte
+	sources, table, conflicts, trajectory, diagnostics []byte
 }
 
 func marshalMessagePayload(p AddMessageParams) (messagePayload, error) {
@@ -960,7 +970,15 @@ func marshalMessagePayload(p AddMessageParams) (messagePayload, error) {
 		return messagePayload{}, fmt.Errorf("message: %w", err)
 	}
 
-	return messagePayload{sources: sourcesJSON, table: structuredTableJSON, conflicts: conflictsJSON, trajectory: trajectoryJSON}, nil
+	var diagnosticsJSON []byte
+	if p.Diagnostics != nil {
+		diagnosticsJSON, err = json.Marshal(p.Diagnostics)
+		if err != nil {
+			return messagePayload{}, fmt.Errorf("message marshal diagnostics: %w", err)
+		}
+	}
+
+	return messagePayload{sources: sourcesJSON, table: structuredTableJSON, conflicts: conflictsJSON, trajectory: trajectoryJSON, diagnostics: diagnosticsJSON}, nil
 }
 
 func insertMessageChunkLinks(ctx context.Context, tx pgx.Tx, messageID, chatID string, sources []ChatSource) error {
@@ -991,9 +1009,14 @@ func (s *PGStore) SettleTurnAnswer(ctx context.Context, tx pgx.Tx, id string, p 
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE messages SET content = $2, sources = $3, reasoning = $4,
-		structured_table = $5, conflicts = $6, trajectory = $7, trace_id = $8 WHERE id = $1`,
-		id, p.Content, payload.sources, p.Reasoning, payload.table, payload.conflicts, payload.trajectory, traceID); err != nil {
+	// answer_diagnostics as AddMessageTx writes it for an AI message.
+	if _, err := tx.Exec(ctx, `UPDATE messages m SET content = $2, sources = $3, reasoning = $4,
+		structured_table = $5, conflicts = $6, trajectory = $7, trace_id = $8,
+		answer_diagnostics = COALESCE($9::jsonb, '{}'::jsonb) ||
+		    jsonb_build_object('settingsVersion', (SELECT MAX(v.number)
+		        FROM chats c JOIN kb_settings_versions v ON v.kb_id = c.kb_id WHERE c.id = m.chat_id))
+		WHERE m.id = $1`,
+		id, p.Content, payload.sources, p.Reasoning, payload.table, payload.conflicts, payload.trajectory, traceID, payload.diagnostics); err != nil {
 		return fmt.Errorf("write settled answer: %w", err)
 	}
 	if enhancedQuery != nil {
@@ -1024,24 +1047,34 @@ func (s *PGStore) InsertTurnPlaceholder(ctx context.Context, tx pgx.Tx, chatID, 
 // AND updates the denormalized columns on messages, in one transaction.
 //
 // feedback semantics:
-//   - non-nil "positive" / "negative": writes a rating event, optionally with comment.
-//   - nil ("cleared"): writes a "cleared" event with NULL comment, sets
-//     messages.feedback to NULL, clears feedback_comment and updates
-//     feedback_updated_at.
+//   - in.Rating "positive" / "negative": writes a rating event, optionally
+//     with comment, reason (negative only) and the giver's consent to show
+//     question and answer to the topic's owners (in.Shared).
+//   - in.Rating nil ("cleared"): writes a "cleared" event with NULL comment,
+//     sets messages.feedback to NULL, clears comment, reason and consent and
+//     updates feedback_updated_at.
+//
+// Any change reopens the feedback for the topic's owners: the resolution
+// that closed the previous feedback no longer describes this one.
 //
 // userID may be empty; in that case the event row stores user_id = NULL.
-func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, userID string, feedback *string, comment *string) error {
+func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, userID string, in FeedbackInput) error {
 	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		// Denormalized columns on messages.
-		var feedbackArg, commentArg any = nil, nil
-		if feedback != nil {
-			feedbackArg = *feedback
-			if comment != nil && *comment != "" {
-				commentArg = *comment
+		var feedbackArg, commentArg, reasonArg any
+		shared := false
+		if in.Rating != nil {
+			feedbackArg = *in.Rating
+			if in.Comment != nil && *in.Comment != "" {
+				commentArg = *in.Comment
 			}
+			if in.Reason != nil && *in.Reason != "" {
+				reasonArg = *in.Reason
+			}
+			shared = in.Shared
 		}
 
-		// Single UPDATE doubles as the auth check: WHERE id=$3 AND chat_id=$4
+		// Single UPDATE doubles as the auth check: WHERE id=$5 AND chat_id=$6
 		// enforces "message belongs to chat" via RowsAffected, avoiding a
 		// separate EXISTS round-trip and the TOCTOU window between them. The
 		// FK on message_feedback_events.message_id (cascade) makes the
@@ -1049,9 +1082,11 @@ func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, 
 		// sole source of truth for the (message, chat) invariant.
 		ct, err := tx.Exec(ctx,
 			`UPDATE messages
-			 SET feedback = $1, feedback_comment = $2, feedback_updated_at = now()
-			 WHERE id = $3 AND chat_id = $4`,
-			feedbackArg, commentArg, messageID, chatID,
+			 SET feedback = $1, feedback_comment = $2, feedback_reason = $3,
+			     feedback_shared = $4, feedback_named = $7, feedback_resolution_id = NULL,
+			     feedback_updated_at = now()
+			 WHERE id = $5 AND chat_id = $6 AND role = 'ai'`,
+			feedbackArg, commentArg, reasonArg, shared, messageID, chatID, in.Rating != nil && in.Named,
 		)
 		if err != nil {
 			return fmt.Errorf("UpdateMessageFeedback update: %w", err)
@@ -1061,31 +1096,27 @@ func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, 
 		}
 
 		// Determine event rating string. NULL feedback = "cleared".
-		var eventRating string
-		var eventComment any = nil
-		if feedback == nil {
-			eventRating = "cleared"
-		} else {
-			eventRating = *feedback
-			if comment != nil && *comment != "" {
-				eventComment = *comment
-			}
+		eventRating := "cleared"
+		var sharedArg any
+		if in.Rating != nil {
+			eventRating = *in.Rating
+			sharedArg = shared
 		}
 
-		var userIDArg any = nil
+		var userIDArg any
 		if userID != "" {
 			userIDArg = userID
 		}
 
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO message_feedback_events (message_id, user_id, rating, comment)
-			 VALUES ($1::uuid, $2, $3, $4)`,
-			messageID, userIDArg, eventRating, eventComment,
+			`INSERT INTO message_feedback_events (message_id, user_id, rating, comment, reason, shared, named, technical_kind)
+			 VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
+			messageID, userIDArg, eventRating, commentArg, reasonArg, sharedArg, in.Rating != nil && in.Named, in.TechnicalKind,
 		); err != nil {
 			return fmt.Errorf("UpdateMessageFeedback insert event: %w", err)
 		}
 
-		return nil
+		return saveFeedbackCopy(ctx, tx, messageID, chatID, in)
 	})
 }
 

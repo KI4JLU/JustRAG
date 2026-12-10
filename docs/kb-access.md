@@ -41,7 +41,8 @@ which opens the topic's own settings window without a membership.
 (`internal/kbaccess/middleware.go`). First match wins; the order is load-bearing:
 
 1. System role `superadmin` → `owner`
-2. A `kb_members` row → that role
+2. A `kb_members` row → that role (a row whose `expires_at` has passed does not count:
+   `kbaccess.ActiveMemberSQL`)
 3. `IsGlobal` + system role `admin` → `admin`
 4. `IsGlobal` + `IsPublished` → `view`
 5. Otherwise → 403
@@ -91,8 +92,14 @@ Consequences:
 
 - `kbaccess.VisibleKBsCTE` (`internal/kbaccess/visible_sql.go`) is the only SQL copy of the
   ladder, used where a query filters many KBs per row (`internal/globalsearch`).
-- Change it in the same commit as `EffectiveRole`.
-- Parity test: `TestVisibilityAgreesWithEffectiveRole` (`internal/globalsearch`, integration).
+- `kbaccess.ManagesKBSQL` (same file) answers one question of the ladder in SQL — is the effective
+  role `admin` or `owner`? — for queries over other people's rows (the group feedback of
+  `internal/kbfeedback`); it reads the system role from `users.role`.
+- `kbaccess.ActiveMemberSQL` is the expiry condition on a `kb_members` row (a temporary review
+  grant); every query that feeds `EffectiveRole` a member role applies it.
+- Change them in the same commit as `EffectiveRole`.
+- Parity tests: `TestVisibilityAgreesWithEffectiveRole`, `TestManagesKBSQLAgreesWithEffectiveRole`
+  (`internal/globalsearch`, integration).
 - No feature package writes its own SQL copy.
 
 **Advanced surface** (`kbAdvancedChain`: RAG settings, agents and teams (deprecated, API only), evals,
@@ -101,8 +108,9 @@ workflow, per-KB re-embed)
 - The system role `admin` / `superadmin` is the whole permission; no KB role is needed and no KB
   role opens it to anyone else (an api-user included).
 - Applies to global KBs, shared KBs and the admin's own KBs (`kbaccess.SystemAdminMayOperate`).
-  - Shared = a `kb_members` row besides the owner's (`kbaccess.SharedSQL`, the one expression
-    both the access lookup and the admin KB overview select).
+  - Shared = an active `kb_members` row besides the owner's (`kbaccess.SharedSQL`, the one
+    expression both the access lookup and the admin KB overview select; an expired review grant
+    shares nothing).
   - Own = the raw `kb_members` row is `owner`, not the effective role.
 - Somebody else's private, unshared KB stays closed to everyone, superadmin included.
 - Entry point: „RAG-Settings" in the admin console's KB-Übersicht.
@@ -211,6 +219,46 @@ KB-Übersicht)
 - A staged KB is visible to its `kb_members` and to system admins only, until an operator flips
   the catalog toggle in the global-KB admin tab.
 - `is_published` defaults to true (migration 0012), hence the explicit write.
+
+**Publication proposal** (`internal/kbpublication`, API.md § Group feedback and publication)
+
+- The owner or a KB admin proposes a private topic once the shared checkup is met (content rules plus
+  the group test from `internal/kbfeedback`). One open proposal per topic.
+- Accepting (system admin) runs the publish transaction above inside the proposal's transaction, but
+  **live**: `kbvisibility.PublishTx(…, live=true)` sets `is_published = true`. The reviewed proposal
+  replaces the staged proof-reading step, so there is no staged state on this path. The admin
+  publish endpoint stays staged.
+- An expert review gives the reviewer a temporary `kb_members` `view` row when they had none
+  (`kb_publication_reviews.granted_access`): it carries the review's id (`review_id`) and its
+  deadline (`expires_at`). A row whose `expires_at` has passed is no membership — `GetKBRole`,
+  `VisibleKBsCTE`, `ManagesKBSQL`, `SharedSQL`, the KB list and the notification candidates all apply
+  `kbaccess.ActiveMemberSQL` — so access ends at the deadline itself; the hourly sweep only deletes
+  the row. Ending the review (submitted, deadline, decision, withdrawal, direct publication) deletes
+  only the row with its `review_id` (`kbvisibility.RevokeReviewGrantTx`). Every permanent grant —
+  `/members`, an invite link, a pending invite, ownership transfer, unpublish — clears `review_id`
+  and `expires_at`, so a role the owner gave the reviewer meanwhile stays. Those routes tell
+  access and membership apart: bulk add and `PUT /members` ask `kbmembers.PermanentRole`, and the
+  invite preview/redeem read only an active row (`kbinvites.LinkTarget.Temporary` marks a review
+  grant), so a reviewer is invited and added like a newcomer, and an expired one sees a revoked
+  link like an outsider. Removing the row also
+  drops the reviewer's topic filters (`kbfilters.ForgetKB`). Deleting a reviewer's account removes
+  their review like an ended one: the proposal goes back to "in review" when it was the last open
+  review (`cascade` locks topic, then proposal, first). A recommendation after the deadline is
+  refused (`409 publication_review_closed`).
+- A direct publish (`POST /api/admin/kb/{id}/publish`) closes an open proposal of the topic in the
+  same transaction (status `accepted`, no `decided_by`) and ends its reviews, so an old proposal can
+  never publish the topic again after an unpublish. `PublishTx` locks the topic row before the
+  proposal, the order `Propose` and `Accept` use.
+- Who counts in the group feedback (ratings, answer feedback, rating reminders, checkup signals):
+  everyone except the people whose effective role is `admin` or `owner` — KB admins and the owner,
+  superadmins, system admins on a public topic. `kbaccess.ManagesKBSQL` is the SQL mirror of that
+  question (parity test `TestManagesKBSQLAgreesWithEffectiveRole` in `internal/globalsearch`).
+
+**Feedback copies and freshness**
+
+- The KB admin chain gates the owner feedback list and each frozen chat copy. A copy follows the rated conversation through the answer and contains the citations visible to the reporter. Copies survive chat deletion and membership changes. Topic deletion removes the copies.
+- The reporter’s name is visible only with consent. The owner endpoints carry no reporter user IDs. Technical feedback goes to the system-admin queue and never counts toward a topic’s publication checkup.
+- Owners and KB admins set an update interval of 1–36 months, default 6. The latest completed or partial source ingestion is the freshness date. An overdue topic sends one reminder per ingestion period. System admins also receive public-topic reminders.
 
 **Unpublish**
 

@@ -178,13 +178,13 @@ func (h *AgentChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
-	hooks := &agentChatHooks{store: h.d.Store, usage: h.d.Usage}
+	hooks := &agentChatHooks{store: h.d.Store, usage: h.d.Usage, started: time.Now()}
 	if h.d.TurnRunner != nil {
 		hooks.historyChanged = h.d.TurnRunner.HistoryChanged
 	}
 	retriever := h.newRetriever(ctx, kbID, reader, searcher, props.language, hooks)
 	hooks.retriever = retriever
-	run, err := h.runner(ctx, kbID, reader, retriever, props, false)
+	run, err := h.runner(ctx, kbID, reader, retriever, props, hooks, false)
 	if err != nil {
 		logctx.From(ctx).Error("agentchat: build turn", "error", err)
 		writeAgentChatError(w, http.StatusInternalServerError, "internal_error")
@@ -343,11 +343,12 @@ func (h *AgentChatHandler) scope(access *kbaccess.KBAccessResult) agui.ScopeFunc
 
 // runner builds the turn's flow (model, tools, dead-end actions) and its
 // runner. Everything is per request: the retriever holds the turn's sources.
-func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever, props agentChatProps, includeHistory bool) (*runner.Runner, error) {
+func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever, props agentChatProps, hooks *agentChatHooks, includeHistory bool) (*runner.Runner, error) {
 	model, err := h.model(ctx, kbID, props.reasoning)
 	if err != nil {
 		return nil, err
 	}
+	hooks.model = model.Name()
 	act := ActDispatchers(h.d.Registry, h.d.Importer, h.d.Library, props.language)
 	// Offer exactly what can execute.
 	allowed := make([]string, 0, len(act))

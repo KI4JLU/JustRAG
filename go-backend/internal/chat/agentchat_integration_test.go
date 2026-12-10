@@ -95,9 +95,11 @@ CREATE TABLE messages (
     role text NOT NULL, content text NOT NULL, sources jsonb,
     is_enhanced boolean NOT NULL DEFAULT false, enhanced_query text, reasoning text,
     feedback text, feedback_comment text, feedback_updated_at timestamptz,
-    verification jsonb, trace_id text, structured_table jsonb, conflicts jsonb,
+    feedback_reason text, feedback_shared boolean NOT NULL DEFAULT false,
+    feedback_named boolean NOT NULL DEFAULT false, answer_diagnostics jsonb, verification jsonb, trace_id text, structured_table jsonb, conflicts jsonb,
     team_id uuid, agent_id uuid, trajectory jsonb, turn_status text, turn_reason text,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp());
+CREATE TABLE kb_settings_versions (kb_id uuid NOT NULL, number integer NOT NULL);
 CREATE TABLE message_chunks (
     message_id uuid NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     chunk_id uuid NOT NULL, kb_id uuid, position int,

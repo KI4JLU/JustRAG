@@ -51,6 +51,7 @@ type Member struct {
 type Store interface {
 	ListMembers(ctx context.Context, kbID string) ([]Member, error)
 	GetRole(ctx context.Context, kbID, userID string) (string, error)
+	PermanentRole(ctx context.Context, kbID, userID string) (string, error)
 	SetRole(ctx context.Context, kbID, userID, role, grantedBy string) error
 	RemoveMember(ctx context.Context, kbID, userID string) error
 	TransferOwner(ctx context.Context, kbID, newOwnerID string) error
@@ -71,13 +72,16 @@ func NewStore(pool *pgxpool.Pool) *PGStore {
 // Compile-time interface assertion.
 var _ Store = (*PGStore)(nil)
 
-// ListMembers returns every member with display names, strongest role first.
+// ListMembers returns every permanent member with display names, strongest
+// role first. An expert review's temporary view access (review_id set) is not
+// a membership the topic's people may see: reviewers stay anonymous to the
+// owner (GET /api/kb/{id}/publication shows only their count).
 func (s *PGStore) ListMembers(ctx context.Context, kbID string) ([]Member, error) {
 	const sql = `
 		SELECT m.user_id, u.username, u.first_name, u.last_name, m.role, m.created_at
 		FROM kb_members m
 		JOIN users u ON u.id = m.user_id
-		WHERE m.kb_id = $1::uuid
+		WHERE m.kb_id = $1::uuid AND m.review_id IS NULL
 		ORDER BY CASE m.role
 		             WHEN 'owner' THEN 0 WHEN 'admin' THEN 1
 		             WHEN 'edit'  THEN 2 ELSE 3 END,
@@ -101,10 +105,31 @@ func (s *PGStore) GetRole(ctx context.Context, kbID, userID string) (string, err
 	return role, nil
 }
 
+// PermanentRole returns userID's permanent kb_members role on kbID, or
+// ErrNotFound when the user has no row or only an expert review's temporary
+// view access (review_id set, active or expired). Adding someone (BulkInvite,
+// SetMember) asks this, not GetRole: a temporary reviewer added permanently
+// is a new member and gets the permanent grant (SetRole clears the tie).
+func (s *PGStore) PermanentRole(ctx context.Context, kbID, userID string) (string, error) {
+	var role string
+	err := s.pool.QueryRow(ctx,
+		`SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid AND review_id IS NULL`,
+		kbID, userID).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("PermanentRole: %w", err)
+	}
+	return role, nil
+}
+
 // SetRole grants or changes a non-owner role. The WHERE clause carries both
 // invariants so no caller can bypass them: the target role must be assignable
 // (checked by the caller via kbaccess.Assignable) and an existing owner row is
-// never touched.
+// never touched. A role set here is permanent: it clears the expiry of an
+// expert review's temporary view access (kb_members.review_id/expires_at), so
+// ending that review no longer takes the membership away.
 func (s *PGStore) SetRole(ctx context.Context, kbID, userID, role, grantedBy string) error {
 	if !kbaccess.Assignable(role) {
 		return ErrOwnerImmutable
@@ -113,7 +138,7 @@ func (s *PGStore) SetRole(ctx context.Context, kbID, userID, role, grantedBy str
 		INSERT INTO kb_members (kb_id, user_id, role, created_by)
 		VALUES ($1::uuid, $2::uuid, $3, NULLIF($4,'')::uuid)
 		ON CONFLICT (kb_id, user_id) DO UPDATE
-		    SET role = EXCLUDED.role
+		    SET role = EXCLUDED.role, review_id = NULL, expires_at = NULL
 		    WHERE kb_members.role <> 'owner'`,
 		kbID, userID, role, grantedBy)
 	if err != nil {
@@ -142,7 +167,8 @@ func (s *PGStore) RemoveMember(ctx context.Context, kbID, userID string) error {
 	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`DELETE FROM kb_members
-			 WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role <> 'owner'`,
+			 WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role <> 'owner'
+			   AND review_id IS NULL`,
 			kbID, userID)
 		if err != nil {
 			return fmt.Errorf("RemoveMember: %w", err)
@@ -150,9 +176,11 @@ func (s *PGStore) RemoveMember(ctx context.Context, kbID, userID string) error {
 		if tag.RowsAffected() == 0 {
 			// Entweder gab es keine Zeile, oder es war die Owner-Zeile. Ein
 			// Folge-SELECT unterscheidet das fuer eine brauchbare Fehlermeldung.
+			// Ein Review-Zugang ist keine Mitgliedschaft: er endet mit dem
+			// Review, nicht durch den Owner (ErrNotFound).
 			var role string
 			err := tx.QueryRow(ctx,
-				`SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
+				`SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid AND review_id IS NULL`,
 				kbID, userID).Scan(&role)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
@@ -184,7 +212,7 @@ func (s *PGStore) TransferOwner(ctx context.Context, kbID, newOwnerID string) er
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role)
 			VALUES ($1::uuid, $2::uuid, 'owner')
-			ON CONFLICT (kb_id, user_id) DO UPDATE SET role = 'owner'`,
+			ON CONFLICT (kb_id, user_id) DO UPDATE SET role = 'owner', review_id = NULL, expires_at = NULL`,
 			kbID, newOwnerID)
 		if err != nil {
 			return fmt.Errorf("TransferOwner: promote new owner: %w", err)
@@ -230,7 +258,8 @@ func (s *PGStore) LeaveKB(ctx context.Context, kbID, userID string) (int, error)
 	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`DELETE FROM kb_members
-			 WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role <> 'owner'`,
+			 WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role <> 'owner'
+			   AND review_id IS NULL`,
 			kbID, userID)
 		if err != nil {
 			return fmt.Errorf("LeaveKB: delete membership: %w", err)
