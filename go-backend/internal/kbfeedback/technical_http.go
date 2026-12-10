@@ -22,7 +22,7 @@ type additionalStore interface {
 	patchTechGroup(context.Context, string, techPatch) ([]notifications.Created, error)
 	techSnapshot(context.Context, string, string) (json.RawMessage, error)
 	topicSnapshot(context.Context, string, string) (json.RawMessage, error)
-	updateInterval(context.Context, string, int) (int, error)
+	updateInterval(context.Context, string, bool, *int) (topicFreshness, error)
 }
 
 // AdditionalHandler serves topic copy and freshness settings and the admin
