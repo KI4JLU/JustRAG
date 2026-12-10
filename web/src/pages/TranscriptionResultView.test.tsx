@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { TranscriptionResultView } from './TranscriptionResultView';
 import { resetTranscriptionConfig } from '../components/transcription/transcriptionConfig';
 import { createFakeApi, type FakeApiOptions } from '../components/transcription/fakeApi';
+import { FAKE_RESULT } from '../components/transcription/fakeResult';
 import type { Job, TranscriptionApi } from '../components/transcription/types';
 
 vi.mock('../api', () => ({ API_BASE_URL: '' }));
@@ -65,9 +66,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderResult(options: FakeApiOptions = {}, jobId = 'job-1', apiOverride?: Partial<TranscriptionApi>) {
+function renderResult(options: FakeApiOptions = {}, transcriptId = 'job-1', apiOverride?: Partial<TranscriptionApi>) {
   const api = { ...createFakeApi({ jobs: [COMPLETED], ...options }), ...apiOverride };
-  const view = render(<TranscriptionResultView jobId={jobId} api={api} />);
+  const view = render(<TranscriptionResultView transcriptId={transcriptId} api={api} />);
   return { ...view, api };
 }
 
@@ -89,49 +90,70 @@ describe('TranscriptionResultView', () => {
     expect(within(blocks()[3]!).getByText('[00:00:48]')).toBeInTheDocument();
   });
 
-  it('heads the result with the file name and the language of the recording', async () => {
-    renderResult();
-    expect(await screen.findByRole('heading', { level: 2, name: 'Sitzung.mp3' })).toBeInTheDocument();
-    // The fake server's result says German.
-    expect(screen.getByText('DE')).toBeInTheDocument();
-  });
-
-  it('saves the text as a file, a paragraph per block', async () => {
-    const written: Blob[] = [];
-    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
-      written.push(blob as Blob);
-      return 'blob:text';
-    });
-    const names: string[] = [];
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
-      names.push(this.download);
-    });
-    renderResult();
+  // ORACLE: the agreed plan (9.12.2026) — the server keeps the colours picked for the speakers as palette keys
+  // (`result.speakerColors`); a speaker without one, or with a key the palette does not know, has its default.
+  it('paints each speaker in the colour picked for it, the others in their default', async () => {
+    const colored: Job = {
+      ...COMPLETED,
+      result: { ...FAKE_RESULT, speakerColors: { 'Frau Becker': 'brand', 'Herr Aydin': 'category-10' } },
+    };
+    renderResult({ jobs: [colored] });
     await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
-    await userEvent.click(screen.getByRole('button', { name: 'transcriptionSaveText' }));
-
-    expect(names).toEqual(['Sitzung.txt']);
-    const text = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.readAsText(written[written.length - 1]!);
-    });
-    // ORACLE: the blocks of the fake server's result, written out by hand.
-    const paragraphs = text.trimEnd().split('\n\n');
-    expect(paragraphs).toHaveLength(6);
-    expect(paragraphs[0]).toBe(
-      '[00:00:00] Frau Becker: Guten Morgen und herzlich willkommen zur heutigen Sitzung. Wir haben drei Punkte auf der Tagesordnung.',
-    );
-    expect(paragraphs[3]).toBe(
-      '[00:00:48] transcriptionUnknownSpeaker: Eine Frage zur Auswertung der Freitexte. Werden die auch ausgewertet?',
-    );
+    const dot = (index: number) => within(blocks()[index]!).getAllByRole('button')[0]!;
+    expect(dot(0).style.backgroundColor).toBe('var(--color-speaker-brand)');
+    expect(dot(2).style.backgroundColor).toBe('var(--color-speaker-brand)');
+    // Herr Aydin is the second speaker: his default; the stretch without a voice, the third.
+    expect(dot(1).style.backgroundColor).toBe('var(--color-category-2)');
+    expect(dot(3).style.backgroundColor).toBe('var(--color-category-8)');
   });
 
-  it('names the player after the file and goes back to the queue', async () => {
+  it('heads the result with the transcript\'s name (a file without a group: its name), and no badge of the language', async () => {
+    renderResult();
+    expect(await screen.findByRole('heading', { level: 2, name: 'Sitzung' })).toBeInTheDocument();
+    // The fake server's result says German; the page does not show it (the developer's wish, 8.12.2026).
+    expect(screen.queryByText('DE')).toBeNull();
+  });
+
+  // ORACLE: ki-chat's „Transcript 1" of two recordings (the developer's screenshots, 10.12.2026): one title, the
+  // text of both after each other, the second file's times from the start of the first (26:42 + …), one player
+  // over both, and a speaker of the same name in both one speaker in one colour.
+  it('shows a group of files as one transcript: one title, both texts, the later times shifted, one player', async () => {
+    const group = { groupId: 'g1', groupName: 'Transkript 1' };
+    const fetchAudio = vi.fn(async () => new Blob(['x'], { type: 'audio/wav' }));
+    renderResult(
+      { jobs: [{ ...COMPLETED, ...group, groupOrder: 0 }, { ...COMPLETED, ...group, id: 'job-2', filename: 'Teil_2.mp3', groupOrder: 1 }] },
+      'g1',
+      { fetchAudio },
+    );
+    expect(await screen.findByRole('heading', { level: 2, name: 'Transkript 1' })).toBeInTheDocument();
+    // Six blocks per file; Frau Becker ends the first and starts the second, so they join into one: 11.
+    expect(blocks()).toHaveLength(11);
+    // The second file's first words join Frau Becker's last block of the first; Herr Aydin starts 15 s into the
+    // second file, which starts after the first file's 94 s: 109 s.
+    expect(within(blocks()[5]!).getByText(/Guten Morgen/)).toBeInTheDocument();
+    expect(within(blocks()[6]!).getByText('[00:01:49]')).toBeInTheDocument();
+    // One player over both files: 2 × 94 s.
+    const slider = screen.getByRole('slider', { name: 'transcriptionPlayerSeek' });
+    await waitFor(() => expect(slider).toHaveAttribute('aria-valuemax', '188'));
+    expect(fetchAudio).toHaveBeenCalledTimes(2);
+    expect(fetchAudio).toHaveBeenCalledWith('job-1', expect.anything());
+    expect(fetchAudio).toHaveBeenCalledWith('job-2', expect.anything());
+  });
+
+  it('shows no joined text while a file of the group is not finished', async () => {
+    const group = { groupId: 'g1', groupName: 'Transkript 1' };
+    renderResult(
+      { jobs: [{ ...COMPLETED, ...group }, { ...COMPLETED, ...group, id: 'job-2', status: 'transcribing', groupOrder: 1 }] },
+      'g1',
+    );
+    expect(await screen.findByText('transcriptionResultNotReady')).toBeInTheDocument();
+  });
+
+  it('names the player after the file, and leaves the way back to the bar', async () => {
     renderResult();
     expect(await screen.findByRole('slider', { name: 'transcriptionPlayerSeek' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'transcriptionResultBack' }));
-    expect(onViewTranscription).toHaveBeenCalledTimes(1);
+    // The way back is the frame bar's breadcrumb („Transkription / <file>"), not a link on the page.
+    expect(screen.queryByRole('button', { name: /backTo/ })).toBeNull();
   });
 
   it('marks the block the player is in', async () => {
@@ -168,20 +190,26 @@ describe('TranscriptionResultView', () => {
   });
 
   it('copies a block with its speaker and says so', async () => {
+    // The DS copy button writes to the clipboard itself and confirms in its tooltip and a live region.
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText');
     renderResult();
     await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
-    await userEvent.click(within(blocks()[1]!).getByRole('button', { name: 'transcriptionCopyBlock' }));
-    expect(copyToClipboard).toHaveBeenCalledWith(
+    await user.click(within(blocks()[1]!).getByRole('button', { name: 'transcriptionCopyBlock' }));
+    expect(writeText).toHaveBeenCalledWith(
       'Herr Aydin: Danke. Ich würde gern mit dem Bericht zur Evaluation beginnen. Die Rücklaufquote lag bei 62 Prozent, das ist mehr als im letzten Semester.',
     );
-    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('transcriptionCopied'));
+    await waitFor(() =>
+      expect(Array.from(document.querySelectorAll('[aria-live="polite"]')).some((node) => node.textContent === 'transcriptionCopied')).toBe(true),
+    );
   });
 
   it('says so when copying is not possible', async () => {
-    copyToClipboard.mockResolvedValueOnce(false);
+    const user = userEvent.setup();
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('denied'));
     renderResult();
     await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
-    await userEvent.click(within(blocks()[0]!).getByRole('button', { name: 'transcriptionCopyBlock' }));
+    await user.click(within(blocks()[0]!).getByRole('button', { name: 'transcriptionCopyBlock' }));
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('transcriptionCopyFailed'));
   });
 
@@ -208,12 +236,12 @@ describe('TranscriptionResultView', () => {
     const real = createFakeApi({ jobs: [COMPLETED] });
     const failure = Object.assign(new Error('500'), { isAxiosError: true, response: { status: 500, data: {} } });
     // The first answer fails, the next ones are the server's.
-    const fetchJob = vi.fn(real.fetchJob).mockRejectedValueOnce(failure);
-    renderResult({}, 'job-1', { fetchJob });
+    const fetchTranscript = vi.fn(real.fetchTranscript).mockRejectedValueOnce(failure);
+    renderResult({}, 'job-1', { fetchTranscript });
     expect(await screen.findByText('transcriptionResultFailed')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionResultReload' }));
     await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
-    expect(fetchJob).toHaveBeenCalledTimes(2);
+    expect(fetchTranscript).toHaveBeenCalledTimes(2);
   });
 
   it('says so when transcription is switched off', async () => {
@@ -340,7 +368,7 @@ describe('TranscriptionResultView: the Export tab', () => {
       duration: number;
       segments: unknown[];
     };
-    expect(data).toMatchObject({ filename: 'Sitzung.mp3', language: 'de', duration: 94 });
+    expect(data).toMatchObject({ filename: 'Sitzung', language: 'de', duration: 94 });
     expect(data.segments).toHaveLength(10);
     await userEvent.click(screen.getByRole('button', { name: 'transcriptionExportDownload' }));
     await waitFor(() => expect(downloads.names).toEqual(['Sitzung.json']));

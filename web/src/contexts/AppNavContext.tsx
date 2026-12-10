@@ -77,7 +77,7 @@ export interface AppNavContextValue {
   /** „Transkription" — audio files to text; the entry shows only while the extension is switched on. */
   onViewTranscription?: () => void;
   /** One completed transcription, by its job. */
-  onOpenTranscriptionResult?: (jobId: string) => void;
+  onOpenTranscriptionResult?: (transcriptId: string) => void;
   /** Open a chat by its id alone (a notification's „Chat öffnen"); the chat knows its topic. */
   onOpenChatById?: (chatId: string) => void;
 }

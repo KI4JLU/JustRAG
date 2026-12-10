@@ -1,18 +1,12 @@
-import { useState } from 'react';
-import { FileAudio, FileText, RotateCcw, X } from 'lucide-react';
+import { forwardRef } from 'react';
+import { RotateCcw, Users, X } from 'lucide-react';
 import {
-  Badge,
-  Button,
-  IconTile,
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemMedia,
-  ItemTitle,
+  CountBadge,
+  IconAction,
   Progress,
+  SortableItemHandle,
   WaveformPlayer,
-  formatTime,
+  cn,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { userErrorMessage } from '../../utils/userErrors';
@@ -31,21 +25,27 @@ const PHASE_KEYS: Record<ItemPhase, string> = {
   failed: 'transcriptionPhaseFailed',
 };
 
-type Tone = 'neutral' | 'info' | 'success' | 'error';
+/** The phases with a moving bar: the file is on its way to the server or being worked on there. */
+const BAR_PHASES: readonly ItemPhase[] = ['creating', 'uploading', 'queued', 'transcribing'];
 
-const PHASE_TONES: Record<ItemPhase, Tone> = {
-  ready: 'neutral',
-  waiting: 'neutral',
-  creating: 'info',
-  uploading: 'info',
-  queued: 'info',
-  transcribing: 'info',
-  completed: 'success',
-  failed: 'error',
+/** The bar of a phase that does not move, and the colour of the word beside it. */
+const STILL_BAR: Partial<Record<ItemPhase, string>> = {
+  ready: 'bg-outline-variant',
+  waiting: 'bg-outline-variant',
+  completed: 'bg-success',
+  failed: 'bg-error',
 };
 
-/** The phases with a bar: the file is on its way to the server or being worked on there. */
-const BAR_PHASES: readonly ItemPhase[] = ['creating', 'uploading', 'queued', 'transcribing'];
+const LABEL_TONES: Record<ItemPhase, string> = {
+  ready: 'text-on-surface-variant',
+  waiting: 'text-on-surface-variant',
+  creating: 'text-primary',
+  uploading: 'text-primary',
+  queued: 'text-primary',
+  transcribing: 'text-primary',
+  completed: 'text-success',
+  failed: 'text-error',
+};
 
 /**
  * The largest file a row decodes for its waveform: every row in the list does it, so the limit is
@@ -53,27 +53,36 @@ const BAR_PHASES: readonly ItemPhase[] = ['creating', 'uploading', 'queued', 'tr
  */
 const PREVIEW_MAX_DECODE_BYTES = 50 * 1024 * 1024;
 
-export interface QueueRowProps {
+export interface QueueRowProps extends React.HTMLAttributes<HTMLDivElement> {
   item: QueueItem;
   onRetry: (item: QueueItem) => void;
   onRemove: (item: QueueItem) => void;
-  /** Opens a completed file's result; without it the row has no such action. */
-  onOpenResult?: (item: QueueItem) => void;
+  /** Opens the dialog that names the voices of a file; without it the row has no such button. */
+  onAdjustSpeakers?: (item: QueueItem) => void;
 }
 
 /**
- * One file of the queue: its name and size, the phase it is in, the bar while it is on its way, the
- * reason when it failed, and the actions: try again (only where the browser still has the bytes)
- * and remove.
+ * One file of the queue, as a row of ki-chat's file list: the grip (a file that is not started yet
+ * can be dragged to another place or transcript), the player with the file's name, size and
+ * length, the waveform, the remove button, and under them a thin bar with the phase in capitals.
+ * The reason when it failed, and the action try again (only where the browser still has the
+ * bytes), stand beside the remove button; a finished file's result is opened from its transcript's
+ * row (`UploadWorkspace`). It takes what a `SortableItem`
+ * hands its child (`asChild`), so a ready row can be dragged.
  */
-export function QueueRow({ item, onRetry, onRemove, onOpenResult }: QueueRowProps) {
+export const QueueRow = forwardRef<HTMLDivElement, QueueRowProps>(function QueueRow(
+  { item, onRetry, onRemove, onAdjustSpeakers, className, ...rest },
+  ref,
+) {
   const { t, language } = useTheme();
   const playerLabels = usePlayerLabels();
-  /** The recording's length, once the browser read it from the file. */
-  const [length, setLength] = useState<number | null>(null);
-  const tone = PHASE_TONES[item.phase];
   const canRetry = item.phase === 'failed' && item.file !== null;
-  const canOpen = item.phase === 'completed' && item.jobId !== null && onOpenResult !== undefined;
+  const stillBar = STILL_BAR[item.phase];
+  // A file that is not started yet is analysed for its speakers; the word and the bar say so meanwhile.
+  const analysing = item.phase === 'ready' && item.analysis === 'processing';
+  const unnamed = item.voices.filter((voice) => voice.name === '').length;
+  const canAdjust =
+    onAdjustSpeakers !== undefined && item.phase === 'ready' && item.analysis === 'ready' && item.voices.length > 0;
 
   const reason =
     item.error === null
@@ -82,76 +91,110 @@ export function QueueRow({ item, onRetry, onRemove, onOpenResult }: QueueRowProp
         ? t('transcriptionUploadInterrupted')
         : userErrorMessage(item.error, t, { name: item.name, fallbackKey: 'transcriptionFailed', locale: language });
 
+  // A finished file has no buttons of its own: its transcript is opened, and deleted, from the transcript's row.
+  const actions =
+    item.phase === 'completed' ? null : (
+      <div className="flex shrink-0 items-center gap-2">
+        {canAdjust && (
+          // The number over the icon is how many voices still have no name (the name of the button says it too).
+          // Once the voices are saved the button turns green, as ki-chat's (`is-saved`), and its name says so.
+          <CountBadge count={unnamed} tone="primary">
+            <IconAction
+              size="icon-sm"
+              variant={item.voicesSaved ? 'success-outline' : 'outline'}
+              label={
+                t('transcriptionSpeakersAdjustNamed').replace('{name}', item.name) +
+                (item.voicesSaved ? `, ${t('transcriptionSpeakersSaved')}` : '') +
+                (unnamed > 0 ? `, ${t('transcriptionSpeakersUnnamed').replace('{n}', String(unnamed))}` : '')
+              }
+              onClick={() => onAdjustSpeakers?.(item)}
+            >
+              <Users aria-hidden="true" className="size-4" />
+            </IconAction>
+          </CountBadge>
+        )}
+        {canRetry && (
+          <IconAction
+            size="icon-sm"
+            variant="outline"
+            label={t('transcriptionRetryNamed').replace('{name}', item.name)}
+            onClick={() => onRetry(item)}
+          >
+            <RotateCcw aria-hidden="true" className="size-4" />
+          </IconAction>
+        )}
+        {/* An icon-only button names itself in a tooltip (DS IconAction), as the buttons beside it. */}
+        <IconAction
+          size="icon-sm"
+          variant="ghost-destructive"
+          label={t('transcriptionRemoveNamed').replace('{name}', item.name)}
+          onClick={() => onRemove(item)}
+        >
+          <X aria-hidden="true" className="size-4" />
+        </IconAction>
+      </div>
+    );
+
   return (
-    <Item role="listitem" size="sm" variant="outline">
-      <ItemMedia>
-        <IconTile tone={tone} size="md">
-          <FileAudio aria-hidden="true" />
-        </IconTile>
-      </ItemMedia>
-      <ItemContent>
-        <ItemTitle className="w-full flex-wrap">
-          <span className="min-w-0 break-all">{item.name}</span>
-          <Badge tone={tone}>{t(PHASE_KEYS[item.phase])}</Badge>
-        </ItemTitle>
-        <ItemDescription>
-          {[formatBytes(item.size), length !== null ? formatTime(length) : null].filter(Boolean).join(' · ')}
-        </ItemDescription>
-        {reason !== null && <ItemDescription className="text-error">{reason}</ItemDescription>}
+    <div
+      ref={ref}
+      role="listitem"
+      {...rest}
+      className={cn('flex items-center gap-3 border-b border-outline-variant px-5 py-3 last:border-b-0', className)}
+    >
+      {/* Only a file that is not started can be moved; outside a sortable list the grip renders nothing. */}
+      {item.phase === 'ready' && (
+        <SortableItemHandle
+          vertical
+          size="icon-sm"
+          label={t('transcriptionMoveNamed').replace('{name}', item.name)}
+          className="shrink-0 cursor-grab"
+        />
+      )}
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
         {/* The file can be listened to before it is started, and while it is on its way. */}
-        {item.file !== null && (
+        {item.file !== null ? (
           <WaveformPlayer
             source={item.file}
             name={item.name}
             size={item.size}
-            compact
             labels={playerLabels}
             maxDecodeBytes={PREVIEW_MAX_DECODE_BYTES}
-            onDuration={setLength}
+            density="dense"
+            trailing={actions}
           />
+        ) : (
+          // A job restored from the server: its bytes are not in this browser, so there is no player.
+          <div className="flex min-w-0 items-baseline gap-2">
+            <span className="min-w-0 break-all text-sm font-bold text-on-surface">{item.name}</span>
+            <span className="shrink-0 text-xs font-semibold text-on-surface-variant">{formatBytes(item.size)}</span>
+            {actions && <span className="ml-auto">{actions}</span>}
+          </div>
         )}
-        {BAR_PHASES.includes(item.phase) && (
-          <Progress
-            value={item.progress}
-            aria-label={t('transcriptionProgressNamed').replace('{name}', item.name)}
-          />
-        )}
-      </ItemContent>
-      <ItemActions>
-        {canOpen && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            // The name starts with the visible text, and says which file's result it is.
-            aria-label={t('transcriptionOpenResultNamed').replace('{name}', item.name)}
-            onClick={() => onOpenResult?.(item)}
+        <div className="flex items-center gap-3">
+          {BAR_PHASES.includes(item.phase) ? (
+            <Progress
+              value={item.progress}
+              aria-label={t('transcriptionProgressNamed').replace('{name}', item.name)}
+              className="h-1 flex-1"
+            />
+          ) : (
+            <div
+              aria-hidden="true"
+              className={cn('h-1 flex-1 rounded-full', analysing ? 'animate-pulse bg-primary/40' : stillBar)}
+            />
+          )}
+          <span
+            className={cn(
+              'shrink-0 text-xs font-bold uppercase tracking-widest',
+              analysing ? 'text-primary' : LABEL_TONES[item.phase],
+            )}
           >
-            <FileText aria-hidden="true" className="size-4" />
-            {t('transcriptionOpenResult')}
-          </Button>
-        )}
-        {canRetry && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={t('transcriptionRetryNamed').replace('{name}', item.name)}
-            onClick={() => onRetry(item)}
-          >
-            <RotateCcw aria-hidden="true" className="size-4" />
-          </Button>
-        )}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={t('transcriptionRemoveNamed').replace('{name}', item.name)}
-          onClick={() => onRemove(item)}
-        >
-          <X aria-hidden="true" className="size-4" />
-        </Button>
-      </ItemActions>
-    </Item>
+            {t(analysing ? 'transcriptionPhaseAnalyzing' : PHASE_KEYS[item.phase])}
+          </span>
+        </div>
+        {reason !== null && <p className="m-0 text-sm text-error">{reason}</p>}
+      </div>
+    </div>
   );
-}
+});

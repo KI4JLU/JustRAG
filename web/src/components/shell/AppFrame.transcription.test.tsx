@@ -22,6 +22,7 @@ vi.mock('@ki4jlu/design-system', async (importOriginal) => {
     usePersistedWidth: () => [320, vi.fn()] as const,
     AppShellLayout: (props: AppShellLayoutProps) => (
       <div>
+        <div data-testid="shell-bar" data-bar={String(Boolean(props.bar))}>{props.pageLabel}</div>
         <div data-testid="shell-nav">{props.nav}</div>
         <div data-testid="shell-main">{props.children}</div>
       </div>
@@ -31,6 +32,12 @@ vi.mock('@ki4jlu/design-system', async (importOriginal) => {
 vi.mock('../history/HistoryPanel', () => ({
   HistoryPanel: ({ nav }: { nav: React.ReactNode }) => <div>{nav}</div>,
   NewChatButton: () => null,
+}));
+vi.mock('../transcription/TranscriptionHistoryPanel', () => ({
+  TranscriptionHistoryPanel: ({ nav }: { nav: React.ReactNode }) => <div>{nav}</div>,
+}));
+vi.mock('../transcription/TranscriptionBreadcrumb', () => ({
+  TranscriptionBreadcrumb: ({ transcriptId }: { transcriptId: string }) => <nav>breadcrumb {transcriptId}</nav>,
 }));
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string) => k }) }));
 vi.mock('./HistoryControls', () => ({ HistoryControls: () => null }));
@@ -110,5 +117,19 @@ describe('AppFrame: Transkription in the navigation', () => {
     userId = 'u2';
     rerender(<AppFrame active="my-topics"><div data-testid="page" /></AppFrame>);
     await waitFor(() => expect(screen.queryByRole('button', { name: 'transcriptionNav' })).toBeNull());
+  });
+});
+
+describe('AppFrame: the bar of a transcription result', () => {
+  // ORACLE: the developer (8.12.2026) — a result is headed as a topic is („Mein Wissen / Thema 1"), in the bar.
+  it('shows the bar with the breadcrumb on a result, and none on the queue page', async () => {
+    config(true);
+    const { unmount } = render(<AppFrame active="transcription" transcriptionId="job-7"><div /></AppFrame>);
+    expect(screen.getByTestId('shell-bar')).toHaveAttribute('data-bar', 'true');
+    expect(screen.getByText('breadcrumb job-7')).toBeInTheDocument();
+    unmount();
+    renderFrame('transcription');
+    expect(screen.getByTestId('shell-bar')).toHaveAttribute('data-bar', 'false');
+    expect(screen.queryByText(/breadcrumb/)).toBeNull();
   });
 });

@@ -3,6 +3,8 @@ import { ArrowLeft, FileUser, Plus, Search, Trash2 } from 'lucide-react';
 import {
   Badge,
   Button,
+  CardStrip,
+  Eyebrow,
   IconAction,
   IconTile,
   Input,
@@ -62,7 +64,9 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
   /** A group of cards under a small capital title, as the groups of the export list in ki-chat. */
   const group = (title: string, children: ReactNode) => (
     <section className="flex flex-col gap-stack-md">
-      <h3 className="m-0 text-xs font-semibold uppercase tracking-wider text-on-surface-variant">{title}</h3>
+      <Eyebrow asChild tone="muted">
+        <h3>{title}</h3>
+      </Eyebrow>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-stack-md">{children}</div>
     </section>
   );
@@ -118,13 +122,13 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
 
   return (
     <>
-      <div className="flex items-center gap-2 border-b border-outline-variant px-4 py-3">
+      <CardStrip size="sm" className="flex items-center gap-2">
         <IconAction label={t('transcriptionTemplateBack')} onClick={onBack}>
           <ArrowLeft aria-hidden="true" className="size-4" />
         </IconAction>
-        <h2 className="m-0 min-w-0 flex-1 truncate text-xs font-semibold uppercase tracking-wider text-on-surface">
-          {t('transcriptionTemplateDialogTitle')}
-        </h2>
+        <Eyebrow asChild>
+          <h2 className="min-w-0 flex-1 truncate">{t('transcriptionTemplateDialogTitle')}</h2>
+        </Eyebrow>
         <IconAction
           label={t('transcriptionTemplateSearch')}
           aria-pressed={searching}
@@ -135,9 +139,9 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
         >
           <Search aria-hidden="true" className="size-4" />
         </IconAction>
-      </div>
+      </CardStrip>
       {searching && (
-        <div className="border-b border-outline-variant px-6 py-3">
+        <CardStrip size="sm">
           <Input
             ref={searchField}
             type="search"
@@ -153,7 +157,7 @@ export function TemplatePicker({ templates, selectedId, onUse, onDelete, onNew, 
               }
             }}
           />
-        </div>
+        </CardStrip>
       )}
       <div className="flex max-h-[60vh] min-w-0 flex-1 flex-col gap-stack-lg overflow-y-auto overflow-x-hidden p-6">
         {group(

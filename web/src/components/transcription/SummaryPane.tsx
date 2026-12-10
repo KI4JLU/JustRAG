@@ -3,19 +3,21 @@ import {
   Alert,
   AlertDescription,
   Button,
+  CardStrip,
   Empty,
   EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
+  Eyebrow,
   Item,
   ItemActions,
   ItemContent,
   ItemMedia,
   ItemTitle,
+  LabeledSeparator,
   Markdown,
-  Separator,
   Skeleton,
   Spinner,
 } from '@ki4jlu/design-system';
@@ -30,13 +32,9 @@ function WillContain({ headings }: { headings: readonly string[] }) {
   const shown = headings.length > 0 ? headings : [''];
   return (
     <div className="flex flex-col gap-stack-md">
-      <div className="flex items-center gap-3">
-        <Separator className="flex-1" />
-        <span className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-          {t('transcriptionSummaryWillContain')}
-        </span>
-        <Separator className="flex-1" />
-      </div>
+      <LabeledSeparator>
+        <Eyebrow tone="muted">{t('transcriptionSummaryWillContain')}</Eyebrow>
+      </LabeledSeparator>
       {shown.map((heading, index) => (
         <div key={`${heading}-${index}`} className="flex flex-col gap-2" aria-hidden="true">
           {heading ? <span className="font-medium text-on-surface">{heading}</span> : null}
@@ -59,10 +57,8 @@ export function SummaryPane({ controller, onChangeTemplate }: { controller: Summ
 
   return (
     <>
-      <div className="flex flex-col gap-2 border-b border-outline-variant bg-surface-container-low px-6 py-4">
-        <span className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">
-          {t('transcriptionTemplateLabel')}
-        </span>
+      <CardStrip tone="muted" className="flex flex-col gap-2">
+        <Eyebrow tone="muted">{t('transcriptionTemplateLabel')}</Eyebrow>
         <Item asChild variant="outline" size="sm">
           {/* eslint-disable-next-line design-system/no-raw-ui-elements -- the DS Item as a button (its `asChild`) */}
           <button
@@ -82,7 +78,7 @@ export function SummaryPane({ controller, onChangeTemplate }: { controller: Summ
             </ItemActions>
           </button>
         </Item>
-      </div>
+      </CardStrip>
 
       <div className="max-h-[60vh] flex-1 overflow-auto p-6">
         {templates.status === 'loading' ? (

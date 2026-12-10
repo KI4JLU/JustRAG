@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { TranscriptionQueue, type QueueState } from './queueStore';
+import { refreshTranscriptionHistory } from './transcriptionHistory';
 import type { TranscriptionApi, TranscriptionConfig } from './types';
 
 /**
@@ -9,11 +10,12 @@ import type { TranscriptionApi, TranscriptionConfig } from './types';
 export function useTranscriptionQueue(
   api: TranscriptionApi,
   limits: TranscriptionConfig['limits'],
+  analyzeSpeakers = false,
 ): { queue: TranscriptionQueue; state: QueueState } {
   const { maxFileBytes, maxActiveJobs } = limits;
   const queue = useMemo(
-    () => new TranscriptionQueue({ api, maxFileBytes, maxActiveJobs }),
-    [api, maxFileBytes, maxActiveJobs],
+    () => new TranscriptionQueue({ api, maxFileBytes, maxActiveJobs, analyzeSpeakers }),
+    [api, maxFileBytes, maxActiveJobs, analyzeSpeakers],
   );
 
   useEffect(() => {
@@ -28,5 +30,16 @@ export function useTranscriptionQueue(
   }, [queue]);
 
   const state = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
+
+  // The sidebar's „Verlauf" lists the finished transcriptions: a file that finishes, or a finished
+  // one that is deleted, changes it. The first count is the page's own start and says nothing.
+  const finished = state.items.filter((item) => item.jobId !== null && item.phase === 'completed').length;
+  const counted = useRef<number | null>(null);
+  useEffect(() => {
+    const before = counted.current;
+    counted.current = finished;
+    if (before !== null && before !== finished) void refreshTranscriptionHistory(api);
+  }, [finished, api]);
+
   return { queue, state };
 }

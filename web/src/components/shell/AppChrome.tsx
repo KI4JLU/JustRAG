@@ -50,6 +50,8 @@ import type { MobileTab } from '../../utils/activeMobileTab';
 import { canOpenKbTopicSettings, kbSourceRights, kbSuperadminElevated } from '../../utils/kbAccess';
 import { loadTranscriptionConfig, resetTranscriptionConfig, useTranscriptionEnabled } from '../transcription/transcriptionConfig';
 import { loadTranslatorConfig, resetTranslatorConfig, useTranslatorEnabled } from '../translator/translatorConfig';
+import { TranscriptionBreadcrumb } from '../transcription/TranscriptionBreadcrumb';
+import { TranscriptionHistoryPanel } from '../transcription/TranscriptionHistoryPanel';
 import { topicSection } from '../../utils/topicSection';
 import { visibilityState } from '../../utils/kbVisibility';
 import { useKbPreview } from '../../preview/kbPreview';
@@ -161,6 +163,8 @@ export interface AppFrameProps {
   contentId?: string;
   /** The open topic. Null on the overview pages. */
   topic?: TopicFrame | null;
+  /** The transcript that is open, if one is: marked in the transcript list of „Verlauf". */
+  transcriptionId?: string | null;
   children: ReactNode;
 }
 
@@ -248,7 +252,7 @@ function FrameNavigation({ active, showContent }: { active: AppChromeView | null
 
 }
 
-export function AppFrame({ active, contentId, topic = null, children }: AppFrameProps) {
+export function AppFrame({ active, contentId, topic = null, transcriptionId = null, children }: AppFrameProps) {
   const { t } = useTheme();
   const { user, siteConfigs } = useAuth();
   const {
@@ -472,6 +476,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
     else if (section === 'discover') onViewDiscover();
     else onViewSharedTopics();
   };
+  const transcriptionResultOpen = active === 'transcription' && !topic && transcriptionId !== null;
   const pageLabel = topic ? (
     <Breadcrumb aria-label={t('breadcrumbNav')} className="min-w-0">
       <BreadcrumbList className="flex-nowrap">
@@ -562,7 +567,10 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         logo={logo}
         // The chat history sits below the primary navigation, in one column,
         // on every view.
-        nav={<HistoryPanel nav={nav} />}
+        nav={active === 'transcription' && !topic
+          // The transcription pages list the finished transcriptions here, as ki-chat does beside its transcript page.
+          ? <TranscriptionHistoryPanel nav={nav} activeId={transcriptionId} />
+          : <HistoryPanel nav={nav} />}
         // The same user menu on every view; it stays reachable in the
         // collapsed rail as the avatar.
         sidebarFooter={<AppUserMenu />}
@@ -588,9 +596,16 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         titlebarControls={<HistoryControls />}
         // The overview pages have no bar: navigation and search are in the
         // sidebar, and the page brings its own heading. A topic has one, for
-        // its breadcrumb and settings.
-        bar={topic !== null}
-        pageLabel={pageLabel}
+        // its breadcrumb and settings; so has a transcription's result, for
+        // its breadcrumb („Transkription / <file>").
+        bar={topic !== null || transcriptionResultOpen}
+        pageLabel={
+          topic
+            ? pageLabel
+            : transcriptionResultOpen && transcriptionId
+              ? <TranscriptionBreadcrumb transcriptId={transcriptionId} onViewTranscription={onViewTranscription} />
+              : undefined
+        }
         // The caller's Berechtigung (and the way into the preview), then the
         // settings gear for those who may open it. The chip only on a topic
         // others use too (shared or public): on a personal one there is no

@@ -1,9 +1,11 @@
-import { Alert, AlertDescription, Container, PageHeader, Spinner } from '@ki4jlu/design-system';
+import { Alert, AlertDescription, Container, PageHeader } from '@ki4jlu/design-system';
 import { TriangleAlert } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
 import { AppChrome } from '../components/shell/AppChrome';
 import { defaultTranscriptionApi } from '../components/transcription/defaultApi';
+import { UploadSkeleton } from '../components/transcription/TranscriptionSkeletons';
 import { useTranscriptionConfig } from '../components/transcription/transcriptionConfig';
+import { useTranscriptionHistorySource } from '../components/transcription/transcriptionHistory';
 import type { TranscriptionApi } from '../components/transcription/types';
 import { UploadWorkspace } from '../components/transcription/UploadWorkspace';
 
@@ -23,6 +25,7 @@ export interface TranscriptionViewProps {
 export function TranscriptionView({ api = defaultTranscriptionApi }: TranscriptionViewProps) {
   const { t } = useTheme();
   const { status, config } = useTranscriptionConfig(api);
+  useTranscriptionHistorySource(api);
 
   return (
     <AppChrome active="transcription" contentId={CONTENT_ID}>
@@ -30,7 +33,7 @@ export function TranscriptionView({ api = defaultTranscriptionApi }: Transcripti
         <Container size="page" className="flex flex-col gap-stack-lg py-gutter md:py-margin-page">
           <PageHeader title={t('transcriptionTitle')} description={t('transcriptionDescription')} />
           {status === 'idle' || status === 'loading' ? (
-            <Spinner label={t('loading')} className="self-center" />
+            <UploadSkeleton />
           ) : config === null ? (
             <Alert tone="warning" icon={<TriangleAlert />}>
               <AlertDescription>{t('transcriptionUnavailable')}</AlertDescription>
