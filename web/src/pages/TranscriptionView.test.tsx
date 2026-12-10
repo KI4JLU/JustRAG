@@ -15,6 +15,8 @@ const themeMock = { t: (k: string): string => k, language: 'en' as const };
 vi.mock('../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
 const toastMock = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
 vi.mock('../contexts/ToastContext', () => ({ useToast: () => toastMock }));
+const onOpenTranscriptionResult = vi.fn();
+vi.mock('../contexts/AppNavContext', () => ({ useAppNav: () => ({ onOpenTranscriptionResult }) }));
 const showConfirm = vi.fn(async () => true);
 vi.mock('../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm }) }));
 
@@ -313,6 +315,27 @@ describe('TranscriptionView: the queue', () => {
         { tone: 'destructive', confirmLabel: 'Löschen' },
       );
     });
+  });
+
+  it('opens the result of a completed file, by its job', async () => {
+    renderView({
+      jobs: [
+        {
+          id: 'j1', filename: 'alt.mp3', size: 3 * MB, mimeType: 'audio/mpeg', duration: 94,
+          status: 'completed', progress: { percent: 100 }, error: null,
+          createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z', expiresAt: null,
+        },
+        {
+          id: 'j2', filename: 'laeuft.mp3', size: 3 * MB, mimeType: 'audio/mpeg', duration: null,
+          status: 'transcribing', progress: { percent: 10 }, error: null,
+          createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z', expiresAt: null,
+        },
+      ],
+    });
+    await user().click(await screen.findByRole('button', { name: 'transcriptionOpenResultNamed' }));
+    expect(onOpenTranscriptionResult).toHaveBeenCalledWith('j1');
+    // Only the finished file has a result to open.
+    expect(screen.getAllByRole('button', { name: 'transcriptionOpenResultNamed' })).toHaveLength(1);
   });
 
   it('removes a file that has no job without asking', async () => {

@@ -111,6 +111,39 @@ export const transcriptionTranslations = {
         en: 'The upload was interrupted. Add the file again.',
     },
 
+    // The result
+    transcriptionOpenResult: { de: 'Ergebnis öffnen', en: 'Open result' },
+    transcriptionOpenResultNamed: { de: 'Ergebnis öffnen: {name}', en: 'Open result: {name}' },
+    transcriptionResultBack: { de: 'Zurück zur Dateiliste', en: 'Back to the file list' },
+    transcriptionResultNotReady: {
+        de: 'Diese Transkription ist noch nicht fertig.',
+        en: 'This transcription is not finished yet.',
+    },
+    transcriptionResultNotFound: {
+        de: 'Diese Transkription wurde nicht gefunden. Sie ist vielleicht abgelaufen oder gelöscht worden.',
+        en: 'This transcription was not found. It may have expired or been deleted.',
+    },
+    transcriptionResultFailed: {
+        de: 'Das Ergebnis konnte nicht geladen werden.',
+        en: 'The result could not be loaded.',
+    },
+    transcriptionResultReload: { de: 'Erneut laden', en: 'Reload' },
+    transcriptionResultEmpty: { de: 'Das Transkript ist leer.', en: 'The transcript is empty.' },
+    transcriptionAudioFailed: {
+        de: 'Das Audio konnte nicht geladen werden. Der Text ist trotzdem verfügbar.',
+        en: 'The audio could not be loaded. The text is still available.',
+    },
+    transcriptionTranscriptLabel: { de: 'Transkript', en: 'Transcript' },
+    transcriptionUnknownSpeaker: { de: 'Unbekannt {n}', en: 'Unknown {n}' },
+    transcriptionPlayBlock: { de: 'Ab {time} abspielen: {name}', en: 'Play from {time}: {name}' },
+    transcriptionPauseBlock: { de: 'Pause', en: 'Pause' },
+    transcriptionSeekTo: { de: 'Zu {time} springen', en: 'Jump to {time}' },
+    transcriptionCopyBlock: { de: 'Beitrag von {name} kopieren', en: 'Copy the part of {name}' },
+    transcriptionResultCardTitle: { de: 'KI-Transkript · Vorschau', en: 'AI transcript · Preview' },
+    transcriptionSaveText: { de: 'Als Text speichern', en: 'Save as text' },
+    transcriptionCopied: { de: 'Kopiert', en: 'Copied' },
+    transcriptionCopyFailed: { de: 'Kopieren nicht möglich', en: 'Could not copy' },
+
     // The player of a file in the queue
     transcriptionPlayerPlay: { de: 'Abspielen', en: 'Play' },
     transcriptionPlayerPause: { de: 'Pause', en: 'Pause' },

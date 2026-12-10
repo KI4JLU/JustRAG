@@ -1,0 +1,165 @@
+import { useState } from 'react';
+import type { Meta, StoryObj } from '@storybook/react-vite';
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
+import { TranscriptionResultView } from './TranscriptionResultView';
+import { AuthProvider } from '../contexts/AuthContext';
+import { ModalProvider } from '../contexts/ModalContext';
+import { AppNavProvider } from '../contexts/AppNavContext';
+import { KbSearchProvider } from '../contexts/KbSearchContext';
+import { useKbSearchState } from '../hooks/useKbSearchState';
+import { resetTranscriptionConfig } from '../components/transcription/transcriptionConfig';
+import { createFakeApi } from '../components/transcription/fakeApi';
+import type { Job, TranscriptionApi } from '../components/transcription/types';
+import type { User } from '../types';
+
+/* ---------------------------------------------------------------------------
+ * „Transkription", one result: the text as speaker blocks beside the waveform whose bars are coloured
+ * by who speaks. The config goes through axios (mocked at the network boundary,
+ * .storybook/mockApi.ts); the job, its result and its audio (a synthesised tone) come from the
+ * in-memory server (components/transcription/fakeApi.ts). The expected strings are the German ones
+ * of src/i18n/translations.transcription.ts.
+ * ------------------------------------------------------------------------- */
+
+const USER: User = { id: 'user-1', username: 'grace', role: 'user' };
+
+const CONFIG = {
+  enabled: true,
+  limits: { maxFileBytes: 500 * 1024 * 1024, maxActiveJobs: 3, maxDurationSeconds: null },
+};
+
+const COMPLETED: Job = {
+  id: 'job-1',
+  filename: 'Sitzung_Fachbereichsrat.mp3',
+  size: 48 * 1024 * 1024,
+  mimeType: 'audio/mpeg',
+  duration: 94,
+  status: 'completed',
+  progress: { percent: 100 },
+  error: null,
+  createdAt: '2026-12-01T10:00:00Z',
+  updatedAt: '2026-12-01T10:05:00Z',
+  expiresAt: null,
+};
+
+function StoryKbSearchProvider({ children }: { children: React.ReactNode }) {
+  const kbSearch = useKbSearchState();
+  return <KbSearchProvider value={kbSearch}>{children}</KbSearchProvider>;
+}
+
+type Mode = 'default' | 'audioFailed' | 'notReady' | 'notFound';
+
+interface HarnessArgs {
+  mode?: Mode;
+  onBack?: () => void;
+}
+
+function Harness({ mode = 'default', onBack }: HarnessArgs) {
+  const [api] = useState<TranscriptionApi>(() => {
+    const running: Job = { ...COMPLETED, status: 'transcribing', progress: { percent: 30 } };
+    const fake = createFakeApi({ jobs: [mode === 'notReady' ? running : COMPLETED] });
+    return mode === 'audioFailed' ? { ...fake, fetchAudio: () => Promise.reject(new Error('down')) } : fake;
+  });
+  return (
+    <AuthProvider user={USER} token="story-token" logout={fn()} siteConfigs={{}}>
+      <ModalProvider>
+        <AppNavProvider
+          value={{
+            onViewMyTopics: fn(),
+            onViewSharedTopics: fn(),
+            onViewDiscover: fn(),
+            onViewTranslator: fn(),
+            onViewFiles: fn(),
+            onViewTranscription: onBack ?? fn(),
+            onOpenTranscriptionResult: fn(),
+            onViewProfile: fn(),
+            onViewLegal: fn(),
+            onOpenTopic: fn(),
+            onOpenSource: fn(),
+            onOpenChat: fn(),
+            onOpenTopicSettings: fn(),
+            onOpenRagSettings: fn(),
+          }}
+        >
+          <StoryKbSearchProvider>
+            <TranscriptionResultView jobId={mode === 'notFound' ? 'unknown-job' : COMPLETED.id} api={api} />
+          </StoryKbSearchProvider>
+        </AppNavProvider>
+      </ModalProvider>
+    </AuthProvider>
+  );
+}
+
+const meta = {
+  title: 'Views/TranscriptionResultView',
+  component: Harness,
+  parameters: { layout: 'fullscreen', api: { transcriptionConfig: CONFIG } },
+  // The config is read once per session: each story starts without it.
+  beforeEach: async () => {
+    resetTranscriptionConfig();
+    localStorage.setItem('language', 'de');
+    return () => resetTranscriptionConfig();
+  },
+  args: { onBack: fn() },
+} satisfies Meta<typeof Harness>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+/** The result: the player over the coloured speakers, the text as blocks, one per turn. */
+export const Default: Story = {
+  play: async ({ canvas }) => {
+    const list = await canvas.findByRole('list', { name: 'Transkript' });
+    // ORACLE: six blocks, written out from components/transcription/fakeResult.ts.
+    const blocks = within(list).getAllByRole('listitem');
+    await expect(blocks).toHaveLength(6);
+    await expect(within(blocks[0]!).getByText('Frau Becker')).toBeInTheDocument();
+    await expect(within(blocks[3]!).getByText('Unbekannt 1')).toBeInTheDocument();
+    await expect(within(blocks[3]!).getByText('[00:00:48]')).toBeInTheDocument();
+    await expect(
+      await canvas.findByRole('slider', { name: 'Position in Sitzung_Fachbereichsrat.mp3' }),
+    ).toBeInTheDocument();
+  },
+};
+
+/** A block's time jumps the player there, and the block the player is in is marked. */
+export const SeeksToABlock: Story = {
+  play: async ({ canvas }) => {
+    const list = await canvas.findByRole('list', { name: 'Transkript' });
+    const block = within(list).getAllByRole('listitem')[1]!;
+    // The audio is there once its length is known.
+    const slider = await canvas.findByRole('slider', { name: 'Position in Sitzung_Fachbereichsrat.mp3' });
+    await waitFor(() => expect(slider).toHaveAttribute('aria-valuemax', '94'));
+    await userEvent.click(within(block).getByRole('button', { name: 'Zu 00:00:15 springen' }));
+    // ORACLE: the second block starts at 15 s (components/transcription/fakeResult.ts).
+    await waitFor(() => expect(slider).toHaveAttribute('aria-valuenow', '15'));
+    await waitFor(() => expect(block).toHaveAttribute('aria-current', 'true'));
+  },
+};
+
+/** The audio did not load: the text is there, and says so. */
+export const AudioFailed: Story = {
+  args: { mode: 'audioFailed' },
+  play: async ({ canvas }) => {
+    await expect(
+      await canvas.findByText('Das Audio konnte nicht geladen werden. Der Text ist trotzdem verfügbar.'),
+    ).toBeInTheDocument();
+    const list = await canvas.findByRole('list', { name: 'Transkript' });
+    await expect(within(list).getAllByRole('listitem')).toHaveLength(6);
+  },
+};
+
+/** The job is still running. */
+export const NotReady: Story = {
+  args: { mode: 'notReady' },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByText('Diese Transkription ist noch nicht fertig.')).toBeInTheDocument();
+  },
+};
+
+/** An expired, deleted or foreign job. */
+export const NotFound: Story = {
+  args: { mode: 'notFound' },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByText(/Diese Transkription wurde nicht gefunden/)).toBeInTheDocument();
+  },
+};
