@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/kbstartpage"
 	"github.com/justrag/go-backend/internal/pgxutil"
@@ -63,8 +64,14 @@ type LinkTarget struct {
 	Description *string `db:"description"`
 	IsGlobal    bool    `db:"is_global"`
 	IsPublished bool    `db:"is_published"`
-	// MemberRole is the caller's kb_members role, "" without a row.
+	// MemberRole is the caller's active kb_members role (kbaccess.
+	// ActiveMemberSQL), "" without a row or with an expired one: what feeds
+	// EffectiveRole, so an expired review grant shows nothing of the topic.
 	MemberRole string `db:"member_role"`
+	// Temporary: that active row is an expert review's temporary view
+	// access (kb_members.review_id), not a membership. The link still
+	// invites such a caller, and redeeming it makes the grant permanent.
+	Temporary bool `db:"temporary"`
 	// InOverview: the KB shows in the caller's overview. A private KB does
 	// for its members; a public KB mirrors kb.ListGlobalKnowledgeBases — no
 	// opted_out row, and a membership, or published with a subscription or
@@ -170,6 +177,7 @@ func (s *PGStore) Resolve(ctx context.Context, token, userID string) (LinkTarget
 		       COALESCE(NULLIF(k.description, ''), NULLIF(k.header_text, '')) AS description,
 		       (k.visibility = 'public') AS is_global, k.is_published,
 		       COALESCE(m.role, '') AS member_role,
+		       COALESCE(m.review_id IS NOT NULL, false) AS temporary,
 		       CASE WHEN k.visibility <> 'public' THEN m.role IS NOT NULL
 		            ELSE NOT EXISTS (SELECT 1 FROM kb_subscriptions s
 		                             WHERE s.kb_id = k.id AND s.user_id = $2::uuid
@@ -185,6 +193,7 @@ func (s *PGStore) Resolve(ctx context.Context, token, userID string) (LinkTarget
 		FROM kb_invite_links l
 		JOIN knowledge_bases k ON k.id = l.kb_id
 		LEFT JOIN kb_members m ON m.kb_id = k.id AND m.user_id = $2::uuid
+		                       AND `+kbaccess.ActiveMemberSQL("m")+`
 		WHERE l.token = $1`, token, userID)
 	if err != nil {
 		return LinkTarget{}, fmt.Errorf("Resolve: %w", err)
@@ -285,10 +294,15 @@ func (s *PGStore) Redeem(ctx context.Context, token, userID string) (RedeemResul
 			return ErrRevoked
 		}
 
+		// An existing membership stays as it is, except an expert review's
+		// temporary view access (review_id set): the link makes it a
+		// permanent membership with the link's role.
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role, created_by)
 			VALUES ($1::uuid, $2::uuid, $3, NULL)
-			ON CONFLICT (kb_id, user_id) DO NOTHING`, res.KBID, userID, linkRole)
+			ON CONFLICT (kb_id, user_id) DO UPDATE
+			    SET role = EXCLUDED.role, review_id = NULL, expires_at = NULL
+			    WHERE kb_members.review_id IS NOT NULL`, res.KBID, userID, linkRole)
 		if err != nil {
 			return fmt.Errorf("Redeem: grant role: %w", err)
 		}

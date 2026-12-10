@@ -58,6 +58,7 @@ import (
 	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/kbcategories"
 	"github.com/justrag/go-backend/internal/kbconfig"
+	"github.com/justrag/go-backend/internal/kbfeedback"
 	"github.com/justrag/go-backend/internal/kbfilters"
 	"github.com/justrag/go-backend/internal/kbinvites"
 	"github.com/justrag/go-backend/internal/kbmembers"
@@ -111,7 +112,10 @@ import (
 type routeCtx struct {
 	// notify turns domain events (shares, the system notice) into
 	// notifications; set before the route groups register.
-	notify          *notifications.Producers
+	notify *notifications.Producers
+	// feedbackHandler serves the group feedback routes; set by
+	// registerPublicationRoutes before the chat routes install its hook.
+	feedbackHandler *kbfeedback.Handler
 	mux             *http.ServeMux
 	infra           *serverInfra
 	cfg             *config.Config
@@ -436,6 +440,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	registerAdminRoutes(rc)
 	registerKBRoutes(rc, inviteRL)
 	registerSearchRoutes(rc, searchRL, globalsearch.NewStore(infra.db.Main))
+	registerPublicationRoutes(rc)
 	stopChatTurns, turnRunner, turnReader := registerChatTurnRoutes(ctx, rc, notificationPub)
 	registerChatRoutes(ctx, rc, chatRL, starterRL, generateRL, turnRunner, turnReader)
 	registerFileRoutes(rc)
@@ -1419,6 +1424,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		chat.WithSiteConfigReader(rc.chatStore),
 		chat.WithKBConfigStore(rc.kbConfigStore),
 		chat.WithKBAccess(rc.kbAccessStore),
+		feedbackHookOption(rc),
 		chat.WithAsynqClient(rc.infra.asynqClient),
 		chat.WithToolDispatcher(&chat.MCPDispatcher{Registry: mcpRegistry, SiteConfig: rc.chatStore}),
 		chat.WithSessionMemory(sessionMemoryStore),
@@ -1594,6 +1600,9 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("POST /api/library/chat", chatRL.Middleware(rc.authMw.Authenticate(http.HandlerFunc(chatHandler.SendLibraryMessage))))
 	rc.mux.Handle("GET /api/library/chats", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.ListLibraryChats)))
 	rc.mux.Handle("GET /api/library/chats/{id}", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.GetLibraryChat)))
+
+	rc.mux.Handle("POST /api/library/chats/{chatId}/messages/{messageId}/feedback",
+		rc.authMw.Authenticate(http.HandlerFunc(chatHandler.SubmitFeedback)))
 
 	// Chat — feedback
 	rc.mux.Handle("POST /api/kb/{id}/chats/{chatId}/messages/{messageId}/feedback", rc.kbUseChain(chatHandler.SubmitFeedback))

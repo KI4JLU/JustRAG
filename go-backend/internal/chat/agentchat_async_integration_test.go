@@ -290,6 +290,9 @@ func TestAsyncAgentDisconnectReplayAndFinalSave(t *testing.T) {
 	saved := f.snapshots(t, f.server)[0]
 	require.Equal(t, chatturn.Finished, saved.Status)
 	require.Equal(t, "First half. Second half [1].", saved.Content)
+	// Like the synchronous path, the detached answer stores its model and duration.
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM messages WHERE id = $1
+		AND answer_diagnostics->>'model' <> '' AND (answer_diagnostics->>'durationMs')::bigint > 0`, turn.AnswerMessageID))
 	require.Contains(t, f.cancel(t, turnID), `"status":"finished"`)
 	retry := f.sendAgent(t, input, "start")
 	require.Equal(t, turnID, retry.Header.Get("X-Chat-Turn-Id"))

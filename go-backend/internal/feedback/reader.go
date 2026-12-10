@@ -27,6 +27,7 @@ FROM message_chunks mc
 JOIN messages m ON m.id = mc.message_id
 WHERE mc.kb_id = $1::uuid
   AND mc.chunk_id = ANY($2::uuid[])
+  AND m.feedback_reason IS DISTINCT FROM 'technical'
 GROUP BY mc.chunk_id
 HAVING SUM(CASE m.feedback WHEN 'positive' THEN 1 WHEN 'negative' THEN -1 ELSE 0 END) <> 0`
 
@@ -68,6 +69,7 @@ SELECT mc.chunk_id::text, mc.kb_id::text,
 FROM message_chunks mc
 JOIN messages m ON m.id = mc.message_id
 WHERE ($1::uuid IS NULL OR mc.kb_id = $1::uuid)
+  AND m.feedback_reason IS DISTINCT FROM 'technical'
 GROUP BY mc.chunk_id, mc.kb_id
 HAVING SUM(CASE m.feedback WHEN 'positive' THEN 1 WHEN 'negative' THEN -1 ELSE 0 END) < 0
 ORDER BY net ASC

@@ -39,6 +39,22 @@ const (
 	TypeResearchFailed    Type = "research_failed"
 	TypeAnnouncement      Type = "announcement" // the system notice, mirrored into the feed
 	TypeRelease           Type = "release"      // a new version was deployed
+
+	// Publishing a topic for everyone (internal/kbpublication).
+	TypePublicationProposed       Type = "publication_proposed"         // a topic was proposed (system admins)
+	TypePublicationReviewRequest  Type = "publication_review_requested" // the user is asked for an expert review
+	TypePublicationRecommendation Type = "publication_recommendation"   // an expert review came in (system admins)
+	TypePublicationReviewDue      Type = "publication_review_due"       // the user's expert review ends soon
+	TypePublicationAccepted       Type = "publication_accepted"         // the user's topic was published
+	TypePublicationDeclined       Type = "publication_declined"         // the proposal for the user's topic was declined
+
+	// Group feedback on a topic (internal/kbfeedback).
+	TypeFeedbackReceived   Type = "feedback_received" // new feedback on a topic the user owns or administers
+	TypeFeedbackResolved   Type = "feedback_resolved" // the user's feedback was worked on
+	TypeKBUpdateDue        Type = "kb_update_due"
+	TypeTechReportReceived Type = "tech_report_received"
+	TypeTechReportResolved Type = "tech_report_resolved"
+	TypeRatingRequested    Type = "rating_requested" // the topic's owners ask the user to rate it
 )
 
 // AllTypes lists every Type in the order the preferences are shown.
@@ -47,6 +63,10 @@ var AllTypes = []Type{
 	TypeKBShared, TypeKBRoleChanged, TypeKBRemoved, TypeChatShared,
 	TypeIngestCompleted, TypeIngestFailed,
 	TypeResearchCompleted, TypeResearchFailed,
+	TypeFeedbackReceived, TypeFeedbackResolved, TypeRatingRequested, TypeKBUpdateDue,
+	TypeTechReportReceived, TypeTechReportResolved,
+	TypePublicationProposed, TypePublicationReviewRequest, TypePublicationRecommendation,
+	TypePublicationReviewDue, TypePublicationAccepted, TypePublicationDeclined,
 	TypeAnnouncement, TypeRelease,
 }
 
@@ -77,6 +97,25 @@ var typeCategory = map[Type]Category{
 	TypeResearchFailed:    CategoryProcessing,
 	TypeAnnouncement:      CategoryAnnouncements,
 	TypeRelease:           CategoryAnnouncements,
+
+	TypeFeedbackReceived:   CategoryTopics,
+	TypeFeedbackResolved:   CategoryTopics,
+	TypeRatingRequested:    CategoryTopics,
+	TypeKBUpdateDue:        CategoryTopics,
+	TypeTechReportReceived: CategoryProcessing,
+	TypeTechReportResolved: CategoryProcessing,
+
+	TypePublicationProposed:       CategoryTopics,
+	TypePublicationReviewRequest:  CategoryTopics,
+	TypePublicationRecommendation: CategoryTopics,
+	TypePublicationReviewDue:      CategoryTopics,
+	TypePublicationAccepted:       CategoryTopics,
+	TypePublicationDeclined:       CategoryTopics,
+}
+
+// InAppOnly is true for transactional report updates delivered directly to a reporter.
+func (t Type) InAppOnly() bool {
+	return t == TypeTechReportReceived || t == TypeTechReportResolved
 }
 
 // Valid reports whether t is a known type.

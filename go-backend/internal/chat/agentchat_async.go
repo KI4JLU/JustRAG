@@ -247,8 +247,11 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
+	if hooks.started.IsZero() {
+		hooks.started = time.Now()
+	}
 	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props.language, hooks)
-	runner, err := h.runner(ctx, sc.KBID, reader, retriever, props, true)
+	runner, err := h.runner(ctx, sc.KBID, reader, retriever, props, hooks, true)
 	if err != nil {
 		return fmt.Errorf("build detached agent: %w", err)
 	}
@@ -290,8 +293,11 @@ func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.
 		if out.Reasoning != "" {
 			reasoning = &out.Reasoning
 		}
+		// The same model and duration the synchronous agent path stores, so a
+		// technical report of a detached answer is grouped and timed alike.
 		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
 			ChatID: turn.ChatID, Content: out.Text, Sources: retriever.Sources(), Reasoning: reasoning,
+			Diagnostics: &answerDiagnostics{Model: hooks.model, DurationMS: time.Since(hooks.started).Milliseconds()},
 		}, nil, nil); err != nil {
 			return err
 		}

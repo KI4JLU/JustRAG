@@ -119,6 +119,14 @@ type MaintenanceConfig struct {
 		Prune(ctx context.Context, olderThan time.Time) (int64, error)
 	}
 
+	// UpdateDueSweep checks topic freshness on the hourly publication sweep.
+	UpdateDueSweep func(context.Context)
+	// PublicationSweeper ends overdue expert reviews and reminds reviewers
+	// whose deadline is near (kbpublication.Handler.Sweep).
+	PublicationSweeper interface {
+		Sweep(ctx context.Context)
+	}
+
 	// NotificationRetention is how long a notification is kept.
 	// Default: 90 days (notifications.Retention).
 	NotificationRetention time.Duration
@@ -392,6 +400,38 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 					return
 				case <-ticker.C:
 					pruneNotifications(ctx, cfg.NotificationPruner, cfg.NotificationRetention)
+				}
+			}
+		})
+	}
+
+	// Expert review deadlines: first pass 3 min after start, then hourly.
+	if cfg.PublicationSweeper != nil || cfg.UpdateDueSweep != nil {
+		sweep := func() {
+			if cfg.PublicationSweeper != nil {
+				cfg.PublicationSweeper.Sweep(ctx)
+			}
+			if cfg.UpdateDueSweep != nil {
+				cfg.UpdateDueSweep(ctx)
+			}
+		}
+		launch("publication_review_sweep", func() {
+			startupDelay := time.NewTimer(3 * time.Minute)
+			defer startupDelay.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-startupDelay.C:
+				sweep()
+			}
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					sweep()
 				}
 			}
 		})

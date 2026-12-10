@@ -184,8 +184,9 @@ func (h *Handler) SetMemberRole(w http.ResponseWriter, r *http.Request) {
 	kbID, userID := r.PathValue("id"), r.PathValue("userId")
 	// Read before the write so a new membership ("shared with you") is told
 	// apart from a role change ("your role changed"). A concurrent change
-	// can at worst skip, repeat or misname that one notification.
-	prevRole, prevErr := h.store.GetRole(ctx, kbID, userID)
+	// can at worst skip, repeat or misname that one notification. An expert
+	// review's temporary access is no membership here: the role set now is.
+	prevRole, prevErr := h.store.PermanentRole(ctx, kbID, userID)
 	err := h.store.SetRole(ctx, kbID, userID, body.Role, grantedBy)
 	switch {
 	case errors.Is(err, ErrOwnerImmutable):
@@ -447,7 +448,7 @@ type BulkInviteResult struct {
 // BulkInvite handles POST /api/kb/{id}/members/bulk — the canonical home of
 // the bulk-invite loop. For each pasted username: a known user gets a
 // kb_members row via Store.SetRole (shared, or alreadyHadAccess if they
-// already had a role); an unknown username is parked in pending_kb_invites
+// already had a permanent role, Store.PermanentRole); an unknown username is parked in pending_kb_invites
 // (pending), applied on their first OIDC login
 // (internal/authhandler.ApplyPendingInvites).
 //
@@ -506,7 +507,10 @@ func (h *Handler) BulkInvite(w http.ResponseWriter, r *http.Request) {
 			result.AlreadyHadAccess = append(result.AlreadyHadAccess, username)
 			continue
 		}
-		_, err = h.store.GetRole(ctx, kbID, userID)
+		// Only a permanent membership counts as access already had: an
+		// expert review's temporary view access (active or expired) becomes
+		// a permanent membership with the chosen role.
+		_, err = h.store.PermanentRole(ctx, kbID, userID)
 		if err == nil {
 			result.AlreadyHadAccess = append(result.AlreadyHadAccess, username)
 			continue
