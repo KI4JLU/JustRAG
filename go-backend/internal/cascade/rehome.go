@@ -31,8 +31,8 @@ type snapshotCopy struct {
 	SHA256       string
 	StoragePath  string
 	Origin       string // the KB copy's origin, url or crawl: the moved library file's origin
-	SeparateCopy bool
-	Busy         bool // pending or processing: its ingest may still read the old blob
+	SeparateCopy bool   // defensive: only pasted text makes separate copies today, never a web snapshot
+	Busy         bool   // pending or processing: its ingest may still read the old blob
 }
 
 // errDuplicateInKB: the topic already holds the new owner's copy of the same
