@@ -25,8 +25,8 @@ func insertUserWithRole(t *testing.T, pool *pgxpool.Pool, prefix, sysRole string
 }
 
 // Oracle: kbaccess.EffectiveRole — a superadmin is owner of every topic and
-// a system admin admin of every public one, member row or not; a member row
-// decides over the system admin rung. The package's counting rule leaves out
+// a system admin admin of every public one, member row or not: a lower row
+// (the view row a join writes) does not demote them. The package's counting rule leaves out
 // exactly the people whose effective role is admin or owner, for ratings,
 // answer feedback, reminders and the per-user check alike.
 func TestImplicitManagersDoNotCount(t *testing.T) {
@@ -77,16 +77,16 @@ func TestImplicitManagersDoNotCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The system admin without a row is admin (does not count); the one
-	// with a view row is a viewer (counts).
-	if sum.Rating.Count != 1 || sum.Answers.Negative != 1 {
-		t.Errorf("public topic: rating %+v, answers %+v; want only the viewer's", sum.Rating, sum.Answers)
+	// Both system admins are admins of the public topic — the one who joined
+	// (a view row) too — so neither counts.
+	if sum.Rating.Count != 0 || sum.Answers.Negative != 0 {
+		t.Errorf("public topic: rating %+v, answers %+v; want none (both run the topic)", sum.Rating, sum.Answers)
 	}
 	if ok, _ := store.FeedbackCounts(ctx, pub.kb, sysadmin); ok {
 		t.Error("a system admin counts on a public topic")
 	}
-	if ok, _ := store.FeedbackCounts(ctx, pub.kb, viewerAdmin); !ok {
-		t.Error("a system admin with a view membership does not count")
+	if ok, _ := store.FeedbackCounts(ctx, pub.kb, viewerAdmin); ok {
+		t.Error("a system admin who joined (view membership) counts on a public topic")
 	}
 	if ok, _ := store.FeedbackCounts(ctx, f.kb, sysadmin); !ok {
 		t.Error("a system admin does not count on a private topic (EffectiveRole gives them nothing there)")

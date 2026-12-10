@@ -138,7 +138,9 @@ func TestTopicMembershipSurfaces(t *testing.T) {
 		}
 		for _, id := range []string{private, joined, staged, unjoined, hidden} {
 			present := slices.ContainsFunc(out.Data, func(row struct{ ID string }) bool { return row.ID == "kb-"+id })
-			if expected := id != unjoined && id != hidden || role == auth.RoleAdmin; present != expected {
+			// A system admin chats with a staged topic through their rung; a
+			// published one takes a membership from them too.
+			if expected := id != unjoined && (id != hidden || role == auth.RoleAdmin); present != expected {
 				t.Errorf("models for %s: %s present = %v, want %v", role, id, present, expected)
 			}
 		}

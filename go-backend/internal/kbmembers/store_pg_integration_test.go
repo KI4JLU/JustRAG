@@ -403,17 +403,26 @@ func TestJoinPublicKB(t *testing.T) {
 			t.Errorf("joined_public for %s = %v, want %v", tc.user, selfJoined, tc.selfJoined)
 		}
 	}
-	// A system admin already uses public topics through their rung; joining
-	// writes no row, which would demote them to view.
-	admin := insertUser(t, pool, "public-sysadmin")
-	got, err := store.JoinPublicKB(ctx, public, admin, auth.RoleAdmin)
-	if err != nil || got.Role != "admin" || got.Joined {
-		t.Fatalf("admin join: %+v, %v, want role admin and not joined", got, err)
-	}
-	var rows int
-	mustQueryRow(t, pool, `SELECT COUNT(*) FROM kb_members WHERE kb_id = $1 AND user_id = $2`, public, admin).Scan(&rows)
-	if rows != 0 {
-		t.Errorf("admin join wrote %d membership rows, want 0", rows)
+	// A system admin and a superadmin join like everyone else: the same
+	// self-joined view row, and the reply names their effective role, which
+	// their rung keeps above that row.
+	for _, tc := range []struct{ name, sysRole, want string }{
+		{"public-sysadmin", auth.RoleAdmin, kbaccess.RoleAdmin},
+		{"public-superadmin", auth.RoleSuperAdmin, kbaccess.RoleOwner},
+	} {
+		id := insertUser(t, pool, tc.name)
+		mustExec(t, pool, `UPDATE users SET role = $2 WHERE id = $1::uuid`, id, tc.sysRole)
+		got, err := store.JoinPublicKB(ctx, public, id, tc.sysRole)
+		if err != nil || got.Role != tc.want || !got.Joined {
+			t.Fatalf("%s join: %+v, %v, want role %s and joined", tc.sysRole, got, err, tc.want)
+		}
+		var role string
+		var selfJoined bool
+		mustQueryRow(t, pool, `SELECT role, joined_public FROM kb_members WHERE kb_id = $1 AND user_id = $2`,
+			public, id).Scan(&role, &selfJoined)
+		if role != kbaccess.RoleView || !selfJoined {
+			t.Errorf("%s row = %s/self-joined %v, want view/self-joined", tc.sysRole, role, selfJoined)
+		}
 	}
 }
 

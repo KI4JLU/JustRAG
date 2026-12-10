@@ -147,8 +147,9 @@ func (h *Handler) DeleteLink(w http.ResponseWriter, r *http.Request) {
 const (
 	// StatusInvite: the caller can join; the web app asks them to accept.
 	StatusInvite = "invite"
-	// StatusMember: a caller already has membership or sufficient system
-	// access, so the link changes nothing for them.
+	// StatusMember: a caller already has membership, or system access
+	// that needs none (not on a published public topic), so the link
+	// changes nothing for them.
 	StatusMember = "member"
 	// StatusRevoked: the link was revoked and the caller is not a member.
 	StatusRevoked = "revoked"
@@ -170,11 +171,13 @@ func decide(t LinkTarget, sysRole string) (status, access string) {
 	if t.Temporary {
 		permanent = ""
 	}
-	// Open access to a public topic is no reason to skip the invite: the
-	// link's grant outlasts the topic's publication.
-	standing, origin := kbaccess.ResolveRole(kb, sysRole, permanent)
+	// Access to a published public topic without a membership — the open
+	// view, or a system admin's rung — is no reason to skip the invite: using
+	// the topic takes a membership (kbaccess.RequiresJoin), and the link's
+	// grant outlasts the topic's publication.
+	standing := kbaccess.EffectiveRole(kb, sysRole, permanent)
 	switch {
-	case permanent != "" || (origin != kbaccess.OriginPublic && kbaccess.AtLeast(standing, t.LinkRole)):
+	case permanent != "" || (!kbaccess.RequiresJoin(kb, permanent) && kbaccess.AtLeast(standing, t.LinkRole)):
 		return StatusMember, access
 	case t.Revoked:
 		return StatusRevoked, access
@@ -230,7 +233,8 @@ func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
 		res.LinkRole = t.LinkRole
 		res.IsFavorite = t.IsFavorite
 		res.InOverview = t.InOverview
-		res.CanJoin = t.IsGlobal && t.IsPublished && t.MemberRole == ""
+		// Whoever must join to use the topic may join it — system admins too.
+		res.CanJoin = kbaccess.RequiresJoin(&kbaccess.KnowledgeBase{IsGlobal: t.IsGlobal, IsPublished: t.IsPublished}, t.MemberRole)
 		res.Description = t.Description
 		// Decoration for the dialog: without it the dialog still works, so a
 		// failure is logged, not answered with an error.

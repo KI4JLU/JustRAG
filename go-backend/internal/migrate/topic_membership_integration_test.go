@@ -191,12 +191,12 @@ const topicJoinSeed = `
 
 // The backfill's result for topicJoinSeed, worked out by hand from 0131's
 // header: memberships only on the published public topics 1 and 4, never
-// over an existing row (13), never for a preview chat (14) or a system
-// admin (18); the subscriptions it turned into memberships are gone, the
-// rest stay; every chat and message once, the branch copy not at all.
+// over an existing row (13), never for a preview chat (14); a system admin
+// (18) joins like everyone else; the subscriptions it turned into
+// memberships are gone, the rest stay; every chat and message once, the branch copy not at all.
 const (
-	topicJoinMembers = "1/11:view:true,1/12:view:true,1/13:admin:false,3/20:edit:false,4/11:view:true,4/12:view:true"
-	topicJoinSubs    = "1/15:opted_out,1/18:subscribed,2/16:subscribed,3/11:subscribed"
+	topicJoinMembers = "1/11:view:true,1/12:view:true,1/13:admin:false,1/18:view:true,3/20:edit:false,4/11:view:true,4/12:view:true"
+	topicJoinSubs    = "1/15:opted_out,2/16:subscribed,3/11:subscribed"
 	topicJoinUsage   = "1:2026-10-01:3:1:0,1:2026-10-02:0:0:1,1:2026-10-03:1:1:0,2:2026-10-01:1:0:0,3:2026-10-01:2:0:0,4:2026-10-01:1:0:0"
 )
 
@@ -256,7 +256,7 @@ func TestTopicMembershipBackfill(t *testing.T) {
 		DELETE FROM chats WHERE id = '00000000-0000-0000-0000-000000000021'`)
 	f.up0131()
 	f.up0130()
-	if got, want := f.memberships(), "1/12:view:true,1/13:admin:false,3/20:edit:false,4/12:view:true"; got != want {
+	if got, want := f.memberships(), "1/12:view:true,1/13:admin:false,1/18:view:true,3/20:edit:false,4/12:view:true"; got != want {
 		t.Errorf("memberships after replay = %s, want %s", got, want)
 	}
 	if got := f.usage(); got != wantUsage {
@@ -334,7 +334,7 @@ func TestTopicMembershipBackfillResumes(t *testing.T) {
 
 // Oracle: the rollback contract of 0130's Down — a self-joined viewer is a
 // subscriber again and keeps no view row, someone who left after the upgrade
-// stays gone, the rows the backfill kept (opt-out, admin, private, staged)
+// stays gone, the rows the backfill kept (opt-out, KB admin, private, staged)
 // are untouched.
 func TestTopicMembershipDown(t *testing.T) {
 	f := newTopicJoinFixture(t)
@@ -396,7 +396,7 @@ func TestTopicMembershipReviewGrants(t *testing.T) {
 			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000016', 'subscribed')`)
 	f.up0130()
 	f.up0131()
-	want := "1/11:view:true:-,1/12:view:true:-,1/13:admin:false:-,1/16:view:true:-,1/17:view:false:active,3/20:edit:false:-,4/11:view:true:-,4/12:view:true:-"
+	want := "1/11:view:true:-,1/12:view:true:-,1/13:admin:false:-,1/16:view:true:-,1/17:view:false:active,1/18:view:true:-,3/20:edit:false:-,4/11:view:true:-,4/12:view:true:-"
 	if got := f.reviewState(); got != want {
 		t.Errorf("after backfill = %s, want %s", got, want)
 	}

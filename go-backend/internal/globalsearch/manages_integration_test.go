@@ -142,8 +142,7 @@ func TestManagesKBSQLAgreesWithEffectiveRole(t *testing.T) {
 			}
 		}
 	}
-	for _, rule := range []string{"1 superadmin", "2 member view", "2 member edit", "2 member admin", "2 member owner",
-		"3 public+sysadmin", "4 public+published", "5 invisible"} {
+	for _, rule := range ladderRules {
 		if !rules[rule] {
 			t.Errorf("matrix never exercised rule %q", rule)
 		}

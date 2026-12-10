@@ -67,7 +67,8 @@ func memberState(t *testing.T, pool *pgxpool.Pool, kbID, userID string) string {
 // Oracle: kbmembers.JoinPublicKB's rule for an expert review's temporary
 // access — expired or not, joining turns it into the self-join (permanent
 // until unpublished), so the end of the review takes nothing away; a system
-// admin's expired review row is no membership and does not demote them.
+// admin's join turns their expired review row into the self-join too, and
+// their rung keeps them at admin above it.
 func TestJoinPublicKB_OverReviewGrant(t *testing.T) {
 	pool := testPool(t)
 	store := kbmembers.NewStore(pool)
@@ -109,8 +110,11 @@ func TestJoinPublicKB_OverReviewGrant(t *testing.T) {
 	}
 
 	got, err := store.JoinPublicKB(ctx, kbID, admin, auth.RoleAdmin)
-	if err != nil || got.Role != kbaccess.RoleAdmin || got.Joined {
-		t.Fatalf("admin join: %+v, %v, want admin and not joined", got, err)
+	if err != nil || got.Role != kbaccess.RoleAdmin || !got.Joined {
+		t.Fatalf("admin join: %+v, %v, want admin and joined", got, err)
+	}
+	if s := memberState(t, pool, kbID, admin); s != "view/self-joined/permanent" {
+		t.Errorf("admin row after join = %s, want view/self-joined/permanent", s)
 	}
 }
 

@@ -481,9 +481,10 @@ func TestCatalog_JoinedFilterPaginatesFilteredList(t *testing.T) {
 	}
 }
 
-// Oracle: kbaccess's use rule (RequireKBUse) — a member, a system admin and a
-// superadmin may open a topic without joining (a join writes no row for the
-// last two), an ordinary non-member may not.
+// Oracle: kbaccess's use rule (RequireKBUse) — a published topic opens for
+// its members only, whatever the system role: a system admin or superadmin
+// without a row joins like everyone else, and opens it once their view row
+// (the one a join writes) is there.
 func TestCatalog_CanOpenFollowsUseRule(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
@@ -495,7 +496,11 @@ func TestCatalog_CanOpenFollowsUseRule(t *testing.T) {
 	for _, tc := range []struct {
 		user, sysRole string
 		want          bool
-	}{{user, "user", false}, {member, "user", true}, {user, "admin", true}, {user, "superadmin", true}} {
+	}{
+		{user, "user", false}, {member, "user", true},
+		{user, "admin", false}, {user, "superadmin", false},
+		{member, "admin", true}, {member, "superadmin", true},
+	} {
 		page, _, err := store.Catalog(ctx, kbcatalog.Params{UserID: tc.user, SysRole: tc.sysRole, Query: "kbcatalog-open-"})
 		if err != nil {
 			t.Fatal(err)

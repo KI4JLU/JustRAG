@@ -10,13 +10,15 @@ import "github.com/justrag/go-backend/internal/auth"
 //
 // KEEP IN SYNC WITH EffectiveRole (middleware.go). It mirrors the ladder rule
 // for rule and in the same order — the order is load-bearing, exactly as it
-// is there (an explicit membership beats the implicit roles a public KB
-// grants, otherwise an editor on a public KB would be demoted to view):
+// is there (a system admin's rung is not demoted by a lower row, and an
+// explicit membership beats the implicit view a public KB grants, otherwise
+// an editor on a public KB would be demoted to view):
 //
 //  1. system role superadmin            -> owner
-//  2. a kb_members row with a valid role -> that role
+//  2. public and system role admin       -> owner with an owner row,
+//     admin otherwise (the higher of the rung and the row)
+//  3. a kb_members row with a valid role -> that role
 //     (only while it has not expired: ActiveMemberSQL)
-//  3. public and system role admin       -> admin
 //  4. public and published               -> view
 //  5. otherwise                          -> NULL (invisible)
 //
@@ -68,9 +70,10 @@ const VisibleKBsCTE = `
 		       kb.is_published, COALESCE(m.joined_public, false) AS joined_public,
 		       CASE
 		         WHEN $2 = '` + auth.RoleSuperAdmin + `' THEN '` + RoleOwner + `'
+		         WHEN kb.visibility = 'public' AND $2 = '` + auth.RoleAdmin + `' THEN
+		           CASE WHEN m.role = '` + RoleOwner + `' THEN '` + RoleOwner + `' ELSE '` + RoleAdmin + `' END
 		         WHEN m.role IN ('` + RoleView + `', '` + RoleEdit + `', '` +
 	RoleAdmin + `', '` + RoleOwner + `') THEN m.role
-		         WHEN kb.visibility = 'public' AND $2 = '` + auth.RoleAdmin + `' THEN '` + RoleAdmin + `'
 		         WHEN kb.visibility = 'public' AND kb.is_published THEN '` + RoleView + `'
 		       END AS role
 		FROM knowledge_bases kb
@@ -149,8 +152,9 @@ func TemporaryMemberSQL(alias string) string {
 // KEEP IN SYNC WITH EffectiveRole (middleware.go), rule for rule:
 //
 //  1. system role superadmin             -> owner: true
-//  2. an active kb_members row with a valid role -> that role decides
-//  3. public and system role admin        -> admin: true
+//  2. public and system role admin        -> admin or owner: true, whatever
+//     their row (the rung outranks a lower one, e.g. a self-join's view)
+//  3. an active kb_members row with a valid role -> true for admin, owner
 //  4. anything else (view at most)        -> false
 //
 // Unlike VisibleKBsCTE, which takes the caller's system role from the auth
@@ -164,10 +168,9 @@ func TemporaryMemberSQL(alias string) string {
 // queries pass in kbID and userID.
 func ManagesKBSQL(kbID, userID string) string {
 	return `(EXISTS (SELECT 1 FROM users mu WHERE mu.id = ` + userID + ` AND mu.role = '` + auth.RoleSuperAdmin + `')
-	OR COALESCE(
-	     (SELECT mm.role IN ('` + RoleAdmin + `', '` + RoleOwner + `') FROM kb_members mm
-	      WHERE mm.kb_id = ` + kbID + ` AND mm.user_id = ` + userID + ` AND ` + ActiveMemberSQL("mm") + `
-	        AND mm.role IN ('` + RoleView + `', '` + RoleEdit + `', '` + RoleAdmin + `', '` + RoleOwner + `')),
-	     EXISTS (SELECT 1 FROM knowledge_bases mk JOIN users mu ON mu.id = ` + userID + `
-	             WHERE mk.id = ` + kbID + ` AND mk.visibility = 'public' AND mu.role = '` + auth.RoleAdmin + `')))`
+	OR EXISTS (SELECT 1 FROM knowledge_bases mk JOIN users mu ON mu.id = ` + userID + `
+	           WHERE mk.id = ` + kbID + ` AND mk.visibility = 'public' AND mu.role = '` + auth.RoleAdmin + `')
+	OR EXISTS (SELECT 1 FROM kb_members mm
+	           WHERE mm.kb_id = ` + kbID + ` AND mm.user_id = ` + userID + ` AND ` + ActiveMemberSQL("mm") + `
+	             AND mm.role IN ('` + RoleAdmin + `', '` + RoleOwner + `')))`
 }

@@ -263,11 +263,19 @@ func TestPreviewStatus(t *testing.T) {
 			tg.MemberRole, tg.Temporary, tg.Revoked = "view", true, true
 			return tg
 		}, "user", "revoked", "view", true},
-		{"system admin on a public KB never gets a shadowing row", func() kbinvites.LinkTarget {
+		{"system admin on a staged public KB: their rung needs no row", func() kbinvites.LinkTarget {
 			tg := privateKB("admin")
 			tg.IsGlobal = true
 			return tg
 		}, "admin", "member", "admin", true},
+		{"system admin on a published public KB without a row is invited like everyone", func() kbinvites.LinkTarget {
+			return publicPublished("view")
+		}, "admin", "invite", "admin", true},
+		{"self-joined system admin on a published public KB: still invited, with their rung", func() kbinvites.LinkTarget {
+			tg := publicPublished("edit")
+			tg.MemberRole, tg.Temporary = "view", true
+			return tg
+		}, "admin", "invite", "admin", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1003,7 +1003,7 @@ func (h *Handler) branchAllowed(w http.ResponseWriter, r *http.Request, chatID s
 		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
 	case preview != "" && !kbaccess.MayPreview(kbaccess.EffectiveRole(kb, user.Role, memberRole)):
 		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
-	case preview == "" && kbaccess.RequiresJoin(kb, user.Role, memberRole):
+	case preview == "" && kbaccess.RequiresJoin(kb, memberRole):
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.JoinRequiredCode, "Join this topic to use it")
 	case preview != "":
 		return true

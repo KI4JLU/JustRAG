@@ -382,8 +382,11 @@ func (s *PGStore) listKnowledgeBases(ctx context.Context, userID string, limit, 
 	return result, nil
 }
 
-// ListGlobalKnowledgeBases lists public memberships for ordinary model
-// callers and all public KBs for system admins, including staged topics.
+// ListGlobalKnowledgeBases lists the public KBs the caller may chat with:
+// their public memberships (staged topics included), and for a system admin
+// (isAdmin) also every staged public KB, which their rung lets them use
+// without joining. A published public KB takes a membership from system
+// admins too (kbaccess.RequiresJoin), so it is not listed without one.
 func (s *PGStore) ListGlobalKnowledgeBases(ctx context.Context, userID string, isAdmin bool) ([]KBRow, error) {
 	return s.listGlobalKnowledgeBases(ctx, userID, isAdmin, false)
 }
@@ -396,9 +399,9 @@ func (s *PGStore) ListGlobalKnowledgeBasesWithUserFilters(ctx context.Context, u
 }
 
 func (s *PGStore) listGlobalKnowledgeBases(ctx context.Context, userID string, isAdmin, withFilters bool) ([]KBRow, error) {
-	predicate := ""
-	if !isAdmin {
-		predicate = " AND " + memberKBPredicate
+	predicate := " AND " + memberKBPredicate
+	if isAdmin {
+		predicate = " AND (" + memberKBPredicate + " OR NOT kb.is_published)"
 	}
 	sql := `
 		SELECT ` + kbSelectColsNoAlias + kbStatsCols + kbMembershipCols("$1") + kbUserFilterCols("$1", withFilters) + `

@@ -181,10 +181,15 @@ func TestGlobalListUsesMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{joined, staged, unjoined, hidden} {
+	// A system admin chats with a staged topic through their rung, with a
+	// published one only once joined (kbaccess.RequiresJoin).
+	for _, id := range []string{joined, staged, hidden} {
 		if !containsKBID(adminRows, id) {
 			t.Errorf("public KB %s is missing from admin models", id)
 		}
+	}
+	if containsKBID(adminRows, unjoined) {
+		t.Errorf("published public KB %s is listed for a system admin without membership", unjoined)
 	}
 }
 

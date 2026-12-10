@@ -297,7 +297,7 @@ func (h *Handler) checkKBAccess(ctx context.Context, kbID, userID, userRole stri
 	// A chat surface: a published public KB needs a membership here, as on
 	// the web chat (kbaccess.RequireKBUse). Only /api/v1 and MCP serve the
 	// implicit public view (Atlas#145).
-	if kbaccess.RequiresJoin(kbRow, userRole, memberRole) {
+	if kbaccess.RequiresJoin(kbRow, memberRole) {
 		return kbAccessError{Status: http.StatusForbidden, Code: kbaccess.JoinRequiredCode,
 			Message: "join this topic in the web app to chat with it"}, kbaccess.Capabilities{}
 	}
@@ -319,8 +319,9 @@ func (h *Handler) checkKBAccess(ctx context.Context, kbID, userID, userRole stri
 // GET /openai/v1/models
 // ---------------------------------------------------------------------------
 
-// ListModels lists chat models for memberships, plus all public KBs for
-// system admins.
+// ListModels lists the KBs the caller may chat with: their memberships,
+// plus the staged public KBs a system admin uses through their rung. A
+// published public KB needs a membership from system admins too.
 func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)

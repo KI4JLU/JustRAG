@@ -14,7 +14,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/justrag/go-backend/internal/auth"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -255,9 +254,8 @@ func (s *PGStore) TransferOwner(ctx context.Context, kbID, newOwnerID string) er
 	})
 }
 
-// JoinedKB is the answer to a join: the caller's role on the topic and
-// whether they hold a membership. Joined is false for a system admin or
-// superadmin, who use the topic through their rung without one.
+// JoinedKB is the answer to a join: the caller's effective role on the
+// topic and whether they hold a membership (always true after a join).
 type JoinedKB struct {
 	KBID   string `json:"kbId"`
 	KBName string `json:"kbName"`
@@ -268,9 +266,9 @@ type JoinedKB struct {
 // JoinPublicKB holds the KB row through the insert so unpublishing cannot
 // miss a self-join that was approved while the topic was still public.
 //
-// A system admin or superadmin gets no row: an explicit membership outranks
-// the system-admin rung of kbaccess.ResolveRole, so a 'view' row would demote
-// them on the topic. They already may use it; the reply names their rung.
+// A system admin or superadmin joins like everyone else and gets the same
+// 'view' row; kbaccess.ResolveRole keeps their rung above it, so Role in the
+// reply is their effective role (admin, owner), not the row's.
 //
 // An expert review's temporary view access (review_id; expired or not) is no
 // self-join and no grant: joining turns it into the self-join, so the
@@ -291,19 +289,6 @@ func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string
 			return fmt.Errorf("JoinPublicKB: load topic: %w", err)
 		}
 
-		if sysRole == auth.RoleAdmin || sysRole == auth.RoleSuperAdmin {
-			var member string
-			err := tx.QueryRow(ctx, `
-				SELECT m.role FROM kb_members m WHERE m.kb_id = $1::uuid AND m.user_id = $2::uuid AND `+
-				kbaccess.ActiveMemberSQL("m"),
-				kbID, userID).Scan(&member)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return fmt.Errorf("JoinPublicKB: read existing role: %w", err)
-			}
-			joined.Role = kbaccess.EffectiveRole(&kbaccess.KnowledgeBase{IsGlobal: true, IsPublished: true}, sysRole, member)
-			joined.Joined = member != ""
-			return nil
-		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role, joined_public)
 			VALUES ($1::uuid, $2::uuid, 'view', true)
@@ -314,15 +299,15 @@ func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string
 			return fmt.Errorf("JoinPublicKB: grant membership: %w", err)
 		}
 		joined.Joined = true
-		if tag.RowsAffected() == 1 {
-			joined.Role = kbaccess.RoleView
-			return nil
+		member := kbaccess.RoleView
+		if tag.RowsAffected() == 0 {
+			if err := tx.QueryRow(ctx, `
+				SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
+				kbID, userID).Scan(&member); err != nil {
+				return fmt.Errorf("JoinPublicKB: read existing role: %w", err)
+			}
 		}
-		if err := tx.QueryRow(ctx, `
-			SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
-			kbID, userID).Scan(&joined.Role); err != nil {
-			return fmt.Errorf("JoinPublicKB: read existing role: %w", err)
-		}
+		joined.Role = kbaccess.EffectiveRole(&kbaccess.KnowledgeBase{IsGlobal: true, IsPublished: true}, sysRole, member)
 		return nil
 	})
 	return joined, err

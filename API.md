@@ -297,7 +297,8 @@ session routes:
   resolves it — unlike `myRole` also for an implicit role.
 - `roleOrigin`: where that role comes from — `member` (a `kb_members` row),
   `public` (a published public KB, no row), `systemAdmin` (a system admin on a
-  public KB), `superadmin`.
+  public KB, also when they joined it: their `view` row does not lower their
+  `admin` role; a KB admin or owner row of theirs is `member`), `superadmin`.
 - `roleGrantedBy`: `{firstName, lastName, username, role}` of whoever added
   the caller's `kb_members` row (`role`: their own role on the KB now, `null`
   once they are no member); absent when nobody else did (the creator's own
@@ -398,7 +399,7 @@ Discover public topics and filter them by the platform categories.
 | GET | `/kb/{id}/categories` | KB view |
 | PUT | `/kb/{id}/categories` | KB admin |
 
-- `GET /kb/catalog` lists published public KBs plus staged public KBs the caller is a member of, ordered by name. Query: `q` (search in name, description and header text), `category` (repeatable), `joined=true` (only topics the caller is a member of), `limit` (default and maximum 200) and `offset`. All filters apply before `limit`/`offset`; the response header `X-Total-Count` gives the number of entries the filters match (absent on a page past the end). The body stays a bare array. Malformed `joined`, `limit` or `offset` is 400. Each entry has `id`, `name`, `description`, `categoryIds`, `joined` (the caller has a membership), `myRole` (the membership role or `null`), `canOpen` (the caller may chat in it now: a member, or a system admin or superadmin, who need no membership; `false` means the topic opens through `POST /kb/{id}/join`), `isFavorite`, and `userCategoryIds`. The card also receives `colors` (the start page's `{from, to}`, the default ones while the KB has no start page, `null` when it chose none), `fileCount`, `lastIngestedAt` (omitted before the first successful ingest), `createdBy` (the creator's display name — first and last name, else the username — or `null`), and `admins` (display names of the members with role `admin` or `owner`, longest-serving first), and `memberCount` (every member, any role).
+- `GET /kb/catalog` lists published public KBs plus staged public KBs the caller is a member of, ordered by name. Query: `q` (search in name, description and header text), `category` (repeatable), `joined=true` (only topics the caller is a member of), `limit` (default and maximum 200) and `offset`. All filters apply before `limit`/`offset`; the response header `X-Total-Count` gives the number of entries the filters match (absent on a page past the end). The body stays a bare array. Malformed `joined`, `limit` or `offset` is 400. Each entry has `id`, `name`, `description`, `categoryIds`, `joined` (the caller has a membership), `myRole` (the membership role or `null`), `canOpen` (the caller may chat in it now: a member — system admins and superadmins join a published topic like everyone else; `false` means the topic opens through `POST /kb/{id}/join`), `isFavorite`, and `userCategoryIds`. The card also receives `colors` (the start page's `{from, to}`, the default ones while the KB has no start page, `null` when it chose none), `fileCount`, `lastIngestedAt` (omitted before the first successful ingest), `createdBy` (the creator's display name — first and last name, else the username — or `null`), and `admins` (display names of the members with role `admin` or `owner`, longest-serving first), and `memberCount` (every member, any role).
 - `GET /kb/global` lists the caller’s public memberships, including staged topics. The former subscription endpoints have been removed.
 - Category CRUD is under Admin (`/admin/kb-categories`). A category carries `colorSlot` (1–9, the palette slot `--color-category-N`): `POST`/`PATCH` take an optional `colorSlot` (`400` outside 1–9); without one, create picks the least-used slot and update keeps the colour. A category may also carry `color`, a freely picked `#rrggbb` (any case accepted, stored and returned lowercase; `400` otherwise): `POST`/`PATCH` take it optionally, update keeps it when absent and `""` clears it. Clients draw `color` when set, the slot otherwise.
 - `PUT /kb/{id}/categories` takes at most **one** id (`400` otherwise; `[]` clears it), for private and public KBs alike. Older rows with several categories stay readable until the KB is saved again.
@@ -780,8 +781,9 @@ The shell header's global search: one request, one object with four arrays —
 
 **Visibility.** Every group contains only topics the caller could open, decided
 per row by one SQL predicate that mirrors `kbaccess.EffectiveRole` rule for rule
-(superadmin → owner; a `kb_members` row → that role; public + system admin →
-admin; public + published → view; otherwise invisible). That is a superset of
+(superadmin → owner; public + system admin → owner with an owner row, else
+admin; a `kb_members` row → that role; public + published → view; otherwise
+invisible). That is a superset of
 `GET /kb/catalog`: published public topics the caller has not subscribed to are
 included. Superadmins and system admins therefore see many results; that is
 intended, not a leak.
@@ -894,7 +896,7 @@ existing member is listed under `alreadyHadAccess` and left unchanged.
 `DELETE /members/{userId}` (an admin revoking someone) leaves that user’s chats
 intact.
 
-`POST /kb/{id}/join` is idempotent and takes no body. It grants `view` on a published public topic or preserves the caller’s existing membership role. It returns 200 with `{kbId, kbName, role, joined}`. `joined` is false for a system admin or superadmin without a membership: they use public topics through their system role, no row is written, and `role` is that rung's role. A missing KB returns 404. A private or staged topic returns 403. The route rejects preview writes.
+`POST /kb/{id}/join` is idempotent and takes no body. It grants `view` on a published public topic or preserves the caller’s existing membership role. It returns 200 with `{kbId, kbName, role, joined}`; `joined` is always true. System admins and superadmins join like everyone else and get the same `view` row; `role` is the effective role, which their system role keeps at `admin` / `owner`. A missing KB returns 404. A private or staged topic returns 403. The route rejects preview writes.
 
 `POST /kb/{id}/leave` with the required JSON body `{"deleteChats": true|false}` leaves the topic; `true` also deletes the caller’s chats in it, their agent sessions and runs, `false` keeps them. A missing or non-boolean `deleteChats` is 400. `DELETE /kb/{id}/membership` leaves and always deletes those chats, as it did before `/leave` existed (a `deleteChats` query or body is ignored): a server that predates `/leave` refuses that route, so a client that keeps chats cannot have them deleted by one. Both answer 200 with `{deletedChats}`, zero when chats are kept. `GET /kb/{id}/membership/impact` returns `{chatCount}` for the leave dialog. An owner must transfer ownership before leaving (409). A caller with no membership gets 404.
 
@@ -1037,8 +1039,9 @@ Every user's personal file library; a KB's indexed copy references a library fil
 ### Chat
 
 Web chat and agent chat return `403 {"code":"kb_join_required","error":…}`
-when a published public topic is accessible through implicit view alone.
-The caller can join through `POST /kb/{id}/join` and retry.
+when the caller has no membership of a published public topic — system admins
+and superadmins included, who can still read and manage it without one. The
+caller can join through `POST /kb/{id}/join` and retry.
 
 While a public topic is staged (`is_published = false`), a caller who joined
 it themselves keeps reading it and their chats on it, but every route on
@@ -1089,7 +1092,7 @@ router skips such topics, and a pick that fails the rule keeps the turn on
 - `PUT /chats/pin-order` (authenticated) with `{"chatIds": [...], "sectionId"}` saves the caller's own order of the chats of one section, front to back (the web UI sends it after a drag); without `sectionId` it is the order of "Angepinnt". The body is that section's whole order: a chat of it that is left out loses its place, and ids that are not the caller's chats in that section are ignored. The chat lists then carry `pinPosition` (1 = first) on those chats. A kept chat without `pinPosition` — added since the last save — sorts before the ordered ones, newest first. `204`; `400` for more than 500 ids or a malformed id.
 - `GET /chat-sections` (authenticated) lists the caller's own sections of the chat history in their order: `id`, `name`, `createdAt`. `POST /chat-sections` with `{"name"}` creates one (`201` with the section; `409` at 50 sections), `PATCH /chat-sections/{id}` with `{"name"}` renames it and `DELETE /chat-sections/{id}` removes it (`204` each); the chats of a deleted section go back to the plain history. `PUT /chat-sections/order` with `{"sectionIds": [...]}` saves the caller's own order of their sections, front to back (`204`; `400` for more than 50 ids or a malformed one): a section left out loses its place, ids that are not the caller's sections are ignored, and a section without a place — added since the last save — is listed after the ordered ones, oldest first. A name is one line of 1 to 60 characters (`400` otherwise). `404` when the section is not the caller's, does not exist, or the id is malformed.
 - `GET /chats/{id}` (authenticated, owner) returns one of the caller's chats as a row of the chat list, without `hasBranches`: `id`, `kbId` (`""` for a library chat), `title`, `type`, timestamps, `branchedFromChatId` when set. It lets a link name a chat by its id alone (the web UI's `/c/<chat>` URLs). `404` when the chat is not the caller's, does not exist, or the id is malformed.
-- `POST /chats/{id}/branch` (authenticated, owner) with `{"messageId"}` copies the conversation from its first message down to that message — the path only, not sibling versions — into a new chat of the caller in the same KB, and answers `201` with the new chat (`branchedFromChatId` = `{id}`) plus `copiedMessageId`, the copy of `messageId`. Without `messageId` the branch is empty (no `copiedMessageId`). The web UI branches for every way of taking a conversation elsewhere: "Verzweigen" at an answer; "Antwort neu generieren" at its question, then answers the copied question with `regenerateOfMessageId`; editing a question at the turn before it (empty for the first question), then sends the edit under `copiedMessageId`. Feedback is not copied; chat attachments are re-linked. `400` for a malformed `messageId`, `404` when the chat is not the caller's, is not an ordinary KB chat (library chats, research sessions and agent chats cannot be branched: their state is more than the message chain), or the message is not in it. The branch is a new chat in the parent's KB, so the caller must still be allowed to chat there (the rule of `kbUseChain`): `403 {code: "kb_join_required"}` when only a published public topic's implicit view is left (after leaving it), `403 {code: "kb_not_published_readonly"}` for a self-joined reader of a staged topic, `403` without a role on the KB; a chat started in a preview needs a role that may still preview.
+- `POST /chats/{id}/branch` (authenticated, owner) with `{"messageId"}` copies the conversation from its first message down to that message — the path only, not sibling versions — into a new chat of the caller in the same KB, and answers `201` with the new chat (`branchedFromChatId` = `{id}`) plus `copiedMessageId`, the copy of `messageId`. Without `messageId` the branch is empty (no `copiedMessageId`). The web UI branches for every way of taking a conversation elsewhere: "Verzweigen" at an answer; "Antwort neu generieren" at its question, then answers the copied question with `regenerateOfMessageId`; editing a question at the turn before it (empty for the first question), then sends the edit under `copiedMessageId`. Feedback is not copied; chat attachments are re-linked. `400` for a malformed `messageId`, `404` when the chat is not the caller's, is not an ordinary KB chat (library chats, research sessions and agent chats cannot be branched: their state is more than the message chain), or the message is not in it. The branch is a new chat in the parent's KB, so the caller must still be allowed to chat there (the rule of `kbUseChain`): `403 {code: "kb_join_required"}` when the caller has no membership of a published public topic (after leaving it; system admins too), `403 {code: "kb_not_published_readonly"}` for a self-joined reader of a staged topic, `403` without a role on the KB; a chat started in a preview needs a role that may still preview.
 - `POST /kb/{id}/agui/chat` (KB view, `chat` rate limit) is the agent chat (AG-UI in, SSE out); `404` unless `chat_agent_chat_enabled` is on for the KB. Contract: [`docs/api-contracts/agent-chat.md`](docs/api-contracts/agent-chat.md).
 - `POST /kb/{id}/chat/attachment` (KB view, `chat` rate limit) uploads a document for in-chat comparison against the KB (parsed in memory, held 24 h, never ingested); `503` unless `chat_compare_enabled`. Refusals carry a `code`: `413 file_too_large` (`limitBytes` = `chat_compare_max_file_bytes`), `415 unsupported_file_type`, `422 file_unreadable` (the parser failed) or `no_text`, `400 invalid_upload`.
 
@@ -1569,10 +1572,11 @@ All routes below are under `/openai/v1` and require an API key.
 | POST | `/chat/completions` |
 
 Model IDs are exposed as `kb-{uuid}` and map directly to knowledge bases.
-`GET /openai/v1/models` lists the key owner’s memberships. System admins also
-receive all public KBs, including staged ones. Chat completions on a public
-topic require membership for ordinary callers. Implicit public view alone
-returns 403 with an instruction to join in the web app
+`GET /openai/v1/models` lists the KBs the key owner may chat with: their
+memberships, and for system admins also every staged public KB. Chat
+completions on a published public topic require membership from every caller,
+system admins included. Without one they return 403 with an instruction to
+join in the web app
 (`error.code = "kb_join_required"`); a self-joined reader of a staged topic
 gets 403 too until it is published again (`error.code =
 "kb_not_published_readonly"`). Other errors carry `error.code =

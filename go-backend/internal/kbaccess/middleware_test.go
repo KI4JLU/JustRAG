@@ -290,9 +290,11 @@ func TestAccessFromContext_NilWhenMissing(t *testing.T) {
 }
 
 // TestRequireKBUseNeedsMembership: using a published public KB takes a
-// membership (Atlas#145). Oracle: RequireKBUse's doc — the implicit public
-// view reads but does not use; members and system roles use; a refusal
-// carries JoinRequiredCode. Read routes stay open to the implicit view.
+// membership (Atlas#145), whatever the system role. Oracle: RequireKBUse's
+// doc — the implicit public view and a system admin's rung read (and the
+// rung manages: RequireKBRole(admin)) but do not use; members use, a
+// self-joined system admin too; a refusal carries JoinRequiredCode. Read and
+// manage routes stay open without a membership.
 func TestRequireKBUseNeedsMembership(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -305,8 +307,12 @@ func TestRequireKBUseNeedsMembership(t *testing.T) {
 		{"non-member user may not use", auth.RoleUser, "", "use", http.StatusForbidden, true},
 		{"non-member user may read", auth.RoleUser, "", "view", http.StatusOK, false},
 		{"view member uses", auth.RoleUser, kbaccess.RoleView, "use", http.StatusOK, false},
-		{"system admin uses", auth.RoleAdmin, "", "use", http.StatusOK, false},
-		{"superadmin uses", auth.RoleSuperAdmin, "", "use", http.StatusOK, false},
+		{"non-member system admin may not use", auth.RoleAdmin, "", "use", http.StatusForbidden, true},
+		{"non-member superadmin may not use", auth.RoleSuperAdmin, "", "use", http.StatusForbidden, true},
+		{"non-member system admin manages", auth.RoleAdmin, "", "admin", http.StatusOK, false},
+		{"joined system admin uses", auth.RoleAdmin, kbaccess.RoleView, "use", http.StatusOK, false},
+		{"joined system admin still manages", auth.RoleAdmin, kbaccess.RoleView, "admin", http.StatusOK, false},
+		{"joined superadmin uses", auth.RoleSuperAdmin, kbaccess.RoleView, "use", http.StatusOK, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -315,8 +321,11 @@ func TestRequireKBUseNeedsMembership(t *testing.T) {
 				role: c.member,
 			})
 			h := mw.RequireKBRole(kbaccess.RoleView)(okHandler)
-			if c.gate == "use" {
+			switch c.gate {
+			case "use":
 				h = mw.RequireKBUse()(okHandler)
+			case "admin":
+				h = mw.RequireKBRole(kbaccess.RoleAdmin)(okHandler)
 			}
 			req := httptest.NewRequest(http.MethodPost, "/api/kb/"+kbID+"/chat", nil)
 			if c.gate == "view" {

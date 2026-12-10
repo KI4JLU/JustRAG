@@ -16,12 +16,12 @@
 --   1. Subscriptions, keyed by (kb_id, user_id): an explicit subscriber of a
 --      published public topic becomes a self-joined view member and the
 --      subscription row goes (0130's Down rebuilds it from the membership).
---      A subscriber of a staged topic never had access through it, and a
---      system admin's 'view' row would outrank their rung: both keep their
---      row and get no membership.
+--      A subscriber of a staged topic never had access through it: they keep
+--      their row and get no membership. System admins and superadmins join
+--      like everyone else; their rung still outranks a 'view' row.
 --   2. Chats, keyed by id: the author of an ordinary chat (no preview chat)
---      on a published public topic becomes a self-joined view member, again
---      never a system admin; the chat goes into the day counters.
+--      on a published public topic becomes a self-joined view member; the
+--      chat goes into the day counters.
 --   3. Messages, keyed by id, on a cursor of their own: a batch is at most
 --      1000 messages however long the chats, so one long chat cannot hold a
 --      batch past cmd/migrate's deadline. A message of a KB chat goes into
@@ -80,7 +80,6 @@ BEGIN
         SELECT s.kb_id, s.user_id, 'view', true
         FROM kb_subscriptions s
         JOIN knowledge_bases kb ON kb.id = s.kb_id AND kb.visibility = 'public' AND kb.is_published
-        JOIN users u ON u.id = s.user_id AND u.role NOT IN ('admin', 'superadmin')
         WHERE (s.kb_id, s.user_id) > (lo_kb, lo_user) AND (s.kb_id, s.user_id) <= (hi_kb, hi_user)
           AND s.state = 'subscribed'
         ON CONFLICT (kb_id, user_id) DO UPDATE
@@ -88,11 +87,10 @@ BEGIN
             WHERE kb_members.review_id IS NOT NULL;
 
         DELETE FROM kb_subscriptions s
-        USING knowledge_bases kb, users u
+        USING knowledge_bases kb
         WHERE (s.kb_id, s.user_id) > (lo_kb, lo_user) AND (s.kb_id, s.user_id) <= (hi_kb, hi_user)
           AND s.state = 'subscribed'
-          AND kb.id = s.kb_id AND kb.visibility = 'public' AND kb.is_published
-          AND u.id = s.user_id AND u.role NOT IN ('admin', 'superadmin');
+          AND kb.id = s.kb_id AND kb.visibility = 'public' AND kb.is_published;
 
         UPDATE kb_topic_join_backfill SET subs_after_kb = hi_kb, subs_after_user = hi_user;
         COMMIT;
@@ -111,7 +109,6 @@ BEGIN
         SELECT DISTINCT c.kb_id, c.user_id, 'view', true
         FROM chats c
         JOIN knowledge_bases kb ON kb.id = c.kb_id AND kb.visibility = 'public' AND kb.is_published
-        JOIN users u ON u.id = c.user_id AND u.role NOT IN ('admin', 'superadmin')
         WHERE c.id > lo_chat AND c.id <= hi_chat AND c.preview_role IS NULL
         ON CONFLICT (kb_id, user_id) DO UPDATE
             SET role = 'view', joined_public = true, review_id = NULL, expires_at = NULL, created_by = NULL

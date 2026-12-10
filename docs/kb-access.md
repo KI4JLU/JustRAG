@@ -53,21 +53,27 @@ KBs also have the name field in `GlobalKbSettings`.
 (`internal/kbaccess/middleware.go`). First match wins; the order is load-bearing:
 
 1. System role `superadmin` → `owner`
-2. A `kb_members` row → that role (a row whose `expires_at` has passed does not count:
+2. `IsGlobal` + system role `admin` → the higher of `admin` and their `kb_members` role
+   (`owner` with an owner row, `admin` otherwise)
+3. A `kb_members` row → that role (a row whose `expires_at` has passed does not count:
    `kbaccess.ActiveMemberSQL`)
-3. `IsGlobal` + system role `admin` → `admin`
 4. `IsGlobal` + `IsPublished` → `view`
 5. Otherwise → 403
 
 Consequences:
 
-- An explicit `kb_members` row beats the implicit public-KB roles (rule 2 before 3 and 4).
-- An unpublished public KB is readable through rules 1 to 3 (superadmin, a member
-  of any role, or system admin). Catalog discovery is available to members
-  while the topic is staged.
-- `kbUseChain` (web chat, generate, export, research) returns `403 kb_join_required`
-  when public view is the caller’s sole access. OpenAI-compatible chat completions
-  also require the caller to join in this case.
+- An explicit `kb_members` row beats the implicit public view (rule 3 before 4). A system
+  admin's rung is not demoted by a lower row (rule 2 before 3): the `view` row a join writes
+  leaves them `admin` on the topic, so the admin settings keep working after they joined.
+- An unpublished public KB is readable through rules 1 to 3 (superadmin, system admin, or a
+  member of any role). Catalog discovery is available to members while the topic is staged.
+- Using a **published** public KB takes a membership, whatever the system role
+  (`kbaccess.RequiresJoin`: published public KB and no active `kb_members` row). System admins
+  and superadmins join like everyone else; without a row their rung lets them read and manage
+  the topic (admin settings, `RequireKBRole(admin)`, `kbAdvancedChain`), not use it.
+  `kbUseChain` (web chat, generate, export, research) returns `403 kb_join_required` then, and
+  so do `POST /api/chats/{id}/branch` and OpenAI-compatible chat completions. A staged topic
+  cannot be joined, so it requires no join: system admins use it through their rung.
 - While a public topic is staged, a self-joined reader (`joined_public`, role `view`) keeps
   reading it and their chats but may not use it: `kbUseChain`, `POST /api/chats/{id}/branch`
   and OpenAI-compatible chat completions answer `403 kb_not_published_readonly`
@@ -221,8 +227,10 @@ conflicts, verification and `[n]` markers are always stored in full and stripped
   rate-limited (the caller has no KB role yet). The web app redeems only after the person
   accepts in the join modal.
 - A link preserves an existing membership role. System admins with sufficient
-  effective access keep their existing access. A caller whose only role is
-  implicit public view can redeem a view link and gain an explicit membership.
+  effective access keep their existing access — except on a published public topic, where
+  using it takes a membership (`RequiresJoin`): there a system admin without a row is invited
+  like everyone else. A caller whose only role is implicit public view can redeem a view link
+  and gain an explicit membership.
   Invite grants have `joined_public=false`; a self-joined reader is still offered the invite, and
   redeeming the link turns the self-join into the link's grant (role included).
 - Revoking sets `revoked_at` (migration 0106) and stops future joins; existing members stay.
@@ -308,7 +316,8 @@ KB-Übersicht)
 **Joining and leaving**
 
 - `POST /api/kb/{id}/join` grants `view` on a published public topic and
-  sets `joined_public=true`. An existing membership keeps its role and origin, except an expert
+  sets `joined_public=true`, for system admins and superadmins too (the reply's `role` is the
+  effective role, `admin` / `owner` for them). An existing membership keeps its role and origin, except an expert
   review's temporary access (expired or not): it becomes the self-join, so it no longer ends with
   the review but, like any self-join, when the topic leaves `public`. Reviews belong to private
   topics and a direct publication ends them, so a join only meets such a row as a leftover; the
@@ -324,7 +333,7 @@ KB-Übersicht)
   staged read-only rule included.
 - Migrations 0130/0131 convert explicit public subscriptions and past non-preview
   chats on **published** public topics into viewer memberships where no membership exists
-  (never for system admins). Staged topics get none; automatic subscriptions alone grant none.
+  (system admins too). Staged topics get none; automatic subscriptions alone grant none.
   The converted subscription rows are removed; 0130's Down rebuilds them from the self-joins.
   The release needs a maintenance window: no previous image runs beside the new one.
 
@@ -332,9 +341,9 @@ KB-Übersicht)
 
 - Lists published public KBs plus staged ones the caller is a member of.
   `joined` and `myRole` describe membership. `canOpen` is the `kbUseChain` rule
-  (`kbaccess.EffectiveRole` + `RequiresJoin`, no ladder of its own): true for members and for
-  system admins and superadmins, who open public topics without joining (a join writes no row for
-  them). `isFavorite` describes the star.
+  (`kbaccess.EffectiveRole` + `RequiresJoin`, no ladder of its own): true for members, false for
+  everyone else on a published topic — system admins and superadmins included, who join like
+  everyone else. `isFavorite` describes the star.
 - `joined=true`, `limit` and `offset` filter and page in SQL; `X-Total-Count` is the filtered size.
 - Filter tabs: `kb_categories` / `kb_category_links`, single-select with a leftmost "Alle", read
   through the authentication-only `GET /api/kb-categories` (the `/api/admin/` twin is

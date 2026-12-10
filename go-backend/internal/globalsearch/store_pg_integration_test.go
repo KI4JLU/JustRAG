@@ -181,15 +181,28 @@ func ladderRule(kb *kbaccess.KnowledgeBase, sysRole, memberRole string) string {
 	switch {
 	case sysRole == auth.RoleSuperAdmin:
 		return "1 superadmin"
-	case kbaccess.Valid(memberRole):
-		return "2 member " + memberRole
+	case kb.IsGlobal && sysRole == auth.RoleAdmin && kbaccess.Valid(memberRole):
+		return "2 public+sysadmin over member " + memberRole
 	case kb.IsGlobal && sysRole == auth.RoleAdmin:
-		return "3 public+sysadmin"
+		return "2 public+sysadmin"
+	case kbaccess.Valid(memberRole):
+		return "3 member " + memberRole
 	case kb.IsGlobal && kb.IsPublished:
 		return "4 public+published"
 	default:
 		return "5 invisible"
 	}
+}
+
+// ladderRules is every value ladderRule returns; both parity tests require
+// their matrix to reach each of them.
+var ladderRules = []string{
+	"1 superadmin",
+	"2 public+sysadmin",
+	"2 public+sysadmin over member view", "2 public+sysadmin over member edit",
+	"2 public+sysadmin over member admin", "2 public+sysadmin over member owner",
+	"3 member view", "3 member edit", "3 member admin", "3 member owner",
+	"4 public+published", "5 invisible",
 }
 
 // TestVisibilityAgreesWithEffectiveRole builds, for each of four callers (one
@@ -353,13 +366,10 @@ func TestVisibilityAgreesWithEffectiveRole(t *testing.T) {
 		}
 	}
 
-	// The matrix must not be vacuous: every rung of the ladder, and each
-	// membership role under rule 2, has to have been exercised.
-	for _, rule := range []string{
-		"1 superadmin",
-		"2 member view", "2 member edit", "2 member admin", "2 member owner",
-		"3 public+sysadmin", "4 public+published", "5 invisible",
-	} {
+	// The matrix must not be vacuous: every rung of the ladder, each
+	// membership role under rule 3, and a system admin's rung over each
+	// member role on a public KB (rule 2) have to have been exercised.
+	for _, rule := range ladderRules {
 		if coverage[rule] == 0 {
 			t.Errorf("fixture matrix never exercised ladder rule %q", rule)
 		}

@@ -22,8 +22,9 @@ type CatalogEntry struct {
 	MyRole      *string  `json:"myRole"       db:"my_role"`
 	CategoryIDs []string `json:"categoryIds" db:"category_ids"`
 	// CanOpen: the caller may use the topic now — a member, or a system
-	// admin or superadmin, whose rung needs no membership (and whom a join
-	// would not make one). False means the topic opens through joining.
+	// admin or superadmin on a staged topic, which nobody can join. A
+	// published topic takes a membership from system admins too
+	// (kbaccess.RequiresJoin). False means the topic opens through joining.
 	CanOpen     bool `json:"canOpen"   db:"-"`
 	IsPublished bool `json:"-"         db:"is_published"`
 	// Total is the number of entries the filters match before LIMIT/OFFSET.
@@ -191,12 +192,12 @@ func (s *PGStore) Catalog(ctx context.Context, p Params) ([]CatalogEntry, int, e
 }
 
 // canOpen is the use rule of kbaccess.RequireKBUse for a catalog row: some
-// role on the ladder, and not the implicit public view alone.
+// role on the ladder, and a membership when the topic is published.
 func canOpen(e CatalogEntry, sysRole string) bool {
 	kb := &kbaccess.KnowledgeBase{ID: e.ID, IsGlobal: true, IsPublished: e.IsPublished}
 	member := ""
 	if e.MyRole != nil {
 		member = *e.MyRole
 	}
-	return kbaccess.EffectiveRole(kb, sysRole, member) != "" && !kbaccess.RequiresJoin(kb, sysRole, member)
+	return kbaccess.EffectiveRole(kb, sysRole, member) != "" && !kbaccess.RequiresJoin(kb, member)
 }
