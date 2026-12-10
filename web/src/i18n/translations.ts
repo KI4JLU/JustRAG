@@ -1621,9 +1621,7 @@ export const translations = {
     colorFieldCustom: { de: 'Eigene Farbe…', en: 'Custom colour…' },
     colorFieldPresets: { de: 'Systemfarben', en: 'System colours' },
     tplAutoTranslate: { de: 'Die englische Fassung übersetzt das System nach dem Speichern automatisch.', en: 'The system translates the German version automatically after saving.' },
-    tplStartTitle: { de: 'Wie ein Chat in der Rolle beginnt', en: 'How a chat in the role starts' },
     tplStartSub: { de: 'Gilt in jedem Thema, das für die Rolle keinen eigenen Start einrichtet.', en: 'Applies in every topic that sets up no start of its own for the role.' },
-    tplPromptHint: { de: 'Wer der Assistent in dieser Rolle ist und wie er antwortet. Regeln und feste Anweisungen hängt jedes Thema selbst an.', en: 'Who the assistant is in this role and how it answers. Each topic adds its own rules and the fixed instructions.' },
     adminTabRoles: { de: 'Rollen & Rechte', en: 'Roles & rights' },
 
     // Admin Nav Groups
