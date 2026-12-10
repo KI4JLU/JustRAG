@@ -42,6 +42,8 @@ interface KbSettingsDialogProps {
     onSectionChange?: (section: KbSettingsSection) => void;
     /** The flags changed: enables Speichern (so do the drafts held here). */
     dirty: boolean;
+    /** Offer „Vorschau als …" on Berechtigungen. Off where the topic is not open behind the dialog (admin console). */
+    previewable?: boolean;
 }
 
 /** The section body while the assistant settings load or failed to. */
@@ -99,7 +101,7 @@ type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'invalid';
  * overlay and Abbrechen close it, and with unsaved changes they ask first.
  */
 export function KbSettingsDialog({
-    kb, initialSection = 'start', section: ownedSection, onSectionChange, onSave, onUpdateKb, onClose, flags, onFlagsChange, dirty,
+    kb, initialSection = 'start', section: ownedSection, onSectionChange, onSave, onUpdateKb, onClose, flags, onFlagsChange, dirty, previewable = true,
 }: KbSettingsDialogProps) {
     const { t } = useTheme();
     const { showConfirm } = useModalContext();
@@ -268,7 +270,7 @@ export function KbSettingsDialog({
                                     onAssignPeople={() => setSection('members')}
                                     // The preview shows the SAVED rights: closing asks about
                                     // unsaved changes first, as any close does.
-                                    onPreview={(role) => { void requestClose().then((closed) => { if (closed) setKbPreview({ kbId: kb.id, role, ownRole: kbHeldRole(kb), superadmin: kbSuperadminElevated(kb) }); }); }}
+                                    onPreview={previewable ? (role) => { void requestClose().then((closed) => { if (closed) setKbPreview({ kbId: kb.id, role, ownRole: kbHeldRole(kb), superadmin: kbSuperadminElevated(kb) }); }); } : undefined}
                                 />
                             </div>
                         ),

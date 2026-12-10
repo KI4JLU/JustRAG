@@ -4,7 +4,7 @@ import { BreadcrumbBack } from '@ki4jlu/design-system';
 import type { ChatEntry, KnowledgeBase } from '../types';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
-import { ModalProvider, useModalContext } from '../contexts/ModalContext';
+import { ModalProvider } from '../contexts/ModalContext';
 import { useToast } from '../contexts/ToastContext';
 import type { KbCoreContextValue } from '../contexts/KbCoreContext';
 import type { KbChatContextValue } from '../contexts/KbChatContext';
@@ -36,6 +36,7 @@ import { useWebSources } from '../hooks/useWebSources';
 import { useViewState } from '../hooks/useViewState';
 import { useLocation, useRouter } from '@tanstack/react-router';
 import { useAppNavigate, useAppRoute } from '../routing/navigation';
+import { LEGAL_PATHS } from '../routing/legal';
 import { useKbSettings } from '../hooks/useKbSettings';
 import { useKbLifecycle } from '../hooks/useKbLifecycle';
 import { openTopicSettings, useTopicSettings } from '../hooks/useTopicSettings';
@@ -48,6 +49,8 @@ import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
 import { TranslatorView } from '../pages/TranslatorView';
 import { NotificationsView } from '../pages/NotificationsView';
+import { ChatTurnSession } from '../chatTurns/ChatTurnSession';
+import { useChatTurns } from '../chatTurns/context';
 import { NotificationsProvider } from '../notifications/NotificationsContext';
 import { FilesView } from '../pages/FilesView';
 import { VersionDialogs } from '../components/files/VersionDialogs';
@@ -57,10 +60,8 @@ import { ChatView } from '../components/chat/ChatView';
 import { TopicModals } from '../components/topics/TopicModals';
 
 // Lazy load heavy components
-const GlobalKbSettings = lazy(() => import('../pages/GlobalKbSettings').then(module => ({ default: module.GlobalKbSettings })));
 const KbSettingsPanel = lazy(() => import('../components/kbSettings/KbSettingsPanel').then(module => ({ default: module.KbSettingsPanel })));
 
-import { LegalPage } from '../pages/LegalPage';
 import { PolicyAcceptanceGate } from '../components/shell/PolicyAcceptanceDialog';
 import { JoinInviteDialog } from '../components/shell/JoinInviteDialog';
 import { JoinGlossaryDialog } from '../components/shell/JoinGlossaryDialog';
@@ -77,34 +78,23 @@ const LoadingFallback = () => (
 );
 
 export default function AuthenticatedApp() {
-  /* `ToastProvider` and `ToastContainer` used to be here, inside
-   * `ModalProvider`. They moved up to App.tsx's root (card KI-740) because
-   * this component is only the AUTHENTICATED half of the tree, and
-   * `LegalPage` — rendered by `Login` on the unauthenticated route — calls
-   * `useToast()`, so the legal pages threw before login. They are NOT
-   * duplicated here: exactly one provider and one container exist in the
-   * tree, and a nested second provider would split the toast store in two.
-   *
-   * `ModalProvider` stays. It has the identical shape — mounted on the
-   * authenticated half only — but no current trigger: the app components
-   * `Login` renders are `Footer`, `FieldRow` and `LegalPage` (everything
-   * else in it comes from @ki4jlu/design-system), and none of those three,
-   * nor `AppUpdateProvider`, imports `contexts/ModalContext` at all. Every
-   * `useModalContext()` call site sits inside this authenticated tree —
-   * `grep -rn "useModalContext()" src` is the check, and it is a grep and
-   * not a number here on purpose, so it cannot go stale. Moving the
-   * provider anyway would have been a second, unmotivated change in the
-   * KI-740 diff. If an unauthenticated surface ever does need a confirm
-   * dialog, it has the same latent bug and the same fix applies.
-   */
+  /* The toast provider sits at the root (AppRoot), not here: the public
+   * pages outside this tree (the login, the legal pages, the password setup)
+   * toast too, and a second provider would split the store in two.
+   * `ModalProvider` stays here: every `useModalContext()` call site is inside
+   * this signed-in tree (`grep -rn "useModalContext()" src`). */
+  const { user } = useAuth();
+
   return (
     <ModalProvider>
       {/* Over every view: the AI-use notice until the user accepted it. */}
       <PolicyAcceptanceGate>
         {/* One notification stream per tab, for every authenticated view. */}
-        <NotificationsProvider>
-          <AuthenticatedAppInner />
-        </NotificationsProvider>
+        <ChatTurnSession key={user?.id}>
+          <NotificationsProvider>
+            <AuthenticatedAppInner />
+          </NotificationsProvider>
+        </ChatTurnSession>
       </PolicyAcceptanceGate>
       <UploadStorageNoticeDialog />
       {/* „Neue Version?" after an upload, „Durch neuere Version ersetzen" (Atlas#242). */}
@@ -121,7 +111,6 @@ function AuthenticatedAppInner() {
   // `[data-theme="dark"]` for every OS-following user.
   const { resolvedTheme, t } = useTheme();
   const { user, token, siteConfigs } = useAuth();
-  const { showConfirm } = useModalContext();
   const toast = useToast();
 
   // The URL names the view (routing/routes.ts); `navigateTo` changes it.
@@ -131,6 +120,9 @@ function AuthenticatedAppInner() {
 
   // Local state kept here to avoid circular deps with useKnowledgeBases
   const [currentKb, setCurrentKb] = useState<KnowledgeBase | null>(null);
+  // Bumped when a topic's settings were edited from the admin console: the
+  // open topic's start page and the Discover catalog re-read.
+  const [topicSettingsRevision, setTopicSettingsRevision] = useState(0);
   // A chat URL (`/c/<id>`) names the chat alone; its topic is the chat's own.
   const routeChatId = route.view === 'chat' ? route.chatId : null;
   const chatTopic = useChatTopic(routeChatId);
@@ -146,6 +138,7 @@ function AuthenticatedAppInner() {
    * it, by its breadcrumb or the browser's back, returns to the KB-Übersicht,
    * and any other navigation closes it. */
   const router = useRouter();
+  const currentLocation = useCallback(() => router.history.location.href, [router]);
   const advanced = (useLocation().state as { ragSettingsKb?: { id: string; name: string } } | undefined)?.ragSettingsKb ?? null;
   const openAdvancedSettings = useCallback((kb: { id: string; name: string }) => {
     router.history.push(router.history.location.href, { ragSettingsKb: { id: kb.id, name: kb.name } });
@@ -188,9 +181,13 @@ function AuthenticatedAppInner() {
   const onReadOnly = useCallback((refusedKb: KnowledgeBase) => {
     setCurrentKb(current => current === refusedKb ? { ...current, chatReadOnly: true } : current);
   }, []);
+  const openRunningTurn = useCallback((chatId: string) => navigateTo({ view: 'chat', chatId }), [navigateTo]);
   const chat = useChat({
     onJoinRequired,
     onReadOnly,
+    userId: user?.id,
+    onOpenRunningTurn: openRunningTurn,
+    chatVisible: onTopic,
     onInsert: insertChat,
     currentKb, files: fileMgmt.files, enhance: kbSettings.enhance,
     reasoningEnabled: kbSettings.reasoningEnabled,
@@ -301,7 +298,7 @@ function AuthenticatedAppInner() {
       // The server's spelling of the id (e.g. an upper-case UUID typed into
       // the URL) — otherwise the two ids never agree and this runs forever.
       const r = sync.route;
-      if (kb.id !== routeKbId && (r.view === 'kb' || r.view === 'global-kb-settings')) {
+      if (kb.id !== routeKbId && r.view === 'kb') {
         sync.navigateTo({ view: r.view, kbId: kb.id }, { replace: true });
       }
     });
@@ -309,12 +306,10 @@ function AuthenticatedAppInner() {
   }, [routeKbId, currentKbId, searchEntry, remember, isKbDenied, resetChat, setChats]);
 
   /* URLs the signed-in user may not open land somewhere they may, by
-   * replacing the URL: an unknown path, and the public-topic editor for anyone
-   * outside the admin console's audience or for a topic that is not public.
-   * The server refuses these anyway; this keeps the UI from rendering a page
-   * whose every request fails. (The admin console itself is a dialog with its
-   * own parameter, `?admin=`, guarded in AppUserMenu.) */
-  const isSystemAdmin = user?.role === 'admin' || user?.role === 'superadmin';
+   * replacing the URL: an unknown path (the old public-topic editor
+   * `/kb/<id>/admin` among them), a chat that cannot be opened, an invite link.
+   * (The admin console itself is a dialog with its own parameter, `?admin=`,
+   * guarded in AppUserMenu.) */
   const redirect: Parameters<typeof navigateTo>[0] | null =
     view === 'not-found' ? { view: 'my-topics' }
     // A chat that is not the caller's, gone, a library chat, or whose lookup failed (already toasted).
@@ -322,8 +317,6 @@ function AuthenticatedAppInner() {
       || (routeChatId === chat.activeChatId && chat.chatLoadStatus === 'missing')) ? { view: 'my-topics' }
     // A glossary invite link reached inside the running app: its token goes to the join dialog (below).
     : view === 'join-glossary' ? { view: 'my-topics' }
-    : view === 'global-kb-settings' && !isSystemAdmin ? { view: 'my-topics' }
-    : view === 'global-kb-settings' && routeKb && !routeKb.isGlobal ? { view: 'kb', kbId: routeKb.id }
     : null;
   // A dead URL is replaced, so back does not return to it. That holds for a
   // chat lookup that merely FAILED (network, 5xx) too: pushed, back would land
@@ -386,7 +379,7 @@ function AuthenticatedAppInner() {
     openKbById: kbMgmt.handleOpenKbById,
     previewSource: webTools.handlePreviewSource,
     openChatRoute,
-    selectChat: chat.handleSelectChat,
+    currentLocation,
   });
 
   // Lifecycle effects
@@ -427,12 +420,6 @@ function AuthenticatedAppInner() {
   const handleUpdateKBSettings = async (data: Record<string, unknown>): Promise<boolean> => {
     if (!currentKb) return false;
 
-    if (data.embeddingModel && data.embeddingModel !== currentKb.embeddingModel && currentKb.embeddingModel !== null) {
-      if (!await showConfirm(t('embeddingModelChangeConfirm'))) {
-        return false;
-      }
-    }
-
     try {
       await kbMgmt.saveKbSettings(currentKb.id, data);
       if (typeof data.isPro === 'boolean') kbSettings.setIsPro(data.isPro);
@@ -455,6 +442,11 @@ function AuthenticatedAppInner() {
    * home branch before too, so nothing about re-render behaviour changes, and
    * a memo here would have to sit above every early return for no gain. */
   const appNav: AppNavContextValue = {
+    onTopicSettingsEdited: (kbId) => {
+      void kbMgmt.fetchKBs({ silent: true });
+      setTopicSettingsRevision(n => n + 1);
+      if (currentKb?.id === kbId) void kbMgmt.refreshKb(kbId);
+    },
     onViewMyTopics: goHome,
     onViewSharedTopics: () => navigateTo({ view: 'shared-topics' }),
     onViewDiscover: () => navigateTo({ view: 'discover' }),
@@ -463,8 +455,9 @@ function AuthenticatedAppInner() {
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
-    onEditGlobalKb: (kb) => kbMgmt.handleOpenGlobalKbSettings(kb.id),
-    onViewLegal: (page) => navigateTo({ view: page }),
+    // A new tab: the legal pages are public, outside this tree, so the same tab
+    // would unmount the app with its unsent drafts and running answers.
+    onViewLegal: (page) => { window.open(router.buildLocation({ to: LEGAL_PATHS[page] }).href, '_blank', 'noopener'); },
     onOpenTopic: searchNav.openTopic,
     onOpenSource: (source) => { void searchNav.openSource(source); },
     onOpenChat: (target) => { void searchNav.openChat(target); },
@@ -495,8 +488,10 @@ function AuthenticatedAppInner() {
   const openingChat = !!searchEntry || routeChatPending || chat.chatLoadStatus === 'loading';
   const verifyingActiveChat = searchEntry && routeChatId === chat.activeChatId && searchEntry.kbId === currentKbId;
   const topicKb = onTopic ? (verifyingActiveChat ? currentKb : routeKb) : null;
+  const turns = useChatTurns();
   const hostActions = {
     openChat: (c) => {
+      if (c.id === chat.activeChatId && !chat.chatLoadFailed) turns?.resumeRead(c.id);
       if (topicKb && !searchEntry && c.kbId === topicKb.id) {
         // The chat already on screen is not loaded again: that would replace
         // the local state of a running answer. Unless its load failed: then
@@ -534,22 +529,6 @@ function AuthenticatedAppInner() {
   if (redirect) return <LoadingFallback />;
 
   // Early returns for non-KB views
-  if (view === 'global-kb-settings' && routeKb) {
-    return (
-      <Suspense fallback={<div className="loading-spinner"><Loader2 className="animate-spin" /></div>}>
-        <GlobalKbSettings
-          kb={routeKb}
-          onBack={() => { kbMgmt.fetchKBs(); goHome(); }}
-          onOpenKb={() => { kbMgmt.handleSelectKB(routeKb); }}
-          onUpdate={(updated) => {
-            setCurrentKb(updated);
-            kbMgmt.setGlobalKbs(prev => prev.map(k => k.id === updated.id ? updated : k));
-          }}
-        />
-      </Suspense>
-    );
-  }
-
   // Per-KB RAG settings / evals / workflow — the URL-less page above
   // (`advanced`). The operator tuning surface; every endpoint it calls is
   // kbAdvancedChain. Entry point: „RAG-Settings" in the row menu of the admin
@@ -574,10 +553,6 @@ function AuthenticatedAppInner() {
         </div>
       </div>
     );
-  }
-
-  if (view === 'terms' || view === 'privacy' || view === 'accessibility') {
-    return <LegalPage page={view} onBack={goHome} siteConfigs={siteConfigs} />;
   }
 
   /* The overview pages and the topic view share ONE shell (`AppFrame`),
@@ -652,6 +627,7 @@ function AuthenticatedAppInner() {
       setSystemPromptOpen: topicSettings.setOpen,
       systemPromptSection: topicSettings.section,
       setSystemPromptSection: topicSettings.setSection,
+      settingsRevision: topicSettingsRevision,
     };
 
     topic = {
@@ -681,6 +657,7 @@ function AuthenticatedAppInner() {
       <DiscoverView
         onJoinTopic={kbMgmt.joinTopic}
         onOpenKbById={kbMgmt.handleOpenKbById}
+        catalogRevision={topicSettingsRevision}
       />
     );
   } else if (view === 'translator') {

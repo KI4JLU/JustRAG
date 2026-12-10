@@ -171,7 +171,7 @@ func GenerateEmbeddings(ctx context.Context, resolver *ConfigResolver, texts []s
 	}
 
 	const maxAttempts = 3
-	backoff := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}
+	backoff := retryBaseDelay(ctx)
 	timeout := 15*time.Second + time.Duration(len(uncachedTexts))*2*time.Second
 
 	// Construct the HTTP client once so its connection pool is reused across
@@ -223,7 +223,7 @@ func GenerateEmbeddings(ctx context.Context, resolver *ConfigResolver, texts []s
 
 		// Don't sleep after the final attempt.
 		if attempt < maxAttempts-1 {
-			t := time.NewTimer(backoff[attempt])
+			t := time.NewTimer(backoff << attempt)
 			select {
 			case <-ctx.Done():
 				t.Stop()
@@ -402,7 +402,7 @@ func packLateChunkingWindows(chunks []string, maxTokens int) []lateChunkingWindo
 
 func doLateChunkedBatchWithRetry(ctx context.Context, client *Client, model string, dimensions int, texts []string, timeout time.Duration) ([][]float64, error) {
 	const maxAttempts = 3
-	backoff := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}
+	backoff := retryBaseDelay(ctx)
 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
@@ -437,7 +437,7 @@ func doLateChunkedBatchWithRetry(ctx context.Context, client *Client, model stri
 
 		lastErr = err
 		if attempt < maxAttempts-1 {
-			t := time.NewTimer(backoff[attempt])
+			t := time.NewTimer(backoff << attempt)
 			select {
 			case <-ctx.Done():
 				t.Stop()

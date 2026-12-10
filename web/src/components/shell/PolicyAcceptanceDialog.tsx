@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import axios from 'axios';
-import { useLocation } from '@tanstack/react-router';
 import { NoticeDialog, NoticeDialogLink } from '@ki4jlu/design-system';
 import { API_BASE_URL } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
@@ -8,11 +7,10 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { errorInfo, userErrorMessage } from '../../utils/userErrors';
 import { PolicyClearedContext } from './policyCleared';
+import { LEGAL_PATHS } from '../../routing/legal';
 
 const POLICY_URL = `${API_BASE_URL}/api/user/policy-acceptance`;
 
-/** The legal pages the notice links to; the gate stays off on them so they can be read first. */
-const LEGAL_PATHS = new Set(['/terms', '/privacy', '/accessibility']);
 
 /** GET/POST /api/user/policy-acceptance (API.md § Usage-policy acceptance). */
 interface PolicyState {
@@ -44,7 +42,6 @@ const STATE_TIMEOUT_MS = 10_000;
  * are not gated.
  */
 export function PolicyAcceptanceGate({ children }: { children: ReactNode }) {
-    const { pathname } = useLocation();
     const [state, setState] = useState<PolicyState | null>(null);
     // The newest request failed. Shown only while no state is known yet.
     const [failed, setFailed] = useState(false);
@@ -99,16 +96,15 @@ export function PolicyAcceptanceGate({ children }: { children: ReactNode }) {
         setState(res.data);
     }, [load]);
 
-    const exempt = LEGAL_PATHS.has(pathname);
-    const unknown = state === null && !exempt;
-    const cleared = exempt || (state !== null && !state.required);
+    const unknown = state === null;
+    const cleared = state !== null && !state.required;
     return (
         <PolicyClearedContext.Provider value={cleared}>
             <div className="contents" inert={unknown} aria-busy={unknown && !failed}>
                 {children}
             </div>
             {unknown && failed && <PolicyLoadFailedDialog onRetry={load} />}
-            {state?.required && !exempt && (
+            {state?.required && (
                 <PolicyAcceptanceDialog key={state.version} version={state.version} onAccept={accept} onStale={() => void load()} />
             )}
         </PolicyClearedContext.Provider>
@@ -191,9 +187,9 @@ export function PolicyAcceptanceDialog({ version, onAccept, onStale }: PolicyAcc
             <p>{t('policyNoticeCheckOutput')}</p>
             <p>
                 {beforeTerms}
-                <NoticeDialogLink href="/terms">{t('termsOfUseTitle')}</NoticeDialogLink>
+                <NoticeDialogLink href={LEGAL_PATHS.terms}>{t('termsOfUseTitle')}</NoticeDialogLink>
                 {between}
-                <NoticeDialogLink href="/privacy">{t('privacyPolicyTitle')}</NoticeDialogLink>
+                <NoticeDialogLink href={LEGAL_PATHS.privacy}>{t('privacyPolicyTitle')}</NoticeDialogLink>
                 {afterPrivacy}
             </p>
         </NoticeDialog>

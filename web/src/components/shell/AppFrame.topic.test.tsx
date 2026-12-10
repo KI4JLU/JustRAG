@@ -348,8 +348,9 @@ describe('AppFrame, topic open Chrome-Leiste', () => {
     const gear = within(screen.getByTestId('actions')).getByRole('button', { name: /topicSettingsButton/ });
     expect(gear).not.toHaveAttribute('aria-pressed');
     expect(gear.querySelector('[data-slot="topic-settings-dot"]')).not.toBeNull();
-    // The diff is read for this topic, and again when the settings window closes.
-    expect(useTopicSettingsDiff).toHaveBeenLastCalledWith('kb1', false);
+    // The diff is read for this topic, and again when the settings window closes or the admin
+    // console saved them (open | revision).
+    expect(useTopicSettingsDiff).toHaveBeenLastCalledWith('kb1', 'false|0');
   });
 
   it('zeigt einem KB-Admin ohne Eigentum das Zahnrad ebenfalls', () => {

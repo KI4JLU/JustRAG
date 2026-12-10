@@ -33,12 +33,6 @@ type GlobalKBRow struct {
 	SystemPrompt   *string   `json:"systemPrompt"   db:"system_prompt"`
 	HeaderText     *string   `json:"headerText"     db:"header_text"`
 	ExamplePrompts *string   `json:"examplePrompts" db:"example_prompts"`
-	AIConfigID     *string   `json:"aiConfigId"     db:"ai_config_id"`
-	ChatModel      *string   `json:"chatModel"      db:"chat_model"`
-	EmbeddingModel *string   `json:"embeddingModel" db:"embedding_model"`
-	RerankModel    *string   `json:"rerankModel"    db:"rerank_model"`
-	TTSModel       *string   `json:"ttsModel"       db:"tts_model"`
-	SttModel       *string   `json:"sttModel"       db:"stt_model"`
 	CreatedAt      time.Time `json:"createdAt"      db:"created_at"`
 
 	// What the „Entdecken" card shows next to the description (kbcatalog
@@ -81,12 +75,6 @@ type GlobalKBUpdate struct {
 	SystemPrompt   *string         `json:"systemPrompt"`
 	HeaderText     *string         `json:"headerText"`
 	ExamplePrompts *string         `json:"examplePrompts"`
-	AIConfigID     *string         `json:"aiConfigId"`
-	ChatModel      *string         `json:"chatModel"`
-	EmbeddingModel *string         `json:"embeddingModel"`
-	RerankModel    *string         `json:"rerankModel"`
-	TTSModel       *string         `json:"ttsModel"`
-	SttModel       *string         `json:"sttModel"`
 	NullFields     map[string]bool `json:"-"`
 }
 
@@ -218,7 +206,7 @@ func (u *GlobalKBUpdate) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	u.NullFields = make(map[string]bool)
-	nullable := []string{"description", "systemPrompt", "headerText", "examplePrompts", "aiConfigId", "chatModel", "embeddingModel", "rerankModel", "ttsModel", "sttModel"}
+	nullable := []string{"description", "systemPrompt", "headerText", "examplePrompts"}
 	for _, f := range nullable {
 		if v, ok := raw[f]; ok && string(v) == "null" {
 			u.NullFields[f] = true

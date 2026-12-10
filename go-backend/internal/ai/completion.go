@@ -223,7 +223,7 @@ func generateCompletionStructuredInner(ctx context.Context, config *ResolvedConf
 
 	// Retry loop: up to 3 attempts with exponential backoff (2s, 4s, 8s).
 	const maxAttempts = 3
-	backoff := 2 * time.Second
+	backoff := retryBaseDelay(ctx)
 
 	// Construct the HTTP client once so its connection pool is reused across
 	// retries. Building it inside the loop allocated a fresh *http.Transport
@@ -420,7 +420,7 @@ func stripThinkTags(text string) (reasoning, content string) {
 
 // EffectiveChatModel returns the chat model a completion call with
 // modelOverride actually uses: the override when the resolved provider offers
-// it, otherwise the KB's resolved ChatModel (also for an empty override). It
+// it, otherwise the default ChatModel (also for an empty override). It
 // is the single selection rule shared by the completion entry points and by
 // callers (the index fingerprint) that must know which model really ran.
 func (c *ResolvedConfig) EffectiveChatModel(modelOverride string) string {

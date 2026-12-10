@@ -41,11 +41,6 @@ const personalKb: KnowledgeBase = {
   userId: 'owner-1',
   createdAt: '2026-01-01T00:00:00Z',
   isPro: false,
-  aiConfigId: null,
-  chatModel: null,
-  embeddingModel: null,
-  rerankModel: null,
-  ttsModel: null,
   myRole: 'owner',
 };
 
@@ -56,11 +51,6 @@ const joinedGlobalKb: KnowledgeBase = {
   userId: null,
   createdAt: '2026-01-01T00:00:00Z',
   isPro: false,
-  aiConfigId: null,
-  chatModel: null,
-  embeddingModel: null,
-  rerankModel: null,
-  ttsModel: null,
   isGlobal: true,
   isPublished: true,
   myRole: 'view',
@@ -388,27 +378,27 @@ describe('useKnowledgeBases saveKbSettings', () => {
     // The full row the server re-reads after the write. fileCount moved on
     // the server meanwhile (an ingest finished) — the client did not send it,
     // so seeing 8 proves the row was replaced, not patched with `data`.
-    const patched: KnowledgeBase = { ...starred, chatModel: 'gpt-x', fileCount: 8 };
+    const patched: KnowledgeBase = { ...starred, headerText: 'Hello', fileCount: 8 };
     mockedAxios.patch.mockResolvedValue({ data: patched });
 
     const { result } = setup();
     act(() => { result.current.setKbs([starred]); });
 
-    await act(async () => { await result.current.saveKbSettings('kb-1', { chatModel: 'gpt-x' }); });
+    await act(async () => { await result.current.saveKbSettings('kb-1', { headerText: 'Hello' }); });
 
-    expect(mockedAxios.patch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-1$/), { chatModel: 'gpt-x' });
+    expect(mockedAxios.patch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-1$/), { headerText: 'Hello' });
     const [saved] = result.current.kbs;
     expect(saved.isFavorite).toBe(true);
     expect(saved.userCategoryIds).toEqual(['cat-1']);
     expect(saved.memberCount).toBe(3);
     expect(saved.myRole).toBe('owner');
-    expect(saved.chatModel).toBe('gpt-x');
+    expect(saved.headerText).toBe('Hello');
     expect(saved.fileCount).toBe(8);
   });
 
   it('replaces a public topic in globalKbs and leaves kbs alone', async () => {
     const globalStarred: KnowledgeBase = { ...joinedGlobalKb, isFavorite: true, memberCount: 40 };
-    mockedAxios.patch.mockResolvedValue({ data: { ...globalStarred, rerankModel: 'rr-1' } });
+    mockedAxios.patch.mockResolvedValue({ data: { ...globalStarred, headerText: 'Hello' } });
 
     const { result } = setup();
     act(() => {
@@ -416,18 +406,18 @@ describe('useKnowledgeBases saveKbSettings', () => {
       result.current.setGlobalKbs([globalStarred]);
     });
 
-    await act(async () => { await result.current.saveKbSettings('kb-2', { rerankModel: 'rr-1' }); });
+    await act(async () => { await result.current.saveKbSettings('kb-2', { headerText: 'Hello' }); });
 
-    expect(result.current.globalKbs).toEqual([{ ...globalStarred, rerankModel: 'rr-1' }]);
+    expect(result.current.globalKbs).toEqual([{ ...globalStarred, headerText: 'Hello' }]);
     expect(result.current.kbs).toEqual([personalKb]);
   });
 
   it('updates the open KB only when it is the saved one', async () => {
-    const patched: KnowledgeBase = { ...starred, chatModel: 'gpt-x' };
+    const patched: KnowledgeBase = { ...starred, headerText: 'Hello' };
     mockedAxios.patch.mockResolvedValue({ data: patched });
 
     const { result } = setup();
-    await act(async () => { await result.current.saveKbSettings('kb-1', { chatModel: 'gpt-x' }); });
+    await act(async () => { await result.current.saveKbSettings('kb-1', { headerText: 'Hello' }); });
 
     const updater = setCurrentKb.mock.calls[0][0] as (prev: KnowledgeBase | null) => KnowledgeBase | null;
     expect(updater(null)).toBeNull();
@@ -441,7 +431,7 @@ describe('useKnowledgeBases saveKbSettings', () => {
     act(() => { result.current.setKbs([starred]); });
 
     await act(async () => {
-      await expect(result.current.saveKbSettings('kb-1', { chatModel: 'gpt-x' })).rejects.toThrow('403');
+      await expect(result.current.saveKbSettings('kb-1', { headerText: 'Hello' })).rejects.toThrow('403');
     });
 
     expect(result.current.kbs).toEqual([starred]);

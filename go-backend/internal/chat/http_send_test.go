@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/usage"
@@ -227,23 +226,6 @@ func TestSendMessage_MessageTooLong(t *testing.T) {
 	if !strings.Contains(resp["error"], "maximum length") {
 		t.Errorf("unexpected error body: %v", resp)
 	}
-}
-
-// ---------------------------------------------------------------------------
-// Test 3: handler compiles with correct method signature
-// ---------------------------------------------------------------------------
-
-func TestSendMessage_HandlerSignature(t *testing.T) {
-	// Verify the handler can be constructed and the method is present via
-	// an interface assertion. This is a compile-time check.
-	var _ http.HandlerFunc = (&Handler{
-		store:         newMockStore(),
-		aiResolver:    (*ai.ConfigResolver)(nil),
-		searchService: vector.Searcher(nil),
-	}).SendMessage
-
-	// If we reach here, the method exists with the correct signature.
-	t.Log("SendMessage method signature is correct")
 }
 
 // ---------------------------------------------------------------------------

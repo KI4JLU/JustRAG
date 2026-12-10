@@ -8,6 +8,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chatpolicy"
+	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/siteconfig"
 )
@@ -16,10 +17,8 @@ import (
 // Reader interfaces
 // ---------------------------------------------------------------------------
 
-// SiteConfigReader is the minimal site-config interface the chat layer needs.
-type SiteConfigReader interface {
-	GetSiteConfigValue(ctx context.Context, key string) (*string, error)
-}
+// SiteConfigReader is the single-key reader used by the chat layer.
+type SiteConfigReader = siteconfig.Reader
 
 // siteConfigBatchReader aliases the shared siteconfig.BatchReader. The single
 // source of truth lives in internal/siteconfig so a method-signature change on
@@ -29,36 +28,6 @@ type siteConfigBatchReader = siteconfig.BatchReader
 // ---------------------------------------------------------------------------
 // Generic helpers
 // ---------------------------------------------------------------------------
-
-// parseBool parses a trimmed, case-insensitive "true"/"1"/"false"/"0" into a
-// bool, falling back to def when v is nil or unparseable. Operators may set
-// "True", " false ", etc.; everything else returns def.
-func parseBool(v *string, def bool) bool {
-	if v == nil {
-		return def
-	}
-	switch strings.ToLower(strings.TrimSpace(*v)) {
-	case "true", "1":
-		return true
-	case "false", "0":
-		return false
-	default:
-		return def
-	}
-}
-
-// parseInt parses a trimmed integer clamped to [lo, hi]. Falls back to def
-// when v is nil, doesn't parse, or sits outside [lo, hi].
-func parseInt(v *string, def, lo, hi int) int {
-	if v == nil {
-		return def
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(*v))
-	if err != nil || n < lo || n > hi {
-		return def
-	}
-	return n
-}
 
 // parseFloat parses a trimmed float clamped to [lo, hi]. Falls back to def
 // when v is nil, doesn't parse, or sits outside [lo, hi].
@@ -81,33 +50,20 @@ func parseString(v *string) string {
 	return strings.TrimSpace(*v)
 }
 
-// readBool returns the parsed boolean value of key, or def when the reader is
-// nil, the key is missing, the read errors, or the value parses to neither
-// "true"/"1" nor "false"/"0". Comparison is case-insensitive and
-// whitespace-trimmed so operators can set "True", " false ", etc.
-func readBool(ctx context.Context, r SiteConfigReader, key string, def bool) bool {
-	if r == nil {
-		return def
-	}
-	v, err := r.GetSiteConfigValue(ctx, key)
-	if err != nil {
-		return def
-	}
-	return parseBool(v, def)
+func parseBool(v *string, def bool) bool {
+	return siteconfig.ParseBool(v, def)
 }
 
-// readInt returns the parsed integer value of key, clamped to [lo, hi]. Falls
-// back to def when the reader is nil, the key is missing, the read errors,
-// the value doesn't parse, or the parsed value is outside [lo, hi].
+func parseInt(v *string, def, lo, hi int) int {
+	return siteconfig.ParseInt(v, def, lo, hi)
+}
+
+func readBool(ctx context.Context, r SiteConfigReader, key string, def bool) bool {
+	return siteconfig.ReadBool(ctx, r, key, def)
+}
+
 func readInt(ctx context.Context, r SiteConfigReader, key string, def, lo, hi int) int {
-	if r == nil {
-		return def
-	}
-	v, err := r.GetSiteConfigValue(ctx, key)
-	if err != nil {
-		return def
-	}
-	return parseInt(v, def, lo, hi)
+	return siteconfig.ReadInt(ctx, r, key, def, lo, hi)
 }
 
 // readFloat returns the parsed float value of key, clamped to [lo, hi]. Falls
@@ -170,17 +126,17 @@ func readSiteConfigBatch(ctx context.Context, reader SiteConfigReader, keys []st
 // value as a fallback when no per-task override is set.
 //
 // Empty (default) preserves the legacy behaviour: each task falls
-// back directly to the KB's chat model. Operators set this once
+// back directly to the default chat model. Operators set this once
 // (e.g. "gemma-4-4b-it") to point every fast-tier task at a smaller
 // model in one configuration change instead of duplicating the same
 // override across 6+ keys. Tunable via "model_tier_fast".
 //
 // The reasoning tier is not gated by a sibling key in v1 — answer
 // generation, plan decomposition, and the refine path already use
-// the KB chat model directly, so a "model_tier_reasoning" knob would
+// the default chat model directly, so a "model_tier_reasoning" knob would
 // duplicate the existing default. If a deployment ever wants to
 // route reasoning-heavy tasks to a separately-configured model
-// instead of the KB chat model, that's a follow-up.
+// instead of the default chat model, that's a follow-up.
 func ChatModelTierFast(ctx context.Context, reader SiteConfigReader) string {
 	return readString(ctx, reader, "model_tier_fast")
 }
@@ -189,7 +145,7 @@ func ChatModelTierFast(ctx context.Context, reader SiteConfigReader) string {
 // task. Resolution chain (first non-empty wins):
 //  1. per-task override (perTaskKey, e.g. "crag_grader_model")
 //  2. model_tier_fast (deployment-wide fast-tier default)
-//  3. "" (caller falls back to the KB's default chat model)
+//  3. "" (caller falls back to the default chat model)
 //
 // Trimmed strings; whitespace-only counts as empty so a config
 // scrub doesn't accidentally pin a task to "   ".
@@ -236,16 +192,6 @@ func FactcheckEnabled(ctx context.Context, reader SiteConfigReader) bool {
 // → on (matches the no-row-set production case).
 func CitationValidationEnabled(ctx context.Context, reader SiteConfigReader) bool {
 	return readBool(ctx, reader, "citation_validation_enabled", true)
-}
-
-// AdaptiveRoutingEnabled reports whether the Phase 2 §C tiered routing
-// should fire. When true, PrepareChatContext disables CRAG for queries
-// the Phase 1 classifier labeled QueryTypeLookup (and that didn't carry
-// an explicit Enhance setting from the caller). Default off — existing
-// deployments are bit-for-bit unchanged. Tunable via site_configs key
-// "adaptive_routing_enabled".
-func AdaptiveRoutingEnabled(ctx context.Context, reader SiteConfigReader) bool {
-	return readBool(ctx, reader, "adaptive_routing_enabled", false)
 }
 
 // RAGASSamplingEnabled reports whether the production-traffic RAGAS sampling
@@ -307,7 +253,7 @@ func ChatCitationSpansEnabled(ctx context.Context, reader SiteConfigReader) bool
 
 // ChatCitationSpansModel resolves the fast-tier model for the span
 // extractor: per-task override ("chat_citation_spans_model") →
-// model_tier_fast → "" (caller falls back to the KB's chat model).
+// model_tier_fast → "" (caller falls back to the default chat model).
 func ChatCitationSpansModel(ctx context.Context, reader SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, reader, "chat_citation_spans_model")
 }
@@ -440,7 +386,7 @@ func ChatFactualityVerifierAlwaysRun(ctx context.Context, reader SiteConfigReade
 }
 
 // ChatFactualityVerifierModel returns the LLM model override for the
-// verifier call. Empty string = caller falls back to the KB default
+// verifier call. Empty string = caller falls back to the default
 // chat model. Falls back through the fast-tier chain (per-task →
 // `model_tier_fast` → empty). Tunable via
 // "chat_factuality_verifier_model".
@@ -525,7 +471,7 @@ func ChatPlanExecuteDAGIterative(ctx context.Context, reader SiteConfigReader) b
 // for the AP-D3 critic. Falls back through the fast-tier chain
 // (per-task → `model_tier_fast` → empty). When still empty, the
 // caller falls back to the planning model (chat_plan_execute_model)
-// and ultimately to the KB chat model. Operators usually point at
+// and ultimately to the default chat model. Operators usually point at
 // a small fast model — the critic is classification, not reasoning.
 func ChatPlanExecuteDAGIterativeModel(ctx context.Context, reader SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, reader, "chat_plan_execute_dag_iterative_model")
@@ -547,8 +493,8 @@ func ChatSelfRAGEnabled(ctx context.Context, reader SiteConfigReader) bool {
 
 // ChatSelfRAGModel returns the LLM model override for Self-RAG.
 // Falls back through the fast-tier chain (per-task →
-// `model_tier_fast` → empty). When still empty the caller uses the
-// KB chat model. Same model class as the factuality verifier —
+// `model_tier_fast` → empty). When still empty the caller uses
+// the default chat model. Same model class as the factuality verifier —
 // Gemma/Qwen3 4B handles the structured-output verification well
 // enough.
 func ChatSelfRAGModel(ctx context.Context, reader SiteConfigReader) string {
@@ -599,7 +545,7 @@ func ChatLongmemDecayDays(ctx context.Context, reader SiteConfigReader) int {
 // ChatLongmemExtractionModel returns the LLM model override for
 // the salient-fact extractor. Falls back through the fast-tier
 // chain (per-task → `model_tier_fast` → empty); when still empty
-// the caller uses the KB chat model. Operators usually point at a
+// the caller uses the default chat model. Operators usually point at a
 // small/fast model — the task is structured-output, not
 // reasoning, so Gemma/Qwen3-class
 // 4B models do well.
@@ -645,7 +591,7 @@ func ChatLongmemConflictResolution(ctx context.Context, reader SiteConfigReader)
 // ChatLongmemConflictModel returns the LLM model override for the
 // T1-3 conflict classifier. Same fast-tier chain as the other
 // longmem helpers: per-task → model_tier_fast → empty (caller
-// then uses the KB chat model). Tunable via
+// then uses the default chat model). Tunable via
 // "chat_longmem_conflict_model".
 func ChatLongmemConflictModel(ctx context.Context, reader SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, reader, "chat_longmem_conflict_model")
@@ -796,7 +742,7 @@ func ChatLongContextMapConcurrency(ctx context.Context, reader SiteConfigReader)
 
 // ChatLongContextMapModel is the model for the map-stage findings extractor.
 // Fast-tier chain: per-task key → model_tier_fast → empty (caller then uses
-// the KB chat model). Tunable via "chat_longcontext_map_model".
+// the default chat model). Tunable via "chat_longcontext_map_model".
 func ChatLongContextMapModel(ctx context.Context, reader SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, reader, "chat_longcontext_map_model")
 }
@@ -996,7 +942,7 @@ func ChatGraphRoutingPPRTripleFilterEnabled(ctx context.Context, reader SiteConf
 }
 
 // ChatGraphRoutingPPRTripleFilterModel resolves the fast-tier model for the
-// triple-filter via the per-task key → model_tier_fast → KB default chain.
+// triple-filter via the per-task key → model_tier_fast → default chat model chain.
 func ChatGraphRoutingPPRTripleFilterModel(ctx context.Context, reader SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, reader, "chat_graph_routing_ppr_triple_filter_model")
 }
@@ -1081,16 +1027,18 @@ func ChatPlanExecuteToolAware(ctx context.Context, reader SiteConfigReader) bool
 	return readBool(ctx, reader, "chat_plan_execute_tool_aware", false)
 }
 
-// ChatCodeExecEnabled gates the AP-B2 code_exec MCP tool. Default
-// false. Tunable via "chat_code_exec_enabled". The site_config gate
-// is evaluated at every tool invocation (not at registry
-// construction) so an admin can flip it at runtime without restart.
-// Operators MUST verify the gVisor runtime + container image are
-// configured before flipping this — the tool returns "disabled"
-// errors on each call until then, but enabling it without the
-// runtime in place will surface a docker-run failure to the user.
+// ChatCodeExecEnabled is the switch of the code_exec tool
+// ("chat_code_exec_enabled"): GLOBAL-ONLY, default off, read at every call.
+// The tool also needs the sandbox service, see ChatCodeExecAvailable.
 func ChatCodeExecEnabled(ctx context.Context, reader SiteConfigReader) bool {
 	return readBool(ctx, reader, "chat_code_exec_enabled", false)
+}
+
+// ChatCodeExecAvailable reports whether code_exec can work: the switch is on
+// and the sandbox is configured (exec is nil otherwise). A chat offers the
+// tool only then.
+func ChatCodeExecAvailable(ctx context.Context, reader SiteConfigReader, exec *codeexec.Executor) bool {
+	return exec != nil && ChatCodeExecEnabled(ctx, reader)
 }
 
 // ChatSQLQueryEnabled gates the sql_query MCP tool. GLOBAL-ONLY (no
@@ -1183,7 +1131,7 @@ func ResolveTabularRouterConfig(ctx context.Context, reader SiteConfigReader) Ta
 
 // ChatTabularRouterModel returns the model the router's SQL generator uses.
 // Falls back through the fast-tier chain (per-task → `model_tier_fast` →
-// empty; empty lets the caller use the KB default chat model). Tunable via
+// empty; empty lets the caller use the default chat model). Tunable via
 // "chat_tabular_router_model".
 func ChatTabularRouterModel(ctx context.Context, reader SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, reader, "chat_tabular_router_model")
@@ -1250,7 +1198,7 @@ func ChatKBRouterMinConfidence(ctx context.Context, reader SiteConfigReader) flo
 // ChatKBRouterModel returns the LLM model override for the router
 // classifier. Falls back through the fast-tier chain (per-task →
 // `model_tier_fast` → empty); when still empty the caller uses
-// the KB default chat model. Tunable via "chat_kb_router_model".
+// the default chat model. Tunable via "chat_kb_router_model".
 func ChatKBRouterModel(ctx context.Context, reader SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, reader, "chat_kb_router_model")
 }
@@ -1488,7 +1436,7 @@ func MultipassMinChunks(ctx context.Context, reader SiteConfigReader) int {
 // MultipassExtractionModel returns the LLM model override for the per-chunk
 // extraction call. Falls back through the fast-tier resolution chain
 // (per-task -> "model_tier_fast" -> empty); when still empty the caller
-// uses the KB chat model. Extraction is short, structured ("output only
+// uses the default chat model. Extraction is short, structured ("output only
 // the facts directly relevant to the query"), so a small fast model does
 // well. Tunable via "multipass_extraction_model".
 func MultipassExtractionModel(ctx context.Context, reader SiteConfigReader) string {
@@ -1544,7 +1492,7 @@ func RaptorBranchingFactor(ctx context.Context, reader SiteConfigReader) int {
 // RaptorSummaryModel returns the LLM model override for the
 // per-cluster summary call. Falls back through the fast-tier
 // resolution chain (per-task → "model_tier_fast" → empty). When
-// still empty the caller uses the KB chat model. Summary is
+// still empty the caller uses the default chat model. Summary is
 // constrained-output (≤4 sentences, preserve entities/dates) — a
 // small fast model does well. Tunable via "raptor_summary_model".
 func RaptorSummaryModel(ctx context.Context, reader SiteConfigReader) string {
@@ -1630,7 +1578,7 @@ func DescribeImageEnabled(ctx context.Context, reader SiteConfigReader) bool {
 
 // DescribeImageModel resolves the vision model for image description:
 // describe_image_model → model_tier_fast → "" (caller errors when empty,
-// since the KB chat model is not assumed vision-capable).
+// since the default chat model is not assumed vision-capable).
 func DescribeImageModel(ctx context.Context, reader SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, reader, "describe_image_model")
 }
@@ -1661,7 +1609,7 @@ func ChatCorpusTableConcurrency(ctx context.Context, r SiteConfigReader) int {
 
 // ChatCorpusTableModel returns the LLM model override for column planning
 // and per-file extraction. Resolution chain: per-task override →
-// model_tier_fast → "" (caller falls back to the KB chat model). Tunable
+// model_tier_fast → "" (caller falls back to the default chat model). Tunable
 // via "chat_corpus_table_model".
 func ChatCorpusTableModel(ctx context.Context, r SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, r, "chat_corpus_table_model")
@@ -1687,7 +1635,7 @@ func CompareEnabled(ctx context.Context, r SiteConfigReader) bool {
 
 // CompareModel returns the LLM model for the comparison section-synthesis
 // calls. Falls back through the fast-tier chain (per-task → model_tier_fast →
-// empty); when still empty the caller uses the KB default chat model. Tunable
+// empty); when still empty the caller uses the default chat model. Tunable
 // via "chat_compare_model".
 func CompareModel(ctx context.Context, r SiteConfigReader) string {
 	return ResolveFastTierModel(ctx, r, "chat_compare_model")

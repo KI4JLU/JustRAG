@@ -19,6 +19,8 @@ import { ageInDays, formatDate, formatRelativeCoarse } from '../../utils/dates';
 import { categoryDotColor } from '../kbSettings/assistant/startPageModel';
 
 interface KbCatalogPanelProps {
+    /** Re-reads the catalog when it changes (a topic was edited in the admin console). */
+    revision?: number;
     onJoinTopic: (id: string) => Promise<KbRole | null>;
     onOpenKb: (id: string) => void;
     topicFilter?: string;
@@ -210,7 +212,7 @@ const CatalogItem = memo(function CatalogItem({ entry, category, viewMode, onOpe
     );
 });
 
-export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, viewMode = 'card' }: KbCatalogPanelProps) {
+export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, viewMode = 'card', revision }: KbCatalogPanelProps) {
     const { t } = useTheme();
     const toast = useToast();
     const { catalogQuery: query } = useKbSearch();
@@ -264,7 +266,7 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
             clearTimeout(handle);
             controller.abort();
         };
-    }, [query, activeCategory, joinedOnly, fetchKey]);
+    }, [query, activeCategory, joinedOnly, fetchKey, revision]);
 
     const current = page?.key === fetchKey ? page : null;
     const loading = !current;

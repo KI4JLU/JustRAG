@@ -125,6 +125,11 @@ var sourcesSQL = `WITH ` + visibleKBsCTE + `
 // included) sees another user's chat, and the caller's own chat disappears
 // once its topic is no longer visible to them (e.g. membership removed).
 // Same parameter layout as sourcesSQL (searchMatch).
+// legacyResearchTypes are the chat types the worker's backfill moves into
+// the library (research.LegacyChatBackfill); until it has, their chats are
+// not offered: the chat route no longer opens them.
+const legacyResearchTypes = `('research', 'academic-research')`
+
 var chatsSQL = `WITH ` + visibleKBsCTE + `
 	SELECT c.id::text AS id, c.title, c.type, v.id::text AS kb_id, v.name AS kb_name, c.updated_at,
 	       CASE r.rank WHEN 0 THEN '` + MatchPrefix + `' WHEN 1 THEN '` + MatchSubstring + `'
@@ -140,6 +145,7 @@ var chatsSQL = `WITH ` + visibleKBsCTE + `
 	) r
 	WHERE v.role IS NOT NULL
 	  AND c.user_id = $1::uuid
+	  AND c.type NOT IN ` + legacyResearchTypes + `
 	  AND ` + searchMatch.matches("c.title") + `
 	ORDER BY r.rank,
 	         CASE WHEN r.rank = 2 THEN ` + searchMatch.similarity("c.title") + ` END DESC NULLS LAST,
@@ -178,6 +184,7 @@ var messagesSQL = `WITH ` + visibleKBsCTE + `,
 		JOIN visible_kbs v ON v.id = c.kb_id
 		WHERE v.role IS NOT NULL
 		  AND c.user_id = $1::uuid
+		  AND c.type NOT IN ` + legacyResearchTypes + `
 		  AND ` + messageTSVector("m.content") + ` @@ (SELECT q FROM query_ts)
 		ORDER BY m.chat_id, rank DESC, m.created_at DESC, m.id
 	)

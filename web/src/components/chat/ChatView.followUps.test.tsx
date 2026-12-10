@@ -35,7 +35,7 @@ vi.mock('../../hooks/useReducedMotion', () => ({
 const currentKb: KnowledgeBase = {
   id: 'kb1', name: 'Handbuch', description: null, userId: 'someone-else',
   createdAt: '2026-01-01', isPro: false, isGlobal: false,
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
 };
 
 vi.mock('../../contexts/KbCoreContext', () => ({
@@ -82,8 +82,6 @@ vi.mock('../../contexts/KbChatContext', () => ({
       handleFeedback: vi.fn(),
       handleSendMessage: (e: { preventDefault: () => void }) => e.preventDefault(),
       fetchChats: vi.fn(),
-      loadedResearchSession: null,
-      setLoadedResearchSession: vi.fn(),
     },
     enhance: null,
     setEnhance: vi.fn(),

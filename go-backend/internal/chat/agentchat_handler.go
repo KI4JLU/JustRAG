@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/justrag/go-backend/internal/agui"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/confluence"
 	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/httputil"
@@ -51,8 +53,11 @@ type AgentChatDeps struct {
 	Search     *vector.SearchService
 	Registry   *mcp.Registry // memory_* tools, dead-end web action; may be nil
 	Sessions   *adkbridge.PGSessionService
+	Auth       *auth.Middleware
 	Runs       *adkbridge.RunStore
 	Usage      usage.Recorder // may be nil
+	TurnRunner *chatturn.Runner
+	TurnReader *chatturn.Handler
 	// SessionMemory, when set, enables the memory_* tools on KBs with
 	// chat session memory on.
 	SessionMemory sessionmem.Store
@@ -68,7 +73,8 @@ type AgentChatDeps struct {
 	// legacy chat's WithFileDates); may be nil.
 	FileDates FileDateLookup
 
-	// Test seams: the answer model and the retrieval (PrepareChatContext).
+	// Test seams: live KB access, the answer model and retrieval (PrepareChatContext).
+	kbAccess kbaccess.KBStore
 	modelFor func(ctx context.Context, kbID string) (*adkbridge.Model, error)
 	prepare  func(ctx context.Context, p ChatContextParams) (*ChatContext, error)
 	// kbPrompt is Store.GetKBSystemPrompt; condense is CondenseFollowUp
@@ -87,7 +93,15 @@ type ConfluenceConnections interface {
 type AgentChatHandler struct{ d AgentChatDeps }
 
 // NewAgentChatHandler returns the handler.
-func NewAgentChatHandler(d AgentChatDeps) *AgentChatHandler { return &AgentChatHandler{d: d} }
+func NewAgentChatHandler(d AgentChatDeps) *AgentChatHandler {
+	if d.kbAccess == nil && d.Store != nil {
+		d.kbAccess = kbaccess.NewStore(d.Store.pool)
+	}
+	if d.TurnRunner != nil && d.Sessions != nil && d.Store != nil {
+		d.Sessions = d.Sessions.WithHistory(agentChatHistory{store: d.Store})
+	}
+	return &AgentChatHandler{d: d}
+}
 
 // ServeHTTP answers 403 without KB access and 404 {"error":"not_found"}
 // while the flag is off for the KB — both before anything is read, written
@@ -145,13 +159,32 @@ func (h *AgentChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		props = agentChatPropsOf(&in)
 	}
 
+	if h.d.TurnRunner != nil {
+		enabled, err := h.d.TurnRunner.Enabled(ctx)
+		if err != nil {
+			writeAsyncAdmissionError(ctx, w, err)
+			return
+		}
+		if enabled {
+			if !decoded {
+				writeAgentChatError(w, http.StatusBadRequest, "bad_request")
+				return
+			}
+			h.sendAsyncAgentChat(w, r.WithContext(ctx), access, reader, searcher, in, props)
+			return
+		}
+	}
+
 	if ChatSessionMemoryEnabled(ctx, reader) {
 		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
 	}
 	hooks := &agentChatHooks{store: h.d.Store, usage: h.d.Usage, started: time.Now()}
+	if h.d.TurnRunner != nil {
+		hooks.historyChanged = h.d.TurnRunner.HistoryChanged
+	}
 	retriever := h.newRetriever(ctx, kbID, reader, searcher, props.language, hooks)
 	hooks.retriever = retriever
-	run, err := h.runner(ctx, kbID, reader, retriever, props, hooks)
+	run, err := h.runner(ctx, kbID, reader, retriever, props, hooks, false)
 	if err != nil {
 		logctx.From(ctx).Error("agentchat: build turn", "error", err)
 		writeAgentChatError(w, http.StatusInternalServerError, "internal_error")
@@ -286,11 +319,23 @@ func (h *AgentChatHandler) scope(access *kbaccess.KBAccessResult) agui.ScopeFunc
 			return adkbridge.Scope{}, agui.ErrUnauthorized
 		}
 		return adkbridge.Scope{
-			UserID:          user.ID,
-			KBID:            access.KB.ID,
-			Role:            access.Role,
-			IsGlobal:        access.KB.IsGlobal,
-			Capabilities:    access.Capabilities(),
+			UserID:       user.ID,
+			KBID:         access.KB.ID,
+			Role:         access.Role,
+			IsGlobal:     access.KB.IsGlobal,
+			Capabilities: access.Capabilities(),
+			RefreshKBAccess: func(ctx context.Context) (*kbaccess.KBAccessResult, error) {
+				if h.d.Auth == nil {
+					return nil, errors.New("agent chat session validation unavailable")
+				}
+				if err := h.d.Auth.RevalidateSessionForWrite(ctx, user); err != nil {
+					return nil, err
+				}
+				if h.d.kbAccess == nil {
+					return nil, nil
+				}
+				return kbaccess.ResolveChatAccess(ctx, h.d.kbAccess, access.KB.ID, user.ID, user.Role, "")
+			},
 			AllowPrivileged: AgentsAllowPrivilegedTools(r.Context(), h.d.SiteConfig),
 		}, nil
 	}
@@ -298,7 +343,7 @@ func (h *AgentChatHandler) scope(access *kbaccess.KBAccessResult) agui.ScopeFunc
 
 // runner builds the turn's flow (model, tools, dead-end actions) and its
 // runner. Everything is per request: the retriever holds the turn's sources.
-func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever, props agentChatProps, hooks *agentChatHooks) (*runner.Runner, error) {
+func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteConfigReader, retriever *AgentRetriever, props agentChatProps, hooks *agentChatHooks, includeHistory bool) (*runner.Runner, error) {
 	model, err := h.model(ctx, kbID, props.reasoning)
 	if err != nil {
 		return nil, err
@@ -317,15 +362,16 @@ func (h *AgentChatHandler) runner(ctx context.Context, kbID string, reader SiteC
 		counter = FileCounterFromLimits(h.d.Files)
 	}
 	flow, err := NewAgentFlow(AgentFlowDeps{
-		Model:        model,
-		Retriever:    retriever,
-		Tools:        h.answerTools(ctx, kbID, reader, retriever),
-		FileCounter:  counter,
-		Allowed:      allowed,
-		ActDispatch:  act,
-		Available:    h.actionAvailable,
-		MaxToolCalls: maxToolCalls,
-		Language:     props.language,
+		Model:                model,
+		Retriever:            retriever,
+		Tools:                h.answerTools(ctx, kbID, reader, retriever),
+		FileCounter:          counter,
+		Allowed:              allowed,
+		ActDispatch:          act,
+		Available:            h.actionAvailable,
+		MaxToolCalls:         maxToolCalls,
+		IncludeAnswerHistory: includeHistory,
+		Language:             props.language,
 	})
 	if err != nil {
 		return nil, err

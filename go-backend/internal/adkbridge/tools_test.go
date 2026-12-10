@@ -81,10 +81,10 @@ func TestRoleRefusalPrecedesApproval(t *testing.T) {
 
 func TestPrivilegeRefusalPrecedesApproval(t *testing.T) {
 	rec := &recorder{}
-	ws := NewTool(ToolSpec{Name: "code_exec", Policy: PolicyFor("code_exec")}, rec.dispatch)
+	ws := NewTool(ToolSpec{Name: "sql_query", Policy: PolicyFor("sql_query")}, rec.dispatch)
 	evs := runWithScope(t, Scope{UserID: "u", KBID: "kb", Role: "owner"},
-		[][]ai.StreamChunk{toolTurn("c1", "code_exec", `{"code":"x"}`), textTurn("done")}, ws)
-	asked, refusal := toolOutcome(evs, "code_exec")
+		[][]ai.StreamChunk{toolTurn("c1", "sql_query", `{"code":"x"}`), textTurn("done")}, ws)
+	asked, refusal := toolOutcome(evs, "sql_query")
 	if asked || !strings.Contains(refusal, "is privileged") || rec.n != 0 {
 		t.Fatalf("asked=%v refusal=%q n=%d", asked, refusal, rec.n)
 	}
@@ -148,7 +148,7 @@ func TestKBWriteFollowsAddSources(t *testing.T) {
 
 func TestPrivilegedToolNeedsFlag(t *testing.T) {
 	rec := &recorder{}
-	ce := NewTool(ToolSpec{Name: "code_exec", Policy: PolicyFor("code_exec")}, rec.dispatch).(*dispatchTool)
+	ce := NewTool(ToolSpec{Name: "sql_query", Policy: PolicyFor("sql_query")}, rec.dispatch).(*dispatchTool)
 	ctx := WithScope(context.Background(), Scope{UserID: "u", KBID: "kb", Role: "owner"})
 	if _, err := ce.dispatchChecked(ctx, map[string]any{}); err == nil {
 		t.Fatal("privileged tool ran without AllowPrivileged")
@@ -290,5 +290,45 @@ func TestWebSearchNeedsNoPrivilegeButApproval(t *testing.T) {
 	}
 	if PolicyFor("web_search").Approval != ApprovalAlways {
 		t.Fatal("web_search must stay approval-always")
+	}
+}
+
+func TestVisibleErrorReachesModel(t *testing.T) {
+	ctx := WithScope(context.Background(), Scope{UserID: "u", KBID: "kb", Role: "view"})
+	wrapped := fmt.Errorf("mcp: kb_search: %w", &mcp.VisibleError{Msg: "sandbox busy", Err: errors.New("pod 10.0.0.1 full")})
+	tl := NewTool(ToolSpec{Name: "kb_search"}, failingDispatch(wrapped)).(*dispatchTool)
+	if got := tl.result(ctx, map[string]any{"query": "q"}); got["error"] != "sandbox busy" {
+		t.Fatalf("result = %v", got)
+	}
+	empty := NewTool(ToolSpec{Name: "kb_search"}, failingDispatch(&mcp.VisibleError{Err: errors.New("x")})).(*dispatchTool)
+	if got := empty.result(ctx, map[string]any{"query": "q"}); got["error"] != "tool failed" {
+		t.Fatalf("empty Msg result = %v", got)
+	}
+	plain := NewTool(ToolSpec{Name: "kb_search"}, failingDispatch(errors.New("boom"))).(*dispatchTool)
+	if got := plain.result(ctx, map[string]any{"query": "q"}); got["error"] != "tool failed" {
+		t.Fatalf("plain result = %v", got)
+	}
+}
+
+func TestCodeExecNeedsNoRole(t *testing.T) {
+	sc := Scope{UserID: "u"}
+	ctx := WithScope(context.Background(), sc)
+	rec := &recorder{}
+	ce := NewTool(ToolSpec{Name: "code_exec", Policy: PolicyFor("code_exec")}, rec.dispatch).(*dispatchTool)
+	if _, err := ce.dispatchChecked(ctx, map[string]any{"code": "x"}); err != nil || rec.n != 1 {
+		t.Fatalf("code_exec err=%v n=%d", err, rec.n)
+	}
+	kb := NewTool(ToolSpec{Name: "kb_search", Policy: PolicyFor("kb_search")}, rec.dispatch).(*dispatchTool)
+	if _, err := kb.dispatchChecked(ctx, map[string]any{"query": "q"}); !errors.Is(err, ErrForbiddenTool) {
+		t.Fatalf("kb_search err = %v", err)
+	}
+	// An empty RequiresRole is a missing policy, not "no role needed".
+	empty := NewTool(ToolSpec{Name: "code_exec", Policy: ToolPolicy{Approval: ApprovalNever}}, rec.dispatch).(*dispatchTool)
+	if _, err := empty.dispatchChecked(ctx, map[string]any{}); !errors.Is(err, ErrForbiddenTool) {
+		t.Fatalf("empty role err = %v", err)
+	}
+	acts := VisibleActions(sc, []Action{{ID: "c", Tool: "code_exec"}, {ID: "k", Tool: "kb_search"}}, []string{"code_exec", "kb_search"})
+	if len(acts) != 1 || acts[0].ID != "c" || acts[0].RequiresRole != "" {
+		t.Fatalf("actions = %+v", acts)
 	}
 }

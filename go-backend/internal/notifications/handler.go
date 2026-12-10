@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/logctx"
 )
@@ -370,7 +371,8 @@ func validatePreferences(prefs []Preference) error {
 
 // Stream handles GET /api/notifications/stream (Server-Sent Events). It
 // sends the unread state at once, then a `notification` event for each new
-// or updated entry and an `unread` event after every change. It ends when
+// or updated entry, an `unread` event after feed changes, and `chat.turn`
+// after changes to chat history. It ends when
 // the client leaves, the stream's lifetime or the caller's token expires,
 // the server shuts down (Hub.Drain), or the stream fell too far behind;
 // the client then reconnects and refetches.
@@ -444,6 +446,12 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 			// refetches the list as well as the badge.
 			return
 		case m := <-msgs:
+			if m.Chat != nil {
+				if !h.sendChatTurn(ctx, sw, userID, m.Chat) {
+					return
+				}
+				continue
+			}
 			if m.Refresh && writeEvent(sw, "refresh", struct{}{}) != nil {
 				return
 			}
@@ -461,6 +469,21 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+}
+
+func (h *Handler) sendChatTurn(ctx context.Context, sw *httputil.SSEStream, userID string, change *chatChange) bool {
+	event, err := chatturn.ReadHistoryEvent(ctx, h.store.pool, userID, change.ChatID)
+	switch {
+	case errors.Is(err, chatturn.ErrNotFound):
+		return true
+	case err != nil:
+		if ctx.Err() == nil {
+			logctx.From(ctx).Warn("notifications.stream_chat_turn_failed", "error", err)
+		}
+		return false
+	default:
+		return writeEvent(sw, "chat.turn", event) == nil
 	}
 }
 

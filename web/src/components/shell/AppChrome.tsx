@@ -322,7 +322,7 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
   // reset there shows on the gear without a reload.
   const settingsDiff = useTopicSettingsDiff(
     canEditSystemPrompt ? currentKb?.id : undefined,
-    topic?.layout.systemPromptOpen ?? false,
+    `${topic?.layout.systemPromptOpen ?? false}|${topic?.layout.settingsRevision ?? 0}`,
   );
 
   const handleTopicTabChange = useCallback((tab: string) => {

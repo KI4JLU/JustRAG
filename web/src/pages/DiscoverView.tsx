@@ -11,9 +11,11 @@ const CONTENT_ID = 'discover-content';
 export interface DiscoverViewProps {
   onJoinTopic: (id: string) => Promise<KbRole | null>;
   onOpenKbById: (id: string) => void;
+  /** Bumped when a topic was edited elsewhere (admin console): the catalog re-reads. */
+  catalogRevision?: number;
 }
 
-export function DiscoverView({ onJoinTopic, onOpenKbById }: DiscoverViewProps) {
+export function DiscoverView({ onJoinTopic, onOpenKbById, catalogRevision }: DiscoverViewProps) {
   const { t } = useTheme();
   const filters = useTopicFilters();
 
@@ -29,6 +31,7 @@ export function DiscoverView({ onJoinTopic, onOpenKbById }: DiscoverViewProps) {
               onOpenKb={onOpenKbById}
               topicFilter={filters.active}
               viewMode={filters.viewMode}
+              revision={catalogRevision}
             />
           </Stack>
         </Container>

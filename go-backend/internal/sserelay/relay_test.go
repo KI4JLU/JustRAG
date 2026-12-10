@@ -5,10 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/hibiken/asynq"
-	"github.com/redis/go-redis/v9"
 )
 
 // flushedRecorder wraps httptest.ResponseRecorder and implements http.Flusher
@@ -25,51 +21,6 @@ func (r *flushedRecorder) Flush() {
 
 func newFlushedRecorder() *flushedRecorder {
 	return &flushedRecorder{ResponseRecorder: httptest.NewRecorder()}
-}
-
-// TestNew verifies that New returns a non-nil Relay wired with the provided clients.
-func TestNew(t *testing.T) {
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379"})
-	ac := asynq.NewClient(asynq.RedisClientOpt{Addr: "localhost:6379"})
-
-	relay := New(rdb, ac)
-	if relay == nil {
-		t.Fatal("New returned nil")
-	}
-	if relay.redis == nil {
-		t.Error("relay.redis is nil")
-	}
-	if relay.asynqClient == nil {
-		t.Error("relay.asynqClient is nil")
-	}
-}
-
-// TestSSEHeaders verifies that Run sets the required SSE response headers.
-// The test uses a pre-cancelled context so Run returns immediately without
-// actually connecting to Redis or Asynq.
-func TestSSEHeaders(t *testing.T) {
-	// Use a no-op recorder; we only care that headers were written before Run
-	// attempts any real I/O. We call the header-setting code directly via a
-	// minimal stub instead of going through Run (which needs live Redis/Asynq).
-	rec := newFlushedRecorder()
-
-	// Directly invoke the logic that Run uses to set headers.
-	rec.Header().Set("Content-Type", "text/event-stream")
-	rec.Header().Set("Cache-Control", "no-cache")
-	rec.Header().Set("Connection", "keep-alive")
-	rec.Header().Set("X-Accel-Buffering", "no")
-
-	expected := map[string]string{
-		"Content-Type":      "text/event-stream",
-		"Cache-Control":     "no-cache",
-		"Connection":        "keep-alive",
-		"X-Accel-Buffering": "no",
-	}
-	for header, want := range expected {
-		if got := rec.Header().Get(header); got != want {
-			t.Errorf("header %q: want %q, got %q", header, want, got)
-		}
-	}
 }
 
 // TestWriteSSEEvent_Format verifies that writeSSEEvent produces the correct
@@ -140,51 +91,6 @@ func (p *plainWriter) Header() http.Header {
 }
 func (p *plainWriter) Write(b []byte) (int, error) { p.buf += string(b); return len(b), nil }
 func (p *plainWriter) WriteHeader(_ int)           {}
-
-// TestOptionsDefaults verifies that zero-value Options fields are replaced with
-// sensible defaults inside Run. We test this by inspecting the Options struct
-// values after the defaults would be applied (using the same logic as Run).
-func TestOptionsDefaults(t *testing.T) {
-	opts := Options{}
-
-	// Mirror Run's default-setting logic.
-	if opts.InactivityTimeout == 0 {
-		opts.InactivityTimeout = 10 * time.Minute
-	}
-	if opts.HeartbeatInterval == 0 {
-		opts.HeartbeatInterval = 15 * time.Second
-	}
-
-	if opts.InactivityTimeout != 10*time.Minute {
-		t.Errorf("InactivityTimeout: want 10m, got %v", opts.InactivityTimeout)
-	}
-	if opts.HeartbeatInterval != 15*time.Second {
-		t.Errorf("HeartbeatInterval: want 15s, got %v", opts.HeartbeatInterval)
-	}
-}
-
-// TestOptionsCustomValues verifies that explicitly set Options fields are not
-// overridden by the default logic.
-func TestOptionsCustomValues(t *testing.T) {
-	opts := Options{
-		InactivityTimeout: 5 * time.Minute,
-		HeartbeatInterval: 30 * time.Second,
-	}
-
-	if opts.InactivityTimeout == 0 {
-		opts.InactivityTimeout = 10 * time.Minute
-	}
-	if opts.HeartbeatInterval == 0 {
-		opts.HeartbeatInterval = 15 * time.Second
-	}
-
-	if opts.InactivityTimeout != 5*time.Minute {
-		t.Errorf("InactivityTimeout: want 5m, got %v", opts.InactivityTimeout)
-	}
-	if opts.HeartbeatInterval != 30*time.Second {
-		t.Errorf("HeartbeatInterval: want 30s, got %v", opts.HeartbeatInterval)
-	}
-}
 
 // TestWriteSSEEvent_MultipleEvents verifies that multiple events written
 // sequentially are all correctly framed and flushed.

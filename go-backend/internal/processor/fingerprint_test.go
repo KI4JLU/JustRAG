@@ -25,10 +25,6 @@ func (s fpConfigStore) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo,
 	return &ai.AIProviderInfo{ID: s.providerID, Name: "p", BaseURL: "http://x"}, nil
 }
 
-func (s fpConfigStore) GetAIProviderByID(context.Context, string) (*ai.AIProviderInfo, error) {
-	return nil, nil
-}
-
 func (s fpConfigStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
 	// First chat model = the resolved KB ChatModel; the named extras are
 	// models the provider offers (so an explicit model key can resolve).
@@ -44,10 +40,6 @@ func (s fpConfigStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIMo
 		}
 	}
 	return append(out, ai.AIModelInfo{Name: s.model, IsEmbedding: true, Dimensions: s.dims}), nil
-}
-
-func (s fpConfigStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 func fpProcessor(cs fpConfigStore, cfg map[string]string, st ProcessorStore) *Processor {
@@ -243,7 +235,7 @@ func TestRecordIndexFingerprint(t *testing.T) {
 	})
 }
 
-// The effective LLM model (fast-tier chain empty -> the KB's chat model) is
+// The effective LLM model (fast-tier chain empty -> the default chat model) is
 // part of the fingerprint for every enabled LLM stage.
 func TestIndexFingerprint_EffectiveModel(t *testing.T) {
 	a := fpConfigStore{providerID: "prov-1", model: "emb-a", dims: 1024, chatModel: "chat-1"}
@@ -262,14 +254,14 @@ func TestIndexFingerprint_EffectiveModel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			same := fingerprintOf(t, a, tc.cfg, 512, 100) == fingerprintOf(t, b, tc.cfg, 512, 100)
 			if same == tc.changes {
-				t.Errorf("KB chat model change: fingerprint equal = %v, want %v", same, !tc.changes)
+				t.Errorf("the default chat model change: fingerprint equal = %v, want %v", same, !tc.changes)
 			}
 		})
 	}
-	// An explicit model that the provider offers wins over the KB chat model.
+	// An explicit model that the provider offers wins over the default chat model.
 	cfg := map[string]string{"contextual_enrichment": "true", "contextual_enrichment_model": "chat-m"}
 	if fingerprintOf(t, a, cfg, 512, 100) != fingerprintOf(t, b, cfg, 512, 100) {
-		t.Error("explicit available model should be independent of the KB chat model")
+		t.Error("explicit available model should be independent of the default chat model")
 	}
 }
 

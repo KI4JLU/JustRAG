@@ -2,9 +2,9 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"testing"
-
-	"golang.org/x/sync/semaphore"
+	"time"
 )
 
 // TestAcquireProviderSlotDisabledIsNoop pins the critical contract: with the
@@ -29,23 +29,37 @@ func TestAcquireProviderSlotDisabledIsNoop(t *testing.T) {
 	}
 }
 
-// TestProviderSemBounds verifies the underlying weighted-semaphore behaviour
-// the cap relies on: at the limit, a further non-blocking acquire fails until a
-// slot is released. This exercises the semaphore contract directly (the global
-// limit is read once via OnceValue and can't be reset per-test).
-func TestProviderSemBounds(t *testing.T) {
-	sem := semaphore.NewWeighted(2)
-	if !sem.TryAcquire(1) {
-		t.Fatal("expected first acquire to succeed")
+// TestAcquireProviderSlotBoundsPerEndpoint: at the limit a further call waits
+// until its context ends, another endpoint has its own budget, and a release
+// frees the slot.
+func TestAcquireProviderSlotBoundsPerEndpoint(t *testing.T) {
+	old := maxConcurrentRequests
+	maxConcurrentRequests = func() int64 { return 2 }
+	t.Cleanup(func() { maxConcurrentRequests = old })
+
+	const full, other = "http://slot-test-full/", "http://slot-test-other/"
+	t.Cleanup(func() { providerSems.Delete(full); providerSems.Delete(other) })
+	acquire := func(url string) (func(), error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		return acquireProviderSlot(ctx, url)
 	}
-	if !sem.TryAcquire(1) {
-		t.Fatal("expected second acquire to succeed")
+
+	release, err := acquire(full)
+	if err != nil {
+		t.Fatalf("first slot: %v", err)
 	}
-	if sem.TryAcquire(1) {
-		t.Fatal("expected acquire past the limit to fail")
+	if _, err := acquire(full); err != nil {
+		t.Fatalf("second slot: %v", err)
 	}
-	sem.Release(1)
-	if !sem.TryAcquire(1) {
-		t.Fatal("expected acquire to succeed after release")
+	if _, err := acquire(full); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("third slot: err = %v, want deadline exceeded", err)
+	}
+	if _, err := acquire(other); err != nil {
+		t.Fatalf("other endpoint must have its own slots: %v", err)
+	}
+	release()
+	if _, err := acquire(full); err != nil {
+		t.Fatalf("slot after release: %v", err)
 	}
 }

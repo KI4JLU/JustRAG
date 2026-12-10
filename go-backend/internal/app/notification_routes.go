@@ -17,9 +17,8 @@ import (
 // process's notification Hub (one Redis subscription fanned out to the open
 // streams) and returns the Service producers call plus a stop function that
 // ends the hub and waits for it, for setupRoutes' cleanup.
-func registerNotificationRoutes(ctx context.Context, rc *routeCtx) (*notifications.Service, func()) {
+func registerNotificationRoutes(ctx context.Context, rc *routeCtx, pub *notifications.Publisher) (*notifications.Service, func()) {
 	store := notifications.NewStore(rc.infra.db.Main)
-	pub := notifications.NewPublisher(rc.infra.rdb.Client)
 	hub := notifications.NewHub(rc.infra.rdb.Client)
 
 	hubCtx, hubCancel := context.WithCancel(ctx)

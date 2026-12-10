@@ -13,9 +13,9 @@ import (
 	mainmigrations "github.com/justrag/go-backend/migrations/main"
 )
 
-// topicJoinFixture runs migrations 0130 and 0131 the way goose does — 0130's
-// statements in one transaction, 0131's one by one in autocommit, so its DO
-// block may COMMIT per batch — against pre-0130 tables in a schema of its own
+// topicJoinFixture runs migrations 0139 and 0140 the way goose does — 0139's
+// statements in one transaction, 0140's one by one in autocommit, so its DO
+// block may COMMIT per batch — against pre-0139 tables in a schema of its own
 // on one connection.
 type topicJoinFixture struct {
 	t    *testing.T
@@ -43,7 +43,7 @@ func newTopicJoinFixture(t *testing.T) *topicJoinFixture {
 		CREATE TABLE users (id uuid PRIMARY KEY, role text);
 		CREATE TABLE knowledge_bases (id uuid PRIMARY KEY, visibility text, is_published bool NOT NULL DEFAULT true,
 			auto_subscribe bool NOT NULL DEFAULT false, user_id uuid);
-		-- kb_members as 0127 leaves it: review_id and expires_at mark an
+		-- kb_members as 0136 leaves it: review_id and expires_at mark an
 		-- expert review's temporary view access.
 		CREATE TABLE kb_members (kb_id uuid, user_id uuid, role text, created_at timestamptz NOT NULL DEFAULT now(),
 			created_by uuid, review_id uuid, expires_at timestamptz,
@@ -116,18 +116,18 @@ func migrationSection(t *testing.T, file string, down bool) []string {
 	return stmts
 }
 
-func (f *topicJoinFixture) up0130() {
+func (f *topicJoinFixture) up0139() {
 	f.t.Helper()
 	f.exec(`BEGIN`)
-	for _, stmt := range migrationSection(f.t, "0130_topic_membership_usage.sql", false) {
+	for _, stmt := range migrationSection(f.t, "0139_topic_membership_usage.sql", false) {
 		f.exec(stmt)
 	}
 	f.exec(`COMMIT`)
 }
 
-func (f *topicJoinFixture) up0131() {
+func (f *topicJoinFixture) up0140() {
 	f.t.Helper()
-	for _, stmt := range migrationSection(f.t, "0131_topic_membership_backfill.sql", false) {
+	for _, stmt := range migrationSection(f.t, "0140_topic_membership_backfill.sql", false) {
 		f.exec(stmt)
 	}
 }
@@ -189,7 +189,7 @@ const topicJoinSeed = `
 		('00000000-0000-0000-0000-000000000045', '00000000-0000-0000-0000-000000000029', 'user', '2026-10-03');
 `
 
-// The backfill's result for topicJoinSeed, worked out by hand from 0131's
+// The backfill's result for topicJoinSeed, worked out by hand from 0140's
 // header: memberships only on the published public topics 1 and 4, never
 // over an existing row (13), never for a preview chat (14); a system admin
 // (18) joins like everyone else; the subscriptions it turned into
@@ -212,7 +212,7 @@ func (f *topicJoinFixture) subscriptions() string {
 func TestTopicMembershipBackfill(t *testing.T) {
 	f := newTopicJoinFixture(t)
 	f.exec(topicJoinSeed)
-	f.up0130()
+	f.up0139()
 
 	// The creator: the owner mirror (user_id) when set, else the earliest admin.
 	if got, want := f.query(`
@@ -221,7 +221,7 @@ func TestTopicMembershipBackfill(t *testing.T) {
 		t.Errorf("creators = %s, want %s", got, want)
 	}
 
-	f.up0131()
+	f.up0140()
 
 	if got := f.memberships(); got != topicJoinMembers {
 		t.Errorf("memberships = %s, want %s", got, topicJoinMembers)
@@ -254,8 +254,8 @@ func TestTopicMembershipBackfill(t *testing.T) {
 	f.exec(`
 		DELETE FROM kb_members WHERE user_id = '00000000-0000-0000-0000-000000000011';
 		DELETE FROM chats WHERE id = '00000000-0000-0000-0000-000000000021'`)
-	f.up0131()
-	f.up0130()
+	f.up0140()
+	f.up0139()
 	if got, want := f.memberships(), "1/12:view:true,1/13:admin:false,1/18:view:true,3/20:edit:false,4/12:view:true"; got != want {
 		t.Errorf("memberships after replay = %s, want %s", got, want)
 	}
@@ -274,7 +274,7 @@ func TestTopicMembershipBackfill(t *testing.T) {
 func TestTopicMembershipBackfillResumes(t *testing.T) {
 	f := newTopicJoinFixture(t)
 	f.exec(topicJoinSeed)
-	f.up0130()
+	f.up0139()
 	f.exec(`SET jlurag.topic_join_batch_size = '2'`)
 	// Fails the batch that would record jlurag.test_stop_at as done, before
 	// its COMMIT.
@@ -293,7 +293,7 @@ func TestTopicMembershipBackfillResumes(t *testing.T) {
 		t.Helper()
 		f.exec(`SET jlurag.test_stop_at = '` + stopAt + `'`)
 		var runErr error
-		for _, stmt := range migrationSection(t, "0131_topic_membership_backfill.sql", false) {
+		for _, stmt := range migrationSection(t, "0140_topic_membership_backfill.sql", false) {
 			if _, runErr = f.conn.ExecContext(f.ctx, stmt); runErr != nil {
 				break
 			}
@@ -320,7 +320,7 @@ func TestTopicMembershipBackfillResumes(t *testing.T) {
 		"1:2026-10-01:3:1:0,1:2026-10-02:0:0:1,1:2026-10-03:1:0:0,2:2026-10-01:1:0:0,3:2026-10-01:2:0:0,4:2026-10-01:1:0:0")
 
 	f.exec(`DROP TRIGGER stop_backfill ON kb_topic_join_backfill`)
-	f.up0131()
+	f.up0140()
 	if got := f.memberships(); got != topicJoinMembers {
 		t.Errorf("memberships = %s, want %s", got, topicJoinMembers)
 	}
@@ -332,15 +332,15 @@ func TestTopicMembershipBackfillResumes(t *testing.T) {
 	}
 }
 
-// Oracle: the rollback contract of 0130's Down — a self-joined viewer is a
+// Oracle: the rollback contract of 0139's Down — a self-joined viewer is a
 // subscriber again and keeps no view row, someone who left after the upgrade
 // stays gone, the rows the backfill kept (opt-out, KB admin, private, staged)
 // are untouched.
 func TestTopicMembershipDown(t *testing.T) {
 	f := newTopicJoinFixture(t)
 	f.exec(topicJoinSeed)
-	f.up0130()
-	f.up0131()
+	f.up0139()
+	f.up0140()
 
 	// After the upgrade: 12 leaves topic 4, 15 joins it.
 	f.exec(`
@@ -349,7 +349,7 @@ func TestTopicMembershipDown(t *testing.T) {
 		INSERT INTO kb_members (kb_id, user_id, role, joined_public) VALUES
 			('00000000-0000-0000-0000-000000000004', '00000000-0000-0000-0000-000000000015', 'view', true)`)
 	f.exec(`BEGIN`)
-	for _, stmt := range migrationSection(t, "0130_topic_membership_usage.sql", true) {
+	for _, stmt := range migrationSection(t, "0139_topic_membership_usage.sql", true) {
 		f.exec(stmt)
 	}
 	f.exec(`COMMIT`)
@@ -376,8 +376,8 @@ func (f *topicJoinFixture) reviewState() string {
 		FROM kb_members`)
 }
 
-// Oracle: the review rules of 0130's header and 0131's — an expert review's
-// temporary access (0127) is no self-join: the backfill turns a subscriber's
+// Oracle: the review rules of 0139's header and 0140's — an expert review's
+// temporary access (0136) is no self-join: the backfill turns a subscriber's
 // into the self-join rather than leaving them with access that ends (or has
 // ended), leaves one without a subscription or chat alone, and a row is
 // never both (the CHECK).
@@ -394,8 +394,8 @@ func TestTopicMembershipReviewGrants(t *testing.T) {
 			 '00000000-0000-0000-0000-000000000097', now() + interval '1 day');
 		INSERT INTO kb_subscriptions VALUES
 			('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000016', 'subscribed')`)
-	f.up0130()
-	f.up0131()
+	f.up0139()
+	f.up0140()
 	want := "1/11:view:true:-,1/12:view:true:-,1/13:admin:false:-,1/16:view:true:-,1/17:view:false:active,1/18:view:true:-,3/20:edit:false:-,4/11:view:true:-,4/12:view:true:-"
 	if got := f.reviewState(); got != want {
 		t.Errorf("after backfill = %s, want %s", got, want)

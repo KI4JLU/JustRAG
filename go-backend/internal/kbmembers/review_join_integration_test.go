@@ -157,7 +157,7 @@ func TestReviewGrant_GetRoleLeaveAndBulkInvite(t *testing.T) {
 	}
 }
 
-// Oracle: migration 0130's CHECK — a row is never both a self-join and a
+// Oracle: migration 0139's CHECK — a row is never both a self-join and a
 // review grant.
 func TestSelfJoinIsNeverAReviewGrant(t *testing.T) {
 	pool := testPool(t)

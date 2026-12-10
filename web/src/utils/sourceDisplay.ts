@@ -207,6 +207,26 @@ export function recordForSpan(records: TableRecord[], span?: { start: number; en
 
 const ORIGIN_LINE_RE = /^Source: (https?:\/\/\S+)\s*$/m;
 
+/**
+ * Whether `url` lies under the system's Confluence base URL (the admin setting
+ * `confluence_base_url`). Same host and a path that starts at the base path —
+ * never a guess from the link's wording. Both must be http(s) (http and https
+ * of one host count as the same system). No usable base URL set: never.
+ */
+export function isConfluenceUrl(url: string, baseUrl: string | undefined): boolean {
+    if (!baseUrl) return false;
+    try {
+        const u = new URL(url);
+        const b = new URL(baseUrl);
+        const web = (x: URL) => x.protocol === 'http:' || x.protocol === 'https:';
+        if (!web(u) || !web(b)) return false;
+        const basePath = b.pathname.replace(/\/+$/, '');
+        return u.host === b.host && (u.pathname === basePath || u.pathname.startsWith(`${basePath}/`));
+    } catch {
+        return false;
+    }
+}
+
 /** The "Source: <url>" header line imported pages and feed items carry. */
 export function originUrlOf(text: string): string | undefined {
     return ORIGIN_LINE_RE.exec(text)?.[1];

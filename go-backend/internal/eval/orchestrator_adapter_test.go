@@ -268,16 +268,8 @@ func (f fakeClassifierAIConfigStore) GetActiveAIProvider(context.Context) (*ai.A
 	return &ai.AIProviderInfo{ID: "prov-test", Name: "Test", APIKey: "test-key", BaseURL: f.baseURL}, nil
 }
 
-func (f fakeClassifierAIConfigStore) GetAIProviderByID(context.Context, string) (*ai.AIProviderInfo, error) {
-	return nil, nil
-}
-
 func (f fakeClassifierAIConfigStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{{Name: f.model}}, nil
-}
-
-func (f fakeClassifierAIConfigStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // fakeOneChunkSearcher is a minimal vector.Searcher stand-in that returns

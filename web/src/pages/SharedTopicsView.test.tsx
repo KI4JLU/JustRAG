@@ -84,7 +84,6 @@ const NAV = {
   onViewTranslator: vi.fn(),
   onViewFiles: () => {},
   onViewProfile: vi.fn(),
-  onEditGlobalKb: vi.fn(),
   onViewLegal: vi.fn(),
   // The header search's destinations (KI-837). No test here selects a hit.
   onOpenTopic: vi.fn(),
@@ -195,11 +194,6 @@ const baseKb: KnowledgeBase = {
   userId: 'owner-1',
   createdAt: '2026-01-01T00:00:00Z',
   isPro: false,
-  aiConfigId: null,
-  chatModel: null,
-  embeddingModel: null,
-  rerankModel: null,
-  ttsModel: null,
 };
 
 const noopProps = {
@@ -213,7 +207,6 @@ const noopProps = {
   onCreateGlobalKB: vi.fn(),
   onOpenKbById: vi.fn(),
   onDeleteGlobalKB: vi.fn(),
-  onOpenGlobalKbSettings: vi.fn(),
   onRenameKB: vi.fn(),
   onToggleFavorite: vi.fn(),
   onUpdateKBSettings: vi.fn(),

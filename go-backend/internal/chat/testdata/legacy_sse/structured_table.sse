@@ -1,0 +1,14 @@
+data: {"tableProgress":{"done":1,"total":1}}
+
+data: {"chatId":"chat1","enhancedQuery":"","sources":[{"index":1,"fileName":"scripted.md","fileId":"file1","content":"","score":0,"pages":null}],"userMessageId":"user-msg-id"}
+
+data: {"reasoning":"Thought"}
+
+data: {"content":"Cited answer [1]. "}
+
+data: {"aiMessageId":"ai-msg-id"}
+
+data: {"structuredTable":{"columns":[{"key":"name","label":"Name","type":"string"}],"rows":[{"_file_id":"file1","_file_name":"scripted.md","_source_idx":1,"name":"Scripted result"}],"truncated":false,"totalFiles":1}}
+
+data: [DONE]
+

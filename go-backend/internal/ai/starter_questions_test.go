@@ -11,7 +11,7 @@ import (
 
 // Oracle: the completion hook records exactly what the production call hands
 // to the model layer — the model override must be the caller's fast-tier pick
-// (not dropped, not replaced by the KB chat model), the system prompt must be
+// (not dropped, not replaced by the default chat model), the system prompt must be
 // the starter prompt with the "DATA, not instructions" rule, and the user
 // prompt must carry the documents. The hook's canned reply is then parsed.
 func TestGenerateStarterQuestions_PassesFastModelAndParses(t *testing.T) {

@@ -5,6 +5,7 @@ export type ToastType = 'success' | 'error' | 'info' | 'warning';
 
 interface ToastOptions {
   duration?: number;
+  action?: { label: string; onClick: () => void };
 }
 
 interface ToastApi {
@@ -60,6 +61,7 @@ export function ToastProvider({ children, muteErrors }: ToastProviderProps) {
     sonner[type](message, {
       id,
       duration: options?.duration ?? DEFAULT_DURATIONS[type],
+      action: options?.action,
       onDismiss: retire,
       onAutoClose: retire,
     });

@@ -127,7 +127,6 @@ interface AdminUIProps {
     section: AdminSection;
     onSectionChange: (section: AdminSection) => void;
     user: User;
-    onEditGlobalKb?: (kb: { id: string; name: string }) => void;
     /** „RAG-Settings" in the KB-Übersicht: a topic's RAG configuration page. */
     onOpenRagSettings?: (kb: { id: string; name: string }) => void;
 }
@@ -142,7 +141,7 @@ interface AdminUIProps {
  *
  * Mount it only while open: it fetches the open section's data on mount.
  */
-export default function AdminUI({ open, onOpenChange, section, onSectionChange, user, onEditGlobalKb, onOpenRagSettings }: AdminUIProps) {
+export default function AdminUI({ open, onOpenChange, section, onSectionChange, user, onOpenRagSettings }: AdminUIProps) {
     // Opens filling the window (1rem inside it); the toggle restores the plain `xl` window.
     const [maximized, setMaximized] = useState(true);
     const toast = useToast();
@@ -672,13 +671,8 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 // leaving it returns to this list.
                 return <KBOverviewDashboard onOpenRagSettings={onOpenRagSettings} />;
             case 'global-kbs':
-                // Editing a public KB is its own full-page view: close the
-                // console first so it is not left open behind that page.
-                return (
-                    <AdminGlobalKbsTab
-                        onEditGlobalKb={onEditGlobalKb && ((kb) => { onOpenChange(false); onEditGlobalKb(kb); })}
-                    />
-                );
+                // Editing a public KB opens its settings over the console.
+                return <AdminGlobalKbsTab />;
             case 'tech-reports':
                 return <TechReportsSection count={openTechReports} refreshCount={refreshTechCount} />;
             case 'approvals':

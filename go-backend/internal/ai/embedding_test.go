@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/justrag/go-backend/internal/ai"
 )
@@ -30,18 +31,10 @@ func (s *embeddingMockStore) GetActiveAIProvider(_ context.Context) (*ai.AIProvi
 	}, nil
 }
 
-func (s *embeddingMockStore) GetAIProviderByID(_ context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return nil, nil
-}
-
 func (s *embeddingMockStore) GetAIModelsByProvider(_ context.Context, _ string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{
 		{Name: "text-embedding-3-small", IsEmbedding: true},
 	}, nil
-}
-
-func (s *embeddingMockStore) GetKBModelOverrides(_ context.Context, _ string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // newEmbeddingResolver creates a ConfigResolver backed by embeddingMockStore
@@ -210,7 +203,7 @@ func TestGenerateEmbeddings_TransientErrorRetriesAndSucceeds(t *testing.T) {
 	// Use a context with a generous deadline so backoff sleeps (skipped in
 	// test via short durations) don't time out. The actual sleep is replaced
 	// by the test completing quickly because the mock server responds instantly.
-	got, err := ai.GenerateEmbeddings(context.Background(), resolver, []string{"text"}, "", nil)
+	got, err := ai.GenerateEmbeddings(ai.WithRetryBaseDelay(context.Background(), time.Millisecond), resolver, []string{"text"}, "", nil)
 	if err != nil {
 		t.Fatalf("unexpected error after retry: %v", err)
 	}
@@ -330,7 +323,7 @@ func TestGenerateEmbeddings_AllRetriesFailReturnsError(t *testing.T) {
 	})
 
 	resolver := newEmbeddingResolver(srv.URL)
-	_, err := ai.GenerateEmbeddings(context.Background(), resolver, []string{"text"}, "", nil)
+	_, err := ai.GenerateEmbeddings(ai.WithRetryBaseDelay(context.Background(), time.Millisecond), resolver, []string{"text"}, "", nil)
 	if err == nil {
 		t.Fatal("expected error after all retries fail, got nil")
 	}
@@ -365,7 +358,7 @@ func TestGenerateEmbedding_RetriesTransient(t *testing.T) {
 	})
 
 	resolver := newEmbeddingResolver(srv.URL)
-	got, err := ai.GenerateEmbedding(context.Background(), resolver, "hello", "kb-1", nil)
+	got, err := ai.GenerateEmbedding(ai.WithRetryBaseDelay(context.Background(), time.Millisecond), resolver, "hello", "kb-1", nil)
 	if err != nil {
 		t.Fatalf("expected no error after retry, got: %v", err)
 	}

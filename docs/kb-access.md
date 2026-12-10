@@ -15,8 +15,9 @@ Four roles, strictly ordered: `view < edit < admin < owner`.
 | `owner` | Everything, plus rename. At most one per KB (partial unique index); a public KB has none. Moves only through the transfer endpoint, never through `/members`. |
 
 **Rename** (`name`) is the one field of `PATCH /api/kb/{id}` that is stricter than the route's
-`admin` gate (`kbaccess.CanRename`). UI mirror `canRenameKb`: the pencil on the topic card; public
-KBs also have the name field in `GlobalKbSettings`.
+`admin` gate (`kbaccess.CanRename`). UI mirror `canRenameKb`: the pencil on the topic card.
+System admins edit a public KB's settings from the admin console („Globale Themen" → Bearbeiten),
+which opens the topic's own settings window without a membership.
 
 - Private KB: `owner` only (superadmin resolves to owner).
 - Public KB: system `admin` / `superadmin` only.
@@ -27,7 +28,7 @@ KBs also have the name field in `GlobalKbSettings`.
 - `kb_members(kb_id, user_id, role, joined_public, review_id, expires_at)` stores explicit grants,
   self-joins and expert reviews' temporary access. `joined_public` marks a self-join
   (`POST /api/kb/{id}/join`); `review_id`/`expires_at` a review's access (see "Topic publication"
-  below). A row is never both (`CHECK`, migration 0130). Every explicit role assignment clears all
+  below). A row is never both (`CHECK`, migration 0139). Every explicit role assignment clears all
   three: `PUT /members/{userId}`, a bulk invite over a self-join or a review's access, an applied
   pending invite, an invite link redeemed over either, an ownership transfer, the owner promotion
   of an unpublish.
@@ -118,8 +119,8 @@ Consequences:
   downstream (`CapabilitiesFor`, the citation filters, the source gates) needs no preview logic.
 - `kbaccess.PreviewedRole` only ever lowers a role; an invalid value is a 400, a caller below
   admin a 403.
-- A preview may only read, except through `RequireKBUse` (`kbUseChain`: chat, generate, export,
-  research), so it changes neither the KB nor the caller's membership or filters.
+- A preview may only read, except through `RequireKBUse` (`kbUseChain`: chat, generate, export),
+  so it changes neither the KB nor the caller's membership or filters.
 - Chats started in a preview store the role (`chats.preview_role`, mig 0108); their later turns
   (`WithPreview`) and message reads (`kbaccess.ResolvePreviewCapabilities`) apply it again,
   capped by `StoredPreviewRole` (the lower of the stored role and the caller's current one, so a
@@ -321,7 +322,7 @@ KB-Übersicht)
   review's temporary access (expired or not): it becomes the self-join, so it no longer ends with
   the review but, like any self-join, when the topic leaves `public`. Reviews belong to private
   topics and a direct publication ends them, so a join only meets such a row as a leftover; the
-  backfill (0131) treats it the same way.
+  backfill (0140) treats it the same way.
 - `GET /api/kb/global` lists public memberships of every role, including staged topics.
   The route applies that filter to all system roles.
 - `GET /api/kb/{id}/membership/impact` returns the caller’s chat count.
@@ -331,10 +332,10 @@ KB-Übersicht)
 - Retained chats can be read but not continued or branched without access: the branch route
   (`POST /api/chats/{id}/branch`) applies the `kbUseChain` rule to the parent's KB, the
   staged read-only rule included.
-- Migrations 0130/0131 convert explicit public subscriptions and past non-preview
+- Migrations 0139/0140 convert explicit public subscriptions and past non-preview
   chats on **published** public topics into viewer memberships where no membership exists
   (system admins too). Staged topics get none; automatic subscriptions alone grant none.
-  The converted subscription rows are removed; 0130's Down rebuilds them from the self-joins.
+  The converted subscription rows are removed; 0139's Down rebuilds them from the self-joins.
   The release needs a maintenance window: no previous image runs beside the new one.
 
 **Catalog** (`GET /api/kb/catalog`)

@@ -32,8 +32,13 @@ const (
 	TypeChatShared      Type = "chat_shared"      // a chat was shared with the user (producer ships with chat sharing)
 	TypeIngestCompleted Type = "ingest_completed" // the user's upload finished processing
 	TypeIngestFailed    Type = "ingest_failed"    // the user's upload failed
-	TypeAnnouncement    Type = "announcement"     // the system notice, mirrored into the feed
-	TypeRelease         Type = "release"          // a new version was deployed
+	// TypeResearchCompleted: the user's web research report is indexed in
+	// its topic (a library source now). TypeResearchFailed: the run failed,
+	// or its report could not be stored or indexed.
+	TypeResearchCompleted Type = "research_completed"
+	TypeResearchFailed    Type = "research_failed"
+	TypeAnnouncement      Type = "announcement" // the system notice, mirrored into the feed
+	TypeRelease           Type = "release"      // a new version was deployed
 
 	// Publishing a topic for everyone (internal/kbpublication).
 	TypePublicationProposed       Type = "publication_proposed"         // a topic was proposed (system admins)
@@ -57,6 +62,7 @@ var AllTypes = []Type{
 	TypeKBUpdated, TypeSourceUpdated,
 	TypeKBShared, TypeKBRoleChanged, TypeKBRemoved, TypeChatShared,
 	TypeIngestCompleted, TypeIngestFailed,
+	TypeResearchCompleted, TypeResearchFailed,
 	TypeFeedbackReceived, TypeFeedbackResolved, TypeRatingRequested, TypeKBUpdateDue,
 	TypeTechReportReceived, TypeTechReportResolved,
 	TypePublicationProposed, TypePublicationReviewRequest, TypePublicationRecommendation,
@@ -79,16 +85,18 @@ const (
 var AllCategories = []Category{CategoryTopics, CategoryShares, CategoryProcessing, CategoryAnnouncements}
 
 var typeCategory = map[Type]Category{
-	TypeKBUpdated:       CategoryTopics,
-	TypeSourceUpdated:   CategoryTopics,
-	TypeKBShared:        CategoryShares,
-	TypeKBRemoved:       CategoryShares,
-	TypeKBRoleChanged:   CategoryShares,
-	TypeChatShared:      CategoryShares,
-	TypeIngestCompleted: CategoryProcessing,
-	TypeIngestFailed:    CategoryProcessing,
-	TypeAnnouncement:    CategoryAnnouncements,
-	TypeRelease:         CategoryAnnouncements,
+	TypeKBUpdated:         CategoryTopics,
+	TypeSourceUpdated:     CategoryTopics,
+	TypeKBShared:          CategoryShares,
+	TypeKBRemoved:         CategoryShares,
+	TypeKBRoleChanged:     CategoryShares,
+	TypeChatShared:        CategoryShares,
+	TypeIngestCompleted:   CategoryProcessing,
+	TypeIngestFailed:      CategoryProcessing,
+	TypeResearchCompleted: CategoryProcessing,
+	TypeResearchFailed:    CategoryProcessing,
+	TypeAnnouncement:      CategoryAnnouncements,
+	TypeRelease:           CategoryAnnouncements,
 
 	TypeFeedbackReceived:   CategoryTopics,
 	TypeFeedbackResolved:   CategoryTopics,

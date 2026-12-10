@@ -77,7 +77,7 @@ function memoryStorage(): Storage {
 const KB1 = {
   id: KB_ID, name: 'Prüfungsordnungen', description: null, userId: 'user-1',
   createdAt: '2026-01-01T00:00:00Z', isPro: false, isGlobal: false, myRole: 'owner',
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
 };
 
 const CHAT = (id: string, title: string) => ({
@@ -448,8 +448,31 @@ describe('App routing — signed in', () => {
     await waitFor(() => expect(path()).toBe('/'));
   });
 
-  it('opens the legal pages from their URL', async () => {
-    window.history.replaceState(null, '', '/privacy');
+  it.each(['/terms', '/privacy', '/accessibility'] as const)(
+    'opens %s from its URL, even before the AI-use notice is accepted', async (url) => {
+    // ORACLE: routing/legal.ts — the legal pages are public: rendered before
+    // the signed-in app, so neither its redirects nor the notice reach them.
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((u, config) => String(u).endsWith('/api/user/policy-acceptance')
+      ? Promise.resolve({ data: { version: 'v1', required: true } })
+      : gets(u, config));
+    window.history.replaceState(null, '', url);
+    render(<App />);
+    const key = ({ '/terms': 'termsOfUseTitle', '/privacy': 'privacyPolicyTitle', '/accessibility': 'accessibilityTitle' } as const)[url];
+    expect(await heading(key)).toBeInTheDocument();
+    expect(path()).toBe(url);
+    // The notice is a NoticeDialog (role alertdialog); its lookup never ran.
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(mockedGet.mock.calls.some(([u]) => String(u).endsWith('/api/user/policy-acceptance'))).toBe(false);
+
+    // Home from there is the signed-in app, and the notice it still owes.
+    await userEvent.click(screen.getByRole('link', { name: translations.goToApp.de.replace('{name}', 'JLU RAG') }));
+    expect(await screen.findByRole('alertdialog', {}, SLOW)).toBeInTheDocument();
+    expect(path()).toBe('/');
+  });
+
+  it('opens a legal page under any spelling the router matches (/Privacy)', async () => {
+    window.history.replaceState(null, '', '/Privacy');
     render(<App />);
     expect(await heading('privacyPolicyTitle')).toBeInTheDocument();
   });
@@ -748,6 +771,45 @@ describe('App routing — chats', () => {
     await goBack();
     await waitFor(() => expect(path()).toBe(KB_URL));
     await waitFor(() => expect(screen.queryByText(ANSWERS[C8])).not.toBeInTheDocument());
+  });
+
+  it('acknowledges a retained chat explicitly reopened from history on the topics overview', async () => {
+    const row = { ...CHATS[0], kbName: KB1.name, kbVisibility: 'private', kbRole: 'owner',
+      turn: null, unread: false, manualUnread: false, seq: 0 };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url: string, config: unknown) => {
+      if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [row], kept: [], nextCursor: null } });
+      return gets(url, config);
+    });
+    const fetch = vi.mocked(globalThis.fetch);
+    fetch.mockImplementation(async url => {
+      if (String(url).endsWith('/unread')) {
+        return new Response(null, { status: 204, headers: { 'X-Chat-Manual-Unread-Revision': '1' } });
+      }
+      if (String(url).endsWith('/read')) {
+        return new Response(null, { status: 204, headers: { 'X-Chat-Manual-Unread-Revision': '2' } });
+      }
+      return new Response(null, { status: 503 });
+    });
+    const acks = () => fetch.mock.calls.filter(([url]) => String(url).endsWith(`/chats/${C7}/read`));
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    await answer(C7);
+    const title = await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' });
+    const item = title.closest('li')!;
+    await userEvent.click(within(item).getByRole('button', { name: `${translations.chatActions.de} ${row.title}` }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: translations.markChatUnread.de }));
+    expect(item.querySelector('[data-slot=sidebar-card-icon]')).toHaveAttribute('data-status', 'unread');
+    expect(within(item).getByTestId('history-item-title')).toHaveAccessibleDescription(translations.chatMarkedUnread.de);
+
+    await userEvent.click(screen.getByRole('button', { name: translations.myTopics.de }));
+    await heading('myTopics');
+    expect(acks()).toHaveLength(0);
+    await userEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' }));
+    await answer(C7);
+    await waitFor(() => expect(acks()).toHaveLength(1));
+    expect(acks()[0][1]?.body).toBe('{"revision":0,"manual_unread_revision":1}');
+    expect(mockedGet.mock.calls.filter(([url]) => String(url).endsWith(`/chats/${C7}/messages`))).toHaveLength(1);
   });
 
   // Oracle: DOM node identity. A remount anywhere above the question replays
@@ -1077,6 +1139,12 @@ describe('App routing — settings dialogs', () => {
 });
 
 describe('App routing — before sign-in', () => {
+  it('opens a legal page under any spelling the router matches (/Privacy), signed out', async () => {
+    window.history.replaceState(null, '', '/Privacy');
+    render(<App />);
+    expect(await heading('privacyPolicyTitle')).toBeInTheDocument();
+  });
+
   it('opens a legal page from its URL without signing in', async () => {
     window.history.replaceState(null, '', '/terms');
     render(<App />);
@@ -1085,7 +1153,7 @@ describe('App routing — before sign-in', () => {
 
   it('puts the legal page in the URL when its footer link is used', async () => {
     render(<App />);
-    await userEvent.click(await screen.findByRole('button', { name: translations.accessibility.de }));
+    await userEvent.click(await screen.findByRole('link', { name: translations.accessibility.de }));
     await heading('accessibilityTitle');
     expect(path()).toBe('/accessibility');
   });

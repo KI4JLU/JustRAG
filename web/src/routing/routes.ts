@@ -1,3 +1,4 @@
+import { LEGAL_PATHS } from './legal';
 import { createRootRoute, createRoute, createRouter, type RouteComponent, type RouterHistory } from '@tanstack/react-router';
 
 /* The app's URL schema (TanStack Router, code-based route tree).
@@ -38,18 +39,16 @@ function buildRouteTree(rootComponent: RouteComponent) {
   // „Benachrichtigungen": every notification, the bell's popover shows five.
   const notifications = createRoute({ getParentRoute: () => rootRoute, path: '/notifications' });
   const files = createRoute({ getParentRoute: () => rootRoute, path: '/files' });
-  const terms = createRoute({ getParentRoute: () => rootRoute, path: '/terms' });
-  const privacy = createRoute({ getParentRoute: () => rootRoute, path: '/privacy' });
-  const accessibility = createRoute({ getParentRoute: () => rootRoute, path: '/accessibility' });
-  // The system-admin editor of a public topic (GlobalKbSettings).
-  const globalKbSettings = createRoute({ getParentRoute: () => rootRoute, path: '/kb/$kbId/admin' });
+  const terms = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.terms });
+  const privacy = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.privacy });
+  const accessibility = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.accessibility });
   const kb = createRoute({ getParentRoute: () => rootRoute, path: '/kb/$kbId' });
   // A chat by its id alone: the chat knows its topic (GET /api/chats/{id}).
   const chat = createRoute({ getParentRoute: () => rootRoute, path: '/c/$chatId' });
 
   return rootRoute.addChildren([
     myTopics, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
-    globalKbSettings, kb, chat, notifications,
+    kb, chat, notifications,
   ]);
 }
 

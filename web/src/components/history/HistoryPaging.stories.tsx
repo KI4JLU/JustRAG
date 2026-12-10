@@ -1,28 +1,38 @@
-import { useState } from 'react';
-import { SidePanel } from '@ki4jlu/design-system';
+import { useRef, useState } from 'react';
+import { Button, SidePanel } from '@ki4jlu/design-system';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, userEvent, waitFor, within } from 'storybook/test';
+import { expect, fireEvent, userEvent, waitFor, within } from 'storybook/test';
+import { ChatTurnContext } from '../../chatTurns/context';
+import { ChatTurnStore } from '../../chatTurns/store';
 import { ChatHistoryProvider, useChatHistory } from '../../contexts/ChatHistoryContext';
 import { FOLDED_SECTIONS_KEY } from '../../hooks/useFoldedSections';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { ChatListEntry } from '../../types';
 import { HistoryPanel } from './HistoryPanel';
 
-const chats: ChatListEntry[] = Array.from({ length: 60 }, (_, i) => ({
+const chats: ChatListEntry[] = Array.from({ length: 100 }, (_, i) => ({
   id: String(i), kbId: 'topic', kbName: 'Topic', kbRole: 'owner', kbVisibility: 'private', userId: 'user',
   title: `Chat ${i + 1}`, createdAt: '2026-10-01', updatedAt: '2026-10-01',
 }));
 
-function PagingPanel({ sparse = false }: { sparse?: boolean }) {
+function PagingPanel({ sparse = false, live = false }: { sparse?: boolean; live?: boolean }) {
   const history = useChatHistory();
   const { t } = useTheme();
   const [open, setOpen] = useState(true);
-  const [count, setCount] = useState(20);
+  const [count, setCount] = useState(live ? chats.length : 20);
+  const [turns] = useState(() => new ChatTurnStore());
+  const revision = useRef(0);
   // Old research chats count towards the server page, but have no chat row.
   const rows = chats.slice(sparse ? 18 : 0, count);
+  const maximum = live ? chats.length : 60;
   return (
-    <ChatHistoryProvider value={{ ...history, chats: rows, hasMore: count < chats.length,
-      loadMore: () => setCount(n => Math.min(n + 20, chats.length)) }}>
+    <ChatTurnContext.Provider value={live ? turns : null}>
+    <ChatHistoryProvider value={{ ...history, chats: rows, hasMore: count < maximum,
+      loadMore: () => setCount(n => Math.min(n + 20, maximum)) }}>
+      {live && <Button onClick={() => {
+        const next = ++revision.current;
+        turns.receive({ chatId: '0', kbId: 'topic', turn: { id: 'turn', status: 'finished', reason: null, revision: next }, unread: true });
+      }}>Receive answer</Button>}
       <SidePanel side="left" width={320} style={{ height: 320 }} isOpen={open}
         onCollapse={() => setOpen(false)} onExpand={() => setOpen(true)}
         collapseLabel="Collapse panel" expandLabel="Expand panel"
@@ -30,6 +40,7 @@ function PagingPanel({ sparse = false }: { sparse?: boolean }) {
         <HistoryPanel />
       </SidePanel>
     </ChatHistoryProvider>
+    </ChatTurnContext.Provider>
   );
 }
 
@@ -94,5 +105,25 @@ export const RowEstimate: Story = {
     try {
       await expect(skipped.getBoundingClientRect().height).toBe(row.getBoundingClientRect().height);
     } finally { skipped.remove(); }
+  },
+};
+
+
+export const LiveMarker: Story = {
+  args: { live: true },
+  play: async ({ canvas }) => {
+    await canvas.findByText('Chat 100');
+    const trigger = canvas.getByRole('button', { name: 'Receive answer' });
+    const target = canvas.getByText('Chat 1').closest('li')!;
+    const times = [];
+    for (let i = 0; i < 6; i++) {
+      const start = performance.now();
+      await fireEvent.click(trigger);
+      await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)));
+      times.push(Math.round((performance.now() - start) * 10) / 10);
+    }
+    await expect(target.querySelector('[data-slot=sidebar-card-icon][data-status]')).not.toBeNull();
+    await expect(canvas.getAllByTestId('history-item-title')).toHaveLength(100);
+    console.warn(`History marker commit and next frame, 100 chats: ${times.join(', ')} ms`);
   },
 };

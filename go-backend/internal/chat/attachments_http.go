@@ -75,9 +75,13 @@ type chatAttachmentResponse struct {
 // has, see attachLibraryFile), stored as a chat-scoped user file (or the caller's
 // existing file with the same bytes), parsed and counted now, so a file the
 // chat cannot use is refused before the message is sent. KB-scoped because
-// the token budget is the KB answer model's; nothing KB-bound is stored.
+// the token budget is the default chat model's; nothing KB-bound is stored.
 // Auth + KB view are enforced by the route chain.
 func (h *Handler) UploadChatAttachment(w http.ResponseWriter, r *http.Request) {
+	// The file is parsed before the answer (Docling, then the built-in
+	// fallback, up to libraryParseTimeout), which can outlast the server's
+	// global WriteTimeout; past it the connection would be dropped silently.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(attachmentUploadWriteTimeout))
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)
 	if user == nil {
@@ -174,6 +178,11 @@ func (h *Handler) UploadChatAttachment(w http.ResponseWriter, r *http.Request) {
 		InjectionFlag: uf.InjectionFlag, InjectionDetail: uf.InjectionDetail,
 	})
 }
+
+// attachmentUploadWriteTimeout bounds an attachment upload's answer: the wait
+// for a parse slot, the parse budget, and a minute for storing, counting and
+// a slow client. Below nginx's proxy_read_timeout (300 s).
+const attachmentUploadWriteTimeout = LibraryAdmissionWait + libraryParseTimeout + time.Minute
 
 // attachLibraryRequestMaxBytes caps the JSON body of an attach by id.
 const attachLibraryRequestMaxBytes = 4 << 10
@@ -442,8 +451,9 @@ func (h *Handler) cleanupChatAttachments(ctx context.Context, refs []userFileRef
 	}
 }
 
-// fillMessageAttachments sets Attachments on the user messages of rows with
-// one batched query. Fail-soft: an error leaves the history without chips.
+// fillMessageAttachments sets Attachments on rows with one batched query: the
+// files of a question, and those code_exec wrote for an answer. Fail-soft: an
+// error leaves the history without chips.
 func (h *Handler) fillMessageAttachments(ctx context.Context, rows []MessageRow) {
 	if h.attachmentFiles == nil || len(rows) == 0 {
 		return
@@ -451,13 +461,8 @@ func (h *Handler) fillMessageAttachments(ctx context.Context, rows []MessageRow)
 	ids := make([]string, 0, len(rows))
 	byID := make(map[string]int, len(rows))
 	for i, r := range rows {
-		if r.Role == "user" {
-			ids = append(ids, r.ID)
-			byID[r.ID] = i
-		}
-	}
-	if len(ids) == 0 {
-		return
+		ids = append(ids, r.ID)
+		byID[r.ID] = i
 	}
 	atts, err := h.attachmentFiles.MessageAttachments(ctx, ids)
 	if err != nil {
