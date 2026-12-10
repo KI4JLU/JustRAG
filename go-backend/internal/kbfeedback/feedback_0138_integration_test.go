@@ -177,6 +177,38 @@ func TestTechnicalGroupingAndNotifications(t *testing.T) {
 		t.Fatalf("technical transcript: %d %s", w.Code, w.Body)
 	}
 
+	// Read for all admins; unread again by hand.
+	read := func(body string) int {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))
+		r.SetPathValue("groupId", group)
+		w := httptest.NewRecorder()
+		h.TechRead(w, r)
+		return w.Code
+	}
+	readAt := func() bool {
+		t.Helper()
+		var set bool
+		if err := pool.QueryRow(ctx, `SELECT read_at IS NOT NULL FROM tech_report_groups WHERE id = $1`, group).Scan(&set); err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+	if readAt() || read(`{"read":true}`) != 204 || !readAt() || read(`{"read":false}`) != 204 || readAt() || read(`{}`) != 400 {
+		t.Fatalf("marking the group read and unread failed")
+	}
+	read(`{"read":true}`)
+
+	// „In Prüfung" tells the reporters once; back to „Neu" tells nobody.
+	for _, status := range []string{"reviewing", "reviewing", "new"} {
+		r = httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"status":"`+status+`"}`))
+		r.SetPathValue("groupId", group)
+		w = httptest.NewRecorder()
+		h.TechPatch(w, r)
+		if w.Code != 204 {
+			t.Fatalf("set %s: %d %s", status, w.Code, w.Body)
+		}
+	}
 	for range 2 {
 		r = httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(`{"status":"resolved","note":"Fixed","issueUrl":"https://example.test/1"}`))
 		r.SetPathValue("groupId", group)
@@ -186,7 +218,7 @@ func TestTechnicalGroupingAndNotifications(t *testing.T) {
 			t.Fatalf("resolve report group: %d %s", w.Code, w.Body)
 		}
 	}
-	for _, typ := range []notifications.Type{notifications.TypeTechReportReceived, notifications.TypeTechReportResolved} {
+	for _, typ := range []notifications.Type{notifications.TypeTechReportReceived, notifications.TypeTechReportReviewing, notifications.TypeTechReportResolved} {
 		for _, user := range []string{f.alice, f.bob} {
 			var count int
 			err := pool.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE type = $1 AND user_id = $2`, typ, user).Scan(&count)

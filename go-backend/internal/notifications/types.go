@@ -49,12 +49,15 @@ const (
 	TypePublicationDeclined       Type = "publication_declined"         // the proposal for the user's topic was declined
 
 	// Group feedback on a topic (internal/kbfeedback).
-	TypeFeedbackReceived   Type = "feedback_received" // new feedback on a topic the user owns or administers
-	TypeFeedbackResolved   Type = "feedback_resolved" // the user's feedback was worked on
-	TypeKBUpdateDue        Type = "kb_update_due"
-	TypeTechReportReceived Type = "tech_report_received"
-	TypeTechReportResolved Type = "tech_report_resolved"
-	TypeRatingRequested    Type = "rating_requested" // the topic's owners ask the user to rate it
+	TypeFeedbackReceived Type = "feedback_received" // new feedback on a topic the user owns or administers
+	TypeFeedbackResolved Type = "feedback_resolved" // the user's feedback was worked on
+	TypeKBUpdateDue      Type = "kb_update_due"
+	// A technical report: the reporter's receipt, then the system admins
+	// taking it up („In Prüfung") and resolving it („Erledigt").
+	TypeTechReportReceived  Type = "tech_report_received"
+	TypeTechReportReviewing Type = "tech_report_reviewing"
+	TypeTechReportResolved  Type = "tech_report_resolved"
+	TypeRatingRequested     Type = "rating_requested" // the topic's owners ask the user to rate it
 )
 
 // AllTypes lists every Type in the order the preferences are shown.
@@ -64,7 +67,7 @@ var AllTypes = []Type{
 	TypeIngestCompleted, TypeIngestFailed,
 	TypeResearchCompleted, TypeResearchFailed,
 	TypeFeedbackReceived, TypeFeedbackResolved, TypeRatingRequested, TypeKBUpdateDue,
-	TypeTechReportReceived, TypeTechReportResolved,
+	TypeTechReportReceived, TypeTechReportReviewing, TypeTechReportResolved,
 	TypePublicationProposed, TypePublicationReviewRequest, TypePublicationRecommendation,
 	TypePublicationReviewDue, TypePublicationAccepted, TypePublicationDeclined,
 	TypeAnnouncement, TypeRelease,
@@ -98,12 +101,13 @@ var typeCategory = map[Type]Category{
 	TypeAnnouncement:      CategoryAnnouncements,
 	TypeRelease:           CategoryAnnouncements,
 
-	TypeFeedbackReceived:   CategoryTopics,
-	TypeFeedbackResolved:   CategoryTopics,
-	TypeRatingRequested:    CategoryTopics,
-	TypeKBUpdateDue:        CategoryTopics,
-	TypeTechReportReceived: CategoryProcessing,
-	TypeTechReportResolved: CategoryProcessing,
+	TypeFeedbackReceived:    CategoryTopics,
+	TypeFeedbackResolved:    CategoryTopics,
+	TypeRatingRequested:     CategoryTopics,
+	TypeKBUpdateDue:         CategoryTopics,
+	TypeTechReportReceived:  CategoryProcessing,
+	TypeTechReportReviewing: CategoryProcessing,
+	TypeTechReportResolved:  CategoryProcessing,
 
 	TypePublicationProposed:       CategoryTopics,
 	TypePublicationReviewRequest:  CategoryTopics,
@@ -113,9 +117,11 @@ var typeCategory = map[Type]Category{
 	TypePublicationDeclined:       CategoryTopics,
 }
 
-// InAppOnly is true for transactional report updates delivered directly to a reporter.
+// InAppOnly is true for the reporter's receipt of a technical report: it
+// answers the reporter's own action, so it is neither configurable nor
+// mailed. The later updates (in review, resolved) follow the preferences.
 func (t Type) InAppOnly() bool {
-	return t == TypeTechReportReceived || t == TypeTechReportResolved
+	return t == TypeTechReportReceived
 }
 
 // Valid reports whether t is a known type.
