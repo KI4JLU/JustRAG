@@ -271,8 +271,31 @@ describe('App routing — signed in', () => {
     await waitFor(() => expect(path()).toBe('/'));
   });
 
-  it('opens the legal pages from their URL', async () => {
-    window.history.replaceState(null, '', '/privacy');
+  it.each(['/terms', '/privacy', '/accessibility'] as const)(
+    'opens %s from its URL, even before the AI-use notice is accepted', async (url) => {
+    // ORACLE: routing/legal.ts — the legal pages are public: rendered before
+    // the signed-in app, so neither its redirects nor the notice reach them.
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((u, config) => String(u).endsWith('/api/user/policy-acceptance')
+      ? Promise.resolve({ data: { version: 'v1', required: true } })
+      : gets(u, config));
+    window.history.replaceState(null, '', url);
+    render(<App />);
+    const key = ({ '/terms': 'termsOfUseTitle', '/privacy': 'privacyPolicyTitle', '/accessibility': 'accessibilityTitle' } as const)[url];
+    expect(await heading(key)).toBeInTheDocument();
+    expect(path()).toBe(url);
+    // The notice is a NoticeDialog (role alertdialog); its lookup never ran.
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(mockedGet.mock.calls.some(([u]) => String(u).endsWith('/api/user/policy-acceptance'))).toBe(false);
+
+    // Home from there is the signed-in app, and the notice it still owes.
+    await userEvent.click(screen.getByRole('link', { name: translations.goToApp.de.replace('{name}', 'JLU RAG') }));
+    expect(await screen.findByRole('alertdialog', {}, SLOW)).toBeInTheDocument();
+    expect(path()).toBe('/');
+  });
+
+  it('opens a legal page under any spelling the router matches (/Privacy)', async () => {
+    window.history.replaceState(null, '', '/Privacy');
     render(<App />);
     expect(await heading('privacyPolicyTitle')).toBeInTheDocument();
   });
@@ -939,6 +962,12 @@ describe('App routing — settings dialogs', () => {
 });
 
 describe('App routing — before sign-in', () => {
+  it('opens a legal page under any spelling the router matches (/Privacy), signed out', async () => {
+    window.history.replaceState(null, '', '/Privacy');
+    render(<App />);
+    expect(await heading('privacyPolicyTitle')).toBeInTheDocument();
+  });
+
   it('opens a legal page from its URL without signing in', async () => {
     window.history.replaceState(null, '', '/terms');
     render(<App />);
@@ -947,7 +976,7 @@ describe('App routing — before sign-in', () => {
 
   it('puts the legal page in the URL when its footer link is used', async () => {
     render(<App />);
-    await userEvent.click(await screen.findByRole('button', { name: translations.accessibility.de }));
+    await userEvent.click(await screen.findByRole('link', { name: translations.accessibility.de }));
     await heading('accessibilityTitle');
     expect(path()).toBe('/accessibility');
   });

@@ -26,7 +26,7 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/files` | `files` | `pages/FilesView.tsx` | `AppFrame` |
 | `/kb/<id>` | `kb` | `components/chat/ChatView.tsx` on a new chat | `AppFrame` with a topic |
 | `/c/<id>` | `chat` | `components/chat/ChatView.tsx` on that chat; the chat names its topic | `AppFrame` with a topic |
-| `/terms`, `/privacy`, `/accessibility` | same as path | `pages/LegalPage.tsx` | Full page |
+| `/terms`, `/privacy`, `/accessibility` | same as path | `pages/LegalPage.tsx` | Public page (signed in or out) |
 | `/setup-password#token=…` | — (`AppRoot` renders it before the route table, signed in or not) | `pages/SetupPassword.tsx` | Full page |
 | Anything else, or an id segment that is no id | `not-found` | See redirects | — |
 
@@ -41,8 +41,10 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | The open chat is deleted | `/kb/<id>` |
 | The first answer in a new chat | `/c/<id>`, keeping the query string |
 
-Signed out, the URL stays as requested and the login screen shows; the legal pages render, and
-a join link is replaced with `/`.
+Signed out, the URL stays as requested and the login screen shows, and a join link is replaced with `/`.
+The legal pages are public: `AppRoot` renders them before it picks the login or the signed-in app
+(paths in `routing/legal.ts`), so they look the same either way, nothing redirects away from them
+and the usage-policy notice never covers them. The app logo above the title links to `/`.
 
 ## Signed out
 
@@ -50,7 +52,7 @@ a join link is replaced with `/`.
 |---|---|---|
 | Login | `pages/Login.tsx` | Password form when local auth or LDAP is enabled (also the fallback when provider discovery fails); SSO button when OIDC is configured. Variants: session expired, pending invite. |
 | Password login | `pages/Login.tsx` on `/admin` | Forces the password form and hides SSO; the same login endpoint. Replaces the URL with `/` on success. Signed in, `/admin` is an unknown path. |
-| Legal pages | `pages/LegalPage.tsx` | `/terms`, `/privacy`, `/accessibility`, linked from the login footer (`components/shell/Footer.tsx`). |
+| Legal pages | `pages/LegalPage.tsx` | `/terms`, `/privacy`, `/accessibility`, linked from the login footer (`AuthLayout` `links`, `components/shell/useAuthPageLinks.ts`). |
 | Password setup | `pages/SetupPassword.tsx` | `/setup-password#token=…`, the setup or reset link an admin copies in the users panel. Reads the token from the fragment and clears it from the address bar, checks it (`POST /api/auth/password-setup/check`), shows whose account it is in a card (name with @username, e-mail, „Neues Konto" or „Konto aktualisieren", link expiry), then sets the password once (`POST /api/auth/password-setup`) and offers „Zur Anmeldung" (the password login on `/admin`, which shows the form also while local login is off). A second link opened in the same tab starts the page over. A missing, unknown, used or expired link, or local login switched off, shows the reason and no form; a check that got no answer (network, 429, 5xx) offers „Erneut versuchen“ with the same link. The legal links open in a new tab, so the form keeps its link. Also shown signed in: an admin may open a link in their own browser, and the page then leads back to the app („Zurück zur App“); signed in as the link's own account, that session ends with the password change and the login follows. |
 | Join link | — | `/join/<token>` is captured before the router starts, kept in `sessionStorage`, and the URL replaced with `/`. After sign-in (and the AI-use notice) `useJoinInvite` resolves it and `JoinInviteDialog` (`components/shell/`) shows one of three states: invitation (Beitreten / Ablehnen), already a member (Als Favorit speichern / Thema öffnen), link revoked. Only „Beitreten" joins. |
 | Glossary join link | — | `/join-glossary/<token>` is handled the same way, with its own parked token (`hooks/useJoinLink.ts`). `useJoinGlossary` calls `GET /api/glossary-invites/{token}` and `JoinGlossaryDialog` (`components/shell/`) shows the same three states: invitation with the role the link grants (Beitreten / Ablehnen), already a member (Zur Übersetzung), link revoked. Only „Beitreten" calls `POST …/redeem`; joined, it opens the translator page. |
@@ -301,7 +303,7 @@ A section the user may not see falls back to `configs`.
 |---|---|---|
 | Loading screen | `LoadingFallback` in `app/AppRoot.tsx` and in `app/AuthenticatedApp.tsx` | While the sign-in split loads; during a redirect and while a lazy full page loads |
 | Error screen | `components/ui/ErrorBoundary.tsx` | A render crash: full screen, with „Try Again" and „Reload Page" |
-| Usage-policy notice | `components/shell/PolicyAcceptanceDialog.tsx` | The configured policy version is not accepted yet. Until the lookup answers, the signed-in app is inert except the legal pages; a failed lookup offers retry or sign-out. |
+| Usage-policy notice | `components/shell/PolicyAcceptanceDialog.tsx` | The configured policy version is not accepted yet. Until the lookup answers, the signed-in app is inert (the legal pages are outside it); a failed lookup offers retry or sign-out. |
 | System notice | `components/shell/SystemNotice.tsx` | Enabled with a text; a dismissible one hides once dismissed. Banner above the app, pill over the main area, or toast. |
 | App update | `hooks/useSystemNoticeBanner.tsx` | A new version is waiting: an alert in the shell that applies it and reloads |
 | Toasts | `components/ui/ToastStack.tsx` (the design system's `Toaster`) | Mounted above the sign-in split, so they work on both sides. Top right under the bar, newest in front; the update card and a toast-placed system notice join the same pile |

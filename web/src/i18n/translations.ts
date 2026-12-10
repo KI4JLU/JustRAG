@@ -751,6 +751,8 @@ export const translations = {
     inviteLinkActions: { de: 'Aktionen für {label}', en: 'Actions for {label}' },
     done: { de: 'Fertig', en: 'Done' },
     breadcrumbNav: { de: 'Navigationspfad', en: 'Breadcrumb' },
+    legalLinks: { de: 'Rechtliches', en: 'Legal' },
+    goToApp: { de: 'Zu {name}', en: 'Go to {name}' },
     backTo: { de: 'Zurück zu', en: 'Back to' },
     alreadyMember: { de: 'Bereits Mitglied', en: 'Already a member' },
     selectedPeople: { de: 'Ausgewählte Personen', en: 'Selected people' },
@@ -1150,7 +1152,6 @@ export const translations = {
     termsOfUse: { de: 'Nutzungsbedingungen', en: 'Terms of Use' },
     privacyPolicy: { de: 'Datenschutz', en: 'Privacy Policy' },
     accessibility: { de: 'Barrierefreiheit', en: 'Accessibility' },
-    backToHome: { de: 'Zurück zur Startseite', en: 'Back to Home' },
     imprintUrl: {
         de: 'https://www.uni-giessen.de/de/ueber-uns/impressum?set_language=de',
         en: 'https://www.uni-giessen.de/en/about/imprint?set_language=en'
