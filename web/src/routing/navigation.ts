@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from 'react';
+import { LEGAL_PATHS } from './legal';
 import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
 import type { AppRouter } from './routes';
 import { fromShortId, toShortId } from './shortId';
@@ -125,9 +126,7 @@ export function useAppNavigate(): AppNavigate {
       case 'translator': void navigate({ to: '/translator', replace }); return;
       case 'notifications': void navigate({ to: '/notifications', replace }); return;
       case 'files': void navigate({ to: '/files', replace }); return;
-      case 'terms': void navigate({ to: '/terms', replace }); return;
-      case 'privacy': void navigate({ to: '/privacy', replace }); return;
-      case 'accessibility': void navigate({ to: '/accessibility', replace }); return;
+      case 'terms': case 'privacy': case 'accessibility': void navigate({ to: LEGAL_PATHS[target.view], replace }); return;
       case 'kb': void navigate({ to: '/kb/$kbId', params: { kbId: toShortId(target.kbId) }, replace }); return;
       case 'chat':
         void navigate({ to: '/c/$chatId', params: { chatId: toShortId(target.chatId) }, replace, ...(opts?.keepSearch ? { search: true } : {}) });
