@@ -22,8 +22,9 @@ import (
 // system admin's direct publish in the audit log; none for a topic made
 // public before either was recorded), and when its sources were last
 // updated — the date the update reminder counts from (notifications.SweepUpdateDue).
-// Shared is kbaccess.SharedSQL; Users counts the topic's active members
-// without expert reviewers' temporary access — the people who use it.
+// Shared is kbaccess.SharedSQL; Users counts the people who use the topic:
+// its active members without expert reviewers' temporary access, and the
+// subscribers of a public topic.
 type topicFreshness struct {
 	Months        *int       `json:"updateIntervalMonths"`
 	Required      bool       `json:"updateIntervalRequired"`
@@ -55,8 +56,10 @@ func (s *PGStore) updateInterval(ctx context.Context, kbID string, set bool, mon
 	err := s.pool.QueryRow(ctx, `
 		SELECT `+notifications.UpdateIntervalSQL+`, `+notifications.UpdateIntervalRequiredSQL+`,
 		       `+kbaccess.SharedSQL+`,
-		       (SELECT count(*) FROM kb_members m WHERE m.kb_id = kb.id AND m.review_id IS NULL
-		        AND `+kbaccess.ActiveMemberSQL("m")+`),
+		       (SELECT count(*) FROM (
+		            SELECT m.user_id FROM kb_members m WHERE m.kb_id = kb.id AND m.review_id IS NULL
+		              AND `+kbaccess.ActiveMemberSQL("m")+`
+		            UNION SELECT su.user_id FROM kb_subscriptions su WHERE su.kb_id = kb.id AND su.state = 'subscribed') users),
 		       GREATEST(
 		           (SELECT max(p.decided_at) FROM kb_publication_proposals p WHERE p.kb_id = kb.id AND p.status = 'accepted'),
 		           (SELECT max(a.created_at)::timestamptz FROM admin_audit_logs a
@@ -78,17 +81,30 @@ func (s *PGStore) updateInterval(ctx context.Context, kbID string, set bool, mon
 // private, unshared topic may do.
 func (h *AdditionalHandler) UpdateInterval(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var in struct {
-		Months *int `json:"updateIntervalMonths"`
-	}
+	var months *int
 	set := r.Method == http.MethodPut
 	if set {
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || (in.Months != nil && (*in.Months < 1 || *in.Months > 36)) {
+		// The field must be there: null clears the interval, a missing or
+		// misspelled one is a bad request, not a reset.
+		var in map[string]json.RawMessage
+		var raw json.RawMessage
+		ok := json.NewDecoder(r.Body).Decode(&in) == nil
+		if ok {
+			raw, ok = in["updateIntervalMonths"]
+		}
+		if ok && string(raw) != "null" {
+			var n int
+			if json.Unmarshal(raw, &n) != nil || n < 1 || n > 36 {
+				ok = false
+			}
+			months = &n
+		}
+		if !ok {
 			httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadRequest, "invalid_update_interval", "update interval must be between 1 and 36 months, or null for none")
 			return
 		}
 	}
-	freshness, err := h.store.updateInterval(ctx, kbID(r), set, in.Months)
+	freshness, err := h.store.updateInterval(ctx, kbID(r), set, months)
 	if errors.Is(err, ErrUpdateIntervalRequired) {
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "update_interval_required", "a shared or public topic needs an update interval")
 		return
