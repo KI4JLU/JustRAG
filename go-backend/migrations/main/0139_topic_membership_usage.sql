@@ -1,21 +1,21 @@
 -- +goose Up
 
--- Public topic membership and usage, schema half (Atlas#145); 0131 backfills
+-- Public topic membership and usage, schema half (Atlas#145); 0140 backfills
 -- the history. This release needs a maintenance window: every server and
 -- worker of the previous image is stopped before cmd/migrate runs, and the
--- new image starts only after cmd/migrate has finished (0131 included). No
+-- new image starts only after cmd/migrate has finished (0140 included). No
 -- previous image reads or writes kb_subscriptions beside the new one, and
--- nothing writes chats, messages or memberships while 0130 and 0131 run.
+-- nothing writes chats, messages or memberships while 0139 and 0140 run.
 --
--- kb_subscriptions and knowledge_bases.auto_subscribe stay for 0130's Down;
+-- kb_subscriptions and knowledge_bases.auto_subscribe stay for 0139's Down;
 -- the new image never reads them. A follow-up migration drops them together
--- with 0131's progress table.
+-- with 0140's progress table.
 ALTER TABLE kb_members ADD COLUMN IF NOT EXISTS joined_public boolean NOT NULL DEFAULT false;
 
--- A self-join is never an expert review's temporary access (0127's review_id
+-- A self-join is never an expert review's temporary access (0136's review_id
 -- and expires_at): the two end differently (unpublishing, the review's
 -- deadline), so one row is never both. Joining over a review's access turns
--- it into the self-join (0131, kbmembers.JoinPublicKB); every explicit grant
+-- it into the self-join (0140, kbmembers.JoinPublicKB); every explicit grant
 -- clears both. Every existing row has joined_public = false, and kb_members
 -- is small, so the check is added valid in the transaction.
 -- +goose StatementBegin
@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS kb_usage_daily (
     PRIMARY KEY (kb_id, day)
 );
 
--- 0131's progress: the last subscription key, chat id and message id it has
+-- 0140's progress: the last subscription key, chat id and message id it has
 -- committed (the zero uuid before the first batch), and done_at, the durable
 -- completion marker. ON CONFLICT keeps the progress on a re-run of this file.
 CREATE TABLE IF NOT EXISTS kb_topic_join_backfill (
@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS kb_topic_join_backfill (
 );
 INSERT INTO kb_topic_join_backfill DEFAULT VALUES ON CONFLICT (singleton) DO NOTHING;
 
--- The counters for activity from now on; 0131 counts the history that exists
+-- The counters for activity from now on; 0140 counts the history that exists
 -- when it runs (nothing is written in between, see the header). Counters
 -- record activity rather than retention, so deletes have no trigger.
 -- +goose StatementBegin
@@ -111,7 +111,7 @@ EXECUTE FUNCTION kb_usage_count_message();
 -- +goose Down
 -- A rollback runs in a maintenance window too. The previous image reads
 -- access from kb_members and lists public topics through kb_subscriptions
--- (0131 removed the subscriptions it turned into memberships): a self-joined
+-- (0140 removed the subscriptions it turned into memberships): a self-joined
 -- viewer goes back to being a subscriber, without the view row that would
 -- show the topic as shared. Someone who left has neither and stays gone.
 DROP TRIGGER IF EXISTS kb_usage_count_message_trg ON messages;

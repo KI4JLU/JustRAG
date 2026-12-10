@@ -108,7 +108,7 @@ func (s *PGStore) GetKBRole(ctx context.Context, kbID, userID string) (string, e
 }
 
 // IsSelfJoined reports whether the caller's kb_members row is a self-join of
-// a public KB (joined_public, migration 0130). False without a row or with
+// a public KB (joined_public, migration 0139). False without a row or with
 // an expired one.
 func (s *PGStore) IsSelfJoined(ctx context.Context, kbID, userID string) (bool, error) {
 	var joined bool

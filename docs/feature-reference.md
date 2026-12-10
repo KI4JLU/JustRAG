@@ -221,7 +221,7 @@ Per-knob subsystem index (each knob → the `docs/retrieval.md` section that exp
 
 ## Observability detail
 
-KB analytics use `kb_usage_daily` (migrations 0130/0131) for chats and messages.
+KB analytics use `kb_usage_daily` (migrations 0139/0140) for chats and messages.
 Each record counts on its creation day, and deleting chats preserves those totals.
 Messages a branch copies (dated before their chat) are not counted again.
 The admin KB overview counts created chats, including empty chats. Feedback and

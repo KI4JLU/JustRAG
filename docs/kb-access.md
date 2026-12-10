@@ -28,7 +28,7 @@ which opens the topic's own settings window without a membership.
 - `kb_members(kb_id, user_id, role, joined_public, review_id, expires_at)` stores explicit grants,
   self-joins and expert reviews' temporary access. `joined_public` marks a self-join
   (`POST /api/kb/{id}/join`); `review_id`/`expires_at` a review's access (see "Topic publication"
-  below). A row is never both (`CHECK`, migration 0130). Every explicit role assignment clears all
+  below). A row is never both (`CHECK`, migration 0139). Every explicit role assignment clears all
   three: `PUT /members/{userId}`, a bulk invite over a self-join or a review's access, an applied
   pending invite, an invite link redeemed over either, an ownership transfer, the owner promotion
   of an unpublish.
@@ -322,7 +322,7 @@ KB-Übersicht)
   review's temporary access (expired or not): it becomes the self-join, so it no longer ends with
   the review but, like any self-join, when the topic leaves `public`. Reviews belong to private
   topics and a direct publication ends them, so a join only meets such a row as a leftover; the
-  backfill (0131) treats it the same way.
+  backfill (0140) treats it the same way.
 - `GET /api/kb/global` lists public memberships of every role, including staged topics.
   The route applies that filter to all system roles.
 - `GET /api/kb/{id}/membership/impact` returns the caller’s chat count.
@@ -332,10 +332,10 @@ KB-Übersicht)
 - Retained chats can be read but not continued or branched without access: the branch route
   (`POST /api/chats/{id}/branch`) applies the `kbUseChain` rule to the parent's KB, the
   staged read-only rule included.
-- Migrations 0130/0131 convert explicit public subscriptions and past non-preview
+- Migrations 0139/0140 convert explicit public subscriptions and past non-preview
   chats on **published** public topics into viewer memberships where no membership exists
   (system admins too). Staged topics get none; automatic subscriptions alone grant none.
-  The converted subscription rows are removed; 0130's Down rebuilds them from the self-joins.
+  The converted subscription rows are removed; 0139's Down rebuilds them from the self-joins.
   The release needs a maintenance window: no previous image runs beside the new one.
 
 **Catalog** (`GET /api/kb/catalog`)
