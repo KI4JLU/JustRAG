@@ -805,7 +805,7 @@ func kbDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM notifications WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
-		{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = $1)`, []any{kbID}}, // migration 0127
+		{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = $1)`, []any{kbID}}, // migration 0136
 		{`DELETE FROM kb_publication_proposals WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_ratings WHERE kb_id = $1`, []any{kbID}},
 		// After the chats: a resolution still referenced by a message would
@@ -889,7 +889,7 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// a KB delete leaves them; the views ignore ids they do not list.
 		txStep{`DELETE FROM kb_user_order WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM user_policy_acceptances WHERE user_id = $1`, []any{userID}},
-		// Topic publication and group feedback (migration 0127): the user's
+		// Topic publication and group feedback (migration 0136): the user's
 		// ratings and expert reviews go; proposals, decisions and
 		// resolutions they made stay without the person (the FKs are
 		// ON DELETE SET NULL, written out here as for every user FK).
@@ -979,7 +979,7 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM generated_content WHERE kb_id = $1`, []any{kbID}},
-		{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = $1)`, []any{kbID}}, // migration 0127
+		{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = $1)`, []any{kbID}}, // migration 0136
 		{`DELETE FROM kb_publication_proposals WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_ratings WHERE kb_id = $1`, []any{kbID}},
 		// After the chats: a resolution still referenced by a message would

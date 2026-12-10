@@ -1,6 +1,6 @@
 -- +goose NO TRANSACTION
 -- +goose Up
--- Two partial indexes for the group feedback of 0127 (internal/kbfeedback):
+-- Two partial indexes for the group feedback of 0136 (internal/kbfeedback):
 --   messages_feedback_chat_idx: the feedback view lists the rated answers of
 --     a topic's chats. Without it, it reads every message of every chat of
 --     the topic; rated answers are a small fraction.

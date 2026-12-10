@@ -10,7 +10,7 @@
 -- CHECK on knowledge_bases is added NOT VALID (a brief ACCESS EXCLUSIVE lock,
 -- no scan) and validated by the next statement, in its own transaction, under
 -- a SHARE UPDATE EXCLUSIVE lock that blocks neither reads nor writes. The
--- split stays in this file because 0130 is taken by a branch stacked on this
+-- split stays in this file because 0139 is taken by a branch stacked on this
 -- one.
 --
 -- Every statement is idempotent. Without goose's transaction an interrupted
