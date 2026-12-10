@@ -1633,8 +1633,9 @@ func registerFileRoutes(rc *routeCtx) {
 }
 
 // registerRoleWriterRoutes mounts the role edit screen's AI help: one
-// synchronous LLM call each, for KB admins, on the generate budget, on the
-// fast tier (model_tier_fast, else the default chat model).
+// synchronous LLM call each, for KB admins (and system admins editing a role
+// template), on the generate budget, on the fast tier (model_tier_fast, else
+// the default chat model).
 func registerRoleWriterRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimiter) {
 	h := kbbehavior.NewRoleWriterHandler(rc.aiResolver, func(ctx context.Context) string {
 		return chat.ChatModelTierFast(ctx, rc.chatStore)
@@ -1648,6 +1649,11 @@ func registerRoleWriterRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimi
 	rc.mux.Handle("POST /api/kb/{id}/behavior/role-writer/generate", generateRL.Middleware(llmTimeout(rc.kbAdminChain(h.Generate))))
 	rc.mux.Handle("POST /api/kb/{id}/behavior/role-writer/revise", generateRL.Middleware(llmTimeout(rc.kbAdminChain(h.Revise))))
 	rc.mux.Handle("POST /api/kb/{id}/behavior/role-writer/describe", generateRL.Middleware(llmTimeout(rc.kbAdminChain(h.Describe))))
+	// The same help in „Vorlagen": a role template's editor is the KB role
+	// editor, for system admins and without a KB.
+	rc.mux.Handle("POST /api/admin/role-templates/role-writer/generate", generateRL.Middleware(llmTimeout(rc.adminChain(h.Generate))))
+	rc.mux.Handle("POST /api/admin/role-templates/role-writer/revise", generateRL.Middleware(llmTimeout(rc.adminChain(h.Revise))))
+	rc.mux.Handle("POST /api/admin/role-templates/role-writer/describe", generateRL.Middleware(llmTimeout(rc.adminChain(h.Describe))))
 }
 
 func registerContentGenRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimiter) {

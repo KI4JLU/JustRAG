@@ -166,7 +166,7 @@ func kbMembershipCols(userIDParam string) string {
 	return `,
        (SELECT m.role FROM kb_members m
          WHERE m.kb_id = kb.id AND m.user_id = ` + userIDParam + ` AND ` + kbaccess.ActiveMemberSQL("m") + `) AS my_role,
-       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = kb.id)         AS member_count,
+       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = kb.id AND review_id IS NULL) AS member_count,
        (SELECT json_build_object('firstName', g.first_name, 'lastName', g.last_name, 'username', g.username, 'role', gr.role)
           FROM kb_members gm
           JOIN users g ON g.id = gm.created_by

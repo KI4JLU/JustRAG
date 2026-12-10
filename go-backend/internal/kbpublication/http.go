@@ -155,8 +155,8 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newCategory := ""
-	if p != nil && isOpen(p.Status) && p.NewCategory != nil {
-		newCategory = *p.NewCategory
+	if p != nil && isOpen(p.Status) && p.Category != nil {
+		newCategory = *p.Category
 	}
 	c, err := h.checker.Check(ctx, kbID, h.thresholds(ctx), newCategory)
 	if err != nil {
@@ -384,8 +384,8 @@ func (h *Handler) AdminList(w http.ResponseWriter, r *http.Request) {
 	for _, p := range list {
 		if isOpen(p.Status) {
 			in := SummaryInput{KBID: p.KBID}
-			if p.NewCategory != nil {
-				in.NewCategory = *p.NewCategory
+			if p.Category != nil {
+				in.NewCategory = *p.Category
 			}
 			open = append(open, in)
 		}
@@ -437,8 +437,8 @@ func (h *Handler) AdminGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nc := ""
-	if p.NewCategory != nil && isOpen(p.Status) {
-		nc = *p.NewCategory
+	if p.Category != nil && isOpen(p.Status) {
+		nc = *p.Category
 	}
 	c, err := h.checker.Check(ctx, p.KBID, h.thresholds(ctx), nc)
 	if err != nil {
@@ -603,7 +603,7 @@ func (h *Handler) AdminRequestReviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	due := endOfDay(time.Now().AddDate(0, 0, days))
-	kbID, created, err := h.store.RequestReviews(ctx, RequestInput{
+	kbID, created, alreadyAsked, err := h.store.RequestReviews(ctx, RequestInput{
 		ProposalID: id, RequestedBy: user.ID, ReviewerIDs: reviewers, DueAt: due, Note: body.Note,
 	})
 	if err != nil {
@@ -626,7 +626,12 @@ func (h *Handler) AdminRequestReviews(w http.ResponseWriter, r *http.Request) {
 			Type: notifications.TypePublicationReviewRequest, KBID: kbID, ActorID: user.ID, Data: data,
 		}, ids...)
 	}
-	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]int{"requested": len(created)})
+	// alreadyAsked: reviewers who already have a review on this proposal
+	// (open, submitted or ended); they were not asked again.
+	if alreadyAsked == nil {
+		alreadyAsked = []string{}
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"requested": len(created), "alreadyAsked": alreadyAsked})
 }
 
 // endOfDay is the last second of t's day in Europe/Berlin, the deadline a

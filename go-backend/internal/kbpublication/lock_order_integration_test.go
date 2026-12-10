@@ -32,7 +32,7 @@ func TestProposalPathsLockTheTopicFirst(t *testing.T) {
 		{"Decline", nil, func(s setup) error { _, err := store.Decline(ctx, s.proposal, s.admin, "no"); return err }},
 		{"Withdraw", nil, func(s setup) error { _, err := store.Withdraw(ctx, s.kb); return err }},
 		{"RequestReviews", nil, func(s setup) error {
-			_, _, err := store.RequestReviews(ctx, kbpublication.RequestInput{
+			_, _, _, err := store.RequestReviews(ctx, kbpublication.RequestInput{
 				ProposalID: s.proposal, RequestedBy: s.admin,
 				ReviewerIDs: []string{s.newReviewer}, DueAt: time.Now().Add(time.Hour),
 			})

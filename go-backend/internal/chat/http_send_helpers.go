@@ -849,6 +849,7 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	// tool loop with zero tools would be pointless scaffolding, so that case
 	// falls through to the plain streaming answer below instead.
 	runAnswerTools := shouldRunAnswerToolsLoop(useAnswerTools, catalog)
+	answerModel := h.answerModel(ctx, p.kbID)
 	if runAnswerTools {
 		answerTrace := answerToolSteps(func(pl map[string]any) { stream.emit(ctx, pl) })
 		shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, answerTools.systemPrompt(systemPrompt), p.history, p.userMessage)
@@ -967,7 +968,7 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 		ParentMessageID: &p.userMsgID,
 		Conflicts:       ConflictsForWire(p.chatCtx.Conflicts),
 		Trajectory:      steps.stored(),
-		Diagnostics:     h.completionDiagnostics(ctx, p.kbID, streamStart),
+		Diagnostics:     completionDiagnostics(answerModel, streamStart),
 	}
 	if deep || stream.async != nil {
 		answer.StructuredTable = p.chatCtx.StructuredTable
@@ -1039,6 +1040,7 @@ func (h *Handler) writeJSONResponse(ctx context.Context, w http.ResponseWriter, 
 		// Reasoning off means off: a reasoning-flagged model thinks by default.
 		genCtx = ai.WithoutThinking(ctx)
 	}
+	answerModel := h.answerModel(ctx, p.kbID)
 	result, err := ai.GenerateCompletionWithHistory(genCtx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel != "")
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: generate completion", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
@@ -1083,7 +1085,7 @@ func (h *Handler) writeJSONResponse(ctx context.Context, w http.ResponseWriter, 
 		Reasoning:       reasoningPtr,
 		ParentMessageID: &p.userMsgID,
 		Conflicts:       ConflictsForWire(p.chatCtx.Conflicts),
-		Diagnostics:     h.completionDiagnostics(ctx, p.kbID, nonStreamStart),
+		Diagnostics:     completionDiagnostics(answerModel, nonStreamStart),
 	})
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: save AI message", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)

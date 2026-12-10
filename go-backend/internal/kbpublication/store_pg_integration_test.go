@@ -104,7 +104,7 @@ func TestAcceptPublishesLiveAndEndsReviews(t *testing.T) {
 	if err := store.Claim(ctx, id, admin); err != nil {
 		t.Fatal(err)
 	}
-	_, created, err := store.RequestReviews(ctx, kbpublication.RequestInput{
+	_, created, _, err := store.RequestReviews(ctx, kbpublication.RequestInput{
 		ProposalID: id, RequestedBy: admin, ReviewerIDs: []string{expert, member}, DueAt: time.Now().Add(72 * time.Hour),
 	})
 	if err != nil || len(created) != 2 {
@@ -165,7 +165,7 @@ func TestSubmitAndSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.RequestReviews(ctx, kbpublication.RequestInput{
+	if _, _, _, err := store.RequestReviews(ctx, kbpublication.RequestInput{
 		ProposalID: id, RequestedBy: admin, ReviewerIDs: []string{e1, e2}, DueAt: time.Now().Add(time.Hour),
 	}); err != nil {
 		t.Fatal(err)

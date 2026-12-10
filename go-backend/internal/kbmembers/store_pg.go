@@ -72,13 +72,16 @@ func NewStore(pool *pgxpool.Pool) *PGStore {
 // Compile-time interface assertion.
 var _ Store = (*PGStore)(nil)
 
-// ListMembers returns every member with display names, strongest role first.
+// ListMembers returns every permanent member with display names, strongest
+// role first. An expert review's temporary view access (review_id set) is not
+// a membership the topic's people may see: reviewers stay anonymous to the
+// owner (GET /api/kb/{id}/publication shows only their count).
 func (s *PGStore) ListMembers(ctx context.Context, kbID string) ([]Member, error) {
 	const sql = `
 		SELECT m.user_id, u.username, u.first_name, u.last_name, m.role, m.created_at
 		FROM kb_members m
 		JOIN users u ON u.id = m.user_id
-		WHERE m.kb_id = $1::uuid
+		WHERE m.kb_id = $1::uuid AND m.review_id IS NULL
 		ORDER BY CASE m.role
 		             WHEN 'owner' THEN 0 WHEN 'admin' THEN 1
 		             WHEN 'edit'  THEN 2 ELSE 3 END,
@@ -164,7 +167,8 @@ func (s *PGStore) RemoveMember(ctx context.Context, kbID, userID string) error {
 	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`DELETE FROM kb_members
-			 WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role <> 'owner'`,
+			 WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role <> 'owner'
+			   AND review_id IS NULL`,
 			kbID, userID)
 		if err != nil {
 			return fmt.Errorf("RemoveMember: %w", err)
@@ -172,9 +176,11 @@ func (s *PGStore) RemoveMember(ctx context.Context, kbID, userID string) error {
 		if tag.RowsAffected() == 0 {
 			// Entweder gab es keine Zeile, oder es war die Owner-Zeile. Ein
 			// Folge-SELECT unterscheidet das fuer eine brauchbare Fehlermeldung.
+			// Ein Review-Zugang ist keine Mitgliedschaft: er endet mit dem
+			// Review, nicht durch den Owner (ErrNotFound).
 			var role string
 			err := tx.QueryRow(ctx,
-				`SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
+				`SELECT role FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid AND review_id IS NULL`,
 				kbID, userID).Scan(&role)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
@@ -252,7 +258,8 @@ func (s *PGStore) LeaveKB(ctx context.Context, kbID, userID string) (int, error)
 	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`DELETE FROM kb_members
-			 WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role <> 'owner'`,
+			 WHERE kb_id = $1::uuid AND user_id = $2::uuid AND role <> 'owner'
+			   AND review_id IS NULL`,
 			kbID, userID)
 		if err != nil {
 			return fmt.Errorf("LeaveKB: delete membership: %w", err)

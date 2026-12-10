@@ -28,7 +28,7 @@ func proposeWithReview(t *testing.T, store *kbpublication.Store, reviewers ...st
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, created, err := store.RequestReviews(ctx, kbpublication.RequestInput{
+	if _, created, _, err := store.RequestReviews(ctx, kbpublication.RequestInput{
 		ProposalID: id, RequestedBy: admin, ReviewerIDs: reviewers, DueAt: time.Now().Add(time.Hour),
 	}); err != nil || len(created) != len(reviewers) {
 		t.Fatalf("request reviews: %d created, %v", len(created), err)
