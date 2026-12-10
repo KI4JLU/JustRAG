@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useAppNav } from '../../contexts/AppNavContext';
 import { Folder, FolderPlus, Play, Plus, Trash2, TriangleAlert, X } from 'lucide-react';
 import { Alert, AlertAction, AlertDescription, AlertTitle, Button, Card, FileDropzone, ItemGroup, PanelSection } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -30,6 +31,7 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
   const { t } = useTheme();
   const { showConfirm } = useModalContext();
   const toast = useToast();
+  const { onOpenTranscriptionResult } = useAppNav();
   const { queue, state } = useTranscriptionQueue(api, config.limits);
   const input = useRef<HTMLInputElement>(null);
   /** The transcript a „+“ opened the file chooser for; none when the drop area did. */
@@ -195,6 +197,9 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
                               item={item}
                               onRetry={(row) => queue.retry(row.id)}
                               onRemove={(row) => void remove(row)}
+                              onOpenResult={
+                                onOpenTranscriptionResult && ((row) => row.jobId && onOpenTranscriptionResult(row.jobId))
+                              }
                             />
                           ))}
                         </ItemGroup>

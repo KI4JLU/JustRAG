@@ -20,6 +20,8 @@ export type AppRoute =
   | { view: 'kb'; kbId: string }
   /** An existing chat; its topic is the chat's own (resolved by AuthenticatedApp). */
   | { view: 'chat'; chatId: string }
+  /** One completed transcription; the job id is the URL's own. */
+  | { view: 'transcription-result'; jobId: string }
   /** A glossary invite link reached inside the running app; its token is the path's. */
   | { view: 'join-glossary'; token: string }
   /** No route matched, or a parameter is not one the page knows. */
@@ -31,7 +33,8 @@ export type AppView = AppRoute['view'];
 export type AppTarget =
   | { view: PageView }
   | { view: 'kb'; kbId: string }
-  | { view: 'chat'; chatId: string };
+  | { view: 'chat'; chatId: string }
+  | { view: 'transcription-result'; jobId: string };
 
 export interface AppNavigateOptions {
   /** Replace the current history entry instead of adding one. */
@@ -69,6 +72,7 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/join-glossary/$token': return { view: 'join-glossary', token: params.token };
     case '/notifications': return { view: 'notifications' };
     case '/transcription': return { view: 'transcription' };
+    case '/transcription/$jobId': return params.jobId ? { view: 'transcription-result', jobId: params.jobId } : { view: 'not-found' };
     case '/files': return { view: 'files' };
     case '/terms': return { view: 'terms' };
     case '/privacy': return { view: 'privacy' };
@@ -127,6 +131,7 @@ export function useAppNavigate(): AppNavigate {
       case 'translator': void navigate({ to: '/translator', replace }); return;
       case 'notifications': void navigate({ to: '/notifications', replace }); return;
       case 'transcription': void navigate({ to: '/transcription', replace }); return;
+      case 'transcription-result': void navigate({ to: '/transcription/$jobId', params: { jobId: target.jobId }, replace }); return;
       case 'files': void navigate({ to: '/files', replace }); return;
       case 'terms': case 'privacy': case 'accessibility': void navigate({ to: LEGAL_PATHS[target.view], replace }); return;
       case 'kb': void navigate({ to: '/kb/$kbId', params: { kbId: toShortId(target.kbId) }, replace }); return;

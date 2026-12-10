@@ -44,6 +44,23 @@ export interface JobError {
   message: string;
 }
 
+/** One stretch of speech: seconds from the start of the audio, the text, and who says it. */
+export interface Segment {
+  id: number;
+  start: number;
+  end: number;
+  text: string;
+  /** The speaker's name; `null` when no voice could be assigned. */
+  speaker: string | null;
+}
+
+/** What a completed job came to; only in the answer of `GET /jobs/{id}`, lists leave it out. */
+export interface JobResult {
+  segments: Segment[];
+  /** The language the recording was found to be in, if the server says. */
+  language: string | null;
+}
+
 export interface Job {
   id: string;
   /** The group (one transcript) this file belongs to; `null` when the server has none. */
@@ -57,6 +74,8 @@ export interface Job {
   /** What the server reports of a running job; `percent` is `null` when it cannot say. */
   progress: { percent: number | null } | null;
   error: JobError | null;
+  /** Set once `completed`, and only in the answer of `GET /jobs/{id}`. */
+  result?: JobResult | null;
   createdAt: string;
   updatedAt: string;
   /** When the server deletes the job and its audio unless it is saved first. */
@@ -112,6 +131,8 @@ export interface TranscriptionApi {
     signal?: AbortSignal,
   ): Promise<void>;
   fetchJob(id: string, signal?: AbortSignal): Promise<Job>;
+  /** The job's audio, for the player; the session's header goes with the request. */
+  fetchAudio(id: string, signal?: AbortSignal): Promise<Blob>;
   /** Also answers when the job is gone already. */
   deleteJob(id: string): Promise<void>;
 }
