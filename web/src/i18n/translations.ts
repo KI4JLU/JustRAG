@@ -782,6 +782,13 @@ export const translations = {
     textContent: { de: 'Inhalt', en: 'Content' },
     textTitleRequired: { de: 'Titel ist erforderlich', en: 'Title is required' },
     textContentRequired: { de: 'Inhalt ist erforderlich', en: 'Content is required' },
+    textDuplicateTitle: { de: 'Text bereits vorhanden', en: 'Text already exists' },
+    textDuplicateBody: { de: 'Dieser Text ist in deinen Dateien bereits als „{name}“ vorhanden (hinzugefügt am {date}).', en: 'This text already exists in your files as “{name}” (added {date}).' },
+    textDuplicateTopics: { de: 'Verwendet in: {topics}.', en: 'Used in: {topics}.' },
+    textDuplicateMoreTopics: { de: '{count} weitere', en: '{count} more' },
+    textDuplicateUnavailable: { de: 'Die vorhandene Datei ist nicht mehr in deinen Dateien. Du kannst den Text erneut hinzufügen.', en: 'The existing file is no longer in your files. You can add the text again.' },
+    textDuplicateUse: { de: 'Vorhandene Datei verwenden', en: 'Use the existing file' },
+    textDuplicateCreate: { de: 'Als neue Datei hinzufügen', en: 'Add as a new file' },
     addTextSource: { de: 'Text hinzufügen', en: 'Add Text' },
     backToUpload: { de: 'Zurück zum Hochladen', en: 'Back to Upload' },
 
