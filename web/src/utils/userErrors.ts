@@ -73,6 +73,7 @@ const CODE_KEYS: Record<string, string> = {
   source_paused: 'webSourcePaused',
   source_syncing: 'webSourceSyncing',
   research_busy: 'researchBusy',
+  research_storing: 'researchCancelTooLate',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */

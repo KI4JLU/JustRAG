@@ -20,6 +20,7 @@ import (
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/jobs"
 	"github.com/justrag/go-backend/internal/research"
+	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/sserelay"
 	"github.com/justrag/go-backend/internal/userfiles"
 )
@@ -33,7 +34,9 @@ const (
 	otherID  = "22222222-2222-2222-2222-222222222222"
 	kbID     = "33333333-3333-3333-3333-333333333333"
 	runID    = "44444444-4444-4444-4444-444444444444"
-	fileID   = "55555555-5555-5555-5555-555555555555"
+	// Lowercase hex letters: strings.ToUpper changes it, so a test that
+	// sends it upper-cased proves the handler uses the parsed id.
+	fileID = "5ab5cd55-5ef5-4a55-b555-5c5d5e5f5a5b"
 )
 
 type stubRuns struct {
@@ -62,6 +65,17 @@ func (s *stubRuns) Create(_ context.Context, n research.NewRun) (*research.Run, 
 	return r, nil
 }
 
+func (s *stubRuns) Cancel(_ context.Context, id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.runs[id]
+	if !ok || r.Status != research.RunRunning || research.Storing(r) {
+		return false, nil
+	}
+	r.Status = research.RunCancelled
+	return true, nil
+}
+
 func (s *stubRuns) Get(_ context.Context, id string) (*research.Run, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -84,14 +98,14 @@ func (s *stubRuns) ListRunning(_ context.Context, userID, kb string) ([]research
 	return out, nil
 }
 
-func (s *stubRuns) End(_ context.Context, id, status, _ string) error {
+func (s *stubRuns) End(_ context.Context, id, status, _ string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ended[id] = status
 	if r, ok := s.runs[id]; ok {
 		r.Status = status
 	}
-	return nil
+	return true, nil
 }
 
 type stubEnqueuer struct {
@@ -305,14 +319,34 @@ func TestAbort(t *testing.T) {
 		t.Fatal("other user set the abort key")
 	}
 
-	// The runner: the key the worker watches is set.
+	// The runner: the run ends cancelled at once, and the key the worker
+	// watches is set.
 	w = httptest.NewRecorder()
 	f.h.Abort(w, runReq(http.MethodPost, "/api/research/"+runID+"/abort", runnerID))
-	if w.Code != http.StatusOK {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"cancelled"`) {
 		t.Fatalf("runner: status = %d: %s", w.Code, w.Body.String())
+	}
+	if f.runs.runs[runID].Status != research.RunCancelled {
+		t.Fatalf("run status = %q, want cancelled", f.runs.runs[runID].Status)
 	}
 	if v, _ := f.mr.Get(research.AbortKeyOf(runID)); v != "1" {
 		t.Fatalf("abort key = %q", v)
+	}
+}
+
+// Oracle: once the worker marked the run storing, a cancel would come after
+// the report is kept: the endpoint says it is too late instead of success.
+func TestAbort_StoringIsTooLate(t *testing.T) {
+	f := newFixture(t, "true")
+	f.runs.runs[runID] = &research.Run{ID: runID, UserID: runnerID, KBID: kbID, Status: research.RunRunning,
+		Progress: json.RawMessage(`{"type":"storing"}`)}
+	w := httptest.NewRecorder()
+	f.h.Abort(w, runReq(http.MethodPost, "/", runnerID))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "research_storing") {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if f.mr.Exists(research.AbortKeyOf(runID)) || f.runs.runs[runID].Status != research.RunRunning {
+		t.Fatal("a too-late cancel changed the run")
 	}
 }
 
@@ -403,7 +437,7 @@ func TestEvents_RelaysWithoutAbortOnClose(t *testing.T) {
 		_ = f.rdb.Publish(context.Background(), ch, `{"type":"searching","message":"m"}`).Err()
 		_ = f.rdb.Publish(context.Background(), ch, "__done__").Err()
 	}()
-	resp, err := http.Get(srv.URL)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get(srv.URL) // bounded: a stream that never ends fails the test
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,6 +448,41 @@ func TestEvents_RelaysWithoutAbortOnClose(t *testing.T) {
 	}
 	if f.mr.Exists(research.AbortKeyOf(runID)) {
 		t.Fatal("the stream set the abort key")
+	}
+}
+
+// Oracle: closing the stream must not stop the run. The listener leaves
+// while the run still works (no __done__), the handler returns, and no
+// abort key is set.
+func TestEvents_DisconnectWhileRunningSetsNoAbort(t *testing.T) {
+	f := newFixture(t, "true")
+	f.runs.runs[runID] = &research.Run{ID: runID, UserID: runnerID, Status: research.RunRunning}
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+	req.SetPathValue("runId", runID)
+	req = withUser(req, runnerID)
+	exited := make(chan struct{})
+	returned := false
+	safego.GoCtx(ctx, func() {
+		defer close(exited)
+		f.h.Events(httptest.NewRecorder(), req)
+		returned = true // not reached when Events panics (safego recovers)
+	})
+	ch := research.ChannelOf(runID)
+	for i := 0; i < 200 && f.mr.PubSubNumSub(ch)[ch] == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream did not end after the client left")
+	}
+	if !returned {
+		t.Fatal("Events panicked")
+	}
+	if f.mr.Exists(research.AbortKeyOf(runID)) {
+		t.Fatal("a closed stream set the abort key")
 	}
 }
 

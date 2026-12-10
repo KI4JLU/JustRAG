@@ -70,10 +70,11 @@ func ReportMarkdown(goal, language, report string, sources []ReportSource) []byt
 	return []byte(sb.String())
 }
 
-// markdownLinkText keeps a page title from breaking the link syntax.
+// markdownLinkText keeps a page title from breaking the link syntax: no
+// brackets, and a backslash escaped (a trailing one would escape the "]").
 func markdownLinkText(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
-	return strings.NewReplacer("[", "(", "]", ")").Replace(s)
+	return strings.NewReplacer("[", "(", "]", ")", `\`, `\\`).Replace(s)
 }
 
 // markdownLinkTarget wraps an address with spaces or parentheses in angle

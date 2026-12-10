@@ -136,8 +136,8 @@ func TestResearchRunsAndWriterEndToEnd(t *testing.T) {
 	if err := runs.Complete(ctx, run.ID, ufID, []string{"https://a.example/"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runs.End(ctx, run.ID, research.RunCancelled, "late"); err != nil {
-		t.Fatal(err)
+	if ended, err := runs.End(ctx, run.ID, research.RunCancelled, "late"); err != nil || ended {
+		t.Fatalf("end of a complete run = %v, %v; want it kept", ended, err)
 	}
 	got, err := runs.Get(ctx, run.ID)
 	if err != nil || got.Status != research.RunComplete || got.UserFileID != ufID || string(got.Progress) == "" {
@@ -241,11 +241,20 @@ func TestLegacyChatBackfill(t *testing.T) {
 		[3]string{"user", "Klimawandel heute", ""},
 		[3]string{"ai", "Der Bericht.", string(findings)},
 		[3]string{"user", "Und morgen?", ""},
-		[3]string{"ai", "Die Nachfrage-Antwort.", ""})
+		[3]string{"ai", "Die Nachfrage-Antwort.", `[{"index":1,"fileName":"a.pdf","fileId":"x","content":"c","score":1,"pages":[3]}]`})
 	academic := chat("academic-research", "Paper",
 		[3]string{"ai", "Alter Bericht.", `[{"id":"p1","title":"Ein Paper","authors":["Ada Lovelace"],"year":1843,"doi":"10.1000/xyz","url":""}]`})
 	empty := chat("research", "Abgebrochen")
 	normal := chat("chat", "Ein Gespräch", [3]string{"user", "hallo", ""})
+	// The old SaveResearchResults wrote question and report in one
+	// transaction: same created_at. The report's id sorts first here, yet the
+	// question must stay the goal and not become a follow-up.
+	sameTime := chat("research", "Gleichzeitig")
+	if _, err := pool.Exec(ctx, `INSERT INTO messages (id, chat_id, role, content, created_at) VALUES
+		('00000000-0000-4000-8000-000000000001', $1::uuid, 'ai', 'Bericht zur gleichen Zeit.', now() - interval '1 day'),
+		('ffffffff-ffff-4fff-8fff-ffffffffffff', $1::uuid, 'user', 'Frage zur gleichen Zeit', now() - interval '1 day')`, sameTime); err != nil {
+		t.Fatal(err)
+	}
 	var young string
 	if err := pool.QueryRow(ctx, `INSERT INTO chats (kb_id, user_id, title, type) VALUES ($1::uuid, $2::uuid, 'Läuft noch', 'research') RETURNING id::text`,
 		kbID, userID).Scan(&young); err != nil {
@@ -253,9 +262,11 @@ func TestLegacyChatBackfill(t *testing.T) {
 	}
 
 	writer, lib := researchWriter(pool, stor)
-	bf := research.NewLegacyChatBackfill(pool, writer).WithMinAge(time.Hour)
+	// Only the fixture user's chats: another user's chats in a shared
+	// database must not be moved into a library that vanishes with the test.
+	bf := research.NewLegacyChatBackfill(pool, writer).WithMinAge(time.Hour).WithOwner(userID)
 	moved, dropped, err := bf.Backfill(ctx)
-	if err != nil || moved != 2 || dropped != 1 {
+	if err != nil || moved != 3 || dropped != 1 {
 		t.Fatalf("backfill = %d moved, %d dropped, %v", moved, dropped, err)
 	}
 	var chats int
@@ -283,7 +294,7 @@ func TestLegacyChatBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Der Bericht.", "Und morgen?", "Die Nachfrage-Antwort.", "## Quellen"} {
+	for _, want := range []string{"Der Bericht.", "Und morgen?", "Die Nachfrage-Antwort.", "_Quellen: a.pdf (S. 3)_", "## Quellen"} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("report body lacks %q: %q", want, body)
 		}
@@ -305,8 +316,158 @@ func TestLegacyChatBackfill(t *testing.T) {
 		t.Fatalf("academic body = %q, %v", body, err)
 	}
 
+	var sameGoal string
+	if err := pool.QueryRow(ctx, `SELECT goal FROM research_runs WHERE legacy_chat_id = $1::uuid`, sameTime).Scan(&sameGoal); err != nil || sameGoal != "Frage zur gleichen Zeit" {
+		t.Fatalf("same-time goal = %q, %v; want the question", sameGoal, err)
+	}
+
 	if moved, dropped, err := bf.Backfill(ctx); err != nil || moved+dropped != 0 {
 		t.Fatalf("second run = %d, %d, %v", moved, dropped, err)
+	}
+}
+
+// Oracle: CodeRabbit review of #301 — Cancel and MarkStoring compete for
+// the row and exactly one wins; a run's age counts from its last start, the
+// same for Get, ListRunning and the cap.
+func TestResearchRunsCancelStoringAndStaleness(t *testing.T) {
+	pool := openMainPool(t)
+	ctx := context.Background()
+	userID, kbID, _ := researchFixture(t, pool)
+	runs := research.NewRunStore(pool)
+	newRun := func() *research.Run {
+		t.Helper()
+		r, err := runs.Create(ctx, research.NewRun{UserID: userID, KBID: kbID, Goal: "g", Mode: "web", Language: "de", MaxSteps: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	a := newRun()
+	if ok, err := runs.Start(ctx, a.ID); err != nil || !ok {
+		t.Fatalf("start = %v, %v", ok, err)
+	}
+	if ok, err := runs.Cancel(ctx, a.ID); err != nil || !ok {
+		t.Fatalf("cancel = %v, %v", ok, err)
+	}
+	if ok, err := runs.MarkStoring(ctx, a.ID); err != nil || ok {
+		t.Fatalf("storing after cancel = %v, %v; want false", ok, err)
+	}
+	// The worker's failure after the cancel won changes nothing and tells
+	// nobody (End: false).
+	if ended, err := runs.End(ctx, a.ID, research.RunFailed, "LLM down"); err != nil || ended {
+		t.Fatalf("End after Cancel = %v, %v; want false", ended, err)
+	}
+	if ok, err := runs.Start(ctx, a.ID); err != nil || ok {
+		t.Fatalf("start after cancel = %v, %v; want false", ok, err)
+	}
+
+	b := newRun()
+	if ok, err := runs.MarkStoring(ctx, b.ID); err != nil || !ok {
+		t.Fatalf("storing = %v, %v", ok, err)
+	}
+	if ok, err := runs.Cancel(ctx, b.ID); err != nil || ok {
+		t.Fatalf("cancel while storing = %v, %v; want false", ok, err)
+	}
+	if got, _ := runs.Get(ctx, b.ID); got.Status != research.RunRunning || !research.Storing(got) {
+		t.Fatalf("storing run = %+v", got)
+	}
+
+	// Long in the queue, but started just now: still working everywhere.
+	if _, err := pool.Exec(ctx, `UPDATE research_runs SET created_at = now() - interval '5 hours', started_at = now() WHERE id = $1::uuid`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := runs.Get(ctx, b.ID); got.Status != research.RunRunning {
+		t.Fatalf("recently started run reads %q", got.Status)
+	}
+	if list, _ := runs.ListRunning(ctx, userID, kbID); len(list) != 1 || list[0].ID != b.ID {
+		t.Fatalf("running = %v", list)
+	}
+	if _, err := runs.Create(ctx, research.NewRun{UserID: userID, KBID: kbID, Goal: "x", Mode: "web", Language: "de", MaxSteps: 5, MaxRunning: 1}); !errors.Is(err, research.ErrBusy) {
+		t.Fatalf("create at the cap = %v, want ErrBusy", err)
+	}
+	// Started long ago: gone everywhere.
+	if _, err := pool.Exec(ctx, `UPDATE research_runs SET started_at = now() - interval '5 hours' WHERE id = $1::uuid`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := runs.Get(ctx, b.ID); got.Status != research.RunFailed {
+		t.Fatalf("stale run reads %q", got.Status)
+	}
+	if list, _ := runs.ListRunning(ctx, userID, kbID); len(list) != 0 {
+		t.Fatalf("stale run listed: %v", list)
+	}
+}
+
+// interferingWriter adds a follow-up to a chat while its report is being
+// written, as a user still asking in the old chat during the move would.
+type interferingWriter struct {
+	research.ReportWriter
+	once func()
+}
+
+func (w *interferingWriter) WriteReport(ctx context.Context, r files.ResearchReport) (files.SavedReport, error) {
+	saved, err := w.ReportWriter.WriteReport(ctx, r)
+	if w.once != nil {
+		w.once()
+		w.once = nil
+	}
+	return saved, err
+}
+
+// Oracle: a chat that changed during its move stays and is moved again
+// later; its run must then describe the newer report, and the superseded
+// one must not linger in the library without its run.
+func TestLegacyChatBackfill_ChangedChatMovesAgain(t *testing.T) {
+	pool := openMainPool(t)
+	ctx := context.Background()
+	userID, kbID, stor := researchFixture(t, pool)
+	var chatID string
+	if err := pool.QueryRow(ctx, `INSERT INTO chats (kb_id, user_id, title, type, updated_at) VALUES ($1::uuid, $2::uuid, 'K', 'research', now() - interval '1 day') RETURNING id::text`,
+		kbID, userID).Scan(&chatID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO messages (chat_id, role, content, created_at) VALUES
+		($1::uuid, 'user', 'Frage', now() - interval '1 day'), ($1::uuid, 'ai', 'Bericht A.', now() - interval '1 day' + interval '1 second')`, chatID); err != nil {
+		t.Fatal(err)
+	}
+	inner, lib := researchWriter(pool, stor)
+	w := &interferingWriter{ReportWriter: inner, once: func() {
+		if _, err := pool.Exec(ctx, `INSERT INTO messages (chat_id, role, content, created_at) VALUES ($1::uuid, 'user', 'Nachfrage', now() - interval '1 day' + interval '2 seconds')`, chatID); err != nil {
+			t.Error(err)
+		}
+	}}
+	bf := research.NewLegacyChatBackfill(pool, w).WithMinAge(time.Hour).WithOwner(userID)
+	if moved, _, err := bf.Backfill(ctx); err != nil || moved != 0 {
+		t.Fatalf("first pass moved %d, %v; want the changed chat kept", moved, err)
+	}
+	var first string
+	if err := pool.QueryRow(ctx, `SELECT user_file_id::text FROM research_runs WHERE legacy_chat_id = $1::uuid`, chatID).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	if moved, _, err := bf.Backfill(ctx); err != nil || moved != 1 {
+		t.Fatalf("second pass moved %d, %v", moved, err)
+	}
+	var second string
+	if err := pool.QueryRow(ctx, `SELECT user_file_id::text FROM research_runs WHERE legacy_chat_id = $1::uuid`, chatID).Scan(&second); err != nil {
+		t.Fatal(err)
+	}
+	if second == first {
+		t.Fatal("the run still points at the report from before the follow-up")
+	}
+	f, err := lib.Get(ctx, userID, second)
+	if err != nil || f == nil {
+		t.Fatalf("newer report: %v", err)
+	}
+	if body, err := stor.ReadFile(ctx, f.StoragePath); err != nil || !strings.Contains(string(body), "Nachfrage") {
+		t.Fatalf("newer report body = %q, %v", body, err)
+	}
+	// The earlier report stays as the newer one's earlier version.
+	var replaces string
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(replaces_id::text, '') FROM user_files WHERE id = $1::uuid`, second).Scan(&replaces); err != nil {
+		t.Fatal(err)
+	}
+	if replaces != first {
+		t.Fatalf("newer report replaces %q, want the earlier report %q", replaces, first)
 	}
 }
 

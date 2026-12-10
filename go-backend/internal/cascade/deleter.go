@@ -393,24 +393,32 @@ func (d *Deleter) DeleteUserFile(ctx context.Context, ownerID, userFileID string
 		}
 	}
 
-	// Links to chat messages first (migration 0090; the FK cascades too, but
-	// the delete does not lean on it). A message keeps its text; the file
-	// just stops being its attachment.
-	if _, err := d.mainDB.Exec(ctx,
-		`DELETE FROM message_attachments WHERE user_file_id = $1::uuid`, userFileID); err != nil {
-		return fmt.Errorf("cascade DeleteUserFile: delete message links: %w", err)
-	}
-	// The research run that wrote it (migration 0133; its FK cascades, and
-	// a run that names it as the earlier version sets null, but the delete
-	// does not lean on either).
-	for _, q := range researchRunsOfUserFile {
-		if _, err := d.mainDB.Exec(ctx, q, userFileID); err != nil {
-			return fmt.Errorf("cascade DeleteUserFile: research runs: %w", err)
+	// The rows that hang off the file and the file's row go in one
+	// transaction, so a failure never leaves the file without its run.
+	err = pgx.BeginFunc(ctx, d.mainDB, func(tx pgx.Tx) error {
+		// Links to chat messages first (migration 0090; the FK cascades too,
+		// but the delete does not lean on it). A message keeps its text; the
+		// file just stops being its attachment.
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM message_attachments WHERE user_file_id = $1::uuid`, userFileID); err != nil {
+			return fmt.Errorf("delete message links: %w", err)
 		}
-	}
-	if _, err := d.mainDB.Exec(ctx,
-		`DELETE FROM user_files WHERE id = $1::uuid AND owner_user_id = $2::uuid`, userFileID, ownerID); err != nil {
-		return fmt.Errorf("cascade DeleteUserFile: delete row: %w", err)
+		// The research run that wrote it (migration 0133; its FK cascades,
+		// and a run that names it as the earlier version sets null, but the
+		// delete does not lean on either).
+		for _, q := range researchRunsOfUserFile {
+			if _, err := tx.Exec(ctx, q, userFileID); err != nil {
+				return fmt.Errorf("research runs: %w", err)
+			}
+		}
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM user_files WHERE id = $1::uuid AND owner_user_id = $2::uuid`, userFileID, ownerID); err != nil {
+			return fmt.Errorf("delete row: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("cascade DeleteUserFile: %w", err)
 	}
 
 	d.deleteUserFileObjects(ctx, ownerID, userFileID, storagePath)
