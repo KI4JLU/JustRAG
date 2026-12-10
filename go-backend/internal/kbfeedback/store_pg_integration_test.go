@@ -315,3 +315,33 @@ func TestOldFeedbackWithoutTimestamp(t *testing.T) {
 		t.Errorf("open = %d overdue = %d, want 1 and 1", sum.Open, sum.Overdue)
 	}
 }
+
+// Oracle: Resolve's contract — an item already resolved (another admin, a
+// stale view) is skipped: its resolution stays and its giver is not told
+// again; nothing left to resolve is ErrNotFound.
+func TestResolveTwiceKeepsTheFirstResolution(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	f := newFixture(t, pool)
+	a := answer(t, pool, f.kb, f.alice, "negative", "", "", false, false, "")
+
+	if _, err := store.Resolve(ctx, f.kb, f.owner, kbfeedback.ResolveInput{ItemIDs: []string{"a:" + a}, Action: "source_updated"}); err != nil {
+		t.Fatal(err)
+	}
+	var first string
+	if err := pool.QueryRow(ctx, `SELECT feedback_resolution_id::text FROM messages WHERE id = $1::uuid`, a).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	res, err := store.Resolve(ctx, f.kb, f.owner, kbfeedback.ResolveInput{ItemIDs: []string{"a:" + a}, Action: "no_change"})
+	if !errors.Is(err, kbfeedback.ErrNotFound) {
+		t.Errorf("second resolve = %+v, %v; want ErrNotFound", res, err)
+	}
+	var now string
+	if err := pool.QueryRow(ctx, `SELECT feedback_resolution_id::text FROM messages WHERE id = $1::uuid`, a).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	if now != first {
+		t.Errorf("resolution changed from %s to %s", first, now)
+	}
+}
