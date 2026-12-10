@@ -179,6 +179,8 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
       };
     case 'tech_report_received':
       return { title: t('notifTechReportReceived') };
+    case 'tech_report_reviewing':
+      return { title: t('notifTechReportReviewing') };
     case 'tech_report_resolved':
       return { title: t('notifTechReportResolved') };
     case 'rating_requested':
@@ -277,7 +279,8 @@ export const TYPE_PREF_LABEL_KEYS: Record<NotificationType, string> = {
   rating_requested: 'notifPrefRatingRequested',
   kb_update_due: 'notifPrefKbUpdateDue',
   tech_report_received: 'notifTechReportReceived',
-  tech_report_resolved: 'notifTechReportResolved',
+  tech_report_reviewing: 'notifPrefTechReportReviewing',
+  tech_report_resolved: 'notifPrefTechReportResolved',
   publication_proposed: 'notifPrefPubProposed',
   publication_review_requested: 'notifPrefPubReviewRequested',
   publication_recommendation: 'notifPrefPubRecommendation',
