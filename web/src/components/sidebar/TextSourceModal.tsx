@@ -93,10 +93,18 @@ function DuplicateTextDialog({ file, busy, onCancel, onChoose }: {
         return () => { active = false; };
     }, [file.id, missingNames]);
     const usageNames = new Map(usage.map(kb => [kb.id, kb.name]));
-    const topics = file.kbs.map(link => names.get(link.kbId) ?? usageNames.get(link.kbId) ?? link.kbId);
+    // A topic whose name is unknown (outside the overview, usage read failed
+    // or pending) is counted, never shown by its ID.
+    const topics: string[] = [];
+    let unnamed = 0;
+    for (const link of file.kbs) {
+        const name = names.get(link.kbId) ?? usageNames.get(link.kbId);
+        if (name) topics.push(name); else unnamed++;
+    }
+    if (unnamed > 0) topics.push(fillTemplate(t('textDuplicateMoreTopics'), { count: unnamed }));
     return (
         <Dialog open onOpenChange={open => { if (!open && !busy) onCancel(); }}>
-            <DialogContent size="xl" scrollable closeLabel={t('close')}>
+            <DialogContent size="lg" scrollable closeLabel={t('close')}>
                 <DialogHeader>
                     <DialogTitle>{t('textDuplicateTitle')}</DialogTitle>
                     <DialogDescription>
@@ -153,7 +161,9 @@ const TextSourceModalComp: React.FC<TextSourceModalProps> = ({
     // not in the editor's toolbar (where it crowded the formatting controls).
     const [count, setCount] = useState({ words: 0, characters: 0 });
 
-    if (duplicate) {
+    // Closing the modal forgets an open duplicate question.
+    if (!show && duplicate) setDuplicate(null);
+    if (show && duplicate) {
         return <DuplicateTextDialog file={duplicate} busy={saving} onCancel={() => setDuplicate(null)} onChoose={submit} />;
     }
 

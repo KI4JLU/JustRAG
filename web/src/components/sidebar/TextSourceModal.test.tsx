@@ -228,6 +228,35 @@ describe('adding duplicate text', () => {
     expect(usage).toHaveBeenCalledWith(expect.stringMatching(/\/api\/library\/files\/library\/usage$/));
   });
 
+  it('counts a linked topic whose name cannot be read instead of showing its ID', async () => {
+    vi.spyOn(axios, 'get').mockRejectedValueOnce(new Error('usage read failed'));
+    const file = {
+      id: 'library', name: 'Original.md', createdAt: '2026-10-26T12:00:00Z',
+      kbs: [{ kbId: 'other', fileId: 'a', status: 'completed' }, { kbId: 'hidden-topic-id', fileId: 'b', status: 'completed' }],
+    };
+    vi.spyOn(axios, 'post').mockRejectedValueOnce(Object.assign(new AxiosError(), { response: { status: 409, data: { code: 'duplicate_content', file } } }));
+    render(<AddTextFlow />);
+    await userEvent.type(screen.getByRole('textbox', { name: 'textTitle' }), 'New');
+    await userEvent.type(screen.getByRole('textbox', { name: 'textContent' }), 'The text');
+    await userEvent.click(screen.getByRole('button', { name: 'addTextSource' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Text already exists' });
+    await waitFor(() => expect(dialog).toHaveAccessibleDescription(
+      'This text already exists in your files as “Original.md” (added 26.10.2026). Used in: History, 1 more.',
+    ));
+    expect(dialog).not.toHaveTextContent('hidden-topic-id');
+  });
+
+  it('closes on a first submit whose text is already in the topic', async () => {
+    vi.spyOn(axios, 'post').mockRejectedValueOnce(Object.assign(new AxiosError(), { response: { status: 409, data: { code: 'already_in_kb', fileId: 'copy' } } }));
+    vi.spyOn(axios, 'get').mockResolvedValueOnce({ data: [{ id: 'copy', name: 'Earlier.md', status: 'completed' }] });
+    render(<AddTextFlow />);
+    await userEvent.type(screen.getByRole('textbox', { name: 'textTitle' }), 'New');
+    await userEvent.type(screen.getByRole('textbox', { name: 'textContent' }), 'The text');
+    await userEvent.click(screen.getByRole('button', { name: 'addTextSource' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('list', { name: 'Sources' })).toHaveTextContent('Earlier.md');
+  });
+
   it('returns to the filled form on cancel', async () => {
     const post = await submitDuplicate();
     await userEvent.click(screen.getByRole('button', { name: 'cancel' }));

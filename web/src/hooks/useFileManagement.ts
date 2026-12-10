@@ -331,16 +331,19 @@ export function useFileManagement({ currentKb, confirmUpload, userId }: UseFileM
     if (!currentKb || !textSourceContent.trim()) return 'failed';
 
     setUploading(true);
-    const title = markdownSourceTitle(textSourceTitle);
+    const sentTitle = textSourceTitle;
+    const sentContent = textSourceContent;
+    const title = markdownSourceTitle(sentTitle);
     try {
       await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/text`, {
-        title, content: textSourceContent, ...decision,
+        title, content: sentContent, ...decision,
       });
       await fetchFiles(currentKb.id);
       notifyLibraryChanged(currentKb.id);
-      if (currentKb.id !== openKbId.current) return 'failed';
-      setTextSourceTitle('');
-      setTextSourceContent('');
+      // The text is in the topic even if the user switched topics meanwhile:
+      // clear the draft unless it was edited since it was sent.
+      setTextSourceTitle(prev => (prev === sentTitle ? '' : prev));
+      setTextSourceContent(prev => (prev === sentContent ? '' : prev));
       return 'added';
     } catch (err) {
       if (currentKb.id !== openKbId.current) return 'failed';
@@ -349,7 +352,7 @@ export function useFileManagement({ currentKb, confirmUpload, userId }: UseFileM
       if (conflict?.code === 'duplicate_content' && Array.isArray(conflict.file?.kbs)) return conflict.file;
       toast.error(userErrorMessage(err, t, { name: title, fallbackKey: 'addTextFailed' }));
       if (decision && conflict?.code === 'duplicate_file_unavailable') return 'duplicate_file_unavailable';
-      if (decision && conflict?.code === 'already_in_kb') {
+      if (conflict?.code === 'already_in_kb') {
         await fetchFiles(currentKb.id);
         return currentKb.id === openKbId.current ? 'already_in_kb' : 'failed';
       }

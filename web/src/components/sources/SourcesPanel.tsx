@@ -477,16 +477,16 @@ const SourcesPanelComp: React.FC = () => {
                 loading={gitRepoLoading}
                 onAdd={addGitRepoSource}
             />
-            {activeSourceModal === 'text' && <TextSourceModal
+            <TextSourceModal
                 key={currentKb.id}
-                show
+                show={activeSourceModal === 'text'}
                 onClose={closeSourceModal}
                 onTextSourceAdd={handleTextSourceAdd}
                 textSourceTitle={textSourceTitle}
                 setTextSourceTitle={setTextSourceTitle}
                 textSourceContent={textSourceContent}
                 setTextSourceContent={setTextSourceContent}
-            />}
+            />
         </>
     );
 };

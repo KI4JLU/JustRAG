@@ -785,6 +785,7 @@ export const translations = {
     textDuplicateTitle: { de: 'Text bereits vorhanden', en: 'Text already exists' },
     textDuplicateBody: { de: 'Dieser Text ist in deinen Dateien bereits als „{name}“ vorhanden (hinzugefügt am {date}).', en: 'This text already exists in your files as “{name}” (added {date}).' },
     textDuplicateTopics: { de: 'Verwendet in: {topics}.', en: 'Used in: {topics}.' },
+    textDuplicateMoreTopics: { de: '{count} weitere', en: '{count} more' },
     textDuplicateUnavailable: { de: 'Die vorhandene Datei ist nicht mehr in deinen Dateien. Du kannst den Text erneut hinzufügen.', en: 'The existing file is no longer in your files. You can add the text again.' },
     textDuplicateUse: { de: 'Vorhandene Datei verwenden', en: 'Use the existing file' },
     textDuplicateCreate: { de: 'Als neue Datei hinzufügen', en: 'Add as a new file' },
