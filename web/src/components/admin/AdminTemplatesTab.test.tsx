@@ -49,10 +49,25 @@ const catalog = {
     names: { assistant: 'JLU RAG', institution: 'JLU', system: 'RAG' },
 };
 
+// The rules editor keeps its open groups per browser; each test starts with
+// none stored, so one test's open „Eigene Regeln" does not fold it for the next.
+function memoryStorage(): Storage {
+    const m = new Map<string, string>();
+    return {
+        get length() { return m.size; },
+        clear: () => m.clear(),
+        getItem: (k) => m.get(k) ?? null,
+        key: (i) => [...m.keys()][i] ?? null,
+        removeItem: (k) => { m.delete(k); },
+        setItem: (k, v) => { m.set(k, String(v)); },
+    };
+}
+
 let list: RoleTemplate[];
 
 beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubGlobal('localStorage', memoryStorage());
     list = [
         role({ id: 'research', isDefault: true, name: { de: 'Forschungsassistent', en: 'Research assistant' }, usedBy: 3 }),
         role({ id: 'tutor', name: { de: 'Tutor', en: '' }, usedBy: 1 }),
