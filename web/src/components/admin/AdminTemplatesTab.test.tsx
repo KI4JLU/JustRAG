@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import AdminTemplatesTab from './AdminTemplatesTab';
@@ -31,8 +31,23 @@ vi.mock('@ki4jlu/design-system', async (importOriginal) => ({
 const role = (patch: Partial<RoleTemplate>): RoleTemplate => ({
     id: 'r', icon: 'sparkles', isDefault: false, enabled: true, usedBy: 0,
     name: { de: 'Rolle', en: '' }, description: { de: '', en: '' }, prompt: { de: 'P', en: '' },
-    cover: { from: '#112233', to: '#445566' }, start: null, ...patch,
+    cover: { from: '#112233', to: '#445566' }, start: null, rules: null, ...patch,
 });
+
+// The behavior catalog in the admin's language: its rule groups are what a template's rules switch.
+const catalog = {
+    language: 'en',
+    roles: [],
+    ruleGroups: [{
+        id: 'style', title: 'Style', rules: [
+            { id: 'short', label: 'Short', description: '', text: 'Answer briefly.', defaultOn: true },
+            { id: 'plain', label: 'Plain', description: '', text: 'Use plain language.', defaultOn: false },
+        ],
+    }],
+    rulesHeading: 'Rules:',
+    limits: { promptMax: 8000, roleNameMax: 80, ruleMax: 300, customRolesMax: 20, customRulesMax: 20 },
+    names: { assistant: 'JLU RAG', institution: 'JLU', system: 'RAG' },
+};
 
 let list: RoleTemplate[];
 
@@ -43,7 +58,11 @@ beforeEach(() => {
         role({ id: 'tutor', name: { de: 'Tutor', en: '' }, usedBy: 1 }),
         role({ id: 't-1', name: { de: 'Neu', en: '' } }),
     ];
-    mockedAxios.get.mockImplementation(async (url: string) => ({ data: url.includes('role-templates') ? list : [] }));
+    mockedAxios.get.mockImplementation(async (url: string) => ({
+        data: url.includes('role-templates') ? list
+            : url.includes('kb-behavior/catalog') ? catalog
+                : url.includes('rag-system-prompt') ? { prompt: 'Use the search.' } : [],
+    }));
     mockedAxios.put.mockImplementation(async () => ({ data: list }));
 });
 
@@ -88,7 +107,7 @@ describe('AdminTemplatesTab', () => {
         expect(screen.queryByRole('radiogroup', { name: 'Icon' })).toBeNull();
         expect(screen.queryByRole('button', { name: 'German' })).toBeNull();
         // No English name yet: the German one to start from.
-        const nameField = screen.getByRole('textbox', { name: 'Name' });
+        const nameField = await screen.findByRole('textbox', { name: 'Name' });
         expect(nameField).toHaveValue('Tutor');
         await userEvent.type(nameField, ' new');
         await userEvent.clear(screen.getByLabelText('Colour'));
@@ -102,6 +121,8 @@ describe('AdminTemplatesTab', () => {
         expect(body).toMatchObject({
             lang: 'en', name: { de: 'Tutor', en: 'Tutor new' }, prompt: { de: 'P', en: 'P' },
             cover: { from: '#ABCDEF', to: '#ABCDEF' }, icon: 'sparkles', start: null,
+            // Untouched rules stay unset: the role keeps the catalog's defaults.
+            rules: null,
         });
         expect(body).not.toHaveProperty('usedBy');
     });
@@ -113,8 +134,8 @@ describe('AdminTemplatesTab', () => {
         const footer = renderTab();
         await userEvent.click(await screen.findByRole('button', { name: 'Actions for Tutor' }));
         await userEvent.click(await screen.findByRole('menuitem', { name: /^edit$/i }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Instruction' }));
         expect(screen.queryByRole('button', { name: /role selection/i })).toBeNull();
-        await userEvent.click(screen.getByRole('button', { name: 'Instruction' }));
         const save = () => Array.from(footer.querySelectorAll('button')).find(b => b.textContent?.includes('Save'))!;
         // An instruction needs its text.
         expect(save()).toBeDisabled();
@@ -124,5 +145,101 @@ describe('AdminTemplatesTab', () => {
         expect((mockedAxios.put.mock.calls[0][1] as RoleTemplate).start).toMatchObject({
             kind: 'task', send: true, text: { de: '', en: 'Summarise the script' },
         });
+    });
+
+    // Oracle: Atlas#341 — a template's editor is the topic's role editor, with
+    // the rules section: the catalog rules switch, own rules are written in the
+    // admin's language (the server translates them), and what is set is saved.
+    it('edits the rules of a role, as a topic edits its own role', async () => {
+        const footer = renderTab();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Tutor' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /^edit$/i }));
+        // The catalog's defaults while the template has none of its own.
+        const plain = await screen.findByRole('switch', { name: 'Use plain language.' });
+        expect(screen.getByRole('switch', { name: 'Answer briefly.' })).toBeChecked();
+        expect(plain).not.toBeChecked();
+        await userEvent.click(plain);
+        await userEvent.click(screen.getByRole('button', { name: /own rules/i }));
+        await userEvent.click(screen.getByRole('button', { name: /add rule/i }));
+        await userEvent.type(screen.getByRole('textbox', { name: 'New rule' }), 'Name deadlines in bold.{Enter}');
+        expect(screen.getByRole('switch', { name: 'Name deadlines in bold.' })).toBeChecked();
+        const save = Array.from(footer.querySelectorAll('button')).find(b => b.textContent?.includes('Save'));
+        await userEvent.click(save!);
+        await waitFor(() => expect(mockedAxios.put).toHaveBeenCalled());
+        const body = mockedAxios.put.mock.calls[0][1] as RoleTemplate;
+        expect(body.rules?.rules).toEqual({ short: true, plain: true });
+        expect(body.rules?.customRules).toEqual([
+            expect.objectContaining({ on: true, text: { de: '', en: 'Name deadlines in bold.' } }),
+        ]);
+    });
+
+    // Oracle: Atlas#341 — the rules a template already has are what the editor shows.
+    it('shows the rules a role has', async () => {
+        list[1] = role({
+            id: 'tutor', name: { de: 'Tutor', en: '' },
+            rules: { rules: { short: false }, customRules: [{ id: 'r-1', text: { de: 'Nur Deutsch.', en: 'German only.' }, on: true }] },
+        });
+        renderTab();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Tutor' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /^edit$/i }));
+        expect(await screen.findByRole('switch', { name: 'Answer briefly.' })).not.toBeChecked();
+        await userEvent.click(screen.getByRole('button', { name: /own rules/i }));
+        expect(screen.getByRole('switch', { name: 'German only.' })).toBeChecked();
+    });
+
+    // Oracle: Atlas#341 — the AI help of the role editor runs for templates
+    // too, on the admin's route (no topic).
+    it('revises the prompt with the AI help, without a topic', async () => {
+        mockedAxios.post.mockResolvedValue({ data: { prompt: 'Revised.' } });
+        renderTab();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Tutor' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /^edit$/i }));
+        await userEvent.type(await screen.findByRole('textbox', { name: /revise/i }), 'Shorter{Enter}');
+        await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(
+            expect.stringContaining('/api/admin/role-templates/role-writer/revise'),
+            { prompt: 'P', instruction: 'Shorter', language: 'en' },
+        ));
+        expect(await screen.findByDisplayValue('Revised.')).toBeInTheDocument();
+    });
+
+    // Oracle: review of Atlas#341 — an AI answer lands on the editor as it is
+    // then: a rule switched while it ran stays switched.
+    it('keeps a rule switched while the AI help runs', async () => {
+        let answer: (v: { data: { prompt: string } }) => void = () => undefined;
+        mockedAxios.post.mockImplementation(() => new Promise(r => { answer = r; }));
+        const footer = renderTab();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Tutor' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /^edit$/i }));
+        await userEvent.type(await screen.findByRole('textbox', { name: /revise/i }), 'Shorter{Enter}');
+        await userEvent.click(screen.getByRole('switch', { name: 'Use plain language.' }));
+        answer({ data: { prompt: 'Revised.' } });
+        expect(await screen.findByDisplayValue('Revised.')).toBeInTheDocument();
+        expect(screen.getByRole('switch', { name: 'Use plain language.' })).toBeChecked();
+        const save = Array.from(footer.querySelectorAll('button')).find(b => b.textContent?.includes('Save'));
+        await userEvent.click(save!);
+        await waitFor(() => expect(mockedAxios.put).toHaveBeenCalled());
+        const body = mockedAxios.put.mock.calls[0][1] as RoleTemplate;
+        expect(body.prompt.en).toBe('Revised.');
+        expect(body.rules?.rules.plain).toBe(true);
+    });
+
+    // Oracle: review of Atlas#341 — two AI answers landing together (prompt
+    // revision and description) both apply; neither undoes the other.
+    it('applies a revision and a description that land together', async () => {
+        const pending: Record<string, (v: unknown) => void> = {};
+        mockedAxios.post.mockImplementation((url: string) => new Promise((r) => { pending[url.split('/').pop()!] = r; }));
+        renderTab();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Tutor' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /^edit$/i }));
+        await userEvent.type(await screen.findByRole('textbox', { name: /revise/i }), 'Shorter{Enter}');
+        await userEvent.click(screen.getByRole('button', { name: /from the prompt|describe/i }));
+        await waitFor(() => expect(Object.keys(pending)).toEqual(expect.arrayContaining(['revise', 'describe'])));
+        await act(async () => {
+            pending.revise({ data: { prompt: 'Revised.' } });
+            pending.describe({ data: { description: 'Helps briefly.' } });
+        });
+        expect(await screen.findByDisplayValue('Revised.')).toBeInTheDocument();
+        expect(screen.getByDisplayValue('Helps briefly.')).toBeInTheDocument();
+        expect(screen.getByRole('textbox', { name: /revise/i })).not.toBeDisabled();
     });
 });

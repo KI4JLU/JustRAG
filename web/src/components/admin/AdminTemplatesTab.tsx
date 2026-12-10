@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import axios from 'axios';
 import { ArrowDown, ArrowUp, Ban, Pencil, Plus, Save, Star, Trash2, Undo2 } from 'lucide-react';
@@ -8,16 +8,17 @@ import {
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useModalContext } from '../../contexts/ModalContext';
-import { RoleStartEditor } from '../kbSettings/assistant/ChatStartEditor';
+import { API_BASE_URL } from '../../api';
+import { defaultStart, fetchBehaviorCatalog, type BehaviorCatalog } from '../kbSettings/assistant/api';
 import { KindIcon } from '../kbSettings/assistant/entryKinds';
-import { RoleNameFields, RolePromptField } from '../kbSettings/assistant/RoleFields';
-import { RolePanelFrame } from '../kbSettings/assistant/RolePreviewPanel';
+import { RoleEditorBody, type RoleDraft } from '../kbSettings/assistant/RoleEditorBody';
+import { idleAi, type PromptAi } from '../kbSettings/assistant/roleEditor';
 import { IconTile } from '../kbSettings/assistant/roles';
 import AdminCategoriesSection from './AdminCategoriesSection';
 import { AdminListCard } from './AdminListCard';
 import {
-    TEMPLATE_LIMITS, canSaveTemplate, createTemplate, deleteTemplate, emptyTemplate, inputOf, listTemplates, reorderTemplates,
-    startIn, textIn, updateTemplate, withStart, type Lang, type RoleTemplate, type TemplateInput,
+    canSaveTemplate, createTemplate, deleteTemplate, emptyTemplate, inputOf, listTemplates, reorderTemplates,
+    rulesIn, startIn, textIn, updateTemplate, withRules, withStart, type Lang, type RoleTemplate, type TemplateInput,
 } from './roleTemplatesApi';
 
 /** The server's reason for a refused write (a 400's `error`), else the generic line. */
@@ -182,18 +183,39 @@ function writtenIn(d: TemplateInput, lang: Lang): TemplateInput {
         ...d.start, text: fill(d.start.text), instruction: fill(d.start.instruction),
         suggestions: { ...d.start.suggestions, fixedQuestions: { ...d.start.suggestions.fixedQuestions, en: startIn(d.start, 'en').suggestions.fixedQuestions } },
     };
+    // The rules stay as stored: the editor shows an empty English rule with its
+    // German text and writes back only the rules it changed (withRules).
     return { ...d, lang, name: fill(d.name), description: fill(d.description), prompt: fill(d.prompt), start };
 }
 
+/** The catalog (rule groups, limits, names) and the fixed RAG instructions, in the language the admin writes in. */
+function useTemplateContext(lang: Lang) {
+    const [catalog, setCatalog] = useState<BehaviorCatalog | null>(null);
+    const [failed, setFailed] = useState(false);
+    const [ragPrompt, setRagPrompt] = useState<string | null>(null);
+    useEffect(() => {
+        let cancelled = false;
+        fetchBehaviorCatalog(lang)
+            .then(c => { if (!cancelled) setCatalog(c); })
+            .catch(() => { if (!cancelled) setFailed(true); });
+        axios.get<{ prompt: string }>(`${API_BASE_URL}/api/chat/rag-system-prompt`, { params: { lang } })
+            .then(res => { if (!cancelled) setRagPrompt(res.data.prompt); })
+            .catch(() => { if (!cancelled) setRagPrompt(''); });
+        return () => { cancelled = true; };
+    }, [lang]);
+    return { catalog, failed, ragPrompt };
+}
+
 /**
- * A template's edit screen: the topic's role editor's layout (RolePanelFrame,
- * the same name, description and prompt fields, the same start editor),
- * without what belongs to a topic — its rules, the AI writing help. Its
- * colour is the card's; the avatar shows how its chat starts.
+ * A template's edit screen: the topic's role editor itself (RoleEditorBody) —
+ * name and description, how a chat in the role starts, the role prompt with
+ * the AI help and the role's rules, all as a topic edits its own role — with
+ * the template's colour and switches below its name. What the admin sets here
+ * is what every topic answering in the role uses.
  *
  * The admin writes in their own language; the server translates the texts
- * into the other one after the save (a topic compiles German, members see
- * the role in their language).
+ * (and the own rules) into the other one after the save (a topic compiles
+ * German, members see the role in their language).
  */
 function TemplateEditor({
     draft, lang, isNew, lockedDefault, setDraft, onBack, onSave, footerSlot,
@@ -209,56 +231,70 @@ function TemplateEditor({
     footerSlot: HTMLElement | null;
 }) {
     const { t } = useTheme();
-    const formId = useId();
     const [busy, setBusy] = useState(false);
-    const text = (field: 'name' | 'description' | 'prompt', value: string) =>
-        setDraft({ ...draft, lang, [field]: { ...draft[field], [lang]: value } });
-    const start = startIn(draft.start, lang);
+    const [ai, setAi] = useState<PromptAi>(idleAi);
+    const { catalog, failed, ragPrompt } = useTemplateContext(lang);
+    const color = draft.cover.from;
+    const title = isNew ? t('tplNew') : t('tplEdit');
 
+    // The template as the role editor edits it: its texts in lang.
+    const rules = catalog && rulesIn(draft.rules, lang, catalog);
+    const start = startIn(draft.start, lang);
+    const role: RoleDraft | null = rules && {
+        name: draft.name[lang], description: draft.description[lang], prompt: draft.prompt[lang],
+        rules, start, ai,
+    };
+    const setRole = (v: RoleDraft) => {
+        setAi(v.ai);
+        setDraft({
+            ...draft, lang,
+            name: { ...draft.name, [lang]: v.name },
+            description: { ...draft.description, [lang]: v.description },
+            prompt: { ...draft.prompt, [lang]: v.prompt },
+            // Only what the editor changed is written back: an untouched start
+            // stays as stored, untouched rules stay unset (the catalog's defaults).
+            start: v.start === start ? draft.start : withStart(draft.start, lang, v.start ?? defaultStart()),
+            rules: v.rules === rules ? draft.rules : withRules(draft.rules, lang, v.rules),
+        });
+    };
+
+    const save = async () => {
+        setBusy(true);
+        try {
+            await onSave({ ...draft, lang });
+        } finally {
+            setBusy(false);
+        }
+    };
     const actions = (
         <>
             <Button type="button" variant="outline" onClick={onBack}>{t('cancel')}</Button>
-            <Button type="submit" form={formId} disabled={busy || !canSaveTemplate(draft, lang)}>
+            <Button type="button" disabled={busy || ai.phase === 'busy' || !canSaveTemplate(draft, lang)} onClick={() => void save()}>
                 <Save size={18} aria-hidden="true" /> {t('save')}
             </Button>
         </>
     );
-    const color = draft.cover.from;
 
     return (
-        <form
-            id={formId}
-            className="flex flex-col gap-6"
-            onSubmit={async (e) => {
-                e.preventDefault();
-                setBusy(true);
-                try {
-                    await onSave({ ...draft, lang });
-                } finally {
-                    setBusy(false);
-                }
-            }}
-        >
+        <div className="flex flex-col gap-6">
             <div className="flex min-w-0 flex-col gap-1.5">
                 <BreadcrumbBack trail={[t('adminTabTemplates'), t('tplTabRoles')]} labels={{ nav: t('breadcrumbNav'), back: t('backTo') }} onClick={onBack} />
-                <h3 className="m-0 text-lg font-semibold text-on-surface">{isNew ? t('tplNew') : t('tplEdit')}</h3>
+                <h3 className="m-0 text-lg font-semibold text-on-surface">{title}</h3>
                 <p className="m-0 text-sm text-on-surface-variant">{t('tplAutoTranslate')}</p>
             </div>
 
-            <RolePanelFrame
-                label={isNew ? t('tplNew') : t('tplEdit')}
-                role={{ cover: { from: color, to: color } }}
-                start={start}
-                left={(
-                    <div className="flex flex-col gap-4 px-6">
-                        <RoleNameFields
-                            name={draft.name[lang]}
-                            description={draft.description[lang]}
-                            onName={(v) => text('name', v)}
-                            onDescription={(v) => text('description', v)}
-                            nameMax={TEMPLATE_LIMITS.name}
-                            descriptionMax={TEMPLATE_LIMITS.description}
-                        />
+            {failed && <Notice tone="warning">{t('tplLoadError')}</Notice>}
+            {!failed && !role && <p className="m-0 text-on-surface-variant">{t('loading')}</p>}
+            {catalog && role && (
+                <RoleEditorBody
+                    kbId={null}
+                    topic=""
+                    catalog={catalog}
+                    editor={role}
+                    setEditor={setRole}
+                    label={title}
+                    cover={{ cover: { from: color, to: color } }}
+                    leftExtra={(
                         <div className="flex flex-col">
                             <SettingsRow
                                 label={t('tplColor')}
@@ -277,40 +313,16 @@ function TemplateEditor({
                                 control={<Switch aria-label={t('tplDefault')} checked={draft.isDefault} disabled={!draft.enabled || lockedDefault} onCheckedChange={(isDefault) => setDraft({ ...draft, isDefault })} />}
                             />
                         </div>
-                    </div>
-                )}
-                stage={(
-                    // How a chat in the role starts — the topic role editor's start, here for every topic without its own.
-                    <div className="flex flex-col gap-4 px-6 py-5">
-                        <div className="flex flex-col">
-                            <span className="text-base font-semibold text-on-surface">{t('tplStartTitle')}</span>
-                            <span className="text-sm text-on-surface-variant">{t('tplStartSub')}</span>
-                        </div>
-                        <RoleStartEditor
-                            start={start}
-                            onChange={(fn) => setDraft({ ...draft, lang, start: withStart(draft.start, lang, fn(start)) })}
-                            roleName={draft.name[lang].trim() || t('asstAssistant')}
-                        />
-                    </div>
-                )}
-                right={(
-                    <div className="flex min-w-0 flex-[999_1_32.5rem] flex-col gap-3.5 bg-surface-container-low p-6">
-                        <div className="min-w-0">
-                            <h4 className="m-0 text-[15px] font-semibold text-on-surface">{t('asstRolePromptLayer')}</h4>
-                            <p className="m-0 mt-0.5 text-sm text-on-surface-variant">{t('tplPromptHint')}</p>
-                        </div>
-                        <RolePromptField
-                            value={draft.prompt[lang]}
-                            max={TEMPLATE_LIMITS.prompt}
-                            onChange={(v) => text('prompt', v)}
-                        />
-                    </div>
-                )}
-            />
+                    )}
+                    startTitle={t('asstRoleStartTitle')}
+                    startSub={t('tplStartSub')}
+                    ragPrompt={ragPrompt}
+                />
+            )}
 
             {footerSlot
                 ? createPortal(actions, footerSlot)
                 : <div className="flex flex-col-reverse gap-2 border-t border-outline-variant pt-4 sm:flex-row sm:justify-end">{actions}</div>}
-        </form>
+        </div>
     );
 }
