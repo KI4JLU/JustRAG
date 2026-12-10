@@ -207,9 +207,11 @@ func evaluate(content *Content, rating kbfeedback.RatingSummary, overdue int, th
 	rules = append(rules, Rule{
 		ID: RuleDescription, Group: GroupContent, Met: desc != "", Value: num(float64(len([]rune(desc)))),
 	})
-	cat := strings.Join(content.Categories, ", ")
+	// A proposal's category replaces the topic's categories on accept, so
+	// it is the one the checkup shows while the proposal is open.
+	cat := strings.TrimSpace(newCategory)
 	if cat == "" {
-		cat = strings.TrimSpace(newCategory)
+		cat = strings.Join(content.Categories, ", ")
 	}
 	rules = append(rules, Rule{ID: RuleCategory, Group: GroupContent, Met: cat != "", Detail: cat})
 	docs := Rule{ID: RuleDocuments, Group: GroupContent, Met: content.FileCount > 0, Value: num(float64(content.FileCount))}
@@ -294,7 +296,7 @@ func (c *Checker) signals(ctx context.Context, kbID string, th kbfeedback.Thresh
 		)
 		SELECT (SELECT COUNT(DISTINCT user_id)::int FROM counted WHERE created_at > now() - interval '30 days'),
 		       (SELECT COUNT(*)::int FROM counted WHERE created_at > now() - interval '30 days'),
-		       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = $1::uuid),
+		       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = $1::uuid AND review_id IS NULL),
 		       (SELECT COUNT(DISTINCT ct.user_id)::int FROM counted ct
 		        WHERE NOT EXISTS (SELECT 1 FROM kb_ratings r WHERE r.kb_id = $1::uuid AND r.user_id = ct.user_id
 		                            AND r.updated_at > now() - make_interval(days => $2)))`,

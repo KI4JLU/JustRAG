@@ -71,11 +71,15 @@ type Review struct {
 
 // Proposal is one publication proposal.
 type Proposal struct {
-	ID            string     `json:"id"`
-	KBID          string     `json:"kbId"`
-	KBName        string     `json:"kbName"`
-	Status        string     `json:"status"`
-	Note          *string    `json:"note,omitempty"`
+	ID     string  `json:"id"`
+	KBID   string  `json:"kbId"`
+	KBName string  `json:"kbName"`
+	Status string  `json:"status"`
+	Note   *string `json:"note,omitempty"`
+	// Category is the category the proposer chose; accepting links it as
+	// the topic's only category. NewCategory is the same name while no
+	// category of that name exists yet (accepting creates it).
+	Category      *string    `json:"category,omitempty"`
 	NewCategory   *string    `json:"newCategory,omitempty"`
 	DeclineReason *string    `json:"declineReason,omitempty"`
 	ProposedBy    *Person    `json:"proposedBy,omitempty"`
@@ -105,7 +109,10 @@ const personName = `COALESCE(NULLIF(btrim(concat_ws(' ', u.first_name, u.last_na
 // proposalSelect loads proposals (alias p) with their people and review
 // summary.
 const proposalSelect = `
-	SELECT p.id::text, p.kb_id::text, kb.name, p.status, p.note, p.new_category, p.decline_reason,
+	SELECT p.id::text, p.kb_id::text, kb.name, p.status, p.note, p.new_category,
+	       CASE WHEN NOT EXISTS (SELECT 1 FROM kb_categories c WHERE lower(c.name) = lower(p.new_category))
+	            THEN p.new_category END,
+	       p.decline_reason,
 	       p.proposed_by::text, (SELECT ` + personName + ` FROM users u WHERE u.id = p.proposed_by),
 	       p.assigned_admin::text, (SELECT ` + personName + ` FROM users u WHERE u.id = p.assigned_admin),
 	       p.decided_by::text, (SELECT ` + personName + ` FROM users u WHERE u.id = p.decided_by),
@@ -123,7 +130,7 @@ func scanProposal(row pgx.Row) (*Proposal, error) {
 		assigned, assignedName   *string
 		decidedBy, decidedName   *string
 	)
-	err := row.Scan(&p.ID, &p.KBID, &p.KBName, &p.Status, &p.Note, &p.NewCategory, &p.DeclineReason,
+	err := row.Scan(&p.ID, &p.KBID, &p.KBName, &p.Status, &p.Note, &p.Category, &p.NewCategory, &p.DeclineReason,
 		&proposedBy, &proposedName, &assigned, &assignedName, &decidedBy, &decidedName,
 		&p.DecidedAt, &p.CreatedAt, &p.UpdatedAt, &p.ReviewCount, &p.ReviewsSubmitted, &p.ReviewDueAt)
 	if err != nil {
@@ -288,9 +295,10 @@ func (s *Store) Topic(ctx context.Context, kbID string) (*TopicState, error) {
 type ProposeInput struct {
 	KBID, ProposedBy string
 	Note             string
-	// NewCategory is a category the proposer typed. One that already
-	// exists (case-insensitively) is linked to the topic right away; a new
-	// one is stored and created on accept.
+	// NewCategory is a category the proposer typed. It is stored on the
+	// proposal and linked only when the proposal is accepted (an existing
+	// one case-insensitively, a new one created then), so a declined or
+	// withdrawn proposal leaves the topic's categories as they were.
 	NewCategory string
 }
 
@@ -311,19 +319,7 @@ func (s *Store) Propose(ctx context.Context, in ProposeInput) (string, error) {
 		}
 		var newCategory any
 		if name := strings.TrimSpace(in.NewCategory); name != "" {
-			var catID string
-			err := tx.QueryRow(ctx,
-				`SELECT id::text FROM kb_categories WHERE lower(name) = lower($1)`, name).Scan(&catID)
-			switch {
-			case err == nil:
-				if err := linkCategory(ctx, tx, in.KBID, catID); err != nil {
-					return err
-				}
-			case errors.Is(err, pgx.ErrNoRows):
-				newCategory = name
-			default:
-				return fmt.Errorf("find category: %w", err)
-			}
+			newCategory = name
 		}
 		var note any
 		if n := strings.TrimSpace(in.Note); n != "" {
@@ -591,11 +587,18 @@ type RequestedReview struct {
 	ReviewID, ReviewerID string
 }
 
-// RequestReviews creates a review per reviewer (one already asked keeps
-// their review) and gives each reviewer view access when they had none. That
-// access is temporary: the kb_members row carries the review's id and
-// expires at its deadline (kbaccess.ActiveMemberSQL ignores it from then on).
-func (s *Store) RequestReviews(ctx context.Context, in RequestInput) (kbID string, created []RequestedReview, err error) {
+// RequestReviews creates a review per reviewer and gives each reviewer view
+// access when they had no membership. That access is temporary: the
+// kb_members row carries the review's id and expires at its deadline
+// (kbaccess.ActiveMemberSQL ignores it from then on). A temporary row left by
+// an earlier review (expired, not yet swept) is taken over by the new review;
+// a permanent membership is never touched. The upsert also makes a member
+// added concurrently a no-op instead of a unique violation.
+//
+// A proposal holds one review per reviewer. Someone asked before on this
+// proposal — open, submitted or ended — keeps that review and is returned in
+// alreadyAsked rather than asked again.
+func (s *Store) RequestReviews(ctx context.Context, in RequestInput) (kbID string, created []RequestedReview, alreadyAsked []string, err error) {
 	err = s.tx(ctx, "RequestReviews", func(tx pgx.Tx) error {
 		var e error
 		kbID, _, e = lockTopicThenOpen(ctx, tx, in.ProposalID)
@@ -607,20 +610,15 @@ func (s *Store) RequestReviews(ctx context.Context, in RequestInput) (kbID strin
 			note = n
 		}
 		for _, reviewer := range in.ReviewerIDs {
-			var hasRole bool
-			if err := tx.QueryRow(ctx, `
-				SELECT EXISTS (SELECT 1 FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid)`,
-				kbID, reviewer).Scan(&hasRole); err != nil {
-				return fmt.Errorf("check membership: %w", err)
-			}
 			var reviewID string
 			err := tx.QueryRow(ctx, `
-				INSERT INTO kb_publication_reviews (proposal_id, reviewer_id, requested_by, note, due_at, granted_access)
-				VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6)
+				INSERT INTO kb_publication_reviews (proposal_id, reviewer_id, requested_by, note, due_at)
+				VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5)
 				ON CONFLICT (proposal_id, reviewer_id) DO NOTHING
-				RETURNING id::text`, in.ProposalID, reviewer, in.RequestedBy, note, in.DueAt, !hasRole).Scan(&reviewID)
+				RETURNING id::text`, in.ProposalID, reviewer, in.RequestedBy, note, in.DueAt).Scan(&reviewID)
 			if errors.Is(err, pgx.ErrNoRows) {
-				continue // asked already
+				alreadyAsked = append(alreadyAsked, reviewer)
+				continue
 			}
 			if pgxutil.IsForeignKeyViolation(err) {
 				return ErrNotFound
@@ -628,12 +626,20 @@ func (s *Store) RequestReviews(ctx context.Context, in RequestInput) (kbID strin
 			if err != nil {
 				return fmt.Errorf("insert review: %w", err)
 			}
-			if !hasRole {
-				if _, err := tx.Exec(ctx, `
-					INSERT INTO kb_members (kb_id, user_id, role, created_by, review_id, expires_at)
-					VALUES ($1::uuid, $2::uuid, 'view', $3::uuid, $4::uuid, $5)`,
-					kbID, reviewer, in.RequestedBy, reviewID, in.DueAt); err != nil {
-					return fmt.Errorf("grant access: %w", err)
+			tag, err := tx.Exec(ctx, `
+				INSERT INTO kb_members (kb_id, user_id, role, created_by, review_id, expires_at)
+				VALUES ($1::uuid, $2::uuid, 'view', $3::uuid, $4::uuid, $5)
+				ON CONFLICT (kb_id, user_id) DO UPDATE
+				    SET review_id = EXCLUDED.review_id, expires_at = EXCLUDED.expires_at,
+				        created_by = EXCLUDED.created_by
+				    WHERE kb_members.review_id IS NOT NULL`,
+				kbID, reviewer, in.RequestedBy, reviewID, in.DueAt)
+			if err != nil {
+				return fmt.Errorf("grant access: %w", err)
+			}
+			if tag.RowsAffected() > 0 {
+				if _, err := tx.Exec(ctx, `UPDATE kb_publication_reviews SET granted_access = true WHERE id = $1::uuid`, reviewID); err != nil {
+					return fmt.Errorf("record access grant: %w", err)
 				}
 			}
 			created = append(created, RequestedReview{ReviewID: reviewID, ReviewerID: reviewer})
@@ -647,7 +653,7 @@ func (s *Store) RequestReviews(ctx context.Context, in RequestInput) (kbID strin
 			WHERE id = $1::uuid`, in.ProposalID, in.RequestedBy)
 		return e
 	})
-	return kbID, created, err
+	return kbID, created, alreadyAsked, err
 }
 
 // ReviewerView is the open review of a reviewer on a topic.
@@ -846,7 +852,9 @@ type DueReview struct {
 }
 
 // Sweep ends the reviews past their deadline and collects those ending
-// within dueSoon that have no reminder yet.
+// within dueSoon that have no reminder yet. One proposal that fails does not
+// hold up the others or the reminders: its error is returned with the result
+// of everything else, and a proposal deleted since the listing is skipped.
 func (s *Store) Sweep(ctx context.Context, dueSoon time.Duration) (*SweepResult, error) {
 	out := &SweepResult{}
 	type overdue struct {
@@ -860,6 +868,7 @@ func (s *Store) Sweep(ctx context.Context, dueSoon time.Duration) (*SweepResult,
 	if err != nil {
 		return nil, fmt.Errorf("Sweep: overdue: %w", err)
 	}
+	var failed []error
 	for _, p := range props {
 		err := s.tx(ctx, "Sweep", func(tx pgx.Tx) error {
 			if _, _, err := lockTopicThenOpen(ctx, tx, p.ProposalID); err != nil && !errors.Is(err, ErrNotOpen) {
@@ -874,8 +883,8 @@ func (s *Store) Sweep(ctx context.Context, dueSoon time.Duration) (*SweepResult,
 			out.Ended += n
 			return reopenWhenReviewsEnded(ctx, tx, p.ProposalID)
 		})
-		if err != nil {
-			return out, err
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			failed = append(failed, fmt.Errorf("proposal %s: %w", p.ProposalID, err))
 		}
 	}
 	due, err := pgxutil.QueryRows[struct {
@@ -892,12 +901,12 @@ func (s *Store) Sweep(ctx context.Context, dueSoon time.Duration) (*SweepResult,
 		RETURNING p.kb_id::text AS kb_id, r.proposal_id::text AS proposal_id,
 		          r.reviewer_id::text AS reviewer_id, r.due_at`, dueSoon.Seconds(), openStatuses)
 	if err != nil {
-		return out, fmt.Errorf("Sweep: due soon: %w", err)
+		failed = append(failed, fmt.Errorf("Sweep: due soon: %w", err))
 	}
 	for _, d := range due {
 		out.DueSoon = append(out.DueSoon, DueReview{KBID: d.KBID, ProposalID: d.ProposalID, ReviewerID: d.ReviewerID, DueAt: d.DueAt})
 	}
-	return out, nil
+	return out, errors.Join(failed...)
 }
 
 // tx runs fn in a transaction and wraps unexpected errors with op.
