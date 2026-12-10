@@ -338,8 +338,14 @@ describe('App routing — signed in', () => {
     expect(document.getElementById('chat-composer')).toBeNull();
   });
 
-  it('offers joining when a send reports that membership has ended', async () => {
-    const member = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: 'view', roleOrigin: 'member' };
+  // The second row: a system admin opened a staged topic (no join needed) and
+  // it was published meanwhile; the refusal switches them to the join bar too.
+  it.each([
+    ['membership has ended', 'user', { isPublished: true, myRole: 'view', roleOrigin: 'member' }],
+    ['a staged topic was published meanwhile', 'admin', { isPublished: false, myRole: null, roleOrigin: 'systemAdmin', effectiveRole: 'admin' }],
+  ])('offers joining when a send reports that %s', async (_name, role, extra) => {
+    signIn(role);
+    const member = { ...KB1, isGlobal: true, visibility: 'public', ...extra };
     const gets = mockedGet.getMockImplementation()!;
     mockedGet.mockImplementation((url, config) => {
       if (url.endsWith(`/api/kb/${KB_ID}`)) return Promise.resolve({ data: member });

@@ -307,8 +307,9 @@ const ChatViewComp = () => {
   // A library file attached from the side panel goes the way of a file put
   // into the composer: through the upload area when it stands in for the
   // composer (sent at once with its first message), else as a chip. Not
-  // while a role or task must be chosen first: the composer is hidden then.
-  const canAttachLibrary = !startPending && !rolesGate && !taskGate;
+  // while a role or task must be chosen first, nor while writes are blocked
+  // (join bar, read-only notice): the composer is hidden then.
+  const canAttachLibrary = !startPending && !rolesGate && !taskGate && !writesBlocked;
 
   // A file attached through the upload area goes out at once with the
   // instruction (or the default text) as the first message, once uploaded.

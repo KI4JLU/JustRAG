@@ -167,10 +167,12 @@ function AuthenticatedAppInner() {
   // The server refused a send with kb_join_required: the caller holds no
   // membership (any more). A member falls back to the public view; a system
   // admin or superadmin keeps their rung's role and gets the join bar too.
+  // The refusal also says the topic is published now — a system admin may
+  // have opened it while it was staged.
   const onJoinRequired = useCallback((refusedKb: KnowledgeBase) => {
     setCurrentKb(current => current === refusedKb
       ? {
-          ...current, myRole: undefined,
+          ...current, myRole: undefined, isPublished: true, chatReadOnly: false,
           ...(current.roleOrigin === 'systemAdmin' || current.roleOrigin === 'superadmin'
             ? {} : { roleOrigin: 'public', effectiveRole: 'view' }),
         }
