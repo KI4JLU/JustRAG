@@ -8,25 +8,24 @@ import type { FileEntry, KbCapabilities, KbRole, KnowledgeBase } from '../types'
  * nothing, so they are both "false" here:
  *
  *   1. system role superadmin        -> owner
- *   2. a kb_members row              -> that role
- *   3. public KB + system role admin -> admin
+ *   2. public KB + system role admin -> admin (owner with an owner row)
+ *   3. a kb_members row              -> that role
  *
- * Rule 2 must stay ahead of rule 3, exactly as on the server: an explicit
- * membership row beats the implicit role a public KB grants, or an editor on a
- * public KB would be read as an admin.
+ * Rule 2 must stay ahead of rule 3, exactly as on the server: a system admin
+ * who joined a public topic holds a `view` row (myRole 'view'), and that row
+ * must not demote them — they keep managing the topic after joining.
  *
- * Rule 3 is not redundant. `kb.myRole` is the RAW kb_members row (see
+ * Rule 2 is not redundant. `kb.myRole` is the RAW kb_members row (see
  * kbMembershipCols in internal/kb/store_pg.go), not the resolved role, so a
- * system admin curating a public KB they never joined arrives here with no
- * myRole at all while the server grants them admin.
+ * system admin curating a public KB arrives here with no myRole (not joined)
+ * or 'view' (joined) while the server grants them admin.
  */
 export function hasKbAdminRole(kb: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility' | 'previewRole'>, systemRole?: string): boolean {
   // A preview row is the previewed role's (view or edit), whoever looks.
   if (kb.previewRole) return false;
   if (systemRole === 'superadmin') return true;
-  if (kb.myRole) return kb.myRole === 'admin' || kb.myRole === 'owner';
-  if (kb.isGlobal || kb.visibility === 'public') return systemRole === 'admin';
-  return false;
+  if ((kb.isGlobal || kb.visibility === 'public') && systemRole === 'admin') return true;
+  return kb.myRole === 'admin' || kb.myRole === 'owner';
 }
 
 /**
@@ -56,8 +55,8 @@ export function canOpenKbTopicSettings(
  * Same ladder as hasKbAdminRole, truncated at edit instead of admin:
  *
  *   1. system role superadmin        -> owner
- *   2. a kb_members row              -> that role (view fails, the rest pass)
- *   3. public KB + system role admin -> admin
+ *   2. public KB + system role admin -> admin, whatever their row
+ *   3. a kb_members row              -> that role (view fails, the rest pass)
  *   4. anything else (implicit viewer of a published KB, no row) -> false
  *
  * `userId` covers the legacy owner-mirror column (`kb.userId`), the same
@@ -71,9 +70,8 @@ function hasKbEditRole(
   if (kb.previewRole) return kb.previewRole === 'edit';
   if (systemRole === 'superadmin') return true;
   if (userId != null && kb.userId === userId) return true;
-  if (kb.myRole) return kb.myRole !== 'view';
-  if (kb.isGlobal || kb.visibility === 'public') return systemRole === 'admin';
-  return false;
+  if ((kb.isGlobal || kb.visibility === 'public') && systemRole === 'admin') return true;
+  return !!kb.myRole && kb.myRole !== 'view';
 }
 
 /**
@@ -279,11 +277,14 @@ export function kbChatReadOnly(kb: Pick<KnowledgeBase, 'chatReadOnly' | 'preview
   return !!kb && !kb.previewRole && kb.chatReadOnly === true;
 }
 
-/** Public visibility alone permits reading the start page. Chat needs a membership or resolved elevation. */
-export function kbRequiresJoin(kb: KbRoleShape | null, systemRole?: string): boolean {
+/**
+ * Whether chatting with `kb` takes a join first (kbaccess.RequiresJoin): a
+ * published public topic the caller holds no kb_members row of (myRole null),
+ * whatever their system role — system admins and superadmins join like
+ * everyone else, although they read and manage the topic without joining.
+ * A staged topic cannot be joined and never requires it. Never in a preview.
+ */
+export function kbRequiresJoin(kb: Pick<KnowledgeBase, 'myRole' | 'previewRole' | 'isGlobal' | 'visibility' | 'isPublished'> | null): boolean {
   if (!kb || kb.previewRole) return false;
-  if (kb.roleOrigin) return kb.roleOrigin === 'public';
-  // Older topic responses can omit the resolved origin.
-  return (kb.visibility === 'public' || kb.isGlobal === true) && !kb.myRole
-    && kbEffectiveRole(kb) === 'view' && systemRole !== 'admin' && systemRole !== 'superadmin';
+  return (kb.visibility === 'public' || kb.isGlobal === true) && kb.isPublished !== false && !kb.myRole;
 }

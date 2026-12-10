@@ -1,4 +1,4 @@
-import { Globe, Info, Users } from 'lucide-react';
+import { Eye, Globe, Info } from 'lucide-react';
 import { Badge, DialogTitle } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { adminNames } from './topicPeople';
@@ -15,18 +15,6 @@ interface TopicJoinDialogProps {
     onClose: () => void;
 }
 
-
-/** „n Mitglieder": everyone with a membership in the topic. */
-export function TopicMembersBadge({ count }: { count?: number }) {
-    const { t, language } = useTheme();
-    if (count === undefined) return null;
-    return (
-        <Badge>
-            <Users size={12} aria-hidden="true" />
-            {count === 1 ? t('topicOneMember') : t('topicNMembers').replace('{n}', count.toLocaleString(language))}
-        </Badge>
-    );
-}
 
 /** Who is behind the topic: its creator and its admins, each line only when known. */
 function TopicPeople({ createdBy, admins }: { createdBy?: string | null; admins: string[] }) {
@@ -53,6 +41,7 @@ function TopicPeople({ createdBy, admins }: { createdBy?: string | null; admins:
 /**
  * A public topic the person has not joined, opened from „Entdecken": its title block as the
  * start page shows it and what joining means. Joining opens the topic; closing leaves it as it was.
+ * System admins and superadmins join like everyone else.
  */
 export function TopicJoinDialog({ entry, category, busy, onJoin, onClose }: TopicJoinDialogProps) {
     const { t } = useTheme();
@@ -62,14 +51,20 @@ export function TopicJoinDialog({ entry, category, busy, onJoin, onClose }: Topi
         onOpen: onJoin,
         openLabel: t('joinTopic'),
         eyebrow: (
-            <span className="flex flex-wrap items-center gap-2">
-                <Badge tone="primary"><Globe className="size-3.5" aria-hidden="true" />{t('topicJoinDialogEyebrow')}</Badge>
-                <TopicMembersBadge count={entry.memberCount} />
-            </span>
+            <Badge tone="primary"><Globe className="size-3.5" aria-hidden="true" />{t('topicJoinDialogEyebrow')}</Badge>
         ),
         acceptLabel: t('joinTopic'),
         declineLabel: t('cancel'),
+        // The role joining grants, as a view invitation shows it; then how public topics work.
         row: {
+            tone: 'tint',
+            glyph: <Eye />,
+            title: t('joinInviteRoleViewTitle'),
+            // The section by its current name, should it be renamed.
+            text: t('joinInviteRoleViewText').replace('{section}', t('sharedTopics')),
+            meta: t('joinInviteRoleMeta').replace('{role}', t('kbRoleView')),
+        },
+        extraRow: {
             tone: 'tint',
             glyph: <Info />,
             title: t('topicJoinDialogTitle'),

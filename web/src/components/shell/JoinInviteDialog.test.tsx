@@ -24,6 +24,10 @@ describe('JoinInviteDialog', () => {
     it('an invitation asks before joining', async () => {
         const props = renderDialog(base);
         expect(screen.getByText('Worum es geht')).toBeInTheDocument();
+        // The link's role (edit) picks the row: its title, its text, and the role below.
+        expect(screen.getByText('joinInviteRoleEditTitle')).toBeInTheDocument();
+        expect(screen.getByText('joinInviteRoleEditText')).toBeInTheDocument();
+        expect(screen.getByText('joinInviteRoleMeta')).toBeInTheDocument();
 
         await userEvent.click(screen.getByRole('button', { name: 'joinInviteDecline' }));
         expect(props.onClose).toHaveBeenCalled();

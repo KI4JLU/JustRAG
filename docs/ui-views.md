@@ -129,9 +129,10 @@ Categories are the platform's; each user chooses which chips show.
 
 - States on „Mein Wissen" and „Geteiltes Wissen": no topics, no filter matches, load failed
   (with retry) — `TopicsEmptyState`. The catalog uses skeletons while loading.
-- „Entdecken": a card or title opens the topic when the caller may use it (`canOpen`: a member, a
-  system admin or superadmin — these get no „Beitreten"), else the join dialog, whose „Beitreten"
-  creates a membership with role `view`; joined cards show „Beigetreten". The catalog shows 8 cards,
+- „Entdecken": a card or title opens a joined topic; any other opens the join dialog first, whose
+  „Beitreten" creates a membership with role `view` — for system admins and superadmins too, who
+  join like everyone else (they keep managing the topic through the admin settings without
+  joining); joined cards show „Beigetreten". The catalog shows 8 cards,
   „n weitere anzeigen" adds 24 at a time (memoised cards), and the next server page (48, `limit`/
   `offset`) is fetched when the loaded ones run out, at the number of rows the server has sent
   (a repeated row is shown once); an empty page ends the paging, and after the server's last page
@@ -179,7 +180,7 @@ Rendered for `/kb/<id>` and `/c/<id>`. While the topic resolves, the main area s
 | Right column | `components/sources/SourcesPanel.tsx` | With `seeSources`; without it the desktop shows a locked sources control |
 
 **Topic-settings rights** (`utils/kbAccess.ts`): the topic's owner and KB admins, superadmins, and
-system admins on a public topic they hold no explicit membership in. They gate the gear, the
+system admins on a public topic — also after they joined it (their `view` row does not lower them). They gate the gear, the
 card actions, the first-source pencil and `?topic=`.
 
 ### Chat states
@@ -192,7 +193,7 @@ All inside `ChatView`.
 | Saved messages unavailable | The chat URL stays open with a retry action. An empty saved chat shows the transcript and composer. |
 | Start loading | A chat with no messages, no chosen role and no id, while the start page or the file availability is not known yet: skeleton and inert composer |
 | Start page | A new chat: the topic's configured start — role entries, starter questions, an instruction card, input or upload-only; plain input when nothing is configured. Choosing a role can open an input, task or file step, or send its instruction at once; a file step sends after the upload. |
-| Public topic without membership | The start page is readable. A lock, explanation, star and „Beitreten" replace the composer and its start actions. Joining enables the composer and adds the topic to „Geteiltes Wissen" immediately. Access through a system-admin or superadmin role already permits chatting. |
+| Public topic without membership | The start page is readable. A lock, explanation, star and „Beitreten" replace the composer and its start actions. Joining enables the composer and adds the topic to „Geteiltes Wissen" immediately. System admins and superadmins see the same bar on a published topic until they join (`kbRequiresJoin`: no membership row); a staged topic needs no join. |
 | No sources | A non-public topic whose file list is loaded, visible to the user and holds no completed file: sending is blocked. With `addSources` and an empty chat, the first-source prompt shows; its pencil opens the topic settings. |
 | Conversation | A chat with messages. While a turn runs and neither text nor reasoning has arrived, a status line shows. |
 | Editing a message | The user message's bubble becomes an inline editor |

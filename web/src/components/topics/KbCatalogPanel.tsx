@@ -335,7 +335,9 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
         setJoining(prev => new Set(prev).add(entry.id));
         try {
             const role = await onJoinTopic(entry.id);
-            if (role) setChanges(prev => ({ ...prev, [entry.id]: { ...prev[entry.id], joined: true, myRole: role, canOpen: true } }));
+            // role is the effective role (a system admin's admin above their
+            // row); the row a join writes is view unless one existed.
+            if (role) setChanges(prev => ({ ...prev, [entry.id]: { ...prev[entry.id], joined: true, myRole: entry.myRole ?? 'view', canOpen: true } }));
             return role !== null;
         } finally {
             setJoining(prev => new Set([...prev].filter(id => id !== entry.id)));
@@ -345,11 +347,11 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
     // Stable for the memoised cards, whatever the parent passes.
     const onOpenKbRef = useRef(onOpenKb);
     useEffect(() => { onOpenKbRef.current = onOpenKb; }, [onOpenKb]);
-    /* A member, a system admin or a superadmin opens the topic (canOpen —
-       an older server sends none: joined decides); anyone else gets the info
-       dialog with „Beitreten". */
+    /* A member opens the topic; anyone else — system admins and superadmins
+       included, who join like everyone else — gets the info dialog with
+       „Beitreten" first. */
     const openEntry = useCallback((entry: KbCatalogEntry) => {
-        if (entry.joined || entry.canOpen) onOpenKbRef.current(entry.id);
+        if (entry.joined) onOpenKbRef.current(entry.id);
         else setInfoFor(entry.id);
     }, []);
 

@@ -162,23 +162,31 @@ describe('KbCatalogPanel', () => {
         expect(mockedAxios.get).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/catalog\?.*joined=true/), expect.any(Object));
     });
 
-    // Oracle: the use rule the server reports as canOpen — a system admin
-    // (no membership, canOpen true) opens the topic directly; no join dialog.
-    it('opens a topic the caller may use without joining', async () => {
+    // Oracle: API.md § catalog — a system admin or superadmin joins a
+    // published topic like everyone else: without a membership the server
+    // reports canOpen false, and the card leads to the same dialog with
+    // „Beitreten"; the join's reply names their effective role (admin).
+    it('shows a system admin who has not joined the normal join dialog', async () => {
         mockedAxios.get.mockImplementation((url: string) => Promise.resolve({
             data: url.includes('/api/kb-categories') ? [] : [
-                { id: 'kb-3', name: 'Studienordnung', description: null, joined: false, myRole: null, canOpen: true, isFavorite: false, categoryIds: [] },
+                { id: 'kb-3', name: 'Studienordnung', description: null, joined: false, myRole: null, canOpen: false, isFavorite: false, categoryIds: [] },
             ],
         }));
-        const onJoinTopic = vi.fn();
+        const onJoinTopic = vi.fn().mockResolvedValue('admin');
         const onOpenKb = vi.fn();
         renderPanel(onJoinTopic, onOpenKb);
         const card = (await screen.findByText('Studienordnung')).closest('[data-testid="catalog-entry"]')!;
         expect(within(card as HTMLElement).queryByText('topicJoined')).toBeNull();
         await userEvent.click(card);
-        expect(onOpenKb).toHaveBeenCalledWith('kb-3');
-        expect(screen.queryByRole('dialog')).toBeNull();
-        expect(onJoinTopic).not.toHaveBeenCalled();
+        const dialog = await screen.findByRole('dialog');
+        expect(onOpenKb).not.toHaveBeenCalled();
+        expect(within(dialog).getByText(/topicJoinDialogText/)).toBeInTheDocument();
+        // The role joining grants, as a view invitation shows it.
+        expect(within(dialog).getByText('joinInviteRoleViewTitle')).toBeInTheDocument();
+        expect(within(dialog).getByText('joinInviteRoleMeta')).toBeInTheDocument();
+        await userEvent.click(within(dialog).getByRole('button', { name: 'joinTopic' }));
+        expect(onJoinTopic).toHaveBeenCalledWith('kb-3');
+        await waitFor(() => expect(onOpenKb).toHaveBeenCalledWith('kb-3'));
     });
 
     it('opens a joined KB when the card is clicked', async () => {
@@ -195,7 +203,7 @@ describe('KbCatalogPanel', () => {
         await userEvent.click((await screen.findByText('IT-Handbuch')).closest('[data-testid="catalog-entry"]')!);
         const dialog = await screen.findByRole('dialog');
         expect(onOpenKb).not.toHaveBeenCalled();
-        expect(within(dialog).getByText('topicNMembers')).toBeInTheDocument();
+        expect(within(dialog).queryByText('topicNMembers')).not.toBeInTheDocument();
         expect(within(dialog).getByText('topicCreatedBy').nextSibling).toHaveTextContent('Ada Lovelace');
         // Three names, then the rest as a count.
         expect(within(dialog).getByText('topicAdministeredBy').nextSibling).toHaveTextContent('Ada Lovelace, B, C topicMoreAdmins');

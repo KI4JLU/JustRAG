@@ -171,9 +171,16 @@ function AuthenticatedAppInner() {
 
   const historyWrites = useRef<ChatHistoryWrites>(null);
   const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
+  // The server refused a send with kb_join_required: the caller holds no
+  // membership (any more). A member falls back to the public view; a system
+  // admin or superadmin keeps their rung's role and gets the join bar too.
   const onJoinRequired = useCallback((refusedKb: KnowledgeBase) => {
     setCurrentKb(current => current === refusedKb
-      ? { ...current, roleOrigin: 'public', myRole: undefined, effectiveRole: 'view' }
+      ? {
+          ...current, myRole: undefined,
+          ...(current.roleOrigin === 'systemAdmin' || current.roleOrigin === 'superadmin'
+            ? {} : { roleOrigin: 'public', effectiveRole: 'view' }),
+        }
       : current);
   }, []);
   // The server refused a send as read-only (kb_not_published_readonly): the

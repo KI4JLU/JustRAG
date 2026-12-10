@@ -275,14 +275,16 @@ export function useKnowledgeBases({
     if (joining.current.has(id)) return null;
     joining.current.add(id);
     try {
-      const { data: { role, joined } } = await axios.post<{ role: KbRole; joined?: boolean }>(
+      // role is the effective role: a system admin's or superadmin's join
+      // writes the same view row as anyone's, and their rung keeps them at
+      // admin / owner above it (kbaccess.ResolveRole).
+      const { data: { role } } = await axios.post<{ role: KbRole }>(
         `${API_BASE_URL}/api/kb/${encodeURIComponent(id)}/join`,
       );
-      // joined false: a system admin, who uses the topic without a membership.
-      setCurrentKb(current => current?.id === id && joined !== false
+      setCurrentKb(current => current?.id === id
         ? {
-            ...current, myRole: role,
-            ...(current.roleOrigin === 'superadmin' ? {} : { effectiveRole: role, roleOrigin: 'member' }),
+            ...current, myRole: current.myRole ?? 'view', effectiveRole: role,
+            roleOrigin: !current.roleOrigin || current.roleOrigin === 'public' ? 'member' : current.roleOrigin,
           }
         : current);
       void fetchKBs();

@@ -243,12 +243,16 @@ describe('App routing — signed in', () => {
     render(<App />);
     await topicOpen();
     expect(await screen.findByTestId('chat-start-page')).toBeVisible();
-    expect(screen.getByText(translations.topicJoinPrompt.de)).toBeVisible();
     expect(document.getElementById('chat-composer')).toBeNull();
+    // Opened by its address, the topic shows the join card first, as „Entdecken" does.
+    const card = await screen.findByRole('dialog');
+    expect(within(card).getByText(translations.joinInviteRoleViewTitle.de)).toBeVisible();
+    expect(within(card).getByText(translations.topicJoinDialogTitle.de)).toBeVisible();
 
     // Before joining there is nothing to keep at hand: no favorite star.
     expect(screen.queryByRole('button', { name: translations.addFavorite.de })).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: translations.joinTopic.de }));
+    await userEvent.click(within(card).getByRole('button', { name: translations.joinTopic.de }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     await waitFor(() => expect(document.getElementById('chat-composer')).toBeVisible());
     expect(path()).toBe(KB_URL);
@@ -257,11 +261,32 @@ describe('App routing — signed in', () => {
     expect(await screen.findByRole('button', { name: `${translations.openKb.de}: ${KB1.name}` })).toBeVisible();
   });
 
+  it('leaves for „Entdecken" when the join card of a linked topic is closed', async () => {
+    const unjoined = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin: 'public' };
+    const gets = mockedGet.getMockImplementation()!;
+    const join = vi.mocked(axios.post);
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: unjoined })
+      : gets(url, config));
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    const card = await screen.findByRole('dialog');
+    await userEvent.click(within(card).getByRole('button', { name: translations.cancel.de }));
+
+    await waitFor(() => expect(path()).toBe('/discover'));
+    expect(join).not.toHaveBeenCalled();
+  });
+
+  // Oracle: kbaccess.RequiresJoin — a published public topic takes a
+  // membership from system admins and superadmins too; once joined (a view
+  // row) their rung still resolves them to admin / owner.
   it.each([
     ['user', 'member', 'view', 'view'],
-    ['admin', 'systemAdmin', null, 'admin'],
-    ['superadmin', 'superadmin', null, 'owner'],
-  ])('shows the public composer for %s with origin %s', async (role, roleOrigin, myRole, effectiveRole) => {
+    ['admin', 'systemAdmin', 'view', 'admin'],
+    ['superadmin', 'superadmin', 'view', 'owner'],
+  ])('shows the public composer for a joined %s with origin %s', async (role, roleOrigin, myRole, effectiveRole) => {
     signIn(role);
     const gets = mockedGet.getMockImplementation()!;
     const kb = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole, roleOrigin, effectiveRole };
@@ -274,6 +299,27 @@ describe('App routing — signed in', () => {
     await topicOpen();
     await waitFor(() => expect(document.getElementById('chat-composer')).toBeVisible());
     expect(screen.queryByRole('button', { name: translations.joinTopic.de })).toBeNull();
+  });
+
+  it.each([
+    ['admin', 'systemAdmin', 'admin'],
+    ['superadmin', 'superadmin', 'owner'],
+  ])('offers joining to a %s who has not joined the public topic', async (role, roleOrigin, effectiveRole) => {
+    signIn(role);
+    const gets = mockedGet.getMockImplementation()!;
+    const kb = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin, effectiveRole };
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: kb })
+      : gets(url, config));
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+
+    await topicOpen();
+    // The join card comes first for them too.
+    const card = await screen.findByRole('dialog');
+    expect(within(card).getByRole('button', { name: translations.joinTopic.de })).toBeVisible();
+    expect(screen.getByText(translations.topicJoinPrompt.de)).toBeInTheDocument();
+    expect(document.getElementById('chat-composer')).toBeNull();
   });
 
   it('offers joining when a send reports that membership has ended', async () => {

@@ -13,6 +13,7 @@ import { useKbCore } from '../../contexts/KbCoreContext';
 import { useKbChat } from '../../contexts/KbChatContext';
 import { useKbData } from '../../contexts/KbDataContext';
 import { TopicJoinBar } from '../topics/TopicJoinBar';
+import { TopicJoinGate } from '../topics/TopicJoinGate';
 import { TopicReadOnlyBar } from '../topics/TopicReadOnlyBar';
 import { KbSettingsDialog } from '../topics/KbSettingsDialog';
 import { useKbLayout } from '../../contexts/KbLayoutContext';
@@ -117,7 +118,7 @@ const ChatViewComp = () => {
   } = useKbChat();
   const { fileMgmt, webTools } = useKbData();
   const toast = useToast();
-  const requiresJoin = kbRequiresJoin(currentKb, user?.role);
+  const requiresJoin = kbRequiresJoin(currentKb);
   // A self-joined reader of a topic that is not published at the moment:
   // the chats stay readable, every write is refused (kb_not_published_readonly).
   const readOnly = kbChatReadOnly(currentKb);
@@ -1049,6 +1050,16 @@ const ChatViewComp = () => {
                     </AppShellSidePanel>
                   );
                 })()}
+      {requiresJoin && currentKb && (
+        // A topic opened by its address (a shared link, a chat of a topic the
+        // person left) shows the join card first, as „Entdecken" does.
+        <TopicJoinGate
+          key={currentKb.id}
+          kb={currentKb}
+          onJoin={() => kbMgmt.joinTopic(currentKb.id)}
+          onLeave={() => appNav?.onViewDiscover()}
+        />
+      )}
       {showSystemPrompt && currentKb && canEditSystemPrompt && (
         // Modal over the chat: the chat stays where it was underneath and the
         // rest of the app is inert until the dialog closes.

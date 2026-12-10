@@ -13,11 +13,11 @@ const ROLE_KEYS: Record<string, string> = {
     owner: 'kbRoleOwner',
 };
 
-/** What a role lets the joiner do, as the invitation explains it. */
-const ACCESS_TEXT_KEYS: Record<string, string> = {
-    view: 'joinInviteAccessView',
-    edit: 'joinInviteAccessEdit',
-    admin: 'joinInviteAccessAdmin',
+/** What a role lets the joiner do, as the invitation explains it: a title and a text per role. */
+const ACCESS_KEYS: Record<string, { title: string; text: string }> = {
+    view: { title: 'joinInviteRoleViewTitle', text: 'joinInviteRoleViewText' },
+    edit: { title: 'joinInviteRoleEditTitle', text: 'joinInviteRoleEditText' },
+    admin: { title: 'joinInviteRoleAdminTitle', text: 'joinInviteRoleAdminText' },
 };
 
 function RoleGlyph({ role }: { role: string }) {
@@ -62,11 +62,14 @@ export function JoinInviteDialog({ invite, busy, onAccept, onClose, onAddFavorit
         let memberAction: ReactNode = null;
         if (invite.status === 'invite') {
             const linkRole = invite.linkRole ?? 'view';
+            const keys = ACCESS_KEYS[linkRole] ?? ACCESS_KEYS.view;
             row = {
                 tone: 'tint',
                 glyph: <RoleGlyph role={linkRole} />,
-                title: t('joinInviteAccessTitle').replace('{role}', roleLabel(linkRole)),
-                text: t(ACCESS_TEXT_KEYS[linkRole] ?? 'joinInviteAccessView'),
+                title: t(keys.title),
+                // The section by its current name, should it be renamed.
+                text: t(keys.text).replace('{section}', t('sharedTopics')),
+                meta: t('joinInviteRoleMeta').replace('{role}', roleLabel(linkRole)),
             };
         } else if (invite.status === 'member') {
             const savable = !!invite.kbId && !!invite.role;

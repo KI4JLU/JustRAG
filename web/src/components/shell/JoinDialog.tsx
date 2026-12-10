@@ -2,7 +2,7 @@ import { useId, useState, type ReactNode } from 'react';
 import { Check, Link2Off, Loader2, Mail } from 'lucide-react';
 import {
     Badge, Button, Dialog, DialogContent, DialogEyebrow, DialogFooter, IconTile,
-    Item, ItemContent, ItemDescription, ItemMedia, ItemTitle,
+    Item, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 
@@ -13,7 +13,10 @@ export interface JoinRow {
     tone: 'tint' | 'warning' | 'caution';
     glyph: ReactNode;
     title: string;
+    /** Plain text; a blank line (`\n\n`) starts a new paragraph. */
     text: string;
+    /** A quieter line below the text („Rolle: Leser"). */
+    meta?: string;
 }
 
 /** What one entity (a topic, a glossary) hands the dialog for its current state. */
@@ -23,6 +26,8 @@ export interface JoinView {
     onOpen: () => void;
     /** Label of the open action. */
     openLabel: string;
+    /** A second row below `row` (a public topic: what joining means, below the role it grants). */
+    extraRow?: JoinRow;
     /** Whether a `revoked` link still leaves the person with access to the entity. */
     hasAccess: boolean;
     /** The row for the current status. */
@@ -121,18 +126,29 @@ export function JoinDialog({ view, busy, onAccept, onClose, describeByRow = fals
                 <DialogEyebrow>{eyebrow}</DialogEyebrow>
                 {shown?.header}
                 {shown && (
-                    <Item variant="muted" className="mt-2">
-                        <ItemMedia>
-                            <IconTile tone={shown.row.tone} size="lg">{shown.row.glyph}</IconTile>
-                        </ItemMedia>
-                        <ItemContent>
-                            <ItemTitle>{shown.row.title}</ItemTitle>
-                            <ItemDescription id={rowId} className="line-clamp-none">{shown.row.text}</ItemDescription>
-                        </ItemContent>
-                    </Item>
+                    <ItemGroup className="mt-2 gap-2">
+                        <JoinRowItem row={shown.row} descriptionId={rowId} />
+                        {shown.extraRow && <JoinRowItem row={shown.extraRow} />}
+                    </ItemGroup>
                 )}
                 <DialogFooter layout="fill" className="mt-2">{actions}</DialogFooter>
             </DialogContent>
         </Dialog>
+    );
+}
+
+/** One row: its glyph, title, text and the quieter meta line. */
+function JoinRowItem({ row, descriptionId }: { row: JoinRow; descriptionId?: string }) {
+    return (
+        <Item variant="muted">
+            <ItemMedia>
+                <IconTile tone={row.tone} size="lg">{row.glyph}</IconTile>
+            </ItemMedia>
+            <ItemContent>
+                <ItemTitle>{row.title}</ItemTitle>
+                <ItemDescription id={descriptionId} className="line-clamp-none whitespace-pre-line">{row.text}</ItemDescription>
+                {row.meta && <ItemDescription className="text-outline">{row.meta}</ItemDescription>}
+            </ItemContent>
+        </Item>
     );
 }
