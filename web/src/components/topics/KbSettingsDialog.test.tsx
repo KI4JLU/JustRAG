@@ -37,8 +37,8 @@ vi.mock('../kbSettings/assistant/api', async (importOriginal) => {
 });
 // The members panel has its own suite (kbSettings/KbMembersPanel.test.tsx); here only where it shows.
 vi.mock('../kbSettings/KbMembersPanel', () => ({
-    KbMembersPanel: ({ kb, roleDrafts, onRoleDraftChange, revision, view, onViewChange, footerSlot }: {
-        kb: { id: string }; roleDrafts: Record<string, string>;
+    KbMembersPanel: ({ kb, roleDrafts, onRoleDraftChange, revision, view, onViewChange, footerSlot, onMemberCount }: {
+        kb: { id: string }; roleDrafts: Record<string, string>; onMemberCount?: (n: number) => void;
         onRoleDraftChange: (userId: string, role: string | null) => void; revision: number;
         view: string; onViewChange: (view: 'members' | 'add') => void; footerSlot?: HTMLElement | null;
     }) => (
@@ -49,6 +49,7 @@ vi.mock('../kbSettings/KbMembersPanel', () => ({
             <button type="button" onClick={() => onRoleDraftChange('u3', 'edit')}>draft-role</button>
             <button type="button" onClick={() => onRoleDraftChange('u3', 'admin')}>draft-admin</button>
             <button type="button" onClick={() => onViewChange('add')}>open-add</button>
+            <button type="button" onClick={() => onMemberCount?.(2)}>member-added</button>
             {view === 'add' && footerSlot && createPortal(
                 <button type="button" onClick={() => onViewChange('members')}>add-view-action</button>, footerSlot)}
             {/* eslint-enable design-system/no-raw-ui-elements */}
@@ -307,6 +308,14 @@ describe('KbSettingsDialog feedback section', () => {
         expect(screen.getByRole('button', { name: 'fbTitle' })).toBeInTheDocument();
         unmount();
         dialog({ visibility: 'public', memberCount: 0 });
+        expect(screen.getByRole('button', { name: 'fbTitle' })).toBeInTheDocument();
+    });
+
+    it('shows Feedback as soon as the first colleague is added', async () => {
+        dialog({ visibility: 'private', memberCount: 1 });
+        expect(screen.queryByRole('button', { name: 'fbTitle' })).not.toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', { name: 'members' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'member-added' }));
         expect(screen.getByRole('button', { name: 'fbTitle' })).toBeInTheDocument();
     });
 });

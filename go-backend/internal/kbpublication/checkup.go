@@ -49,24 +49,26 @@ const (
 	NamePersonTitle = "person"  // names a person by title or form of address
 )
 
-// testName matches a word that starts with "test" (Test, Rollen-Test,
-// Testthema, testing): a topic still being tried out is not ready for
-// everyone. Testat and Testament are words of their own.
-var testName = regexp.MustCompile(`(?i)(^|[^\p{L}])test`)
-var testWordExceptions = regexp.MustCompile(`(?i)(^|[^\p{L}])test(at|ament)`)
+// testName matches a name marked as a test: the word „Test"/„Tests" on its
+// own (Rollen-Test, Test KI) or the compounds people use for a trial topic
+// (Testthema, Testkurs, Testraum, Testumgebung). Subjects such as
+// Testtheorie or Software Testing stay allowed.
+var testName = regexp.MustCompile(`(?i)(^|[^\p{L}])(tests?|testthema|testkurs|testraum|testumgebung|testseite)($|[^\p{L}])`)
 
-// personTitle matches an academic title or a form of address, the way a
-// person is named in a topic name („Vorlesung Prof. Mustermann",
-// „Sprechstunde Frau Dr. Muster"). „Professur für …" names a unit, not a
-// person. A bare name without a title cannot be told from other words.
-var personTitle = regexp.MustCompile(`(?i)(^|[^\p{L}])(prof\.|prof($|[^\p{L}])|professor|professorin|dr\.|dr($|[^\p{L}])|herrn?($|[^\p{L}])|frau($|[^\p{L}])|pd($|[^\p{L}])|apl\.)`)
+// personTitle matches an academic title or a form of address followed by a
+// capitalised word — a person's name („Vorlesung Prof. Mustermann",
+// „Sprechstunde Frau Dr. Muster", „Fragen an Herrn Schmidt"). The title alone
+// does not count: „Professur für …", „Professorinnenprogramm" and „Die Frau
+// im Mittelalter" name no one. A bare name without a title cannot be told
+// from other words.
+var personTitle = regexp.MustCompile(`(^|[^\p{L}])(?i:prof\.?|professor|professorin|dr\.?|herrn?|frau|pd|apl\.?)\s+\p{Lu}`)
 
 // nameProblem reports why name may not be published, or "" when it may.
 func nameProblem(name string) string {
 	switch {
 	case name == "" || placeholderNames[strings.ToLower(name)]:
 		return NameMissing
-	case testName.MatchString(testWordExceptions.ReplaceAllString(name, "$1")):
+	case testName.MatchString(name):
 		return NameTest
 	case personTitle.MatchString(name):
 		return NamePersonTitle

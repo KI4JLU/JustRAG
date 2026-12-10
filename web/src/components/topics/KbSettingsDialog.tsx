@@ -108,7 +108,9 @@ export function KbSettingsDialog({
     const [localSection, setLocalSection] = useState<KbSettingsSection>(initialSection);
     // Feedback only arrives from members who do not manage the topic, so a
     // private topic nobody else belongs to has none: no Feedback section.
-    const hasFeedback = kb.visibility === 'public' || kb.memberCount === undefined || kb.memberCount > 1;
+    // The members panel reports its count, so adding the first colleague shows Feedback at once.
+    const [memberCount, setMemberCount] = useState(kb.memberCount);
+    const hasFeedback = kb.visibility === 'public' || memberCount === undefined || memberCount > 1;
     const requested = ownedSection ?? localSection;
     const section = requested === 'feedback' && !hasFeedback ? 'start' : requested;
     const setSection = onSectionChange ?? setLocalSection;
@@ -296,6 +298,7 @@ export function KbSettingsDialog({
                                         view={membersView}
                                         onViewChange={setMembersView}
                                         footerSlot={footerSlot}
+                                        onMemberCount={setMemberCount}
                                     />
                                 </Suspense>
                             </div>
