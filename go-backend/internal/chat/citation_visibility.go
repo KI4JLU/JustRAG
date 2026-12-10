@@ -278,7 +278,9 @@ func (f *CitationFilter) Frames(data any) []any {
 	out := f.flushLocked()
 	switch v := data.(type) {
 	case map[string]string:
-		// error / aiMessageId: plain status frames, no attribution.
+		if text, ok := v["replaceText"]; ok {
+			v = map[string]string{"replaceText": stripCitationMarkersExcept(text, f.keep)}
+		}
 		out = append(out, v)
 	case map[string]any:
 		if src, ok := v["sources"].([]ChatSource); ok {

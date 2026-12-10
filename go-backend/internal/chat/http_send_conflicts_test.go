@@ -41,7 +41,13 @@ func TestWriteOpeningFrames_ConflictsFollowSources(t *testing.T) {
 		Kind: "superseded", Newer: "b", FileA: "alt.md", FileB: "neu.md",
 	}}}
 
-	writeOpeningFrames(context.Background(), w,
+	stream := &chatStream{w: w}
+
+	stream.start(context.Background())
+
+	defer stream.stop()
+
+	stream.writeOpeningFrames(context.Background(),
 		[]ChatSource{{Index: 1, FileID: "f1", FileName: "alt.md"}, {Index: 2, FileID: "f2", FileName: "neu.md"}},
 		"", "chat-1", "msg-1", report)
 
@@ -81,7 +87,10 @@ func TestWriteOpeningFrames_NoConflictsFrameWhenEmpty(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			writeOpeningFrames(context.Background(), w,
+			stream := &chatStream{w: w}
+			stream.start(context.Background())
+			defer stream.stop()
+			stream.writeOpeningFrames(context.Background(),
 				[]ChatSource{{Index: 1, FileID: "f1", FileName: "a.md"}},
 				"", "chat-1", "msg-1", report)
 

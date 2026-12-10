@@ -22,10 +22,6 @@ func (s providerStore) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo,
 	return &ai.AIProviderInfo{ID: "p", Name: "Test", APIKey: "k", BaseURL: "http://127.0.0.1:1"}, nil
 }
 
-func (s providerStore) GetAIProviderByID(ctx context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return s.GetActiveAIProvider(ctx)
-}
-
 func (s providerStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
 	names := s.models
 	if names == nil {
@@ -36,10 +32,6 @@ func (s providerStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIMo
 		out[i] = ai.AIModelInfo{Name: n, IsDefault: i == 0}
 	}
 	return out, nil
-}
-
-func (providerStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // Model reports the model that will actually serve: the Fast Tier model only

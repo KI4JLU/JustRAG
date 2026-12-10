@@ -30,7 +30,6 @@ export const translations = {
     loginWelcome: { de: 'Willkommen', en: 'Welcome' },
     loginSubtitle: { de: 'Melde dich an, um fortzufahren', en: 'Log in to continue' },
     username: { de: 'Benutzername', en: 'Username' },
-    enterUsername: { de: 'Gib deinen Benutzernamen ein', en: 'Enter your username' },
     password: { de: 'Passwort', en: 'Password' },
     login: { de: 'Anmelden', en: 'Login' },
     sessionExpired: { de: 'Deine Sitzung ist abgelaufen. Bitte melde dich erneut an.', en: 'Your session has expired. Please sign in again.' },
@@ -486,7 +485,6 @@ export const translations = {
     rssFeedSyncError: { de: 'Der RSS-Feed konnte nicht abgerufen werden. Prüfe die Adresse oder versuche es später erneut.', en: 'The RSS feed could not be fetched. Check the address or try again later.' },
     sourceEntriesProcessing: { de: '{count} Einträge in Verarbeitung', en: '{count} entries processing' },
     rssViewEntries: { de: 'Einträge anzeigen', en: 'View entries' },
-    rssEntries: { de: 'Einträge', en: 'Entries' },
     rssNoEntries: { de: 'Keine Einträge', en: 'No entries' },
     sourceSyncingEntries: { de: 'Synchronisierung läuft …', en: 'Syncing …' },
     sourceStatus: { de: 'Status', en: 'Status' },
@@ -522,11 +520,6 @@ export const translations = {
 
     // Chat Area
     proSearch: { de: 'Pro-Suche', en: 'Pro Search' },
-    aiProvider: { de: 'KI-PROVIDER', en: 'AI PROVIDER' },
-    chatModel: { de: 'CHAT-MODELL', en: 'CHAT MODEL' },
-    embeddingModel: { de: 'EMBEDDING-MODELL', en: 'EMBEDDING MODEL' },
-    rerankModel: { de: 'RERANK-MODELL', en: 'RERANK MODEL' },
-    ttsModel: { de: 'TTS-MODELL', en: 'TTS MODEL' },
     promptSuggestions: { de: 'Vorschläge', en: 'Suggestions' },
     promptSuggestionsLoading: { de: 'Vorschläge werden geladen', en: 'Loading suggestions' },
     promptSuggestionsHint: { de: 'Fragevorschläge unter dem Eingabefeld eines neuen Chats.', en: 'Suggested questions under the input of a new chat.' },
@@ -601,6 +594,19 @@ export const translations = {
     researchGenerating: { de: 'Erstelle Bericht...', en: 'Generating report...' },
     researchComplete: { de: 'Recherche abgeschlossen!', en: 'Research complete!' },
     researchCancelled: { de: 'Recherche abgebrochen', en: 'Research cancelled' },
+    researchCancelling: { de: 'Wird abgebrochen …', en: 'Cancelling …' },
+    researchExportDocx: { de: 'Als Word-Dokument exportieren', en: 'Export as Word document' },
+    researchRunAgain: { de: 'Erneut recherchieren', en: 'Research again' },
+    researchRunAgainStarted: { de: 'Die Recherche läuft. Der neue Bericht ersetzt diesen in „{kb}".', en: 'The research is running. The new report replaces this one in "{kb}".' },
+    researchRunAgainStartedNoKb: { de: 'Die Recherche läuft. Der neue Bericht ersetzt diesen.', en: 'The research is running. The new report replaces this one.' },
+    researchSaving: { de: 'Speichere Bericht …', en: 'Saving the report …' },
+    researchSaved: { de: 'Der Bericht liegt in deiner Bibliothek und wird als Quelle verarbeitet.', en: 'The report is in your library and is being processed as a source.' },
+    researchSavedLibrary: { de: 'Der Bericht liegt in deiner Bibliothek.', en: 'The report is in your library.' },
+    researchDisconnected: { de: 'Der Fortschritt ist gerade nicht abrufbar. Die Recherche läuft weiter.', en: 'Progress cannot be read right now. The research keeps running.' },
+    researchInBackground: { de: 'Läuft weiter, auch wenn du die Seite schließt.', en: 'Keeps running even if you close the page.' },
+    researchBusy: { de: 'Es laufen schon drei Webrecherchen. Warte, bis eine fertig ist.', en: 'Three web research runs are already running. Wait until one has finished.' },
+    researchCancelTooLate: { de: 'Zu spät zum Abbrechen: Der Bericht wird schon gespeichert.', en: 'Too late to cancel: the report is already being saved.' },
+    webResearchCancelFailed: { de: 'Die Recherche konnte nicht abgebrochen werden. Bitte versuche es erneut.', en: 'The research could not be cancelled. Please try again.' },
     webResearchFailed: { de: 'Die Webrecherche konnte nicht abgeschlossen werden. Bitte versuche es erneut.', en: 'The web research could not be completed. Please try again.' },
     cancelResearch: { de: 'Abbrechen', en: 'Cancel' },
 
@@ -720,7 +726,6 @@ export const translations = {
     adminPermission: { de: 'Verwalten', en: 'Administer' },
     kbTuning: { de: 'RAG-Einstellungen', en: 'RAG settings' },
     enterRecipientUsername: { de: 'Empfänger-Benutzername eingeben', en: 'Enter recipient username' },
-    userNotFound: { de: 'Benutzer nicht gefunden', en: 'User not found' },
     confirmShare: { de: 'Teilen bestätigen', en: 'Confirm share' },
     // Members dialog (Task 9 of the four-role KB permission model) — replaces
     // the two-value ShareModal with a four-role member list + ownership
@@ -746,6 +751,8 @@ export const translations = {
     inviteLinkActions: { de: 'Aktionen für {label}', en: 'Actions for {label}' },
     done: { de: 'Fertig', en: 'Done' },
     breadcrumbNav: { de: 'Navigationspfad', en: 'Breadcrumb' },
+    legalLinks: { de: 'Rechtliches', en: 'Legal' },
+    goToApp: { de: 'Zu {name}', en: 'Go to {name}' },
     backTo: { de: 'Zurück zu', en: 'Back to' },
     alreadyMember: { de: 'Bereits Mitglied', en: 'Already a member' },
     selectedPeople: { de: 'Ausgewählte Personen', en: 'Selected people' },
@@ -775,6 +782,13 @@ export const translations = {
     textContent: { de: 'Inhalt', en: 'Content' },
     textTitleRequired: { de: 'Titel ist erforderlich', en: 'Title is required' },
     textContentRequired: { de: 'Inhalt ist erforderlich', en: 'Content is required' },
+    textDuplicateTitle: { de: 'Text bereits vorhanden', en: 'Text already exists' },
+    textDuplicateBody: { de: 'Dieser Text ist in deinen Dateien bereits als „{name}“ vorhanden (hinzugefügt am {date}).', en: 'This text already exists in your files as “{name}” (added {date}).' },
+    textDuplicateTopics: { de: 'Verwendet in: {topics}.', en: 'Used in: {topics}.' },
+    textDuplicateMoreTopics: { de: '{count} weitere', en: '{count} more' },
+    textDuplicateUnavailable: { de: 'Die vorhandene Datei ist nicht mehr in deinen Dateien. Du kannst den Text erneut hinzufügen.', en: 'The existing file is no longer in your files. You can add the text again.' },
+    textDuplicateUse: { de: 'Vorhandene Datei verwenden', en: 'Use the existing file' },
+    textDuplicateCreate: { de: 'Als neue Datei hinzufügen', en: 'Add as a new file' },
     addTextSource: { de: 'Text hinzufügen', en: 'Add Text' },
     backToUpload: { de: 'Zurück zum Hochladen', en: 'Back to Upload' },
 
@@ -791,7 +805,6 @@ export const translations = {
     removeFromMyView: { de: 'Aus meiner Ansicht entfernen', en: 'Remove from my view' },
     removeFromFavorites: { de: 'Aus Favoriten entfernen', en: 'Remove from favorites' },
     editSettings: { de: 'Einstellungen bearbeiten', en: 'Edit settings' },
-    globalKbSettings: { de: 'Einstellungen des globalen Themas', en: 'Global topic settings' },
     openKb: { de: 'Thema öffnen', en: 'Open topic' },
     // Entry point for KbSettingsPanel (RAG-Einstellungen / Evals / Workflow).
     kbAdvancedSettings: { de: 'RAG-Settings', en: 'RAG settings' },
@@ -857,15 +870,7 @@ export const translations = {
     unsubscribe: { de: 'Abbestellen', en: 'Unsubscribe' },
     subscribedBadge: { de: 'Abonniert', en: 'Subscribed' },
     subscriptionError: { de: 'Abo konnte nicht geändert werden.', en: 'Could not change the subscription.' },
-    generalInfo: { de: 'Allgemein', en: 'General' },
     kbName: { de: 'Name', en: 'Name' },
-    headerTextLabel: { de: 'Beschreibung & Tipps', en: 'Description & Tips' },
-    headerTextDescription: { de: 'Nur ein Ersatz für die Beschreibung: Solange das Thema keine eigene hat, zeigen seine Karte unter „Entdecken" und die Suchergebnisse diesen Text. Die Suche findet ihn in jedem Fall. Im Chat erscheint er nicht – die Beschreibung legst du in der Startseite des Themas fest.', en: 'Only a stand-in for the description: while the topic has none of its own, its card under "Discover" and the search results show this text. Search matches it either way. It does not appear in the chat — the description is set on the topic\'s start page.' },
-    headerTextPlaceholder: { de: 'z.B. Dieses Thema enthält alle Unternehmensdokumente. Nutze Suchbegriffe wie "Quartalsbericht", "Budget" oder "Richtlinie"...', en: 'e.g. This topic contains all company documents. Use search terms like "quarterly report", "budget" or "policy"...' },
-    examplePromptsLabel: { de: 'Beispiel-Prompts', en: 'Example Prompts' },
-    examplePromptsDescription: { de: 'Ein Prompt pro Zeile. Diese werden als klickbare Vorschläge im leeren Chat angezeigt.', en: 'One prompt per line. These are shown as clickable suggestions in the empty chat.' },
-    examplePromptsPlaceholder: { de: 'Fasse die wichtigsten Punkte zusammen\nWas sind die aktuellen Richtlinien zu...', en: 'Summarize the key points\nWhat are the current policies on...' },
-    systemPromptLabel: { de: 'System-Prompt', en: 'System Prompt' },
     kbSettingsTitle: { de: 'Thema-Einstellungen', en: 'Topic settings' },
     // RAG settings panel (components/kbSettings/KbSettingsPanel.tsx; system admins).
     ragTabSettings: { de: 'RAG-Einstellungen', en: 'RAG settings' },
@@ -969,9 +974,6 @@ export const translations = {
     ragSystemPromptLabel: { de: 'RAG-Anweisungen (fest)', en: 'RAG instructions (fixed)' },
     ragSystemPromptHint: { de: 'Werden bei jeder Antwort nach deinem System-Prompt angehängt und lassen sich nicht bearbeiten.', en: 'Appended after your system prompt on every answer; not editable.' },
     ragSystemPromptUnavailable: { de: 'Die RAG-Anweisungen konnten nicht geladen werden.', en: 'Could not load the RAG instructions.' },
-    systemPromptDescription: { de: 'Gib dem Assistenten eine Persona, definiere den Ton oder lege fachspezifische Regeln fest. Die RAG-Anweisungen werden automatisch angewendet.', en: 'Give the assistant a persona, define its tone, or set domain-specific rules. The RAG retrieval instructions are applied automatically.' },
-    systemPromptPlaceholder: { de: 'z.B. Du bist ein freundlicher Experte für Personalrecht. Antworte immer in einfacher Sprache und vermeide Fachjargon.', en: 'e.g. You are a friendly expert in employment law. Always answer in plain language and avoid jargon.' },
-    fileManagement: { de: 'Quellen', en: 'Sources' },
     uploadFiles: { de: 'Dateien hochladen', en: 'Upload files' },
     noFiles: { de: 'Noch keine Quellen vorhanden.', en: 'No sources yet.' },
     'status.pending': { de: 'Wartend', en: 'Pending' },
@@ -981,14 +983,6 @@ export const translations = {
     'status.unknown': { de: 'Unbekannt', en: 'Unknown' },
     sharedBy: { de: 'von {name}', en: 'by {name}' },
     unknownUser: { de: 'Unbekannt', en: 'Unknown' },
-    editorsLabel: { de: 'Editoren', en: 'Editors' },
-    editorsDescription: { de: 'Editoren können Quellen hochladen/löschen, Studio-Inhalte erstellen und Texte bearbeiten, aber das Thema nicht löschen.', en: 'Editors can upload/delete sources, create studio content, and edit texts, but cannot delete the topic.' },
-    editorUsernamePlaceholder: { de: 'Benutzername eingeben...', en: 'Enter username...' },
-    addEditor: { de: 'Hinzufügen', en: 'Add' },
-    removeEditor: { de: 'Editor entfernen', en: 'Remove editor' },
-    noEditors: { de: 'Noch keine Editoren zugewiesen.', en: 'No editors assigned yet.' },
-    aiConfiguration: { de: 'KI-Konfiguration', en: 'AI Configuration' },
-    defaultProvider: { de: 'Standard-Provider', en: 'Default Provider' },
 
     // Modal
     inputPlaceholder: { de: 'Eingabe...', en: 'Enter...' },
@@ -1131,7 +1125,6 @@ export const translations = {
     resizeRightSidebar: { de: 'Rechte Seitenleiste Größe ändern', en: 'Resize right sidebar' },
 
     // KB settings errors
-    embeddingModelChangeConfirm: { de: 'Das Ändern des Embedding-Modells erfordert die Neuberechnung aller Embeddings für dieses Thema. Dies wird im Hintergrund gestartet und der Fortschritt wird angezeigt. Fortfahren?', en: 'Changing the embedding model requires recalculating all embeddings for this topic. This will be started in the background and progress will be shown. Continue?' },
     settingsUpdateError: { de: 'Fehler beim Aktualisieren der Einstellungen', en: 'Error updating settings' },
     standard: { de: 'Standard', en: 'Default' },
 
@@ -1166,7 +1159,6 @@ export const translations = {
     termsOfUse: { de: 'Nutzungsbedingungen', en: 'Terms of Use' },
     privacyPolicy: { de: 'Datenschutz', en: 'Privacy Policy' },
     accessibility: { de: 'Barrierefreiheit', en: 'Accessibility' },
-    backToHome: { de: 'Zurück zur Startseite', en: 'Back to Home' },
     imprintUrl: {
         de: 'https://www.uni-giessen.de/de/ueber-uns/impressum?set_language=de',
         en: 'https://www.uni-giessen.de/en/about/imprint?set_language=en'
@@ -1330,7 +1322,6 @@ export const translations = {
     addTextFailed: { de: 'Text hinzufügen fehlgeschlagen', en: 'Failed to add text' },
     deleteKBError: { de: 'Fehler beim Löschen des Themas', en: 'Error deleting topic' },
     deleteChatError: { de: 'Fehler beim Löschen des Chats', en: 'Error deleting chat' },
-    removeEditorError: { de: 'Fehler beim Entfernen des Bearbeiters', en: 'Error removing editor' },
     removeShareError: { de: 'Fehler beim Entfernen der Freigabe', en: 'Error removing share' },
     fieldRequired: { de: 'Dieses Feld ist erforderlich', en: 'This field is required' },
 
@@ -1339,6 +1330,27 @@ export const translations = {
     chatReloadMessages: { de: 'Nachrichten erneut laden', en: 'Reload messages' },
     chatLoadingMessages: { de: 'Nachrichten werden geladen.', en: 'Loading messages.' },
     chatLoadError: { de: 'Fehler beim Laden des Chat-Verlaufs', en: 'Error loading chat history' },
+    chatTurnBusy: { de: 'In diesem Chat läuft bereits eine Antwort.', en: 'An answer is already running in this chat.' },
+    chatTurnLimit: { de: 'Zu viele deiner Antworten warten schon. Warte, bis eine fertig ist.', en: 'Too many of your answers are already waiting. Wait for one to finish.' },
+    chatTurnConfigUnavailable: { de: 'Der Chat ist vorübergehend nicht verfügbar. Versuche es erneut.', en: 'Chat is temporarily unavailable. Try again.' },
+    chatTurnOpenRunning: { de: 'Laufende Antwort öffnen', en: 'Open running answer' },
+    chatTurnRunning: { de: 'Antwort wird erstellt', en: 'Answer in progress' },
+    chatTurnNeedsInput: { de: 'Wartet auf deine Antwort', en: 'Waiting for your answer' },
+    chatTurnUnread: { de: 'Neue Antwort', en: 'New answer' },
+    chatMarkedUnread: { de: 'Ungelesen', en: 'Unread' },
+    markChatUnread: { de: 'Als ungelesen markieren', en: 'Mark as unread' },
+    markChatRead: { de: 'Als gelesen markieren', en: 'Mark as read' },
+    chatReadStateError: { de: 'Der Lesestatus konnte nicht geändert werden.', en: 'Could not change the read status.' },
+    chatTurnFailedUnread: { de: 'Neue fehlgeschlagene Antwort', en: 'New failed answer' },
+    chatTurnStopped: { de: 'Die Antwort wurde gestoppt.', en: 'The answer was stopped.' },
+    chatTurnQueued: { de: 'In der Warteschlange. Die Antwort startet, sobald eine deiner anderen Antworten fertig ist.', en: 'Queued. This answer starts as soon as one of your other answers is finished.' },
+    chatTurnInterrupted: { de: 'Die Antwort wurde unterbrochen, weil die Verbindung zum Server unterbrochen wurde.', en: 'The answer was interrupted because the connection to the server was lost.' },
+    chatTurnTimeout: { de: 'Die Antwort wurde abgebrochen, weil das Zeitlimit erreicht wurde.', en: 'The answer was cut short because it reached the time limit.' },
+    chatTurnError: { de: 'Die Antwort konnte wegen eines Fehlers nicht vollständig erstellt werden.', en: 'An error prevented the answer from being completed.' },
+    chatTurnRetry: { de: 'Erneut versuchen', en: 'Retry' },
+    chatTurnStop: { de: 'Antwort stoppen', en: 'Stop answer' },
+    chatTurnStopping: { de: 'Antwort wird gestoppt', en: 'Stopping answer' },
+    chatTurnStopFailed: { de: 'Die Antwort konnte nicht gestoppt werden. Versuche es erneut.', en: 'The answer could not be stopped. Try again.' },
     chatSendError: { de: 'Fehler beim Senden der Nachricht', en: 'Error sending message' },
     noReaderError: { de: 'Kein Reader gefunden', en: 'No reader found' },
     aiGenericError: { de: 'Entschuldigung, es ist ein Fehler aufgetreten. Bitte versuche es erneut.', en: 'Sorry, an error occurred. Please try again.' },
@@ -1347,14 +1359,10 @@ export const translations = {
     previewLoadError: { de: 'Fehler beim Laden der Vorschau', en: 'Error loading preview' },
     taskFailed: { de: 'Aufgabe fehlgeschlagen', en: 'Task failed' },
     addSourcesFailed: { de: 'Hinzufügen fehlgeschlagen', en: 'Failed to add sources' },
-    urlInvalid: { de: 'Die Adresse ist ungültig oder nicht erlaubt.', en: 'The address is invalid or not allowed.' },
-    urlFetchFailed: { de: 'Die Seite konnte nicht abgerufen werden. Prüfe die Adresse und versuche es erneut.', en: 'The page could not be fetched. Check the address and try again.' },
-    sourceAdded: { de: 'Quelle hinzugefügt', en: 'Source added' },
     sourcesAddedProcessing: { de: 'Quellen hinzugefügt und Verarbeitung gestartet!', en: 'Sources added and processing started!' },
 
     // Data loading errors
     chatListLoadError: { de: 'Fehler beim Laden der Chat-Liste', en: 'Error loading chat list' },
-    researchLoadError: { de: 'Fehler beim Laden der Recherche-Sitzung', en: 'Error loading research session' },
     feedbackError: { de: 'Feedback konnte nicht gesendet werden', en: 'Failed to submit feedback' },
     feedbackCommentPlaceholder: { de: 'Optionaler Kommentar (max. 2000 Zeichen)', en: 'Optional comment (max 2000 chars)' },
     feedbackCommentSubmit: { de: 'Senden', en: 'Send' },
@@ -1365,9 +1373,7 @@ export const translations = {
     kbFetchError: { de: 'Fehler beim Laden der Themen', en: 'Error loading topics' },
     kbCreateError: { de: 'Fehler beim Erstellen des Themas', en: 'Error creating topic' },
     rssFetchError: { de: 'Fehler beim Laden der RSS-Feeds', en: 'Error loading RSS feeds' },
-    editorsFetchError: { de: 'Fehler beim Laden der Bearbeiter', en: 'Error loading editors' },
     configsFetchError: { de: 'Fehler beim Laden der Konfigurationen', en: 'Error loading configurations' },
-    addEditorError: { de: 'Fehler beim Hinzufügen des Bearbeiters', en: 'Error adding editor' },
     sharesFetchError: { de: 'Fehler beim Laden der Freigaben', en: 'Error loading shares' },
     pageLoadError: { de: 'Seite konnte nicht geladen werden', en: 'Failed to load page' },
     pdfLoadError: { de: 'Fehler beim Laden der PDF-Datei', en: 'Error loading PDF file' },
@@ -1406,6 +1412,8 @@ export const translations = {
     confirmDeleteProvider: { de: 'Bist du sicher, dass du diesen Anbieter löschen möchtest?', en: 'Are you sure you want to delete this provider?' },
     confirmReembedAll: { de: 'Alle Quellen in allen Themen werden neu verarbeitet. Das kann lange dauern und beeinträchtigt vorübergehend die Suchqualität.\n\nBist du sicher?', en: 'This will re-process all sources across ALL topics. This may take a long time and will temporarily affect search quality.\n\nAre you sure you want to continue?' },
     globalKbDeleteError: { de: 'Fehler beim Löschen des globalen Themas', en: 'Error deleting global topic' },
+    adminKbEditMemberRole: { de: 'Du bist Mitglied dieses Themas mit einer niedrigeren Rolle, und die gilt hier. Um es als Admin zu bearbeiten, lass deine Rolle im Thema anheben oder verlasse es.', en: 'You are a member of this topic with a lower role, and that role applies here. Ask a topic admin to raise it, or leave the topic to edit it as an admin.' },
+    adminKbEditPreviewActive: { de: 'Für dieses Thema läuft gerade eine Vorschau. Beende sie, um seine Einstellungen zu bearbeiten.', en: 'A preview of this topic is running. End it to edit the topic settings.' },
 
     // Export errors
     docxExportFailed: { de: 'DOCX-Export fehlgeschlagen', en: 'DOCX export failed' },
@@ -1455,6 +1463,8 @@ export const translations = {
     gitRepoEnabledHelp: { de: 'Blendet den „Git-Repository"-Button im Quellenbereich ein. Öffentliche/private Repos werden via go-git geklont; Text- und Code-Dateien werden indexiert.', en: 'Shows the "Git Repository" button in the Sources area. Public/private repos are cloned via go-git; text and code files are indexed.' },
     confluenceConnected: { de: 'Confluence verbunden', en: 'Confluence connected' },
     confluenceSourceAdded: { de: 'Confluence-Quelle hinzugefügt', en: 'Confluence source added' },
+    sourceNamePrompt: { de: 'Name der Quelle (leer lassen für den Namen aus Confluence)', en: 'Source name (leave empty for the name from Confluence)' },
+    sourceNameTooLong: { de: 'Der Name darf höchstens 200 Zeichen lang sein.', en: 'The name can be at most 200 characters long.' },
     confluenceSourceUpdated: { de: 'Confluence-Quelle aktualisiert', en: 'Confluence source updated' },
     confluenceSourceDeleted: { de: 'Confluence-Quelle gelöscht', en: 'Confluence source deleted' },
     confluenceSyncTriggered: { de: 'Synchronisierung gestartet', en: 'Sync triggered' },
@@ -1462,6 +1472,9 @@ export const translations = {
     confluenceSourceUpdateFailed: { de: 'Die Confluence-Quelle konnte nicht geändert werden.', en: 'Could not update the Confluence source.' },
     confluenceSourceDeleteFailed: { de: 'Die Confluence-Quelle konnte nicht entfernt werden.', en: 'Could not remove the Confluence source.' },
     confluenceSyncFailed: { de: 'Die Synchronisierung der Confluence-Quelle konnte nicht gestartet werden.', en: 'Could not start syncing the Confluence source.' },
+    confluenceSourceConnectionMissing: { de: 'Keine Confluence-Verbindung: Die Seiten bleiben erhalten, werden aber nicht mehr aktualisiert. Wer die Quelle angelegt hat, kann sie mit einem neuen Confluence-Token in den eigenen Einstellungen wieder verbinden. Geht das nicht mehr, entferne die Quelle und füge sie neu hinzu.', en: 'No Confluence connection: the pages are kept but no longer updated. Whoever added the source can reconnect it with a new Confluence token in their settings. If that is no longer possible, remove the source and add it again.' },
+    confluenceSourceConnectionError: { de: 'Die Confluence-Verbindung ist ungültig: Die Seiten bleiben erhalten, werden aber nicht mehr aktualisiert. Wer die Quelle angelegt hat, muss das Confluence-Token in den eigenen Einstellungen erneuern.', en: 'The Confluence connection is not valid: the pages are kept but no longer updated. Whoever added the source has to renew the Confluence token in their settings.' },
+    confluenceSourceScopeInaccessible: { de: 'Der Confluence-Zugang der Quelle reicht nicht mehr bis zu diesem Bereich. Seine Seiten wurden aus dem Thema entfernt.', en: 'The source\'s Confluence account can no longer reach this space or page. Its pages were removed from the topic.' },
     confluenceSourceSyncError: { de: 'Die Confluence-Quelle konnte nicht synchronisiert werden. Prüfe deine Confluence-Verbindung.', en: 'The Confluence source could not be synced. Check your Confluence connection.' },
     confluenceSpacesLoadError: { de: 'Die Confluence-Bereiche konnten nicht geladen werden.', en: 'Could not load the Confluence spaces.' },
     confluencePagesLoadError: { de: 'Die Confluence-Seiten konnten nicht geladen werden.', en: 'Could not load the Confluence pages.' },
@@ -1507,7 +1520,7 @@ export const translations = {
     confluenceProfileTokenUnreadable: { de: 'Dein gespeichertes Token kann nicht mehr gelesen werden. Gib es erneut ein.', en: 'Your saved token can no longer be read. Enter it again.' },
     confluenceProfileConnectionFailed: { de: 'Die Verbindung zu Confluence funktioniert nicht. Prüfe dein Token.', en: 'The connection to Confluence is not working. Check your token.' },
     confluenceProfileDeleted: { de: 'Confluence-Verbindung entfernt.', en: 'Confluence connection removed.' },
-    confluenceProfileDeleteConfirm: { de: 'Confluence-Verbindung wirklich entfernen?', en: 'Remove Confluence connection?' },
+    confluenceProfileDeleteConfirm: { de: 'Confluence-Verbindung wirklich entfernen? Deine Confluence-Quellen behalten ihre Seiten, werden aber nicht mehr synchronisiert, bis du ein neues Token hinterlegst.', en: 'Remove Confluence connection? Your Confluence sources keep their pages but stop syncing until you add a token again.' },
     confluenceProfileStatusActive: { de: 'Verbunden', en: 'Connected' },
     confluenceProfileStatusError: { de: 'Verbindungsfehler', en: 'Connection error' },
     confluenceProfileToken: { de: 'Token', en: 'Token' },
@@ -1843,13 +1856,13 @@ export const translations = {
     // Models per job (per-task model overrides moved from Agent tab)
     modelsPerJob: { de: 'Modelle pro Aufgabe', en: 'Models per job' },
     modelsPerJobDesc: {
-        de: 'Optionale Modell-Overrides für einzelne Hintergrund-Jobs. Leer = Standard-Chat-Modell des Themas (bzw. der globale Fast-Tier-Default, falls gesetzt).',
+        de: 'Optionale Modell-Overrides für einzelne Hintergrund-Jobs. Leer = Standard-Chat-Modell (bzw. der globale Fast-Tier-Default, falls gesetzt).',
         en: 'Optional model overrides for individual background jobs. Empty = use the topic’s default chat model (or the global fast-tier default if set).',
     },
     modelTierFast: { de: 'Globaler Fast-Tier-Default', en: 'Global fast-tier default' },
     modelTierFastHelp: {
-        de: 'Deployment-weiter Default für alle Fast-Tier-Aufgaben (CRAG-Grader, KG-Extraktor, kontextuelle Anreicherung, Self-RAG-Verifier, DAG-Critic, Longmem-Extraktor, Themen-Router, RAPTOR-Summariser). Per-Job-Overrides oben haben Vorrang. Leer = jede Aufgabe fällt auf das Chat-Modell des Themas zurück.',
-        en: 'Deployment-wide default for every fast-tier task (CRAG grader, KG extractor, contextual enricher, Self-RAG verifier, DAG critic, longmem extractor, topic router, RAPTOR summariser). Per-job overrides above win. Empty = each task falls back to the topic’s chat model.',
+        de: 'Deployment-weiter Default für alle Fast-Tier-Aufgaben (CRAG-Grader, KG-Extraktor, kontextuelle Anreicherung, Self-RAG-Verifier, DAG-Critic, Longmem-Extraktor, Themen-Router, RAPTOR-Summariser). Per-Job-Overrides oben haben Vorrang. Leer = jede Aufgabe fällt auf das Standard-Chat-Modell zurück.',
+        en: 'Deployment-wide default for every fast-tier task (CRAG grader, KG extractor, contextual enricher, Self-RAG verifier, DAG critic, longmem extractor, topic router, RAPTOR summariser). Per-job overrides above win. Empty = each task falls back to the default chat model.',
     },
 
     // Auth Tab
@@ -2091,13 +2104,13 @@ export const translations = {
     },
     cragGraderModel: { de: 'CRAG: Grader-Modell', en: 'CRAG: grader model' },
     cragGraderModelHelp: {
-        de: 'Optionales kleines/schnelles Modell, das nur für die Relevanzbewertung benutzt wird (z.B. gpt-4o-mini, gemma-3-4b). Leer = Standard-Chat-Modell des Themas. Spart Kosten und Latenz.',
+        de: 'Optionales kleines/schnelles Modell, das nur für die Relevanzbewertung benutzt wird (z.B. gpt-4o-mini, gemma-3-4b). Leer = Standard-Chat-Modell. Spart Kosten und Latenz.',
         en: 'Optional small/fast model used only for the relevance grader (e.g. gpt-4o-mini, gemma-3-4b). Empty = use the topic’s default chat model. Cuts cost and latency.',
     },
     contextualEnrichment: { de: 'Kontextuelle Chunk-Anreicherung', en: 'Contextual Chunk Enrichment' },
     contextualEnrichmentHelp: { de: 'Beim Importieren wird jeder Chunk per LLM mit einer Kontextbeschreibung angereichert, um die Suchgenauigkeit zu verbessern. Erhöht die Verarbeitungszeit und API-Kosten. Gilt nur für neu importierte Quellen.', en: 'During ingestion, each chunk is enriched with an LLM-generated context description to improve search accuracy. Increases processing time and API costs. Only applies to newly ingested sources.' },
     contextualEnrichmentModel: { de: 'Modell für kontextuelle Anreicherung', en: 'Contextual enrichment model' },
-    contextualEnrichmentModelHelp: { de: 'Modell, das während der Ingestion für die Chunk-Kontextgenerierung verwendet wird. Leer = Standard-Chat-Modell des Themas. Ein kleineres/schnelleres Modell hält den Ingestion-Durchsatz hoch.', en: "Model used to generate chunk context during ingestion. Empty = use the topic’s default chat model. A smaller/faster model keeps ingestion throughput high." },
+    contextualEnrichmentModelHelp: { de: 'Modell, das während der Ingestion für die Chunk-Kontextgenerierung verwendet wird. Leer = Standard-Chat-Modell. Ein kleineres/schnelleres Modell hält den Ingestion-Durchsatz hoch.', en: "Model used to generate chunk context during ingestion. Empty = use the topic’s default chat model. A smaller/faster model keeps ingestion throughput high." },
     fileInjectionFlagged: { de: 'Verdächtiger Text', en: 'Suspicious text' },
     fileInjectionFlaggedHelp: { de: 'Ihr Text enthält Formulierungen, die wie Anweisungen an die KI aussehen (mögliche Prompt-Injection). Nur ein Hinweis: Die Quellen werden normal importiert und durchsucht.', en: 'Their text contains phrases that read like instructions to the AI (possible prompt injection). Advisory only: the sources are indexed and searched as usual.' },
     fileInjectionSummaryOne: { de: '1 Quelle mit verdächtigem Text', en: '1 source with suspicious text' },
@@ -2124,7 +2137,7 @@ export const translations = {
         de: 'Anzahl der Chunks pro Embedding-API-Aufruf während der Ingestion. Der wichtigste Durchsatz-Regler für Massen-Re-Ingests (z. B. nach einem Embedder-Wechsel). Standard 20 — auf das Batch-Limit des Embedding-Anbieters abstimmen.',
         en: "Number of chunks sent per embedding API call during ingestion. The main throughput knob for bulk re-ingests (e.g. after an embedder change). Default 20 — set to match the embedding provider's batch limit.",
     },
-    useKbDefaultModel: { de: 'Standardmodell des Themas verwenden', en: "Use the topic’s default model" },
+    useDefaultModel: { de: 'Standardmodell verwenden', en: "Use the default model" },
     factcheckInChat: { de: 'Antworten im Chat verifizieren', en: 'Verify answers in chat' },
     factcheckInChatHelp: { de: 'Führt eine Verifizierung jeder Antwort nach dem Streaming durch; das Ergebnis erscheint als Badge neben den Zitaten.', en: 'Runs a verification pass on every answer after streaming completes; the result appears as a badge next to citations.' },
     chatTurnBudgetSeconds: { de: 'Turn-Budget: Wall-Clock (Sekunden)', en: 'Turn budget: wall-clock (seconds)' },
@@ -2164,7 +2177,7 @@ export const translations = {
     },
     chatSelfRAGModel: { de: 'Self-RAG Modell-Override', en: 'Self-RAG model override' },
     chatSelfRAGModelHelp: {
-        de: 'LLM für die Self-RAG-Verifikation. Leer = Standard-Chat-Modell des Themas. Empfohlen: Gemma/Qwen3 4B-Klasse — Strukturierte-Output-Aufgabe, kein Reasoning.',
+        de: 'LLM für die Self-RAG-Verifikation. Leer = Standard-Chat-Modell. Empfohlen: Gemma/Qwen3 4B-Klasse — Strukturierte-Output-Aufgabe, kein Reasoning.',
         en: 'LLM used for Self-RAG verification. Empty = the topic’s default chat model. Recommended: Gemma/Qwen3 4B class — structured-output task, not reasoning.',
     },
     agentSectionLongmem: { de: 'Long-Term-Memory', en: 'Long-term memory' },
@@ -2190,7 +2203,7 @@ export const translations = {
     },
     chatLongmemExtractionModel: { de: 'Modell-Override für Fakten-Extraktion', en: 'Model override for fact extraction' },
     chatLongmemExtractionModelHelp: {
-        de: 'LLM für die Salient-Fact-Extraktion. Leer = Standard-Chat-Modell des Themas. Empfohlen: kleines schnelles Modell — die Aufgabe ist Structured-Output, nicht Reasoning.',
+        de: 'LLM für die Salient-Fact-Extraktion. Leer = Standard-Chat-Modell. Empfohlen: kleines schnelles Modell — die Aufgabe ist Structured-Output, nicht Reasoning.',
         en: 'LLM used for salient-fact extraction. Empty = the topic’s default chat model. Recommended: a small fast model — the task is structured output, not reasoning.',
     },
     chatGraphRoutingEnabled: { de: 'Graph-Routing (GraphRAG-Heuristik)', en: 'Graph routing (GraphRAG heuristic)' },
@@ -2205,7 +2218,7 @@ export const translations = {
     },
     kgExtractionModel: { de: 'KG-Extraktor: Modell-Override', en: 'KG extractor: model override' },
     kgExtractionModelHelp: {
-        de: 'Modell für die KG-Extraktion. Leer = Standard-Chat-Modell des Themas. Empfohlen: ein kleines schnelles Modell — die Aufgabe ist Structured-Output, nicht Reasoning.',
+        de: 'Modell für die KG-Extraktion. Leer = Standard-Chat-Modell. Empfohlen: ein kleines schnelles Modell — die Aufgabe ist Structured-Output, nicht Reasoning.',
         en: 'Model used for KG extraction. Empty = the topic’s default chat model. Recommended: a small fast model — the task is structured output, not reasoning.',
     },
     raptorEnabled: { de: 'RAPTOR hierarchische Indizierung', en: 'RAPTOR hierarchical indexing' },
@@ -2230,8 +2243,8 @@ export const translations = {
     },
     raptorSummaryModel: { de: 'RAPTOR: Zusammenfassungs-Modell', en: 'RAPTOR: summary model' },
     raptorSummaryModelHelp: {
-        de: 'Per-Task-Override für das Zusammenfassungs-LLM. Leer → Fast-Tier-Resolver (per-task → model_tier_fast → Chat-Modell des Themas). Aufgabe ist Structured-Output (≤4 Sätze, Entitäten/Daten erhalten) — ein kleines schnelles Modell genügt.',
-        en: 'Per-task override for the summary LLM. Empty → fast-tier resolver (per-task → model_tier_fast → the topic’s chat model). Task is constrained-output (≤4 sentences, preserve entities/dates) — a small fast model does well.',
+        de: 'Per-Task-Override für das Zusammenfassungs-LLM. Leer → Fast-Tier-Resolver (per-task → model_tier_fast → Standard-Chat-Modell). Aufgabe ist Structured-Output (≤4 Sätze, Entitäten/Daten erhalten) — ein kleines schnelles Modell genügt.',
+        en: 'Per-task override for the summary LLM. Empty → fast-tier resolver (per-task → model_tier_fast → the default chat model). Task is constrained-output (≤4 sentences, preserve entities/dates) — a small fast model does well.',
     },
     raptorParentChildConflict: {
         de: 'Konflikt mit Parent-Child-Chunking — RAPTOR wird beim Ingest übersprungen, solange parent_child_enabled aktiv ist.',
@@ -2239,8 +2252,8 @@ export const translations = {
     },
     chatPlanExecuteToolAware: { de: 'Tool-aware DAG-Planner', en: 'Tool-aware DAG planner' },
     chatPlanExecuteToolAwareHelp: {
-        de: 'Wenn aktiviert UND Plan-Execute-DAG-Modus läuft: der Planner-LLM bekommt einen Tool-Katalog (kb_search, keyword_search, sql_query, calculator, code_exec, …) und wählt pro DAG-Knoten das passende Tool. Ohne diesen Schalter geht jeder Knoten via kb_search. Voraussetzung: chat_plan_execute_dag muss an sein. Standard: aus.',
-        en: 'When on AND plan-execute DAG mode is active: the planner LLM gets a tool catalog (kb_search, keyword_search, sql_query, calculator, code_exec, …) and picks the right tool per DAG node. Without this toggle every node goes through kb_search. Requires chat_plan_execute_dag to be on. Default: off.',
+        de: 'Wenn aktiviert UND Plan-Execute-DAG-Modus läuft: der Planner-LLM bekommt einen Tool-Katalog (kb_search, keyword_search, sql_query, calculator, …) und wählt pro DAG-Knoten das passende Tool. Ohne diesen Schalter geht jeder Knoten via kb_search. Voraussetzung: chat_plan_execute_dag muss an sein. Standard: aus.',
+        en: 'When on AND plan-execute DAG mode is active: the planner LLM gets a tool catalog (kb_search, keyword_search, sql_query, calculator, …) and picks the right tool per DAG node. Without this toggle every node goes through kb_search. Requires chat_plan_execute_dag to be on. Default: off.',
     },
     chatAnswerToolsEnabled: { de: 'Antwort-LLM darf MCP-Tools aufrufen', en: 'Answer-LLM may call MCP tools' },
     chatAnswerToolsEnabledHelp: {
@@ -2257,10 +2270,10 @@ export const translations = {
         de: 'Obergrenze für Tool-Call-Runden pro Chat-Turn, bevor ein erzwungener tool_choice="none"-Abschluss ausgelöst wird. Gültiger Bereich [1,10]; out-of-range fällt auf den Default zurück. Höhere Werte = teurere Turns mit potenziell mehreren Tool-Hops; niedriger = strenger gekappt. Standard: 5.',
         en: 'Hard cap on tool-call rounds per chat turn before a forced tool_choice="none" finish kicks in. Valid range [1,10]; out-of-range falls back to the default. Higher values = more costly turns with potentially multiple tool hops; lower = stricter cap. Default: 5.',
     },
-    chatCodeExecEnabled: { de: 'code_exec MCP-Tool (gVisor-Sandbox)', en: 'code_exec MCP tool (gVisor sandbox)' },
+    chatCodeExecEnabled: { de: 'Code-Ausführung (code_exec)', en: 'Code execution (code_exec)' },
     chatCodeExecEnabledHelp: {
-        de: 'Wenn aktiviert UND der Planner das Tool wählt, läuft Python-Code in einem gVisor-(runsc)-Container: read-only Filesystem, kein Netzwerk, 256 MB RAM, 1 CPU, 10s Wallclock, 64 KB Stdout/Stderr-Cap. VORAUSSETZUNG: Docker mit `--runtime=runsc` muss auf der Host-Maschine konfiguriert sein, sonst schlagen alle Aufrufe mit "docker: command not found" fehl. Standard: aus. Vor Aktivierung pro Thema: `/security-review` über internal/mcp/builtin/code_exec.go laufen lassen.',
-        en: 'When on AND the planner picks this tool, Python runs in a gVisor (runsc) container: read-only filesystem, no network, 256 MB RAM, 1 CPU, 10s wallclock, 64 KB stdout/stderr cap. PREREQUISITE: docker with `--runtime=runsc` must be configured on the host, otherwise every call fails with "docker: command not found". Default: off. Before enabling per topic: run `/security-review` over internal/mcp/builtin/code_exec.go.',
+        de: 'Wenn aktiviert, kann das Modell im allgemeinen Chat Python-Code ausführen, mit den Dateien des Chats rechnen und neue Dateien erstellen (z. B. Diagramme und Tabellen). Der Code läuft isoliert und ohne Netzwerk. Die Chats in Themen nutzen das Tool nicht. Voraussetzung: der Sandbox-Dienst ist eingerichtet (SANDBOX_URL und SANDBOX_TOKEN). Gilt global. Standard: aus.',
+        en: 'When on, the model can run Python code in the general chat, work with the files of the chat and create new ones (such as charts and tables). The code runs isolated and without network access. Chats in topics do not use the tool. Requires the sandbox service (SANDBOX_URL and SANDBOX_TOKEN). Global setting. Default: off.',
     },
     chatTabularQueryEnabled: { de: 'Strukturierte Tabellen-Abfrage (table_query)', en: 'Structured spreadsheet query (table_query)' },
     chatTabularQueryEnabledHelp: {
@@ -2269,8 +2282,8 @@ export const translations = {
     },
     chatTabularChartsEnabled: { de: 'Diagramme in Antworten', en: 'Charts in answers' },
     chatTabularChartsEnabledHelp: {
-        de: 'Wenn aktiviert UND das Thema Tabellendaten hat, erhält der Antwort-Prompt eine Anleitung, Ergebnisse als ```chart-Block (Recharts-JSON) auszugeben, den die Oberfläche rendert. Aggregationen via table_query (SQL GROUP BY); Nicht-SQL-Umformungen via code_exec (Plan-Phase). Modellabhängig — bei ungültigem JSON zeigt die Oberfläche einen Fallback. Standard: aus.',
-        en: 'When on AND the topic has tabular data, the answer prompt gains guidance to emit results as a ```chart block (Recharts JSON) that the UI renders. Aggregations via table_query (SQL GROUP BY); non-SQL reshapes via code_exec (plan-time). Model-dependent — the UI shows a fallback on invalid JSON. Default: off.',
+        de: 'Wenn aktiviert UND das Thema Tabellendaten hat, erhält der Antwort-Prompt eine Anleitung, Ergebnisse als ```chart-Block (Recharts-JSON) auszugeben, den die Oberfläche rendert. Aggregationen via table_query (SQL GROUP BY). Modellabhängig — bei ungültigem JSON zeigt die Oberfläche einen Fallback. Standard: aus.',
+        en: 'When on AND the topic has tabular data, the answer prompt gains guidance to emit results as a ```chart block (Recharts JSON) that the UI renders. Aggregations via table_query (SQL GROUP BY). Model-dependent — the UI shows a fallback on invalid JSON. Default: off.',
     },
     chatTabularRouterEnabled: { de: 'Tabellen-Router', en: 'Tabular router' },
     chatTabularRouterEnabledHelp: {
@@ -2314,8 +2327,8 @@ export const translations = {
     },
     chatCorpusTableModel: { de: 'Korpus-Tabelle: Modell-Override', en: 'Corpus table: model override' },
     chatCorpusTableModelHelp: {
-        de: 'Modell für Spaltenplanung + Extraktion pro Quelle. Fällt zurück auf model_tier_fast, dann das Chat-Modell des Themas.',
-        en: 'Model for column planning + per-source extraction. Falls through to model_tier_fast, then the topic’s chat model.',
+        de: 'Modell für Spaltenplanung + Extraktion pro Quelle. Fällt zurück auf model_tier_fast, dann das Standard-Chat-Modell.',
+        en: 'Model for column planning + per-source extraction. Falls through to model_tier_fast, then the default chat model.',
     },
     chatCorpusTableMaxFiles: { de: 'Korpus-Tabelle: max. Quellen', en: 'Corpus table: max sources' },
     chatCorpusTableMaxFilesHelp: {
@@ -2385,7 +2398,7 @@ export const translations = {
     ragasSamplingEnabled: { de: 'RAGAS-Sampling (kontinuierliche Qualitätsmessung)', en: 'RAGAS sampling (continuous quality measurement)' },
     ragasSamplingEnabledHelp: {
         de: 'Wenn aktiviert: für einen konfigurierbaren Anteil der abgeschlossenen Chat-Antworten (s. Rate unten) wird ein Hintergrund-Asynq-Task auf QueueBatch eingereiht, der den bestehenden eval.Judge gegen die Antwort laufen lässt (Faithfulness, Answer-Relevance, Context-Precision). Ergebnisse landen als Prometheus-Histogramme `rag_ragas_*_score` plus Outcome-Counter `rag_ragas_sample_total{outcome}`. Standard: aus. Kosten: drei zusätzliche LLM-Aufrufe pro gesamplete Antwort (mit dem im Thema konfigurierten Chat-Modell, Temperature=0.0 für Reproduzierbarkeit). Drop-in für Drift-Erkennung im Produktionsverkehr — den Goldenset-Eval ersetzt es nicht.',
-        en: 'When on: for a configurable fraction of completed chat responses (see rate below), a background Asynq task on QueueBatch runs the existing eval.Judge against the response (faithfulness, answer relevance, context precision). Results land as Prometheus histograms `rag_ragas_*_score` plus the outcome counter `rag_ragas_sample_total{outcome}`. Default: off. Cost: three additional LLM calls per sampled response (using the chat model configured per topic at temperature=0.0 for reproducibility). Drop-in for production-traffic drift detection — does not replace the golden-set eval.',
+        en: 'When on: for a configurable fraction of completed chat responses (see rate below), a background Asynq task on QueueBatch runs the existing eval.Judge against the response (faithfulness, answer relevance, context precision). Results land as Prometheus histograms `rag_ragas_*_score` plus the outcome counter `rag_ragas_sample_total{outcome}`. Default: off. Cost: three additional LLM calls per sampled response (using the default chat model at temperature=0.0 for reproducibility). Drop-in for production-traffic drift detection — does not replace the golden-set eval.',
     },
     ragasSamplingRate: { de: 'RAGAS-Sampling-Rate', en: 'RAGAS sampling rate' },
     ragasSamplingRateHelp: {
@@ -2419,7 +2432,7 @@ export const translations = {
     },
     chatConflictModel: { de: 'Widersprüche: Modell', en: 'Conflicts: model' },
     chatConflictModelHelp: {
-        de: 'Fast-Tier-Modell für den Vergleichsaufruf. Leer lassen, um model_tier_fast zu verwenden (und ersatzweise das Chat-Modell des Themas).',
+        de: 'Fast-Tier-Modell für den Vergleichsaufruf. Leer lassen, um model_tier_fast zu verwenden (und ersatzweise das Standard-Chat-Modell).',
         en: 'Fast-tier model for the comparison call. Leave empty to use model_tier_fast (falling back to the topic\'s chat model).',
     },
     chatConflictMaxChunks: { de: 'Widersprüche: max. Quellen', en: 'Conflicts: max sources' },
@@ -2858,8 +2871,8 @@ export const translations = {
     },
     queryDecomposeModel: { de: 'Decomposition: Modell-Override', en: 'Decomposition: model override' },
     queryDecomposeModelHelp: {
-        de: 'LLM für die Sub-Frage-Decomposition. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Chat-Modell des Themas). Aufgabe ist Structured-Output (2-4 Strings), keine Reasoning — ein kleines schnelles Modell genügt.',
-        en: 'LLM used for sub-question decomposition. Empty = fast-tier resolver (per-task → model_tier_fast → the topic’s chat model). The task is structured output (2-4 strings), not reasoning — a small fast model does well.',
+        de: 'LLM für die Sub-Frage-Decomposition. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Standard-Chat-Modell). Aufgabe ist Structured-Output (2-4 Strings), keine Reasoning — ein kleines schnelles Modell genügt.',
+        en: 'LLM used for sub-question decomposition. Empty = fast-tier resolver (per-task → model_tier_fast → the default chat model). The task is structured output (2-4 strings), not reasoning — a small fast model does well.',
     },
 
     // ---------------------------------------------------------------
@@ -2877,8 +2890,8 @@ export const translations = {
     },
     chatLongmemConflictModel: { de: 'Konflikt-Klassifikator: Modell-Override', en: 'Conflict classifier: model override' },
     chatLongmemConflictModelHelp: {
-        de: 'LLM für den Konflikt-Klassifikator. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Chat-Modell des Themas). Aufgabe ist Structured-Output (ein JSON-Verdict), kein Reasoning.',
-        en: 'LLM used for the conflict classifier. Empty = fast-tier resolver (per-task → model_tier_fast → the topic’s chat model). The task is structured output (one JSON verdict), not reasoning.',
+        de: 'LLM für den Konflikt-Klassifikator. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Standard-Chat-Modell). Aufgabe ist Structured-Output (ein JSON-Verdict), kein Reasoning.',
+        en: 'LLM used for the conflict classifier. Empty = fast-tier resolver (per-task → model_tier_fast → the default chat model). The task is structured output (one JSON verdict), not reasoning.',
     },
     chatLongmemConflictCandidates: { de: 'Konflikt-Kandidatenpool-Größe', en: 'Conflict candidate pool size' },
     chatLongmemConflictCandidatesHelp: {
@@ -2996,8 +3009,8 @@ export const translations = {
     },
     chatContextCompressionModel: { de: 'Kompression: Modell-Override', en: 'Compression: model override' },
     chatContextCompressionModelHelp: {
-        de: 'LLM für den Evidentialitäts-Klassifikator. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Chat-Modell des Themas). Aufgabe ist Structured-Output (ein JSON-Objekt mit N Floats), kein Reasoning — ein kleines schnelles Modell reicht.',
-        en: 'LLM used for the evidentiality classifier. Empty = fast-tier resolver (per-task → model_tier_fast → the topic’s chat model). The task is constrained output (one JSON object with N floats), not reasoning — a small fast model is sufficient.',
+        de: 'LLM für den Evidentialitäts-Klassifikator. Leer = Fast-Tier-Resolver (per-task → model_tier_fast → Standard-Chat-Modell). Aufgabe ist Structured-Output (ein JSON-Objekt mit N Floats), kein Reasoning — ein kleines schnelles Modell reicht.',
+        en: 'LLM used for the evidentiality classifier. Empty = fast-tier resolver (per-task → model_tier_fast → the default chat model). The task is constrained output (one JSON object with N floats), not reasoning — a small fast model is sufficient.',
     },
 
     // ---------------------------------------------------------------
@@ -3046,8 +3059,8 @@ export const translations = {
     agentSectionTeams: { de: 'Agenten-Teams', en: 'Agent teams' },
     agentsAllowPrivilegedTools: { de: 'Privilegierte Tools in Nutzer-Agenten erlauben', en: 'Allow privileged tools in user agents' },
     agentsAllowPrivilegedToolsHelp: {
-        de: 'Erlaubt code_exec, sql_query und web_search in nutzerdefinierten Agenten. Standard: aus.',
-        en: 'Permits code_exec, sql_query and web_search in user-created agents. Default: off.',
+        de: 'Erlaubt sql_query und web_search in nutzerdefinierten Agenten. Standard: aus.',
+        en: 'Permits sql_query and web_search in user-created agents. Default: off.',
     },
     chatDriftEnabled: { de: 'DRIFT-Orchestrator', en: 'DRIFT orchestrator' },
     chatDriftEnabledHelp: {

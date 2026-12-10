@@ -96,19 +96,11 @@ func (f *fakeConfigStore) GetActiveAIProvider(ctx context.Context) (*ai.AIProvid
 	return &ai.AIProviderInfo{ID: "test-provider", Name: "test", APIKey: "test-key", BaseURL: f.baseURL}, nil
 }
 
-func (f *fakeConfigStore) GetAIProviderByID(ctx context.Context, id string) (*ai.AIProviderInfo, error) {
-	return f.GetActiveAIProvider(ctx)
-}
-
 func (f *fakeConfigStore) GetAIModelsByProvider(ctx context.Context, providerID string) ([]ai.AIModelInfo, error) {
 	return []ai.AIModelInfo{
 		{Name: "fake-chat"},
 		{Name: "fake-embed", IsEmbedding: true, Dimensions: embedDim},
 	}, nil
-}
-
-func (f *fakeConfigStore) GetKBModelOverrides(ctx context.Context, kbID string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // fakeFileStore records status transitions and progress updates.

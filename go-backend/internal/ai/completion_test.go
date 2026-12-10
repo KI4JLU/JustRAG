@@ -57,7 +57,6 @@ func resolverForServer(srv *httptest.Server, model string, extraModels ...string
 		modelsByProv: map[string][]AIModelInfo{
 			"prov-test": models,
 		},
-		kbOverrides: map[string]*KBModelOverrides{},
 	}
 	return NewConfigResolver(store)
 }
@@ -171,7 +170,7 @@ func TestGenerateCompletion_RetryOnError(t *testing.T) {
 	})
 
 	resolver := resolverForServer(srv, "gpt-4o")
-	result, err := GenerateCompletion(context.Background(), resolver, "Hi", "", "", false)
+	result, err := GenerateCompletion(WithRetryBaseDelay(context.Background(), time.Millisecond), resolver, "Hi", "", "", false)
 	if err != nil {
 		t.Fatalf("unexpected error after retry: %v", err)
 	}
@@ -195,7 +194,7 @@ func TestGenerateCompletion_AllRetriesFail(t *testing.T) {
 	})
 
 	resolver := resolverForServer(srv, "gpt-4o")
-	_, err := GenerateCompletion(context.Background(), resolver, "Hi", "", "", false)
+	_, err := GenerateCompletion(WithRetryBaseDelay(context.Background(), time.Millisecond), resolver, "Hi", "", "", false)
 	if err == nil {
 		t.Fatal("expected error when all retries fail, got nil")
 	}
@@ -554,7 +553,7 @@ func TestGenerateCompletion_RetriesRateLimit(t *testing.T) {
 		}
 		writeChatJSON(w, chatResponse("ok", ""))
 	})
-	res, err := GenerateCompletion(context.Background(), resolverForServer(srv, "m"), "Hi", "", "", false)
+	res, err := GenerateCompletion(WithRetryBaseDelay(context.Background(), time.Millisecond), resolverForServer(srv, "m"), "Hi", "", "", false)
 	if err != nil || res.Content != "ok" {
 		t.Fatalf("got %v / %v, want ok after a 429 retry", res, err)
 	}

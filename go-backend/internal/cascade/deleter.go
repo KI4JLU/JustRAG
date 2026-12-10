@@ -393,16 +393,32 @@ func (d *Deleter) DeleteUserFile(ctx context.Context, ownerID, userFileID string
 		}
 	}
 
-	// Links to chat messages first (migration 0090; the FK cascades too, but
-	// the delete does not lean on it). A message keeps its text; the file
-	// just stops being its attachment.
-	if _, err := d.mainDB.Exec(ctx,
-		`DELETE FROM message_attachments WHERE user_file_id = $1::uuid`, userFileID); err != nil {
-		return fmt.Errorf("cascade DeleteUserFile: delete message links: %w", err)
-	}
-	if _, err := d.mainDB.Exec(ctx,
-		`DELETE FROM user_files WHERE id = $1::uuid AND owner_user_id = $2::uuid`, userFileID, ownerID); err != nil {
-		return fmt.Errorf("cascade DeleteUserFile: delete row: %w", err)
+	// The rows that hang off the file and the file's row go in one
+	// transaction, so a failure never leaves the file without its run.
+	err = pgx.BeginFunc(ctx, d.mainDB, func(tx pgx.Tx) error {
+		// Links to chat messages first (migration 0090; the FK cascades too,
+		// but the delete does not lean on it). A message keeps its text; the
+		// file just stops being its attachment.
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM message_attachments WHERE user_file_id = $1::uuid`, userFileID); err != nil {
+			return fmt.Errorf("delete message links: %w", err)
+		}
+		// The research run that wrote it (migration 0133; its FK cascades,
+		// and a run that names it as the earlier version sets null, but the
+		// delete does not lean on either).
+		for _, q := range researchRunsOfUserFile {
+			if _, err := tx.Exec(ctx, q, userFileID); err != nil {
+				return fmt.Errorf("research runs: %w", err)
+			}
+		}
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM user_files WHERE id = $1::uuid AND owner_user_id = $2::uuid`, userFileID, ownerID); err != nil {
+			return fmt.Errorf("delete row: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("cascade DeleteUserFile: %w", err)
 	}
 
 	d.deleteUserFileObjects(ctx, ownerID, userFileID, storagePath)
@@ -728,6 +744,14 @@ WHERE p.id IN (SELECT proposal_id FROM gone WHERE ended_at IS NULL)
   AND NOT EXISTS (SELECT 1 FROM kb_publication_reviews r
                   WHERE r.proposal_id = p.id AND r.ended_at IS NULL AND r.reviewer_id <> $1)`
 
+// researchRunsOfUserFile ($1 = a library file about to be deleted): the
+// run that wrote it goes, a run that named it as the earlier version
+// forgets it (migration 0133).
+var researchRunsOfUserFile = []string{
+	`DELETE FROM research_runs WHERE user_file_id = $1::uuid`,
+	`UPDATE research_runs SET replaces_user_file_id = NULL WHERE replaces_user_file_id = $1::uuid`,
+}
+
 // txStep is one parameterised statement run inside a cascade transaction.
 type txStep struct {
 	sql  string
@@ -763,8 +787,13 @@ func kbDeleteSteps(kbID string) []txStep {
 		{adkSessionsOfKBChats, []any{kbID}},
 		{agentRunsOfKBChats, []any{kbID}},
 		{attachmentsOfKBChats, []any{kbID}},
+		{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
+		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM generated_content WHERE kb_id = $1`, []any{kbID}},
+		// A research run's report is a library file that outlives the topic,
+		// and so does the run as its metadata (migration 0133).
+		{`UPDATE research_runs SET kb_id = NULL WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_base_shares WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM global_kb_editors WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_members WHERE kb_id = $1`, []any{kbID}},
@@ -819,8 +848,11 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 			txStep{adkSessionsOfKBsChats, []any{kbIDs}},
 			txStep{agentRunsOfKBsChats, []any{kbIDs}},
 			txStep{attachmentsOfKBsChats, []any{kbIDs}},
+			txStep{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
+			txStep{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
 			txStep{`DELETE FROM chats WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM generated_content WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`UPDATE research_runs SET kb_id = NULL WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM knowledge_base_shares WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM global_kb_editors WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_members WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
@@ -876,6 +908,8 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		txStep{`UPDATE notifications SET actor_id = NULL WHERE actor_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notification_preferences WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM notification_email_verifications WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM chat_read_state WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM chat_turns WHERE user_id = $1`, []any{userID}},
 		// The user's sections of the chat history (migration 0105). Their
 		// chats go with the user elsewhere in this transaction; a chat's
 		// section_id is ON DELETE SET NULL either way.
@@ -906,6 +940,9 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		txStep{`DELETE FROM glossary_invite_redemptions WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM glossary_members WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM user_file_folders WHERE owner_user_id = $1`, []any{userID}},
+		// The user's research runs (migration 0133); their reports went with
+		// the library files above.
+		txStep{`DELETE FROM research_runs WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM users WHERE id = $1`, []any{userID}},
 	)
 	return steps
@@ -938,6 +975,8 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{adkSessionsOfKBChats, []any{kbID}},
 		{agentRunsOfKBChats, []any{kbID}},
 		{attachmentsOfKBChats, []any{kbID}},
+		{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
+		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM generated_content WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = $1)`, []any{kbID}}, // migration 0127
@@ -991,6 +1030,11 @@ func (d *Deleter) DeleteUserFileIfUnused(ctx context.Context, ownerID, userFileI
 		}
 		if used {
 			return nil
+		}
+		for _, q := range researchRunsOfUserFile {
+			if _, err := tx.Exec(ctx, q, userFileID); err != nil {
+				return fmt.Errorf("research runs: %w", err)
+			}
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM user_files WHERE id = $1::uuid`, userFileID); err != nil {
 			return fmt.Errorf("delete row: %w", err)

@@ -114,8 +114,11 @@ func (h *Handler) runPostResponseTasks(
 	// every request-scoped value — logctx logger, auth user, OTel span —
 	// unlike detachedContext, which only carries the span. The emit
 	// callback tolerates a dead client (writeSSE logs and drops).
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postResponseTimeout)
-	defer cancel()
+	if !isTurnPostResponse(ctx) {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), postResponseTimeout)
+		defer cancel()
+	}
 	emit = lockedEmit(emit)
 
 	var (
@@ -301,7 +304,7 @@ func (h *Handler) runPostResponseTasks(
 			if validatorEnabled {
 				// Phase 2 §B: the n-gram pass + semantic-similarity fallback.
 				// SemanticConfig threshold below is the cosine floor; an embed
-				// callback is bound to the per-KB embedding model so the
+				// callback is bound to the default embedding model so the
 				// answer-window vector and the source-chunk vector live in
 				// the same space. ai.GenerateEmbedding is symmetric — the
 				// answer window is generated prose, not a query, so the
@@ -485,7 +488,7 @@ func (h *Handler) runPostResponseTasks(
 	}
 
 	verification := mergeVerification(fcRes.result, verRes.citationStatuses, factualityClaims, refineStatus, verRes.selfRAGResult)
-	if verification != nil {
+	if verification != nil && !isTurnPostResponse(ctx) {
 		if err := h.store.UpdateMessageVerification(ctx, aiMsgID, verification); err != nil {
 			logctx.From(ctx).Warn("failed to persist message verification", "messageId", aiMsgID, "error", err)
 		}

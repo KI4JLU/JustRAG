@@ -11,6 +11,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/pgxutil"
+	"github.com/justrag/go-backend/internal/userfiles"
 )
 
 // PGStore is a PostgreSQL-backed implementation of files.Store and
@@ -124,6 +125,31 @@ func (s *PGStore) GetKBCopy(ctx context.Context, kbID, userFileID string) (strin
 
 // CreateFile inserts a new file record with status 'pending' and returns the created row.
 func (s *PGStore) CreateFile(ctx context.Context, data CreateFileData) (*FileRecord, error) {
+	if data.TextContentHash == "" {
+		return insertFile(ctx, s.pool, data)
+	}
+	// Two confirmations can pass preflight together. Take the lock only for
+	// the topic insert, then check again against a fresh transaction snapshot.
+	var rec *FileRecord
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		key := "files.text:" + data.KbID + ":" + data.UploadedBy + ":" + data.TextContentHash
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key); err != nil {
+			return err
+		}
+		id, err := userfiles.TopicCopyByHash(ctx, tx, data.KbID, data.UploadedBy, data.TextContentHash)
+		if err != nil {
+			return err
+		}
+		if id != "" {
+			return &alreadyInKBError{FileID: id}
+		}
+		rec, err = insertFile(ctx, tx, data)
+		return err
+	})
+	return rec, err
+}
+
+func insertFile(ctx context.Context, q pgxutil.Querier, data CreateFileData) (*FileRecord, error) {
 	var sqlStr string
 	var args []any
 
@@ -145,7 +171,7 @@ func (s *PGStore) CreateFile(ctx context.Context, data CreateFileData) (*FileRec
 		args = []any{data.KbID, data.Name, data.Type, data.Size, data.Origin, data.StoragePath, data.PublishedAt, data.UploadedBy, data.UserFileID, data.WebCrawlID}
 	}
 
-	rows, err := pgxutil.QueryRows[createFileDBRow](ctx, s.pool, sqlStr, args...)
+	rows, err := pgxutil.QueryRows[createFileDBRow](ctx, q, sqlStr, args...)
 	if err != nil {
 		return nil, fmt.Errorf("CreateFile: %w", err)
 	}
@@ -236,6 +262,36 @@ func (s *PGStore) GetKBFileLimits(ctx context.Context, kbID string) (*KBFileLimi
 		return nil, fmt.Errorf("GetKBFileLimits: %w", err)
 	}
 	return &KBFileLimits{FileCount: rows[0].FileCount, TotalSize: rows[0].TotalSize}, nil
+}
+
+// CopyState returns a topic file's ingest status and uploader ("" for
+// none); status "" when the file is gone.
+func (s *PGStore) CopyState(ctx context.Context, id string) (status, uploadedBy string, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT status, COALESCE(uploaded_by::text, '') FROM files WHERE id = $1::uuid`, id).
+		Scan(&status, &uploadedBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("CopyState: %w", err)
+	}
+	return status, uploadedBy, nil
+}
+
+// KBHasRoomFor reports whether kbID takes one more file of size bytes under
+// the per-topic caps of an upload (500 files, 1000 in a public topic; 500 MB).
+func (s *PGStore) KBHasRoomFor(ctx context.Context, kbID string, size int64) (bool, error) {
+	var limits KBFileLimits
+	var public bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT (SELECT count(*)::int FROM files WHERE kb_id = $1::uuid),
+		       (SELECT COALESCE(sum(size), 0)::bigint FROM files WHERE kb_id = $1::uuid),
+		       COALESCE((SELECT visibility = 'public' FROM knowledge_bases WHERE id = $1::uuid), false)`,
+		kbID).Scan(&limits.FileCount, &limits.TotalSize, &public)
+	if err != nil {
+		return false, fmt.Errorf("KBHasRoomFor: %w", err)
+	}
+	return !kbFileLimitReached(&limits, public, size), nil
 }
 
 // ---------------------------------------------------------------------------

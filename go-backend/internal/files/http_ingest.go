@@ -30,10 +30,34 @@ import (
 // Input shapes
 // ---------------------------------------------------------------------------
 
+type textDuplicateChoice string
+
+const (
+	useExistingText    textDuplicateChoice = "use_existing"
+	createSeparateText textDuplicateChoice = "create_new"
+)
+
+// The zero value asks first. An explicit JSON null is not a choice.
+func (c *textDuplicateChoice) UnmarshalJSON(data []byte) error {
+	var value *string
+	if err := json.Unmarshal(data, &value); err != nil || value == nil {
+		return errors.New("invalid onDuplicate")
+	}
+	switch choice := textDuplicateChoice(*value); choice {
+	case "", useExistingText, createSeparateText:
+		*c = choice
+		return nil
+	default:
+		return errors.New("invalid onDuplicate")
+	}
+}
+
 // addTextSourceRequest is the JSON body for POST /api/kb/{id}/text.
 type addTextSourceRequest struct {
-	Title   string `json:"title"`
-	Content string `json:"content"`
+	Title       string              `json:"title"`
+	Content     string              `json:"content"`
+	OnDuplicate textDuplicateChoice `json:"onDuplicate"`
+	DuplicateOf string              `json:"duplicateOf"`
 }
 
 // addSourcePage is a single page in an addSourcesRequest.
@@ -252,7 +276,7 @@ func filenameFromURL(rawURL string) string {
 
 // AddTextSource handles POST /api/kb/{id}/text.
 // Requires authentication and the addSources capability (kbAddSourcesChain).
-// Accepts {"title": "...", "content": "..."} and stores the content as a text file.
+// A listed duplicate needs an explicit onDuplicate choice before adding it.
 func (h *Handler) AddTextSource(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -291,7 +315,7 @@ func (h *Handler) AddTextSource(w http.ResponseWriter, r *http.Request) {
 
 	// With the library wired, the text is a library file of its author.
 	if h.library != nil {
-		h.textViaLibrary(w, r, user, kbID, req.Title, []byte(req.Content))
+		h.textViaLibrary(w, r, user, kbID, req)
 		return
 	}
 

@@ -36,6 +36,7 @@ import (
 	"github.com/justrag/go-backend/internal/cascade"
 	"github.com/justrag/go-backend/internal/chat"
 	"github.com/justrag/go-backend/internal/chatattach"
+	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/community"
 	"github.com/justrag/go-backend/internal/config"
 	"github.com/justrag/go-backend/internal/confluence"
@@ -69,6 +70,7 @@ import (
 	"github.com/justrag/go-backend/internal/kggraph"
 	"github.com/justrag/go-backend/internal/libfacts"
 	"github.com/justrag/go-backend/internal/libscreen"
+	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/mailer"
 	"github.com/justrag/go-backend/internal/mcp"
@@ -81,6 +83,7 @@ import (
 	"github.com/justrag/go-backend/internal/openaicompat"
 	"github.com/justrag/go-backend/internal/owuicompat"
 	"github.com/justrag/go-backend/internal/parser"
+	"github.com/justrag/go-backend/internal/parser/docling"
 	"github.com/justrag/go-backend/internal/pipeline"
 	"github.com/justrag/go-backend/internal/policyaccept"
 	"github.com/justrag/go-backend/internal/prompts"
@@ -338,7 +341,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 		// inside PATCH /api/kb/{id}: the `name` field is owner-only
 		// (system admin on a public KB) — see kbaccess.CanRename.
 		kbAdminChain: func(h http.HandlerFunc) http.Handler {
-			return authMiddleware.Authenticate(kbMw.RequireKBRole(kbaccess.RoleAdmin)(http.HandlerFunc(h)))
+			return authMiddleware.Authenticate(kbAdminInner(kbMw)(h))
 		},
 		// kbAdvancedChain gates the KB "advanced settings" surface
 		// (KbSettingsPanel: RAG settings, Agenten & Teams, Evals, Workflow)
@@ -427,7 +430,8 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	searchRL := newSearchRateLimiter(infra.rdb.Client)
 
 	// First: the other route groups report events through rc.notify.
-	notifySvc, stopNotifications := registerNotificationRoutes(ctx, rc)
+	notificationPub := notifications.NewPublisher(infra.rdb.Client)
+	notifySvc, stopNotifications := registerNotificationRoutes(ctx, rc, notificationPub)
 	rc.notify = notifications.NewProducers(infra.db.Main, notifySvc)
 	announceRelease(ctx, rc.notify, buildVersion)
 
@@ -437,7 +441,8 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	registerKBRoutes(rc, inviteRL)
 	registerSearchRoutes(rc, searchRL, globalsearch.NewStore(infra.db.Main))
 	registerPublicationRoutes(rc)
-	registerChatRoutes(ctx, rc, chatRL, starterRL, generateRL)
+	stopChatTurns, turnRunner, turnReader := registerChatTurnRoutes(ctx, rc, notificationPub)
+	registerChatRoutes(ctx, rc, chatRL, starterRL, generateRL, turnRunner, turnReader)
 	registerFileRoutes(rc)
 	registerLibraryRoutes(rc)
 	registerContentGenRoutes(rc, generateRL)
@@ -461,6 +466,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 		sweeperCancel()
 		sweeperWg.Wait()
 		stopTemplateRefresher()
+		stopChatTurns()
 		stopNotifications()
 		loginLimiter.Shutdown()
 	}
@@ -875,7 +881,7 @@ func registerLibraryRoutes(rc *routeCtx) {
 	h := userfiles.NewHandler(store, ingester, rc.infra.stor, tabularUploadLimits{reader: rc.chatStore}, quota)
 	h.SetDeleter(rc.cascadeDeleter)
 	// KB uploads and add-from-library go through the same library.
-	rc.filesHandler.SetLibrary(libraryAdapter{Ingester: ingester, store: store})
+	rc.filesHandler.SetLibrary(libraryAdapter{Ingester: ingester, PGStore: store})
 	rc.filesHandler.SetAdopter(userfiles.NewAdopter(userfiles.NewAdoptStore(rc.infra.db.Main), store, rc.infra.stor, quota))
 	wrap := func(f http.HandlerFunc) http.Handler { return rc.authMw.Authenticate(f) }
 	rc.mux.Handle("GET /api/library/files", wrap(h.List))
@@ -910,20 +916,12 @@ func registerLibraryRoutes(rc *routeCtx) {
 // files.Library surface the KB file handlers need.
 type libraryAdapter struct {
 	*userfiles.Ingester
-	store userfiles.Store
-}
-
-func (a libraryAdapter) Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error) {
-	return a.store.Get(ctx, ownerID, id)
-}
-
-func (a libraryAdapter) VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error) {
-	return a.store.VersionCandidates(ctx, ownerID, id)
+	*userfiles.PGStore
 }
 
 func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	kbHandler := kb.NewHandler(rc.kbStore)
-	kbUpdateHandler := kb.NewUpdateHandler(rc.kbStore, func(kbID string) { rc.aiResolver.Invalidate(kbID) })
+	kbUpdateHandler := kb.NewUpdateHandler(rc.kbStore)
 	kbDeleteHandler := kb.NewDeleteHandler(rc.cascadeDeleter)
 
 	// Four-role member management (Task 6 of the KB-role-model plan).
@@ -1239,7 +1237,40 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	rc.mux.Handle("GET /api/kb/{id}/crawl/status/{jobId}", rc.kbSourceListChain(crawlerHandler.GetCrawlStatus))
 }
 
-func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, generateRL *middleware.RedisRateLimiter) {
+func registerChatTurnRoutes(ctx context.Context, rc *routeCtx, hook chatturn.StateChangeHook) (func(), *chatturn.Runner, *chatturn.Handler) {
+	store := chatturn.NewStore(rc.infra.db.Main, rc.chatStore, hook)
+	relay := chatturn.NewRelay(rc.infra.rdb.Client)
+	runner := chatturn.NewRunner(ctx, store, relay, siteconfig.NewStore(rc.infra.db.Main))
+	h := chatturn.NewHandler(store, relay, runner, rc.kbAccessStore, rc.authMw, chat.StripCitationMarkers)
+
+	rc.mux.Handle("POST /api/chats/{id}/read", rc.authMw.Authenticate(http.HandlerFunc(h.MarkRead)))
+	rc.mux.Handle("POST /api/chats/{id}/unread", rc.authMw.Authenticate(http.HandlerFunc(h.MarkUnread)))
+	rc.mux.Handle("GET /api/chats/{id}/turns", rc.authMw.Authenticate(http.HandlerFunc(h.List)))
+	rc.mux.Handle("GET /api/chats/{id}/turns/{turnId}/stream", rc.authMw.Authenticate(http.HandlerFunc(h.Stream)))
+	rc.mux.Handle("POST /api/chats/{id}/turns/{turnId}/cancel", rc.authMw.Authenticate(http.HandlerFunc(h.Cancel)))
+
+	maintenanceCtx, cancelMaintenance := context.WithCancel(ctx)
+	maintenanceDone := make(chan struct{})
+	safego.GoCtx(maintenanceCtx, func() {
+		defer close(maintenanceDone)
+		runner.Maintain(maintenanceCtx)
+	})
+	// Drain in parallel with HTTP shutdown so live attachments can reconnect
+	// and the grace window fits inside the server's shutdown budget.
+	stop := sync.OnceFunc(func() {
+		drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := runner.Shutdown(drainCtx); err != nil {
+			logctx.From(ctx).Warn("chatturn: shutdown", "error", err)
+		}
+		cancelMaintenance()
+		<-maintenanceDone
+	})
+	rc.infra.onShutdown = append(rc.infra.onShutdown, stop)
+	return stop, runner, h
+}
+
+func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, generateRL *middleware.RedisRateLimiter, turnRunner *chatturn.Runner, turnReader *chatturn.Handler) {
 	// Phase 2 §2.1: build the MCP registry and register the in-process
 	// built-in tools (kb_search, web_search). Per-KB remote MCP servers
 	// (if any) are added via Registry.Configure on demand from the chat
@@ -1272,7 +1303,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 
 	// AP-B2 non-retrieval tools: calculator (in-process arithmetic),
 	// sql_query (read-only SELECT against allowlisted tables),
-	// code_exec (gVisor-sandboxed Python). The sql_query tool MUST run
+	// code_exec (Python in the sandbox service). The sql_query tool MUST run
 	// against a SELECT-only role — operators configure it via
 	// JUSTRAG_DB_URL_READONLY. Fail closed: when that role is unset or
 	// unreachable (sqlToolDB == nil) we register a disabled stub rather
@@ -1295,7 +1326,16 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	codeExecEnabled := func(ctx context.Context) bool {
 		return chat.ChatCodeExecEnabled(ctx, rc.chatStore)
 	}
-	mcpRegistry.RegisterBuiltin(builtin.NewCodeExec(builtin.DefaultCodeExecConfig(), nil, codeExecEnabled))
+	userFileStore := userfiles.NewStore(rc.infra.db.Main)
+	// A chat that offers code_exec asks chat.ChatCodeExecAvailable first and
+	// attaches a codeexec.Turn; without one the tool refuses.
+	codeExecutor := newCodeExecutor(rc.cfg, userFileStore, rc.infra.stor,
+		userfiles.NewIngester(userFileStore, rc.infra.stor, userFileQuota{reader: rc.chatStore}))
+	var runCode func(context.Context, string) (string, error)
+	if codeExecutor != nil {
+		runCode = codeExecutor.Run
+	}
+	mcpRegistry.RegisterBuiltin(builtin.NewCodeExec(runCode, codeExecEnabled))
 
 	tabularEnabled := func(ctx context.Context) bool {
 		return chat.ChatTabularQueryEnabled(ctx, rc.chatStore)
@@ -1379,6 +1419,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	}
 
 	chatOpts := []chat.HandlerOption{
+		chat.WithAsyncTurns(turnRunner, turnReader, rc.chatStore),
 		chat.WithRedis(rc.infra.rdb.Client),
 		chat.WithSiteConfigReader(rc.chatStore),
 		chat.WithKBConfigStore(rc.kbConfigStore),
@@ -1440,7 +1481,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		chat.WithLibraryChat(
 			rc.chatStore,
 			userfiles.NewStore(rc.infra.db.Main),
-			libraryTextSource(rc),
+			libraryTextSource(ctx, rc),
 		),
 		// Chat attachments (migration 0090): chat-scoped user files stored
 		// through the library ingester (shared quota and dedup), read with the
@@ -1465,8 +1506,11 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		Search:        rc.searchService,
 		Registry:      mcpRegistry,
 		Sessions:      adkbridge.NewPGSessionService(rc.infra.db.Main),
+		Auth:          rc.authMw,
 		Runs:          adkbridge.NewRunStore(rc.infra.db.Main, 24*time.Hour),
 		Usage:         usage.NewRecorder(rc.infra.db.Main),
+		TurnRunner:    turnRunner,
+		TurnReader:    turnReader,
 		SessionMemory: sessionMemoryStore,
 		// Bridge-only write tools (never registered in mcpRegistry).
 		Importer:        confluence.NewImporter(agentChatConfluence, rc.infra.asynqClient),
@@ -1590,7 +1634,7 @@ func registerFileRoutes(rc *routeCtx) {
 
 // registerRoleWriterRoutes mounts the role edit screen's AI help: one
 // synchronous LLM call each, for KB admins, on the generate budget, on the
-// fast tier (model_tier_fast, else the KB's chat model).
+// fast tier (model_tier_fast, else the default chat model).
 func registerRoleWriterRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimiter) {
 	h := kbbehavior.NewRoleWriterHandler(rc.aiResolver, func(ctx context.Context) string {
 		return chat.ChatModelTierFast(ctx, rc.chatStore)
@@ -1629,42 +1673,6 @@ func registerContentGenRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimi
 	}
 }
 
-// dispatchResearchAction resolves the request-time conflict between the
-// /api/research/deep/{deepChatId} subtree and the action endpoints
-// /api/research/{researchId}/{status|report}. Both share the same
-// 4-segment shape, so ServeMux can't disambiguate them statically (see
-// the comment at the registration site).
-//
-// The literal "deep" can never collide with a real session ID: research
-// session IDs are the `chats.id` column, typed `uuid PRIMARY KEY DEFAULT
-// gen_random_uuid()` (migration 0000). Postgres rejects any non-UUID value
-// for that column, so a generated ID equal to "deep" is impossible at the
-// schema level — this is a hard guarantee, not a naming convention.
-func dispatchResearchAction(h *research.Handler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		researchID := r.PathValue("researchId")
-		action := r.PathValue("action")
-
-		if researchID == "deep" {
-			// Path is /api/research/deep/{deepChatId}; the captured
-			// {action} segment is actually the deep chat ID.
-			r.SetPathValue("deepChatId", action)
-			h.DeepChatSSE(w, r)
-			return
-		}
-
-		switch action {
-		case "status":
-			h.GetStatus(w, r)
-		case "report":
-			r.SetPathValue("sessionId", researchID)
-			h.ExportReport(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	}
-}
-
 func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimiter) {
 	relay := sserelay.New(rc.infra.rdb.Client, rc.infra.asynqClient)
 	// Wire the shared SSE relay into the KG graph handler so the /graph/stream
@@ -1672,7 +1680,13 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	if rc.kgGraphHandler != nil {
 		rc.kgGraphHandler.SetRelay(relay)
 	}
-	researchHandler := research.NewHandler(rc.chatStore, relay, rc.aiResolver, rc.searchService, rc.infra.rdb.Client)
+	researchLibrary := userfiles.NewStore(rc.infra.db.Main)
+	researchHandler := research.NewHandler(research.NewRunStore(rc.infra.db.Main), relay, rc.infra.asynqClient,
+		rc.infra.rdb.Client, rc.chatStore, researchLibrary, rc.infra.stor)
+	researchQuota := userFileQuota{reader: rc.chatStore}
+	researchHandler.SetQuotaCheck(func(ctx context.Context, ownerID string) error {
+		return userfiles.CheckRoom(ctx, researchLibrary, researchQuota, ownerID, 0)
+	})
 
 	// Misc endpoints — enhance, export (auth required)
 	miscHandler := misc.NewHandler(rc.aiResolver)
@@ -1691,20 +1705,16 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	// Legacy routes (kept for backwards compat with any direct API callers).
 	rc.mux.Handle("POST /api/research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.ResearchBibtex)))
 
-	// Research endpoints sharing /api/research/{x}/{y}.
-	//
-	// Go's ServeMux refuses to register both
-	//   GET /api/research/deep/{deepChatId}
-	//   GET /api/research/{researchId}/{status|report}
-	// because /api/research/deep/status matches both with no clear winner
-	// (literal "deep" wins segment 3, literal "status" wins segment 4) —
-	// it panics at startup. The single combined pattern below dispatches
-	// at request time instead. A real research session ID is a UUID, so
-	// the literal "deep" cannot collide with one in practice.
-	rc.mux.Handle("GET /api/research/{researchId}/{action}", rc.authMw.Authenticate(http.HandlerFunc(dispatchResearchAction(researchHandler))))
-	rc.mux.Handle("POST /api/kb/{id}/research", researchRL.Middleware(rc.kbUseChain(researchHandler.StartResearch)))
-	rc.mux.Handle("POST /api/kb/{id}/web-research", researchRL.Middleware(rc.kbUseChain(researchHandler.StartWebResearch)))
-	rc.mux.Handle("POST /api/research/{researchId}/abort", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.Abort)))
+	// Web research (Atlas#314): a run is a job of its own whose report ends
+	// as a library source of the topic, so starting one is gated like adding
+	// a source. The stream only listens: closing it does not stop the run,
+	// the cancel button (abort) does.
+	rc.mux.Handle("POST /api/kb/{id}/web-research", researchRL.Middleware(rc.kbAddSourcesChain(researchHandler.StartWebResearch)))
+	rc.mux.Handle("GET /api/kb/{id}/research-runs", rc.kbViewChain(researchHandler.ListRunning))
+	rc.mux.Handle("GET /api/research/{runId}/status", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.GetStatus)))
+	rc.mux.Handle("GET /api/research/{runId}/events", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.Events)))
+	rc.mux.Handle("POST /api/research/{runId}/abort", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.Abort)))
+	rc.mux.Handle("GET /api/library/files/{id}/docx", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.ExportLibraryReport)))
 }
 
 func registerPublicAPIRoutes(rc *routeCtx, apiRL *middleware.RedisRateLimiter) {
@@ -1720,7 +1730,7 @@ func registerPublicAPIRoutes(rc *routeCtx, apiRL *middleware.RedisRateLimiter) {
 	rc.mux.Handle("POST /openai/v1/chat/completions", apiRL.Middleware(apiKeyAuth.Authenticate(http.HandlerFunc(openaiHandler.ChatCompletions))))
 
 	publicHandler := publicapi.NewHandler(&publicAPIDeps{PGStore: rc.chatStore, kbStore: rc.kbStore}, rc.aiResolver, rc.searchService)
-	publicHandler.SetResearchDeps(rc.chatStore, rc.infra.rdb.Client)
+	publicHandler.SetResearchDeps(rc.infra.rdb.Client)
 	publicHandler.SetUsageRecorder(usage.NewRecorder(rc.infra.db.Main))
 	publicHandler.SetFileDates(&fileDatesAdapter{store: rc.filesStore})
 	// Only for the degenerate-run guard's limit — this surface otherwise
@@ -2021,6 +2031,15 @@ func manageSourcesInner(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.H
 	}
 }
 
+// kbAdminInner is the authorization core of kbAdminChain, without the outer
+// Authenticate wrapper. A named function so the chain tests exercise what is
+// installed, not a copy of it (see kbAdvancedInner).
+func kbAdminInner(kbMw *kbaccess.Middleware) func(http.HandlerFunc) http.Handler {
+	return func(h http.HandlerFunc) http.Handler {
+		return kbMw.RequireKBRole(kbaccess.RoleAdmin)(h)
+	}
+}
+
 // kbAdvancedInner is the authorization core of kbAdvancedChain: the system-role
 // test and the KB lookup, without the outer Authenticate wrapper.
 //
@@ -2097,11 +2116,31 @@ func registerOWUICompatRoutes(rc *routeCtx) {
 }
 
 // libraryTextSource is the text source of library chat and chat
-// attachments: the built-in parser factory, and screening each library file
-// once for prompt injection (Atlas#246).
-func libraryTextSource(rc *routeCtx) *chat.LibraryTextSource {
-	src := chat.NewLibraryTextSource(rc.infra.stor, parser.DefaultFactoryWith(nil))
+// attachments: the parsers of the ingest (Docling first when docling_enabled,
+// read at startup like the worker), and screening each library file once for
+// prompt injection (Atlas#246).
+func libraryTextSource(ctx context.Context, rc *routeCtx) *chat.LibraryTextSource {
+	// The settings reads go to the database at startup: bounded, and
+	// cancelled with the startup context.
+	bctx, cancel := context.WithTimeout(ctx, doclingStartupTimeout)
+	dc := buildDoclingClient(bctx, rc.chatStore, rc.aiResolver)
+	cancel()
+	if dc != nil {
+		slog.Info("docling parser enabled for library text and chat attachments", "base_url", dc.BaseURL())
+	}
+	src := chat.NewLibraryTextSource(rc.infra.stor, libraryParserFactory(dc))
 	src.SetScreening(libscreen.NewStore(rc.infra.db.Main), rc.chatStore)
 	src.SetFacts(libfacts.NewStore(rc.infra.db.Main))
 	return src
+}
+
+// doclingStartupTimeout bounds the server's startup read of the docling_*
+// settings (a failed read leaves Docling off, as in the worker).
+const doclingStartupTimeout = 10 * time.Second
+
+// libraryParserFactory is the parser factory of library text: the built-in
+// parsers behind the Docling ones (none when dc is nil), each Docling attempt
+// bounded by chat.LibraryDoclingTimeout.
+func libraryParserFactory(dc *docling.Client) *parser.Factory {
+	return parser.DefaultFactoryWith(nil, doclingFrontParsers(dc, chat.LibraryDoclingTimeout)...)
 }

@@ -1,0 +1,18 @@
+id: RUN_STARTED_1000000000000
+data: {"type":"RUN_STARTED","timestamp":1000000000000,"threadId":"00000000-0000-4000-8000-100000000000","runId":"00000000-0000-4000-8000-100000000001"}
+
+id: STEP_STARTED_1000000000000
+data: {"type":"STEP_STARTED","timestamp":1000000000000,"stepName":"agentchat/retrieve"}
+
+id: STEP_FINISHED_1000000000000
+data: {"type":"STEP_FINISHED","timestamp":1000000000000,"stepName":"agentchat/retrieve"}
+
+id: STEP_STARTED_1000000000000
+data: {"type":"STEP_STARTED","timestamp":1000000000000,"stepName":"agentchat/suggest"}
+
+id: STEP_FINISHED_1000000000000
+data: {"type":"STEP_FINISHED","timestamp":1000000000000,"stepName":"agentchat/suggest"}
+
+id: RUN_FINISHED_1000000000000
+data: {"type":"RUN_FINISHED","timestamp":1000000000000,"threadId":"00000000-0000-4000-8000-100000000000","runId":"00000000-0000-4000-8000-100000000001","outcome":{"type":"interrupt","interrupts":[{"id":"suggest-00000000-0000-4000-8000-100000000002","reason":"no_evidence","message":"Dazu habe ich in den Quellen dieses Themas nichts gefunden. Was möchtest du tun?","expiresAt":"2001-09-09T01:46:40Z","metadata":{"actions":[{"id":"library","tool":"library_add_to_kb","frontendTool":"pick_library_file","label":"Datei aus meiner Bibliothek hinzufügen","sideEffect":"kb_write","requiresRole":"edit","requiresCapability":"addSources"},{"id":"upload","tool":"library_add_to_kb","frontendTool":"upload_file","label":"Datei hochladen","sideEffect":"kb_write","requiresRole":"edit","requiresCapability":"addSources"}],"query":"Wann öffnet die Mensa?","reason":"no_evidence"}}]}}
+

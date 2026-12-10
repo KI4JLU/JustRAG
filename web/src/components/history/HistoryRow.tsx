@@ -1,11 +1,14 @@
 import { memo } from 'react';
-import { ArrowDown, ArrowUp, FolderInput, FolderMinus, GitBranch, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, FolderInput, FolderMinus, GitBranch, MailOpen, MessageSquareDot, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import { HoverPreview, SidebarCard, SidebarCardPreview, SortableItem } from '@ki4jlu/design-system';
 import type { ChatListEntry, ChatSection } from '../../types';
 import type { TopicSection } from '../../utils/topicSection';
 import { useTheme } from '../../contexts/ThemeContext';
+import { useToast } from '../../contexts/ToastContext';
+import { useChatTurns } from '../../chatTurns/context';
 import type { HistoryItem } from './historyItems';
 import { KIND_ICON, OVERVIEW_ICON, OVERVIEW_LABEL } from './historyIcons';
+import { useHistoryTurn } from './useHistoryTurn';
 import { splitLeadingEmoji } from './leadingEmoji';
 
 export interface HistoryRowProps {
@@ -45,7 +48,9 @@ function sameRow(a: HistoryRowProps, b: HistoryRowProps): boolean {
     const [sx, sy] = [x.source as ChatListEntry, y.source as ChatListEntry];
     if (
         x.id !== y.id || x.title !== y.title || x.updatedAt !== y.updatedAt || x.branched !== y.branched || x.kind !== y.kind
-        || (sx !== sy && (Object.keys(sx) as (keyof ChatListEntry)[]).some(key => sx[key] !== sy[key]))
+        || sx.turn?.id !== sy.turn?.id || sx.turn?.status !== sy.turn?.status || sx.turn?.reason !== sy.turn?.reason || sx.turn?.revision !== sy.turn?.revision
+        || !!sx.turn?.approvalPending !== !!sy.turn?.approvalPending
+        || (sx !== sy && (Object.keys(sx) as (keyof ChatListEntry)[]).some(key => key !== 'turn' && sx[key] !== sy[key]))
         || (sx !== sy && Object.keys(sx).length !== Object.keys(sy).length)
     ) return false;
     return (Object.keys(a) as (keyof HistoryRowProps)[]).every(key => key === 'item' || a[key] === b[key]);
@@ -61,6 +66,9 @@ export const HistoryRow = memo(function HistoryRow({
     onOpen, onPin, onMove, onRename, onStartDelete, onSelectedChange,
 }: HistoryRowProps) {
     const { t } = useTheme();
+    const turn = useHistoryTurn(item);
+    const turns = useChatTurns();
+    const toast = useToast();
     const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
     // A leading emoji in the title becomes the card's icon.
     const { emoji, text } = splitLeadingEmoji(item.title);
@@ -86,8 +94,9 @@ export const HistoryRow = memo(function HistoryRow({
             title={text}
             titleTestId="history-item-title"
             onOpen={() => onOpen(item)}
-            // Trailing, at rest: which overview the chat's topic is in. The ⋯
-            // menu stands over it while the row is hovered.
+            // The answer's state sits on the chat icon; the overview icon stays at the end.
+            status={turn.status}
+            statusLabel={turn.label}
             indicator={<OverviewIcon size={16} aria-hidden="true" />}
             active={active}
             actionsLabel={t('chatActions')}
@@ -105,6 +114,15 @@ export const HistoryRow = memo(function HistoryRow({
                     { label: t('movePinUp'), icon: <ArrowUp size={16} aria-hidden="true" />, disabled: place === 0, onSelect: () => onMove(sectionKey, item.id, -1) },
                     { label: t('movePinDown'), icon: <ArrowDown size={16} aria-hidden="true" />, disabled: place === count - 1, onSelect: () => onMove(sectionKey, item.id, 1) },
                 ] : []),
+                ...(turns ? [{
+                    label: t(turn.unread ? 'markChatRead' : 'markChatUnread'),
+                    icon: turn.unread ? <MailOpen size={16} aria-hidden="true" /> : <MessageSquareDot size={16} aria-hidden="true" />,
+                    disabled: turn.pending,
+                    onSelect: () => {
+                        void turns.setUnread(item.source as ChatListEntry, !turn.unread)
+                            .catch(() => toast.error(t('chatReadStateError')));
+                    },
+                }] : []),
                 { label: t('renameChat'), icon: <Pencil size={16} aria-hidden="true" />, onSelect: () => onRename(item) },
                 { label: t('deleteItem'), icon: <Trash2 size={16} aria-hidden="true" />, destructive: true, separatorBefore: true, onSelect: () => onStartDelete(item.id) },
             ]}
@@ -128,12 +146,14 @@ export const HistoryRow = memo(function HistoryRow({
 /** The shared hover surface mounts this content only for the active trigger. */
 export function HistoryPreview({ item, overview }: Pick<HistoryRowProps, 'item' | 'overview'>) {
     const { t, language } = useTheme();
+    const { previewLabel } = useHistoryTurn(item);
     const OverviewIcon = OVERVIEW_ICON[overview];
     return (
         <SidebarCardPreview
             data-testid="history-preview"
             title={item.title}
             lines={[
+                ...(previewLabel ? [{ text: <span className="whitespace-normal">{previewLabel}</span> }] : []),
                 { icon: <OverviewIcon aria-hidden="true" />, text: `${t(OVERVIEW_LABEL[overview])} · ${(item.source as ChatListEntry).kbName}` },
                 { text: `${t('historyFilterActivity')}: ${new Date(item.updatedAt).toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })}` },
             ]}

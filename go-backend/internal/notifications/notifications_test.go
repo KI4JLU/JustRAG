@@ -12,6 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/chatturn"
 )
 
 // Oracle: the contract's type table — every type has exactly the category
@@ -21,6 +22,7 @@ func TestTypeCategories(t *testing.T) {
 		TypeKBUpdated: CategoryTopics, TypeSourceUpdated: CategoryTopics,
 		TypeKBShared: CategoryShares, TypeKBRemoved: CategoryShares, TypeKBRoleChanged: CategoryShares, TypeChatShared: CategoryShares,
 		TypeIngestCompleted: CategoryProcessing, TypeIngestFailed: CategoryProcessing,
+		TypeResearchCompleted: CategoryProcessing, TypeResearchFailed: CategoryProcessing,
 		TypeAnnouncement: CategoryAnnouncements, TypeRelease: CategoryAnnouncements,
 		TypeFeedbackReceived: CategoryTopics, TypeFeedbackResolved: CategoryTopics, TypeRatingRequested: CategoryTopics,
 		TypeKBUpdateDue: CategoryTopics, TypeTechReportReceived: CategoryProcessing, TypeTechReportResolved: CategoryProcessing,
@@ -130,6 +132,19 @@ func TestRenderEmail(t *testing.T) {
 	if !strings.Contains(body, "3 Dateien") || strings.Contains(body, "/notifications") {
 		t.Errorf("coalesced ingest body: %q", body)
 	}
+	subject, body := RenderEmail(Notification{Type: TypeResearchCompleted, Data: map[string]any{
+		"kbTitle": "K", "goal": "Klimawandel"}}, "A", "")
+	if subject != "[A] Webrecherche fertig: Klimawandel" || !strings.Contains(body, "„Klimawandel“") || !strings.Contains(body, "„K“") {
+		t.Errorf("research completed: %q / %q", subject, body)
+	}
+	_, body = RenderEmail(Notification{Type: TypeResearchCompleted, Data: map[string]any{"goal": "Klimawandel"}}, "A", "")
+	if !strings.Contains(body, "liegt in deiner Bibliothek.") || strings.Contains(body, "durchsuchbar") {
+		t.Errorf("research completed, library only: %q", body)
+	}
+	_, body = RenderEmail(Notification{Type: TypeResearchFailed, Data: map[string]any{"goal": "G", "reason": "kaputt"}}, "A", "")
+	if !strings.Contains(body, "„G“ hat keinen") || !strings.Contains(body, "Grund: kaputt") {
+		t.Errorf("research failed: %q", body)
+	}
 }
 
 func newTestHub(t *testing.T) (*Hub, *Publisher) {
@@ -197,6 +212,28 @@ func TestHubDispatch(t *testing.T) {
 	hub.Unsubscribe(b)
 	if n := hub.count(); n != 0 {
 		t.Fatalf("%d subscriptions left", n)
+	}
+}
+
+// A committed chat change reaches all the owner's streams and is separate
+// from notification-row and broadcast messages.
+func TestHubChatTurnFanOut(t *testing.T) {
+	hub, pub := newTestHub(t)
+	ownerTab, ownerDevice, other := hub.Subscribe("owner"), hub.Subscribe("owner"), hub.Subscribe("other")
+	pub.StatesChanged(t.Context(), []chatturn.StateChange{{
+		UserID: "owner", ChatID: "chat", TurnID: "turn", Status: chatturn.Running,
+	}})
+	pub.Changed(t.Context(), "other")
+	for _, sub := range []*Subscription{ownerTab, ownerDevice} {
+		m := recv(t, sub)
+		if m.Chat == nil || *m.Chat != (chatChange{ChatID: "chat", TurnID: "turn", Admission: true}) ||
+			m.ID != "" || m.All || m.BroadcastID != "" || m.Refresh {
+			t.Fatalf("unexpected chat turn message: %+v", m)
+		}
+	}
+	// The second publish is a barrier on the same Redis channel.
+	if m := recv(t, other); m.Chat != nil || m.UserID != "other" {
+		t.Fatalf("another user received the turn: %+v", m)
 	}
 }
 

@@ -70,7 +70,7 @@ func IsTransformFollowUpQuery(message string) bool {
 // conversation has none (first turn, or user-only rows).
 func lastAIMessage(rows []MessageRow) *MessageRow {
 	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].Role == "ai" {
+		if rows[i].Role == "ai" && !omitFromPromptHistory(rows[i]) {
 			return &rows[i]
 		}
 	}

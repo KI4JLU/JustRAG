@@ -331,3 +331,38 @@ func TestSession_RevokeWritesMarkedCutoff(t *testing.T) {
 		t.Errorf("cutoff %q, marker %q; want the same value", cutoff, marker)
 	}
 }
+
+// TestRevalidateSession_OutageIsNotDenial. Oracle: with Redis or the users
+// table down the check still fails closed, but only an ended session carries
+// ErrSessionDenied.
+func TestRevalidateSession_OutageIsNotDenial(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = rdb.Close() })
+	rows := &rowVersions{rows: map[string]int64{"u1": 0}}
+	bl := auth.NewBlacklist((&redisclient.Client{Client: rdb}).NewBlacklistAdapter(), true)
+	bl.SetSessionVersions(auth.NewSessionVersions(rows))
+	mw := auth.NewMiddleware(testSecret, bl)
+	now := time.Now()
+	claims := &auth.Claims{ID: "u1", JTI: "jti", IssuedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix(), HasSessionVersion: true}
+	check := func(name string, wantErr, denied bool) {
+		t.Helper()
+		err := mw.RevalidateSession(t.Context(), claims)
+		if (err != nil) != wantErr || errors.Is(err, auth.ErrSessionDenied) != denied {
+			t.Errorf("%s: err = %v, want error %v, denied %v", name, err, wantErr, denied)
+		}
+	}
+	check("valid", false, false)
+	mr.SetError("LOADING")
+	check("redis down", true, false)
+	mr.SetError("")
+	rows.mu.Lock()
+	rows.err = errors.New("db down")
+	rows.mu.Unlock()
+	check("database down", true, false)
+	rows.mu.Lock()
+	rows.err = nil
+	rows.mu.Unlock()
+	bl.Add(t.Context(), "jti", now.Add(time.Hour))
+	check("logged out", true, true)
+}

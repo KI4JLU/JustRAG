@@ -19,10 +19,18 @@ No new migrations beyond 0042. `chat_kb_router_enabled` is a no-op without `?rou
 chat_plan_execute_enabled        = true        # baseline orchestrator
 chat_plan_execute_dag            = true        # DAG-shaped plans
 chat_plan_execute_tool_aware     = true        # planner sees tool catalog
-chat_code_exec_enabled           = false       # keep off until gVisor is verified
 ```
 
-Migration **0043**. `code_exec` requires docker `--runtime=runsc` in `/etc/docker/daemon.json`; security-review `internal/mcp/builtin/code_exec.go` before prod. Planner falls back LLM-error → legacy DAG → flat.
+Migration **0043**. The planner never gets `code_exec` (see Code execution). Planner falls back LLM-error → legacy DAG → flat.
+
+## Code execution (`code_exec`)
+
+```
+SANDBOX_URL, SANDBOX_TOKEN                     # app server env: the sandbox service
+chat_code_exec_enabled           = true        # GLOBAL-ONLY, default false
+```
+
+No migration. First set up the sandbox and pass its acceptance script: `docs/runbooks/code-exec-sandbox.md`. Only a chat that attaches a `codeexec.Turn` can use the tool (`docs/api-contracts/code-exec.md`); the topic chats and planners cannot. A long run needs `chat_turn_budget_seconds` 0 or well above 150 in that chat.
 
 ## Answer-time tool calling
 
@@ -31,7 +39,7 @@ chat_answer_tools_enabled        = true        # gate; default false
 chat_answer_tools_max_rounds     = 5           # valid range [1,10]
 ```
 
-Migration **0043**. Composable with `chat_plan_execute_tool_aware`. KB chat model MUST support native `tools` + `tool_calls` (verified on gemma-4-26b-A4B-it). **Known limit:** models emitting `<think>` inline (vs `reasoning_content`) leak reasoning into the answer.
+Migration **0043**. Composable with `chat_plan_execute_tool_aware`. The default chat model MUST support native `tools` + `tool_calls` (verified on gemma-4-26b-A4B-it). **Known limit:** models emitting `<think>` inline (vs `reasoning_content`) leak reasoning into the answer.
 
 ## Per-user long-term memory + Self-RAG
 
@@ -179,7 +187,7 @@ Result (standard path forced, the trustworthy isolated estimate — see `eval/go
 
 ```
 chat_sufficient_context_enabled = true     # gate; default off — 1 fast-tier LLM call per gated turn
-chat_sufficient_context_model   = <small>  # falls through to model_tier_fast → KB chat model
+chat_sufficient_context_model   = <small>  # falls through to model_tier_fast → the default chat model
 ```
 
 No migration. One fast-tier call between context assembly and generation asking whether the assembled chunk set as a WHOLE suffices to answer (Google ICLR 2025 "sufficient context": models hallucinate most when context is partially relevant but jointly insufficient). Complements CRAG (per-chunk relevance) — it does not replace it. On "insufficient": the existing abstain plumbing fires (abstain notice in the system prompt, `ChatContext.Abstain` for metrics/UI); the context still reaches the prompt so the model can say what IS covered. Wired in the standard path (`PrepareChatContext`, skipped when CRAG already abstained or under long-context routing) and the supervisor orchestrator (flags arrive pre-resolved via `SupervisorChatParams`). Fail-open: judge errors or unparsable verdicts never block answers. Validate abstain rates on a golden set with unanswerable items before flipping on. `internal/ai/sufficient_context.go`, `internal/prompts/sufficient_context.go`.
@@ -191,7 +199,7 @@ citation_validation_enabled     = true     # PREREQUISITE — the pass this exte
 chat_citation_spans_enabled     = true     # gate; default off. 1 fast-tier call per answer with >=1 eligible citation
 chat_citation_spans_max_sources = 12       # [1,50] distinct cited sources sent to the extractor in one call
 chat_citation_spans_timeout_ms  = 8000     # [1000,60000] budget for that call; post-response work is synchronous
-chat_citation_spans_model       = <small>  # optional; falls through model_tier_fast -> KB chat model
+chat_citation_spans_model       = <small>  # optional; falls through model_tier_fast -> the default chat model
 ```
 
 No migration — the existing `verification` JSONB gains an optional key per citation.
@@ -253,7 +261,7 @@ chat_longcontext_top_k            = 200          # 50..500; size of the wide chu
 chat_longcontext_mode             = map_reduce   # map_reduce (default since Wave 5) | flat
 chat_longcontext_map_group_size   = 8            # [2,32] chunks per map-stage extraction call (map_reduce only)
 chat_longcontext_map_concurrency  = 6            # [1,32] simultaneous map calls per turn (map_reduce only)
-chat_longcontext_map_model        = <small>      # optional; falls through model_tier_fast -> KB chat model
+chat_longcontext_map_model        = <small>      # optional; falls through model_tier_fast -> the default chat model
 ```
 
 Fires on `complex_reasoning` + the `IsGlobalSynthesisQuery` classifier (EN+DE "summarise all"). When fired: top-k → `chat_longcontext_top_k`; MMR + score-drop + parent-child + ECoRAG + multipass skipped (still relevance-ranks, NOT a bypass). Watch `rag_longcontext_route_total{outcome=fired}` against the `considered` denominator before broad rollout.
@@ -317,7 +325,7 @@ raptor_enabled                   = true        # mutually exclusive with parent_
 raptor_min_chunks                = 25          # files with fewer leaves are skipped
 raptor_max_levels                = 4           # hard cap on tree depth
 raptor_branching_factor          = 5           # K-means cluster size target; ignored when algorithm=leiden
-raptor_summary_model             = ""          # falls through to model_tier_fast → KB chat model
+raptor_summary_model             = ""          # falls through to model_tier_fast → the default chat model
 raptor_clustering_algorithm      = leiden      # T2-2: kmeans (default) | leiden
 raptor_leiden_resolution         = 1.0         # γ for modularity; only used when algorithm=leiden
 ```
@@ -392,7 +400,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE <db_user> IN SCHEMA tabular
 
 See `docs/runbooks/spreadsheet-ingest-ops.md` for sizing, the large-file gate, the orphan sweep, alerting, and the acceptance procedure.
 
-**Phase 3:** prompt-guidance only — Recharts JSON in a ` ```chart ` block rendered by the frontend ChartRenderer; non-SQL reshapes use code_exec (gated by `chat_code_exec_enabled`). Specs in `docs/superpowers/specs/2026-05-28-tabular-data-qa-design.md` (Phase 1) and `docs/superpowers/specs/2026-09-04-spreadsheet-ingest-rework-design.md` (Phase 2, current mechanism).
+**Phase 3:** prompt-guidance only — Recharts JSON in a ` ```chart ` block rendered by the frontend ChartRenderer; `code_exec` is not available in topic chats. Specs in `docs/superpowers/specs/2026-05-28-tabular-data-qa-design.md` (Phase 1) and `docs/superpowers/specs/2026-09-04-spreadsheet-ingest-rework-design.md` (Phase 2, current mechanism).
 
 ## HyPE — hypothetical prompt embeddings (ingest + retrieval)
 
@@ -409,7 +417,7 @@ No migration (dim-keyed `chunk_hype_questions_<dim>`, created at startup by `Ens
 
 ```
 chat_compare_enabled             = true        # master gate; default off
-chat_compare_model               = <small>     # per-task fast-tier override → model_tier_fast → KB chat model
+chat_compare_model               = <small>     # per-task fast-tier override → model_tier_fast → the default chat model
 chat_compare_max_sections        = 60          # [1,500] cap on sections analyzed per uploaded file
 chat_compare_concurrency         = 6           # [1,32] fan-out cap for per-section LLM checks
 chat_compare_peers_per_section   = 5           # [1,20] KB retrieval limit per section
@@ -425,7 +433,7 @@ Three selectable comparison modes:
 - **formal** — formal-correctness issues, *inferred from the retrieved KB peers* (there is no template; the reference style is learned from the KB itself)
 - **completeness** — sections present in the KB peers but missing from (or under-specified in) the uploaded file
 
-The reference set is **auto-retrieved from the whole KB** per section (no manual document selection). The engine fans out per section → per-section KB retrieval → a strict-`json_schema` structured-output LLM check per mode (fast tier; resolves via `ResolveFastTierModel(ctx, reader, "chat_compare_model")`) → aggregated findings sorted by severity, streamed to the client via a `comparisonFindings` SSE event, followed by a streamed prose summary. The per-section checks run on the fast tier; the prose **summary uses the KB chat model**.
+The reference set is **auto-retrieved from the whole KB** per section (no manual document selection). The engine fans out per section → per-section KB retrieval → a strict-`json_schema` structured-output LLM check per mode (fast tier; resolves via `ResolveFastTierModel(ctx, reader, "chat_compare_model")`) → aggregated findings sorted by severity, streamed to the client via a `comparisonFindings` SSE event, followed by a streamed prose summary. The per-section checks run on the fast tier; the prose **summary uses the default chat model**.
 
 Security: uploads are user-scoped — an attachment is readable only by the user who uploaded it — and the upload endpoint is rate-limited via the shared `chat` limiter. New package `internal/chatattach`; engine in `internal/chat/comparison_chat.go`; endpoint handler in `internal/chat/http_attachment.go`.
 
@@ -752,7 +760,7 @@ A store error is **logged and swallowed**, deliberately: returning it would make
 
 ```
 chat_conflict_surfacing_enabled = false    # gate; default OFF, per-KB — MEASURED, and the measurement says leave it off
-chat_conflict_model             = <small>  # optional; falls through model_tier_fast -> KB chat model
+chat_conflict_model             = <small>  # optional; falls through model_tier_fast -> the default chat model
 chat_conflict_max_chunks        = 12       # [2,30] sources compared in the single detector call, top-scoring first
 chat_conflict_timeout_ms        = 6000     # [1000,30000]; on expiry: no addendum, no badge, one trajectory event
 ```

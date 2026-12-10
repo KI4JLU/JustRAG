@@ -77,6 +77,10 @@ func (p *pipelineAnswerer) Stream(ctx context.Context, kbID string, history []ai
 }
 
 func (p *pipelineAnswerer) Generate(ctx context.Context, kbID string, history []ai.ChatHistoryEntry, prompt, systemPrompt string, wantReasoning bool) (string, error) {
+	if !wantReasoning {
+		// Reasoning off means off: a reasoning-flagged model thinks by default.
+		ctx = ai.WithoutThinking(ctx)
+	}
 	res, err := ai.GenerateCompletionWithHistory(ctx, p.resolver, history, prompt, systemPrompt, kbID, wantReasoning)
 	if err != nil {
 		return "", err
