@@ -26,6 +26,9 @@ type feedbackCopy struct {
 	Answers         int             `json:"answers"`
 	Sources         int             `json:"sources"`
 	SettingsVersion *int            `json:"settingsVersion,omitempty"`
+	// CitationsHidden: the rater saw the answer without sources and
+	// citation markers; the copy keeps them for the admins who read it.
+	CitationsHidden bool `json:"citationsHidden,omitempty"`
 }
 
 type copiedMessage struct {
@@ -61,7 +64,7 @@ func saveFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, 
 		}
 	}
 
-	copy, err := captureFeedbackCopy(ctx, tx, messageID, chatID, in.RedactCitations)
+	copy, err := captureFeedbackCopy(ctx, tx, messageID, chatID, in.CitationsHidden)
 	if err != nil {
 		return err
 	}
@@ -124,7 +127,7 @@ func feedbackTranscript(ctx context.Context, tx pgx.Tx, messageID, chatID string
 	return path, nil
 }
 
-func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, redact bool) (feedbackCopy, error) {
+func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, citationsHidden bool) (feedbackCopy, error) {
 	rows, err := feedbackTranscript(ctx, tx, messageID, chatID)
 	if err != nil {
 		return feedbackCopy{}, err
@@ -140,10 +143,7 @@ func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID strin
 		}
 		messages = append(messages, message)
 	}
-	if redact {
-		RedactMessagesForReader(messages)
-	}
-	var out feedbackCopy
+	out := feedbackCopy{CitationsHidden: citationsHidden}
 	err = tx.QueryRow(ctx, `SELECT m.created_at,
 		COALESCE((m.answer_diagnostics->>'settingsVersion')::int,
 		 (SELECT MAX(number) FROM kb_settings_versions WHERE kb_id = c.kb_id AND created_at <= m.created_at::timestamptz))
