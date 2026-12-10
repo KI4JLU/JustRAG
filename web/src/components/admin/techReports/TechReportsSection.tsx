@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, Badge, Button, ItemGroup, ItemSkeleton, SegmentedControl, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
-import { fetchTechReports, type TechFilter, type TechGroup } from '../../../publication/techReports';
+import { fetchTechReports, markTechRead, type TechFilter, type TechGroup } from '../../../publication/techReports';
 import { fill, formatDate } from '../../../publication/format';
 import { TECHNICAL_KINDS } from '../../../types';
 import { userErrorMessage } from '../../../utils/userErrors';
@@ -36,6 +36,16 @@ export function TechReportsSection({ count, refreshCount }: { count: number; ref
         return () => abort.abort();
     }, [status, kind, model, days, offset, revision, t]);
 
+    // One read state for all system admins. The row shows it at once and
+    // takes the server's answer back on failure.
+    const setRead = (id: string, read: boolean) => {
+        const readAt = read ? new Date().toISOString() : undefined;
+        setGroups(prev => prev?.map(g => g.id === id ? { ...g, readAt } : g) ?? prev);
+        markTechRead(id, read).catch(err => {
+            setError(userErrorMessage(err, t, { fallbackKey: 'techSaveFailed' }));
+        });
+    };
+
     const reload = (page = 0) => {
         setOffset(page);
         setError('');
@@ -67,13 +77,21 @@ export function TechReportsSection({ count, refreshCount }: { count: number; ref
                     : groups.length === 0 ? <p className="m-0 text-sm text-on-surface-variant">{t('techEmpty')}</p>
                         : <Table aria-label={t('techReportsTitle')}>
                             <TableHeader><TableRow>
-                                {['techReport', 'techKind', 'techTopic', 'techModel', 'techReportedAt', 'techStatus'].map(key =>
+                                {['techRead', 'techReport', 'techKind', 'techTopic', 'techModel', 'techReportedAt', 'techStatus'].map(key =>
                                     <TableHead key={key} scope="col">{t(key)}</TableHead>)}
                             </TableRow></TableHeader>
                             <TableBody>
                                 {groups.map(group => <TableRow key={group.id}>
                                     <TableCell>
-                                        <Button variant="link" size="sm" className="px-0" onClick={() => setSelected(group.id)}>
+                                        <div className="flex flex-col items-start gap-1">
+                                            <Badge tone={group.readAt ? 'neutral' : 'info'}>{t(group.readAt ? 'techReadState' : 'techUnreadState')}</Badge>
+                                            <Button variant="link" size="sm" className="px-0" onClick={() => setRead(group.id, !group.readAt)}>
+                                                {t(group.readAt ? 'techMarkUnread' : 'techMarkRead')}
+                                            </Button>
+                                        </div>
+                                    </TableCell>
+                                    <TableCell>
+                                        <Button variant="link" size="sm" className={group.readAt ? 'px-0' : 'px-0 font-semibold'} onClick={() => { setSelected(group.id); if (!group.readAt) setRead(group.id, true); }}>
                                             {group.comment ? Array.from(group.comment).slice(0, 100).join('') + (Array.from(group.comment).length > 100 ? '…' : '') : t('fbNoComment')}
                                         </Button>
                                         {group.count > 1 && <div><Badge tone="neutral">{fill(t('techReportedTimes'), { n: group.count })}</Badge></div>}

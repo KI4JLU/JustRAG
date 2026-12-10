@@ -10,7 +10,13 @@ ALTER TABLE knowledge_bases
     ALTER COLUMN update_interval_months DROP DEFAULT;
 UPDATE knowledge_bases SET update_interval_months = NULL WHERE update_interval_months = 6;
 
+-- A technical report group is read or unread for all system admins at once
+-- (a team queue): when one of them last marked it read; a new report in the
+-- group unsets it. Adding a nullable column without a default rewrites nothing.
+ALTER TABLE tech_report_groups ADD COLUMN IF NOT EXISTS read_at timestamptz;
+
 -- +goose Down
+ALTER TABLE tech_report_groups DROP COLUMN IF EXISTS read_at;
 UPDATE knowledge_bases SET update_interval_months = 6 WHERE update_interval_months IS NULL;
 ALTER TABLE knowledge_bases
     ALTER COLUMN update_interval_months SET DEFAULT 6,

@@ -31,6 +31,7 @@ func registerPublicationRoutes(rc *routeCtx) {
 	rc.mux.Handle("GET /api/admin/tech-reports/count", rc.adminChain(extra.TechCount))
 	rc.mux.Handle("GET /api/admin/tech-reports/{groupId}", rc.adminChain(extra.TechDetail))
 	rc.mux.Handle("PATCH /api/admin/tech-reports/{groupId}", rc.adminChain(extra.TechPatch))
+	rc.mux.Handle("PUT /api/admin/tech-reports/{groupId}/read", rc.adminChain(extra.TechRead))
 	rc.mux.Handle("GET /api/admin/tech-reports/{groupId}/reports/{reportId}/snapshot", rc.adminChain(extra.TechSnapshot))
 
 	// The rating is the caller's own: kbViewChain, so a previewed request

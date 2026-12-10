@@ -243,6 +243,12 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 		if note := dataString(d, "note"); note != "" {
 			line += "\n" + note
 		}
+	case TypeTechReportReviewing:
+		subject = "Deine technische Meldung wird geprüft"
+		line = "Die System-Admins prüfen deine technische Meldung."
+	case TypeTechReportResolved:
+		subject = "Deine technische Meldung ist erledigt"
+		line = "Die System-Admins haben deine technische Meldung erledigt. Danke für den Hinweis."
 	case TypeKBUpdateDue:
 		subject = fmt.Sprintf("Aktualisierung fällig: „%s“", kb)
 		line = fmt.Sprintf("Seit %d Monaten nicht aktualisiert · Inhalte prüfen", dataInt(d, "months"))
