@@ -9,7 +9,7 @@ import { useTheme } from '../../../contexts/ThemeContext';
 import { useToast } from '../../../contexts/ToastContext';
 import { fetchQueue, isOpenStatus, type QueueItem } from '../../../publication/api';
 import { Stars } from '../../publication/parts';
-import { fill, formatAverage, formatDate, statusLabel, statusTone } from '../../../publication/format';
+import { fill, formatAverage, formatDate, statusLabel, statusTone, withRoles } from '../../../publication/format';
 import { ProposalDetail } from './ProposalDetail';
 
 /**
@@ -104,7 +104,7 @@ export function ApprovalsSection({ footerSlot, onCountChange, onDetailChange }: 
                     <EmptyHeader>
                         <EmptyMedia variant="icon"><Inbox aria-hidden="true" /></EmptyMedia>
                         <EmptyTitle>{t(state === 'open' ? 'apprEmptyOpenTitle' : 'apprEmptyDecidedTitle')}</EmptyTitle>
-                        <EmptyDescription>{t(state === 'open' ? 'apprEmptyOpen' : 'apprEmptyDecided')}</EmptyDescription>
+                        <EmptyDescription>{withRoles(t, state === 'open' ? 'apprEmptyOpen' : 'apprEmptyDecided')}</EmptyDescription>
                     </EmptyHeader>
                 </Empty>
             )}

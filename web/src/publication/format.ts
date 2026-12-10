@@ -9,6 +9,14 @@ export const fill = (text: string, values: Record<string, string | number>) =>
     text.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
 
 /** A date as the session shows it (dd.mm.yyyy / dd/mm/yyyy). */
+/**
+ * A text that names KB roles: {owner} and {admin} become the roles' names
+ * from the translations (kbRoleOwner, kbRoleAdmin), so renaming a role
+ * renames it here too.
+ */
+export const withRoles = (t: T, key: string, values: Record<string, string | number> = {}) =>
+    fill(t(key), { owner: t('kbRoleOwner'), admin: t('kbRoleAdmin'), ...values });
+
 export function formatDate(iso: string | undefined, language: string): string {
     if (!iso) return '';
     const d = new Date(iso);
@@ -33,7 +41,10 @@ export function ruleLabel(rule: CheckupRule, t: T, language: string): string {
 export function ruleDetail(rule: CheckupRule, t: T, language: string, extra: { unrated?: number; open?: number } = {}): string {
     const v = rule.value ?? 0;
     switch (rule.id) {
-        case 'name': return rule.met ? `„${rule.detail ?? ''}“` : t('pubRuleNameMissing');
+        case 'name': return rule.met ? `„${rule.detail ?? ''}“`
+            : rule.reason === 'test' ? fill(t('pubRuleNameTest'), { name: rule.detail ?? '' })
+            : rule.reason === 'person' ? fill(t('pubRuleNamePerson'), { name: rule.detail ?? '' })
+            : t('pubRuleNameMissing');
         case 'description': return rule.met ? fill(t('pubRuleDescriptionValue'), { n: v }) : t('pubRuleDescriptionMissing');
         case 'category': return rule.met ? (rule.detail ?? '') : t('pubRuleCategoryMissing');
         case 'documents': return rule.met

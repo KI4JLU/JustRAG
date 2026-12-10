@@ -81,4 +81,45 @@ describe('PublicationSection', () => {
         expect(screen.queryByRole('button', { name: 'pubPropose' })).toBeNull();
         expect(screen.queryByText('pubGroupContent')).toBeNull();
     });
+
+    it('dates a public topic by its last publication, also without an accepted proposal', async () => {
+        vi.mocked(axios.get).mockImplementation((url: string) => Promise.resolve({
+            data: url.endsWith('/update-interval') ? { updateIntervalMonths: 6, publishedAt: '2026-10-26T13:54:29Z' } : [],
+        }));
+        mocked.fetchPublication.mockResolvedValue(view(allContent, { visibility: 'public', isPublished: true }));
+        render(<PublicationSection kbId="kb1" footerSlot={null} onOpenSection={vi.fn()} onClose={vi.fn()} />);
+        expect(await screen.findByText('pubStateAcceptedOn')).toBeInTheDocument();
+    });
+
+    it('calls a private topic with other members shared and says how many people use it', async () => {
+        vi.mocked(axios.get).mockImplementation((url: string) => Promise.resolve({
+            data: url.endsWith('/update-interval') ? { updateIntervalMonths: 6, updateIntervalRequired: true, shared: true, userCount: 4 } : [],
+        }));
+        mocked.fetchPublication.mockResolvedValue(view([...allContent, rule('ratings', false)]));
+        render(<PublicationSection kbId="kb1" footerSlot={null} onOpenSection={vi.fn()} onClose={vi.fn()} />);
+        expect(await screen.findByText('pubStateShared')).toBeInTheDocument();
+        expect(screen.getByText('pubUsedBy')).toBeInTheDocument();
+    });
+
+    it('keeps a topic only its owner uses private, without a usage line', async () => {
+        vi.mocked(axios.get).mockImplementation((url: string) => Promise.resolve({
+            data: url.endsWith('/update-interval') ? { updateIntervalMonths: null, updateIntervalRequired: false, shared: false, userCount: 1 } : [],
+        }));
+        mocked.fetchPublication.mockResolvedValue(view([...allContent, rule('ratings', false)]));
+        render(<PublicationSection kbId="kb1" footerSlot={null} onOpenSection={vi.fn()} onClose={vi.fn()} />);
+        expect(await screen.findByText('pubStatePrivate')).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByText('updateIntervalOff', { exact: false })).toBeInTheDocument());
+        expect(screen.queryByText(/pubUsedBy/)).not.toBeInTheDocument();
+    });
+
+    it('says why the name cannot be published: a test marker or a person', async () => {
+        mocked.fetchPublication.mockResolvedValue(view([rule('name', false, { reason: 'test', detail: 'Rollen-Test' }), ...allContent.slice(1)]));
+        const { unmount } = render(<PublicationSection kbId="kb1" footerSlot={null} onOpenSection={vi.fn()} onClose={vi.fn()} />);
+        expect(await screen.findByText('pubRuleNameTest')).toBeInTheDocument();
+        unmount();
+        mocked.fetchPublication.mockResolvedValue(view([rule('name', false, { reason: 'person', detail: 'Vorlesung Prof. Mustermann' }), ...allContent.slice(1)]));
+        render(<PublicationSection kbId="kb1" footerSlot={null} onOpenSection={vi.fn()} onClose={vi.fn()} />);
+        expect(await screen.findByText('pubRuleNamePerson')).toBeInTheDocument();
+    });
 });
+

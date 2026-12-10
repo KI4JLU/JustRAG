@@ -1,78 +1,96 @@
-import { useEffect, useId, useState } from 'react';
-import { Alert, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemSkeleton, ItemTitle } from '@ki4jlu/design-system';
+import { useState } from 'react';
+import { Alert, Button, Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemSkeleton, ItemTitle, Progress, SegmentedControl } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
-import { fetchUpdateInterval, saveUpdateInterval } from '../../../publication/api';
-import { fill } from '../../../publication/format';
+import { saveUpdateInterval } from '../../../publication/api';
+import { updateDue, type TopicFreshnessState } from './topicFreshness';
+import { fill, formatDate } from '../../../publication/format';
 import { userErrorMessage } from '../../../utils/userErrors';
 
-export function UpdateInterval({ kbId }: { kbId: string }) {
-    const { t } = useTheme();
-    const [value, setValue] = useState<number | null>(null);
-    const [loadError, setLoadError] = useState('');
-    const [retry, setRetry] = useState(0);
-    const [editing, setEditing] = useState(false);
-    const [draft, setDraft] = useState('');
+/** The intervals offered; a stored other one (set before, or through the API) is offered too. */
+const INTERVAL_CHOICES = [1, 3, 6];
+const NONE = 'none';
+
+export function UpdateInterval({ kbId, freshness }: { kbId: string; freshness: TopicFreshnessState }) {
+    const { t, language } = useTheme();
+    const { data, error: loadError, reload, set } = freshness;
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
-    const id = useId();
-    useEffect(() => {
-        const abort = new AbortController();
-        fetchUpdateInterval(kbId, abort.signal).then(setValue, err => {
-            if (!abort.signal.aborted) setLoadError(userErrorMessage(err, t, { fallbackKey: 'updateIntervalLoadFailed' }));
-        });
-        return () => abort.abort();
-    }, [kbId, retry, t]);
 
-    const months = Number(draft);
-    const valid = Number.isInteger(months) && months >= 1 && months <= 36;
-    const save = async () => {
-        if (!valid) return;
+    const save = async (months: number | null) => {
         setBusy(true);
         setError('');
         try {
-            await saveUpdateInterval(kbId, months);
-            setValue(months);
-            setEditing(false);
+            set(await saveUpdateInterval(kbId, months));
         } catch (err) {
             setError(userErrorMessage(err, t, { fallbackKey: 'updateIntervalSaveFailed' }));
         } finally {
             setBusy(false);
         }
     };
+    if (loadError) {
+        return <ItemGroup variant="card"><Alert tone="warning">{loadError}{' '}
+            <Button variant="link" onClick={reload}>{t('asstRetry')}</Button>
+        </Alert></ItemGroup>;
+    }
+    if (!data) return <ItemGroup variant="card"><ItemSkeleton lines={2} /></ItemGroup>;
+
+    const value = data.updateIntervalMonths;
+    const choices = value === null || INTERVAL_CHOICES.includes(value) ? INTERVAL_CHOICES : [...INTERVAL_CHOICES, value].sort((a, b) => a - b);
+    const options = [
+        ...(data.updateIntervalRequired ? [] : [{ value: NONE, label: t('updateIntervalNone') }]),
+        ...choices.map(n => ({ value: String(n), label: intervalLabel(t, n, 'short') })),
+    ];
     return (
         <ItemGroup variant="card">
-            {loadError ? <Alert tone="warning">{loadError}{' '}
-                <Button variant="link" onClick={() => { setLoadError(''); setRetry(retry + 1); }}>{t('asstRetry')}</Button>
-            </Alert> : value === null ? <ItemSkeleton lines={2} /> : (
-                <Item>
-                    <ItemContent>
-                        <ItemTitle>{t('updateIntervalLabel')}</ItemTitle>
-                        <ItemDescription>{fill(t(value === 1 ? 'updateIntervalOne' : 'updateIntervalMonths'), { n: value })}</ItemDescription>
-                    </ItemContent>
-                    <ItemActions><Button variant="outline" size="sm" onClick={() => {
-                        setDraft(String(value)); setError(''); setEditing(true);
-                    }}>{t('edit')}</Button></ItemActions>
-                </Item>
-            )}
-            {editing && (
-                <Dialog open onOpenChange={open => { if (!open && !busy) setEditing(false); }}>
-                    <DialogContent closeLabel={t('close')}>
-                        <DialogHeader>
-                            <DialogTitle>{t('updateIntervalLabel')}</DialogTitle>
-                            <DialogDescription>{t('updateIntervalHint')}</DialogDescription>
-                        </DialogHeader>
-                        <form id={id} onSubmit={event => { event.preventDefault(); void save(); }} className="flex flex-col gap-2">
-                            <label htmlFor={`${id}-months`}>{t('updateIntervalUnit')}</label>
-                            <Input id={`${id}-months`} type="number" required min={1} max={36} value={draft} onChange={event => setDraft(event.target.value)} />
-                            {error && <Alert tone="error">{error}</Alert>}
-                        </form>
-                        <DialogFooter>
-                            <Button variant="outline" disabled={busy} onClick={() => setEditing(false)}>{t('cancel')}</Button>
-                            <Button form={id} type="submit" disabled={!valid || busy || months === value}>{t('save')}</Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-            )}
+            <Item className="flex-wrap">
+                <ItemContent>
+                    <ItemTitle>{t('updateIntervalLabel')}</ItemTitle>
+                    <ItemDescription>
+                        {value === null ? t('updateIntervalOff') : intervalLabel(t, value, 'long')}
+                        {' · '}{t(data.updateIntervalRequired ? 'updateIntervalRequired' : 'updateIntervalOptional')}
+                    </ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                    <SegmentedControl
+                        aria-label={t('updateIntervalLabel')}
+                        aria-busy={busy || undefined}
+                        value={value === null ? NONE : String(value)}
+                        onValueChange={v => { if (!busy) void save(v === NONE ? null : Number(v)); }}
+                        options={options}
+                    />
+                </ItemActions>
+                {value !== null && <UpdateProgress lastUpdatedAt={data.lastUpdatedAt} months={value} language={language} />}
+                {error && <Alert tone="error" className="basis-full">{error}</Alert>}
+            </Item>
         </ItemGroup>
+    );
+}
+
+function intervalLabel(t: (key: string) => string, months: number, form: 'short' | 'long') {
+    if (form === 'short') return fill(t(months === 1 ? 'updateIntervalChoiceOne' : 'updateIntervalChoice'), { n: months });
+    return fill(t(months === 1 ? 'updateIntervalOne' : 'updateIntervalMonths'), { n: months });
+}
+
+/** How much of the interval since the last source update has passed, and when the next one is due. */
+function UpdateProgress({ lastUpdatedAt, months, language }: { lastUpdatedAt?: string; months: number; language: string }) {
+    const { t } = useTheme();
+    // Read once per mount: the bar moves by days, not while the section is open.
+    const [now] = useState(Date.now);
+    if (!lastUpdatedAt) {
+        return <p className="m-0 basis-full text-sm text-on-surface-variant">{t('updateIntervalNoSources')}</p>;
+    }
+    const start = new Date(lastUpdatedAt).getTime();
+    const due = updateDue(lastUpdatedAt, months);
+    const share = Math.min(100, Math.max(0, ((now - start) / (due.getTime() - start)) * 100));
+    const overdue = now > due.getTime();
+    const dueText = fill(t(overdue ? 'updateIntervalOverdue' : 'updateIntervalDue'), { date: formatDate(due.toISOString(), language) });
+    return (
+        <div className="flex basis-full flex-col gap-1.5" data-testid="update-progress">
+            <Progress value={share} aria-label={t('updateIntervalProgress')} aria-valuetext={dueText} />
+            <div className="flex flex-wrap justify-between gap-x-3 text-sm text-on-surface-variant">
+                <span>{fill(t('updateIntervalLastUpdate'), { date: formatDate(lastUpdatedAt, language) })}</span>
+                <span className={overdue ? 'font-medium text-error' : undefined}>{dueText}</span>
+            </div>
+        </div>
     );
 }

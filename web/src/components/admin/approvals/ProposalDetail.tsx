@@ -16,7 +16,7 @@ import {
     type Checkup, type Proposal,
 } from '../../../publication/api';
 import { RuleMark, Stars } from '../../publication/parts';
-import { fill, formatAverage, formatDate, ruleDetail, ruleLabel, statusLabel, statusTone } from '../../../publication/format';
+import { fill, formatAverage, formatDate, ruleDetail, ruleLabel, statusLabel, statusTone, withRoles } from '../../../publication/format';
 
 /**
  * One proposal as a system admin decides it: the live checkup with its
@@ -46,7 +46,7 @@ export function ProposalDetail({ id, footerSlot, onBack }: { id: string; footerS
 
     const accept = async () => {
         if (!data) return;
-        const ok = await showConfirm(fill(t('apprAcceptMessage'), { kb: data.proposal.kbName }), t('apprAcceptTitle'), { confirmLabel: t('apprAccept') });
+        const ok = await showConfirm(withRoles(t, 'apprAcceptMessage', { kb: data.proposal.kbName }), t('apprAcceptTitle'), { confirmLabel: t('apprAccept') });
         if (!ok) return;
         setBusy(true);
         try {
@@ -119,7 +119,7 @@ export function ProposalDetail({ id, footerSlot, onBack }: { id: string; footerS
                         <section className="flex flex-col gap-2" aria-labelledby="appr-usage">
                             <h3 id="appr-usage" className="m-0 flex flex-wrap items-baseline gap-x-2 text-base font-semibold text-on-surface">
                                 {t('apprUsage')}
-                                <span className="text-sm font-normal text-on-surface-variant">{t('apprUsageHint')}</span>
+                                <span className="text-sm font-normal text-on-surface-variant">{withRoles(t, 'apprUsageHint')}</span>
                             </h3>
                             <Card className="grid grid-cols-2 gap-3 p-4 @xl:grid-cols-4">
                                 <Stat value={String(c.signals.activeUsers)} label={t('apprActivePeople')} />
@@ -280,7 +280,7 @@ function DeclineDialog({ id, kbName, onClose, onDone }: { id: string; kbName: st
             <DialogContent closeLabel={t('close')}>
                 <DialogHeader>
                     <DialogTitle>{fill(t('apprDeclineTitle'), { kb: kbName })}</DialogTitle>
-                    <DialogDescription>{t('apprDeclineDescription')}</DialogDescription>
+                    <DialogDescription>{withRoles(t, 'apprDeclineDescription')}</DialogDescription>
                 </DialogHeader>
                 <div className="flex flex-col gap-3">
                     <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('apprSnippets')}>
