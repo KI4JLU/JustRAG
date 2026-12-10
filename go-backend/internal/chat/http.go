@@ -23,6 +23,7 @@ import (
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/longmem"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/sessionmem"
@@ -118,6 +119,31 @@ type Handler struct {
 	// messages and on KB-router turns, citation_visibility.go). Optional —
 	// when nil, citations are hidden on exactly those reads (fail closed).
 	kbAccess kbaccess.KBStore
+	// feedbackHook is told about every stored answer feedback (WithFeedbackHook).
+	// Optional — the notifications to the topic's owners hang off it.
+	feedbackHook FeedbackHook
+}
+
+// FeedbackHook is called after an answer feedback was stored. It must not
+// block for long and never fails the request.
+type FeedbackHook func(ctx context.Context, ev FeedbackEvent)
+
+// FeedbackEvent is one stored answer feedback.
+type FeedbackEvent struct {
+	KBID, ChatID, MessageID, UserID string
+	// Rating is "positive", "negative" or "" for a cleared feedback.
+	Rating string
+	// Preview is set for a chat started while previewing a role: its
+	// feedback never counts.
+	Preview   bool
+	Technical bool
+	Receipt   []notifications.Created
+}
+
+// WithFeedbackHook installs the hook SubmitFeedback calls after a stored
+// feedback.
+func WithFeedbackHook(fn FeedbackHook) HandlerOption {
+	return func(h *Handler) { h.feedbackHook = fn }
 }
 
 // TabularQueryLogger is the persistence surface the chat handler uses to
@@ -886,6 +912,14 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 type feedbackRequest struct {
 	Feedback *string `json:"feedback"`
 	Comment  *string `json:"comment,omitempty"`
+	// Reason is one of FeedbackReasons; only a negative feedback carries one.
+	Reason *string `json:"reason,omitempty"`
+	// Shared is the giver's consent to show question and answer to the
+	// topic's owners and KB admins.
+	Shared        bool   `json:"shared,omitempty"`
+	CopyChat      bool   `json:"copyChat,omitempty"`
+	Named         bool   `json:"named,omitempty"`
+	TechnicalKind string `json:"technicalKind,omitempty"`
 }
 
 const maxFeedbackCommentLen = 2000
@@ -900,8 +934,13 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	chatID := r.PathValue("chatId")
-	messageID := r.PathValue("messageId")
+	chatUUID, chatErr := uuid.Parse(r.PathValue("chatId"))
+	messageUUID, messageErr := uuid.Parse(r.PathValue("messageId"))
+	if chatErr != nil || messageErr != nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid chat or message id")
+		return
+	}
+	chatID, messageID := chatUUID.String(), messageUUID.String()
 
 	chat, err := h.store.GetChatByID(r.Context(), chatID)
 	if err != nil {
@@ -913,7 +952,7 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
 		return
 	}
-	if chat.UserID != user.ID {
+	if chat.UserID != user.ID || !feedbackChatScope(r, chat) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
 		return
 	}
@@ -924,8 +963,13 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validation: comment length cap.
-	if body.Comment != nil && len(*body.Comment) > maxFeedbackCommentLen {
+	if body.Feedback != nil && *body.Feedback != "positive" && *body.Feedback != "negative" {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest,
+			`feedback must be "positive", "negative" or null`)
+		return
+	}
+	// Validation: comment length cap, counted in characters.
+	if body.Comment != nil && utf8.RuneCountInString(*body.Comment) > maxFeedbackCommentLen {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest,
 			fmt.Sprintf("comment too long (max %d chars)", maxFeedbackCommentLen))
 		return
@@ -936,8 +980,48 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 			"cannot clear feedback with a comment")
 		return
 	}
+	if body.Reason != nil && *body.Reason != "" {
+		if body.Feedback == nil || *body.Feedback != "negative" {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest,
+				"only a negative feedback carries a reason")
+			return
+		}
+		if !FeedbackReasons[*body.Reason] {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "unknown feedback reason")
+			return
+		}
+	}
 
-	if err := h.store.UpdateMessageFeedback(r.Context(), messageID, chatID, user.ID, body.Feedback, body.Comment); err != nil {
+	technical := body.Reason != nil && *body.Reason == "technical"
+	if technical && body.TechnicalKind == "" {
+		body.TechnicalKind = "other"
+	}
+	if body.TechnicalKind != "" && (!technical || !validTechnicalKind(body.TechnicalKind)) {
+		httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid_technical_kind", "invalid technical report kind")
+		return
+	}
+	negative := body.Feedback != nil && *body.Feedback == "negative"
+	if chat.KbID == "" && body.Feedback != nil && !technical {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "only technical feedback is available without a topic")
+		return
+	}
+	preview := ""
+	if chat.PreviewRole != nil {
+		preview = *chat.PreviewRole
+	}
+	if access := kbaccess.AccessFromContext(r.Context()); access != nil && preview == "" {
+		preview = access.PreviewRole
+	}
+	var receipt []notifications.Created
+	in := FeedbackInput{
+		Rating: body.Feedback, Comment: body.Comment, Reason: body.Reason, Shared: body.Shared && !technical,
+		CopyChat: technical || negative && body.CopyChat, Named: negative && body.Named,
+		TechnicalKind: body.TechnicalKind, Receipt: &receipt,
+	}
+	if in.CopyChat && chat.KbID != "" {
+		in.RedactCitations = !h.citationsVisibleAs(r.Context(), chat.KbID, user, preview)
+	}
+	if err := h.store.UpdateMessageFeedback(r.Context(), messageID, chatID, user.ID, in); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "message not found")
 		} else {
@@ -953,12 +1037,22 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		rating = *body.Feedback
 	}
 	observability.RecordChatFeedback(rating)
+	if h.feedbackHook != nil {
+		ev := FeedbackEvent{
+			KBID: chat.KbID, ChatID: chatID, MessageID: messageID, UserID: user.ID,
+			Preview: preview != "", Technical: technical, Receipt: receipt,
+		}
+		if body.Feedback != nil {
+			ev.Rating = *body.Feedback
+		}
+		h.feedbackHook(r.Context(), ev)
+	}
 
 	// Structured log carries the high-cardinality fields.
 	hasComment := body.Comment != nil && *body.Comment != ""
 	commentLen := 0
 	if hasComment {
-		commentLen = len(*body.Comment)
+		commentLen = utf8.RuneCountInString(*body.Comment)
 	}
 	logctx.From(r.Context()).Info("chat.feedback.submitted",
 		"message_id", messageID,
@@ -971,4 +1065,26 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 	)
 
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, map[string]bool{"success": true})
+}
+
+func feedbackChatScope(r *http.Request, chat *ChatRow) bool {
+	access := kbaccess.AccessFromContext(r.Context())
+	if access != nil {
+		return access.KB != nil && access.KB.ID == chat.KbID
+	}
+	id := r.PathValue("id")
+	if id != "" {
+		parsed, err := uuid.Parse(id)
+		return err == nil && parsed.String() == chat.KbID
+	}
+	return chat.KbID == ""
+}
+
+func validTechnicalKind(kind string) bool {
+	switch kind {
+	case "truncated", "formatting", "language", "source_link", "other":
+		return true
+	default:
+		return false
+	}
 }

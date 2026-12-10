@@ -227,6 +227,16 @@ func TestPreviewStatus(t *testing.T) {
 			tg.MemberRole, tg.Revoked = "view", true
 			return tg
 		}, "user", "member", "view", true},
+		{"temporary reviewer is still invited, with their current access", func() kbinvites.LinkTarget {
+			tg := privateKB("view")
+			tg.MemberRole, tg.Temporary = "view", true
+			return tg
+		}, "user", "invite", "view", true},
+		{"temporary reviewer, revoked link: sees what their access shows", func() kbinvites.LinkTarget {
+			tg := privateKB("view")
+			tg.MemberRole, tg.Temporary, tg.Revoked = "view", true, true
+			return tg
+		}, "user", "revoked", "view", true},
 		{"revoked link, outsider sees only the name", func() kbinvites.LinkTarget {
 			tg := privateKB("view")
 			tg.Revoked = true

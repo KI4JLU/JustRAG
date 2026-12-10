@@ -119,7 +119,7 @@ func TestRoleTemplates_AdminWrites(t *testing.T) {
 	}
 }
 
-// Oracle: migration 0136 + kbbehavior.TemplateRules — a template's rules are
+// Oracle: migration 0139 + kbbehavior.TemplateRules — a template's rules are
 // stored, listed and served by the catalog, and a KB answering in the role
 // compiles them; a template saved without rules keeps the catalog's defaults.
 func TestRoleTemplates_Rules(t *testing.T) {
