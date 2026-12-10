@@ -18,7 +18,7 @@ import {
 import { HistoryControls } from './HistoryControls';
 import {
   Home, Users,
-  LayoutGrid, Menu, Compass, DraftingCompass, Files, FolderOpen, History, Lock, MessageSquare,
+  LayoutGrid, Menu, Compass, DraftingCompass, Files, FolderOpen, History, Lock, MessageSquare, AudioLines,
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -48,6 +48,7 @@ import { SourcesPanel } from '../sources/SourcesPanel';
 import { HistoryPanel, NewChatButton } from '../history/HistoryPanel';
 import type { MobileTab } from '../../utils/activeMobileTab';
 import { canOpenKbTopicSettings, kbSourceRights, kbSuperadminElevated } from '../../utils/kbAccess';
+import { loadTranscriptionConfig, resetTranscriptionConfig, useTranscriptionEnabled } from '../transcription/transcriptionConfig';
 import { loadTranslatorConfig, resetTranslatorConfig, useTranslatorEnabled } from '../translator/translatorConfig';
 import { topicSection } from '../../utils/topicSection';
 import { visibilityState } from '../../utils/kbVisibility';
@@ -87,7 +88,7 @@ import '../topics/HomeView.css';
  * ------------------------------------------------------------------------- */
 
 /** Which top-level view is currently on screen. One row, one `aria-current`. */
-export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'files' | 'translator' | 'notifications';
+export type AppChromeView = 'my-topics' | 'shared-topics' | 'discover' | 'files' | 'translator' | 'notifications' | 'transcription';
 
 /** The skip link's target per overview page; each page puts the id on its content landmark. */
 const CONTENT_IDS: Record<AppChromeView, string> = {
@@ -96,6 +97,7 @@ const CONTENT_IDS: Record<AppChromeView, string> = {
   discover: 'discover-content',
   translator: 'translator-content',
   notifications: 'notifications-content',
+  transcription: 'transcription-content',
   files: 'files-content',
 };
 
@@ -164,8 +166,10 @@ export interface AppFrameProps {
 
 function FrameNavigation({ active, showContent }: { active: AppChromeView | null; showContent: () => void }) {
   const { t } = useTheme();
-  const { onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewFiles, onViewTranslator } = useAppNav();
+  const { onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewFiles, onViewTranslator, onViewTranscription } = useAppNav();
   const translatorEnabled = useTranslatorEnabled();
+  // The transcription extension's entry shows only while it is switched on for this user.
+  const transcriptionEnabled = useTranscriptionEnabled();
   /* A nav row jumps and, on a phone, switches back to the content. */
   const go = (jump: () => void) => () => {
     jump();
@@ -228,6 +232,17 @@ function FrameNavigation({ active, showContent }: { active: AppChromeView | null
           <span>{t('translatorNav')}</span>
         </NavItem>
       )}
+      {transcriptionEnabled && onViewTranscription && (
+        <NavItem
+          type="button"
+          label={t('transcriptionNav')}
+          active={active === 'transcription'}
+          onClick={go(onViewTranscription)}
+        >
+          <AudioLines size={20} aria-hidden="true" />
+          <span>{t('transcriptionNav')}</span>
+        </NavItem>
+      )}
     </>
   );
 
@@ -237,17 +252,22 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
   const { t } = useTheme();
   const { user, siteConfigs } = useAuth();
   const {
-    onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewFiles, onViewTranslator,
+    onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewFiles, onViewTranslator, onViewTranscription,
     onOpenTopic, onOpenSource, onOpenChat,
   } = useAppNav();
-  // The translation extension's entry shows only while it is switched on for this user. What the
-  // server says belongs to the signed-in user, so it is read again when another one signs in.
+  // The translation and transcription extensions' entries show only while they are switched on for this user.
+  // What the server says belongs to the signed-in user, so it is read again when another one signs in.
   const translatorEnabled = useTranslatorEnabled();
+  const transcriptionEnabled = useTranscriptionEnabled();
   const userId = user?.id;
   useEffect(() => {
     void loadTranslatorConfig();
+    void loadTranscriptionConfig();
     // Another user, or none: what was read is not theirs.
-    return resetTranslatorConfig;
+    return () => {
+      resetTranslatorConfig();
+      resetTranscriptionConfig();
+    };
   }, [userId]);
   const accountSearchGroup = useAccountSearchGroup();
   const { query, setQuery, applyCatalogQuery, focusPendingFor, requestFocus, consumeFocus } = useKbSearch();
@@ -398,6 +418,9 @@ export function AppFrame({ active, contentId, topic = null, children }: AppFrame
         { id: 'files', label: t('filesNav'), icon: <Files aria-hidden="true" />, onSelect: onViewFiles },
         ...(translatorEnabled
           ? [{ id: 'translator', label: t('translatorNav'), icon: <DraftingCompass aria-hidden="true" />, onSelect: onViewTranslator }]
+          : []),
+        ...(transcriptionEnabled && onViewTranscription
+          ? [{ id: 'transcription', label: t('transcriptionNav'), icon: <AudioLines aria-hidden="true" />, onSelect: onViewTranscription }]
           : []),
       ].filter((item) => item.id !== active),
     },

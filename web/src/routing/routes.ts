@@ -38,6 +38,8 @@ function buildRouteTree(rootComponent: RouteComponent) {
   const joinGlossary = createRoute({ getParentRoute: () => rootRoute, path: '/join-glossary/$token' });
   // „Benachrichtigungen": every notification, the bell's popover shows five.
   const notifications = createRoute({ getParentRoute: () => rootRoute, path: '/notifications' });
+  // „Transkription": audio files to text (only while the extension is switched on).
+  const transcription = createRoute({ getParentRoute: () => rootRoute, path: '/transcription' });
   const files = createRoute({ getParentRoute: () => rootRoute, path: '/files' });
   const terms = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.terms });
   const privacy = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.privacy });
@@ -48,7 +50,7 @@ function buildRouteTree(rootComponent: RouteComponent) {
 
   return rootRoute.addChildren([
     myTopics, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
-    kb, chat, notifications,
+    kb, chat, notifications, transcription,
   ]);
 }
 

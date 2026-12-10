@@ -49,6 +49,7 @@ import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
 import { TranslatorView } from '../pages/TranslatorView';
 import { NotificationsView } from '../pages/NotificationsView';
+import { TranscriptionView } from '../pages/TranscriptionView';
 import { ChatTurnSession } from '../chatTurns/ChatTurnSession';
 import { useChatTurns } from '../chatTurns/context';
 import { NotificationsProvider } from '../notifications/NotificationsContext';
@@ -432,6 +433,7 @@ function AuthenticatedAppInner() {
     onViewDiscover: () => navigateTo({ view: 'discover' }),
     onViewTranslator: () => navigateTo({ view: 'translator' }),
     onViewNotifications: () => navigateTo({ view: 'notifications' }),
+    onViewTranscription: () => navigateTo({ view: 'transcription' }),
     onOpenChatById: (chatId) => navigateTo({ view: 'chat', chatId }),
     onViewFiles: () => navigateTo({ view: 'files' }),
     onViewProfile: () => openSettingsDialog('profile'),
@@ -622,6 +624,9 @@ function AuthenticatedAppInner() {
   if (view === 'notifications') {
     active = 'notifications';
     main = <NotificationsView />;
+  } else if (view === 'transcription') {
+    active = 'transcription';
+    main = <TranscriptionView />;
   } else if (view === 'files') {
     active = 'files';
     main = (
