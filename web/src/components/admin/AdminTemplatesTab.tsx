@@ -233,11 +233,14 @@ function TemplateEditor({
     const { t } = useTheme();
     const [busy, setBusy] = useState(false);
     const [ai, setAi] = useState<PromptAi>(idleAi);
+    const [describing, setDescribing] = useState(false);
     const { catalog, failed, ragPrompt } = useTemplateContext(lang);
     const color = draft.cover.from;
     const title = isNew ? t('tplNew') : t('tplEdit');
 
-    // The template as the role editor edits it: its texts in lang.
+    // The template as the role editor edits it: its texts in lang. setRole
+    // tells an untouched start or rule set by identity (v.start === start,
+    // v.rules === rules), so both must be built exactly once per render.
     const rules = catalog && rulesIn(draft.rules, lang, catalog);
     const start = startIn(draft.start, lang);
     const role: RoleDraft | null = rules && {
@@ -269,7 +272,7 @@ function TemplateEditor({
     const actions = (
         <>
             <Button type="button" variant="outline" onClick={onBack}>{t('cancel')}</Button>
-            <Button type="button" disabled={busy || ai.phase === 'busy' || !canSaveTemplate(draft, lang)} onClick={() => void save()}>
+            <Button type="button" disabled={busy || ai.phase === 'busy' || describing || !canSaveTemplate(draft, lang)} onClick={() => void save()}>
                 <Save size={18} aria-hidden="true" /> {t('save')}
             </Button>
         </>
@@ -317,6 +320,7 @@ function TemplateEditor({
                     startTitle={t('asstRoleStartTitle')}
                     startSub={t('tplStartSub')}
                     ragPrompt={ragPrompt}
+                    onDescribingChange={setDescribing}
                 />
             )}
 

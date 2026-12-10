@@ -242,4 +242,20 @@ describe('AdminTemplatesTab', () => {
         expect(screen.getByDisplayValue('Helps briefly.')).toBeInTheDocument();
         expect(screen.getByRole('textbox', { name: /revise/i })).not.toBeDisabled();
     });
+    // Oracle: review of Atlas#341 — the save waits for the AI's description:
+    // saved before it lands, the answer would be dropped with the editor.
+    it('holds the save while the AI writes the description', async () => {
+        let answer: (v: { data: { description: string } }) => void = () => undefined;
+        mockedAxios.post.mockImplementation(() => new Promise(r => { answer = r; }));
+        const footer = renderTab();
+        await userEvent.click(await screen.findByRole('button', { name: 'Actions for Tutor' }));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /^edit$/i }));
+        const save = () => Array.from(footer.querySelectorAll('button')).find(b => b.textContent?.includes('Save'))!;
+        await waitFor(() => expect(save()).not.toBeDisabled());
+        await userEvent.click(screen.getByRole('button', { name: /from the prompt|describe/i }));
+        await waitFor(() => expect(save()).toBeDisabled());
+        await act(async () => { answer({ data: { description: 'Helps briefly.' } }); });
+        expect(await screen.findByDisplayValue('Helps briefly.')).toBeInTheDocument();
+        expect(save()).not.toBeDisabled();
+    });
 });

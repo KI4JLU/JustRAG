@@ -175,7 +175,7 @@ function PromptEditor<T extends RoleDraft>({ kbId, topic, language, names, edito
  */
 export function RoleEditorBody<T extends RoleDraft>({
     kbId, topic, catalog, editor, setEditor, fixed = false, label, cover, leftExtra,
-    startTitle, startSub, startNote, ragPrompt, dynamicSample, sampleLoading, onNewExample,
+    startTitle, startSub, startNote, ragPrompt, dynamicSample, sampleLoading, onNewExample, onDescribingChange,
 }: {
     /** The topic whose role this is; null = a role template (the AI help runs without a topic). */
     kbId: string | null;
@@ -198,6 +198,8 @@ export function RoleEditorBody<T extends RoleDraft>({
     dynamicSample?: string[];
     sampleLoading?: boolean;
     onNewExample?: () => void;
+    /** The AI writes the description (a caller that saves on its own holds the save until it lands). */
+    onDescribingChange?: (busy: boolean) => void;
 }) {
     const { t } = useTheme();
     const [describing, setDescribing] = useState<'idle' | 'busy' | 'error'>('idle');
@@ -205,12 +207,15 @@ export function RoleEditorBody<T extends RoleDraft>({
     // The description from the role's name and prompt, in the language the role is written in.
     const describe = async () => {
         setDescribing('busy');
+        onDescribingChange?.(true);
         try {
             const res = await describeRole(kbId, editor.name.trim(), editor.prompt, catalog.language);
             update(e => ({ ...e, description: res.description.slice(0, ROLE_DESC_MAX) }));
             setDescribing('idle');
         } catch {
             setDescribing('error');
+        } finally {
+            onDescribingChange?.(false);
         }
     };
     const start = editor.start ?? defaultStart();
