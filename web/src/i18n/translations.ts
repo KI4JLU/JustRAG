@@ -869,6 +869,7 @@ export const translations = {
     topicOpen: { de: 'Öffnen', en: 'Open' },
     filterPublic: { de: 'Öffentlich', en: 'Public' },
     topicJoinPrompt: { de: 'Tritt dem Thema bei, um Fragen zu stellen.', en: 'Join this topic to ask questions.' },
+    topicRejoinPrompt: { de: 'Tritt dem Thema wieder bei, um Fragen zu stellen.', en: 'Rejoin this topic to ask questions.' },
     topicJoinDialogEyebrow: { de: 'Öffentliches Thema', en: 'Public topic' },
     topicJoinDialogTitle: { de: 'So funktionieren öffentliche Themen', en: 'How public topics work' },
     topicJoinDialogText: { de: 'Deine Chats bleiben privat. Die Verantwortlichen des Themas sehen nur Feedback, das du selbst sendest. Du kannst das Thema jederzeit verlassen.', en: 'Your chats stay private. The people responsible for the topic only see feedback you send yourself. You can leave the topic at any time.' },

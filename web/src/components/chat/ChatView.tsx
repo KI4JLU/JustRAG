@@ -495,6 +495,7 @@ const ChatViewComp = () => {
                   composer={requiresJoin && currentKb ? (
                     <TopicJoinBar
                       key={currentKb.id}
+                      rejoin={!!routeChatId}
                       onJoin={() => kbMgmt.joinTopic(currentKb.id)}
                     />
                   ) : readOnly ? (
@@ -1072,9 +1073,10 @@ const ChatViewComp = () => {
                     </AppShellSidePanel>
                   );
                 })()}
-      {requiresJoin && currentKb && (
-        // A topic opened by its address (a shared link, a chat of a topic the
-        // person left) shows the join card first, as „Entdecken" does.
+      {requiresJoin && currentKb && !routeChatId && (
+        // A topic opened by its address (a shared link) shows the join card
+        // first, as „Entdecken" does. A chat of a topic the person left stays
+        // readable; the join bar in place of the composer blocks writing.
         <TopicJoinGate
           key={currentKb.id}
           kb={currentKb}

@@ -279,6 +279,22 @@ describe('App routing — signed in', () => {
     expect(join).not.toHaveBeenCalled();
   });
 
+  it('keeps a chat of a left public topic readable, with joining in place of the composer', async () => {
+    const left = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin: 'public' };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: left })
+      : gets(url, config));
+
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    expect(await screen.findByText(ANSWERS[C7], {}, SLOW)).toBeVisible();
+    expect(await screen.findByRole('button', { name: translations.joinTopic.de })).toBeVisible();
+    expect(screen.getByText(translations.topicRejoinPrompt.de)).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.getElementById('chat-composer')).toBeNull();
+  });
+
   // Oracle: kbaccess.RequiresJoin — a published public topic takes a
   // membership from system admins and superadmins too; once joined (a view
   // row) their rung still resolves them to admin / owner.

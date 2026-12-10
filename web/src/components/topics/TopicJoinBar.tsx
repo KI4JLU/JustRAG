@@ -7,9 +7,11 @@ import { useTheme } from '../../contexts/ThemeContext';
 
 interface TopicJoinBarProps {
   onJoin: () => Promise<unknown>;
+  /** In a chat of a topic the person left: they join again. */
+  rejoin?: boolean;
 }
 
-export function TopicJoinBar({ onJoin }: TopicJoinBarProps) {
+export function TopicJoinBar({ onJoin, rejoin = false }: TopicJoinBarProps) {
   const { t } = useTheme();
   const [joining, setJoining] = useState(false);
   const join = async () => {
@@ -27,7 +29,7 @@ export function TopicJoinBar({ onJoin }: TopicJoinBarProps) {
         <IconTile tone="tint"><Lock aria-hidden="true" /></IconTile>
       </ItemMedia>
       <ItemContent>
-        <ItemTitle>{t('topicJoinPrompt')}</ItemTitle>
+        <ItemTitle>{t(rejoin ? 'topicRejoinPrompt' : 'topicJoinPrompt')}</ItemTitle>
         <ItemDescription className="line-clamp-none">{t('topicJoinHint')}</ItemDescription>
       </ItemContent>
       <ItemActions>
