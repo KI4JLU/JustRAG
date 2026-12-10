@@ -80,9 +80,8 @@ func (h *Handler) webSearchAvailable(ctx context.Context) error {
 }
 
 // refuseWebSearchTurn decides, before any side effect, whether a turn that
-// asks for web search can honour it. It runs right after the body is
-// validated — before the KB router, before resolveOrCreateChat and before
-// the usage record — so a refusal leaves no chat row and no usage row.
+// asks for web search can honour it. New turns run this check before the KB
+// router, chat creation, and usage recording.
 //
 // It rejects every case that is knowable from the request and the global
 // config alone:

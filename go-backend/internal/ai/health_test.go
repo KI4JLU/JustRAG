@@ -22,16 +22,8 @@ func (s *stubStore) GetActiveAIProvider(_ context.Context) (*ai.AIProviderInfo, 
 	return s.provider, nil
 }
 
-func (s *stubStore) GetAIProviderByID(_ context.Context, _ string) (*ai.AIProviderInfo, error) {
-	return nil, nil
-}
-
 func (s *stubStore) GetAIModelsByProvider(_ context.Context, _ string) ([]ai.AIModelInfo, error) {
 	return s.models, nil
-}
-
-func (s *stubStore) GetKBModelOverrides(_ context.Context, _ string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 // ---------------------------------------------------------------------------

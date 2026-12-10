@@ -40,11 +40,6 @@ export interface AppNavContextValue {
   onViewFiles: () => void;
   /** „Mein Profil" — the settings window on its Profil tab. */
   onViewProfile: () => void;
-  /**
-   * Open a public topic's admin editor (the full-page GlobalKbSettings), from
-   * the admin dialog's „Öffentliche Wissensbasen" section.
-   */
-  onEditGlobalKb: (kb: { id: string; name: string }) => void;
   /** One of the legal pages, from the user menu's "Hilfe" submenu. */
   onViewLegal: (page: LegalPageType) => void;
   /*
@@ -78,6 +73,11 @@ export interface AppNavContextValue {
    * KB-Übersicht — its one entry point, for system admins.
    */
   onOpenRagSettings: (kb: { id: string; name: string }) => void;
+  /**
+   * A topic's settings were edited outside its own view (the admin console's
+   * Globale Themen): the KB lists, the open topic and its start page re-read.
+   */
+  onTopicSettingsEdited?: (kbId: string) => void;
   /** „Benachrichtigungen" — the page behind the sidebar's bell. Optional: shells without the bell omit it. */
   onViewNotifications?: () => void;
   /** Open a chat by its id alone (a notification's „Chat öffnen"); the chat knows its topic. */

@@ -111,12 +111,15 @@ func VisibleActions(sc Scope, actions []Action, allowed []string) []Action {
 			continue
 		}
 		p := PolicyFor(a.Tool)
-		if !slices.Contains(allowed, a.Tool) || !RoleAtLeast(sc.Role, p.RequiresRole) ||
+		if !slices.Contains(allowed, a.Tool) || !roleAllowed(sc, p) ||
 			!capabilityAllowed(sc, p) ||
 			(privilegedInBridge(a.Tool) && !sc.AllowPrivileged) {
 			continue
 		}
 		a.SideEffect, a.RequiresRole, a.RequiresCapability = p.SideEffect, p.RequiresRole, p.RequiresCapability
+		if a.RequiresRole == RoleNone {
+			a.RequiresRole = "" // the frontend shows no role for it
+		}
 		out = append(out, a)
 	}
 	return out

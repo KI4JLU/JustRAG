@@ -318,25 +318,6 @@ func ValidatePromptInput(input, context string) PromptValidationResult {
 }
 
 // ---------------------------------------------------------------------------
-// Convenience wrappers
-// ---------------------------------------------------------------------------
-
-// ValidateMessage validates a chat message.
-func ValidateMessage(msg string) PromptValidationResult {
-	return ValidatePromptInput(msg, "message")
-}
-
-// ValidateQuery validates a search query.
-func ValidateQuery(query string) PromptValidationResult {
-	return ValidatePromptInput(query, "query")
-}
-
-// ValidateTopic validates a topic string.
-func ValidateTopic(topic string) PromptValidationResult {
-	return ValidatePromptInput(topic, "topic")
-}
-
-// ---------------------------------------------------------------------------
 // Security logging
 // ---------------------------------------------------------------------------
 

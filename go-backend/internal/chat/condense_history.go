@@ -52,9 +52,11 @@ func CondenseFromHistory(
 // condenseHistoryFromRows maps stored messages to condense input. Windowing
 // and content caps stay in CondenseFromHistory (historyWindow).
 func condenseHistoryFromRows(rows []MessageRow) []ai.ChatHistoryEntry {
-	history := make([]ai.ChatHistoryEntry, len(rows))
-	for i, m := range rows {
-		history[i] = ai.ChatHistoryEntry{Role: m.Role, Content: m.Content}
+	history := make([]ai.ChatHistoryEntry, 0, len(rows))
+	for _, m := range rows {
+		if !omitFromPromptHistory(m) {
+			history = append(history, ai.ChatHistoryEntry{Role: m.Role, Content: promptHistoryContent(m)})
+		}
 	}
 	return history
 }

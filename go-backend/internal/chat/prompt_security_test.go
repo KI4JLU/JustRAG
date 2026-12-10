@@ -179,30 +179,3 @@ func TestValidatePromptInput_Sanitization(t *testing.T) {
 		}
 	})
 }
-
-// The following three tests are thin sanity checks for the public wrapper
-// functions. Kept flat — a shared table buys nothing here.
-
-func TestValidateMessage(t *testing.T) {
-	t.Parallel()
-	result := ValidateMessage("Hello world")
-	if !result.IsValid {
-		t.Error("expected valid")
-	}
-}
-
-func TestValidateQuery(t *testing.T) {
-	t.Parallel()
-	result := ValidateQuery("search term")
-	if !result.IsValid {
-		t.Error("expected valid")
-	}
-}
-
-func TestValidateTopic(t *testing.T) {
-	t.Parallel()
-	result := ValidateTopic("my topic")
-	if !result.IsValid {
-		t.Error("expected valid")
-	}
-}

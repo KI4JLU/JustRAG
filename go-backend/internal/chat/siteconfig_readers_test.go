@@ -417,7 +417,7 @@ func TestEnrichmentModel_TierFallback(t *testing.T) {
 	// neither
 	r = &fakeSiteConfigReader{values: map[string]*string{}}
 	if got := EnrichmentModel(context.Background(), r); got != "" {
-		t.Errorf("neither set should yield empty (caller falls back to KB default), got %q", got)
+		t.Errorf("neither set should yield empty (caller falls back to the default chat model), got %q", got)
 	}
 }
 
@@ -481,7 +481,7 @@ func TestChatCodeExecEnabled_DefaultOff(t *testing.T) {
 	t.Parallel()
 	r := &fakeSiteConfigReader{values: map[string]*string{}}
 	if ChatCodeExecEnabled(context.Background(), r) {
-		t.Error("default must be off — code_exec is opt-in per KB")
+		t.Error("default must be off")
 	}
 	if ChatCodeExecEnabled(context.Background(), nil) {
 		t.Error("nil reader must yield off")
@@ -682,41 +682,6 @@ func TestCitationValidationEnabled_GarbageValueDefaultsOn(t *testing.T) {
 	}}
 	if !CitationValidationEnabled(context.Background(), r) {
 		t.Error("garbage value should fall through to the new default (on)")
-	}
-}
-
-func TestAdaptiveRoutingEnabled_DefaultOffWhenUnset(t *testing.T) {
-	r := &fakeSiteConfigReader{values: map[string]*string{}}
-	if AdaptiveRoutingEnabled(context.Background(), r) {
-		t.Error("missing key should default to false (no behavior change for existing deployments)")
-	}
-}
-
-func TestAdaptiveRoutingEnabled_ExplicitTrue(t *testing.T) {
-	for _, raw := range []string{"true", "TRUE", "1"} {
-		r := &fakeSiteConfigReader{values: map[string]*string{
-			"adaptive_routing_enabled": strPtr(raw),
-		}}
-		if !AdaptiveRoutingEnabled(context.Background(), r) {
-			t.Errorf("explicit %q should enable adaptive routing", raw)
-		}
-	}
-}
-
-func TestAdaptiveRoutingEnabled_ExplicitFalse(t *testing.T) {
-	for _, raw := range []string{"false", "FALSE", "0", "anything else"} {
-		r := &fakeSiteConfigReader{values: map[string]*string{
-			"adaptive_routing_enabled": strPtr(raw),
-		}}
-		if AdaptiveRoutingEnabled(context.Background(), r) {
-			t.Errorf("non-truthy %q should keep adaptive routing off", raw)
-		}
-	}
-}
-
-func TestAdaptiveRoutingEnabled_NilReader(t *testing.T) {
-	if AdaptiveRoutingEnabled(context.Background(), nil) {
-		t.Error("nil reader should default to false")
 	}
 }
 

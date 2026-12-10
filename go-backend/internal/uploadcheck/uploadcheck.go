@@ -136,12 +136,18 @@ var dangerousExtensions = map[string]bool{
 	".asp": true, ".aspx": true, ".jsp": true, ".jspx": true,
 }
 
+// DangerousName reports whether name has an extension no stored file may
+// have. Windows drops trailing dots and spaces, so "x.exe." counts as "x.exe".
+func DangerousName(name string) bool {
+	return dangerousExtensions[strings.ToLower(filepath.Ext(strings.TrimRight(name, ". ")))]
+}
+
 // ValidateName applies the filename rules every stored file must satisfy:
 // no dangerous extension, a supported extension, and at most MaxFileNameBytes
 // bytes. It returns an *Error carrying the exact upload message, or nil.
 func ValidateName(name string) *Error {
 	ext := strings.ToLower(filepath.Ext(name))
-	if dangerousExtensions[ext] {
+	if DangerousName(name) {
 		return rejected(http.StatusBadRequest, CodeUnsupportedFileType, "File type not allowed")
 	}
 	// Without the supported check an unsupported binary (e.g. a legacy .doc)

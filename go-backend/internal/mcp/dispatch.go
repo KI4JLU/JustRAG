@@ -42,7 +42,11 @@ func (r *Registry) Dispatch(ctx context.Context, kbID, name string, args json.Ra
 		return ToolResult{}, fmt.Errorf("mcp: %s: schema validation: %w", name, err)
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, DefaultToolCallTimeout)
+	timeout := tool.Timeout
+	if timeout <= 0 {
+		timeout = DefaultToolCallTimeout
+	}
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	start := time.Now()

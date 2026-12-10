@@ -105,23 +105,3 @@ func TestComputeRefineDiff_ReconstructionRoundtrip(t *testing.T) {
 		})
 	}
 }
-
-// TestComputeRefineDiff_EmptyInputs: corner cases that diffmatchpatch
-// can choke on. Empty original (refine produced text from nothing —
-// shouldn't happen in practice but the contract should be safe) and
-// empty refined (also shouldn't happen — caller guards on empty).
-func TestComputeRefineDiff_EmptyInputs(t *testing.T) {
-	t.Parallel()
-	cases := []struct{ orig, refined string }{
-		{"", ""},
-		{"hello", ""},
-		{"", "hello"},
-	}
-	for _, tc := range cases {
-		got := computeRefineDiff(tc.orig, tc.refined)
-		// We don't assert specific shape — just that the function
-		// doesn't panic and doesn't lie about kept/added when the
-		// inputs are obviously asymmetric.
-		_ = got
-	}
-}

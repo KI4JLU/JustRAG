@@ -29,8 +29,8 @@ func runFlow(t *testing.T, sc Scope, dispatch DispatchFunc, q string) []*session
 		{ID: "web", Tool: "web_search", Label: "Web"},
 		{ID: "conf", Tool: "confluence_import", Label: "Confluence"},
 		{ID: "upload", FrontendTool: "upload_file", Label: "Upload"},
-		{ID: "code", Tool: "code_exec", Label: "nope"},
-	}, []string{"web_search", "confluence_import", "code_exec"})
+		{ID: "code", Tool: "sql_query", Label: "nope"},
+	}, []string{"web_search", "confluence_import", "sql_query"})
 	done := workflow.NewFunctionNode("done", func(_ agent.Context, r RetrieveResult) (string, error) { return "ok", nil }, workflow.NodeConfig{})
 	a, err := workflowagent.New(workflowagent.Config{Name: "f", Edges: workflow.Concat(
 		workflow.Chain(workflow.Start, ret),
@@ -82,7 +82,7 @@ func TestRetrieveFoundDoesNotPause(t *testing.T) {
 }
 
 func TestSuggestFiltersActionsByRoleAndAllowlist(t *testing.T) {
-	// view role: no confluence_import (needs edit); AllowPrivileged shows code_exec.
+	// view role: no confluence_import (needs edit); AllowPrivileged shows sql_query.
 	evs := runFlow(t, Scope{UserID: "u", KBID: "kb", Role: "view", AllowPrivileged: true}, searchReturning(nil), "q")
 	p, ids := actionIDs(t, requested(evs))
 	if p["reason"] != RouteNoEvidence || len(ids) != 3 || ids[0] != "web" || ids[1] != "upload" || ids[2] != "code" {

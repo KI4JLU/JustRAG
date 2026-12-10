@@ -42,7 +42,7 @@ function fakeLocks() {
   };
 }
 
-const handlers = () => ({ onOpen: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn() });
+const handlers = () => ({ onOpen: vi.fn(), onConnect: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn() });
 const flush = () => new Promise((r) => setTimeout(r, 20));
 const key = streamKey('u1');
 
@@ -64,10 +64,13 @@ describe('runSharedNotificationStream', () => {
     expect(runs).toHaveLength(1);
 
     runs[0].handlers.onOpen();
+    runs[0].handlers.onConnect?.();
     runs[0].handlers.onUnread({ count: 2, announcements: 0 });
     await flush();
     expect(a.onUnread).toHaveBeenCalledWith({ count: 2, announcements: 0 });
     expect(b.onOpen).toHaveBeenCalledTimes(1);
+    expect(a.onConnect).toHaveBeenCalledTimes(1);
+    expect(b.onConnect).toHaveBeenCalledTimes(1);
     expect(b.onUnread).toHaveBeenCalledWith({ count: 2, announcements: 0 });
     ca.abort();
     cb.abort();

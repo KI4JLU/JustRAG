@@ -9,13 +9,6 @@ import (
 // Compile-time guard: *PGStore must satisfy Store.
 var _ Store = NewStore(nil)
 
-func TestNewStoreNonNil(t *testing.T) {
-	s := NewStore(nil)
-	if s == nil {
-		t.Fatal("NewStore(nil) returned nil")
-	}
-}
-
 // fakeTableDropper records each DropTablesForFile call, optionally into a
 // shared event-order log (nil = untracked) so http_test.go's DeleteSource
 // tests can additionally assert ordering against another mock's own calls.

@@ -71,7 +71,7 @@ type AdoptStore interface {
 	// exist in that KB (or the id is malformed).
 	GetLegacy(ctx context.Context, fileID, kbID string) (*LegacyFile, error)
 	UserExists(ctx context.Context, userID string) (bool, error)
-	// FindBySHA returns the owner's library row with that hash, or (nil, nil).
+	// FindBySHA returns the owner's ordinary file with that hash, or (nil, nil).
 	FindBySHA(ctx context.Context, ownerID, sha string) (*UserFile, error)
 	// LinkFile is the guarded UPDATE: it sets user_file_id/storage_path (and
 	// uploaded_by when NULL) only while user_file_id IS NULL and the status is
@@ -401,6 +401,26 @@ func TextLibraryName(title string) string {
 	}
 	if name == "" {
 		name = "text"
+	}
+	return name + ext
+}
+
+// ResearchLibraryName is a research report's name in the library: its goal
+// as TextLibraryName shapes a title, always with ".md" (the report is
+// Markdown, whatever the goal ends in).
+func ResearchLibraryName(goal string) string {
+	name := strings.NewReplacer("/", "-", "\\", "-", "\n", " ", "\r", " ").Replace(strings.TrimSpace(goal))
+	const ext = ".md"
+	limit := maxNameBytes - len(ext)
+	if len(name) > limit {
+		cut := limit
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut--
+		}
+		name = strings.TrimSpace(name[:cut])
+	}
+	if name == "" {
+		name = "research"
 	}
 	return name + ext
 }

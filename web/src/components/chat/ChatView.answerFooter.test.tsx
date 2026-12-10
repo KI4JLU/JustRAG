@@ -1,6 +1,7 @@
 import { createComposerDraft } from '../../hooks/composerDraft';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { translations } from '../../i18n/translations';
 import { ChatView } from './ChatView';
 import type { Message, KnowledgeBase, KbCapabilities } from '../../types';
 
@@ -11,7 +12,7 @@ import type { Message, KnowledgeBase, KbCapabilities } from '../../types';
 
 vi.mock('../../contexts/ThemeContext', () => ({
   useTheme: () => ({
-    t: (key: string) => key,
+    t: (key: string) => key === 'chatTurnInterrupted' ? translations.chatTurnInterrupted.de : key,
     language: 'en' as const,
     theme: 'light' as const,
     toggleTheme: vi.fn(),
@@ -40,7 +41,7 @@ let hasFiles = true;
 const currentKb = (): KnowledgeBase => ({
   id: 'kb1', name: 'Handbuch', description: null, userId: 'someone-else',
   createdAt: '2026-01-01', isPro: false, isGlobal: false,
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
   capabilities,
 });
 const handlePdfSourceOpen = vi.fn();
@@ -66,6 +67,10 @@ const answer: Message = {
 };
 let messages: Message[] = [answer];
 let loading = false;
+let canStopTurn = false;
+let stoppingTurn = false;
+const stopTurn = vi.fn();
+const regenerate = vi.fn();
 
 const draft = createComposerDraft();
 vi.mock('../../contexts/KbChatContext', () => ({
@@ -80,18 +85,16 @@ vi.mock('../../contexts/KbChatContext', () => ({
       setEditingMessageId: vi.fn(),
       setForkPointId: vi.fn(),
       draft,
-      loading,
+      loading, canStopTurn, stoppingTurn, stopTurn,
       textareaRef: { current: null },
       handleFollowUpClick: vi.fn(),
       handleStartEdit: vi.fn(),
       handleEditSubmit: vi.fn(),
       handleForkFromMessage: vi.fn(),
-      handleRegenerate: vi.fn(),
+      handleRegenerate: regenerate,
       handleFeedback: vi.fn(),
       handleSendMessage: (e: { preventDefault: () => void }) => e.preventDefault(),
       fetchChats: vi.fn(),
-      loadedResearchSession: null,
-      setLoadedResearchSession: vi.fn(),
     },
     enhance: null,
     setEnhance: vi.fn(),
@@ -128,6 +131,7 @@ beforeEach(() => {
   files = [{ id: 'f1', selected: true }];
   hasFiles = true;
   loading = false;
+  regenerate.mockClear();
 });
 
 /* Oracle: the owner's decisions for the message footer (2026-10-22, revised)
@@ -137,6 +141,58 @@ beforeEach(() => {
 describe('ChatView — message footer', () => {
   const older: Message = { ...answer, id: 'ai0' };
   const question: Message = { id: 'u1', role: 'user', content: 'Und der Beitrag?' };
+
+  it.each([
+    { turnStatus: 'failed', turnReason: 'timeout', notice: 'chatTurnTimeout', action: 'chatTurnRetry', handler: regenerate },
+    { turnStatus: 'failed', turnReason: 'error', notice: 'chatTurnError', action: 'chatTurnRetry', handler: regenerate },
+    { turnStatus: 'failed', turnReason: 'interrupted', notice: 'Die Antwort wurde unterbrochen, weil die Verbindung zum Server unterbrochen wurde.', action: 'chatTurnRetry', handler: regenerate },
+  ] as const)('shows a persistent notice with its action for $turnStatus $turnReason', ({ turnStatus, notice, action, handler, ...reason }) => {
+    messages = [{ ...answer, turnStatus, ...reason }];
+    render(<ChatView />);
+    expect(screen.getByText(notice)).toBeVisible();
+    expect(screen.getByText(/Der Beitrag beträgt 50 EUR/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    expect(handler).toHaveBeenLastCalledWith(answer.id);
+  });
+
+  // Oracle: Sten's decision (2026-12-07) — a stopped answer gets no
+  // "Continue" action; the user writes a follow-up.
+  it('shows the stopped notice without an action', () => {
+    messages = [{ ...answer, turnStatus: 'stopped' }];
+    render(<ChatView />);
+    expect(screen.getByText('chatTurnStopped')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'chatTurnContinue' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chatTurnRetry' })).toBeNull();
+  });
+
+  // Oracle: Sten's decision (2026-12-06) — a stopped or failed answer's notice
+  // says why it ended; "no matching sources" under it only confuses.
+  it.each([
+    [undefined, undefined, true],
+    ['stopped', undefined, false],
+    ['failed', 'interrupted', false],
+  ] as const)('shows "no matching sources" under a %s answer without citations: %s', (turnStatus, turnReason, shown) => {
+    messages = [{ id: 'ai2', role: 'ai', content: 'Teilantwort', turnStatus, turnReason }];
+    render(<ChatView />);
+    expect(screen.queryByTestId('no-sources') !== null).toBe(shown);
+  });
+
+  it('keeps Regenerate on an earlier saved answer during a legacy stream', async () => {
+    loading = true;
+    messages = [older, question, { id: 'temp-ai-pending', role: 'ai', content: 'Streaming reply' }];
+    render(<ChatView />);
+    fireEvent.contextMenu(screen.getByText(/Der Beitrag beträgt 50 EUR/));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'regenerateResponse' }));
+    expect(regenerate).toHaveBeenCalledExactlyOnceWith(older.id);
+  });
+
+  it('offers Retry on the branch after an ambiguous regenerate send', () => {
+    const error: Message = { id: 'temp-error-branch-send', role: 'ai', content: 'Could not reach the server', retryRegenerate: true };
+    messages = [question, error];
+    render(<ChatView />);
+    fireEvent.click(screen.getByRole('button', { name: 'chatTurnRetry' }));
+    expect(regenerate).toHaveBeenCalledExactlyOnceWith(error.id);
+  });
 
   it('touch: hides every answer footer at rest, the last one included', () => {
     messages = [older, question, answer];
@@ -172,6 +228,22 @@ describe('ChatView — message footer', () => {
 
   // Oracle: owner feedback (2026-10-22) — before the first token a spinner,
   // not a shimmering „Denke nach …" that reads like the reasoning trigger.
+  it('puts Stop in the composer while an async answer is running', () => {
+    loading = true;
+    canStopTurn = true;
+    try {
+      const { rerender } = render(<ChatView />);
+      fireEvent.click(screen.getByRole('button', { name: 'chatTurnStop' }));
+      expect(stopTurn).toHaveBeenCalledOnce();
+      stoppingTurn = true;
+      rerender(<ChatView key="stopping" />);
+      expect(screen.getByRole('button', { name: 'chatTurnStopping' })).toBeDisabled();
+    } finally {
+      canStopTurn = false;
+      stoppingTurn = false;
+    }
+  });
+
   it('marks the wait for the first token with a spinner, not a thinking label', () => {
     loading = true;
     messages = [question, { id: 'temp-ai-1', role: 'ai', content: '' }];
@@ -179,6 +251,16 @@ describe('ChatView — message footer', () => {
     const line = screen.getByTestId('chat-status-line');
     expect(within(line).getByRole('status')).toHaveTextContent('preparingAnswer');
     expect(line).not.toHaveTextContent('thinking');
+  });
+
+  // Oracle: Sten's request (2026-12-07) — a send over the limit waits in the
+  // queue, and the chat says so instead of showing the typing dots.
+  it('shows a queued answer as waiting, without the loading dots', () => {
+    loading = true;
+    messages = [question, { id: 'temp-ai-1', role: 'ai', content: '', turnStatus: 'running', turnQueued: true }];
+    render(<ChatView />);
+    expect(screen.getByRole('status')).toHaveTextContent('chatTurnQueued');
+    expect(screen.queryByTestId('chat-status-line')).not.toBeInTheDocument();
   });
 
   it('keeps the deep-search wait distinguishable', () => {

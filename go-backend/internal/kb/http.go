@@ -34,12 +34,6 @@ type KBRow struct {
 	SystemPrompt   *string   `json:"systemPrompt"   db:"system_prompt"`
 	HeaderText     *string   `json:"headerText"     db:"header_text"`
 	ExamplePrompts *string   `json:"examplePrompts" db:"example_prompts"`
-	AIConfigID     *string   `json:"aiConfigId"     db:"ai_config_id"`
-	ChatModel      *string   `json:"chatModel"      db:"chat_model"`
-	EmbeddingModel *string   `json:"embeddingModel" db:"embedding_model"`
-	RerankModel    *string   `json:"rerankModel"    db:"rerank_model"`
-	TTSModel       *string   `json:"ttsModel"       db:"tts_model"`
-	SttModel       *string   `json:"sttModel"       db:"stt_model"`
 	ChunkSize      *int      `json:"chunkSize"      db:"chunk_size"`
 	ChunkOverlap   *int      `json:"chunkOverlap"   db:"chunk_overlap"`
 	CreatedAt      time.Time `json:"createdAt"      db:"created_at"`

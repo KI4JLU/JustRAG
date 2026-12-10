@@ -18,6 +18,8 @@ interface WebSearchProps {
     webResearchRunning: boolean;
     webResearchStatus: string | null;
     webResearchProgress: { step: number; total: number };
+    /** False until the server named the run (the start request is still out). */
+    webResearchCanCancel: boolean;
     onCancelWebResearch: () => void;
     hasResults?: boolean;
     onOpenWebResults?: () => void;
@@ -169,14 +171,18 @@ const SourcesGridComp: React.FC<SourcesGridProps> = ({ onSelect, webSearch }) =>
                                     />
                                 </div>
                                 <div className="sources-grid__research-row">
-                                    <span className="sources-grid__research-text">
+                                    <span className="sources-grid__research-text" role="status">
                                         {webSearch.webResearchStatus}
-                                        {webSearch.webResearchProgress.step > 0 && ` (${webSearch.webResearchProgress.step}/${webSearch.webResearchProgress.total})`}
+                                        {webSearch.webResearchRunning && webSearch.webResearchProgress.step > 0 && ` (${webSearch.webResearchProgress.step}/${webSearch.webResearchProgress.total})`}
+                                        {/* The run is the server's: a closed tab does not stop it. */}
+                                        {webSearch.webResearchRunning && (
+                                            <span className="block">{t('researchInBackground')}</span>
+                                        )}
                                     </span>
                                     {webSearch.webResearchRunning && (
                                         <Tooltip>
                                             <TooltipTrigger asChild>
-                                                <button onClick={webSearch.onCancelWebResearch} className="sources-grid__research-cancel" aria-label={t('cancelResearch')}>
+                                                <button onClick={webSearch.onCancelWebResearch} disabled={!webSearch.webResearchCanCancel} className="sources-grid__research-cancel" aria-label={t('cancelResearch')}>
                                                     <X size={12} />
                                                 </button>
                                             </TooltipTrigger>

@@ -27,7 +27,7 @@ const tFor = (lang: Language) => (k: string) => (translations as Record<string, 
 function kb(over: Partial<KnowledgeBase> = {}): KnowledgeBase {
   return {
     id: 'kb-1', name: 'FAQ Test', description: null, userId: 'user-1', createdAt: '2026-01-05T09:00:00Z',
-    isPro: false, aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+    isPro: false, 
     visibility: 'private', memberCount: 1, myRole: 'owner',
     ...over,
   };

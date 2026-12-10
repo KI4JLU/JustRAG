@@ -22,6 +22,9 @@ export interface ErrorInfo {
 
 /** Error code → translation key. Keys with `{name}` need the file name. */
 const CODE_KEYS: Record<string, string> = {
+  chat_turn_busy: 'chatTurnBusy',
+  chat_turn_limit: 'chatTurnLimit',
+  chat_turn_config_unavailable: 'chatTurnConfigUnavailable',
   file_too_large: 'errorFileTooLarge',
   quota_exceeded: 'errorQuotaExceeded',
   kb_full: 'errorKbFull',
@@ -32,6 +35,8 @@ const CODE_KEYS: Record<string, string> = {
   file_name_too_long: 'errorFileNameTooLong',
   parse_timeout: 'errorParseTimeout',
   already_in_kb: 'errorAlreadyInKb',
+  duplicate_content: 'textDuplicateTitle',
+  duplicate_file_unavailable: 'textDuplicateUnavailable',
   too_large_for_context: 'errorTooLongForContext',
   invalid_upload: 'errorUploadFailed',
   translator_model_failed: 'errorTranslatorModelFailed',
@@ -73,6 +78,8 @@ const CODE_KEYS: Record<string, string> = {
   invalid_technical_kind: 'techInvalidKind',
   invalid_tech_report_filter: 'techInvalidFilter',
   invalid_tech_report_update: 'techInvalidUpdate',
+  research_busy: 'researchBusy',
+  research_storing: 'researchCancelTooLate',
 };
 
 /** Codes that say something about one file the user attached or uploaded. */

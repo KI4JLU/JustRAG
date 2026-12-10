@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -36,7 +37,16 @@ func NewProducers(pool *pgxpool.Pool, svc *Service) *Producers {
 type fileInfo struct {
 	kbID, kbTitle, name, status, errMsg, uploadedBy, origin string
 	sourceType, sourceName                                  string
+	// freshReport: a topic copy a research run wrote within
+	// researchReportWindow (not a re-ingest of an older report, nor another
+	// file of origin research).
+	freshReport bool
 }
+
+// researchReportWindow is how long after its run ended the ingest of a
+// report's topic copy counts as that run's result (the research_completed
+// notification); a later ingest is a re-ingest, reported like any file.
+const researchReportWindow = 24 * time.Hour
 
 // FileFinished reports a file whose ingest task ended for good (see
 // worker.NotifyOnFinish):
@@ -101,6 +111,14 @@ func (p *Producers) FileFinished(ctx context.Context, fileID string) {
 			if details {
 				ev.FileID = fileID
 			}
+			if f.freshReport && completed {
+				// A research run's report: its own entry, never coalesced
+				// with uploads — the user waited for this one. A copy whose
+				// ingest failed stays ingest_failed: the report is in the
+				// library all the same, only the topic could not index it.
+				data["goal"] = f.name
+				ev.Type, ev.CoalesceKey = TypeResearchCompleted, ""
+			}
 			for _, id := range p.svc.Notify(ctx, ev, f.uploadedBy) {
 				told[id] = true
 			}
@@ -157,10 +175,15 @@ func (p *Producers) loadFile(ctx context.Context, fileID string) (fileInfo, erro
 		f                     fileInfo
 		rss, confluence, repo *string
 		feedURL               string
+		fresh                 *bool
 	)
 	err := p.pool.QueryRow(ctx, `
 		SELECT f.kb_id::text, kb.name, f.name, f.status, COALESCE(f.error_message, ''),
 		       COALESCE(f.uploaded_by::text, ''), COALESCE(f.origin, ''),
+		       f.origin = '`+originResearch+`' AND EXISTS (
+		           SELECT 1 FROM research_runs r
+		           WHERE r.user_file_id = f.user_file_id
+		             AND r.finished_at > now() - make_interval(secs => $2)),
 		       CASE WHEN f.rss_feed_id IS NOT NULL THEN COALESCE(NULLIF(rf.title, ''), '') END,
 		       COALESCE(rf.url, ''),
 		       CASE WHEN f.confluence_source_id IS NOT NULL THEN COALESCE(cs.root_page_title, '') END,
@@ -170,11 +193,12 @@ func (p *Producers) loadFile(ctx context.Context, fileID string) (fileInfo, erro
 		LEFT JOIN rss_feeds rf ON rf.id = f.rss_feed_id
 		LEFT JOIN confluence_sources cs ON cs.id = f.confluence_source_id
 		LEFT JOIN git_repo_sources gr ON gr.id = f.git_repo_source_id
-		WHERE f.id = $1::uuid`, fileID).Scan(&f.kbID, &f.kbTitle, &f.name, &f.status, &f.errMsg,
-		&f.uploadedBy, &f.origin, &rss, &feedURL, &confluence, &repo)
+		WHERE f.id = $1::uuid`, fileID, researchReportWindow.Seconds()).Scan(&f.kbID, &f.kbTitle, &f.name, &f.status, &f.errMsg,
+		&f.uploadedBy, &f.origin, &fresh, &rss, &feedURL, &confluence, &repo)
 	if err != nil {
 		return fileInfo{}, err
 	}
+	f.freshReport = fresh != nil && *fresh
 	switch {
 	case rss != nil:
 		// An untitled feed shows its host only: the full URL of a private
@@ -364,6 +388,46 @@ func (p *Producers) kbTitle(ctx context.Context, kbID string) (string, bool) {
 		return "", false
 	}
 	return title, true
+}
+
+// originResearch is files.origin of a web research report (Atlas#314).
+const originResearch = "research"
+
+// ResearchFailed tells userID that their web research in kbID ended
+// without a report (the agent failed, or storing the report did). A
+// completed run is reported by FileFinished once its report is indexed.
+func (p *Producers) ResearchFailed(ctx context.Context, userID, kbID, goal string) {
+	if p == nil || p.svc == nil || userID == "" {
+		return
+	}
+	data := map[string]any{"goal": goal}
+	if kbID != "" {
+		if title, ok := p.kbTitle(ctx, kbID); ok {
+			data["kbTitle"] = title
+		} else {
+			kbID = "" // the topic is gone: its id would fail the entry's FK
+		}
+	}
+	p.svc.Notify(ctx, Event{Type: TypeResearchFailed, KBID: kbID, Data: data}, userID)
+}
+
+// ResearchCompleted reports a finished research run whose report no ingest
+// follows: it stays in the library only (kbID ""), or the topic kbID holds
+// the same report already. A report being indexed is reported by
+// FileFinished instead.
+func (p *Producers) ResearchCompleted(ctx context.Context, userID, kbID, goal string) {
+	if p == nil || p.svc == nil || userID == "" {
+		return
+	}
+	data := map[string]any{"goal": goal}
+	if kbID != "" {
+		if title, ok := p.kbTitle(ctx, kbID); ok {
+			data["kbTitle"] = title
+		} else {
+			kbID = ""
+		}
+	}
+	p.svc.Notify(ctx, Event{Type: TypeResearchCompleted, KBID: kbID, Data: data}, userID)
 }
 
 // ChatShared reports that actorID shared a chat with the recipients. It has

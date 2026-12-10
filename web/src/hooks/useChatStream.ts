@@ -8,7 +8,18 @@ import {
 } from '../utils/messageTree';
 import { parseSseStream, SseIdleTimeoutError } from '../utils/sseParser';
 import { errorInfoFromBody, isFileErrorCode, userErrorMessage } from '../utils/userErrors';
+import type { ChatTurnStore } from '../chatTurns/store';
 import { getKbPreview } from '../preview/kbPreview';
+
+interface SendAttempt {
+  body: string;
+  key: string;
+}
+
+export interface RegenerateSend {
+  request?: SendAttempt;
+  refusedAnswerId?: string;
+}
 
 interface UseChatStreamParams {
   currentKb: KnowledgeBase | null;
@@ -28,10 +39,15 @@ interface UseChatStreamParams {
   activeChatIdRef: React.MutableRefObject<string | null>;
   currentKbIdRef: React.RefObject<string | undefined>;
   setActiveChatId: (id: string | null) => void;
+  /** Called as a first send starts; what it returns runs if the send names
+   *  its new chat after the user left it. */
+  onFirstSend?: (kbId: string) => ((chatId: string) => void) | undefined;
   addChat: (chat: ChatEntry) => void;
   reconcileAnswer: (chatId: string, answerId: string) => Promise<void>;
   fetchChats: (kbId: string) => Promise<void>;
   fetchChatsTimerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
+  turns?: ChatTurnStore | null;
+  onBusy?: (chatId: string, turnId: string) => void;
   // Translation
   t: (key: string) => string;
 }
@@ -51,9 +67,9 @@ export function useChatStream({
   currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel, language,
   setMessageTree, messageTreeRef, setActiveLeafId,
-  activeChatIdRef, currentKbIdRef, setActiveChatId, addChat,
+  activeChatIdRef, currentKbIdRef, setActiveChatId, onFirstSend, addChat,
   fetchChats, fetchChatsTimerRef, reconcileAnswer,
-  t,
+  t, turns, onBusy,
 }: UseChatStreamParams) {
   const [loading, setLoading] = useState(false);
   // The stream that is still generating; a new send or a cancel aborts it.
@@ -63,6 +79,7 @@ export function useChatStream({
   const finishingRef = useRef<Set<AbortController>>(new Set());
   const requestIdRef = useRef(0);
   const selectionRef = useRef(0);
+  const attempts = useRef(new Map<string, SendAttempt>());
   // A turn continues saving on the server after navigation. Release this
   // composer's loading state and keep the controller for unmount cleanup.
   const leaveChat = useCallback(() => {
@@ -106,15 +123,18 @@ export function useChatStream({
       // hangs under the named, already-persisted question as a sibling of
       // `aiMessageId`, so the prompt appears exactly once.
       regenerateOf?: { aiMessageId: string; userMessageId: string };
+      regenerateRetry?: RegenerateSend;
     },
   ): Promise<boolean> => {
     // A caller who cannot see the source list sends no selectedFileIds (the
     // turn uses the whole KB); see chatSourceSelection.
     const selection = chatSourceSelection(currentKb, files);
-    if (!userMessage.trim() || !currentKb || loading || !selection.canSend) return false;
+    if (!userMessage.trim() || !currentKb || chatAbortRef.current || !selection.canSend) return false;
     triggerHaptic(HAPTIC_PATTERNS.send);
 
     const regenerateOf = opts?.regenerateOf;
+    const regenerateRetry = opts?.regenerateRetry;
+    const previousErrorId = regenerateRetry?.refusedAnswerId;
 
     // The active leaf can be an unpersisted temp id (e.g. a temp-error node from
     // a failed send). Resolve to the nearest persisted ancestor so we never post
@@ -127,45 +147,63 @@ export function useChatStream({
     for (let cur = rawParentId ?? undefined; cur && cur !== parentId; cur = messageTreeRef.current.get(cur)?.parentMessageId ?? undefined) {
       if (refusedQuestionIdsRef.current.has(cur)) refusedQuestionId = cur;
     }
-    const tempUserMsgId = `temp-user-${Date.now()}`;
+    const requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+    const tempUserMsgId = `temp-user-${requestKey}`;
     const sentAt = new Date().toISOString();
-    const tempAiMsgId = `temp-ai-${Date.now()}`;
+    const tempAiMsgId = `temp-ai-${requestKey}`;
 
     // Everything below hangs off the turn's question. On a regenerate that is
     // the existing, already-persisted one; otherwise it is the placeholder we
     // are about to insert.
     const userNodeId = regenerateOf?.userMessageId ?? tempUserMsgId;
 
+    const question: Message | undefined = regenerateOf ? undefined : {
+      id: tempUserMsgId,
+      createdAt: sentAt,
+      parentMessageId: parentId,
+      role: 'user',
+      content: userMessage,
+      ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
+    };
+    const answer: Message = {
+      id: tempAiMsgId, createdAt: sentAt, parentMessageId: userNodeId, role: 'ai', content: '',
+    };
     if (refusedQuestionId) refusedQuestionIdsRef.current.delete(refusedQuestionId);
     setMessageTree(prev => {
-      let tree = refusedQuestionId ? removeSubtree(prev, refusedQuestionId) : prev;
-      if (!regenerateOf) {
-        tree = addMessageToTree(tree, {
-          id: tempUserMsgId,
-          createdAt: sentAt,
-          parentMessageId: parentId,
-          role: 'user',
-          content: userMessage,
-          ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
-        });
-      }
-      const aiMsg: Message = {
-        id: tempAiMsgId,
-        createdAt: sentAt,
-        parentMessageId: userNodeId,
-        role: 'ai',
-        content: '',
-      };
-      tree = addMessageToTree(tree, aiMsg);
-      return tree;
+      const replaced = previousErrorId ?? refusedQuestionId;
+      let tree = replaced ? removeSubtree(prev, replaced) : prev;
+      if (question) tree = addMessageToTree(tree, question);
+      return addMessageToTree(tree, answer);
     });
     setActiveLeafId(tempAiMsgId);
     const thisRequestId = ++requestIdRef.current;
     let originChatId = activeChatIdRef.current;
+    const onHiddenChatCreated = originChatId ? undefined : onFirstSend?.(currentKb.id);
     const preview = getKbPreview();
     const previewRole = preview?.kbId === currentKb.id ? preview.role : null;
     const originSelection = selectionRef.current;
-    const leftChat = () => selectionRef.current !== originSelection;
+    const leftChat = () => selectionRef.current !== originSelection || currentKbIdRef.current !== currentKb.id
+      || activeChatIdRef.current !== originChatId;
+    const identifyChat = (id: string) => {
+      if (originChatId) return;
+      const visible = !leftChat() && !abortController.signal.aborted;
+      originChatId = id;
+      if (visible) setActiveChatId(id);
+      else if (!abortController.signal.aborted) onHiddenChatCreated?.(id);
+      const now = new Date().toISOString();
+      if (!abortController.signal.aborted) addChat({
+        id, kbId: currentKb.id, userId: '', title: userMessage.substring(0, 50), createdAt: now, updatedAt: now,
+        ...(opts?.roleId ? { roleId: opts.roleId } : {}),
+        ...(previewRole ? { previewRole } : {}),
+      });
+    };
+    const refreshChats = () => {
+      if (currentKbIdRef.current !== currentKb.id) return;
+      clearTimeout(fetchChatsTimerRef.current);
+      fetchChatsTimerRef.current = setTimeout(() => {
+        if (currentKbIdRef.current === currentKb.id) void fetchChats(currentKb.id);
+      }, 1000);
+    };
     setLoading(true);
     // Whether the server took the turn (the question is stored from then on).
     // The composer keeps its attachments when it did not, for a retry.
@@ -179,49 +217,58 @@ export function useChatStream({
     let aiNodeId = tempAiMsgId;
     // True once the answer is saved (the `aiMessageId` frame).
     let answerSaved = false;
-    // Abort a previous stream that is still generating; one that is only
-    // finishing keeps running.
-    chatAbortRef.current?.abort();
+    let busyTurnId: string | undefined;
     const abortController = new AbortController();
     chatAbortRef.current = abortController;
 
     try {
+      const body = JSON.stringify({
+        message: userMessage,
+        method: 'semantic',
+        enhance: enhance,
+        chatId: originChatId,
+        // Mutually exclusive: a regenerate names the answer to replace and
+        // the backend derives the question (and its parent) from it. Sending
+        // a parent alongside would insert a second copy of the question.
+        ...(regenerateOf
+          ? { regenerateOfMessageId: regenerateOf.aiMessageId }
+          : { parentMessageId: parentId }),
+        reasoningEnabled: reasoningEnabled,
+        reasoningLevel: reasoningLevel,
+        // Per-turn capability from the composer's + menu: hands the answer
+        // LLM the web_search tool for this turn (chat/web_search_turn.go).
+        // Omitted entirely while the admin gate is closed, so the answer
+        // tools behave as upstream (API.md: absent ≠ false).
+        ...(webSearchEnabled === undefined ? {} : { webSearch: webSearchEnabled }),
+        language,
+        ...(selection.selectedFileIds ? { selectedFileIds: selection.selectedFileIds } : {}),
+        ...(opts?.roleId && !activeChatIdRef.current ? { roleId: opts.roleId } : {}),
+        // Chat attachments as context (API.md § Chat): files uploaded for
+        // this question.
+        ...(opts?.attachmentIds?.length ? { attachmentIds: opts.attachmentIds } : {}),
+      });
+      // A refused or ambiguous request can be retried from its chat. A new
+      // blank composer has its own identity until the server gives it a chat.
+      const scope = JSON.stringify([currentKb.id, originChatId ?? originSelection, previewRole]);
+      const previousAttempt = attempts.current.get(scope);
+      const attempt = regenerateRetry?.request ?? (previousAttempt?.body === body ? previousAttempt : { body, key: requestKey });
+      if (regenerateRetry) regenerateRetry.request = attempt;
+      else attempts.current.set(scope, attempt);
       const response = await authFetch(`${API_BASE_URL}/api/kb/${currentKb.id}/chat?stream=true`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          message: userMessage,
-          method: 'semantic',
-          enhance: enhance,
-          chatId: originChatId,
-          // Mutually exclusive: a regenerate names the answer to replace and
-          // the backend derives the question (and its parent) from it. Sending
-          // a parent alongside would insert a second copy of the question.
-          ...(regenerateOf
-            ? { regenerateOfMessageId: regenerateOf.aiMessageId }
-            : { parentMessageId: parentId }),
-          reasoningEnabled: reasoningEnabled,
-          reasoningLevel: reasoningLevel,
-          // Per-turn capability from the composer's + menu: hands the answer
-          // LLM the web_search tool for this turn (chat/web_search_turn.go).
-          // Omitted entirely while the admin gate is closed, so the answer
-          // tools behave as upstream (API.md: absent ≠ false).
-          ...(webSearchEnabled === undefined ? {} : { webSearch: webSearchEnabled }),
-          language,
-          ...(selection.selectedFileIds ? { selectedFileIds: selection.selectedFileIds } : {}),
-          ...(opts?.roleId && !activeChatIdRef.current ? { roleId: opts.roleId } : {}),
-          // Chat attachments as context (API.md § Chat): files uploaded for
-          // this question.
-          ...(opts?.attachmentIds?.length ? { attachmentIds: opts.attachmentIds } : {}),
-        }),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `"${attempt.key}"` },
+        body: attempt.body,
         signal: abortController.signal,
       });
+      if (abortController.signal.aborted) return false;
 
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         const info = errorInfoFromBody(response.status, errorData);
+        if (info.code === 'chat_turn_busy') {
+          const id = (errorData as { runningTurnId?: unknown } | null)?.runningTurnId;
+          if (typeof id === 'string') busyTurnId = id;
+        }
         // A send refers to its attachments by id; a file refusal carries the
         // attachment's fileName so the message can say which one to remove.
         const fileName = (errorData as { fileName?: unknown } | null)?.fileName;
@@ -238,6 +285,16 @@ export function useChatStream({
       }
 
       accepted = true;
+      if (attempts.current.get(scope) === attempt) attempts.current.delete(scope);
+      const turnId = response.headers?.get('X-Chat-Turn-Id');
+      const chatId = response.headers?.get('X-Chat-Id');
+      if (turns && turnId && chatId) {
+        identifyChat(chatId);
+        turns.accept(chatId, turnId, response, abortController, { question, answer });
+        if (!leftChat()) opts?.onAccepted?.();
+        refreshChats();
+        return true;
+      }
       opts?.onAccepted?.();
       const reader = response.body?.getReader();
       if (!reader) throw new Error(t('noReaderError'));
@@ -257,17 +314,7 @@ export function useChatStream({
         onParseError: (e) => { console.error('Error parsing SSE data:', e); },
         onEvent: (data: unknown) => {
           const event = data as Record<string, unknown>;
-          if (!originChatId && typeof event.chatId === 'string' && event.chatId) {
-            const id = event.chatId;
-            originChatId = id;
-            if (!leftChat()) setActiveChatId(id);
-            const now = new Date().toISOString();
-            addChat({
-              id, kbId: currentKb.id, userId: '', title: userMessage.substring(0, 50), createdAt: now, updatedAt: now,
-              ...(opts?.roleId ? { roleId: opts.roleId } : {}),
-              ...(previewRole ? { previewRole } : {}),
-            });
-          }
+          if (typeof event.chatId === 'string' && event.chatId) identifyChat(event.chatId);
           if (leftChat()) {
             if (typeof event.aiMessageId === 'string') {
               aiNodeId = event.aiMessageId;
@@ -369,7 +416,10 @@ export function useChatStream({
             // Atomically remap the tree node and update the active leaf in a single state update
             // to prevent an intermediate render where activeLeafId points to a non-existent node
             setMessageTree(prev => remapMessageId(prev, prevAiTempId, event.aiMessageId as string));
-            setActiveLeafId(event.aiMessageId as string);
+            if (requestIdRef.current === thisRequestId) {
+              setActiveLeafId(aiNodeId);
+              if (!answerSaved && originChatId) turns?.legacyAnswerSaved(originChatId, aiNodeId);
+            }
             // The answer is saved: free the composer and keep this stream
             // for the post-response frames.
             answerSaved = true;
@@ -407,8 +457,8 @@ export function useChatStream({
               });
             });
           }
-          if (event.content) {
-            aiMessageContent += event.content as string;
+          if (typeof event.replaceText === 'string' || event.content) {
+            aiMessageContent = typeof event.replaceText === 'string' ? event.replaceText : aiMessageContent + (event.content as string);
             setMessageTree(prev => updateMessageInTree(prev, aiNodeId, {
               content: aiMessageContent,
               sources: aiSources,
@@ -437,12 +487,7 @@ export function useChatStream({
         },
       });
 
-      if (currentKbIdRef.current !== currentKb.id) return accepted;
-      clearTimeout(fetchChatsTimerRef.current);
-      fetchChatsTimerRef.current = setTimeout(() => {
-        if (currentKbIdRef.current === currentKb.id) void fetchChats(currentKb.id);
-      }, 1000);
-
+      refreshChats();
     } catch (err: unknown) {
       if (leftChat()) return accepted;
       // Ignore abort errors (user navigated away or sent a new message)
@@ -455,17 +500,20 @@ export function useChatStream({
       }
       console.error('Chat failed:', err);
       if (!accepted && !regenerateOf) refusedQuestionIdsRef.current.add(tempUserMsgId);
-      const errorMsgId = `temp-error-${Date.now()}`;
+      const errorMsgId = `temp-error-${requestKey}`;
+      if (!accepted && regenerateRetry) regenerateRetry.refusedAnswerId = errorMsgId;
       let content = refusal ?? t('aiGenericError');
       if (err instanceof SseIdleTimeoutError) content = t('errorAnswerTimeout');
       else if (err instanceof TypeError) content = t('errorServiceUnavailable'); // fetch: network failure
-      setMessageTree(prev => addMessageToTree(prev, {
-        id: errorMsgId,
-        parentMessageId: userNodeId,
-        role: 'ai',
-        content,
-      }));
+      setMessageTree(prev => {
+        const tree = regenerateRetry ? removeSubtree(prev, tempAiMsgId) : prev;
+        return addMessageToTree(tree, {
+          id: errorMsgId, parentMessageId: userNodeId, role: 'ai', content,
+          ...(regenerateRetry && !accepted && { retryRegenerate: true }),
+        });
+      });
       setActiveLeafId(errorMsgId);
+      if (busyTurnId && originChatId) onBusy?.(originChatId, busyTurnId);
     } finally {
       if (!abortController.signal.aborted && leftChat() && answerSaved && originChatId && activeChatIdRef.current === originChatId) {
         void reconcileAnswer(originChatId, aiNodeId);
@@ -480,7 +528,7 @@ export function useChatStream({
       }
     }
     return accepted;
-  }, [currentKb, loading, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, setActiveLeafId, addChat, setMessageTree]);
+  }, [currentKb, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, onFirstSend, setActiveLeafId, addChat, setMessageTree, turns, onBusy]);
 
   const cancelStream = useCallback(() => {
     chatAbortRef.current?.abort();

@@ -113,11 +113,3 @@ func TestDocumentsWithNameMarkerPropagatesError(t *testing.T) {
 		t.Fatalf("expected error to propagate, got %v", err)
 	}
 }
-
-// TestNewReturnsRecencyLister is a compile-time-adjacent smoke test that
-// New's return value satisfies chat.RecencyLister with a nil pool (no DB
-// call is made by New itself). Mutation: changing New's return type away
-// from chat.RecencyLister fails to compile, which is caught here.
-func TestNewReturnsRecencyLister(t *testing.T) {
-	var _ chat.RecencyLister = New(nil)
-}

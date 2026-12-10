@@ -209,7 +209,7 @@ function SuggestionsEditor({ value, onChange, dynamicSample, sampleLoading, onNe
                                         focusIndex.current = to;
                                         move(i, to);
                                     }}
-                                    className="min-w-32 max-w-full border-0 bg-transparent px-1 py-1.5 text-on-surface outline-none [field-sizing:content] placeholder:text-on-surface-variant"
+                                    className="min-w-32 max-w-full border-0 bg-transparent px-1 py-1.5 text-on-surface outline-none [field-sizing:content] placeholder:text-placeholder"
                                 />
                                 {/* eslint-disable-next-line design-system/no-raw-ui-elements -- the chip's own small remove control */}
                                 <button

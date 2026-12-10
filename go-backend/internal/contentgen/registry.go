@@ -67,7 +67,7 @@ var TextArtifacts = []ArtifactSpec{
 
 // GenerateArtifact returns an http.HandlerFunc that retrieves KB context for the
 // requested topic, generates a markdown document with the artifact's system
-// prompt (using the KB chat model), and stores it as
+// prompt (using the default chat model), and stores it as
 // {"text": markdown}. Runs inline — a single LLM call, no worker needed.
 func (h *Handler) GenerateArtifact(spec ArtifactSpec) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -1,18 +1,22 @@
-import { useState, useEffect } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { useState, useEffect, type MouseEvent } from 'react';
 import DOMPurify from 'dompurify';
-import { Button, Container, PageHeader, Spinner } from '@ki4jlu/design-system';
+import { Container, PageHeader, Spinner } from '@ki4jlu/design-system';
+import { useRouter } from '@tanstack/react-router';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import type { Language } from '../i18n/translations';
 import { appNameFrom, appNameText } from '../utils/appName';
 import { renameDefaultAppName } from '../utils/appNameShell';
+import { AppLogo } from '../components/shell/AppLogo';
+import { useAppNavigate } from '../routing/navigation';
+import { isPlainClick } from '../routing/legal';
 
-export type LegalPageType = 'terms' | 'privacy' | 'accessibility';
+import type { LegalPageType } from '../routing/legal';
+
+export type { LegalPageType };
 
 interface LegalPageProps {
   page: LegalPageType;
-  onBack: () => void;
   /** The documents name the service by the default app name; the configured one replaces it. */
   siteConfigs?: Record<string, string> | null;
 }
@@ -29,10 +33,12 @@ const htmlFiles: Record<LegalPageType, Record<Language, string>> = {
   accessibility: { de: '/legal/accessibility-de.html', en: '/legal/accessibility-en.html' },
 };
 
-export function LegalPage({ page, onBack, siteConfigs }: LegalPageProps) {
+export function LegalPage({ page, siteConfigs }: LegalPageProps) {
   const appName = appNameText(appNameFrom(siteConfigs));
   const { t, language } = useTheme();
   const toast = useToast();
+  const navigateTo = useAppNavigate();
+  const homeHref = useRouter().buildLocation({ to: '/' }).href;
   // Loaded content is keyed by page+language; `loading` is derived during
   // render (no synchronous setState in the effect — state only changes in the
   // fetch continuations).
@@ -97,13 +103,10 @@ export function LegalPage({ page, onBack, siteConfigs }: LegalPageProps) {
    * same change: with a real PageHeader the two headings would sit adjacent
    * and the page would ship visibly broken).
    *
-   * THE BACK CONTROL sits in `PageHeader`'s `actions` slot — the header row's
-   * right-hand side — as an `outline` Button rather than the previous
-   * `variant="link" className="px-0"`. A link-styled control was right when
-   * it sat inside the card body above the prose; in the header's action area
-   * it would read as a stray piece of body text next to the page title, and
-   * `outline` is the quiet-but-real control the DS offers for a secondary
-   * page action.
+   * THE WAY HOME is `PageHeader`'s `home`: the app's logo above the title,
+   * linking to `/` — the login signed out, the app signed in. The same link
+   * however the page was reached (footer, login, a shared URL), so it names
+   * the app, not a parent page. The header holds the title only.
    *
    * `<main>` stays the landmark and now carries the page ground
    * (`min-h-dvh bg-surface text-on-surface`) that `AuthLayout`'s root used to
@@ -117,12 +120,16 @@ export function LegalPage({ page, onBack, siteConfigs }: LegalPageProps) {
       <Container size="content" className="flex flex-col gap-stack-lg py-gutter md:py-margin-page">
         <PageHeader
           title={t(titleKeys[page])}
-          actions={
-            <Button variant="outline" size="sm" onClick={onBack}>
-              <ArrowLeft size={16} />
-              {t('backToHome')}
-            </Button>
-          }
+          home={{
+            logo: <AppLogo siteConfigs={siteConfigs} size="xl" />,
+            label: t('goToApp').replace('{name}', appName),
+            href: homeHref,
+            onClick: (e: MouseEvent<HTMLAnchorElement>) => {
+              if (!isPlainClick(e)) return;
+              e.preventDefault();
+              navigateTo({ view: 'my-topics' });
+            },
+          }}
         />
 
         {loading ? (

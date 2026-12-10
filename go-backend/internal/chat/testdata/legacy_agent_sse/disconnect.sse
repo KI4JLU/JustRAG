@@ -1,0 +1,18 @@
+id: RUN_STARTED_1000000000000
+data: {"type":"RUN_STARTED","timestamp":1000000000000,"threadId":"00000000-0000-4000-8000-100000000000","runId":"00000000-0000-4000-8000-100000000001"}
+
+id: STEP_STARTED_1000000000000
+data: {"type":"STEP_STARTED","timestamp":1000000000000,"stepName":"agentchat/retrieve"}
+
+id: STEP_FINISHED_1000000000000
+data: {"type":"STEP_FINISHED","timestamp":1000000000000,"stepName":"agentchat/retrieve"}
+
+id: STEP_STARTED_1000000000000
+data: {"type":"STEP_STARTED","timestamp":1000000000000,"stepName":"agentchat/answer"}
+
+id: TEXT_MESSAGE_START_1000000000000
+data: {"type":"TEXT_MESSAGE_START","timestamp":1000000000000,"messageId":"00000000-0000-4000-8000-100000000002","role":"assistant"}
+
+id: TEXT_MESSAGE_CONTENT_1000000000000
+data: {"type":"TEXT_MESSAGE_CONTENT","timestamp":1000000000000,"messageId":"00000000-0000-4000-8000-100000000002","delta":"Erster Teil. "}
+

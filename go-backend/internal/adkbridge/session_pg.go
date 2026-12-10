@@ -23,7 +23,8 @@ import (
 // state shared across sessions, temp: state never persisted, optimistic
 // staleness check on append.
 type PGSessionService struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	history SessionHistory
 }
 
 // NewPGSessionService returns a session service on pool.
@@ -101,6 +102,11 @@ func (s *PGSessionService) Get(ctx context.Context, req *session.GetRequest) (*s
 		if evs, err = s.loadEvents(ctx, req); err != nil {
 			return nil, err
 		}
+		if s.history != nil && ctx.Value(resumeLookupKey{}) == nil {
+			if evs, err = s.history.Project(ctx, req, evs); err != nil {
+				return nil, fmt.Errorf("project session history: %w", err)
+			}
+		}
 	}
 
 	appState, err := fetchAppState(ctx, s.pool, req.AppName)
@@ -120,11 +126,37 @@ func (s *PGSessionService) Get(ctx context.Context, req *session.GetRequest) (*s
 // loadEvents reads the session's events oldest first, honouring After and
 // NumRecentEvents.
 func (s *PGSessionService) loadEvents(ctx context.Context, req *session.GetRequest) ([]*session.Event, error) {
-	q := `SELECT body FROM adk_events WHERE app_name=$1 AND user_id=$2 AND session_id=$3`
+	q := `SELECT e.body FROM adk_events e WHERE e.app_name=$1 AND e.user_id=$2 AND e.session_id=$3`
 	args := []any{req.AppName, req.UserID, req.SessionID}
+	run, _ := ctx.Value(sessionRunKey{}).(sessionRun)
+	lookup, _ := ctx.Value(resumeLookupKey{}).([]string)
+	switch {
+	case len(lookup) > 0:
+		q += ` AND (jsonb_path_query_array(e.body, '$.content.parts[*].functionCall.id') ?| $4::text[]
+			OR jsonb_path_query_array(e.body, '$.content.parts[*].functionResponse.id') ?| $4::text[])`
+		args = append(args, lookup)
+	case run.id != "":
+		const runTag = `body->'customMetadata'->>'` + sessionRunMetadata + `'`
+		q += ` AND (e.` + runTag + ` IN ($4, NULLIF($5, ''))`
+		args = append(args, run.id, run.parent)
+		if run.parent != "" && len(run.interruptIDs) > 0 {
+			// Pre-detachment inline events have no run tag. Their function
+			// call IDs identify the invocation whose full events ADK needs.
+			q += ` OR (e.` + runTag + ` IS NULL AND e.body->>'invocationId' IN (
+				SELECT requested.body->>'invocationId' FROM adk_events requested
+				WHERE requested.app_name=$1 AND requested.user_id=$2 AND requested.session_id=$3
+				  AND requested.` + runTag + ` IS NULL
+				  AND NULLIF(requested.body->>'invocationId', '') IS NOT NULL
+				  AND jsonb_path_query_array(requested.body, '$.content.parts[*].functionCall.id') ?| $6::text[]
+				  AND EXISTS (SELECT 1 FROM agent_runs r WHERE r.id = $5::uuid AND r.chat_turn_id IS NULL)
+			))`
+			args = append(args, run.interruptIDs)
+		}
+		q += `)`
+	}
 	if !req.After.IsZero() {
-		q += ` AND ts >= $4`
 		args = append(args, req.After)
+		q += fmt.Sprintf(` AND e.ts >= $%d`, len(args))
 	}
 	q += ` ORDER BY ts DESC, id DESC`
 	if req.NumRecentEvents > 0 {
@@ -245,6 +277,7 @@ func (s *PGSessionService) AppendEvent(ctx context.Context, cur session.Session,
 	if !ok {
 		return fmt.Errorf("unexpected session type %T", cur)
 	}
+	ev = tagSessionEvent(ctx, ev)
 	sess.appendEvent(ev)
 	ev = trimTempDelta(ev)
 

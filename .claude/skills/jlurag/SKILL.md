@@ -35,7 +35,7 @@ apply *in this codebase* (generic Go advice that conflicts with the repo is list
   `ds/adoption`; without a pointer a backend endpoint reads as dead code and every product
   question (e.g. "two Favoriten concepts") lands as a blocker.
 - **No CI/workflow changes** — except exactly what the maintainer requests in review (e.g.
-  adding a package to `ci.yml`'s integration list), scoped to that request.
+  giving a package its own test step in `ci.yml`), scoped to that request.
 - PR body follows `.github/pull_request_template.md` with scope, risk and operational notes
   (extensions/privileges, CONCURRENTLY index builds, new env/site_config, rate limits).
 - Before opening a PR: merge `origin/development` into the branch (developer, 2026-11-02).
@@ -159,8 +159,8 @@ calls, not by Go CPU. So the order is: query shape → batching → caching → 
 ## 4. Testing
 
 - Unit tests run with no infra: `cd go-backend && go test ./...`.
-- DB-backed tests carry `//go:build integration` and run in CI only if their package is in
-  `ci.yml`'s integration list — a new integration package that isn't listed proves nothing.
+- DB-backed tests carry `//go:build integration`. CI runs every package once with that tag, so a
+  new package needs no entry in `ci.yml` — unless its tests cannot share the database with others.
 - **Run integration tests only against a throwaway database** (create, migrate with `DB_NAME`
   pointed at it, `go test -tags integration -race -count=1 ./internal/<pkg>/...`, drop it) —
   never the dev DB.

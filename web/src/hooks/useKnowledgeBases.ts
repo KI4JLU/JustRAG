@@ -153,9 +153,14 @@ export function useKnowledgeBases({
     }
   }, [setCurrentKb, toast, t]);
 
-  const handleOpenKbById = useCallback(async (id: string) => {
+  // `isCurrent` lets a caller that opens the topic for a later step (a search
+  // hit) drop a late response: when the user has picked something else since,
+  // the topic is neither selected nor navigated to, and this resolves null.
+  const handleOpenKbById = useCallback(async (id: string, isCurrent?: () => boolean) => {
     const kb = await fetchAccessibleKb(id);
-    if (kb) handleSelectKB(kb);
+    if (!kb) return null;
+    if (isCurrent && !isCurrent()) return null;
+    handleSelectKB(kb);
     return kb;
   }, [fetchAccessibleKb, handleSelectKB]);
 
@@ -234,6 +239,27 @@ export function useKnowledgeBases({
     setGlobalKbs(replace);
     setCurrentKb(prev => (prev && prev.id === row.id ? row : prev));
     return row;
+  }, [setCurrentKb]);
+
+  // Re-read one KB after its settings changed elsewhere (the admin console):
+  // the lists and, when it is the open one, the open topic follow.
+  const refreshKb = useCallback(async (kbId: string) => {
+    try {
+      const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${kbId}`);
+      const row = res.data;
+      const replace = (list: KnowledgeBase[]) => list.map(k => (k.id === row.id ? row : k));
+      setKbs(replace);
+      setGlobalKbs(replace);
+      // Only a real change replaces the open topic: a new object re-runs its
+      // file fetch (useKbLifecycle), which would reselect excluded sources.
+      setCurrentKb(prev => {
+        if (!prev || prev.id !== row.id) return prev;
+        const next = { ...prev, ...row };
+        return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+      });
+    } catch (err: unknown) {
+      console.error('Failed to re-read KB:', err);
+    }
   }, [setCurrentKb]);
 
   // Thin caller: removeKb (useKbRemoval) owns the delete-vs-leave decision,
@@ -330,16 +356,9 @@ export function useKnowledgeBases({
     }
   }, [showConfirm, t, handleGoHome, toast, onTopicChatsRemoved]);
 
-  /* The admin console's editor for a public topic. Navigates by id only: the
-   * admin tab's row is a thin projection, so the authenticated app loads the
-   * full row for the URL (resolveKbForRoute) like any deep link. */
-  const handleOpenGlobalKbSettings = useCallback((kbId: string) => {
-    navigateTo({ view: 'global-kb-settings', kbId });
-  }, [navigateTo]);
-
   return {
     kbs, setKbs, globalKbs, setGlobalKbs, kbsStatus,
-    fetchKBs, handleCreateKB, applyKbSelection, handleSelectKB, handleOpenKbById, resolveKbForRoute, isKbDenied, handleRenameKB, saveKbSettings, handleDeleteKB, removingKb,
-    handleToggleFavorite, handleDeleteGlobalKB, handleOpenGlobalKbSettings,
+    fetchKBs, handleCreateKB, applyKbSelection, handleSelectKB, handleOpenKbById, resolveKbForRoute, isKbDenied, handleRenameKB, saveKbSettings, refreshKb, handleDeleteKB, removingKb,
+    handleToggleFavorite, handleDeleteGlobalKB,
   };
 }

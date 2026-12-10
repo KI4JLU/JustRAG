@@ -47,12 +47,6 @@ type globalKBDBRow struct {
 	SystemPrompt   *string   `db:"system_prompt"`
 	HeaderText     *string   `db:"header_text"`
 	ExamplePrompts *string   `db:"example_prompts"`
-	AIConfigID     *string   `db:"ai_config_id"`
-	ChatModel      *string   `db:"chat_model"`
-	EmbeddingModel *string   `db:"embedding_model"`
-	RerankModel    *string   `db:"rerank_model"`
-	TTSModel       *string   `db:"tts_model"`
-	SttModel       *string   `db:"stt_model"`
 	CreatedAt      time.Time `db:"created_at"`
 
 	FileCount      int        `db:"-"`
@@ -63,7 +57,6 @@ type globalKBDBRow struct {
 // Kept as a const so List / Create / Update / no-op SELECT all stay in sync.
 const globalKBSelectCols = `id, name, description, language, is_published,
 	system_prompt, header_text, example_prompts,
-	ai_config_id, chat_model, embedding_model, rerank_model, tts_model, stt_model,
 	created_at`
 
 func toGlobalKBRow(r globalKBDBRow) GlobalKBRow {
@@ -223,24 +216,6 @@ func (s *PGStore) UpdateGlobalKB(ctx context.Context, id string, data GlobalKBUp
 	}
 	if data.ExamplePrompts != nil || data.NullFields["examplePrompts"] {
 		setOrNull("example_prompts", "examplePrompts", data.ExamplePrompts)
-	}
-	if data.AIConfigID != nil || data.NullFields["aiConfigId"] {
-		setOrNull("ai_config_id", "aiConfigId", data.AIConfigID)
-	}
-	if data.ChatModel != nil || data.NullFields["chatModel"] {
-		setOrNull("chat_model", "chatModel", data.ChatModel)
-	}
-	if data.EmbeddingModel != nil || data.NullFields["embeddingModel"] {
-		setOrNull("embedding_model", "embeddingModel", data.EmbeddingModel)
-	}
-	if data.RerankModel != nil || data.NullFields["rerankModel"] {
-		setOrNull("rerank_model", "rerankModel", data.RerankModel)
-	}
-	if data.TTSModel != nil || data.NullFields["ttsModel"] {
-		setOrNull("tts_model", "ttsModel", data.TTSModel)
-	}
-	if data.SttModel != nil || data.NullFields["sttModel"] {
-		setOrNull("stt_model", "sttModel", data.SttModel)
 	}
 
 	if b.Len() == 0 {
