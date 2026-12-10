@@ -184,7 +184,7 @@ describe('AdminTemplatesTab', () => {
         await userEvent.click(await screen.findByRole('menuitem', { name: /^edit$/i }));
         expect(await screen.findByRole('switch', { name: 'Answer briefly.' })).not.toBeChecked();
         await userEvent.click(screen.getByRole('button', { name: /own rules/i }));
-        expect(screen.getByRole('switch', { name: 'German only.' })).toBeChecked();
+        expect(await screen.findByRole('switch', { name: 'German only.' })).toBeChecked();
     });
 
     // Oracle: Atlas#341 — the AI help of the role editor runs for templates
