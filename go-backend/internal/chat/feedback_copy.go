@@ -221,12 +221,21 @@ func saveTechnicalReport(ctx context.Context, tx pgx.Tx, messageID string, in Fe
 	return nil
 }
 
-func (h *Handler) completionDiagnostics(ctx context.Context, kbID string, started time.Time) *answerDiagnostics {
-	d := &answerDiagnostics{DurationMS: time.Since(started).Milliseconds()}
-	if h.aiResolver != nil {
-		if cfg, err := h.aiResolver.Resolve(ctx, kbID); err == nil {
-			d.Model = cfg.ChatModel
-		}
+// answerModel is the chat model the AI layer resolves for kbID right now.
+// The answer paths call it just before they start the model request, which
+// resolves the same way, so the diagnostics name the model that answered
+// even when the configuration changes while the answer streams.
+func (h *Handler) answerModel(ctx context.Context, kbID string) string {
+	if h.aiResolver == nil {
+		return ""
 	}
-	return d
+	cfg, err := h.aiResolver.Resolve(ctx, kbID)
+	if err != nil {
+		return ""
+	}
+	return cfg.ChatModel
+}
+
+func completionDiagnostics(model string, started time.Time) *answerDiagnostics {
+	return &answerDiagnostics{Model: model, DurationMS: time.Since(started).Milliseconds()}
 }
