@@ -339,16 +339,13 @@ export const OwnedAndShared: Story = {
      * exactly two cards are on the page. ORACLE: the fixture's shared count. */
     await expect(canvasElement.querySelectorAll('[data-testid="kb-card"]')).toHaveLength(2);
 
-    /* ORACLE: src/i18n/translations.ts (`sharedBy` = "von {name}") composed with the
-     * fixture's owner names. It renders because the KB's userId differs from
-     * the signed-in user's — and on this view, by construction, it renders on
-     * every card. That is the difference between this page and the overview's
-     * „Meine KBs" grid, and it is asserted rather than assumed. */
-    /* Since KI-848 the owner line is a meta line whose NAME is its own (bold)
-     * element, so the phrase is matched on the line's rendered text (as it
-     * reads and copies), not as one text node. */
-    const ownerLines = Array.from(canvasElement.querySelectorAll<HTMLElement>('[data-testid="kb-meta-owner"]')).map((el) => el.innerText);
-    await expect(ownerLines).toEqual(expect.arrayContaining(['von Ada Lovelace', 'von ada']));
+    /* ORACLE: src/i18n/translations.ts (`visibilitySharedBy` = "Geteilt von {name}")
+     * composed with the fixture's owner names. It renders because the KB's
+     * userId differs from the signed-in user's — and on this view, by
+     * construction, on every card's badge. That is the difference between this
+     * page and the overview's „Meine KBs" grid, asserted rather than assumed. */
+    const badges = Array.from(canvasElement.querySelectorAll<HTMLElement>('[data-testid="kb-visibility-badge"]')).map((el) => el.innerText.trim());
+    await expect(badges).toEqual(expect.arrayContaining(['Geteilt von Ada Lovelace', 'Geteilt von ada']));
   },
 };
 
@@ -496,11 +493,10 @@ export const ViewerSeesNoManagementControls: Story = {
     await expect(cardMenu.queryByRole('menuitem', { name: 'Löschen…' })).toBeNull();
     await userEvent.keyboard('{Escape}');
 
-    /* ORACLE: the fixture's `memberCount: 4` with a private visibility, which
-     * `visibilityBadge` renders with the count appended — the same badge
-     * component the overview mounts, which is what "one renderer, two mount
-     * points" has to mean at the level of rendered output. */
-    await expect(canvas.getByText('Geteilt (4)')).toBeInTheDocument();
+    /* ORACLE: the fixture's owner (`ownerUsername: 'ada'`, somebody else) with
+     * a shared private visibility: the badge names who shared it
+     * (`visibilitySharedBy`) in place of the member count. */
+    await expect(canvas.getByText('Geteilt von ada')).toBeInTheDocument();
   },
 };
 

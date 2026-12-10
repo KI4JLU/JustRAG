@@ -862,7 +862,7 @@ describe('KB visibility badge', () => {
   });
 
   it('shows the member count for a shared private KB', async () => {
-    renderMyTopicsView({ kbs: [{ ...baseKb, id: 'kb-1', name: 'Team-KB', visibility: 'private', memberCount: 4, myRole: 'owner' }] });
+    renderMyTopicsView({ kbs: [{ ...baseKb, id: 'kb-1', name: 'Team-KB', visibility: 'private', memberCount: 4, myRole: 'owner', userId: 'user-1' }] });
     expect(await screen.findByText(/geteilt \(4\)|shared \(4\)/i)).toBeInTheDocument();
   });
 

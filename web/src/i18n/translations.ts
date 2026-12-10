@@ -997,7 +997,6 @@ export const translations = {
     'status.completed': { de: 'Fertig', en: 'Completed' },
     'status.error': { de: 'Fehler', en: 'Error' },
     'status.unknown': { de: 'Unbekannt', en: 'Unknown' },
-    sharedBy: { de: 'von {name}', en: 'by {name}' },
     unknownUser: { de: 'Unbekannt', en: 'Unknown' },
 
     // Modal
@@ -1225,6 +1224,7 @@ export const translations = {
     // interpolation args, so the count is appended outside the translation.
     visibilityPersonal: { de: 'Privat', en: 'Private' },
     visibilityShared: { de: 'Geteilt', en: 'Shared' },
+    visibilitySharedBy: { de: 'Geteilt von {name}', en: 'Shared by {name}' },
     visibilityPublic: { de: 'Öffentlich', en: 'Public' },
     // KB member roles (kb_members.role) — distinct from the "Roles" (system
     // user role) keys below; roleAdmin there is the site-wide admin role,

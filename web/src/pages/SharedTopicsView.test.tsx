@@ -421,10 +421,9 @@ describe('SharedTopicsView public memberships', () => {
     expect(screen.getByRole('button', { name: `${translations.openKb.en}: Hochschulrecht` })).toBeInTheDocument();
   });
 
-  it('shows it as public, without an owner line', () => {
+  it('shows it as public, without an owner', () => {
     renderView(<SharedTopicsView {...noopProps} kbs={[]} globalKbs={[globalKb]} />);
-    expect(within(screen.getByTestId('kb-card')).getByText(translations.visibilityPublic.en)).toBeInTheDocument();
-    expect(screen.queryByTestId('kb-meta-owner')).toBeNull();
+    expect(screen.getByTestId('kb-visibility-badge')).toHaveTextContent(translations.visibilityPublic.en);
   });
 
   it('offers Leave for a public membership', async () => {
