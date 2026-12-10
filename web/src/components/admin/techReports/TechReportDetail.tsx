@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Alert, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemSkeleton, ItemTitle, Textarea } from '@ki4jlu/design-system';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { fetchTechGroup, saveTechGroup, type TechGroup, type TechReport, type TechStatus } from '../../../publication/techReports';
@@ -7,6 +7,7 @@ import { openExternal } from '../../../utils/openExternal';
 import { userErrorMessage } from '../../../utils/userErrors';
 import { Choice } from '../../form/Choice';
 import { useAppNavigate } from '../../../routing/navigation';
+import { useModalContext } from '../../../contexts/ModalContext';
 
 /**
  * One technical report group: its status, note and issue link (the form) and
@@ -23,8 +24,16 @@ export function TechReportDetail({ id, onClose, onSaved }: { id: string; onClose
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const navigate = useAppNavigate();
+    const { showConfirm } = useModalContext();
+    // Whether the form holds edits not yet saved: the copy replaces the
+    // console, so leaving for it asks first (a ref keeps openCopy stable).
+    const dirty = useRef(false);
+    const onDirtyChange = useCallback((value: boolean) => { dirty.current = value; }, []);
     // The copy opens as a chat, in place of the console; back returns here.
-    const openCopy = useCallback((reportId: string) => navigate({ view: 'tech-report-copy', groupId: id, reportId }), [navigate, id]);
+    const openCopy = useCallback(async (reportId: string) => {
+        if (dirty.current && !await showConfirm(t('kbSettingsDiscardMessage'), t('kbSettingsDiscardTitle'), { tone: 'destructive', confirmLabel: t('kbSettingsDiscardConfirm') })) return;
+        navigate({ view: 'tech-report-copy', groupId: id, reportId });
+    }, [navigate, id, showConfirm, t]);
     const form = useId();
     useEffect(() => {
         const abort = new AbortController();
@@ -72,7 +81,7 @@ export function TechReportDetail({ id, onClose, onSaved }: { id: string; onClose
                 {error && <Alert tone="warning">{error}</Alert>}
                 {!group && !error && <ItemGroup aria-busy="true"><ItemSkeleton lines={3} /><ItemSkeleton lines={2} /></ItemGroup>}
                 {group && <>
-                    <TechGroupForm formId={form} group={group} onSubmit={save} />
+                    <TechGroupForm formId={form} group={group} onSubmit={save} onDirtyChange={onDirtyChange} />
                     <ReportList reports={reports} onOpen={openCopy} />
                     {nextCursor && (
                         <Button variant="outline" className="self-start" onClick={loadMore} disabled={loadingMore}>{t('fbLoadMore')}</Button>
@@ -88,15 +97,18 @@ export function TechReportDetail({ id, onClose, onSaved }: { id: string; onClose
 }
 
 /** The group's status, note and issue link. Owns its field state, so typing re-renders only this form. */
-const TechGroupForm = memo(function TechGroupForm({ formId, group, onSubmit }: {
+const TechGroupForm = memo(function TechGroupForm({ formId, group, onSubmit, onDirtyChange }: {
     formId: string;
     group: TechGroup;
     onSubmit: (body: { status: TechStatus; note: string; issueUrl: string }) => void;
+    onDirtyChange: (dirty: boolean) => void;
 }) {
     const { t } = useTheme();
     const [status, setStatus] = useState<TechStatus>(group.status);
     const [note, setNote] = useState(group.note ?? '');
     const [issueUrl, setIssueUrl] = useState(group.issueUrl ?? '');
+    const dirty = status !== group.status || note !== (group.note ?? '') || issueUrl !== (group.issueUrl ?? '');
+    useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
     return (
         <form id={formId} onSubmit={event => { event.preventDefault(); onSubmit({ status, note, issueUrl }); }} className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -118,7 +130,7 @@ const TechGroupForm = memo(function TechGroupForm({ formId, group, onSubmit }: {
 });
 
 /** The loaded reports; memoised with a stable onOpen, so only a new page renders new rows. */
-const ReportList = memo(function ReportList({ reports, onOpen }: { reports: TechReport[]; onOpen: (id: string) => void }) {
+const ReportList = memo(function ReportList({ reports, onOpen }: { reports: TechReport[]; onOpen: (id: string) => void | Promise<void> }) {
     return (
         <ItemGroup variant="card" role="list">
             {reports.map(report => <ReportRow key={report.id} report={report} onOpen={onOpen} />)}
@@ -126,7 +138,7 @@ const ReportList = memo(function ReportList({ reports, onOpen }: { reports: Tech
     );
 });
 
-const ReportRow = memo(function ReportRow({ report, onOpen }: { report: TechReport; onOpen: (id: string) => void }) {
+const ReportRow = memo(function ReportRow({ report, onOpen }: { report: TechReport; onOpen: (id: string) => void | Promise<void> }) {
     const { t, language } = useTheme();
     return (
         <Item role="listitem" className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]">
@@ -142,7 +154,7 @@ const ReportRow = memo(function ReportRow({ report, onOpen }: { report: TechRepo
                         : null,
                 ].filter(Boolean).join(' · ')}</ItemDescription>
             </ItemContent>
-            <ItemActions><Button variant="outline" size="sm" onClick={() => onOpen(report.id)}>{t('feedbackOpenCopy')}</Button></ItemActions>
+            <ItemActions><Button variant="outline" size="sm" onClick={() => void onOpen(report.id)}>{t('feedbackOpenCopy')}</Button></ItemActions>
         </Item>
     );
 });

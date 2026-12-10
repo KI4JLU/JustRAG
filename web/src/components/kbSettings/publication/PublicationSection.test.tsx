@@ -121,5 +121,15 @@ describe('PublicationSection', () => {
         render(<PublicationSection kbId="kb1" footerSlot={null} onOpenSection={vi.fn()} onClose={vi.fn()} />);
         expect(await screen.findByText('pubRuleNamePerson')).toBeInTheDocument();
     });
+
+    it('does not date a staged public topic as live in „Entdecken"', async () => {
+        vi.mocked(axios.get).mockImplementation((url: string) => Promise.resolve({
+            data: url.endsWith('/update-interval') ? { updateIntervalMonths: 6, updateIntervalRequired: true, shared: true, userCount: 2, publishedAt: '2026-10-26T13:54:29Z' } : [],
+        }));
+        mocked.fetchPublication.mockResolvedValue(view(allContent, { visibility: 'public', isPublished: false }));
+        render(<PublicationSection kbId="kb1" footerSlot={null} onOpenSection={vi.fn()} onClose={vi.fn()} />);
+        expect(await screen.findByText('pubStateStaged')).toBeInTheDocument();
+        expect(screen.queryByText('pubStateAcceptedOn')).not.toBeInTheDocument();
+    });
 });
 

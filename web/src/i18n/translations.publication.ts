@@ -96,6 +96,8 @@ export const publicationTranslations = {
     pubStatePublic: { de: 'Veröffentlicht', en: 'Published' },
     pubStatePublicDesc: { de: 'Das Thema ist für alle sichtbar.', en: 'The topic is visible to everyone.' },
     pubStateAcceptedOn: { de: 'Seit {date} für alle in „Entdecken“', en: 'In “Discover” for everyone since {date}' },
+    pubStateStaged: { de: 'Öffentlich, noch nicht freigeschaltet', en: 'Public, not live yet' },
+    pubStateStagedDesc: { de: 'Die System-Admins schalten das Thema in „Entdecken“ frei. Bis dahin sehen es nur seine Mitglieder.', en: 'The system admins make the topic live in “Discover”. Until then only its members see it.' },
     pubMetBadge: { de: '{met} von {total} Pflichtkriterien erfüllt', en: '{met} of {total} requirements met' },
     pubGroupContent: { de: 'Inhalt', en: 'Content' },
     pubGroupMet: { de: '{met} von {total} erfüllt', en: '{met} of {total} met' },

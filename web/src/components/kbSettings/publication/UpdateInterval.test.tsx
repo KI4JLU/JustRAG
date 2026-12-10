@@ -24,6 +24,9 @@ describe('UpdateInterval', () => {
 
     it('counts the interval from the last source update', () => {
         expect(updateDue('2026-09-10T12:00:00', 6)).toEqual(new Date('2027-03-10T12:00:00'));
+        // Month ends clamp as PostgreSQL does, so the card never shows a later date than the reminder.
+        expect(updateDue('2027-01-31T12:00:00', 1)).toEqual(new Date('2027-02-28T12:00:00'));
+        expect(updateDue('2027-08-31T12:00:00', 6)).toEqual(new Date('2028-02-29T12:00:00'));
     });
 
     it('shows how much of the interval has passed and when the next update is due', () => {

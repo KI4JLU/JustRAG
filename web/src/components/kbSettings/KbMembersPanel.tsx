@@ -24,6 +24,8 @@ interface KbMembersPanelProps {
      */
     view: 'members' | 'add';
     onViewChange: (view: 'members' | 'add') => void;
+    /** The current number of members, whenever the list changes. */
+    onMemberCount?: (count: number) => void;
     /**
      * The dialog's footer, handed over while the add view is open: one row of
      * actions per screen, never the add view's own buttons stacked above the
@@ -49,7 +51,7 @@ const KB_ROLES: readonly SharingRole[] = [
  * which „Teilen" on a topic card opens directly. The panel itself is the
  * shared `SharingPanel`; this describes a KB to it.
  */
-export function KbMembersPanel({ kb, myRole, roleDrafts, onRoleDraftChange, revision, view, onViewChange, footerSlot }: KbMembersPanelProps) {
+export function KbMembersPanel({ kb, myRole, roleDrafts, onRoleDraftChange, revision, view, onViewChange, footerSlot, onMemberCount }: KbMembersPanelProps) {
     const config = useMemo<SharingConfig>(() => ({
         basePath: `/api/kb/${kb.id}`,
         roles: KB_ROLES,
@@ -75,6 +77,7 @@ export function KbMembersPanel({ kb, myRole, roleDrafts, onRoleDraftChange, revi
             view={view}
             onViewChange={onViewChange}
             footerSlot={footerSlot}
+            onMemberCount={onMemberCount}
         />
     );
 }
