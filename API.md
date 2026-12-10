@@ -479,7 +479,7 @@ followed the free system prompt. Every answer surface reads this one compiled pr
 
 - `GET /kb-behavior/catalog?lang=de|en` (anything else reads `de`) is the central catalog, the
   same for every KB: `{language, roles: [{id, name, description, prompt, icon, isDefault, enabled,
-  cover: {from, to}}], ruleGroups: [{id, title, rules: [{id, label, description, text, offText?,
+  cover: {from, to}, start?, rules: {rules, customRules}}], ruleGroups: [{id, title, rules: [{id, label, description, text, offText?,
   defaultOn}]}], rulesHeading, limits: {promptMax, roleNameMax, ruleMax,
   customRolesMax, customRulesMax}, names: {assistant, system}}`. A rule's `text` is sent while it is
   on; one with an `offText` is a choice of two forms, its `offText` sent while a set switches it off
@@ -487,7 +487,8 @@ followed the free system prompt. Every answer surface reads this one compiled pr
   role addresses the user with „du"; an own role switches it on for „Sie". The rules are versioned with the release; the roles are
   curated by system admins (`/admin/role-templates`) — `enabled: false` ones are listed for the KBs
   that still use them, not to be offered for new picks; `cover` is the gradient of the role's card
-  on a start page. Both are read-only for a KB, which references them
+  on a start page, `rules` the rule set a KB answering in the role uses (set in „Vorlagen"; the
+  catalog's defaults until an admin sets some), its own rules in the asked language. Both are read-only for a KB, which references them
   by `id`, so a corrected template reaches every KB that uses it. Read it in the KB's `language` (below) for a
   preview that matches the compiled prompt. Prompts are served as written: the placeholders
   `{{assistant_name}}`, `{{institution_name}}` and `{{system_name}}` in any role prompt (template or own)
@@ -502,8 +503,9 @@ followed the free system prompt. Every answer surface reads this one compiled pr
 - `GET /kb/{id}/behavior` → `{behavior, customized, language}`. `behavior` is `{version: 1,
   activeRoleId, customRoles: [{id, name, description, prompt, icon}], roleRules: {roleId: {rules:
   {ruleId: bool}, customRules: [{id, text, on}]}}}`; `activeRoleId` names a template or one of
-  `customRoles`. Every role has its own rules. A template's are the system preset — the catalog's
-  default rules — and fixed (changed only as an own copy). `roleRules` holds the set of each own role
+  `customRoles`. Every role has its own rules. A template's are the template's (catalog `rules`, set
+  in „Vorlagen"; the catalog's default rules until an admin sets some) and fixed in a KB (changed only
+  as an own copy). `roleRules` holds the set of each own role
   someone set rules for (a rule missing from its `rules` is off and sends nothing, not even an `offText`); an own role without a set answers
   with the catalog's default rules, the `legacy` role with none. Sets of roles the KB no longer has
   are left out. `language` (`de`|`en`, from the KB's `language`) is the language
@@ -519,7 +521,7 @@ followed the free system prompt. Every answer surface reads this one compiled pr
   sent again leaves the active role alone. Its icon is fixed; a `name` and `description` sent for it are kept
   as the author's own, empty means the default above (a default sent back unchanged — today's or the
   former "Bisheriger Prompt" — is not stored, so the role keeps following the KB's language). A new KB
-  starts in the default template role (`chat`) with the catalog's default rules, or — created with a
+  starts in the default template role (set in „Vorlagen"; `chat` on a fresh install) with that template's rules, or — created with a
   `systemPrompt` — in its own role "legacy" holding it.
 - `PUT /kb/{id}/behavior` replaces the whole behavior with the body (the `behavior` shape) and
   answers like `GET`. `400` with the reason for: `version` ≠ 1, an unknown field, an
@@ -538,9 +540,11 @@ followed the free system prompt. Every answer surface reads this one compiled pr
   prompt; `502` when the model fails or an edit matches no passage. `POST
   /kb/{id}/behavior/role-writer/describe` with `{name?, prompt, language}` → `{description}` writes
   the role's one-sentence description (plain text, at most 200 characters) from its name and
-  prompt; `400` for an empty prompt, `502` when the model fails.
-- `DELETE /kb/{id}/behavior` is the settings' "Löschen": back to the default template role with the
-  catalog's default rules, without own roles (`systemPrompt` cleared). It writes a version in the
+  prompt; `400` for an empty prompt, `502` when the model fails. The same three run for system admins
+  without a KB under `POST /admin/role-templates/role-writer/{generate|revise|describe}` (the role
+  template editor in „Vorlagen"), same bodies, answers and limits.
+- `DELETE /kb/{id}/behavior` is the settings' "Löschen": back to the default template role with its
+  rules, without own roles (`systemPrompt` cleared). It writes a version in the
   assistant settings' history like a save, so the state before it can be restored; a version from
   before migration 0101 (`behavior` null) is restored in the form that migration gives it. Answers like `GET`.
 - **A chat in a role.** `POST /kb/{id}/chat` with `roleId` (a template id or an id from
@@ -1534,6 +1538,9 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 | PUT | `/admin/role-templates/order` |
 | PUT | `/admin/role-templates/{roleId}` |
 | DELETE | `/admin/role-templates/{roleId}` |
+| POST | `/admin/role-templates/role-writer/generate` |
+| POST | `/admin/role-templates/role-writer/revise` |
+| POST | `/admin/role-templates/role-writer/describe` |
 | GET | `/admin/agent-metrics` |
 | GET | `/admin/tech-reports` |
 | GET | `/admin/tech-reports/count` |
@@ -1556,7 +1563,7 @@ All admin routes need a system role of `admin` or `superadmin`; these are **supe
 - **Publication proposals** (system admin; see § Group feedback and publication). `GET /admin/publication-proposals?state=open|decided&limit=&cursor=` — `{items: [proposal + checkup: {met, total, ready, rating, failed}], nextCursor?}`, newest first, one page (`limit` 1–100, default 50; `nextCursor` is opaque and fetches the next page). Open rows carry the checkup summary, computed for the page at once; decided rows an empty one. `…/count` — `{open}` for the badge. `GET …/{pid}` — `{proposal (with reviews: [{id, reviewer, requestedBy?, note?, dueAt, recommendation?, comment?, submittedAt?, endedAt?, createdAt}]), checkup}`. `POST …/claim` moves a submitted proposal to `in_review` with the caller as `assignedAdmin` (no-op otherwise). `POST …/accept` publishes the topic in one step — public **and live** (`is_published = true`), the owner becomes a KB admin, a new category is created and linked, open reviews end — then screens its library files and tells the proposer and KB admins (`publication_accepted`). `POST …/decline` `{reason}` (required, ≤ 2000) — `publication_declined` with the reason. `POST …/reviews` `{userIds (1–10), dueDays?, note?}` asks people for an expert review: each without a membership gets a temporary view role (`kb_members.review_id`, `expires_at` = the deadline) until they submit, the deadline (end of that day, Europe/Berlin; default `publication_review_days`) passes or the proposal is decided — it ends at the deadline itself, the hourly sweep only deletes the row; a role the owner grants them meanwhile is permanent and stays; they get `publication_review_requested`. 200 `{requested, alreadyAsked: [userId]}`: someone who already has a review on this proposal (open, submitted or ended) keeps it and is not asked again. `POST …/reviews/{rid}/remind` re-sends `publication_review_due`. Decided or withdrawn: `409 publication_not_open`. Proposal states: `submitted` → `in_review` → `review_requested` → `accepted` \| `declined` \| `withdrawn`. The worker ends overdue reviews hourly and reminds reviewers two days before the deadline.
 - `GET /admin/global-kbs/checkup` — `{<kbId>: {met, total, ready, rating, failed}}`, the checkup summary of every public topic, computed for all of them at once (the full checkup with source stats is the detail's).
 - `GET /admin/global-kbs` lists the public KBs, each with `fileCount` and `lastIngestedAt` (omitted before the first successful ingest) — the two „Entdecken" card fields the admin list checks for completeness.
-- `/admin/role-templates` is „Vorlagen" › Rollen, the template roles of the catalog (`role_templates`; migration 0100 writes the default set — `chat` (the default), `summary` and `it` (Support), both starting with a sent instruction, and `filecheck` — and deletes the earlier `research`, `tutor`, `admin`, `editor`, moving the topics and chats that used them to `chat`; templates an admin created stay). `GET` lists them in display order as `[{id, icon, isDefault, enabled, name: {de, en}, description: {de, en}, prompt: {de, en}, cover: {from, to}, start, usedBy}]` — `usedBy` counts the KBs that use the role as their active role or on a start page card. `POST` (create; the server picks the `id`, `t-` + 8 hex) and `PUT /{roleId}` take the same shape without `id`/`usedBy` and answer with the list. `lang` (`de`, the default, or `en`) names the language the admin wrote in; after the save the server translates that language's texts into the other one in the background (fast-tier model, no KB), and until then — or when the translation fails — the other language keeps its texts, an empty German text taking the English one. `start` is how a chat in the role starts where a KB sets up none of its own (`null` = the input field): `{kind: "input"|"task"|"file", text: {de, en}, send, instruction: {de, en}, suggestions: {questionsOn, questionMode, dynamicCount, fixedQuestions: {de: [], en: []}}}`, checked like a shown start page card in both languages; the catalog (`GET /kb-behavior/catalog`) serves it per role in the asked language, shaped like a start page `roleStarts` entry. `400` for an unknown `icon` or `lang`, a missing name or prompt in `lang`, a name over 80, a description over 200 or a prompt over 8000 characters, a `cover` colour that is not `#RRGGBB`, a disabled default, or `isDefault: false` on the default (another role takes it instead — setting `isDefault` on one clears it on the previous). An empty English text falls back to the German one. `enabled: false` stops offering the role for new picks; KBs and chats that use it keep it, and the catalog still lists it with `enabled: false`. `DELETE /{roleId}`: `400` for the default, `409` while `usedBy > 0`. `PUT /order` takes `{ids}` naming every role once. A change reaches the other server and worker instances within 30 seconds.
+- `/admin/role-templates` is „Vorlagen" › Rollen, the template roles of the catalog (`role_templates`; migration 0100 writes the default set — `chat` (the default), `summary` and `it` (Support), both starting with a sent instruction, and `filecheck` — and deletes the earlier `research`, `tutor`, `admin`, `editor`, moving the topics and chats that used them to `chat`; templates an admin created stay). `GET` lists them in display order as `[{id, icon, isDefault, enabled, name: {de, en}, description: {de, en}, prompt: {de, en}, cover: {from, to}, start, rules, usedBy}]` — `usedBy` counts the KBs that use the role as their active role or on a start page card. `POST` (create; the server picks the `id`, `t-` + 8 hex) and `PUT /{roleId}` take the same shape without `id`/`usedBy` and answer with the list. `lang` (`de`, the default, or `en`) names the language the admin wrote in; after the save the server translates that language's texts into the other one in the background (fast-tier model, no KB), and until then — or when the translation fails — the other language keeps its texts, an empty German text taking the English one. `start` is how a chat in the role starts where a KB sets up none of its own (`null` = the input field): `{kind: "input"|"task"|"file", text: {de, en}, send, instruction: {de, en}, suggestions: {questionsOn, questionMode, dynamicCount, fixedQuestions: {de: [], en: []}}}`, checked like a shown start page card in both languages; the catalog (`GET /kb-behavior/catalog`) serves it per role in the asked language, shaped like a start page `roleStarts` entry. `rules` is the rule set a KB answering in the role uses: `{rules: {<catalog rule id>: bool}, customRules: [{id, text: {de, en}, on}]}`, a catalog rule it does not name being off as in a KB's set; `null` = the catalog's default rules (every template until an admin saves its rules); a `PUT` that leaves the field out keeps the stored rules. It is checked like a KB role's set in `lang` (unknown rule ids, at most 20 own rules, each 1–300 characters, ids unique) and its own rules' texts are translated with the other texts. `400` for an unknown `icon` or `lang`, a missing name or prompt in `lang`, a name over 80, a description over 200 or a prompt over 8000 characters, a `cover` colour that is not `#RRGGBB`, a disabled default, or `isDefault: false` on the default (another role takes it instead — setting `isDefault` on one clears it on the previous). An empty English text falls back to the German one. `enabled: false` stops offering the role for new picks; KBs and chats that use it keep it, and the catalog still lists it with `enabled: false`. `DELETE /{roleId}`: `400` for the default, `409` while `usedBy > 0`. `PUT /order` takes `{ids}` naming every role once. A change reaches the other server and worker instances within 30 seconds.
 - `GET /admin/kb-overview` is the KB-Übersicht (activity, freshness, sync status, RAGAS, injection flags per KB).
 - `POST /admin/kb/{id}/publish` makes a KB public but staged (`is_published = false`); an open publication proposal of the topic is closed in the same transaction as `accepted` (no `decidedBy`) and its expert reviews end with their temporary access; `unpublish` needs a new owner, and `unpublish-impact` returns the numbers and owner candidates for its confirmation dialog.
 - `GET /admin/feedback/chunks?kb_id=&limit=` lists the most net-negatively rated chunks; `GET /admin/agent-metrics` the orchestrator outcome distributions.
