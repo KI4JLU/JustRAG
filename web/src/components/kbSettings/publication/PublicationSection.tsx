@@ -141,7 +141,8 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
             case 'average':
             case 'open_feedback':
                 // A private topic nobody else belongs to has no Feedback section yet.
-                if (!freshness.data?.shared && view.visibility !== 'public') {
+                // Same rule as the dialog: members without expert reviewers (userCount).
+                if (view.visibility !== 'public' && (freshness.data?.userCount ?? 2) < 2) {
                     return <Button variant="link" size="sm" className="px-0" onClick={() => onOpenSection('members')}>{t('pubInviteMembers')}</Button>;
                 }
                 return <Button variant="link" size="sm" className="px-0" onClick={() => onOpenSection('feedback')}>{t('pubFixFeedback')}</Button>;
@@ -334,7 +335,12 @@ function StatusCard({ view, met, total, ready, freshness }: { view: PublicationV
     let tone: 'neutral' | 'success' | 'primary' | 'tint' = 'neutral';
     let title = t(shared ? 'pubStateShared' : 'pubStatePrivate');
     let desc = p?.status === 'withdrawn' ? t('pubStateWithdrawn') : p?.status === 'declined' ? t('pubStateDeclined') : t('pubStateNotProposed');
-    if (view.visibility === 'public') {
+    if (view.visibility === 'public' && !view.isPublished) {
+        // Staged (a system admin's direct publish): public, not in „Entdecken" yet.
+        icon = <Globe aria-hidden="true" />; tone = 'tint';
+        title = t('pubStateStaged');
+        desc = t('pubStateStagedDesc');
+    } else if (view.visibility === 'public') {
         icon = <Globe aria-hidden="true" />; tone = 'success';
         title = t('pubStatePublic');
         // The last publication: an accepted proposal or a system admin's direct publish (freshness).

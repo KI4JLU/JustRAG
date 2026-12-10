@@ -302,13 +302,24 @@ func TestUpdateIntervalOptionalOnlyWhilePrivate(t *testing.T) {
 	if code, got := call(http.MethodPut, `{"updateIntervalMonths":3}`); code != http.StatusOK || got["updateIntervalMonths"] != float64(3) {
 		t.Fatalf("set 3 = %d %v", code, got)
 	}
+	for _, body := range []string{`{}`, `{"updateIntervalMonth":null}`, `{"updateIntervalMonths":"3"}`} {
+		if code, _ := call(http.MethodPut, body); code != http.StatusBadRequest {
+			t.Fatalf("PUT %s = %d, want 400 (no reset)", body, code)
+		}
+	}
+	if code, got := call(http.MethodGet, ""); code != http.StatusOK || got["updateIntervalMonths"] != float64(3) {
+		t.Fatalf("after bad PUTs = %d %v, want 3 kept", code, got)
+	}
 	if code, got := call(http.MethodPut, `{"updateIntervalMonths":null}`); code != http.StatusOK || got["updateIntervalMonths"] != nil {
 		t.Fatalf("clear while private = %d %v", code, got)
 	}
 
 	exec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'view')`, f.kb, f.alice)
+	// A subscriber of the topic uses it too, counted once with a membership.
+	exec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1, $2, 'subscribed'), ($1, $3, 'subscribed'), ($1, $4, 'opted_out')`, f.kb, f.alice, f.bob, f.admin)
+	t.Cleanup(func() { exec(t, pool, `DELETE FROM kb_subscriptions WHERE kb_id = $1`, f.kb) })
 	if code, got := call(http.MethodGet, ""); code != http.StatusOK || got["updateIntervalMonths"] != float64(notifications.DefaultUpdateIntervalMonths) || got["updateIntervalRequired"] != true ||
-		got["shared"] != true || got["userCount"] != float64(2) {
+		got["shared"] != true || got["userCount"] != float64(3) {
 		t.Fatalf("shared default = %d %v, want 6 months, required", code, got)
 	}
 	if code, _ := call(http.MethodPut, `{"updateIntervalMonths":null}`); code != http.StatusConflict {

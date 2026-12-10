@@ -7,6 +7,10 @@ import type { TechGroup, TechReport } from '../../../publication/techReports';
 // A stable t, as the real ThemeContext provides: the detail refetches when t changes.
 const theme = vi.hoisted(() => ({ t: (k: string) => k, language: 'de' }));
 vi.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => theme }));
+const showConfirm = vi.hoisted(() => vi.fn());
+vi.mock('../../../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm }) }));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock('../../../routing/navigation', () => ({ useAppNavigate: () => navigate }));
 vi.mock('../../../publication/techReports', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../publication/techReports')>()),
     fetchTechGroup: vi.fn(),
@@ -49,3 +53,24 @@ describe('TechReportDetail with a large group', () => {
         expect(note).toHaveValue('Ursache gefunden');
     });
 });
+
+// Oracle: Codex review of 2026-12-10 — the copy replaces the console, so an
+// unsaved note is not dropped without asking.
+describe('TechReportDetail opening a copy', () => {
+    it('opens at once while nothing changed, and asks first with an unsaved note', async () => {
+        vi.mocked(reportsApi.fetchTechGroup).mockResolvedValue({ group, reports: reports(0, 1) });
+        render(<TechReportDetail id="g1" onClose={() => {}} onSaved={() => {}} />);
+        const open = await screen.findByRole('button', { name: 'feedbackOpenCopy' });
+        fireEvent.click(open);
+        await waitFor(() => expect(navigate).toHaveBeenCalledWith({ view: 'tech-report-copy', groupId: 'g1', reportId: 'r0' }));
+        expect(showConfirm).not.toHaveBeenCalled();
+
+        navigate.mockClear();
+        showConfirm.mockResolvedValue(false);
+        fireEvent.change(screen.getByLabelText('techNote'), { target: { value: 'Notiz' } });
+        fireEvent.click(open);
+        await waitFor(() => expect(showConfirm).toHaveBeenCalled());
+        expect(navigate).not.toHaveBeenCalled();
+    });
+});
+

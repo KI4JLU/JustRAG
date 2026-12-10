@@ -24,7 +24,12 @@ export type TopicFreshnessState = ReturnType<typeof useTopicFreshness>;
 
 /** The next update is due one interval after the last source update, in calendar months (as the reminder counts). */
 export function updateDue(lastUpdatedAt: string, months: number): Date {
+    // As PostgreSQL's make_interval(months): a day past the target month's end
+    // is that month's last day (31 Jan + 1 month = 28 Feb), not a spill into March.
     const due = new Date(lastUpdatedAt);
+    const day = due.getDate();
+    due.setDate(1);
     due.setMonth(due.getMonth() + months);
+    due.setDate(Math.min(day, new Date(due.getFullYear(), due.getMonth() + 1, 0).getDate()));
     return due;
 }
