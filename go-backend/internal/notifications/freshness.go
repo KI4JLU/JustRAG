@@ -17,6 +17,10 @@ type dueTopic struct {
 	Months int    `db:"months"`
 }
 
+// updateDueBatch caps the topics one sweep claims, stalest first: one run
+// stays one short transaction and the rest follow on the next runs.
+const updateDueBatch = 50
+
 // SweepUpdateDue records at most one freshness reminder for the most recent
 // successful ingestion. Claim and recipient rows commit together, so another
 // worker cannot send a duplicate and a failed insert can be retried.
@@ -50,7 +54,8 @@ func (p *Producers) recordUpdateDue(ctx context.Context) ([]Created, error) {
 				) last ON true
 				WHERE last.ingested_at + make_interval(months => kb.update_interval_months) < now()
 				  AND (kb.update_reminded_at IS NULL OR kb.update_reminded_at < last.ingested_at)
-				ORDER BY kb.id
+				ORDER BY last.ingested_at, kb.id
+				LIMIT `+fmt.Sprint(updateDueBatch)+`
 				FOR UPDATE OF kb SKIP LOCKED
 			)
 			UPDATE knowledge_bases kb SET update_reminded_at = due.ingested_at
