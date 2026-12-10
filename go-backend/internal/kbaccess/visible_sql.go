@@ -125,7 +125,7 @@ const activeMember = `(m.expires_at IS NULL OR m.expires_at > now())`
 // internal/notifications, and the membership reads of internal/kb,
 // internal/kbcatalog, internal/kbmembers, internal/kbinvites and the chat
 // history's section filter. A self-joined row (joined_public) is never a
-// review grant (a CHECK of migration 0139).
+// review grant (a CHECK of migration 0141).
 func ActiveMemberSQL(alias string) string {
 	return `(` + alias + `.expires_at IS NULL OR ` + alias + `.expires_at > now())`
 }

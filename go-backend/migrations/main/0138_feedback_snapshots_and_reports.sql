@@ -44,6 +44,21 @@ END $$;
 
 ALTER TABLE knowledge_bases VALIDATE CONSTRAINT knowledge_bases_update_interval_months_check;
 
+-- A public topic already past its update interval counts as reminded for its
+-- last ingestion (the value notifications.SweepUpdateDue claims with), so the
+-- first sweep after the upgrade does not send every system admin one
+-- kb_update_due per stale public topic at once. Its next ingestion starts the
+-- reminders again. Private topics keep theirs: they go to their own owners
+-- and KB admins only. Idempotent: only rows still without a reminder.
+UPDATE knowledge_bases kb SET update_reminded_at = last.ingested_at
+FROM (
+    SELECT f.kb_id, max(COALESCE(f.progress_updated_at, f.created_at))::timestamptz AS ingested_at
+    FROM files f WHERE f.status IN ('completed', 'partial')
+    GROUP BY f.kb_id
+) last
+WHERE last.kb_id = kb.id AND kb.visibility = 'public' AND kb.update_reminded_at IS NULL
+  AND last.ingested_at + make_interval(months => kb.update_interval_months) < now();
+
 -- Neither message_id nor any part of the transcript references the live
 -- conversation. The two audiences can never select each other's copies.
 CREATE TABLE IF NOT EXISTS kb_feedback_snapshots (

@@ -106,7 +106,11 @@ export function KbSettingsDialog({
     const { t } = useTheme();
     const { showConfirm } = useModalContext();
     const [localSection, setLocalSection] = useState<KbSettingsSection>(initialSection);
-    const section = ownedSection ?? localSection;
+    // Feedback only arrives from members who do not manage the topic, so a
+    // private topic nobody else belongs to has none: no Feedback section.
+    const hasFeedback = kb.visibility === 'public' || kb.memberCount === undefined || kb.memberCount > 1;
+    const requested = ownedSection ?? localSection;
+    const section = requested === 'feedback' && !hasFeedback ? 'start' : requested;
     const setSection = onSectionChange ?? setLocalSection;
     const [status, setStatus] = useState<SaveStatus>('idle');
     const saving = status === 'saving';
@@ -297,7 +301,7 @@ export function KbSettingsDialog({
                             </div>
                         ),
                     },
-                    {
+                    ...(hasFeedback ? [{
                         value: 'feedback',
                         label: t('fbTitle'),
                         icon: <MessageSquare aria-hidden="true" />,
@@ -307,7 +311,7 @@ export function KbSettingsDialog({
                                 <FeedbackSection kbId={kb.id} footerSlot={footerSlot} onOpenSection={openSection} onClose={() => void requestClose()} />
                             </Suspense>
                         ),
-                    },
+                    }] : []),
                     {
                         value: 'publication',
                         label: t('pubTitle'),

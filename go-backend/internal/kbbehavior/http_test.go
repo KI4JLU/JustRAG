@@ -80,7 +80,7 @@ func TestPut(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &s); err != nil {
 		t.Fatal(err)
 	}
-	if !s.Customized || s.Behavior.ActiveRoleID != "summary" || !RulesFor(s.Behavior, "summary").Rules["pages"] {
+	if !s.Customized || s.Behavior.ActiveRoleID != "summary" || !RulesFor(s.Behavior, "summary", "de").Rules["pages"] {
 		t.Errorf("response = %+v", s)
 	}
 }

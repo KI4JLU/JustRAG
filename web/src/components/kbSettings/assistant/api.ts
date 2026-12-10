@@ -69,6 +69,8 @@ export interface CatalogRole {
     enabled?: boolean;
     /** How a chat in it starts where the KB sets up none of its own („Vorlagen"); absent = the input field. */
     start?: EntryStart;
+    /** The rules a KB answering in it uses („Vorlagen"); absent (an older server) = the catalog's defaults. */
+    rules?: RuleSet;
 }
 
 export interface CatalogRule {
@@ -305,10 +307,15 @@ export class NotAvailableError extends Error {
     }
 }
 
-/** A role writer call; a server without the endpoint (404) reads as not available yet. */
-async function roleWriter<T>(kbId: string, action: 'generate' | 'revise' | 'describe', body: object): Promise<T> {
+/**
+ * A role writer call for a KB's role, or with `kbId` null for a role template
+ * („Vorlagen", system admins); a server without the endpoint (404) reads as
+ * not available yet.
+ */
+async function roleWriter<T>(kbId: string | null, action: 'generate' | 'revise' | 'describe', body: object): Promise<T> {
+    const base = kbId === null ? `${API_BASE_URL}/api/admin/role-templates` : `${API_BASE_URL}/api/kb/${kbId}/behavior`;
     try {
-        return (await axios.post<T>(`${API_BASE_URL}/api/kb/${kbId}/behavior/role-writer/${action}`, body)).data;
+        return (await axios.post<T>(`${base}/role-writer/${action}`, body)).data;
     } catch (err) {
         if (axios.isAxiosError(err) && err.response?.status === 404) throw new NotAvailableError(`role ${action}`);
         throw err;
@@ -316,17 +323,17 @@ async function roleWriter<T>(kbId: string, action: 'generate' | 'revise' | 'desc
 }
 
 /** A role — name and prompt — written from a description („Studienberatung für Erstsemester"); `topic`: the KB's name. */
-export function generateRolePrompt(kbId: string, description: string, topic: string, language: string): Promise<{ name: string; prompt: string }> {
+export function generateRolePrompt(kbId: string | null, description: string, topic: string, language: string): Promise<{ name: string; prompt: string }> {
     return roleWriter(kbId, 'generate', { description, topic, language });
 }
 
 /** A role prompt revised by an instruction („kürzer", „ergänze Hinweise zu Fristen"). */
-export function reviseRolePrompt(kbId: string, prompt: string, instruction: string, language: string): Promise<{ prompt: string }> {
+export function reviseRolePrompt(kbId: string | null, prompt: string, instruction: string, language: string): Promise<{ prompt: string }> {
     return roleWriter(kbId, 'revise', { prompt, instruction, language });
 }
 
 /** A role's one-sentence description for its card, written from its name and prompt. */
-export function describeRole(kbId: string, name: string, prompt: string, language: string): Promise<{ description: string }> {
+export function describeRole(kbId: string | null, name: string, prompt: string, language: string): Promise<{ description: string }> {
     return roleWriter(kbId, 'describe', { name, prompt, language });
 }
 

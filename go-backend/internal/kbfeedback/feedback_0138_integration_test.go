@@ -5,10 +5,12 @@ package kbfeedback_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -53,7 +55,8 @@ func TestFrozenFeedbackSurvivesChatAndMembershipDeletion(t *testing.T) {
 
 	rating := "negative"
 	if err := cs.UpdateMessageFeedback(ctx, id, chatID, f.alice, chat.FeedbackInput{
-		Rating: &rating, CopyChat: true,
+		// A rater without citation rights: the copy keeps the sources anyway.
+		Rating: &rating, CopyChat: true, CitationsHidden: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -80,12 +83,13 @@ func TestFrozenFeedbackSurvivesChatAndMembershipDeletion(t *testing.T) {
 		Answers         int
 		Sources         int
 		SettingsVersion int
+		CitationsHidden bool
 		Messages        []struct{ Content string }
 	}
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &copy) != nil {
 		t.Fatalf("snapshot: %d %s", w.Code, w.Body)
 	}
-	if copy.Questions != 1 || copy.Answers != 1 || copy.Sources != 1 || copy.SettingsVersion != 1 ||
+	if copy.Questions != 1 || copy.Answers != 1 || copy.Sources != 1 || copy.SettingsVersion != 1 || !copy.CitationsHidden ||
 		len(copy.Messages) != 2 || copy.Messages[1].Content != "420.000 €" || !strings.Contains(w.Body.String(), "Frozen excerpt") {
 		t.Fatalf("unexpected frozen transcript: %s", w.Body)
 	}
@@ -217,6 +221,42 @@ func TestFreshnessSendsOncePerIngestionPeriod(t *testing.T) {
 	exec(t, pool, `UPDATE files SET progress_updated_at = now() - interval '3 months' WHERE kb_id = $1`, f.kb)
 	producers.SweepUpdateDue(ctx)
 	check(4)
+
+	// The section's dates: the last source update the reminder counts from,
+	// and the publication once a proposal was accepted.
+	freshness := func() map[string]any {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r = r.WithContext(kbaccess.WithAccess(r.Context(), &kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: f.kb}}))
+		w := httptest.NewRecorder()
+		kbfeedback.NewAdditionalHandler(kbfeedback.NewStore(pool), nil).UpdateInterval(w, r)
+		var out map[string]any
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+			t.Fatalf("update interval: %d %s", w.Code, w.Body)
+		}
+		return out
+	}
+	got := freshness()
+	var wantUpdated time.Time
+	if err := pool.QueryRow(ctx, `SELECT progress_updated_at FROM files WHERE kb_id = $1`, f.kb).Scan(&wantUpdated); err != nil {
+		t.Fatal(err)
+	}
+	if updated, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(got["lastUpdatedAt"])); !updated.Equal(wantUpdated) ||
+		got["updateIntervalMonths"] != float64(2) || got["publishedAt"] != nil {
+		t.Fatalf("freshness before publishing = %v, want lastUpdatedAt %v", got, wantUpdated)
+	}
+	exec(t, pool, `INSERT INTO kb_publication_proposals (kb_id, status, decided_at) VALUES ($1, 'declined', now() - interval '2 days'),
+		($1, 'accepted', now() - interval '1 day')`, f.kb)
+	accepted := freshness()["publishedAt"]
+	if accepted == nil {
+		t.Fatalf("freshness after an accepted proposal has no publishedAt")
+	}
+	// A later direct publish by a system admin (kbvisibility) is the newer date.
+	exec(t, pool, `INSERT INTO admin_audit_logs (action, target_type, target_id, created_at)
+		VALUES ('kb_publish', 'knowledge_base', $1, now()), ('kb_publish', 'knowledge_base', 'other', now() + interval '1 day')`, f.kb)
+	if direct := freshness()["publishedAt"]; direct == nil || direct == accepted {
+		t.Fatalf("publishedAt after a direct publish = %v, accepted proposal %v", direct, accepted)
+	}
 }
 
 func feedbackChatID(t *testing.T, pool *pgxpool.Pool, messageID string) string {
@@ -226,4 +266,59 @@ func feedbackChatID(t *testing.T, pool *pgxpool.Pool, messageID string) string {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// A private topic nobody else is a member of has no interval by default and
+// may clear it; once shared it counts as 6 months and the interval cannot be
+// cleared, and the reminder only fires for a topic that has one.
+func TestUpdateIntervalOptionalOnlyWhilePrivate(t *testing.T) {
+	pool := testPool(t)
+	f := newFixture(t, pool)
+	ctx := context.Background()
+	exec(t, pool, `DELETE FROM kb_members WHERE kb_id = $1 AND role <> 'owner'`, f.kb)
+	exec(t, pool, `INSERT INTO files (kb_id, name, type, status, created_at)
+		VALUES ($1, 'old source', 'text', 'completed', now() - interval '2 years')`, f.kb)
+	t.Cleanup(func() { exec(t, pool, `DELETE FROM files WHERE kb_id = $1`, f.kb) })
+	call := func(method, body string) (int, map[string]any) {
+		t.Helper()
+		r := httptest.NewRequest(method, "/", strings.NewReader(body))
+		r = r.WithContext(kbaccess.WithAccess(r.Context(), &kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: f.kb}}))
+		w := httptest.NewRecorder()
+		kbfeedback.NewAdditionalHandler(kbfeedback.NewStore(pool), nil).UpdateInterval(w, r)
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	if code, got := call(http.MethodGet, ""); code != http.StatusOK || got["updateIntervalMonths"] != nil || got["updateIntervalRequired"] != false ||
+		got["shared"] != false || got["userCount"] != float64(1) {
+		t.Fatalf("private default = %d %v, want no interval, not required", code, got)
+	}
+	producers := notifications.NewProducers(pool, notifications.NewService(notifications.NewStore(pool), nil, nil, false))
+	producers.SweepUpdateDue(ctx)
+	var reminded bool
+	if err := pool.QueryRow(ctx, `SELECT update_reminded_at IS NOT NULL FROM knowledge_bases WHERE id = $1`, f.kb).Scan(&reminded); err != nil || reminded {
+		t.Fatalf("a topic without an interval was reminded (err=%v)", err)
+	}
+	if code, got := call(http.MethodPut, `{"updateIntervalMonths":3}`); code != http.StatusOK || got["updateIntervalMonths"] != float64(3) {
+		t.Fatalf("set 3 = %d %v", code, got)
+	}
+	if code, got := call(http.MethodPut, `{"updateIntervalMonths":null}`); code != http.StatusOK || got["updateIntervalMonths"] != nil {
+		t.Fatalf("clear while private = %d %v", code, got)
+	}
+
+	exec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'view')`, f.kb, f.alice)
+	if code, got := call(http.MethodGet, ""); code != http.StatusOK || got["updateIntervalMonths"] != float64(notifications.DefaultUpdateIntervalMonths) || got["updateIntervalRequired"] != true ||
+		got["shared"] != true || got["userCount"] != float64(2) {
+		t.Fatalf("shared default = %d %v, want 6 months, required", code, got)
+	}
+	if code, _ := call(http.MethodPut, `{"updateIntervalMonths":null}`); code != http.StatusConflict {
+		t.Fatalf("clear while shared = %d, want 409", code)
+	}
+	if code, _ := call(http.MethodPut, `{"updateIntervalMonths":0}`); code != http.StatusBadRequest {
+		t.Fatalf("0 months = %d, want 400", code)
+	}
+	producers.SweepUpdateDue(ctx)
+	if err := pool.QueryRow(ctx, `SELECT update_reminded_at IS NOT NULL FROM knowledge_bases WHERE id = $1`, f.kb).Scan(&reminded); err != nil || !reminded {
+		t.Fatalf("a shared topic on the default interval was not reminded (err=%v)", err)
+	}
 }

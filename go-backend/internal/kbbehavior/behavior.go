@@ -67,7 +67,7 @@ type RuleSet struct {
 
 // Behavior is the stored and wire shape of a KB's behavior settings.
 // RoleRules holds the rule set of every own role someone set rules for; a
-// template's rules are the catalog's defaults, fixed (RulesFor).
+// template's rules are the template's, set in „Vorlagen" (RulesFor).
 type Behavior struct {
 	Version      int                `json:"version"`
 	ActiveRoleID string             `json:"activeRoleId"`
@@ -75,8 +75,8 @@ type Behavior struct {
 	RoleRules    map[string]RuleSet `json:"roleRules"`
 }
 
-// Default is what a new KB starts with: the default template role, its rules
-// the catalog's defaults (RulesFor).
+// Default is what a new KB starts with: the default template role, with the
+// template's rules (RulesFor).
 func Default() Behavior {
 	return Behavior{
 		Version:      currentVersion,
@@ -98,14 +98,15 @@ func DefaultRules() RuleSet {
 	return RuleSet{Rules: rules, CustomRules: []CustomRule{}}
 }
 
-// RulesFor is the rule set roleID answers with. A template's are the
-// catalog's defaults, fixed: a template is changed only as a copy. An own role
-// answers with its set, else the defaults — except the legacy role, which
-// without a set of its own has no rule on, so a KB's pre-roles prompt stays
-// byte for byte what it was.
-func RulesFor(b Behavior, roleID string) RuleSet {
-	if _, ok := findTemplateRole(roleID); ok {
-		return DefaultRules()
+// RulesFor is the rule set roleID answers with, its own rules' texts in lang.
+// A template's are the template's („Vorlagen"; the catalog's defaults until
+// an admin sets some), fixed in a KB: a template is changed there only as a
+// copy. An own role answers with its set, else the defaults — except the
+// legacy role, which without a set of its own has no rule on, so a KB's
+// pre-roles prompt stays byte for byte what it was.
+func RulesFor(b Behavior, roleID, lang string) RuleSet {
+	if t, ok := findTemplateRole(roleID); ok {
+		return templateRulesFor(t, lang)
 	}
 	if set, ok := b.RoleRules[roleID]; ok {
 		return set
@@ -247,7 +248,7 @@ func Compile(eff Behavior, roleID, lang string) (prompt string, found bool) {
 	if roleID == LegacyRoleID {
 		rolePrompt = withLegacyIdentity(rolePrompt, lang)
 	}
-	set := RulesFor(eff, roleID)
+	set := RulesFor(eff, roleID, lang)
 
 	var lines []string
 	for _, g := range ruleGroups {

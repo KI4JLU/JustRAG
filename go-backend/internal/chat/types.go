@@ -372,11 +372,13 @@ type FeedbackInput struct {
 	Reason *string
 	// Shared is the giver's consent to show question and answer to the
 	// topic's owners and KB admins.
-	Shared          bool
-	CopyChat        bool
-	Named           bool
-	TechnicalKind   string
-	RedactCitations bool
+	Shared        bool
+	CopyChat      bool
+	Named         bool
+	TechnicalKind string
+	// CitationsHidden: the rater could not see citations. The copy still
+	// keeps every source, for the admins who read it, and records this.
+	CitationsHidden bool
 	Receipt         *[]notifications.Created
 }
 

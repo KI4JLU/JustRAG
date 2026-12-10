@@ -45,10 +45,14 @@ function buildRouteTree(rootComponent: RouteComponent) {
   const kb = createRoute({ getParentRoute: () => rootRoute, path: '/kb/$kbId' });
   // A chat by its id alone: the chat knows its topic (GET /api/chats/{id}).
   const chat = createRoute({ getParentRoute: () => rootRoute, path: '/c/$chatId' });
+  // A frozen chat copy, read-only: one sent with a topic's feedback (topic
+  // admins), or with a technical report (system admins).
+  const feedbackCopy = createRoute({ getParentRoute: () => rootRoute, path: '/kb/$kbId/feedback/$itemId' });
+  const techReportCopy = createRoute({ getParentRoute: () => rootRoute, path: '/tech-reports/$groupId/$reportId' });
 
   return rootRoute.addChildren([
     myTopics, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
-    kb, chat, notifications,
+    kb, chat, notifications, feedbackCopy, techReportCopy,
   ]);
 }
 

@@ -1,7 +1,7 @@
 -- +goose NO TRANSACTION
 -- +goose Up
 
--- History backfill for 0139, in the same maintenance window (0139's header):
+-- History backfill for 0141, in the same maintenance window (0141's header):
 -- nothing else writes while it runs, so it reads the history as it stands
 -- and locks no topic against a concurrent unpublish.
 --
@@ -15,7 +15,7 @@
 --
 --   1. Subscriptions, keyed by (kb_id, user_id): an explicit subscriber of a
 --      published public topic becomes a self-joined view member and the
---      subscription row goes (0139's Down rebuilds it from the membership).
+--      subscription row goes (0141's Down rebuilds it from the membership).
 --      A subscriber of a staged topic never had access through it: they keep
 --      their row and get no membership. System admins and superadmins join
 --      like everyone else; their rung still outranks a 'view' row.
@@ -26,7 +26,7 @@
 --      1000 messages however long the chats, so one long chat cannot hold a
 --      batch past cmd/migrate's deadline. A message of a KB chat goes into
 --      the day counters; one dated before its chat is a copy a branch carried
---      over and is not counted, as in 0139's trigger.
+--      over and is not counted, as in 0141's trigger.
 --
 -- A membership never replaces an existing row (its role and origin stay),
 -- except an expert review's temporary access, which becomes the self-join,
@@ -156,5 +156,5 @@ END$$;
 -- +goose StatementEnd
 
 -- +goose Down
--- Nothing to undo on its own: the memberships and counters are data 0139's
+-- Nothing to undo on its own: the memberships and counters are data 0141's
 -- Down converts or removes, and it drops the progress table.

@@ -165,7 +165,7 @@ func diff(a, b Snapshot, lang string, categoryName func(*string) string) []Chang
 			role = kbbehavior.RoleName(va.behavior, roleID, lang)
 		}
 		inRole := func(s string) string { return s + " (" + role + ")" }
-		sa, sb := kbbehavior.RulesFor(va.behavior, roleID), kbbehavior.RulesFor(vb.behavior, roleID)
+		sa, sb := kbbehavior.RulesFor(va.behavior, roleID, lang), kbbehavior.RulesFor(vb.behavior, roleID, lang)
 		for _, id := range kbbehavior.RuleIDs() {
 			value(AreaBehavior, "rule", inRole(kbbehavior.RuleLabel(id, lang)), kbbehavior.RuleState(sa, id, lang), kbbehavior.RuleState(sb, id, lang))
 		}

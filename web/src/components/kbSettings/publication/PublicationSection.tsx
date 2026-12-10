@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
-import { CircleCheck, Clock, Globe, Info, Loader2, Lock, Send, Undo2 } from 'lucide-react';
+import { CircleCheck, Clock, Globe, Info, Loader2, Lock, Send, Undo2, Users } from 'lucide-react';
 import {
-    Badge, Button, IconTile, Input, Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSkeleton, ItemTitle,
+    Badge, Button, Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, IconTile, Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSkeleton, ItemTitle,
     Alert, Textarea,
 } from '@ki4jlu/design-system';
 import { API_BASE_URL } from '../../../api';
@@ -13,11 +13,12 @@ import { FooterActions } from '../../admin/FooterActions';
 import type { KbSettingsSection } from '../../../types';
 import {
     fetchPublication, isOpenStatus, proposePublication, remindRaters, withdrawProposal,
-    type CheckupRule, type Proposal, type PublicationView,
+    type CheckupRule, type Proposal, type PublicationView, type TopicFreshness,
 } from '../../../publication/api';
 import { UpdateInterval } from './UpdateInterval';
+import { useTopicFreshness } from './topicFreshness';
 import { RuleMark, Stars } from '../../publication/parts';
-import { fill, formatAverage, formatDate, ruleDetail, ruleLabel, statusLabel, statusTone } from '../../../publication/format';
+import { fill, formatAverage, formatDate, ruleDetail, ruleLabel, statusLabel, statusTone, withRoles } from '../../../publication/format';
 
 interface Props {
     kbId: string;
@@ -39,6 +40,7 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
     const toast = useToast();
     const { showConfirm } = useModalContext();
     const [view, setView] = useState<PublicationView | null>(null);
+    const freshness = useTopicFreshness(kbId);
     const [failed, setFailed] = useState(false);
     const [note, setNote] = useState('');
     const [category, setCategory] = useState('');
@@ -138,6 +140,10 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
                     : <Button variant="link" size="sm" className="px-0" onClick={() => onOpenSection('members')}>{t('pubInviteMembers')}</Button>;
             case 'average':
             case 'open_feedback':
+                // A private topic nobody else belongs to has no Feedback section yet.
+                if (!freshness.data?.shared && view.visibility !== 'public') {
+                    return <Button variant="link" size="sm" className="px-0" onClick={() => onOpenSection('members')}>{t('pubInviteMembers')}</Button>;
+                }
                 return <Button variant="link" size="sm" className="px-0" onClick={() => onOpenSection('feedback')}>{t('pubFixFeedback')}</Button>;
             default:
                 return null;
@@ -185,8 +191,8 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
                 <p className="m-0 max-w-prose text-sm text-on-surface-variant">{t('pubIntro')}</p>
             )}
 
-            <StatusCard view={view} met={met} total={rules.length} ready={ready} />
-            <UpdateInterval key={kbId} kbId={kbId} />
+            <StatusCard view={view} met={met} total={rules.length} ready={ready} freshness={freshness.data} />
+            <UpdateInterval kbId={kbId} freshness={freshness} />
 
             {open && proposal && <ProposalProgress proposal={proposal} />}
 
@@ -219,18 +225,7 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
                                     </ItemContent>
                                     <ItemActions className="gap-2">
                                         {typedNew && <Badge tone="neutral">{t('pubCategoryNew')}</Badge>}
-                                        <Input
-                                            list="pub-categories"
-                                            value={category}
-                                            maxLength={100}
-                                            onChange={(e) => setCategory(e.target.value)}
-                                            aria-label={t('pubCategoryInput')}
-                                            placeholder={t('pubCategoryPlaceholder')}
-                                            className="w-56"
-                                        />
-                                        <datalist id="pub-categories">
-                                            {categories.map((c) => <option key={c} value={c} />)}
-                                        </datalist>
+                                        <CategoryPicker value={category} options={categories} onChange={setCategory} />
                                     </ItemActions>
                                 </Item>
                             )}
@@ -240,7 +235,7 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
                     <section className="flex flex-col gap-2" aria-labelledby="pub-testing">
                         <h3 id="pub-testing" className="m-0 flex flex-wrap items-baseline gap-x-2 text-base font-semibold text-on-surface">
                             {t('pubGroupTesting')}
-                            <span className="text-sm font-normal text-on-surface-variant">{t('pubGroupTestingHint')}</span>
+                            <span className="text-sm font-normal text-on-surface-variant">{withRoles(t, 'pubGroupTestingHint')}</span>
                         </h3>
                         <ItemGroup variant="card">{testingRules.map(testingRow)}</ItemGroup>
                         <p className="m-0 flex items-center gap-2 text-sm text-on-surface-variant">
@@ -258,7 +253,7 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
                             <span className="text-sm text-on-surface-variant">{t('pubNoteHint')}</span>
                         </div>
                     )}
-                    {ready && <Alert tone="info" icon={<Info />}>{t('pubOwnershipNotice')}</Alert>}
+                    {ready && <Alert tone="info" icon={<Info />}>{withRoles(t, 'pubOwnershipNotice')}</Alert>}
                 </>
             )}
 
@@ -301,18 +296,50 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
     );
 }
 
-function StatusCard({ view, met, total, ready }: { view: PublicationView; met: number; total: number; ready: boolean }) {
+/** The topic's category: one of the catalog's, or a new one typed in (the admins check it with the proposal). */
+function CategoryPicker({ value, options, onChange }: { value: string; options: string[]; onChange: (v: string) => void }) {
+    const { t } = useTheme();
+    const [open, setOpen] = useState(false);
+    return (
+        <div className="w-56">
+            <Combobox open={open} onOpenChange={setOpen}>
+                <ComboboxInput
+                    value={value}
+                    maxLength={100}
+                    onValueChange={onChange}
+                    onFocus={() => setOpen(true)}
+                    aria-label={t('pubCategoryInput')}
+                    placeholder={t('pubCategoryPlaceholder')}
+                />
+                <ComboboxContent>
+                    <ComboboxList>
+                        {options.map((c) => (
+                            <ComboboxItem key={c} value={c} onSelect={() => { onChange(c); setOpen(false); }}>{c}</ComboboxItem>
+                        ))}
+                    </ComboboxList>
+                    <ComboboxEmpty>{value.trim() ? fill(t('pubCategoryNewHint'), { name: value.trim() }) : t('pubCategoryNone')}</ComboboxEmpty>
+                </ComboboxContent>
+            </Combobox>
+        </div>
+    );
+}
+
+function StatusCard({ view, met, total, ready, freshness }: { view: PublicationView; met: number; total: number; ready: boolean; freshness: TopicFreshness | null }) {
+    const publishedAt = freshness?.publishedAt;
+    const shared = !!freshness?.shared;
     const { t, language } = useTheme();
     const p = view.proposal;
     const open = p && isOpenStatus(p.status);
-    let icon = <Lock aria-hidden="true" />;
+    let icon = shared ? <Users aria-hidden="true" /> : <Lock aria-hidden="true" />;
     let tone: 'neutral' | 'success' | 'primary' | 'tint' = 'neutral';
-    let title = t('pubStatePrivate');
+    let title = t(shared ? 'pubStateShared' : 'pubStatePrivate');
     let desc = p?.status === 'withdrawn' ? t('pubStateWithdrawn') : p?.status === 'declined' ? t('pubStateDeclined') : t('pubStateNotProposed');
     if (view.visibility === 'public') {
         icon = <Globe aria-hidden="true" />; tone = 'success';
         title = t('pubStatePublic');
-        desc = p?.status === 'accepted' ? fill(t('pubStateAcceptedOn'), { date: formatDate(p.decidedAt, language) }) : t('pubStatePublicDesc');
+        // The last publication: an accepted proposal or a system admin's direct publish (freshness).
+        const since = publishedAt ?? (p?.status === 'accepted' ? p.decidedAt : undefined);
+        desc = since ? fill(t('pubStateAcceptedOn'), { date: formatDate(since, language) }) : t('pubStatePublicDesc');
     } else if (open) {
         icon = <Clock aria-hidden="true" />; tone = 'tint';
         title = t('pubStateInReview');
@@ -329,6 +356,9 @@ function StatusCard({ view, met, total, ready }: { view: PublicationView; met: n
                 <ItemContent>
                     <ItemTitle>{title}</ItemTitle>
                     <ItemDescription>{desc}</ItemDescription>
+                    {freshness && (shared || view.visibility === 'public') && (
+                        <ItemDescription>{fill(t(freshness.userCount === 1 ? 'pubUsedByOne' : 'pubUsedBy'), { n: freshness.userCount })}</ItemDescription>
+                    )}
                 </ItemContent>
                 <ItemActions>
                     {open && p ? <Badge tone={statusTone(p.status)}>{statusLabel(p.status, t)}</Badge>

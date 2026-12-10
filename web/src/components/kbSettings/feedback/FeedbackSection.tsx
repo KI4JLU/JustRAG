@@ -13,7 +13,7 @@ import {
     type FeedbackItem, type FeedbackState, type FeedbackSummary,
 } from '../../../publication/api';
 import { RatingBars, Stars } from '../../publication/parts';
-import { fill, formatAverage, formatDate } from '../../../publication/format';
+import { fill, formatAverage, formatDate, withRoles } from '../../../publication/format';
 import { FeedbackDetail } from './FeedbackDetail';
 
 interface Props {
@@ -246,7 +246,7 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
             </section>
 
             <FooterActions slot={footerSlot}>
-                <span className="mr-auto self-center text-sm text-on-surface-variant">{t('fbFooterPrivacy')}</span>
+                <span className="mr-auto self-center text-sm text-on-surface-variant">{withRoles(t, 'fbFooterPrivacy')}</span>
                 <Button variant="outline" onClick={onClose}>{t('close')}</Button>
             </FooterActions>
         </div>

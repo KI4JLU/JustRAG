@@ -111,6 +111,8 @@ export interface CheckupRule {
     threshold?: number;
     detail?: string;
     items?: string[];
+    /** Why the name rule is unmet: still the default, marked as a test, or names a person. */
+    reason?: 'missing' | 'test' | 'person';
 }
 
 export interface Checkup {
@@ -278,6 +280,8 @@ export interface SnapshotSummary {
 }
 
 export interface FeedbackSnapshot extends SnapshotSummary {
+    /** The rater saw the answers without sources; the copy keeps them. */
+    citationsHidden?: boolean;
     messages: (Omit<Message, 'sources'> & { sources: Message['sources'] | null })[];
 }
 
@@ -286,11 +290,28 @@ export async function fetchTopicSnapshot(kbId: string, itemId: string, signal: A
     return data;
 }
 
-export async function fetchUpdateInterval(kbId: string, signal: AbortSignal) {
-    const { data } = await axios.get<{ updateIntervalMonths: number }>(`${API_BASE_URL}/api/kb/${kbId}/update-interval`, { signal });
-    return data.updateIntervalMonths;
+/** The topic's update interval and the dates the „Veröffentlichung" section shows. */
+export interface TopicFreshness {
+    /** null: no reminder and no due date (only a private topic nobody else is a member of). */
+    updateIntervalMonths: number | null;
+    /** Shared or public: the topic must have an interval (6 months unless chosen). */
+    updateIntervalRequired: boolean;
+    /** Somebody besides the owner is a member. */
+    shared: boolean;
+    /** Active members without expert reviewers' temporary access. */
+    userCount: number;
+    /** When the topic was last made public; absent for one published before that was recorded. */
+    publishedAt?: string;
+    /** The last completed source ingestion: the update reminder counts from it. */
+    lastUpdatedAt?: string;
 }
 
-export async function saveUpdateInterval(kbId: string, updateIntervalMonths: number) {
-    await axios.put(`${API_BASE_URL}/api/kb/${kbId}/update-interval`, { updateIntervalMonths });
+export async function fetchUpdateInterval(kbId: string, signal: AbortSignal) {
+    const { data } = await axios.get<TopicFreshness>(`${API_BASE_URL}/api/kb/${kbId}/update-interval`, { signal });
+    return data;
+}
+
+export async function saveUpdateInterval(kbId: string, updateIntervalMonths: number | null) {
+    const { data } = await axios.put<TopicFreshness>(`${API_BASE_URL}/api/kb/${kbId}/update-interval`, { updateIntervalMonths });
+    return data;
 }
