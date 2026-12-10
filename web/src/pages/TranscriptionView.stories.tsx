@@ -128,9 +128,9 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {
   play: async ({ canvas }) => {
     await expect(await canvas.findByRole('heading', { level: 1, name: 'Transkription' })).toBeInTheDocument();
-    await expect(canvas.getByText('Audiodateien hierher ziehen oder auswählen')).toBeInTheDocument();
+    await expect(canvas.getByText('Audiodateien hierher ziehen, oder')).toBeInTheDocument();
     // ORACLE: the config's limit, 500 MB, in the hint.
-    await expect(canvas.getByText(/bis zu 500 MB pro Datei/)).toBeInTheDocument();
+    await expect(canvas.getByText(/Maximal 500\s?MB pro Datei/)).toBeInTheDocument();
     await expect(canvas.queryByRole('button', { name: 'Transkription starten' })).toBeNull();
   },
 };
@@ -138,18 +138,20 @@ export const Default: Story = {
 /** Files chosen: each is a ready row with its size, the settings of the next start appear. */
 export const FilesChosen: Story = {
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText('Audiodateien hierher ziehen oder auswählen');
+    await canvas.findByText('Audiodateien hierher ziehen, oder');
     const input = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
     await userEvent.upload(input, [audio('Interview.mp3', 3 * MB), audio('Vorlesung.wav', 120 * MB)]);
-    await expect(await canvas.findByText('Interview.mp3')).toBeInTheDocument();
-    await expect(canvas.getByText('Vorlesung.wav')).toBeInTheDocument();
-    await expect(canvas.getAllByText('Bereit')).toHaveLength(2);
+    await expect(await canvas.findByText(/^Interview\.mp3/)).toBeInTheDocument();
+    await expect(canvas.getByText(/^Vorlesung\.wav/)).toBeInTheDocument();
+    await expect(canvas.getAllByText('Bereit für Transkription')).toHaveLength(2);
+    // The list row's player (dense): the name and its size apart.
+    await expect(canvas.getByText('Interview.mp3')).toBeInTheDocument();
     await expect(canvas.getByText('3.0 MB')).toBeInTheDocument();
     await expect(canvas.getByRole('button', { name: 'Transkription starten' })).toBeEnabled();
   },
 };
 
-/** A file the queue refuses is named, with the reason; the supported one is added. */
+/** A file the queue refuses is named in an error toast, as in „Mein Wissen“; the supported one is added. */
 export const RefusedFiles: Story = {
   // The app mounts the toast container at its root; Storybook leaves it out (preview.tsx), so this story,
   // which shows the toast, brings its own.
@@ -162,26 +164,28 @@ export const RefusedFiles: Story = {
     ),
   ],
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText('Audiodateien hierher ziehen oder auswählen');
+    await canvas.findByText('Audiodateien hierher ziehen, oder');
     const input = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
     await userEvent.upload(input, [audio('Interview.mp3'), new File(['x'], 'Notizen.txt', { type: 'text/plain' })], {
       applyAccept: false,
     });
-    await expect(await canvas.findByText('Einige Dateien wurden nicht hinzugefügt')).toBeInTheDocument();
-    await expect(canvas.getByText('Notizen.txt: Dateityp wird nicht unterstützt')).toBeInTheDocument();
-    await expect(canvas.getByText('Interview.mp3')).toBeInTheDocument();
+    await expect(
+      await within(document.body).findByText('Das Dateiformat von „Notizen.txt“ wird nicht unterstützt.'),
+    ).toBeInTheDocument();
+    await expect(canvas.getByText(/^Interview\.mp3/)).toBeInTheDocument();
   },
 };
 
 /** The start: the files go up with a bar each, then wait for the server. */
 export const Uploading: Story = {
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText('Audiodateien hierher ziehen oder auswählen');
+    await canvas.findByText('Audiodateien hierher ziehen, oder');
     const input = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
     await userEvent.upload(input, [audio('Interview.mp3')]);
     await userEvent.click(await canvas.findByRole('button', { name: 'Transkription starten' }));
     await waitFor(() => expect(canvas.getByRole('progressbar', { name: 'Fortschritt von Interview.mp3' })).toBeInTheDocument());
-    await expect(canvas.getByRole('button', { name: 'Transkription starten' })).toBeDisabled();
+    // While the file is worked on the button says so, as ki-chat, with a turning ring.
+    await expect(canvas.getByRole('button', { name: 'Transkription läuft …' })).toBeDisabled();
   },
 };
 
@@ -189,7 +193,7 @@ export const Uploading: Story = {
 export const Failed: Story = {
   args: { stepMs: 20 },
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText('Audiodateien hierher ziehen oder auswählen');
+    await canvas.findByText('Audiodateien hierher ziehen, oder');
     const input = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
     await userEvent.upload(input, [audio('zu-gross.mp3')]);
     await userEvent.click(await canvas.findByRole('button', { name: 'Transkription starten' }));
@@ -206,7 +210,7 @@ export const RestoredJobs: Story = {
     await expect(await canvas.findByText('Vorlesung_03.mp3')).toBeInTheDocument();
     await expect(canvas.getByText('Wird transkribiert')).toBeInTheDocument();
     await expect(canvas.getByText('Interview_Beck.m4a')).toBeInTheDocument();
-    await expect(canvas.getByText('Fertig')).toBeInTheDocument();
+    await expect(canvas.getByText('Transcription abgeschlossen')).toBeInTheDocument();
     // Nothing to try again: the bytes are not in this browser.
     await expect(canvas.queryByRole('button', { name: /erneut versuchen/ })).toBeNull();
   },
@@ -223,17 +227,17 @@ export const Disabled: Story = {
 /** More than one transcript: files go to the last one (or to the one whose „+“ opened the chooser), a transcript can be taken out. */
 export const Transcripts: Story = {
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText('Audiodateien hierher ziehen oder auswählen');
+    await canvas.findByText('Audiodateien hierher ziehen, oder');
     const input = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
     await userEvent.upload(input, [audio('Interview.mp3')]);
-    await userEvent.click(await canvas.findByRole('button', { name: 'Weiteres Transkript hinzufügen' }));
+    await userEvent.click(await canvas.findByRole('button', { name: 'Neues Transkript hinzufügen' }));
     const second = await canvas.findByRole('region', { name: 'Transkript 2' });
     await expect(within(second).getByText(/Noch keine Dateien/)).toBeInTheDocument();
 
     // Without a „+“ the last transcript takes the file.
     await userEvent.upload(input, [audio('Vorlesung.wav')]);
-    await expect(await within(second).findByText('Vorlesung.wav')).toBeInTheDocument();
-    await expect(within(canvas.getByRole('region', { name: 'Transkript 1' })).getByText('Interview.mp3')).toBeInTheDocument();
+    await expect(await within(second).findByText(/^Vorlesung\.wav/)).toBeInTheDocument();
+    await expect(within(canvas.getByRole('region', { name: 'Transkript 1' })).getByText(/^Interview\.mp3/)).toBeInTheDocument();
 
     // A transcript without a job on the server goes at once, with its files.
     await userEvent.click(canvas.getByRole('button', { name: 'Transkript 2 löschen' }));

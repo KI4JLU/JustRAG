@@ -1,22 +1,43 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAppNav } from '../../contexts/AppNavContext';
-import { Folder, FolderPlus, Play, Plus, Trash2, TriangleAlert, X } from 'lucide-react';
-import { Alert, AlertAction, AlertDescription, AlertTitle, Button, Card, FileDropzone, ItemGroup, PanelSection } from '@ki4jlu/design-system';
+import { FileText, Folder, Play, Plus, Trash2 } from 'lucide-react';
+import {
+  Button,
+  Card,
+  CardStrip,
+  Container,
+  Eyebrow,
+  FileDropzone,
+  IconAction,
+  Sortable,
+  SortableDropZone,
+  SortableGroup,
+  SortableItem,
+  SortableOverlay,
+  Spinner,
+} from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useModalContext } from '../../contexts/ModalContext';
 import { useToast } from '../../contexts/ToastContext';
 import { QueueRow } from './QueueRow';
-import type { QueueItem } from './queueStore';
+import { SpeakerDialog } from './SpeakerDialog';
+import type { ItemPhase, QueueGroup, QueueItem, RefusedFile } from './queueStore';
 import type { TranscriptionApi, TranscriptionConfig } from './types';
+import { PageSettings } from '../shell/PageSettings';
 import { UploadSettings } from './UploadSettings';
 import { useTranscriptionQueue } from './useTranscriptionQueue';
 import { formatBytes, limitMegabytes } from './validation';
+import { formatLimit } from '../../utils/userErrors';
 
-const REFUSED_KEYS = {
-  unsupported: 'transcriptionRefusedUnsupported',
-  tooLarge: 'transcriptionRefusedTooLarge',
+/** A file in these phases is being worked on: the start button shows it. */
+const WORKING_PHASES: readonly ItemPhase[] = ['waiting', 'creating', 'uploading', 'queued', 'transcribing'];
+
+/** A refused file's message: the texts an upload to „Mein Wissen“ shows, so the same refusal reads the same. */
+const REFUSED_KEYS: Record<RefusedFile['reason'], string> = {
+  unsupported: 'errorUnsupportedType',
+  tooLarge: 'errorFileTooLargeLimit',
   duplicate: 'transcriptionRefusedDuplicate',
-} as const;
+};
 
 export interface UploadWorkspaceProps {
   config: TranscriptionConfig;
@@ -28,17 +49,34 @@ export interface UploadWorkspaceProps {
  * with, and started together; each row then shows its phase and bar until the file is done.
  */
 export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
-  const { t } = useTheme();
+  const { t, language } = useTheme();
   const { showConfirm } = useModalContext();
   const toast = useToast();
   const { onOpenTranscriptionResult } = useAppNav();
-  const { queue, state } = useTranscriptionQueue(api, config.limits);
+  const { queue, state } = useTranscriptionQueue(api, config.limits, config.speakerAnalysis);
   const input = useRef<HTMLInputElement>(null);
-  /** The transcript a „+“ opened the file chooser for; none when the drop area did. */
-  const targetGroup = useRef<string | null>(null);
+  /** The file whose voices the „Sprecher anpassen“ dialog names; none while it is closed. */
+  const [adjusting, setAdjusting] = useState<string | null>(null);
   const limitMb = limitMegabytes(config.limits.maxFileBytes);
   const canStart = state.items.some((item) => item.phase === 'ready');
+  // Files on their way (waiting for a slot, uploading, queued, being transcribed): the start button turns.
+  const working = state.items.some((item) => WORKING_PHASES.includes(item.phase));
   const totalBytes = state.items.reduce((sum, item) => sum + item.size, 0);
+  const maxFileBytes = config.limits.maxFileBytes;
+
+  // The files the queue leaves out get one error toast, as an upload to „Mein Wissen“ does: the
+  // first file's reason, then how many more were left out (DS: a refused upload is a toast).
+  const addFiles = useCallback((files: readonly File[]): void => {
+    const refused = queue.addFiles(files);
+    if (refused.length === 0) return;
+    const [first] = refused;
+    const message = t(REFUSED_KEYS[first.reason])
+      .replace('{name}', first.name)
+      .replace('{limit}', formatLimit(maxFileBytes, language));
+    toast.error(refused.length === 1
+      ? message
+      : `${message} ${t('uploadFailedMore').replace('{count}', String(refused.length - 1))}`);
+  }, [queue, t, language, toast, maxFileBytes]);
 
   // Files dropped anywhere on the page go to the queue, not into the browser's own viewer. The
   // drop area takes its own drop first (it prevents the default); this is for the rest.
@@ -51,7 +89,7 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
       if (event.defaultPrevented || !hasFiles(event)) return;
       event.preventDefault();
       const files = Array.from(event.dataTransfer?.files ?? []);
-      if (files.length > 0) queue.addFiles(files);
+      if (files.length > 0) addFiles(files);
     };
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('drop', onDrop);
@@ -59,26 +97,27 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('drop', onDrop);
     };
-  }, [queue]);
+  }, [addFiles]);
 
   const remove = async (item: QueueItem): Promise<void> => {
-    // A file with a job on the server is deleted there: ask first.
-    if (item.jobId !== null) {
-      const confirmed = await showConfirm(
-        t('transcriptionDeleteConfirm').replace('{name}', item.name),
-        t('transcriptionDeleteTitle'),
-        { tone: 'destructive', confirmLabel: t('transcriptionDelete') },
-      );
-      if (!confirmed) return;
-    }
+    // As ki-chat: every file asks first, started or not (a job stops, the upload goes).
+    const confirmed = await showConfirm(
+      t('transcriptionDeleteConfirm').replace('{name}', item.name),
+      t('transcriptionDeleteTitle'),
+      { tone: 'destructive', confirmLabel: t('transcriptionDelete') },
+    );
+    if (!confirmed) return;
     if (!(await queue.remove(item.id))) toast.error(t('transcriptionDeleteFailed'));
   };
 
-  const removeGroup = async (id: string, name: string): Promise<void> => {
-    // A transcript with a file that has a job on the server is deleted there too: ask first.
-    if (state.items.some((item) => item.groupId === id && item.jobId !== null)) {
+  const removeGroup = async (id: string): Promise<void> => {
+    // As ki-chat: a transcript with files asks first and names them (running jobs stop, uploads go);
+    // an empty one goes at once.
+    const files = state.items.filter((item) => item.groupId === id);
+    if (files.length > 0) {
+      const names = files.map((item) => t('transcriptionQuotedName').replace('{name}', item.name)).join(', ');
       const confirmed = await showConfirm(
-        t('transcriptionDeleteGroupConfirm').replace('{name}', name),
+        t('transcriptionDeleteGroupConfirm').replace('{files}', names),
         t('transcriptionDeleteGroupTitle'),
         { tone: 'destructive', confirmLabel: t('transcriptionDelete') },
       );
@@ -87,42 +126,50 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
     if (!(await queue.removeGroup(id))) toast.error(t('transcriptionDeleteFailed'));
   };
 
+  const hasQueue = state.items.length > 0 || state.groups.length > 0;
+
+  /** A transcript's name by its place („Transkript 2“), until it has its own (started, or from the server). */
+  const placeName = (index: number): string => t('transcriptionGroupName').replace('{n}', String(index + 1));
+  const groupName = (group: QueueGroup, index: number): string => group.name ?? placeName(index);
+
+  /** The ready files of a transcript, in their order: the ones that can be dragged. */
+  const readyOf = (groupId: string): QueueItem[] =>
+    state.items.filter((item) => item.groupId === groupId && item.phase === 'ready');
+  const sortValue = Object.fromEntries(state.groups.map((group) => [group.id, readyOf(group.id).map((item) => item.id)]));
+
+  const row = (item: QueueItem) => (
+    <QueueRow
+      key={item.id}
+      item={item}
+      onRetry={(one) => queue.retry(one.id)}
+      onRemove={(one) => void remove(one)}
+      onAdjustSpeakers={config.speakerAnalysis ? (one) => setAdjusting(one.id) : undefined}
+    />
+  );
+
+  /** The drop area: roomy and alone on an empty page, compact beside the list once files are chosen. */
+  const dropzone = (
+    <FileDropzone
+      size={hasQueue ? 'compact' : 'lg'}
+      title={t('transcriptionDropTitle')}
+      hint={
+        <>
+          <span className="block">{t('transcriptionDropHint')}</span>
+          <span className="block">{t('transcriptionDropLimit').replace('{size}', String(limitMb))}</span>
+        </>
+      }
+      action={
+        <Button type="button" size={hasQueue ? 'sm' : 'default'} onClick={() => input.current?.click()}>
+          {t('transcriptionBrowse')}
+        </Button>
+      }
+      onFiles={addFiles}
+      onBrowse={() => input.current?.click()}
+    />
+  );
+
   return (
     <div className="flex flex-col gap-stack-lg">
-      {state.refused.length > 0 && (
-        <Alert tone="warning" icon={<TriangleAlert />}>
-          <AlertTitle>{t('transcriptionRefusedTitle')}</AlertTitle>
-          <AlertDescription>
-            <ul className="m-0 list-none p-0">
-              {state.refused.map((file, index) => (
-                <li key={`${file.name}-${index}`}>
-                  {t(REFUSED_KEYS[file.reason])
-                    .replace('{name}', file.name)
-                    .replace('{size}', String(limitMb))}
-                </li>
-              ))}
-            </ul>
-          </AlertDescription>
-          <AlertAction>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={t('transcriptionRefusedDismiss')}
-              onClick={() => queue.dismissRefused()}
-            >
-              <X aria-hidden="true" className="size-4" />
-            </Button>
-          </AlertAction>
-        </Alert>
-      )}
-
-      <FileDropzone
-        title={t('transcriptionDropTitle')}
-        hint={t('transcriptionDropHint').replace('{size}', String(limitMb))}
-        onFiles={(files) => queue.addFiles(files)}
-        onBrowse={() => input.current?.click()}
-      />
       {/* eslint-disable-next-line design-system/no-raw-ui-elements -- a hidden file input, opened by the drop area */}
       <input
         ref={input}
@@ -134,98 +181,139 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
           const chosen = Array.from(event.target.files ?? []);
           // The same file may be chosen again after it was removed.
           event.target.value = '';
-          const group = targetGroup.current ?? undefined;
-          targetGroup.current = null;
-          if (chosen.length > 0) queue.addFiles(chosen, group);
+          if (chosen.length > 0) addFiles(chosen);
         }}
       />
 
-      {(state.items.length > 0 || state.groups.length > 0) && (
-        <>
-          <UploadSettings
-            settings={state.settings}
-            correctionOffered={config.llmCorrection}
-            onChange={(patch) => queue.setSettings(patch)}
-          />
-          <PanelSection
-            title={t('transcriptionQueueTitle').replace('{n}', String(state.items.length))}
-            aside={
-              <span className="text-sm text-on-surface-variant">
-                {t('transcriptionQueueTotal').replace('{size}', formatBytes(totalBytes))}
-              </span>
-            }
-          >
-            <div className="flex flex-col gap-stack-md">
-              {state.groups.map((group, index) => {
-                const name = t('transcriptionGroupName').replace('{n}', String(index + 1));
-                const files = state.items.filter((item) => item.groupId === group.id);
-                return (
-                  <section key={group.id} aria-label={name}>
-                    <Card className="overflow-hidden">
-                      <div className="flex items-center gap-3 border-b border-outline-variant bg-surface-container px-4 py-3">
-                        <Folder aria-hidden="true" className="size-5 shrink-0 text-on-surface-variant" />
-                        <span className="min-w-0 truncate font-medium text-on-surface">{name}</span>
-                        <div className="ml-auto flex shrink-0 items-center gap-2">
-                          <Button
-                            type="button"
+      {!hasQueue ? (
+        // One reading column wide, centred, as the drop area of ki-chat's transcript page.
+        <Container size="reading">{dropzone}</Container>
+      ) : (
+        // As on the translator page: the work on the left; the settings are a button in the toolbar row
+        // (a column beside the list, a card from the button, the frame's sheet on a phone).
+        <PageSettings
+          title={t('transcriptionSettingsTitle')}
+          label={t('transcriptionSettingsLabel')}
+          closeLabel={t('close')}
+          settings={() => (
+            <UploadSettings
+              settings={state.settings}
+              correctionOffered={config.llmCorrection}
+              onChange={(patch) => queue.setSettings(patch)}
+            />
+          )}
+        >
+          <div className="flex min-w-0 flex-col gap-stack-lg">
+            {/* One card, as ki-chat's file list: its title and the total size in the band, the groups below. */}
+            <Sortable value={sortValue} strategy="vertical" onValueCommit={(next) => queue.arrangeReady(next)}>
+              <Card className="overflow-hidden">
+                {/* A plain 52px header as ki-chat's list: the count in bold on the start side, the total size small and in capitals on the end side. */}
+                <CardStrip size="sm" className="flex items-center justify-between gap-stack-md">
+                  <h2 className="m-0 shrink-0 text-lg font-bold text-on-surface">
+                    {t('transcriptionQueueTitle').replace('{n}', String(state.items.length))}
+                  </h2>
+                  <Eyebrow tone="muted" className="min-w-0 truncate">
+                    {t('transcriptionQueueTotal').replace('{size}', formatBytes(totalBytes))}
+                  </Eyebrow>
+                </CardStrip>
+                {state.groups.map((group, index) => {
+                  const name = groupName(group, index);
+                  const files = state.items.filter((item) => item.groupId === group.id);
+                  // One transcript of all its files, as ki-chat's: it opens once every file is done.
+                  const finished = files.length > 0 && files.every((item) => item.phase === 'completed' && item.jobId !== null);
+                  return (
+                    <section key={group.id} aria-label={name} className="border-b border-outline-variant last:border-b-0">
+                      {/* The group's row as in ki-chat: a tinted band, its name bold and quiet, two small outlined buttons. */}
+                      <CardStrip tone="muted" size="sm" className="flex items-center gap-3">
+                        <Folder aria-hidden="true" className="size-4 shrink-0 text-on-surface-variant" />
+                        <span className="min-w-0 truncate text-sm font-bold text-on-surface-variant">{name}</span>
+                        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                        {/* A finished transcript is opened from here: one button for the text of all its files. */}
+                        {onOpenTranscriptionResult && finished && (
+                          <Button type="button" size="sm" onClick={() => onOpenTranscriptionResult(group.id)}>
+                            <FileText aria-hidden="true" className="size-4" />
+                            {t('transcriptionOpenGroup').replace('{name}', name)}
+                          </Button>
+                        )}
+                        {/* As in ki-chat, the plus makes a new, empty transcript at the end (the next files go there); a finished transcript has none. */}
+                        {!finished && (
+                          <IconAction
+                            size="icon-sm"
                             variant="outline"
-                            size="icon"
-                            aria-label={t('transcriptionGroupAddFiles').replace('{name}', name)}
-                            onClick={() => {
-                              targetGroup.current = group.id;
-                              input.current?.click();
-                            }}
+                            label={t('transcriptionGroupAdd')}
+                            onClick={() => queue.addGroup()}
                           >
                             <Plus aria-hidden="true" className="size-4" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost-destructive"
-                            size="icon"
-                            aria-label={t('transcriptionGroupDelete').replace('{name}', name)}
-                            onClick={() => void removeGroup(group.id, name)}
-                          >
-                            <Trash2 aria-hidden="true" className="size-4" />
-                          </Button>
-                        </div>
+                          </IconAction>
+                        )}
+                        {/* An icon-only button names itself in a tooltip (DS IconAction), as the plus beside it. */}
+                        <IconAction
+                          size="icon-sm"
+                          variant="ghost-destructive"
+                          label={t('transcriptionGroupDelete').replace('{name}', name)}
+                          onClick={() => void removeGroup(group.id)}
+                        >
+                          <Trash2 aria-hidden="true" className="size-4" />
+                        </IconAction>
                       </div>
-                      {files.length > 0 ? (
-                        <ItemGroup className="p-4">
-                          {files.map((item) => (
-                            <QueueRow
-                              key={item.id}
-                              item={item}
-                              onRetry={(row) => queue.retry(row.id)}
-                              onRemove={(row) => void remove(row)}
-                              onOpenResult={
-                                onOpenTranscriptionResult && ((row) => row.jobId && onOpenTranscriptionResult(row.jobId))
-                              }
-                            />
-                          ))}
-                        </ItemGroup>
-                      ) : (
-                        <p className="m-0 p-6 text-sm text-on-surface-variant">{t('transcriptionGroupEmpty')}</p>
+                    </CardStrip>
+                    {files.length === 0 && (
+                        <p className="m-0 px-5 py-4 text-sm text-on-surface-variant">{t('transcriptionGroupEmpty')}</p>
                       )}
-                    </Card>
-                  </section>
-                );
-              })}
-              <Button type="button" variant="outline" className="w-full justify-start" onClick={() => queue.addGroup()}>
-                <FolderPlus aria-hidden="true" className="size-5" />
-                {t('transcriptionGroupAdd')}
+                      <div role="list">
+                        {/* A file with a job stays where it is; only the ready ones can be dragged. */}
+                        {files
+                          .filter((item) => item.phase !== 'ready')
+                          .map((item) => row(item))}
+                        {readyOf(group.id).length > 0 ? (
+                          <SortableGroup value={group.id} items={readyOf(group.id).map((item) => item.id)}>
+                            {readyOf(group.id).map((item) => (
+                              <SortableItem key={item.id} value={item.id} asChild>
+                                {row(item)}
+                              </SortableItem>
+                            ))}
+                          </SortableGroup>
+                        ) : (
+                          <SortableDropZone group={group.id}>{t('transcriptionMoveHere')}</SortableDropZone>
+                        )}
+                      </div>
+                    </section>
+                  );
+                })}
+              </Card>
+              <SortableOverlay lift="row">
+                {({ value }) => {
+                  const carried = state.items.find((item) => item.id === value);
+                  return carried ? row(carried) : null;
+                }}
+              </SortableOverlay>
+            </Sortable>
+            {dropzone}
+            <div className="flex flex-col items-center gap-2">
+              <Button type="button" size="lg" disabled={!canStart} onClick={() => queue.start((_id, index) => placeName(index))}>
+                {/* As ki-chat (`.start-btn-spinner`): while the started files are worked on and none waits to
+                    start, a ring turns where the play icon was. Decorative here: each row says its own state. */}
+                {working && !canStart ? (
+                  <Spinner size="sm" aria-hidden="true" />
+                ) : (
+                  <Play aria-hidden="true" className="size-4" />
+                )}
+                {/* ki-chat's words meanwhile: „Transkription läuft …“. */}
+                {t(working && !canStart ? 'transcriptionRunning' : 'transcriptionStart')}
               </Button>
+              {/* A disabled button says nothing of why: every file is started already. */}
+              {!canStart && <p className="m-0 text-sm text-on-surface-variant">{t('transcriptionNothingToStart')}</p>}
             </div>
-          </PanelSection>
-          <div className="flex flex-col items-center gap-2">
-            <Button type="button" size="lg" disabled={!canStart} onClick={() => queue.start()}>
-              <Play aria-hidden="true" className="size-4" />
-              {t('transcriptionStart')}
-            </Button>
-            {/* A disabled button says nothing of why: every file is started already. */}
-            {!canStart && <p className="m-0 text-sm text-on-surface-variant">{t('transcriptionNothingToStart')}</p>}
           </div>
-        </>
+        </PageSettings>
       )}
+      <SpeakerDialog
+        open={adjusting !== null}
+        item={state.items.find((one) => one.id === adjusting) ?? null}
+        onSave={(voices) => adjusting && queue.setVoices(adjusting, voices)}
+        onRerun={() => adjusting && queue.reanalyze(adjusting)}
+        onClose={() => setAdjusting(null)}
+      />
     </div>
   );
 }
