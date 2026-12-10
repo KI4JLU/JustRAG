@@ -18,6 +18,7 @@ import { useStarterQuestions } from '../../hooks/useStarterQuestions';
 import { useAutoScrollEnabled, useFollowUpsEnabled, usePromptSuggestionsEnabled, useChatWidth } from '../../hooks/useChatSuggestionPrefs';
 import { messageSectionKey, useMessageSections } from '../../hooks/useMessageSections';
 import { hasAgentSteps } from '../agentSteps/buildSteps';
+import { isQueuedAnswer } from './queuedAnswer';
 import { ComposerUploadSync, useComposerUploads } from '../../hooks/useComposerUploads';
 import { useUploadStorageNotice } from '../../hooks/useUploadStorageNotice';
 import { useKbStartPage } from '../../hooks/useKbStartPage';
@@ -113,6 +114,23 @@ const ChatViewComp = () => {
     chat, openingChat, routeChatId, reasoningEnabled, setReasoningEnabled,
     webSearchEnabled: webSearch, setWebSearchEnabled: setWebSearch,
   } = useKbChat();
+  const markShownTurnRead = chat.markShownTurnRead;
+  useEffect(() => {
+    if (openingChat || !markShownTurnRead) return;
+    let controller: AbortController | undefined;
+    const updateRead = () => {
+      controller?.abort();
+      if (document.visibilityState === 'hidden') return;
+      controller = new AbortController();
+      markShownTurnRead(controller.signal);
+    };
+    updateRead();
+    document.addEventListener('visibilitychange', updateRead);
+    return () => {
+      document.removeEventListener('visibilitychange', updateRead);
+      controller?.abort();
+    };
+  }, [openingChat, markShownTurnRead]);
   const { fileMgmt, webTools } = useKbData();
   const toast = useToast();
   // Composer files are uploaded as chat attachments as soon as they are attached.
@@ -122,7 +140,7 @@ const ChatViewComp = () => {
   // AuthenticatedApp).
   const webSearchAvailable = isChatWebSearchAvailable(siteConfigs);
   const webSearchOn = webSearchAvailable && webSearch;
-  const { systemPromptOpen: showSystemPrompt, setSystemPromptOpen: setShowSystemPrompt, systemPromptSection, setSystemPromptSection } = useKbLayout();
+  const { systemPromptOpen: showSystemPrompt, setSystemPromptOpen: setShowSystemPrompt, systemPromptSection, setSystemPromptSection, settingsRevision } = useKbLayout();
 
   // The composer's notch around its two control groups (useComposerNotch).
   const { notch, observeNotch } = useComposerNotch();
@@ -197,7 +215,7 @@ const ChatViewComp = () => {
   // The line under the title: the topic's own description, else the default line.
   const shownDescription = currentKb?.description?.trim() || t('kbHeaderDefault');
   // The role badge also reads the start page's roles in a saved conversation.
-  const { startPage, loading: startPageLoading, shape: startShape } = useKbStartPage(currentKb?.id, showSystemPrompt);
+  const { startPage, loading: startPageLoading, shape: startShape } = useKbStartPage(currentKb?.id, `${showSystemPrompt}|${settingsRevision}`);
   // The review's read access ends with the recommendation: back to the topics.
   const appNav = useOptionalAppNav();
   const [openReview, clearOpenReview] = useOpenReview(currentKb && !currentKb.previewRole ? currentKb.id : undefined);
@@ -596,8 +614,8 @@ const ChatViewComp = () => {
                         }
                       }}
                       // Pending: unseen and out of reach (the wrapper is inert), but in place.
-                      className={pendingBlock ? 'hidden' : startPending ? 'opacity-0' : noSources ? 'pointer-events-none opacity-55' : uploadGate || rolesGate || taskGate ? 'hidden' : undefined}
-                      aria-disabled={(noSources && !startPending) || undefined}
+                      className={pendingBlock ? 'hidden' : startPending ? 'opacity-0' : noSources && !chat.canStopTurn ? 'pointer-events-none opacity-55' : uploadGate || rolesGate || taskGate ? 'hidden' : undefined}
+                      aria-disabled={(noSources && !startPending && !chat.canStopTurn) || undefined}
                     >
                       <ComposerAttachmentsBridge attachmentsRef={attachmentsRef} onCount={setComposerFileCount} onAdded={onComposerFilesAdded} />
                       {/* Attached files: a header row above the input line, present only while files are attached.
@@ -677,8 +695,8 @@ const ChatViewComp = () => {
                       <DraftTextarea placeholder={chatPlaceholder} notch={notch} />
                       <InputGroupAddon id="chat-composer-tools" align="inline-end" ref={observeNotch('right')} className="absolute right-3 bottom-1 gap-1 p-0">
                         {(() => {
-                          const selectedConfig = availableConfigs.find(c => c.id === currentKb?.aiConfigId) || availableConfigs.find(c => c.is_active);
-                          const model = currentKb?.chatModel || (selectedConfig ? selectedConfig.chat_models[0] : null);
+                          const selectedConfig = availableConfigs.find(c => c.is_active);
+                          const model = selectedConfig ? selectedConfig.chat_models[0] : null;
                           const isReasoningCapable = selectedConfig?.reasoning_models?.includes(model || '') || false;
                           if (!isReasoningCapable) return null;
                           return (
@@ -709,7 +727,7 @@ const ChatViewComp = () => {
                           <FileText size={16} aria-hidden="true" />
                           <span aria-hidden="true">{selectedFileCount}</span>
                         </span>}
-                        {noSources ? (
+                        {noSources && !chat.canStopTurn ? (
                           // Why sending is off, on the send button. aria-disabled, not
                           // disabled: a disabled button takes no hover or focus, so the
                           // tooltip could never open. type="button" keeps it from submitting;
@@ -860,8 +878,10 @@ const ChatViewComp = () => {
                               // token the status line below stands in for it. An empty row
                               // here added a blank gap above the spinner that collapsed
                               // once the text streamed in.
+                              // A queued answer keeps its row: it says why nothing happens yet.
                               const awaitingFirstToken = chat.loading && index === chat.messages.length - 1
-                                && msg.role === 'ai' && !msg.content && !hasAgentSteps(msg.trajectory, msg.reasoning);
+                                && msg.role === 'ai' && !msg.content && !hasAgentSteps(msg.trajectory, msg.reasoning)
+                                && !isQueuedAnswer(msg);
                               if (awaitingFirstToken) return null;
                               // A day separator above the first message of each day.
                               const prevAt = chat.messages.slice(0, index).reverse().find((m: Message) => m.createdAt)?.createdAt;
@@ -890,7 +910,8 @@ const ChatViewComp = () => {
                                     onPdfOpen={handlePdfSourceOpen}
                                     onEdit={msg.role === 'user' && !msg.isEnhanced ? (chat.editingMessageId === msg.id ? chat.handleEditSubmit : chat.handleStartEdit) : undefined}
                                     onFork={msg.role === 'ai' ? chat.handleForkFromMessage : undefined}
-                                    onRegenerate={msg.role === 'ai' ? chat.handleRegenerate : undefined}
+                                    onRegenerate={msg.role === 'ai' && !chat.detachedTurnPending ? chat.handleRegenerate : undefined}
+                                    onRetrySend={msg.retryRegenerate && !chat.detachedTurnPending && !chat.loading ? chat.handleRegenerate : undefined}
                                     onFeedback={msg.role === 'ai' ? chat.handleFeedback : undefined}
                                     isEditing={chat.editingMessageId === msg.id}
                                     onEditCancel={handleEditCancel}
@@ -916,7 +937,8 @@ const ChatViewComp = () => {
                               // is the progress signal. Loading dots (the "typing"
                               // cue), not a shimmering label, so it does not read
                               // as the reasoning trigger.
-                              const showLoader = chat.loading && !lastMsg?.content && !lastMsg?.reasoning;
+                              const showLoader = chat.loading && !lastMsg?.content && !lastMsg?.reasoning
+                                && !(lastMsg && isQueuedAnswer(lastMsg));
                               return showLoader && (
                                 <div className="message-ai chat-status-line flex items-center gap-2" data-testid="chat-status-line">
                                   {isDeepSearching ? (

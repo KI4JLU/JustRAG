@@ -287,7 +287,7 @@ var nodes = []NodeSpec{
 	{
 		ID: NodeAnswerTools, Label: "Werkzeuge zur Antwortzeit", Group: "Antwort",
 		Help:     "Erlaubt dem Antwortmodell, während des Schreibens Werkzeuge aufzurufen (Suche, Rechner, …).",
-		Keys:     []string{"chat_answer_tools_enabled", "chat_answer_tools_max_rounds", "chat_code_exec_enabled"},
+		Keys:     []string{"chat_answer_tools_enabled", "chat_answer_tools_max_rounds"},
 		LLMCalls: 2, LatencyMs: 1200,
 	},
 	{

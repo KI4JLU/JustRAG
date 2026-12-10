@@ -146,3 +146,16 @@ describe('MessageBubble — conflicting-sources badge', () => {
     expect(screen.queryByText(/conflictNewerPrefix/)).not.toBeInTheDocument();
   });
 });
+
+describe('MessageBubble — queued answer', () => {
+  it('shows the queue notice instead of the step timeline while queued', () => {
+    // Oracle: the message's turnQueued flag; `t` returns raw keys.
+    render(<MessageBubble message={{ id: 'ai1', role: 'ai', content: '', turnStatus: 'running', turnQueued: true }} isStreaming isLatest />);
+    expect(screen.getByRole('status')).toHaveTextContent('chatTurnQueued');
+  });
+
+  it('drops the notice once the turn started', () => {
+    render(<MessageBubble message={{ id: 'ai1', role: 'ai', content: 'Hi', turnStatus: 'running', turnQueued: false }} isStreaming isLatest />);
+    expect(screen.queryByText('chatTurnQueued')).toBeNull();
+  });
+});

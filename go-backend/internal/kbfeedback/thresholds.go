@@ -13,25 +13,25 @@ import (
 	"context"
 	"strconv"
 	"strings"
+
+	"github.com/justrag/go-backend/internal/publicationcfg"
 )
 
-// The global-only site_config keys of the publication thresholds. Each has a
-// save-time validator in internal/siteconfig and is clamped on read.
+// The global-only site_config keys of the publication thresholds and their
+// bounds; they live in the leaf package publicationcfg, which
+// internal/siteconfig validates them from.
 const (
-	KeyMinRatings       = "publication_min_ratings"
-	KeyMinAverage       = "publication_min_rating_avg"
-	KeyMaxOpenDays      = "publication_feedback_max_open_days"
-	KeyRatingMaxAgeDays = "publication_rating_max_age_days"
-	KeyReviewDays       = "publication_review_days"
-)
+	KeyMinRatings       = publicationcfg.KeyMinRatings
+	KeyMinAverage       = publicationcfg.KeyMinAverage
+	KeyMaxOpenDays      = publicationcfg.KeyMaxOpenDays
+	KeyRatingMaxAgeDays = publicationcfg.KeyRatingMaxAgeDays
+	KeyReviewDays       = publicationcfg.KeyReviewDays
 
-// Bounds of the thresholds, shared with the save-time validators.
-const (
-	MinRatingsLo, MinRatingsHi             = 1, 1000
-	MinAverageLo, MinAverageHi             = 1.0, 5.0
-	MaxOpenDaysLo, MaxOpenDaysHi           = 1, 365
-	RatingMaxAgeDaysLo, RatingMaxAgeDaysHi = 30, 3650
-	ReviewDaysLo, ReviewDaysHi             = 1, 90
+	MinRatingsLo, MinRatingsHi             = publicationcfg.MinRatingsLo, publicationcfg.MinRatingsHi
+	MinAverageLo, MinAverageHi             = publicationcfg.MinAverageLo, publicationcfg.MinAverageHi
+	MaxOpenDaysLo, MaxOpenDaysHi           = publicationcfg.MaxOpenDaysLo, publicationcfg.MaxOpenDaysHi
+	RatingMaxAgeDaysLo, RatingMaxAgeDaysHi = publicationcfg.RatingMaxAgeDaysLo, publicationcfg.RatingMaxAgeDaysHi
+	ReviewDaysLo, ReviewDaysHi             = publicationcfg.ReviewDaysLo, publicationcfg.ReviewDaysHi
 )
 
 // Thresholds are the numbers a topic must reach before it may be proposed

@@ -1,68 +1,100 @@
-// Package research implements the HTTP handler for research endpoints.
+// Package research implements web research: the research agent and its
+// HTTP endpoints. A run is a research-run job; its report ends as a
+// library source of the topic it was started from (Atlas#314).
 package research
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/google/uuid"
+	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
-	"github.com/justrag/go-backend/internal/chat"
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/jobs"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/sserelay"
-	"github.com/justrag/go-backend/internal/vector"
+	"github.com/justrag/go-backend/internal/userfiles"
 	"github.com/justrag/go-backend/internal/websearch"
 )
 
-// ---------------------------------------------------------------------------
-// Store interface
-// ---------------------------------------------------------------------------
+// maxGoalRunes caps a research goal.
+const maxGoalRunes = 2000
 
-// ResearchStore is the database interface used by the research handler.
-type ResearchStore interface {
-	CreateResearchSession(ctx context.Context, kbID, userID, goal, sessionType string) (*chat.ChatRow, error)
-	SaveResearchResults(ctx context.Context, chatID, goal, report string, findings any) error
-	GetChatByID(ctx context.Context, chatID string) (*chat.ChatRow, error)
-	GetChatMessages(ctx context.Context, chatID string) ([]chat.MessageRow, error)
-	GetSiteConfigValue(ctx context.Context, key string) (*string, error)
+// MaxRunningPerUser caps the runs one user has working at once, in every
+// topic: a run no longer ends with its browser tab, so the per-minute rate
+// limit alone would let runs pile up in the queue.
+const MaxRunningPerUser = 3
+
+// Runs is the run store the handler needs (*RunStore).
+type Runs interface {
+	Create(ctx context.Context, n NewRun) (*Run, error)
+	Get(ctx context.Context, id string) (*Run, error)
+	ListRunning(ctx context.Context, userID, kbID string) ([]Run, error)
+	End(ctx context.Context, id, status, msg string) (bool, error)
+	Cancel(ctx context.Context, id string) (bool, error)
 }
 
-// ---------------------------------------------------------------------------
-// Handler
-// ---------------------------------------------------------------------------
+// Library reads the caller's library files (*userfiles.PGStore).
+type Library interface {
+	Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error)
+}
 
-// Handler holds the dependencies for the research HTTP endpoints.
+// BlobReader reads a library file's bytes (storage.Storage).
+type BlobReader interface {
+	ReadFileStream(ctx context.Context, storagePath string) (io.ReadCloser, error)
+}
+
+// Enqueuer queues the run (*asynq.Client).
+type Enqueuer interface {
+	Enqueue(task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
+
+// Handler holds the dependencies of the research endpoints.
 type Handler struct {
-	store      ResearchStore
-	relay      *sserelay.Relay
-	aiResolver *ai.ConfigResolver
-	searchSvc  *vector.SearchService
-	redis      *redis.Client
+	runs    Runs
+	relay   *sserelay.Relay
+	enq     Enqueuer
+	redis   *redis.Client
+	config  websearch.ConfigReader
+	library Library
+	storage BlobReader
+	// quota reports a full library of the runner (*userfiles.QuotaError);
+	// nil = unchecked. See SetQuotaCheck.
+	quota func(ctx context.Context, ownerID string) error
 }
 
-// NewHandler creates a Handler backed by the given dependencies.
-func NewHandler(
-	store ResearchStore,
-	relay *sserelay.Relay,
-	aiResolver *ai.ConfigResolver,
-	searchSvc *vector.SearchService,
-	rdb *redis.Client,
-) *Handler {
-	return &Handler{
-		store:      store,
-		relay:      relay,
-		aiResolver: aiResolver,
-		searchSvc:  searchSvc,
-		redis:      rdb,
-	}
+// SetQuotaCheck makes StartWebResearch refuse a runner whose library is full
+// (413 quota_exceeded): the report becomes a library file, and a run takes
+// minutes of model work the full library would otherwise throw away at its
+// end. check returns a *userfiles.QuotaError for a full library.
+func (h *Handler) SetQuotaCheck(check func(ctx context.Context, ownerID string) error) {
+	h.quota = check
 }
+
+// NewHandler creates a Handler.
+func NewHandler(runs Runs, relay *sserelay.Relay, enq Enqueuer, rdb *redis.Client,
+	config websearch.ConfigReader, library Library, stor BlobReader) *Handler {
+	return &Handler{runs: runs, relay: relay, enq: enq, redis: rdb, config: config, library: library, storage: stor}
+}
+
+// ChannelOf is the Redis channel a run's progress is published on.
+func ChannelOf(runID string) string { return "research:" + runID }
+
+// AbortKeyOf is the Redis key the cancel button sets; the worker and the
+// agent (Options.AbortKey) watch it.
+func AbortKeyOf(runID string) string { return "research:abort:" + runID }
 
 // clampMaxSteps bounds maxSteps to [1, 20], defaulting to 10 if <= 0.
 func clampMaxSteps(n int) int {
@@ -76,412 +108,344 @@ func clampMaxSteps(n int) int {
 }
 
 // ---------------------------------------------------------------------------
-// POST /api/kb/{id}/research
+// POST /api/kb/{id}/web-research
 // ---------------------------------------------------------------------------
 
-// startResearchRequest is the parsed JSON body for the StartResearch endpoint.
-type startResearchRequest struct {
-	Goal     string   `json:"goal"`
-	MaxSteps int      `json:"maxSteps"`
-	Language string   `json:"language"`
-	FileIDs  []string `json:"fileIds"`
-}
-
-// StartResearch handles POST /api/kb/{id}/research.
-// KB view permission is enforced by middleware.
-//
-// If ?stream=true the request is forwarded to the research-execution worker via
-// the SSE relay. Otherwise, a single-step completion is generated and returned.
-func (h *Handler) StartResearch(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
-	if user == nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "authentication required")
-		return
-	}
-
-	kbID := r.PathValue("id")
-
-	var body startResearchRequest
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	if body.Goal == "" {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "goal is required")
-		return
-	}
-	if len(body.Goal) > 2000 {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "goal must not exceed 2000 characters")
-		return
-	}
-	body.MaxSteps = clampMaxSteps(body.MaxSteps)
-	if body.Language == "" {
-		body.Language = "en"
-	}
-
-	streaming := r.URL.Query().Get("stream") == "true"
-
-	if streaming {
-		h.startStreamingResearch(w, r, kbID, user.ID, body, "kb")
-		return
-	}
-
-	h.runSimpleResearch(w, r, kbID, user.ID, body)
-}
-
-// startStreamingResearch creates a session and delegates to the SSE relay.
-func (h *Handler) startStreamingResearch(
-	w http.ResponseWriter,
-	r *http.Request,
-	kbID, userID string,
-	body startResearchRequest,
-	mode string,
-) {
-	ctx := r.Context()
-
-	// Create research session in DB first — use its ID as the researchID
-	// so the abort endpoint can map the session ID to the correct Redis key.
-	session, err := h.store.CreateResearchSession(ctx, kbID, userID, body.Goal, "research")
-	if err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to create research session")
-		return
-	}
-	researchID := session.ID
-
-	// Build worker payload.
-	type workerPayload struct {
-		ResearchID string   `json:"researchId"`
-		KbID       string   `json:"kbId"`
-		Goal       string   `json:"goal"`
-		MaxSteps   int      `json:"maxSteps"`
-		Language   string   `json:"language"`
-		Mode       string   `json:"mode"`
-		FileIDs    []string `json:"fileIds"`
-		SessionID  string   `json:"sessionId"`
-	}
-
-	payload, err := json.Marshal(workerPayload{
-		ResearchID: researchID,
-		KbID:       kbID,
-		Goal:       body.Goal,
-		MaxSteps:   body.MaxSteps,
-		Language:   body.Language,
-		Mode:       mode,
-		FileIDs:    body.FileIDs,
-		SessionID:  session.ID,
-	})
-	if err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to build job payload")
-		return
-	}
-
-	channel := "research:" + researchID
-	abortKey := "research:abort:" + researchID
-
-	// Open the stream here so the session-id preamble event goes out before
-	// Run() relays worker events. Run() calls StartSSE again — a no-op on
-	// this already-open stream (its own deferred Stop is idempotent with
-	// this one).
-	sw := httputil.StartSSE(ctx, w)
-	defer sw.Stop() // no ping may outlive this handler
-	w = sw
-
-	sessionEvent, _ := json.Marshal(map[string]string{"type": "session", "sessionId": session.ID})
-	_, _ = w.Write([]byte("data: " + string(sessionEvent) + "\n\n"))
-	if f, ok := w.(http.Flusher); ok {
-		f.Flush()
-	}
-
-	if err := h.relay.Run(ctx, w, sserelay.Options{
-		Channel:    channel,
-		AbortKey:   abortKey,
-		JobType:    jobs.TypeResearchExecution,
-		JobPayload: payload,
-	}); err != nil {
-		// Headers already sent; nothing useful we can do here.
-		return
-	}
-}
-
-// runSimpleResearch performs a multi-step non-streaming research using the
-// research agent and returns the final report as JSON.
-func (h *Handler) runSimpleResearch(
-	w http.ResponseWriter,
-	r *http.Request,
-	kbID, userID string,
-	body startResearchRequest,
-) {
-	ctx := r.Context()
-
-	agent := NewAgent(kbID, body.Goal, Options{
-		MaxSteps: body.MaxSteps,
-		Language: body.Language,
-		FileIDs:  body.FileIDs,
-		Mode:     "kb",
-	}, h.aiResolver, h.searchSvc, h.redis, nil)
-
-	// Run the agent synchronously: consume all events, keep the final report.
-	var report string
-	var findings []Finding
-	var agentErr string
-	for evt := range agent.Run(ctx) {
-		switch evt.Type {
-		case "complete":
-			report = evt.Report
-			findings = evt.Findings
-		case "error":
-			agentErr = evt.Message
-			logctx.From(ctx).Error("research agent error", "kbId", kbID, "goal", body.Goal, "error", evt.Message)
-		case "cancelled":
-			agentErr = "research was cancelled"
-			logctx.From(ctx).Info("research cancelled", "kbId", kbID, "goal", body.Goal)
-		}
-	}
-
-	if report == "" {
-		msg := "research failed"
-		if agentErr != "" {
-			msg = agentErr
-		}
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, msg)
-		return
-	}
-
-	// Persist the result (best-effort — report is still returned on failure).
-	session, dbErr := h.store.CreateResearchSession(ctx, kbID, userID, body.Goal, "research")
-	if dbErr != nil {
-		logctx.From(ctx).Error("failed to create research session", "error", dbErr, "kbId", kbID)
-	} else if saveErr := h.store.SaveResearchResults(ctx, session.ID, body.Goal, report, findings); saveErr != nil {
-		logctx.From(ctx).Error("failed to save research results", "error", saveErr, "sessionId", session.ID, "kbId", kbID)
-	}
-
-	resp := map[string]any{
-		"report": report,
-	}
-	if session != nil {
-		resp["sessionId"] = session.ID
-	}
-
-	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, resp)
-}
-
-// ---------------------------------------------------------------------------
-// POST /api/research/web
-// ---------------------------------------------------------------------------
-
-// startWebResearchRequest is the parsed JSON body for the StartWebResearch endpoint.
 type startWebResearchRequest struct {
 	Topic    string `json:"topic"`
 	MaxSteps int    `json:"maxSteps"`
 	Language string `json:"language"`
+	// ReplacesFileID: run again — the report becomes a new version of this
+	// earlier report (a research library file of the caller).
+	ReplacesFileID string `json:"replacesFileId"`
 }
 
-// StartWebResearch handles POST /api/research/web.
-// Auth is enforced by middleware. Always streaming.
+// StartWebResearch handles POST /api/kb/{id}/web-research: it validates,
+// records a run and queues it, then answers 202 with the run. The run goes
+// on without the browser; GET /api/research/{runId}/events streams its
+// progress and POST /api/research/{runId}/abort stops it. Gated like adding
+// a source (the report becomes one) and by web_search_enabled.
 func (h *Handler) StartWebResearch(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
+	ctx := r.Context()
+	user := auth.UserFromContext(ctx)
 	if user == nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "authentication required")
+		httputil.WriteErrorCtx(ctx, w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-
-	// Check site config (the shared web_search_enabled parse).
-	enabled, err := websearch.Enabled(r.Context(), h.store)
+	enabled, err := websearch.Enabled(ctx, h.config)
 	if err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to read site config")
+		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to read site config")
 		return
 	}
 	if !enabled {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusForbidden, "web search is not enabled")
+		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "web search is not enabled")
 		return
 	}
 
 	var body startWebResearchRequest
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid request body")
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	body.Topic = strings.TrimSpace(body.Topic)
 	if body.Topic == "" {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "topic is required")
+		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "topic is required")
+		return
+	}
+	if utf8.RuneCountInString(body.Topic) > maxGoalRunes {
+		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, fmt.Sprintf("topic must not exceed %d characters", maxGoalRunes))
 		return
 	}
 	body.MaxSteps = clampMaxSteps(body.MaxSteps)
 	if body.Language == "" {
 		body.Language = "en"
 	}
+	if len(body.Language) > 16 {
+		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "invalid language")
+		return
+	}
 
-	// Get kbID from path (web research is under /api/kb/{id}/web-research).
 	kbID := r.PathValue("id")
-	if access := kbaccess.AccessFromContext(r.Context()); access != nil && access.KB != nil {
+	if access := kbaccess.AccessFromContext(ctx); access != nil && access.KB != nil {
 		kbID = access.KB.ID
 	}
 
-	kbBody := startResearchRequest{
-		Goal:     body.Topic,
-		MaxSteps: body.MaxSteps,
-		Language: body.Language,
+	replaces := ""
+	if body.ReplacesFileID != "" {
+		id, err := uuid.Parse(body.ReplacesFileID)
+		if err != nil {
+			httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "file not found")
+			return
+		}
+		uf, err := h.library.Get(ctx, user.ID, id.String())
+		if errors.Is(err, userfiles.ErrNotFound) || (err == nil && (!uf.IsLibrary() || uf.Origin != userfiles.OriginResearch)) {
+			httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "file not found")
+			return
+		}
+		if err != nil {
+			httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("research: load earlier report: %w", err))
+			return
+		}
+		replaces = uf.ID
 	}
-	h.startStreamingResearch(w, r, kbID, user.ID, kbBody, "web")
+
+	if h.quota != nil {
+		if err := h.quota(ctx, user.ID); err != nil {
+			var qe *userfiles.QuotaError
+			if errors.As(err, &qe) {
+				userfiles.WriteQuotaExceeded(ctx, w, qe)
+				return
+			}
+			httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("research: check library quota: %w", err))
+			return
+		}
+	}
+
+	run, err := h.runs.Create(ctx, NewRun{
+		UserID: user.ID, KBID: kbID, Goal: body.Topic, Mode: "web",
+		Language: body.Language, MaxSteps: body.MaxSteps, ReplacesUserFileID: replaces,
+		MaxRunning: MaxRunningPerUser,
+	})
+	if errors.Is(err, ErrBusy) {
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusTooManyRequests, "research_busy",
+			fmt.Sprintf("at most %d research runs at a time", MaxRunningPerUser))
+		return
+	}
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
+	payload, err := json.Marshal(jobs.ResearchExecutionPayload{RunID: run.ID})
+	if err == nil {
+		_, err = h.enq.Enqueue(asynq.NewTask(jobs.TypeResearchExecution, payload),
+			asynq.TaskID("research:"+run.ID),
+			asynq.Queue(jobs.QueueQuick),
+			asynq.MaxRetry(1),
+			asynq.Timeout(jobs.TimeoutFor(jobs.TypeResearchExecution)))
+	}
+	if err != nil {
+		// Detached so a client gone meanwhile cannot leave the run counting
+		// toward the cap; bounded so a full pool cannot hold the handler.
+		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		_, endErr := h.runs.End(endCtx, run.ID, RunFailed, "could not be queued")
+		cancel()
+		if endErr != nil {
+			logctx.From(ctx).Warn("research: end unqueued run", "runId", run.ID, "error", endErr)
+		}
+		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("research: enqueue: %w", err))
+		return
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusAccepted, run)
 }
 
 // ---------------------------------------------------------------------------
-// GET /api/research/{researchId}/status
+// GET /api/kb/{id}/research-runs
 // ---------------------------------------------------------------------------
 
-// GetStatus handles GET /api/research/{researchId}/status.
-// Auth is enforced by middleware.
-func (h *Handler) GetStatus(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
+// ListRunning handles GET /api/kb/{id}/research-runs: the caller's runs
+// still working in the topic, so the Sources panel shows them again after a
+// reload.
+func (h *Handler) ListRunning(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	user := auth.UserFromContext(ctx)
 	if user == nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "authentication required")
+		httputil.WriteErrorCtx(ctx, w, http.StatusUnauthorized, "authentication required")
 		return
 	}
-
-	sessionID := r.PathValue("researchId")
-
-	row, err := h.store.GetChatByID(r.Context(), sessionID)
+	kbID := r.PathValue("id")
+	if access := kbaccess.AccessFromContext(ctx); access != nil && access.KB != nil {
+		kbID = access.KB.ID
+	}
+	runs, err := h.runs.ListRunning(ctx, user.ID, kbID)
 	if err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch session")
+		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	if row == nil || (row.UserID != user.ID && user.Role != "superadmin") {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "research session not found")
-		return
+	if runs == nil {
+		runs = []Run{}
 	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"runs": runs})
+}
 
-	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, map[string]any{
-		"sessionId": row.ID,
-		"kbId":      row.KbID,
-		"userId":    row.UserID,
-		"title":     row.Title,
-		"type":      row.Type,
-		"createdAt": row.CreatedAt,
-		"updatedAt": row.UpdatedAt,
+// ownRun loads the run in the path for its runner (a superadmin may read
+// any). It writes the 404 itself and returns nil then.
+func (h *Handler) ownRun(w http.ResponseWriter, r *http.Request) (*auth.Claims, *Run) {
+	ctx := r.Context()
+	user := auth.UserFromContext(ctx)
+	if user == nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusUnauthorized, "authentication required")
+		return nil, nil
+	}
+	run, err := h.runs.Get(ctx, r.PathValue("runId"))
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return nil, nil
+	}
+	if run == nil || (run.UserID != user.ID && user.Role != "superadmin") {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "research run not found")
+		return nil, nil
+	}
+	return user, run
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/research/{runId}/status
+// ---------------------------------------------------------------------------
+
+// GetStatus handles GET /api/research/{runId}/status: the run.
+func (h *Handler) GetStatus(w http.ResponseWriter, r *http.Request) {
+	if _, run := h.ownRun(w, r); run != nil {
+		httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, run)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/research/{runId}/events
+// ---------------------------------------------------------------------------
+
+// Events handles GET /api/research/{runId}/events: an SSE stream that opens
+// with {"type":"snapshot","run":…} and then relays the worker's progress
+// events until the run ends. Closing it does not stop the run.
+func (h *Handler) Events(w http.ResponseWriter, r *http.Request) {
+	_, run := h.ownRun(w, r)
+	if run == nil {
+		return
+	}
+	ctx := r.Context()
+	_ = h.relay.Run(ctx, w, sserelay.Options{
+		Channel:     ChannelOf(run.ID),
+		SkipEnqueue: true, // queued by StartWebResearch
+		// No AbortKey: a closed stream must not stop the run.
+		// A run may wait in the queue or work silently for a long time;
+		// only a run past any job's time is over (Get reports it failed).
+		InactivityTimeout: runStaleAfter,
+		AfterSubscribe: func(w http.ResponseWriter) bool {
+			// Read after subscribing, so an end published meanwhile is
+			// either in the snapshot or still to come on the channel.
+			fresh, err := h.runs.Get(ctx, run.ID)
+			if err != nil || fresh == nil {
+				// The run may have ended before the subscription, and only
+				// this read would show it: close, so the client asks
+				// /status now instead of waiting for an end already sent.
+				return false
+			}
+			frame, _ := json.Marshal(map[string]any{"type": "snapshot", "run": fresh})
+			if _, err := w.Write([]byte("data: " + string(frame) + "\n\n")); err != nil {
+				return false
+			}
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			return fresh.Status == RunRunning
+		},
 	})
 }
 
 // ---------------------------------------------------------------------------
-// POST /api/research/{researchId}/abort
+// POST /api/research/{runId}/abort
 // ---------------------------------------------------------------------------
 
-// Abort handles POST /api/research/{researchId}/abort.
-// Auth is enforced by middleware.
+// Abort handles POST /api/research/{runId}/abort, the cancel button: the
+// run ends cancelled at once, and the worker stops at its next check and
+// stores nothing. Once the report is being stored it is too late (409
+// research_storing): Cancel and the worker's MarkStoring compete for the
+// row, and only one of them wins.
 func (h *Handler) Abort(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
-	if user == nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "authentication required")
+	_, run := h.ownRun(w, r)
+	if run == nil {
 		return
 	}
-
-	researchID := r.PathValue("researchId")
-
-	// Verify the session belongs to the caller before allowing abort.
-	session, err := h.store.GetChatByID(r.Context(), researchID)
-	if err != nil || session == nil || (session.UserID != user.ID && user.Role != "superadmin") {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "research session not found")
+	ctx := r.Context()
+	if run.Status != RunRunning {
+		httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"success": true, "status": run.Status})
 		return
 	}
-
-	abortKey := "research:abort:" + researchID
-	if err := h.redis.Set(r.Context(), abortKey, "1", 24*time.Hour).Err(); err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to set abort signal")
-		return
-	}
-
-	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, map[string]bool{"success": true})
-}
-
-// ---------------------------------------------------------------------------
-// GET /api/research/deep/{deepChatId}
-// ---------------------------------------------------------------------------
-
-// DeepChatSSE handles GET /api/research/deep/{deepChatId}.
-// Auth is enforced by middleware. The deep-chat worker job was already
-// enqueued by the chat handler; this endpoint just subscribes to the Redis
-// channel and relays progress events as SSE.
-func (h *Handler) DeepChatSSE(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
-	if user == nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "authentication required")
-		return
-	}
-
-	deepChatID := r.PathValue("deepChatId")
-	if deepChatID == "" {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "deepChatId is required")
-		return
-	}
-
-	if err := h.relay.Run(r.Context(), w, sserelay.Options{
-		Channel:     "deep-chat:" + deepChatID,
-		AbortKey:    "deep-chat:abort:" + deepChatID,
-		SkipEnqueue: true, // job already enqueued by the chat handler
-	}); err != nil {
-		// SSE headers may already be sent; nothing useful we can do here.
-		return
-	}
-}
-
-// ---------------------------------------------------------------------------
-// GET /api/research/{sessionId}/report
-// ---------------------------------------------------------------------------
-
-// ExportReport handles GET /api/research/{sessionId}/report.
-// Auth is enforced by middleware. Returns the research report as a downloadable file.
-func (h *Handler) ExportReport(w http.ResponseWriter, r *http.Request) {
-	user := auth.UserFromContext(r.Context())
-	if user == nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusUnauthorized, "authentication required")
-		return
-	}
-
-	sessionID := r.PathValue("sessionId")
-
-	row, err := h.store.GetChatByID(r.Context(), sessionID)
+	cancelled, err := h.runs.Cancel(ctx, run.ID)
 	if err != nil {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch session")
+		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	if row == nil || (row.UserID != user.ID && user.Role != "superadmin") {
-		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "research session not found")
+	if !cancelled {
+		fresh, err := h.runs.Get(ctx, run.ID)
+		if err != nil {
+			httputil.WriteInternalErrorCtx(ctx, w, err)
+			return
+		}
+		if fresh == nil {
+			// Deleted meanwhile (with its report or topic owner).
+			httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "research run not found")
+			return
+		}
+		if fresh.Status == RunRunning {
+			httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, "research_storing", "the report is being stored")
+			return
+		}
+		httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"success": true, "status": fresh.Status})
 		return
 	}
-
-	// Try to load the report from: query param → request body → saved AI message in DB.
-	var reportContent string
-	if qr := r.URL.Query().Get("report"); qr != "" {
-		reportContent = qr
-	} else {
-		var body struct {
-			Report string `json:"report"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.Report != "" {
-			reportContent = body.Report
-		}
+	// The row says cancelled already; the key only stops the agent sooner.
+	if err := h.redis.Set(ctx, AbortKeyOf(run.ID), "1", 24*time.Hour).Err(); err != nil {
+		logctx.From(ctx).Warn("research: set abort key", "runId", run.ID, "error", err)
 	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, map[string]any{"success": true, "status": RunCancelled})
+}
 
-	// If no report in request, load from the saved chat messages (the AI's last message).
-	if reportContent == "" {
-		msgs, msgErr := h.store.GetChatMessages(r.Context(), sessionID)
-		if msgErr == nil {
-			for i := len(msgs) - 1; i >= 0; i-- {
-				if (msgs[i].Role == "ai" || msgs[i].Role == "assistant") && msgs[i].Content != "" {
-					reportContent = msgs[i].Content
-					break
-				}
-			}
-		}
+// ---------------------------------------------------------------------------
+// GET /api/library/files/{id}/docx
+// ---------------------------------------------------------------------------
+
+// maxReportBytes caps the report read for a DOCX export.
+const maxReportBytes = 4 << 20
+
+// ExportLibraryReport handles GET /api/library/files/{id}/docx: a research
+// report of the caller's library as a Word document.
+func (h *Handler) ExportLibraryReport(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	user := auth.UserFromContext(ctx)
+	if user == nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusUnauthorized, "authentication required")
+		return
 	}
-
-	if reportContent == "" {
-		reportContent = "# Research Report\n\n**Goal:** " + row.Title + "\n\n(No report content available.)"
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "file not found")
+		return
 	}
-
-	docxBytes := GenerateDocx(row.Title, reportContent)
-
+	uf, err := h.library.Get(ctx, user.ID, id.String())
+	if errors.Is(err, userfiles.ErrNotFound) || (err == nil && (!uf.IsLibrary() || uf.Origin != userfiles.OriginResearch)) {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "file not found")
+		return
+	}
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("research docx: get: %w", err))
+		return
+	}
+	rc, err := h.storage.ReadFileStream(ctx, uf.StoragePath)
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("research docx: read: %w", err))
+		return
+	}
+	defer rc.Close() //nolint:errcheck
+	// One byte past the cap tells a report that does not fit from one that
+	// just fills it: a cut-off export would look complete.
+	content, err := io.ReadAll(io.LimitReader(rc, maxReportBytes+1))
+	if err != nil {
+		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("research docx: read: %w", err))
+		return
+	}
+	if len(content) > maxReportBytes {
+		httputil.WriteErrorCtx(ctx, w, http.StatusRequestEntityTooLarge, "report too large to export as Word")
+		return
+	}
+	title := strings.TrimSuffix(uf.Name, ".md")
+	docx := GenerateDocx(title, string(content))
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-	w.Header().Set("Content-Disposition", `attachment; filename="research_report.docx"`)
+	// FormatMediaType encodes a non-ASCII name (RFC 2231) and quotes the rest.
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": title + ".docx"})
+	if disposition == "" {
+		disposition = `attachment; filename="research_report.docx"`
+	}
+	w.Header().Set("Content-Disposition", disposition)
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(docxBytes)
+	_, _ = w.Write(docx)
 }

@@ -87,11 +87,10 @@ func StreamCompletionWithHistory(ctx context.Context, resolver *ConfigResolver, 
 		Messages:           messages,
 		Temperature:        &temperature,
 		ReasoningEffort:    reasoningEffort,
-		ChatTemplateKwargs: ThinkingChatTemplateKwargs(reasoningEffort),
+		ChatTemplateKwargs: config.AnswerThinkingKwargs(config.ChatModel, reasoningEffort),
 	}
 
-	client := CachedClient(config.BaseURL, config.APIKey)
-	rawCh, err := client.StreamChatCompletion(ctx, req)
+	rawCh, err := StreamAnswer(ctx, config, req)
 	if err != nil {
 		endSpan()
 		return nil, err

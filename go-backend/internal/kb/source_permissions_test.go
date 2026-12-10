@@ -175,7 +175,7 @@ func TestUpdateKB_SourcePermissionFields(t *testing.T) {
 	reread.ViewerSeeSources = true
 	reread.EditorAddSources, reread.EditorDownloadSources, reread.EditorSeeCitations = true, true, true
 	store := &mockUpdateStore{kb: makeKBRow("kb-1", "KB"), reread: reread}
-	h := kb.NewUpdateHandler(store, nil)
+	h := kb.NewUpdateHandler(store)
 
 	body := []byte(`{"viewerSeeSources":true,"editorSeeSources":false,"editorSeeCitations":true,"viewerSeeCitations":null,"viewerAddSources":true,"editorAddSources":false,"viewerPreviewSources":true,"editorPreviewSources":false}`)
 	r := httptest.NewRequest(http.MethodPatch, "/api/kb/kb-1", bytes.NewReader(body))

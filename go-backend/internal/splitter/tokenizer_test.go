@@ -58,11 +58,12 @@ func TestTruncateToTokens_Unchanged(t *testing.T) {
 // multi-byte rune (German text: budget 8 already hung). Oracle: CountTokens
 // on the result, plus prefix and UTF-8 validity checks. The sweep runs under
 // a deadline so a hang fails the test instead of the test binary's timeout.
+// The cost grows with the square of the text length: keep the texts short.
 func TestTruncateToTokens_MultiByteSweep(t *testing.T) {
 	t.Parallel()
 	texts := map[string]string{
-		"german": strings.Repeat("Prüfungsübersicht für Hochschulabschlüsse, Maßnahmen und Ärger. ", 40),
-		"mixed":  strings.Repeat("Größe 😀 東京 naïve — façade “quoted” ", 40),
+		"german": strings.Repeat("Prüfungsübersicht für Hochschulabschlüsse, Maßnahmen und Ärger. ", 8),
+		"mixed":  strings.Repeat("Größe 😀 東京 naïve — façade “quoted” ", 8),
 	}
 	done := make(chan struct{})
 	go func() {

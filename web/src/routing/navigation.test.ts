@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createMemoryHistory } from '@tanstack/react-router';
 import { createAppRouter } from './routes';
-import { routeFromMatch, type AppRouteId } from './navigation';
+import { routeFromMatch, routeFromPath } from './navigation';
 import { toShortId } from './shortId';
 
 const KB = 'd0ddefd4-6ccd-49a5-a7f0-2f1eba3c8141';
@@ -25,8 +25,6 @@ describe('routeFromMatch', () => {
   it('decodes the short ids in topic and chat paths to UUIDs', () => {
     expect(routeFromMatch({ routeId: '/kb/$kbId', params: { kbId: toShortId(KB) } })).toEqual({ view: 'kb', kbId: KB });
     expect(routeFromMatch({ routeId: '/c/$chatId', params: { chatId: toShortId(CHAT) } })).toEqual({ view: 'chat', chatId: CHAT });
-    expect(routeFromMatch({ routeId: '/kb/$kbId/admin', params: { kbId: toShortId(KB) } }))
-      .toEqual({ view: 'global-kb-settings', kbId: KB });
   });
 
   it('also takes a full UUID written into the URL by hand', () => {
@@ -48,10 +46,7 @@ describe('routeFromMatch', () => {
 // for a glossary invite link (docs/api-contracts/translator.md "Invite links").
 describe('the translation routes', () => {
   const router = createAppRouter({ rootComponent: () => null, history: createMemoryHistory({ initialEntries: ['/'] }) });
-  const match = (path: string) => {
-    const [, params, found] = router.getMatchedRoutes(path);
-    return routeFromMatch(found ? { routeId: found.id as AppRouteId, params } : null);
-  };
+  const match = (path: string) => routeFromPath(router, path);
 
   it('matches the page', () => {
     expect(match('/translator')).toEqual({ view: 'translator' });
@@ -60,6 +55,12 @@ describe('the translation routes', () => {
   it('matches a glossary invite link and hands over its token', () => {
     expect(match('/join-glossary/AbCdEf0123456789AbCdEf0123456789AbCdEf012'))
       .toEqual({ view: 'join-glossary', token: 'AbCdEf0123456789AbCdEf0123456789AbCdEf012' });
+  });
+
+  // Oracle: the retired full-page editor /kb/<id>/admin is gone (docs/ui-views.md); an old link is an unknown path.
+  it('treats a topic URL with a trailing segment as unknown', () => {
+    expect(match('/kb/AbCdEf0123456789AbCdEf/admin')).toEqual({ view: 'not-found' });
+    expect(match('/kb/AbCdEf0123456789AbCdEf')).toMatchObject({ view: 'kb' });
   });
 
   it('keeps a topic link’s path an unknown one: that kind is captured before the router starts', () => {

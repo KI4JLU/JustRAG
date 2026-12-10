@@ -164,7 +164,8 @@ func TestRunMultipassExtraction_PreservesOrder(t *testing.T) {
 // effort). Better to show the answer model a raw chunk than to drop it.
 func TestRunMultipassExtraction_LLMErrorPassesThrough(t *testing.T) {
 	resolver := multipassTestServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "boom", http.StatusInternalServerError)
+		// A 4xx is not retried, so the test does not wait for the backoff.
+		http.Error(w, "boom", http.StatusBadRequest)
 	})
 	chunks := []vector.SearchChunk{
 		chunkWith("a", "the original passage text"),

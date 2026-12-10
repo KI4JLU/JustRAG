@@ -1,0 +1,358 @@
+package chat
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
+	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"google.golang.org/genai"
+
+	"github.com/justrag/go-backend/internal/adkbridge"
+	"github.com/justrag/go-backend/internal/agui"
+	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/chatturn"
+	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/sessionmem"
+	"github.com/justrag/go-backend/internal/usage"
+	"github.com/justrag/go-backend/internal/vector"
+)
+
+func (h *AgentChatHandler) sendAsyncAgentChat(w http.ResponseWriter, r *http.Request, access *kbaccess.KBAccessResult,
+	reader SiteConfigReader, searcher vector.Searcher, in types.RunAgentInput, props agentChatProps) {
+	ctx := r.Context()
+	if r.Method != http.MethodPost {
+		writeAgentChatError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
+	}
+	sc, err := h.scope(access)(r)
+	if err != nil {
+		writeAgentChatError(w, http.StatusUnauthorized, "unauthenticated")
+		return
+	}
+	user := auth.UserFromContext(ctx)
+	resume := len(in.Resume) != 0
+	if resume && in.ThreadID == "" {
+		writeAgentChatError(w, http.StatusBadRequest, "resume_requires_thread")
+		return
+	}
+	hooks := &agentChatHooks{store: h.d.Store}
+	if in.ThreadID != "" {
+		in.ThreadID, err = hooks.ResolveThread(ctx, sc, in.ThreadID, "")
+		if err != nil {
+			writeAsyncAgentError(ctx, w, err)
+			return
+		}
+	}
+	key, err := idempotencyKey(r.Header)
+	if err != nil {
+		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, err.Error())
+		return
+	}
+	existing, err := h.d.TurnRunner.Preflight(ctx, sc.UserID, in.ThreadID, key, true)
+	if err != nil {
+		writeAsyncAgentError(ctx, w, err)
+		return
+	}
+	if existing.ID != "" {
+		h.attachAgentTurn(ctx, w, sc, user, existing)
+		return
+	}
+	msg, err := agui.PrepareInput(ctx, agentChatApp, h.d.Sessions, h.d.Runs, sc, &in)
+	if err != nil {
+		if resume {
+			// A matching request may have claimed the pause after preflight.
+			existing, retryErr := h.d.TurnRunner.Preflight(ctx, sc.UserID, in.ThreadID, key, false)
+			if retryErr == nil && existing.ID != "" {
+				h.attachAgentTurn(ctx, w, sc, user, existing)
+				return
+			}
+		}
+		writeAsyncAgentError(ctx, w, err)
+		return
+	}
+	if !resume && in.ThreadID != "" {
+		kb, found, err := h.d.Runs.ThreadKB(ctx, agentChatApp, sc.UserID, in.ThreadID)
+		if err != nil {
+			writeAsyncAgentError(ctx, w, err)
+			return
+		}
+		if found && kb != sc.KBID {
+			writeAgentChatError(w, http.StatusConflict, "thread_kb_mismatch")
+			return
+		}
+	}
+
+	runID, err := uuid.Parse(in.RunID)
+	if err != nil {
+		runID = uuid.New()
+	}
+	in.RunID = runID.String()
+	admit := h.agentAdmission(ctx, sc, in, msg, key, hooks)
+	admit.CheckAccess = func(ctx context.Context, turn chatturn.Snapshot) error {
+		return h.d.TurnReader.CheckOwnerAccess(ctx, user, turn.ChatID)
+	}
+	turn, _, err := h.d.TurnRunner.Start(ctx, admit, func(ctx context.Context, turn chatturn.Snapshot, sink *chatturn.Sink) error {
+		ctx = logctx.Attach(kbaccess.WithAccess(auth.WithUser(ctx, user), access))
+		return h.executeAsyncAgent(ctx, turn, sink, sc, in, msg, props, reader, searcher, hooks)
+	})
+	if err != nil {
+		if errors.Is(err, adkbridge.ErrInterruptExpired) {
+			if expireErr := h.d.Runs.ExpireThreadPause(ctx, agentChatApp, sc.UserID, in.ThreadID, sc.KBID); expireErr != nil {
+				err = expireErr
+			}
+		}
+		writeAsyncAgentError(ctx, w, err)
+		return
+	}
+	h.attachAgentTurn(ctx, w, sc, user, turn)
+}
+
+func (h *AgentChatHandler) attachAgentTurn(ctx context.Context, w http.ResponseWriter, sc adkbridge.Scope, user *auth.Claims, turn chatturn.Snapshot) {
+	if turn.AGUI == nil {
+		writeAgentChatError(w, http.StatusNotFound, "thread_not_found")
+		return
+	}
+	if _, err := (&agentChatHooks{store: h.d.Store}).ResolveThread(ctx, sc, turn.ChatID, ""); err != nil {
+		writeAsyncAgentError(ctx, w, err)
+		return
+	}
+	h.d.TurnReader.Attach(ctx, w, turn, user, "")
+}
+
+func (h *AgentChatHandler) agentAdmission(ctx context.Context, sc adkbridge.Scope, in types.RunAgentInput, msg *genai.Content, key string, hooks *agentChatHooks) chatturn.Admission {
+	admit := chatturn.Admission{UserID: sc.UserID, ChatID: in.ThreadID, ClientRequestID: key, Kind: chatturn.Agent}
+	var parentID string
+	if len(in.Resume) == 0 {
+		question := contentTextOf(msg)
+		if in.ThreadID == "" {
+			admit.CreateChat = func(ctx context.Context, tx pgx.Tx) (string, error) {
+				row, err := h.d.Store.CreateChatWithRoleTx(ctx, tx, sc.KBID, sc.UserID, chatTitle(question), "", "")
+				if err != nil {
+					return "", err
+				}
+				return row.ID, nil
+			}
+		}
+		admit.InsertQuestion = func(ctx context.Context, tx pgx.Tx, chatID string) (string, error) {
+			open, err := h.d.Runs.HasOpenTx(ctx, tx, agentChatApp, sc.UserID, chatID)
+			if err != nil {
+				return "", err
+			}
+			if open {
+				return "", adkbridge.ErrThreadHasOpenInterrupt
+			}
+			return h.insertAgentQuestion(ctx, tx, chatID, question, hooks)
+		}
+		event := usage.Event{KbID: sc.KBID, UserID: sc.UserID, APIKeyID: auth.APIKeyIDFromContext(ctx), Surface: usage.SurfaceWeb}
+		admit.RecordUsage = func(ctx context.Context, tx pgx.Tx) error { return usage.Insert(ctx, tx, event) }
+	} else {
+		ids := make([]string, 0, len(in.Resume))
+		for _, resume := range in.Resume {
+			ids = append(ids, resume.InterruptID)
+		}
+		admit.InsertQuestion = func(ctx context.Context, tx pgx.Tx, chatID string) (string, error) {
+			parent, err := h.d.Runs.ClaimResumeTx(ctx, tx, agentChatApp, sc.UserID, chatID, sc.KBID, ids)
+			if err != nil {
+				return "", err
+			}
+			parentID = parent.ID
+			return agentResumeQuestion(ctx, tx, chatID, parent, ids)
+		}
+	}
+	admit.StartAgent = func(ctx context.Context, tx pgx.Tx, turn chatturn.Snapshot) (agui.ReplayState, error) {
+		run := adkbridge.Run{ID: in.RunID, AppName: agentChatApp, ThreadID: turn.ChatID, UserID: sc.UserID, KBID: sc.KBID}
+		runID, err := h.d.Runs.StartForTurn(ctx, tx, run, turn.ID, parentID)
+		return agui.ReplayState{RunID: runID, ParentRunID: parentID}, err
+	}
+	return admit
+}
+
+func (h *AgentChatHandler) insertAgentQuestion(ctx context.Context, tx pgx.Tx, chatID, question string, hooks *agentChatHooks) (string, error) {
+	var parent string
+	err := tx.QueryRow(ctx, `SELECT id::text FROM messages WHERE chat_id = $1 AND (role <> 'ai' OR content <> '')
+		ORDER BY created_at DESC, id DESC LIMIT 1`, chatID).Scan(&parent)
+	switch {
+	case err == nil:
+		hooks.parentMsgID = &parent
+	case !errors.Is(err, pgx.ErrNoRows):
+		return "", fmt.Errorf("find agent question parent: %w", err)
+	}
+	row, err := h.d.Store.AddMessageTx(ctx, tx, agentQuestionParams(chatID, question, hooks.parentMsgID))
+	if err != nil {
+		return "", err
+	}
+	return row.ID, nil
+}
+
+var errPausedQuestionUnresolved = errors.New("paused agent question could not be identified unambiguously")
+
+func agentResumeQuestion(ctx context.Context, tx pgx.Tx, chatID string, run adkbridge.Run, interruptIDs []string) (string, error) {
+	linked, err := linkedAgentQuestion(ctx, tx, chatID, run.ID)
+	if err != nil {
+		return "", err
+	}
+	if linked != nil {
+		return *linked, nil
+	}
+
+	// Older inline pauses have no explicit link. Only accept a unique match
+	// to the stored input of the invocation that emitted the approval.
+	const sql = `WITH invocations AS (
+		SELECT DISTINCT e.body->>'invocationId' AS id
+		FROM adk_events e
+		WHERE e.app_name = $2 AND e.user_id = $3 AND e.session_id = $1
+		  AND NULLIF(e.body->>'invocationId', '') IS NOT NULL
+		  AND jsonb_path_query_array(e.body, '$.content.parts[*].functionCall.id') ?| $4::text[]
+	), inputs AS (
+		SELECT e.ts, text.content
+		FROM adk_events e
+		CROSS JOIN LATERAL (
+			SELECT string_agg(p.text, '' ORDER BY p.position) AS content
+			FROM jsonb_array_elements_text(jsonb_path_query_array(e.body, '$.content.parts[*].text'))
+				WITH ORDINALITY p(text, position)
+		) text
+		WHERE e.app_name = $2 AND e.user_id = $3 AND e.session_id = $1
+		  AND e.body->>'invocationId' = (SELECT min(id) FROM invocations HAVING count(*) = 1)
+		  AND e.body->>'author' = 'user' AND text.content <> ''
+	), question AS (
+		SELECT m.id FROM messages m CROSS JOIN inputs i JOIN agent_runs r ON r.id = $5
+		WHERE m.chat_id = $1::uuid AND m.role = 'user' AND m.content = i.content
+		  AND m.created_at BETWEEN r.created_at AND i.ts
+		LIMIT 2
+	)
+	SELECT min(id::text) FROM question HAVING count(*) = 1 AND (SELECT count(*) FROM inputs) = 1`
+	var question string
+	err = tx.QueryRow(ctx, sql, chatID, run.AppName, run.UserID, interruptIDs, run.ID).Scan(&question)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errPausedQuestionUnresolved
+	}
+	if err != nil {
+		return "", fmt.Errorf("find legacy paused agent question: %w", err)
+	}
+	return question, nil
+}
+
+func (h *AgentChatHandler) executeAsyncAgent(ctx context.Context, turn chatturn.Snapshot, sink *chatturn.Sink, sc adkbridge.Scope,
+	in types.RunAgentInput, msg *genai.Content, props agentChatProps, reader SiteConfigReader, searcher vector.Searcher, hooks *agentChatHooks) error {
+	sc.ChatID, in.ThreadID, in.RunID = turn.ChatID, turn.ChatID, turn.AGUI.RunID
+	hooks.threadID = turn.ChatID
+	if ChatSessionMemoryEnabled(ctx, reader) {
+		ctx = sessionmem.WithWriteCounter(ctx, sessionmem.NewWriteCounter())
+	}
+	if hooks.started.IsZero() {
+		hooks.started = time.Now()
+	}
+	retriever := h.newRetriever(ctx, sc.KBID, reader, searcher, props.language, hooks)
+	runner, err := h.runner(ctx, sc.KBID, reader, retriever, props, hooks, true)
+	if err != nil {
+		return fmt.Errorf("build detached agent: %w", err)
+	}
+	in.ParentRunID = nil
+	if turn.AGUI.ParentRunID != "" {
+		in.ParentRunID = &turn.AGUI.ParentRunID
+	}
+	history := detachedAgentHistory{turn: turn}
+	if ChatAnswerHistoryEnabled(ctx, reader) {
+		history.maxMessages = ChatAnswerHistoryMessages(ctx, reader)
+		history.maxChars = ChatAnswerHistoryMaxChars(ctx, reader)
+	}
+	interruptIDs := make([]string, 0, len(in.Resume))
+	for _, entry := range in.Resume {
+		interruptIDs = append(interruptIDs, entry.InterruptID)
+	}
+	ctx = adkbridge.WithSessionRun(ctx, in.RunID, turn.AGUI.ParentRunID, interruptIDs...)
+	ctx = context.WithValue(ctx, agentHistoryKey{}, history)
+	if _, budget := agentTurnLimits(ctx, reader); budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, budget, chatturn.ErrTimeout)
+		defer cancel()
+	}
+	out, interrupts, err := agui.Run(ctx, runner, sc, in, msg, turn.AnswerMessageID, agentEventSink(sink))
+	if errors.Is(context.Cause(ctx), chatturn.ErrTimeout) {
+		return chatturn.ErrTimeout
+	}
+	if err != nil {
+		return err
+	}
+	pending := make([]adkbridge.OpenInterrupt, 0, len(interrupts))
+	expires := time.Now().Add(h.d.Runs.TTL()).UTC().Format(time.RFC3339)
+	for i, in := range interrupts {
+		pending = append(pending, adkbridge.OpenInterrupt{ID: in.ID, Reason: in.Reason, ToolCallID: in.ToolCallID})
+		interrupts[i].ExpiresAt = expires
+	}
+	return sink.CompleteAgent(ctx, func(ctx context.Context, tx pgx.Tx, answerID string) error {
+		var reasoning *string
+		if out.Reasoning != "" {
+			reasoning = &out.Reasoning
+		}
+		if err := h.d.Store.SettleTurnAnswer(ctx, tx, answerID, AddMessageParams{
+			ChatID: turn.ChatID, Content: out.Text, Sources: retriever.Sources(), Reasoning: reasoning,
+		}, nil, nil); err != nil {
+			return err
+		}
+		return h.d.Runs.CompleteForTurn(ctx, tx, in.RunID, pending)
+	}, interrupts)
+}
+
+func agentEventSink(sink *chatturn.Sink) agui.Emit {
+	filter := newAgentChatCitationFilter()
+	return func(ev events.Event) error {
+		restricted := filter(ev)
+		for _, prefix := range restricted[:max(0, len(restricted)-1)] {
+			f := chatturn.Frame{Data: prefix, WithoutCitationsOnly: true}
+			if e, ok := prefix.(*events.TextMessageContentEvent); ok {
+				f.ProjectedText = &chatturn.TextUpdate{Text: e.Delta}
+			}
+			if err := sink.Emit(f, chatturn.TextUpdate{}); err != nil {
+				return err
+			}
+		}
+		f := chatturn.Frame{WithCitations: ev, AgentEvent: ev}
+		if len(restricted) > 0 {
+			f.Data = restricted[len(restricted)-1]
+			if e, ok := f.Data.(*events.TextMessageContentEvent); ok {
+				f.ProjectedText = &chatturn.TextUpdate{Text: e.Delta}
+			}
+		}
+		var text chatturn.TextUpdate
+		if e, ok := ev.(*events.TextMessageContentEvent); ok {
+			text.Text = e.Delta
+			if f.ProjectedText == nil {
+				f.ProjectedText = &chatturn.TextUpdate{}
+			}
+		}
+		return sink.Emit(f, text)
+	}
+}
+
+func writeAsyncAgentError(ctx context.Context, w http.ResponseWriter, err error) {
+	var inputErr *agui.InputError
+	switch {
+	case errors.As(err, &inputErr):
+		writeAgentChatError(w, inputErr.Status, inputErr.Code)
+	case errors.Is(err, agui.ErrThreadNotFound), errors.Is(err, chatturn.ErrNotFound):
+		writeAgentChatError(w, http.StatusNotFound, "thread_not_found")
+	case errors.Is(err, agui.ErrNoInput):
+		writeAgentChatError(w, http.StatusBadRequest, "no_input")
+	case errors.Is(err, adkbridge.ErrNoOpenInterrupt):
+		writeAgentChatError(w, http.StatusNotFound, "no_open_interrupt")
+	case errors.Is(err, adkbridge.ErrInterruptExpired):
+		writeAgentChatError(w, http.StatusConflict, "interrupt_expired")
+	case errors.Is(err, errPausedQuestionUnresolved):
+		writeAgentChatError(w, http.StatusConflict, "paused_question_unresolved")
+	case errors.Is(err, adkbridge.ErrInterruptMismatch):
+		writeAgentChatError(w, http.StatusConflict, "interrupt_mismatch")
+	case errors.Is(err, adkbridge.ErrThreadHasOpenInterrupt):
+		writeAgentChatError(w, http.StatusConflict, "thread_has_open_interrupt")
+	default:
+		writeAsyncAdmissionError(ctx, w, err)
+	}
+}

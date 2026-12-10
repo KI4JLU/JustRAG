@@ -5,11 +5,11 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { LegalPage } from './LegalPage';
 import { ToastProvider } from '../contexts/ToastContext';
 import { ToastStack } from '../components/ui/ToastStack';
 import { translations, type Language } from '../i18n/translations';
+import { RouterHarness } from '../test/router';
 
 /* ---------------------------------------------------------------------------
  * There was no test on this file before card KI-693, which replaced its
@@ -72,10 +72,12 @@ vi.mock('../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
  */
 function renderLegalPage(props: ComponentProps<typeof LegalPage>) {
   return render(
-    <ToastProvider>
-      <LegalPage {...props} />
-      <ToastStack />
-    </ToastProvider>,
+    <RouterHarness path={`/${props.page}`}>
+      <ToastProvider>
+        <LegalPage {...props} />
+        <ToastStack />
+      </ToastProvider>
+    </RouterHarness>,
   );
 }
 
@@ -108,7 +110,7 @@ describe('LegalPage — page structure', () => {
     // (line 84 of `git show 272a27d:web/src/components/LegalPage.tsx`).
     // Both are artifacts independent of this component.
     stubFetch('<p>Body</p>');
-    const { container } = renderLegalPage({ page: 'privacy', onBack: vi.fn() });
+    const { container } = renderLegalPage({ page: 'privacy' });
 
     const heading = await screen.findByRole('heading', { level: 1 });
     expect(heading).toHaveTextContent(translations.privacyPolicyTitle.en);
@@ -120,26 +122,24 @@ describe('LegalPage — page structure', () => {
     // documents per page exist as `<page>-<lang>.html`, so the path is
     // determined by the asset tree rather than by this component.
     const fetchMock = stubFetch('<p>Body</p>');
-    renderLegalPage({ page: 'accessibility', onBack: vi.fn() });
+    renderLegalPage({ page: 'accessibility' });
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/legal/accessibility-en.html'));
   });
 
-  it('keeps the back control a button with its translated accessible name', async () => {
-    // ORACLE: translations.ts (`backToHome`) plus the component's own prop
-    // contract, which the pre-migration source exercised through a raw
-    // <button onClick={onBack}>. The DS <Button> must still be a real button
-    // — the census of the pre-migration file counts exactly one.
+  it('links home through the app logo above the title, the same however the page was reached', async () => {
+    // ORACLE: translations.ts (`goToApp`) and the default app name „JLU RAG"
+    // (utils/appName.ts): the way home is one link to `/` (the login signed
+    // out, the app signed in) named „Go to JLU RAG", placed before the
+    // page's <h1> — no button and no other link on the page.
     stubFetch('<p>Body</p>');
-    const onBack = vi.fn();
-    const { container } = renderLegalPage({ page: 'terms', onBack });
+    const { container } = renderLegalPage({ page: 'terms' });
 
-    const back = await screen.findByRole('button', { name: new RegExp(translations.backToHome.en) });
-    expect(back.tagName.toLowerCase()).toBe('button');
-    expect(container.querySelectorAll('button')).toHaveLength(1);
-
-    await userEvent.click(back);
-    expect(onBack).toHaveBeenCalledTimes(1);
+    const home = await screen.findByRole('link', { name: translations.goToApp.en.replace('{name}', 'JLU RAG') });
+    expect(home).toHaveAttribute('href', '/');
+    expect(container.querySelectorAll('a, button')).toHaveLength(1);
+    const heading = screen.getByRole('heading', { level: 1 });
+    expect(home.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('announces the loading state as a live region', async () => {
@@ -148,7 +148,7 @@ describe('LegalPage — page structure', () => {
     // way of exposing. The DS Spinner supplies it; this pins that the loading
     // branch actually renders one.
     stubPendingFetch();
-    renderLegalPage({ page: 'terms', onBack: vi.fn() });
+    renderLegalPage({ page: 'terms' });
 
     expect(await screen.findByRole('status')).toBeInTheDocument();
   });
@@ -168,7 +168,7 @@ describe('LegalPage — injected HTML', () => {
       + '<img src="x" onerror="globalThis.__legalPageXss = true">'
       + '<a href="javascript:globalThis.__legalPageXss = true">link</a>',
     );
-    const { container } = renderLegalPage({ page: 'terms', onBack: vi.fn() });
+    const { container } = renderLegalPage({ page: 'terms' });
 
     expect(await screen.findByText('Visible paragraph')).toBeInTheDocument();
     expect(container.querySelector('script')).toBeNull();
@@ -187,7 +187,7 @@ describe('LegalPage — injected HTML', () => {
     // region is the same claim the old `toHaveBeenCalledWith` made — plus the
     // proof that provider and container are actually wired to each other.
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
-    renderLegalPage({ page: 'terms', onBack: vi.fn() });
+    renderLegalPage({ page: 'terms' });
 
     // ORACLE for the region: WAI-ARIA — the stack's region is named by
     // `toastRegionLabel` (followed by Sonner's hotkey, alt+T), so the toast
@@ -213,7 +213,7 @@ describe('LegalPage — injected HTML', () => {
     // React logs the render error through console.error before rethrowing.
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    expect(() => render(<LegalPage page="terms" onBack={vi.fn()} />))
+    expect(() => render(<LegalPage page="terms" />))
       .toThrow('useToast must be used within ToastProvider');
 
     consoleError.mockRestore();
@@ -266,7 +266,7 @@ describe('LegalPage — app name', () => {
   // APP_NAME_PREFIX / APP_NAME_PRODUCT) replaces every mention, escaped.
   it('names the service by the configured app name', async () => {
     stubFetch('<p>Der Dienst JLU RAG</p><p>„JLU RAG“ und JLU</p>');
-    renderLegalPage({ page: 'terms', onBack: vi.fn(), siteConfigs: { app_name_prefix: 'THM', app_name_product: '<b>Docs</b>' } });
+    renderLegalPage({ page: 'terms', siteConfigs: { app_name_prefix: 'THM', app_name_product: '<b>Docs</b>' } });
 
     expect(await screen.findByText('Der Dienst THM <b>Docs</b>')).toBeInTheDocument();
     expect(screen.getByText('„THM <b>Docs</b>“ und JLU')).toBeInTheDocument();
@@ -275,7 +275,7 @@ describe('LegalPage — app name', () => {
 
   it('keeps the default name without a site config', async () => {
     stubFetch('<p>Der Dienst JLU RAG</p>');
-    renderLegalPage({ page: 'terms', onBack: vi.fn() });
+    renderLegalPage({ page: 'terms' });
 
     expect(await screen.findByText('Der Dienst JLU RAG')).toBeInTheDocument();
   });
@@ -302,7 +302,7 @@ describe('LegalPage — document outline', () => {
     themeMock.language = language;
     const fetchMock = stubFetch(readFileSync(path.join(LEGAL_DIR, file), 'utf8'));
 
-    renderLegalPage({ page, onBack: vi.fn() });
+    renderLegalPage({ page });
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(`/legal/${file}`));
     // The spinner is the loading branch; its absence means the sanitised

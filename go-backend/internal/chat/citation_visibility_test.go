@@ -126,9 +126,10 @@ func TestCitationMarkerStream_AnySplit(t *testing.T) {
 
 // Long markers: one listing sources 1–25 (within the hold bound) and one
 // listing 1–300 (beyond it, so the stream drops it while it grows) must
-// leave no number behind at any split, byte by byte included. Oracle: the
+// leave no number behind at any of splitPoints, byte by byte included. Oracle: the
 // text without the marker, written by hand.
 func TestCitationMarkerStream_LongMarkers(t *testing.T) {
+	t.Parallel()
 	run := func(chunks []string) string {
 		var s CitationMarkerStream
 		var b strings.Builder
@@ -151,7 +152,7 @@ func TestCitationMarkerStream_LongMarkers(t *testing.T) {
 		if len(list(n)) <= maxCitationHold == (n == 300) {
 			t.Fatalf("list(%d) is %d bytes; the case no longer tests its side of maxCitationHold", n, len(list(n)))
 		}
-		for i := 0; i <= len(full); i++ {
+		for _, i := range splitPoints(full) {
 			if got := run([]string{full[:i], full[i:]}); got != want {
 				t.Fatalf("n=%d split at %d: got %q, want %q", n, i, got, want)
 			}
@@ -454,6 +455,47 @@ func TestGetMessages_RedactsAtReadTime(t *testing.T) {
 		if !strings.Contains(visible, want) {
 			t.Errorf("flag on: response lacks %q: %s", want, visible)
 		}
+	}
+}
+
+func TestGetMessages_RevokedKBAccessWithAsyncTurnsOff(t *testing.T) {
+	// On development, a membership change strips topic citations from the
+	// owner's own history. It preserves the question and the answer text.
+	store := &mockStore{chats: map[string]*ChatRow{"c1": {ID: "c1", KbID: "kb1", UserID: "user1"}}}
+	access := &fakeKBAccessStore{
+		kb:   &kbaccess.KnowledgeBase{ID: "kb1", Sources: kbaccess.SourcePermissions{ViewerSeeCitations: true}},
+		role: kbaccess.RoleView,
+	}
+	cfg := &fakeSiteConfigReader{values: map[string]*string{"chat_async_turns_enabled": strPtr("false")}}
+	h := NewHandler(store, nil, nil, WithKBAccess(access), WithSiteConfigReader(cfg))
+
+	read := func() []MessageRow {
+		t.Helper()
+		store.messages = []MessageRow{
+			{ID: "q", Role: "user", Content: "Frage [1]?"},
+			{ID: "a", Role: "ai", Content: citingAnswerFull, Sources: json.RawMessage(`[{"index":1,"fileName":"geheim.pdf"}]`)},
+		}
+		r := injectUser(httptest.NewRequest(http.MethodGet, "/api/chats/c1/messages", nil), "user1")
+		r.SetPathValue("id", "c1")
+		w := httptest.NewRecorder()
+		h.GetMessages(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+		}
+		var rows []MessageRow
+		if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil || len(rows) != 2 {
+			t.Fatalf("want two history rows, got %s (%v)", w.Body.String(), err)
+		}
+		return rows
+	}
+
+	if rows := read(); rows[1].Content != citingAnswerFull || !strings.Contains(string(rows[1].Sources), "geheim.pdf") {
+		t.Fatalf("history before revocation = %+v", rows)
+	}
+	access.role = ""
+	rows := read()
+	if rows[0].Content != "Frage [1]?" || rows[1].Content != citingAnswerStripped || string(rows[1].Sources) != "[]" {
+		t.Fatalf("history after revocation = %+v", rows)
 	}
 }
 

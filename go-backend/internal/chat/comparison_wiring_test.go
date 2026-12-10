@@ -233,12 +233,11 @@ func TestTryDeepChat_ComparisonPlainPath_IgnoresKbSystemPrompt(t *testing.T) {
 
 	const sentinel = "SENTINEL-KB-SYSTEM-PROMPT-MARKER"
 	ctx := wiringCtx("u1")
-	r := httptest.NewRequest(http.MethodPost, "/api/kb/kb1/chat", nil)
 	w := httptest.NewRecorder()
 
-	handled := h.tryDeepChat(ctx, w, r, "chat1", "kb1", "de", "", "Bitte vergleichen", "", "",
-		sentinel, "", wiringBody(attID), turnAnchor{}, GraphTraversalDecision{}, nil, nil, nil, turnPolicy{gate: chatpolicy.Decision{RuleIndex: -1}}, nil)
-	if !handled {
+	handled, err := h.tryDeepChat(ctx, &chatStream{w: w}, "chat1", "kb1", "de", "", "Bitte vergleichen", "", "",
+		sentinel, "", wiringBody(attID), turnAnchor{}, GraphTraversalDecision{}, nil, nil, nil, turnPolicy{gate: chatpolicy.Decision{RuleIndex: -1}})
+	if err != nil || !handled {
 		t.Fatalf("tryDeepChat did not handle the comparison turn; body: %s", w.Body.String())
 	}
 

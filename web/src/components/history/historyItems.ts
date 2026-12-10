@@ -17,11 +17,19 @@ export interface HistoryItem {
   source: ChatEntry | GeneratedContent;
 }
 
+/**
+ * A chat of the old research kinds: the worker moves them into the library
+ * and the chat route no longer opens them, so no list offers one meanwhile.
+ */
+export function isLegacyResearchChat(type: string | undefined): boolean {
+  return type === 'research' || type === 'academic-research' || type === 'academic_research';
+}
+
 function chatKind(type: string | undefined): HistoryKind {
   // A chat of the removed academic import counts as research: not a chat.
   // The backend stores 'academic-research' (hyphen); the underscore is kept
   // for any client-side value that still uses it.
-  if (type === 'research' || type === 'academic-research' || type === 'academic_research') return 'research';
+  if (isLegacyResearchChat(type)) return 'research';
   return 'chat';
 }
 

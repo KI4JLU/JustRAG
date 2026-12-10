@@ -36,3 +36,9 @@ type TurnHooks interface {
 	// RUN_FINISHED when the stream is still open.
 	TurnFinished(ctx context.Context, sc adkbridge.Scope, threadID string, out TurnOutput) ([]events.Event, error)
 }
+
+// ResumeClaimer is an optional TurnHooks extension: ResumeClaimed runs once
+// a resume's claim on the paused run has committed, before the agent runs.
+type ResumeClaimer interface {
+	ResumeClaimed(ctx context.Context, sc adkbridge.Scope, threadID string)
+}

@@ -10,6 +10,7 @@ import { API_BASE_URL } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
 import { AppLogo } from '../components/shell/AppLogo';
 import { AuthPageFooter } from '../components/shell/AuthPageFooter';
+import { useAuthPageLinks } from '../components/shell/useAuthPageLinks';
 import { FieldRow } from '../components/form/FieldRow';
 import { passwordProblem, SETUP_PASSWORD_PATH, tokenFromHash } from '../utils/accountManagement';
 import { initialsOf } from '../utils/personName';
@@ -78,6 +79,7 @@ export default function SetupPassword(props: SetupPasswordProps) {
  */
 function SetupPasswordForm({ siteConfigs, signedInAs, onSignOut }: SetupPasswordProps) {
     const { t } = useTheme();
+    const legalLinks = useAuthPageLinks(true);
     const router = useRouter();
     // Read once: the fragment is cleared right after, and a re-render must not lose the token.
     const [token] = useState(() => tokenFromHash(window.location.hash));
@@ -152,7 +154,9 @@ function SetupPasswordForm({ siteConfigs, signedInAs, onSignOut }: SetupPassword
                 logo={<AppLogo siteConfigs={siteConfigs} size="xxl" />}
                 // CardTitle renders a <div>; the page's one <h1> comes from here (see Login).
                 title={<h1 className="m-0 text-headline-md font-semibold">{title}</h1>}
-                footer={<AuthPageFooter legalInNewTab />}
+                footer={<AuthPageFooter />}
+                links={legalLinks}
+                linksLabel={t('legalLinks')}
             >
                 <Stack gap="md">
                     {state.kind === 'checking' && (

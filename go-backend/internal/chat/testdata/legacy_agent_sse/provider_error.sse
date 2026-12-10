@@ -1,0 +1,15 @@
+id: RUN_STARTED_1000000000000
+data: {"type":"RUN_STARTED","timestamp":1000000000000,"threadId":"00000000-0000-4000-8000-100000000000","runId":"00000000-0000-4000-8000-100000000001"}
+
+id: STEP_STARTED_1000000000000
+data: {"type":"STEP_STARTED","timestamp":1000000000000,"stepName":"agentchat/retrieve"}
+
+id: STEP_FINISHED_1000000000000
+data: {"type":"STEP_FINISHED","timestamp":1000000000000,"stepName":"agentchat/retrieve"}
+
+id: STEP_STARTED_1000000000000
+data: {"type":"STEP_STARTED","timestamp":1000000000000,"stepName":"agentchat/answer"}
+
+id: RUN_ERROR_1000000000000
+data: {"type":"RUN_ERROR","timestamp":1000000000000,"message":"run failed"}
+

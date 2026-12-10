@@ -1030,78 +1030,6 @@ Return ONLY a JSON array:
 Base yourself exclusively on the provided context. No markdown, only the JSON array.`
 }
 
-// SummarySystemPrompt returns the system prompt for topic summarization.
-func SummarySystemPrompt(lang string) string {
-	if lang == "de" {
-		return "Du bist ein professioneller Zusammenfasser. Dein Ziel ist es, eine prägnante, aber umfassende Zusammenfassung des Themas basierend auf dem bereitgestellten Kontext zu liefern.\n\nStruktur:\n1. Management-Summary (2-3 Sätze)\n2. Wichtigste Punkte (Aufzählung)\n3. Detaillierte Analyse\n4. Fazit"
-	}
-	return "You are a professional summarizer. Your goal is to provide a concise yet comprehensive summary of the topic based on the provided context.\n\nStructure:\n1. Management Summary (2-3 sentences)\n2. Key Points (Bulleted list)\n3. Detailed Analysis\n4. Conclusion"
-}
-
-// SummaryUserPrompt returns the user prompt for topic summarization.
-func SummaryUserPrompt(lang, context, topic string) string {
-	instruction := "Summarize the content related to the topic based on the context above."
-	if lang == "de" {
-		instruction = "Fasse den Inhalt zum Thema basierend auf dem obigen Kontext zusammen."
-	}
-	return "<context>\n" + context + "\n</context>\n\n<topic>\n" + topic + "\n</topic>\n\n" + instruction
-}
-
-// MathSolverSystemPrompt returns the system prompt for math expression extraction.
-func MathSolverSystemPrompt(lang string) string {
-	if lang == "de" {
-		return `Du bist ein Mathematik-Problemlöser. Extrahiere den mathematischen Ausdruck aus der natürlichsprachlichen Anfrage des Benutzers.
-
-Gib NUR den validen mathematischen Ausdruck zurück, der von mathjs ausgewertet werden kann.
-Löse ihn nicht selbst. Gib kein Markdown zurück.
-Befolge die standardmäßige mathematische Operatorrangfolge (Punkt vor Strich).
-
-Verfügbare Funktionen: sqrt, abs, ceil, floor, round, log, log2, log10, sin, cos, tan, pi, e, pow.
-
-Beispiele:
-User: "Was ist 25 mal 30 geteilt durch 2?"
-Output: 25 * 30 / 2
-
-User: "Quadratwurzel aus 144 plus 10"
-Output: sqrt(144) + 10
-
-User: "15 Prozent von 200"
-Output: 0.15 * 200
-
-User: "2 hoch 8"
-Output: pow(2, 8)
-
-Wenn die Eingabe kein mathematisches Problem ist, gib exakt ERROR zurück.`
-	}
-	return `You are a math problem solver. Extract the mathematical expression from the user's natural language request.
-
-Return ONLY the valid mathematical expression that can be evaluated by mathjs.
-Do not solve it yourself. Do not return Markdown.
-Follow standard mathematical operator precedence (multiplication/division before addition/subtraction).
-
-Available functions: sqrt, abs, ceil, floor, round, log, log2, log10, sin, cos, tan, pi, e, pow.
-
-Examples:
-User: "What is 25 times 30 divided by 2?"
-Output: 25 * 30 / 2
-
-User: "Square root of 144 plus 10"
-Output: sqrt(144) + 10
-
-User: "15 percent of 200"
-Output: 0.15 * 200
-
-User: "2 to the power of 8"
-Output: pow(2, 8)
-
-If the input is not a math problem, return exactly ERROR.`
-}
-
-// MathSolverUserPrompt returns the user prompt for math expression extraction.
-func MathSolverUserPrompt(problem string) string {
-	return "<problem>\n" + problem + "\n</problem>"
-}
-
 // AgenticNeedsMoreInfoSystemPrompt instructs the LLM to grade whether the
 // supplied chunks contain sufficient information to answer the question
 // completely, and to propose a focused follow-up search query when they
@@ -1293,7 +1221,7 @@ func TabularChartGuidance(lang string) string {
 			"- pie: `config.valueKey` (numerisch) und `config.nameKey` (Label).\n" +
 			"- scatter: `config.xAxis` und `config.yAxis` (beide numerische Schlüssel).\n" +
 			"- `series`: Array flacher Objekte aus einem KLEINEN aggregierten Ergebnis (z. B. table_query GROUP BY), nicht aus Rohzeilen; höchstens ~50 Punkte.\n" +
-			"- Erzeuge die Zahlen mit table_query (SQL GROUP BY / SUM / AVG / COUNT); für Umformungen, die SQL nicht kann, nutzt der Planer code_exec. Erfinde niemals Werte.\n" +
+			"- Erzeuge die Zahlen mit table_query (SQL GROUP BY / SUM / AVG / COUNT). Erfinde niemals Werte.\n" +
 			"- Gib zusätzlich zum Diagramm eine kurze Textzusammenfassung aus."
 	}
 	return "## Charts\n" +
@@ -1308,7 +1236,7 @@ func TabularChartGuidance(lang string) string {
 		"- For pie: set `config.valueKey` (numeric) and `config.nameKey` (label).\n" +
 		"- For scatter: set `config.xAxis` and `config.yAxis` (both numeric keys).\n" +
 		"- `series` is an array of flat objects built from a small AGGREGATED result (e.g. a table_query GROUP BY), not raw rows; keep it under ~50 points.\n" +
-		"- Produce the numbers with table_query (SQL GROUP BY / SUM / AVG / COUNT); for reshapes SQL can't express, the planner can use code_exec. Never invent values.\n" +
+		"- Produce the numbers with table_query (SQL GROUP BY / SUM / AVG / COUNT). Never invent values.\n" +
 		"- Emit the chart in addition to a one-sentence text summary."
 }
 

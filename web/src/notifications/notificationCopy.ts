@@ -142,6 +142,23 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
         action: openTopic,
       };
     }
+    case 'research_completed': {
+      const goal = str(d.goal);
+      return {
+        title: goal ? fill(t('notifResearchDoneTitle'), { goal }) : t('notifResearchDoneTitleNoGoal'),
+        body: kb ? fill(t('notifResearchDoneBody'), { kb }) : t('notifResearchDoneBodyNoKb'),
+        action: openTopic,
+      };
+    }
+    case 'research_failed': {
+      const goal = str(d.goal);
+      const reason = str(d.reason);
+      return {
+        title: goal ? fill(t('notifResearchFailedTitle'), { goal }) : t('notifResearchFailedTitleNoGoal'),
+        body: reason ? `${fill(t('notifIngestFailedReason'), { reason })} ${t('notifResearchFailedBody')}` : t('notifResearchFailedBody'),
+        action: openTopic,
+      };
+    }
     case 'feedback_received':
       return {
         title: fill(t(count === 1 ? 'notifFeedbackReceivedTitleOne' : 'notifFeedbackReceivedTitleMany'), { kb: kb ?? '', n: count }),
@@ -253,6 +270,8 @@ export const TYPE_PREF_LABEL_KEYS: Record<NotificationType, string> = {
   chat_shared: 'notifPrefChatShared',
   ingest_completed: 'notifPrefIngestCompleted',
   ingest_failed: 'notifPrefIngestFailed',
+  research_completed: 'notifPrefResearchCompleted',
+  research_failed: 'notifPrefResearchFailed',
   feedback_received: 'notifPrefFeedbackReceived',
   feedback_resolved: 'notifPrefFeedbackResolved',
   rating_requested: 'notifPrefRatingRequested',

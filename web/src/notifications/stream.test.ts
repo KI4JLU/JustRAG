@@ -38,6 +38,18 @@ describe('readNotificationStream', () => {
     expect(authFetch.mock.calls[0][0]).toBe('/api/notifications/stream');
   });
 
+  it.each([
+    { chatId: 'c', kbId: null, seq: 5, turn: { id: 't', status: 'failed', reason: 'interrupted', revision: 2 }, unread: true },
+    { chatId: 'c', kbId: null, seq: 1, turn: null, unread: true, manualUnread: true },
+  ])('delivers chat history events outside the notification and unread callbacks (seq $seq)', async state => {
+    authFetch.mockResolvedValue(sseResponse([`event: chat.turn\ndata: ${JSON.stringify(state)}\n\n`]));
+    const handlers = { onOpen: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn(), onChatTurn: vi.fn() };
+    await readNotificationStream(handlers, new AbortController().signal);
+    expect(handlers.onChatTurn).toHaveBeenCalledExactlyOnceWith(state);
+    expect(handlers.onNotification).not.toHaveBeenCalled();
+    expect(handlers.onUnread).not.toHaveBeenCalled();
+  });
+
   it("sends the caller's session token, not the shared storage's", async () => {
     authFetch.mockResolvedValue(sseResponse([]));
     await readNotificationStream({ onOpen: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn() }, new AbortController().signal, () => {}, 'tab-token');
@@ -61,11 +73,13 @@ describe('readNotificationStream', () => {
   });
 
   it('refetches on a refresh event (an admin changed everyone\'s entries)', async () => {
-    const h = { onOpen: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn() };
+    const h = { onOpen: vi.fn(), onConnect: vi.fn(), onUnread: vi.fn(), onNotification: vi.fn() };
     authFetch.mockResolvedValueOnce(sseResponse(['event: refresh\ndata: {}\n\nevent: unread\ndata: {"count":0,"announcements":0}\n\n']));
     await readNotificationStream(h, new AbortController().signal);
     // Once for the open, once for the refresh.
     expect(h.onOpen).toHaveBeenCalledTimes(2);
+    // The chat history reloads on this one, so not for an admin's change.
+    expect(h.onConnect).toHaveBeenCalledTimes(1);
     expect(h.onUnread).toHaveBeenCalledTimes(1);
   });
 

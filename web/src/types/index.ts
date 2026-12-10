@@ -193,7 +193,32 @@ export interface InjectionDetail {
     screened_at?: string;
 }
 
+export type ChatTurnStatus = 'running' | 'finished' | 'stopped' | 'failed';
+export type ChatTurnReason = 'error' | 'timeout' | 'interrupted';
+
+export interface ChatTurnSummary {
+    id: string;
+    status: ChatTurnStatus;
+    reason: ChatTurnReason | null;
+    revision: number;
+    /** The agent paused this finished turn for the user's answer; reading the chat keeps it. */
+    approvalPending?: boolean;
+    seq?: number;
+}
+
+export interface ChatTurnEvent {
+    chatId: string;
+    kbId: string | null;
+    turn: ChatTurnSummary | null;
+    unread: boolean;
+    manualUnread?: boolean;
+    manualUnreadRevision?: number;
+    seq?: number;
+}
+
 export interface Message {
+    /** Client-only action on a branch whose regenerate send failed. */
+    retryRegenerate?: boolean;
     id?: string;              // DB UUID, undefined during streaming
     /** When the message was written (ISO); set locally for a message of this session. */
     createdAt?: string;
@@ -211,6 +236,10 @@ export interface Message {
     isEnhanced?: boolean;
     reasoning?: string;
     followUpQuestions?: string[];
+    turnStatus?: ChatTurnStatus;
+    turnReason?: ChatTurnReason | null;
+    /** A running async answer that waits for one of the user's turn slots. */
+    turnQueued?: boolean;
     childIds?: string[];      // Computed client-side
     feedback?: 'positive' | 'negative' | null;
     feedbackComment?: string;
@@ -321,11 +350,6 @@ export interface KnowledgeBase {
     isPublished?: boolean;
     headerText?: string | null;
     examplePrompts?: string | null;
-    aiConfigId: string | null;
-    chatModel: string | null;
-    embeddingModel: string | null;
-    rerankModel: string | null;
-    ttsModel: string | null;
     language?: 'en' | 'de';
     systemPrompt?: string | null;
     // Card information-scent metadata (improvement #6) — returned by the KB list
@@ -421,18 +445,6 @@ export interface KbCapabilities {
     downloadSources: boolean;
     seeCitations: boolean;
     manageSources: boolean;
-}
-
-// A curator of a global KB: a kb_members row with role='admin'. `id` is the
-// *user* id — the wire shape predates kb_members and the backend keeps it. It
-// used to also declare a `userId` field the API never sent, so the remove
-// button posted `undefined` as the user id.
-export interface GlobalKbEditor {
-    id: string;
-    username: string;
-    firstName?: string | null;
-    lastName?: string | null;
-    createdAt: string;
 }
 
 export interface SafeAIConfig {
@@ -589,14 +601,19 @@ export interface TabularFileDetail {
 }
 
 export interface ChatEntry {
+    turn?: ChatTurnSummary | null;
+    unread?: boolean;
+    manualUnread?: boolean;
+    manualUnreadRevision?: number;
+    seq?: number;
     id: string;
     kbId: string;
     userId: string;
     title: string;
-    // The backend stores and returns 'academic-research' (hyphen, API.md) for
-    // chats of the removed academic import; history shows them as research.
-    // The underscore spelling is still admitted for older client values.
-    type?: 'chat' | 'research' | 'academic_research' | 'academic-research';
+    // Research reports are library files since migration 0133; the worker
+    // moves the old 'research' / 'academic-research' chats (hyphen, API.md)
+    // into the library, and history hides one it has not moved yet.
+    type?: 'chat' | 'library' | 'research' | 'academic_research' | 'academic-research';
     createdAt: string;
     updatedAt: string;
     /** The role the chat was started in (a starter question with a role,
@@ -739,13 +756,23 @@ export interface ConfluenceConnection {
     createdAt: string;
 }
 
+/** Why a Confluence source cannot sync, derived by the backend from its credential. */
+export type ConfluenceSourceIssue = 'connection_missing' | 'connection_error';
+
 export interface ConfluenceSource {
     id: string;
     kbId: string;
-    connectionId: string;
+    /** null once the connection was removed: the source keeps its pages and reports `issue`. */
+    connectionId: string | null;
+    /** null = the credential is fine. */
+    issue: ConfluenceSourceIssue | null;
     spaceKey: string;
     rootPageId: string | null;
     rootPageTitle: string | null;
+    /** The space's name in Confluence, refreshed by every sync. */
+    spaceName?: string | null;
+    /** The name the user gave the source; it wins over the page and space names. */
+    displayName?: string | null;
     includeAttachments: boolean;
     syncSchedule: SyncSchedule;
     nextSyncAt: string | null;
@@ -1074,8 +1101,8 @@ export interface WorkflowPresetApplyResult {
 /** How a topic, source or chat hit matched `q`. Message hits carry none. */
 export type SearchMatch = 'prefix' | 'substring' | 'fuzzy';
 
-/** `chats.type` as stored (hyphen, API.md), as `chats[].type` and `messages[].chatType` report it. */
-export type SearchChatType = 'chat' | 'research' | 'academic-research';
+/** `chats.type` as `chats[].type` and `messages[].chatType` report it (API.md). */
+export type SearchChatType = 'chat';
 
 export interface SearchTopicHit {
   id: string;

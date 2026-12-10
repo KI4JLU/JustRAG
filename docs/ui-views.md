@@ -26,8 +26,7 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | `/files` | `files` | `pages/FilesView.tsx` | `AppFrame` |
 | `/kb/<id>` | `kb` | `components/chat/ChatView.tsx` on a new chat | `AppFrame` with a topic |
 | `/c/<id>` | `chat` | `components/chat/ChatView.tsx` on that chat; the chat names its topic | `AppFrame` with a topic |
-| `/kb/<id>/admin` | `global-kb-settings` | `pages/GlobalKbSettings.tsx` | Full page |
-| `/terms`, `/privacy`, `/accessibility` | same as path | `pages/LegalPage.tsx` | Full page |
+| `/terms`, `/privacy`, `/accessibility` | same as path | `pages/LegalPage.tsx` | Public page (signed in or out) |
 | `/setup-password#token=…` | — (`AppRoot` renders it before the route table, signed in or not) | `pages/SetupPassword.tsx` | Full page |
 | Anything else, or an id segment that is no id | `not-found` | See redirects | — |
 
@@ -41,11 +40,11 @@ Every view the web app renders and how each one is reached. Code: `web/src/`.
 | A chat URL that names no chat of its topic | `/kb/<id>` |
 | The open chat is deleted | `/kb/<id>` |
 | The first answer in a new chat | `/c/<id>`, keeping the query string |
-| `/kb/<id>/admin` for a user who is not a system admin | `/` |
-| `/kb/<id>/admin` for a topic that is not public | `/kb/<id>` |
 
-Signed out, the URL stays as requested and the login screen shows; the legal pages render, and
-a join link is replaced with `/`.
+Signed out, the URL stays as requested and the login screen shows, and a join link is replaced with `/`.
+The legal pages are public: `AppRoot` renders them before it picks the login or the signed-in app
+(paths in `routing/legal.ts`), so they look the same either way, nothing redirects away from them
+and the usage-policy notice never covers them. The app logo above the title links to `/`.
 
 ## Signed out
 
@@ -53,7 +52,7 @@ a join link is replaced with `/`.
 |---|---|---|
 | Login | `pages/Login.tsx` | Password form when local auth or LDAP is enabled (also the fallback when provider discovery fails); SSO button when OIDC is configured. Variants: session expired, pending invite. |
 | Password login | `pages/Login.tsx` on `/admin` | Forces the password form and hides SSO; the same login endpoint. Replaces the URL with `/` on success. Signed in, `/admin` is an unknown path. |
-| Legal pages | `pages/LegalPage.tsx` | `/terms`, `/privacy`, `/accessibility`, linked from the login footer (`components/shell/Footer.tsx`). |
+| Legal pages | `pages/LegalPage.tsx` | `/terms`, `/privacy`, `/accessibility`, linked from the login footer (`AuthLayout` `links`, `components/shell/useAuthPageLinks.ts`). |
 | Password setup | `pages/SetupPassword.tsx` | `/setup-password#token=…`, the setup or reset link an admin copies in the users panel. Reads the token from the fragment and clears it from the address bar, checks it (`POST /api/auth/password-setup/check`), shows whose account it is in a card (name with @username, e-mail, „Neues Konto" or „Konto aktualisieren", link expiry), then sets the password once (`POST /api/auth/password-setup`) and offers „Zur Anmeldung" (the password login on `/admin`, which shows the form also while local login is off). A second link opened in the same tab starts the page over. A missing, unknown, used or expired link, or local login switched off, shows the reason and no form; a check that got no answer (network, 429, 5xx) offers „Erneut versuchen“ with the same link. The legal links open in a new tab, so the form keeps its link. Also shown signed in: an admin may open a link in their own browser, and the page then leads back to the app („Zurück zur App“); signed in as the link's own account, that session ends with the password change and the login follows. |
 | Join link | — | `/join/<token>` is captured before the router starts, kept in `sessionStorage`, and the URL replaced with `/`. After sign-in (and the AI-use notice) `useJoinInvite` resolves it and `JoinInviteDialog` (`components/shell/`) shows one of three states: invitation (Beitreten / Ablehnen), already a member (Als Favorit speichern / Thema öffnen), link revoked. Only „Beitreten" joins. |
 | Glossary join link | — | `/join-glossary/<token>` is handled the same way, with its own parked token (`hooks/useJoinLink.ts`). `useJoinGlossary` calls `GET /api/glossary-invites/{token}` and `JoinGlossaryDialog` (`components/shell/`) shows the same three states: invitation with the role the link grants (Beitreten / Ablehnen), already a member (Zur Übersetzung), link revoked. Only „Beitreten" calls `POST …/redeem`; joined, it opens the translator page. |
@@ -71,7 +70,7 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 | Logo | The configured app name. Inside a topic it is a button to `/`. |
 | Bell | `components/notifications/NotificationBell.tsx`, between the logo and the collapse button (DS `sidebarHeaderActions`); in the collapsed rail directly under the expand button. See „Notifications" below |
 | Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`), „Dateien" (`/files`), „Übersetzung" (`/translator`; only while the extension is on for the user: `GET /api/translator/config` answers `enabled`) |
-| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename. The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. |
+| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename. The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. A row shows one state in place of its chat icon: a dashed circle in the accent colour for a running answer, a question mark while an agent waits for the user (until answered, even once read), a red alert mark for a failed unread answer, a green check for a finished unread one; a read chat with nothing waiting shows its icon. The row menu marks the chat read or unread across devices. Its hover preview shows the same stopped or reason-specific failure notice as the answer. |
 | Footer | The user menu (`components/shell/AppUserMenu.tsx`); it also hosts the `?settings=` and `?admin=` dialogs |
 
 **User menu**
@@ -141,6 +140,9 @@ Categories are the platform's; each user chooses which chips show.
   opens the sources list's preview dialogs on the library routes; a spreadsheet shows the tables of a
   topic copy that finished embedding, else a hint. Dropping a file that already is a source on the
   sources list marks its row for a moment instead of adding it again.
+  A web research report (`origin: research`) shows as its goal; its „…" menu adds „Als
+  Word-Dokument exportieren" and, while web search is on and its topic exists, „Erneut
+  recherchieren" (a new run in that topic whose report replaces this one there).
 - Access rules: `docs/kb-access.md`.
 
 ## Topic view
@@ -158,6 +160,13 @@ system admins on a public topic they hold no explicit membership in. They gate t
 card actions, the first-source pencil and `?topic=`.
 
 ### Chat states
+
+Opening a chat with a running answer restores its saved text and resumes the stream.
+The composer can stop the turn. Stopped answers keep their partial text and have no
+button. Failed answers keep their partial text, show the reason and offer
+**Retry**; neither shows the "no matching sources" line. The history clears the unread marker when that revision is shown in
+the open transcript. The **Open running answer** action in a busy-chat toast
+opens that chat and selects the running answer.
 
 All inside `ChatView`.
 
@@ -204,13 +213,14 @@ The negative answer feedback popover offers reason chips, „Kopie dieses Chats 
 |---|---|---|
 | Topic settings | `components/topics/KbSettingsDialog.tsx` | The gear, the first-source prompt, a topic card; `?topic=` |
 | Add source | `TextSourceModal`, `CrawlModal`, `RssModal`, `ConfluenceModal` (connection, space, scope, options, confirmation), `GitRepoModal` | The sources column, with `addSources`. Confluence, git and web search need their site flags. Upload opens the system file picker or takes a drop. |
+| Existing text | `TextSourceModal` | Adding text already listed in Files shows its name, date and linked topics. Use the existing file or add a new file, or cancel to return to the draft. If the file disappears, the form keeps the draft and explains how to add it again. If another tab already added the source, the dialog closes and Sources reloads. |
 | Source details | `SourceDetailsModal` | An RSS, Confluence or git source row |
 | Hover preview | `sidebar/SourceHoverPreview` | A file or synced-source row |
 | Text viewer | `TextSourceViewer` (`sidebar/TextSourceModal.tsx`) | See file previews; also shows a document's extracted text |
 | PDF preview | `PdfPreviewModal` | See file previews |
 | Media preview | `MediaPreviewModal` | See file previews |
 | Table preview | `tablePreview/TablePreviewDialog` (sheet tabs, row details) | A spreadsheet source |
-| Web results | `WebResultsEditor` (full screen) | Opens when a crawl or a fast source search finishes; reopened from the crawl dialog or the sources search box. On a phone, choosing a result switches from the list to the editor. Deep research shows its progress in the sources column instead. |
+| Web results | `WebResultsEditor` (full screen) | Opens when a crawl or a fast source search finishes; reopened from the crawl dialog or the sources search box. On a phone, choosing a result switches from the list to the editor. Deep research shows its progress in the sources column instead: the run is the server's, so the line comes back after a reload and only „Abbrechen" stops it; its report lands in the library and the topic's sources. |
 
 **File previews** open from: a file row, an entry in a synced source's details, a search hit
 (global or topic), a cited source's full view, a citation in the comparison view, a finished
@@ -288,7 +298,7 @@ A section the user may not see falls back to `configs`.
 | `extensions` | `admin/AdminExtensionsTab` | Superadmin | One block per extension; „Übersetzung": on/off (`translator_enabled`), default target language (`translator_default_target_lang`), the Fast Tier model in use (read-only) |
 | `notice` | `admin/AdminSystemNoticeTab` | Admin | — |
 | `kb-overview` | `components/admin/KBOverviewDashboard.tsx` | Admin | Publish (non-public topics), transfer ownership and delete by typed name (both superadmin), „RAG-Settings" (deprecated) |
-| `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with impact and owner picker; opens the public-topic editor. Each row shows the publication checkup (`GET /api/admin/global-kbs/checkup`), a notice counts the topics that no longer meet it |
+| `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with impact and owner picker; „Bearbeiten" opens the topic's „Thema-Einstellungen" over the console (`admin/AdminKbSettingsDialog`), without membership; refused with a notice while the admin holds a lower membership in the topic or previews it. Leaving it (closed, or by browser Back) re-reads the KB lists, Discover, the open topic and its start page. Each row shows the publication checkup (`GET /api/admin/global-kbs/checkup`), a notice counts the topics that no longer meet it |
 | `approvals` | `admin/approvals/ApprovalsSection` | Admin | Publication proposals (`Offen`/`Entschieden`, 50 per page, „Mehr laden" follows the server's cursor), the nav row counts the open ones; a row opens `ProposalDetail` (breadcrumb „Freigaben · <Thema>"; opening a submitted one takes it into review) with „Ablehnen" (reason dialog), „Fach-Review anfordern" (people picker, deadline, note) and „Annehmen und veröffentlichen" in the footer |
 | `templates` | `admin/AdminTemplatesTab` | Admin | Tabs `roles` and `categories`; role-template editor |
 | `users` | `admin/AdminUsersTab` | Admin | User details (sign-in method, status, open link); „Konto anlegen" (footer, while local login is on) → create form → the setup link, shown once; edit a local account; setup/reset link; disable/enable. While the server can send mail (`GET /api/admin/users/mail-status`) the create form shows „Einladung per E-Mail senden“ once an e-mail address is entered (on by default), and the link view a „Per E-Mail senden“ footer action next to „Link kopieren“ and „Fertig“ for an account with an address (mails the link on screen, nothing new is issued). The link itself sits read-only in the body. A sent mail shows as an alert naming the address the server sent it to; a delivery failure (`email_send_failed`) shows why and that the link still works; no answer at all says the outcome is unknown and the link still works; any other refusal shows its message alone, and after `account_no_email`, `email_invalid` or `email_unavailable` the send action goes away; a link that is no longer open (`password_link_stale`) leaves only the hint to create a new one and „Fertig“. A create answer that arrives after the admin left the form opens no link view: a toast says where the invitation went, or that the setup link is in the account's action menu. Editing the address of an account with an open link says that a new address makes that link invalid (the server spends it). Admins manage users and api-users, admin and superadmin accounts only a superadmin (`utils/accountManagement.ts`). The seed accounts (`admin`, `ilias-lfassistant`) are marked „Systemkonto“ and offer only details and editing name and e-mail (enable, if one was disabled before) |
@@ -303,7 +313,6 @@ A section the user may not see falls back to `configs`.
 
 | Page | Reached from | Content |
 |---|---|---|
-| Public-topic editor (`GlobalKbSettings`) | Admin console → `global-kbs`; `/kb/<id>/admin` directly | Settings of a public topic; can open `ConfluenceModal` when Confluence is enabled. Back goes to `/`. |
 | RAG settings (`kbSettings/KbSettingsPanel`), deprecated | Admin console → `kb-overview` → row menu „RAG-Settings", for the admin's own, shared and public topics | Tabs `settings`, `evals`, `workflow`. Loading and error states; a 403 shows „Keine Berechtigung". Choosing a workflow preset opens a change preview first; selecting a workflow node opens its inspector. The breadcrumb goes back to the admin console's KB overview. |
 | Legal (`LegalPage`) | User menu → Hilfe; the login footer; the policy notice (terms and privacy, new tab) | Terms, privacy, accessibility |
 
@@ -313,7 +322,7 @@ A section the user may not see falls back to `configs`.
 |---|---|---|
 | Loading screen | `LoadingFallback` in `app/AppRoot.tsx` and in `app/AuthenticatedApp.tsx` | While the sign-in split loads; during a redirect and while a lazy full page loads |
 | Error screen | `components/ui/ErrorBoundary.tsx` | A render crash: full screen, with „Try Again" and „Reload Page" |
-| Usage-policy notice | `components/shell/PolicyAcceptanceDialog.tsx` | The configured policy version is not accepted yet. Until the lookup answers, the signed-in app is inert except the legal pages; a failed lookup offers retry or sign-out. |
+| Usage-policy notice | `components/shell/PolicyAcceptanceDialog.tsx` | The configured policy version is not accepted yet. Until the lookup answers, the signed-in app is inert (the legal pages are outside it); a failed lookup offers retry or sign-out. |
 | System notice | `components/shell/SystemNotice.tsx` | Enabled with a text; a dismissible one hides once dismissed. Banner above the app, pill over the main area, or toast. |
 | App update | `hooks/useSystemNoticeBanner.tsx` | A new version is waiting: an alert in the shell that applies it and reloads |
 | Toasts | `components/ui/ToastStack.tsx` (the design system's `Toaster`) | Mounted above the sign-in split, so they work on both sides. Top right under the bar, newest in front; the update card and a toast-placed system notice join the same pile |
