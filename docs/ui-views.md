@@ -138,14 +138,16 @@ Categories are the platform's; each user chooses which chips show.
   the count left comes from the loaded cards, not its total. A failed page shows the error toast and
   keeps the paging state, so the next click asks for it again; „Beigetreten" asks the server for
   `joined=true`.
-- „Geteiltes Wissen": the star marks a favorite and „Verlassen …" is in the topic menu. The
-  confirmation names the topic, explains how to return, and shows an unchecked chat-deletion
-  checkbox when `GET /api/kb/{id}/membership/impact` reports chats (without chats, a line says
-  nothing is deleted). The footer has „Abbrechen" and
-  destructive „Verlassen". Leaving keeps chats by default (`POST /api/kb/{id}/leave`; deleting them
-  uses `DELETE …/membership`). For published public topics, you can reopen kept chats in history
-  and rejoin through „Entdecken"; until then the composer, edit, regenerate, „Von hier
-  abzweigen" and answer feedback give way to „Beitreten".
+- „Geteiltes Wissen": the star marks a favorite and „Verlassen …" is in the topic menu of a topic
+  the user is a member of (`myRole`; a system admin seeing a staged topic without membership gets
+  none). The confirmation names the topic, explains how to return, and, when
+  `GET /api/kb/{id}/membership/impact` reports chats, shows an unchecked chat-deletion checkbox if
+  it reports `canKeepChats` (a published public topic), otherwise a line that the chats are
+  deleted (without chats, a line says nothing is deleted). The footer has „Abbrechen" and
+  destructive „Verlassen". Where allowed, leaving keeps chats by default (`POST /api/kb/{id}/leave`;
+  deleting them uses `DELETE …/membership`). You can reopen kept chats in history and rejoin
+  through „Entdecken"; until then the composer, edit, regenerate, „Von hier abzweigen", answer
+  feedback and the Word export give way to „Beitreten".
 - A public topic the user joined themselves that is set back to not published (staged,
   `chatReadOnly`): its chats stay readable, but the composer gives way to a notice („Dieses Thema
   ist gerade nicht veröffentlicht. …", `TopicReadOnlyBar`) and edit, regenerate, „Von hier

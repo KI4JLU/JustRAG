@@ -172,7 +172,9 @@ function AuthenticatedAppInner() {
   // The refusal also says the topic is published now — a system admin may
   // have opened it while it was staged.
   const onJoinRequired = useCallback((refusedKb: KnowledgeBase) => {
-    setCurrentKb(current => current === refusedKb
+    // By id: a re-read of the topic (settings save, refetch) while the send
+    // was in flight replaces the object, not the topic.
+    setCurrentKb(current => current?.id === refusedKb.id
       ? {
           ...current, myRole: undefined, isPublished: true, chatReadOnly: false,
           ...(current.roleOrigin === 'systemAdmin' || current.roleOrigin === 'superadmin'
@@ -183,7 +185,7 @@ function AuthenticatedAppInner() {
   // The server refused a send as read-only (kb_not_published_readonly): the
   // topic was staged since it was loaded; show the chat read-only.
   const onReadOnly = useCallback((refusedKb: KnowledgeBase) => {
-    setCurrentKb(current => current === refusedKb ? { ...current, chatReadOnly: true } : current);
+    setCurrentKb(current => current?.id === refusedKb.id ? { ...current, chatReadOnly: true } : current);
   }, []);
   const openRunningTurn = useCallback((chatId: string) => navigateTo({ view: 'chat', chatId }), [navigateTo]);
   const chat = useChat({

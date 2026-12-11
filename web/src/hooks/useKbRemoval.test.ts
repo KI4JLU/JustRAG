@@ -39,20 +39,22 @@ describe('useKbRemoval', () => {
   });
 
   /* Oracle: API.md § leaving — keeping the chats goes through POST /leave
-   * (an older server refuses it instead of deleting them), deleting them
-   * through DELETE /membership; a kept chat in a topic the caller no longer
-   * sees (private, staged) is reported so the history drops it. */
+   * (an older server refuses it instead of deleting them) and only where the
+   * impact says canKeepChats (a published public topic); everything else
+   * deletes them through DELETE /membership. */
   it.each([
-    ['private', 'edit', false, 0, 'left-hidden'],
-    ['private', 'view', true, 3, 'left-and-deleted-chats'],
-    ['public', 'admin', false, 0, 'left'],
-    ['public', 'view', true, 3, 'left-and-deleted-chats'],
-    ['public', 'owner', true, 0, 'left'],
-  ] as const)('leaves a %s topic as %s (delete chats %s)', async (visibility, role, deleteChats, deletedChats, outcome) => {
-    vi.mocked(axios.get).mockResolvedValue({ data: { chatCount: 3 } });
+    ['private', 'edit', false, false, 0, 'left-hidden'],
+    ['private', 'view', false, true, 3, 'left-and-deleted-chats'],
+    ['public', 'admin', true, false, 0, 'left'],
+    ['public', 'view', true, true, 3, 'left-and-deleted-chats'],
+    ['public', 'owner', true, true, 0, 'left'],
+    // An older server without canKeepChats: the chats cannot stay.
+    ['public', 'view', undefined, false, 3, 'left-and-deleted-chats'],
+  ] as const)('leaves a %s topic as %s (keep allowed %s, delete chats %s)', async (visibility, role, canKeepChats, choice, deletedChats, outcome) => {
+    vi.mocked(axios.get).mockResolvedValue({ data: { chatCount: 3, canKeepChats } });
     vi.mocked(axios.delete).mockResolvedValue({ data: { deletedChats } });
     vi.mocked(axios.post).mockResolvedValue({ data: { deletedChats } });
-    showLeaveTopic.mockResolvedValue(deleteChats);
+    showLeaveTopic.mockResolvedValue(choice);
     const { result } = renderHook(useKbRemoval);
 
     await act(async () => {
@@ -60,8 +62,8 @@ describe('useKbRemoval', () => {
     });
 
     expect(axios.get).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/kb-1\/membership\/impact$/));
-    expect(showLeaveTopic).toHaveBeenCalledExactlyOnceWith('Handbuch', visibility, 3);
-    if (deleteChats) {
+    expect(showLeaveTopic).toHaveBeenCalledExactlyOnceWith('Handbuch', visibility, 3, canKeepChats === true);
+    if (choice || canKeepChats !== true) {
       expect(axios.delete).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/kb-1\/membership$/));
       expect(axios.post).not.toHaveBeenCalled();
     } else {
@@ -78,10 +80,10 @@ describe('useKbRemoval', () => {
     ['admin', 'public', false, 'left'],
     ['admin', 'private', true, 'left-hidden'],
     ['superadmin', 'private', true, 'left'],
-  ] as const)('a %s leaving a %s topic (published %s) while keeping chats: %s', async (role, visibility, isPublished, outcome) => {
+  ] as const)('a %s leaving a %s topic (published %s) without chats: %s', async (role, visibility, isPublished, outcome) => {
     systemRole = role;
-    vi.mocked(axios.get).mockResolvedValue({ data: { chatCount: 1 } });
-    vi.mocked(axios.post).mockResolvedValue({ data: { deletedChats: 0 } });
+    vi.mocked(axios.get).mockResolvedValue({ data: { chatCount: 0, canKeepChats: false } });
+    vi.mocked(axios.delete).mockResolvedValue({ data: { deletedChats: 0 } });
     showLeaveTopic.mockResolvedValue(false);
     const { result } = renderHook(useKbRemoval);
     await act(async () => {
@@ -97,7 +99,7 @@ describe('useKbRemoval', () => {
     await act(async () => {
       await expect(result.current.removeKb(kb('view', 'public'))).resolves.toBe('cancelled');
     });
-    expect(showLeaveTopic).toHaveBeenCalledWith('Handbuch', 'public', 0);
+    expect(showLeaveTopic).toHaveBeenCalledWith('Handbuch', 'public', 0, false);
     expect(axios.delete).not.toHaveBeenCalled();
   });
 

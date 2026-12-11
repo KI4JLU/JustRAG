@@ -23,7 +23,9 @@ export function TopicJoinGate({ kb, onJoin, onLeave }: TopicJoinGateProps) {
 
     useEffect(() => {
         const controller = new AbortController();
-        const params = new URLSearchParams({ q: kb.name, limit: '50' });
+        // The catalog has no id filter: search by name, take the exact id, and
+        // ask for a full page (kbcatalog.MaxLimit) so a common name still finds it.
+        const params = new URLSearchParams({ q: kb.name, limit: '200' });
         axios.get<KbCatalogEntry[]>(`${API_BASE_URL}/api/kb/catalog?${params}`, { signal: controller.signal })
             .then(res => {
                 const row = Array.isArray(res.data) ? res.data.find(entry => entry.id === kb.id) : undefined;

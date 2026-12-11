@@ -298,6 +298,9 @@ function kbCardActions({
       onSelect: e => onOpenSettings(kb, asMouse(e)),
     });
   }
+  // Deleting and leaving both need a kb_members row: a system admin who sees
+  // a topic without one (a staged public topic) has nothing to leave.
+  if (!kb.myRole) return items;
   const removeLabel = (kb.isGlobal || kb.visibility === 'public' || kb.myRole !== 'owner')
     ? t('leaveTopic') : t('delete');
   items.push({

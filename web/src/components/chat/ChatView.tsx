@@ -936,7 +936,9 @@ const ChatViewComp = () => {
                                     onPreviewSource={handlePreviewSource}
                                     onPreviewAttachment={webTools.handlePreviewUserFile}
                                     showCitations={sourceRights.seeCitations}
-                                    kbId={currentKb?.id}
+                                    // kbId only enables the Word export: POST /export/docx is
+                                    // on kbUseChain, which a left or read-only topic refuses.
+                                    kbId={writesBlocked ? undefined : currentKb?.id}
                                     questionText={questionText}
                                     reasoningOpen={messageSections.isOpen(messageSectionKey(msg), 'reasoning')}
                                     sourcesOpen={messageSections.isOpen(messageSectionKey(msg), 'sources')}
@@ -1074,10 +1076,12 @@ const ChatViewComp = () => {
                     </AppShellSidePanel>
                   );
                 })()}
-      {requiresJoin && currentKb && !routeChatId && (
+      {requiresJoin && currentKb && !routeChatId && !(showSystemPrompt && canEditSystemPrompt) && (
         // A topic opened by its address (a shared link) shows the join card
         // first, as „Entdecken" does. A chat of a topic the person left stays
         // readable; the join bar in place of the composer blocks writing.
+        // Not over the topic's settings (a system admin opens them from a
+        // notification without joining): two modals would stack.
         <TopicJoinGate
           key={currentKb.id}
           kb={currentKb}

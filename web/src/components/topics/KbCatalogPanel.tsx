@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, FileText, Users } from 'lucide-react';
 import {
     Badge, Button, Card, cardNeutralAccent, CardBand, CardContent, CardDescription, CardFooter, CardHairline,
-    CardMeta, CardTitle, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Grid, Skeleton, Stack,
+    CardMeta, CardTitle, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle, Grid, Skeleton, Stack,
 } from '@ki4jlu/design-system';
 import axios from 'axios';
 import { API_BASE_URL } from '../../api';
@@ -81,6 +81,8 @@ interface CatalogPage {
     offset: number;
     /** A page came back empty: nothing more to fetch, whatever the total said. */
     exhausted: boolean;
+    /** The first page failed: the panel offers a retry, not the empty shelf. */
+    failed?: boolean;
 }
 
 /** The page's filters as GET /api/kb/catalog parameters. */
@@ -226,6 +228,8 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
     const [shown, setShown] = useState<{ key: string; count: number } | null>(null);
     // A topic not joined yet opens as an info dialog with „Beitreten", not as the topic.
     const [infoFor, setInfoFor] = useState<string | null>(null);
+    // Bumped by „Erneut versuchen" after the first page failed.
+    const [attempt, setAttempt] = useState(0);
 
     // GET /api/kb-categories is authentication-only (its /api/admin/ twin
     // serves the same list to the curation UI). It used to be fetched from the
@@ -259,26 +263,31 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
                     });
                 })
                 .catch(() => {
-                    if (!controller.signal.aborted) setPage({ key: fetchKey, entries: [], total: 0, lastFull: false, offset: 0, exhausted: true });
+                    if (!controller.signal.aborted) {
+                        setPage({ key: fetchKey, entries: [], total: 0, lastFull: false, offset: 0, exhausted: true, failed: true });
+                    }
                 });
         }, SEARCH_DEBOUNCE_MS);
         return () => {
             clearTimeout(handle);
             controller.abort();
         };
-    }, [query, activeCategory, joinedOnly, fetchKey, revision]);
+    }, [query, activeCategory, joinedOnly, fetchKey, revision, attempt]);
 
     const current = page?.key === fetchKey ? page : null;
     const loading = !current;
+    const failed = current?.failed === true;
     const filterKey = `${topicFilter ?? FILTER_ALL}\n${query}`;
     const visibleCount = shown?.key === filterKey ? shown.count : INITIAL_VISIBLE;
 
+    // Whether the server applies the whole filter; otherwise a chip filters the loaded entries.
+    const serverFilters = joinedOnly || !topicFilter || topicFilter === FILTER_ALL || !!activeCategory;
     // Unchanged entries keep their identity, so their memoised cards skip re-rendering.
     const filtered = useMemo(() => {
         const merged = (current?.entries ?? []).map(entry => (changes[entry.id] ? { ...entry, ...changes[entry.id] } : entry));
-        if (joinedOnly || !topicFilter || topicFilter === FILTER_ALL || activeCategory) return merged;
+        if (serverFilters || !topicFilter) return merged;
         return merged.filter(entry => entry.categoryIds.includes(topicFilter));
-    }, [current, changes, joinedOnly, topicFilter, activeCategory]);
+    }, [current, changes, serverFilters, topicFilter]);
     const categoryById = useMemo(() => new Map(categories.map(c => [c.id, c])), [categories]);
     const categoryOf = useCallback(
         (entry: KbCatalogEntry) => entry.categoryIds.map(id => categoryById.get(id)).find(Boolean),
@@ -292,19 +301,25 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
         && (current.total !== null ? current.offset < current.total : current.lastFull);
     const knownTotal = current && !current.exhausted ? current.total : null;
     const visible = filtered.slice(0, visibleCount);
-    // The total counts while the server has more; after its last page the
-    // loaded unique cards do — an overlapping last page leaves fewer of them
-    // than the total promised.
-    const remaining = serverHasMore && knownTotal !== null && !activeCategory && (joinedOnly || !topicFilter || topicFilter === FILTER_ALL)
-        ? knownTotal - visible.length
-        : filtered.length - visible.length + (serverHasMore ? SHOW_MORE_STEP : 0);
-    const nextStep = Math.min(SHOW_MORE_STEP, Math.max(remaining, 0));
+    // How many cards are left to show, or null when nobody knows: the total
+    // counts while the server has more and filters the list itself; after its
+    // last page the loaded unique cards do — an overlapping last page leaves
+    // fewer of them than the total promised. A chip filtering the loaded
+    // entries while the server has more leaves the count open.
+    const remaining = !serverHasMore
+        ? filtered.length - visible.length
+        : knownTotal !== null && serverFilters ? knownTotal - visible.length : null;
+    const hasMore = remaining === null || remaining > 0;
+    const showMoreLabel = remaining === null
+        ? t('catalogShowMoreOpen')
+        : t('catalogShowMore').replace('{n}', String(Math.min(SHOW_MORE_STEP, remaining)));
 
     const showMore = async () => {
         const target = visibleCount + SHOW_MORE_STEP;
         const before = visibleCount;
         setShown({ key: filterKey, count: target });
-        if (!current || target <= current.entries.length || !serverHasMore || loadingMore) return;
+        // The loaded entries a chip leaves over decide, not all loaded ones.
+        if (!current || target <= filtered.length || !serverHasMore || loadingMore) return;
         setLoadingMore(true);
         try {
             const res = await axios.get<KbCatalogEntry[]>(
@@ -394,6 +409,18 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
                         </Card>
                     ))}
                 </Grid>
+            ) : failed ? (
+                <Empty size="sm">
+                    <EmptyHeader>
+                        <EmptyTitle>{t('topicsLoadFailedTitle')}</EmptyTitle>
+                        <EmptyDescription>{t('topicsLoadFailedBody')}</EmptyDescription>
+                    </EmptyHeader>
+                    <EmptyContent>
+                        <Button type="button" variant="outline" onClick={() => { setPage(null); setAttempt(n => n + 1); }}>
+                            {t('topicsLoadRetry')}
+                        </Button>
+                    </EmptyContent>
+                </Empty>
             ) : filtered.length === 0 && !serverHasMore ? (
                 <Empty size="sm">
                     <EmptyHeader>
@@ -412,14 +439,14 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
                         ))}
                       </ul>
                     </Grid>
-                    {nextStep > 0 && (
+                    {hasMore && (
                         <Stack align="center">
                             <Button variant="outline" type="button" disabled={loadingMore} onClick={() => void showMore()}>
-                                {t('catalogShowMore').replace('{n}', String(nextStep))}
+                                {showMoreLabel}
                             </Button>
                         </Stack>
                     )}
-                    {nextStep === 0 && visibleCount > INITIAL_VISIBLE && filtered.length > INITIAL_VISIBLE && (
+                    {!hasMore && visibleCount > INITIAL_VISIBLE && filtered.length > INITIAL_VISIBLE && (
                         <Stack align="center">
                             <Button variant="outline" type="button" onClick={() => setShown(null)}>
                                 {t('catalogShowLess')}

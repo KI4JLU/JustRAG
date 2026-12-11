@@ -159,6 +159,21 @@ describe('useKnowledgeBases handleDeleteKB', () => {
     await act(async () => { resolveGet({ data: [] }); await Promise.resolve(); });
   });
 
+  // A topic the caller holds no membership of answers 404 on leave: say so
+  // and reconcile, instead of the generic retry text.
+  it('reports a missing membership and refetches the list', async () => {
+    mockedAxios.get.mockResolvedValue({ data: [] });
+    mockedAxios.isAxiosError.mockReturnValueOnce(true);
+    removeKb.mockRejectedValue({ response: { status: 404, data: {} } });
+    const { result } = setup();
+
+    await act(() => result.current.handleDeleteKB(joinedGlobalKb, fakeEvent));
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith('leaveTopicNotMember');
+    expect(mockedAxios.get).toHaveBeenCalled();
+    expect(handleGoHome).not.toHaveBeenCalled();
+  });
+
   it('leaves local state untouched when the removal is cancelled', async () => {
     removeKb.mockResolvedValue('cancelled');
 

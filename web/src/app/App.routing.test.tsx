@@ -181,12 +181,13 @@ describe('App routing — signed in', () => {
   });
 
   /* Oracle: API.md § leaving and GET /api/chats — keeping chats goes through
-   * POST /leave, deleting them or the topic through DELETE; the history drops
-   * deleted chats and kept chats of a private topic (the server no longer
-   * lists them), and keeps those of a public topic the caller can reopen. */
+   * POST /leave and only where the impact reports canKeepChats (a published
+   * public topic); deleting them or the topic goes through DELETE. Leaving a
+   * private topic deletes the chats. The history drops deleted chats and
+   * keeps those of a public topic the caller can reopen. */
   it.each([
     { isPublic: true, deleteChats: false, deleteTopic: false, gone: false },
-    { isPublic: false, deleteChats: false, deleteTopic: false, gone: true },
+    { isPublic: true, deleteChats: true, deleteTopic: false, gone: true },
     { isPublic: false, deleteChats: true, deleteTopic: false, gone: true },
     { isPublic: false, deleteChats: false, deleteTopic: true, gone: true },
   ])('updates history when removing a topic (%j)', async ({ isPublic, deleteChats, deleteTopic, gone }) => {
@@ -198,7 +199,7 @@ describe('App routing — signed in', () => {
     const written = () => remove.mock.calls.length + leave.mock.calls.length;
     mockedGet.mockImplementation((url, config) => {
       if (url.endsWith(isPublic ? '/api/kb/global' : '/api/kb')) return Promise.resolve({ data: written() ? [] : [kb] });
-      if (url.endsWith('/membership/impact')) return Promise.resolve({ data: { chatCount: 2 } });
+      if (url.endsWith('/membership/impact')) return Promise.resolve({ data: { chatCount: 2, canKeepChats: isPublic } });
       if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [row], kept: [], nextCursor: null } });
       return gets(url, config);
     });
@@ -211,9 +212,14 @@ describe('App routing — signed in', () => {
     if (!deleteTopic) {
       const dialog = within(await screen.findByRole('alertdialog', { name: translations.leaveTopicTitle.de.replace('{name}', kb.name) }));
       expect(dialog.getByText(translations[isPublic ? 'leaveTopicPublic' : 'leaveTopicPrivate'].de)).toBeVisible();
-      const checkbox = dialog.getByRole('checkbox', { name: translations.leaveTopicDeleteChats.de.replace('{n}', '2') });
-      expect(checkbox).not.toBeChecked();
-      if (deleteChats) await userEvent.click(checkbox);
+      if (isPublic) {
+        const checkbox = dialog.getByRole('checkbox', { name: translations.leaveTopicDeleteChats.de.replace('{n}', '2') });
+        expect(checkbox).not.toBeChecked();
+        if (deleteChats) await userEvent.click(checkbox);
+      } else {
+        expect(dialog.queryByRole('checkbox')).toBeNull();
+        expect(dialog.getByText(translations.leaveTopicDeletesChats.de.replace('{n}', '2'))).toBeVisible();
+      }
     }
     await userEvent.click(await screen.findByRole('button', { name: label }));
     await waitFor(() => expect(written()).toBe(1));

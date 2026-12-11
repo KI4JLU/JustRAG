@@ -16,7 +16,8 @@ const mockedAxios = vi.mocked(axios, true);
 // singleton objects, never a fresh object literal per call, so effects keyed
 // on these values don't re-fire on every render. `t` just echoes the key
 // back, so tests select by data-testid/role rather than translated text.
-const tMock = (k: string) => k;
+// The show-more label keeps its count, so a test can read it.
+const tMock = (k: string) => (k === 'catalogShowMore' ? 'catalogShowMore {n}' : k);
 const themeMock = { t: tMock };
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => themeMock }));
 const toastMock = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() }));
@@ -282,7 +283,7 @@ describe('KbCatalogPanel result fold', () => {
         expect(screen.queryByText('KB 8')).not.toBeInTheDocument();
 
         // The button names the number actually hidden, not a page size.
-        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
         expect(screen.getAllByTestId('catalog-entry')).toHaveLength(11);
         expect(screen.getByText('KB 10')).toBeInTheDocument();
     });
@@ -293,7 +294,7 @@ describe('KbCatalogPanel result fold', () => {
 
         expect(await screen.findByText('KB 0')).toBeInTheDocument();
         expect(screen.getAllByTestId('catalog-entry')).toHaveLength(8);
-        expect(screen.queryByRole('button', { name: 'catalogShowMore' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^catalogShowMore\b/ })).not.toBeInTheDocument();
     });
 
     // Ohne das Zuruecksetzen bliebe jede spaetere Ergebnisliste aufgeklappt,
@@ -309,7 +310,7 @@ describe('KbCatalogPanel result fold', () => {
         mockEntries(11);
         const panel = renderPanel();
 
-        await userEvent.click(await screen.findByRole('button', { name: 'catalogShowMore' }));
+        await userEvent.click(await screen.findByRole('button', { name: /^catalogShowMore\b/ }));
         expect(screen.getAllByTestId('catalog-entry')).toHaveLength(11);
 
         panel.setQuery('KB');
@@ -324,7 +325,7 @@ describe('KbCatalogPanel result fold', () => {
         mockEntries(11);
         const panel = renderPanel();
 
-        await userEvent.click(await screen.findByRole('button', { name: 'catalogShowMore' }));
+        await userEvent.click(await screen.findByRole('button', { name: /^catalogShowMore\b/ }));
         expect(screen.getAllByTestId('catalog-entry')).toHaveLength(11);
 
         panel.setQuery('');
@@ -379,8 +380,8 @@ describe('KbCatalogPanel long list', () => {
         expect(catalogRequests()).toHaveLength(1);
 
         const counts: number[] = [];
-        while (screen.queryByRole('button', { name: 'catalogShowMore' })) {
-            await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        while (screen.queryByRole('button', { name: /^catalogShowMore\b/ })) {
+            await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
             await waitFor(() => expect(screen.getAllByTestId('catalog-entry').length).toBeGreaterThan(counts.at(-1) ?? 8));
             counts.push(screen.getAllByTestId('catalog-entry').length);
         }
@@ -396,7 +397,7 @@ describe('KbCatalogPanel long list', () => {
         const formatted = vi.spyOn(dates, 'formatRelativeCoarse');
         renderPanel();
         await screen.findByText('Thema 000');
-        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
         await waitFor(() => expect(screen.getAllByTestId('catalog-entry')).toHaveLength(32));
 
         const before = formatted.mock.calls.length;
@@ -407,7 +408,7 @@ describe('KbCatalogPanel long list', () => {
         await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'cancel' }));
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
         const beforePage = formatted.mock.calls.length;
-        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
         await waitFor(() => expect(screen.getAllByTestId('catalog-entry')).toHaveLength(56));
         // Only the 24 new cards render.
         expect(formatted.mock.calls.length - beforePage).toBe(24);
@@ -428,9 +429,9 @@ describe('KbCatalogPanel long list', () => {
         });
         renderPanel();
         await screen.findByText('Thema 000');
-        for (let clicks = 0; screen.queryByRole('button', { name: 'catalogShowMore' }); clicks++) {
+        for (let clicks = 0; screen.queryByRole('button', { name: /^catalogShowMore\b/ }); clicks++) {
             expect(clicks).toBeLessThan(5);
-            await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+            await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
             await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
         }
         expect(screen.getAllByTestId('catalog-entry')).toHaveLength(50);
@@ -454,7 +455,7 @@ describe('KbCatalogPanel long list', () => {
         renderPanel();
         await screen.findByText('Thema 000');
         for (let i = 0; i < 4; i++) {
-            await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+            await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
             await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
         }
         expect(catalogRequests().map(u => new URL(u, 'http://x').searchParams.get('offset') ?? '0')).toEqual(['0', '48', '96']);
@@ -475,9 +476,9 @@ describe('KbCatalogPanel long list', () => {
         });
         renderPanel();
         await screen.findByText('Thema 000');
-        for (let clicks = 0; screen.queryByRole('button', { name: 'catalogShowMore' }); clicks++) {
+        for (let clicks = 0; screen.queryByRole('button', { name: /^catalogShowMore\b/ }); clicks++) {
             expect(clicks).toBeLessThan(5);
-            await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+            await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
             await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
         }
         expect(screen.getAllByTestId('catalog-entry')).toHaveLength(49);
@@ -500,17 +501,74 @@ describe('KbCatalogPanel long list', () => {
         });
         renderPanel();
         await screen.findByText('Thema 000');
-        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
         await waitFor(() => expect(screen.getAllByTestId('catalog-entry')).toHaveLength(32));
 
-        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
         await waitFor(() => expect(toastMock.error).toHaveBeenCalledTimes(1));
         await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).toBeNull());
         expect(screen.getAllByTestId('catalog-entry')).toHaveLength(32);
 
-        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMore' }));
+        await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
         await waitFor(() => expect(screen.getAllByTestId('catalog-entry')).toHaveLength(56));
         expect(screen.getByText('Thema 055')).toBeInTheDocument();
         expect(catalogRequests().map(u => new URL(u, 'http://x').searchParams.get('offset') ?? '0')).toEqual(['0', '48', '48']);
+    });
+    /* Oracle: X-Total-Count (60) minus the cards shown — the label names
+     * what one click adds, never more than is left. */
+    it('names the cards one click adds, capped by the total', async () => {
+        mockedAxios.get.mockImplementation((url: string) => {
+            if (url.includes('/api/kb-categories')) return Promise.resolve({ data: [] });
+            const params = new URL(url, 'http://x').searchParams;
+            const offset = Number(params.get('offset') ?? 0);
+            return Promise.resolve({ data: all.slice(0, 60).slice(offset, offset + Number(params.get('limit'))), headers: { 'x-total-count': '60' } });
+        });
+        renderPanel();
+        await screen.findByText('Thema 000');
+        expect(screen.getByRole('button', { name: /^catalogShowMore\b/ })).toHaveTextContent('catalogShowMore 24');
+        await userEvent.click(screen.getByRole('button', { name: /^catalogShowMore\b/ }));
+        await userEvent.click(await screen.findByRole('button', { name: 'catalogShowMore 24' }));
+        await waitFor(() => expect(screen.getAllByTestId('catalog-entry')).toHaveLength(56));
+        expect(screen.getByRole('button', { name: /^catalogShowMore\b/ })).toHaveTextContent('catalogShowMore 4');
+    });
+
+    /* Oracle: a chip of the caller's own categories filters the loaded
+     * entries, so the server's total says nothing about them: the label names
+     * no count, and a click fetches the next page as soon as the filtered
+     * cards run out — not only once all loaded rows show. */
+    it('pages on the filtered count under a client-side chip', async () => {
+        const tagged = all.map((e, i) => ({ ...e, categoryIds: i % 4 === 0 ? ['mine'] : [] }));
+        mockedAxios.get.mockImplementation((url: string) => {
+            if (url.includes('/api/kb-categories')) return Promise.resolve({ data: [] });
+            const params = new URL(url, 'http://x').searchParams;
+            const offset = Number(params.get('offset') ?? 0);
+            return Promise.resolve({ data: tagged.slice(offset, offset + Number(params.get('limit'))), headers: { 'x-total-count': String(TOTAL) } });
+        });
+        renderPanel(vi.fn(), vi.fn(), '', 'mine');
+        await screen.findByText('Thema 000');
+        // 12 of the first 48 rows carry the chip.
+        expect(screen.getAllByTestId('catalog-entry')).toHaveLength(8);
+        await userEvent.click(screen.getByRole('button', { name: 'catalogShowMoreOpen' }));
+        await waitFor(() => expect(screen.getAllByTestId('catalog-entry')).toHaveLength(24));
+        expect(catalogRequests().map(u => new URL(u, 'http://x').searchParams.get('offset') ?? '0')).toEqual(['0', '48']);
+    });
+
+    /* Oracle: a failed first page is an error with a retry, not the empty
+     * shelf („Keine weiteren Themen") that says the catalog has nothing. */
+    it('offers a retry when the first page fails', async () => {
+        let fail = true;
+        mockedAxios.get.mockImplementation((url: string) => {
+            if (url.includes('/api/kb-categories')) return Promise.resolve({ data: [] });
+            if (fail) return Promise.reject(new Error('network down'));
+            return Promise.resolve({ data: all.slice(0, 3), headers: { 'x-total-count': '3' } });
+        });
+        renderPanel();
+        expect(await screen.findByText('topicsLoadFailedTitle')).toBeInTheDocument();
+        expect(screen.queryByText('catalogEmptyTitle')).toBeNull();
+
+        fail = false;
+        await userEvent.click(screen.getByRole('button', { name: 'topicsLoadRetry' }));
+        expect(await screen.findByText('Thema 002')).toBeInTheDocument();
+        expect(screen.queryByText('topicsLoadFailedTitle')).toBeNull();
     });
 });

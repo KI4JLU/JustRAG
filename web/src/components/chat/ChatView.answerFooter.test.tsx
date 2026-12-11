@@ -19,8 +19,9 @@ vi.mock('../../contexts/ThemeContext', () => ({
     setLanguage: vi.fn(),
   }),
 }));
+let systemRole = 'user';
 vi.mock('../../contexts/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 'u1', role: 'user' }, siteConfigs: {} }),
+  useAuth: () => ({ user: { id: 'u1', role: systemRole }, siteConfigs: {} }),
 }));
 vi.mock('../../contexts/ToastContext', () => ({
   useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }),
@@ -75,8 +76,11 @@ const stopTurn = vi.fn();
 const regenerate = vi.fn();
 
 const draft = createComposerDraft();
+// A chat opened by its address; unset shows a topic without one.
+let routeChatId: string | undefined;
 vi.mock('../../contexts/KbChatContext', () => ({
   useKbChat: () => ({
+    routeChatId,
     chat: {
       activeChatId: 'c1',
       messageTree: new Map(),
@@ -122,14 +126,24 @@ vi.mock('../../contexts/KbDataContext', () => ({
   }),
 }));
 
+let systemPromptOpen = false;
 vi.mock('../../contexts/KbLayoutContext', () => ({
   useKbLayout: () => ({
     sidebar: { setIsRightSidebarOpen: vi.fn(), setIsLeftSidebarOpen: vi.fn() },
+    systemPromptOpen,
+    setSystemPromptOpen: vi.fn(),
+    setSystemPromptSection: vi.fn(),
   }),
 }));
+// Stand-ins: what is under test is which of the two modals ChatView mounts.
+vi.mock('../topics/TopicJoinGate', () => ({ TopicJoinGate: () => <div data-testid="join-gate" /> }));
+vi.mock('../topics/KbSettingsDialog', () => ({ KbSettingsDialog: () => <div data-testid="topic-settings" /> }));
 
 beforeEach(() => {
   kbOverrides = {};
+  routeChatId = undefined;
+  systemRole = 'user';
+  systemPromptOpen = false;
   capabilities = undefined;
   files = [{ id: 'f1', selected: true }];
   hasFiles = true;
@@ -324,5 +338,46 @@ describe('ChatView — message footer', () => {
       expect(items.has(action), action).toBe(writable);
     }
     expect(screen.queryByText('topicReadOnlyTitle') !== null).toBe('chatReadOnly' in overrides);
+  });
+  /* Oracle: routes.go — POST /api/kb/{id}/export/docx is on kbUseChain, so a
+   * retained chat of a left or read-only topic offers no Word export; the
+   * client-side exports (Markdown, PDF) stay. */
+  it.each([
+    ['a member', {}, true],
+    ['after leaving a public topic', { isGlobal: true, visibility: 'public' as const, isPublished: true, myRole: undefined, roleOrigin: 'public' as const }, false],
+    ['while the joined topic is not published', { isGlobal: true, visibility: 'public' as const, isPublished: false, myRole: 'view' as const, roleOrigin: 'member' as const, chatReadOnly: true }, false],
+  ])('offers the Word export to %s: %s', async (_name, overrides, offered) => {
+    messages = [question, answer];
+    kbOverrides = overrides;
+    routeChatId = 'c1';
+    render(<ChatView />);
+    fireEvent.contextMenu(screen.getByText(/Der Beitrag beträgt/));
+    fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'exportAnswer' }), { key: 'ArrowRight' });
+    expect(await screen.findByRole('menuitem', { name: 'exportMarkdown' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'exportDocx' }) !== null).toBe(offered);
+  });
+});
+
+/* Oracle: the review of PR #270 — a system admin opens an unjoined public
+ * topic's settings (?topic=, e.g. from a notification): the settings show
+ * alone, the join card does not stack under them. */
+describe('ChatView — join card', () => {
+  const unjoined = { isGlobal: true, visibility: 'public' as const, isPublished: true, myRole: undefined, roleOrigin: 'public' as const };
+
+  it('shows the join card on an unjoined topic without a chat', () => {
+    messages = [];
+    kbOverrides = unjoined;
+    render(<ChatView />);
+    expect(screen.getByTestId('join-gate')).toBeInTheDocument();
+  });
+
+  it('leaves the join card out while the topic settings are open', () => {
+    messages = [];
+    kbOverrides = unjoined;
+    systemRole = 'admin';
+    systemPromptOpen = true;
+    render(<ChatView />);
+    expect(screen.getByTestId('topic-settings')).toBeInTheDocument();
+    expect(screen.queryByTestId('join-gate')).toBeNull();
   });
 });

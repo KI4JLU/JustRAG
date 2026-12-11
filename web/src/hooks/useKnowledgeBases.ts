@@ -6,7 +6,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import { useModalContext } from '../contexts/ModalContext';
 import { useToast } from '../contexts/ToastContext';
 import { useKbRemoval } from './useKbRemoval';
-import { userErrorMessage } from '../utils/userErrors';
+import { errorInfo, userErrorMessage } from '../utils/userErrors';
 import type { AppNavigate } from '../routing/navigation';
 
 /* `GET /api/kb` is paged (API.md: `?limit=` default 50, clamped to 100, and
@@ -277,11 +277,15 @@ export function useKnowledgeBases({
       outcome = await removeKb(kb);
     } catch (err: unknown) {
       console.error('Failed to remove KB:', err);
-      toast.error(userErrorMessage(err, t, {
-        fallbackKey: kb.myRole === 'owner' && kb.visibility !== 'public' && !kb.isGlobal
-          ? 'deleteKBError'
-          : 'leaveTopicError',
-      }));
+      const deleting = kb.myRole === 'owner' && kb.visibility !== 'public' && !kb.isGlobal;
+      // No membership to leave (left elsewhere, or never joined): say so and
+      // reconcile the list instead of offering a retry that cannot succeed.
+      if (!deleting && errorInfo(err).status === 404) {
+        toast.error(t('leaveTopicNotMember'));
+        await fetchKBs({ silent: true });
+        return;
+      }
+      toast.error(userErrorMessage(err, t, { fallbackKey: deleting ? 'deleteKBError' : 'leaveTopicError' }));
       return;
     }
     if (outcome === 'cancelled') return;

@@ -204,8 +204,8 @@ export default function AdminGlobalKbsTab() {
         }
     };
 
-    // The ⋮ menu carries every action of a public KB: edit, the settings (publish, show in all overviews, categories:
-    // each applied at once, a checked item being the current state), take it back, delete.
+    // The ⋮ menu carries every action of a public KB: edit, the settings (publish, categories: each applied at
+    // once, a checked item being the current state), take it back, delete.
     const actionsFor = (kb: GlobalKbRow): ActionMenuItem[] => {
         const assigned = kbCategoryIds[kb.id] ?? [];
         // A row whose assignment failed to load offers no categories: a toggle would PUT over the real ones.

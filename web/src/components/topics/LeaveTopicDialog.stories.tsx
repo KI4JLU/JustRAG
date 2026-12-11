@@ -10,6 +10,7 @@ const meta = {
     name: 'IT-Handbuch',
     availability: 'public',
     chatCount: 3,
+    canKeepChats: true,
     onClose: fn(),
   },
 } satisfies Meta<typeof LeaveTopicDialog>;
@@ -28,7 +29,6 @@ export const KeepChats: Story = {
 };
 
 export const DeleteChats: Story = {
-  args: { availability: 'private' },
   play: async ({ userEvent, args }) => {
     const dialog = within(await screen.findByRole('alertdialog'));
     await userEvent.click(dialog.getByRole('checkbox'));
@@ -37,8 +37,20 @@ export const DeleteChats: Story = {
   },
 };
 
+/** A private or staged topic: the chats cannot stay, leaving deletes them. */
+export const ChatsDeleted: Story = {
+  args: { availability: 'private', canKeepChats: false },
+  play: async ({ userEvent, args }) => {
+    const dialog = within(await screen.findByRole('alertdialog'));
+    await expect(dialog.queryByRole('checkbox')).toBeNull();
+    await expect(dialog.getByText('Deine 3 Chats in diesem Thema werden dabei gelöscht.')).toBeVisible();
+    await userEvent.click(dialog.getByRole('button', { name: 'Verlassen' }));
+    await expect(args.onClose).toHaveBeenCalledWith(true);
+  },
+};
+
 export const WithoutChats: Story = {
-  args: { availability: 'private', chatCount: 0 },
+  args: { availability: 'private', chatCount: 0, canKeepChats: false },
   play: async () => {
     const dialog = within(await screen.findByRole('alertdialog'));
     await expect(dialog.queryByRole('checkbox')).toBeNull();

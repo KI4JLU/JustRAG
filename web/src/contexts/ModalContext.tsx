@@ -13,7 +13,9 @@ interface ModalContextValue {
   /** Resolves true on confirm. Destructive actions pass `{ tone: 'destructive', confirmLabel }`. */
   showConfirm: (message: string, title?: string, options?: ConfirmOptions) => Promise<boolean>;
   /** Resolves to the chat deletion preference, or null on cancel. */
-  showLeaveTopic: (name: string, availability: LeaveTopicProps['availability'], chatCount: number) => Promise<boolean | null>;
+  showLeaveTopic: (
+    name: string, availability: LeaveTopicProps['availability'], chatCount: number, canKeepChats: boolean,
+  ) => Promise<boolean | null>;
   /** `validate` shows its message under the field as the user types and blocks confirming. */
   showPrompt: (message: string, defaultValue?: string, title?: string, options?: PromptOptions) => Promise<string | null>;
 }
@@ -23,10 +25,10 @@ const ModalContext = createContext<ModalContextValue | null>(null);
 export function ModalProvider({ children }: { children: ReactNode }) {
   const modalState = useModal();
   const [leave, setLeave] = useState<LeaveTopicProps | null>(null);
-  const showLeaveTopic = useCallback<ModalContextValue['showLeaveTopic']>((name, availability, chatCount) =>
+  const showLeaveTopic = useCallback<ModalContextValue['showLeaveTopic']>((name, availability, chatCount, canKeepChats) =>
     new Promise(resolve => {
       setLeave({
-        name, availability, chatCount,
+        name, availability, chatCount, canKeepChats,
         onClose: deleteChats => {
           setLeave(null);
           resolve(deleteChats);

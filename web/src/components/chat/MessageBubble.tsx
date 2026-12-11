@@ -48,6 +48,7 @@ interface MessageBubbleProps {
     /** Opens a chat attachment (the user's own file) in the preview window. */
     onPreviewAttachment?: (attachment: MessageAttachment) => void;
     onViewGraph?: (messageId: string) => void;
+    /** The topic the Word export posts to; absent hides that export. */
     kbId?: string;
     questionText?: string;
     // Expand state for the height-changing answer sections. Owned by the chat

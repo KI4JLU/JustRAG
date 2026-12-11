@@ -29,6 +29,7 @@ const CODE_KEYS: Record<string, string> = {
   quota_exceeded: 'errorQuotaExceeded',
   kb_full: 'errorKbFull',
   kb_join_required: 'errorKbJoinRequired',
+  kb_leave_keep_unavailable: 'kbLeaveKeepUnavailable',
   kb_not_published_readonly: 'errorKbNotPublishedReadOnly',
   unsupported_file_type: 'errorUnsupportedType',
   file_unreadable: 'errorFileUnreadable',

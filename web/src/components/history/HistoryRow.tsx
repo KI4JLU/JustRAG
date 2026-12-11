@@ -152,7 +152,7 @@ export function HistoryPreview({ item, overview }: Pick<HistoryRowProps, 'item' 
     const { t, language } = useTheme();
     const chat = item.source as ChatListEntry;
     const OverviewIcon = OVERVIEW_ICON[chatRowIconKey(chat, overview)];
-    const where = chat.kbVisibility === 'public' ? t('topicJoinDialogEyebrow') : t(OVERVIEW_LABEL[overview]);
+    const where = chat.kbVisibility === 'public' ? t('historyPreviewPublicTopic') : t(OVERVIEW_LABEL[overview]);
     const { previewLabel } = useHistoryTurn(item);
     return (
         <SidebarCardPreview

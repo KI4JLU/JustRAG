@@ -160,7 +160,7 @@ describe('PrivateKbCard share item', () => {
       />,
     );
     await userEvent.click(screen.getByRole('button', { name: new RegExp(`^${translations.kbActions.en}: `) }));
-    // Delete/leave is ungated, so the menu opens in every case.
+    // Every row here holds a membership or settings, so the menu opens.
     const menu = within(await screen.findByRole('menu'));
     return menu.queryByRole('menuitem', { name: `${translations.share.en}…` });
   }
@@ -189,6 +189,42 @@ describe('PrivateKbCard share item', () => {
     await userEvent.click((await shareItem(item, 'user', onOpenShare))!);
     expect(onOpenShare).toHaveBeenCalledTimes(1);
     expect(onOpenShare).toHaveBeenCalledWith(item, expect.anything());
+  });
+});
+
+describe('PrivateKbCard leave item', () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    Element.prototype.hasPointerCapture = vi.fn(() => false);
+    Element.prototype.setPointerCapture = vi.fn();
+    Element.prototype.releasePointerCapture = vi.fn();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  const renderMenu = (item: KnowledgeBase, systemRole = 'user') => render(
+    <PrivateKbCard
+      kb={item} currentUserId="user-1" systemRole={systemRole} removingKb={false} t={tFor('en')} language="en"
+      onSelectKB={vi.fn()} onOpenShare={vi.fn()} onToggleFavorite={vi.fn()}
+      onOpenSettings={vi.fn()} onRenameKB={vi.fn()} onDeleteKB={vi.fn()}
+    />,
+  );
+  const trigger = () => screen.queryByRole('button', { name: new RegExp(`^${translations.kbActions.en}: `) });
+
+  it('offers leave to a member', async () => {
+    renderMenu(kb({ userId: 'user-9', visibility: 'public', myRole: 'view' }));
+    await userEvent.click(trigger()!);
+    const menu = within(await screen.findByRole('menu'));
+    expect(menu.getByRole('menuitem', { name: `${translations.leaveTopic.en}…` })).toBeInTheDocument();
+  });
+
+  // A system admin sees a staged public topic without a kb_members row: the
+  // server has no membership to leave (GET …/membership/impact answers 404).
+  it('offers no leave without a membership', async () => {
+    renderMenu(kb({ userId: 'user-9', visibility: 'public', isPublished: false, myRole: undefined }), 'admin');
+    await userEvent.click(trigger()!);
+    const menu = within(await screen.findByRole('menu'));
+    expect(menu.queryByRole('menuitem', { name: `${translations.leaveTopic.en}…` })).toBeNull();
+    expect(menu.queryByRole('menuitem', { name: `${translations.delete.en}…` })).toBeNull();
   });
 });
 

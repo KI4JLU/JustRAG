@@ -10,6 +10,12 @@ import { useAuth } from '../contexts/AuthContext';
  *  caller's sight (private or staged) — the history no longer lists them. */
 export type KbRemovalOutcome = 'deleted' | 'left' | 'left-hidden' | 'left-and-deleted-chats' | 'cancelled';
 
+interface MembershipImpact {
+  chatCount: number;
+  /** Whether POST /leave may keep the chats (a published public topic). */
+  canKeepChats?: boolean;
+}
+
 export function useKbRemoval() {
   const { t } = useTheme();
   const { showConfirm, showLeaveTopic } = useModalContext();
@@ -32,10 +38,16 @@ export function useKbRemoval() {
         return 'deleted';
       }
 
-      const { data: { chatCount } } = await axios.get<{ chatCount: number }>(`${url}/membership/impact`);
+      const { data: impact } = await axios.get<MembershipImpact>(`${url}/membership/impact`);
+      const chatCount = impact.chatCount;
+      // Only a published public topic stays readable after leaving, so only
+      // there may the chats stay; the server refuses keeping them elsewhere
+      // (409 kb_leave_keep_unavailable). Missing means an older server: no.
+      const canKeepChats = impact.canKeepChats === true;
       const availability = !isPublic ? 'private' : kb.isPublished === false ? 'staged' : 'public';
-      const deleteChats = await showLeaveTopic(kb.name, availability, chatCount);
-      if (deleteChats === null) return 'cancelled';
+      const choice = await showLeaveTopic(kb.name, availability, chatCount, canKeepChats);
+      if (choice === null) return 'cancelled';
+      const deleteChats = choice || !canKeepChats;
 
       /* Keeping the chats goes through POST /leave, which a server that
          predates it refuses: its DELETE /membership would delete them.

@@ -9,12 +9,14 @@ interface LeaveTopicDialogProps {
   name: string;
   availability: 'public' | 'staged' | 'private';
   chatCount: number;
+  /** Whether the chats may stay (a published public topic); otherwise leaving deletes them. */
+  canKeepChats: boolean;
   onClose: (deleteChats: boolean | null) => void;
 }
 
 const returnText = { public: 'leaveTopicPublic', staged: 'leaveTopicStaged', private: 'leaveTopicPrivate' };
 
-export function LeaveTopicDialog({ name, availability, chatCount, onClose }: LeaveTopicDialogProps) {
+export function LeaveTopicDialog({ name, availability, chatCount, canKeepChats, onClose }: LeaveTopicDialogProps) {
   const { t, language } = useTheme();
   const id = useId();
   const [deleteChats, setDeleteChats] = useState(false);
@@ -32,7 +34,14 @@ export function LeaveTopicDialog({ name, availability, chatCount, onClose }: Lea
           </AlertDialogDescription>
         </AlertDialogHeader>
         {chatCount === 0 && <p className="text-sm text-on-surface-variant">{t('leaveTopicNoChats')}</p>}
-        {chatCount > 0 && (
+        {chatCount > 0 && !canKeepChats && (
+          <p className="text-sm text-on-surface-variant">
+            {chatCount === 1
+              ? t('leaveTopicDeletesOneChat')
+              : t('leaveTopicDeletesChats').replace('{n}', chatCount.toLocaleString(language))}
+          </p>
+        )}
+        {chatCount > 0 && canKeepChats && (
           <Item variant="muted">
             <ItemMedia>
               <Checkbox
@@ -48,7 +57,7 @@ export function LeaveTopicDialog({ name, availability, chatCount, onClose }: Lea
                   ? t('leaveTopicDeleteOneChat')
                   : t('leaveTopicDeleteChats').replace('{n}', chatCount.toLocaleString(language))}
               </Label>
-              <ItemDescription id={`${id}-hint`} className="line-clamp-none">{t(availability === 'public' ? 'leaveTopicKeepChats' : 'leaveTopicKeepChatsHidden')}</ItemDescription>
+              <ItemDescription id={`${id}-hint`} className="line-clamp-none">{t('leaveTopicKeepChats')}</ItemDescription>
             </ItemContent>
           </Item>
         )}
@@ -58,7 +67,7 @@ export function LeaveTopicDialog({ name, availability, chatCount, onClose }: Lea
             variant="destructive"
             onClick={event => {
               event.preventDefault();
-              onClose(deleteChats);
+              onClose(canKeepChats ? deleteChats : chatCount > 0);
             }}
           >
             {t('leaveTopic')}
