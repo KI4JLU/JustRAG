@@ -42,6 +42,8 @@ export interface FeedbackCause {
 export interface FeedbackSummary {
     rating: RatingSummary;
     answers: AnswerSummary;
+    /** The topic's chats and messages by everyone, deleted chats included (KB usage counters). */
+    usage: { chats: number; messages: number };
     open: number;
     overdue: number;
     causes: FeedbackCause[];

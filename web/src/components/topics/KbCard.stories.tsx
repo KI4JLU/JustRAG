@@ -52,10 +52,10 @@ function kb(over: Partial<KnowledgeBase> & { id: string; name: string }): Knowle
   };
 }
 
-/** The screenshot's case: files, messages, freshness, „Privat". */
+/** The screenshot's case: files, freshness, „Privat" (the message count is no longer shown). */
 const SCREENSHOT_KB = kb({
   id: 'kb-1', name: 'Mikrobiologie Notizen', fileCount: 36, turnCount: 1284,
-  lastActivityAt: new Date(Date.now() - 86_400_000).toISOString(),
+  myLastActivityAt: new Date(Date.now() - 86_400_000).toISOString(),
   lastIngestedAt: new Date(Date.now() - 7 * 86_400_000).toISOString(),
 });
 /** A wider badge („Geteilt (12)") and a processing chip on top: the worst case. */
@@ -122,6 +122,52 @@ export const FooterInsideCardAtNarrowestTrack: Story = {
 };
 
 /* ---------------------------------------------------------------------------
+ * A LONG OWNER NAME on „Geteiltes Wissen": „Geteilt von {name}" must not push
+ * the chips into a second row (it did while the badge could take 70 % of the
+ * footer and the chips wrapped). Three shared cards at the 280px floor: a
+ * short name, a very long one, and a very long one with the processing chip.
+ *
+ * ORACLES (Chromium's layout, one frame): every footer inside its card; in
+ * each footer all chips on one row (same top); the long name cut (its text
+ * wider than its box); all three footers the same height.
+ * ------------------------------------------------------------------------- */
+
+const LONG_OWNER = { userId: 'user-9', myRole: 'view' as const, memberCount: 4, ownerFirstName: 'Christina Maria-Theresia', ownerLastName: 'Mustermann-Schmidt' };
+const SHARED_SHORT_KB = kb({ id: 'kb-o1', name: 'Plone', userId: 'user-9', myRole: 'view', memberCount: 3, ownerFirstName: 'Ole', ownerLastName: 'Lang', fileCount: 30 });
+const SHARED_LONG_KB = kb({ id: 'kb-o2', name: 'FormCycle', ...LONG_OWNER, fileCount: 371 });
+const SHARED_LONG_PROCESSING_KB = kb({ id: 'kb-o3', name: 'SAP MM Handbücher', ...LONG_OWNER, fileCount: 1204, processingFileCount: 3 });
+
+export const LongOwnerNameKeepsChipsOnOneRow: Story = {
+  args: { item: SHARED_LONG_KB },
+  render: () => (
+    <Frame width={280}>
+      <Grid cols="auto" gap="gutter">
+        {[SHARED_SHORT_KB, SHARED_LONG_KB, SHARED_LONG_PROCESSING_KB].map((item) => <Card key={item.id} item={item} />)}
+      </Grid>
+    </Frame>
+  ),
+  play: async ({ canvasElement }) => {
+    const cards = Array.from(canvasElement.querySelectorAll<HTMLElement>('[data-testid="kb-card"]'));
+    await expect(cards).toHaveLength(3);
+    const footerHeights: number[] = [];
+    for (const card of cards) {
+      await expectFooterInsideCard(card);
+      const footer = card.querySelector<HTMLElement>('[data-slot="card-footer"]')!;
+      footerHeights.push(Math.round(footer.getBoundingClientRect().height));
+      const tops = Array.from(footer.querySelectorAll<HTMLElement>('.home-view__chip')).map((c) => Math.round(c.getBoundingClientRect().top));
+      await expect(tops.length).toBeGreaterThan(0);
+      await expect(new Set(tops).size, `chips on one row in ${card.textContent}`).toBe(1);
+    }
+    await expect(new Set(footerHeights).size, `footer heights ${footerHeights}`).toBe(1);
+    for (const card of cards.slice(1)) {
+      const name = card.querySelector<HTMLElement>('[data-testid="kb-visibility-badge"] span')!;
+      await expect(name.scrollWidth).toBeGreaterThan(name.clientWidth);
+      await expect(card.querySelector('[data-testid="kb-visibility-badge"]')).toHaveAttribute('title', 'Geteilt von Christina Maria-Theresia Mustermann-Schmidt');
+    }
+  },
+};
+
+/* ---------------------------------------------------------------------------
  * The developer's mockup (card KI-848): title + ⋮, then „Genutzt gestern",
  * „Aktualisiert vor 7 Tagen", and a footer of count chips left and „Privat"
  * right. Rendered in `TopicGridPage` with `uniformRows` — the exact grid
@@ -139,13 +185,13 @@ export const FooterInsideCardAtNarrowestTrack: Story = {
 const now = Date.now();
 const MOCKUP_KB = kb({
   id: 'kb-m1', name: 'FAQ Test', fileCount: 36, turnCount: 53,
-  lastActivityAt: new Date(now - 86_400_000).toISOString(),
+  myLastActivityAt: new Date(now - 86_400_000).toISOString(),
   lastIngestedAt: new Date(now - 7 * 86_400_000).toISOString(),
 });
 const SHARED_KB = kb({
   id: 'kb-m2', name: 'Fakultätsprotokolle', userId: 'user-9', myRole: 'edit', memberCount: 3,
   ownerFirstName: 'Ada', ownerLastName: 'Lovelace', fileCount: 8, turnCount: 2,
-  lastActivityAt: new Date(now - 3 * 3_600_000).toISOString(),
+  myLastActivityAt: new Date(now - 3 * 3_600_000).toISOString(),
   lastIngestedAt: new Date(now - 40 * 86_400_000).toISOString(),
 });
 const NO_FILES_KB = kb({ id: 'kb-m3', name: 'Neues leeres Thema' });
@@ -185,7 +231,7 @@ export const MockupCardsInUniformGrid: Story = {
 const LONG_KB = kb({
   id: 'kb-d', name: 'Rollen-Test', fileCount: 3, turnCount: 12,
   description: 'Die Plone-Infrastruktur und deren Firewall-Anpassungen, einschließlich aktueller Wartungsarbeiten. Du erfährst, wann und warum Netzwerkeinstellungen geändert wurden und welche Dienste davon betroffen sind.',
-  lastActivityAt: new Date(Date.now() - 86_400_000).toISOString(),
+  myLastActivityAt: new Date(Date.now() - 86_400_000).toISOString(),
 });
 
 /**

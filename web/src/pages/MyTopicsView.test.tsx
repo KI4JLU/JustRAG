@@ -869,25 +869,27 @@ describe('KB visibility badge', () => {
 
 });
 
-// Task 10: the KB card's message chip and „Used" line read the usage
-// ledger's turnCount/lastActivityAt, not the old messageCount/lastMessageAt
-// pair the backend no longer sends. Since KI-848 the line is „Used {relative}"
+// Task 10: the KB card's „Used" line reads the caller's own last use
+// (myLastActivityAt), not everyone's lastActivityAt; the card shows no
+// message count (turnCount is every user's). Since KI-848 the line is „Used {relative}"
 // (it was „Last active …"); the fixed-clock checks of its wording live in
 // KbCard.test.tsx.
-describe('KB card turn chip and meta lines', () => {
-  it('counts turns and reads lastActivityAt for the „Used" line', async () => {
+describe('KB card meta lines', () => {
+  it('shows no turn count and reads myLastActivityAt for the „Used" line', async () => {
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
     renderMyTopicsView({
       kbs: [{
         ...baseKb, id: 'kb-1', name: 'Meine KB', memberCount: 1, myRole: 'owner',
-        turnCount: 9, lastActivityAt: twoHoursAgo,
+        turnCount: 9, myLastActivityAt: twoHoursAgo,
+        lastActivityAt: new Date(Date.now() - 60 * 1000).toISOString(),
       }],
     });
-    expect(await screen.findByText(translations.kbMessagesChip.en.replace('{n}', '9'))).toBeInTheDocument();
+    await screen.findByTestId('kb-meta-used');
+    expect(screen.queryByText('9')).toBeNull();
     // Assert the relative-time UNIT, not just the constant label: the line
-    // falls back to kb.createdAt (baseKb's 2026-01-01, months before "now")
-    // whenever lastActivityAt isn't read, which would still satisfy a
-    // label-only match. Only the real read renders an "hour" unit.
+    // reads „never" without myLastActivityAt, and everyone's lastActivityAt
+    // (a minute ago) renders a "minute" unit. Only the real read renders an
+    // "hour" unit.
     const used = screen.getByTestId('kb-meta-used');
     expect(used).toHaveTextContent(new RegExp(`^${translations.kbCardUsed.en}.*hour`, 'i'));
   });

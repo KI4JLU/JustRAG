@@ -392,7 +392,7 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
                 </div>
             )}
             {loading ? (
-                <Grid cols={viewMode === 'list' ? 1 : 2} gap={viewMode === 'list' ? 'sm' : 'lg'}>
+                <Grid cols={viewMode === 'list' ? 1 : 'pair'} gap={viewMode === 'list' ? 'sm' : 'lg'}>
                     {Array.from({ length: 4 }, (_, i) => viewMode === 'list' ? (
                         <Card accent key={i} className={`${CATALOG_ROW_COLUMNS} items-center py-3 pl-4 pr-3`}>
                             <Skeleton className="h-8 w-2/3" />
@@ -431,8 +431,11 @@ export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, vie
             ) : (
                 <>
                     {/* Cards: two columns at most, the title and description want
-                        the width (developer mockup). List: one row per topic. */}
-                    <Grid asChild cols={viewMode === 'list' ? 1 : 2} gap={viewMode === 'list' ? 'sm' : 'lg'}>
+                        the width (developer mockup) — and only once each card
+                        gets enough of it for its facts row on one line
+                        (`pair`: by the container, not the viewport); narrower,
+                        one card across the whole width. List: one row per topic. */}
+                    <Grid asChild cols={viewMode === 'list' ? 1 : 'pair'} gap={viewMode === 'list' ? 'sm' : 'lg'}>
                       <ul className="m-0 list-none p-0">
                         {visible.map(entry => (
                             <CatalogItem key={entry.id} entry={entry} category={categoryOf(entry)} viewMode={viewMode} onOpen={openEntry} />
