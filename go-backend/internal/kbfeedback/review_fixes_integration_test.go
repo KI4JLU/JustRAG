@@ -39,10 +39,10 @@ func TestImplicitManagersDoNotCount(t *testing.T) {
 	super := insertUserWithRole(t, pool, "fb-super", "superadmin")
 	sysadmin := insertUserWithRole(t, pool, "fb-sysadmin", "admin")
 	answer(t, pool, f.kb, super, "negative", "", "", false, false, "")
-	if err := store.PutRating(ctx, f.kb, super, 1, nil); err != nil {
+	if err := putRating(ctx, pool, f.kb, super, 1, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PutRating(ctx, f.kb, f.alice, 4, nil); err != nil {
+	if err := putRating(ctx, pool, f.kb, f.alice, 4, nil); err != nil {
 		t.Fatal(err)
 	}
 	sum, err := store.Summary(ctx, f.kb, th)
@@ -69,7 +69,7 @@ func TestImplicitManagersDoNotCount(t *testing.T) {
 	exec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'view')`, pub.kb, viewerAdmin)
 	for _, u := range []string{sysadmin, viewerAdmin} {
 		answer(t, pool, pub.kb, u, "negative", "", "", false, false, "")
-		if err := store.PutRating(ctx, pub.kb, u, 2, nil); err != nil {
+		if err := putRating(ctx, pool, pub.kb, u, 2, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -104,7 +104,7 @@ func TestExpiredRatingIsRenewable(t *testing.T) {
 	f := newFixture(t, pool)
 	answer(t, pool, f.kb, f.alice, "positive", "", "", false, false, "")
 	comment := "gut"
-	if err := store.PutRating(ctx, f.kb, f.alice, 4, &comment); err != nil {
+	if err := putRating(ctx, pool, f.kb, f.alice, 4, &comment); err != nil {
 		t.Fatal(err)
 	}
 	exec(t, pool, `UPDATE kb_ratings SET updated_at = now() - make_interval(days => $2 + 1)
@@ -124,7 +124,7 @@ func TestExpiredRatingIsRenewable(t *testing.T) {
 		t.Errorf("summary counts an expired rating: %+v", sum.Rating)
 	}
 
-	if err := store.PutRating(ctx, f.kb, f.alice, 5, &comment); err != nil {
+	if err := putRating(ctx, pool, f.kb, f.alice, 5, &comment); err != nil {
 		t.Fatal(err)
 	}
 	if mine, _ := store.GetRating(ctx, f.kb, f.alice, th.RatingMaxAgeDays); !mine.Current {
@@ -152,7 +152,7 @@ func TestCountsBatchesTopics(t *testing.T) {
 		if r.stars <= 3 {
 			c = &comment
 		}
-		if err := store.PutRating(ctx, r.kb, r.user, r.stars, c); err != nil {
+		if err := putRating(ctx, pool, r.kb, r.user, r.stars, c); err != nil {
 			t.Fatal(err)
 		}
 	}

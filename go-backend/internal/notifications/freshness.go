@@ -15,15 +15,24 @@ import (
 // whose owners never chose one.
 const DefaultUpdateIntervalMonths = 6
 
+// UsedBySharedSQL is true, over a knowledge_bases row aliased kb, when
+// somebody besides the owner uses the topic: an active kb_members row other
+// than the owner's that is no expert reviewer's temporary access (review_id).
+// Unlike kbaccess.SharedSQL — the access ladder's flag, which a review grant
+// does set — a review does not make the topic need an update interval.
+var UsedBySharedSQL = `EXISTS (SELECT 1 FROM kb_members um WHERE um.kb_id = kb.id AND um.role <> 'owner'
+	AND um.review_id IS NULL AND ` + kbaccess.ActiveMemberSQL("um") + `)`
+
 // UpdateIntervalRequiredSQL is true, over a knowledge_bases row aliased kb,
-// when the topic must have an update interval: it is shared or public.
-const UpdateIntervalRequiredSQL = `(kb.visibility = 'public' OR ` + kbaccess.SharedSQL + `)`
+// when the topic must have an update interval: it is public, or shared
+// (UsedBySharedSQL).
+var UpdateIntervalRequiredSQL = `(kb.visibility = 'public' OR ` + UsedBySharedSQL + `)`
 
 // UpdateIntervalSQL is a topic's effective update interval over a
 // knowledge_bases row aliased kb: the stored one, else the default (the 6 is
 // DefaultUpdateIntervalMonths) once the interval is required. NULL means no
 // reminder and no due date, which only a private, unshared topic may have.
-const UpdateIntervalSQL = `COALESCE(kb.update_interval_months,
+var UpdateIntervalSQL = `COALESCE(kb.update_interval_months,
 	CASE WHEN ` + UpdateIntervalRequiredSQL + ` THEN 6 END)`
 
 type dueTopic struct {

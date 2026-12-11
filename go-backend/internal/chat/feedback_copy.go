@@ -27,7 +27,9 @@ type feedbackCopy struct {
 	Sources         int             `json:"sources"`
 	SettingsVersion *int            `json:"settingsVersion,omitempty"`
 	// CitationsHidden: the rater saw the answer without sources and
-	// citation markers; the copy keeps them for the admins who read it.
+	// citation markers. A topic copy keeps them for its KB admins, who may
+	// see citations; a technical copy drops them as the rater saw it, since
+	// the system admins who read it need no role on the topic.
 	CitationsHidden bool `json:"citationsHidden,omitempty"`
 }
 
@@ -64,7 +66,7 @@ func saveFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, 
 		}
 	}
 
-	copy, err := captureFeedbackCopy(ctx, tx, messageID, chatID, in.CitationsHidden)
+	copy, err := captureFeedbackCopy(ctx, tx, messageID, chatID, in.CitationsHidden, technical)
 	if err != nil {
 		return err
 	}
@@ -127,7 +129,10 @@ func feedbackTranscript(ctx context.Context, tx pgx.Tx, messageID, chatID string
 	return path, nil
 }
 
-func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, citationsHidden bool) (feedbackCopy, error) {
+// captureFeedbackCopy freezes the rated branch. A technical copy of a rater
+// without citations loses sources and [n] markers (RedactMessagesForReader),
+// as the rater saw it; a topic copy keeps them (feedbackCopy.CitationsHidden).
+func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, citationsHidden, technical bool) (feedbackCopy, error) {
 	rows, err := feedbackTranscript(ctx, tx, messageID, chatID)
 	if err != nil {
 		return feedbackCopy{}, err
@@ -142,6 +147,9 @@ func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID strin
 			return feedbackCopy{}, fmt.Errorf("read feedback transcript: %w", err)
 		}
 		messages = append(messages, message)
+	}
+	if technical && citationsHidden {
+		RedactMessagesForReader(messages)
 	}
 	out := feedbackCopy{CitationsHidden: citationsHidden}
 	err = tx.QueryRow(ctx, `SELECT m.created_at,
