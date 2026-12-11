@@ -126,7 +126,22 @@ export default defineConfig({
       }
     },
     storybookProject('storybook', '.storybook'),
-    storybookProject('storybook-dark-a11y', '.storybook-dark', { include: ['a11y-dark'] })
+    storybookProject('storybook-dark-a11y', '.storybook-dark', { include: ['a11y-dark'] }),
+    {
+      // Accessibility scans of the BUILT app in a real browser (src/a11y). Node
+      // environment: the files drive Chromium through `playwright`, they are not
+      // rendered by it. Not part of `npm test`; `npm run test:a11y` runs it.
+      test: {
+        name: 'a11y',
+        environment: 'node',
+        include: ['src/a11y/**/*.scan.ts'],
+        globalSetup: ['src/a11y/globalSetup.ts'],
+        testTimeout: 60000,
+        hookTimeout: 120000,
+        // One browser, one build: the files run one after another.
+        fileParallelism: false
+      }
+    }
     ]
   }
 });

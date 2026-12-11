@@ -199,3 +199,6 @@ notes/ui-redesign/mockups/source/Main.dc.html
 notes/ui-redesign/screenshots/home.png
 notes/ui-redesign/screenshots/notebook-usermenu.png
 notes/ui-redesign/screenshots/notebook.png
+
+# Accessibility scan output (web/src/a11y)
+web/a11y-report.json
