@@ -82,6 +82,18 @@ func newFixture(t *testing.T, pool *pgxpool.Pool) fixture {
 	return f
 }
 
+// putRating stores userID's rating directly, without the eligibility check
+// of RateIfAllowed: a fixture for the readers of kb_ratings.
+func putRating(ctx context.Context, pool *pgxpool.Pool, kbID, userID string, stars int, comment *string) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO kb_ratings (kb_id, user_id, stars, comment)
+		VALUES ($1::uuid, $2::uuid, $3, $4)
+		ON CONFLICT (kb_id, user_id) DO UPDATE
+		SET stars = EXCLUDED.stars, comment = EXCLUDED.comment,
+		    resolution_id = NULL, updated_at = now()`, kbID, userID, stars, comment)
+	return err
+}
+
 // answer adds a chat turn by userID whose answer got feedback; it returns
 // the AI message id. sources is a jsonb array literal or "".
 func answer(t *testing.T, pool *pgxpool.Pool, kbID, userID, rating, reason, comment string, shared, preview bool, sources string) string {
@@ -139,14 +151,14 @@ func TestSummaryCountsOnlyTheGroup(t *testing.T) {
 	answer(t, pool, f.kb, f.admin, "negative", "", "admin", true, false, src)  // KB admin: does not count
 	answer(t, pool, f.kb, f.alice, "negative", "", "preview", true, true, src) // preview: does not count
 
-	if err := store.PutRating(ctx, f.kb, f.alice, 4, nil); err != nil {
+	if err := putRating(ctx, pool, f.kb, f.alice, 4, nil); err != nil {
 		t.Fatal(err)
 	}
 	comment := "Fördermittel fehlen"
-	if err := store.PutRating(ctx, f.kb, f.bob, 2, &comment); err != nil {
+	if err := putRating(ctx, pool, f.kb, f.bob, 2, &comment); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PutRating(ctx, f.kb, f.owner, 5, nil); err != nil { // does not count
+	if err := putRating(ctx, pool, f.kb, f.owner, 5, nil); err != nil { // does not count
 		t.Fatal(err)
 	}
 
@@ -225,7 +237,7 @@ func TestResolveAndReopen(t *testing.T) {
 	a := answer(t, pool, f.kb, f.alice, "negative", "", "", false, false, "")
 	foreign := answer(t, pool, other.kb, other.alice, "negative", "", "", false, false, "")
 	comment := "zu wenig"
-	if err := store.PutRating(ctx, f.kb, f.bob, 1, &comment); err != nil {
+	if err := putRating(ctx, pool, f.kb, f.bob, 1, &comment); err != nil {
 		t.Fatal(err)
 	}
 	items, _, err := store.ListItems(ctx, f.kb, kbfeedback.ListQuery{State: kbfeedback.StateOpen})
@@ -249,7 +261,7 @@ func TestResolveAndReopen(t *testing.T) {
 	if sum.Open != 0 {
 		t.Errorf("open after resolve = %d", sum.Open)
 	}
-	if err := store.PutRating(ctx, f.kb, f.bob, 2, &comment); err != nil {
+	if err := putRating(ctx, pool, f.kb, f.bob, 2, &comment); err != nil {
 		t.Fatal(err)
 	}
 	sum, _ = store.Summary(ctx, f.kb, kbfeedback.DefaultThresholds)

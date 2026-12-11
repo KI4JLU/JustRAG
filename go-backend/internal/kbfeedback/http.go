@@ -92,11 +92,6 @@ type ratingRequest struct {
 // the topic (403).
 const RatingRequiresUseCode = "rating_requires_use"
 
-// ratingRefusal names why a rating was refused, from the caller's state.
-func ratingRefusal(_ *MyRating) (code, msg string) {
-	return RatingRequiresUseCode, "only people who used the topic can rate it"
-}
-
 // PutRating handles PUT /api/kb/{id}/rating (kbViewChain): rate the topic
 // 1..5 with an optional comment. One rating per person, replaced in place;
 // only someone with an own chat in the topic may rate it.
@@ -123,20 +118,14 @@ func (h *Handler) PutRating(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Only someone who used the topic rates it (mayRateSQL): checked in the
-	// write itself; a refusal is explained from the caller's state.
+	// write itself, so a refusal has that one reason.
 	stored, err := h.store.RateIfAllowed(ctx, id, user.ID, body.Stars, body.Comment)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
 	if !stored {
-		mine, err := h.store.GetRating(ctx, id, user.ID, ReadThresholds(ctx, h.cfg).RatingMaxAgeDays)
-		if err != nil {
-			httputil.WriteInternalErrorCtx(ctx, w, err)
-			return
-		}
-		code, msg := ratingRefusal(mine)
-		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, code, msg)
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, RatingRequiresUseCode, "only people who used the topic can rate it")
 		return
 	}
 	hasComment := body.Comment != nil && strings.TrimSpace(*body.Comment) != ""
