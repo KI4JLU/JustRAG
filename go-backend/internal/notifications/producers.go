@@ -62,7 +62,7 @@ const researchReportWindow = 24 * time.Hour
 //   - any completed file: members of a public topic who can open it get
 //     kb_updated, coalesced per topic and excluding the recipients above.
 //
-// // Status "partial" counts as completed (searchable); any status other than
+// Status "partial" counts as completed (searchable); any status other than
 // completed, partial or error reports nothing.
 func (p *Producers) FileFinished(ctx context.Context, fileID string) {
 	if p == nil || p.svc == nil {

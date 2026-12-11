@@ -30,7 +30,7 @@ func TestCatalogPassesFiltersAndReturnsJSON(t *testing.T) {
 	}}
 	h := kbcatalog.NewHandler(store)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/kb/catalog?q=hand&category=c1&category=c2", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/kb/catalog?q=hand&category=00000000-0000-0000-0000-0000000000c1&category=00000000-0000-0000-0000-0000000000c2", nil)
 	req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: "user-1", Role: auth.RoleUser}))
 	rec := httptest.NewRecorder()
 	h.Catalog(rec, req)
@@ -91,6 +91,21 @@ func TestCatalogPagingParams(t *testing.T) {
 		kbcatalog.NewHandler(store).Catalog(rec, req)
 		if rec.Code != http.StatusBadRequest || store.called {
 			t.Errorf("%s: status %d (store called %v), want 400 before the store", query, rec.Code, store.called)
+		}
+	}
+}
+
+// A category that is no canonical uuid would fail the query's ::uuid[] cast:
+// the handler answers 400 before the store is asked.
+func TestCatalogRejectsMalformedCategory(t *testing.T) {
+	for _, category := range []string{"c1", "urn:uuid:00000000-0000-0000-0000-000000000001", "00000000000000000000000000000001"} {
+		store := &fakeStore{}
+		req := httptest.NewRequest(http.MethodGet, "/api/kb/catalog?category="+category, nil)
+		req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: "user-1", Role: auth.RoleUser}))
+		rec := httptest.NewRecorder()
+		kbcatalog.NewHandler(store).Catalog(rec, req)
+		if rec.Code != http.StatusBadRequest || store.called {
+			t.Errorf("category %q: status %d, store called %v; want 400 before the store", category, rec.Code, store.called)
 		}
 	}
 }

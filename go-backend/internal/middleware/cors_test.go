@@ -143,3 +143,18 @@ func TestCORS_NoOriginPassesThrough(t *testing.T) {
 		t.Errorf("Access-Control-Allow-Origin = %q, want empty when no Origin was sent", got)
 	}
 }
+
+// A cross-origin page reads only the response headers CORS exposes: the
+// catalog's paging total (X-Total-Count, internal/kbcatalog) must be one.
+func TestCORS_ExposesTotalCount(t *testing.T) {
+	t.Parallel()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/kb/catalog", nil)
+	req.Header.Set("Origin", "https://app.example.com")
+	rec := httptest.NewRecorder()
+	corsHandler([]string{"https://app.example.com"}).ServeHTTP(rec, req)
+
+	if got := rec.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, "X-Total-Count") {
+		t.Errorf("Access-Control-Expose-Headers = %q, want X-Total-Count among them", got)
+	}
+}

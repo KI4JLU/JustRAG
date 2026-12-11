@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
 )
@@ -38,6 +40,13 @@ func (h *Handler) Catalog(w http.ResponseWriter, r *http.Request) {
 		SysRole:     user.Role,
 		Query:       strings.TrimSpace(q.Get("q")),
 		CategoryIDs: q["category"],
+	}
+	// A malformed id would fail the ::uuid[] cast in the query: a 400, not a 500.
+	for _, id := range p.CategoryIDs {
+		if _, err := uuid.Parse(id); err != nil || len(id) != 36 {
+			httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "category must be a category id")
+			return
+		}
 	}
 	var err error
 	if v := q.Get("joined"); v != "" {
