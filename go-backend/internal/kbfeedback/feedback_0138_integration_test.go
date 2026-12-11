@@ -347,8 +347,10 @@ func TestUpdateIntervalOptionalOnlyWhilePrivate(t *testing.T) {
 	}
 
 	exec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'view')`, f.kb, f.alice)
-	// A subscriber of the topic uses it too, counted once with a membership.
-	exec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1, $2, 'subscribed'), ($1, $3, 'subscribed'), ($1, $4, 'opted_out')`, f.kb, f.alice, f.bob, f.admin)
+	// A self-joined reader is a member and counts; a subscription row left
+	// over from before 0142 does not (the table is no longer read).
+	exec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role, joined_public) VALUES ($1::uuid, $2::uuid, 'view', true)`, f.kb, f.bob)
+	exec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1, $2, 'subscribed'), ($1, $3, 'subscribed')`, f.kb, f.alice, f.admin)
 	t.Cleanup(func() { exec(t, pool, `DELETE FROM kb_subscriptions WHERE kb_id = $1`, f.kb) })
 	if code, got := call(http.MethodGet, ""); code != http.StatusOK || got["updateIntervalMonths"] != float64(notifications.DefaultUpdateIntervalMonths) || got["updateIntervalRequired"] != true ||
 		got["shared"] != true || got["userCount"] != float64(3) {

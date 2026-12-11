@@ -97,13 +97,17 @@ func ratingRefusal(mine *MyRating) (code, msg string) {
 	if mine.JoinRequired {
 		return kbaccess.JoinRequiredCode, "join the topic to rate it"
 	}
+	if mine.NotPublishedReadOnly {
+		return kbaccess.NotPublishedReadOnlyCode, "this topic is not published at the moment; rating it is paused"
+	}
 	return RatingRequiresUseCode, "only people who used the topic can rate it"
 }
 
 // PutRating handles PUT /api/kb/{id}/rating (kbViewChain): rate the topic
 // 1..5 with an optional comment. One rating per person, replaced in place;
-// only someone with an own chat in the topic may rate it, and on a published
-// public topic only a member (kbaccess.RequiresJoin).
+// only someone with an own chat in the topic may rate it, on a published
+// public topic only a member (kbaccess.RequiresJoin), and never a self-joined
+// reader of a staged one (kbaccess.StagedReadOnly).
 func (h *Handler) PutRating(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)

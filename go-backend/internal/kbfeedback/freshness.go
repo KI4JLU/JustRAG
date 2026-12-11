@@ -23,8 +23,8 @@ import (
 // public before either was recorded), and when its sources were last
 // updated — the date the update reminder counts from (notifications.SweepUpdateDue).
 // Shared is kbaccess.SharedSQL; Users counts the people who use the topic:
-// its active members without expert reviewers' temporary access, and the
-// subscribers of a public topic.
+// its active members without expert reviewers' temporary access (a public
+// topic's readers joined it, kb_members.joined_public).
 type topicFreshness struct {
 	Months        *int       `json:"updateIntervalMonths"`
 	Required      bool       `json:"updateIntervalRequired"`
@@ -58,8 +58,7 @@ func (s *PGStore) updateInterval(ctx context.Context, kbID string, set bool, mon
 		       `+kbaccess.SharedSQL+`,
 		       (SELECT count(*) FROM (
 		            SELECT m.user_id FROM kb_members m WHERE m.kb_id = kb.id AND m.review_id IS NULL
-		              AND `+kbaccess.ActiveMemberSQL("m")+`
-		            UNION SELECT su.user_id FROM kb_subscriptions su WHERE su.kb_id = kb.id AND su.state = 'subscribed') users),
+		              AND `+kbaccess.ActiveMemberSQL("m")+`) users),
 		       GREATEST(
 		           (SELECT max(p.decided_at) FROM kb_publication_proposals p WHERE p.kb_id = kb.id AND p.status = 'accepted'),
 		           (SELECT max(a.created_at)::timestamptz FROM admin_audit_logs a

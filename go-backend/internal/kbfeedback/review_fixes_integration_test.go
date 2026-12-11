@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -439,5 +440,54 @@ func TestRateIfAllowedNeedsJoin(t *testing.T) {
 	answer(t, pool, pub.kb, pub.alice, "positive", "", "", false, false, "")
 	if ok, err := store.RateIfAllowed(ctx, pub.kb, pub.alice, 5, nil); err != nil || !ok {
 		t.Fatalf("RateIfAllowed(member) = %v, %v; want stored", ok, err)
+	}
+}
+
+// Oracle: kbaccess.StagedReadOnly, mirrored by stagedReadOnlySQL — while a
+// public topic is staged, its self-joined reader with chats there cannot
+// rate it (RateIfAllowed refuses, GetRating says why, no reminder), an
+// explicit viewer and a self-joined system admin can; publishing again lifts
+// the refusal.
+func TestRatingRefusesStagedSelfJoin(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	days := kbfeedback.DefaultThresholds.RatingMaxAgeDays
+
+	pub := newFixture(t, pool)
+	exec(t, pool, `UPDATE knowledge_bases SET visibility = 'public', is_published = true WHERE id = $1::uuid`, pub.kb)
+	exec(t, pool, `UPDATE kb_members SET role = 'admin' WHERE kb_id = $1::uuid AND role = 'owner'`, pub.kb)
+	reader := insertUser(t, pool, "fb-staged-reader")
+	sysadmin := insertUserWithRole(t, pool, "fb-staged-sysadmin", "admin")
+	for _, u := range []string{reader, sysadmin} {
+		exec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role, joined_public) VALUES ($1::uuid, $2::uuid, 'view', true)`, pub.kb, u)
+		answer(t, pool, pub.kb, u, "positive", "", "", false, false, "")
+	}
+	answer(t, pool, pub.kb, pub.alice, "positive", "", "", false, false, "")
+	exec(t, pool, `UPDATE knowledge_bases SET is_published = false WHERE id = $1::uuid`, pub.kb)
+
+	if mine, err := store.GetRating(ctx, pub.kb, reader, days); err != nil || !mine.NotPublishedReadOnly {
+		t.Fatalf("GetRating(staged reader) = %+v, %v; want NotPublishedReadOnly", mine, err)
+	}
+	if ok, err := store.RateIfAllowed(ctx, pub.kb, reader, 4, nil); err != nil || ok {
+		t.Fatalf("RateIfAllowed(staged reader) = %v, %v; want refused", ok, err)
+	}
+	users, err := store.UnratedUsers(ctx, pub.kb, days)
+	if err != nil || slices.Contains(users, reader) {
+		t.Fatalf("unrated = %v, %v; want no staged reader", users, err)
+	}
+	if mine, err := store.GetRating(ctx, pub.kb, pub.alice, days); err != nil || mine.NotPublishedReadOnly {
+		t.Fatalf("GetRating(explicit member) = %+v, %v; want not read-only", mine, err)
+	}
+	if ok, err := store.RateIfAllowed(ctx, pub.kb, pub.alice, 4, nil); err != nil || !ok {
+		t.Fatalf("RateIfAllowed(explicit member) = %v, %v; want stored", ok, err)
+	}
+	if mine, err := store.GetRating(ctx, pub.kb, sysadmin, days); err != nil || mine.NotPublishedReadOnly {
+		t.Fatalf("GetRating(system admin) = %+v, %v; want not read-only", mine, err)
+	}
+
+	exec(t, pool, `UPDATE knowledge_bases SET is_published = true WHERE id = $1::uuid`, pub.kb)
+	if ok, err := store.RateIfAllowed(ctx, pub.kb, reader, 4, nil); err != nil || !ok {
+		t.Fatalf("RateIfAllowed(published again) = %v, %v; want stored", ok, err)
 	}
 }

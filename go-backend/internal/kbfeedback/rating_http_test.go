@@ -16,15 +16,16 @@ type ratingStore struct {
 	Store
 	chats  int
 	joinIn bool
+	staged bool
 	puts   int
 }
 
 func (s *ratingStore) GetRating(context.Context, string, string, int) (*MyRating, error) {
-	return &MyRating{ChatCount: s.chats, Counts: true, JoinRequired: s.joinIn}, nil
+	return &MyRating{ChatCount: s.chats, Counts: true, JoinRequired: s.joinIn, NotPublishedReadOnly: s.staged}, nil
 }
 
 func (s *ratingStore) RateIfAllowed(context.Context, string, string, int, *string) (bool, error) {
-	if s.chats == 0 || s.joinIn {
+	if s.chats == 0 || s.joinIn || s.staged {
 		return false, nil
 	}
 	s.puts++
@@ -68,6 +69,22 @@ func TestPutRatingRequiresJoin(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.PutRating(w, r.WithContext(ctx))
 	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), kbaccess.JoinRequiredCode) || store.puts != 0 {
+		t.Fatalf("status %d %s, puts=%d", w.Code, w.Body, store.puts)
+	}
+}
+
+// Oracle: kbaccess.StagedReadOnly — a self-joined reader of a staged topic
+// is refused the rating with kb_not_published_readonly, as the answer
+// feedback is, and nothing is stored.
+func TestPutRatingRefusesStagedReader(t *testing.T) {
+	store := &ratingStore{chats: 2, staged: true}
+	h := NewHandler(store, nil, nil)
+	r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"stars":4}`))
+	ctx := auth.WithUser(r.Context(), &auth.Claims{ID: "u1"})
+	ctx = kbaccess.WithAccess(ctx, &kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: "kb1"}, Role: kbaccess.RoleView})
+	w := httptest.NewRecorder()
+	h.PutRating(w, r.WithContext(ctx))
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), kbaccess.NotPublishedReadOnlyCode) || store.puts != 0 {
 		t.Fatalf("status %d %s, puts=%d", w.Code, w.Body, store.puts)
 	}
 }
