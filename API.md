@@ -73,6 +73,8 @@ SSE `{"error"}` frame) also carries a stable `code`. Clients map the code, never
 | `no_text` | `422`, `400` in library chat | The file contains no text |
 | `parse_timeout` | `422` | Reading the file took longer than the server allows |
 | `too_large_for_context` | `422`, `400` in library chat | The documents do not fit the answer model's budget (also in `error`) |
+| `duplicate_content` | `409` | Text matches a listed library file of the author. The response includes `file` for the duplicate decision. |
+| `duplicate_file_unavailable` | `409` | The offered file is unavailable for reuse. Return to the draft so the author can add the text again. |
 | `already_in_kb` | `409` | The KB already holds this file (also in `error`) |
 | `empty_file` | `400` | The uploaded file has zero bytes |
 | `file_name_too_long` | `400` | The file name exceeds 255 bytes |
@@ -300,11 +302,16 @@ session routes:
   resolves it — unlike `myRole` also for an implicit role.
 - `roleOrigin`: where that role comes from — `member` (a `kb_members` row),
   `public` (a published public KB, no row), `systemAdmin` (a system admin on a
-  public KB), `superadmin`.
+  public KB, also when they joined it: their `view` row does not lower their
+  `admin` role; a KB admin or owner row of theirs is `member`), `superadmin`.
 - `roleGrantedBy`: `{firstName, lastName, username, role}` of whoever added
   the caller's `kb_members` row (`role`: their own role on the KB now, `null`
   once they are no member); absent when nobody else did (the creator's own
   owner row, an invite link, rows from before invitations were tracked).
+- `chatReadOnly`: `true` while the caller's chats on the KB are read-only —
+  their role is a self-join (`POST /kb/{id}/join`) and the public KB is staged
+  (`is_published = false`); the chat routes then answer
+  `403 kb_not_published_readonly`. Absent otherwise and in a role preview.
 
 #### Previewing a KB as another role
 
@@ -322,10 +329,13 @@ never grants more than the caller has.
 - A preview only reads. A `POST` / `PUT` / `PATCH` / `DELETE` is
   `403 {"error": "Not available in a preview"}`, except on the routes that
   use a KB without changing it: `POST /kb/{id}/chat`, `/chat/attachment(s)`,
-  message feedback, `generate/*`, `export/*`, `websearch`, `research` and
-  `web-research`.
+  message feedback, `generate/*`, `export/*` and `websearch`. Starting a
+  web research (`web-research`) adds a source, so a preview may not.
 - A chat sent in a preview is a real chat of the caller, stored with
-  `previewRole` (§ Chat). `POST /kb/{id}/agui/chat` refuses a preview with
+  `previewRole` (§ Chat). On a published public topic the routes that use
+  it still need the caller's own membership: a system admin or superadmin
+  who reaches the topic only through their system role gets
+  `403 {"code":"kb_join_required"}` in a preview too (join first). `POST /kb/{id}/agui/chat` refuses a preview with
   `409 {"error": "not_available_in_preview"}`.
 - The KB analytics routes refuse a preview with `403`.
 - The source-file routes, which name no KB (`GET /files/{id}/download`,
@@ -373,8 +383,9 @@ What is withheld, per surface:
 | `POST /openai/v1/chat/completions` | no `context.citations`, no `annotations`, markers removed from the content (streaming and not) |
 
 Always visible: KB owner, KB admin, superadmin, system admin on a public KB
-(they always hold `seeCitations`). Not covered: the research endpoints
-(`/kb/{id}/research`, `/api/v1/kb/{id}/research`, research reports) and the
+(they always hold `seeCitations`). Not covered: `/api/v1/kb/{id}/research`,
+whose report is returned to the caller as it is and stored nowhere (it is
+not filtered), and the
 generated-content (`generate/*`) routes, which still name their sources, and
 the Open WebUI surface (`/owui`), whose collections belong to the key's own
 service user. The model may still name a document in the prose of its
@@ -386,23 +397,58 @@ for the key's owner; the public API has no single-KB read route.
 (`GET /search`) returns file hits only from topics where the caller holds
 `seeSources`. A refused request is `403 {"error": …}`.
 
-### Catalog, subscriptions and categories
+### Catalog and categories
 
-Discovery and subscription of public KBs. A subscription decides whether a public KB appears in the caller's overview; the system-admin-curated categories are the catalog's filter tabs (the caller's own chips are the per-user topic filters below).
+Discover public topics and filter them by the platform categories.
 
 | Method | Path | Access |
 |---|---|---|
 | GET | `/kb/catalog` | authenticated |
-| PUT | `/kb/{id}/subscription` | KB view |
-| DELETE | `/kb/{id}/subscription` | KB view |
 | GET | `/kb-categories` | authenticated |
 | GET | `/kb/{id}/categories` | KB view |
 | PUT | `/kb/{id}/categories` | KB admin |
 
-- `GET /kb/catalog` lists published public KBs plus staged public KBs the caller is a member of. Each entry carries what the „Entdecken" card shows: `colors` (the start page's `{from, to}`, the default ones while the KB has no start page, `null` when it chose none), `fileCount`, and `lastIngestedAt` (omitted before the first successful ingest).
-- `DELETE /kb/{id}/subscription` is the "remove from Favoriten" star: it writes an opt-out and keeps memberships and chats.
+- `GET /kb/catalog` lists published public KBs plus staged public KBs the caller is a member of, ordered by name. Query: `q` (literal substring search in name, description and header text; `%` and `_` match themselves), `category` (repeatable category id), `joined=true` (only topics the caller is a member of), `limit` (default and maximum 200) and `offset`. All filters apply before `limit`/`offset`; the response header `X-Total-Count` gives the number of entries the filters match (absent on a page past the end). The body stays a bare array. Malformed `joined`, `limit`, `offset` or `category` (not a UUID) is 400. Each entry has `id`, `name`, `description`, `categoryIds`, `joined` (the caller has a membership), `myRole` (the membership role or `null`), `canOpen` (the topic opens without joining: the caller is a member — system admins and superadmins join a published topic like everyone else; `false` means the topic opens through `POST /kb/{id}/join`; a self-joined reader of a staged topic opens it read-only, see `chatReadOnly` on the KB), `isFavorite`, and `userCategoryIds`. The card also receives `colors` (the start page's `{from, to}`, the default ones while the KB has no start page, `null` when it chose none), `fileCount`, `lastIngestedAt` (omitted before the first successful ingest), `createdBy` (the creator's display name — first and last name, else the username — or `null`), and `admins` (display names of the members with role `admin` or `owner`, longest-serving first), and `memberCount` (every member, any role).
+- `GET /kb/global` lists the caller’s public memberships, including staged topics. The former subscription endpoints have been removed.
 - Category CRUD is under Admin (`/admin/kb-categories`). A category carries `colorSlot` (1–9, the palette slot `--color-category-N`): `POST`/`PATCH` take an optional `colorSlot` (`400` outside 1–9); without one, create picks the least-used slot and update keeps the colour. A category may also carry `color`, a freely picked `#rrggbb` (any case accepted, stored and returned lowercase; `400` otherwise): `POST`/`PATCH` take it optionally, update keeps it when absent and `""` clears it. Clients draw `color` when set, the slot otherwise.
 - `PUT /kb/{id}/categories` takes at most **one** id (`400` otherwise; `[]` clears it), for private and public KBs alike. Older rows with several categories stay readable until the KB is saved again.
+
+### Group feedback and publication
+
+A private topic becomes public through a proposal (internal/kbpublication). Before it may be proposed, its group must have tested and rated it (internal/kbfeedback). Feedback counts only from people who are not the topic's owner or a KB admin, and never from a chat started in a role preview. An answer feedback can disclose the reporter’s display name or username with explicit consent. Rating identities are anonymous. Technical reports belong to the system-admin queue and are excluded from topic feedback and publication counts.
+
+| Method | Path | Access |
+|---|---|---|
+| GET | `/kb/{id}/rating` | KB view |
+| PUT | `/kb/{id}/rating` | KB view |
+| DELETE | `/kb/{id}/rating` | KB view |
+| POST | `/kb/{id}/rating/remind` | KB admin |
+| GET | `/kb/{id}/feedback/summary` | KB admin |
+| GET | `/kb/{id}/feedback/items` | KB admin |
+| GET | `/kb/{id}/feedback/items/{itemId}` | KB admin |
+| GET | `/kb/{id}/feedback/items/{itemId}/snapshot` | KB admin |
+| GET | `/kb/{id}/update-interval` | KB admin |
+| PUT | `/kb/{id}/update-interval` | KB admin |
+| POST | `/kb/{id}/feedback/resolve` | KB admin |
+| GET | `/kb/{id}/publication` | KB admin |
+| POST | `/kb/{id}/publication/proposal` | KB admin |
+| POST | `/kb/{id}/publication/proposal/withdraw` | KB admin |
+| GET | `/kb/{id}/publication/review` | KB view |
+| POST | `/kb/{id}/publication/review` | KB view |
+
+- **Rating.** `PUT /kb/{id}/rating` `{stars: 1..5, comment?}` (comment ≤ 2000 characters) stores the caller's one rating of the whole topic, replacing an earlier one; only someone with an own chat in the topic (previews not counted) may rate it, everyone else gets `403 rating_requires_use`, and on a published public topic only a member (`403 kb_join_required` otherwise; `GET` reports it as `joinRequired: true`); a self-joined reader of a staged topic cannot rate it until it is published again (`403 kb_not_published_readonly`; `GET` reports it as `notPublishedReadOnly: true`); a changed rating is open again for the owners. `GET` returns `{stars?, comment?, updatedAt?, current, chatCount, counts}`: `current` is false when there is no rating or it is older than `publication_rating_max_age_days` (it no longer counts; the web app asks to renew it, prefilled with the old one), `chatCount` is the caller's own chats in the topic (previews not counted), `counts` is false for everyone whose effective role on the topic is admin or owner — KB admins and the owner, superadmins, system admins on a public topic — whose rating does not count (the web app's rating prompt asks after the third chat and never asks them). The same rule decides which answer feedback counts, who is reminded and whose chats are counted in the checkup. A rating of three stars or less with a comment notifies the owner and KB admins (`feedback_received`, coalesced per topic).
+- **Answer feedback** (`POST /kb/{id}/chats/{chatId}/messages/{messageId}/feedback`, § Chat) accepts a negative `reason` (`wrong`, `incomplete`, `outdated`, `wrong_source`, `off_topic`, `technical`) and booleans `copyChat` and `named` (both default false in the API). The web client defaults the copy checkbox to checked. `shared` keeps the legacy question-and-answer format for older clients. Topic feedback sends `feedback_received`. With `technical`, `technicalKind` is one of `truncated`, `formatting`, `language`, `source_link`, `other` (default). The submission always includes the copy and sends the reporter `tech_report_received`. The chat owner may also report technical issues via `POST /library/chats/{chatId}/messages/{messageId}/feedback`.
+- **`POST /kb/{id}/rating/remind`** asks the members who chatted in the topic (on a published public topic: who joined it) and have no current rating of it — none, or one older than `publication_rating_max_age_days` (`rating_requested`). Once per seven days: `409 {"code": "rating_reminded_recently", "nextAt"}`; 200 `{notified, nextAt}`.
+- **`GET /kb/{id}/feedback/summary`** — `{rating: {count, average, distribution[5]}, answers: {positive, negative, withComment}, open, overdue, causes: [{fileId, fileName, negative, positive, outdated, importedAt?}], unsupported, thresholds}`. Ratings and answer feedback older than `publication_rating_max_age_days` do not count. `open`: negative answer feedback and ratings of three stars or less with a comment, not resolved yet; `overdue`: open and older than `publication_feedback_max_open_days`. `causes`: sources cited in two or more negatively rated answers of the last 90 days (at most five); `unsupported`: negatively rated answers of the last 90 days that cited no source.
+- **`GET /kb/{id}/feedback/items?state=open|resolved|positive|all&cursor=&limit=`** — `{items: [{id, kind, rating?, stars?, reason?, comment?, reporterName?, shared, question?, createdAt, resolvedAt?, resolution?, open, overdue}], nextCursor?}`, newest first and by `id` among equal timestamps (default `open`, `limit` 1–200, default 50). `nextCursor` (absent on the last page) is passed back as `cursor` for the next page; it continues by `(createdAt, id)`, so items sharing a timestamp are neither skipped nor repeated. A malformed cursor is 400. `id` is `a:<message id>` for answer feedback and `r:<rating id>` for a rating — never a user id. `question` (its first 300 characters) only when `shared`.
+- **`GET /kb/{id}/feedback/items/{itemId}`** returns a `snapshot: {questions, answers, sources, createdAt, settingsVersion?}` summary when a frozen copy exists. A legacy shared answer still includes `answer`, `sources: [{index, fileId, fileName, pages?, negative, positive, importedAt?}]`, `roleId` and `settingsVersion` (the settings version the answer was given under); for every answer item `relatedOpen`, the other open items citing one of the same sources (newest first, at most 199, so the item and all of them fit one resolve call). 404 for an item of another topic or one that does not count.
+- **`GET /kb/{id}/feedback/items/{itemId}/snapshot`** returns the copy summary plus `messages: [{role, content, createdAt, sources, structured_table?}]` on the rated branch, through the rated answer: the answer and its ancestors by parent pointer, as the conversation view shows it. An answer without a parent is copied alone, also in a chat written before branching. It survives chat deletion and leaving the topic. The copy keeps every source and `[n]` marker; `citationsHidden: true` says the rater saw the answers without citations (no `seeCitations`). Technical copies differ: see § Technical reports. A missing, out-of-scope or technical copy returns 404.
+- **`GET|PUT /kb/{id}/update-interval`** reads or sets `{updateIntervalMonths}` (1–36, or `null` for no reminder; the field is required, a body without it is `400 invalid_update_interval`; a missing topic is `404`). The response is `{updateIntervalMonths, updateIntervalRequired, shared, userCount, publishedAt?, lastUpdatedAt?}`: the effective interval (`null` = none, only on a private topic nobody else is a member of; a shared or public topic without a chosen one counts as 6 months), whether one is required (shared or public: clearing it returns `409 update_interval_required`; an expert reviewer's temporary access does not make a topic shared here), whether the topic is shared (same rule), the people who use it (its active members without expert reviewers' temporary access; a public topic's readers are members once they joined it), the last publication (an accepted proposal or a system admin's direct publish) and the last completed source ingestion. The hourly worker sends `kb_update_due` once for a stale ingestion to topic owners and KB admins, plus system admins for a public topic; a topic without an interval gets none. A newer ingestion begins a new period. Topics without an ingestion date have no due period.
+- **`POST /kb/{id}/feedback/resolve`** `{itemIds (1–200), action: source_updated|rule_added|start_page_changed|no_change|other, note?, notify}` closes the open items (other topics' ids and items already resolved are skipped; none left: 404) and, with `notify`, tells the people who gave them (`feedback_resolved` with the note). 200 `{resolved}`.
+- **`GET /kb/{id}/publication`** — `{visibility, isPublished, checkup, proposal, canPropose}`. `checkup`: `{rules: [{id, group, met, value?, threshold?, detail?, items?, reason?}], met, total, ready, rating, answers, open, overdue, signals: {activeUsers, chats, members, unrated}, content: {name, description, headerText, categories, fileCount, lastIngestedAt?, failedFiles, failedCount}, thresholds}`. Rule ids: `name`, `description`, `category`, `documents`, `failed_files` (group `content`); `ratings`, `average`, `open_feedback` (group `testing`). An unmet `name` carries `reason`: `missing` (empty or the default name), `test` (the name is Test/Tests, starts with the word Test (Test KI, Test-Thema) or ends with it (Chemie Test, Rollen-Test), or holds Testthema, Testkurs, Testraum, Testumgebung, Testseite; Statistische Tests, Software-Tests, Test- und Fragebogenkonstruktion pass) or `person` (Prof., Dr., apl. with a dot, Prof, Professor(in), Herr(n) or Frau followed by a name, degree abbreviations such as Dr.-Ing. or rer. nat. in between; after a dotted title the name may be lowercase, after a word it must be capitalised, and a function word such as und, im, der is no name; Dr and PD without a dot do not count). `proposal` is the newest one (any state) or `null`; its reviewers are not named, only `reviewCount`, `reviewsSubmitted` and `reviewDueAt`.
+- **`POST /kb/{id}/publication/proposal`** `{note?, newCategory?}` (note ≤ 2000, category ≤ 100 characters). Every rule must be met — a `newCategory` satisfies the category rule: `422 {"code": "publication_not_ready", "checkup"}` otherwise. The category is stored on the proposal and linked only when it is accepted (an existing one case-insensitively, a new one created then); a declined or withdrawn proposal leaves the topic's categories unchanged. The proposal carries it as `category`, and as `newCategory` too while no category of that name exists. `409 publication_not_private` for a public topic, `409 publication_open_proposal` while one is open. 201 with the proposal; every system admin gets `publication_proposed`. A preview is refused (403).
+- **`POST /kb/{id}/publication/proposal/withdraw`** withdraws the open proposal (404 without one) and ends its reviews. 204.
+- **`GET /kb/{id}/publication/review`** — the caller's open expert review `{id, proposalId, note?, dueAt, requestedBy?, createdAt, reviewer}`; 404 without one. **`POST`** `{recommendation: recommend|recommend_with_changes|not_recommend, comment}` (comment required for `not_recommend`: `400 publication_reason_required`; ≤ 2000) stores it, ends the review and removes the view access the request granted; `409 publication_review_closed` when it ended or its deadline passed. The system admins get `publication_recommendation`. 204.
 
 ### KB settings and workflow
 
@@ -439,7 +485,7 @@ followed the free system prompt. Every answer surface reads this one compiled pr
 
 - `GET /kb-behavior/catalog?lang=de|en` (anything else reads `de`) is the central catalog, the
   same for every KB: `{language, roles: [{id, name, description, prompt, icon, isDefault, enabled,
-  cover: {from, to}}], ruleGroups: [{id, title, rules: [{id, label, description, text, offText?,
+  cover: {from, to}, start?, rules: {rules, customRules}}], ruleGroups: [{id, title, rules: [{id, label, description, text, offText?,
   defaultOn}]}], rulesHeading, limits: {promptMax, roleNameMax, ruleMax,
   customRolesMax, customRulesMax}, names: {assistant, system}}`. A rule's `text` is sent while it is
   on; one with an `offText` is a choice of two forms, its `offText` sent while a set switches it off
@@ -447,7 +493,8 @@ followed the free system prompt. Every answer surface reads this one compiled pr
   role addresses the user with „du"; an own role switches it on for „Sie". The rules are versioned with the release; the roles are
   curated by system admins (`/admin/role-templates`) — `enabled: false` ones are listed for the KBs
   that still use them, not to be offered for new picks; `cover` is the gradient of the role's card
-  on a start page. Both are read-only for a KB, which references them
+  on a start page, `rules` the rule set a KB answering in the role uses (set in „Vorlagen"; the
+  catalog's defaults until an admin sets some), its own rules in the asked language. Both are read-only for a KB, which references them
   by `id`, so a corrected template reaches every KB that uses it. Read it in the KB's `language` (below) for a
   preview that matches the compiled prompt. Prompts are served as written: the placeholders
   `{{assistant_name}}`, `{{institution_name}}` and `{{system_name}}` in any role prompt (template or own)
@@ -462,8 +509,9 @@ followed the free system prompt. Every answer surface reads this one compiled pr
 - `GET /kb/{id}/behavior` → `{behavior, customized, language}`. `behavior` is `{version: 1,
   activeRoleId, customRoles: [{id, name, description, prompt, icon}], roleRules: {roleId: {rules:
   {ruleId: bool}, customRules: [{id, text, on}]}}}`; `activeRoleId` names a template or one of
-  `customRoles`. Every role has its own rules. A template's are the system preset — the catalog's
-  default rules — and fixed (changed only as an own copy). `roleRules` holds the set of each own role
+  `customRoles`. Every role has its own rules. A template's are the template's (catalog `rules`, set
+  in „Vorlagen"; the catalog's default rules until an admin sets some) and fixed in a KB (changed only
+  as an own copy). `roleRules` holds the set of each own role
   someone set rules for (a rule missing from its `rules` is off and sends nothing, not even an `offText`); an own role without a set answers
   with the catalog's default rules, the `legacy` role with none. Sets of roles the KB no longer has
   are left out. `language` (`de`|`en`, from the KB's `language`) is the language
@@ -479,7 +527,7 @@ followed the free system prompt. Every answer surface reads this one compiled pr
   sent again leaves the active role alone. Its icon is fixed; a `name` and `description` sent for it are kept
   as the author's own, empty means the default above (a default sent back unchanged — today's or the
   former "Bisheriger Prompt" — is not stored, so the role keeps following the KB's language). A new KB
-  starts in the default template role (`chat`) with the catalog's default rules, or — created with a
+  starts in the default template role (set in „Vorlagen"; `chat` on a fresh install) with that template's rules, or — created with a
   `systemPrompt` — in its own role "legacy" holding it.
 - `PUT /kb/{id}/behavior` replaces the whole behavior with the body (the `behavior` shape) and
   answers like `GET`. `400` with the reason for: `version` ≠ 1, an unknown field, an
@@ -498,9 +546,11 @@ followed the free system prompt. Every answer surface reads this one compiled pr
   prompt; `502` when the model fails or an edit matches no passage. `POST
   /kb/{id}/behavior/role-writer/describe` with `{name?, prompt, language}` → `{description}` writes
   the role's one-sentence description (plain text, at most 200 characters) from its name and
-  prompt; `400` for an empty prompt, `502` when the model fails.
-- `DELETE /kb/{id}/behavior` is the settings' "Löschen": back to the default template role with the
-  catalog's default rules, without own roles (`systemPrompt` cleared). It writes a version in the
+  prompt; `400` for an empty prompt, `502` when the model fails. The same three run for system admins
+  without a KB under `POST /admin/role-templates/role-writer/{generate|revise|describe}` (the role
+  template editor in „Vorlagen"), same bodies, answers and limits.
+- `DELETE /kb/{id}/behavior` is the settings' "Löschen": back to the default template role with its
+  rules, without own roles (`systemPrompt` cleared). It writes a version in the
   assistant settings' history like a save, so the state before it can be restored; a version from
   before migration 0101 (`behavior` null) is restored in the form that migration gives it. Answers like `GET`.
 - **A chat in a role.** `POST /kb/{id}/chat` with `roleId` (a template id or an id from
@@ -613,9 +663,7 @@ The settings dialog's „Startseite" and „Verhalten" in one save, with a versi
 
 The shell's chip row: a favorite (star) on any KB the caller can see, and the
 caller's own categories with their KB assignments. Both are personal display
-state and grant no access. A favorite is not a subscription: subscribing
-decides whether a global KB is in the caller's overview at all, while the star
-pins any KB — private or global — to the "Favoriten" chip.
+state and grant no access. The star pins a visible topic to the "Favoriten" chip.
 
 | Method | Path | Gate | Success |
 |---|---|---|---|
@@ -746,10 +794,11 @@ The shell header's global search: one request, one object with four arrays —
 
 **Visibility.** Every group contains only topics the caller could open, decided
 per row by one SQL predicate that mirrors `kbaccess.EffectiveRole` rule for rule
-(superadmin → owner; a `kb_members` row → that role; public + system admin →
-admin; public + published → view; otherwise invisible). That is a superset of
-`GET /kb/catalog`: published public topics the caller has not subscribed to are
-included. Superadmins and system admins therefore see many results; that is
+(superadmin → owner; public + system admin → owner with an owner row, else
+admin; a `kb_members` row → that role; public + published → view; otherwise
+invisible). That is a superset of
+`GET /kb/catalog`'s published topics: published public topics the caller has
+not joined are included. Superadmins and system admins therefore see many results; that is
 intended, not a leak.
 
 **Sources follow the source permissions.** `sources` additionally contains only
@@ -803,15 +852,16 @@ the app, and search is no exception.
 ```
 
 - `kbId` echoes the (canonicalised) scope, or `null` for a global search.
-- `topics[].description` is the description, falling back to the header text,
-  whitespace-collapsed and cut at 160 characters (ending in `…` when cut);
-  `null` when both are empty. `role` is the caller's effective KB role.
+- `topics[].description` is the start page's description (the header text is
+  matched but never shown), whitespace-collapsed and cut at 160 characters
+  (ending in `…` when cut); `null` when empty. `role` is the caller's effective KB role.
 - `match` on topics, sources and chats is one of `prefix`, `substring`,
   `fuzzy` (see above). Message hits carry no `match`: they are always
   full-text hits.
-- `chats[].type` and `messages[].chatType` are `chats.type` as stored:
-  `chat`, `research` or `academic-research` (hyphen; only on chats from
-  before the academic import was removed). `messages[].role` is
+- `chats[].type` and `messages[].chatType` are `chats.type` as stored,
+  `chat` in practice: web research reports are library files since
+  migration 0133, which turned the old `research` and `academic-research`
+  chats into library files. `messages[].role` is
   `messages.role` as stored: `user` or `ai` (not `assistant`).
 - `messages[].snippet` is **plain text**, never HTML: one fragment of about
   8–20 words around the best match, whitespace-collapsed. Each matched word is
@@ -844,17 +894,25 @@ and `/kb/{id}/share[/{userId}]` endpoints.
 | GET | `/invites/{token}` | authenticated (no KB role) |
 | POST | `/invites/{token}/redeem` | authenticated (no KB role) |
 | POST | `/kb/{id}/transfer-owner` | owner |
+| POST | `/kb/{id}/join` | authenticated, published public KB |
 | DELETE | `/kb/{id}/membership` | view (self) |
+| POST | `/kb/{id}/leave` | view (self) |
 | GET | `/kb/{id}/membership/impact` | view (self) |
 
 `PUT /members/{userId}` and `POST /members/bulk` accept `view`, `edit` and
 `admin` only — ownership moves solely through `/transfer-owner`, and the target
-must already be a member. `DELETE /members/{userId}` (an admin revoking someone)
-leaves that user's chats intact; `DELETE /membership` (self-service leave)
-deletes them, and `GET /membership/impact` returns the chat count backing the
-confirmation dialog. The member list sits behind `admin`, not `view`: on a
-published global KB every authenticated caller resolves to `view`, and the
-roster is not theirs to read.
+must already be a member. A role set there is an explicit, permanent grant. A
+self-join (`POST /kb/{id}/join`) and an expert review's temporary view access
+are no membership here: both routes give such a person the role as a new
+grant (notified as shared), so neither unpublishing nor the end of the review
+revokes it, and `POST /members/bulk` lists them under `shared`. Any other
+existing member is listed under `alreadyHadAccess` and left unchanged.
+`DELETE /members/{userId}` (an admin revoking someone) leaves that user’s chats
+intact.
+
+`POST /kb/{id}/join` is idempotent and takes no body. It grants `view` on a published public topic or preserves the caller’s existing membership role. It returns 200 with `{kbId, kbName, role, joined}`; `joined` is always true. System admins and superadmins join like everyone else and get the same `view` row; `role` is the effective role, which their system role keeps at `admin` / `owner`. A missing KB returns 404. A private or staged topic returns 403. The route rejects preview writes.
+
+`POST /kb/{id}/leave` with the required JSON body `{"deleteChats": true|false}` leaves the topic; `true` also deletes the caller’s chats in it, their agent sessions and runs, `false` keeps them. A missing or non-boolean `deleteChats` is 400. `DELETE /kb/{id}/membership` leaves and always deletes those chats, as it did before `/leave` existed (a `deleteChats` query or body is ignored): a server that predates `/leave` refuses that route, so a client that keeps chats cannot have them deleted by one. Both answer 200 with `{deletedChats}`, zero when chats are kept. Keeping the chats takes a role on the topic after leaving — a published public topic (a superadmin keeps one everywhere): kept chats are listed only where the topic is visible, so on a private topic, or a staged one the caller joined themselves, `deleteChats: false` answers `409 {"code":"kb_leave_keep_unavailable"}` and changes nothing; leave with `deleteChats: true` instead. `GET /kb/{id}/membership/impact` returns `{chatCount, canKeepChats}` for the leave dialog: `canKeepChats` is whether `deleteChats: false` would be accepted now. An owner must transfer ownership before leaving (409). A caller with no membership gets 404.
 
 An invite link is a permanent, revocable credential that grants the role it
 was minted with. The two token routes are deliberately not KB-gated — the
@@ -862,22 +920,26 @@ caller has no role on the KB yet — and share a rate limit of 30 requests per
 minute.
 
 `GET /invites/{token}` changes nothing and says what opening the link means for
-the caller: `{status, kbName, role, isFavorite, inOverview, canSubscribe, kbId, linkRole,
+the caller: `{status, kbName, role, isFavorite, inOverview, canJoin, kbId, linkRole,
 description?, category?, fileCount?, lastIngestedAt?, roleName?}`. `status` is
 `invite` (the caller can join; the web app asks first), `member` (the caller
-already has a membership, or implicit access at least as strong as `linkRole`;
+already has a membership or system-admin access at least as strong as `linkRole`;
 the link changes nothing for them, revoked or not) or `revoked` (the link was
 revoked and the caller is not a member). `role` is the caller's current
-effective role, `""` for none. `inOverview` says whether the KB shows in the
-caller's overview (for a public KB: not opted out, and a member, or published
-with a subscription or `auto_subscribe`); `canSubscribe` whether a subscription can put it there (a published public KB). `category`, `fileCount`,
+effective role, `""` for none. `inOverview` reports whether the caller has a membership. `canJoin` is true for a published public topic with no membership. `category`, `fileCount`,
 `lastIngestedAt` and `roleName` are what the KB's start page shows in its title
 block (`roleName` only while the start page offers no further roles). For a
 revoked link the caller has no access to, the answer is `{status, kbName, role,
-isFavorite: false, inOverview: false, canSubscribe: false}` and nothing else. Unknown token: 404.
+isFavorite: false, inOverview: false, canJoin: false}` and nothing else. Unknown token: 404.
+A self-join and an expert review's temporary view access count for `role` while
+they last (an expired review grant is no access) but are no membership: the link
+still offers such a caller an `invite`, and redeeming it makes the grant permanent
+with the link's role.
 
-`POST /invites/{token}/redeem` joins with the link's role. A link never changes
-an existing membership, up or down: a member gets `alreadyMember: true` with
+`POST /invites/{token}/redeem` grants the link’s role, including a view membership for a public viewer. A self-joined
+viewer (`POST /kb/{id}/join`) or an expert reviewer with temporary access gets the link's role as an explicit
+membership, reported as a join. A link never changes
+any other existing membership, up or down: a member gets `alreadyMember: true` with
 their unchanged role, and nothing is written. A revoked link is 410 with code
 `invite_revoked` for everyone, members included. `DELETE /kb/{id}/invite-links/{linkId}` revokes rather than
 deletes, so the token keeps resolving; revoked links leave the admin list. A
@@ -946,7 +1008,7 @@ Errors: `400` for a refused request (limits, unknown language, unreadable glossa
 - Source permissions (see Knowledge bases): every adding route here — `POST /kb/{id}/files`, `/text`, `/add-sources`, `/fetch-url`, `/crawl`, `/files/from-library` — needs KB edit and `addSources` (`editorAddSources` plus `editorSeeSources`; never a viewer). Deleting and retrying — `DELETE /files/{id}`, `POST /files/{id}/retry`, `POST /kb/{id}/files/retry-failed` — needs `manageSources` (edit role and above with `seeSources`, never a viewer). `GET /kb/{id}/crawl/status/{jobId}` needs KB view and `seeSources`; `GET /files/{id}/download` needs KB view and `downloadSources`; `GET /files/{id}/preview`, `GET /files/{id}/text` and both `…/tabular` routes need KB view and `previewSources`. `POST /kb/{id}/websearch` only searches (KB view); adding a hit goes through `/add-sources`. The `/files/{id}` routes check this in the handler (their path has no KB), the others in the route's middleware.
 - `POST /kb/{id}/files` refusals carry a `code` (see "Error codes"): the upload checks as on `/library/files`, `400 kb_full` when the KB holds its maximum number of files (500, 1 000 for a public KB) or would exceed 500 MB, and the library's `413 quota_exceeded` / `409 already_in_kb`.
 - Web pages become library files too (Atlas#241): `POST /kb/{id}/fetch-url` (the fetched snapshot) and `POST /kb/{id}/add-sources` (crawled or searched pages) store each page as a library file of the **topic's owner** — the importer on a public topic, which has no owner — counted against that owner's quota, and add the topic's copy (`origin` `url` / `crawl`, `uploadedBy` = the importer, `userFileId` set). Each import is its own snapshot: fetching a page again with changed content makes a new library file, unchanged content is a dedup hit (`fetch-url`: `409 already_in_kb`; `add-sources` lists such pages under `skipped: [{title, reason: "already_in_kb"}]` and adds the rest). `413 quota_exceeded` stops the request — with the owner's usage numbers only for the owner, a bare `{"error","code":"quota_exceeded"}` for an editor; pages before the failing one stay added (re-read the list). A fetched URL keeps the heavy queue and the URL job's timeout. `add-sources` takes an optional `"crawl": {"startUrl"}` (http(s), ≤2048 bytes, else `400`): the topic records one crawl for the call and its page copies point at it (`files.web_crawl_id`, migration 0123), so the library lists the crawl as one entry. Without a crawl, each page with an http(s) `url` — and a `fetch-url` page — is a web source of its own (kind `page`, migration 0125; see Web sources), and its `origin` is `url`. Every stored text page starts with `# <title>`, `Source: <url>` and a blank line (`fetch-url` too; an HTML page that readability could not extract is stored as fetched).
-- `POST /kb/{id}/text` `{"title", "content"}` stores the text as a library file of its author (named after the title: `/` and `\` become `-`, cut to 255 bytes, `.txt` added unless it ends in `.txt`/`.md`/`.markdown`; deduplicated by content per author — a dedup hit keeps the existing file's name — and counted against the library quota) and adds the topic's copy (`origin: "text"`, the KB keeps the title, `userFileId` set). It is listed in `GET /library/files`, can be added to other topics, and removing it from a topic keeps the library file. The same text twice from the same author in one topic is `409 already_in_kb` (with `fileId`, except after a concurrent add); another author's identical text is their own file. `413 quota_exceeded` as for an upload — checked before the content is hashed, so an author at their quota gets it even for text they already have.
+- `POST /kb/{id}/text` takes `title`, `content`, optional `onDuplicate` (omitted, `""`, `"use_existing"`, or `"create_new"`; other values return 400) and optional `duplicateOf` (the confirmed library file's id). With no choice, a listed match returns `409 {"error":"duplicate_content","code":"duplicate_content","file":{"id":"…","name":"Original.md","createdAt":"2026-10-08T09:12:44Z","kbs":[{"kbId":"…","fileId":"…","status":"completed"}]}}` before writing. An unused file has `kbs: []`. A copy already in the topic, including a hidden file, takes precedence over the choice and quota check (`409 already_in_kb`, with `fileId` when known). A concurrent first submission that loses the library insert also receives the duplicate offer and leaves no blob or source link. Repeat with the returned id as `duplicateOf`: `use_existing` links that exact file and preserves its name, date and quota. `create_new` stores a separately quota-charged text file with its own id, title-derived name, new creation time and blob. An invalid confirmation id with a listed match returns a fresh offer. A reuse request with no listed match, or whose confirmed file disappears during linking, returns `409 {"error":"duplicate_file_unavailable","code":"duplicate_file_unavailable"}` and charges nothing. A miss with no choice or with a stale `create_new` follows ordinary ingest and can return `413 quota_exceeded`. Success is 201 with the topic copy and its `userFileId`. See [the file library contract](docs/api-contracts/user-file-library.md#post-apikbidtext-changed).
 - `GET /files/{id}/preview` (KB view + `previewSources`, checked in the handler) serves the same bytes as `/download` with `Content-Disposition: inline`, for the in-app preview (PDF viewer, image, audio and video players, text and Markdown sources). Same refusals as the download: `400` invalid id, `404` file / KB / blob missing, `403`.
 - `GET /files/{id}/text` (KB view + `previewSources`, checked in the handler like the preview) serves the source preview of a document the browser cannot render: Word (`.docx`), PowerPoint (`.pptx`), ODT, EPUB and TeX, matched by MIME type or extension. Response `{"text": "…", "markdown": false}`, the text the built-in parsers extract on demand (not cached; a Docling ingest may have read more layout than this). Refusals carry a `code`: `400` invalid id, `404` file / KB / blob missing, `403`, `415 unsupported_file_type` for any other format (PDF, spreadsheets, images, audio and plain text are previewed from `/preview`), `413 file_too_large` past 100 MiB, `422 file_unreadable`, `422 parse_timeout` (30 s).
 - Citations of a replaced source (Atlas#242, migration 0118): a replace removes the topic's old copy once the new one is indexed, but older answers keep citing the old copy's id. `GET /files/{id}/version` (KB view plus `seeSources` or `seeCitations`, checked in the handler; honours `X-KB-Preview-Role`) tells the source panel what such an id is: `{"state":"current"}` for a copy the topic holds, `{"state":"replaced","oldVersion":true|false,"replacedBy":"<id>","replacedByName":"…","replacedByMime":"…"}` for a copy a replace removed (swaps finished before migration 0118 were not recorded) — `oldVersion` (always present here) true while the older library file still exists (the replace did not delete it), `replacedBy` the copy that holds its place now, with its name and type (a replace may change the format; later replaces followed; all three omitted once that copy was removed from the topic), `404` for any other id. While `oldVersion` is true, `/download`, `/preview` and `/text` serve the old version under the old id with the gates of the topic it was in; once it is gone they answer `404 {"error","code":"source_replaced","replacedBy"}` (after those gates).
@@ -990,6 +1052,24 @@ Every user's personal file library; a KB's indexed copy references a library fil
 
 ### Chat
 
+Web chat and agent chat return `403 {"code":"kb_join_required","error":…}`
+when the caller has no membership of a published public topic — system admins
+and superadmins included, who can still read and manage it without one, and
+also in a role preview (`X-KB-Preview-Role`): previewing is no membership. The
+caller can join through `POST /kb/{id}/join` and retry.
+
+While a public topic is staged (`is_published = false`), a caller who joined
+it themselves keeps reading it and their chats on it, but every route on
+`kbUseChain` — sending (also editing and regenerating), attachments, answer
+feedback, generate, export, research, web search — and
+`POST /chats/{id}/branch` answer
+`403 {"code":"kb_not_published_readonly","error":…}` until it is published
+again (`chatReadOnly` on the KB). Explicit members, KB admins and owners and
+system admins are not affected. `POST /kb/{id}/chat?route=auto` never routes a
+turn into a topic the caller may not use this way (or has not joined): the
+router skips such topics, and a pick that fails the rule keeps the turn on
+`{id}`.
+
 | Method | Path |
 |---|---|
 | GET | `/kb/{id}/chats` |
@@ -1017,6 +1097,7 @@ Every user's personal file library; a KB's indexed copy references a library fil
 | DELETE | `/chats/{id}` |
 | POST | `/kb/{id}/chat` |
 | POST | `/kb/{id}/chats/{chatId}/messages/{messageId}/feedback` |
+| POST | `/library/chats/{chatId}/messages/{messageId}/feedback` (technical feedback) |
 | POST | `/kb/{id}/agui/chat` |
 | POST | `/kb/{id}/chat/attachment` |
 | POST | `/kb/{id}/chat/attachments` |
@@ -1042,10 +1123,10 @@ Every user's personal file library; a KB's indexed copy references a library fil
   view, including citation access. See the [async chat turn contract](docs/api-contracts/async-chat-turns.md).
 
 - `GET /kb/{id}/chats` lists the caller's chats in the KB, newest first. A chat made by branching carries `branchedFromChatId` (the chat it was copied from, which may have been deleted since). A chat whose messages fork inside it — two messages under one parent, as edits, regenerations and forks made before branching opened a new chat left them; prompt-enhancement rows do not count — carries `hasBranches: true`. A chat started in a role (`roleId` on `POST /kb/{id}/chat`, see "Behavior: roles and rules") carries `roleId`. A chat started in a preview (`X-KB-Preview-Role`, § "Previewing a KB as another role") carries `previewRole` (`view` | `edit`): its later turns and every read of its messages (`GET /chats/{id}/messages`) are served as that role, with or without the header, capped at the caller's current role; a turn previewing another role, or a preview turn in an ordinary chat, is `409 {"error": "chat was not started in this preview"}`. Branches keep `previewRole`; the agent chat does not continue such a chat. These keys are omitted when they do not apply.
-- `GET /chats` (authenticated) lists the caller's chats across every topic they can still open, newest activity first: every chat the caller keeps at hand (pinned or filed in a section; at most 500), and of the others the 200 most recently active. Each row is a row of `GET /kb/{id}/chats` plus the topic it belongs to: `kbName`, `kbVisibility` (`private` or `public`) and `kbRole`, the caller's effective role on the topic (`view`, `edit`, `admin`, `owner`). A chat in a topic the caller can no longer open (membership removed, topic unpublished) is not listed, and neither are library chats (`GET /library/chats`). The web UI's sidebar history reads it.
+- `GET /chats` (authenticated) lists the caller's chats across every topic they can still open, newest activity first: every chat the caller keeps at hand (pinned or filed in a section; at most 500), and of the others the 200 most recently active. Each row is a row of `GET /kb/{id}/chats` plus the topic it belongs to: `kbName`, `kbVisibility` (`private` or `public`) and `kbRole`, the caller's effective role on the topic (`view`, `edit`, `admin`, `owner`), and `chatReadOnly: true` on a chat that lies on a staged topic the caller joined themselves (it can be read and deleted, not continued or renamed; omitted otherwise). A chat in a topic the caller can no longer open (membership removed, topic unpublished) is not listed, and neither are library chats (`GET /library/chats`). The web UI's sidebar history reads it.
   - Pass `limit` (integer 1–200) to request a page. The response is `{"chats":[],"kept":[],"nextCursor":null}`. `chats` contains up to `limit` plain history rows. The first page includes up to 500 unfiltered kept rows, newest activity first. Later pages omit `kept`. All rows use the same fields as the bare array.
   - `sort=activity` (default) orders by `updatedAt`, and `sort=created` orders by `createdAt`. Both sort descending and break ties by descending chat ID. Send the opaque `nextCursor` as `cursor` with the same sort and filters to continue. A null cursor marks the last page. With `sort=activity` the key moves: a chat that gets activity after its page was read jumps above the cursor and no later page returns it, so refetch the first page when activity changes (or page by `sort=created`, whose key is fixed).
-  - Combine `kbId` (topic UUID), `section` (`my-topics`, `shared-topics`, or `discover`), and `since` (inclusive RFC 3339 lower bound on `updatedAt` in either sort). Private topics are in `my-topics` for an owner and `shared-topics` otherwise. Public topics in the caller's subscribed overview are in `shared-topics`, and other visible public topics are in `discover`.
+  - Combine `kbId` (topic UUID), `section` (`my-topics`, `shared-topics`, or `discover`), and `since` (inclusive RFC 3339 lower bound on `updatedAt` in either sort). Private topics are in `my-topics` for an owner and `shared-topics` otherwise. Public topics the caller is a member of (joined or granted a role) are in `shared-topics`, and other visible public topics are in `discover`.
   - Invalid paging parameters or a cursor issued for a different sort return `400`. Without `limit`, the endpoint returns the original bare array. Both response forms use `Cache-Control: no-cache`.
 - Topic, shared and library chat history rows include `turn` (the latest turn's `id`, `status`, nullable `reason` and `revision`, or null), `manualUnread`, its `manualUnreadRevision`, `unread` (the manual flag is set or the latest completed revision is newer than the owner's read revision), and the per-chat `seq`.
 - `POST /chats/{id}/unread` (authenticated, owner) takes no body and sets the manual unread flag. `POST /chats/{id}/read` advances the acknowledged completion revision across devices. Automatic receipts send `{"revision":2,"manual_unread_revision":0}` using the observed `manualUnreadRevision` to clear the manual flag only if it still matches. An explicit menu action omits `manual_unread_revision` to clear the flag unconditionally. Use `revision: 0` to clear the flag without acknowledging a completion. Both actions return 204 with the resulting `X-Chat-Manual-Unread-Revision` header and leave the chat's activity order intact. Committed changes use `chat.turn` on `GET /notifications/stream`, including for chats with `"turn":null`. See [Turn state in the history](docs/api-contracts/async-chat-turns.md#turn-state-in-the-history).
@@ -1053,7 +1134,7 @@ Every user's personal file library; a KB's indexed copy references a library fil
 - `PUT /chats/pin-order` (authenticated) with `{"chatIds": [...], "sectionId"}` saves the caller's own order of the chats of one section, front to back (the web UI sends it after a drag); without `sectionId` it is the order of "Angepinnt". The body is that section's whole order: a chat of it that is left out loses its place, and ids that are not the caller's chats in that section are ignored. The chat lists then carry `pinPosition` (1 = first) on those chats. A kept chat without `pinPosition` — added since the last save — sorts before the ordered ones, newest first. `204`; `400` for more than 500 ids or a malformed id.
 - `GET /chat-sections` (authenticated) lists the caller's own sections of the chat history in their order: `id`, `name`, `createdAt`. `POST /chat-sections` with `{"name"}` creates one (`201` with the section; `409` at 50 sections), `PATCH /chat-sections/{id}` with `{"name"}` renames it and `DELETE /chat-sections/{id}` removes it (`204` each); the chats of a deleted section go back to the plain history. `PUT /chat-sections/order` with `{"sectionIds": [...]}` saves the caller's own order of their sections, front to back (`204`; `400` for more than 50 ids or a malformed one): a section left out loses its place, ids that are not the caller's sections are ignored, and a section without a place — added since the last save — is listed after the ordered ones, oldest first. A name is one line of 1 to 60 characters (`400` otherwise). `404` when the section is not the caller's, does not exist, or the id is malformed.
 - `GET /chats/{id}` (authenticated, owner) returns one of the caller's chats as a row of the chat list, without `hasBranches`: `id`, `kbId` (`""` for a library chat), `title`, `type`, timestamps, `branchedFromChatId` when set. It lets a link name a chat by its id alone (the web UI's `/c/<chat>` URLs). `404` when the chat is not the caller's, does not exist, or the id is malformed.
-- `POST /chats/{id}/branch` (authenticated, owner) with `{"messageId"}` copies the conversation from its first message down to that message — the path only, not sibling versions — into a new chat of the caller in the same KB, and answers `201` with the new chat (`branchedFromChatId` = `{id}`) plus `copiedMessageId`, the copy of `messageId`. Without `messageId` the branch is empty (no `copiedMessageId`). The web UI branches for every way of taking a conversation elsewhere: "Verzweigen" at an answer; "Antwort neu generieren" at its question, then answers the copied question with `regenerateOfMessageId`; editing a question at the turn before it (empty for the first question), then sends the edit under `copiedMessageId`. Feedback is not copied; chat attachments are re-linked. `400` for a malformed `messageId`, `404` when the chat is not the caller's, is not an ordinary KB chat (library chats, research sessions and agent chats cannot be branched: their state is more than the message chain), or the message is not in it.
+- `POST /chats/{id}/branch` (authenticated, owner) with `{"messageId"}` copies the conversation from its first message down to that message — the path only, not sibling versions — into a new chat of the caller in the same KB, and answers `201` with the new chat (`branchedFromChatId` = `{id}`) plus `copiedMessageId`, the copy of `messageId`. Without `messageId` the branch is empty (no `copiedMessageId`). The web UI branches for every way of taking a conversation elsewhere: "Verzweigen" at an answer; "Antwort neu generieren" at its question, then answers the copied question with `regenerateOfMessageId`; editing a question at the turn before it (empty for the first question), then sends the edit under `copiedMessageId`. Feedback is not copied; chat attachments are re-linked. `400` for a malformed `messageId`, `404` when the chat is not the caller's, is not an ordinary KB chat (library chats, research sessions and agent chats cannot be branched: their state is more than the message chain), or the message is not in it. The branch is a new chat in the parent's KB, so the caller must still be allowed to chat there (the rule of `kbUseChain`): `403 {code: "kb_join_required"}` when the caller has no membership of a published public topic (after leaving it; system admins too), `403 {code: "kb_not_published_readonly"}` for a self-joined reader of a staged topic, `403` without a role on the KB; a chat started in a preview needs a role that may still preview.
 - `POST /kb/{id}/agui/chat` (KB view, `chat` rate limit) is the agent chat
   (AG-UI `RunAgentInput`, SSE response). It returns 404 unless
   `chat_agent_chat_enabled` is on for the KB. With `chat_async_turns_enabled`
@@ -1171,6 +1252,7 @@ characters, not bytes). Renaming does not change
 | `204` | Renamed (no body) |
 | `400` | Invalid or oversize JSON, empty title, a control character, or title over 200 characters |
 | `401` | Not authenticated |
+| `403` | `{"code":"kb_not_published_readonly"}`: the chat lies on a staged topic the caller joined themselves, so it is read-only, title included. Deleting it (`DELETE /chats/{id}`) stays allowed |
 | `404` | `{id}` is not a UUID, the chat does not exist, or it belongs to another user |
 
 **`GET /chat/rag-system-prompt?lang=de|en`** returns the fixed answer
@@ -1254,15 +1336,77 @@ All `generate/*` routes need KB view and use the `generate` rate limit. `briefin
 | Method | Path |
 |---|---|
 | POST | `/enhance` |
-| POST | `/kb/{id}/research` |
 | POST | `/kb/{id}/web-research` |
-| GET | `/research/{researchId}/status` |
-| GET | `/research/{researchId}/report` |
-| GET | `/research/deep/{deepChatId}` |
-| POST | `/research/{researchId}/abort` |
+| GET | `/kb/{id}/research-runs` |
+| GET | `/research/{runId}/status` |
+| GET | `/research/{runId}/events` |
+| POST | `/research/{runId}/abort` |
+| GET | `/library/files/{id}/docx` |
 | POST | `/kb/{id}/export/docx` |
 | POST | `/kb/{id}/export/bibtex` |
 | POST | `/research/{sessionId}/bibtex` |
+
+Web research (migration 0133) is a job of its own whose report ends as a
+**library source**: a library file of the runner with `origin: "research"`
+and a copy in the topic it was started from, indexed and citable like a
+text source (that library source is cited like any other source of the
+topic). The run goes on without the browser; only the cancel button stops
+it.
+
+- `POST /kb/{id}/web-research` `{topic, maxSteps?, language?, replacesFileId?}`
+  (gated like adding a source: KB edit with `addSources`; not in a role
+  preview; `research` rate limit) answers `202` with the run
+  `{id, kbId, goal, mode: "web", language, status: "running", createdAt, replacesFileId?}`
+  and queues it. `403` while `web_search_enabled` is off, `400` for an
+  empty topic or one over 2000 characters (counted in runes), `404` when
+  `replacesFileId` is not a research report in the caller's library, `429
+  {"code": "research_busy"}` while the caller has 3 runs working (in any
+  topic), `413 {"code": "quota_exceeded"}` (the library upload's body) when
+  the caller's library is full. The quota is checked only here: a run that
+  started stores its report even if the library filled up meanwhile.
+  `replacesFileId` runs a report again: the new report records the
+  old one as its earlier version (`replacesId`) and, in this topic, its
+  copy takes the old copy's place once indexed (the old library file stays).
+- `GET /kb/{id}/research-runs` (KB view): `{runs: [Run]}`, the caller's
+  runs still working in the topic, with `progress` (the latest progress
+  event), so the Sources panel shows them again after a reload.
+- `GET /research/{runId}/status` (the runner; a superadmin may read any):
+  the run. `status` is `running`, `complete` (with `userFileId`),
+  `cancelled` or `failed` (usually with `error`; do not require it). A run
+  whose worker died counts as `failed`, without `error`, once its last start
+  (`startedAt`, else `createdAt` while it waits in the queue) is longer ago
+  than the job timeout (2 h) plus 30 minutes; it then also leaves the
+  running list and the cap. Stop polling at any status but `running`.
+- `GET /research/{runId}/events` (the runner; a superadmin may open any):
+  an SSE stream that opens with
+  `{"type":"snapshot","run":Run}` and then relays the worker's progress
+  events (`started`, `planning`, `searching`, `synthesizing`, `finding`,
+  `complete` with the report, `error`, `cancelled`), then
+  `{"type":"saved","userFileId","fileId?"}` once the report is stored
+  (`fileId` = the topic copy; absent when the runner may no longer add
+  sources there or the topic is at its file limits, then the report is in
+  the library only). An `error` frame alone does not end the run: the relay
+  also sends one when the worker was silent for 10 minutes; the client asks
+  `…/status` once the stream closed. The stream ends
+  when the run does; for a run that ended already, after the snapshot; and
+  at once when the run cannot be read after subscribing (ask `…/status`).
+  Closing it does not stop the run.
+- `POST /research/{runId}/abort` (the runner; a superadmin may cancel
+  any): the cancel button; `200 {success, status: "cancelled"}`. The run
+  ends `cancelled` at once, the worker stops at its next check, and nothing
+  is stored, also a report the agent had begun. Once the worker began
+  storing the report it is too late: `409 {"code": "research_storing"}`
+  (the run completes). A run that ended already answers `200` with its
+  status. A worker that shuts down under a run does not cancel it: the job
+  is retried.
+- `GET /library/files/{id}/docx` (owner): a research report of the caller's
+  library as a Word document; `404` for any other file, `413` for a report
+  over 4 MiB.
+- The runner is told when the report is indexed (`research_completed`; at
+  the end of the run when it is kept in the library only or the topic holds
+  it already) or
+  when the run failed (`research_failed`), see
+  [`docs/api-contracts/notifications.md`](docs/api-contracts/notifications.md).
 
 ### RSS
 
@@ -1360,6 +1504,11 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 | GET | `/system-health/subsystems` |
 | POST | `/system-health/ai-check` |
 
+Chat and message totals and activity series use each record’s creation day.
+Chat deletion leaves those figures intact. The chat and message series and totals
+include the calendar days at both date-range endpoints. Feedback and retrieval
+quality still use live rows.
+
 ### Admin
 
 | Method | Path |
@@ -1397,6 +1546,15 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 | GET | `/admin/global-kbs/{id}/editors` |
 | POST | `/admin/global-kbs/{id}/editors` |
 | DELETE | `/admin/global-kbs/{id}/editors/{userId}` |
+| GET | `/admin/global-kbs/checkup` |
+| GET | `/admin/publication-proposals` |
+| GET | `/admin/publication-proposals/count` |
+| GET | `/admin/publication-proposals/{pid}` |
+| POST | `/admin/publication-proposals/{pid}/claim` |
+| POST | `/admin/publication-proposals/{pid}/accept` |
+| POST | `/admin/publication-proposals/{pid}/decline` |
+| POST | `/admin/publication-proposals/{pid}/reviews` |
+| POST | `/admin/publication-proposals/{pid}/reviews/{rid}/remind` |
 | GET | `/admin/audit-logs` |
 | POST | `/admin/reembed-all` |
 | POST | `/admin/agent/template` |
@@ -1416,7 +1574,16 @@ Requires `git_repo_enabled`; HTTPS only, optional access token stored encrypted.
 | PUT | `/admin/role-templates/order` |
 | PUT | `/admin/role-templates/{roleId}` |
 | DELETE | `/admin/role-templates/{roleId}` |
+| POST | `/admin/role-templates/role-writer/generate` |
+| POST | `/admin/role-templates/role-writer/revise` |
+| POST | `/admin/role-templates/role-writer/describe` |
 | GET | `/admin/agent-metrics` |
+| GET | `/admin/tech-reports` |
+| GET | `/admin/tech-reports/count` |
+| GET | `/admin/tech-reports/{groupId}` |
+| PATCH | `/admin/tech-reports/{groupId}` |
+| PUT | `/admin/tech-reports/{groupId}/read` |
+| GET | `/admin/tech-reports/{groupId}/reports/{reportId}/snapshot` |
 | GET | `/admin/feedback/chunks` |
 | GET | `/admin/mcp/status` |
 | POST | `/admin/mcp/reload` |
@@ -1429,10 +1596,13 @@ All admin routes need a system role of `admin` or `superadmin`; these are **supe
   **Links by e-mail.** `GET /admin/users/mail-status` answers `{available}`: whether the server can mail links (SMTP set up through `SMTP_*`, and a public URL for the link, `APP_PUBLIC_URL` or the first `ALLOWED_ORIGINS`). `POST /admin/users` with `"sendEmail": true` also mails the setup link to the new account's `email`. A mail that cannot go out at all is refused before the account exists, and before the other profile checks: `409 email_unavailable`, `400 account_no_email` (no `email` in the body), `400 email_invalid` (not one bare address, or longer than 254 bytes). Once the account exists, a failed delivery never loses it: the answer is still `201` with `user` and `passwordLink`, plus `email: {sent: true, to}` (`to` is the address the mail went to) or `email: {sent: false, code: "email_send_failed"}`; `email` is absent without `sendEmail`. `POST /admin/users/{id}/password-link/email` with `{token}` mails the account's open link — the one the token from the create or `password-link` answer belongs to — to the account's address and answers `200 {to}`, the address it went to. It issues nothing new, so the copy the admin holds stays valid. The checks run in this order: the rules of issuing a link (`403`, `404`, `409 not_local_account` / `system_account` / `account_disabled` / `local_auth_disabled`), `409 email_unavailable`, then the link (`409 password_link_stale`: used, replaced or expired), then the address (`409 account_no_email`, `409 email_invalid`); a failed delivery is `502 email_send_failed` (the link stays open; hand it on by copy). The mail is plain text, German first, then English (users keep their language only in the browser), with the link `<public URL>/setup-password#token=…`, its expiry in the chat's time zone (`chat_date_timezone`, default Europe/Berlin) and the app name (`institution_name` + `system_name`, else `APP_NAME_*`). It goes out inside the request, bounded to 20 seconds, and still goes out when the client disconnects; the token is never logged nor queued. A failure is logged with the delivery stage and the numeric SMTP reply code only, never the reply text (a relay can echo the message, link included); the mailer's error text itself carries no more than that, so no log or job record can hold the reply.
 - `GET /admin/configs/{id}/model-info` lists the provider's models (`GET /models`) as `{"models": [{"id", "contextWindow"}]}`, with the context window where the server reports one (vLLM: `max_model_len`); `502` when the provider cannot be reached. The admin saves a window per chat model as `contextWindow` in the `chat_models` entries of `POST`/`PATCH /admin/configs` (0 or absent = unknown, at most 10 000 000).
 - **Default model per kind.** Every model entry in the `chat_models`, `reasoning_models`, `embedding_models`, `rerank_models`, `tts_models` and `stt_models` lists of `GET /admin/configs` carries `isDefault`: the provider's default of that kind, the model every KB uses. Each non-empty kind has exactly one (chat and reasoning models are one kind, so the flag shows on the same model in both lists). `POST`/`PATCH /admin/configs` take `isDefault: true` on one entry of a list to make it the default; if several entries are flagged, the first wins. A list sent without a flag keeps the current default when that model is still in the list, otherwise the first model in the list becomes the default — so an admin UI that does not know the flag yet changes nothing by saving. Changing the default embedding model affects every KB without its own embedding model and needs a re-embed (`POST /admin/reembed-all`).
+- **Technical reports** (system admin). `GET /admin/tech-reports?status=open|resolved|all&kind=&model=&days=30&offset=0` returns `{groups, models, more}` (50 groups per page). Each group uses the latest report as its preview and includes a count. Reports with the same kind, model and error code join a group for 24 hours after its first report. A new occurrence in that window reopens a resolved group. `GET /admin/tech-reports/count` returns `{count}` for open groups. `GET /admin/tech-reports/{groupId}?cursor=` returns `{group, reports, nextCursor?}`: 50 reports per page, newest first, with topic, role, duration when recorded, and reporter name by consent; `nextCursor` (opaque) fetches the next page. `GET /admin/tech-reports/{groupId}/reports/{reportId}/snapshot` returns a frozen chat copy as the reporter saw it: system admins need no role on the topic, so when the reporter could not see citations the copy has no sources and no `[n]` markers and carries `citationsHidden: true` (a topic copy keeps them, see § Group feedback). `PATCH /admin/tech-reports/{groupId}` sets `{status: new|reviewing|resolved, note?, issueUrl?}` and returns 204. A transition to resolved sends `tech_report_resolved` once to each distinct reporter in the group. One technical report is recorded per answer. Each group carries `readAt` (set while it is read; one state for all system admins, unset by a new report in the group); `PUT …/{groupId}/read` `{read: true|false}` marks it. Setting a group „In Prüfung" (`reviewing`) or „Erledigt" (`resolved`) notifies its reporters (`tech_report_reviewing`, `tech_report_resolved`); back to `new` notifies nobody.
+- **Publication proposals** (system admin; see § Group feedback and publication). `GET /admin/publication-proposals?state=open|decided&limit=&cursor=` — `{items: [proposal + checkup: {met, total, ready, rating, failed}], nextCursor?}`, newest first, one page (`limit` 1–100, default 50; `nextCursor` is opaque and fetches the next page). Open rows carry the checkup summary, computed for the page at once; decided rows an empty one. `…/count` — `{open}` for the badge. `GET …/{pid}` — `{proposal (with reviews: [{id, reviewer, requestedBy?, note?, dueAt, recommendation?, comment?, submittedAt?, endedAt?, createdAt}]), checkup}`. `POST …/claim` moves a submitted proposal to `in_review` with the caller as `assignedAdmin` (no-op otherwise). `POST …/accept` publishes the topic in one step — public **and live** (`is_published = true`), the owner becomes a KB admin, a new category is created and linked, open reviews end — then screens its library files and tells the proposer and KB admins (`publication_accepted`). `POST …/decline` `{reason}` (required, ≤ 2000) — `publication_declined` with the reason. `POST …/reviews` `{userIds (1–10), dueDays?, note?}` asks people for an expert review: each without a membership gets a temporary view role (`kb_members.review_id`, `expires_at` = the deadline) until they submit, the deadline (end of that day, Europe/Berlin; default `publication_review_days`) passes or the proposal is decided — it ends at the deadline itself, the hourly sweep only deletes the row; a role the owner grants them meanwhile is permanent and stays; they get `publication_review_requested`. 200 `{requested, alreadyAsked: [userId]}`: someone who already has a review on this proposal (open, submitted or ended) keeps it and is not asked again. `POST …/reviews/{rid}/remind` re-sends `publication_review_due`. Decided or withdrawn: `409 publication_not_open`. Proposal states: `submitted` → `in_review` → `review_requested` → `accepted` \| `declined` \| `withdrawn`. The worker ends overdue reviews hourly and reminds reviewers two days before the deadline.
+- `GET /admin/global-kbs/checkup` — `{<kbId>: {met, total, ready, rating, failed}}`, the checkup summary of every public topic, computed for all of them at once (the full checkup with source stats is the detail's).
 - `GET /admin/global-kbs` lists the public KBs, each with `fileCount` and `lastIngestedAt` (omitted before the first successful ingest) — the two „Entdecken" card fields the admin list checks for completeness.
-- `/admin/role-templates` is „Vorlagen" › Rollen, the template roles of the catalog (`role_templates`; migration 0100 writes the default set — `chat` (the default), `summary` and `it` (Support), both starting with a sent instruction, and `filecheck` — and deletes the earlier `research`, `tutor`, `admin`, `editor`, moving the topics and chats that used them to `chat`; templates an admin created stay). `GET` lists them in display order as `[{id, icon, isDefault, enabled, name: {de, en}, description: {de, en}, prompt: {de, en}, cover: {from, to}, start, usedBy}]` — `usedBy` counts the KBs that use the role as their active role or on a start page card. `POST` (create; the server picks the `id`, `t-` + 8 hex) and `PUT /{roleId}` take the same shape without `id`/`usedBy` and answer with the list. `lang` (`de`, the default, or `en`) names the language the admin wrote in; after the save the server translates that language's texts into the other one in the background (fast-tier model, no KB), and until then — or when the translation fails — the other language keeps its texts, an empty German text taking the English one. `start` is how a chat in the role starts where a KB sets up none of its own (`null` = the input field): `{kind: "input"|"task"|"file", text: {de, en}, send, instruction: {de, en}, suggestions: {questionsOn, questionMode, dynamicCount, fixedQuestions: {de: [], en: []}}}`, checked like a shown start page card in both languages; the catalog (`GET /kb-behavior/catalog`) serves it per role in the asked language, shaped like a start page `roleStarts` entry. `400` for an unknown `icon` or `lang`, a missing name or prompt in `lang`, a name over 80, a description over 200 or a prompt over 8000 characters, a `cover` colour that is not `#RRGGBB`, a disabled default, or `isDefault: false` on the default (another role takes it instead — setting `isDefault` on one clears it on the previous). An empty English text falls back to the German one. `enabled: false` stops offering the role for new picks; KBs and chats that use it keep it, and the catalog still lists it with `enabled: false`. `DELETE /{roleId}`: `400` for the default, `409` while `usedBy > 0`. `PUT /order` takes `{ids}` naming every role once. A change reaches the other server and worker instances within 30 seconds.
+- `/admin/role-templates` is „Vorlagen" › Rollen, the template roles of the catalog (`role_templates`; migration 0100 writes the default set — `chat` (the default), `summary` and `it` (Support), both starting with a sent instruction, and `filecheck` — and deletes the earlier `research`, `tutor`, `admin`, `editor`, moving the topics and chats that used them to `chat`; templates an admin created stay). `GET` lists them in display order as `[{id, icon, isDefault, enabled, name: {de, en}, description: {de, en}, prompt: {de, en}, cover: {from, to}, start, rules, usedBy}]` — `usedBy` counts the KBs that use the role as their active role or on a start page card. `POST` (create; the server picks the `id`, `t-` + 8 hex) and `PUT /{roleId}` take the same shape without `id`/`usedBy` and answer with the list. `lang` (`de`, the default, or `en`) names the language the admin wrote in; after the save the server translates that language's texts into the other one in the background (fast-tier model, no KB), and until then — or when the translation fails — the other language keeps its texts, an empty German text taking the English one. `start` is how a chat in the role starts where a KB sets up none of its own (`null` = the input field): `{kind: "input"|"task"|"file", text: {de, en}, send, instruction: {de, en}, suggestions: {questionsOn, questionMode, dynamicCount, fixedQuestions: {de: [], en: []}}}`, checked like a shown start page card in both languages; the catalog (`GET /kb-behavior/catalog`) serves it per role in the asked language, shaped like a start page `roleStarts` entry. `rules` is the rule set a KB answering in the role uses: `{rules: {<catalog rule id>: bool}, customRules: [{id, text: {de, en}, on}]}`, a catalog rule it does not name being off as in a KB's set; `null` = the catalog's default rules (every template until an admin saves its rules); a `PUT` that leaves the field out keeps the stored rules. It is checked like a KB role's set in `lang` (unknown rule ids, at most 20 own rules, each 1–300 characters, ids unique) and its own rules' texts are translated with the other texts. `400` for an unknown `icon` or `lang`, a missing name or prompt in `lang`, a name over 80, a description over 200 or a prompt over 8000 characters, a `cover` colour that is not `#RRGGBB`, a disabled default, or `isDefault: false` on the default (another role takes it instead — setting `isDefault` on one clears it on the previous). An empty English text falls back to the German one. `enabled: false` stops offering the role for new picks; KBs and chats that use it keep it, and the catalog still lists it with `enabled: false`. `DELETE /{roleId}`: `400` for the default, `409` while `usedBy > 0`. `PUT /order` takes `{ids}` naming every role once. A change reaches the other server and worker instances within 30 seconds.
 - `GET /admin/kb-overview` is the KB-Übersicht (activity, freshness, sync status, RAGAS, injection flags per KB).
-- `POST /admin/kb/{id}/publish` makes a KB public but staged (`is_published = false`); `unpublish` needs a new owner, and `unpublish-impact` returns the numbers and owner candidates for its confirmation dialog.
+- `POST /admin/kb/{id}/publish` makes a KB public but staged (`is_published = false`); an open publication proposal of the topic is closed in the same transaction as `accepted` (no `decidedBy`) and its expert reviews end with their temporary access; `unpublish` needs a new owner, and removes self-joined memberships still at `view` (the only path that makes a topic private). Chats are kept. `unpublish-impact` returns `{subscribers, candidates}`, where `subscribers` counts those self-joined viewer memberships.
 - `GET /admin/feedback/chunks?kb_id=&limit=` lists the most net-negatively rated chunks; `GET /admin/agent-metrics` the orchestrator outcome distributions.
 - `POST /admin/mcp/reload` re-reads `mcp_servers` and returns the fresh per-server status.
 
@@ -1503,9 +1673,9 @@ All routes below are under `/api/v1` and require `Authorization: Bearer <api-key
 
 Notes:
 
-- `GET /api/v1/kb` rows carry the `capabilities` object (`seeSources`, `addSources`, `previewSources`, `downloadSources`, `seeCitations`, `manageSources`) resolved for the API key's owner, the same shape as the web API's KB list. The `api-user` system role adds no KB rights of its own; only the owner's KB roles count.
-- KB permissions are still enforced. A file selection (`selectedFileIds` on `POST /kb/{id}/chat`, `fileIds` on `POST /kb/{id}/research`) is not gated by the per-KB source permissions: any caller with KB view access may restrict a turn to chosen files.
-- `POST /api/v1/kb/{id}/research` supports streaming and non-streaming behavior.
+- `GET /api/v1/kb` lists the key owner’s memberships and all published public KBs, in one deduplicated list ordered by newest creation time, then descending ID. Apply `limit` (default 50, maximum 100) and `offset` to that list. Rows carry the `capabilities` object (`seeSources`, `addSources`, `previewSources`, `downloadSources`, `seeCitations`, `manageSources`) resolved for the API key's owner, the same shape as the web API's KB list. The `api-user` system role adds no KB rights of its own; only the owner's KB roles count.
+- Chat, research, chat listing, message listing, and MCP accept implicit public view access: no membership of a published public topic is needed. A self-joined reader of a staged topic (`is_published = false`) keeps the listings but is refused chat, research and MCP with `403 {"code":"kb_not_published_readonly"}` until it is published again, as on the web chat. A file selection (`selectedFileIds` on `POST /kb/{id}/chat`, `fileIds` on `POST /api/v1/kb/{id}/research`) is not gated by the per-KB source permissions: any caller with KB view access may restrict a turn to chosen files.
+- `POST /api/v1/kb/{id}/research` supports streaming and non-streaming behavior. It returns the report and stores nothing (no chat, no `sessionId`; before migration 0133 it saved a `research` chat).
 - Streaming responses (`POST /kb/{id}/chat` with `stream`, `POST /kb/{id}/research`) may carry SSE comment lines (`: ping`) in silent phases (model reasoning, slow tool calls): a keep-alive per the WHATWG SSE spec, carrying no `data:` payload. Clients that only parse `data:` lines are unaffected.
 - `POST /api/v1/kb/{id}/mcp` exposes the KB as an MCP server with the single tool `ask_kb` (KB view); `404` unless `mcp_server_enabled` is on.
 - Citations follow the key owner's `seeCitations` on the KB: without it, `POST /kb/{id}/chat`, `GET /kb/{id}/chats/{chatId}/messages` and `ask_kb` return no sources and no `[n]` markers (see the web API's [Citations](#citations)).
@@ -1520,6 +1690,17 @@ All routes below are under `/openai/v1` and require an API key.
 | POST | `/chat/completions` |
 
 Model IDs are exposed as `kb-{uuid}` and map directly to knowledge bases.
+`GET /openai/v1/models` lists the KBs the key owner may chat with: their
+memberships (not a staged topic they only joined themselves, which is
+read-only until it is published again), and for system admins also every
+staged public KB. Chat
+completions on a published public topic require membership from every caller,
+system admins included. Without one they return 403 with an instruction to
+join in the web app
+(`error.code = "kb_join_required"`); a self-joined reader of a staged topic
+gets 403 too until it is published again (`error.code =
+"kb_not_published_readonly"`). Other errors carry `error.code =
+"invalid_request"`.
 
 ### Source attribution
 
@@ -1628,7 +1809,7 @@ The Go server applies per-category Redis-backed rate limits:
 |---|---|---|
 | login | 5 / 15 min, failures only | `POST /api/auth/login`, `PATCH /api/users/{id}` (wrong `currentPassword`), `POST /api/auth/password-setup*` (unknown link) |
 | chat | 20 / min | `POST /api/kb/{id}/chat` |
-| research | 5 / min | `POST /api/kb/{id}/research`, `POST /api/kb/{id}/web-research` |
+| research | 5 / min | `POST /api/kb/{id}/web-research` |
 | generate | 10 / min | `POST /api/kb/{id}/generate/*`, `POST /api/kb/{id}/behavior/role-writer/*`, `POST /api/kb/{id}/description/generate` |
 | starter_questions | 30 / min | `GET /api/kb/{id}/starter-questions` |
 | api | 100 / min | `/api/v1/*`, `/openai/v1/*` |

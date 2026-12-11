@@ -316,8 +316,15 @@ func TestPreferencesDefaultsAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(prefs) != len(notifications.AllTypes) {
-		t.Fatalf("%d preferences, want %d", len(prefs), len(notifications.AllTypes))
+	// In-app-only types have no delivery choice, so they get no preference.
+	want := 0
+	for _, typ := range notifications.AllTypes {
+		if !typ.InAppOnly() {
+			want++
+		}
+	}
+	if len(prefs) != want {
+		t.Fatalf("%d preferences, want %d", len(prefs), want)
 	}
 	for _, p := range prefs {
 		if p.Delivery != p.Type.DefaultDelivery() {

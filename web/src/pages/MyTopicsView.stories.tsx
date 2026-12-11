@@ -144,11 +144,6 @@ function privateKb(over: Partial<KnowledgeBase> & { id: string; name: string }):
     userId: 'user-1',
     createdAt: '2026-01-05T09:00:00Z',
     isPro: false,
-    aiConfigId: null,
-    chatModel: null,
-    embeddingModel: null,
-    rerankModel: null,
-    ttsModel: null,
     visibility: 'private',
     memberCount: 1,
     myRole: 'owner',
@@ -674,7 +669,7 @@ export const OwnedOnly: Story = {
     await expect(canvas.getAllByRole('button', { name: /^Aktionen: / })).toHaveLength(3);
     const cardMenu = await openKbMenu(canvas, userEvent);
     await expect(cardMenu.getByRole('menuitem', { name: 'Löschen…' })).toBeInTheDocument();
-    await expect(cardMenu.queryByRole('menuitem', { name: 'Aus meiner Ansicht entfernen…' })).toBeNull();
+    await expect(cardMenu.queryByRole('menuitem', { name: 'Verlassen…' })).toBeNull();
     await userEvent.keyboard('{Escape}');
 
     /* ORACLE: Chromium's CSSOM, unchanged. The grid track list is the layout

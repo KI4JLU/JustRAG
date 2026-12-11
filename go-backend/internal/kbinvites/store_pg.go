@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/kbstartpage"
 	"github.com/justrag/go-backend/internal/pgxutil"
@@ -63,12 +64,16 @@ type LinkTarget struct {
 	Description *string `db:"description"`
 	IsGlobal    bool    `db:"is_global"`
 	IsPublished bool    `db:"is_published"`
-	// MemberRole is the caller's kb_members role, "" without a row.
+	// MemberRole is the caller's active kb_members role (kbaccess.
+	// ActiveMemberSQL), "" without a row or with an expired one: what feeds
+	// EffectiveRole, so an expired review grant shows nothing of the topic.
 	MemberRole string `db:"member_role"`
-	// InOverview: the KB shows in the caller's overview. A private KB does
-	// for its members; a public KB mirrors kb.ListGlobalKnowledgeBases — no
-	// opted_out row, and a membership, or published with a subscription or
-	// auto_subscribe.
+	// Temporary: that active row gives access but is no granted membership
+	// (kbaccess.TemporaryMemberSQL: a self-join or an expert review's
+	// access). The link still invites such a caller, and redeeming it makes
+	// the grant permanent.
+	Temporary bool `db:"temporary"`
+	// InOverview follows the presence of an active membership row.
 	InOverview bool `db:"in_overview"`
 	IsFavorite bool `db:"is_favorite"`
 }
@@ -160,7 +165,7 @@ func (s *PGStore) Revoke(ctx context.Context, kbID, linkID string) error {
 // links included. ErrNotFound when no such token exists.
 //
 // The description falls back to header_text for the same reason the catalog
-// does (kbsubs.Catalog): description has no editor in the UI, header_text is
+// does (kbcatalog.Catalog): description has no editor in the UI, header_text is
 // the blurb an admin actually writes.
 func (s *PGStore) Resolve(ctx context.Context, token, userID string) (LinkTarget, error) {
 	rows, err := pgxutil.QueryRows[LinkTarget](ctx, s.pool, `
@@ -170,21 +175,14 @@ func (s *PGStore) Resolve(ctx context.Context, token, userID string) (LinkTarget
 		       COALESCE(NULLIF(k.description, ''), NULLIF(k.header_text, '')) AS description,
 		       (k.visibility = 'public') AS is_global, k.is_published,
 		       COALESCE(m.role, '') AS member_role,
-		       CASE WHEN k.visibility <> 'public' THEN m.role IS NOT NULL
-		            ELSE NOT EXISTS (SELECT 1 FROM kb_subscriptions s
-		                             WHERE s.kb_id = k.id AND s.user_id = $2::uuid
-		                               AND s.state = 'opted_out')
-		                 AND (m.role IS NOT NULL
-		                      OR (k.is_published AND (k.auto_subscribe OR EXISTS (
-		                            SELECT 1 FROM kb_subscriptions s
-		                            WHERE s.kb_id = k.id AND s.user_id = $2::uuid
-		                              AND s.state = 'subscribed'))))
-		       END AS in_overview,
+		       COALESCE(`+kbaccess.TemporaryMemberSQL("m")+`, false) AS temporary,
+		       m.user_id IS NOT NULL AS in_overview,
 		       EXISTS (SELECT 1 FROM kb_favorites f
 		               WHERE f.kb_id = k.id AND f.user_id = $2::uuid) AS is_favorite
 		FROM kb_invite_links l
 		JOIN knowledge_bases k ON k.id = l.kb_id
 		LEFT JOIN kb_members m ON m.kb_id = k.id AND m.user_id = $2::uuid
+		                       AND `+kbaccess.ActiveMemberSQL("m")+`
 		WHERE l.token = $1`, token, userID)
 	if err != nil {
 		return LinkTarget{}, fmt.Errorf("Resolve: %w", err)
@@ -245,19 +243,16 @@ func (s *PGStore) Details(ctx context.Context, kbID string) (TopicDetails, error
 	return d, nil
 }
 
-// Redeem makes userID a member through token: it inserts the link's role,
-// clears a stale opt-out so the KB actually shows up, and counts the
-// redemption — all in one transaction, because a joiner who is granted
-// membership but keeps an opted_out row would be a member of a KB they cannot
-// see anywhere. kbmembers.LeaveKB is the precedent for one package owning a
-// kb_members + kb_subscriptions transaction.
+// Redeem grants the link role and records the redemption in one transaction.
 //
-// A link never changes an existing membership: someone who already has a
+// A link never changes a granted membership: someone who already has a
 // kb_members row keeps their role, whatever the link grants, and nothing is
 // written (AlreadyMember, Role = their role). Role changes go through the
-// members panel. ON CONFLICT DO NOTHING is what enforces that, race-free —
-// of two concurrent first redemptions by one person, exactly one inserts and
-// the other reports AlreadyMember.
+// members panel. The ON CONFLICT clause is what enforces that, race-free —
+// of two concurrent first redemptions by one person, exactly one writes and
+// the other reports AlreadyMember. The one row it does change is a temporary
+// one (a self-join or an expert review's access, kbaccess.TemporaryMemberSQL):
+// that is access, not a grant, and becomes the link's grant.
 //
 // A revoked link is ErrRevoked. The lookup does not lock the link (two people
 // joining through one link at once would deadlock on its counter update);
@@ -285,10 +280,17 @@ func (s *PGStore) Redeem(ctx context.Context, token, userID string) (RedeemResul
 			return ErrRevoked
 		}
 
+		// An existing membership stays as it is, except where the person has
+		// no grant yet (kbaccess.TemporaryMemberSQL): a self-joined reader or
+		// an expert review's temporary view access, active or expired. The
+		// link makes either a permanent membership with the link's role, so
+		// neither unpublishing nor the end of the review takes it back.
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kb_members (kb_id, user_id, role, created_by)
 			VALUES ($1::uuid, $2::uuid, $3, NULL)
-			ON CONFLICT (kb_id, user_id) DO NOTHING`, res.KBID, userID, linkRole)
+			ON CONFLICT (kb_id, user_id) DO UPDATE
+			    SET role = EXCLUDED.role, joined_public = false, review_id = NULL, expires_at = NULL
+			    WHERE `+kbaccess.TemporaryMemberSQL("kb_members"), res.KBID, userID, linkRole)
 		if err != nil {
 			return fmt.Errorf("Redeem: grant role: %w", err)
 		}
@@ -302,13 +304,6 @@ func (s *PGStore) Redeem(ctx context.Context, token, userID string) (RedeemResul
 			return nil
 		}
 		res.Role = linkRole
-
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM kb_subscriptions
-			WHERE kb_id = $1::uuid AND user_id = $2::uuid AND state = 'opted_out'`,
-			res.KBID, userID); err != nil {
-			return fmt.Errorf("Redeem: clear opt-out: %w", err)
-		}
 
 		// The counter is the number of distinct people who joined through
 		// this link (migration 0087). Only a join reaches this point, so the

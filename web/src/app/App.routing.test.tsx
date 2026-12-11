@@ -77,7 +77,7 @@ function memoryStorage(): Storage {
 const KB1 = {
   id: KB_ID, name: 'Prüfungsordnungen', description: null, userId: 'user-1',
   createdAt: '2026-01-01T00:00:00Z', isPro: false, isGlobal: false, myRole: 'owner',
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
 };
 
 const CHAT = (id: string, title: string) => ({
@@ -180,29 +180,234 @@ describe('App routing — signed in', () => {
     expect(path()).toBe(url);
   });
 
-  it.each(['leave', 'delete', 'unsubscribe'] as const)('updates sidebar history after topic removal (%s)', async action => {
-    const isPublic = action === 'unsubscribe';
-    const kb = { ...KB1, myRole: action === 'delete' ? 'owner' : 'view', isGlobal: isPublic, visibility: isPublic ? 'public' : 'private' };
+  /* Oracle: API.md § leaving and GET /api/chats — keeping chats goes through
+   * POST /leave and only where the impact reports canKeepChats (a published
+   * public topic); deleting them or the topic goes through DELETE. Leaving a
+   * private topic deletes the chats. The history drops deleted chats and
+   * keeps those of a public topic the caller can reopen. */
+  it.each([
+    { isPublic: true, deleteChats: false, deleteTopic: false, gone: false },
+    { isPublic: true, deleteChats: true, deleteTopic: false, gone: true },
+    { isPublic: false, deleteChats: true, deleteTopic: false, gone: true },
+    { isPublic: false, deleteChats: false, deleteTopic: true, gone: true },
+  ])('updates history when removing a topic (%j)', async ({ isPublic, deleteChats, deleteTopic, gone }) => {
+    const kb = { ...KB1, myRole: deleteTopic ? 'owner' : 'view', isGlobal: isPublic, visibility: isPublic ? 'public' : 'private' };
     const row = { ...CHATS[0], kbName: kb.name, kbRole: kb.myRole, kbVisibility: kb.visibility };
     const gets = mockedGet.getMockImplementation()!;
-    const remove = vi.mocked(axios.delete).mockResolvedValue({});
+    const remove = vi.mocked(axios.delete).mockResolvedValue({ data: { deletedChats: deleteChats ? 1 : 0 } });
+    const leave = vi.mocked(axios.post).mockResolvedValue({ data: { deletedChats: 0 } });
+    const written = () => remove.mock.calls.length + leave.mock.calls.length;
     mockedGet.mockImplementation((url, config) => {
-      if (url.endsWith(isPublic ? '/api/kb/global' : '/api/kb')) return Promise.resolve({ data: remove.mock.calls.length ? [] : [kb] });
-      if (url.endsWith('/membership/impact')) return Promise.resolve({ data: { chatCount: 1 } });
+      if (url.endsWith(isPublic ? '/api/kb/global' : '/api/kb')) return Promise.resolve({ data: written() ? [] : [kb] });
+      if (url.endsWith('/membership/impact')) return Promise.resolve({ data: { chatCount: 2, canKeepChats: isPublic } });
       if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [row], kept: [], nextCursor: null } });
       return gets(url, config);
     });
-    window.history.replaceState(null, '', action === 'delete' ? '/' : '/shared');
+    window.history.replaceState(null, '', deleteTopic ? '/' : '/shared');
     render(<App />);
-    const label = action === 'leave' ? translations.removeFromMyView.de : isPublic ? translations.unsubscribe.de : translations.delete.de;
+    const label = deleteTopic ? translations.delete.de : translations.leaveTopic.de;
     await screen.findByText(row.title, {}, SLOW);
     await userEvent.click(await screen.findByRole('button', { name: `${translations.kbActions.de}: ${kb.name}` }));
     await userEvent.click(await screen.findByRole('menuitem', { name: `${label}…` }));
+    if (!deleteTopic) {
+      const dialog = within(await screen.findByRole('alertdialog', { name: translations.leaveTopicTitle.de.replace('{name}', kb.name) }));
+      expect(dialog.getByText(translations[isPublic ? 'leaveTopicPublic' : 'leaveTopicPrivate'].de)).toBeVisible();
+      if (isPublic) {
+        const checkbox = dialog.getByRole('checkbox', { name: translations.leaveTopicDeleteChats.de.replace('{n}', '2') });
+        expect(checkbox).not.toBeChecked();
+        if (deleteChats) await userEvent.click(checkbox);
+      } else {
+        expect(dialog.queryByRole('checkbox')).toBeNull();
+        expect(dialog.getByText(translations.leaveTopicDeletesChats.de.replace('{n}', '2'))).toBeVisible();
+      }
+    }
     await userEvent.click(await screen.findByRole('button', { name: label }));
-    await waitFor(() => expect(remove).toHaveBeenCalledOnce());
+    await waitFor(() => expect(written()).toBe(1));
+    if (deleteTopic || deleteChats) {
+      expect(remove).toHaveBeenCalledWith(expect.stringMatching(deleteTopic ? /\/api\/kb\/[^/]+$/ : /\/membership$/));
+    } else {
+      expect(leave).toHaveBeenCalledWith(expect.stringMatching(/\/leave$/), { deleteChats: false });
+    }
     await heading('myTopics');
-    if (isPublic) expect(screen.getByText(row.title)).toBeVisible();
-    else await waitFor(() => expect(screen.queryByText(row.title)).toBeNull());
+    if (gone) await waitFor(() => expect(screen.queryByText(row.title)).toBeNull());
+    else expect(screen.getByText(row.title)).toBeVisible();
+  });
+
+  it('opens the public start page and enables chat after joining', async () => {
+    const unjoined = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin: 'public' };
+    const member = { ...unjoined, myRole: 'view', roleOrigin: 'member' };
+    const gets = mockedGet.getMockImplementation()!;
+    const join = vi.mocked(axios.post).mockResolvedValue({ data: { kbId: KB_ID, kbName: KB1.name, role: 'view' } });
+    vi.mocked(axios.put).mockResolvedValue({ status: 204 });
+    mockedGet.mockImplementation((url, config) => {
+      if (url.endsWith(`/api/kb/${KB_ID}`)) return Promise.resolve({ data: unjoined });
+      if (url.endsWith('/api/kb/global')) return Promise.resolve({ data: join.mock.calls.length ? [member] : [] });
+      return gets(url, config);
+    });
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    expect(await screen.findByTestId('chat-start-page')).toBeVisible();
+    expect(document.getElementById('chat-composer')).toBeNull();
+    // Opened by its address, the topic shows the join card first, as „Entdecken" does.
+    const card = await screen.findByRole('dialog');
+    expect(within(card).getByText(translations.joinInviteRoleViewTitle.de)).toBeVisible();
+    expect(within(card).getByText(translations.topicJoinDialogTitle.de)).toBeVisible();
+
+    // Before joining there is nothing to keep at hand: no favorite star.
+    expect(screen.queryByRole('button', { name: translations.addFavorite.de })).toBeNull();
+    await userEvent.click(within(card).getByRole('button', { name: translations.joinTopic.de }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await waitFor(() => expect(document.getElementById('chat-composer')).toBeVisible());
+    expect(path()).toBe(KB_URL);
+    expect(join).toHaveBeenCalledWith(expect.stringContaining(`/api/kb/${KB_ID}/join`));
+    await userEvent.click(screen.getByRole('button', { name: translations.sharedTopics.de }));
+    expect(await screen.findByRole('button', { name: `${translations.openKb.de}: ${KB1.name}` })).toBeVisible();
+  });
+
+  it('leaves for „Entdecken" when the join card of a linked topic is closed', async () => {
+    const unjoined = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin: 'public' };
+    const gets = mockedGet.getMockImplementation()!;
+    const join = vi.mocked(axios.post);
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: unjoined })
+      : gets(url, config));
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    const card = await screen.findByRole('dialog');
+    await userEvent.click(within(card).getByRole('button', { name: translations.cancel.de }));
+
+    await waitFor(() => expect(path()).toBe('/discover'));
+    expect(join).not.toHaveBeenCalled();
+  });
+
+  it('keeps a chat of a left public topic readable, with joining in place of the composer', async () => {
+    const left = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin: 'public' };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: left })
+      : gets(url, config));
+
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    expect(await screen.findByText(ANSWERS[C7], {}, SLOW)).toBeVisible();
+    expect(await screen.findByRole('button', { name: translations.joinTopic.de })).toBeVisible();
+    expect(screen.getByText(translations.topicRejoinPrompt.de)).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.getElementById('chat-composer')).toBeNull();
+  });
+
+  // Oracle: kbaccess.RequiresJoin — a published public topic takes a
+  // membership from system admins and superadmins too; once joined (a view
+  // row) their rung still resolves them to admin / owner.
+  it.each([
+    ['user', 'member', 'view', 'view'],
+    ['admin', 'systemAdmin', 'view', 'admin'],
+    ['superadmin', 'superadmin', 'view', 'owner'],
+  ])('shows the public composer for a joined %s with origin %s', async (role, roleOrigin, myRole, effectiveRole) => {
+    signIn(role);
+    const gets = mockedGet.getMockImplementation()!;
+    const kb = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole, roleOrigin, effectiveRole };
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: kb })
+      : gets(url, config));
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+
+    await topicOpen();
+    await waitFor(() => expect(document.getElementById('chat-composer')).toBeVisible());
+    expect(screen.queryByRole('button', { name: translations.joinTopic.de })).toBeNull();
+  });
+
+  it.each([
+    ['admin', 'systemAdmin', 'admin'],
+    ['superadmin', 'superadmin', 'owner'],
+  ])('offers joining to a %s who has not joined the public topic', async (role, roleOrigin, effectiveRole) => {
+    signIn(role);
+    const gets = mockedGet.getMockImplementation()!;
+    const kb = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin, effectiveRole };
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: kb })
+      : gets(url, config));
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+
+    await topicOpen();
+    // The join card comes first for them too.
+    const card = await screen.findByRole('dialog');
+    expect(within(card).getByRole('button', { name: translations.joinTopic.de })).toBeVisible();
+    expect(screen.getByText(translations.topicJoinPrompt.de)).toBeInTheDocument();
+    expect(document.getElementById('chat-composer')).toBeNull();
+  });
+
+  // The second row: a system admin opened a staged topic (no join needed) and
+  // it was published meanwhile; the refusal switches them to the join bar too.
+  it.each([
+    ['membership has ended', 'user', { isPublished: true, myRole: 'view', roleOrigin: 'member' }],
+    ['a staged topic was published meanwhile', 'admin', { isPublished: false, myRole: null, roleOrigin: 'systemAdmin', effectiveRole: 'admin' }],
+  ])('offers joining when a send reports that %s', async (_name, role, extra) => {
+    signIn(role);
+    const member = { ...KB1, isGlobal: true, visibility: 'public', ...extra };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url, config) => {
+      if (url.endsWith(`/api/kb/${KB_ID}`)) return Promise.resolve({ data: member });
+      if (url.includes(`/api/kb/${KB_ID}/files`)) {
+        return Promise.resolve({ data: [{ id: 'f1', name: 'po.pdf', status: 'completed', kbId: KB_ID }] });
+      }
+      return gets(url, config);
+    });
+    const send = vi.fn(async () => new Response(JSON.stringify({ code: 'kb_join_required' }), { status: 403 }));
+    const fallback = window.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => String(url).includes('/chat?stream=true')
+      ? send() : fallback(url, init));
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    const input = document.getElementById('chat-message-input')!;
+    await waitFor(() => expect(input.closest('[inert]')).toBeNull());
+    await userEvent.type(input, 'Was gilt für die Prüfung?{Enter}');
+
+    expect(await screen.findByText(translations.errorKbJoinRequired.de)).toBeVisible();
+    expect(screen.getByRole('button', { name: translations.joinTopic.de })).toBeVisible();
+    expect(document.getElementById('chat-composer')).toBeNull();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  // Oracle: API.md § Chat — a self-joined reader of a topic staged since it
+  // was loaded gets kb_not_published_readonly; the chat turns read-only (the
+  // notice replaces the composer, no join offer) and says why.
+  it('shows the chat read-only when a send reports the topic is not published', async () => {
+    const reader = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: 'view', roleOrigin: 'member' };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url, config) => {
+      if (url.endsWith(`/api/kb/${KB_ID}`)) return Promise.resolve({ data: reader });
+      if (url.includes(`/api/kb/${KB_ID}/files`)) {
+        return Promise.resolve({ data: [{ id: 'f1', name: 'po.pdf', status: 'completed', kbId: KB_ID }] });
+      }
+      return gets(url, config);
+    });
+    const send = vi.fn(async () => new Response(JSON.stringify({ code: 'kb_not_published_readonly' }), { status: 403 }));
+    const fallback = window.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => String(url).includes('/chat?stream=true')
+      ? send() : fallback(url, init));
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    const input = document.getElementById('chat-message-input')!;
+    await waitFor(() => expect(input.closest('[inert]')).toBeNull());
+    await userEvent.type(input, 'Was gilt für die Prüfung?{Enter}');
+
+    expect(await screen.findByText(translations.errorKbNotPublishedReadOnly.de)).toBeVisible();
+    expect(screen.getByText(translations.topicReadOnlyTitle.de)).toBeVisible();
+    expect(screen.queryByRole('button', { name: translations.joinTopic.de })).toBeNull();
+    expect(document.getElementById('chat-composer')).toBeNull();
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('writes the view into the URL and walks back and forward through it', async () => {
@@ -271,8 +476,31 @@ describe('App routing — signed in', () => {
     await waitFor(() => expect(path()).toBe('/'));
   });
 
-  it('opens the legal pages from their URL', async () => {
-    window.history.replaceState(null, '', '/privacy');
+  it.each(['/terms', '/privacy', '/accessibility'] as const)(
+    'opens %s from its URL, even before the AI-use notice is accepted', async (url) => {
+    // ORACLE: routing/legal.ts — the legal pages are public: rendered before
+    // the signed-in app, so neither its redirects nor the notice reach them.
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((u, config) => String(u).endsWith('/api/user/policy-acceptance')
+      ? Promise.resolve({ data: { version: 'v1', required: true } })
+      : gets(u, config));
+    window.history.replaceState(null, '', url);
+    render(<App />);
+    const key = ({ '/terms': 'termsOfUseTitle', '/privacy': 'privacyPolicyTitle', '/accessibility': 'accessibilityTitle' } as const)[url];
+    expect(await heading(key)).toBeInTheDocument();
+    expect(path()).toBe(url);
+    // The notice is a NoticeDialog (role alertdialog); its lookup never ran.
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(mockedGet.mock.calls.some(([u]) => String(u).endsWith('/api/user/policy-acceptance'))).toBe(false);
+
+    // Home from there is the signed-in app, and the notice it still owes.
+    await userEvent.click(screen.getByRole('link', { name: translations.goToApp.de.replace('{name}', 'JLU RAG') }));
+    expect(await screen.findByRole('alertdialog', {}, SLOW)).toBeInTheDocument();
+    expect(path()).toBe('/');
+  });
+
+  it('opens a legal page under any spelling the router matches (/Privacy)', async () => {
+    window.history.replaceState(null, '', '/Privacy');
     render(<App />);
     expect(await heading('privacyPolicyTitle')).toBeInTheDocument();
   });
@@ -939,6 +1167,12 @@ describe('App routing — settings dialogs', () => {
 });
 
 describe('App routing — before sign-in', () => {
+  it('opens a legal page under any spelling the router matches (/Privacy), signed out', async () => {
+    window.history.replaceState(null, '', '/Privacy');
+    render(<App />);
+    expect(await heading('privacyPolicyTitle')).toBeInTheDocument();
+  });
+
   it('opens a legal page from its URL without signing in', async () => {
     window.history.replaceState(null, '', '/terms');
     render(<App />);
@@ -947,7 +1181,7 @@ describe('App routing — before sign-in', () => {
 
   it('puts the legal page in the URL when its footer link is used', async () => {
     render(<App />);
-    await userEvent.click(await screen.findByRole('button', { name: translations.accessibility.de }));
+    await userEvent.click(await screen.findByRole('link', { name: translations.accessibility.de }));
     await heading('accessibilityTitle');
     expect(path()).toBe('/accessibility');
   });

@@ -24,7 +24,7 @@ type Type string
 // The notification types. Keep in sync with the contract's type table and
 // the web app's translations.
 const (
-	TypeKBUpdated       Type = "kb_updated"       // a subscribed topic got new or changed documents
+	TypeKBUpdated       Type = "kb_updated"       // a public topic the user joined got new or changed documents
 	TypeSourceUpdated   Type = "source_updated"   // an RSS/crawl/sync source added documents to the user's topic
 	TypeKBShared        Type = "kb_shared"        // a topic was shared with the user
 	TypeKBRemoved       Type = "kb_removed"       // someone removed the user from a topic they can no longer open
@@ -32,8 +32,32 @@ const (
 	TypeChatShared      Type = "chat_shared"      // a chat was shared with the user (producer ships with chat sharing)
 	TypeIngestCompleted Type = "ingest_completed" // the user's upload finished processing
 	TypeIngestFailed    Type = "ingest_failed"    // the user's upload failed
-	TypeAnnouncement    Type = "announcement"     // the system notice, mirrored into the feed
-	TypeRelease         Type = "release"          // a new version was deployed
+	// TypeResearchCompleted: the user's web research report is indexed in
+	// its topic (a library source now). TypeResearchFailed: the run failed,
+	// or its report could not be stored or indexed.
+	TypeResearchCompleted Type = "research_completed"
+	TypeResearchFailed    Type = "research_failed"
+	TypeAnnouncement      Type = "announcement" // the system notice, mirrored into the feed
+	TypeRelease           Type = "release"      // a new version was deployed
+
+	// Publishing a topic for everyone (internal/kbpublication).
+	TypePublicationProposed       Type = "publication_proposed"         // a topic was proposed (system admins)
+	TypePublicationReviewRequest  Type = "publication_review_requested" // the user is asked for an expert review
+	TypePublicationRecommendation Type = "publication_recommendation"   // an expert review came in (system admins)
+	TypePublicationReviewDue      Type = "publication_review_due"       // the user's expert review ends soon
+	TypePublicationAccepted       Type = "publication_accepted"         // the user's topic was published
+	TypePublicationDeclined       Type = "publication_declined"         // the proposal for the user's topic was declined
+
+	// Group feedback on a topic (internal/kbfeedback).
+	TypeFeedbackReceived Type = "feedback_received" // new feedback on a topic the user owns or administers
+	TypeFeedbackResolved Type = "feedback_resolved" // the user's feedback was worked on
+	TypeKBUpdateDue      Type = "kb_update_due"
+	// A technical report: the reporter's receipt, then the system admins
+	// taking it up („In Prüfung") and resolving it („Erledigt").
+	TypeTechReportReceived  Type = "tech_report_received"
+	TypeTechReportReviewing Type = "tech_report_reviewing"
+	TypeTechReportResolved  Type = "tech_report_resolved"
+	TypeRatingRequested     Type = "rating_requested" // the topic's owners ask the user to rate it
 )
 
 // AllTypes lists every Type in the order the preferences are shown.
@@ -41,6 +65,11 @@ var AllTypes = []Type{
 	TypeKBUpdated, TypeSourceUpdated,
 	TypeKBShared, TypeKBRoleChanged, TypeKBRemoved, TypeChatShared,
 	TypeIngestCompleted, TypeIngestFailed,
+	TypeResearchCompleted, TypeResearchFailed,
+	TypeFeedbackReceived, TypeFeedbackResolved, TypeRatingRequested, TypeKBUpdateDue,
+	TypeTechReportReceived, TypeTechReportReviewing, TypeTechReportResolved,
+	TypePublicationProposed, TypePublicationReviewRequest, TypePublicationRecommendation,
+	TypePublicationReviewDue, TypePublicationAccepted, TypePublicationDeclined,
 	TypeAnnouncement, TypeRelease,
 }
 
@@ -59,16 +88,40 @@ const (
 var AllCategories = []Category{CategoryTopics, CategoryShares, CategoryProcessing, CategoryAnnouncements}
 
 var typeCategory = map[Type]Category{
-	TypeKBUpdated:       CategoryTopics,
-	TypeSourceUpdated:   CategoryTopics,
-	TypeKBShared:        CategoryShares,
-	TypeKBRemoved:       CategoryShares,
-	TypeKBRoleChanged:   CategoryShares,
-	TypeChatShared:      CategoryShares,
-	TypeIngestCompleted: CategoryProcessing,
-	TypeIngestFailed:    CategoryProcessing,
-	TypeAnnouncement:    CategoryAnnouncements,
-	TypeRelease:         CategoryAnnouncements,
+	TypeKBUpdated:         CategoryTopics,
+	TypeSourceUpdated:     CategoryTopics,
+	TypeKBShared:          CategoryShares,
+	TypeKBRemoved:         CategoryShares,
+	TypeKBRoleChanged:     CategoryShares,
+	TypeChatShared:        CategoryShares,
+	TypeIngestCompleted:   CategoryProcessing,
+	TypeIngestFailed:      CategoryProcessing,
+	TypeResearchCompleted: CategoryProcessing,
+	TypeResearchFailed:    CategoryProcessing,
+	TypeAnnouncement:      CategoryAnnouncements,
+	TypeRelease:           CategoryAnnouncements,
+
+	TypeFeedbackReceived:    CategoryTopics,
+	TypeFeedbackResolved:    CategoryTopics,
+	TypeRatingRequested:     CategoryTopics,
+	TypeKBUpdateDue:         CategoryTopics,
+	TypeTechReportReceived:  CategoryProcessing,
+	TypeTechReportReviewing: CategoryProcessing,
+	TypeTechReportResolved:  CategoryProcessing,
+
+	TypePublicationProposed:       CategoryTopics,
+	TypePublicationReviewRequest:  CategoryTopics,
+	TypePublicationRecommendation: CategoryTopics,
+	TypePublicationReviewDue:      CategoryTopics,
+	TypePublicationAccepted:       CategoryTopics,
+	TypePublicationDeclined:       CategoryTopics,
+}
+
+// InAppOnly is true for the reporter's receipt of a technical report: it
+// answers the reporter's own action, so it is neither configurable nor
+// mailed. The later updates (in review, resolved) follow the preferences.
+func (t Type) InAppOnly() bool {
+	return t == TypeTechReportReceived
 }
 
 // Valid reports whether t is a known type.

@@ -150,7 +150,7 @@ func (s *wiringStore) AddMessage(_ context.Context, p AddMessageParams) (*Messag
 	s.added = append(s.added, p)
 	return &MessageRow{ID: p.Role + "-msg-id", ChatID: p.ChatID, Role: p.Role, Content: p.Content}, nil
 }
-func (s *wiringStore) UpdateMessageFeedback(context.Context, string, string, string, *string, *string) error {
+func (s *wiringStore) UpdateMessageFeedback(context.Context, string, string, string, FeedbackInput) error {
 	return nil
 }
 func (s *wiringStore) UpdateMessageVerification(context.Context, string, *MessageVerification) error {

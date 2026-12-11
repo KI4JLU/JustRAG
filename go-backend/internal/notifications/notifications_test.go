@@ -60,7 +60,13 @@ func TestTypeCategories(t *testing.T) {
 		TypeKBUpdated: CategoryTopics, TypeSourceUpdated: CategoryTopics,
 		TypeKBShared: CategoryShares, TypeKBRemoved: CategoryShares, TypeKBRoleChanged: CategoryShares, TypeChatShared: CategoryShares,
 		TypeIngestCompleted: CategoryProcessing, TypeIngestFailed: CategoryProcessing,
+		TypeResearchCompleted: CategoryProcessing, TypeResearchFailed: CategoryProcessing,
 		TypeAnnouncement: CategoryAnnouncements, TypeRelease: CategoryAnnouncements,
+		TypeFeedbackReceived: CategoryTopics, TypeFeedbackResolved: CategoryTopics, TypeRatingRequested: CategoryTopics,
+		TypeKBUpdateDue: CategoryTopics, TypeTechReportReceived: CategoryProcessing, TypeTechReportReviewing: CategoryProcessing, TypeTechReportResolved: CategoryProcessing,
+		TypePublicationProposed: CategoryTopics, TypePublicationReviewRequest: CategoryTopics,
+		TypePublicationRecommendation: CategoryTopics, TypePublicationReviewDue: CategoryTopics,
+		TypePublicationAccepted: CategoryTopics, TypePublicationDeclined: CategoryTopics,
 	}
 	if len(AllTypes) != len(want) {
 		t.Fatalf("AllTypes has %d types, contract lists %d", len(AllTypes), len(want))
@@ -106,6 +112,8 @@ func TestValidatePreferences(t *testing.T) {
 		{"unknown type", []Preference{{"x", DeliveryOff}}, false},
 		{"unknown delivery", []Preference{{TypeKBShared, "push"}}, false},
 		{"duplicate", []Preference{{TypeKBShared, DeliveryOff}, {TypeKBShared, DeliveryInApp}}, false},
+		{"no setting", []Preference{{TypeTechReportReceived, DeliveryEmail}}, false},
+		{"update has one", []Preference{{TypeTechReportResolved, DeliveryEmail}}, true},
 	}
 	for _, c := range cases {
 		if err := validatePreferences(c.prefs); (err == nil) != c.ok {
@@ -163,6 +171,19 @@ func TestRenderEmail(t *testing.T) {
 		"kbTitle": "K", "count": float64(3)}}, "A", "")
 	if !strings.Contains(body, "3 Dateien") || strings.Contains(body, "/notifications") {
 		t.Errorf("coalesced ingest body: %q", body)
+	}
+	subject, body := RenderEmail(Notification{Type: TypeResearchCompleted, Data: map[string]any{
+		"kbTitle": "K", "goal": "Klimawandel"}}, "A", "")
+	if subject != "[A] Webrecherche fertig: Klimawandel" || !strings.Contains(body, "„Klimawandel“") || !strings.Contains(body, "„K“") {
+		t.Errorf("research completed: %q / %q", subject, body)
+	}
+	_, body = RenderEmail(Notification{Type: TypeResearchCompleted, Data: map[string]any{"goal": "Klimawandel"}}, "A", "")
+	if !strings.Contains(body, "liegt in deiner Bibliothek.") || strings.Contains(body, "durchsuchbar") {
+		t.Errorf("research completed, library only: %q", body)
+	}
+	_, body = RenderEmail(Notification{Type: TypeResearchFailed, Data: map[string]any{"goal": "G", "reason": "kaputt"}}, "A", "")
+	if !strings.Contains(body, "„G“ hat keinen") || !strings.Contains(body, "Grund: kaputt") {
+		t.Errorf("research failed: %q", body)
 	}
 }
 

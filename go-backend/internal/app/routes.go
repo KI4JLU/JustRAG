@@ -56,13 +56,14 @@ import (
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbassistant"
 	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/kbcatalog"
 	"github.com/justrag/go-backend/internal/kbcategories"
 	"github.com/justrag/go-backend/internal/kbconfig"
+	"github.com/justrag/go-backend/internal/kbfeedback"
 	"github.com/justrag/go-backend/internal/kbfilters"
 	"github.com/justrag/go-backend/internal/kbinvites"
 	"github.com/justrag/go-backend/internal/kbmembers"
 	"github.com/justrag/go-backend/internal/kbstartpage"
-	"github.com/justrag/go-backend/internal/kbsubs"
 	"github.com/justrag/go-backend/internal/kbvisibility"
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
@@ -82,6 +83,7 @@ import (
 	"github.com/justrag/go-backend/internal/openaicompat"
 	"github.com/justrag/go-backend/internal/owuicompat"
 	"github.com/justrag/go-backend/internal/parser"
+	"github.com/justrag/go-backend/internal/parser/docling"
 	"github.com/justrag/go-backend/internal/pipeline"
 	"github.com/justrag/go-backend/internal/policyaccept"
 	"github.com/justrag/go-backend/internal/prompts"
@@ -110,7 +112,10 @@ import (
 type routeCtx struct {
 	// notify turns domain events (shares, the system notice) into
 	// notifications; set before the route groups register.
-	notify          *notifications.Producers
+	notify *notifications.Producers
+	// feedbackHandler serves the group feedback routes; set by
+	// registerPublicationRoutes before the chat routes install its hook.
+	feedbackHandler *kbfeedback.Handler
 	mux             *http.ServeMux
 	infra           *serverInfra
 	cfg             *config.Config
@@ -157,7 +162,8 @@ type routeCtx struct {
 	superadminChain func(http.HandlerFunc) http.Handler
 	adminChain      func(http.HandlerFunc) http.Handler
 	kbViewChain     func(http.HandlerFunc) http.Handler
-	// kbUseChain: KB role view, and open to a request that previews a role
+	// kbUseChain also requires joining when the only access is public view.
+	// It admits a request that previews a role
 	// (kbaccess.PreviewRoleHeader) even when it writes. For the routes that
 	// use a KB without changing it — chat, generate, export, research — so a
 	// previewing admin can ask questions as the previewed role. Every other
@@ -435,6 +441,7 @@ func setupRoutes(ctx context.Context, mux *http.ServeMux, infra *serverInfra, cf
 	registerAdminRoutes(rc)
 	registerKBRoutes(rc, inviteRL)
 	registerSearchRoutes(rc, searchRL, globalsearch.NewStore(infra.db.Main))
+	registerPublicationRoutes(rc)
 	stopChatTurns, turnRunner, turnReader := registerChatTurnRoutes(ctx, rc, notificationPub)
 	registerChatRoutes(ctx, rc, chatRL, starterRL, generateRL, turnRunner, turnReader)
 	registerFileRoutes(rc)
@@ -875,7 +882,7 @@ func registerLibraryRoutes(rc *routeCtx) {
 	h := userfiles.NewHandler(store, ingester, rc.infra.stor, tabularUploadLimits{reader: rc.chatStore}, quota)
 	h.SetDeleter(rc.cascadeDeleter)
 	// KB uploads and add-from-library go through the same library.
-	rc.filesHandler.SetLibrary(libraryAdapter{Ingester: ingester, store: store})
+	rc.filesHandler.SetLibrary(libraryAdapter{Ingester: ingester, PGStore: store})
 	rc.filesHandler.SetAdopter(userfiles.NewAdopter(userfiles.NewAdoptStore(rc.infra.db.Main), store, rc.infra.stor, quota))
 	wrap := func(f http.HandlerFunc) http.Handler { return rc.authMw.Authenticate(f) }
 	rc.mux.Handle("GET /api/library/files", wrap(h.List))
@@ -910,15 +917,7 @@ func registerLibraryRoutes(rc *routeCtx) {
 // files.Library surface the KB file handlers need.
 type libraryAdapter struct {
 	*userfiles.Ingester
-	store userfiles.Store
-}
-
-func (a libraryAdapter) Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error) {
-	return a.store.Get(ctx, ownerID, id)
-}
-
-func (a libraryAdapter) VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error) {
-	return a.store.VersionCandidates(ctx, ownerID, id)
+	*userfiles.PGStore
 }
 
 func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
@@ -949,8 +948,8 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// rather than auth-only, because it addresses one KB by id: the chain's
 	// RequireKBRole(view) is the whole access decision, and the handler
 	// deliberately carries no visibility predicate of its own. Serves the
-	// discovery panel, where opening a not-yet-subscribed public KB needs the
-	// full row that GET /api/kb/global (subscription-filtered) will not return.
+	// discovery panel, where opening an unjoined public KB needs the
+	// full row that GET /api/kb/global will not return.
 	rc.mux.Handle("GET /api/kb/{id}", rc.kbViewChain(kbHandler.GetKnowledgeBase))
 
 	// Per-KB settings (registry-driven RAG-pipeline overrides). This and the
@@ -1023,25 +1022,20 @@ func registerKBRoutes(rc *routeCtx, inviteRL *middleware.RedisRateLimiter) {
 	// transfer-owner and membership sit on kbViewChain, not kbAdminChain:
 	// RequireKBRole has no owner tier to gate on without also excluding
 	// superadmins (they resolve to RoleOwner and must be let through), and
-	// membership/impact + DELETE /membership apply to any member leaving,
+	// membership/impact, DELETE /membership and POST /leave apply to any member leaving,
 	// admin or not. Each handler enforces its own tighter check.
 	rc.mux.Handle("POST /api/kb/{id}/transfer-owner", rc.kbViewChain(kbMembersHandler.TransferOwner))
+	rc.mux.Handle("POST /api/kb/{id}/join", rc.kbViewChain(kbMembersHandler.JoinPublicKB))
 	rc.mux.Handle("DELETE /api/kb/{id}/membership", rc.kbViewChain(kbMembersHandler.LeaveKB))
+	rc.mux.Handle("POST /api/kb/{id}/leave", rc.kbViewChain(kbMembersHandler.Leave))
 	rc.mux.Handle("GET /api/kb/{id}/membership/impact", rc.kbViewChain(kbMembersHandler.MembershipImpact))
 
-	// Subscription — display comfort only, never an access grant. Access to a
-	// published public KB already comes from rule 4 of kbaccess.EffectiveRole;
-	// the handler itself rejects private/unpublished KBs with 409.
-	kbSubsHandler := kbsubs.NewHandler(kbsubs.NewStore(rc.infra.db.Main))
-	rc.mux.Handle("PUT /api/kb/{id}/subscription", rc.kbViewChain(kbSubsHandler.Subscribe))
-	rc.mux.Handle("DELETE /api/kb/{id}/subscription", rc.kbViewChain(kbSubsHandler.Unsubscribe))
-	rc.mux.Handle("GET /api/kb/catalog", rc.authMw.Authenticate(http.HandlerFunc(kbSubsHandler.Catalog)))
+	kbCatalogHandler := kbcatalog.NewHandler(kbcatalog.NewStore(rc.infra.db.Main))
+	rc.mux.Handle("GET /api/kb/catalog", rc.authMw.Authenticate(http.HandlerFunc(kbCatalogHandler.Catalog)))
 
 	// Per-user topic filters — the shell's chip row ("Alle" / "Favoriten" /
 	// the caller's own categories). Display state only: a favorite or a tag
 	// grants nothing, and nothing in the access ladder reads either table.
-	// A favorite is not a subscription: subscribing (above) decides whether a
-	// global topic is in the overview, the star pins any topic to the chip.
 	//
 	// The {id} routes sit on kbViewChain rather than auth-only: starring is
 	// not a privilege, but it should only be possible on a topic the caller
@@ -1377,7 +1371,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	// caller attached".
 	mcpRegistry.RegisterBuiltin(builtin.NewMemoryWrite(sessionMemoryStore, nil))
 
-	// AP-A4: adapter that translates the kb.Store's ListKnowledgeBases
+	// AP-A4: adapter that translates the KB membership list
 	// result into the candidate shape the chat-side router expects.
 	// Lives here in routes (the wiring layer) instead of inside the
 	// chat package so the chat package doesn't gain a dependency on
@@ -1426,6 +1420,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		chat.WithSiteConfigReader(rc.chatStore),
 		chat.WithKBConfigStore(rc.kbConfigStore),
 		chat.WithKBAccess(rc.kbAccessStore),
+		feedbackHookOption(rc),
 		chat.WithAsynqClient(rc.infra.asynqClient),
 		chat.WithToolDispatcher(&chat.MCPDispatcher{Registry: mcpRegistry, SiteConfig: rc.chatStore}),
 		chat.WithSessionMemory(sessionMemoryStore),
@@ -1482,7 +1477,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		chat.WithLibraryChat(
 			rc.chatStore,
 			userfiles.NewStore(rc.infra.db.Main),
-			libraryTextSource(rc),
+			libraryTextSource(ctx, rc),
 		),
 		// Chat attachments (migration 0090): chat-scoped user files stored
 		// through the library ingester (shared quota and dedup), read with the
@@ -1602,6 +1597,9 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	rc.mux.Handle("GET /api/library/chats", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.ListLibraryChats)))
 	rc.mux.Handle("GET /api/library/chats/{id}", rc.authMw.Authenticate(http.HandlerFunc(chatHandler.GetLibraryChat)))
 
+	rc.mux.Handle("POST /api/library/chats/{chatId}/messages/{messageId}/feedback",
+		rc.authMw.Authenticate(http.HandlerFunc(chatHandler.SubmitFeedback)))
+
 	// Chat — feedback
 	rc.mux.Handle("POST /api/kb/{id}/chats/{chatId}/messages/{messageId}/feedback", rc.kbUseChain(chatHandler.SubmitFeedback))
 }
@@ -1631,8 +1629,9 @@ func registerFileRoutes(rc *routeCtx) {
 }
 
 // registerRoleWriterRoutes mounts the role edit screen's AI help: one
-// synchronous LLM call each, for KB admins, on the generate budget, on the
-// fast tier (model_tier_fast, else the default chat model).
+// synchronous LLM call each, for KB admins (and system admins editing a role
+// template), on the generate budget, on the fast tier (model_tier_fast, else
+// the default chat model).
 func registerRoleWriterRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimiter) {
 	h := kbbehavior.NewRoleWriterHandler(rc.aiResolver, func(ctx context.Context) string {
 		return chat.ChatModelTierFast(ctx, rc.chatStore)
@@ -1646,6 +1645,11 @@ func registerRoleWriterRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimi
 	rc.mux.Handle("POST /api/kb/{id}/behavior/role-writer/generate", generateRL.Middleware(llmTimeout(rc.kbAdminChain(h.Generate))))
 	rc.mux.Handle("POST /api/kb/{id}/behavior/role-writer/revise", generateRL.Middleware(llmTimeout(rc.kbAdminChain(h.Revise))))
 	rc.mux.Handle("POST /api/kb/{id}/behavior/role-writer/describe", generateRL.Middleware(llmTimeout(rc.kbAdminChain(h.Describe))))
+	// The same help in „Vorlagen": a role template's editor is the KB role
+	// editor, for system admins and without a KB.
+	rc.mux.Handle("POST /api/admin/role-templates/role-writer/generate", generateRL.Middleware(llmTimeout(rc.adminChain(h.Generate))))
+	rc.mux.Handle("POST /api/admin/role-templates/role-writer/revise", generateRL.Middleware(llmTimeout(rc.adminChain(h.Revise))))
+	rc.mux.Handle("POST /api/admin/role-templates/role-writer/describe", generateRL.Middleware(llmTimeout(rc.adminChain(h.Describe))))
 }
 
 func registerContentGenRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimiter) {
@@ -1671,42 +1675,6 @@ func registerContentGenRoutes(rc *routeCtx, generateRL *middleware.RedisRateLimi
 	}
 }
 
-// dispatchResearchAction resolves the request-time conflict between the
-// /api/research/deep/{deepChatId} subtree and the action endpoints
-// /api/research/{researchId}/{status|report}. Both share the same
-// 4-segment shape, so ServeMux can't disambiguate them statically (see
-// the comment at the registration site).
-//
-// The literal "deep" can never collide with a real session ID: research
-// session IDs are the `chats.id` column, typed `uuid PRIMARY KEY DEFAULT
-// gen_random_uuid()` (migration 0000). Postgres rejects any non-UUID value
-// for that column, so a generated ID equal to "deep" is impossible at the
-// schema level — this is a hard guarantee, not a naming convention.
-func dispatchResearchAction(h *research.Handler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		researchID := r.PathValue("researchId")
-		action := r.PathValue("action")
-
-		if researchID == "deep" {
-			// Path is /api/research/deep/{deepChatId}; the captured
-			// {action} segment is actually the deep chat ID.
-			r.SetPathValue("deepChatId", action)
-			h.DeepChatSSE(w, r)
-			return
-		}
-
-		switch action {
-		case "status":
-			h.GetStatus(w, r)
-		case "report":
-			r.SetPathValue("sessionId", researchID)
-			h.ExportReport(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	}
-}
-
 func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimiter) {
 	relay := sserelay.New(rc.infra.rdb.Client, rc.infra.asynqClient)
 	// Wire the shared SSE relay into the KG graph handler so the /graph/stream
@@ -1714,7 +1682,13 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	if rc.kgGraphHandler != nil {
 		rc.kgGraphHandler.SetRelay(relay)
 	}
-	researchHandler := research.NewHandler(rc.chatStore, relay, rc.aiResolver, rc.searchService, rc.infra.rdb.Client)
+	researchLibrary := userfiles.NewStore(rc.infra.db.Main)
+	researchHandler := research.NewHandler(research.NewRunStore(rc.infra.db.Main), relay, rc.infra.asynqClient,
+		rc.infra.rdb.Client, rc.chatStore, researchLibrary, rc.infra.stor)
+	researchQuota := userFileQuota{reader: rc.chatStore}
+	researchHandler.SetQuotaCheck(func(ctx context.Context, ownerID string) error {
+		return userfiles.CheckRoom(ctx, researchLibrary, researchQuota, ownerID, 0)
+	})
 
 	// Misc endpoints — enhance, export (auth required)
 	miscHandler := misc.NewHandler(rc.aiResolver)
@@ -1733,20 +1707,16 @@ func registerResearchRoutes(rc *routeCtx, researchRL *middleware.RedisRateLimite
 	// Legacy routes (kept for backwards compat with any direct API callers).
 	rc.mux.Handle("POST /api/research/{sessionId}/bibtex", rc.authMw.Authenticate(http.HandlerFunc(miscHandler.ResearchBibtex)))
 
-	// Research endpoints sharing /api/research/{x}/{y}.
-	//
-	// Go's ServeMux refuses to register both
-	//   GET /api/research/deep/{deepChatId}
-	//   GET /api/research/{researchId}/{status|report}
-	// because /api/research/deep/status matches both with no clear winner
-	// (literal "deep" wins segment 3, literal "status" wins segment 4) —
-	// it panics at startup. The single combined pattern below dispatches
-	// at request time instead. A real research session ID is a UUID, so
-	// the literal "deep" cannot collide with one in practice.
-	rc.mux.Handle("GET /api/research/{researchId}/{action}", rc.authMw.Authenticate(http.HandlerFunc(dispatchResearchAction(researchHandler))))
-	rc.mux.Handle("POST /api/kb/{id}/research", researchRL.Middleware(rc.kbUseChain(researchHandler.StartResearch)))
-	rc.mux.Handle("POST /api/kb/{id}/web-research", researchRL.Middleware(rc.kbUseChain(researchHandler.StartWebResearch)))
-	rc.mux.Handle("POST /api/research/{researchId}/abort", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.Abort)))
+	// Web research (Atlas#314): a run is a job of its own whose report ends
+	// as a library source of the topic, so starting one is gated like adding
+	// a source. The stream only listens: closing it does not stop the run,
+	// the cancel button (abort) does.
+	rc.mux.Handle("POST /api/kb/{id}/web-research", researchRL.Middleware(rc.kbAddSourcesChain(researchHandler.StartWebResearch)))
+	rc.mux.Handle("GET /api/kb/{id}/research-runs", rc.kbViewChain(researchHandler.ListRunning))
+	rc.mux.Handle("GET /api/research/{runId}/status", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.GetStatus)))
+	rc.mux.Handle("GET /api/research/{runId}/events", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.Events)))
+	rc.mux.Handle("POST /api/research/{runId}/abort", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.Abort)))
+	rc.mux.Handle("GET /api/library/files/{id}/docx", rc.authMw.Authenticate(http.HandlerFunc(researchHandler.ExportLibraryReport)))
 }
 
 func registerPublicAPIRoutes(rc *routeCtx, apiRL *middleware.RedisRateLimiter) {
@@ -1762,33 +1732,36 @@ func registerPublicAPIRoutes(rc *routeCtx, apiRL *middleware.RedisRateLimiter) {
 	rc.mux.Handle("POST /openai/v1/chat/completions", apiRL.Middleware(apiKeyAuth.Authenticate(http.HandlerFunc(openaiHandler.ChatCompletions))))
 
 	publicHandler := publicapi.NewHandler(&publicAPIDeps{PGStore: rc.chatStore, kbStore: rc.kbStore}, rc.aiResolver, rc.searchService)
-	publicHandler.SetResearchDeps(rc.chatStore, rc.infra.rdb.Client)
+	publicHandler.SetResearchDeps(rc.infra.rdb.Client)
 	publicHandler.SetUsageRecorder(usage.NewRecorder(rc.infra.db.Main))
 	publicHandler.SetFileDates(&fileDatesAdapter{store: rc.filesStore})
 	// Only for the degenerate-run guard's limit — this surface otherwise
 	// runs the pipeline with a nil site-config reader by design.
 	publicHandler.SetSiteConfig(rc.chatStore)
 
+	// The agent surfaces need no membership of a published public topic,
+	// but a self-joined reader of a staged one may only read
+	// (RequireKBAgentUse on the routes that use the KB).
 	rc.mux.Handle("GET /api/v1/kb", apiRL.Middleware(apiKeyAuth.Authenticate(http.HandlerFunc(publicHandler.ListKBs))))
 	rc.mux.Handle("GET /api/v1/kb/{id}/chats", apiRL.Middleware(apiKeyAuth.Authenticate(
 		rc.kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(publicHandler.ListChats)))))
 	rc.mux.Handle("GET /api/v1/kb/{id}/chats/{chatId}/messages", apiRL.Middleware(apiKeyAuth.Authenticate(
 		rc.kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(publicHandler.GetMessages)))))
 	rc.mux.Handle("POST /api/v1/kb/{id}/chat", apiRL.Middleware(apiKeyAuth.Authenticate(
-		rc.kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(publicHandler.SendMessage)))))
+		rc.kbMw.RequireKBAgentUse()(http.HandlerFunc(publicHandler.SendMessage)))))
 	rc.mux.Handle("POST /api/v1/kb/{id}/research", apiRL.Middleware(apiKeyAuth.Authenticate(
-		rc.kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(publicHandler.Research)))))
+		rc.kbMw.RequireKBAgentUse()(http.HandlerFunc(publicHandler.Research)))))
 
 	// KB-as-MCP-server: expose each KB as an MCP server (one tool, ask_kb).
 	// Gated by the mcp_server_enabled site_config flag (default off); per-KB
-	// access is enforced by the same apiKeyAuth + RequireKBRole(kbaccess.RoleView)
-	// chain as the public chat endpoint.
+	// access is enforced by the same apiKeyAuth + RequireKBAgentUse chain as
+	// the public chat endpoint.
 	mcpAnswerer := mcpserver.NewPipelineAnswerer(rc.aiResolver, rc.searchService, rc.chatStore, rc.chatStore,
 		mcpserver.WithFileDates(&fileDatesAdapter{store: rc.filesStore}))
 	mcpKBHandler := mcpserver.NewHandler(mcpAnswerer, rc.chatStore)
 	mcpKBHandler.SetUsageRecorder(usage.NewRecorder(rc.infra.db.Main))
 	rc.mux.Handle("POST /api/v1/kb/{id}/mcp", apiRL.Middleware(apiKeyAuth.Authenticate(
-		rc.kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(mcpKBHandler.ServeHTTP)))))
+		rc.kbMw.RequireKBAgentUse()(http.HandlerFunc(mcpKBHandler.ServeHTTP)))))
 
 	// The system notice banner, for automation (a monitoring job switching it
 	// on during an outage). The API key's owner must be an admin or a
@@ -1988,25 +1961,30 @@ func (a *fileDatesAdapter) FileDatesByIDs(ctx context.Context, ids []string) (ma
 	return out, nil
 }
 
-// kbRouterCandidateAdapter implements chat.KBRouterCandidateLister by
-// re-using kb.Store's existing ListKnowledgeBases query (which already
-// returns owned + shared + global-published rows). The translation is
-// trivial — strip everything except id, name, description.
-//
-// Lives in this package (not chat/) so the chat package stays free of
-// a kb dependency. The adapter caps the candidate list at 100 — KB
-// fan-outs beyond that don't fit one router LLM call anyway.
+// The router moves the conversation before creating it, so candidates must
+// be topics the caller may use: joined ones, minus staged topics the caller
+// only reads (kbaccess.StagedReadOnly, via KBRow.ChatReadOnly for the
+// caller's system role). Unjoined public topics are reachable through the
+// Atlas#228 agent tools, /api/v1 and MCP. The chat handler checks the pick
+// again (kbaccess.MayUse), since the model may answer any id.
 type kbRouterCandidateAdapter struct {
 	store *kb.PGStore
 }
 
 func (a *kbRouterCandidateAdapter) ListKBRouterCandidates(ctx context.Context, userID string) ([]prompts.KBRouterCandidate, error) {
-	rows, err := a.store.ListKnowledgeBases(ctx, userID, 100, 0)
+	rows, err := a.store.ListMemberKnowledgeBases(ctx, userID, 100, 0)
 	if err != nil {
 		return nil, err
 	}
+	sysRole := ""
+	if u := auth.UserFromContext(ctx); u != nil && u.ID == userID {
+		sysRole = u.Role
+	}
 	out := make([]prompts.KBRouterCandidate, 0, len(rows))
 	for _, r := range rows {
+		if r.ResolveCapabilities(sysRole); r.ChatReadOnly {
+			continue
+		}
 		desc := ""
 		if r.Description != nil {
 			desc = *r.Description
@@ -2148,11 +2126,31 @@ func registerOWUICompatRoutes(rc *routeCtx) {
 }
 
 // libraryTextSource is the text source of library chat and chat
-// attachments: the built-in parser factory, and screening each library file
-// once for prompt injection (Atlas#246).
-func libraryTextSource(rc *routeCtx) *chat.LibraryTextSource {
-	src := chat.NewLibraryTextSource(rc.infra.stor, parser.DefaultFactoryWith(nil))
+// attachments: the parsers of the ingest (Docling first when docling_enabled,
+// read at startup like the worker), and screening each library file once for
+// prompt injection (Atlas#246).
+func libraryTextSource(ctx context.Context, rc *routeCtx) *chat.LibraryTextSource {
+	// The settings reads go to the database at startup: bounded, and
+	// cancelled with the startup context.
+	bctx, cancel := context.WithTimeout(ctx, doclingStartupTimeout)
+	dc := buildDoclingClient(bctx, rc.chatStore, rc.aiResolver)
+	cancel()
+	if dc != nil {
+		slog.Info("docling parser enabled for library text and chat attachments", "base_url", dc.BaseURL())
+	}
+	src := chat.NewLibraryTextSource(rc.infra.stor, libraryParserFactory(dc))
 	src.SetScreening(libscreen.NewStore(rc.infra.db.Main), rc.chatStore)
 	src.SetFacts(libfacts.NewStore(rc.infra.db.Main))
 	return src
+}
+
+// doclingStartupTimeout bounds the server's startup read of the docling_*
+// settings (a failed read leaves Docling off, as in the worker).
+const doclingStartupTimeout = 10 * time.Second
+
+// libraryParserFactory is the parser factory of library text: the built-in
+// parsers behind the Docling ones (none when dc is nil), each Docling attempt
+// bounded by chat.LibraryDoclingTimeout.
+func libraryParserFactory(dc *docling.Client) *parser.Factory {
+	return parser.DefaultFactoryWith(nil, doclingFrontParsers(dc, chat.LibraryDoclingTimeout)...)
 }

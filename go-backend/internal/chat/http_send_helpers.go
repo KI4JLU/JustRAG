@@ -14,7 +14,9 @@ import (
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/aibudget"
+	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/observability"
@@ -122,17 +124,20 @@ func messageTextError(userID, message string) string {
 // `?route=auto`. ResolveKBViaRouter is fail-open at every step — on
 // disabled gate, missing lister, LLM error, or below-threshold
 // confidence, it returns the original kbID unchanged so the rest of
-// the pipeline behaves identically. The override happens before the
-// chat-level permission check so the resolved KB is the one whose
-// access is validated downstream.
-func (h *Handler) maybeRouteKB(ctx context.Context, r *http.Request, userID, kbID, message string) (context.Context, string) {
+// the pipeline behaves identically.
+//
+// The requested KB passed the route gate (kbaccess.RequireKBUse); the
+// router's pick did not. So the pick is taken only when the caller may use
+// it the same way (routedKBUsable) — otherwise the turn stays on the
+// requested KB — and this runs before the chat row and the usage record.
+func (h *Handler) maybeRouteKB(ctx context.Context, r *http.Request, user *auth.Claims, kbID, message string) (context.Context, string) {
 	if r.URL.Query().Get("route") != "auto" {
 		return ctx, kbID
 	}
 	resolvedKBID, _, rerr := ResolveKBViaRouter(
 		ctx, h.aiResolver, h.siteConfigReader,
 		h.kbRouterCandidates,
-		userID, kbID, message,
+		user.ID, kbID, message,
 		true,
 	)
 	if rerr != nil {
@@ -141,9 +146,42 @@ func (h *Handler) maybeRouteKB(ctx context.Context, r *http.Request, userID, kbI
 	if resolvedKBID == "" || resolvedKBID == kbID {
 		return ctx, kbID
 	}
+	if !h.routedKBUsable(ctx, user, resolvedKBID) {
+		logctx.From(ctx).Info("rag.kb_router.refused",
+			"requested_kb_id", kbID, "resolved_kb_id", resolvedKBID)
+		return ctx, kbID
+	}
 	logctx.From(ctx).Info("rag.kb_router.override",
 		"requested_kb_id", kbID, "resolved_kb_id", resolvedKBID)
 	return logctx.WithKB(ctx, resolvedKBID), resolvedKBID
+}
+
+// routedKBUsable applies kbaccess.MayUse — the check RequireKBUse makes —
+// to the router's pick: a membership (not only the public view) and not a
+// self-joined reader of a staged topic. Fails closed: without a KB access
+// store, for a missing KB or on a lookup error the pick is not taken.
+func (h *Handler) routedKBUsable(ctx context.Context, user *auth.Claims, kbID string) bool {
+	if h.kbAccess == nil {
+		return false
+	}
+	kb, err := h.kbAccess.GetKBByID(ctx, kbID)
+	if err != nil || kb == nil {
+		if err != nil {
+			logctx.From(ctx).Warn("kb_router: load routed kb", "error", err, "resolved_kb_id", kbID)
+		}
+		return false
+	}
+	memberRole, err := h.kbAccess.GetKBRole(ctx, kbID, user.ID)
+	if err != nil {
+		logctx.From(ctx).Warn("kb_router: routed kb role", "error", err, "resolved_kb_id", kbID)
+		return false
+	}
+	ok, err := kbaccess.MayUse(ctx, h.kbAccess, kb, user.Role, memberRole, user.ID)
+	if err != nil {
+		logctx.From(ctx).Warn("kb_router: routed kb use check", "error", err, "resolved_kb_id", kbID)
+		return false
+	}
+	return ok
 }
 
 // resolveOrCreateChat returns the chat ID to use for this turn and the
@@ -849,6 +887,7 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 	// tool loop with zero tools would be pointless scaffolding, so that case
 	// falls through to the plain streaming answer below instead.
 	runAnswerTools := shouldRunAnswerToolsLoop(useAnswerTools, catalog)
+	answerModel := h.answerModel(ctx, p.kbID)
 	if runAnswerTools {
 		answerTrace := answerToolSteps(func(pl map[string]any) { stream.emit(ctx, pl) })
 		shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, answerTools.systemPrompt(systemPrompt), p.history, p.userMessage)
@@ -967,6 +1006,7 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 		ParentMessageID: &p.userMsgID,
 		Conflicts:       ConflictsForWire(p.chatCtx.Conflicts),
 		Trajectory:      steps.stored(),
+		Diagnostics:     completionDiagnostics(answerModel, streamStart),
 	}
 	if deep || stream.async != nil {
 		answer.StructuredTable = p.chatCtx.StructuredTable
@@ -1033,7 +1073,13 @@ func (h *Handler) writeJSONResponse(ctx context.Context, w http.ResponseWriter, 
 
 	nonStreamStart := time.Now()
 	shapedSystem, shapedHistory, shapedQuestion := shapeAnswer(ctx, p.chatCtx, systemPrompt, p.history, p.userMessage)
-	result, err := ai.GenerateCompletionWithHistory(ctx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel != "")
+	genCtx := ctx
+	if p.reasoningLevel == "" {
+		// Reasoning off means off: a reasoning-flagged model thinks by default.
+		genCtx = ai.WithoutThinking(ctx)
+	}
+	answerModel := h.answerModel(ctx, p.kbID)
+	result, err := ai.GenerateCompletionWithHistory(genCtx, h.aiResolver, shapedHistory, shapedQuestion, shapedSystem, p.kbID, p.reasoningLevel != "")
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: generate completion", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to generate response")
@@ -1077,6 +1123,7 @@ func (h *Handler) writeJSONResponse(ctx context.Context, w http.ResponseWriter, 
 		Reasoning:       reasoningPtr,
 		ParentMessageID: &p.userMsgID,
 		Conflicts:       ConflictsForWire(p.chatCtx.Conflicts),
+		Diagnostics:     completionDiagnostics(answerModel, nonStreamStart),
 	})
 	if err != nil {
 		logctx.From(ctx).Error("chat.send: save AI message", "error", err, "chat_id", p.chatID, "kb_id", p.kbID)

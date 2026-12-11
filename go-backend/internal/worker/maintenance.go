@@ -63,6 +63,11 @@ type MaintenanceConfig struct {
 	// were recorded (migration 0123), once per start. Nil disables it.
 	LegacyCrawlBackfill interface{ Run(ctx context.Context) }
 
+	// LegacyResearchBackfill turns the research chats from before reports
+	// became library files (migration 0133) into library files, after start
+	// and hourly while any are left. Nil disables it.
+	LegacyResearchBackfill interface{ Run(ctx context.Context) }
+
 	// TabularOrphanInterval is how often the tabular orphan-table sweep
 	// runs. Default: 6 hours.
 	TabularOrphanInterval time.Duration
@@ -112,6 +117,14 @@ type MaintenanceConfig struct {
 	// (notifications.PGStore.Prune). Nil disables the loop.
 	NotificationPruner interface {
 		Prune(ctx context.Context, olderThan time.Time) (int64, error)
+	}
+
+	// UpdateDueSweep checks topic freshness on the hourly publication sweep.
+	UpdateDueSweep func(context.Context)
+	// PublicationSweeper ends overdue expert reviews and reminds reviewers
+	// whose deadline is near (kbpublication.Handler.Sweep).
+	PublicationSweeper interface {
+		Sweep(ctx context.Context)
 	}
 
 	// NotificationRetention is how long a notification is kept.
@@ -392,6 +405,38 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 		})
 	}
 
+	// Expert review deadlines: first pass 3 min after start, then hourly.
+	if cfg.PublicationSweeper != nil || cfg.UpdateDueSweep != nil {
+		sweep := func() {
+			if cfg.PublicationSweeper != nil {
+				cfg.PublicationSweeper.Sweep(ctx)
+			}
+			if cfg.UpdateDueSweep != nil {
+				cfg.UpdateDueSweep(ctx)
+			}
+		}
+		launch("publication_review_sweep", func() {
+			startupDelay := time.NewTimer(3 * time.Minute)
+			defer startupDelay.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-startupDelay.C:
+				sweep()
+			}
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					sweep()
+				}
+			}
+		})
+	}
+
 	// Library orphan sweep (P4-R3): first run 10 min after start, then every
 	// 6h; the sweeper's Run owns the schedule.
 	if cfg.UserFileOrphanSweeper != nil {
@@ -403,6 +448,12 @@ func StartMaintenance(ctx context.Context, cfg MaintenanceConfig) (stop func()) 
 	if cfg.LegacyCrawlBackfill != nil {
 		launch("legacy_crawl_backfill", func() {
 			cfg.LegacyCrawlBackfill.Run(ctx)
+		})
+	}
+
+	if cfg.LegacyResearchBackfill != nil {
+		launch("legacy_research_backfill", func() {
+			cfg.LegacyResearchBackfill.Run(ctx)
 		})
 	}
 

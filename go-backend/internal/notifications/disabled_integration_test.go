@@ -169,7 +169,7 @@ func TestDisabledAccountGetsNoEntries(t *testing.T) {
 	}
 }
 
-func TestFileFinishedSkipsDisabledSubscriber(t *testing.T) {
+func TestFileFinishedSkipsDisabledMember(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	p := newProducers(pool)
@@ -177,20 +177,20 @@ func TestFileFinishedSkipsDisabledSubscriber(t *testing.T) {
 	sub := makeUser(t, pool, "")
 	off := makeUser(t, pool, "")
 	kb := makeKB(t, pool, owner, "public", true)
-	subscribe(t, pool, kb, sub)
-	subscribe(t, pool, kb, off)
+	addMember(t, pool, kb, sub, "view")
+	addMember(t, pool, kb, off, "view")
 	setDisabled(t, pool, off, true)
 	p.FileFinished(ctx, makeFile(t, pool, kb, owner, "completed", "upload"))
 	if got := entries(t, pool, sub); got["kb_updated"] != 1 {
-		t.Fatalf("enabled subscriber: %v", got)
+		t.Fatalf("enabled member: %v", got)
 	}
 	if got := entries(t, pool, off); len(got) != 0 {
-		t.Fatalf("disabled subscriber told: %v", got)
+		t.Fatalf("disabled member told: %v", got)
 	}
 	setDisabled(t, pool, off, false)
 	p.FileFinished(ctx, makeFile(t, pool, kb, owner, "completed", "upload"))
 	if got := entries(t, pool, off); got["kb_updated"] != 1 {
-		t.Fatalf("re-enabled subscriber: %v", got)
+		t.Fatalf("re-enabled member: %v", got)
 	}
 }
 

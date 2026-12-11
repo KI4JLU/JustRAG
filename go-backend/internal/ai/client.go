@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -220,6 +221,12 @@ type ChatRequest struct {
 	// enable_thinking, so the switch must be sent explicitly. nil → dropped via
 	// omitempty (non-reasoning calls keep their original request bytes).
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
+	// ContinueFinalMessage and AddGenerationPrompt are vLLM extensions: with
+	// continue_final_message=true and add_generation_prompt=false the model
+	// continues the last (assistant) message instead of starting a new turn.
+	// Only the thinking-budget continuation sets them (thinking_budget.go).
+	ContinueFinalMessage bool  `json:"continue_final_message,omitempty"`
+	AddGenerationPrompt  *bool `json:"add_generation_prompt,omitempty"`
 }
 
 // ThinkingChatTemplateKwargs returns the chat_template_kwargs that switch a
@@ -455,19 +462,25 @@ type RerankRequest struct {
 // RerankResult holds a single reranked document result.
 // Both relevance_score and score are parsed because different providers use
 // different field names; use NormalizedScore to read whichever is populated.
+// Pointers tell an absent field from a score of exactly 0.
 type RerankResult struct {
-	Index          int     `json:"index"`
-	RelevanceScore float64 `json:"relevance_score"`
-	Score          float64 `json:"score"`
+	Index          int      `json:"index"`
+	RelevanceScore *float64 `json:"relevance_score"`
+	Score          *float64 `json:"score"`
 }
 
-// NormalizedScore returns RelevanceScore when positive, otherwise Score.
-// Mirrors the ChatUsage.CachedTokens() pattern for provider-shape normalization.
+// NormalizedScore returns RelevanceScore when present, otherwise Score.
+// Negative scores are valid: jina-reranker-v3 returns them for most
+// documents. A result with neither field is NaN, which response validation
+// rejects (the search then falls back to the RRF order).
 func (r RerankResult) NormalizedScore() float64 {
-	if r.RelevanceScore > 0 {
-		return r.RelevanceScore
+	switch {
+	case r.RelevanceScore != nil:
+		return *r.RelevanceScore
+	case r.Score != nil:
+		return *r.Score
 	}
-	return r.Score
+	return math.NaN()
 }
 
 // RerankResponse is the response from the rerank endpoint.

@@ -244,6 +244,10 @@ export interface Message {
     feedback?: 'positive' | 'negative' | null;
     feedbackComment?: string;
     feedbackUpdatedAt?: string;
+    /** Why a negative feedback was given (FEEDBACK_REASONS). */
+    feedbackReason?: FeedbackReason;
+    /** The giver let the topic's owners see question and answer. */
+    feedbackShared?: boolean;
     isDeepSearch?: boolean;
     verification?: MessageVerification | null;
     traceId?: string | null;
@@ -346,11 +350,6 @@ export interface KnowledgeBase {
     isPublished?: boolean;
     headerText?: string | null;
     examplePrompts?: string | null;
-    aiConfigId: string | null;
-    chatModel: string | null;
-    embeddingModel: string | null;
-    rerankModel: string | null;
-    ttsModel: string | null;
     language?: 'en' | 'de';
     systemPrompt?: string | null;
     // Card information-scent metadata (improvement #6) — returned by the KB list
@@ -416,6 +415,12 @@ export interface KnowledgeBase {
     roleGrantedBy?: { firstName?: string | null; lastName?: string | null; username: string; role?: KbRole | null } | null;
     /** GET /api/kb/{id} answered with X-KB-Preview-Role: the role effectiveRole and capabilities were resolved as. */
     previewRole?: KbPreviewRole;
+    /**
+     * The caller joined this public topic themselves and it is not published
+     * at the moment: their chats stay readable, but the chat routes refuse
+     * with kb_not_published_readonly until it is published again.
+     */
+    chatReadOnly?: boolean;
 }
 
 export type KbRoleOrigin = 'member' | 'public' | 'systemAdmin' | 'superadmin';
@@ -611,9 +616,9 @@ export interface ChatEntry {
     kbId: string;
     userId: string;
     title: string;
-    // The backend stores and returns 'academic-research' (hyphen, API.md) for
-    // chats of the removed academic import; history shows them as research.
-    // The underscore spelling is still admitted for older client values.
+    // Research reports are library files since migration 0133; the worker
+    // moves the old 'research' / 'academic-research' chats (hyphen, API.md)
+    // into the library, and history hides one it has not moved yet.
     type?: 'chat' | 'library' | 'research' | 'academic_research' | 'academic-research';
     createdAt: string;
     updatedAt: string;
@@ -652,6 +657,8 @@ export interface ChatListEntry extends ChatEntry {
     kbVisibility: 'private' | 'public';
     /** The caller's effective role on the topic. */
     kbRole: 'view' | 'edit' | 'admin' | 'owner';
+    /** On a staged topic the caller joined themselves: readable and deletable, not continued or renamed. */
+    chatReadOnly?: boolean;
 }
 
 export interface FlashcardItem {
@@ -911,24 +918,30 @@ export interface KbSettingsResponse {
   values: Record<string, KbConfigValue>;
 }
 
-// GET /api/kb/catalog row — the discovery-surface view of a published global
-// KB: name/description plus the caller's own subscribed flag, so the catalog
-// modal can render a subscribe/unsubscribe toggle without a second request.
+// GET /api/kb/catalog row — membership and favorite are caller-specific.
 export interface KbCatalogEntry {
     id: string;
     name: string;
     description?: string | null;
-    subscribed: boolean;
+    joined: boolean;
+    myRole: KbRole | null;
+    /** The caller may chat in it now: a member (system admins and
+     *  superadmins join a published topic like everyone else). Absent from
+     *  an older server. */
+    canOpen?: boolean;
     categoryIds: string[];
-    // The caller's own topic filters (migration 0077). isFavorite is
-    // orthogonal to subscribed above: subscribed answers "is this tile in my
-    // overview", isFavorite "did I star it for the Favoriten chip".
     isFavorite: boolean;
     userCategoryIds: string[];
     /** The start page's colours, drawn as the card's cover band; null = none. */
     colors?: { from: string; to: string } | null;
     fileCount?: number;
     lastIngestedAt?: string | null;
+    /** Display name of the person who created the topic; null when unknown. */
+    createdBy?: string | null;
+    /** Display names of the topic's admins, longest-serving first. */
+    admins?: string[];
+    /** Everyone with a membership: joined readers plus the people who run the topic. */
+    memberCount?: number;
 }
 
 // GET /api/admin/kb-categories row — system-admin only; used to render the
@@ -1102,8 +1115,8 @@ export interface WorkflowPresetApplyResult {
 /** How a topic, source or chat hit matched `q`. Message hits carry none. */
 export type SearchMatch = 'prefix' | 'substring' | 'fuzzy';
 
-/** `chats.type` as stored (hyphen, API.md), as `chats[].type` and `messages[].chatType` report it. */
-export type SearchChatType = 'chat' | 'research' | 'academic-research';
+/** `chats.type` as `chats[].type` and `messages[].chatType` report it (API.md). */
+export type SearchChatType = 'chat';
 
 export interface SearchTopicHit {
   id: string;
@@ -1165,4 +1178,19 @@ export interface SearchResponse {
 }
 
 /** A section of the „Thema-Einstellungen" window (KbSettingsDialog). */
-export type KbSettingsSection = 'start' | 'behavior' | 'roles' | 'members' | 'versions';
+export type KbSettingsSection = 'start' | 'behavior' | 'roles' | 'members' | 'versions' | 'feedback' | 'publication';
+
+/** Reasons a negative answer feedback can carry (backend chat.FeedbackReasons). */
+export const FEEDBACK_REASONS = ['wrong', 'incomplete', 'outdated', 'wrong_source', 'off_topic', 'technical'] as const;
+export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+
+/** The extras a feedback comment carries beside the rating. */
+export const TECHNICAL_KINDS = ['truncated', 'formatting', 'language', 'source_link', 'other'] as const;
+export type TechnicalKind = (typeof TECHNICAL_KINDS)[number];
+
+export interface FeedbackDetails {
+    reason?: FeedbackReason;
+    copyChat?: boolean;
+    named?: boolean;
+    technicalKind?: TechnicalKind;
+}

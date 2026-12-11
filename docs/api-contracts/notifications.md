@@ -43,7 +43,7 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 
 | type | category | data | coalesced |
 |---|---|---|---|
-| `kb_updated` | topics | `kbTitle`, `count` (new or changed documents) | yes, one unread entry per topic |
+| `kb_updated` | topics | `kbTitle`, `count` (new or changed documents). Recipients are members of the public topic with effective role `view` or higher who received no uploader or source notification for that file. | yes, one unread entry per topic |
 | `source_updated` | topics | `kbTitle`, `sourceName?` (feed title or host, Confluence page, repository host/path), `sourceType` (`rss` \| `crawl` \| `confluence` \| `git`), `count` | yes, one unread entry per topic |
 | `kb_shared` | shares | `kbTitle`, `role` (`view` \| `edit` \| `admin`) | no |
 | `kb_role_changed` | shares | `kbTitle`, `role` (new: `view` \| `edit` \| `admin` \| `owner`), `previousRole?` | no |
@@ -51,12 +51,38 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 | `chat_shared` | shares | `chatTitle` | no (no producer yet: chat sharing ships later) |
 | `ingest_completed` | processing | `kbTitle`, `count`, `fileName?` (only while `count` = 1) | yes, one unread entry per topic |
 | `ingest_failed` | processing | `kbTitle`, `fileName?`, `reason?` (server error text) | no |
+| `research_completed` | processing | `kbTitle`, `goal`, `fileName?`; `fileId` = the report's copy in the topic | no |
+| `research_failed` | processing | `kbTitle?`, `goal` | no |
 | `announcement` | announcements | `title?`, `text`, `titleEn?`, `textEn?`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
 | `release` | announcements | `version` (e.g. `v26.12.1`) | no |
+| `feedback_received` | topics | `kbTitle`, `count` (new feedback items: negative topic answer feedback, ratings with a comment); to the topic's owner and KB admins | yes, one unread entry per topic |
+| `feedback_resolved` | topics | `kbTitle`, `note?` (what the owner wrote), `action` (`source_updated` \| `rule_added` \| `start_page_changed` \| `no_change` \| `other`); to the person who gave the feedback | no |
+| `kb_update_due` | topics | `kbTitle`, `months` (months without a source update). Owners and KB admins receive it, plus system admins for public topics | no |
+| `tech_report_received` | processing | `{}`; in-app receipt to the reporter | no |
+| `tech_report_reviewing` | processing | `{}`; to each reporter in the group when a system admin sets it „In Prüfung" | no |
+| `tech_report_resolved` | processing | `{}`; to each reporter in the group when it is resolved | no |
+| `rating_requested` | topics | `kbTitle`; to members who used the topic and have not rated it | no |
+| `publication_proposed` | topics | `kbTitle`, `proposalId`; actor = proposer; to every system admin | no |
+| `publication_review_requested` | topics | `kbTitle`, `proposalId`, `dueAt` (RFC 3339), `note?`; to the reviewer | no |
+| `publication_recommendation` | topics | `kbTitle`, `proposalId`, `recommendation` (`recommend` \| `recommend_with_changes` \| `not_recommend`); actor = reviewer; to every system admin | no |
+| `publication_review_due` | topics | `kbTitle`, `proposalId`, `dueAt`; to a reviewer two days before the deadline | no |
+| `publication_accepted` | topics | `kbTitle`; to the proposer and the topic's KB admins | no |
+| `publication_declined` | topics | `kbTitle`, `reason`; to the proposer and the topic's KB admins | no |
 
 `fileName`, `reason` and `fileId` are left out when the uploader's current role may not see the
 topic's sources; render a generic text then ("Eine Datei …"). An uploader who lost access to the
 topic gets no entry at all.
+
+`research_completed` goes to the user who ran a web research once its report (a library source,
+see [`user-file-library.md`](user-file-library.md)) is indexed in the topic; it replaces the
+`ingest_completed` that file would get — only for the first indexing, within a day of the run's
+end; a later re-ingest, or a file of origin `research` no run wrote, is an ordinary
+`ingest_completed`. A report that is not indexed again — kept in the library
+only (no `kbId`, no `kbTitle`), or already in the topic from an earlier run — is reported when the
+run ends. `research_failed` goes to them when the run ended without
+a report or the report could not be stored. When only the topic copy's indexing fails, the report
+is in the library: that is an ordinary `ingest_failed` (with `reason`). A cancelled run reports nothing,
+and neither do the reports migration 0133 moved out of old research chats.
 
 `kb_role_changed` is written when someone else raised or lowered the user's role, including an
 ownership transfer to them (`role` = `owner`) and a removal from a public topic, which leaves
@@ -156,7 +182,8 @@ only record.
                               // the "E-Mail" option and shows a stored "email" as "in_app"
   email?: string,             // the account's address, where mail goes (only when emailAvailable;
                               // absent when the account has none). Changed in the profile.
-  preferences: { type: NotificationType, delivery: Delivery }[]   // every type, defaults filled in
+  preferences: { type: NotificationType, delivery: Delivery }[]   // every type with a setting
+                              // (not tech_report_received), defaults filled in
 }
 ```
 Default delivery is `in_app` for every type: mail goes to the account address without a
@@ -167,7 +194,8 @@ change it; they have no address input.
 ### PUT /api/notifications/preferences
 
 Body: `{ preferences: { type, delivery }[] }` — any subset of types; the others keep their
-value. 200: the same body as GET. 400 on an unknown type or delivery.
+value. 200: the same body as GET. 400 on an unknown type or delivery, a type listed twice, or
+`tech_report_received` (the receipt is always in-app and has no setting).
 
 `off` stops new entries of that type for the user (in-app and e-mail). Existing entries stay.
 
@@ -247,3 +275,5 @@ Server env: `SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`, `SMTP_PASSW
 `SMTP_FROM`, `SMTP_TLS` (`starttls` default | `tls` | `none`), `APP_PUBLIC_URL` (base of the link;
 falls back to the first `ALLOWED_ORIGINS` entry). No `SMTP_HOST` = e-mail off. The SMTP sender lives
 in `internal/mailer`; the admin users panel mails setup and reset links through it too.
+
+A technical report's receipt is in-app only, with no delivery preference; its later updates (`tech_report_reviewing`, `tech_report_resolved`) follow the reporter's per-type delivery, e-mail included. A freshness reminder uses the regular per-type delivery preference.

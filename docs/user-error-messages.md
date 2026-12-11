@@ -133,6 +133,8 @@ three chat turn translations below are implemented in the web app.
 | `file_too_large` | 413 | The file exceeds an upload size limit; `limitBytes` names the limit | `errorFileTooLargeLimit`, without a limit `errorFileTooLarge` ([S1](#2-shared-messages)) |
 | `quota_exceeded` | 413 | The user's file library quota is full | `errorQuotaExceeded` ([S2](#2-shared-messages)) |
 | `kb_full` | 400 | The topic has reached its file count or total size limit | `errorKbFull` ([S3](#2-shared-messages)) |
+| `kb_join_required` | 403 | A chat route on a published public topic the caller has not joined | `errorKbJoinRequired`: Tritt dem Thema bei und sende deine Frage erneut. / Join the topic, then send your question again. |
+| `kb_not_published_readonly` | 403 | A chat route (send, edit, regenerate, branch, answer feedback, rename, …) on a public topic the caller joined themselves while it is not published; the chats stay readable | `errorKbNotPublishedReadOnly`: Dieses Thema ist gerade nicht veröffentlicht. Neue Nachrichten sind erst wieder möglich, wenn es veröffentlicht ist. / This topic isn’t published right now. You can send new messages once it’s published again. |
 | `unsupported_file_type` | 415, 400 on upload | No parser handles the format, or the extension is blocked | `errorUnsupportedType` ([S4](#2-shared-messages)) |
 | `file_unreadable` | 422 | The format is supported but the file could not be read | `errorFileUnreadable` ([S5](#2-shared-messages)) |
 | `no_text` | 422, 400 in library chat | The file contains no text | `errorNoText` ([S6](#2-shared-messages)) |
@@ -140,7 +142,19 @@ three chat turn translations below are implemented in the web app.
 | `file_name_too_long` | 400 | The file name exceeds 255 bytes | `errorFileNameTooLong` ([S6b](#2-shared-messages)) |
 | `too_large_for_context` | 422, 400 in library chat | The documents do not fit the answer model's budget | upload: `errorTooLongForContext`; send: `chatAttachmentsTooLongTogether` ([S7](#2-shared-messages)) |
 | `parse_timeout` | 422 | Reading the file took longer than the server allows | `errorParseTimeout` ([S8](#2-shared-messages)) |
+| `duplicate_content` | 409 | The add-text dialog shows the existing library file and offers reuse or a separate new file | `textDuplicateTitle` |
+| `duplicate_file_unavailable` | 409 | The confirmed file is no longer available. Return to the filled draft so the user can add the text again. | `textDuplicateUnavailable` |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
+| `invalid_update_interval` | 400 | The topic interval must be 1–36 months, or null for none | `updateIntervalInvalid` |
+| `update_interval_required` | 409 | A shared or public topic cannot turn its interval off | `updateIntervalRequiredError` |
+| `rating_requires_use` | 403 | Rating a topic without an own chat in it | `rateRequiresUse` |
+| `publication_not_ready` | 422 | Proposing a topic that does not meet every checkup rule; the body carries the `checkup` | `pubNotReadyError` (the section reloads the checkup) |
+| `publication_open_proposal` | 409 | Proposing a topic that already has an open proposal | `pubOpenProposalError` |
+| `publication_not_private` | 409 | Proposing a topic that is already public | `pubNotPrivateError` |
+| `publication_review_closed` | 409 | Submitting an expert review that ended (deadline passed or proposal decided) | `revClosedError`; the review banner goes away |
+| `invalid_technical_kind` | 400 | Unknown or misplaced technical-report kind | `techInvalidKind` |
+| `invalid_tech_report_filter` | 400 | Invalid queue filter | `techInvalidFilter` |
+| `invalid_tech_report_update` | 400 | Invalid status, note or issue URL | `techInvalidUpdate` |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
 | `translator_model_failed` | 502 | The translation model could not answer, or answered with no usable result | `errorTranslatorModelFailed`: Das Sprachmodell konnte nicht antworten. Bitte versuche es erneut. / The language model could not answer. Please try again. |
 | `translator_model_timeout` | 504 | The model did not answer in time (30 seconds plus 10 ms per character sent, at most 110 s) | `errorTranslatorModelTimeout`: Das Sprachmodell hat zu lange gebraucht. Bitte versuche es gleich noch einmal. / The language model took too long. Please try again in a moment. |
@@ -175,7 +189,10 @@ three chat turn translations below are implemented in the web app.
 | `verification_invalid` | 400 | The confirmation link is unknown, used, replaced or expired | `notifVerificationInvalid` |
 | `source_paused` | 409 | `POST /kb/{id}/web-sources/{sourceId}/sync` on a paused web source | `webSourcePaused` (the row offers „Fortsetzen" instead) |
 | `source_syncing` | 409 | `PATCH /kb/{id}/web-sources/{sourceId}` with a `status` while the source syncs | `webSourceSyncing` |
+| `research_busy` | 429 | `POST /kb/{id}/web-research` while the caller has 3 web research runs working | `researchBusy` |
+| `research_storing` | 409 | `POST /research/{runId}/abort` after the worker began storing the report | `researchCancelTooLate` |
 | `folder_name_taken` | 409 | A library folder of this name already exists at that level | `filesFolderNameTaken` (the folder-name prompt checks it as typed; this is the fallback) |
+| `kb_leave_keep_unavailable` | 409 | `POST /kb/{id}/leave` with `deleteChats: false` on a topic the caller cannot see after leaving (private, or staged and only self-joined); nothing changed. `GET /kb/{id}/membership/impact` → `canKeepChats` lets the leave dialog avoid it | `kbLeaveKeepUnavailable` (proposed; DE „Deine Chats können hier nicht behalten werden, weil du das Thema nach dem Verlassen nicht mehr siehst. Verlasse es mit dem Löschen der Chats.", EN "Your chats can't be kept here, because you won't see this topic after leaving. Leave it and delete the chats.") |
 
 On a chat send, every file code other than `too_large_for_context` shows
 `chatAttachmentsUnusable`, because the send knows no file name.
@@ -280,7 +297,7 @@ Exception: the rows on `kbSettings/` (RAG settings, workflow: B32–B45) reach s
 | B17 | `components/sidebar/ConfluenceModal.tsx:110` | Loading Confluence spaces fails; the modal shows its reconnect form, the message itself is kept for that state only | The reconnect form (`confluenceTokenInvalidTitle`) | `confluenceSpacesLoadError` + S12–S15 | Die Confluence-Bereiche konnten nicht geladen werden. | Could not load the Confluence spaces. | done |
 | B21 | `hooks/useWebTools.ts:228` | Web search or crawl request refused, or the crawl job fails or times out (its reason is not shown) | Aufgabe fehlgeschlagen, or the case's message | `taskFailed` + S12–S15 | Aufgabe fehlgeschlagen | Task failed | done |
 | B22 | `hooks/useWebTools.ts:282` | Adding selected web pages refused | Hinzufügen fehlgeschlagen, or the case's message | `addSourcesFailed` + S12–S15 | Hinzufügen fehlgeschlagen | Failed to add sources | done |
-| B23 | `hooks/useWebTools.ts:123`, `:135` | Deep web research refused, no body, SSE `error` event (its `message` is not shown), or network failure (S14) | Die Webrecherche konnte nicht abgeschlossen werden. … (status line and toast), or the case's message | `webResearchFailed` + S12–S15 | Die Webrecherche konnte nicht abgeschlossen werden. Bitte versuche es erneut. | The web research could not be completed. Please try again. | done |
+| B23 | `hooks/useWebResearch.ts` | Deep web research refused (`research_busy`: `researchBusy`), its run failed or ended without a report, SSE `error` event (its `message` is not shown), or network failure (S14); a refused cancel shows `webResearchCancelFailed` | Die Webrecherche konnte nicht abgeschlossen werden. … (status line and toast), or the case's message | `webResearchFailed` + S12–S15 | Die Webrecherche konnte nicht abgeschlossen werden. Bitte versuche es erneut. | The web research could not be completed. Please try again. | done |
 | B32 | `components/kbSettings/KbSettingsPanel.tsx:92` (`kbSettings/api.ts:31`) | Loading topic settings fails (a 403 hides the panel instead) | `Error: fetch settings: 500` | `siteConfigFetchError` + S13–S15 | Fehler beim Laden der Einstellungen | Error loading settings | open |
 | B33 | `components/kbSettings/KbSettingsPanel.tsx:143` (`kbSettings/api.ts:43`); `kbSettings/workflow/WorkflowCanvas.tsx:309` | Saving settings refused | `Error: save settings: 500` or raw backend text | `settingsSaveError` + S12–S15 | Fehler beim Speichern der Einstellungen | Error saving settings | open |
 | B34 | `components/kbSettings/KbSettingsPanel.tsx:143`, `:167`; `kbSettings/workflow/WorkflowCanvas.tsx:309`, `:338` | Save or reset refused, 400: two settings exclude each other (needs a backend code that names the keys) | Raw backend text naming both keys | `kbSettingsConflict` *(proposed)* | Diese Einstellungen schließen sich gegenseitig aus: {keys}. Ändere eine davon und speichere erneut. | These settings exclude each other: {keys}. Change one of them and save again. | open |

@@ -25,8 +25,8 @@ type publicAPIDeps struct {
 	kbStore *kb.PGStore
 }
 
-func (d *publicAPIDeps) ListKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error) {
-	return d.kbStore.ListKnowledgeBases(ctx, userID, limit, offset)
+func (d *publicAPIDeps) ListDiscoverableKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error) {
+	return d.kbStore.ListDiscoverableKnowledgeBases(ctx, userID, limit, offset)
 }
 
 func (d *publicAPIDeps) GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error) {
@@ -45,6 +45,10 @@ func (d *openaiDeps) GetKBByID(ctx context.Context, id string) (*kbaccess.Knowle
 
 func (d *openaiDeps) GetKBRole(ctx context.Context, kbID, userID string) (string, error) {
 	return d.kbAccessStore.GetKBRole(ctx, kbID, userID)
+}
+
+func (d *openaiDeps) IsSelfJoined(ctx context.Context, kbID, userID string) (bool, error) {
+	return d.kbAccessStore.IsSelfJoined(ctx, kbID, userID)
 }
 
 // serverInfra holds all shared infrastructure connections created during server startup.

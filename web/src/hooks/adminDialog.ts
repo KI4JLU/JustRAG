@@ -18,7 +18,7 @@ import { createUrlDialog } from '../routing/urlDialog';
 
 /** The sections, in the order of the dialog's nav. The first is what a bare `?admin` opens. */
 export const ADMIN_SECTIONS = [
-  'configs', 'auth', 'search', 'agent', 'site', 'extensions', 'notice', 'kb-overview', 'global-kbs', 'templates', 'users', 'roles', 'health', 'eval',
+  'configs', 'auth', 'search', 'agent', 'site', 'extensions', 'notice', 'kb-overview', 'global-kbs', 'approvals', 'templates', 'users', 'roles', 'health', 'tech-reports', 'eval',
 ] as const;
 export type AdminSection = (typeof ADMIN_SECTIONS)[number];
 
@@ -28,6 +28,8 @@ export const openAdminDialog = (section?: AdminSection) => dialog.open(section);
 export const setAdminDialogOpen = dialog.setOpen;
 export const setAdminDialogSection = dialog.setValue;
 export const stripAdminDialog = dialog.strip;
+/** useState for a view inside the admin dialog, restored by back from a page it opened (`urlDialog.ts`). */
+export const useAdminEntryState = dialog.useEntryState;
 
 export function useAdminDialog(): { open: boolean; section: AdminSection } {
   const { open, value } = dialog.useDialogState();

@@ -85,7 +85,7 @@ function memoryStorage(): Storage {
 const kb = (id: string, name: string) => ({
   id, name, description: null, userId: 'user-1',
   createdAt: '2026-01-01T00:00:00Z', isPro: false, isGlobal: false, myRole: 'owner',
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
 });
 const KB1 = kb('11111111-1111-4111-8111-111111111111', 'Prüfungsordnungen');
 const KB2 = kb('22222222-2222-4222-8222-222222222222', 'Statistik');
@@ -523,25 +523,28 @@ describe('App — one shell for the overview and a topic', () => {
     expect(count(/\/api\/chats$/)).toBe(3);
   });
 
-  it('shows a newly subscribed Discover topic in the Shared topics history filter', async () => {
+  it('shows a newly joined Discover topic in the Shared topics history filter', async () => {
     localStorage.setItem(HISTORY_FILTERS_KEY, JSON.stringify({ section: 'shared-topics' }));
     window.history.replaceState(null, '', '/discover');
-    const topic = { ...KB2, visibility: 'public', isGlobal: true };
+    const topic = { ...KB2, visibility: 'public', isGlobal: true, myRole: 'view', roleOrigin: 'member' };
     const chat = { ...chatEntry('public-chat', topic.id, 'Public topic chat'), kbName: topic.name, kbVisibility: 'public', kbRole: 'view' };
-    let subscribed = false;
+    let joined = false;
     const otherGets = mockedGet.getMockImplementation()!;
     mockedGet.mockImplementation((url, config) => {
-      if (url.includes('/api/kb/catalog?')) return Promise.resolve({ data: [{ ...topic, subscribed }] });
-      if (url.endsWith('/api/kb/global')) return Promise.resolve({ data: subscribed ? [topic] : [] });
-      if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: subscribed ? [chat] : [], kept: [], nextCursor: null } });
+      if (url.includes('/api/kb/catalog?')) return Promise.resolve({ data: [{ ...topic, joined, myRole: joined ? 'view' : null, categoryIds: [], isFavorite: false }] });
+      if (url.endsWith('/api/kb/global')) return Promise.resolve({ data: joined ? [topic] : [] });
+      if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: joined ? [chat] : [], kept: [], nextCursor: null } });
       return otherGets(url, config);
     });
-    vi.mocked(axios.put).mockImplementationOnce(async () => { subscribed = true; return { data: {} }; });
+    vi.mocked(axios.post).mockImplementationOnce(async () => { joined = true; return { data: { kbId: topic.id, kbName: topic.name, role: 'view' } }; });
     render(<App />);
     const history = within(await screen.findByRole('navigation', { name: translations.mainNavigation.de }));
     await history.findByText(translations.historyFilterEmpty.de);
-    await userEvent.click(await screen.findByRole('button', { name: translations.subscribe.de }));
+    // The card opens the info dialog; joining there opens the topic.
+    await userEvent.click(await screen.findByRole('button', { name: `${translations.openKb.de}: ${topic.name}` }));
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: translations.joinTopic.de }));
     await history.findByText(chat.title);
+    expect(axios.post).toHaveBeenCalledWith(expect.stringContaining(`/api/kb/${topic.id}/join`));
     expect(mockedGet.mock.calls.filter(([url]) => url.endsWith('/api/chats')).map(([, config]) => config.params))
       .toEqual(Array(2).fill({ limit: 20, sort: 'activity', section: 'shared-topics' }));
   });

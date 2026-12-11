@@ -213,20 +213,12 @@ type chatStatRow struct {
 	ChatCount int    `db:"chat_count"`
 }
 
-// ChatStatsByKB returns the per-KB chat count keyed by kb_id (text).
-//
-// Deliberately still COUNT(DISTINCT m.chat_id) over messages, not COUNT(*) over
-// chats: that preserves the column's existing meaning ("chats that actually have
-// a message"). Switching it to count empty chats too would silently change a
-// number nobody asked us to change.
+// ChatStatsByKB counts created chats, including empty and deleted chats.
 func (s *PGStore) ChatStatsByKB(ctx context.Context) (map[string]ChatStats, error) {
 	const sql = `
-		SELECT c.kb_id::text                    AS kb_id,
-		       COUNT(DISTINCT m.chat_id)::int   AS chat_count
-		FROM messages m
-		JOIN chats c ON c.id = m.chat_id
-		WHERE c.kb_id IS NOT NULL
-		GROUP BY c.kb_id`
+		SELECT kb_id::text, SUM(chats)::int AS chat_count
+		FROM kb_usage_daily
+		GROUP BY kb_id`
 	rows, err := pgxutil.QueryRows[chatStatRow](ctx, s.pool, sql)
 	if err != nil {
 		return nil, err

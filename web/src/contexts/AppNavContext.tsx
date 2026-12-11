@@ -62,6 +62,12 @@ export interface AppNavContextValue {
    */
   onOpenTopicSettings: (kb: KnowledgeBase, section: KbSettingsSection) => void;
   /**
+   * The same for a topic known only by id (a notification): settles once the
+   * topic is open and its settings are on `section`. Optional: shells without
+   * notifications omit it.
+   */
+  onOpenTopicSettingsById?: (kbId: string, section: KbSettingsSection) => Promise<void>;
+  /**
    * Open a topic's RAG configuration (the full-page KbSettingsPanel, no URL of
    * its own), from „RAG-Settings" in the row menu of the admin dialog's
    * KB-Übersicht — its one entry point, for system admins.
@@ -84,7 +90,7 @@ export function AppNavProvider({ value, children }: { value: AppNavContextValue;
   return <AppNavContext.Provider value={value}>{children}</AppNavContext.Provider>;
 }
 
-/** The context where it may be absent (the admin console renders in tests without it). */
+/** useAppNav for a component that also renders outside the app shell (tests, stories): null there. */
 export function useOptionalAppNav(): AppNavContextValue | null {
   return useContext(AppNavContext);
 }

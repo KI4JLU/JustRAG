@@ -1,8 +1,9 @@
+import { TopicFavoriteButton } from './TopicFavoriteButton';
 import {
-  Trash2, UserPlus, Globe, Pencil, FileText, MessageSquare, Loader2, User, Users, Lock, Settings, Star, Clock, RefreshCw,
+  Trash2, UserPlus, Globe, Pencil, FileText, MessageSquare, Loader2, Users, Lock, Settings, Clock, RefreshCw,
 } from 'lucide-react';
 import {
-  ActionMenu, Badge, Button, Card, cardNeutralAccent, CardBand, CardContent, CardFooter, CardHairline, CardMetaItem, CardMetaLabel,
+  ActionMenu, Badge, Card, cardNeutralAccent, CardBand, CardContent, CardFooter, CardHairline, CardMetaItem, CardMetaLabel,
   CardMetaList, CardMetaValue, CardTitle, ScrollingText,
   SortableItemHandle, Tooltip, TooltipContent, TooltipTrigger, type ActionMenuItem,
 } from '@ki4jlu/design-system';
@@ -66,18 +67,35 @@ const VISIBILITY_TONE = { public: 'success', shared: 'primary', personal: 'neutr
 // only you (a lock).
 const VISIBILITY_ICON = { public: Globe, shared: Users, personal: Lock } as const;
 
-function VisibilityBadge({ kb, t }: { kb: KnowledgeBase; t: T }) {
+function VisibilityBadge({ kb, t, sharedBy }: { kb: KnowledgeBase; t: T; sharedBy?: string }) {
   const state = visibilityState(kb);
   const Icon = VISIBILITY_ICON[state];
+  // On a card of a topic somebody else shared: „Geteilt von {name}" in place
+  // of the member count, so the owner takes no meta line of its own. A long
+  // name is cut with an ellipsis; the full text is the tooltip.
+  const label = sharedBy ? t('visibilitySharedBy').replace('{name}', sharedBy) : visibilityBadge(kb, t);
   return (
     // `shrink-0` (KI-843): in the card footer the chip group is the elastic
     // half and wraps; the badge keeps its size at the right edge. The legacy
     // badge rule sets no `flex-shrink`, so the utility is not shadowed.
-    <Badge tone={VISIBILITY_TONE[state]} className="home-view__badge ml-auto shrink-0">
-      <Icon size={10} aria-hidden="true" />
-      {visibilityBadge(kb, t)}
+    <Badge
+      tone={VISIBILITY_TONE[state]}
+      className={`home-view__badge ml-auto ${sharedBy ? 'min-w-0 max-w-[70%]' : 'shrink-0'}`}
+      title={sharedBy ? label : undefined}
+      data-testid="kb-visibility-badge"
+    >
+      <Icon size={10} aria-hidden="true" className="shrink-0" />
+      {sharedBy ? <span className="min-w-0 truncate">{label}</span> : label}
     </Badge>
   );
+}
+
+/** Who shared a topic the caller does not own, or nothing (own and public topics). */
+function kbSharedBy(kb: KnowledgeBase, currentUserId: string | undefined, t: T): string | undefined {
+  // A global topic has no owner — „Öffentlich" on the badge says whose it is.
+  if (kb.userId === currentUserId || visibilityState(kb) !== 'shared') return undefined;
+  const fullName = `${kb.ownerFirstName || ''} ${kb.ownerLastName || ''}`.trim();
+  return fullName || kb.ownerUsername || t('unknownUser');
 }
 
 // A scent chip shows icon + count only; the full phrase ("36 Dateien") is the
@@ -280,13 +298,11 @@ function kbCardActions({
       onSelect: e => onOpenSettings(kb, asMouse(e)),
     });
   }
-  // Owners delete the KB, everyone else only leaves it (useKbRemoval decides
-  // the request and asks first). Disabled while any removal is in flight.
-  // A global topic is left by unsubscribing (useKbRemoval sends exactly that);
-  // its label says so rather than „remove from my view".
-  const removeLabel = visibilityState(kb) === 'public'
-    ? t('unsubscribe')
-    : kb.myRole === 'owner' ? t('delete') : t('removeFromMyView');
+  // Deleting and leaving both need a kb_members row: a system admin who sees
+  // a topic without one (a staged public topic) has nothing to leave.
+  if (!kb.myRole) return items;
+  const removeLabel = (kb.isGlobal || kb.visibility === 'public' || kb.myRole !== 'owner')
+    ? t('leaveTopic') : t('delete');
   items.push({
     label: `${removeLabel}…`,
     icon: <Trash2 size={16} aria-hidden="true" />,
@@ -354,20 +370,13 @@ export function PrivateKbCard({
     />
   );
 
-  // The favorite toggle, on the card's banner and ahead of the row's title:
-  // filled while the topic is a favorite. Its label names what a click does.
-  const favoriteLabel = kb.isFavorite ? t('removeFavorite') : t('addFavorite');
-  const favoriteButton = (className: string, size: number) => (
-    <Button
-      variant="ghost"
-      size="icon"
+  const favoriteButton = (className: string) => (
+    <TopicFavoriteButton
+      t={t}
+      favorite={kb.isFavorite}
       className={className}
-      aria-label={favoriteLabel}
-      title={favoriteLabel}
-      onClick={(e) => { e.stopPropagation(); onToggleFavorite(kb, e); }}
-    >
-      <Star size={size} aria-hidden="true" fill={kb.isFavorite ? 'currentColor' : 'none'} />
-    </Button>
+      onClick={e => onToggleFavorite(kb, e)}
+    />
   );
 
   const nameButton = (
@@ -429,7 +438,7 @@ export function PrivateKbCard({
         </span>
         <div className="flex justify-end"><VisibilityBadge kb={kb} t={t} /></div>
         <div className="flex items-center justify-end">
-          {favoriteButton('size-7 shrink-0 rounded-[var(--ui-radius-control)] text-on-surface-variant', 16)}
+          {favoriteButton('size-7 shrink-0 rounded-[var(--ui-radius-control)] text-on-surface-variant')}
           {menu}
         </div>
         {/* The drag grip, in the row's left padding beside the name. Last
@@ -478,7 +487,6 @@ export function PrivateKbCard({
             stays visible, since nothing would ever reveal it. */}
         {favoriteButton(
           `size-7 shrink-0 rounded-[var(--ui-radius-control)] text-on-surface-variant${kb.isFavorite ? '' : ' opacity-0 transition-opacity focus-visible:opacity-100 group-hover/kb-card:opacity-100 [@media(hover:none)]:opacity-100'}`,
-          16,
         )}
         {menu}
       </CardBand>
@@ -493,7 +501,9 @@ export function PrivateKbCard({
       <div className="relative flex min-h-0 flex-1 flex-col">
         <CardDescription text={kb.description?.trim() || t('kbHeaderDefault')} />
         <CardContent className={`flex flex-col pb-0 ${AT_REST_FADE}`}>
-          <CardMetaList className="mb-3 min-h-11">
+          {/* Three lines at most (role, Genutzt, Aktualisiert), reserved on
+              every card, so cards of every view have the same size. */}
+          <CardMetaList className="mb-3 min-h-14">
             {/* The meta block (KI-848, developer mockup): „Genutzt" (last use),
                 „Aktualisiert" (`lastIngestedAt`, the last successful ingest —
                 omitted while nothing has been ingested) and, for a topic somebody else owns, who shared it. Values
@@ -515,23 +525,6 @@ export function PrivateKbCard({
                 value={formatRelativeCoarse(kb.lastIngestedAt, language)}
               />
             )}
-            {/* A global topic has no owner — „Öffentlich" on the badge says whose it is. */}
-            {kb.userId !== currentUserId && visibilityState(kb) !== 'public' && (() => {
-              const fullName = `${kb.ownerFirstName || ''} ${kb.ownerLastName || ''}`.trim();
-              const displayName = fullName || kb.ownerUsername || t('unknownUser');
-              // „von {name}": the words around the name are the muted label, the
-              // name is the bold value — one template, so translators keep the
-              // word order.
-              const [before, after = ''] = t('sharedBy').split('{name}');
-              return (
-                <MetaLine
-                  testId="kb-meta-owner"
-                  icon={<User aria-hidden="true" />}
-                  label={before.trim()}
-                  value={<>{displayName}{after}</>}
-                />
-              );
-            })()}
           </CardMetaList>
         </CardContent>
         {/* Footer: scent chips left (wrapping when they do not fit), the
@@ -539,7 +532,7 @@ export function PrivateKbCard({
             grid renders (card KI-843). Hidden while the description shows. */}
         <CardFooter className={`justify-between ${AT_REST_FADE} group-focus-within/kb-card:pointer-events-none group-hover/kb-card:pointer-events-none`}>
           <KbCardChips kb={kb} t={t} />
-          <VisibilityBadge kb={kb} t={t} />
+          <VisibilityBadge kb={kb} t={t} sharedBy={kbSharedBy(kb, currentUserId, t)} />
         </CardFooter>
       </div>
     </Card>

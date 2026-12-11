@@ -60,6 +60,8 @@ export interface SharingPanelProps {
      * the thing's own record (role, visibility) has to read it again.
      */
     onOwnerChanged?: () => void;
+    /** The current number of members, whenever the list changes (the KB settings show Feedback only once others belong). */
+    onMemberCount?: (count: number) => void;
 }
 
 /**
@@ -69,7 +71,7 @@ export interface SharingPanelProps {
  * things shared — paths, roles, the texts naming them — is in `config`.
  */
 export function SharingPanel({
-    config, myRole, roleDrafts, onRoleDraftChange, revision = 0, view, onViewChange: setView, footerSlot, onOwnerChanged,
+    config, myRole, roleDrafts, onRoleDraftChange, revision = 0, view, onViewChange: setView, footerSlot, onOwnerChanged, onMemberCount,
 }: SharingPanelProps) {
     const { t, language } = useTheme();
     const { token } = useAuth();
@@ -77,6 +79,8 @@ export function SharingPanel({
     const toast = useToast();
     const { basePath, roles, ownerRole, labels } = config;
     const [members, setMembers] = useState<SharedMember[]>([]);
+    const [membersLoaded, setMembersLoaded] = useState(false);
+    useEffect(() => { if (membersLoaded) onMemberCount?.(members.length); }, [members.length, membersLoaded, onMemberCount]);
     const [loadingMembers, setLoadingMembers] = useState(false);
     const [pendingInvites, setPendingInvites] = useState<SharedPendingInvite[]>([]);
     // The add view's two tabs; which of the two views shows is the window's `view`.
@@ -91,6 +95,7 @@ export function SharingPanel({
             if (!token) return;
             const res = await axios.get(`${API_BASE_URL}${basePath}/members`);
             setMembers(res.data.members ?? []);
+            setMembersLoaded(true);
             setPendingInvites(res.data.pending ?? []);
         } catch (err: unknown) {
             console.error('Failed to fetch members:', err);

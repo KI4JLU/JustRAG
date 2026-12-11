@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,7 +19,7 @@ import (
 )
 
 // Producers turns domain events into notifications. It reads what it needs
-// (file, topic, subscribers) itself, so the callers only pass ids. Every
+// (file, topic, members) itself, so the callers only pass ids. Every
 // method logs and never returns an error: a notification must not fail the
 // action that caused it. A nil *Producers is a no-op.
 type Producers struct {
@@ -36,7 +37,16 @@ func NewProducers(pool *pgxpool.Pool, svc *Service) *Producers {
 type fileInfo struct {
 	kbID, kbTitle, name, status, errMsg, uploadedBy, origin string
 	sourceType, sourceName                                  string
+	// freshReport: a topic copy a research run wrote within
+	// researchReportWindow (not a re-ingest of an older report, nor another
+	// file of origin research).
+	freshReport bool
 }
+
+// researchReportWindow is how long after its run ended the ingest of a
+// report's topic copy counts as that run's result (the research_completed
+// notification); a later ingest is a re-ingest, reported like any file.
+const researchReportWindow = 24 * time.Hour
 
 // FileFinished reports a file whose ingest task ended for good (see
 // worker.NotifyOnFinish):
@@ -49,10 +59,8 @@ type fileInfo struct {
 //     owners and admins other than the uploader get source_updated,
 //     coalesced per topic; a failed sync file reports nothing (the source's
 //     own status shows it);
-//   - any completed file: the topic's explicit subscribers who can still
-//     open it get kb_updated, coalesced per topic — except users who just got
-//     one of the entries above. Auto-subscribed users are not included: on
-//     an auto-subscribe topic that is everyone, once per file.
+//   - any completed file: members of a public topic who can open it get
+//     kb_updated, coalesced per topic and excluding the recipients above.
 //
 // Status "partial" counts as completed (searchable); any status other than
 // completed, partial or error reports nothing.
@@ -103,6 +111,14 @@ func (p *Producers) FileFinished(ctx context.Context, fileID string) {
 			if details {
 				ev.FileID = fileID
 			}
+			if f.freshReport && completed {
+				// A research run's report: its own entry, never coalesced
+				// with uploads — the user waited for this one. A copy whose
+				// ingest failed stays ingest_failed: the report is in the
+				// library all the same, only the topic could not index it.
+				data["goal"] = f.name
+				ev.Type, ev.CoalesceKey = TypeResearchCompleted, ""
+			}
 			for _, id := range p.svc.Notify(ctx, ev, f.uploadedBy) {
 				told[id] = true
 			}
@@ -133,13 +149,16 @@ func (p *Producers) FileFinished(ctx context.Context, fileID string) {
 			told[id] = true
 		}
 	}
-	subs, err := p.filterVisible(ctx, kb, subscribersSQL, kbaccess.RoleView)
-	if err != nil {
-		log.Warn("notifications.subscribers_failed", "kb_id", f.kbID, "error", err)
+	if !kb.IsGlobal {
 		return
 	}
-	recipients := subs[:0]
-	for _, id := range subs {
+	members, err := p.filterVisible(ctx, kb, topicMembersSQL, kbaccess.RoleView)
+	if err != nil {
+		log.Warn("notifications.topic_members_failed", "kb_id", f.kbID, "error", err)
+		return
+	}
+	recipients := members[:0]
+	for _, id := range members {
 		if !told[id] {
 			recipients = append(recipients, id)
 		}
@@ -156,10 +175,15 @@ func (p *Producers) loadFile(ctx context.Context, fileID string) (fileInfo, erro
 		f                     fileInfo
 		rss, confluence, repo *string
 		feedURL               string
+		fresh                 *bool
 	)
 	err := p.pool.QueryRow(ctx, `
 		SELECT f.kb_id::text, kb.name, f.name, f.status, COALESCE(f.error_message, ''),
 		       COALESCE(f.uploaded_by::text, ''), COALESCE(f.origin, ''),
+		       f.origin = '`+originResearch+`' AND EXISTS (
+		           SELECT 1 FROM research_runs r
+		           WHERE r.user_file_id = f.user_file_id
+		             AND r.finished_at > now() - make_interval(secs => $2)),
 		       CASE WHEN f.rss_feed_id IS NOT NULL THEN COALESCE(NULLIF(rf.title, ''), '') END,
 		       COALESCE(rf.url, ''),
 		       CASE WHEN f.confluence_source_id IS NOT NULL THEN COALESCE(cs.root_page_title, '') END,
@@ -169,11 +193,12 @@ func (p *Producers) loadFile(ctx context.Context, fileID string) (fileInfo, erro
 		LEFT JOIN rss_feeds rf ON rf.id = f.rss_feed_id
 		LEFT JOIN confluence_sources cs ON cs.id = f.confluence_source_id
 		LEFT JOIN git_repo_sources gr ON gr.id = f.git_repo_source_id
-		WHERE f.id = $1::uuid`, fileID).Scan(&f.kbID, &f.kbTitle, &f.name, &f.status, &f.errMsg,
-		&f.uploadedBy, &f.origin, &rss, &feedURL, &confluence, &repo)
+		WHERE f.id = $1::uuid`, fileID, researchReportWindow.Seconds()).Scan(&f.kbID, &f.kbTitle, &f.name, &f.status, &f.errMsg,
+		&f.uploadedBy, &f.origin, &fresh, &rss, &feedURL, &confluence, &repo)
 	if err != nil {
 		return fileInfo{}, err
 	}
+	f.freshReport = fresh != nil && *fresh
 	switch {
 	case rss != nil:
 		// An untitled feed shows its host only: the full URL of a private
@@ -203,14 +228,14 @@ type candidate struct {
 	id, sysRole, memberRole string
 }
 
-// subscribersSQL loads the explicit subscribers of topic $1 with the access
-// ladder's inputs (user id, system role, member role).
-const subscribersSQL = `
-	SELECT u.id::text, u.role, COALESCE(m.role, '')
-	FROM kb_subscriptions s
-	JOIN users u ON u.id = s.user_id
-	LEFT JOIN kb_members m ON m.kb_id = s.kb_id AND m.user_id = s.user_id
-	WHERE s.kb_id = $1::uuid AND s.state = 'subscribed'`
+// topicMembersSQL loads the members of topic $1 with the access ladder's
+// inputs (user id, system role, member role). An expert review's access that
+// has expired is no membership (kbaccess.ActiveMemberSQL).
+var topicMembersSQL = `
+	SELECT u.id::text, u.role, m.role
+	FROM kb_members m
+	JOIN users u ON u.id = m.user_id
+	WHERE m.kb_id = $1::uuid AND ` + kbaccess.ActiveMemberSQL("m")
 
 // topicAdminsSQL loads the members of topic $1 with role admin or owner.
 const topicAdminsSQL = `
@@ -226,7 +251,7 @@ func (p *Producers) roleOf(ctx context.Context, kb *kbaccess.KnowledgeBase, user
 	err := p.pool.QueryRow(ctx, `
 		SELECT u.role, COALESCE(m.role, '')
 		FROM users u
-		LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id
+		LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id AND `+kbaccess.ActiveMemberSQL("m")+`
 		WHERE u.id = $2::uuid`, kb.ID, userID).Scan(&sysRole, &memberRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
@@ -365,6 +390,46 @@ func (p *Producers) kbTitle(ctx context.Context, kbID string) (string, bool) {
 	return title, true
 }
 
+// originResearch is files.origin of a web research report (Atlas#314).
+const originResearch = "research"
+
+// ResearchFailed tells userID that their web research in kbID ended
+// without a report (the agent failed, or storing the report did). A
+// completed run is reported by FileFinished once its report is indexed.
+func (p *Producers) ResearchFailed(ctx context.Context, userID, kbID, goal string) {
+	if p == nil || p.svc == nil || userID == "" {
+		return
+	}
+	data := map[string]any{"goal": goal}
+	if kbID != "" {
+		if title, ok := p.kbTitle(ctx, kbID); ok {
+			data["kbTitle"] = title
+		} else {
+			kbID = "" // the topic is gone: its id would fail the entry's FK
+		}
+	}
+	p.svc.Notify(ctx, Event{Type: TypeResearchFailed, KBID: kbID, Data: data}, userID)
+}
+
+// ResearchCompleted reports a finished research run whose report no ingest
+// follows: it stays in the library only (kbID ""), or the topic kbID holds
+// the same report already. A report being indexed is reported by
+// FileFinished instead.
+func (p *Producers) ResearchCompleted(ctx context.Context, userID, kbID, goal string) {
+	if p == nil || p.svc == nil || userID == "" {
+		return
+	}
+	data := map[string]any{"goal": goal}
+	if kbID != "" {
+		if title, ok := p.kbTitle(ctx, kbID); ok {
+			data["kbTitle"] = title
+		} else {
+			kbID = ""
+		}
+	}
+	p.svc.Notify(ctx, Event{Type: TypeResearchCompleted, KBID: kbID, Data: data}, userID)
+}
+
 // ChatShared reports that actorID shared a chat with the recipients. It has
 // no caller yet: chat sharing ships later and calls it then.
 func (p *Producers) ChatShared(ctx context.Context, chatID, chatTitle, actorID string, recipients ...string) {
@@ -445,4 +510,121 @@ func (p *Producers) AnnounceRelease(ctx context.Context, version string) {
 		return
 	}
 	p.svc.Broadcast(ctx, "release:"+m[1], TypeRelease, map[string]any{"version": m[1]})
+}
+
+// usersSQL loads the given users ($2) with the access ladder's inputs for
+// topic $1.
+var usersSQL = `
+	SELECT u.id::text, u.role, COALESCE(m.role, '')
+	FROM users u
+	LEFT JOIN kb_members m ON m.kb_id = $1::uuid AND m.user_id = u.id AND ` + kbaccess.ActiveMemberSQL("m") + `
+	WHERE u.id = ANY($2::uuid[])`
+
+// systemAdminsSQL loads the enabled system admins and superadmins.
+const systemAdminsSQL = `
+	SELECT id::text FROM users
+	WHERE role IN ('admin', 'superadmin') AND disabled_at IS NULL`
+
+// NotifyVisible sends ev to those of userIDs whose effective role on topic
+// kbID is at least minRole (kbaccess.EffectiveRole). Users who lost access get
+// nothing: the entry would lead nowhere. Logged, never returned.
+func (p *Producers) NotifyVisible(ctx context.Context, kbID, minRole string, ev Event, userIDs ...string) []string {
+	if p == nil || p.svc == nil || len(userIDs) == 0 {
+		return nil
+	}
+	log := logctx.From(ctx)
+	kb, err := p.kbs.GetKBByID(ctx, kbID)
+	if err != nil || kb == nil {
+		if err != nil {
+			log.Warn("notifications.notify_visible_kb_failed", "kb_id", kbID, "error", err)
+		}
+		return nil
+	}
+	rows, err := p.pool.Query(ctx, usersSQL, kbID, uniqueIDs(userIDs))
+	if err != nil {
+		log.Warn("notifications.notify_visible_load_failed", "kb_id", kbID, "error", err)
+		return nil
+	}
+	defer rows.Close()
+	var keep []string
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.sysRole, &c.memberRole); err != nil {
+			log.Warn("notifications.notify_visible_scan_failed", "kb_id", kbID, "error", err)
+			return nil
+		}
+		if kbaccess.AtLeast(kbaccess.EffectiveRole(kb, c.sysRole, c.memberRole), minRole) {
+			keep = append(keep, c.id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		log.Warn("notifications.notify_visible_load_failed", "kb_id", kbID, "error", err)
+		return nil
+	}
+	return p.svc.Notify(ctx, ev, keep...)
+}
+
+// NotifyTopicAdmins sends ev to the owner and KB admins of topic kbID, except
+// the users in skip. Logged, never returned.
+func (p *Producers) NotifyTopicAdmins(ctx context.Context, kbID string, ev Event, skip ...string) []string {
+	if p == nil || p.svc == nil {
+		return nil
+	}
+	kb, err := p.kbs.GetKBByID(ctx, kbID)
+	if err != nil || kb == nil {
+		if err != nil {
+			logctx.From(ctx).Warn("notifications.topic_admins_kb_failed", "kb_id", kbID, "error", err)
+		}
+		return nil
+	}
+	admins, err := p.filterVisible(ctx, kb, topicAdminsSQL, kbaccess.RoleAdmin)
+	if err != nil {
+		logctx.From(ctx).Warn("notifications.topic_admins_failed", "kb_id", kbID, "error", err)
+		return nil
+	}
+	return p.svc.Notify(ctx, ev, without(admins, skip)...)
+}
+
+// NotifySystemAdmins sends ev to every enabled system admin and superadmin,
+// except the users in skip. Logged, never returned.
+func (p *Producers) NotifySystemAdmins(ctx context.Context, ev Event, skip ...string) []string {
+	if p == nil || p.svc == nil {
+		return nil
+	}
+	rows, err := p.pool.Query(ctx, systemAdminsSQL)
+	if err != nil {
+		logctx.From(ctx).Warn("notifications.system_admins_failed", "error", err)
+		return nil
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		logctx.From(ctx).Warn("notifications.system_admins_failed", "error", err)
+		return nil
+	}
+	return p.svc.Notify(ctx, ev, without(ids, skip)...)
+}
+
+// without returns ids minus the ids in skip.
+func without(ids, skip []string) []string {
+	if len(skip) == 0 {
+		return ids
+	}
+	drop := make(map[string]bool, len(skip))
+	for _, s := range skip {
+		drop[s] = true
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !drop[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// PublishCreated delivers stream and mail events for notifications written in a transaction.
+func (p *Producers) PublishCreated(ctx context.Context, created []Created) {
+	if p != nil {
+		p.svc.publishCreated(ctx, created)
+	}
 }

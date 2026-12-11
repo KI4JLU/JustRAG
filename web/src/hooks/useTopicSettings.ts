@@ -14,12 +14,15 @@ import { createUrlDialog } from '../routing/urlDialog';
  * „Teilen" on a card opens the topic and then its Mitglieder: two history
  * entries, so back closes the settings first and then leaves the topic.
  */
-const SECTIONS = ['start', 'behavior', 'roles', 'members', 'versions'] as const satisfies readonly KbSettingsSection[];
+const SECTIONS = ['start', 'behavior', 'roles', 'members', 'versions', 'feedback', 'publication'] as const satisfies readonly KbSettingsSection[];
 
 const dialog = createUrlDialog<KbSettingsSection>('topic', SECTIONS);
 
 /** Opens the open topic's settings on `section`. Call after navigating to the topic. */
 export const openTopicSettings = (section: KbSettingsSection) => dialog.open(section);
+
+/** useState for a view inside the topic settings, restored by back from a page it opened (`urlDialog.ts`). */
+export const useTopicEntryState = dialog.useEntryState;
 
 export function useTopicSettings(onTopic: boolean) {
   const { open, value } = dialog.useDialogState();

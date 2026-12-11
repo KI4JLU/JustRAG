@@ -37,9 +37,8 @@ const scopeSQL = `WITH ` + visibleKBsCTE + `
 // narrow that set further.
 
 // topicsSQL matches name, description and header_text — the same three
-// columns GET /api/kb/catalog searches, for the same reason: description has
-// no editor in the UI, so a search that skipped header_text would look
-// broken. Only the name is matched fuzzily: description and header_text are
+// columns GET /api/kb/catalog searches; only the description is shown (the
+// legacy header_text is matched, never displayed). Only the name is matched fuzzily: description and header_text are
 // long free text, where trigram similarity to a short query is noise, so they
 // match by literal substring only.
 //
@@ -64,7 +63,7 @@ var topicsSQL = `WITH ` + visibleKBsCTE + `
 	FROM visible_kbs v
 	CROSS JOIN LATERAL (
 		SELECT NULLIF(btrim(regexp_replace(
-		         COALESCE(NULLIF(btrim(v.description), ''), NULLIF(btrim(v.header_text), ''), ''),
+		         COALESCE(v.description, ''),
 		         '\s+', ' ', 'g')), '') AS snip
 	) d
 	CROSS JOIN LATERAL (
@@ -126,6 +125,11 @@ var sourcesSQL = `WITH ` + visibleKBsCTE + `
 // included) sees another user's chat, and the caller's own chat disappears
 // once its topic is no longer visible to them (e.g. membership removed).
 // Same parameter layout as sourcesSQL (searchMatch).
+// legacyResearchTypes are the chat types the worker's backfill moves into
+// the library (research.LegacyChatBackfill); until it has, their chats are
+// not offered: the chat route no longer opens them.
+const legacyResearchTypes = `('research', 'academic-research')`
+
 var chatsSQL = `WITH ` + visibleKBsCTE + `
 	SELECT c.id::text AS id, c.title, c.type, v.id::text AS kb_id, v.name AS kb_name, c.updated_at,
 	       CASE r.rank WHEN 0 THEN '` + MatchPrefix + `' WHEN 1 THEN '` + MatchSubstring + `'
@@ -141,6 +145,7 @@ var chatsSQL = `WITH ` + visibleKBsCTE + `
 	) r
 	WHERE v.role IS NOT NULL
 	  AND c.user_id = $1::uuid
+	  AND c.type NOT IN ` + legacyResearchTypes + `
 	  AND ` + searchMatch.matches("c.title") + `
 	ORDER BY r.rank,
 	         CASE WHEN r.rank = 2 THEN ` + searchMatch.similarity("c.title") + ` END DESC NULLS LAST,
@@ -179,6 +184,7 @@ var messagesSQL = `WITH ` + visibleKBsCTE + `,
 		JOIN visible_kbs v ON v.id = c.kb_id
 		WHERE v.role IS NOT NULL
 		  AND c.user_id = $1::uuid
+		  AND c.type NOT IN ` + legacyResearchTypes + `
 		  AND ` + messageTSVector("m.content") + ` @@ (SELECT q FROM query_ts)
 		ORDER BY m.chat_id, rank DESC, m.created_at DESC, m.id
 	)

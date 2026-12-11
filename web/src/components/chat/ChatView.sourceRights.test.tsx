@@ -70,7 +70,7 @@ let kbOverrides: Partial<KnowledgeBase> = {};
 const currentKb = (): KnowledgeBase => ({
   id: 'kb1', name: 'Handbuch', description: null, userId: 'someone-else',
   createdAt: '2026-01-01', isPro: false, isGlobal: false,
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
   capabilities,
   ...kbOverrides,
 });
@@ -120,8 +120,6 @@ vi.mock('../../contexts/KbChatContext', () => ({
       handleFeedback: vi.fn(),
       handleSendMessage: (e: { preventDefault: () => void }) => e.preventDefault(),
       fetchChats: vi.fn(),
-      loadedResearchSession: null,
-      setLoadedResearchSession: vi.fn(),
     },
     enhance: null,
     setEnhance: vi.fn(),
@@ -465,7 +463,7 @@ describe('ChatView — the start page shows one title block', () => {
   });
 
   it('shows the description and not the legacy header text of a public topic', () => {
-    kbOverrides = { isGlobal: true, description: 'Angebote der Personalentwicklung', headerText: 'Alter Hinweistext' };
+    kbOverrides = { isGlobal: true, myRole: 'view', description: 'Angebote der Personalentwicklung', headerText: 'Alter Hinweistext' };
     startPageState = loaded();
     render(<ChatView />);
     expect(screen.getByText('Angebote der Personalentwicklung')).toBeInTheDocument();

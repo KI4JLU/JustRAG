@@ -17,10 +17,49 @@ const n = (over: Partial<AppNotification>): AppNotification => ({
 });
 
 describe('notificationCopy', () => {
+  it('feedback_received: coalesced count, opens the topic settings on Feedback', () => {
+    const c = notificationCopy(n({ type: 'feedback_received', kbId: 'kb1', data: { kbTitle: 'Plone', count: 3 } }), t);
+    expect(c.title).toBe('3 neue Rückmeldungen zu „Plone“');
+    expect(c.action?.target).toEqual({ kind: 'open-topic-settings', kbId: 'kb1', section: 'feedback' });
+  });
+
+  it('feedback_resolved shows the owner\'s note', () => {
+    const c = notificationCopy(n({ type: 'feedback_resolved', kbId: 'kb1', data: { kbTitle: 'Plone', note: 'Danke!' } }), t);
+    expect(c.title).toBe('Deine Rückmeldung zu „Plone“ wurde bearbeitet');
+    expect(c.body).toBe('„Danke!"');
+  });
+
+  // Oracle: the reminder leads to a rating form even when the chat's card
+  // would not show yet (it asks only after three chats).
+  it('rating_requested opens the rating dialog for the topic', () => {
+    const c = notificationCopy(n({ type: 'rating_requested', kbId: 'kb1', data: { kbTitle: 'Plone' } }), t);
+    expect(c.title).toBe('Wie hilfreich ist „Plone“?');
+    expect(c.action?.label).toBe('Jetzt bewerten');
+    expect(c.action?.target).toEqual({ kind: 'rate-topic', kbId: 'kb1', kbName: 'Plone' });
+  });
+
+  it('publication_proposed opens the admin queue', () => {
+    const c = notificationCopy(n({ type: 'publication_proposed', kbId: 'kb1', actor: { id: 'u', name: 'Anna' }, data: { kbTitle: 'Plone' } }), t);
+    expect(c.title).toBe('Neuer Vorschlag: „Plone“');
+    expect(c.body).toBe('Anna schlägt das Thema zur Veröffentlichung vor.');
+    expect(c.action?.target).toEqual({ kind: 'open-admin', section: 'approvals' });
+  });
+
+  it('publication_review_requested names the deadline as a date', () => {
+    const c = notificationCopy(n({ type: 'publication_review_requested', kbId: 'kb1', data: { kbTitle: 'Plone', dueAt: '2026-12-17T22:59:59Z' } }), t);
+    expect(c.body).toBe('Teste das Thema und gib eine Empfehlung ab. Lesezugriff bis 17.12.2026.');
+  });
+
+  it('publication_declined carries the reason and opens Veröffentlichung', () => {
+    const c = notificationCopy(n({ type: 'publication_declined', kbId: 'kb1', data: { kbTitle: 'Plone', reason: 'Quellen veraltet' } }), t);
+    expect(c.body).toBe('Begründung: Quellen veraltet');
+    expect(c.action?.target).toEqual({ kind: 'open-topic-settings', kbId: 'kb1', section: 'publication' });
+  });
+
   it('kb_updated: title, plural body, „Thema öffnen"', () => {
     const c = notificationCopy(n({ kbId: 'kb1', data: { kbTitle: 'Discovery Test', count: 2 } }), t);
     expect(c.title).toBe('„Discovery Test" wurde aktualisiert');
-    expect(c.body).toBe('2 neue oder geänderte Dokumente im abonnierten Thema.');
+    expect(c.body).toBe('2 neue oder geänderte Dokumente in einem deiner Themen.');
     expect(c.action).toEqual({ label: 'Thema öffnen', target: { kind: 'open-topic', kbId: 'kb1' } });
   });
 

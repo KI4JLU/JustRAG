@@ -75,3 +75,12 @@ export function formatRelativeCoarse(iso: string | undefined, lang: 'de' | 'en')
     if (day < 365) return rtf.format(-Math.max(1, Math.round(day / 30.4375)), 'month');
     return rtf.format(-Math.max(1, Math.round(day / 365.25)), 'year');
 }
+
+// ageInDays is how many days ago `iso` was (fractional, never negative); NaN
+// for a missing or invalid date. The Discover card colours its freshness dot by it.
+export function ageInDays(iso: string | null | undefined): number {
+    if (!iso) return NaN;
+    const then = new Date(iso).getTime();
+    if (Number.isNaN(then)) return NaN;
+    return Math.max(0, Date.now() - then) / 86_400_000;
+}

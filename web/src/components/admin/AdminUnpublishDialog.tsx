@@ -5,7 +5,7 @@ import { API_BASE_URL } from '../../api';
 import { userErrorMessage } from '../../utils/userErrors';
 import {
     Alert, AlertDescription, Button, Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, Label,
-    Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Spinner,
+    Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Stack,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 
@@ -42,7 +42,7 @@ function displayName(c: UnpublishCandidate): string {
  * Unpublish confirmation modal for the public-KB admin tab.
  *
  * Loads GET /api/admin/kb/{id}/unpublish-impact on mount so the admin sees
- * the subscriber count and the pool of KB-admin candidates before confirming
+ * the count of self-joined members and the pool of KB-admin candidates before confirming
  * — POST /api/admin/kb/{id}/unpublish requires newOwnerId, since a private KB
  * without an owner would be unreachable for everyone but superadmins. When
  * there are no candidates the acting admin becomes the owner automatically
@@ -87,20 +87,21 @@ export function AdminUnpublishDialog({
                     <DialogTitle>{t('unpublishTitle')}</DialogTitle>
                 </DialogHeader>
 
-                <div className="flex flex-col gap-3">
+                <Stack aria-busy={loading}>
                     <p className="m-0 font-semibold text-on-surface">{kbName}</p>
 
                     {loading && (
-                        <div className="flex items-center gap-2 py-3 text-on-surface-variant">
-                            <Spinner size="sm" label={t('loading')} />
-                            <span aria-hidden="true">{t('loading')}</span>
-                        </div>
+                        <Stack gap="sm">
+                            <Skeleton className="h-5 w-4/5" />
+                            <Skeleton className="h-5 w-1/3" />
+                            <Skeleton className="h-9" />
+                        </Stack>
                     )}
 
                     {impact && (
                         <>
                             <p className="m-0 text-sm text-on-surface-variant">
-                                {t('unpublishSubscriberWarning').replace('{count}', String(impact.subscribers))}
+                                {t('unpublishSelfJoinedWarning').replace('{count}', String(impact.subscribers))}
                             </p>
 
                             {hasCandidates ? (
@@ -128,7 +129,7 @@ export function AdminUnpublishDialog({
                             <AlertDescription>{error || loadError}</AlertDescription>
                         </Alert>
                     )}
-                </div>
+                </Stack>
 
                 <DialogFooter>
                     <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>

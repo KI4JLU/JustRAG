@@ -1,10 +1,10 @@
-import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { FolderInput, FolderPlus, LayoutGrid, List, Plus, Search, Trash2, Upload } from 'lucide-react';
 import {
     Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator,
     Button, Command, CommandEmpty, CommandInput, CommandItem, CommandList, Container,
     Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
-    FileDropzone, FilterChips, InputGroup, cn, InputGroupAddon, InputGroupInput, PageHeader, SegmentedControl, SelectionActionBar, Skeleton,
+    FileDropzone, FilterChips, IconAction, InputGroup, cn, InputGroupAddon, InputGroupInput, PageHeader, PageToolbar, SegmentedControl, SelectionActionBar, Skeleton,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -16,6 +16,7 @@ import { FilesRaster } from '../components/files/FilesRaster';
 import { DEFAULT_SORT, buildRows, buildSourceRows, buildTree, folderPaths, isSourceRowId, sortTree, sourceRowId, topicIndex, type FileRow, type FileSort, type FolderRow, type SourceRow, type TopicInfo } from '../components/files/filesModel';
 import { fileKindOf, fileTitle, type FileKindFilter } from '../components/files/fileKinds';
 import { useStoredFlag } from '../hooks/useStoredFlag';
+import { announceResearchRun, waitForRunEnd, type ResearchRun } from '../hooks/useWebResearch';
 import {
     addLibraryFilesToKb, createLibraryFolder, deleteLibraryFile, deleteLibraryFolder, deleteLibrarySource, fetchLibraryUsage, moveLibraryFiles,
     moveLibrarySources, renameLibraryFolder, unlinkKbCopy, uploadLibraryFile, useLibraryFiles,
@@ -75,17 +76,27 @@ async function moveAll(ids: string[], folderId: string | null): Promise<number> 
 const WEB_SOURCES = new Set<LibrarySource['kind']>(['rss', 'crawl', 'confluence']);
 
 export interface FilesViewProps {
-    /** Every topic the caller knows (own, shared, subscribed): names, colours, rights. */
+    /** Every topic the caller knows (owned, shared, joined): names, colours, rights. */
     kbs: KnowledgeBase[];
     onOpenKbById: (id: string) => void;
 }
 
 export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
-    const { t } = useTheme();
-    const { user } = useAuth();
+    const { t, language } = useTheme();
+    const { user, siteConfigs } = useAuth();
     const toast = useToast();
     const { showConfirm, showPrompt } = useModalContext();
     const { files, folders, sources, status, reload } = useLibraryFiles({ withSources: true });
+    // Runs started here with "run again": once one ends, the list is read
+    // again (silently), so the new report shows without leaving the view.
+    const rerunWatches = useRef(new Set<AbortController>());
+    useEffect(() => {
+        const watches = rerunWatches.current;
+        return () => {
+            for (const c of watches) c.abort();
+            watches.clear();
+        };
+    }, []);
     const [filter, setFilter] = useState<Filter>('all');
     const [query, setQuery] = useState('');
     const [raster, setRaster] = useStoredFlag('files.viewRaster', false);
@@ -178,6 +189,7 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
     // Files a newer version replaces (some file's replacesId points at them).
     const replacedIds = useMemo(() => new Set(files.flatMap(f => (f.replacesId ? [f.replacesId] : []))), [files]);
     const addTargets = useMemo(() => [...index.values()].filter(x => x.canAdd), [index]);
+    const addKbIds = useMemo(() => new Set(addTargets.map(x => x.id)), [addTargets]);
 
     const fail = (err: unknown) => { toast.error(userErrorMessage(err, t)); };
 
@@ -316,6 +328,49 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         } catch (err) { fail(err); }
     };
 
+    // A research report as Word (the server renders the stored Markdown).
+    const exportDocx = async (file: LibraryFile) => {
+        try {
+            const res = await axios.get(`${API_BASE_URL}/api/library/files/${file.id}/docx`, { responseType: 'blob' });
+            const url = URL.createObjectURL(res.data as Blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${fileTitle(file)}.docx`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 0);
+        } catch (err) { fail(err); }
+    };
+
+    // Runs a report's web research again in the topic it ran in: the new
+    // report becomes this one's newer version and takes its place there.
+    // Re-runs whose start request is out: a second click must not start a second run.
+    const rerunning = useRef(new Set<string>());
+    const rerunResearch = async (file: LibraryFile) => {
+        const meta = file.research;
+        if (!meta?.kbId || rerunning.current.has(file.id)) return;
+        rerunning.current.add(file.id);
+        try {
+            // In the report's own language, so the new version replaces it in kind.
+            const { data: run } = await axios.post<ResearchRun>(`${API_BASE_URL}/api/kb/${meta.kbId}/web-research`, {
+                topic: meta.goal, language: meta.language || language, maxSteps: 10, replacesFileId: file.id,
+            });
+            // The topic's Sources panel follows it at once, also while it is the open topic.
+            announceResearchRun({ ...run, kbId: run.kbId ?? meta.kbId });
+            const watch = new AbortController();
+            rerunWatches.current.add(watch);
+            void waitForRunEnd(run.id, watch.signal).then(ended => {
+                rerunWatches.current.delete(watch);
+                if (ended) reload({ silent: true });
+            });
+            const kb = kbs.find(k => k.id === meta.kbId);
+            toast.success(kb ? fillTemplate(t('researchRunAgainStarted'), { kb: kb.name }) : t('researchRunAgainStartedNoKb'));
+        } catch (err) {
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'webResearchFailed' }));
+        } finally {
+            rerunning.current.delete(file.id);
+        }
+    };
+
     const upload = async (list: FileList | null) => {
         if (!list?.length) return;
         setBusy(true);
@@ -446,70 +501,67 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
         <AppChrome active="files" contentId={CONTENT_ID}>
             <section id={CONTENT_ID} aria-label={t('filesNav')} className="flex flex-col">
                 <Container className="flex flex-col gap-stack-lg py-gutter md:py-margin-page">
-                    <PageHeader
-                        title={t('filesNav')}
-                        description={t('filesDescription')}
-                        actions={(
-                            <>
-                                {/* eslint-disable-next-line design-system/no-raw-ui-elements -- hidden picker behind the Hochladen button, as in SourcesPanel */}
-                                <input
-                                    ref={uploadRef}
-                                    type="file"
-                                    multiple
-                                    hidden
-                                    onChange={(e) => { void upload(e.target.files); e.target.value = ''; }}
-                                />
-                                <Button type="button" variant="outline" onClick={() => { void newFolder(); }} disabled={busy}>
-                                    <FolderPlus aria-hidden="true" className="size-4" />
-                                    {t('filesNewFolder')}
-                                </Button>
-                                <Button ref={focusBackRef} type="button" onClick={() => uploadRef.current?.click()} disabled={busy}>
-                                    <Upload aria-hidden="true" className="size-4" />
-                                    {t('upload')}
-                                </Button>
-                            </>
-                        )}
+                    <PageHeader title={t('filesNav')} description={t('filesDescription')} />
+                    {/* eslint-disable-next-line design-system/no-raw-ui-elements -- hidden picker behind the Hochladen button, as in SourcesPanel */}
+                    <input
+                        ref={uploadRef}
+                        type="file"
+                        multiple
+                        hidden
+                        onChange={(e) => { void upload(e.target.files); e.target.value = ''; }}
                     />
-                    {/* While a drag runs, the „Neuer Ordner" drop field takes the filter row's place,
+                    {/* While a drag runs, the „Neuer Ordner" drop field takes the toolbar's place,
                         in the same cell and at its height (no min height of its own), so the list below never moves under the cursor. */}
                     <div className="grid">
-                        <div
-                            className={cn('col-start-1 row-start-1 flex flex-wrap items-center gap-stack-md md:flex-nowrap', dragging > 0 && 'invisible')}
+                        <PageToolbar
+                            className={cn('col-start-1 row-start-1', dragging > 0 && 'invisible')}
                             aria-hidden={dragging > 0 || undefined}
-                        >
-                            <FilterChips
-                                className="min-w-0 basis-full md:basis-0 md:flex-1"
-                                aria-label={t('filesFilter')}
-                                value={filter}
-                                onValueChange={(next) => { setFilter((next === filter ? 'all' : next) as Filter); setSelected([]); }}
-                                options={[
-                                    ...(Object.keys(kindLabel) as FileKindFilter[]).map(k => ({ value: k, label: kindLabel[k] })),
-                                    { value: NO_TOPIC, label: `${t('filesNoTopicChip')} · ${noTopicCount}` },
-                                ]}
-                            />
-                            <InputGroup className="w-full md:w-64 md:shrink-0">
-                                <InputGroupAddon>
-                                    <Search aria-hidden="true" />
-                                </InputGroupAddon>
-                                <InputGroupInput
-                                    type="search"
-                                    value={query}
-                                    onChange={(e) => { setQuery(e.target.value); setSelected([]); }}
-                                    placeholder={t('filesFilterName')}
-                                    aria-label={t('filesFilterName')}
+                            filters={(
+                                <FilterChips
+                                    aria-label={t('filesFilter')}
+                                    value={filter}
+                                    onValueChange={(next) => { setFilter((next === filter ? 'all' : next) as Filter); setSelected([]); }}
+                                    options={[
+                                        ...(Object.keys(kindLabel) as FileKindFilter[]).map(k => ({ value: k, label: kindLabel[k] })),
+                                        { value: NO_TOPIC, label: `${t('filesNoTopicChip')} · ${noTopicCount}` },
+                                    ]}
                                 />
-                            </InputGroup>
-                            <SegmentedControl
-                                className="ml-auto shrink-0"
-                                aria-label={t('viewMode')}
-                                value={raster ? 'grid' : 'list'}
-                                onValueChange={(v) => { setRaster(v === 'grid'); setSelected([]); }}
-                                options={[
-                                    { value: 'list', label: t('viewModeList'), icon: <List className="h-4 w-4" aria-hidden="true" />, showLabel: true },
-                                    { value: 'grid', label: t('filesViewGrid'), icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" />, showLabel: true },
-                                ]}
-                            />
-                        </div>
+                            )}
+                            search={(
+                                <InputGroup>
+                                    <InputGroupAddon>
+                                        <Search aria-hidden="true" />
+                                    </InputGroupAddon>
+                                    <InputGroupInput
+                                        type="search"
+                                        value={query}
+                                        onChange={(e) => { setQuery(e.target.value); setSelected([]); }}
+                                        placeholder={t('filesFilterName')}
+                                        aria-label={t('filesFilterName')}
+                                    />
+                                </InputGroup>
+                            )}
+                            actions={(
+                                <>
+                                    <SegmentedControl
+                                        aria-label={t('viewMode')}
+                                        value={raster ? 'grid' : 'list'}
+                                        onValueChange={(v) => { setRaster(v === 'grid'); setSelected([]); }}
+                                        options={[
+                                            { value: 'list', label: t('viewModeList'), icon: <List className="h-4 w-4" aria-hidden="true" />, showLabel: true },
+                                            { value: 'grid', label: t('filesViewGrid'), icon: <LayoutGrid className="h-4 w-4" aria-hidden="true" />, showLabel: true },
+                                        ]}
+                                    />
+                                    <IconAction variant="outline" label={t('filesNewFolder')} onClick={() => { void newFolder(); }} disabled={busy}>
+                                        <FolderPlus />
+                                    </IconAction>
+                                    <Button ref={focusBackRef} type="button" onClick={() => uploadRef.current?.click()} disabled={busy}>
+                                        <Upload aria-hidden="true" className="size-4" />
+                                        {t('upload')}
+                                    </Button>
+                                </>
+                            )}
+                        />
                         {dragging > 0 && <NewFolderDropField drag={drag} label={t('filesDropNewFolder')} />}
                     </div>
 
@@ -571,6 +623,9 @@ export function FilesView({ kbs, onOpenKbById }: FilesViewProps) {
                             onPreview={openPreview}
                             onDelete={(f) => { void remove([f]); }}
                             onReplace={(f) => openReplace({ oldFile: { id: f.id, name: f.name } })}
+                            onExportDocx={(f) => { void exportDocx(f); }}
+                            onRerunResearch={siteConfigs?.web_search_enabled === 'true' ? (f) => { void rerunResearch(f); } : undefined}
+                            rerunKbIds={addKbIds}
                             replacedIds={replacedIds}
                             onRenameFolder={(f) => { void renameFolder(f); }}
                             onDeleteFolder={(f) => { void removeFolder(f); }}

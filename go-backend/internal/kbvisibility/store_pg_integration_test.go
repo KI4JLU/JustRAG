@@ -140,22 +140,35 @@ func TestPublishTwiceIsRejected(t *testing.T) {
 	}
 }
 
-func TestUnpublishPromotesOwnerAndClearsSubscriptions(t *testing.T) {
+func TestUnpublishPromotesOwnerAndRevokesOnlySelfJoinedViewers(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	store := kbvisibility.NewStore(pool)
 
 	owner := insertUser(t, pool, "kbvis-owner-3")
-	subscriber := insertUser(t, pool, "kbvis-sub-3")
+	joiner := insertUser(t, pool, "kbvis-sub-3")
 	kbID := insertOwnedKB(t, pool, "kbvis-unpublish", owner)
 
 	if err := store.Publish(ctx, kbID); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO kb_subscriptions (kb_id, user_id, state)
-		VALUES ($1::uuid, $2::uuid, 'subscribed')`, kbID, subscriber); err != nil {
-		t.Fatalf("insert subscription: %v", err)
+		INSERT INTO kb_members (kb_id, user_id, role, joined_public)
+		VALUES ($1::uuid, $2::uuid, 'view', true)`, kbID, joiner); err != nil {
+		t.Fatalf("insert self-joined viewer: %v", err)
+	}
+
+	invitedViewer := insertUser(t, pool, "kbvis-invited-viewer")
+	promoted := insertUser(t, pool, "kbvis-promoted-joiner")
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO kb_members (kb_id, user_id, role, joined_public)
+		VALUES ($1, $2, 'view', false), ($1, $3, 'edit', true)`, kbID, invitedViewer, promoted); err != nil {
+		t.Fatal(err)
+	}
+
+	impact, err := store.UnpublishImpact(ctx, kbID)
+	if err != nil || impact.Subscribers != 1 {
+		t.Fatalf("impact: %+v, %v, want one self-joined viewer", impact, err)
 	}
 
 	if err := store.Unpublish(ctx, kbID, owner); err != nil {
@@ -163,17 +176,17 @@ func TestUnpublishPromotesOwnerAndClearsSubscriptions(t *testing.T) {
 	}
 
 	var visibility string
-	var autoSubscribe, isPublished bool
+	var isPublished bool
 	var mirror *string
 	if err := pool.QueryRow(ctx, `
-		SELECT visibility, auto_subscribe, is_published, user_id::text
+		SELECT visibility, is_published, user_id::text
 		FROM knowledge_bases WHERE id = $1::uuid`,
-		kbID).Scan(&visibility, &autoSubscribe, &isPublished, &mirror); err != nil {
+		kbID).Scan(&visibility, &isPublished, &mirror); err != nil {
 		t.Fatalf("select kb: %v", err)
 	}
-	if visibility != "private" || autoSubscribe || isPublished {
-		t.Fatalf("got visibility=%q auto_subscribe=%v is_published=%v, want private/false/false",
-			visibility, autoSubscribe, isPublished)
+	if visibility != "private" || isPublished {
+		t.Fatalf("got visibility=%q is_published=%v, want private/false",
+			visibility, isPublished)
 	}
 	// Hier feuert der Trigger: die Promotion auf 'owner' erfuellt seine
 	// WHEN-Klausel, der Spiegel zieht automatisch nach.
@@ -181,13 +194,15 @@ func TestUnpublishPromotesOwnerAndClearsSubscriptions(t *testing.T) {
 		t.Fatalf("owner mirror = %v, want %s", mirror, owner)
 	}
 
-	var subs int
-	if err := pool.QueryRow(ctx,
-		`SELECT COUNT(*)::int FROM kb_subscriptions WHERE kb_id = $1::uuid`, kbID).Scan(&subs); err != nil {
-		t.Fatalf("count subscriptions: %v", err)
-	}
-	if subs != 0 {
-		t.Fatalf("subscriptions = %d, want 0", subs)
+	for _, tc := range []struct{ user, role string }{{joiner, ""}, {invitedViewer, "view"}, {promoted, "edit"}} {
+		var role string
+		if err := pool.QueryRow(ctx, `SELECT COALESCE(
+			(SELECT role FROM kb_members WHERE kb_id = $1 AND user_id = $2), '')`, kbID, tc.user).Scan(&role); err != nil {
+			t.Fatal(err)
+		}
+		if role != tc.role {
+			t.Errorf("role for %s = %q, want %q", tc.user, role, tc.role)
+		}
 	}
 }
 
@@ -204,22 +219,22 @@ func TestUnpublishPrivateKBIsRejected(t *testing.T) {
 	}
 }
 
-func TestUnpublishImpactListsAdminsAndSubscribers(t *testing.T) {
+func TestUnpublishImpactListsAdminsAndSelfJoinedViewers(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	store := kbvisibility.NewStore(pool)
 
 	owner := insertUser(t, pool, "kbvis-owner-5")
-	subscriber := insertUser(t, pool, "kbvis-sub-5")
+	joiner := insertUser(t, pool, "kbvis-sub-5")
 	kbID := insertOwnedKB(t, pool, "kbvis-impact", owner)
 
 	if err := store.Publish(ctx, kbID); err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO kb_subscriptions (kb_id, user_id, state)
-		VALUES ($1::uuid, $2::uuid, 'subscribed')`, kbID, subscriber); err != nil {
-		t.Fatalf("insert subscription: %v", err)
+		INSERT INTO kb_members (kb_id, user_id, role, joined_public)
+		VALUES ($1::uuid, $2::uuid, 'view', true)`, kbID, joiner); err != nil {
+		t.Fatalf("insert self-joined viewer: %v", err)
 	}
 
 	impact, err := store.UnpublishImpact(ctx, kbID)
@@ -236,7 +251,7 @@ func TestUnpublishImpactListsAdminsAndSubscribers(t *testing.T) {
 
 // Oracle: kbaccess.EffectiveRole on a private KB — after Unpublish only the
 // new owner (a member) can still open it, so only the owner's star and
-// category link survive; the former subscriber's go.
+// category link survive; the former viewer's go.
 func TestUnpublishForgetsFiltersOfUsersWhoLoseAccess(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

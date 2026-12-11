@@ -26,6 +26,8 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'webSearchEnabled',
     ],
     agent: [...AGENT_SEARCH_KEYS],
+    'tech-reports': ['techReportsTitle', 'techKind', 'techModel', 'techStatus', 'techPeriod', 'techNote', 'techIssue'],
+    approvals: ['apprOpen', 'apprDecided', 'apprAccept', 'apprDecline', 'apprRequestReview', 'apprKeywords'],
     site: [
         'namesSection', 'institutionNameLabel', 'systemNameLabel', 'assistantNameLabel',
         'confluenceSettings', 'confluenceEnabled', 'confluenceBaseUrl', 'gitRepoSettings', 'gitRepoEnabled',
@@ -41,7 +43,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'colName', 'colOwner', 'kbListColSources', 'colSuspicious', 'colInjectionFlagged', 'colFailed', 'colSize', 'colActivity',
         'colLastActivity', 'colProcessing', 'colChats', 'colCreated', 'colOldestContent', 'colStaleShare', 'colLastSync', 'colRagas',
     ],
-    'global-kbs': ['autoSubscribe', 'unpublishKb'],
+    'global-kbs': ['unpublishKb'],
     templates: ['tplTabRoles', 'categories', 'tplDefault', 'asstPrompt', 'asstName', 'asstDescription', 'tplColor', 'asstRolePromptLayer', 'tplEnabled', 'categoryColor'],
     users: [
         'adminUsersSearch', 'adminUsersFilterRole', 'userInfo', 'roleUser', 'roleApiUser', 'roleAdmin',

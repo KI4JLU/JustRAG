@@ -9,10 +9,6 @@
 // internal/kbcategories: that is one system-admin-curated taxonomy over PUBLIC
 // KBs (the catalog's filter tabs); these rows are owned by one user and may
 // point at any topic that user can see.
-//
-// Favorites are also distinct from subscriptions (internal/kbsubs): a
-// subscription decides whether a global topic is in the caller's overview at
-// all, a favorite pins any topic — private or global — to the "Favoriten" chip.
 package kbfilters
 
 import (
@@ -40,7 +36,7 @@ const (
 	// OrderViewMy is „Mein Wissen", the topics the user owns.
 	OrderViewMy OrderView = "my"
 	// OrderViewShared is „Geteiltes Wissen", the topics shared with the user
-	// and the global topics they subscribed to.
+	// and their public topic memberships.
 	OrderViewShared OrderView = "shared"
 )
 
@@ -121,9 +117,6 @@ func (s *PGStore) AddFavorite(ctx context.Context, userID, kbID string) error {
 	return nil
 }
 
-// RemoveFavorite un-stars a KB. Deleting rather than storing a false flag:
-// unlike kb_subscriptions there is nothing for an absent row to override, so
-// a "not favorite" row would be dead data.
 func (s *PGStore) RemoveFavorite(ctx context.Context, userID, kbID string) error {
 	_, err := s.pool.Exec(ctx, `
 		DELETE FROM kb_favorites WHERE user_id = $1::uuid AND kb_id = $2::uuid`, userID, kbID)

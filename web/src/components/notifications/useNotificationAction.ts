@@ -8,6 +8,8 @@ import type { NotificationAction } from '../../notifications/notificationCopy';
 import { openExternal } from '../../utils/openExternal';
 import { isExternalNoticeHref } from '../../utils/systemNotice';
 import { notificationFailure } from './notificationFailure';
+import { openAdminDialog } from '../../hooks/adminDialog';
+import { requestRating } from '../../publication/ratingRequest';
 
 /**
  * Runs a notification's action (open its topic, its file, its chat, its link)
@@ -15,7 +17,7 @@ import { notificationFailure } from './notificationFailure';
  * navigation happens regardless.
  */
 export function useNotificationAction() {
-  const { onOpenTopic, onOpenChatById } = useAppNav();
+  const { onOpenTopic, onOpenTopicSettingsById, onOpenChatById } = useAppNav();
   const { markRead } = useNotificationActions();
   const toast = useToast();
   const { t } = useTheme();
@@ -30,13 +32,22 @@ export function useNotificationAction() {
     void read(n);
     switch (target.kind) {
       case 'open-topic': onOpenTopic(target.kbId); return;
+      case 'rate-topic': requestRating({ kbId: target.kbId, kbName: target.kbName }); return;
+      case 'open-topic-settings':
+        // Settings belong to the topic's URL: the topic first (which may
+        // have to be fetched), then the section — onOpenTopicSettingsById
+        // waits for the first before it does the second.
+        if (onOpenTopicSettingsById) void onOpenTopicSettingsById(target.kbId, target.section);
+        else onOpenTopic(target.kbId);
+        return;
+      case 'open-admin': openAdminDialog(target.section); return;
       case 'open-chat': onOpenChatById?.(target.chatId); return;
       case 'link':
         if (isExternalNoticeHref(target.href)) openExternal(target.href);
         else window.location.assign(target.href);
         return;
     }
-  }, [read, onOpenTopic, onOpenChatById]);
+  }, [read, onOpenTopic, onOpenTopicSettingsById, onOpenChatById]);
 
   return { run, read };
 }

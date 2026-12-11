@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hibiken/asynq"
 
@@ -170,6 +171,36 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 		if reason := dataString(d, "reason"); reason != "" {
 			line += "\nGrund: " + reason
 		}
+	case TypeResearchCompleted:
+		goal := dataString(d, "goal")
+		subject = "Webrecherche fertig"
+		report := "Der Bericht deiner Webrecherche"
+		if goal != "" {
+			subject = fmt.Sprintf("Webrecherche fertig: %s", goal)
+			report = fmt.Sprintf("Der Bericht zu „%s“", goal)
+		}
+		if kb != "" {
+			line = fmt.Sprintf("%s liegt in deiner Bibliothek und ist in „%s“ durchsuchbar.", report, kb)
+		} else {
+			// Library only: the topic was full or is no longer open to the user.
+			line = report + " liegt in deiner Bibliothek."
+		}
+	case TypeResearchFailed:
+		goal := dataString(d, "goal")
+		where := ""
+		if kb != "" {
+			where = fmt.Sprintf(" in „%s“", kb)
+		}
+		subject = "Webrecherche fehlgeschlagen"
+		if goal != "" {
+			subject = fmt.Sprintf("Webrecherche fehlgeschlagen: %s", goal)
+			line = fmt.Sprintf("Die Webrecherche zu „%s“%s hat keinen Bericht ergeben.", goal, where)
+		} else {
+			line = fmt.Sprintf("Eine Webrecherche%s hat keinen Bericht ergeben.", where)
+		}
+		if reason := dataString(d, "reason"); reason != "" {
+			line += "\nGrund: " + reason
+		}
 	case TypeAnnouncement:
 		subject = nonEmpty(dataString(d, "title"), "Ankündigung")
 		line = dataString(d, "text")
@@ -179,6 +210,51 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 	case TypeRelease:
 		subject = fmt.Sprintf("Neu in %s: %s", appName, dataString(d, "version"))
 		line = fmt.Sprintf("%s wurde auf Version %s aktualisiert.", appName, dataString(d, "version"))
+	case TypePublicationProposed:
+		subject = fmt.Sprintf("Neuer Vorschlag: „%s“", kb)
+		line = fmt.Sprintf("%s schlägt das Thema „%s“ zur Veröffentlichung vor. Du findest den Vorschlag in den Admin-Einstellungen unter „Freigaben“.", nonEmpty(actor, "Jemand"), kb)
+	case TypePublicationReviewRequest:
+		subject = fmt.Sprintf("Fach-Review angefragt: „%s“", kb)
+		line = fmt.Sprintf("Die System-Admins bitten dich, das Thema „%s“ zu testen und eine Empfehlung abzugeben.", kb)
+		if due := dataString(d, "dueAt"); due != "" {
+			line += " Du hast Lesezugriff bis " + germanDate(due) + "."
+		}
+	case TypePublicationRecommendation:
+		subject = fmt.Sprintf("Neue Fach-Empfehlung zu „%s“", kb)
+		line = fmt.Sprintf("%s hat eine Empfehlung zu „%s“ abgegeben: %s.", nonEmpty(actor, "Jemand"), kb, recommendationName(dataString(d, "recommendation")))
+	case TypePublicationReviewDue:
+		subject = fmt.Sprintf("Review-Frist endet bald: „%s“", kb)
+		line = fmt.Sprintf("Deine Review-Frist für „%s“ endet am %s. Danach endet dein Lesezugriff.", kb, germanDate(dataString(d, "dueAt")))
+	case TypePublicationAccepted:
+		subject = fmt.Sprintf("„%s“ ist veröffentlicht", kb)
+		line = fmt.Sprintf("Das Thema „%s“ ist jetzt für alle in „Entdecken“ zu finden.", kb)
+	case TypePublicationDeclined:
+		subject = fmt.Sprintf("Vorschlag abgelehnt: „%s“", kb)
+		line = fmt.Sprintf("Der Vorschlag, „%s“ zu veröffentlichen, wurde abgelehnt.", kb)
+		if reason := dataString(d, "reason"); reason != "" {
+			line += "\nBegründung: " + reason
+		}
+	case TypeFeedbackReceived:
+		subject = fmt.Sprintf("Neues Feedback zu „%s“", kb)
+		line = fmt.Sprintf("Zum Thema „%s“ gibt es %d neue Rückmeldungen. Du findest sie in den Thema-Einstellungen unter „Feedback“.", kb, max(dataInt(d, "count"), 1))
+	case TypeFeedbackResolved:
+		subject = fmt.Sprintf("Deine Rückmeldung zu „%s“ wurde bearbeitet", kb)
+		line = fmt.Sprintf("Die Verantwortlichen von „%s“ haben deine Rückmeldung bearbeitet.", kb)
+		if note := dataString(d, "note"); note != "" {
+			line += "\n" + note
+		}
+	case TypeTechReportReviewing:
+		subject = "Deine technische Meldung wird geprüft"
+		line = "Die System-Admins prüfen deine technische Meldung."
+	case TypeTechReportResolved:
+		subject = "Deine technische Meldung ist erledigt"
+		line = "Die System-Admins haben deine technische Meldung erledigt. Danke für den Hinweis."
+	case TypeKBUpdateDue:
+		subject = fmt.Sprintf("Aktualisierung fällig: „%s“", kb)
+		line = fmt.Sprintf("Seit %d Monaten nicht aktualisiert · Inhalte prüfen", dataInt(d, "months"))
+	case TypeRatingRequested:
+		subject = fmt.Sprintf("Wie hilfreich ist „%s“?", kb)
+		line = fmt.Sprintf("Die Verantwortlichen von „%s“ bitten dich, das Thema zu bewerten. Deine Bewertung bleibt anonym.", kb)
 	default:
 		subject = "Neue Benachrichtigung"
 		line = "Es gibt eine neue Benachrichtigung."
@@ -195,6 +271,39 @@ func RenderEmail(n Notification, appName, publicURL string) (subject, body strin
 	b.WriteString("Du erhältst diese E-Mail wegen deiner Benachrichtigungseinstellungen. ")
 	b.WriteString("Ändern kannst du sie in den Einstellungen unter „Benachrichtigungen“.\n")
 	return subject, b.String()
+}
+
+// recommendationName is the German label of an expert recommendation.
+func recommendationName(r string) string {
+	switch r {
+	case "recommend":
+		return "empfohlen"
+	case "recommend_with_changes":
+		return "mit Änderungen empfohlen"
+	case "not_recommend":
+		return "nicht empfohlen"
+	}
+	return "unbekannt"
+}
+
+// germanDate formats an RFC 3339 timestamp as a German date (02.01.2006),
+// or returns the input unchanged when it does not parse.
+func germanDate(ts string) string {
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		return ts
+	}
+	return t.In(berlin()).Format("02.01.2006")
+}
+
+// berlin is the time zone dates in mails are shown in; UTC when the zone
+// database is missing.
+func berlin() *time.Location {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		return time.UTC
+	}
+	return loc
 }
 
 // roleName is the German label of a topic role, as the web app shows it.

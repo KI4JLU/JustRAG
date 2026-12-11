@@ -346,3 +346,39 @@ func TestRehome_VersionLinkAndBusyDeletion(t *testing.T) {
 	}
 	assertCountOne(t, mp, `SELECT count(*) FROM users WHERE id = $1::uuid`, userA)
 }
+
+func TestRehomeIndependentSnapshotKeepsBothOwnersFiles(t *testing.T) {
+	mp, vp := openTestPools(t)
+	ctx := context.Background()
+	stor := tempStorage(t)
+	from, _, _ := seedFixture(t, mp, false)
+	to, kb, _ := seedFixture(t, mp, false)
+	cleanupLibrary(t, mp, from, to)
+	original, copies := seedSnapshot(t, mp, stor, from, "url", kb)
+	if _, err := mp.Exec(ctx, `UPDATE user_files SET separate_copy_id=id WHERE id=$1`, original); err != nil {
+		t.Fatal(err)
+	}
+	_, oldPath := copyOwner(t, mp, copies[0])
+	ordinary, _ := seedSnapshot(t, mp, stor, to, "url")
+	if _, err := mp.Exec(ctx, `UPDATE user_files SET sha256=(SELECT sha256 FROM user_files WHERE id=$1) WHERE id=$2`, original, ordinary); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := cascade.New(mp, vp, stor).RehomeWebSnapshots(ctx, kb, from, to); err != nil || n != 1 {
+		t.Fatalf("moved %d: %v", n, err)
+	}
+	assertCountOne(t, mp, `SELECT count(*) FROM user_files WHERE id=$1 AND separate_copy_id=id`, original)
+	var id, path string
+	if err := mp.QueryRow(ctx, `SELECT uf.id::text, uf.storage_path FROM files f JOIN user_files uf ON uf.id=f.user_file_id
+		WHERE f.id=$1 AND uf.owner_user_id=$2 AND uf.separate_copy_id=uf.id`, copies[0], to).Scan(&id, &path); err != nil {
+		t.Fatal(err)
+	}
+	if path != "users/"+to+"/"+id {
+		t.Fatalf("unexpected path %s", path)
+	}
+	assertCountOne(t, mp, `SELECT count(*) FROM user_files WHERE id=$1 AND separate_copy_id IS NULL`, ordinary)
+	for _, blob := range []string{oldPath, path} {
+		if _, err := stor.ReadFile(ctx, blob); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

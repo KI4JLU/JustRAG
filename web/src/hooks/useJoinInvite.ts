@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { API_BASE_URL } from '../api';
-import type { KbCategory } from '../types';
+import type { KbCategory, KbRole } from '../types';
 import { useToast } from '../contexts/ToastContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { usePolicyCleared } from '../components/shell/policyCleared';
@@ -16,10 +16,10 @@ export interface InvitePreview {
     /** The caller's current role on the KB, '' for none. */
     role: string;
     isFavorite: boolean;
-    /** The KB shows in the caller's overview (Meine Themen). */
+    /** The caller has a membership in the topic. */
     inOverview: boolean;
-    /** A subscription can put it there (a published public KB). */
-    canSubscribe?: boolean;
+    /** The caller can join this published public topic directly. */
+    canJoin?: boolean;
     /*
      * Everything below is left out for a revoked link the caller has no
      * access to: they learn the KB's name and nothing else.
@@ -47,6 +47,7 @@ interface UseJoinInviteParams {
     openKbById: (id: string) => Promise<unknown>;
     /** Reloads the KB lists, so a joined or starred topic shows up. */
     refreshKbs: () => Promise<unknown> | void;
+    joinTopic: (id: string) => Promise<KbRole | null>;
 }
 
 export interface JoinInvite {
@@ -57,6 +58,7 @@ export interface JoinInvite {
     accept: () => Promise<void>;
     close: () => void;
     addFavorite: () => Promise<void>;
+    joinPublic: () => Promise<void>;
     openKb: () => Promise<void>;
 }
 
@@ -76,7 +78,7 @@ export interface JoinInvite {
  * retry on the next page load, within MAX_JOIN_ATTEMPTS, so a durable error
  * does not repeat a request and a toast on every load for the whole session.
  */
-export function useJoinInvite({ openKbById, refreshKbs }: UseJoinInviteParams): JoinInvite {
+export function useJoinInvite({ openKbById, refreshKbs, joinTopic }: UseJoinInviteParams): JoinInvite {
     const toast = useToast();
     const { t } = useTheme();
     const cleared = usePolicyCleared();
@@ -165,29 +167,34 @@ export function useJoinInvite({ openKbById, refreshKbs }: UseJoinInviteParams): 
     }, [invite, token, toast, t, refreshKbs, close, openKbById]);
 
     const addFavorite = useCallback(async () => {
-        if (!invite?.kbId) return;
+        if (!invite?.kbId || !invite.role || invite.isFavorite) return;
         setBusy(true);
         try {
-            // A star alone does not put a topic in the overview: a public
-            // topic the user removed, or never subscribed to, is subscribed
-            // first (a private one is always there for its members).
-            if (!invite.inOverview) {
-                if (!invite.canSubscribe) throw new Error('not subscribable');
-                await axios.put(`${API_BASE_URL}/api/kb/${invite.kbId}/subscription`);
-            }
-            if (!invite.isFavorite) await axios.put(`${API_BASE_URL}/api/kb/${invite.kbId}/favorite`);
-        } catch {
+            await axios.put(`${API_BASE_URL}/api/kb/${encodeURIComponent(invite.kbId)}/favorite`);
+            setInvite(prev => prev && prev.kbId === invite.kbId ? { ...prev, isFavorite: true } : prev);
+            toast.success(t('joinInviteFavoriteSaved').replace('{kb}', invite.kbName));
+            await refreshKbs();
+        } catch (err) {
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'favoriteError' }));
+        } finally {
             setBusy(false);
-            toast.error(t('favoriteError'));
-            return;
         }
-        setBusy(false);
-        setInvite(prev => (prev ? { ...prev, isFavorite: true, inOverview: true } : prev));
-        toast.success(t('joinInviteFavoriteSaved').replace('{kb}', invite.kbName));
-        await refreshKbs();
     }, [invite, toast, t, refreshKbs]);
+
+    const joinPublic = useCallback(async () => {
+        if (!invite?.kbId || !invite.canJoin || invite.inOverview) return;
+        setBusy(true);
+        try {
+            if (await joinTopic(invite.kbId)) {
+                close();
+                await openKbById(invite.kbId);
+            }
+        } finally {
+            setBusy(false);
+        }
+    }, [invite, joinTopic, close, openKbById]);
 
     // Shown only while the AI-use notice is clear: a re-check that finds a
     // new version hides the dialog until it is accepted.
-    return { invite: cleared ? invite : null, busy, accept, close, addFavorite, openKb };
+    return { invite: cleared ? invite : null, busy, accept, close, addFavorite, joinPublic, openKb };
 }

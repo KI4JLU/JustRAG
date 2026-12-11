@@ -608,10 +608,9 @@ func (r *liveRoundRunner) Run(ctx context.Context, messages []ai.ChatMessage, to
 		Tools:              tools,
 		ToolChoice:         toolChoice,
 		ReasoningEffort:    r.reasoningEffort,
-		ChatTemplateKwargs: ai.ThinkingChatTemplateKwargs(r.reasoningEffort),
+		ChatTemplateKwargs: r.config.AnswerThinkingKwargs(r.config.ChatModel, r.reasoningEffort),
 	}
-	client := ai.CachedClient(r.config.BaseURL, r.config.APIKey)
-	rawCh, err := client.StreamChatCompletion(ctx, req)
+	rawCh, err := ai.StreamAnswer(ctx, r.config, req)
 	if err != nil {
 		return nil, err
 	}
