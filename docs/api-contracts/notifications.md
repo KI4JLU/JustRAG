@@ -53,7 +53,7 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 | `ingest_failed` | processing | `kbTitle`, `fileName?`, `reason?` (server error text) | no |
 | `research_completed` | processing | `kbTitle`, `goal`, `fileName?`; `fileId` = the report's copy in the topic | no |
 | `research_failed` | processing | `kbTitle?`, `goal` | no |
-| `announcement` | announcements | `title?`, `text`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
+| `announcement` | announcements | `title?`, `text`, `titleEn?`, `textEn?`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
 | `release` | announcements | `version` (e.g. `v26.12.1`) | no |
 | `feedback_received` | topics | `kbTitle`, `count` (new feedback items: negative topic answer feedback, ratings with a comment); to the topic's owner and KB admins | yes, one unread entry per topic |
 | `feedback_resolved` | topics | `kbTitle`, `note?` (what the owner wrote), `action` (`source_updated` \| `rule_added` \| `start_page_changed` \| `no_change` \| `other`); to the person who gave the feedback | no |
@@ -236,7 +236,7 @@ entries (`release`), newest first. 200:
 {
   items: {
     id: string, type: "announcement" | "release", createdAt: string,
-    data: object,              // as in the feed: announcement {title?, text, tone, linkUrl?, linkLabel?},
+    data: object,              // as in the feed: announcement {title?, text, titleEn?, textEn?, tone, linkUrl?, linkLabel?},
                                // release {version}; {} for an old broadcast whose rows were all pruned
     recipients: number | null, // users the fan-out reached (delivery "off" and disabled accounts get no entry);
                                // null for a broadcast from before migration 0110 (not known)
@@ -248,13 +248,14 @@ entries (`release`), newest first. 200:
 }
 ```
 `?limit=` (default 20; clamped to 1–100), `?before=<nextCursor>`. 400 on a non-numeric limit or a
-malformed cursor. Deleted broadcasts are not listed.
+malformed cursor. Deleted broadcasts are not listed. The feed and history display the English title and body in the English UI when `textEn` contains non-whitespace text. Otherwise they display the German title and body.
 
 Admin actions on one item (all `204`, `404` for an unknown or deleted id; every open stream then
 gets an `unread` event and the clients refetch their lists):
-- `PATCH /api/admin/announcements/{id}` with `{ title?, text, tone, linkUrl?, linkLabel? }` — corrects
+- `PATCH /api/admin/announcements/{id}` with `{ title?, text, titleEn?, textEn?, tone, linkUrl?, linkLabel? }` — corrects
   an announcement in place in every entry (and in the history): no new notification, no e-mail, read
-  state kept. Validated like the system notice (`400 announcement_invalid`); a release entry has no
+  state kept. Omitting either English field preserves its stored value. Sending `""` clears that field.
+  Validated like the system notice (`400 announcement_invalid`); a release entry has no
   text of its own (`409 announcement_not_editable`).
 - `POST …/{id}/withdraw` — its entries leave every feed; they are kept as they are
   (`notifications_withdrawn`, same 90-day retention).

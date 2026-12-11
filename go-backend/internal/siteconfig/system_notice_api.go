@@ -21,6 +21,8 @@ type SystemNoticeState struct {
 	Enabled     bool   `json:"enabled"`
 	Title       string `json:"title"`
 	Text        string `json:"text"`
+	TitleEn     string `json:"titleEn"`
+	TextEn      string `json:"textEn"`
 	Tone        string `json:"tone"`
 	Placement   string `json:"placement"`
 	Dismissible bool   `json:"dismissible"`
@@ -35,6 +37,8 @@ type systemNoticePatch struct {
 	Enabled     *bool   `json:"enabled"`
 	Title       *string `json:"title"`
 	Text        *string `json:"text"`
+	TitleEn     *string `json:"titleEn"`
+	TextEn      *string `json:"textEn"`
 	Tone        *string `json:"tone"`
 	Placement   *string `json:"placement"`
 	Dismissible *bool   `json:"dismissible"`
@@ -67,6 +71,8 @@ func (h *Handler) readSystemNotice(r *http.Request) (SystemNoticeState, error) {
 		Enabled:     values["system_notice_enabled"] == "true",
 		Title:       values["system_notice_title"],
 		Text:        values["system_notice_text"],
+		TitleEn:     values["system_notice_title_en"],
+		TextEn:      values["system_notice_text_en"],
 		Tone:        tone,
 		Placement:   placement,
 		Dismissible: values["system_notice_dismissible"] == "true",
@@ -114,6 +120,8 @@ func (h *Handler) UpdateSystemNoticeAPI(w http.ResponseWriter, r *http.Request) 
 	boolean("system_notice_enabled", patch.Enabled)
 	str("system_notice_title", patch.Title)
 	str("system_notice_text", patch.Text)
+	str("system_notice_title_en", patch.TitleEn)
+	str("system_notice_text_en", patch.TextEn)
 	str("system_notice_tone", patch.Tone)
 	str("system_notice_placement", patch.Placement)
 	boolean("system_notice_dismissible", patch.Dismissible)

@@ -116,6 +116,21 @@ describe('AnnouncementHistory', () => {
     await waitFor(() => expect(api.fetchAnnouncementHistory.mock.calls.length).toBeGreaterThanOrEqual(4));
   });
 
+  it('sends an explicit clear for an edited English field and omits the untouched translation', async () => {
+    const bilingual = item('a');
+    bilingual.data = { ...bilingual.data, titleEn: 'Notice', textEn: 'Original' };
+    api.fetchAnnouncementHistory.mockResolvedValue({ items: [bilingual] });
+    render(<AnnouncementHistory />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'announcementActions: Notice' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'announcementEdit' }));
+    await user.clear(screen.getByLabelText('systemNoticeTitleEn'));
+    await user.click(screen.getByRole('button', { name: 'save' }));
+    expect(api.editAnnouncement).toHaveBeenLastCalledWith('a', {
+      title: 'Titel a', text: 'Text a', tone: 'warning', linkUrl: '', linkLabel: '', titleEn: '',
+    });
+  });
+
   it('offers no edit for a release entry; edits an announcement in place without submitting the form around it', async () => {
     api.fetchAnnouncementHistory.mockResolvedValue({
       items: [item('a'), item('r', { type: 'release', data: { version: 'v26.12.0' } })],
@@ -133,8 +148,10 @@ describe('AnnouncementHistory', () => {
     const text = await screen.findByRole('textbox', { name: 'systemNoticeText' });
     await user.clear(text);
     await user.type(text, 'Korrigiert');
+    await user.type(screen.getByLabelText('systemNoticeTitleEn'), 'Notice');
+    await user.type(screen.getByLabelText('systemNoticeTextEn'), 'Corrected');
     await user.click(screen.getByRole('button', { name: 'save' }));
-    await waitFor(() => expect(api.editAnnouncement).toHaveBeenCalledWith('a', expect.objectContaining({ text: 'Korrigiert', title: 'Titel a', tone: 'warning' })));
+    await waitFor(() => expect(api.editAnnouncement).toHaveBeenCalledWith('a', expect.objectContaining({ text: 'Korrigiert', title: 'Titel a', titleEn: 'Notice', textEn: 'Corrected', tone: 'warning' })));
     expect(submit).not.toHaveBeenCalled();
   });
 });

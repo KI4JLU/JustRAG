@@ -8,6 +8,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { editAnnouncement, type AnnouncementContent, type PastAnnouncement } from '../../notifications/api';
 import { userErrorMessage } from '../../utils/userErrors';
 import { SYSTEM_NOTICE_TONES } from '../../utils/systemNotice';
+import { EnglishNoticeFields } from './SystemNoticeEditorParts';
 import { TONE_LABEL_KEYS } from './systemNoticeLabels';
 
 /** The system notice's limits (siteconfig/system_notice.go). */
@@ -35,9 +36,11 @@ export function AnnouncementEditDialog({ item, onClose, onSaved }: {
     const { t } = useTheme();
     const toast = useToast();
     const id = useId();
-    const [content, setContent] = useState<AnnouncementContent>(() => ({
+    const [content, setContent] = useState<Required<AnnouncementContent>>(() => ({
         title: str(item.data.title),
         text: str(item.data.text),
+        titleEn: str(item.data.titleEn),
+        textEn: str(item.data.textEn),
         tone: str(item.data.tone) || 'info',
         linkUrl: str(item.data.linkUrl),
         linkLabel: str(item.data.linkLabel),
@@ -50,7 +53,10 @@ export function AnnouncementEditDialog({ item, onClose, onSaved }: {
         e.stopPropagation();
         if (saving || !content.text.trim()) return;
         setSaving(true);
-        editAnnouncement(item.id, content).then(
+        const patch: AnnouncementContent = { ...content };
+        if (content.titleEn === str(item.data.titleEn)) delete patch.titleEn;
+        if (content.textEn === str(item.data.textEn)) delete patch.textEn;
+        editAnnouncement(item.id, patch).then(
             () => {
                 toast.success(t('announcementEditSaved'));
                 onSaved();
@@ -64,7 +70,7 @@ export function AnnouncementEditDialog({ item, onClose, onSaved }: {
         // While a save runs the dialog stays: closing it then would let the
         // answer close a dialog opened for another announcement.
         <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
-            <DialogContent>
+            <DialogContent scrollable closeLabel={t('close')}>
                 <form onSubmit={save} className="contents">
                     <DialogHeader>
                         <DialogTitle>{t('announcementEditTitle')}</DialogTitle>
@@ -83,15 +89,16 @@ export function AnnouncementEditDialog({ item, onClose, onSaved }: {
                     <FormItem>
                         <FormLabel>{t('systemNoticeTitle')}</FormLabel>
                         <FormControl>
-                            <Input value={content.title} maxLength={TITLE_MAX} onChange={(e) => set('title')(e.target.value)} />
+                            <Input lang="de" value={content.title} maxLength={TITLE_MAX} onChange={(e) => set('title')(e.target.value)} />
                         </FormControl>
                     </FormItem>
                     <FormItem>
                         <FormLabel>{t('systemNoticeText')}</FormLabel>
                         <FormControl>
-                            <Textarea value={content.text} maxLength={TEXT_MAX} rows={4} required onChange={(e) => set('text')(e.target.value)} />
+                            <Textarea lang="de" value={content.text} maxLength={TEXT_MAX} rows={4} required onChange={(e) => set('text')(e.target.value)} />
                         </FormControl>
                     </FormItem>
+                    <EnglishNoticeFields title={content.titleEn} text={content.textEn} onTitle={set('titleEn')} onText={set('textEn')} />
                     <FormItem>
                         <FormLabel>{t('systemNoticeLinkUrl')}</FormLabel>
                         <FormControl>

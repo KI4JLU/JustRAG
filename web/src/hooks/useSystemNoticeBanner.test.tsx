@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ThemeProvider } from '../contexts/ThemeContext';
+import { Button } from '@ki4jlu/design-system';
+import type { ReactNode } from 'react';
+import { ThemeProvider, useTheme } from '../contexts/ThemeContext';
 import { AuthProvider } from '../contexts/AuthContext';
 import type { User } from '../types';
 import { SYSTEM_NOTICE_DISMISSED_KEY, SYSTEM_NOTICE_SEEN_KEY, useSystemNoticeBanner } from './useSystemNoticeBanner';
@@ -35,10 +37,11 @@ function Banner() {
 
 const USER = { id: 'u1', username: 'jamie', role: 'user' } as User;
 
-function renderBanner(siteConfigs: Record<string, string>) {
+function renderBanner(siteConfigs: Record<string, string>, controls?: ReactNode) {
   const tree = (configs: Record<string, string>) => (
     <ThemeProvider>
       <AuthProvider user={USER} token="t" logout={() => {}} siteConfigs={configs}>
+        {controls}
         <Banner />
       </AuthProvider>
     </ThemeProvider>
@@ -64,6 +67,35 @@ afterEach(() => {
 });
 
 describe('useSystemNoticeBanner', () => {
+  it('keeps the first-seen timestamp when switching to an English body without a headline', async () => {
+    function LanguageSwitch() {
+      const { setLanguage } = useTheme();
+      return <Button onClick={() => setLanguage('en')}>English</Button>;
+    }
+    const bilingual = { ...NOTICE, system_notice_title: 'Wartung', system_notice_text_en: 'Service resumes on 3 December.' };
+    const { rerenderWith } = renderBanner(bilingual, <LanguageSwitch />);
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('Wartung');
+    expect(status).toHaveTextContent(NOTICE.system_notice_text);
+    const firstSeen = status.querySelector('time')!.dateTime;
+
+    await userEvent.click(screen.getByRole('button', { name: 'English' }));
+    expect(status).toHaveTextContent('Service resumes on 3 December.');
+    expect(status).not.toHaveTextContent('Wartung');
+    const expected = new Intl.DateTimeFormat('en', {
+      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+    }).format(new Date(firstSeen));
+    await waitFor(() => expect(status.querySelector('time')).toHaveTextContent(expected));
+    expect(status.querySelector('time')).toHaveAttribute('datetime', firstSeen);
+
+    rerenderWith({ ...bilingual, system_notice_title_en: 'Maintenance' });
+    expect(status).toHaveTextContent('Maintenance');
+    rerenderWith({ ...bilingual, system_notice_title_en: 'Maintenance', system_notice_text_en: '   ' });
+    expect(status).not.toHaveTextContent('Maintenance');
+    expect(status).toHaveTextContent('Wartung');
+    expect(status).toHaveTextContent(NOTICE.system_notice_text);
+  });
+
   it('renders nothing while the notice is off', () => {
     const { container } = renderBanner({ ...NOTICE, system_notice_enabled: 'false' });
     expect(container).toBeEmptyDOMElement();

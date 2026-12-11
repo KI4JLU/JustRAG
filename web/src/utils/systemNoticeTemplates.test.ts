@@ -12,6 +12,17 @@ describe('readSystemNoticeTemplates', () => {
     expect(readSystemNoticeTemplates('  ')).toHaveLength(5);
   });
 
+  it('backfills only unchanged saved originals with both English fields absent', () => {
+    const originals = DEFAULT_SYSTEM_NOTICE_TEMPLATES.map(t => ({ ...t, titleEn: undefined, textEn: undefined }));
+    expect(readSystemNoticeTemplates(JSON.stringify(originals))).toEqual(DEFAULT_SYSTEM_NOTICE_TEMPLATES);
+
+    const saved = [originals[4], { ...originals[0], text: 'Am Freitag' },
+      { ...originals[1], dismissible: true }, { ...originals[2], titleEn: 'Custom' },
+      { ...originals[3], titleEn: '', textEn: '' }];
+    expect(readSystemNoticeTemplates(JSON.stringify(saved))).toEqual([DEFAULT_SYSTEM_NOTICE_TEMPLATES[4], ...saved.slice(1)]);
+    expect(readSystemNoticeTemplates(JSON.stringify([originals[2]]))).toEqual([DEFAULT_SYSTEM_NOTICE_TEMPLATES[2]]);
+  });
+
   it('keeps an empty stored list empty — the admin deleted them', () => {
     expect(readSystemNoticeTemplates('[]')).toEqual([]);
   });
@@ -41,6 +52,11 @@ describe('the built-in examples', () => {
     for (const ex of DEFAULT_SYSTEM_NOTICE_TEMPLATES) {
       expect(ex.name.trim().length).toBeGreaterThan(0);
       expect([...ex.name].length).toBeLessThanOrEqual(60);
+      for (const [german, english, max] of [[ex.title, ex.titleEn, 80], [ex.text, ex.textEn, 1000]] as const) {
+        expect(english?.trim()).toBeTruthy();
+        expect(english).not.toEqual(german);
+        expect([...(english ?? '')].length).toBeLessThanOrEqual(max);
+      }
       expect([...ex.text].length).toBeLessThanOrEqual(1000);
       if (ex.linkUrl) expect(isSafeNoticeHref(ex.linkUrl)).toBe(true);
     }

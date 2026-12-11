@@ -185,6 +185,8 @@ export interface PastAnnouncement {
 
 /** An announcement's editable content (PATCH /api/admin/announcements/{id}). */
 export interface AnnouncementContent {
+  titleEn?: string;
+  textEn?: string;
   title: string;
   text: string;
   tone: string;

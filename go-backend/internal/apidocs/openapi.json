@@ -1392,12 +1392,22 @@
                   "title": {
                     "type": "string",
                     "maxLength": 80,
-                    "description": "Optional short headline, shown bold before the text. Empty for none."
+                    "description": "Optional German headline shown before the German body."
                   },
                   "text": {
                     "type": "string",
                     "maxLength": 1000,
-                    "description": "Plain text (no HTML/Markdown); line breaks are kept. Required (stored or sent) to enable."
+                    "description": "German plain-text body (line breaks are kept). Required to enable the notice."
+                  },
+                  "titleEn": {
+                    "type": "string",
+                    "maxLength": 80,
+                    "description": "Optional English headline, shown with the English body."
+                  },
+                  "textEn": {
+                    "type": "string",
+                    "maxLength": 1000,
+                    "description": "Optional English plain-text body. When blank, English interfaces show the German headline and body."
                   },
                   "tone": {
                     "type": "string",
@@ -2175,12 +2185,22 @@
           "title": {
             "type": "string",
             "maxLength": 80,
-            "description": "Optional short headline, shown bold before the text (\u201e**Titel** \u00b7 Text\"). Empty for none."
+            "description": "Optional German headline shown before the German body."
           },
           "text": {
             "type": "string",
             "maxLength": 1000,
-            "description": "Plain text (no HTML/Markdown); line breaks are kept. Required (stored or sent) to enable."
+            "description": "German plain-text body (line breaks are kept). Required to enable the notice."
+          },
+          "titleEn": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "Optional English headline, shown with the English body."
+          },
+          "textEn": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Optional English plain-text body. When blank, English interfaces show the German headline and body."
           },
           "tone": {
             "type": "string",
@@ -2220,6 +2240,8 @@
           "enabled",
           "title",
           "text",
+          "titleEn",
+          "textEn",
           "tone",
           "placement",
           "dismissible",
