@@ -125,8 +125,8 @@ func TestExpiredRatingIsRenewable(t *testing.T) {
 		t.Errorf("summary counts an expired rating: %+v", sum.Rating)
 	}
 
-	if err := putRating(ctx, pool, f.kb, f.alice, 5, &comment); err != nil {
-		t.Fatal(err)
+	if ok, err := store.RateIfAllowed(ctx, f.kb, f.alice, 5, &comment); err != nil || !ok {
+		t.Fatalf("renew rating: stored=%v err=%v", ok, err)
 	}
 	if mine, _ := store.GetRating(ctx, f.kb, f.alice, th.RatingMaxAgeDays); !mine.Current {
 		t.Errorf("renewed rating is not current: %+v", mine)
