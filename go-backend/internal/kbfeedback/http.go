@@ -94,7 +94,8 @@ const RatingRequiresUseCode = "rating_requires_use"
 
 // PutRating handles PUT /api/kb/{id}/rating (kbViewChain): rate the topic
 // 1..5 with an optional comment. One rating per person, replaced in place;
-// only someone with an own chat in the topic may rate it.
+// only someone with an own chat in the topic may rate it, and on a published
+// public topic only a member (kbaccess.RequiresJoin).
 func (h *Handler) PutRating(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)
@@ -122,6 +123,11 @@ func (h *Handler) PutRating(w http.ResponseWriter, r *http.Request) {
 	mine, err := h.store.GetRating(ctx, id, user.ID, ReadThresholds(ctx, h.cfg).RatingMaxAgeDays)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
+	if mine.JoinRequired {
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.JoinRequiredCode,
+			"join the topic to rate it")
 		return
 	}
 	if mine.ChatCount == 0 {

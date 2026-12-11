@@ -14,12 +14,13 @@ import (
 // ratingStore serves GetRating with a fixed chat count and records puts.
 type ratingStore struct {
 	Store
-	chats int
-	puts  int
+	chats  int
+	joinIn bool
+	puts   int
 }
 
 func (s *ratingStore) GetRating(context.Context, string, string, int) (*MyRating, error) {
-	return &MyRating{ChatCount: s.chats, Counts: true}, nil
+	return &MyRating{ChatCount: s.chats, Counts: true, JoinRequired: s.joinIn}, nil
 }
 
 func (s *ratingStore) PutRating(context.Context, string, string, int, *string) error {
@@ -50,5 +51,20 @@ func TestPutRatingRequiresUse(t *testing.T) {
 		if tc.chats == 1 && store.puts != 1 {
 			t.Fatalf("chats=1: puts=%d", store.puts)
 		}
+	}
+}
+
+// Oracle: kbaccess.RequiresJoin — on a published public topic only a member
+// rates it, even with chats from before they left it.
+func TestPutRatingRequiresJoin(t *testing.T) {
+	store := &ratingStore{chats: 4, joinIn: true}
+	h := NewHandler(store, nil, nil)
+	r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"stars":4}`))
+	ctx := auth.WithUser(r.Context(), &auth.Claims{ID: "u1"})
+	ctx = kbaccess.WithAccess(ctx, &kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: "kb1"}, Role: kbaccess.RoleView})
+	w := httptest.NewRecorder()
+	h.PutRating(w, r.WithContext(ctx))
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), kbaccess.JoinRequiredCode) || store.puts != 0 {
+		t.Fatalf("status %d %s, puts=%d", w.Code, w.Body, store.puts)
 	}
 }
