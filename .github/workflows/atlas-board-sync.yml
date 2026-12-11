@@ -13,6 +13,10 @@ name: Atlas board sync
 #   vars.ATLAS_SYNC_DRY_RUN     "true" logs the changes without making them
 # Without the ID and key the job ends early, so nothing fails.
 #
+# This repo is public: GitHub blocks pull_request_target on public repos
+# until an Actions policy allows it (org or repo settings, Actions). Without
+# that, every run ends in a startup failure.
+#
 # pull_request_target runs this file and the script from the default branch
 # and never checks out PR code, so fork PRs can't reach the App key. The PR
 # body is read as data inside the script, never put into a shell. A PR from a
