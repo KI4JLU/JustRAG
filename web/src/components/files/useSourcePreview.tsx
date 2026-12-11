@@ -1,12 +1,25 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { userErrorMessage } from '../../utils/userErrors';
 import type { LibraryFile, LibrarySource } from '../../hooks/useLibraryFiles';
 import type { KbFileRef } from './useLibraryPreview';
 import type { PreviewBack } from '../preview/PreviewHeader';
-import { SourcePreviewDialogs, type SourcePreviewTarget, type SyncedPatch } from './SourcePreviewDialogs';
+import { SourcePreviewDialogs, type SourcePreviewTarget } from './SourcePreviewDialogs';
 import { canManageSources, loadSyncedSource } from './syncedSourceApi';
+import { syncKey, useLibrarySourceSyncs, type SyncRef } from './useLibrarySourceSyncs';
+import type { SourceDetailsTarget } from '../sources/sourceDetails';
+import type { FileEntry } from '../../types';
+
+type Synced = Extract<SourcePreviewTarget, { kind: 'synced' }>;
+const refOf = (o: Synced): SyncRef => ({ kbId: o.kbId, kind: o.target.kind, sourceId: o.target.source.id });
+
+const SYNC_TOAST: Record<SourceDetailsTarget['kind'], { ok: 'rssPollTriggered' | 'confluenceSyncTriggered' | 'gitRepoSyncTriggered' | 'webSourceSyncTriggered'; fail: 'rssPollFailed' | 'confluenceSyncFailed' | 'gitRepoSyncFailed' | 'webSourceSyncFailed' }> = {
+    rss: { ok: 'rssPollTriggered', fail: 'rssPollFailed' },
+    confluence: { ok: 'confluenceSyncTriggered', fail: 'confluenceSyncFailed' },
+    git: { ok: 'gitRepoSyncTriggered', fail: 'gitRepoSyncFailed' },
+    web: { ok: 'webSourceSyncTriggered', fail: 'webSourceSyncFailed' },
+};
 
 export interface SourcePreviewOptions {
     /** The caller's library files: a crawl's pages are among them. */
@@ -54,6 +67,24 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
         return back;
     }, [cancel]);
 
+    // Every read of a followed sync lands here: on the open dialog, and kept
+    // for Back while an entry's preview is open.
+    const lastRead = useRef(new Map<string, { target: SourceDetailsTarget; files: FileEntry[] }>());
+    const onRead = useCallback((ref: SyncRef, loaded: { target: SourceDetailsTarget; files: FileEntry[] }) => {
+        lastRead.current.set(syncKey(ref), loaded);
+        setOpen(prev => (prev?.kind === 'synced' && syncKey(refOf(prev)) === syncKey(ref) ? { ...prev, ...loaded } : prev));
+    }, []);
+    const openRef = useRef(open);
+    useEffect(() => { openRef.current = open; });
+    const onGone = useCallback((ref: SyncRef) => {
+        lastRead.current.delete(syncKey(ref));
+        const o = openRef.current;
+        if (o?.kind === 'synced' && syncKey(refOf(o)) === syncKey(ref)) {
+            toast.error(t('previewLoadError'));
+            close();
+        }
+    }, [close, t, toast]);
+    const { sync, follow, isSyncing } = useLibrarySourceSyncs({ onRead, onGone });
     const openSource = useCallback((source: LibrarySource, name: string, returnFocus?: HTMLElement | null) => {
         const run = ++generation.current;
         opener.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -82,22 +113,38 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
             const loaded = await loadSyncedSource(kbId, kind, sourceId);
             if (run !== generation.current) return;
             if (!loaded) { toast.error(t('previewLoadError')); return; }
+            if (loaded.target.source.status === 'syncing') follow({ kbId, kind, sourceId }, loaded.target.source);
             setOpen({ kind: 'synced', name, source, target: loaded.target, files: loaded.files, kbId, canSync });
         }).catch((err) => { if (run === generation.current) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
-    }, [files, t, toast]);
+    }, [files, follow, t, toast]);
 
-    // The synced source's dialog keeps what it last read here, so Back shows that.
-    const update = useCallback((patch: SyncedPatch) => {
-        setOpen(prev => (prev?.kind === 'synced' ? { ...prev, ...patch } : prev));
-    }, []);
-    const gone = useCallback(() => {
-        toast.error(t('previewLoadError'));
-        close();
-    }, [close, t, toast]);
+
+    const startSync = useCallback(async () => {
+        const o = openRef.current;
+        if (o?.kind !== 'synced') return;
+        const kind = o.target.kind;
+        try {
+            await sync(refOf(o), o.target.source);
+            toast.success(t(SYNC_TOAST[kind].ok));
+        } catch (err: unknown) {
+            toast.error(userErrorMessage(err, t, { fallbackKey: SYNC_TOAST[kind].fail }));
+        }
+    }, [sync, t, toast]);
+
+    // While a started sync is awaited, the source shows as syncing, without
+    // the previous run's counters (the worker sets "syncing" only once it
+    // picks the job up).
+    const shownOpen = useMemo<SourcePreviewTarget | null>(() => {
+        if (open?.kind !== 'synced' || !isSyncing(refOf(open))) return open;
+        const src = open.target.source;
+        if (src.status !== 'active' && src.status !== 'error') return open;
+        const counters = 'syncProgress' in src ? { syncProgress: 0, syncTotal: 0 } : {};
+        return { ...open, target: { ...open.target, source: { ...src, status: 'syncing', ...counters } } as SourceDetailsTarget };
+    }, [open, isSyncing]);
 
     // An entry's preview leads back to its source („‹ Gecrawlte Seiten · Plone"),
-    // as the sources list does: the list shows again as it was last read (a
-    // synced source then re-reads it), with the same opener for the final close.
+    // as the sources list does: the list shows again as it was last read,
+    // with the same opener for the final close.
     const backTo = (back: HTMLElement | null): PreviewBack | undefined => {
         if (!open) return undefined;
         const shown = open;
@@ -106,21 +153,19 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
             onBack: () => {
                 generation.current += 1;
                 opener.current = back;
-                // A set syncPendingUntil (0 = no sync awaited) tells the synced
-                // dialog it was restored, so it re-reads the source once.
-                setOpen(shown.kind === 'synced' ? { ...shown, syncPendingUntil: shown.syncPendingUntil ?? 0 } : shown);
+                const read = shown.kind === 'synced' ? lastRead.current.get(syncKey(refOf(shown))) : undefined;
+                setOpen(shown.kind === 'synced' && read ? { ...shown, ...read } : shown);
             },
         };
     };
     const kbId = open?.kind === 'synced' ? open.kbId : '';
     const sourceHost = (
         <SourcePreviewDialogs
-            open={open}
+            open={shownOpen}
             onClose={close}
             onOpenEntry={(f) => { const back = handOff(); openKbFile({ id: f.id, name: f.name, mime: f.type, kbId, origin: f.origin }, back, backTo(back)); }}
             onOpenPage={(f) => { const back = handOff(); openPreview(f, back, backTo(back)); }}
-            onUpdate={update}
-            onGone={gone}
+            onSync={startSync}
         />
     );
     return { openSource, cancel, sourceHost };

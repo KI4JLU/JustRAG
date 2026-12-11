@@ -153,5 +153,66 @@ describe('useSourcePreview', () => {
                 vi.useRealTimers();
             }
         });
+
+        function webSource(state: { status: string; lastSyncedAt: string }) {
+            mockedAxios.get.mockImplementation(async (url: string) => {
+                if (url.endsWith('/api/kb/kb-b')) return { data: { id: 'kb-b', capabilities: { manageSources: true } } };
+                if (url.endsWith('/api/kb/kb-b/web-sources')) return { data: [{ id: 'w1', kbId: 'kb-b', kind: 'crawl', url: 'https://hrz', syncSchedule: 'manual', status: state.status, lastSyncedAt: state.lastSyncedAt, nextSyncAt: null, createdAt: '2026-11-01T09:00:00Z', pageCount: 1 }] };
+                if (url.includes('/api/kb/kb-b/files')) return { data: [] };
+                throw new Error(`unexpected GET ${url}`);
+            });
+            mockedAxios.post.mockResolvedValue({ data: {} });
+        }
+        const CRAWL: LibrarySource = { ...FEED, kind: 'crawl', key: 'c1', kbs: [{ kbId: 'kb-b', sourceId: 'w1', status: 'error' }] };
+        function Host() {
+            const preview = useSourcePreview({ files: [], openPreview: vi.fn(), openKbFile: vi.fn() });
+            hostOpen = preview.openSource;
+            return <>{preview.sourceHost}</>;
+        }
+        let hostOpen!: ReturnType<typeof useSourcePreview>['openSource'];
+
+        // Oracle: a retry's error before the worker ran it is the old run's —
+        // the wait goes on until the stamp moves.
+        it('keeps waiting on a retried web source until the new run is seen', async () => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            try {
+                const state = { status: 'error', lastSyncedAt: '2026-12-01T09:00:00Z' };
+                webSource(state);
+                render(<Host />);
+                act(() => hostOpen(CRAWL, 'HRZ'));
+                fireEvent.click(await screen.findByRole('button', { name: 'syncNow' }));
+                await waitFor(() => expect(screen.getByRole('button', { name: 'syncNow' })).toBeDisabled());
+                await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+                expect(screen.getByRole('button', { name: 'syncNow' })).toBeDisabled();
+                Object.assign(state, { status: 'active', lastSyncedAt: '2026-12-11T10:00:00Z' });
+                await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+                await waitFor(() => expect(screen.getByRole('button', { name: 'syncNow' })).toBeEnabled());
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        // Oracle: the library row follows a landed sync, also when the dialog was closed meanwhile.
+        it('refreshes the library when a sync lands after the dialog closed', async () => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            const changed = vi.fn();
+            window.addEventListener('jlu:library-changed', changed);
+            try {
+                const state = { status: 'active', lastSyncedAt: '2026-12-01T09:00:00Z' };
+                webSource(state);
+                render(<Host />);
+                act(() => hostOpen(CRAWL, 'HRZ'));
+                fireEvent.click(await screen.findByRole('button', { name: 'syncNow' }));
+                await waitFor(() => expect(toast.success).toHaveBeenCalledWith('webSourceSyncTriggered'));
+                fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+                await waitFor(() => expect(screen.queryByRole('button', { name: 'syncNow' })).toBeNull());
+                state.lastSyncedAt = '2026-12-11T10:00:00Z';
+                await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+                await waitFor(() => expect(changed).toHaveBeenCalled());
+            } finally {
+                window.removeEventListener('jlu:library-changed', changed);
+                vi.useRealTimers();
+            }
+        });
     });
 });
