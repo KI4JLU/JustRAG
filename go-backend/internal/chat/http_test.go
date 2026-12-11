@@ -765,7 +765,8 @@ func branchParent(preview *string) *chat.ChatRow {
 // (kbaccess.StagedReadOnly) — a system admin without a row as well, who
 // joins like everyone else; a member, an explicit viewer of a staged topic,
 // a joined system admin, a system admin on a staged topic and a preview chat
-// of an admin may branch;
+// of an admin may branch, but a preview is no membership: a system admin
+// who never joined a published public topic gets kb_join_required;
 // someone else's chat is a 404. None of the refusals reaches the store.
 func TestBranchChat_EnforcesUseRule(t *testing.T) {
 	preview := "view"
@@ -790,6 +791,8 @@ func TestBranchChat_EnforcesUseRule(t *testing.T) {
 		{"joined system admin", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: publicKB(), role: "view", selfJoined: true}), &auth.Claims{ID: "user-1", Role: auth.RoleAdmin}, http.StatusCreated, ""},
 		{"system admin on a staged topic", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: staged}), &auth.Claims{ID: "user-1", Role: auth.RoleAdmin}, http.StatusCreated, ""},
 		{"preview by an admin", branchParent(&preview), chat.WithKBAccess(branchKBAccess{kb: private, role: "admin"}), testUser(), http.StatusCreated, ""},
+		{"preview by a system admin who never joined", branchParent(&preview), chat.WithKBAccess(branchKBAccess{kb: publicKB()}), &auth.Claims{ID: "user-1", Role: auth.RoleAdmin}, http.StatusForbidden, "kb_join_required"},
+		{"preview by a KB admin of a public topic", branchParent(&preview), chat.WithKBAccess(branchKBAccess{kb: publicKB(), role: "admin"}), testUser(), http.StatusCreated, ""},
 		{"self-joined reader of a staged topic", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: staged, role: "view", selfJoined: true}), testUser(), http.StatusForbidden, "kb_not_published_readonly"},
 		{"explicit viewer of a staged topic", branchParent(nil), chat.WithKBAccess(branchKBAccess{kb: staged, role: "view"}), testUser(), http.StatusCreated, ""},
 	} {

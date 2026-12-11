@@ -12,6 +12,7 @@ vi.mock('../../contexts/ThemeContext', () => ({
 }));
 const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => toast }));
+vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 const nav = { onOpenTopic: vi.fn() };
 vi.mock('../../contexts/AppNavContext', () => ({ useOptionalAppNav: () => nav }));
 vi.mock('../../publication/api', () => ({ fetchMyRating: vi.fn(), saveRating: vi.fn() }));

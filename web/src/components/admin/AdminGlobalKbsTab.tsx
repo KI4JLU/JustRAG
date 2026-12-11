@@ -176,8 +176,6 @@ export default function AdminGlobalKbsTab() {
         if (kbCategoryLoadFailed[kbId]) return;
         const previous = kbCategoryIds[kbId] ?? [];
         setKbCategoryIds(prev => ({ ...prev, [kbId]: categoryIds }));
-        // The category rule may have changed.
-        setTimeout(loadChecks, 0);
         try {
             await axios.put(`${API_BASE_URL}/api/kb/${kbId}/categories`, { categoryIds });
         } catch (err: unknown) {
@@ -185,6 +183,8 @@ export default function AdminGlobalKbsTab() {
             toast.error(t('categoriesAssignError'));
             setKbCategoryIds(prev => ({ ...prev, [kbId]: previous }));
         }
+        // The category rule may have changed; read it once the server has the result.
+        loadChecks();
     });
 
     const handleUnpublishConfirm = async (newOwnerId: string) => {

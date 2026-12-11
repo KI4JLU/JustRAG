@@ -167,6 +167,34 @@ func TestCatalog_TextFilter(t *testing.T) {
 	}
 }
 
+// Oracle: the search is a literal substring match — % and _ in the query
+// match only themselves (pgxutil.EscapeLike), not any text.
+func TestCatalog_TextFilterIsLiteral(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbcatalog.NewStore(pool)
+
+	user := insertUser(t, pool, "kbcatalog-literal-user")
+	percent := insertKB(t, pool, "kbcatalog-literal-100%", "", "public", true)
+	other := insertKB(t, pool, "kbcatalog-literal-1000", "", "public", true)
+	for _, tc := range []struct {
+		query     string
+		wantOther bool
+	}{{"literal-100%", false}, {"literal-1_0", false}, {"literal-100", true}} {
+		hits, err := catalogOf(ctx, store, user, tc.query, nil)
+		if err != nil {
+			t.Fatalf("Catalog(%q): %v", tc.query, err)
+		}
+		got := byID(hits)
+		if _, ok := got[other]; ok != tc.wantOther {
+			t.Errorf("Catalog(%q): 1000 listed = %v, want %v", tc.query, ok, tc.wantOther)
+		}
+		if _, ok := got[percent]; !ok && tc.query != "literal-1_0" {
+			t.Errorf("Catalog(%q): the 100%% topic is missing", tc.query)
+		}
+	}
+}
+
 // TestCatalog_CategoryFilterAndIDs covers the []string -> uuid[] bind, the
 // cardinality escape hatch, and the array_agg -> []string scan on the way back.
 func TestCatalog_CategoryFilterAndIDs(t *testing.T) {

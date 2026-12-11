@@ -974,7 +974,7 @@ const ChatViewComp = () => {
                             })()}
                             {!writesBlocked && !chat.loading && currentKb && chat.messages.length >= 2 && !currentKb.previewRole && (
                               // Asks a member who has used the topic a few times to rate it (kbfeedback).
-                              <TopicRatingCard kbId={currentKb.id} kbName={currentKb.name} />
+                              <TopicRatingCard key={currentKb.id} kbId={currentKb.id} kbName={currentKb.name} />
                             )}
                           </MessageScrollerContent>
                           </ChatStageColumn>

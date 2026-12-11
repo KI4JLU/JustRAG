@@ -21,10 +21,13 @@ type CatalogEntry struct {
 	Joined      bool     `json:"joined"       db:"joined"`
 	MyRole      *string  `json:"myRole"       db:"my_role"`
 	CategoryIDs []string `json:"categoryIds" db:"category_ids"`
-	// CanOpen: the caller may use the topic now — a member, or a system
-	// admin or superadmin on a staged topic, which nobody can join. A
-	// published topic takes a membership from system admins too
-	// (kbaccess.RequiresJoin). False means the topic opens through joining.
+	// CanOpen: the topic opens without joining first — the caller is a
+	// member (the catalog lists a staged topic only to its members, so a
+	// system admin's rung alone never shows one here). A published topic
+	// takes a membership from system admins too (kbaccess.RequiresJoin).
+	// False means the topic opens through joining. A self-joined reader of
+	// a staged topic opens it as well, read-only: the KB payload's
+	// chatReadOnly (kbaccess.StagedReadOnly) says so, not this flag.
 	CanOpen     bool `json:"canOpen"   db:"-"`
 	IsPublished bool `json:"-"         db:"is_published"`
 	// Total is the number of entries the filters match before LIMIT/OFFSET.
@@ -113,9 +116,10 @@ func (s *PGStore) Catalog(ctx context.Context, p Params) ([]CatalogEntry, int, e
 		    LEFT JOIN kb_members m ON m.kb_id = kb.id AND m.user_id = $1::uuid AND ` + kbaccess.ActiveMemberSQL("m") + `
 		    WHERE kb.visibility = 'public'
 		      AND (kb.is_published OR m.user_id IS NOT NULL)
-		      AND ($2 = '' OR kb.name ILIKE '%' || $2 || '%'
-		           OR COALESCE(kb.description, '') ILIKE '%' || $2 || '%'
-		           OR COALESCE(kb.header_text, '') ILIKE '%' || $2 || '%')
+		      -- $2 is escaped (pgxutil.EscapeLike): % and _ match themselves.
+		      AND ($2 = '' OR kb.name ILIKE '%' || $2 || '%' ESCAPE '\'
+		           OR COALESCE(kb.description, '') ILIKE '%' || $2 || '%' ESCAPE '\'
+		           OR COALESCE(kb.header_text, '') ILIKE '%' || $2 || '%' ESCAPE '\')
 		      AND (cardinality($3::uuid[]) = 0 OR EXISTS (
 		            SELECT 1 FROM kb_category_links l
 		            WHERE l.kb_id = kb.id AND l.category_id = ANY($3::uuid[])
@@ -176,7 +180,7 @@ func (s *PGStore) Catalog(ctx context.Context, p Params) ([]CatalogEntry, int, e
 		limit = MaxLimit
 	}
 	offset := max(p.Offset, 0)
-	rows, err := pgxutil.QueryRows[CatalogEntry](ctx, s.pool, sql, p.UserID, p.Query, categoryIDs, p.JoinedOnly, limit, offset)
+	rows, err := pgxutil.QueryRows[CatalogEntry](ctx, s.pool, sql, p.UserID, pgxutil.EscapeLike(p.Query), categoryIDs, p.JoinedOnly, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("Catalog: %w", err)
 	}
@@ -191,8 +195,10 @@ func (s *PGStore) Catalog(ctx context.Context, p Params) ([]CatalogEntry, int, e
 	return rows, total, nil
 }
 
-// canOpen is the use rule of kbaccess.RequireKBUse for a catalog row: some
-// role on the ladder, and a membership when the topic is published.
+// canOpen is the join half of kbaccess.RequireKBUse for a catalog row: some
+// role on the ladder, and a membership when the topic is published. The
+// staged read-only rule (kbaccess.StagedReadOnly) is left out on purpose:
+// such a reader opens the topic and reads it (see CatalogEntry.CanOpen).
 func canOpen(e CatalogEntry, sysRole string) bool {
 	kb := &kbaccess.KnowledgeBase{ID: e.ID, IsGlobal: true, IsPublished: e.IsPublished}
 	member := ""

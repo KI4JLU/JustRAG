@@ -363,15 +363,21 @@ func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	data := make([]modelObject, len(all))
-	for i, row := range all {
-		data[i] = modelObject{
+	// A self-joined reader of a staged topic cannot chat with it
+	// (kbaccess.StagedReadOnly, refused in checkKBAccess): no model for it.
+	data := make([]modelObject, 0, len(all))
+	for _, row := range all {
+		row.ResolveCapabilities(user.Role)
+		if row.ChatReadOnly {
+			continue
+		}
+		data = append(data, modelObject{
 			ID:      "kb-" + row.ID,
 			Object:  "model",
 			Created: row.CreatedAt.Unix(),
 			OwnedBy: "justrag",
 			Name:    row.Name,
-		}
+		})
 	}
 
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, modelList{

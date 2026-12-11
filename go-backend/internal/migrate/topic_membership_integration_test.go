@@ -264,6 +264,38 @@ func TestTopicMembershipBackfill(t *testing.T) {
 	}
 }
 
+// Oracle: 0142's header — the backfill takes only chats and messages from
+// before 0141's cutoff (counted_before), so activity the new image writes
+// between 0141 and 0142 is counted once (by the triggers) and its author is
+// not joined by the backfill; and a chat author who had opted out of a topic
+// (15) is not joined, though the chat is counted.
+func TestTopicMembershipBackfillCutoffAndOptOut(t *testing.T) {
+	f := newTopicJoinFixture(t)
+	f.exec(topicJoinSeed)
+	f.exec(`INSERT INTO chats (id, kb_id, user_id, created_at) VALUES
+		('00000000-0000-0000-0000-000000000030', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000015', '2026-10-01')`)
+	f.up0141()
+	if got := f.query(`SELECT (counted_before IS NOT NULL)::text FROM kb_topic_join_backfill`); got != "true" {
+		t.Fatalf("cutoff set = %s, want true", got)
+	}
+	// Written after 0141, before 0142: 17 chats in topic 1.
+	f.exec(`
+		INSERT INTO chats (id, kb_id, user_id) VALUES
+			('00000000-0000-0000-0000-000000000032', '00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000017');
+		INSERT INTO messages (chat_id, role) VALUES ('00000000-0000-0000-0000-000000000032', 'user')`)
+	f.up0142()
+
+	if got := f.memberships(); got != topicJoinMembers {
+		t.Errorf("memberships = %s, want %s", got, topicJoinMembers)
+	}
+	today := f.query(`SELECT current_date::text`)
+	want := strings.Replace(topicJoinUsage, "1:2026-10-01:3:1:0", "1:2026-10-01:4:1:0", 1)
+	want = strings.Replace(want, "1:2026-10-03:1:1:0", "1:2026-10-03:1:1:0,1:"+today+":1:1:0", 1)
+	if got := f.usage(); got != want {
+		t.Errorf("counters = %s, want %s", got, want)
+	}
+}
+
 // Oracle: the same hand-worked result as TestTopicMembershipBackfill. With
 // two rows per batch, topic 1's chats (21, 22 | 25 | 29) span three batches
 // and the messages (41, 42 | 43, 44 | 45) three more, on their own cursor.

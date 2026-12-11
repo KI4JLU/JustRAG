@@ -8,6 +8,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { submitReview, type MyReview, type Recommendation } from '../../publication/api';
 import { fill, formatDate } from '../../publication/format';
+import { errorInfo, userErrorMessage } from '../../utils/userErrors';
 
 const RECOMMENDATIONS: Recommendation[] = ['recommend', 'recommend_with_changes', 'not_recommend'];
 const MAX_COMMENT = 2000;
@@ -68,8 +69,15 @@ function ReviewDialog({ kbId, kbName, dueAt, onClose, onDone }: { kbId: string; 
             await submitReview(kbId, rec, comment.trim());
             toast.success(fill(t('revThanks'), { kb: kbName }));
             onDone();
-        } catch {
-            toast.error(t('revFailed'));
+        } catch (err) {
+            if (errorInfo(err).code === 'publication_review_closed') {
+                // The review ended meanwhile (deadline, decision): the banner goes.
+                toast.error(userErrorMessage(err, t));
+                onDone();
+                return;
+            }
+            // A mapped code names the cause; anything else keeps the form's own message.
+            toast.error(errorInfo(err).code ? userErrorMessage(err, t, { fallbackKey: 'revFailed' }) : t('revFailed'));
             setBusy(false);
         }
     };

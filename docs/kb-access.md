@@ -83,9 +83,11 @@ Consequences:
   the caller's own chat. Explicit members, KB
   admins and owners and system admins are unaffected — a system admin also when their row
   is a self-join (promoted after joining); the KB payload carries
-  `chatReadOnly` so the web app shows the chat read-only. `/api/v1` and MCP keep serving the
-  member role as before (they do not apply the join rule either).
-- The API-key surfaces under `/api/v1` and MCP accept implicit public view.
+  `chatReadOnly` so the web app shows the chat read-only. The `/api/v1` and MCP routes that
+  use the KB (`POST …/chat`, `…/research`, `…/mcp`) refuse such a reader the same way
+  (`kbaccess.RequireKBAgentUse`); their read-only listings (chats, messages) keep serving them.
+- The API-key surfaces under `/api/v1` and MCP accept implicit public view: they do not apply
+  the join rule (`RequireKBAgentUse` = view role + the staged read-only refusal).
   `GET /api/v1/kb` combines all published public topics with the caller’s
   memberships and paginates the combined list.
 - The web chat router (`?route=auto`) considers memberships because it moves the conversation
@@ -121,6 +123,9 @@ Consequences:
   admin a 403.
 - A preview may only read, except through `RequireKBUse` (`kbUseChain`: chat, generate, export),
   so it changes neither the KB nor the caller's membership or filters.
+- A preview is no membership: `RequireKBUse` and the branch route apply `RequiresJoin` in a
+  preview too, so a system admin or superadmin without a row on a published public topic joins
+  before chatting there, previewing or not. KB admins and owners hold a row and preview as before.
 - Chats started in a preview store the role (`chats.preview_role`, mig 0108); their later turns
   (`WithPreview`) and message reads (`kbaccess.ResolvePreviewCapabilities`) apply it again,
   capped by `StoredPreviewRole` (the lower of the stored role and the caller's current one, so a
@@ -299,9 +304,9 @@ KB-Übersicht)
 
 **Feedback copies and freshness**
 
-- The KB admin chain gates the owner feedback list and each frozen chat copy. A copy follows the rated conversation through the answer and contains the citations visible to the reporter. Copies survive chat deletion and membership changes. Topic deletion removes the copies.
+- The KB admin chain gates the owner feedback list and each frozen chat copy. A copy follows the rated conversation through the answer and keeps every source and `[n]` marker; `citationsHidden` says the reporter saw the answers without citations (no `seeCitations`). A technical report's copy is read by system admins, who need no role on the topic: when the reporter could not see citations it drops sources and markers as the reporter saw them, and also carries `citationsHidden`. Copies survive chat deletion and membership changes. Topic deletion removes the copies.
 - The reporter’s name is visible only with consent. The owner endpoints carry no reporter user IDs. Technical feedback goes to the system-admin queue and never counts toward a topic’s publication checkup.
-- Owners and KB admins set an update interval of 1–36 months, default 6. The latest completed or partial source ingestion is the freshness date. An overdue topic sends one reminder per ingestion period. System admins also receive public-topic reminders.
+- Owners and KB admins set an update interval of 1–36 months. It is optional (`null` = no reminder) only on a private topic nobody else is a member of; a shared or public topic without a chosen value counts as 6 months and cannot clear it. An expert reviewer's temporary access does not make a topic shared for this rule. The latest completed or partial source ingestion is the freshness date. An overdue topic sends one reminder per ingestion period. System admins also receive public-topic reminders.
 
 **Unpublish**
 
@@ -325,26 +330,38 @@ KB-Übersicht)
   backfill (0142) treats it the same way.
 - `GET /api/kb/global` lists public memberships of every role, including staged topics.
   The route applies that filter to all system roles.
-- `GET /api/kb/{id}/membership/impact` returns the caller’s chat count.
+- `GET /api/kb/{id}/membership/impact` returns the caller’s chat count and `canKeepChats`.
   `POST /api/kb/{id}/leave` `{"deleteChats": bool}` removes the membership and keeps or deletes
   the caller's chats, ADK sessions and agent runs. `DELETE /api/kb/{id}/membership` always
   deletes them (the route's meaning before `/leave`).
+- Keeping the chats takes a role after leaving (`EffectiveRole` without the member row, in the
+  leave's transaction — `kbmembers.reachableWithoutMembership`): the chat history lists a chat
+  only where its KB is visible (`VisibleKBsCTE`), so a chat kept on a private topic, or on a
+  staged one the caller joined themselves, would vanish from every list and never be cleaned
+  up. There `deleteChats: false` is `409 kb_leave_keep_unavailable` and nothing changes;
+  `canKeepChats` on the impact endpoint gives the same answer up front (true on a published
+  public topic, and for a superadmin everywhere).
 - Retained chats can be read but not continued or branched without access: the branch route
   (`POST /api/chats/{id}/branch`) applies the `kbUseChain` rule to the parent's KB, the
   staged read-only rule included.
 - Migrations 0141/0142 convert explicit public subscriptions and past non-preview
   chats on **published** public topics into viewer memberships where no membership exists
-  (system admins too). Staged topics get none; automatic subscriptions alone grant none.
+  (system admins too), except for a chat author who had opted out of the topic. Staged topics
+  get none; automatic subscriptions alone grant none: someone who was only auto-subscribed and
+  never chatted there loses the topic from their sidebar overview and finds it again in the
+  catalog (joining brings it back).
   The converted subscription rows are removed; 0141's Down rebuilds them from the self-joins.
   The release needs a maintenance window: no previous image runs beside the new one.
 
 **Catalog** (`GET /api/kb/catalog`)
 
 - Lists published public KBs plus staged ones the caller is a member of.
-  `joined` and `myRole` describe membership. `canOpen` is the `kbUseChain` rule
-  (`kbaccess.EffectiveRole` + `RequiresJoin`, no ladder of its own): true for members, false for
-  everyone else on a published topic — system admins and superadmins included, who join like
-  everyone else. `isFavorite` describes the star.
+  `joined` and `myRole` describe membership. `canOpen` is the join half of the `kbUseChain`
+  rule (`kbaccess.EffectiveRole` + `RequiresJoin`, no ladder of its own): true for members, false
+  for everyone else on a published topic — system admins and superadmins included, who join like
+  everyone else. A self-joined reader of a staged topic has `canOpen` true: they open it
+  read-only (`chatReadOnly` on the KB payload, not this flag). `isFavorite` describes the star.
+- `q` is a literal substring (`pgxutil.EscapeLike`); a `category` that is no UUID is a 400.
 - `joined=true`, `limit` and `offset` filter and page in SQL; `X-Total-Count` is the filtered size.
 - Filter tabs: `kb_categories` / `kb_category_links`, single-select with a leftmost "Alle", read
   through the authentication-only `GET /api/kb-categories` (the `/api/admin/` twin is

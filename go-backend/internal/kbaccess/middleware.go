@@ -468,13 +468,25 @@ func (m *Middleware) RequireKBRole(required string) func(http.Handler) http.Hand
 // Using a published public KB takes a membership (RequiresJoin), for system
 // admins and superadmins too: the implicit view every user holds on it
 // (OriginPublic) and a system admin's rung are enough to read it, manage it
-// and for the agent surfaces (/api/v1, MCP), not to chat with it. Such a
+// and for the agent surfaces (/api/v1, MCP; RequireKBAgentUse), not to chat
+// with it — previewing a role does not lift this either. Such a
 // caller gets 403 with code JoinRequiredCode, so the client can offer to
 // join (Atlas#145). A
 // self-joined reader of a staged public KB (StagedReadOnly) gets 403 with
 // NotPublishedReadOnlyCode until the KB is published again.
 func (m *Middleware) RequireKBUse() func(http.Handler) http.Handler {
-	return m.resolveKBMember(true, func(_ string, _ *KnowledgeBase, _, role string) bool {
+	return m.resolveKBGate(true, gateJoinAndStaged, func(_ string, _ *KnowledgeBase, _, role string) bool {
+		return AtLeast(role, RoleView)
+	})
+}
+
+// RequireKBAgentUse is RequireKBRole(RoleView) for the agent surfaces that
+// use a KB (/api/v1 chat and research, MCP): they need no membership of a
+// published public KB (RequiresJoin does not apply), but a self-joined
+// reader of a staged public KB (StagedReadOnly) gets 403 with
+// NotPublishedReadOnlyCode, as on RequireKBUse. A preview may only read.
+func (m *Middleware) RequireKBAgentUse() func(http.Handler) http.Handler {
+	return m.resolveKBGate(false, gateStaged, func(_ string, _ *KnowledgeBase, _, role string) bool {
 		return AtLeast(role, RoleView)
 	})
 }
@@ -500,19 +512,27 @@ func (m *Middleware) RequireOperableKB() func(http.Handler) http.Handler {
 // system admin's operate-any-KB pass (RequireOperableKB) does not apply in a
 // preview either. Unless previewWrites is set, the preview may only read.
 func (m *Middleware) resolveKB(previewWrites bool, allow func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool) func(http.Handler) http.Handler {
-	return m.resolveKBGate(previewWrites, false, allow)
+	return m.resolveKBGate(previewWrites, gateRole, allow)
 }
 
-// resolveKBMember is resolveKB that also refuses a caller who holds no
-// membership of a published public KB (RequiresJoin) with 403
-// JoinRequiredCode, and a
-// self-joined reader of a staged KB (StagedReadOnly) with 403
-// NotPublishedReadOnlyCode.
-func (m *Middleware) resolveKBMember(previewWrites bool, allow func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool) func(http.Handler) http.Handler {
-	return m.resolveKBGate(previewWrites, true, allow)
-}
+// useGate is what resolveKBGate checks beyond the role.
+type useGate int
 
-func (m *Middleware) resolveKBGate(previewWrites, needsMember bool, allow func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool) func(http.Handler) http.Handler {
+const (
+	// gateRole: the role alone (RequireKBRole).
+	gateRole useGate = iota
+	// gateStaged: also refuse a self-joined reader of a staged KB
+	// (StagedReadOnly) with 403 NotPublishedReadOnlyCode.
+	gateStaged
+	// gateJoinAndStaged: gateStaged, and also refuse a caller who holds no
+	// membership of a published public KB (RequiresJoin) with 403
+	// JoinRequiredCode — in a preview too: previewing a role is no
+	// membership, so a system admin who reaches a published public KB
+	// through their rung joins before they chat in it, previewing or not.
+	gateJoinAndStaged
+)
+
+func (m *Middleware) resolveKBGate(previewWrites bool, gate useGate, allow func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
@@ -558,12 +578,14 @@ func (m *Middleware) resolveKBGate(previewWrites, needsMember bool, allow func(s
 
 			role := EffectiveRole(kb, user.Role, memberRole)
 			sysRole := user.Role
-			if needsMember && preview == "" && RequiresJoin(kb, memberRole) {
+			if gate == gateJoinAndStaged && RequiresJoin(kb, memberRole) {
 				httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, JoinRequiredCode,
 					"Join this topic to use it")
 				return
 			}
-			if needsMember && preview == "" {
+			// A self-joined reader holds view and cannot preview (MayPreview),
+			// so a preview never meets this refusal.
+			if gate != gateRole && preview == "" {
 				readOnly, err := LookupStagedReadOnly(ctx, m.store, kb, user.Role, memberRole, user.ID)
 				if err != nil {
 					httputil.WriteJSONCtx(ctx, w, http.StatusInternalServerError,

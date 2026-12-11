@@ -17,6 +17,7 @@ export const USER_SETTINGS_SEARCH_KEYS: Record<SettingsTab, readonly string[]> =
         'notifPrefFeedbackReceived', 'notifPrefFeedbackResolved', 'notifPrefRatingRequested', 'notifPrefKbUpdateDue',
         'notifPrefPubProposed', 'notifPrefPubReviewRequested', 'notifPrefPubRecommendation',
         'notifPrefPubReviewDue', 'notifPrefPubAccepted', 'notifPrefPubDeclined',
+        'notifPrefTechReportReviewing', 'notifPrefTechReportResolved',
         'notifDeliveryEmail', 'notifEmailAddressLabel',
     ],
 };

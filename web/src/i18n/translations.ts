@@ -3262,6 +3262,7 @@ export const translations = {
     feedbackCopyDescription: { de: 'Schreibgeschützte Kopie bis zur bewerteten Antwort', en: 'Read-only copy up to the rated answer' },
     feedbackCopyCitationsHidden: { de: 'Die bewertende Person hat die Antworten ohne die Quellenangaben aus dem Thema gesehen.', en: 'The person who rated it saw the answers without the topic’s source citations.' },
     feedbackCopyFailed: { de: 'Die Chat-Kopie konnte nicht geladen werden.', en: 'Could not load the chat copy.' },
+    feedbackCopyNotFound: { de: 'Diese Chat-Kopie gibt es nicht mehr, oder du kannst sie nicht sehen.', en: 'This chat copy no longer exists, or you cannot see it.' },
     updateIntervalLabel: { de: 'Aktualisierungsintervall', en: 'Update interval' },
     updateIntervalOne: { de: 'Jeden Monat', en: 'Every month' },
     updateIntervalMonths: { de: 'Alle {n} Monate', en: 'Every {n} months' },

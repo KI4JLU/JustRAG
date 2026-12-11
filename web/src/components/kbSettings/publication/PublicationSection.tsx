@@ -18,6 +18,7 @@ import {
 import { UpdateInterval } from './UpdateInterval';
 import { useTopicFreshness } from './topicFreshness';
 import { RuleMark, Stars } from '../../publication/parts';
+import { errorInfo, userErrorMessage } from '../../../utils/userErrors';
 import { fill, formatAverage, formatDate, ruleDetail, ruleLabel, statusLabel, statusTone, withRoles } from '../../../publication/format';
 
 interface Props {
@@ -51,7 +52,7 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
         setFailed(false);
         fetchPublication(kbId).then((v) => {
             setView(v);
-            setCategory((c) => c || v.checkup.content.categories[0] || v.proposal?.newCategory || '');
+            setCategory((c) => c || v.proposal?.category || v.checkup.content.categories[0] || '');
         }, () => setFailed(true));
     }, [kbId]);
     useEffect(load, [load]);
@@ -85,7 +86,10 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
 
     const { checkup, proposal } = view;
     const open = proposal && isOpenStatus(proposal.status);
-    const typedNew = category.trim() !== '' && !checkup.content.categories.some((c) => c.toLowerCase() === category.trim().toLowerCase());
+    // New = in neither the catalog nor the topic's own categories (the admins create it on accept).
+    const typedNew = category.trim() !== '' && ![...categories, ...checkup.content.categories].some((c) => c.toLowerCase() === category.trim().toLowerCase());
+    // A category other than the topic's current one goes with the proposal; accepting links it.
+    const proposedCategory = category.trim() !== '' && category.trim().toLowerCase() !== (checkup.content.categories[0] ?? '').toLowerCase() ? category.trim() : '';
     // A category the owner types counts: the admins check new ones with the proposal.
     const rules = checkup.rules.map((r) => (r.id === 'category' && !r.met && category.trim() ? { ...r, met: true, detail: category.trim() } : r));
     const met = rules.filter((r) => r.met).length;
@@ -95,12 +99,13 @@ export function PublicationSection({ kbId, footerSlot, onOpenSection, onClose }:
     const propose = async () => {
         setBusy(true);
         try {
-            await proposePublication(kbId, note.trim(), typedNew ? category.trim() : '');
+            await proposePublication(kbId, note.trim(), proposedCategory);
             toast.success(t('pubProposed'));
             setNote('');
             load();
-        } catch {
-            toast.error(t('pubProposeFailed'));
+        } catch (err) {
+            // A mapped code names the cause; anything else keeps the section's own message.
+            toast.error(errorInfo(err).code ? userErrorMessage(err, t, { fallbackKey: 'pubProposeFailed' }) : t('pubProposeFailed'));
             load();
         } finally {
             setBusy(false);

@@ -80,6 +80,7 @@ export const publicationTranslations = {
     },
     revSend: { de: 'Empfehlung senden', en: 'Send recommendation' },
     revThanks: { de: 'Danke für deine Empfehlung. Dein Zugriff auf „{kb}“ ist beendet.', en: 'Thanks for your recommendation. Your access to “{kb}” has ended.' },
+    revClosedError: { de: 'Dieses Fach-Review ist beendet: Die Frist ist abgelaufen oder über den Vorschlag wurde entschieden.', en: 'This expert review has ended: the deadline passed or the proposal was decided.' },
     revFailed: { de: 'Die Empfehlung konnte nicht gesendet werden. Versuch es noch einmal.', en: 'The recommendation could not be sent. Try again.' },
 
     // Topic settings › Veröffentlichung
@@ -179,6 +180,9 @@ export const publicationTranslations = {
     pubPropose: { de: 'Zur Veröffentlichung vorschlagen', en: 'Propose for publication' },
     pubProposeAgain: { de: 'Erneut vorschlagen', en: 'Propose again' },
     pubProposed: { de: 'Vorschlag eingereicht. Die System-Admins wurden benachrichtigt.', en: 'Proposal submitted. The system admins were notified.' },
+    pubNotReadyError: { de: 'Das Thema erfüllt nicht mehr alle Kriterien. Die Prüfung ist aktualisiert.', en: 'The topic no longer meets every requirement. The checkup is updated.' },
+    pubOpenProposalError: { de: 'Für dieses Thema gibt es schon einen offenen Vorschlag.', en: 'This topic already has an open proposal.' },
+    pubNotPrivateError: { de: 'Das Thema ist schon öffentlich.', en: 'The topic is already public.' },
     pubProposeFailed: { de: 'Der Vorschlag konnte nicht eingereicht werden.', en: 'The proposal could not be submitted.' },
     pubWithdraw: { de: 'Vorschlag zurückziehen', en: 'Withdraw proposal' },
     pubWithdrawTitle: { de: 'Vorschlag zurückziehen?', en: 'Withdraw proposal?' },
@@ -380,6 +384,7 @@ export const publicationTranslations = {
     apprRatingOf: { de: 'Bewertung aus {n}', en: 'rating from {n}' },
     apprNoteFrom: { de: 'Notiz von {name}', en: 'Note from {name}' },
     apprNewCategory: { de: 'Neue Kategorie vorgeschlagen: „{name}“. Sie wird beim Annehmen angelegt.', en: 'New category proposed: “{name}”. It is created on accept.' },
+    apprChangedCategory: { de: 'Vorgeschlagene Kategorie: „{name}“. Sie wird beim Annehmen zugeordnet.', en: 'Proposed category: “{name}”. It is assigned on accept.' },
     apprDeclinedWith: { de: 'Abgelehnt: {reason}', en: 'Declined: {reason}' },
     apprReviewsTitle: { de: 'Fach-Reviews', en: 'Expert reviews' },
     apprDue: { de: 'Frist {date}', en: 'due {date}' },
@@ -442,4 +447,5 @@ export const publicationTranslations = {
     apprRequestSubmitMany: { de: '{n} Personen anfragen', en: 'Ask {n} people' },
     apprRequestedOne: { de: '1 Person angefragt', en: '1 person asked' },
     apprRequestedMany: { de: '{n} Personen angefragt', en: '{n} people asked' },
+    apprAlreadyAsked: { de: 'Schon angefragt: {names}', en: 'Already asked: {names}' },
 } as const;

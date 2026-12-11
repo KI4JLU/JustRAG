@@ -673,3 +673,48 @@ func TestExplicitGrantsSurviveUnpublish(t *testing.T) {
 		}
 	}
 }
+
+// Oracle: docs/kb-access.md, leaving a topic — keeping the chats takes a role
+// on the topic after leaving (the chat history lists chats only where the KB
+// is visible). A private topic and a self-join of a staged one refuse
+// deleteChats=false with ErrKeepChatsUnavailable and change nothing; deleting
+// the chats still works; a published public topic keeps them.
+func TestLeaveKB_KeepingChatsTakesAccessAfterwards(t *testing.T) {
+	pool := testPool(t)
+	store := kbmembers.NewStore(pool)
+	ctx := context.Background()
+	owner := insertUser(t, pool, "leave-keep-owner")
+	member := insertUser(t, pool, "leave-keep-private")
+	reader := insertUser(t, pool, "leave-keep-staged")
+
+	private := insertKB(t, pool, owner, false, true)
+	if _, err := store.AddMember(ctx, private, member, kbaccess.RoleEdit, owner); err != nil {
+		t.Fatal(err)
+	}
+	staged := insertKB(t, pool, "", true, true)
+	if _, err := store.JoinPublicKB(ctx, staged, reader, auth.RoleUser); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, pool, `UPDATE knowledge_bases SET is_published = false WHERE id = $1::uuid`, staged)
+
+	for _, tc := range []struct{ name, kbID, userID string }{
+		{"private", private, member},
+		{"staged self-join", staged, reader},
+	} {
+		chatID := insertChat(t, pool, tc.kbID, tc.userID)
+		if _, err := store.LeaveKB(ctx, tc.kbID, tc.userID, false); !errors.Is(err, kbmembers.ErrKeepChatsUnavailable) {
+			t.Fatalf("%s: keep-leave err = %v, want ErrKeepChatsUnavailable", tc.name, err)
+		}
+		if _, err := store.GetRole(ctx, tc.kbID, tc.userID); err != nil {
+			t.Errorf("%s: membership after refused leave: %v, want kept", tc.name, err)
+		}
+		if deleted, err := store.LeaveKB(ctx, tc.kbID, tc.userID, true); err != nil || deleted != 1 {
+			t.Errorf("%s: delete-leave: deleted %d, err %v; want 1, nil", tc.name, deleted, err)
+		}
+		var n int
+		mustQueryRow(t, pool, `SELECT COUNT(*) FROM chats WHERE id = $1`, chatID).Scan(&n)
+		if n != 0 {
+			t.Errorf("%s: chat survived the delete-leave", tc.name)
+		}
+	}
+}

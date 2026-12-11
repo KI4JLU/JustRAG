@@ -83,7 +83,6 @@ type Store interface {
 	Resolve(ctx context.Context, kbID, actorID string, in ResolveInput) (*ResolveResult, error)
 
 	GetRating(ctx context.Context, kbID, userID string, maxAgeDays int) (*MyRating, error)
-	PutRating(ctx context.Context, kbID, userID string, stars int, comment *string) error
 	RateIfAllowed(ctx context.Context, kbID, userID string, stars int, comment *string) (bool, error)
 	DeleteRating(ctx context.Context, kbID, userID string) error
 	MarkReminded(ctx context.Context, kbID string) (time.Time, error)
@@ -779,6 +778,10 @@ type MyRating struct {
 	// JoinRequired is true on a published public topic the caller has not
 	// joined (kbaccess.RequiresJoin): they cannot rate it before joining.
 	JoinRequired bool `json:"joinRequired,omitempty"`
+	// NotPublishedReadOnly is true for a self-joined reader of a staged
+	// public topic (kbaccess.StagedReadOnly): they cannot rate it until it
+	// is published again.
+	NotPublishedReadOnly bool `json:"notPublishedReadOnly,omitempty"`
 }
 
 // joinRequiredSQL mirrors kbaccess.RequiresJoin for the user whose id is the
@@ -791,6 +794,18 @@ func joinRequiredSQL(kbID, userID string) string {
 		                AND ` + kbaccess.ActiveMemberSQL("jm") + `))`
 }
 
+// stagedReadOnlySQL mirrors kbaccess.StagedReadOnly for the user whose id is
+// the SQL expression userID: an active self-joined view row on a staged
+// public topic, for someone who is no system admin. An explicit grant clears
+// joined_public, so the row's role is view.
+func stagedReadOnlySQL(kbID, userID string) string {
+	return `EXISTS (SELECT 1 FROM knowledge_bases sk
+		JOIN kb_members sm ON sm.kb_id = sk.id AND sm.user_id = ` + userID + `
+		     AND sm.joined_public AND sm.role = 'view' AND ` + kbaccess.ActiveMemberSQL("sm") + `
+		JOIN users su ON su.id = sm.user_id AND su.role NOT IN ('admin', 'superadmin')
+		WHERE sk.id = ` + kbID + ` AND sk.visibility = 'public' AND NOT sk.is_published)`
+}
+
 // GetRating loads userID's rating of the topic. maxAgeDays is
 // Thresholds.RatingMaxAgeDays, the age up to which a rating is current.
 func (s *PGStore) GetRating(ctx context.Context, kbID, userID string, maxAgeDays int) (*MyRating, error) {
@@ -801,45 +816,33 @@ func (s *PGStore) GetRating(ctx context.Context, kbID, userID string, maxAgeDays
 		       (SELECT COUNT(*)::int FROM chats c
 		        WHERE c.kb_id = $1::uuid AND c.user_id = $2::uuid AND c.preview_role IS NULL),
 		       `+CountsSQL("$1::uuid", "$2::uuid")+`,
-		       `+joinRequiredSQL("$1::uuid", "$2::uuid")+`
+		       `+joinRequiredSQL("$1::uuid", "$2::uuid")+`,
+		       `+stagedReadOnlySQL("$1::uuid", "$2::uuid")+`
 		FROM (SELECT 1) one
 		LEFT JOIN kb_ratings r ON r.kb_id = $1::uuid AND r.user_id = $2::uuid`, kbID, userID, maxAgeDays).
-		Scan(&out.Stars, &out.Comment, &out.UpdatedAt, &out.Current, &out.ChatCount, &out.Counts, &out.JoinRequired)
+		Scan(&out.Stars, &out.Comment, &out.UpdatedAt, &out.Current, &out.ChatCount, &out.Counts, &out.JoinRequired,
+			&out.NotPublishedReadOnly)
 	if err != nil {
 		return nil, fmt.Errorf("GetRating: %w", err)
 	}
 	return out, nil
 }
 
-// PutRating stores userID's rating. A changed rating is open again.
-func (s *PGStore) PutRating(ctx context.Context, kbID, userID string, stars int, comment *string) error {
-	var c any
-	if comment != nil && strings.TrimSpace(*comment) != "" {
-		c = strings.TrimSpace(*comment)
-	}
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO kb_ratings (kb_id, user_id, stars, comment)
-		VALUES ($1::uuid, $2::uuid, $3, $4)
-		ON CONFLICT (kb_id, user_id) DO UPDATE
-		SET stars = EXCLUDED.stars, comment = EXCLUDED.comment,
-		    resolution_id = NULL, updated_at = now()`, kbID, userID, stars, c)
-	if err != nil {
-		return fmt.Errorf("PutRating: %w", err)
-	}
-	return nil
-}
-
 // mayRateSQL is the condition under which the user whose id is the SQL
 // expression userID may rate the topic kbID: an own chat in it (previews
-// not counted) and, on a published public topic, a membership. The handler explains a refusal from MyRating.
+// not counted), on a published public topic a membership, and on a staged
+// one no self-join (the use rule of kbaccess.RequireKBUse). The handler
+// explains a refusal from MyRating.
 func mayRateSQL(kbID, userID string) string {
 	return `EXISTS (SELECT 1 FROM chats uc WHERE uc.kb_id = ` + kbID + ` AND uc.user_id = ` + userID + `
-		AND uc.preview_role IS NULL) AND NOT ` + joinRequiredSQL(kbID, userID)
+		AND uc.preview_role IS NULL) AND NOT ` + joinRequiredSQL(kbID, userID) + `
+		AND NOT ` + stagedReadOnlySQL(kbID, userID)
 }
 
-// RateIfAllowed is PutRating in one statement with the check that userID
-// may rate (mayRateSQL), so a change between check and write cannot slip
-// a rating through. It reports whether the rating was stored.
+// RateIfAllowed stores userID's rating in one statement with the check that
+// userID may rate (mayRateSQL), so a change between check and write cannot
+// slip a rating through. A changed rating is open again. It reports whether
+// the rating was stored.
 func (s *PGStore) RateIfAllowed(ctx context.Context, kbID, userID string, stars int, comment *string) (bool, error) {
 	var c any
 	if comment != nil && strings.TrimSpace(*comment) != "" {
@@ -900,7 +903,8 @@ func (s *PGStore) MarkReminded(ctx context.Context, kbID string) (time.Time, err
 }
 
 // UnratedUsers lists the people whose rating would count, who chatted in
-// the topic, may rate it (joined, on a published public topic) and have no
+// the topic, may rate it (joined, on a published public topic; no self-join
+// of a staged one) and have no
 // current rating of it: none, or one older than
 // maxAgeDays (Thresholds.RatingMaxAgeDays), which no longer counts either.
 func (s *PGStore) UnratedUsers(ctx context.Context, kbID string, maxAgeDays int) ([]string, error) {
@@ -909,6 +913,7 @@ func (s *PGStore) UnratedUsers(ctx context.Context, kbID string, maxAgeDays int)
 		FROM chats c
 		WHERE c.kb_id = $1::uuid AND `+countedChat("c")+`
 		  AND NOT `+joinRequiredSQL("c.kb_id", "c.user_id")+`
+		  AND NOT `+stagedReadOnlySQL("c.kb_id", "c.user_id")+`
 		  AND NOT EXISTS (SELECT 1 FROM kb_ratings r WHERE r.kb_id = c.kb_id AND r.user_id = c.user_id
 		                    AND r.updated_at > now() - make_interval(days => $2))`, kbID, maxAgeDays)
 	if err != nil {

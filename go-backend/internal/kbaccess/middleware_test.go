@@ -431,3 +431,91 @@ func TestMayUseAgreesWithRequireKBUse(t *testing.T) {
 		}
 	}
 }
+
+// TestRequireKBAgentUse: the agent surfaces (/api/v1 chat and research, MCP)
+// need no membership of a published public KB, but refuse a self-joined
+// reader of a staged one. Oracle: RequireKBAgentUse's doc — RequireKBRole
+// (view) plus StagedReadOnly's refusal with NotPublishedReadOnlyCode, never
+// JoinRequiredCode.
+func TestRequireKBAgentUse(t *testing.T) {
+	cases := []struct {
+		name       string
+		sysRole    string
+		member     string
+		selfJoined bool
+		global     bool
+		published  bool
+		want       int
+		wantCode   string
+	}{
+		{"public view without a row", auth.RoleUser, "", false, true, true, http.StatusOK, ""},
+		{"system admin without a row", auth.RoleAdmin, "", false, true, true, http.StatusOK, ""},
+		{"self-joined reader of a published KB", auth.RoleUser, kbaccess.RoleView, true, true, true, http.StatusOK, ""},
+		{"self-joined reader of a staged KB", auth.RoleUser, kbaccess.RoleView, true, true, false, http.StatusForbidden, kbaccess.NotPublishedReadOnlyCode},
+		{"explicit viewer of a staged KB", auth.RoleUser, kbaccess.RoleView, false, true, false, http.StatusOK, ""},
+		{"stranger on a staged KB", auth.RoleUser, "", false, true, false, http.StatusForbidden, ""},
+		{"stranger on a private KB", auth.RoleUser, "", false, false, true, http.StatusForbidden, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mw := kbaccess.NewMiddleware(&mockStore{
+				kb:         &kbaccess.KnowledgeBase{ID: kbID, IsGlobal: c.global, IsPublished: c.published},
+				role:       c.member,
+				selfJoined: c.selfJoined,
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/kb/"+kbID+"/chat", nil)
+			req.SetPathValue("id", kbID)
+			req = req.WithContext(claimsCtx(req.Context(), auth.Claims{ID: userID, Role: c.sysRole}))
+			rr := httptest.NewRecorder()
+			mw.RequireKBAgentUse()(okHandler).ServeHTTP(rr, req)
+			if rr.Code != c.want {
+				t.Fatalf("status = %d, want %d (body %s)", rr.Code, c.want, rr.Body)
+			}
+			if strings.Contains(rr.Body.String(), kbaccess.JoinRequiredCode) {
+				t.Errorf("body %s carries the join code", rr.Body)
+			}
+			if c.wantCode != "" && !strings.Contains(rr.Body.String(), c.wantCode) {
+				t.Errorf("body %s: want code %s", rr.Body, c.wantCode)
+			}
+		})
+	}
+}
+
+// TestRequireKBUsePreviewNeedsJoin: previewing a role is no membership.
+// Oracle: RequireKBUse's doc — a system admin or superadmin who reaches a
+// published public KB through their rung gets JoinRequiredCode in a preview
+// as without one; a KB admin (a row) previews as before.
+func TestRequireKBUsePreviewNeedsJoin(t *testing.T) {
+	cases := []struct {
+		name     string
+		sysRole  string
+		member   string
+		want     int
+		wantCode bool
+	}{
+		{"system admin without a row", auth.RoleAdmin, "", http.StatusForbidden, true},
+		{"superadmin without a row", auth.RoleSuperAdmin, "", http.StatusForbidden, true},
+		{"KB admin", auth.RoleUser, kbaccess.RoleAdmin, http.StatusOK, false},
+		{"system admin with a view row", auth.RoleAdmin, kbaccess.RoleView, http.StatusOK, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			mw := kbaccess.NewMiddleware(&mockStore{
+				kb:   &kbaccess.KnowledgeBase{ID: kbID, IsGlobal: true, IsPublished: true},
+				role: c.member,
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/kb/"+kbID+"/chat", nil)
+			req.Header.Set(kbaccess.PreviewRoleHeader, kbaccess.RoleView)
+			req.SetPathValue("id", kbID)
+			req = req.WithContext(claimsCtx(req.Context(), auth.Claims{ID: userID, Role: c.sysRole}))
+			rr := httptest.NewRecorder()
+			mw.RequireKBUse()(okHandler).ServeHTTP(rr, req)
+			if rr.Code != c.want {
+				t.Fatalf("status = %d, want %d (body %s)", rr.Code, c.want, rr.Body)
+			}
+			if got := strings.Contains(rr.Body.String(), kbaccess.JoinRequiredCode); got != c.wantCode {
+				t.Errorf("body %s: join code present = %v, want %v", rr.Body, got, c.wantCode)
+			}
+		})
+	}
+}

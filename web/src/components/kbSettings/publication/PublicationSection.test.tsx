@@ -5,11 +5,13 @@ import axios from 'axios';
 import { PublicationSection } from './PublicationSection';
 import * as api from '../../../publication/api';
 import type { Checkup, CheckupRule, PublicationView } from '../../../publication/api';
+import { HttpError } from '../../../utils/userErrors';
 
 vi.mock('../../../contexts/ThemeContext', () => ({
     useTheme: () => ({ t: (k: string) => k, language: 'de' }),
 }));
-vi.mock('../../../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }) }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
+vi.mock('../../../contexts/ToastContext', () => ({ useToast: () => toast }));
 vi.mock('../../../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm: vi.fn().mockResolvedValue(true) }) }));
 vi.mock('axios');
 vi.mock('../../../publication/api', async (orig) => ({
@@ -69,6 +71,39 @@ describe('PublicationSection', () => {
         expect(propose).toBeEnabled();
         await user.click(propose);
         await waitFor(() => expect(mocked.proposePublication).toHaveBeenCalledWith('kb1', '', 'Webredaktion'));
+    });
+
+    // Oracle: API.md — a proposal carries `category` always and `newCategory`
+    // only while no category of that name exists; a re-proposal after a decline
+    // keeps the chosen one, and a catalog category is not „neu".
+    it('prefills the category of a declined proposal, existing in the catalog, and sends it again', async () => {
+        mocked.fetchPublication.mockResolvedValue(view([...allContent, rule('category', false),
+            rule('ratings', true, { value: 15, threshold: 15 }), rule('average', true, { value: 4.2, threshold: 4 }), rule('open_feedback', true)], {
+            proposal: { id: 'p1', kbId: 'kb1', kbName: 'Plone', status: 'declined', category: 'KI', createdAt: '', updatedAt: '', reviewCount: 0, reviewsSubmitted: 0 },
+        }));
+        mocked.proposePublication.mockResolvedValue({} as api.Proposal);
+        const user = userEvent.setup();
+        render(<PublicationSection kbId="kb1" footerSlot={null} onOpenSection={vi.fn()} onClose={vi.fn()} />);
+        expect(await screen.findByRole('combobox', { name: 'pubCategoryInput' })).toHaveValue('KI');
+        expect(screen.queryByText('pubCategoryNew')).toBeNull();
+        await user.click(screen.getByRole('button', { name: /pubPropose/ }));
+        await waitFor(() => expect(mocked.proposePublication).toHaveBeenCalledWith('kb1', '', 'KI'));
+    });
+
+    it.each([
+        [409, 'publication_open_proposal', 'pubOpenProposalError'],
+        [409, 'publication_not_private', 'pubNotPrivateError'],
+        [422, 'publication_not_ready', 'pubNotReadyError'],
+    ])('names a %i %s refusal and reads the section again', async (status, code, key) => {
+        mocked.fetchPublication.mockResolvedValue(view([...allContent, rule('category', true, { detail: 'KI' }),
+            rule('ratings', true, { value: 15, threshold: 15 }), rule('average', true, { value: 4.2, threshold: 4 }), rule('open_feedback', true)]));
+        mocked.proposePublication.mockRejectedValue(new HttpError({ status, code }));
+        toast.error.mockClear();
+        const user = userEvent.setup();
+        render(<PublicationSection kbId="kb1" footerSlot={null} onOpenSection={vi.fn()} onClose={vi.fn()} />);
+        await user.click(await screen.findByRole('button', { name: /pubPropose/ }));
+        await waitFor(() => expect(toast.error).toHaveBeenCalledWith(key));
+        expect(mocked.fetchPublication).toHaveBeenCalledTimes(2);
     });
 
     it('shows an open proposal with its withdraw action instead of the rules', async () => {

@@ -22,9 +22,10 @@ import (
 // system admin's direct publish in the audit log; none for a topic made
 // public before either was recorded), and when its sources were last
 // updated — the date the update reminder counts from (notifications.SweepUpdateDue).
-// Shared is kbaccess.SharedSQL; Users counts the people who use the topic:
-// its active members without expert reviewers' temporary access, and the
-// subscribers of a public topic.
+// Shared is notifications.UsedBySharedSQL (an expert reviewer's temporary
+// access does not count, as for the interval rule); Users counts the people
+// who use the topic: its active members without expert reviewers' temporary
+// access (a public topic's readers joined it, kb_members.joined_public).
 type topicFreshness struct {
 	Months        *int       `json:"updateIntervalMonths"`
 	Required      bool       `json:"updateIntervalRequired"`
@@ -40,26 +41,25 @@ var ErrUpdateIntervalRequired = errors.New("kbfeedback: update interval required
 
 // updateInterval reads the topic's freshness and, when set is true, first
 // stores months (nil clears it). Clearing is refused on a shared or public
-// topic, checked in the same statement as the write.
+// topic, checked in the same statement as the write; a topic that is gone
+// is ErrNotFound either way.
 func (s *PGStore) updateInterval(ctx context.Context, kbID string, set bool, months *int) (topicFreshness, error) {
 	var out topicFreshness
+	refused := false
 	if set {
 		tag, err := s.pool.Exec(ctx, `UPDATE knowledge_bases kb SET update_interval_months = $2
 			WHERE kb.id = $1 AND ($2::int IS NOT NULL OR NOT `+notifications.UpdateIntervalRequiredSQL+`)`, kbID, months)
 		if err != nil {
 			return out, fmt.Errorf("topic update interval: %w", err)
 		}
-		if tag.RowsAffected() == 0 && months == nil {
-			return out, ErrUpdateIntervalRequired
-		}
+		refused = tag.RowsAffected() == 0 && months == nil
 	}
 	err := s.pool.QueryRow(ctx, `
 		SELECT `+notifications.UpdateIntervalSQL+`, `+notifications.UpdateIntervalRequiredSQL+`,
-		       `+kbaccess.SharedSQL+`,
+		       `+notifications.UsedBySharedSQL+`,
 		       (SELECT count(*) FROM (
 		            SELECT m.user_id FROM kb_members m WHERE m.kb_id = kb.id AND m.review_id IS NULL
-		              AND `+kbaccess.ActiveMemberSQL("m")+`
-		            UNION SELECT su.user_id FROM kb_subscriptions su WHERE su.kb_id = kb.id AND su.state = 'subscribed') users),
+		              AND `+kbaccess.ActiveMemberSQL("m")+`) users),
 		       GREATEST(
 		           (SELECT max(p.decided_at) FROM kb_publication_proposals p WHERE p.kb_id = kb.id AND p.status = 'accepted'),
 		           (SELECT max(a.created_at)::timestamptz FROM admin_audit_logs a
@@ -72,6 +72,9 @@ func (s *PGStore) updateInterval(ctx context.Context, kbID string, set bool, mon
 	}
 	if err != nil {
 		return out, fmt.Errorf("topic update interval: %w", err)
+	}
+	if refused {
+		return out, ErrUpdateIntervalRequired
 	}
 	return out, nil
 }
