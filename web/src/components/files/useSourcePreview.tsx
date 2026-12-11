@@ -1,22 +1,24 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import axios from 'axios';
-import { API_BASE_URL } from '../../api';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { userErrorMessage } from '../../utils/userErrors';
-import type { ConfluenceSource, FileEntry, GitRepoSource, RssFeed, WebSource } from '../../types';
 import type { LibraryFile, LibrarySource } from '../../hooks/useLibraryFiles';
 import type { KbFileRef } from './useLibraryPreview';
 import type { PreviewBack } from '../preview/PreviewHeader';
 import { SourcePreviewDialogs, type SourcePreviewTarget } from './SourcePreviewDialogs';
+import { canManageSources, loadSyncedSource } from './syncedSourceApi';
+import { syncKey, useLibrarySourceSyncs, type SyncRef } from './useLibrarySourceSyncs';
+import type { SourceDetailsTarget } from '../sources/sourceDetails';
+import type { FileEntry } from '../../types';
 
-/** Where a topic lists each kind of synced source, and the files column that points at it. */
-const LIST: Record<LibrarySource['kind'], { path: string; ofFile: (f: FileEntry) => string | null | undefined }> = {
-    rss: { path: 'rss', ofFile: f => f.rssFeedId },
-    confluence: { path: 'confluence-sources', ofFile: f => f.confluenceSourceId },
-    git: { path: 'git-repos', ofFile: f => f.gitRepoSourceId },
-    // A crawl or a fetched page: the topic's web sources.
-    crawl: { path: 'web-sources', ofFile: f => f.webSourceId },
+type Synced = Extract<SourcePreviewTarget, { kind: 'synced' }>;
+const refOf = (o: Synced): SyncRef => ({ kbId: o.kbId, kind: o.target.kind, sourceId: o.target.source.id });
+
+const SYNC_TOAST: Record<SourceDetailsTarget['kind'], { ok: 'rssPollTriggered' | 'confluenceSyncTriggered' | 'gitRepoSyncTriggered' | 'webSourceSyncTriggered'; fail: 'rssPollFailed' | 'confluenceSyncFailed' | 'gitRepoSyncFailed' | 'webSourceSyncFailed' }> = {
+    rss: { ok: 'rssPollTriggered', fail: 'rssPollFailed' },
+    confluence: { ok: 'confluenceSyncTriggered', fail: 'confluenceSyncFailed' },
+    git: { ok: 'gitRepoSyncTriggered', fail: 'gitRepoSyncFailed' },
+    web: { ok: 'webSourceSyncTriggered', fail: 'webSourceSyncFailed' },
 };
 
 export interface SourcePreviewOptions {
@@ -34,7 +36,8 @@ export interface SourcePreviewOptions {
  * topic's own routes, from the first subscribing topic), with its entries,
  * as does a web source (a crawl, a fetched page). Pages crawled before
  * crawls were recorded (no source in a topic) list from the library. An
- * entry opens its own preview.
+ * entry opens its own preview. Whoever may manage the topic's sources can
+ * sync the source from here, as in the topic.
  */
 export function useSourcePreview({ files, openPreview, openKbFile }: SourcePreviewOptions): {
     /** `returnFocus`: the control focus goes back to when the preview closes (else the focused one). */
@@ -64,6 +67,25 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
         return back;
     }, [cancel]);
 
+    // The source last opened, as last read: Back from an entry shows it so,
+    // or not at all once it is gone. Reads of other followed syncs only go to
+    // the library row.
+    const session = useRef<{ key: string; read: { target: SourceDetailsTarget; files: FileEntry[] }; gone: boolean } | null>(null);
+    const onRead = useCallback((ref: SyncRef, loaded: { target: SourceDetailsTarget; files: FileEntry[] }) => {
+        if (session.current?.key === syncKey(ref)) session.current.read = loaded;
+        setOpen(prev => (prev?.kind === 'synced' && syncKey(refOf(prev)) === syncKey(ref) ? { ...prev, ...loaded } : prev));
+    }, []);
+    const openRef = useRef(open);
+    useEffect(() => { openRef.current = open; });
+    const onGone = useCallback((ref: SyncRef) => {
+        if (session.current?.key === syncKey(ref)) session.current.gone = true;
+        const o = openRef.current;
+        if (o?.kind === 'synced' && syncKey(refOf(o)) === syncKey(ref)) {
+            toast.error(t('previewLoadError'));
+            close();
+        }
+    }, [close, t, toast]);
+    const { sync, follow, isSyncing } = useLibrarySourceSyncs({ onRead, onGone });
     const openSource = useCallback((source: LibrarySource, name: string, returnFocus?: HTMLElement | null) => {
         const run = ++generation.current;
         opener.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -74,26 +96,57 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
             return;
         }
         if (!sub?.sourceId) return;
-        const list = LIST[source.kind];
-        Promise.all([
-            axios.get<unknown>(`${API_BASE_URL}/api/kb/${sub.kbId}/${list.path}`),
-            axios.get<unknown>(`${API_BASE_URL}/api/kb/${sub.kbId}/files?limit=10000`),
-        ]).then(([srcRes, filesRes]) => {
+        const kind = source.kind === 'crawl' ? 'web' as const : source.kind;
+        // Read from the first subscribing topic where the caller may sync it
+        // (asked one topic at a time, so the usual case costs one request),
+        // else from the first one, without Sync.
+        const subs = source.kbs.filter((k): k is typeof k & { sourceId: string } => !!k.sourceId);
+        const pick = async () => {
+            for (const k of subs) {
+                if (run !== generation.current) return null;
+                if (await canManageSources(k.kbId)) return { sub: k, canSync: true };
+            }
+            return { sub: subs[0], canSync: false };
+        };
+        pick().then(async (picked) => {
+            if (!picked || run !== generation.current) return;
+            const { sub: { kbId, sourceId }, canSync } = picked;
+            const loaded = await loadSyncedSource(kbId, kind, sourceId);
             if (run !== generation.current) return;
-            const all = Array.isArray(srcRes.data) ? srcRes.data as { id: string }[] : [];
-            const found = all.find(s => s.id === sub.sourceId);
-            if (!found) { toast.error(t('previewLoadError')); return; }
-            const entries = (Array.isArray(filesRes.data) ? filesRes.data as FileEntry[] : []).filter(f => list.ofFile(f) === sub.sourceId);
-            const target = source.kind === 'rss' ? { kind: 'rss' as const, source: found as RssFeed }
-                : source.kind === 'confluence' ? { kind: 'confluence' as const, source: found as ConfluenceSource }
-                    : source.kind === 'crawl' ? { kind: 'web' as const, source: found as WebSource }
-                        : { kind: 'git' as const, source: found as GitRepoSource };
-            setOpen({ kind: 'synced', name, source, target, files: entries, kbId: sub.kbId });
+            if (!loaded) { toast.error(t('previewLoadError')); return; }
+            const ref = { kbId, kind, sourceId };
+            session.current = { key: syncKey(ref), read: loaded, gone: false };
+            if (loaded.target.source.status === 'syncing') follow(ref, loaded.target.source);
+            setOpen({ kind: 'synced', name, source, target: loaded.target, files: loaded.files, kbId, canSync });
         }).catch((err) => { if (run === generation.current) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
-    }, [files, t, toast]);
+    }, [files, follow, t, toast]);
+
+
+    const startSync = useCallback(async () => {
+        const o = openRef.current;
+        if (o?.kind !== 'synced') return;
+        const kind = o.target.kind;
+        try {
+            await sync(refOf(o), o.target.source);
+            toast.success(t(SYNC_TOAST[kind].ok));
+        } catch (err: unknown) {
+            toast.error(userErrorMessage(err, t, { fallbackKey: SYNC_TOAST[kind].fail }));
+        }
+    }, [sync, t, toast]);
+
+    // While a started sync is awaited, the source shows as syncing, without
+    // the previous run's counters (the worker sets "syncing" only once it
+    // picks the job up).
+    const shownOpen = useMemo<SourcePreviewTarget | null>(() => {
+        if (open?.kind !== 'synced' || !isSyncing(refOf(open))) return open;
+        const src = open.target.source;
+        if (src.status !== 'active' && src.status !== 'error') return open;
+        const counters = 'syncProgress' in src ? { syncProgress: 0, syncTotal: 0 } : {};
+        return { ...open, target: { ...open.target, source: { ...src, status: 'syncing', ...counters } } as SourceDetailsTarget };
+    }, [open, isSyncing]);
 
     // An entry's preview leads back to its source („‹ Gecrawlte Seiten · Plone"),
-    // as the sources list does: the list shows again as it was (no reload),
+    // as the sources list does: the list shows again as it was last read,
     // with the same opener for the final close.
     const backTo = (back: HTMLElement | null): PreviewBack | undefined => {
         if (!open) return undefined;
@@ -103,17 +156,27 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
             onBack: () => {
                 generation.current += 1;
                 opener.current = back;
-                setOpen(shown);
+                if (shown.kind !== 'synced') { setOpen(shown); return; }
+                const last = session.current?.key === syncKey(refOf(shown)) ? session.current : null;
+                if (last?.gone) {
+                    // Deleted or no longer accessible while the entry was open.
+                    toast.error(t('previewLoadError'));
+                    opener.current = null;
+                    if (back?.isConnected) requestAnimationFrame(() => back.focus());
+                    return;
+                }
+                setOpen(last ? { ...shown, ...last.read } : shown);
             },
         };
     };
     const kbId = open?.kind === 'synced' ? open.kbId : '';
     const sourceHost = (
         <SourcePreviewDialogs
-            open={open}
+            open={shownOpen}
             onClose={close}
             onOpenEntry={(f) => { const back = handOff(); openKbFile({ id: f.id, name: f.name, mime: f.type, kbId, origin: f.origin }, back, backTo(back)); }}
             onOpenPage={(f) => { const back = handOff(); openPreview(f, back, backTo(back)); }}
+            onSync={startSync}
         />
     );
     return { openSource, cancel, sourceHost };
