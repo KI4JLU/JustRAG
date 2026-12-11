@@ -16,6 +16,7 @@ import (
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/redisclient"
 	"github.com/justrag/go-backend/internal/storage"
+	"github.com/justrag/go-backend/internal/users"
 )
 
 // publicAPIDeps composes chat.PGStore + kb.PGStore to satisfy publicapi.Store.
@@ -24,8 +25,8 @@ type publicAPIDeps struct {
 	kbStore *kb.PGStore
 }
 
-func (d *publicAPIDeps) ListKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error) {
-	return d.kbStore.ListKnowledgeBases(ctx, userID, limit, offset)
+func (d *publicAPIDeps) ListDiscoverableKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error) {
+	return d.kbStore.ListDiscoverableKnowledgeBases(ctx, userID, limit, offset)
 }
 
 func (d *publicAPIDeps) GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error) {
@@ -46,6 +47,10 @@ func (d *openaiDeps) GetKBRole(ctx context.Context, kbID, userID string) (string
 	return d.kbAccessStore.GetKBRole(ctx, kbID, userID)
 }
 
+func (d *openaiDeps) IsSelfJoined(ctx context.Context, kbID, userID string) (bool, error) {
+	return d.kbAccessStore.IsSelfJoined(ctx, kbID, userID)
+}
+
 // serverInfra holds all shared infrastructure connections created during server startup.
 type serverInfra struct {
 	db          *database.DB
@@ -58,6 +63,10 @@ type serverInfra struct {
 	// tool is then registered in a disabled state rather than falling back to
 	// the read/write main pool.
 	sqlToolDB *pgxpool.Pool
+	// onShutdown are run when the HTTP server starts shutting down
+	// (http.Server.RegisterOnShutdown): long-lived streams end there instead
+	// of holding the graceful shutdown until its timeout.
+	onShutdown []func()
 }
 
 // setupServerInfra creates database, Redis, storage, and asynq client connections.
@@ -127,6 +136,9 @@ func setupServerInfra(ctx context.Context, cfg *config.Config) (*serverInfra, fu
 	})
 
 	blacklist := auth.NewBlacklist(rdb.NewBlacklistAdapter(), cfg.IsProduction())
+	// The users' session generations decide which tokens are still valid;
+	// the Redis cutoff only tells this process when to read them again.
+	blacklist.SetSessionVersions(auth.NewSessionVersions(users.NewStore(db.Main)))
 	blacklist.RecordServerBoot(ctx)
 
 	// Dedicated SELECT-only pool for the sql_query MCP tool. A bad or

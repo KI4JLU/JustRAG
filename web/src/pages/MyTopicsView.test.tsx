@@ -89,8 +89,9 @@ const NAV = {
   onViewMyTopics: vi.fn(),
   onViewSharedTopics: vi.fn(),
   onViewDiscover: vi.fn(),
+  onViewTranslator: vi.fn(),
+  onViewFiles: () => {},
   onViewProfile: vi.fn(),
-  onEditGlobalKb: vi.fn(),
   onViewLegal: vi.fn(),
   // The header search's destinations (KI-837). No test here selects a hit.
   onOpenTopic: vi.fn(),
@@ -202,11 +203,6 @@ const baseKb: KnowledgeBase = {
   userId: 'owner-1',
   createdAt: '2026-01-01T00:00:00Z',
   isPro: false,
-  aiConfigId: null,
-  chatModel: null,
-  embeddingModel: null,
-  rerankModel: null,
-  ttsModel: null,
 };
 
 const noopProps = {
@@ -218,10 +214,8 @@ const noopProps = {
   onDeleteKB: vi.fn(),
   removingKb: false,
   onCreateGlobalKB: vi.fn(),
-  onSubscriptionChange: vi.fn(),
   onOpenKbById: vi.fn(),
   onDeleteGlobalKB: vi.fn(),
-  onOpenGlobalKbSettings: vi.fn(),
   onRenameKB: vi.fn(),
   onToggleFavorite: vi.fn(),
   onUpdateKBSettings: vi.fn(),
@@ -229,7 +223,7 @@ const noopProps = {
 
 // RealRemovalMyTopicsView wires onDeleteKB to the real useKbRemoval hook (rather
 // than noopProps' vi.fn() stub) so tests can exercise the actual delete /
-// leave / unsubscribe decision, including the real confirmation dialog —
+// leave decision, including the real confirmation dialog —
 // which needs a real ModalProvider underneath, not a mocked showConfirm.
 function RealRemovalMyTopicsView(props: { kbs: KnowledgeBase[]; globalKbs: KnowledgeBase[] } & Partial<MyTopicsViewProps>) {
   const { removeKb, removing } = useKbRemoval();
@@ -242,8 +236,7 @@ function RealRemovalMyTopicsView(props: { kbs: KnowledgeBase[]; globalKbs: Knowl
 }
 
 // Same providers as renderView, but with onDeleteKB wired to the real
-// useKbRemoval hook: badge tests and real-removal-flow tests (subscriber
-// unsubscribe) both go through it, and showConfirm's dialog actually renders
+// useKbRemoval hook: badge tests and real-removal-flow tests both go through it, and showConfirm's dialog actually renders
 // because ModalProvider is real rather than mocked.
 function renderMyTopicsView(overrides: Partial<MyTopicsViewProps> & { kbs?: KnowledgeBase[]; globalKbs?: KnowledgeBase[] } = {}) {
   const { kbs = [], globalKbs = [], ...rest } = overrides;
@@ -869,7 +862,7 @@ describe('KB visibility badge', () => {
   });
 
   it('shows the member count for a shared private KB', async () => {
-    renderMyTopicsView({ kbs: [{ ...baseKb, id: 'kb-1', name: 'Team-KB', visibility: 'private', memberCount: 4, myRole: 'owner' }] });
+    renderMyTopicsView({ kbs: [{ ...baseKb, id: 'kb-1', name: 'Team-KB', visibility: 'private', memberCount: 4, myRole: 'owner', userId: 'user-1' }] });
     expect(await screen.findByText(/geteilt \(4\)|shared \(4\)/i)).toBeInTheDocument();
   });
 

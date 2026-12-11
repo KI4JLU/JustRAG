@@ -33,7 +33,7 @@ type mockStore struct {
 	err      error
 }
 
-func (m *mockStore) ListKnowledgeBases(_ context.Context, _ string, _, _ int) ([]kb.KBRow, error) {
+func (m *mockStore) ListDiscoverableKnowledgeBases(_ context.Context, _ string, _, _ int) ([]kb.KBRow, error) {
 	return m.kbs, m.err
 }
 

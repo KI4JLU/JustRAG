@@ -31,6 +31,7 @@ type mockStore struct {
 	globalKBs    []kb.KBRow
 	kbByID       *kbaccess.KnowledgeBase
 	kbRole       string
+	selfJoined   bool
 	systemPrompt *string
 	err          error
 }
@@ -49,6 +50,10 @@ func (m *mockStore) GetKBByID(_ context.Context, _ string) (*kbaccess.KnowledgeB
 
 func (m *mockStore) GetKBRole(_ context.Context, _, _ string) (string, error) {
 	return m.kbRole, m.err
+}
+
+func (m *mockStore) IsSelfJoined(context.Context, string, string) (bool, error) {
+	return m.selfJoined, m.err
 }
 
 func (m *mockStore) GetKBSystemPrompt(_ context.Context, _ string) (*string, error) {
@@ -337,6 +342,50 @@ func TestChatCompletions_AccessDenied_403(t *testing.T) {
 	}
 }
 
+// A published public KB the caller has not joined is no chat target here:
+// OpenAI-compat is a chat surface (Atlas#145), so the implicit public view
+// is refused like no access.
+func TestChatCompletions_PublicNotJoined_403(t *testing.T) {
+	store := &mockStore{
+		kbByID: &kbaccess.KnowledgeBase{
+			ID:          "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			IsGlobal:    true,
+			IsPublished: true,
+		},
+	}
+	h := openaicompat.NewHandler(store, nil, nil)
+
+	body := map[string]any{
+		"model":    "kb-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		"messages": []map[string]string{{"role": "user", "content": "hello"}},
+	}
+	req := withUser(newRequest(http.MethodPost, "/openai/v1/chat/completions", body), testUser())
+	rr := httptest.NewRecorder()
+	h.ChatCompletions(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", rr.Code, rr.Body.String())
+	}
+	// Oracle: the web API's code for the same refusal (kbaccess.JoinRequiredCode).
+	if code := apiErrorCode(t, rr); code != kbaccess.JoinRequiredCode {
+		t.Errorf("error.code = %q, want %q", code, kbaccess.JoinRequiredCode)
+	}
+}
+
+// apiErrorCode decodes the OpenAI error envelope's error.code.
+func apiErrorCode(t *testing.T, rr *httptest.ResponseRecorder) string {
+	t.Helper()
+	var resp struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode error envelope: %v (%s)", err, rr.Body)
+	}
+	return resp.Error.Code
+}
+
 func TestChatCompletions_Unauthenticated_401(t *testing.T) {
 	store := &mockStore{}
 	h := openaicompat.NewHandler(store, nil, nil)
@@ -458,6 +507,51 @@ func TestChatCompletions_RecordsOneUsageEvent(t *testing.T) {
 	}
 	if events[0].UserID != testUserID {
 		t.Errorf("user_id: got %q, want %q", events[0].UserID, testUserID)
+	}
+}
+
+// Oracle: kbaccess.StagedReadOnly — on a staged public topic a self-joined
+// reader is refused before the turn is accepted (403, no usage event); an
+// explicit viewer of the same topic is accepted (the turn then fails in the
+// searcher with 500, as in TestChatCompletions_RecordsOneUsageEvent).
+func TestChatCompletions_StagedSelfJoinReadOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		selfJoined bool
+		wantCode   int
+		wantEvents int
+	}{
+		{"self-joined reader", true, http.StatusForbidden, 0},
+		{"explicit viewer", false, http.StatusInternalServerError, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &fakeUsageRecorder{}
+			store := &mockStore{
+				kbByID:     &kbaccess.KnowledgeBase{ID: testKBID, IsGlobal: true, IsPublished: false},
+				kbRole:     "view",
+				selfJoined: tc.selfJoined,
+			}
+			h := openaicompat.NewHandler(store, nil, erroringSearcher{})
+			h.SetUsageRecorder(rec)
+			body := map[string]any{
+				"model":    "kb-" + testKBID,
+				"messages": []map[string]string{{"role": "user", "content": "hallo"}},
+			}
+			req := newRequest(http.MethodPost, "/openai/v1/chat/completions", body)
+			req = req.WithContext(auth.WithUser(req.Context(), &auth.Claims{ID: testUserID, Username: "u", Role: "user"}))
+			rr := httptest.NewRecorder()
+			h.ChatCompletions(rr, req)
+			if rr.Code != tc.wantCode || len(rec.snapshot()) != tc.wantEvents {
+				t.Fatalf("got %d with %d usage events, want %d with %d: %s",
+					rr.Code, len(rec.snapshot()), tc.wantCode, tc.wantEvents, rr.Body.String())
+			}
+			// The refusal carries the web API's code, not invalid_request.
+			if tc.wantCode == http.StatusForbidden {
+				if code := apiErrorCode(t, rr); code != kbaccess.NotPublishedReadOnlyCode {
+					t.Errorf("error.code = %q, want %q", code, kbaccess.NotPublishedReadOnlyCode)
+				}
+			}
+		})
 	}
 }
 

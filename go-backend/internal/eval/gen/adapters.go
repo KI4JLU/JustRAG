@@ -80,7 +80,7 @@ type AIQGen struct {
 
 // NewAIQGen constructs an AIQGen. lang is the ISO language tag (e.g. "en",
 // "de") passed to system prompts; model is an optional model override
-// (empty = use the KB default fast-tier model).
+// (empty = use the default fast-tier model).
 func NewAIQGen(resolver *ai.ConfigResolver, kbID, lang, model string) *AIQGen {
 	return &AIQGen{resolver: resolver, kbID: kbID, lang: lang, model: model}
 }

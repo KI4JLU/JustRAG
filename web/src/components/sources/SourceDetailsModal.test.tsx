@@ -16,7 +16,7 @@ const makeRssFeed = (over: Partial<RssFeed> = {}): RssFeed => ({
 });
 
 const makeConfluenceSource = (over: Partial<ConfluenceSource> = {}): ConfluenceSource => ({
-  id: 'conf-1', kbId: 'kb-1', connectionId: 'conn-1', spaceKey: 'ENG', rootPageId: null,
+  id: 'conf-1', kbId: 'kb-1', connectionId: 'conn-1', issue: null, spaceKey: 'ENG', rootPageId: null,
   rootPageTitle: null, includeAttachments: false, syncSchedule: 'manual', nextSyncAt: null,
   status: 'active', errorMessage: null, consecutiveFailures: 0, lastSyncedAt: null,
   pageCount: 0, syncProgress: 0, syncTotal: 0, createdAt: '2026-06-12T00:00:00Z',
@@ -74,7 +74,7 @@ describe('SourceDetailsModal facts and entries', () => {
     // The kind icon is decoration: the dialog is named by the title alone.
     screen.getByRole('dialog', { name: 'Feed' });
     expect(screen.getByTestId('source-details-summary')).toHaveTextContent('sourceKindRss · 12 items · active');
-    expect(syncStrip()).toContain('syncScheduleWeekly');
+    expect(syncStrip()).toContain('(syncModeWeekly)');
     expect(syncStrip()).toContain('lastPolled');
     expect(syncStrip()).toMatch(/23\.10\.2026/);
   });
@@ -133,5 +133,86 @@ describe('SourceDetailsModal facts and entries', () => {
   it('says so when a feed has no entries', () => {
     render(<SourceDetailsModal target={{ kind: 'rss', source: makeRssFeed() }} files={[]} onClose={vi.fn()} />);
     expect(screen.getByText('rssNoEntries')).toBeInTheDocument();
+  });
+
+  it('shows placeholder rows, not "no entries", while a source with no entries yet syncs', () => {
+    render(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource({ status: 'syncing' }) }} files={[]} onClose={vi.fn()} />);
+    expect(screen.queryByText('rssNoEntries')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('tbody tr[aria-busy="true"]')).toHaveLength(3);
+  });
+
+  it('spins only the entries still being worked on, and reads the state in text', () => {
+    const files = [
+      makeFile({ id: 'f-1', name: 'a.md', origin: 'git', status: 'completed' }),
+      makeFile({ id: 'f-2', name: 'b.md', origin: 'git', status: 'error' }),
+      makeFile({ id: 'f-3', name: 'c.md', origin: 'git', status: 'pending' }),
+      makeFile({ id: 'f-4', name: 'd.md', origin: 'git', status: 'processing' }),
+    ];
+    const cell = (name: string) => screen.getByText(name).closest('tr')!.querySelector('td:nth-child(3)')!;
+    const spins = (name: string) => cell(name).querySelector('[data-slot="status-indicator"][data-busy]') !== null;
+    const { rerender } = render(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource({ status: 'syncing' }) }} files={files} onClose={vi.fn()} />);
+
+    // While the source syncs: done and failed entries keep their state (and date), the others read "syncing".
+    expect(cell('a.md').textContent).toMatch(/^entryStatusCompleted · \d/);
+    expect(cell('b.md').textContent).toMatch(/^entryStatusError · \d/);
+    // (the spinner carries its own hidden label, so the visible text is matched at the end)
+    expect(cell('c.md').textContent).toMatch(/syncing$/);
+    expect(cell('d.md').textContent).toMatch(/syncing$/);
+    expect(['a.md', 'b.md', 'c.md', 'd.md'].map(spins)).toEqual([false, false, true, true]);
+
+    // The source is done but two entries still are not: they keep spinning, under their own label.
+    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource() }} files={files} onClose={vi.fn()} />);
+    expect(cell('c.md').textContent).toMatch(/entryStatusPending · \d/);
+    expect(cell('d.md').textContent).toMatch(/entryStatusProcessing · \d/);
+    expect(['a.md', 'b.md', 'c.md', 'd.md'].map(spins)).toEqual([false, false, true, true]);
+
+    // The spinners are decorative: no live region per row.
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('offers "sync now" in the sync strip when the caller may manage sources', async () => {
+    const onSync = vi.fn();
+    const { rerender } = render(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource() }} files={[]} onSync={onSync} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'syncNow' }));
+    expect(onSync).toHaveBeenCalledTimes(1);
+
+    // Not twice while it runs, and not for a paused source.
+    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource({ status: 'syncing' }) }} files={[]} onSync={onSync} onClose={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'syncNow' })).toBeDisabled();
+    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource({ status: 'paused' }) }} files={[]} onSync={onSync} onClose={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'syncNow' })).toBeDisabled();
+
+    rerender(<SourceDetailsModal target={{ kind: 'git', source: makeGitRepoSource() }} files={[]} onClose={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'syncNow' })).not.toBeInTheDocument();
+    expect(screen.getByText('(syncModeManual)')).toBeInTheDocument();
+  });
+});
+
+// The title is the page's or the user's name; the summary still says which space.
+describe('SourceDetailsModal Confluence space', () => {
+  it.each([
+    ['Verwaltung', 'Verwaltung (ENG)'],
+    [null, 'ENG'],
+  ])('names the space (space name %s)', (spaceName, shown) => {
+    render(<SourceDetailsModal target={{ kind: 'confluence', source: makeConfluenceSource({ rootPageTitle: 'Handbuch', spaceName }) }} onClose={vi.fn()} />);
+    expect(screen.getByTestId('source-details-summary')).toHaveTextContent(shown);
+  });
+});
+
+// A Confluence source can be given a name of its own: the strip offers
+// "Rename" only when the caller may manage the source.
+describe('SourceDetailsModal rename', () => {
+  const target = { kind: 'confluence' as const, source: makeConfluenceSource() };
+
+  it('offers Rename and reports the click', async () => {
+    const onRename = vi.fn();
+    render(<SourceDetailsModal target={target} onRename={onRename} onClose={vi.fn()} />);
+    await userEvent.click(screen.getByRole('button', { name: 'rename' }));
+    expect(onRename).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no Rename without a handler', () => {
+    render(<SourceDetailsModal target={target} onClose={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'rename' })).toBeNull();
   });
 });

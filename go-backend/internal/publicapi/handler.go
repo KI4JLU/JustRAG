@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/redis/go-redis/v9"
 
@@ -33,7 +32,7 @@ import (
 // It combines KB listing with the chat operations used by the internal chat package.
 type Store interface {
 	// KB listing
-	ListKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error)
+	ListDiscoverableKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error)
 	// Chat operations
 	GetChats(ctx context.Context, kbID, userID string) ([]chat.ChatRow, error)
 	GetChatByID(ctx context.Context, chatID string) (*chat.ChatRow, error)
@@ -43,16 +42,6 @@ type Store interface {
 	GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error)
 	// Required by chat.CondenseFollowUp via GetChatMessages above, and GetMessageAncestors.
 	GetMessageAncestors(ctx context.Context, messageID, chatID string) ([]chat.MessageRow, error)
-}
-
-// ---------------------------------------------------------------------------
-// ResearchStore interface
-// ---------------------------------------------------------------------------
-
-// ResearchStore is the persistence interface for research operations.
-type ResearchStore interface {
-	CreateResearchSession(ctx context.Context, kbID, userID, goal, sessionType string) (*chat.ChatRow, error)
-	SaveResearchResults(ctx context.Context, chatID, goal, report string, findings any) error
 }
 
 // ---------------------------------------------------------------------------
@@ -66,8 +55,8 @@ type Handler struct {
 	searchService vector.Searcher
 
 	// Optional research dependencies — set via SetResearchDeps.
-	researchStore ResearchStore
-	redis         *redis.Client
+	researchEnabled bool
+	redis           *redis.Client
 
 	// usageRecorder writes one usage_events row per accepted turn. Optional.
 	usageRecorder usage.Recorder
@@ -91,10 +80,10 @@ func NewHandler(store Store, aiResolver *ai.ConfigResolver, searchSvc vector.Sea
 	}
 }
 
-// SetResearchDeps injects the optional dependencies needed by the Research
-// endpoint. When not called, Research returns 501.
-func (h *Handler) SetResearchDeps(rs ResearchStore, rdb *redis.Client) {
-	h.researchStore = rs
+// SetResearchDeps enables the Research endpoint (the agent's abort checks
+// read rdb). When not called, Research returns 501.
+func (h *Handler) SetResearchDeps(rdb *redis.Client) {
+	h.researchEnabled = true
 	h.redis = rdb
 }
 
@@ -158,10 +147,13 @@ func (a chatStoreAdapter) SetChatPinned(_ context.Context, _, _ string, _ bool, 
 func (a chatStoreAdapter) SetPinnedOrder(_ context.Context, _ string, _ *string, _ []string) error {
 	return nil
 }
+func (a chatStoreAdapter) GetChatHistoryPage(context.Context, string, string, chat.HistoryPageParams) ([]chat.ChatListRow, error) {
+	return nil, nil
+}
 func (a chatStoreAdapter) GetAllChats(_ context.Context, _, _ string, _ int) ([]chat.ChatListRow, error) {
 	return nil, nil
 }
-func (a chatStoreAdapter) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ *string, _ *string) error {
+func (a chatStoreAdapter) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ chat.FeedbackInput) error {
 	return nil
 }
 func (a chatStoreAdapter) UpdateMessageVerification(_ context.Context, _ string, _ *chat.MessageVerification) error {
@@ -276,7 +268,7 @@ func (h *Handler) ListKBs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	kbs, err := h.store.ListKnowledgeBases(r.Context(), user.ID, limit, offset)
+	kbs, err := h.store.ListDiscoverableKnowledgeBases(r.Context(), user.ID, limit, offset)
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch knowledge bases")
 		return
@@ -738,12 +730,13 @@ type researchRequest struct {
 	FileIDs  []string `json:"fileIds"`
 }
 
-// Research handles POST /api/v1/kb/{id}/research.
-// Behaviour mirrors the internal research endpoint. Streaming is the default;
-// pass ?stream=false to receive a single JSON response instead.
-// Auth + KB view permission are enforced by middleware.
+// Research handles POST /api/v1/kb/{id}/research: a research run over the
+// topic's documents. Streaming is the default; pass ?stream=false to receive
+// a single JSON response instead. The report is returned, not stored (no
+// chat, no library file: only the web app's web research stores its report,
+// as a library source). Auth + KB view permission are enforced by middleware.
 func (h *Handler) Research(w http.ResponseWriter, r *http.Request) {
-	if h.researchStore == nil {
+	if !h.researchEnabled {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotImplemented, "research is not available")
 		return
 	}
@@ -796,11 +789,11 @@ func (h *Handler) Research(w http.ResponseWriter, r *http.Request) {
 	}, h.aiResolver, h.searchService, h.redis, nil)
 
 	if streamMode {
-		h.streamResearch(w, ctx, agent, kbID, user.ID, body)
+		h.streamResearch(w, ctx, agent, kbID, body)
 		return
 	}
 
-	h.runResearchSync(w, ctx, agent, kbID, user.ID, body)
+	h.runResearchSync(w, ctx, agent, kbID, body)
 }
 
 // streamResearch runs the research agent and streams progress events as SSE.
@@ -808,7 +801,7 @@ func (h *Handler) streamResearch(
 	w http.ResponseWriter,
 	ctx context.Context,
 	agent *research.Agent,
-	kbID, userID string,
+	kbID string,
 	body researchRequest,
 ) {
 	sw := httputil.StartSSE(ctx, w)
@@ -816,14 +809,11 @@ func (h *Handler) streamResearch(
 	w = sw
 
 	var report string
-	var findings []research.Finding
-	var sessionID string
 
 	for evt := range agent.Run(ctx) {
 		switch evt.Type {
 		case "complete":
 			report = evt.Report
-			findings = evt.Findings
 		case "error":
 			writeSSE(w, map[string]any{"type": "error", "message": evt.Message})
 			logctx.From(ctx).Error("public api research error", "kbId", kbID, "goal", truncateGoal(body.Goal), "error", evt.Message)
@@ -836,29 +826,10 @@ func (h *Handler) streamResearch(
 		}
 	}
 
-	// Persist results (best-effort) using a detached context so persistence
-	// completes even if the client disconnects and the request ctx is canceled.
-	if report != "" {
-		// Detach cancellation but preserve tracing / request-id values so the
-		// persistence still correlates with the originating request.
-		persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer persistCancel()
-		session, dbErr := h.researchStore.CreateResearchSession(persistCtx, kbID, userID, body.Goal, "research")
-		if dbErr != nil {
-			logctx.From(persistCtx).Error("failed to create research session", "error", dbErr, "kbId", kbID)
-		} else {
-			sessionID = session.ID
-			if saveErr := h.researchStore.SaveResearchResults(persistCtx, session.ID, body.Goal, report, findings); saveErr != nil {
-				logctx.From(persistCtx).Error("failed to save research results", "error", saveErr, "sessionId", session.ID, "kbId", kbID)
-			}
-		}
-	}
-
-	// Send the final complete event with report and sessionId.
+	// Send the final complete event with the report.
 	writeSSE(w, map[string]any{
-		"type":      "complete",
-		"report":    report,
-		"sessionId": sessionID,
+		"type":   "complete",
+		"report": report,
 	})
 	writeSSEDone(w)
 }
@@ -869,18 +840,16 @@ func (h *Handler) runResearchSync(
 	w http.ResponseWriter,
 	ctx context.Context,
 	agent *research.Agent,
-	kbID, userID string,
+	kbID string,
 	body researchRequest,
 ) {
 	var report string
-	var findings []research.Finding
 	var agentErr string
 
 	for evt := range agent.Run(ctx) {
 		switch evt.Type {
 		case "complete":
 			report = evt.Report
-			findings = evt.Findings
 		case "error":
 			agentErr = evt.Message
 			logctx.From(ctx).Error("public api research error", "kbId", kbID, "goal", truncateGoal(body.Goal), "error", evt.Message)
@@ -899,24 +868,8 @@ func (h *Handler) runResearchSync(
 		return
 	}
 
-	// Persist results (best-effort) using a detached context so persistence
-	// completes even if the client disconnects and the request ctx is canceled.
-	// Detach cancellation but preserve tracing / request-id values so the
-	// persistence still correlates with the originating request.
-	persistCtx, persistCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer persistCancel()
-	session, dbErr := h.researchStore.CreateResearchSession(persistCtx, kbID, userID, body.Goal, "research")
-	if dbErr != nil {
-		logctx.From(persistCtx).Error("failed to create research session", "error", dbErr, "kbId", kbID)
-	} else if saveErr := h.researchStore.SaveResearchResults(persistCtx, session.ID, body.Goal, report, findings); saveErr != nil {
-		logctx.From(persistCtx).Error("failed to save research results", "error", saveErr, "sessionId", session.ID, "kbId", kbID)
-	}
-
 	resp := map[string]any{
 		"report": report,
-	}
-	if session != nil {
-		resp["sessionId"] = session.ID
 	}
 
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, resp)

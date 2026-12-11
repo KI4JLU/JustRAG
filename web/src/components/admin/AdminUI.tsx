@@ -1,10 +1,11 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import axios from 'axios';
-import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone } from 'lucide-react';
+import { Plus, ShieldCheck, ShieldUser, Cpu, UserPlus, Search, FileText, Activity, Globe, Settings, Database, Blocks, Megaphone, Puzzle, Inbox } from 'lucide-react';
 import { Button, SettingsDialog, type SettingsSection } from '@ki4jlu/design-system';
 import { userErrorMessage } from '../../utils/userErrors';
 import { API_BASE_URL } from '../../api';
 import { SITE_CONFIG_UPDATED_EVENT } from '../../utils/siteConfigEvents';
+import { bulkSiteConfigPayload } from '../../utils/siteConfigPayload';
 
 /** The public name keys an admin save hands to the app shell. */
 const APP_NAME_KEYS = ['institution_name', 'system_name', 'assistant_name'] as const;
@@ -18,9 +19,11 @@ import SystemHealthDashboard from './SystemHealthDashboard';
 import KBOverviewDashboard from './KBOverviewDashboard';
 import AdminConfigsTab from './AdminConfigsTab';
 import AdminAuthTab from './AdminAuthTab';
-import AdminUsersTab from './AdminUsersTab';
+import AdminUsersTab, { type AdminUser } from './AdminUsersTab';
 import AdminRolesTab from './AdminRolesTab';
 import AdminSiteTab from './AdminSiteTab';
+import AdminExtensionsTab from './AdminExtensionsTab';
+import { loadTranslatorConfig } from '../translator/translatorConfig';
 import AdminSystemNoticeTab from './AdminSystemNoticeTab';
 import type { SystemNoticeTemplate } from '../../utils/systemNoticeTemplates';
 import AdminSearchTab from './AdminSearchTab';
@@ -28,6 +31,10 @@ import AdminAgentTab from './AdminAgentTab';
 import AdminEvalTab from './AdminEvalTab';
 import AdminGlobalKbsTab from './AdminGlobalKbsTab';
 import AdminTemplatesTab from './AdminTemplatesTab';
+import { fetchTechReportCount } from '../../publication/techReports';
+import { TechReportsSection } from './techReports/TechReportsSection';
+import { ApprovalsSection } from './approvals/ApprovalsSection';
+import { fetchOpenCount } from '../../publication/api';
 import ReembedSection from './ReembedSection';
 
 interface AIModel {
@@ -66,12 +73,22 @@ interface User {
     createdAt?: string;
 }
 
+/**
+ * Whether `v` is empty or an LDAP attribute name the server accepts for
+ * `uniqueIdAttribute`: a descriptor, no numeric OID, no options.
+ */
+function isLdapAttributeName(v: string): boolean {
+    const name = v.trim();
+    return name === '' || /^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(name);
+}
+
 interface LdapConfig {
     url: string;
     bindDN: string;
     bindCredentials: string;
     searchBase: string;
     searchFilter: string;
+    uniqueIdAttribute?: string;
 }
 
 interface OidcConfig {
@@ -110,7 +127,6 @@ interface AdminUIProps {
     section: AdminSection;
     onSectionChange: (section: AdminSection) => void;
     user: User;
-    onEditGlobalKb?: (kb: { id: string; name: string }) => void;
     /** „RAG-Settings" in the KB-Übersicht: a topic's RAG configuration page. */
     onOpenRagSettings?: (kb: { id: string; name: string }) => void;
 }
@@ -125,7 +141,7 @@ interface AdminUIProps {
  *
  * Mount it only while open: it fetches the open section's data on mount.
  */
-export default function AdminUI({ open, onOpenChange, section, onSectionChange, user, onEditGlobalKb, onOpenRagSettings }: AdminUIProps) {
+export default function AdminUI({ open, onOpenChange, section, onSectionChange, user, onOpenRagSettings }: AdminUIProps) {
     // Opens filling the window (1rem inside it); the toggle restores the plain `xl` window.
     const [maximized, setMaximized] = useState(true);
     const toast = useToast();
@@ -138,11 +154,11 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     const isAdmin = isSuperadmin || user.role === 'admin';
     const visibleTabs: AdminTab[] = [
         'configs',
-        ...(isSuperadmin ? ['auth', 'search', 'agent', 'site'] as const : []),
+        ...(isSuperadmin ? ['auth', 'search', 'agent', 'site', 'extensions'] as const : []),
         // The system notice is the one site setting admins edit (PUT /api/admin/system-notice).
         ...(isAdmin ? ['notice', 'kb-overview'] as const : []),
         'global-kbs',
-        ...(isAdmin ? ['templates', 'users', 'roles', 'health'] as const : []),
+        ...(isAdmin ? ['approvals', 'templates', 'users', 'roles', 'health', 'tech-reports'] as const : []),
         ...(isSuperadmin ? ['eval'] as const : []),
     ];
     const activeTab: AdminTab = visibleTabs.includes(section) ? section : 'configs';
@@ -157,7 +173,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     // useSearchRevealForm), and `loading` is shared with the other requests of the section.
     const [configsFetched, setConfigsFetched] = useState(false);
     const [providersFetched, setProvidersFetched] = useState(false);
-    const [usersList, setUsersList] = useState<User[]>([]);
+    const [usersList, setUsersList] = useState<AdminUser[]>([]);
     // Set when the last users fetch failed, so the Rollen tab shows no counts
     // instead of reading the empty list as "0 users" per role.
     const [usersFetchFailed, setUsersFetchFailed] = useState(false);
@@ -168,6 +184,20 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
     const [showForm, setShowForm] = useState(false);
     // The dialog's footer, where an open add/edit form puts its actions (see KbSettingsDialog).
     const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
+    // Open publication proposals: the count at the end of „Freigaben" in the nav.
+    const [openProposals, setOpenProposals] = useState(0);
+    // Freigaben has footer actions only while a proposal is open.
+    const [openTechReports, setOpenTechReports] = useState(0);
+    const refreshTechCount = useCallback(() => {
+        if (isAdmin) fetchTechReportCount().then(setOpenTechReports, () => setOpenTechReports(0));
+    }, [isAdmin]);
+    useEffect(() => { if (open) refreshTechCount(); }, [open, refreshTechCount]);
+    const [proposalOpen, setProposalOpen] = useState(false);
+    const refreshProposalCount = useCallback(() => {
+        if (!isAdmin) return;
+        fetchOpenCount().then(setOpenProposals, () => setOpenProposals(0));
+    }, [isAdmin]);
+    useEffect(() => { if (open) refreshProposalCount(); }, [open, refreshProposalCount]);
     const [editingId, setEditingId] = useState<string | null>(null);
     const [connectionTest, setConnectionTest] = useState<{
         configId: string;
@@ -240,6 +270,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 name: (v) => !v.trim() && t('providerNameRequired'),
                 url: (v) => !v.trim() && t('ldapUrlRequired'),
                 searchBase: (v) => !v.trim() && t('searchBaseRequired'),
+                uniqueIdAttribute: (v) => !isLdapAttributeName(v) && t('ldapUniqueIdAttributeInvalid'),
             }
     );
 
@@ -261,13 +292,16 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         e.preventDefault();
         const prev = { ...siteConfigs };
         try {
-            await axios.post(`${API_BASE_URL}/api/site-config`, { configs: siteConfigs });
+            // The local-login switch saves itself; a stale copy here must not overwrite it.
+            await axios.post(`${API_BASE_URL}/api/site-config`, { configs: bulkSiteConfigPayload(siteConfigs) });
             // AppRoot's copy feeds the shell: hand it the saved names, so the
             // app name (logo, tab title) changes without a reload. Only the
             // names: AppRoot's copy is the PUBLIC site config, and this map
             // also holds the admin-only keys.
             const names = Object.fromEntries(APP_NAME_KEYS.map(key => [key, siteConfigs[key] ?? '']));
             window.dispatchEvent(new CustomEvent(SITE_CONFIG_UPDATED_EVENT, { detail: names }));
+            // The navigation's Übersetzung entry follows `translator_enabled`.
+            void loadTranslatorConfig(true);
             toast.success(t('settingsSaved'));
         } catch {
             setSiteConfigs(prev);
@@ -368,7 +402,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
             fetchSiteConfigs();
         } else if (activeTab === 'auth') fetchAuthProviders();
         else if (activeTab === 'users' || activeTab === 'roles') fetchUsers();
-        else if (activeTab === 'site' || activeTab === 'search' || activeTab === 'agent' || activeTab === 'notice') fetchSiteConfigs();
+        else if (activeTab === 'site' || activeTab === 'extensions' || activeTab === 'search' || activeTab === 'agent' || activeTab === 'notice') fetchSiteConfigs();
     }, [activeTab, fetchConfigs, fetchSiteConfigs, fetchAuthProviders, fetchUsers]);
 
     const handleRoleChange = async (id: string, newRole: string) => {
@@ -462,6 +496,7 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 name: authFormData.name ?? '',
                 url: cfg.url ?? '',
                 searchBase: cfg.searchBase ?? '',
+                uniqueIdAttribute: cfg.uniqueIdAttribute ?? '',
             };
         if (!authValidation.validate(inputs)) return;
         try {
@@ -606,13 +641,17 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                         currentUser={user}
                         handleRoleChange={handleRoleChange}
                         handleDeleteUser={handleDeleteUser}
+                        onChanged={fetchUsers}
                         loading={loading}
+                        footerSlot={footerSlot}
                     />
                 );
             case 'roles':
                 return <AdminRolesTab users={loading || usersFetchFailed ? null : usersList} />;
             case 'site':
                 return <AdminSiteTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSiteConfigSubmit} footerSlot={footerSlot} />;
+            case 'extensions':
+                return <AdminExtensionsTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSiteConfigSubmit} footerSlot={footerSlot} />;
             case 'notice':
                 return <AdminSystemNoticeTab siteConfigs={siteConfigs} setSiteConfigs={setSiteConfigs} onSubmit={handleSystemNoticeSubmit} footerSlot={footerSlot} onSaveTemplates={handleSaveSystemNoticeTemplates} />;
             case 'search':
@@ -632,13 +671,12 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
                 // leaving it returns to this list.
                 return <KBOverviewDashboard onOpenRagSettings={onOpenRagSettings} />;
             case 'global-kbs':
-                // Editing a public KB is its own full-page view: close the
-                // console first so it is not left open behind that page.
-                return (
-                    <AdminGlobalKbsTab
-                        onEditGlobalKb={onEditGlobalKb && ((kb) => { onOpenChange(false); onEditGlobalKb(kb); })}
-                    />
-                );
+                // Editing a public KB opens its settings over the console.
+                return <AdminGlobalKbsTab />;
+            case 'tech-reports':
+                return <TechReportsSection count={openTechReports} refreshCount={refreshTechCount} />;
+            case 'approvals':
+                return <ApprovalsSection footerSlot={footerSlot} onCountChange={refreshProposalCount} onDetailChange={setProposalOpen} />;
             case 'templates':
                 return <AdminTemplatesTab footerSlot={footerSlot} />;
             case 'eval':
@@ -653,13 +691,16 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
         search: { icon: Search, label: t('adminTabSearch'), group: t('adminNavGroupConfig') },
         agent: { icon: FileText, label: t('adminTabAgents'), group: t('adminNavGroupConfig') },
         site: { icon: Settings, label: t('adminTabSettings'), group: t('adminNavGroupConfig') },
+        extensions: { icon: Puzzle, label: t('adminTabExtensions'), group: t('adminNavGroupConfig') },
         notice: { icon: Megaphone, label: t('systemNotice'), group: t('adminNavGroupConfig') },
         'kb-overview': { icon: Database, label: t('adminTabKbOverview'), group: t('adminNavGroupKbs') },
         'global-kbs': { icon: Globe, label: t('adminTabGlobalKbs'), group: t('adminNavGroupKbs') },
+        approvals: { icon: Inbox, label: t('apprTitle'), group: t('adminNavGroupKbs') },
         templates: { icon: Blocks, label: t('adminTabTemplates'), group: t('adminNavGroupKbs') },
         users: { icon: UserPlus, label: t('adminTabUsers'), group: t('adminNavGroupUsers') },
         roles: { icon: ShieldUser, label: t('adminTabRoles'), group: t('adminNavGroupUsers') },
         health: { icon: Activity, label: t('adminTabHealth'), group: t('adminNavGroupMonitoring') },
+        'tech-reports': { icon: Inbox, label: t('techReportsTitle'), group: t('adminNavGroupMonitoring') },
         eval: { icon: Activity, label: t('evalRunner'), group: t('adminNavGroupMonitoring') },
     };
 
@@ -674,15 +715,22 @@ export default function AdminUI({ open, onOpenChange, section, onSectionChange, 
             group,
             keywords: keywords[tab],
             icon: <Icon aria-hidden="true" />,
+            ...(tab === 'approvals' && openProposals > 0
+                ? { count: openProposals, countLabel: t('apprCountLabel').replace('{n}', String(openProposals)) }
+                : {}),
+            ...(tab === 'tech-reports' && openTechReports > 0
+                ? { count: openTechReports, countLabel: t('techOpenCount').replace('{n}', String(openTechReports)) }
+                : {}),
             content: <div className="admin-section pt-6">{content(tab)}</div>,
         };
     });
 
     // Every action of a section is a dialog action and sits in the footer, never in the section.
     // The tabs portal their own into `footerSlot` (Speichern, or the open form's Abbrechen and
-    // Speichern); AdminUI adds „hinzufügen" to the two sections that list things.
+    // Speichern; the users section its „Konto anlegen"); AdminUI adds „hinzufügen" to the
+    // two sections that list configurations.
     const addLabel = activeTab === 'configs' ? t('addConfig') : activeTab === 'auth' ? t('addProvider') : null;
-    const hasFooterActions = addLabel !== null || activeTab === 'templates' || activeTab === 'site' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent';
+    const hasFooterActions = addLabel !== null || activeTab === 'users' || activeTab === 'templates' || activeTab === 'site' || activeTab === 'extensions' || activeTab === 'notice' || activeTab === 'search' || activeTab === 'agent' || (activeTab === 'approvals' && proposalOpen);
     const footerSlotElement = (
         <div ref={setFooterSlot} className="ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end" />
     );

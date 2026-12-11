@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import axios from 'axios';
 import { API_BASE_URL } from '../../api';
 import { LeaveGuard } from '../ui/LeaveGuard';
-import { Check, History, House, Info, Loader2, Shield, SlidersHorizontal, Trash2, Users } from 'lucide-react';
+import { Check, Globe, History, House, Info, Loader2, MessageSquare, Shield, SlidersHorizontal, Trash2, Users } from 'lucide-react';
 import { Button, Notice, SettingsDialog } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useModalContext } from '../../contexts/ModalContext';
@@ -18,7 +18,9 @@ import { allRoles } from '../kbSettings/assistant/roleModel';
 import { VersionHistorySection } from '../kbSettings/assistant/VersionHistorySection';
 import { AssistantSettingsContext, useAssistantSettingsStore, type AssistantSettings } from '../kbSettings/assistant/useAssistantSettings';
 
-// Only loaded when the Mitglieder section is opened.
+// Only loaded when their section is opened.
+const FeedbackSection = lazy(() => import('../kbSettings/feedback/FeedbackSection').then(m => ({ default: m.FeedbackSection })));
+const PublicationSection = lazy(() => import('../kbSettings/publication/PublicationSection').then(m => ({ default: m.PublicationSection })));
 const KbMembersPanel = lazy(() => import('../kbSettings/KbMembersPanel').then(m => ({ default: m.KbMembersPanel })));
 
 interface KbSettingsDialogProps {
@@ -40,6 +42,8 @@ interface KbSettingsDialogProps {
     onSectionChange?: (section: KbSettingsSection) => void;
     /** The flags changed: enables Speichern (so do the drafts held here). */
     dirty: boolean;
+    /** Offer „Vorschau als …" on Berechtigungen. Off where the topic is not open behind the dialog (admin console). */
+    previewable?: boolean;
 }
 
 /** The section body while the assistant settings load or failed to. */
@@ -97,12 +101,18 @@ type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'invalid';
  * overlay and Abbrechen close it, and with unsaved changes they ask first.
  */
 export function KbSettingsDialog({
-    kb, initialSection = 'start', section: ownedSection, onSectionChange, onSave, onUpdateKb, onClose, flags, onFlagsChange, dirty,
+    kb, initialSection = 'start', section: ownedSection, onSectionChange, onSave, onUpdateKb, onClose, flags, onFlagsChange, dirty, previewable = true,
 }: KbSettingsDialogProps) {
     const { t } = useTheme();
     const { showConfirm } = useModalContext();
     const [localSection, setLocalSection] = useState<KbSettingsSection>(initialSection);
-    const section = ownedSection ?? localSection;
+    // Feedback only arrives from members who do not manage the topic, so a
+    // private topic nobody else belongs to has none: no Feedback section.
+    // The members panel reports its count, so adding the first colleague shows Feedback at once.
+    const [memberCount, setMemberCount] = useState(kb.memberCount);
+    const hasFeedback = kb.visibility === 'public' || memberCount === undefined || memberCount > 1;
+    const requested = ownedSection ?? localSection;
+    const section = requested === 'feedback' && !hasFeedback ? 'start' : requested;
     const setSection = onSectionChange ?? setLocalSection;
     const [status, setStatus] = useState<SaveStatus>('idle');
     const saving = status === 'saving';
@@ -131,6 +141,8 @@ export function KbSettingsDialog({
     const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
     const addingMembers = section === 'members' && membersView === 'add';
     const editingRole = section === 'behavior' && roleEditorOpen;
+    // Feedback and Veröffentlichung hold no drafts: their own actions take the footer.
+    const ownFooter = section === 'feedback' || section === 'publication';
     const [membersRevision, setMembersRevision] = useState(0);
     const setRoleDraft = (userId: string, role: KbAssignableRole | null) => setRoleDrafts(prev => {
         const next = { ...prev };
@@ -264,7 +276,7 @@ export function KbSettingsDialog({
                                     onAssignPeople={() => setSection('members')}
                                     // The preview shows the SAVED rights: closing asks about
                                     // unsaved changes first, as any close does.
-                                    onPreview={(role) => { void requestClose().then((closed) => { if (closed) setKbPreview({ kbId: kb.id, role, ownRole: kbHeldRole(kb), superadmin: kbSuperadminElevated(kb) }); }); }}
+                                    onPreview={previewable ? (role) => { void requestClose().then((closed) => { if (closed) setKbPreview({ kbId: kb.id, role, ownRole: kbHeldRole(kb), superadmin: kbSuperadminElevated(kb) }); }); } : undefined}
                                 />
                             </div>
                         ),
@@ -286,9 +298,32 @@ export function KbSettingsDialog({
                                         view={membersView}
                                         onViewChange={setMembersView}
                                         footerSlot={footerSlot}
+                                        onMemberCount={setMemberCount}
                                     />
                                 </Suspense>
                             </div>
+                        ),
+                    },
+                    ...(hasFeedback ? [{
+                        value: 'feedback',
+                        label: t('fbTitle'),
+                        icon: <MessageSquare aria-hidden="true" />,
+                        keywords: kbSettingsKeywords('feedback', t),
+                        content: (
+                            <Suspense fallback={<Loader2 className="mt-6 size-5 animate-spin text-on-surface-variant" aria-hidden="true" />}>
+                                <FeedbackSection kbId={kb.id} footerSlot={footerSlot} onOpenSection={openSection} onClose={() => void requestClose()} />
+                            </Suspense>
+                        ),
+                    }] : []),
+                    {
+                        value: 'publication',
+                        label: t('pubTitle'),
+                        icon: <Globe aria-hidden="true" />,
+                        keywords: kbSettingsKeywords('publication', t),
+                        content: (
+                            <Suspense fallback={<Loader2 className="mt-6 size-5 animate-spin text-on-surface-variant" aria-hidden="true" />}>
+                                <PublicationSection kbId={kb.id} footerSlot={footerSlot} onOpenSection={openSection} onClose={() => void requestClose()} />
+                            </Suspense>
                         ),
                     },
                     {
@@ -301,8 +336,8 @@ export function KbSettingsDialog({
                     },
                 ]}
                 // Versionsverlauf has no footer: nothing there is a draft.
-                footer={section === 'versions' ? undefined : addingMembers || editingRole ? (
-                    <div ref={setFooterSlot} className={editingRole ? 'flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between' : 'ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end'} />
+                footer={section === 'versions' ? undefined : addingMembers || editingRole || ownFooter ? (
+                    <div ref={setFooterSlot} className={editingRole ? 'flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between' : ownFooter ? 'flex w-full flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end' : 'ml-auto flex flex-col-reverse gap-2 sm:flex-row sm:justify-end'} />
                 ) : (
                     <>
                         <div className="flex items-center gap-3">

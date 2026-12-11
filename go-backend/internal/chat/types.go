@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/justrag/go-backend/internal/chatturn"
+	"github.com/justrag/go-backend/internal/notifications"
 )
 
 // MessageVerification is the JSON blob persisted on `messages.verification`
@@ -154,6 +157,8 @@ type ChatRow struct {
 	// chat is filed in (chat_sections, migration 0105), nil and omitted for
 	// one in the built-in "Angepinnt" and for a chat that is not kept.
 	SectionID *string `json:"sectionId,omitempty" db:"-"`
+	// HistoryState is set by chat lookups and history lists, including when there are no turns.
+	*chatturn.HistoryState `db:"-"`
 }
 
 // MaxPinnedOrder caps the ids of one PUT /api/chats/pin-order, and the kept
@@ -161,10 +166,8 @@ type ChatRow struct {
 // request, and the list must carry every chat that order can name.
 const MaxPinnedOrder = 500
 
-// AllChatsLimit caps the plain history of GET /api/chats: the caller's most
-// recently active chats that are not kept. Kept chats (pinned or filed) come
-// on top of it. Older ones stay reachable through their topic's list and the
-// search.
+// AllChatsLimit caps the plain history in the legacy list and the size of one
+// page. Both response forms count kept chats separately.
 const AllChatsLimit = 200
 
 // ChatListRow is a row of GET /api/chats: one of the caller's chats, with the
@@ -178,6 +181,10 @@ type ChatListRow struct {
 	// KBRole is the caller's effective role on the topic
 	// (kbaccess.EffectiveRole): view, edit, admin or owner.
 	KBRole string `json:"kbRole"`
+	// ChatReadOnly: the chat lies on a staged topic the caller joined
+	// themselves (kbaccess.StagedReadOnly), so it can be read and deleted,
+	// not continued or renamed. Omitted otherwise.
+	ChatReadOnly bool `json:"chatReadOnly,omitempty"`
 }
 
 // BranchResult is a new branch chat and the id of the copy of the message
@@ -219,8 +226,13 @@ type MessageRow struct {
 	Feedback          *string              `json:"feedback" db:"feedback"`
 	FeedbackComment   *string              `json:"feedbackComment,omitempty" db:"feedback_comment"`
 	FeedbackUpdatedAt *time.Time           `json:"feedbackUpdatedAt,omitempty" db:"feedback_updated_at"`
+	FeedbackReason    *string              `json:"feedbackReason,omitempty" db:"feedback_reason"`
+	FeedbackNamed     bool                 `json:"feedbackNamed,omitempty" db:"feedback_named"`
+	FeedbackShared    bool                 `json:"feedbackShared,omitempty" db:"feedback_shared"`
 	Verification      *MessageVerification `json:"verification" db:"verification"`
 	TraceID           *string              `json:"traceId,omitempty" db:"trace_id"`
+	TurnStatus        *string              `json:"turnStatus,omitempty"`
+	TurnReason        *string              `json:"turnReason,omitempty"`
 	StructuredTable   *StructuredTable     `json:"structured_table,omitempty" db:"structured_table"`
 	// Conflicts is the W5-R7 conflict / supersession list, computed at
 	// answer time (unlike Verification, which is a post-response update),
@@ -238,8 +250,8 @@ type MessageRow struct {
 	// began (trajectory_record.go). Written by AddMessage, rewritten once
 	// when the post-response tasks add steps. Omitted when the turn had none.
 	Trajectory []TrajectoryEvent `json:"trajectory,omitempty" db:"trajectory"`
-	// Attachments are the files attached to a user message (migration 0090),
-	// filled by GetMessages; omitted when there are none.
+	// Attachments are the files attached to a user message (migration 0090)
+	// or written by code_exec for an AI message, filled by GetMessages; omitted when there are none.
 	Attachments []MessageAttachment `json:"attachments,omitempty" db:"-"`
 	CreatedAt   time.Time           `json:"createdAt" db:"created_at"`
 }
@@ -287,6 +299,7 @@ type AddMessageParams struct {
 	// Written in the same transaction as the message. Every id must already
 	// have been checked to belong to the message's author.
 	AttachmentIDs []string
+	Diagnostics   *answerDiagnostics
 }
 
 // Store is the interface for chat-related database operations.
@@ -297,6 +310,9 @@ type Store interface {
 	// others. sysRole is the
 	// caller's system role, as RequireKBRole reads it.
 	GetAllChats(ctx context.Context, userID, sysRole string, limit int) ([]ChatListRow, error)
+	// GetChatHistoryPage returns up to Limit+1 plain rows and, on the first
+	// page, up to MaxPinnedOrder kept rows, from the same snapshot.
+	GetChatHistoryPage(ctx context.Context, userID, sysRole string, page HistoryPageParams) ([]ChatListRow, error)
 	GetChatByID(ctx context.Context, chatID string) (*ChatRow, error)
 	CreateChat(ctx context.Context, kbID, userID, title string) (*ChatRow, error)
 	DeleteChat(ctx context.Context, chatID string) error
@@ -324,7 +340,7 @@ type Store interface {
 	GetChatMessages(ctx context.Context, chatID string) ([]MessageRow, error)
 	GetMessageAncestors(ctx context.Context, messageID, chatID string) ([]MessageRow, error)
 	AddMessage(ctx context.Context, params AddMessageParams) (*MessageRow, error)
-	UpdateMessageFeedback(ctx context.Context, messageID, chatID, userID string, feedback *string, comment *string) error
+	UpdateMessageFeedback(ctx context.Context, messageID, chatID, userID string, in FeedbackInput) error
 	UpdateMessageVerification(ctx context.Context, messageID string, verification *MessageVerification) error
 	UpdateMessageContent(ctx context.Context, messageID string, content string) error
 	// UpdateMessageTrajectory replaces the stored agent steps of an AI
@@ -344,4 +360,30 @@ type Store interface {
 	// StarterContext returns what the starter questions of an empty chat
 	// are generated from: the KB's name and up to limit of its documents.
 	StarterContext(ctx context.Context, kbID string, limit int) (StarterSource, error)
+}
+
+// FeedbackInput is one answer feedback as the giver sent it.
+type FeedbackInput struct {
+	// Rating is "positive" or "negative"; nil clears the feedback.
+	Rating *string
+	// Comment is the optional free text (at most maxFeedbackCommentLen runes).
+	Comment *string
+	// Reason is one of FeedbackReasons, only with a negative rating.
+	Reason *string
+	// Shared is the giver's consent to show question and answer to the
+	// topic's owners and KB admins.
+	Shared        bool
+	CopyChat      bool
+	Named         bool
+	TechnicalKind string
+	// CitationsHidden: the rater could not see citations. A topic copy
+	// still keeps every source, for the KB admins who read it, and records
+	// this; a technical copy (read by system admins) drops them.
+	CitationsHidden bool
+	Receipt         *[]notifications.Created
+}
+
+// FeedbackReasons are the reasons a negative answer feedback may carry.
+var FeedbackReasons = map[string]bool{
+	"wrong": true, "incomplete": true, "outdated": true, "wrong_source": true, "off_topic": true, "technical": true,
 }

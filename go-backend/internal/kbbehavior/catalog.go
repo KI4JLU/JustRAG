@@ -34,6 +34,9 @@ type templateRole struct {
 	coverFrom, coverTo string
 	// start is how its chat starts where a KB sets up none; nil = input field.
 	start *TemplateStart
+	// rules is the set a KB answering in it uses; nil = the catalog's
+	// defaults (templateRulesFor).
+	rules *TemplateRules
 }
 
 type templateRule struct {

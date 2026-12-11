@@ -26,6 +26,8 @@ type Scope struct {
 	// RequiresCapability needs it here; the zero value holds none, so a
 	// scope built without it refuses every KB write.
 	Capabilities kbaccess.Capabilities
+	// RefreshKBAccess reloads role and source permissions for a KB write.
+	RefreshKBAccess func(context.Context) (*kbaccess.KBAccessResult, error)
 	// AllowPrivileged mirrors site_config agents_allow_privileged_tools.
 	AllowPrivileged bool
 }

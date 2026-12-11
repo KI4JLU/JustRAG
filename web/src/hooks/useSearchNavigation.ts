@@ -1,33 +1,7 @@
-import { useCallback } from 'react';
-import type { ChatEntry, KnowledgeBase, SearchChatType } from '../types';
+import { useCallback, useRef } from 'react';
+import type { ChatEntry, KbSettingsSection, KnowledgeBase, SearchChatType } from '../types';
+import { openTopicSettings } from './useTopicSettings';
 import { kbSourceRights } from '../utils/kbAccess';
-import { fetchChat } from './useChatRoute';
-
-/**
- * Where a global-search hit takes you (card KI-837). A destination inside a
- * topic is the topic's URL plus state in `AuthenticatedApp` (the open chat,
- * the source preview), so these are sequences of the existing hook calls, in
- * the one order that works.
- *
- * THE ORDERING TRAP. Opening a topic (`handleOpenKbById` → `handleSelectKB`)
- * calls `onKBSelected`, which is `useChat.handleNewChat`: it resets the active
- * chat and the message tree to a fresh, empty chat. A
- * chat selected BEFORE that has run is therefore overwritten by an empty one.
- * So every in-topic destination AWAITS the topic first and only then acts,
- * and does nothing if the topic could not be opened (`handleOpenKbById` has
- * already toasted why). `App.authenticated-home.test.tsx` pins that the chosen
- * chat's messages are what ends up on screen.
- *
- * WHY A CHAT HIT IS RE-READ FROM `GET /api/chats/{id}`. A search hit carries
- * only part of a `ChatEntry`. The route returns the chat's row, the same shape
- * as the sidebar's list, and is fetched in parallel with the topic so it costs
- * no extra wait. If it fails, the hit's own fields are used — `type` is what
- * `handleSelectChat` needs to route research sessions, and the backend returns
- * it for exactly that reason.
- *
- * Scrolling to the matched message is out of scope.
- * // TODO: jump to the message, not only the chat — not yet carded.
- */
 
 export interface SearchChatTarget {
   chatId: string;
@@ -45,18 +19,23 @@ export interface SearchSourceTarget {
 }
 
 interface UseSearchNavigationParams {
-  /** `useKnowledgeBases.handleOpenKbById` — resolves to the opened KB, or null. */
-  openKbById: (id: string) => Promise<KnowledgeBase | null>;
+  /**
+   * `useKnowledgeBases.handleOpenKbById` — resolves to the opened KB, or null.
+   * With `isCurrent` it drops a late response (no select, no navigation).
+   */
+  openKbById: (id: string, isCurrent?: () => boolean) => Promise<KnowledgeBase | null>;
+  /** The router's current location, read at call time — what the user last chose. */
+  currentLocation: () => string;
   /** `useWebTools.handlePreviewSource`. */
   previewSource: (id: string, name: string) => void;
-  /** `useChat.handleSelectChat`. */
-  selectChat: (entry: ChatEntry) => Promise<unknown> | void;
+  /** Remember the row and navigate directly to the chat. */
+  openChatRoute: (entry: ChatEntry, verifyAccess: boolean) => void;
 }
 
 /**
  * A `ChatEntry` built from a search hit alone — the fallback when the chat
  * list does not carry the chat. `type` is what `handleSelectChat` routes on;
- * the other fields are unknown here (see the header above).
+ * the other fields are unknown here.
  */
 export function chatEntryFromTarget(target: SearchChatTarget): ChatEntry {
   return {
@@ -71,37 +50,47 @@ export function chatEntryFromTarget(target: SearchChatTarget): ChatEntry {
   };
 }
 
-async function fetchChatEntry(chatId: string): Promise<ChatEntry | null> {
-  const fetched = await fetchChat(chatId);
-  return fetched.kind === 'found' ? fetched.entry : null;
-}
+export function useSearchNavigation({ openKbById, previewSource, openChatRoute, currentLocation }: UseSearchNavigationParams) {
+  // A hit opens its topic over the network, so the user can choose something
+  // else meanwhile (a sidebar chat, another hit, back). The last choice wins:
+  // a pick is current while no newer hit was taken and the URL is where it was
+  // when the user clicked.
+  const latestPick = useRef(0);
+  const startPick = useCallback(() => {
+    const pick = ++latestPick.current;
+    const location = currentLocation();
+    return () => latestPick.current === pick && currentLocation() === location;
+  }, [currentLocation]);
 
-export function useSearchNavigation({ openKbById, previewSource, selectChat }: UseSearchNavigationParams) {
   const openTopic = useCallback((kbId: string) => {
-    void openKbById(kbId);
-  }, [openKbById]);
+    void openKbById(kbId, startPick());
+  }, [openKbById, startPick]);
 
   const openSource = useCallback(async (source: SearchSourceTarget) => {
-    const kb = await openKbById(source.kbId);
+    const isCurrent = startPick();
+    const kb = await openKbById(source.kbId, isCurrent);
     if (!kb) return;
     // The preview loads the file: without previewSources the hit only opens
     // its topic. (The fallback ladder of kbSourceRights needs no role here —
     // without capabilities the preview is open to everyone.)
     if (!kbSourceRights(kb).previewSources) return;
     previewSource(source.id, source.name);
-  }, [openKbById, previewSource]);
+  }, [openKbById, previewSource, startPick]);
 
-  const openChat = useCallback(async (target: SearchChatTarget) => {
-    const [opened, listed] = await Promise.all([
-      openKbById(target.kbId),
-      fetchChatEntry(target.chatId),
-    ]);
-    if (!opened) return;
-    const entry: ChatEntry = listed ?? chatEntryFromTarget(target);
-    // Only now: `handleNewChat` ran inside `openKbById`, so this selection is
-    // the last write to the chat state rather than the first.
-    await selectChat(entry);
-  }, [openKbById, selectChat]);
+  const openChat = useCallback((target: SearchChatTarget) => {
+    latestPick.current++;
+    openChatRoute(chatEntryFromTarget(target), true);
+  }, [openChatRoute]);
 
-  return { openTopic, openSource, openChat };
+  /* A topic known only by id, with its settings on `section` (a
+   * notification's „Feedback ansehen"). `?topic=` sits on the topic's URL,
+   * and opening the topic may first have to fetch it: the settings open only
+   * once that navigation has happened, never before (they would land on the
+   * old page's URL and be dropped by the topic change). */
+  const openTopicSettingsById = useCallback(async (kbId: string, section: KbSettingsSection) => {
+    const opened = await openKbById(kbId);
+    if (opened) openTopicSettings(section);
+  }, [openKbById]);
+
+  return { openTopic, openSource, openChat, openTopicSettingsById };
 }

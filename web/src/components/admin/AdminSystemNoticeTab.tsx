@@ -6,6 +6,7 @@ import {
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { COMPACT_INPUT, COMPACT_TEXTAREA } from '../form/SettingsFieldRow';
+import { AnnouncementHistory } from './AnnouncementHistory';
 import { FooterActions } from './FooterActions';
 import { NoticePreviewFrame, PlacementThumb, TemplatePicker, ToneDot, type SystemNoticeDraft } from './SystemNoticeEditorParts';
 import { PLACEMENT_HELP_KEYS, PLACEMENT_LABEL_KEYS, POSITION_KEYS, TONE_LABEL_KEYS } from './systemNoticeLabels';
@@ -278,6 +279,8 @@ export default function AdminSystemNoticeTab({ siteConfigs, setSiteConfigs, onSu
                     <p className={FIELD_HELP}>{t('systemNoticePreviewEmpty')}</p>
                 )}
             </Card>
+
+            <AnnouncementHistory />
 
             <FooterActions slot={footerSlot}>
                 <span className="self-center text-sm text-on-surface-variant">{t('systemNoticeSaveHint')}</span>

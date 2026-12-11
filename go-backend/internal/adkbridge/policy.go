@@ -23,6 +23,11 @@ const (
 	ApprovalAlways Approval = "always"
 )
 
+// RoleNone is the explicit RequiresRole of a tool that needs no topic (KB)
+// role, such as code_exec in a chat without a topic. Only this value lifts
+// the role requirement; an empty RequiresRole stays refused.
+const RoleNone = "none"
+
 // ToolPolicy is enforced at dispatch time by every bridge tool.
 type ToolPolicy struct {
 	SideEffect   SideEffect
@@ -67,9 +72,11 @@ var builtinPolicies = map[string]ToolPolicy{
 	"memory_read":      readOnly,
 	// memory_write only touches the session memory (sessionmem, keyed by the
 	// scope-injected chat_id) of the running chat, not long-term user memory.
-	"memory_write":      readOnly,
-	"sql_query":         readOnly, // privileged; gated separately
-	"code_exec":         readOnly, // privileged; gated separately
+	"memory_write": readOnly,
+	"sql_query":    readOnly, // privileged; gated separately
+	// code_exec touches no KB; the sandbox is isolated, so it needs no topic
+	// role and no AllowPrivileged (see privilegedInBridge).
+	"code_exec":         {SideEffect: SideEffectNone, RequiresRole: RoleNone, Approval: ApprovalNever},
 	"web_search":        {SideEffect: SideEffectExternalRead, RequiresRole: kbaccess.RoleView, Approval: ApprovalAlways},
 	"confluence_import": kbWrite,
 	"library_add_to_kb": kbWrite,
@@ -94,6 +101,12 @@ func RoleAtLeast(have, need string) bool {
 	return ok && nok && h >= n
 }
 
+// roleAllowed reports whether sc meets pol's RequiresRole. Only the explicit
+// RoleNone lifts the requirement; an empty or unknown one fails closed.
+func roleAllowed(sc Scope, pol ToolPolicy) bool {
+	return pol.RequiresRole == RoleNone || RoleAtLeast(sc.Role, pol.RequiresRole)
+}
+
 // capabilityAllowed reports whether sc holds pol's RequiresCapability. A
 // policy without one is unaffected; a scope built without capabilities
 // holds none, so it fails closed on every policy that names one.
@@ -103,8 +116,9 @@ func capabilityAllowed(sc Scope, pol ToolPolicy) bool {
 
 // privilegedInBridge reports whether a tool needs Scope.AllowPrivileged in
 // the ADK bridge. web_search is exempt (user decision 2026-10-08): it is
-// approval-always instead. mcp.PrivilegedTools — and the legacy paths that
+// approval-always instead; code_exec is exempt because it runs in the
+// isolated sandbox without access to any KB or secret. mcp.PrivilegedTools — and the legacy paths that
 // consult it — are unchanged.
 func privilegedInBridge(name string) bool {
-	return mcp.PrivilegedTools[name] && name != "web_search"
+	return mcp.PrivilegedTools[name] && name != "web_search" && name != "code_exec"
 }

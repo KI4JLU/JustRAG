@@ -69,7 +69,7 @@ const onViewSharedTopics = vi.fn();
 const onViewDiscover = vi.fn();
 vi.mock('../../contexts/AppNavContext', () => ({
   useAppNav: () => ({
-    onViewMyTopics, onViewSharedTopics, onViewDiscover,
+    onViewMyTopics, onViewSharedTopics, onViewDiscover, onViewTranslator: vi.fn(),
     onOpenTopic: vi.fn(), onOpenSource: vi.fn(), onOpenChat: vi.fn(),
   }),
 }));
@@ -102,8 +102,8 @@ vi.mock('../../hooks/useTopicSettingsDiff', () => ({
 // Eigentümer oder einen KB-Admin brauchen, setzen `authUser` / `kbExtra` um.
 let authUser: { id?: string; role: string } = { role: 'user' };
 let kbExtra: Record<string, unknown> = {};
-// The public topics the user subscribed to (`kbMgmt.globalKbs`).
-let subscribedKbs: { id: string }[] = [];
+// The public topics the user joined (`kbMgmt.globalKbs`).
+let joinedKbs: { id: string }[] = [];
 let siteConfigs: Record<string, string> = {};
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: authUser, siteConfigs }) }));
 
@@ -118,7 +118,7 @@ const setSystemPromptOpen = vi.fn();
 const topicFor = (mobileTab: 'history' | 'chat' | 'files', setMobileTab: (tab: string) => void): TopicFrame => ({
   core: {
     currentKb: { id: 'kb1', name: 'TEST', ...kbExtra },
-    kbMgmt: { handleRenameKB: vi.fn(), globalKbs: subscribedKbs },
+    kbMgmt: { handleRenameKB: vi.fn(), globalKbs: joinedKbs },
   },
   chat: {},
   data: {},
@@ -139,7 +139,7 @@ beforeEach(() => {
   authUser = { role: 'user' };
   siteConfigs = {};
   kbExtra = {};
-  subscribedKbs = [];
+  joinedKbs = [];
   settingsDiff = { isCustomized: false, changedKeys: [], labels: [], count: 0 };
   vi.clearAllMocks();
 });
@@ -348,8 +348,9 @@ describe('AppFrame, topic open Chrome-Leiste', () => {
     const gear = within(screen.getByTestId('actions')).getByRole('button', { name: /topicSettingsButton/ });
     expect(gear).not.toHaveAttribute('aria-pressed');
     expect(gear.querySelector('[data-slot="topic-settings-dot"]')).not.toBeNull();
-    // The diff is read for this topic, and again when the settings window closes.
-    expect(useTopicSettingsDiff).toHaveBeenLastCalledWith('kb1', false);
+    // The diff is read for this topic, and again when the settings window closes or the admin
+    // console saved them (open | revision).
+    expect(useTopicSettingsDiff).toHaveBeenLastCalledWith('kb1', 'false|0');
   });
 
   it('zeigt einem KB-Admin ohne Eigentum das Zahnrad ebenfalls', () => {
@@ -387,16 +388,16 @@ describe('AppFrame, topic open Chrome-Leiste', () => {
 
   // ORACLE: the three overviews a topic is listed in — own, shared with me,
   // public — are the app's own split (splitKbsByOwnership, visibility). A
-  // public topic the user subscribed to is listed in „Geteiltes Wissen"
+  // public topic the user joined is listed in „Geteiltes Wissen"
   // (SharedTopicsView appends `globalKbs`), so that is where it leads back.
   it.each([
     ['ein geteiltes Thema', { myRole: 'edit' }, [], 'sharedTopics', 'shared-topics'],
     ['ein öffentliches Thema', { myRole: 'view', visibility: 'public' }, [], 'discoverTopics', 'discover'],
-    ['ein öffentliches Thema, ein anderes ist abonniert', { visibility: 'public' }, [{ id: 'kb2' }], 'discoverTopics', 'discover'],
-    ['ein abonniertes öffentliches Thema', { visibility: 'public' }, [{ id: 'kb1' }], 'sharedTopics', 'shared-topics'],
-  ] as const)('führt für %s in dessen Bereich zurück', async (_name, extra, subscribed, label, view) => {
+    ['ein öffentliches Thema bei Mitgliedschaft in einem anderen Thema', { visibility: 'public' }, [{ id: 'kb2' }], 'discoverTopics', 'discover'],
+    ['ein öffentliches Thema mit Mitgliedschaft', { visibility: 'public' }, [{ id: 'kb1' }], 'sharedTopics', 'shared-topics'],
+  ] as const)('führt für %s in dessen Bereich zurück', async (_name, extra, joined, label, view) => {
     kbExtra = extra;
-    subscribedKbs = [...subscribed];
+    joinedKbs = [...joined];
     renderLayout();
     render(<div>{shellProps.pageLabel}</div>);
     await userEvent.click(screen.getByRole('link', { name: label }));

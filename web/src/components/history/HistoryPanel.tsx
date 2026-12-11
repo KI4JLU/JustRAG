@@ -1,62 +1,38 @@
 import { ShortcutHint } from '../ui/ShortcutHint';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    GitBranch, SquarePen, Trash2, Pencil, FolderPlus, ArrowUp, ArrowDown, ChevronsDownUp,
+    GitBranch, SquarePen, Trash2, Pencil, FolderPlus, ArrowUp, ArrowDown, ChevronsDownUp, RotateCw,
 } from 'lucide-react';
 import {
-    Button, HoverPreview, HoverPreviewGroup, SidebarAction, SidebarCardGroup, SidebarCardList, SidebarCardPreview,
+    Button, HoverPreview, HoverPreviewGroup, SidebarAction, SidebarCardGroup, SidebarCardList, Skeleton,
     SidebarRail, SidebarPanel, SidebarRailItem, SidebarSection, SidebarSelectionBar, Sortable, SortableGroup,
     SortableOverlay, useSidebarCollapsed, type SortableCommitMeta,
 } from '@ki4jlu/design-system';
-import type { ChatListEntry, ChatSection } from '../../types';
+import type { ChatListEntry } from '../../types';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useIsMobileContext } from '../../contexts/MobileContext';
 import { useChatHistory } from '../../contexts/ChatHistoryContext';
-import { buildHistoryItems, type HistoryItem } from './historyItems';
-import { filterHistory, groupHistory } from './historyFilters';
+import { chatHistoryItem, type HistoryItem } from './historyItems';
+import { historyFiltersNarrow, groupHistory } from './historyFilters';
 import { HistoryFilterMenu } from './HistoryFilterMenu';
-import { useHistoryFilters } from '../../hooks/useHistoryFilters';
 import { useFoldedSections } from '../../hooks/useFoldedSections';
 import { splitLeadingEmoji } from './leadingEmoji';
-import { KIND_ICON, OVERVIEW_ICON, OVERVIEW_LABEL } from './historyIcons';
-import { HistoryRow } from './HistoryRow';
+import { buildKeptSections, isKept, type KeptSection } from './historyOrder';
+import { CHAT_SWITCH_KEYSHORTCUTS } from './chatSwitchKeys';
+import { KIND_ICON } from './historyIcons';
+import { HistoryPreview, HistoryRow, type HistoryRowProps } from './HistoryRow';
+import { useHistoryTurn } from './useHistoryTurn';
 import '../shell/sidebar-primitives.css';
 import './HistoryPanel.css';
 
 /** The fold keys of the two built-in sections; a section of the user's own folds under its id. */
-const PINNED_KEY = 'pinned';
 const RECENT_KEY = 'recent';
-
-/** A section of kept chats above „Verlauf": the built-in „Angepinnt" or one of the user's own. */
-interface KeptSection {
-    /** Fold key and React key. */
-    key: string;
-    /** Null for „Angepinnt". */
-    sectionId: string | null;
-    label: string;
-    /** The user's section; absent for „Angepinnt". */
-    custom?: ChatSection;
-    items: HistoryItem[];
-}
 
 /** The longest name a section takes (the server's limit). */
 const SECTION_NAME_MAX = 60;
 /** The plain history keeps its order by date: chats are carried out of and into it, not sorted in it. */
 const LOCKED_GROUPS = [RECENT_KEY];
 
-const pinnedAt = (item: HistoryItem) => (item.source as ChatListEntry).pinnedAt;
-const isPinned = (item: HistoryItem) => !!pinnedAt(item);
-const pinTime = (item: HistoryItem) => new Date(pinnedAt(item) ?? 0).getTime();
-const pinPosition = (item: HistoryItem) => (item.source as ChatListEntry).pinPosition ?? null;
-const sectionIdOf = (item: HistoryItem) => (item.source as ChatListEntry).sectionId ?? null;
-/** A kept section's order: chats without a place first, newest first, then the user's order. */
-function byPinOrder(a: HistoryItem, b: HistoryItem): number {
-    const [pa, pb] = [pinPosition(a), pinPosition(b)];
-    if (pa === null && pb === null) return pinTime(b) - pinTime(a);
-    if (pa === null) return -1;
-    if (pb === null) return 1;
-    return pa - pb;
-}
 
 interface HistoryPanelProps {
     /** The app's primary navigation rows, shown above the chat list (and in the collapsed rail). */
@@ -72,17 +48,16 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
     // App-Zustand verließe, bekäme dort die Schiene über die volle Breite.
     const collapsed = useSidebarCollapsed();
     const {
-        chats, activeChatId, openTopicId, openTopicPending, sectionOf, openChat, deleteChats, renameChat, pinChat, reorderPinned, fileChat,
+        filters, setFilter, resetFilters, hasMore, status, loadMore, retry,
+        chats, activeChatId, openTopicPending, sectionOf, openChat, deleteChats, renameChat, pinChat, reorderPinned, fileChat,
         sections, createSection, renameSection, reorderSections, deleteSection,
     } = useChatHistory();
     const primary = usePrimaryAction();
-    const { filters, set: setFilter, reset: resetFilters } = useHistoryFilters();
 
-    // Chats only: research entries (and older academic ones) opened report views that no
-    // longer exist, and loading one as a chat does nothing. The data stays on
-    // the server.
+    // Chats only: an old research chat the worker has not moved into the
+    // library yet (migration 0133) has no view.
     const allItems = useMemo(
-        () => buildHistoryItems({ chats, generatedContent: [] }).filter(item => item.kind === 'chat'),
+        () => chats.map(chatHistoryItem).filter(item => item.kind === 'chat'),
         [chats],
     );
     /* Kept chats stand above „Verlauf", each in its section: the built-in
@@ -92,30 +67,12 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
        comes first. They are kept at hand whatever the filter says, so the
        filter skips them. A chat whose section is not in the list (deleted in
        another tab) shows in „Angepinnt". */
-    const keptSections = useMemo<KeptSection[]>(() => {
-        const known = new Set(sections.map(section => section.id));
-        const bySection = new Map<string | null, HistoryItem[]>();
-        for (const item of allItems.filter(isPinned)) {
-            const id = sectionIdOf(item);
-            const key = id !== null && known.has(id) ? id : null;
-            bySection.set(key, [...(bySection.get(key) ?? []), item]);
-        }
-        const itemsOf = (id: string | null) => (bySection.get(id) ?? []).sort(byPinOrder);
-        const pinned = itemsOf(null);
-        return [
-            ...(pinned.length > 0 ? [{ key: PINNED_KEY, sectionId: null, label: t('pinnedChats'), items: pinned }] : []),
-            ...sections.map(section => ({
-                key: section.id, sectionId: section.id, label: section.name, custom: section, items: itemsOf(section.id),
-            })),
-        ];
-    }, [allItems, sections, t]);
-    const keptItems = useMemo(() => keptSections.flatMap(section => section.items), [keptSections]);
-    const unpinnedItems = useMemo(() => allItems.filter(item => !isPinned(item)), [allItems]);
-    // What the filter menu lets through, in its order.
-    const items = useMemo(
-        () => filterHistory(unpinnedItems, filters, { openTopicId, sectionOf }),
-        [unpinnedItems, filters, openTopicId, sectionOf],
+    const keptSections = useMemo(
+        () => buildKeptSections(allItems, sections, t('pinnedChats')),
+        [allItems, sections, t],
     );
+    const keptItems = useMemo(() => keptSections.flatMap(section => section.items), [keptSections]);
+    const items = useMemo(() => allItems.filter(item => !isKept(item)), [allItems]);
     // Every section folds away; remembered like the other view preferences.
     const folds = useFoldedSections();
     // The section whose name is being edited in its heading.
@@ -133,26 +90,6 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
 
     // Group labels instead of a date on every row: days, topics, or none.
     const groups = useMemo(() => groupHistory(items, filters, t, language), [items, filters, t, language]);
-
-    /* What a chat's hover preview says, on an expanded row and on a rail icon
-       alike — the pattern of the source previews (rest, then open; one card
-       that moves along the list): the full title, which the row truncates,
-       where the chat lives and when it was last used. */
-    const preview = (item: HistoryItem) => {
-        const chat = item.source as ChatListEntry;
-        const section = sectionOf(chat);
-        const SectionIcon = OVERVIEW_ICON[section];
-        return (
-            <SidebarCardPreview
-                data-testid="history-preview"
-                title={item.title}
-                lines={[
-                    { icon: <SectionIcon aria-hidden="true" />, text: `${t(OVERVIEW_LABEL[section])} · ${chat.kbName}` },
-                    { text: `${t('historyFilterActivity')}: ${new Date(item.updatedAt).toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })}` },
-                ]}
-            />
-        );
-    };
 
     /* The list as the sortable sees it: every section's chats in their order,
        then the plain history as it is shown. */
@@ -241,7 +178,7 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
     const startDelete = useCallback((id: string) => setSelection(new Set([id])), []);
 
     /* One chat as a row, in a kept section (`section`) and in the groups alike. */
-    const card = (item: HistoryItem, section?: KeptSection, carried = false) => (
+    const card = (item: HistoryItem, section?: KeptSection, place = -1, carried = false) => (
         <HistoryRow
             key={item.id}
             item={item}
@@ -249,7 +186,7 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
             kept={section ? (section.custom ? 'section' : 'pinned') : null}
             sectionKey={section?.key ?? null}
             sectionId={section?.sectionId ?? null}
-            place={section ? section.items.indexOf(item) : -1}
+            place={place}
             count={section?.items.length ?? 0}
             sections={sections}
             active={!selecting && item.kind !== 'artifact' && item.id === activeChatId}
@@ -270,7 +207,7 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
         if (!item) return null;
         return (
             <ul className="m-0 list-none rounded-[var(--ui-radius-row)] bg-surface-container p-0" data-testid="history-dragged">
-                {card(item, undefined, true)}
+                {card(item, undefined, -1, true)}
             </ul>
         );
     };
@@ -295,6 +232,9 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
      * Gestalt wie ausgeklappt, damit er beim Ein- und Ausklappen nicht die
      * Form wechselt.
      */
+    const pageEnd = (hasMore || status !== 'ready') && (
+        <HistoryPageEnd status={status} loadMore={loadMore} retry={retry} rail={collapsed} />
+    );
     if (collapsed) {
         return (
             <>
@@ -306,26 +246,14 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
                 {nav}
                 {/* One preview card for the rail: it moves from icon to icon. */}
                 <HoverPreviewGroup side="right" align="start">
-                <SidebarRail>
-                {[...keptItems, ...items].map(item => {
-                    const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
-                    const isActive = item.kind !== 'artifact' && item.id === activeChatId;
-                    return (
-                        <li key={`${item.kind}-${item.id}`}>
-                            {/* The 60px column has room for the icon only: title and topic are in the preview. */}
-                            <HoverPreview content={preview(item)}>
-                                <SidebarRailItem
-                                    onClick={() => openItem(item)}
-                                    active={isActive}
-                                    aria-label={item.title}
-                                >
-                                    {/* Same icon as the expanded card: a leading emoji wins. */}
-                                    {splitLeadingEmoji(item.title).emoji ?? <Icon aria-hidden="true" />}
-                                </SidebarRailItem>
-                            </HoverPreview>
-                        </li>
-                    );
-                })}
+                <SidebarRail aria-keyshortcuts={CHAT_SWITCH_KEYSHORTCUTS}>
+                {/* In the order of the expanded list (grouped), which Alt+↑/↓ walks. */}
+                {[...keptItems, ...groups.flatMap(group => group.items)].map(item => (
+                    <HistoryRailRow key={`${item.kind}-${item.id}`} item={item}
+                        active={item.kind !== 'artifact' && item.id === activeChatId}
+                        overview={sectionOf(item.source as ChatListEntry)} onOpen={openItem} />
+                ))}
+                {pageEnd && <li>{pageEnd}</li>}
                 </SidebarRail>
                 </HoverPreviewGroup>
             </>
@@ -398,7 +326,7 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
                     onDragStart={() => setCarrying(true)}
                     onDragEnd={() => setCarrying(false)}
                 >
-                <ul ref={listRef} className="history-panel__groups" data-sidebar-card-groups="">
+                <ul ref={listRef} className="history-panel__groups" data-sidebar-card-groups="" aria-keyshortcuts={CHAT_SWITCH_KEYSHORTCUTS}>
                     {/* The kept sections stand above „Verlauf", each under its
                         own heading; all scroll with the list. A section of the
                         user's own is dragged by its heading. */}
@@ -436,7 +364,7 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
                                     ]}
                                 >
                                     {section.items.length > 0 && (
-                                        <SidebarCardList>{section.items.map(item => card(item, section))}</SidebarCardList>
+                                        <SidebarCardList>{section.items.map((item, index) => card(item, section, index))}</SidebarCardList>
                                     )}
                                 </SidebarSection>
                             </SortableGroup>
@@ -457,12 +385,11 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
                                     <SidebarCardList>{group.items.map(item => card(item))}</SidebarCardList>
                                 </SidebarCardGroup>
                             ))}
-                            {/* Nothing below the pinned section: no chats at all, or the
-                                filter hides the rest. Pinned chats alone need no line, and
-                                neither does a topic still being looked up. */}
-                            {items.length === 0 && !openTopicPending && (allItems.length === 0 || unpinnedItems.length > 0) && (
+                            {historyOpen && pageEnd}
+                            {items.length === 0 && !hasMore && status === 'ready' && !openTopicPending
+                                && (allItems.length === 0 || historyFiltersNarrow(filters)) && (
                                 <p className="sidebar-ui__empty">
-                                    {allItems.length === 0 ? t('noHistory') : t('historyFilterEmpty')}
+                                    {t(historyFiltersNarrow(filters) ? 'historyFilterEmpty' : 'noHistory')}
                                 </p>
                             )}
                         </SidebarSection>
@@ -475,6 +402,51 @@ const HistoryPanelComp: React.FC<HistoryPanelProps> = ({ nav }) => {
         </>
     );
 };
+
+function HistoryPageEnd({ status, loadMore, retry, rail }: Pick<ReturnType<typeof useChatHistory>, 'status' | 'loadMore' | 'retry'> & { rail: boolean }) {
+    const { t } = useTheme();
+    const sentinel = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const target = sentinel.current;
+        if (!target || status !== 'ready' || typeof IntersectionObserver === 'undefined') return;
+        // SidebarPanel owns the scroll area. Use its actual scrolling ancestor
+        // in either layout without coupling the sentinel to DS markup.
+        let root = target.parentElement;
+        while (root && !/^(auto|scroll)$/.test(getComputedStyle(root).overflowY)) root = root.parentElement;
+        let active = true;
+        const observer = new IntersectionObserver(entries => {
+            if (active && entries.some(entry => entry.isIntersecting)) {
+                active = false;
+                observer.disconnect();
+                loadMore();
+            }
+        }, { root, rootMargin: '0px 0px 160px' });
+        observer.observe(target);
+        return () => { active = false; observer.disconnect(); };
+    }, [status, loadMore]);
+
+    if (status === 'error' || status === 'more-error') return (
+        <div>
+            <p className={rail ? 'sr-only' : 'sidebar-ui__empty'} role="status">{t(status === 'more-error' ? 'historyLoadMoreError' : 'historyLoadError')}</p>
+            <Button type="button" variant="ghost" size={rail ? 'icon' : 'sm'} onClick={retry} aria-label={t('historyRetry')}>
+                {rail ? <RotateCw aria-hidden="true" /> : t('historyRetry')}
+            </Button>
+        </div>
+    );
+    if (status !== 'ready') return (
+        <div role="status" aria-label={t('historyLoading')} aria-busy="true">
+            <Skeleton className="h-6" />
+            {status === 'loading' && !rail && <><Skeleton className="h-6" /><Skeleton className="h-6" /></>}
+        </div>
+    );
+    return (
+        <div ref={sentinel}>
+            <Button type="button" variant="ghost" size={rail ? 'icon' : 'sm'} onClick={loadMore} aria-label={t('historyLoadMore')}>
+                {rail ? <ArrowDown aria-hidden="true" /> : t('historyLoadMore')}
+            </Button>
+        </div>
+    );
+}
 
 export const HistoryPanel = memo(HistoryPanelComp);
 
@@ -506,3 +478,19 @@ export function NewChatButton({ onStarted }: { onStarted: () => void }) {
         </Button>
     );
 }
+
+
+const HistoryRailRow = memo(function HistoryRailRow({ item, active, overview, onOpen }: Pick<HistoryRowProps, 'item' | 'active' | 'overview' | 'onOpen'>) {
+    const turn = useHistoryTurn(item);
+    const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
+    const label = turn.label ? `${item.title} · ${turn.label}` : item.title;
+    return (
+        <li>
+            <HoverPreview content={<HistoryPreview item={item} overview={overview} />}>
+                <SidebarRailItem onClick={() => onOpen(item)} active={active} aria-label={label} status={turn.status}>
+                    {splitLeadingEmoji(item.title).emoji ?? <Icon aria-hidden="true" />}
+                </SidebarRailItem>
+            </HoverPreview>
+        </li>
+    );
+});

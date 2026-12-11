@@ -120,19 +120,20 @@ func (s *PGStore) GetActivityStats(ctx context.Context, kbID string, f Filters) 
 		return nil, fmt.Errorf("activity stats files: %w", err)
 	}
 
+	// The daily counters cannot resolve a partial day. Include the calendar
+	// days containing the endpoints; the file series still uses timestamps.
 	chatsOverTime, err := pgxutil.QueryRows[DateCount](ctx, s.pool,
-		`SELECT DATE(created_at)::text AS date, COUNT(*)::int AS count
-		 FROM chats WHERE kb_id = $1 AND created_at >= $2 AND created_at <= $3
-		 GROUP BY DATE(created_at) ORDER BY date`, kbID, from, to)
+		`SELECT day::text AS date, chats AS count
+		 FROM kb_usage_daily WHERE kb_id = $1 AND day BETWEEN $2::date AND $3::date
+		   AND chats > 0 ORDER BY day`, kbID, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("activity stats chats: %w", err)
 	}
 
 	messagesOverTime, err := pgxutil.QueryRows[DateCount](ctx, s.pool,
-		`SELECT DATE(m.created_at)::text AS date, COUNT(*)::int AS count
-		 FROM messages m INNER JOIN chats c ON m.chat_id = c.id
-		 WHERE c.kb_id = $1 AND m.created_at >= $2 AND m.created_at <= $3
-		 GROUP BY DATE(m.created_at) ORDER BY date`, kbID, from, to)
+		`SELECT day::text AS date, user_messages + ai_messages AS count
+		 FROM kb_usage_daily WHERE kb_id = $1 AND day BETWEEN $2::date AND $3::date
+		   AND user_messages + ai_messages > 0 ORDER BY day`, kbID, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("activity stats messages: %w", err)
 	}
@@ -144,51 +145,32 @@ func (s *PGStore) GetActivityStats(ctx context.Context, kbID string, f Filters) 
 	}, nil
 }
 
-// chatWhereClause builds a dynamic WHERE clause for chat queries based on date filters.
-func chatWhereClause(f Filters, paramOffset int) (string, []any) {
-	var clause string
-	var args []any
-	if f.DateRange.From != nil {
-		clause += fmt.Sprintf(" AND c.created_at >= $%d", paramOffset)
-		args = append(args, *f.DateRange.From)
-		paramOffset++
-	}
-	if f.DateRange.To != nil {
-		clause += fmt.Sprintf(" AND c.created_at <= $%d", paramOffset)
-		args = append(args, *f.DateRange.To)
-		paramOffset++
-	}
-	return clause, args
-}
-
-// GetChatStats returns aggregate chat and message counts.
+// GetChatStats uses each record's own creation day. The counters cannot
+// reconstruct a cohort of messages grouped by the parent chat's date.
 func (s *PGStore) GetChatStats(ctx context.Context, kbID string, f Filters) (*ChatStats, error) {
-	chatExtra, chatArgs := chatWhereClause(f, 2)
-	chatBaseArgs := append([]any{kbID}, chatArgs...)
-
-	var totalChats int
-	err := s.pool.QueryRow(ctx,
-		`SELECT COUNT(*)::int FROM chats c WHERE c.kb_id = $1`+chatExtra, chatBaseArgs...).Scan(&totalChats)
+	var totalChats, userMessages, aiMessages int
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(chats), 0)::int,
+		       COALESCE(SUM(user_messages), 0)::int,
+		       COALESCE(SUM(ai_messages), 0)::int
+		FROM kb_usage_daily
+		WHERE kb_id = $1
+		  AND ($2::date IS NULL OR day >= $2::date)
+		  AND ($3::date IS NULL OR day <= $3::date)`,
+		kbID, f.DateRange.From, f.DateRange.To).Scan(&totalChats, &userMessages, &aiMessages)
 	if err != nil {
-		return nil, fmt.Errorf("chat stats total chats: %w", err)
+		return nil, fmt.Errorf("chat stats totals: %w", err)
 	}
 
-	var totalMessages int
-	err = s.pool.QueryRow(ctx,
-		`SELECT COUNT(*)::int FROM messages m INNER JOIN chats c ON m.chat_id = c.id WHERE c.kb_id = $1`+chatExtra, chatBaseArgs...).
-		Scan(&totalMessages)
-	if err != nil {
-		return nil, fmt.Errorf("chat stats total messages: %w", err)
+	messagesByRole := make([]RoleCount, 0, 2)
+	if userMessages > 0 {
+		messagesByRole = append(messagesByRole, RoleCount{Role: "user", Count: userMessages})
+	}
+	if aiMessages > 0 {
+		messagesByRole = append(messagesByRole, RoleCount{Role: "ai", Count: aiMessages})
 	}
 
-	messagesByRole, err := pgxutil.QueryRows[RoleCount](ctx, s.pool,
-		`SELECT m.role, COUNT(*)::int AS count
-		 FROM messages m INNER JOIN chats c ON m.chat_id = c.id
-		 WHERE c.kb_id = $1`+chatExtra+` GROUP BY m.role`, chatBaseArgs...)
-	if err != nil {
-		return nil, fmt.Errorf("chat stats by role: %w", err)
-	}
-
+	totalMessages := userMessages + aiMessages
 	var avgMessagesPerChat float64
 	if totalChats > 0 {
 		avgMessagesPerChat = float64(totalMessages) / float64(totalChats)

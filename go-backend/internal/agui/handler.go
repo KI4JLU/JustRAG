@@ -211,10 +211,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if resuming {
-		if ref := h.claim(ctx, sc, &in); ref != nil {
+		parent, ref := h.claim(ctx, sc, &in)
+		if ref != nil {
 			h.failBeforeStream(ctx, sc, &in, "resume refused")
 			httpError(w, ref.code, ref.msg)
 			return
+		}
+		ctx = adkbridge.WithSessionRun(ctx, "", parent)
+		if claimer, ok := h.cfg.Hooks.(ResumeClaimer); ok {
+			claimer.ResumeClaimed(ctx, sc, in.ThreadID)
 		}
 	}
 	h.stream(ctx, w, &in, sc, msg)
@@ -275,7 +280,11 @@ func (h *handler) resumeInput(ctx context.Context, userID string, in *types.RunA
 	kind := InterruptKind(func(context.Context, string) (string, error) {
 		return "", errors.New("agui: no open interrupts")
 	})
-	got, err := h.cfg.Sessions.Get(ctx, &session.GetRequest{AppName: h.cfg.AppName, UserID: userID, SessionID: in.ThreadID})
+	ids := make([]string, 0, len(in.Resume))
+	for _, e := range in.Resume {
+		ids = append(ids, e.InterruptID)
+	}
+	got, err := h.cfg.Sessions.Get(adkbridge.WithResumeLookup(ctx, ids), &session.GetRequest{AppName: h.cfg.AppName, UserID: userID, SessionID: in.ThreadID})
 	switch {
 	case err == nil:
 		kind = OpenInterrupts(got.Session)
@@ -303,26 +312,26 @@ func (h *handler) resumeInput(ctx context.Context, userID string, in *types.RunA
 }
 
 // claim takes the thread's paused run for the scope's user and KB, exactly once.
-func (h *handler) claim(ctx context.Context, sc adkbridge.Scope, in *types.RunAgentInput) *refusal {
+func (h *handler) claim(ctx context.Context, sc adkbridge.Scope, in *types.RunAgentInput) (string, *refusal) {
 	ids := make([]string, 0, len(in.Resume))
 	for _, e := range in.Resume {
 		ids = append(ids, e.InterruptID)
 	}
 	// Scoped to the request's KB: a pause recorded in another KB is not
 	// found (404) and stays claimable there.
-	_, err := h.cfg.Runs.ClaimResume(ctx, h.cfg.AppName, sc.UserID, in.ThreadID, sc.KBID, ids)
+	parent, err := h.cfg.Runs.ClaimResume(ctx, h.cfg.AppName, sc.UserID, in.ThreadID, sc.KBID, ids)
 	switch {
 	case err == nil:
-		return nil
+		return parent.ID, nil
 	case errors.Is(err, adkbridge.ErrNoOpenInterrupt):
-		return &refusal{http.StatusNotFound, "no_open_interrupt"}
+		return "", &refusal{http.StatusNotFound, "no_open_interrupt"}
 	case errors.Is(err, adkbridge.ErrInterruptExpired):
-		return &refusal{http.StatusConflict, "interrupt_expired"}
+		return "", &refusal{http.StatusConflict, "interrupt_expired"}
 	case errors.Is(err, adkbridge.ErrInterruptMismatch):
-		return &refusal{http.StatusConflict, "interrupt_mismatch"}
+		return "", &refusal{http.StatusConflict, "interrupt_mismatch"}
 	default:
 		slog.ErrorContext(ctx, "agui: claim resume", "app", h.cfg.AppName, "error", err)
-		return errInternal
+		return "", errInternal
 	}
 }
 

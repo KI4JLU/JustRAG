@@ -30,19 +30,12 @@ type GlobalKBRow struct {
 	Description    *string   `json:"description"    db:"description"`
 	Language       string    `json:"language"       db:"language"`
 	IsPublished    bool      `json:"isPublished"    db:"is_published"`
-	AutoSubscribe  bool      `json:"autoSubscribe"  db:"auto_subscribe"`
 	SystemPrompt   *string   `json:"systemPrompt"   db:"system_prompt"`
 	HeaderText     *string   `json:"headerText"     db:"header_text"`
 	ExamplePrompts *string   `json:"examplePrompts" db:"example_prompts"`
-	AIConfigID     *string   `json:"aiConfigId"     db:"ai_config_id"`
-	ChatModel      *string   `json:"chatModel"      db:"chat_model"`
-	EmbeddingModel *string   `json:"embeddingModel" db:"embedding_model"`
-	RerankModel    *string   `json:"rerankModel"    db:"rerank_model"`
-	TTSModel       *string   `json:"ttsModel"       db:"tts_model"`
-	SttModel       *string   `json:"sttModel"       db:"stt_model"`
 	CreatedAt      time.Time `json:"createdAt"      db:"created_at"`
 
-	// What the „Entdecken" card shows next to the description (kbsubs
+	// What the „Entdecken" card shows next to the description (kbcatalog
 	// Catalog): the number of files and when content was last ingested.
 	// Filled by ListGlobalKBs only, so the admin list can name the fields a
 	// card is missing; zero / nil elsewhere.
@@ -66,15 +59,8 @@ type GlobalKBCreate struct {
 	Name        string  `json:"name"`
 	Description *string `json:"description"`
 	Language    string  `json:"language"` // default "de"
-	// CreatedBy is the admin performing the creation. They are enrolled as a
-	// KB admin (kb_members role='admin') on the new KB — a public KB has no
-	// owner, so a curator membership is the only thing that ties it to a
-	// person. Without it the creator would not see their own new KB in the
-	// overview: the Favoriten list is subscription-filtered for admins too
-	// (kb.Handler.ListGlobalKnowledgeBases), a fresh KB has no subscribers,
-	// and auto_subscribe defaults to false. Empty is tolerated (no
-	// membership is written) so non-HTTP callers and tests need not supply
-	// one.
+	// Enrol the creating admin so they can open the staged KB from their
+	// overview. Callers without a creator may leave this empty.
 	CreatedBy string `json:"-"`
 }
 
@@ -86,16 +72,9 @@ type GlobalKBUpdate struct {
 	Description    *string         `json:"description"`
 	Language       *string         `json:"language"`
 	IsPublished    *bool           `json:"isPublished"`
-	AutoSubscribe  *bool           `json:"autoSubscribe"`
 	SystemPrompt   *string         `json:"systemPrompt"`
 	HeaderText     *string         `json:"headerText"`
 	ExamplePrompts *string         `json:"examplePrompts"`
-	AIConfigID     *string         `json:"aiConfigId"`
-	ChatModel      *string         `json:"chatModel"`
-	EmbeddingModel *string         `json:"embeddingModel"`
-	RerankModel    *string         `json:"rerankModel"`
-	TTSModel       *string         `json:"ttsModel"`
-	SttModel       *string         `json:"sttModel"`
 	NullFields     map[string]bool `json:"-"`
 }
 
@@ -227,7 +206,7 @@ func (u *GlobalKBUpdate) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	u.NullFields = make(map[string]bool)
-	nullable := []string{"description", "systemPrompt", "headerText", "examplePrompts", "aiConfigId", "chatModel", "embeddingModel", "rerankModel", "ttsModel", "sttModel"}
+	nullable := []string{"description", "systemPrompt", "headerText", "examplePrompts"}
 	for _, f := range nullable {
 		if v, ok := raw[f]; ok && string(v) == "null" {
 			u.NullFields[f] = true

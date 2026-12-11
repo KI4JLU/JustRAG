@@ -2,6 +2,7 @@ package processor
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/justrag/go-backend/internal/ai"
@@ -16,14 +17,12 @@ type fpConfigStore struct {
 	model      string
 	dims       int
 	chatModel  string
+	// reasoning names the chat models flagged as is_reasoning.
+	reasoning []string
 }
 
 func (s fpConfigStore) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
 	return &ai.AIProviderInfo{ID: s.providerID, Name: "p", BaseURL: "http://x"}, nil
-}
-
-func (s fpConfigStore) GetAIProviderByID(context.Context, string) (*ai.AIProviderInfo, error) {
-	return nil, nil
 }
 
 func (s fpConfigStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
@@ -33,17 +32,14 @@ func (s fpConfigStore) GetAIModelsByProvider(context.Context, string) ([]ai.AIMo
 	if s.chatModel != "" {
 		first = s.chatModel
 	}
-	out := []ai.AIModelInfo{{Name: first}}
-	for _, n := range []string{"chat-m", "e1", "e2", "h1", "h2", "k1", "k2"} {
+	flagged := func(n string) bool { return slices.Contains(s.reasoning, n) }
+	out := []ai.AIModelInfo{{Name: first, IsReasoning: flagged(first)}}
+	for _, n := range []string{"chat-m", "e1", "e2", "h1", "h2", "k1", "k2", "r1"} {
 		if n != first {
-			out = append(out, ai.AIModelInfo{Name: n})
+			out = append(out, ai.AIModelInfo{Name: n, IsReasoning: flagged(n)})
 		}
 	}
 	return append(out, ai.AIModelInfo{Name: s.model, IsEmbedding: true, Dimensions: s.dims}), nil
-}
-
-func (s fpConfigStore) GetKBModelOverrides(context.Context, string) (*ai.KBModelOverrides, error) {
-	return nil, nil
 }
 
 func fpProcessor(cs fpConfigStore, cfg map[string]string, st ProcessorStore) *Processor {
@@ -60,7 +56,7 @@ func fpBase() fpConfigStore { return fpConfigStore{providerID: "prov-1", model: 
 
 func fingerprintOf(t *testing.T, cs fpConfigStore, cfg map[string]string, size, overlap int) string {
 	t.Helper()
-	fp, err := fpProcessor(cs, cfg, &mockStore{}).IndexFingerprint(context.Background(), "kb-1", size, overlap)
+	fp, err := fpProcessor(cs, cfg, &mockStore{}).IndexFingerprint(context.Background(), "kb-1", size, overlap, "|")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +154,7 @@ func TestIndexFingerprint_DriftGuard(t *testing.T) {
 		"late_chunking_enabled": "true", "hype_enabled": "true",
 		"raptor_enabled": "true", "kg_extraction_enabled": "true",
 	}
-	in, err := fpProcessor(fpBase(), allOn, &mockStore{}).IndexFingerprintInputs(context.Background(), "kb-1", 512, 100)
+	in, err := fpProcessor(fpBase(), allOn, &mockStore{}).IndexFingerprintInputs(context.Background(), "kb-1", 512, 100, "|")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +235,7 @@ func TestRecordIndexFingerprint(t *testing.T) {
 	})
 }
 
-// The effective LLM model (fast-tier chain empty -> the KB's chat model) is
+// The effective LLM model (fast-tier chain empty -> the default chat model) is
 // part of the fingerprint for every enabled LLM stage.
 func TestIndexFingerprint_EffectiveModel(t *testing.T) {
 	a := fpConfigStore{providerID: "prov-1", model: "emb-a", dims: 1024, chatModel: "chat-1"}
@@ -258,14 +254,14 @@ func TestIndexFingerprint_EffectiveModel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			same := fingerprintOf(t, a, tc.cfg, 512, 100) == fingerprintOf(t, b, tc.cfg, 512, 100)
 			if same == tc.changes {
-				t.Errorf("KB chat model change: fingerprint equal = %v, want %v", same, !tc.changes)
+				t.Errorf("the default chat model change: fingerprint equal = %v, want %v", same, !tc.changes)
 			}
 		})
 	}
-	// An explicit model that the provider offers wins over the KB chat model.
+	// An explicit model that the provider offers wins over the default chat model.
 	cfg := map[string]string{"contextual_enrichment": "true", "contextual_enrichment_model": "chat-m"}
 	if fingerprintOf(t, a, cfg, 512, 100) != fingerprintOf(t, b, cfg, 512, 100) {
-		t.Error("explicit available model should be independent of the KB chat model")
+		t.Error("explicit available model should be independent of the default chat model")
 	}
 }
 
@@ -293,5 +289,79 @@ func TestProcessFile_FingerprintOnlyOnCompleted(t *testing.T) {
 				t.Errorf("fingerprint written = %v, want %v (statuses %v)", got, tc.want, st.statuses)
 			}
 		})
+	}
+}
+
+// The thinking mode of an opted-in step is a fingerprint input: the same model
+// name flagged as reasoning (it then runs without thinking) must not match an
+// index built while it was not, for every LLM step that opted out. HyPE did
+// not opt out and stays insensitive.
+func TestIndexFingerprint_ThinkingMode(t *testing.T) {
+	plain := fpBase()
+	flagged := fpBase()
+	flagged.reasoning = []string{"e1", "k1", "r1", "h1"}
+	for name, tc := range map[string]struct {
+		cfg     map[string]string
+		changes bool
+	}{
+		"contextual enrichment": {map[string]string{"contextual_enrichment": "true", "contextual_enrichment_model": "e1"}, true},
+		"kg extraction":         {map[string]string{"contextual_enrichment": "false", "kg_extraction_enabled": "true", "kg_extraction_model": "k1"}, true},
+		"raptor summaries":      {map[string]string{"contextual_enrichment": "false", "raptor_enabled": "true", "raptor_summary_model": "r1"}, true},
+		"hype (thinks)":         {map[string]string{"contextual_enrichment": "false", "hype_enabled": "true", "hype_model": "h1"}, false},
+		"flagged model unused":  {map[string]string{"contextual_enrichment": "false"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			same := fingerprintOf(t, plain, tc.cfg, 512, 100) == fingerprintOf(t, flagged, tc.cfg, 512, 100)
+			if same == tc.changes {
+				t.Errorf("is_reasoning flag change: fingerprint equal = %v, want %v", same, !tc.changes)
+			}
+		})
+	}
+}
+
+func TestIndexFingerprint_RecordsThinkingModeAndVersion(t *testing.T) {
+	cs := fpBase()
+	cs.reasoning = []string{"k1"}
+	cfg := map[string]string{"contextual_enrichment": "false", "kg_extraction_enabled": "true", "kg_extraction_model": "k1"}
+	in, err := fpProcessor(cs, cfg, &mockStore{}).IndexFingerprintInputs(context.Background(), "kb-1", 512, 100, "|")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := in["kg_extraction_thinking"]; got != ai.ThinkingOff {
+		t.Errorf("kg_extraction_thinking = %q, want %q", got, ai.ThinkingOff)
+	}
+	if got := in["fingerprint_version"]; got != "3" {
+		t.Errorf("fingerprint_version = %q, want 3", got)
+	}
+
+	// A model that is not flagged as reasoning gets no thinking input, so the
+	// fingerprints of deployments without reasoning models do not change.
+	cfg["kg_extraction_model"] = "plain"
+	in, err = fpProcessor(cs, cfg, &mockStore{}).IndexFingerprintInputs(context.Background(), "kb-1", 512, 100, "|")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := in["kg_extraction_thinking"]; ok {
+		t.Errorf("kg_extraction_thinking = %q for a plain model, want no input", got)
+	}
+}
+
+// Oracle: KI4JLU/Atlas#241 review — the same bytes added as LaTeX and as
+// plain text are indexed differently, so their fingerprints differ.
+func TestIndexFingerprint_FileFormat(t *testing.T) {
+	p := fpProcessor(fpBase(), map[string]string{}, &mockStore{})
+	tex, err := p.IndexFingerprint(context.Background(), "kb-1", 512, 100, FileFormat("application/x-tex", "notes.tex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt, err := p.IndexFingerprint(context.Background(), "kb-1", 512, 100, FileFormat("text/plain; charset=utf-8", "Notes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tex == txt {
+		t.Fatal("formats must not share a fingerprint")
+	}
+	if FileFormat("TEXT/PLAIN; charset=utf-8", "A.TXT") != ".txt|text/plain" {
+		t.Fatalf("FileFormat normalisation: %q", FileFormat("TEXT/PLAIN; charset=utf-8", "A.TXT"))
 	}
 }

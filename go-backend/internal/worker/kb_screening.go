@@ -9,6 +9,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/files"
 	"github.com/justrag/go-backend/internal/jobs"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/processor"
@@ -28,6 +29,10 @@ type KBScreeningDeps struct {
 	Files  kbScreeningFiles
 	Text   func(ctx context.Context, kbID, fileID string) (string, error)
 	Reader processor.SiteConfigReader
+	// LibScreen keeps library files' screening verdicts (Atlas#246): a
+	// library copy gets its file's verdict, screened once. nil screens every
+	// copy on its own.
+	LibScreen libscreen.Store
 }
 
 // NewKBScreeningHandler screens a just-published KB's never-screened
@@ -64,6 +69,13 @@ func NewKBScreeningHandler(deps KBScreeningDeps) asynq.HandlerFunc {
 			if sheet.CanParse(f.Type, f.Name) {
 				continue
 			}
+			if f.UserFileID != "" && deps.LibScreen != nil {
+				if v, err := deps.LibScreen.LibraryVerdict(ctx, f.UserFileID); err == nil && v.Screened {
+					processor.ApplyVerdict(ctx, deps.Files, f.ID, f.Origin, v)
+					screened++
+					continue
+				}
+			}
 			text, err := deps.Text(ctx, p.KbID, f.ID)
 			if err != nil {
 				logctx.From(ctx).Warn("kb-screening: read chunk text failed",
@@ -73,6 +85,8 @@ func NewKBScreeningHandler(deps KBScreeningDeps) asynq.HandlerFunc {
 			if text == "" {
 				continue // no chunks: recording "clean" would claim a check that never happened
 			}
+			// Chunk text screens this topic row only: a partial index is not
+			// the complete parse a library verdict needs.
 			processor.ScreenAndRecord(ctx, deps.Files, deps.Reader, f.ID, f.Origin, text)
 			screened++
 		}

@@ -5,8 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,7 +22,8 @@ import (
 
 // mockStore is a test double for kbmembers.Store.
 type mockStore struct {
-	members []kbmembers.Member
+	deleteChats bool
+	members     []kbmembers.Member
 
 	// role/roleErr back GetRole when roles is nil — the single-user tests
 	// (TransferOwner target lookup, MembershipImpact) only ever look up one
@@ -31,6 +35,10 @@ type mockStore struct {
 	// tests, which look up several different users' existing membership in
 	// one request.
 	roles map[string]string
+	// temporary marks users in roles whose row is temporary — a self-join
+	// or an expert review's access (PermanentRole reports none, AddMember
+	// converts it).
+	temporary map[string]bool
 
 	setRoleErr   error
 	setRoleCall  bool
@@ -47,6 +55,22 @@ type mockStore struct {
 
 	countChats int
 	countErr   error
+
+	addErr   error
+	addCalls []string // userIDs AddMember wrote for, in order
+}
+
+// AddMember writes for a user with no row or a temporary one, as the store's
+// ON CONFLICT ... WHERE kbaccess.TemporaryMemberSQL does.
+func (m *mockStore) AddMember(_ context.Context, _, userID, _, _ string) (bool, error) {
+	if m.addErr != nil {
+		return false, m.addErr
+	}
+	if _, member := m.roles[userID]; member && !m.temporary[userID] {
+		return false, nil
+	}
+	m.addCalls = append(m.addCalls, userID)
+	return true, nil
 }
 
 func (m *mockStore) ListMembers(context.Context, string) ([]kbmembers.Member, error) {
@@ -61,6 +85,15 @@ func (m *mockStore) GetRole(_ context.Context, _ string, userID string) (string,
 		return "", kbmembers.ErrNotFound
 	}
 	return m.role, m.roleErr
+}
+
+// PermanentRole is GetRole minus the users in temporary (a self-join or an
+// expert review's access, which PermanentRole does not count).
+func (m *mockStore) PermanentRole(ctx context.Context, kbID, userID string) (string, error) {
+	if m.temporary[userID] {
+		return "", kbmembers.ErrNotFound
+	}
+	return m.GetRole(ctx, kbID, userID)
 }
 
 func (m *mockStore) SetRole(_ context.Context, _ string, userID string, _ string, _ string) error {
@@ -79,7 +112,12 @@ func (m *mockStore) TransferOwner(context.Context, string, string) error {
 	return m.transferErr
 }
 
-func (m *mockStore) LeaveKB(context.Context, string, string) (int, error) {
+func (m *mockStore) JoinPublicKB(context.Context, string, string, string) (kbmembers.JoinedKB, error) {
+	return kbmembers.JoinedKB{KBID: "kb-1", KBName: "Topic", Role: "view"}, nil
+}
+
+func (m *mockStore) LeaveKB(_ context.Context, _, _ string, deleteChats bool) (int, error) {
+	m.deleteChats = deleteChats
 	return m.leaveDeleted, m.leaveErr
 }
 
@@ -328,7 +366,7 @@ func TestLeaveKB_ReturnsDeletedChatCount(t *testing.T) {
 	store := &mockStore{leaveDeleted: 3}
 	handler := kbmembers.NewHandler(store, &mockPending{})
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/kb/kb-1/membership", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/api/kb/kb-1/membership?deleteChats=true", nil)
 	req.SetPathValue("id", "kb-1")
 	req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleEdit, "user-2"))
 
@@ -344,6 +382,9 @@ func TestLeaveKB_ReturnsDeletedChatCount(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
+	if !store.deleteChats {
+		t.Fatal("deleteChats flag did not reach the store")
+	}
 	if got.DeletedChats != 3 {
 		t.Errorf("deletedChats = %d, want 3", got.DeletedChats)
 	}
@@ -352,8 +393,7 @@ func TestLeaveKB_ReturnsDeletedChatCount(t *testing.T) {
 // TestMembershipImpact_NonMember: a caller with no kb_members row (e.g. a
 // plain viewer on a published global KB, resolved to 'view' by kbViewChain
 // without ever having a membership row) must get 404, not a chat count for a
-// membership that doesn't exist — DELETE /membership would 404 them too, and
-// Task 8's frontend subscriber branch is designed around this 404.
+// membership that doesn't exist. DELETE /membership returns the same 404.
 func TestMembershipImpact_NonMember(t *testing.T) {
 	store := &mockStore{roleErr: kbmembers.ErrNotFound, countChats: 7}
 	handler := kbmembers.NewHandler(store, &mockPending{})
@@ -503,8 +543,50 @@ func TestBulkInvite_Categorizes(t *testing.T) {
 	if len(pending.upserted) != 1 || pending.upserted[0] != "carol" {
 		t.Errorf("upserted pending = %v, want [carol]", pending.upserted)
 	}
-	if len(store.setRoleCalls) != 1 || store.setRoleCalls[0] != "user-alice" {
-		t.Errorf("SetRole calls = %v, want [user-alice]", store.setRoleCalls)
+	if len(store.addCalls) != 1 || store.addCalls[0] != "user-alice" {
+		t.Errorf("AddMember writes = %v, want [user-alice]", store.addCalls)
+	}
+}
+
+// Oracle: BulkInvite's doc and kbaccess.TemporaryMemberSQL — only a
+// permanent membership is access already had. A self-joined reader and an
+// expert reviewer (both temporary: PermanentRole reports none) get the chosen
+// role through AddMember, listed and told as a new share; a granted member
+// stays as they are (alreadyHadAccess).
+func TestBulkInvite_TemporaryMembersGetPermanentGrant(t *testing.T) {
+	store := &mockStore{
+		roles: map[string]string{
+			"id-joined": kbaccess.RoleView, "id-rev": kbaccess.RoleView, "id-granted": kbaccess.RoleView,
+		},
+		temporary: map[string]bool{"id-joined": true, "id-rev": true},
+	}
+	pending := &mockPending{knownUsers: map[string]string{"joined": "id-joined", "rev": "id-rev", "granted": "id-granted"}}
+	handler := kbmembers.NewHandler(store, pending)
+	n := &recordingNotifier{}
+	handler.SetNotifier(n)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/members/bulk",
+		bytes.NewBufferString(`{"usernames":["joined","rev","granted"],"role":"edit"}`))
+	req.SetPathValue("id", "kb-1")
+	req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleOwner, "owner-1"))
+	rr := httptest.NewRecorder()
+	handler.BulkInvite(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var got kbmembers.BulkInviteResult
+	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !slices.Equal(got.Shared, []string{"joined", "rev"}) || !slices.Equal(got.AlreadyHadAccess, []string{"granted"}) {
+		t.Errorf("result = %+v, want shared [joined rev], alreadyHadAccess [granted]", got)
+	}
+	if !slices.Equal(store.addCalls, []string{"id-joined", "id-rev"}) || store.setRoleCall {
+		t.Errorf("AddMember writes = %v, SetRole = %v; want the two temporary members only", store.addCalls, store.setRoleCall)
+	}
+	if !slices.Equal(n.calls, []string{"kb-1/id-joined/owner-1/edit", "kb-1/id-rev/owner-1/edit"}) || len(n.changed) != 0 {
+		t.Errorf("notifications shared %v changed %v, want two shares", n.calls, n.changed)
 	}
 }
 
@@ -527,8 +609,8 @@ func TestBulkInvite_SkipsInviter(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
 	}
-	if len(store.setRoleCalls) != 0 {
-		t.Errorf("inviter should not be re-granted a role, got SetRole for %v", store.setRoleCalls)
+	if len(store.addCalls) != 0 || store.setRoleCall {
+		t.Errorf("inviter should not be re-granted a role, got AddMember for %v", store.addCalls)
 	}
 	var got kbmembers.BulkInviteResult
 	if err := json.NewDecoder(rr.Body).Decode(&got); err != nil {
@@ -577,5 +659,292 @@ func TestBulkInvite_RejectsOwnerRole(t *testing.T) {
 	}
 	if len(store.setRoleCalls) != 0 {
 		t.Errorf("SetRole should not have been called")
+	}
+}
+
+// recordingNotifier records KBShared, KBRoleChanged and KBRemoved calls.
+type recordingNotifier struct{ calls, changed, removed []string }
+
+func (r *recordingNotifier) KBRoleChanged(_ context.Context, kbID, userID, actorID, from, to string) {
+	r.changed = append(r.changed, kbID+"/"+userID+"/"+actorID+"/"+from+">"+to)
+}
+
+func (r *recordingNotifier) KBShared(_ context.Context, kbID, userID, actorID, role string) {
+	r.calls = append(r.calls, kbID+"/"+userID+"/"+actorID+"/"+role)
+}
+
+func (r *recordingNotifier) KBRemoved(_ context.Context, kbID, userID, actorID, previousRole, title string) {
+	r.removed = append(r.removed, kbID+"/"+userID+"/"+actorID+"/"+previousRole+"/"+title)
+}
+
+// KBTitle stands for the topic's name at the time of the call.
+func (r *recordingNotifier) KBTitle(context.Context, string) string { return "Topic" }
+
+// Oracle: a removal that went through is reported with the acting admin;
+// a refused one (owner, unknown member) is not. Whether the user still sees
+// the topic is the producer's decision, not the handler's.
+func TestRemoveNotifications(t *testing.T) {
+	del := func(removeErr error) *recordingNotifier {
+		n := &recordingNotifier{}
+		h := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleEdit, removeErr: removeErr}, &mockPending{})
+		h.SetNotifier(n)
+		req := httptest.NewRequest(http.MethodDelete, "/api/kb/kb-1/members/user-2", nil)
+		req.SetPathValue("id", "kb-1")
+		req.SetPathValue("userId", "user-2")
+		req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleAdmin, "admin-1"))
+		h.RemoveMember(httptest.NewRecorder(), req)
+		return n
+	}
+	if n := del(nil); len(n.removed) != 1 || n.removed[0] != "kb-1/user-2/admin-1/edit/Topic" {
+		t.Fatalf("removal calls = %v", n.removed)
+	}
+	for _, err := range []error{kbmembers.ErrOwnerImmutable, kbmembers.ErrNotFound} {
+		if n := del(err); len(n.removed) != 0 {
+			t.Fatalf("refused removal (%v) reported: %v", err, n.removed)
+		}
+	}
+}
+
+// Oracle: a transfer tells the new owner (role → owner) and the old owner
+// (owner → admin); the producer drops the change of whoever made it.
+func TestTransferOwnerNotifications(t *testing.T) {
+	n := &recordingNotifier{}
+	h := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleAdmin}, &mockPending{})
+	h.SetNotifier(n)
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/transfer-owner", bytes.NewBufferString(`{"userId":"user-2"}`))
+	req.SetPathValue("id", "kb-1")
+	ctx := adminContext(req.Context(), "kb-1", kbaccess.RoleOwner, "super-1")
+	owner := "owner-1"
+	kbaccess.AccessFromContext(ctx).KB.UserID = &owner
+	rr := httptest.NewRecorder()
+	h.TransferOwner(rr, req.WithContext(ctx))
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("transfer: %d %s", rr.Code, rr.Body.String())
+	}
+	want := []string{"kb-1/user-2/super-1/admin>owner", "kb-1/owner-1/super-1/owner>admin"}
+	if strings.Join(n.changed, ",") != strings.Join(want, ",") {
+		t.Fatalf("changes = %v, want %v", n.changed, want)
+	}
+}
+
+// Oracle: a new membership is "shared with you", a role change of an
+// existing member is "your role changed" (from → to); a refused write and a
+// pending invite report nothing.
+func TestShareNotifications(t *testing.T) {
+	put := func(store *mockStore, n *recordingNotifier, role string) int {
+		h := kbmembers.NewHandler(store, &mockPending{})
+		h.SetNotifier(n)
+		req := httptest.NewRequest(http.MethodPut, "/api/kb/kb-1/members/user-2", bytes.NewBufferString(`{"role":"`+role+`"}`))
+		req.SetPathValue("id", "kb-1")
+		req.SetPathValue("userId", "user-2")
+		req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleAdmin, "admin-1"))
+		rr := httptest.NewRecorder()
+		h.SetMemberRole(rr, req)
+		return rr.Code
+	}
+	n := &recordingNotifier{}
+	if code := put(&mockStore{roleErr: kbmembers.ErrNotFound}, n, "edit"); code != http.StatusNoContent {
+		t.Fatalf("new member: %d", code)
+	}
+	if len(n.calls) != 1 || n.calls[0] != "kb-1/user-2/admin-1/edit" {
+		t.Fatalf("new member calls = %v", n.calls)
+	}
+	n = &recordingNotifier{}
+	put(&mockStore{role: kbaccess.RoleView}, n, "edit")
+	if len(n.calls) != 0 || len(n.changed) != 1 || n.changed[0] != "kb-1/user-2/admin-1/view>edit" {
+		t.Fatalf("role change: shared %v, changed %v", n.calls, n.changed)
+	}
+	// A temporary member (a self-join or an expert review's access) given a
+	// role is a new member: shared, not a role change.
+	n = &recordingNotifier{}
+	put(&mockStore{role: kbaccess.RoleView, temporary: map[string]bool{"user-2": true}}, n, "edit")
+	if len(n.calls) != 1 || n.calls[0] != "kb-1/user-2/admin-1/edit" || len(n.changed) != 0 {
+		t.Fatalf("temporary member: shared %v, changed %v", n.calls, n.changed)
+	}
+	n = &recordingNotifier{}
+	put(&mockStore{roleErr: kbmembers.ErrNotFound, setRoleErr: kbmembers.ErrOwnerImmutable}, n, "edit")
+	put(&mockStore{role: kbaccess.RoleView, setRoleErr: kbmembers.ErrOwnerImmutable}, n, "edit")
+	if len(n.calls) != 0 || len(n.changed) != 0 {
+		t.Fatalf("refused write reported: %v %v", n.calls, n.changed)
+	}
+
+	// Ownership transfer: the new owner is told, from their previous role.
+	n = &recordingNotifier{}
+	th := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleAdmin}, &mockPending{})
+	th.SetNotifier(n)
+	treq := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/transfer-owner", bytes.NewBufferString(`{"userId":"user-2"}`))
+	treq.SetPathValue("id", "kb-1")
+	treq = treq.WithContext(adminContext(treq.Context(), "kb-1", kbaccess.RoleOwner, "owner-1"))
+	trr := httptest.NewRecorder()
+	th.TransferOwner(trr, treq)
+	if trr.Code != http.StatusNoContent || len(n.changed) != 1 || n.changed[0] != "kb-1/user-2/owner-1/admin>owner" {
+		t.Fatalf("transfer: %d, changed %v", trr.Code, n.changed)
+	}
+
+	store := &mockStore{roles: map[string]string{"user-bob": kbaccess.RoleView}}
+	pending := &mockPending{knownUsers: map[string]string{"alice": "user-alice", "bob": "user-bob"}}
+	h := kbmembers.NewHandler(store, pending)
+	n = &recordingNotifier{}
+	h.SetNotifier(n)
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/members/bulk",
+		bytes.NewBufferString(`{"usernames":["alice","bob","carol"],"role":"view"}`))
+	req.SetPathValue("id", "kb-1")
+	req = req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleOwner, "owner-1"))
+	h.BulkInvite(httptest.NewRecorder(), req)
+	if len(n.calls) != 1 || n.calls[0] != "kb-1/user-alice/owner-1/view" {
+		t.Fatalf("bulk invite calls = %v, want only alice", n.calls)
+	}
+}
+
+type recordingMover struct{ calls [][3]string }
+
+func (m *recordingMover) RehomeWebSnapshots(_ context.Context, kbID, from, to string) (int, error) {
+	m.calls = append(m.calls, [3]string{kbID, from, to})
+	return 0, nil
+}
+
+// Oracle: Atlas#249 — after a transfer the topic's web snapshots move from
+// the owner before the transfer (the KB's owner) to the new owner; a failed
+// transfer moves nothing.
+func TestTransferOwner_MovesWebSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want [][3]string
+	}{
+		{"moved after success", nil, [][3]string{{"kb-1", "owner-1", "user-2"}}},
+		{"nothing on failure", kbmembers.ErrNotFound, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer kbmembers.RunRehomeInline()()
+			mover := &recordingMover{}
+			h := kbmembers.NewHandler(&mockStore{role: kbaccess.RoleEdit, transferErr: tc.err}, &mockPending{})
+			h.SetSnapshotMover(mover)
+
+			req := httptest.NewRequest(http.MethodPost, "/api/kb/kb-1/transfer-owner", strings.NewReader(`{"userId":"user-2"}`))
+			req.SetPathValue("id", "kb-1")
+			owner := "owner-1"
+			ctx := kbaccess.WithAccess(req.Context(), &kbaccess.KBAccessResult{
+				KB:   &kbaccess.KnowledgeBase{ID: "kb-1", UserID: &owner},
+				Role: kbaccess.RoleOwner, IsOwner: true,
+			})
+			h.TransferOwner(httptest.NewRecorder(), req.WithContext(ctx))
+
+			if !reflect.DeepEqual(mover.calls, tc.want) {
+				t.Fatalf("moves = %v, want %v", mover.calls, tc.want)
+			}
+		})
+	}
+}
+
+func leaveRequest(t *testing.T, method, target string, body string) *http.Request {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, target, reader)
+	req.SetPathValue("id", "kb-1")
+	return req.WithContext(adminContext(req.Context(), "kb-1", kbaccess.RoleView, "user-2"))
+}
+
+// Oracle: the route's contract in API.md — DELETE /membership keeps the
+// semantics it always had (chats are deleted, a deleteChats=false query is
+// ignored), so a client choosing to keep its chats must use POST /leave.
+func TestLeaveKB_DeleteAlwaysDeletesChats(t *testing.T) {
+	store := &mockStore{}
+	rr := httptest.NewRecorder()
+	kbmembers.NewHandler(store, &mockPending{}).LeaveKB(rr, leaveRequest(t, http.MethodDelete, "/api/kb/kb-1/membership?deleteChats=false", ""))
+	if rr.Code != http.StatusOK || !store.deleteChats {
+		t.Fatalf("got %d, deleteChats=%v; want 200 and chats deleted", rr.Code, store.deleteChats)
+	}
+}
+
+// Oracle: POST /leave passes the body's explicit choice to the store and
+// refuses a request without it, before any side effect.
+func TestLeave_ExplicitChoice(t *testing.T) {
+	for _, tc := range []struct {
+		body       string
+		wantCode   int
+		wantDelete bool
+		wantCalled bool
+	}{
+		{`{"deleteChats":false}`, http.StatusOK, false, true},
+		{`{"deleteChats":true}`, http.StatusOK, true, true},
+		{`{}`, http.StatusBadRequest, false, false},
+		{``, http.StatusBadRequest, false, false},
+		{`{"deleteChats":"no"}`, http.StatusBadRequest, false, false},
+	} {
+		store := &mockStore{}
+		called := false
+		rr := httptest.NewRecorder()
+		h := kbmembers.NewHandler(&leaveSpy{mockStore: store, called: &called}, &mockPending{})
+		h.Leave(rr, leaveRequest(t, http.MethodPost, "/api/kb/kb-1/leave", tc.body))
+		if rr.Code != tc.wantCode || called != tc.wantCalled || store.deleteChats != tc.wantDelete {
+			t.Errorf("body %q: got %d called=%v deleteChats=%v, want %d called=%v deleteChats=%v",
+				tc.body, rr.Code, called, store.deleteChats, tc.wantCode, tc.wantCalled, tc.wantDelete)
+		}
+	}
+}
+
+type leaveSpy struct {
+	*mockStore
+	called *bool
+}
+
+func (s *leaveSpy) LeaveKB(ctx context.Context, kbID, userID string, deleteChats bool) (int, error) {
+	*s.called = true
+	return s.mockStore.LeaveKB(ctx, kbID, userID, deleteChats)
+}
+
+// Oracle: API.md, POST /leave — a keep-leave the store refuses
+// (ErrKeepChatsUnavailable) is 409 with code kb_leave_keep_unavailable.
+func TestLeave_KeepUnavailableIsConflict(t *testing.T) {
+	store := &mockStore{leaveErr: kbmembers.ErrKeepChatsUnavailable}
+	rr := httptest.NewRecorder()
+	kbmembers.NewHandler(store, &mockPending{}).Leave(rr, leaveRequest(t, http.MethodPost, "/api/kb/kb-1/leave", `{"deleteChats":false}`))
+	var body struct {
+		Code string `json:"code"`
+	}
+	_ = json.NewDecoder(rr.Body).Decode(&body)
+	if rr.Code != http.StatusConflict || body.Code != kbmembers.LeaveKeepUnavailableCode {
+		t.Fatalf("got %d code %q, want 409 %s", rr.Code, body.Code, kbmembers.LeaveKeepUnavailableCode)
+	}
+}
+
+// Oracle: API.md, GET /membership/impact — canKeepChats is true exactly when
+// the caller still resolves to a role without the membership: a published
+// public topic, or any topic for a superadmin; not a private or staged one.
+func TestMembershipImpact_CanKeepChats(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		global, published bool
+		sysRole           string
+		want              bool
+	}{
+		{"published public", true, true, auth.RoleUser, true},
+		{"staged public", true, false, auth.RoleUser, false},
+		{"private", false, true, auth.RoleUser, false},
+		{"private, superadmin", false, true, auth.RoleSuperAdmin, true},
+	} {
+		store := &mockStore{role: kbaccess.RoleView}
+		req := httptest.NewRequest(http.MethodGet, "/api/kb/kb-1/membership/impact", nil)
+		req.SetPathValue("id", "kb-1")
+		ctx := kbaccess.WithAccess(req.Context(), &kbaccess.KBAccessResult{
+			KB:   &kbaccess.KnowledgeBase{ID: "kb-1", IsGlobal: tc.global, IsPublished: tc.published},
+			Role: kbaccess.RoleView,
+		})
+		ctx = auth.WithUser(ctx, &auth.Claims{ID: "user-2", Role: tc.sysRole})
+		rr := httptest.NewRecorder()
+		kbmembers.NewHandler(store, &mockPending{}).MembershipImpact(rr, req.WithContext(ctx))
+		var got struct {
+			CanKeepChats bool `json:"canKeepChats"`
+		}
+		if err := json.NewDecoder(rr.Body).Decode(&got); err != nil || rr.Code != http.StatusOK {
+			t.Fatalf("%s: %d %v", tc.name, rr.Code, err)
+		}
+		if got.CanKeepChats != tc.want {
+			t.Errorf("%s: canKeepChats = %v, want %v", tc.name, got.CanKeepChats, tc.want)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package userfiles
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/pgxutil"
 	"github.com/justrag/go-backend/internal/uploadcheck"
 )
@@ -23,6 +25,11 @@ var ErrNotFound = errors.New("user file not found")
 
 // ErrInvalidName means a rename target is empty or longer than 255 bytes.
 var ErrInvalidName = errors.New("invalid file name")
+
+// DuplicateTextError carries the listed file that won an ordinary text insert.
+type DuplicateTextError struct{ File *UserFile }
+
+func (e *DuplicateTextError) Error() string { return "duplicate text content" }
 
 const maxNameBytes = 255
 
@@ -48,7 +55,48 @@ type UserFile struct {
 	// ever lists library files.
 	Scope     string    `json:"-"`
 	CreatedAt time.Time `json:"createdAt"`
-	KBs       []KBLink  `json:"kbs"` // always non-nil ([]), filled by Get/List
+	// Origin is where the file came from (migration 0122): OriginUpload,
+	// OriginText, OriginURL, OriginCrawl or OriginResearch. Set when the
+	// row is created.
+	Origin string `json:"origin"`
+	// FolderID is the library folder the file sits in (migration 0116);
+	// omitted at the top level.
+	FolderID *string `json:"folderId,omitempty"`
+	// ReplacesID is the older library file this one replaces (migration
+	// 0117); omitted when it replaces none.
+	ReplacesID *string `json:"replacesId,omitempty"`
+	// InjectionFlag: the prompt-injection screen, run once per library file
+	// (migration 0120, Atlas#246), found instruction-shaped text. Advisory
+	// only. InjectionDetail is the finding ({rule, position, snippet,
+	// screened_at}, untrusted document text), present only when flagged.
+	InjectionFlag   bool            `json:"injectionFlag,omitempty"`
+	InjectionDetail json.RawMessage `json:"injectionDetail,omitempty"`
+	// InjectionScreened: a verdict of the current screen rules
+	// (libscreen.RulesVersion) is stored, clean or flagged.
+	InjectionScreened bool `json:"-"`
+	// Tokens, Pages and Summary are recorded when the file is parsed
+	// (migration 0121, Atlas#244): the cl100k estimate of its text, the page
+	// count of a paginated format, a short fast-tier summary. Omitted while
+	// unknown.
+	Tokens  *int     `json:"tokens,omitempty"`
+	Pages   *int     `json:"pages,omitempty"`
+	Summary *string  `json:"summary,omitempty"`
+	KBs     []KBLink `json:"kbs"` // always non-nil ([]), filled by Get/List
+	// Research is the run that wrote a research report (OriginResearch,
+	// migration 0133), filled by Get/List; omitted for other files.
+	Research *ResearchMeta `json:"research,omitempty"`
+}
+
+// ResearchMeta is what a research report's library entry shows about the
+// run that wrote it (research_runs).
+type ResearchMeta struct {
+	RunID     string    `json:"runId"`
+	Goal      string    `json:"goal"`
+	Mode      string    `json:"mode"`
+	Language  string    `json:"language"`
+	KBID      string    `json:"kbId,omitempty"` // the topic it ran in; omitted once that is gone
+	CreatedAt time.Time `json:"createdAt"`
+	URLs      []string  `json:"urls"`
 }
 
 // IsLibrary reports whether f is a library file (not a chat attachment).
@@ -67,25 +115,47 @@ type KBUsage struct {
 	Name        string `json:"name"`
 	Visibility  string `json:"visibility"`
 	MemberCount int    `json:"memberCount"`
+	// CitedOnly: the KB holds no copy, but answers in it cite a copy a
+	// replace removed, and they open this file as that old version
+	// (migration 0118). Deleting it makes them open the newer copy.
+	CitedOnly bool `json:"citedOnly,omitempty"`
 }
 
 // NewUserFile is the insert payload.
 type NewUserFile struct {
-	ID          string // caller-generated (uuid.New) so the blob key is known before insert
-	OwnerUserID string
-	Name, Mime  string
-	Size        int64
-	SHA256      string
-	StoragePath string
+	SeparateCopy bool   // an explicitly independent row and blob for identical text
+	ID           string // caller-generated (uuid.New) so the blob key is known before insert
+	OwnerUserID  string
+	Name, Mime   string
+	Size         int64
+	SHA256       string
+	StoragePath  string
 	// Scope is ScopeLibrary (the default when empty) or ScopeChat.
 	Scope string
+	// Origin is OriginUpload (the default when empty), OriginText, OriginURL,
+	// OriginCrawl or OriginResearch. A dedup hit keeps the existing row's
+	// origin, unless an upload or text hits a page the library does not list
+	// (listedFileSQL), or a research report hits an upload, a text or such a
+	// page.
+	Origin string
 }
+
+// Origins of a library file (user_files.origin), the files.origin values of
+// the imports that create one.
+const (
+	OriginUpload = "upload"
+	OriginText   = "text"
+	OriginURL    = "url"
+	OriginCrawl  = "crawl"
+	// OriginResearch is a web research report (migration 0133, Atlas#314).
+	OriginResearch = "research"
+)
 
 // Store is the library data layer. PGStore is its only implementation.
 type Store interface {
-	// Insert inserts f. If (owner, sha256) already exists it inserts nothing
-	// and returns the EXISTING row with created=false; a library insert that
-	// hits a chat attachment promotes it to the library first.
+	// Insert creates a SeparateCopy independently. An ordinary text insert that
+	// hits a listed file returns *DuplicateTextError. Other dedup hits return
+	// the existing file with created=false, promoting hidden files when needed.
 	Insert(ctx context.Context, f NewUserFile) (row *UserFile, created bool, err error)
 	// Get returns the owner's file (ErrNotFound for a missing id OR another
 	// owner's id), library file or chat attachment alike.
@@ -106,6 +176,17 @@ type Store interface {
 	// Promote turns the owner's chat attachment into a library file. A no-op
 	// for a library file; ErrNotFound for a missing or foreign id.
 	Promote(ctx context.Context, ownerID, id string) error
+
+	// Folders (migration 0116, folders.go).
+	ListFolders(ctx context.Context, ownerID string) ([]Folder, error)
+	CreateFolder(ctx context.Context, ownerID, name string, parentID *string) (*Folder, error)
+	UpdateFolder(ctx context.Context, ownerID, id string, upd FolderUpdate) (*Folder, error)
+	DeleteFolder(ctx context.Context, ownerID, id string) error
+	MoveFiles(ctx context.Context, ownerID string, ids []string, folderID *string) (int, error)
+
+	// Versions (migration 0117, versions.go).
+	SetReplaces(ctx context.Context, ownerID, id, replacesID string) error
+	VersionCandidates(ctx context.Context, ownerID, id string) ([]VersionCandidate, error)
 }
 
 // PGStore is the Postgres-backed Store.
@@ -118,11 +199,17 @@ func NewStore(pool *pgxpool.Pool) *PGStore { return &PGStore{pool: pool} }
 
 var _ Store = (*PGStore)(nil)
 
-const fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at`
+// fileCols reads InjectionScreened as "a verdict of the current screen
+// rules", so a libscreen.RulesVersion bump screens the file again.
+var fileCols = `id::text, owner_user_id::text, name, mime, size, sha256::text, storage_path, scope, created_at, origin, folder_id::text, replaces_id::text,
+	injection_flag, CASE WHEN injection_flag THEN injection_detail END, ` + libscreen.CurrentVerdictSQL("injection_detail") + `,
+	token_count, page_count, summary`
 
 func scanFile(row pgx.Row) (*UserFile, error) {
 	var f UserFile
-	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt); err != nil {
+	if err := row.Scan(&f.ID, &f.OwnerUserID, &f.Name, &f.Mime, &f.Size, &f.SHA256, &f.StoragePath, &f.Scope, &f.CreatedAt, &f.Origin, &f.FolderID, &f.ReplacesID,
+		&f.InjectionFlag, &f.InjectionDetail, &f.InjectionScreened,
+		&f.Tokens, &f.Pages, &f.Summary); err != nil {
 		return nil, err
 	}
 	f.KBs = []KBLink{}
@@ -140,6 +227,9 @@ func (s *PGStore) Insert(ctx context.Context, f NewUserFile) (*UserFile, bool, e
 	scope := f.Scope
 	if scope == "" {
 		scope = ScopeLibrary
+	}
+	if f.Origin == "" {
+		f.Origin = OriginUpload
 	}
 	// A second pass covers a dedup hit whose chat-scoped row the pending sweep
 	// deleted between the lookup and the refresh/promotion below: the INSERT
@@ -162,11 +252,11 @@ var errDedupRowVanished = errors.New("user file dedup row vanished")
 
 func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (*UserFile, bool, error) {
 	row, err := scanFile(s.pool.QueryRow(ctx, `
-		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8)
+		INSERT INTO user_files (id, owner_user_id, name, mime, size, sha256, storage_path, scope, origin, separate_copy_id)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $10 THEN $1::uuid END)
 		ON CONFLICT ON CONSTRAINT user_files_owner_sha256_key DO NOTHING
 		RETURNING `+fileCols,
-		f.ID, f.OwnerUserID, f.Name, f.Mime, f.Size, f.SHA256, f.StoragePath, scope))
+		f.ID, f.OwnerUserID, f.Name, f.Mime, f.Size, f.SHA256, f.StoragePath, scope, f.Origin, f.SeparateCopy))
 	if err == nil {
 		return row, true, nil
 	}
@@ -174,7 +264,7 @@ func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (
 		return nil, false, err
 	}
 	row, err = scanFile(s.pool.QueryRow(ctx,
-		`SELECT `+fileCols+` FROM user_files WHERE owner_user_id = $1::uuid AND sha256 = $2`,
+		`SELECT `+fileCols+` FROM user_files WHERE id = (SELECT id FROM ordinary_user_file_hashes WHERE owner_user_id = $1::uuid AND sha256 = $2)`,
 		f.OwnerUserID, f.SHA256))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, errDedupRowVanished
@@ -182,10 +272,13 @@ func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (
 	if err != nil {
 		return nil, false, err
 	}
+	if scope == ScopeLibrary && f.Origin == OriginText {
+		return s.resolveTextConflict(ctx, f.OwnerUserID, row.ID)
+	}
 	switch {
 	case scope == ScopeLibrary && row.Scope == ScopeChat:
 		// Uploading bytes to the library that the user already attached in a
-		// chat makes that attachment a library file (one row per owner and hash).
+		// chat makes that attachment a library file (ordinary uploads deduplicate across scopes).
 		if err := s.Promote(ctx, f.OwnerUserID, row.ID); err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return nil, false, errDedupRowVanished
@@ -207,6 +300,27 @@ func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (
 			return nil, false, errDedupRowVanished
 		}
 	}
+	if scope == ScopeLibrary && f.Origin == OriginUpload {
+		// The user now keeps these bytes as a file of their own: a page the
+		// list hides takes the new origin, or the upload would not show up.
+		if _, err := s.pool.Exec(ctx,
+			`UPDATE user_files uf SET origin = $3 WHERE uf.id = $1::uuid AND uf.owner_user_id = $2::uuid AND NOT (`+listedFileSQL+`)`,
+			row.ID, f.OwnerUserID, f.Origin); err != nil {
+			return nil, false, fmt.Errorf("list deduplicated page: %w", err)
+		}
+	}
+	if scope == ScopeLibrary && f.Origin == OriginResearch && row.Origin != OriginResearch {
+		// A research report whose bytes the user already holds as an upload,
+		// a text or a hidden page becomes that report: otherwise the library
+		// would show it without the run that wrote it (no rerun, no export).
+		// A listed URL or crawl page keeps its origin, its source syncs it.
+		if _, err := s.pool.Exec(ctx,
+			`UPDATE user_files uf SET origin = 'research' WHERE uf.id = $1::uuid AND uf.owner_user_id = $2::uuid
+			    AND (uf.origin IN ('upload', 'text') OR NOT (`+listedFileSQL+`))`,
+			row.ID, f.OwnerUserID); err != nil {
+			return nil, false, fmt.Errorf("mark deduplicated research report: %w", err)
+		}
+	}
 	// The dedup hit may already be linked into KBs; report them like Get does.
 	row, err = s.Get(ctx, f.OwnerUserID, row.ID)
 	if errors.Is(err, ErrNotFound) {
@@ -218,12 +332,66 @@ func (s *PGStore) insertOnce(ctx context.Context, f NewUserFile, scope string) (
 	return row, false, nil
 }
 
+// A hidden match may become a personal file. Only the request that actually
+// promotes it can link it without confirmation. A competing text insert
+// sees the listed row and gets the same choice as a preflight hit.
+func (s *PGStore) resolveTextConflict(ctx context.Context, ownerID, id string) (*UserFile, bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE user_files uf SET scope = 'library',
+		origin = CASE WHEN `+listedFileSQL+` THEN uf.origin ELSE 'text' END
+		WHERE uf.id = $1::uuid AND uf.owner_user_id = $2::uuid
+		  AND (uf.scope = 'chat' OR NOT (`+listedFileSQL+`))`, id, ownerID)
+	if err != nil {
+		return nil, false, err
+	}
+	file, err := s.Get(ctx, ownerID, id)
+	if errors.Is(err, ErrNotFound) {
+		return nil, false, errDedupRowVanished
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, false, &DuplicateTextError{File: file}
+	}
+	return file, false, nil
+}
+
 func (s *PGStore) Get(ctx context.Context, ownerID, id string) (*UserFile, error) {
 	if !validID(id) {
 		return nil, ErrNotFound
 	}
-	f, err := scanFile(s.pool.QueryRow(ctx,
+	return s.fileWithKBs(ctx, s.pool.QueryRow(ctx,
 		`SELECT `+fileCols+` FROM user_files WHERE id = $1::uuid AND owner_user_id = $2::uuid`, id, ownerID))
+}
+
+// GetKBCopyByHash also finds a topic copy backed by an independent library file.
+func (s *PGStore) GetKBCopyByHash(ctx context.Context, kbID, ownerID, hash string) (string, error) {
+	return TopicCopyByHash(ctx, s.pool, kbID, ownerID, hash)
+}
+
+// TopicCopyByHash runs on the pool during preflight and inside the topic insert transaction.
+func TopicCopyByHash(ctx context.Context, q pgxutil.Querier, kbID, ownerID, hash string) (string, error) {
+	var id string
+	err := q.QueryRow(ctx, `SELECT f.id::text FROM files f JOIN user_files uf ON uf.id = f.user_file_id
+		WHERE f.kb_id = $1 AND uf.owner_user_id = $2 AND uf.sha256 = $3
+		ORDER BY f.created_at, f.id LIMIT 1`, kbID, ownerID, hash).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// ListedByHash returns the preferred listed match if present, else the ordinary
+// listed row, else the oldest listed copy (id breaks ties), or ErrNotFound.
+func (s *PGStore) ListedByHash(ctx context.Context, ownerID, hash, preferredID string) (*UserFile, error) {
+	return s.fileWithKBs(ctx, s.pool.QueryRow(ctx,
+		`SELECT `+fileCols+` FROM user_files uf WHERE uf.owner_user_id = $1::uuid AND uf.sha256 = $2
+		AND uf.scope = 'library' AND `+listedFileSQL+`
+		ORDER BY (uf.id::text = $3) DESC, (uf.separate_copy_id IS NOT NULL), uf.created_at, uf.id LIMIT 1`, ownerID, hash, preferredID))
+}
+
+func (s *PGStore) fileWithKBs(ctx context.Context, row pgx.Row) (*UserFile, error) {
+	f, err := scanFile(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -233,18 +401,21 @@ func (s *PGStore) Get(ctx context.Context, ownerID, id string) (*UserFile, error
 	if err := s.fillKBs(ctx, []UserFile{*f}, func(i int, l KBLink) { f.KBs = append(f.KBs, l) }); err != nil {
 		return nil, err
 	}
+	if err := s.fillResearch(ctx, []UserFile{*f}, func(_ int, m *ResearchMeta) { f.Research = m }); err != nil {
+		return nil, err
+	}
 	return f, nil
 }
 
 func (s *PGStore) List(ctx context.Context, ownerID string, limit, offset int) ([]UserFile, int, error) {
 	var total int
 	if err := s.pool.QueryRow(ctx,
-		`SELECT COUNT(*)::int FROM user_files WHERE owner_user_id = $1::uuid AND scope = 'library'`, ownerID).Scan(&total); err != nil {
+		`SELECT COUNT(*)::int FROM user_files uf WHERE uf.owner_user_id = $1::uuid AND uf.scope = 'library' AND `+listedFileSQL, ownerID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+fileCols+` FROM user_files
-		WHERE owner_user_id = $1::uuid AND scope = 'library'
-		ORDER BY created_at DESC, id LIMIT $2 OFFSET $3`, ownerID, limit, offset)
+	rows, err := s.pool.Query(ctx, `SELECT `+fileCols+` FROM user_files uf
+		WHERE uf.owner_user_id = $1::uuid AND uf.scope = 'library' AND `+listedFileSQL+`
+		ORDER BY uf.created_at DESC, uf.id LIMIT $2 OFFSET $3`, ownerID, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -264,8 +435,62 @@ func (s *PGStore) List(ctx context.Context, ownerID string, limit, offset int) (
 	if err := s.fillKBs(ctx, items, func(i int, l KBLink) { items[i].KBs = append(items[i].KBs, l) }); err != nil {
 		return nil, 0, err
 	}
+	if err := s.fillResearch(ctx, items, func(i int, m *ResearchMeta) { items[i].Research = m }); err != nil {
+		return nil, 0, err
+	}
 	return items, total, nil
 }
+
+// fillResearch loads the runs that wrote the research reports among files
+// with one query and calls set(index, meta) for each.
+func (s *PGStore) fillResearch(ctx context.Context, files []UserFile, set func(i int, m *ResearchMeta)) error {
+	idx := map[string]int{}
+	var ids []string
+	for i, f := range files {
+		if f.Origin == OriginResearch {
+			ids = append(ids, f.ID)
+			idx[f.ID] = i
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ON (user_file_id) user_file_id::text, id::text, goal, mode, language,
+		       COALESCE(kb_id::text, ''), created_at, source_urls
+		  FROM research_runs WHERE user_file_id = ANY($1::uuid[])
+		 ORDER BY user_file_id, created_at DESC`, ids)
+	if err != nil {
+		return fmt.Errorf("load research runs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ufID string
+		var raw []byte
+		m := &ResearchMeta{}
+		if err := rows.Scan(&ufID, &m.RunID, &m.Goal, &m.Mode, &m.Language, &m.KBID, &m.CreatedAt, &raw); err != nil {
+			return fmt.Errorf("load research runs: %w", err)
+		}
+		if err := json.Unmarshal(raw, &m.URLs); err != nil || m.URLs == nil {
+			m.URLs = []string{}
+		}
+		set(idx[ufID], m)
+	}
+	return rows.Err()
+}
+
+// listedFileSQL keeps a library file (alias uf) in the caller's list unless
+// it is a web page (origin url or crawl) that was imported into a topic and
+// is in none the caller owns: such a page (imported into a public topic) is
+// that topic's source, managed there. It stays reachable by id but is not
+// listed. A page in no topic is listed, as a file of its own, and so is one
+// the caller only shared from the library (from-library copies have
+// files.origin 'upload').
+const listedFileSQL = `NOT (uf.origin IN ('url', 'crawl')
+	AND EXISTS (SELECT 1 FROM files f WHERE f.user_file_id = uf.id AND f.origin IN ('url', 'crawl'))
+	AND NOT EXISTS (SELECT 1 FROM files f
+	                  JOIN kb_members m ON m.kb_id = f.kb_id AND m.user_id = uf.owner_user_id AND m.role = 'owner'
+	                 WHERE f.user_file_id = uf.id))`
 
 // fillKBs loads the KB copies of files with one query and calls add(index, link)
 // for each, in creation order.
@@ -337,20 +562,29 @@ type usageRow struct {
 	Name        string `db:"name"`
 	Visibility  string `db:"visibility"`
 	MemberCount int    `db:"member_count"`
+	CitedOnly   bool   `db:"cited_only"`
 }
 
 func (s *PGStore) Usage(ctx context.Context, ownerID, id string) ([]KBUsage, error) {
 	if _, err := s.Get(ctx, ownerID, id); err != nil {
 		return nil, err
 	}
+	// The KBs holding a copy, then those that only cite a removed copy
+	// whose old version is this file (file_replacements).
 	rows, err := pgxutil.QueryRows[usageRow](ctx, s.pool, `
 		SELECT kb.id::text AS id, kb.name AS name, kb.visibility::text AS visibility,
-		       (SELECT COUNT(*)::int FROM kb_members m WHERE m.kb_id = kb.id) AS member_count
-		  FROM files f
-		  JOIN user_files uf ON uf.id = f.user_file_id
-		  JOIN knowledge_bases kb ON kb.id = f.kb_id
-		 WHERE uf.id = $2::uuid AND uf.owner_user_id = $1::uuid
-		 ORDER BY kb.name`, ownerID, id)
+		       (SELECT COUNT(*)::int FROM kb_members m WHERE m.kb_id = kb.id) AS member_count,
+		       u.cited_only
+		  FROM (
+		        SELECT f.kb_id, false AS cited_only FROM files f WHERE f.user_file_id = $2::uuid
+		        UNION
+		        SELECT r.kb_id, true FROM file_replacements r
+		         WHERE r.old_user_file_id = $2::uuid
+		           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.user_file_id = $2::uuid AND f.kb_id = r.kb_id)
+		       ) u
+		  JOIN knowledge_bases kb ON kb.id = u.kb_id
+		  JOIN user_files uf ON uf.id = $2::uuid AND uf.owner_user_id = $1::uuid
+		 ORDER BY u.cited_only, kb.name`, ownerID, id)
 	if err != nil {
 		return nil, err
 	}

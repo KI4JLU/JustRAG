@@ -1,5 +1,7 @@
 import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import axios from 'axios';
+import { offerVersion } from '../components/files/versionStore';
+import { notifyLibraryChanged, type LibraryFile, type VersionCandidate } from './useLibraryFiles';
 import type { KnowledgeBase, FileEntry } from '../types';
 import { API_BASE_URL } from '../api';
 import { MAX_FILES_PER_KB, MAX_FILES_PER_GLOBAL_KB } from '../constants';
@@ -11,10 +13,16 @@ import { uploadFailureMessage, userErrorMessage } from '../utils/userErrors';
 import { markdownSourceTitle } from '../utils/textSourceTitle';
 import { unlistableKbId } from '../utils/kbAccess';
 
+export interface TextDuplicateChoice { onDuplicate: 'use_existing' | 'create_new'; duplicateOf: string }
+export type DuplicateTextFile = Pick<LibraryFile, 'id' | 'name' | 'createdAt' | 'kbs'>;
+export type AddTextResult = 'added' | 'failed' | 'duplicate_file_unavailable' | 'already_in_kb' | DuplicateTextFile;
+
 interface UseFileManagementParams {
   currentKb: KnowledgeBase | null;
   /** Asked before a batch goes out (the storage notice); false drops the files. */
   confirmUpload?: () => Promise<boolean>;
+  /** The signed-in user: an upload's version suggestion is offered to them only. */
+  userId?: string;
 }
 
 /** A file whose upload is still running: listed from the drop on, until its
@@ -27,7 +35,7 @@ export interface PendingUpload {
   origin: 'upload';
 }
 
-export function useFileManagement({ currentKb, confirmUpload }: UseFileManagementParams) {
+export function useFileManagement({ currentKb, confirmUpload, userId }: UseFileManagementParams) {
   const { t, language } = useTheme();
   const { showConfirm } = useModalContext();
   const toast = useToast();
@@ -58,6 +66,7 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
   useEffect(() => { openKbId.current = currentKb?.id; }, [currentKb?.id]);
   // The KB whose list `files` holds (filesKbId, readable from callbacks).
   const listKbId = useRef<string | null>(null);
+  const listSeq = useRef(0);
   // Files deleted here: an upload response arriving later must not bring one back.
   const deletedIds = useRef(new Set<string>());
 
@@ -78,12 +87,14 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
       return;
     }
     const epoch = listEpoch.current;
+    // Only the latest request for the list may write it: an older answer arriving late would undo a newer one.
+    const seq = ++listSeq.current;
     try {
       // Request a high limit — the chat UI needs the full file list to show
       // accurate counts and let users select files. The backend defaults to
       // limit=50 which truncates KBs with large Confluence imports.
       const res = await axios.get(`${API_BASE_URL}/api/kb/${kbId}/files?limit=10000`, { signal });
-      if (epoch !== listEpoch.current || kbId !== openKbId.current) return;
+      if (epoch !== listEpoch.current || kbId !== openKbId.current || seq !== listSeq.current) return;
       const filesWithSelection = res.data.map((file: FileEntry) => ({
         ...file,
         selected: file.selected !== undefined ? file.selected : true
@@ -119,7 +130,13 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
       const interval = setInterval(() => {
         fetchFiles(currentKbId);
       }, 2000);
-      return () => clearInterval(interval);
+      return () => {
+        clearInterval(interval);
+        // Once processing settles, read once more: a finished library replace
+        // removes the old copy right after the new one completes (Atlas#242).
+        const id = currentKbId;
+        setTimeout(() => { if (openKbId.current === id) void fetchFiles(id); }, 2500);
+      };
     }
   }, [hasProcessingFiles, currentKbId, fetchFiles]);
 
@@ -148,6 +165,8 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
     setPendingUploads(prev => [...batch.map(b => b.row), ...prev]);
 
     setUploading(true);
+    // Who uploads: a late response of this batch is offered to them only.
+    const batchOwner = userId;
     try {
       const UPLOAD_CONCURRENCY = 3;
       let nextIndex = 0;
@@ -158,8 +177,13 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
           const formData = new FormData();
           formData.append('file', file);
           try {
-            const res = await axios.post<FileEntry>(`${API_BASE_URL}/api/kb/${kbId}/files`, formData);
+            const res = await axios.post<FileEntry & { versionCandidates?: VersionCandidate[] }>(`${API_BASE_URL}/api/kb/${kbId}/files`, formData);
             const created = res.data;
+            // A new library file whose name looks like an existing one's: ask
+            // whether it replaces it (Atlas#242). Default: keep both.
+            if (created.userFileId && created.versionCandidates?.length && batchOwner) {
+              offerVersion({ ownerId: batchOwner, newFile: { id: created.userFileId, name: created.name }, candidates: created.versionCandidates });
+            }
             if (openKbId.current === kbId && listKbId.current === kbId && !deletedIds.current.has(created.id)) {
               listEpoch.current++;
               // Counted now, before its pending row goes: a batch starting
@@ -185,7 +209,7 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
     } finally {
       setUploading(false);
     }
-  }, [currentKb, setPendingUploads, fetchFiles, t, language, toast, confirmUpload]);
+  }, [currentKb, setPendingUploads, fetchFiles, t, language, toast, confirmUpload, userId]);
 
   const uploads = useMemo(
     () => pendingUploads.filter(u => u.kbId === currentKb?.id),
@@ -303,23 +327,36 @@ export function useFileManagement({ currentKb, confirmUpload }: UseFileManagemen
     await uploadFilesBatch(dropped);
   }, [currentKb, uploadFilesBatch]);
 
-  const handleTextSourceAdd = useCallback(async () => {
-    if (!currentKb || !textSourceContent.trim()) return;
+  const handleTextSourceAdd = useCallback(async (decision?: TextDuplicateChoice): Promise<AddTextResult> => {
+    if (!currentKb || !textSourceContent.trim()) return 'failed';
 
     setUploading(true);
-
+    const sentTitle = textSourceTitle;
+    const sentContent = textSourceContent;
+    const title = markdownSourceTitle(sentTitle);
     try {
       await axios.post(`${API_BASE_URL}/api/kb/${currentKb.id}/text`, {
-        // `.md` suffix: marks the source as markdown for the preview.
-        title: markdownSourceTitle(textSourceTitle),
-        content: textSourceContent
+        title, content: sentContent, ...decision,
       });
       await fetchFiles(currentKb.id);
-      setTextSourceTitle('');
-      setTextSourceContent('');
-    } catch (err: unknown) {
-      console.error('Text source add failed:', err);
-      toast.error(userErrorMessage(err, t, { fallbackKey: 'addTextFailed' }));
+      notifyLibraryChanged(currentKb.id);
+      // The text is in the topic even if the user switched topics meanwhile:
+      // clear the draft unless it was edited since it was sent.
+      setTextSourceTitle(prev => (prev === sentTitle ? '' : prev));
+      setTextSourceContent(prev => (prev === sentContent ? '' : prev));
+      return 'added';
+    } catch (err) {
+      if (currentKb.id !== openKbId.current) return 'failed';
+      const response = axios.isAxiosError<{ code?: string; file?: DuplicateTextFile }>(err) ? err.response : undefined;
+      const conflict = response?.status === 409 ? response.data : undefined;
+      if (conflict?.code === 'duplicate_content' && Array.isArray(conflict.file?.kbs)) return conflict.file;
+      toast.error(userErrorMessage(err, t, { name: title, fallbackKey: 'addTextFailed' }));
+      if (decision && conflict?.code === 'duplicate_file_unavailable') return 'duplicate_file_unavailable';
+      if (conflict?.code === 'already_in_kb') {
+        await fetchFiles(currentKb.id);
+        return currentKb.id === openKbId.current ? 'already_in_kb' : 'failed';
+      }
+      return 'failed';
     } finally {
       setUploading(false);
     }

@@ -12,7 +12,7 @@ import (
 // This list is the single source of truth for upload-time validation: the
 // factory's TextParser is a catch-all that accepts *anything*, so it cannot be
 // used to decide whether a file is "supported" — an unsupported binary like a
-// legacy .doc would silently fall through to it and be ingested as garbage. The
+// legacy .doc falls through to it and only fails there (ErrBinaryContent). The
 // upload handler consults this allowlist instead (see IsSupportedExtension) to
 // reject such files up front rather than letting them sit in a KB with an
 // ingestion error.

@@ -8,10 +8,10 @@ import type { KnowledgeBase } from '../types';
 vi.mock('axios');
 const mockedAxios = vi.mocked(axios, true);
 
-// removeKb's own delete-vs-leave-vs-unsubscribe decision is useKbRemoval's
+// removeKb's own delete-vs-leave decision is useKbRemoval's
 // job (covered by useKbRemoval.test.ts); here it's mocked so these tests can
 // drive handleDeleteKB purely through its return value ('deleted' / 'left' /
-// 'unsubscribed' / 'cancelled').
+// 'left' / 'cancelled').
 const removeKb = vi.fn();
 vi.mock('./useKbRemoval', () => ({
   useKbRemoval: () => ({ removeKb, removing: false }),
@@ -41,38 +41,31 @@ const personalKb: KnowledgeBase = {
   userId: 'owner-1',
   createdAt: '2026-01-01T00:00:00Z',
   isPro: false,
-  aiConfigId: null,
-  chatModel: null,
-  embeddingModel: null,
-  rerankModel: null,
-  ttsModel: null,
   myRole: 'owner',
 };
 
-const subscribedGlobalKb: KnowledgeBase = {
+const joinedGlobalKb: KnowledgeBase = {
   id: 'kb-2',
   name: 'Katalog-KB',
   description: null,
   userId: null,
   createdAt: '2026-01-01T00:00:00Z',
   isPro: false,
-  aiConfigId: null,
-  chatModel: null,
-  embeddingModel: null,
-  rerankModel: null,
-  ttsModel: null,
   isGlobal: true,
   isPublished: true,
+  myRole: 'view',
   visibility: 'public',
 };
 
 const handleGoHome = vi.fn();
 
 const setCurrentKb = vi.fn();
+const onTopicChatsRemoved = vi.fn();
 
 function setup() {
   return renderHook(() => useKnowledgeBases({
     onKBSelected: vi.fn(),
+    onTopicChatsRemoved,
     handleGoHome,
     setCurrentKb,
     setIsPro: vi.fn(),
@@ -113,21 +106,35 @@ describe('useKnowledgeBases handleDeleteKB', () => {
   });
 
   // The latent bug the reviewer flagged the refetch-only version as fixing:
-  // a KB living in globalKbs (a subscription) must be spliced out of
+  // a KB living in globalKbs (a public membership) must be spliced out of
   // globalKbs, not kbs — splicing the wrong array would leave a stale card.
-  it('removes a subscribed KB from globalKbs, not kbs', async () => {
+  it('removes a joined KB from globalKbs, not kbs', async () => {
     mockedAxios.get.mockResolvedValue({ data: [] });
-    removeKb.mockResolvedValue('unsubscribed');
+    removeKb.mockResolvedValue('left');
 
     const { result } = setup();
-    act(() => { result.current.setGlobalKbs([subscribedGlobalKb]); });
+    act(() => { result.current.setGlobalKbs([joinedGlobalKb]); });
 
     await act(async () => {
-      await result.current.handleDeleteKB(subscribedGlobalKb, fakeEvent);
+      await result.current.handleDeleteKB(joinedGlobalKb, fakeEvent);
     });
 
     expect(result.current.globalKbs).toEqual([]);
     expect(mockedAxios.get).toHaveBeenCalled();
+  });
+
+  // Oracle: the history lists only chats of topics the caller can open
+  // (GET /api/chats) — kept chats of a topic left out of sight go too.
+  it.each([
+    ['left', false], ['left-hidden', true], ['left-and-deleted-chats', true], ['deleted', true],
+  ] as const)('updates local history after %s', async (outcome, deletesChats) => {
+    mockedAxios.get.mockResolvedValue({ data: [] });
+    removeKb.mockResolvedValue(outcome);
+    const { result } = setup();
+
+    await act(() => result.current.handleDeleteKB(joinedGlobalKb, fakeEvent));
+
+    expect(onTopicChatsRemoved.mock.calls).toEqual(deletesChats ? [[joinedGlobalKb.id]] : []);
   });
 
   // Navigation must not wait on the network. Deleting the KB you are currently
@@ -150,6 +157,21 @@ describe('useKnowledgeBases handleDeleteKB', () => {
     expect(mockedAxios.get).toHaveBeenCalled();
 
     await act(async () => { resolveGet({ data: [] }); await Promise.resolve(); });
+  });
+
+  // A topic the caller holds no membership of answers 404 on leave: say so
+  // and reconcile, instead of the generic retry text.
+  it('reports a missing membership and refetches the list', async () => {
+    mockedAxios.get.mockResolvedValue({ data: [] });
+    mockedAxios.isAxiosError.mockReturnValueOnce(true);
+    removeKb.mockRejectedValue({ response: { status: 404, data: {} } });
+    const { result } = setup();
+
+    await act(() => result.current.handleDeleteKB(joinedGlobalKb, fakeEvent));
+
+    expect(toastError).toHaveBeenCalledExactlyOnceWith('leaveTopicNotMember');
+    expect(mockedAxios.get).toHaveBeenCalled();
+    expect(handleGoHome).not.toHaveBeenCalled();
   });
 
   it('leaves local state untouched when the removal is cancelled', async () => {
@@ -215,19 +237,19 @@ describe('useKnowledgeBases handleRenameKB', () => {
     const updater = setCurrentKb.mock.calls[0][0] as (prev: KnowledgeBase | null) => KnowledgeBase | null;
     expect(typeof updater).toBe('function');
     expect(updater(null)).toBeNull();
-    expect(updater(subscribedGlobalKb)).toBe(subscribedGlobalKb);
+    expect(updater(joinedGlobalKb)).toBe(joinedGlobalKb);
     expect(updater(personalKb)).toEqual(renamed);
   });
 
   it('updates a public KB in globalKbs', async () => {
     showPrompt.mockResolvedValue('Katalog 2');
-    const renamed = { ...subscribedGlobalKb, name: 'Katalog 2' };
-    mockedAxios.patch.mockResolvedValue({ data: patchResponse(subscribedGlobalKb, 'Katalog 2') });
+    const renamed = { ...joinedGlobalKb, name: 'Katalog 2' };
+    mockedAxios.patch.mockResolvedValue({ data: patchResponse(joinedGlobalKb, 'Katalog 2') });
 
     const { result } = setup();
-    act(() => { result.current.setGlobalKbs([subscribedGlobalKb]); });
+    act(() => { result.current.setGlobalKbs([joinedGlobalKb]); });
 
-    await act(async () => { await result.current.handleRenameKB(subscribedGlobalKb); });
+    await act(async () => { await result.current.handleRenameKB(joinedGlobalKb); });
 
     expect(result.current.globalKbs).toEqual([renamed]);
   });
@@ -289,7 +311,7 @@ describe('useKnowledgeBases fetchKBs paging', () => {
   function pagingServer(rows: KnowledgeBase[], opts: { ignoreOffset?: boolean } = {}) {
     mockedAxios.get.mockImplementation(async (url: string, config?: AxiosRequestConfig) => {
       const params = config?.params as { limit?: number; offset?: number } | undefined;
-      if (url.endsWith('/api/kb/global')) return { data: [subscribedGlobalKb] };
+      if (url.endsWith('/api/kb/global')) return { data: [joinedGlobalKb] };
       if (url.endsWith('/api/kb')) {
         const limit = Math.min(params?.limit ?? 50, 100);
         const offset = opts.ignoreOffset ? 0 : (params?.offset ?? 0);
@@ -319,7 +341,7 @@ describe('useKnowledgeBases fetchKBs paging', () => {
     ]);
     expect(KB_LIST_PAGE_SIZE).toBe(100); // API.md's maximum page size
     // The global list is one unpaged request.
-    expect(result.current.globalKbs).toEqual([subscribedGlobalKb]);
+    expect(result.current.globalKbs).toEqual([joinedGlobalKb]);
   });
 
   it('stops after the first page when it is short', async () => {
@@ -371,27 +393,27 @@ describe('useKnowledgeBases saveKbSettings', () => {
     // The full row the server re-reads after the write. fileCount moved on
     // the server meanwhile (an ingest finished) — the client did not send it,
     // so seeing 8 proves the row was replaced, not patched with `data`.
-    const patched: KnowledgeBase = { ...starred, chatModel: 'gpt-x', fileCount: 8 };
+    const patched: KnowledgeBase = { ...starred, headerText: 'Hello', fileCount: 8 };
     mockedAxios.patch.mockResolvedValue({ data: patched });
 
     const { result } = setup();
     act(() => { result.current.setKbs([starred]); });
 
-    await act(async () => { await result.current.saveKbSettings('kb-1', { chatModel: 'gpt-x' }); });
+    await act(async () => { await result.current.saveKbSettings('kb-1', { headerText: 'Hello' }); });
 
-    expect(mockedAxios.patch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-1$/), { chatModel: 'gpt-x' });
+    expect(mockedAxios.patch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-1$/), { headerText: 'Hello' });
     const [saved] = result.current.kbs;
     expect(saved.isFavorite).toBe(true);
     expect(saved.userCategoryIds).toEqual(['cat-1']);
     expect(saved.memberCount).toBe(3);
     expect(saved.myRole).toBe('owner');
-    expect(saved.chatModel).toBe('gpt-x');
+    expect(saved.headerText).toBe('Hello');
     expect(saved.fileCount).toBe(8);
   });
 
   it('replaces a public topic in globalKbs and leaves kbs alone', async () => {
-    const globalStarred: KnowledgeBase = { ...subscribedGlobalKb, isFavorite: true, memberCount: 40 };
-    mockedAxios.patch.mockResolvedValue({ data: { ...globalStarred, rerankModel: 'rr-1' } });
+    const globalStarred: KnowledgeBase = { ...joinedGlobalKb, isFavorite: true, memberCount: 40 };
+    mockedAxios.patch.mockResolvedValue({ data: { ...globalStarred, headerText: 'Hello' } });
 
     const { result } = setup();
     act(() => {
@@ -399,22 +421,22 @@ describe('useKnowledgeBases saveKbSettings', () => {
       result.current.setGlobalKbs([globalStarred]);
     });
 
-    await act(async () => { await result.current.saveKbSettings('kb-2', { rerankModel: 'rr-1' }); });
+    await act(async () => { await result.current.saveKbSettings('kb-2', { headerText: 'Hello' }); });
 
-    expect(result.current.globalKbs).toEqual([{ ...globalStarred, rerankModel: 'rr-1' }]);
+    expect(result.current.globalKbs).toEqual([{ ...globalStarred, headerText: 'Hello' }]);
     expect(result.current.kbs).toEqual([personalKb]);
   });
 
   it('updates the open KB only when it is the saved one', async () => {
-    const patched: KnowledgeBase = { ...starred, chatModel: 'gpt-x' };
+    const patched: KnowledgeBase = { ...starred, headerText: 'Hello' };
     mockedAxios.patch.mockResolvedValue({ data: patched });
 
     const { result } = setup();
-    await act(async () => { await result.current.saveKbSettings('kb-1', { chatModel: 'gpt-x' }); });
+    await act(async () => { await result.current.saveKbSettings('kb-1', { headerText: 'Hello' }); });
 
     const updater = setCurrentKb.mock.calls[0][0] as (prev: KnowledgeBase | null) => KnowledgeBase | null;
     expect(updater(null)).toBeNull();
-    expect(updater(subscribedGlobalKb)).toBe(subscribedGlobalKb);
+    expect(updater(joinedGlobalKb)).toBe(joinedGlobalKb);
     expect(updater(starred)).toEqual(patched);
   });
 
@@ -424,7 +446,7 @@ describe('useKnowledgeBases saveKbSettings', () => {
     act(() => { result.current.setKbs([starred]); });
 
     await act(async () => {
-      await expect(result.current.saveKbSettings('kb-1', { chatModel: 'gpt-x' })).rejects.toThrow('403');
+      await expect(result.current.saveKbSettings('kb-1', { headerText: 'Hello' })).rejects.toThrow('403');
     });
 
     expect(result.current.kbs).toEqual([starred]);
@@ -448,10 +470,10 @@ describe('useKnowledgeBases handleToggleFavorite', () => {
     const { result } = setup();
     act(() => {
       result.current.setKbs([personalKb]);
-      result.current.setGlobalKbs([subscribedGlobalKb]);
+      result.current.setGlobalKbs([joinedGlobalKb]);
     });
 
-    await act(async () => { await result.current.handleToggleFavorite(subscribedGlobalKb, fakeEvent); });
+    await act(async () => { await result.current.handleToggleFavorite(joinedGlobalKb, fakeEvent); });
 
     expect(mockedAxios.put).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-2\/favorite$/));
     expect(result.current.globalKbs[0].isFavorite).toBe(true);

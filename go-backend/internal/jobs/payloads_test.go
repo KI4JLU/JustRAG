@@ -79,12 +79,15 @@ func TestQueueAndTaskTypeConstants(t *testing.T) {
 		{TypeURLProcessing, "url-processing"},
 		{TypeRSSPoll, "rss-poll"},
 		{TypeReEmbedding, "re-embedding"},
-		{TypeResearchExecution, "research-execution"},
+		{TypeResearchExecution, "research-run"},
+		{TypeResearchExecutionLegacy, "research-execution"},
 		{TypeContentGeneration, "content-generation"},
 		{TypeConfluenceSync, "confluence-sync"},
 		{TypeCrawl, "crawl"},
 		{TypeEvalRun, "eval-run"},
 		{TypeEvalScheduled, "eval-scheduled"},
+		{TypeNotificationEmail, "notification-email"},
+		{TypeWebSourceSync, "web-source-sync"},
 	}
 	for _, c := range cases {
 		if c.got != c.want {

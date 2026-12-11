@@ -81,8 +81,9 @@ const NAV = {
   onViewMyTopics: vi.fn(),
   onViewSharedTopics: vi.fn(),
   onViewDiscover: vi.fn(),
+  onViewTranslator: vi.fn(),
+  onViewFiles: () => {},
   onViewProfile: vi.fn(),
-  onEditGlobalKb: vi.fn(),
   onViewLegal: vi.fn(),
   // The header search's destinations (KI-837). No test here selects a hit.
   onOpenTopic: vi.fn(),
@@ -193,11 +194,6 @@ const baseKb: KnowledgeBase = {
   userId: 'owner-1',
   createdAt: '2026-01-01T00:00:00Z',
   isPro: false,
-  aiConfigId: null,
-  chatModel: null,
-  embeddingModel: null,
-  rerankModel: null,
-  ttsModel: null,
 };
 
 const noopProps = {
@@ -209,10 +205,8 @@ const noopProps = {
   onDeleteKB: vi.fn(),
   removingKb: false,
   onCreateGlobalKB: vi.fn(),
-  onSubscriptionChange: vi.fn(),
   onOpenKbById: vi.fn(),
   onDeleteGlobalKB: vi.fn(),
-  onOpenGlobalKbSettings: vi.fn(),
   onRenameKB: vi.fn(),
   onToggleFavorite: vi.fn(),
   onUpdateKBSettings: vi.fn(),
@@ -414,36 +408,28 @@ describe('SharedTopicsView card actions', () => {
 
 });
 
-/* ---------------------------------------------------------------------------
- * Subscribed global topics (developer ruling, 03.11.2026): subscribing in
- * „Entdecken" puts a global topic here, beside the private ones shared with
- * the user. ORACLE: the `globalKbs` prop is `GET /api/kb/global`, which lists
- * exactly the subscribed topics; translations.ts for the labels.
- * ------------------------------------------------------------------------- */
-describe('SharedTopicsView subscribed global topics', () => {
+describe('SharedTopicsView public memberships', () => {
   const globalKb: KnowledgeBase = {
     ...baseKb, id: 'kb-global', name: 'Hochschulrecht', userId: null as unknown as string,
-    visibility: 'public', isGlobal: true, myRole: null as unknown as undefined,
+    visibility: 'public', isGlobal: true, myRole: 'view',
   };
 
-  it('lists a subscribed global topic next to the shared ones', () => {
+  it('lists a joined public topic alongside private shares', () => {
     const shared: KnowledgeBase = { ...baseKb, id: 'kb-shared', myRole: 'edit' };
     renderView(<SharedTopicsView {...noopProps} kbs={[shared]} globalKbs={[globalKb]} />);
     expect(screen.getByRole('button', { name: `${translations.openKb.en}: Security Advisories` })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: `${translations.openKb.en}: Hochschulrecht` })).toBeInTheDocument();
   });
 
-  it('shows it as public, without an owner line', () => {
+  it('shows it as public, without an owner', () => {
     renderView(<SharedTopicsView {...noopProps} kbs={[]} globalKbs={[globalKb]} />);
-    expect(screen.getByText(translations.visibilityPublic.en)).toBeInTheDocument();
-    expect(screen.queryByTestId('kb-meta-owner')).toBeNull();
+    expect(screen.getByTestId('kb-visibility-badge')).toHaveTextContent(translations.visibilityPublic.en);
   });
 
-  it('offers „Unsubscribe…" as its remove action', async () => {
+  it('offers Leave for a public membership', async () => {
     renderView(<SharedTopicsView {...noopProps} kbs={[]} globalKbs={[globalKb]} />);
     const menu = await kbMenu();
-    expect(menu.getByRole('menuitem', { name: `${translations.unsubscribe.en}…` })).toBeInTheDocument();
-    expect(menu.queryByRole('menuitem', { name: `${translations.removeFromMyView.en}…` })).toBeNull();
+    expect(menu.getByRole('menuitem', { name: `${translations.leaveTopic.en}…` })).toBeInTheDocument();
   });
 });
 

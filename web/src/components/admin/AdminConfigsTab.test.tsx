@@ -273,14 +273,14 @@ describe('AdminConfigsTab — control census', () => {
         // entries leave web/eslint-suppressions.json, which only holds if no raw
         // <button> survives.
         //
-        // The marker is `active:scale-95`, not `rounded-action`: `size="icon"`
+        // The marker is `disabled:opacity-60` (DS Button base), not `rounded-action`: `size="icon"`
         // adds `rounded-full`, and tailwind-merge resolves that conflict by
         // dropping `rounded-action` from the class list.
         const strays = renderBothScreens().flatMap(c => Array.from(c.querySelectorAll('button'))).filter(b => {
             if (b.getAttribute('role') === 'checkbox') return false; // DS Checkbox
             if (b.getAttribute('role') === 'combobox') return false; // DS SelectTrigger
             if (b.closest('[data-slot="breadcrumb"]')) return false; // DS BreadcrumbBack
-            return !b.className.split(/\s+/).includes('active:scale-95'); // DS Button
+            return !b.className.split(/\s+/).includes('disabled:opacity-60'); // DS Button
         });
 
         expect(strays.map(b => b.getAttribute('aria-label') || b.textContent?.trim())).toEqual([]);
@@ -401,7 +401,7 @@ describe('AdminConfigsTab — per-job model selects', () => {
         // the item with value '' still exists so the choice can be taken back.
         renderTab({ showForm: false });
         expect(screen.getByRole('combobox', { name: tMock('cragGraderModel') }))
-            .toHaveTextContent(tMock('useKbDefaultModel'));
+            .toHaveTextContent(tMock('useDefaultModel'));
     });
 
     it('shows a stored value even when it is no longer in the catalogue', () => {
@@ -442,7 +442,7 @@ describe('AdminConfigsTab — per-job model selects', () => {
         await userEvent.click(screen.getByRole('combobox', { name: tMock('modelTierFast') }));
         const options = await screen.findAllByRole('option');
         expect(options.map(o => o.textContent)).toEqual([
-            tMock('useKbDefaultModel'),
+            tMock('useDefaultModel'),
             'gemma-4-26b (HRZ vLLM)',
             'qwen3-32b (HRZ vLLM)',
         ]);
@@ -456,7 +456,7 @@ describe('AdminConfigsTab — per-job model selects', () => {
         const { latestSiteConfigs } = renderTab({ showForm: false, siteConfigs: { model_tier_fast: 'qwen3-32b' } });
 
         await userEvent.click(screen.getByRole('combobox', { name: tMock('modelTierFast') }));
-        await userEvent.click(await screen.findByRole('option', { name: tMock('useKbDefaultModel') }));
+        await userEvent.click(await screen.findByRole('option', { name: tMock('useDefaultModel') }));
 
         expect(latestSiteConfigs().model_tier_fast).toBe('');
     });
@@ -485,7 +485,7 @@ describe('AdminConfigsTab — submit', () => {
         renderTab({ showForm: false });
 
         await userEvent.click(screen.getByRole('combobox', { name: tMock('modelTierFast') }));
-        await userEvent.click(await screen.findByRole('option', { name: tMock('useKbDefaultModel') }));
+        await userEvent.click(await screen.findByRole('option', { name: tMock('useDefaultModel') }));
         expect(onSiteConfigSubmit).not.toHaveBeenCalled();
 
         await userEvent.click(screen.getByRole('button', { name: new RegExp(tMock('saveSettings'), 'i') }));

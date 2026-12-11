@@ -2,7 +2,10 @@ import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { SourcesPanel } from './SourcesPanel';
+import { openSourceDetails } from '../../hooks/sourceDetails';
 
+// The library drop toasts its result; the toast itself is not under test here.
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }) }));
 vi.mock('../sidebar/SourcesGrid', () => ({ SourcesGrid: () => <div data-testid="sources-grid" /> }));
 // The stub records its props so the manage gate handed to the list is visible.
 let sectionProps: Record<string, unknown> = {};
@@ -17,12 +20,16 @@ vi.mock('../sidebar/TextSourceModal', () => ({ TextSourceModal: () => null }));
 vi.mock('../../contexts/MobileContext', () => ({ useIsMobileContext: () => false }));
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string) => k }) }));
 const showConfirm = vi.fn(async () => true);
-vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm }) }));
+const showPrompt = vi.fn(async (): Promise<string | null> => null);
+vi.mock('../../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm, showPrompt }) }));
+const updateConfluenceSource = vi.fn();
 const handleToggleFilesSelection = vi.fn();
 const deleteFiles = vi.fn(async () => undefined);
 const deleteRssFeeds = vi.fn(async () => undefined);
 const deleteConfluenceSources = vi.fn(async () => undefined);
 const deleteGitRepoSources = vi.fn(async () => undefined);
+const deleteWebSources = vi.fn(async () => undefined);
+let webSources: Array<Record<string, unknown>> = [];
 let rssFeeds: Array<Record<string, unknown>> = [];
 let confluenceSources: Array<Record<string, unknown>> = [];
 let gitRepoSources: Array<Record<string, unknown>> = [];
@@ -38,9 +45,10 @@ vi.mock('../../contexts/KbCoreContext', () => ({
 }));
 vi.mock('../../contexts/KbDataContext', () => ({
   useKbData: () => ({
-    fileMgmt: { files, filesLoaded: true, retryAllFailed: vi.fn(), fileInputRef: { current: null }, handleToggleFilesSelection, deleteFiles },
+    fileMgmt: { files, uploads: [], filesLoaded: true, retryAllFailed: vi.fn(), fileInputRef: { current: null }, handleToggleFilesSelection, deleteFiles },
     webTools: { setToolTab: vi.fn(), searchResults: [], crawlResults: [], sourcesAddedCount: 0, setShowWebResults: vi.fn() },
-    rssFeeds, deleteRssFeeds, confluenceSources, deleteConfluenceSources, gitRepoSources, deleteGitRepoSources,
+    rssFeeds, deleteRssFeeds, confluenceSources, updateConfluenceSource, deleteConfluenceSources, gitRepoSources, deleteGitRepoSources,
+    webSources, deleteWebSources,
   }),
 }));
 
@@ -180,7 +188,8 @@ describe('SourcesPanel modes', () => {
       { id: 'c1', name: 'page', status: 'completed', origin: 'confluence', selected: false },
     ];
     rssFeeds = [{ id: 'feed-1', title: 'Feed', url: 'https://x/feed' }];
-    confluenceSources = []; gitRepoSources = [];
+    confluenceSources = []; gitRepoSources = []; webSources = [];
+    deleteWebSources.mockClear();
     handleToggleFilesSelection.mockClear(); deleteFiles.mockClear(); deleteRssFeeds.mockClear(); showConfirm.mockClear();
     deleteConfluenceSources.mockClear(); deleteGitRepoSources.mockClear();
   });
@@ -351,6 +360,99 @@ describe('SourcesPanel modes', () => {
       expect(deleteConfluenceSources).toHaveBeenCalledWith(['conf-1']);
       expect(deleteGitRepoSources).toHaveBeenCalledWith(['git-1']);
       expect(deleteFiles.mock.invocationCallOrder[0]).toBeLessThan(deleteConfluenceSources.mock.invocationCallOrder[0]);
+    });
+  });
+
+  // A Confluence source can be given a name of its own from its details
+  // dialog: an empty answer goes back to the automatic name, cancelling or an
+  // unchanged name saves nothing.
+  describe('renaming a Confluence source', () => {
+    beforeEach(() => {
+      myRole = 'admin';
+      confluenceSources = [{
+        id: 'conf-1', kbId: 'kb1', spaceKey: 'VERW002', spaceName: 'Verwaltung', rootPageTitle: null, displayName: null, issue: null,
+        status: 'active', syncSchedule: 'manual', nextSyncAt: null, lastSyncedAt: null, pageCount: 0, syncProgress: 0, syncTotal: 0,
+        errorMessage: null, createdAt: '2026-06-12T00:00:00Z',
+      }];
+      files = [];
+      rssFeeds = [];
+      gitRepoSources = [];
+      webSources = [];
+      updateConfluenceSource.mockClear();
+      showPrompt.mockReset();
+    });
+
+    const openAndRename = async () => {
+      render(<SourcesPanel />);
+      act(() => openSourceDetails({ kind: 'confluence', id: 'conf-1' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'rename' }));
+    };
+
+    it('starts from the name shown, and saves the trimmed answer', async () => {
+      showPrompt.mockResolvedValueOnce('  Mein Handbuch ');
+      await openAndRename();
+      expect(showPrompt).toHaveBeenCalledWith('sourceNamePrompt', 'Verwaltung', 'rename', expect.objectContaining({ validate: expect.any(Function) }));
+      expect(updateConfluenceSource).toHaveBeenCalledWith('conf-1', { displayName: 'Mein Handbuch' });
+    });
+
+    it('an empty answer clears the name', async () => {
+      confluenceSources = [{ ...confluenceSources[0], displayName: 'Mein Handbuch' }];
+      showPrompt.mockResolvedValueOnce('');
+      await openAndRename();
+      expect(updateConfluenceSource).toHaveBeenCalledWith('conf-1', { displayName: '' });
+    });
+
+    it.each([['cancelled', null], ['unchanged', 'Verwaltung']])('saves nothing when it is %s', async (_label, answer) => {
+      showPrompt.mockResolvedValueOnce(answer);
+      await openAndRename();
+      expect(updateConfluenceSource).not.toHaveBeenCalled();
+    });
+
+    it('refuses a name over 200 characters', async () => {
+      showPrompt.mockResolvedValueOnce(null);
+      await openAndRename();
+      const validate = (showPrompt.mock.calls[0] as unknown as [string, string, string, { validate: (v: string) => string | null }])[3].validate;
+      expect(validate('x'.repeat(200))).toBeNull();
+      expect(validate('x'.repeat(201))).toBe('sourceNameTooLong');
+    });
+
+    it('offers no Rename to a caller who cannot manage sources', async () => {
+      myRole = 'view';
+      render(<SourcesPanel />);
+      act(() => openSourceDetails({ kind: 'confluence', id: 'conf-1' }));
+      await screen.findByTestId('source-details-sync');
+      expect(screen.queryByRole('button', { name: 'rename' })).toBeNull();
+    });
+  });
+
+  // Oracle: the decision that a web source (a crawl, a fetched page) is a
+  // row like an RSS feed — its pages fold into it, it takes part in both
+  // modes, and removing it removes the source (its pages with it).
+  describe('web source rows', () => {
+    beforeEach(() => {
+      webSources = [{ id: 'web-1', kind: 'page', url: 'https://example.org/a', syncSchedule: 'manual', status: 'active' }];
+      files = [
+        { id: 'f1', name: 'a.pdf', status: 'completed', origin: 'upload', selected: true },
+        { id: 'w1', name: 'A_9e33e985.md', status: 'completed', origin: 'url', webSourceId: 'web-1', selected: false },
+      ];
+      rssFeeds = [];
+    });
+
+    it('folds the page into its source row, in the filter mode too', async () => {
+      render(<SourcesPanel />);
+      startFilter();
+      expect(keys()).toEqual(['file:f1']);
+      tick('web:web-1', true);
+      await userEvent.click(screen.getByRole('button', { name: 'confirmSourceSelection' }));
+      expect(handleToggleFilesSelection).toHaveBeenCalledWith(['f1', 'w1'], true);
+    });
+
+    it('the remove mode removes the ticked web source', async () => {
+      render(<SourcesPanel />);
+      startRemoval('web:web-1');
+      await userEvent.click(screen.getByRole('button', { name: 'removeSelected' }));
+      expect(deleteWebSources).toHaveBeenCalledWith(['web-1']);
+      expect(deleteFiles).toHaveBeenCalledWith([]);
     });
   });
 });

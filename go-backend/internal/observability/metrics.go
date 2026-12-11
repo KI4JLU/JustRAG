@@ -506,11 +506,12 @@ func RecordSearchDimMismatch() {
 // --- Reranker health --------------------------------------------------------
 
 // RerankerDegenerateStddevThreshold is the stddev floor below which the
-// reranker score distribution is considered collapsed/degenerate. Set at
-// 2.5x the empirically observed Qwen3-Reranker-via-vLLM-pooling collapse
-// band (~0.02), tight enough that bge-v2-m3 healthy distributions never
-// trigger, loose enough to catch other models exhibiting the same failure.
-const RerankerDegenerateStddevThreshold = 0.05
+// reranker score distribution is considered collapsed/degenerate. A collapsed
+// Qwen3-Reranker (vLLM pooling) sits at ~0.01-0.02. Healthy jina-reranker-v3
+// raw scores (negative ones kept) for a question the KB cannot answer spread
+// with a stddev of 0.037-0.041 over 50 chunks (measured 2026-12-09), so the
+// former 0.05 raised the alarm on ordinary off-topic questions.
+const RerankerDegenerateStddevThreshold = 0.03
 
 var (
 	rerankerScoreStddev = promauto.NewHistogram(
@@ -1305,8 +1306,9 @@ var (
 			Help: "Per-tool MCP dispatch latency in seconds. Buckets cover " +
 				"in-process built-ins (sub-100ms) through HTTP-backed remote " +
 				"tools that may take seconds. The 10s tail aligns with " +
-				"DefaultToolCallTimeout — anything beyond hits the timeout " +
-				"branch in the counter and is recorded as 10s here.",
+				"DefaultToolCallTimeout; tools with their own longer timeout " +
+				"(code_exec) land in the last bucket. A call that hits its " +
+				"timeout is counted as timeout in the counter.",
 			Buckets:     []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10},
 			ConstLabels: commonLabels,
 		},
@@ -3001,3 +3003,36 @@ func RecordJudgeRetry(judge string) {
 func JudgeRetryTotalForTest() *prometheus.CounterVec {
 	return judgeRetryTotal
 }
+
+// --- Code execution sandbox -------------------------------------------------
+
+var (
+	codeExecRunsTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "rag_code_exec_runs_total",
+			Help: "Sandbox runs of the code_exec tool by outcome: ok, error (the code " +
+				"failed), timeout, crashed, busy, unavailable. A run the user cancelled is not counted.",
+			ConstLabels: commonLabels,
+		},
+		[]string{"outcome"},
+	)
+
+	codeExecSeconds = promauto.NewHistogram(
+		prometheus.HistogramOpts{
+			Name:        "rag_code_exec_seconds",
+			Help:        "Duration of one sandbox request in seconds: queue, transfer and run.",
+			Buckets:     []float64{0.5, 1, 2, 5, 10, 20, 40, 60, 90, 150},
+			ConstLabels: commonLabels,
+		},
+	)
+)
+
+// RecordCodeExecRun counts one sandbox run. The caller passes one of the
+// outcomes in the metric's help text.
+func RecordCodeExecRun(outcome string) { codeExecRunsTotal.WithLabelValues(outcome).Inc() }
+
+// ObserveCodeExecSeconds records the duration of one sandbox request.
+func ObserveCodeExecSeconds(seconds float64) { codeExecSeconds.Observe(seconds) }
+
+// CodeExecRunsTotalForTest exposes the run counter to other test packages.
+func CodeExecRunsTotalForTest() *prometheus.CounterVec { return codeExecRunsTotal }

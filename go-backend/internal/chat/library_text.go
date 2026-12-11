@@ -8,16 +8,22 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/justrag/go-backend/internal/libfacts"
 	"github.com/justrag/go-backend/internal/libpaths"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/parser"
+	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/storage"
 	"github.com/justrag/go-backend/internal/userfiles"
 )
 
-// ErrUnsupportedType means no parser handles the library file's format.
+// ErrUnsupportedType means no parser handles the library file's format,
+// including a binary file only the catch-all text parser claims.
 var ErrUnsupportedType = errors.New("library file type is not supported")
 
 // ErrUnparseable means a parser handles the format but failed on the file's
@@ -31,10 +37,24 @@ var ErrUnparseable = errors.New("library file cannot be parsed")
 // libraryParseTimeout. Like ErrUnparseable it is a user-facing verdict.
 var ErrLibraryParseTimeout = errors.New("library file parse timed out")
 
+// ErrLibraryBusy means no parse slot freed within the admission wait. It is a
+// parse timeout to its callers (errors.Is): the user sees "took too long" and
+// may try again.
+var ErrLibraryBusy = fmt.Errorf("%w: no parse slot free", ErrLibraryParseTimeout)
+
 const (
 	// libraryParseTimeout bounds one server-side parse (pdftotext, OCR
 	// fallback, …) of one library file on the request path.
 	libraryParseTimeout = 120 * time.Second
+	// LibraryAdmissionWait bounds the wait for a parse slot on the request
+	// path. The composer uploads every attached file at once, and the
+	// upload's answer deadline (attachmentUploadWriteTimeout) counts the
+	// wait, the parse and the reply.
+	LibraryAdmissionWait = 45 * time.Second
+	// LibraryDoclingTimeout bounds the Docling attempt inside one library
+	// parse, so the built-in parser still has the rest of libraryParseTimeout
+	// when the sidecar is slow or down.
+	LibraryDoclingTimeout = 80 * time.Second
 	// libraryParseConcurrency caps concurrent server-side library parses per
 	// process (one LibraryTextSource is wired per process): OCR on a web pod
 	// is CPU-heavy, and cache hits never take a slot.
@@ -50,15 +70,164 @@ type LibraryTextSource struct {
 	factory      *parser.Factory
 	sem          chan struct{}
 	parseTimeout time.Duration
+	// screen keeps library files' screening verdicts (Atlas#246): a file
+	// read here without one is screened once. nil screens nothing.
+	screen       libscreen.Store
+	screenReader libscreen.SiteConfigReader
+	// facts keeps library files' token and page counts (Atlas#244); a file
+	// read here without them gets them recorded. nil records none.
+	facts libfacts.Store
+	// degraded holds fallback parses (Docling failed) for degradedReuseTTL:
+	// they are not cached in storage, so Docling is tried again later, but
+	// the send right after an upload must not wait for Docling twice.
+	// admissionWait bounds the wait for a parse slot (0 = as long as ctx).
+	admissionWait time.Duration
+	degradedMu    sync.Mutex
+	degraded      map[string]degradedEntry
+	now           func() time.Time
+}
+
+const (
+	// degradedReuseTTL is how long a fallback parse is reused per process.
+	degradedReuseTTL = 10 * time.Minute
+	// degradedReuseMax bounds the reused fallback parses per process.
+	degradedReuseMax = 256
+)
+
+type degradedEntry struct {
+	res     *parser.ParseResult
+	expires time.Time
+}
+
+func (s *LibraryTextSource) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// recentDegraded returns the fallback parse of fileID kept by keepDegraded,
+// if it has not expired.
+func (s *LibraryTextSource) recentDegraded(fileID string) *parser.ParseResult {
+	s.degradedMu.Lock()
+	defer s.degradedMu.Unlock()
+	e, ok := s.degraded[fileID]
+	if !ok {
+		return nil
+	}
+	if !s.clock().Before(e.expires) {
+		delete(s.degraded, fileID)
+		return nil
+	}
+	return e.res
+}
+
+// keepDegraded keeps a fallback parse for degradedReuseTTL. A full map drops
+// its expired entries, then its oldest one.
+func (s *LibraryTextSource) keepDegraded(fileID string, res *parser.ParseResult) {
+	s.degradedMu.Lock()
+	defer s.degradedMu.Unlock()
+	now := s.clock()
+	if s.degraded == nil {
+		s.degraded = make(map[string]degradedEntry)
+	}
+	if len(s.degraded) >= degradedReuseMax {
+		for id, e := range s.degraded {
+			if !now.Before(e.expires) {
+				delete(s.degraded, id)
+			}
+		}
+		if len(s.degraded) >= degradedReuseMax {
+			oldest, first := "", time.Time{}
+			for id, e := range s.degraded {
+				if oldest == "" || e.expires.Before(first) {
+					oldest, first = id, e.expires
+				}
+			}
+			delete(s.degraded, oldest)
+		}
+	}
+	s.degraded[fileID] = degradedEntry{res: res, expires: now.Add(degradedReuseTTL)}
+}
+
+// SetFacts makes Text record a library file's token and page counts when it
+// has none. The summary is written by topic ingest only: no model call on
+// the chat path.
+func (s *LibraryTextSource) SetFacts(store libfacts.Store) { s.facts = store }
+
+// countSlots bounds the background token counts per process; a read that
+// finds them busy skips counting (the next read counts).
+var countSlots = make(chan struct{}, 2)
+
+// ensureCounts records uf's token and page counts when it has none, in the
+// background: counting a large file must not delay the chat turn (nor the
+// library chat's cheap over-budget check). Spreadsheets are left out (their
+// text is a generated render). Failures are logged.
+func (s *LibraryTextSource) ensureCounts(ctx context.Context, uf *userfiles.UserFile, res *parser.ParseResult) {
+	if s.facts == nil || uf.Tokens != nil || res == nil || res.Degraded {
+		return
+	}
+	if (&parser.SpreadsheetParser{}).CanParse(uf.Mime, strings.ToLower(uf.Name)) {
+		return
+	}
+	select {
+	case countSlots <- struct{}{}:
+	default:
+		return
+	}
+	id, bctx := uf.ID, context.WithoutCancel(ctx)
+	safego.Go(func() {
+		defer func() { <-countSlots }()
+		text := libfacts.Text(res)
+		if strings.TrimSpace(text) == "" {
+			return
+		}
+		cctx, cancel := context.WithTimeout(bctx, libraryCacheWriteTimeout)
+		defer cancel()
+		if err := s.facts.RecordCounts(cctx, id, CountTokensApprox(text), libfacts.Pages(res)); err != nil {
+			logctx.From(bctx).Warn("library text: record counts failed", "user_file_id", id, "error", err)
+		}
+	})
+}
+
+// SetScreening makes Text screen each library file once for prompt
+// injection, recording the verdict with the file (a flag, never a filter).
+func (s *LibraryTextSource) SetScreening(store libscreen.Store, reader libscreen.SiteConfigReader) {
+	s.screen, s.screenReader = store, reader
+}
+
+// ensureScreened records uf's verdict when it has none. Spreadsheets are left
+// out, as at topic ingest: their text is a generated render of typed cells.
+// Failures are logged: screening never blocks reading the file.
+func (s *LibraryTextSource) ensureScreened(ctx context.Context, uf *userfiles.UserFile, res *parser.ParseResult) {
+	// A degraded parse may miss text a complete one finds: it never becomes
+	// the verdict. Spreadsheets are checked before the settings read, so a
+	// sheet attached to a chat costs nothing per turn.
+	if s.screen == nil || uf.InjectionScreened || res == nil || res.Degraded {
+		return
+	}
+	if (&parser.SpreadsheetParser{}).CanParse(uf.Mime, strings.ToLower(uf.Name)) || !libscreen.Enabled(ctx, s.screenReader) {
+		return
+	}
+	v, err := libscreen.Ensure(ctx, s.screen, s.screenReader, uf.ID, res.Text)
+	if err != nil {
+		logctx.From(ctx).Warn("library text: screening failed", "user_file_id", uf.ID, "error", err)
+		return
+	}
+	uf.InjectionScreened, uf.InjectionFlag = v.Screened, v.Flag
+	if v.Flag {
+		uf.InjectionDetail = v.Detail
+	}
 }
 
 // NewLibraryTextSource builds a source over the blob store and parser factory.
 func NewLibraryTextSource(stor storage.Storage, factory *parser.Factory) *LibraryTextSource {
 	return &LibraryTextSource{
-		stor:         stor,
-		factory:      factory,
-		sem:          make(chan struct{}, libraryParseConcurrency),
-		parseTimeout: libraryParseTimeout,
+		stor:          stor,
+		factory:       factory,
+		sem:           make(chan struct{}, libraryParseConcurrency),
+		parseTimeout:  libraryParseTimeout,
+		admissionWait: LibraryAdmissionWait,
 	}
 }
 
@@ -80,24 +249,38 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("library text %s: %w", uf.ID, err)
 	}
+	p := s.factory.GetParser(uf.Mime, uf.Name)
 	key := libpaths.ChatTextKey(uf.OwnerUserID, uf.ID)
 	if ok, err := s.stor.FileExists(ctx, key); err == nil && ok {
 		if raw, rerr := s.stor.ReadFile(ctx, key); rerr == nil {
 			var cached parser.ParseResult
-			if json.Unmarshal(raw, &cached) == nil {
+			if json.Unmarshal(raw, &cached) == nil && !parser.IsStaleBinaryText(p, &cached) {
+				s.ensureScreened(ctx, uf, &cached)
+				s.ensureCounts(ctx, uf, &cached)
 				return &cached, nil
 			}
 		}
 	}
 
-	p := s.factory.GetParser(uf.Mime, uf.Name)
 	if p == nil {
 		return nil, ErrUnsupportedType
 	}
+	if res := s.recentDegraded(uf.ID); res != nil {
+		return res, nil
+	}
 	if s.sem != nil {
+		var busy <-chan time.Time
+		if s.admissionWait > 0 {
+			t := time.NewTimer(s.admissionWait)
+			defer t.Stop()
+			busy = t.C
+		}
 		select {
 		case s.sem <- struct{}{}:
 			defer func() { <-s.sem }()
+		case <-busy:
+			logctx.From(ctx).Warn("library text: no parse slot free", "user_file_id", uf.ID, "waited", s.admissionWait)
+			return nil, ErrLibraryBusy
 		case <-ctx.Done():
 			return nil, fmt.Errorf("library text %s: %w", uf.ID, ctx.Err())
 		}
@@ -117,6 +300,9 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 		var pe *parseFailure
 		if errors.As(err, &pe) {
 			logctx.From(ctx).Warn("library text: parse failed", "user_file_id", uf.ID, "error", pe.err)
+			if errors.Is(pe.err, parser.ErrBinaryContent) {
+				return nil, ErrUnsupportedType
+			}
 			return nil, ErrUnparseable
 		}
 		return nil, fmt.Errorf("library text %s: %w", uf.ID, err)
@@ -124,7 +310,11 @@ func (s *LibraryTextSource) Text(ctx context.Context, uf *userfiles.UserFile) (*
 	if res == nil {
 		return nil, ErrUnparseable
 	}
-	if !res.Degraded {
+	s.ensureScreened(ctx, uf, res)
+	s.ensureCounts(ctx, uf, res)
+	if res.Degraded {
+		s.keepDegraded(uf.ID, res)
+	} else {
 		if raw, merr := json.Marshal(res); merr == nil {
 			// Own budget: the parse may have used nearly all of pctx.
 			wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), libraryCacheWriteTimeout)
@@ -171,4 +361,54 @@ func (s *LibraryTextSource) parseBlob(ctx context.Context, p parser.Parser, uf *
 		return nil, &parseFailure{err: err}
 	}
 	return res, nil
+}
+
+// OwnLibraryFile resolves a library file owner-scoped (*userfiles.PGStore).
+type OwnLibraryFile interface {
+	Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error)
+}
+
+// ReadOwnPages is read_file's entry point (Atlas#245): the caller's own
+// library file id, resolved owner-scoped, then ReadPages. Another user's
+// file and a missing one are userfiles.ErrNotFound.
+func (s *LibraryTextSource) ReadOwnPages(ctx context.Context, lib OwnLibraryFile, ownerID, userFileID string, from, to int) ([]parser.PageText, error) {
+	uf, err := lib.Get(ctx, ownerID, userFileID)
+	if err != nil {
+		return nil, err
+	}
+	return s.ReadPages(ctx, uf, from, to)
+}
+
+// ErrPageRange: a page read asked for pages the file does not have.
+var ErrPageRange = errors.New("library text: page range out of bounds")
+
+// ReadPages returns pages from..to (1-based, inclusive) of uf's parsed text:
+// the page-addressable read path the agent tools' read_file will use
+// (Atlas#245). It reads through Text, so once the file was read its pages
+// come from the chat-text cache without a parse. An unpaginated file is one
+// page (number 1). A page the parser left out (blank) is skipped; a range
+// with no page of the file in it is ErrPageRange. Owner-scoping is the
+// caller's job, as for Text.
+func (s *LibraryTextSource) ReadPages(ctx context.Context, uf *userfiles.UserFile, from, to int) ([]parser.PageText, error) {
+	if from < 1 || to < from {
+		return nil, ErrPageRange
+	}
+	res, err := s.Text(ctx, uf)
+	if err != nil {
+		return nil, err
+	}
+	pages := res.Pages
+	if len(pages) == 0 {
+		pages = []parser.PageText{{PageNumber: 1, Text: res.Text}}
+	}
+	var out []parser.PageText
+	for _, pg := range pages {
+		if pg.PageNumber >= from && pg.PageNumber <= to {
+			out = append(out, pg)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrPageRange
+	}
+	return out, nil
 }

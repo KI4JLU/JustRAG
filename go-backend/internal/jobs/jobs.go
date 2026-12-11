@@ -15,24 +15,33 @@ const (
 
 // Task types.
 const (
-	TypeFileProcessing       = "file-processing"
-	TypeTextProcessing       = "text-processing"
-	TypeURLProcessing        = "url-processing"
-	TypeRSSPoll              = "rss-poll"
-	TypeReEmbedding          = "re-embedding"
-	TypeKBScreening          = "kb-screening"
-	TypeResearchExecution    = "research-execution"
-	TypeContentGeneration    = "content-generation"
-	TypeConfluenceSync       = "confluence-sync"
-	TypeCrawl                = "crawl"
-	TypeEvalRun              = "eval-run"
-	TypeRAGASSample          = "ragas-sample"
-	TypeReEmbedUserMemory    = "re-embed-user-memory"
-	TypeGenerateGoldenSet    = "generate-golden-set"
-	TypeEntityCanonicalizeKB = "entity-canonicalize-kb"
-	TypeKGCommunitiesBuild   = "kg-communities-build"
-	TypeGitRepoSync          = "git-repo-sync"
-	TypeEvalScheduled        = "eval-scheduled"
+	TypeFileProcessing = "file-processing"
+	TypeTextProcessing = "text-processing"
+	TypeURLProcessing  = "url-processing"
+	TypeRSSPoll        = "rss-poll"
+	TypeReEmbedding    = "re-embedding"
+	TypeKBScreening    = "kb-screening"
+	// TypeResearchExecution runs one research run (its runId only). It is a
+	// new name, not "research-execution": a worker from before Atlas#314
+	// must not take a run it cannot complete, and an old server's chat-based
+	// task must not reach a new worker as if it were a run.
+	TypeResearchExecution = "research-run"
+	// TypeResearchExecutionLegacy is the chat-based research task from
+	// before Atlas#314; a new worker drops it (SkipRetry).
+	TypeResearchExecutionLegacy = "research-execution"
+	TypeContentGeneration       = "content-generation"
+	TypeConfluenceSync          = "confluence-sync"
+	TypeCrawl                   = "crawl"
+	TypeEvalRun                 = "eval-run"
+	TypeRAGASSample             = "ragas-sample"
+	TypeReEmbedUserMemory       = "re-embed-user-memory"
+	TypeGenerateGoldenSet       = "generate-golden-set"
+	TypeEntityCanonicalizeKB    = "entity-canonicalize-kb"
+	TypeKGCommunitiesBuild      = "kg-communities-build"
+	TypeGitRepoSync             = "git-repo-sync"
+	TypeEvalScheduled           = "eval-scheduled"
+	TypeNotificationEmail       = "notification-email"
+	TypeWebSourceSync           = "web-source-sync"
 )
 
 // taskTimeouts maps each task type to a generous per-task asynq.Timeout.
@@ -59,7 +68,9 @@ var taskTimeouts = map[string]time.Duration{
 	TypeEntityCanonicalizeKB: 1 * time.Hour,
 	TypeKGCommunitiesBuild:   1 * time.Hour,
 	TypeGitRepoSync:          1 * time.Hour,
+	TypeNotificationEmail:    2 * time.Minute,  // one SMTP send
 	TypeEvalScheduled:        10 * time.Minute, // creates a run row + enqueues TypeEvalRun; the run itself has its own 2 h timeout
+	TypeWebSourceSync:        1 * time.Hour,    // re-fetches a crawl's pages one by one
 }
 
 // TimeoutFor returns the asynq.Timeout duration for taskType. Unknown task

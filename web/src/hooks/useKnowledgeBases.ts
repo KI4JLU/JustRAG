@@ -1,12 +1,12 @@
-import { useState, useCallback, useEffect, type Dispatch, type SetStateAction } from 'react';
+import { useState, useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import axios from 'axios';
-import type { KnowledgeBase } from '../types';
+import type { KbRole, KnowledgeBase } from '../types';
 import { API_BASE_URL } from '../api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useModalContext } from '../contexts/ModalContext';
 import { useToast } from '../contexts/ToastContext';
 import { useKbRemoval } from './useKbRemoval';
-import { userErrorMessage } from '../utils/userErrors';
+import { errorInfo, userErrorMessage } from '../utils/userErrors';
 import type { AppNavigate } from '../routing/navigation';
 
 /* `GET /api/kb` is paged (API.md: `?limit=` default 50, clamped to 100, and
@@ -46,6 +46,7 @@ export async function fetchAllPrivateKbs(): Promise<KnowledgeBase[]> {
 
 interface UseKnowledgeBasesParams {
   onKBSelected: () => void;
+  onTopicChatsRemoved: (kbId: string) => void;
   handleGoHome: () => void;
   // React state setter (functional form needed by handleRenameKB).
   setCurrentKb: Dispatch<SetStateAction<KnowledgeBase | null>>;
@@ -55,7 +56,7 @@ interface UseKnowledgeBasesParams {
 }
 
 export function useKnowledgeBases({
-  onKBSelected, handleGoHome,
+  onKBSelected, onTopicChatsRemoved, handleGoHome,
   setCurrentKb, setIsPro, navigateTo,
 }: UseKnowledgeBasesParams) {
   const { t } = useTheme();
@@ -68,7 +69,9 @@ export function useKnowledgeBases({
   // first fetch that did not arrive, and a retry returns it to `loading`.
   const [kbsStatus, setKbsStatus] = useState<'loading' | 'loaded' | 'failed'>('loading');
 
+  const fetchGeneration = useRef(0);
   const fetchKBs = useCallback(async (opts?: { silent?: boolean }) => {
+    const generation = ++fetchGeneration.current;
     setKbsStatus(prev => (prev === 'failed' ? 'loading' : prev));
     try {
       // GET /api/kb/global is not paged (API.md); only the private list is.
@@ -76,10 +79,12 @@ export function useKnowledgeBases({
         fetchAllPrivateKbs(),
         axios.get(`${API_BASE_URL}/api/kb/global`),
       ]);
+      if (generation !== fetchGeneration.current) return;
       setKbs(privateKbs);
       setGlobalKbs(Array.isArray(globalRes.data) ? globalRes.data : []);
       setKbsStatus('loaded');
     } catch (err: unknown) {
+      if (generation !== fetchGeneration.current) return;
       console.error('Failed to fetch KBs:', err);
       // A list already on screen stays; only a first fetch can fail the page.
       setKbsStatus(prev => (prev === 'loaded' ? prev : 'failed'));
@@ -112,14 +117,21 @@ export function useKnowledgeBases({
     onKBSelected();
   }, [onKBSelected, setCurrentKb, setIsPro]);
 
+  // A stale overview/list response cannot reinstate access after a denial.
+  const deniedKbIds = useRef(new Set<string>());
+  const isKbDenied = useCallback((id: string) => deniedKbIds.current.has(id), []);
   const handleSelectKB = useCallback((kb: KnowledgeBase) => {
+    if (isKbDenied(kb.id)) {
+      navigateTo({ view: 'kb', kbId: kb.id });
+      return;
+    }
     applyKbSelection(kb);
     navigateTo({ view: 'kb', kbId: kb.id });
-  }, [applyKbSelection, navigateTo]);
+  }, [applyKbSelection, navigateTo, isKbDenied]);
 
   // Opens a KB known only by id. The discovery panel's rows are a thin
-  // catalog projection (id/name/description/subscribed), while handleSelectKB
-  // needs the full row — and an unsubscribed public KB is absent from
+  // catalog projection (id/name/description/membership), while handleSelectKB
+  // needs the full row — and an unjoined public KB is absent from
   // globalKbs by design, so it cannot be looked up locally either. Hence the
   // round trip to GET /api/kb/{id}, which is view-gated server-side.
   //
@@ -128,36 +140,45 @@ export function useKnowledgeBases({
   // topic could not be opened — the error has already been toasted here.
   // Resolves to the opened KB (its caller-aware row, capabilities included),
   // or null when it could not be opened.
-  const handleOpenKbById = useCallback(async (id: string): Promise<KnowledgeBase | null> => {
+  const fetchAccessibleKb = useCallback(async (id: string): Promise<KnowledgeBase | null> => {
     try {
-      const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${id}`);
-      handleSelectKB(res.data);
+      const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${encodeURIComponent(id)}`);
+      deniedKbIds.current.delete(id);
       return res.data;
     } catch (err: unknown) {
+      if (axios.isAxiosError(err) && (err.response?.status === 403 || err.response?.status === 404)) {
+        deniedKbIds.current.add(id);
+        // Invalidate the cached topic even if the route that asked has gone.
+        setCurrentKb(current => current?.id === id ? null : current);
+      }
       console.error('Failed to open KB:', err);
       toast.error(userErrorMessage(err, t, { fallbackKey: 'kbFetchError' }));
       return null;
     }
-  }, [handleSelectKB, toast, t]);
+  }, [setCurrentKb, toast, t]);
+
+  // `isCurrent` lets a caller that opens the topic for a later step (a search
+  // hit) drop a late response: when the user has picked something else since,
+  // the topic is neither selected nor navigated to, and this resolves null.
+  const handleOpenKbById = useCallback(async (id: string, isCurrent?: () => boolean) => {
+    const kb = await fetchAccessibleKb(id);
+    if (!kb) return null;
+    if (isCurrent && !isCurrent()) return null;
+    handleSelectKB(kb);
+    return kb;
+  }, [fetchAccessibleKb, handleSelectKB]);
 
   /* The full row of the topic a URL names. A loaded list row is used as is —
    * the cards open topics from the same rows — so the common back/forward
    * between topics costs no request. Otherwise (a deep link before the lists
-   * arrived, an unsubscribed public topic, a topic shared since) it is
+   * arrived, an unjoined public topic, a topic shared since) it is
    * GET /api/kb/{id}, view-gated server-side. Resolves null when the topic
    * cannot be opened; the error has been toasted, the caller leaves the URL. */
-  const resolveKbForRoute = useCallback(async (id: string): Promise<KnowledgeBase | null> => {
+  const resolveKbForRoute = useCallback(async (id: string, verifyAccess = false): Promise<KnowledgeBase | null> => {
+    if (verifyAccess || isKbDenied(id)) return fetchAccessibleKb(id);
     const known = kbs.find(k => k.id === id) ?? globalKbs.find(k => k.id === id);
-    if (known) return known;
-    try {
-      const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${encodeURIComponent(id)}`);
-      return res.data;
-    } catch (err: unknown) {
-      console.error('Failed to open KB from URL:', err);
-      toast.error(userErrorMessage(err, t, { fallbackKey: 'kbFetchError' }));
-      return null;
-    }
-  }, [kbs, globalKbs, toast, t]);
+    return known ?? fetchAccessibleKb(id);
+  }, [kbs, globalKbs, fetchAccessibleKb, isKbDenied]);
 
   const handleCreateKB = async () => {
     const name = await showPrompt(t('enterKBName'), '', t('newTopic'));
@@ -224,6 +245,27 @@ export function useKnowledgeBases({
     return row;
   }, [setCurrentKb]);
 
+  // Re-read one KB after its settings changed elsewhere (the admin console):
+  // the lists and, when it is the open one, the open topic follow.
+  const refreshKb = useCallback(async (kbId: string) => {
+    try {
+      const res = await axios.get<KnowledgeBase>(`${API_BASE_URL}/api/kb/${kbId}`);
+      const row = res.data;
+      const replace = (list: KnowledgeBase[]) => list.map(k => (k.id === row.id ? row : k));
+      setKbs(replace);
+      setGlobalKbs(replace);
+      // Only a real change replaces the open topic: a new object re-runs its
+      // file fetch (useKbLifecycle), which would reselect excluded sources.
+      setCurrentKb(prev => {
+        if (!prev || prev.id !== row.id) return prev;
+        const next = { ...prev, ...row };
+        return JSON.stringify(next) === JSON.stringify(prev) ? prev : next;
+      });
+    } catch (err: unknown) {
+      console.error('Failed to re-read KB:', err);
+    }
+  }, [setCurrentKb]);
+
   // Thin caller: removeKb (useKbRemoval) owns the delete-vs-leave decision,
   // the confirmation dialog(s), and the request. This only reacts to the
   // outcome — updating the local list and navigating home on success,
@@ -235,33 +277,55 @@ export function useKnowledgeBases({
       outcome = await removeKb(kb);
     } catch (err: unknown) {
       console.error('Failed to remove KB:', err);
-      toast.error(t('deleteKBError'));
+      const deleting = kb.myRole === 'owner' && kb.visibility !== 'public' && !kb.isGlobal;
+      // No membership to leave (left elsewhere, or never joined): say so and
+      // reconcile the list instead of offering a retry that cannot succeed.
+      if (!deleting && errorInfo(err).status === 404) {
+        toast.error(t('leaveTopicNotMember'));
+        await fetchKBs({ silent: true });
+        return;
+      }
+      toast.error(userErrorMessage(err, t, { fallbackKey: deleting ? 'deleteKBError' : 'leaveTopicError' }));
       return;
     }
     if (outcome === 'cancelled') return;
-    // Splice locally first, from whichever list actually holds it — a
-    // subscribed public KB lives in globalKbs, not kbs, so both are
-    // filtered. This guarantees the card disappears even if the reconciling
-    // fetchKBs() below fails: fetchKBs swallows its own errors (logs +
-    // toasts, never rethrows), so without this the just-deleted/left/
-    // unsubscribed KB would silently stay on screen after a successful
-    // request whose refetch happened to fail.
+    // Chats that are gone, or kept in a topic the caller can no longer open
+    // (the history would not list them again), leave the cached history.
+    if (outcome !== 'left') onTopicChatsRemoved(kb.id);
+    // Drop the topic locally before reconciling, including a cached open row.
     setKbs(prev => prev.filter(k => k.id !== kb.id));
     setGlobalKbs(prev => prev.filter(k => k.id !== kb.id));
-    // Navigate before the refetch, not after. If the caller was viewing the KB
-    // they just removed, awaiting first would park them on a view whose KB no
-    // longer exists for the whole round trip — and fetchKBs never rejects (it
-    // swallows into console.error + a toast), so a hanging network would strand
-    // them there indefinitely. The splice above already happened, so leaving is
-    // safe immediately.
+    setCurrentKb(prev => prev?.id === kb.id ? null : prev);
     handleGoHome();
-    // Then still reconcile with the server — an unsubscribe (or auto_subscribe)
-    // can change what the public list returns in ways local state can't
-    // infer; same reload path KbCatalogPanel's onSubscriptionChange already
-    // uses (Task 9). A failed refetch here degrades to "correct but slightly
-    // stale" rather than the KB reappearing or staying stuck.
     await fetchKBs();
-  }, [removeKb, handleGoHome, toast, t, fetchKBs]);
+  }, [removeKb, onTopicChatsRemoved, handleGoHome, toast, t, setCurrentKb, fetchKBs]);
+
+  const joining = useRef(new Set<string>());
+  const joinTopic = useCallback(async (id: string): Promise<KbRole | null> => {
+    if (joining.current.has(id)) return null;
+    joining.current.add(id);
+    try {
+      // role is the effective role: a system admin's or superadmin's join
+      // writes the same view row as anyone's, and their rung keeps them at
+      // admin / owner above it (kbaccess.ResolveRole).
+      const { data: { role } } = await axios.post<{ role: KbRole }>(
+        `${API_BASE_URL}/api/kb/${encodeURIComponent(id)}/join`,
+      );
+      setCurrentKb(current => current?.id === id
+        ? {
+            ...current, myRole: current.myRole ?? 'view', effectiveRole: role,
+            roleOrigin: !current.roleOrigin || current.roleOrigin === 'public' ? 'member' : current.roleOrigin,
+          }
+        : current);
+      void fetchKBs();
+      return role;
+    } catch (err) {
+      toast.error(userErrorMessage(err, t, { fallbackKey: 'joinTopicError' }));
+      return null;
+    } finally {
+      joining.current.delete(id);
+    }
+  }, [fetchKBs, setCurrentKb, t, toast]);
 
   /* `handleCreateGlobalKB` stood here and is deleted (developer ruling,
      18.09.2026): a topic is not CREATED global, it is created private and
@@ -271,36 +335,37 @@ export function useKnowledgeBases({
      admin|superadmin in `KBOverviewDashboard`). The backend endpoint is
      untouched — this removes the app's path to it, not the route. */
 
-  /* The star on a topic card (migration 0077).
-   *
-   * OPTIMISTIC, and it reverts. The row existence IS the flag server-side, so
-   * there is nothing to reconcile beyond a boolean — and a star that waited for
-   * a round trip would feel broken on a list the user is scanning. On failure
-   * the previous value goes back and the toast says so, rather than leaving the
-   * UI claiming something the server refused.
-   *
-   * Both lists are patched: a public topic lives in `globalKbs` and a private
-   * one in `kbs`, and the card does not know which list it came from. */
-  // `e` is absent when a drag into or out of the favorites flips the flag.
-  const handleToggleFavorite = useCallback(async (kb: KnowledgeBase, e?: React.MouseEvent) => {
+  // The star changes only the favorite flag, including on an open topic.
+  const favoriting = useRef(new Set<string>());
+  const handleToggleFavorite = useCallback(async (
+    kb: Pick<KnowledgeBase, 'id' | 'isFavorite'>,
+    e?: React.MouseEvent,
+  ): Promise<boolean> => {
     e?.stopPropagation();
+    if (favoriting.current.has(kb.id)) return false;
+    favoriting.current.add(kb.id);
     const next = !kb.isFavorite;
-    const patch = (list: KnowledgeBase[]) =>
-      list.map(row => (row.id === kb.id ? { ...row, isFavorite: next } : row));
-    setKbs(patch);
-    setGlobalKbs(patch);
+    const setFavorite = (isFavorite: boolean) => {
+      const patch = (row: KnowledgeBase) => row.id === kb.id ? { ...row, isFavorite } : row;
+      setKbs(prev => prev.map(patch));
+      setGlobalKbs(prev => prev.map(patch));
+      setCurrentKb(prev => prev ? patch(prev) : prev);
+    };
+    setFavorite(next);
     try {
-      const url = `${API_BASE_URL}/api/kb/${kb.id}/favorite`;
+      const url = `${API_BASE_URL}/api/kb/${encodeURIComponent(kb.id)}/favorite`;
       if (next) await axios.put(url);
       else await axios.delete(url);
-    } catch {
-      const revert = (list: KnowledgeBase[]) =>
-        list.map(row => (row.id === kb.id ? { ...row, isFavorite: !next } : row));
-      setKbs(revert);
-      setGlobalKbs(revert);
-      toast.error(t('favoriteError'));
+      setFavorite(next);
+      return true;
+    } catch (err) {
+      setFavorite(!next);
+      toast.error(userErrorMessage(err, t, { fallbackKey: 'favoriteError' }));
+      return false;
+    } finally {
+      favoriting.current.delete(kb.id);
     }
-  }, [toast, t]);
+  }, [setCurrentKb, toast, t]);
 
   const handleDeleteGlobalKB = useCallback(async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -310,22 +375,16 @@ export function useKnowledgeBases({
     handleGoHome();
     try {
       await axios.delete(`${API_BASE_URL}/api/admin/global-kbs/${id}`);
+      onTopicChatsRemoved(id);
     } catch {
       setGlobalKbs(snapshot);
       toast.error(t('deleteKBError'));
     }
-  }, [showConfirm, t, handleGoHome, toast]);
-
-  /* The admin console's editor for a public topic. Navigates by id only: the
-   * admin tab's row is a thin projection, so the authenticated app loads the
-   * full row for the URL (resolveKbForRoute) like any deep link. */
-  const handleOpenGlobalKbSettings = useCallback((kbId: string) => {
-    navigateTo({ view: 'global-kb-settings', kbId });
-  }, [navigateTo]);
+  }, [showConfirm, t, handleGoHome, toast, onTopicChatsRemoved]);
 
   return {
     kbs, setKbs, globalKbs, setGlobalKbs, kbsStatus,
-    fetchKBs, handleCreateKB, applyKbSelection, handleSelectKB, handleOpenKbById, resolveKbForRoute, handleRenameKB, saveKbSettings, handleDeleteKB, removingKb,
-    handleToggleFavorite, handleDeleteGlobalKB, handleOpenGlobalKbSettings,
+    fetchKBs, handleCreateKB, applyKbSelection, handleSelectKB, handleOpenKbById, resolveKbForRoute, isKbDenied, handleRenameKB, saveKbSettings, refreshKb, handleDeleteKB, removingKb,
+    handleToggleFavorite, joinTopic, handleDeleteGlobalKB,
   };
 }

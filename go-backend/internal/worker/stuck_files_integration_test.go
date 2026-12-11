@@ -12,7 +12,10 @@ package worker
 
 import (
 	"context"
+	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestStuckFilesSQL_UsesDatabaseClock(t *testing.T) {
@@ -26,8 +29,10 @@ func TestStuckFilesSQL_UsesDatabaseClock(t *testing.T) {
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var kbID string
-	if err := tx.QueryRow(ctx, `SELECT id FROM knowledge_bases LIMIT 1`).Scan(&kbID); err != nil {
-		t.Skipf("needs at least one knowledge base: %v", err)
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO knowledge_bases (name, visibility) VALUES ('stuck-files', 'public')
+		RETURNING id::text`).Scan(&kbID); err != nil {
+		t.Fatalf("seed kb: %v", err)
 	}
 
 	insert := func(name, progressAt, createdAt string) string {
@@ -46,8 +51,18 @@ func TestStuckFilesSQL_UsesDatabaseClock(t *testing.T) {
 	stale := insert("stale", "NOW() - interval '31 minutes'", "NOW() - interval '2 hours'")
 	neverProgressed := insert("never-progressed", "NULL", "NOW() - interval '31 minutes'")
 
-	if _, err := tx.Exec(ctx, stuckFilesSQL, (30 * 60.0)); err != nil {
+	rows, err := tx.Query(ctx, stuckFilesSQL, (30 * 60.0))
+	if err != nil {
 		t.Fatalf("stuckFilesSQL: %v", err)
+	}
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("stuckFilesSQL rows: %v", err)
+	}
+	// The returned ids are what the sweep reports to the notifier. Other
+	// packages' tests share the database, so their rows may be among them.
+	if slices.Contains(marked, fresh) || !slices.Contains(marked, stale) || !slices.Contains(marked, neverProgressed) {
+		t.Fatalf("returned %v, want %s and %s but not %s", marked, stale, neverProgressed, fresh)
 	}
 
 	status := func(id string) (string, *string) {

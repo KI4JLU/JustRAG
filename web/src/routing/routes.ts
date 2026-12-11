@@ -1,3 +1,4 @@
+import { LEGAL_PATHS } from './legal';
 import { createRootRoute, createRoute, createRouter, type RouteComponent, type RouterHistory } from '@tanstack/react-router';
 
 /* The app's URL schema (TanStack Router, code-based route tree).
@@ -29,18 +30,29 @@ function buildRouteTree(rootComponent: RouteComponent) {
   const myTopics = createRoute({ getParentRoute: () => rootRoute, path: '/' });
   const sharedTopics = createRoute({ getParentRoute: () => rootRoute, path: '/shared' });
   const discover = createRoute({ getParentRoute: () => rootRoute, path: '/discover' });
-  const terms = createRoute({ getParentRoute: () => rootRoute, path: '/terms' });
-  const privacy = createRoute({ getParentRoute: () => rootRoute, path: '/privacy' });
-  const accessibility = createRoute({ getParentRoute: () => rootRoute, path: '/accessibility' });
-  // The system-admin editor of a public topic (GlobalKbSettings).
-  const globalKbSettings = createRoute({ getParentRoute: () => rootRoute, path: '/kb/$kbId/admin' });
+  // The translation extension (only while it is switched on).
+  const translator = createRoute({ getParentRoute: () => rootRoute, path: '/translator' });
+  // A glossary invite link. The path is captured before the router starts (hooks/useJoinLink.ts)
+  // like a knowledge base's /join/<token>; the route keeps it from being an unknown path when it
+  // is reached inside the running app.
+  const joinGlossary = createRoute({ getParentRoute: () => rootRoute, path: '/join-glossary/$token' });
+  // „Benachrichtigungen": every notification, the bell's popover shows five.
+  const notifications = createRoute({ getParentRoute: () => rootRoute, path: '/notifications' });
+  const files = createRoute({ getParentRoute: () => rootRoute, path: '/files' });
+  const terms = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.terms });
+  const privacy = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.privacy });
+  const accessibility = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.accessibility });
   const kb = createRoute({ getParentRoute: () => rootRoute, path: '/kb/$kbId' });
   // A chat by its id alone: the chat knows its topic (GET /api/chats/{id}).
   const chat = createRoute({ getParentRoute: () => rootRoute, path: '/c/$chatId' });
+  // A frozen chat copy, read-only: one sent with a topic's feedback (topic
+  // admins), or with a technical report (system admins).
+  const feedbackCopy = createRoute({ getParentRoute: () => rootRoute, path: '/kb/$kbId/feedback/$itemId' });
+  const techReportCopy = createRoute({ getParentRoute: () => rootRoute, path: '/tech-reports/$groupId/$reportId' });
 
   return rootRoute.addChildren([
-    myTopics, sharedTopics, discover, terms, privacy, accessibility,
-    globalKbSettings, kb, chat,
+    myTopics, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
+    kb, chat, notifications, feedbackCopy, techReportCopy,
   ]);
 }
 

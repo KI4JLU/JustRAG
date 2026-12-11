@@ -2,7 +2,12 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Button } from '@ki4jlu/design-system';
+import { useHistoryFilters } from '../../hooks/useHistoryFilters';
+import { filterHistory, isKeptChat } from './historyFilters';
+import type { ChatListEntry } from '../../types';
 import { HistoryPanel } from './HistoryPanel';
+import { sidebarChatOrder } from './historyOrder';
+import { HISTORY_FILTERS_KEY, readHistoryFilters } from '../../hooks/useHistoryFilters';
 
 const handleSelectChat = vi.fn();
 const handleNewChat = vi.fn();
@@ -36,35 +41,42 @@ vi.mock('@ki4jlu/design-system', async (importOriginal) => ({
 }));
 
 vi.mock('../../contexts/MobileContext', () => ({ useIsMobileContext: () => false }));
+vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ error: vi.fn() }) }));
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string) => k }) }));
 // The history's own context (AuthenticatedApp builds the real value): the
 // user's chats across topics. c1 lives in an owned topic, s1 in a shared one.
 const sectionOf = (c: { kbRole?: string }) => (c.kbRole === 'owner' ? 'my-topics' : 'shared-topics');
 vi.mock('../../contexts/ChatHistoryContext', () => ({
-  useChatHistory: () => ({
-    chats: [
+  useChatHistory: () => {
+    const { filters, set, reset } = useHistoryFilters();
+    const chats = [
       { id: 'c1', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Budget?', createdAt: '2026-08-10T00:00:00Z' },
       ...extraChats,
       { id: 'r1', kbId: 'kb1', title: 'Zero-Trust', createdAt: '2026-08-14T00:00:00Z', type: 'research' },
       { id: 'a1', kbId: 'kb1', title: 'Paper', createdAt: '2026-08-12T00:00:00Z', type: 'academic-research' },
-    ],
-    activeChatId,
-    openTopicId: hasTopic ? 'kb1' : null,
-    openTopicPending: topicPending,
-    sectionOf,
-    openChat: handleSelectChat,
-    deleteChats: handleDeleteChats,
-    renameChat: handleRenameChat,
-    pinChat: handlePinChat,
-    reorderPinned: handleReorderPinned,
-    sections: userSections,
-    createSection: handleCreateSection,
-    renameSection: handleRenameSection,
-    deleteSection: handleDeleteSection,
-    reorderSections: handleReorderSections,
-    newChat: hasTopic ? handleNewChat : null,
-    newTopic: handleNewTopic,
-  }),
+    ] as unknown as ChatListEntry[];
+    const openTopicId = hasTopic ? 'kb1' : null;
+    return {
+      filters, setFilter: set, resetFilters: reset, status: 'ready', hasMore: false,
+      chats: [...chats.filter(isKeptChat), ...filterHistory(chats.filter(c => !isKeptChat(c)), filters, { openTopicId, sectionOf })],
+      activeChatId,
+      openTopicId,
+      openTopicPending: topicPending,
+      sectionOf,
+      openChat: handleSelectChat,
+      deleteChats: handleDeleteChats,
+      renameChat: handleRenameChat,
+      pinChat: handlePinChat,
+      reorderPinned: handleReorderPinned,
+      sections: userSections,
+      createSection: handleCreateSection,
+      renameSection: handleRenameSection,
+      deleteSection: handleDeleteSection,
+      reorderSections: handleReorderSections,
+      newChat: hasTopic ? handleNewChat : null,
+      newTopic: handleNewTopic,
+    };
+  },
 }));
 
 // The filters are remembered in localStorage; each test starts without any.
@@ -604,6 +616,15 @@ describe('HistoryPanel', () => {
     expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['pinChat', 'renameChat', 'deleteItem']);
   });
 
+  // Orakel: GET /api/chats' chatReadOnly (kbaccess.StagedReadOnly) — PATCH
+  // /api/chats/{id} lehnt einen solchen Chat ab, DELETE nicht.
+  it('bietet für einen schreibgeschützten Chat kein „Umbenennen" an, „Löschen" aber schon', async () => {
+    extraChats = [{ id: 'ro1', kbId: 'kb4', kbName: 'Entwurf', kbVisibility: 'public', kbRole: 'view', title: 'Gesperrt?', createdAt: '2026-08-11T00:00:00Z', chatReadOnly: true } as unknown as Record<string, string>];
+    render(<HistoryPanel />);
+    await userEvent.click(screen.getByRole('button', { name: 'chatActions Gesperrt?' }));
+    expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['pinChat', 'deleteItem']);
+  });
+
   it('öffnet den Chat beim Klick auf die Kartenfläche, nicht aber über das Aktionsmenü', async () => {
     render(<HistoryPanel />);
     await userEvent.click(screen.getByText('August 10, 2026').nextElementSibling!.querySelector('li')!);
@@ -707,5 +728,52 @@ describe('HistoryPanel', () => {
     render(<HistoryPanel />);
     expect(screen.getByRole('button', { name: 'Budget?' })).toHaveAttribute('aria-current', 'true');
     expect(screen.getByRole('button', { name: 'newChat' })).not.toHaveAttribute('aria-current');
+  });
+});
+
+describe('HistoryPanel: Alt+↑/↓', () => {
+  // The shortcut (ChatSwitchShortcut) walks sidebarChatOrder; it must be the
+  // order the rows are shown in. Grouped by topic, so it differs from the
+  // plain date order, and with a pinned chat above „Verlauf".
+  it('zeigt die Chats in der Reihenfolge, die die Tastenkombination durchläuft', () => {
+    window.localStorage.setItem(HISTORY_FILTERS_KEY, JSON.stringify({ groupBy: 'topic' }));
+    extraChats = [
+      { id: 'c2', kbId: 'kb2', kbName: 'Lehre', kbVisibility: 'private', kbRole: 'owner', title: 'Klausur?', createdAt: '2026-08-11T00:00:00Z' },
+      { id: 'c3', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Miete?', createdAt: '2026-08-12T00:00:00Z' },
+      { id: 'p1', kbId: 'kb2', kbName: 'Lehre', kbVisibility: 'private', kbRole: 'owner', title: 'Median?', createdAt: '2026-08-09T00:00:00Z', pinnedAt: '2026-08-15T00:00:00Z' },
+    ];
+    render(<HistoryPanel />);
+    const shown = screen.getAllByTestId('history-item-title').map(e => e.textContent);
+    const chats = [
+      { id: 'c1', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Budget?', createdAt: '2026-08-10T00:00:00Z' },
+      ...extraChats,
+    ] as unknown as Parameters<typeof sidebarChatOrder>[0]['chats'];
+    const walked = sidebarChatOrder({
+      chats, sections: [], filters: readHistoryFilters(), ctx: { openTopicId: 'kb1', sectionOf }, t: (k: string) => k,
+    }).map(c => c.title);
+    expect(walked).toEqual(['Median?', 'Miete?', 'Budget?', 'Klausur?']);
+    expect(shown).toEqual(walked);
+  });
+
+  it('zeigt die eingeklappte Schiene in derselben Reihenfolge', () => {
+    window.localStorage.setItem(HISTORY_FILTERS_KEY, JSON.stringify({ groupBy: 'topic' }));
+    extraChats = [
+      { id: 'c2', kbId: 'kb2', kbName: 'Lehre', kbVisibility: 'private', kbRole: 'owner', title: 'Klausur?', createdAt: '2026-08-11T00:00:00Z' },
+      { id: 'c3', kbId: 'kb1', kbName: 'Haushalt', kbVisibility: 'private', kbRole: 'owner', title: 'Miete?', createdAt: '2026-08-12T00:00:00Z' },
+    ];
+    collapsed = true;
+    render(<HistoryPanel />);
+    const rail = screen.getByRole('button', { name: 'Budget?' }).closest('ul')!;
+    const names = [...rail.querySelectorAll('button[aria-label]')].map(b => b.getAttribute('aria-label'));
+    expect(names).toEqual(['Miete?', 'Budget?', 'Klausur?']);
+  });
+
+  it('nennt die Tastenkombination an der Liste und an der Schiene', () => {
+    const { unmount } = render(<HistoryPanel />);
+    expect(document.querySelector('.history-panel__groups')).toHaveAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+    unmount();
+    collapsed = true;
+    render(<HistoryPanel />);
+    expect(screen.getByRole('button', { name: 'Budget?' }).closest('ul')).toHaveAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
   });
 });

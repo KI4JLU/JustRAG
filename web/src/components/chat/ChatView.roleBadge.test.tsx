@@ -1,3 +1,4 @@
+import { createComposerDraft } from '../../hooks/composerDraft';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { ChatView } from './ChatView';
@@ -50,7 +51,7 @@ let hasFiles = true;
 const currentKb = (): KnowledgeBase => ({
   id: 'kb1', name: 'Handbuch', description: null, userId: 'someone-else',
   createdAt: '2026-01-01', isPro: false, isGlobal: false,
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
   capabilities,
 });
 const handlePdfSourceOpen = vi.fn();
@@ -77,6 +78,7 @@ const answer: Message = {
 };
 let messages: Message[] = [answer];
 
+const draft = createComposerDraft();
 vi.mock('../../contexts/KbChatContext', () => ({
   useKbChat: () => ({
     chat: {
@@ -92,8 +94,7 @@ vi.mock('../../contexts/KbChatContext', () => ({
       editingMessageId: null,
       setEditingMessageId: vi.fn(),
       setForkPointId: vi.fn(),
-      userMessageInput: '',
-      setUserMessageInput: vi.fn(),
+      draft,
       loading: false,
       textareaRef: { current: null },
       handleFollowUpClick: vi.fn(),
@@ -104,8 +105,6 @@ vi.mock('../../contexts/KbChatContext', () => ({
       handleFeedback: vi.fn(),
       handleSendMessage: (e: { preventDefault: () => void }) => e.preventDefault(),
       fetchChats: vi.fn(),
-      loadedResearchSession: null,
-      setLoadedResearchSession: vi.fn(),
     },
     enhance: null,
     setEnhance: vi.fn(),

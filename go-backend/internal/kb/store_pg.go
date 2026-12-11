@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/justrag/go-backend/internal/kbstartpage"
 	"strings"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/kbstartpage"
 	"github.com/justrag/go-backend/internal/pgxutil"
 	"github.com/justrag/go-backend/internal/store"
 	"github.com/justrag/go-backend/internal/tabular"
@@ -59,12 +59,6 @@ type kbFullRow struct {
 	Visibility     string    `db:"visibility"`
 	IsPublished    bool      `db:"is_published"`
 	Language       string    `db:"language"`
-	AIConfigID     *string   `db:"ai_config_id"`
-	ChatModel      *string   `db:"chat_model"`
-	EmbeddingModel *string   `db:"embedding_model"`
-	RerankModel    *string   `db:"rerank_model"`
-	TTSModel       *string   `db:"tts_model"`
-	SttModel       *string   `db:"stt_model"`
 	SystemPrompt   *string   `db:"system_prompt"`
 	HeaderText     *string   `db:"header_text"`
 	ExamplePrompts *string   `db:"example_prompts"`
@@ -90,7 +84,7 @@ type kbFullRow struct {
 
 const kbSelectCols = `kb.id, kb.name, kb.user_id, kb.description,
        (kb.visibility = 'public') AS is_global, kb.visibility, kb.is_published,
-       kb.language, kb.ai_config_id, kb.chat_model, kb.embedding_model, kb.rerank_model, kb.tts_model, kb.stt_model,
+       kb.language,
        kb.system_prompt, kb.header_text, kb.example_prompts,
        kb.chunk_size, kb.chunk_overlap, kb.created_at,
        kb.viewer_see_sources, kb.viewer_preview_sources, kb.viewer_download_sources,
@@ -145,14 +139,15 @@ const kbStatsJoins = `
 
 const kbSelectColsNoAlias = `id, name, user_id, description,
        (visibility = 'public') AS is_global, visibility, is_published,
-       language, ai_config_id, chat_model, embedding_model, rerank_model, tts_model, stt_model,
+       language,
        system_prompt, header_text, example_prompts, chunk_size, chunk_overlap, created_at,
        viewer_see_sources, viewer_preview_sources, viewer_download_sources,
        viewer_see_citations, editor_see_sources, editor_add_sources,
        editor_preview_sources, editor_download_sources, editor_see_citations,
        NULL::text AS owner_first_name, NULL::text AS owner_last_name, NULL::text AS owner_username`
 
-// kbMembershipCols surfaces the caller's own role (my_role), who granted it
+// kbMembershipCols surfaces the caller's own role (my_role), whether that row
+// is a self-join of a public topic (my_joined_public), who granted it
 // (my_role_granted_by: kb_members.created_by as {firstName, lastName,
 // username, role} — role is the granter's own role on the KB now, null when
 // they are no member any more — NULL when nobody else did — the creator's own owner row, an
@@ -169,8 +164,11 @@ const kbSelectColsNoAlias = `id, name, user_id, description,
 // knowledge_bases as `kb` (both list queries already do, for kbStatsJoins).
 func kbMembershipCols(userIDParam string) string {
 	return `,
-       (SELECT role FROM kb_members WHERE kb_id = kb.id AND user_id = ` + userIDParam + `) AS my_role,
-       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = kb.id)         AS member_count,
+       (SELECT m.role FROM kb_members m
+         WHERE m.kb_id = kb.id AND m.user_id = ` + userIDParam + ` AND ` + kbaccess.ActiveMemberSQL("m") + `) AS my_role,
+       COALESCE((SELECT m.joined_public FROM kb_members m
+         WHERE m.kb_id = kb.id AND m.user_id = ` + userIDParam + ` AND ` + kbaccess.ActiveMemberSQL("m") + `), false) AS my_joined_public,
+       (SELECT COUNT(*)::int FROM kb_members WHERE kb_id = kb.id AND review_id IS NULL) AS member_count,
        (SELECT json_build_object('firstName', g.first_name, 'lastName', g.last_name, 'username', g.username, 'role', gr.role)
           FROM kb_members gm
           JOIN users g ON g.id = gm.created_by
@@ -222,12 +220,6 @@ func toKBRow(r kbFullRow) KBRow {
 		Visibility:     r.Visibility,
 		IsPublished:    r.IsPublished,
 		Language:       r.Language,
-		AIConfigID:     r.AIConfigID,
-		ChatModel:      r.ChatModel,
-		EmbeddingModel: r.EmbeddingModel,
-		RerankModel:    r.RerankModel,
-		TTSModel:       r.TTSModel,
-		SttModel:       r.SttModel,
 		SystemPrompt:   r.SystemPrompt,
 		HeaderText:     r.HeaderText,
 		ExamplePrompts: r.ExamplePrompts,
@@ -263,6 +255,7 @@ type kbListRow struct {
 	TurnCount           int                 `db:"turn_count"`
 	LastActivityAt      *time.Time          `db:"last_activity_at"`
 	MyRole              *string             `db:"my_role"`
+	MyJoinedPublic      bool                `db:"my_joined_public"`
 	MyRoleGrantedBy     []byte              `db:"my_role_granted_by"`
 	MemberCount         int                 `db:"member_count"`
 	Category            []byte              `db:"category"`
@@ -284,6 +277,7 @@ func toKBRowWithStats(r kbListRow) KBRow {
 	row.TurnCount = r.TurnCount
 	row.LastActivityAt = r.LastActivityAt
 	row.MyRole = r.MyRole
+	row.joinedPublic = r.MyJoinedPublic
 	if len(r.MyRoleGrantedBy) > 0 {
 		row.RoleGrantedBy = json.RawMessage(r.MyRoleGrantedBy)
 	}
@@ -292,7 +286,7 @@ func toKBRowWithStats(r kbListRow) KBRow {
 		row.Category = json.RawMessage(r.Category)
 	}
 	// A KB that never saved a start page has the default colours, one that
-	// chose none has no band (kbsubs.Catalog, the „Entdecken" cards).
+	// chose none has no band (kbcatalog.Catalog, the „Entdecken" cards).
 	row.Colors = r.StartColors
 	if !r.StartConfigured {
 		row.Colors = kbstartpage.DefaultColors()
@@ -307,46 +301,39 @@ func toKBRowWithStats(r kbListRow) KBRow {
 // kb.Store implementation
 // ---------------------------------------------------------------------------
 
-// listKnowledgeBasesMaxLimit is a defense-in-depth cap on the per-page row
-// count surfaced to callers of ListKnowledgeBases. All current HTTP callers
-// already enforce their own bounds (kb/http.go:100, publicapi:100,
-// openaicompat:1000 hardcoded, KB router:100); this guards against a future
-// caller passing an unbounded user-supplied limit.
+// Limit the full model listing and the results of a single page.
 const listKnowledgeBasesMaxLimit = 1000
 
-// ListKnowledgeBases returns the user's personal KBs: every non-global KB they
-// hold a kb_members row for (owner, admin, edit or view).
-//
-// Global KBs are excluded by an explicit `kb.visibility = 'private'`, because the
-// frontend and API clients fetch those separately via
-// ListGlobalKnowledgeBases and rendering them from both sources shows the same
-// KB twice. The exclusion used to fall out of the old user_id/shares predicate
-// on its own; since migration 0064 it does not — a global-KB curator has a
-// real kb_members row (the backfill turned every global_kb_editors entry into
-// role='admin'), so the membership predicate matches them and the filter has
-// to be stated. Duplicating such a KB is not merely cosmetic: HomeView's
-// personal card offers "leave", which would drop the curator's own admin row
-// and their chats with it.
-// Results are ordered by created_at DESC, then id DESC as a tiebreak so
-// limit/offset pages are stable when several KBs share a created_at.
-// limit is clamped to listKnowledgeBasesMaxLimit and silently coerced to 1
-// when ≤ 0; offset < 0 is coerced to 0.
-//
-// This is the API-key variant (GET /api/v1/kb, /openai/v1/models, the KB
-// router): KBRow.UserFilters stays nil and the per-user subqueries do not
-// run. The session UI calls ListKnowledgeBasesWithUserFilters.
+// memberKBPredicate: the caller ($1) holds a membership on kb. An expert
+// review's access that has expired is none (kbaccess.ActiveMemberSQL).
+var memberKBPredicate = `EXISTS (
+    SELECT 1 FROM kb_members m WHERE m.kb_id = kb.id AND m.user_id = $1 AND ` + kbaccess.ActiveMemberSQL("m") + `
+)`
+
+// ListKnowledgeBases returns private memberships for the model list, which
+// retrieves its public models separately to retain the system-admin listing.
 func (s *PGStore) ListKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]KBRow, error) {
-	return s.listKnowledgeBases(ctx, userID, limit, offset, false)
+	return s.listKnowledgeBases(ctx, userID, limit, offset, `kb.visibility = 'private' AND `+memberKBPredicate, false)
 }
 
-// ListKnowledgeBasesWithUserFilters is ListKnowledgeBases plus the caller's
-// own favorite and category state on every row (KBRow.UserFilters). Backs
-// GET /api/kb.
+// ListMemberKnowledgeBases supplies the chat router, which moves the
+// conversation into a topic the caller has joined.
+func (s *PGStore) ListMemberKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]KBRow, error) {
+	return s.listKnowledgeBases(ctx, userID, limit, offset, memberKBPredicate, false)
+}
+
+// ListDiscoverableKnowledgeBases adds published public KBs to memberships.
+// Filtering one set of KB rows makes pagination stable across both groups.
+func (s *PGStore) ListDiscoverableKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]KBRow, error) {
+	return s.listKnowledgeBases(ctx, userID, limit, offset, memberKBPredicate+` OR (kb.visibility = 'public' AND kb.is_published)`, false)
+}
+
+// ListKnowledgeBasesWithUserFilters backs the private-topic session list.
 func (s *PGStore) ListKnowledgeBasesWithUserFilters(ctx context.Context, userID string, limit, offset int) ([]KBRow, error) {
-	return s.listKnowledgeBases(ctx, userID, limit, offset, true)
+	return s.listKnowledgeBases(ctx, userID, limit, offset, `kb.visibility = 'private' AND `+memberKBPredicate, true)
 }
 
-func (s *PGStore) listKnowledgeBases(ctx context.Context, userID string, limit, offset int, withFilters bool) ([]KBRow, error) {
+func (s *PGStore) listKnowledgeBases(ctx context.Context, userID string, limit, offset int, predicate string, withFilters bool) ([]KBRow, error) {
 	if limit <= 0 {
 		limit = 1
 	}
@@ -356,17 +343,7 @@ func (s *PGStore) listKnowledgeBases(ctx context.Context, userID string, limit, 
 	if offset < 0 {
 		offset = 0
 	}
-	// Membership is expressed as an EXISTS subquery against kb_members rather
-	// than a LEFT JOIN + DISTINCT. The join form could emit one row per
-	// membership for a KB with multiple rows, which forced a DISTINCT
-	// sort/dedup of the full result set before LIMIT/OFFSET — defeating
-	// index-driven pagination. EXISTS yields at most one row per KB by
-	// construction, letting the planner use the btree index on
-	// kb_members.kb_id. The owner always has a kb_members row since
-	// migration 0064, so a separate kb.user_id = $1 clause is unnecessary.
-	// sql concatenates kbMembershipCols's function-call result, so it cannot
-	// be a const (unlike the analogous ListGlobalKnowledgeBases query below,
-	// this one was previously a const; keep it a plain string now).
+	// EXISTS yields at most one row per KB, keeping the page free of duplicates.
 	sql := `
 		SELECT ` + kbSelectCols + `,
 		       u.first_name AS owner_first_name,
@@ -374,11 +351,7 @@ func (s *PGStore) listKnowledgeBases(ctx context.Context, userID string, limit, 
 		       u.username   AS owner_username` + kbStatsCols + kbMembershipCols("$1") + kbUserFilterCols("$1", withFilters) + `
 		FROM knowledge_bases kb
 		LEFT JOIN users u ON kb.user_id = u.id` + kbStatsJoins + `
-		WHERE kb.visibility = 'private'
-		  AND EXISTS (
-		    SELECT 1 FROM kb_members
-		    WHERE kb_id = kb.id AND user_id = $1
-		)
+		WHERE ` + predicate + `
 		-- kb.id breaks created_at ties. Without it, rows sharing a timestamp
 		-- have no defined order, so LIMIT/OFFSET pages can skip or repeat
 		-- them. GET /api/kb is paged by the UI through the full list.
@@ -397,37 +370,11 @@ func (s *PGStore) listKnowledgeBases(ctx context.Context, userID string, limit, 
 	return result, nil
 }
 
-// ListGlobalKnowledgeBases returns global KBs. Admins see every published-or-not
-// public KB, unfiltered.
-//
-// Non-admins see a public KB by one of two routes. (1) A kb_members row on it
-// — the curator/admin case — bypasses is_published entirely: this is what
-// makes a *staged* KB (public, not yet published) usable, since it exists
-// precisely so the people meant to fill and test it can reach it before it
-// goes live (design doc: staging is visible to KB admins and system admins,
-// not to the general public). (2) Absent membership, the KB must additionally
-// be published, and then reaches the overview via either an explicit
-// kb_subscriptions row with state='subscribed', or the KB's auto_subscribe
-// flag. An ordinary subscriber therefore never sees a staged KB — only route
-// (1) can bypass is_published. An explicit state='opted_out' row suppresses
-// the KB on both routes, membership included. This mirrors
-// GET /api/kb's private-KB list plus the caller's public-KB subscriptions,
-// kept as two separate queries rather than one combined query so each stays
-// simple and a KB cannot appear in both lists.
-//
-// Results are capped at listKnowledgeBasesMaxLimit rows as a defense-in-depth
-// guard: on a deployment with many global KBs an uncapped query would stream
-// every row into the process on every call. The admin variant skips the
-// is_published filter and is especially exposed.
-// userID now also seeds kbMembershipCols's correlated my_role subquery, so a
-// global KB the caller has an explicit kb_members row on (e.g. an admin- or
-// self-added membership) reports that role instead of the implicit-viewer
-// null.
-//
-// Like ListKnowledgeBases this is the API-key variant (openaicompat's model
-// list is its only caller, and the only one passing isAdmin=true):
-// KBRow.UserFilters stays nil. The session UI calls
-// ListGlobalKnowledgeBasesWithUserFilters.
+// ListGlobalKnowledgeBases lists the public KBs the caller may chat with:
+// their public memberships (staged topics included), and for a system admin
+// (isAdmin) also every staged public KB, which their rung lets them use
+// without joining. A published public KB takes a membership from system
+// admins too (kbaccess.RequiresJoin), so it is not listed without one.
 func (s *PGStore) ListGlobalKnowledgeBases(ctx context.Context, userID string, isAdmin bool) ([]KBRow, error) {
 	return s.listGlobalKnowledgeBases(ctx, userID, isAdmin, false)
 }
@@ -440,54 +387,16 @@ func (s *PGStore) ListGlobalKnowledgeBasesWithUserFilters(ctx context.Context, u
 }
 
 func (s *PGStore) listGlobalKnowledgeBases(ctx context.Context, userID string, isAdmin, withFilters bool) ([]KBRow, error) {
-	filterCols := kbUserFilterCols("$1", withFilters)
-	var sql string
+	predicate := " AND " + memberKBPredicate
 	if isAdmin {
-		sql = `
-			SELECT ` + kbSelectColsNoAlias + kbStatsCols + kbMembershipCols("$1") + filterCols + `
-			FROM knowledge_bases kb` + kbStatsJoins + `
-			WHERE visibility = 'public'
-			ORDER BY created_at DESC
-			LIMIT $2`
-	} else {
-		// A public KB reaches a non-system-admin's overview by membership,
-		// unconditionally, or — for everyone else — only once it is
-		// published. EXISTS rather than JOIN, so at most one row per KB is
-		// emitted and index-driven sorting/pagination survives (see the
-		// comment on ListKnowledgeBases above for the full rationale).
-		sql = `
-			SELECT ` + kbSelectColsNoAlias + kbStatsCols + kbMembershipCols("$1") + filterCols + `
-			FROM knowledge_bases kb` + kbStatsJoins + `
-			WHERE visibility = 'public'
-			  -- An explicit opt-out hides the tile for everyone, members
-			  -- included. The Favoriten star is a pure favorites toggle: it
-			  -- writes this row and touches neither membership nor chats, so
-			  -- it has to win over both arms below — otherwise a curator (or
-			  -- the demoted ex-owner of a freshly published KB) could never
-			  -- take their own KB out of Favoriten. They find it again in the
-			  -- catalog, which lists staged KBs to their members for exactly
-			  -- this reason (kbsubs.PGStore.Catalog).
-			  AND NOT EXISTS (SELECT 1 FROM kb_subscriptions s
-			                  WHERE s.kb_id = kb.id AND s.user_id = $1 AND s.state = 'opted_out')
-			  AND (
-			        -- Members (incl. curators and the ex-owner of a freshly
-			        -- published KB) see the KB even while it is staged, i.e.
-			        -- not yet published. This is what makes staging usable:
-			        -- the people meant to fill and test it can actually
-			        -- reach it. Ordinary subscribers cannot.
-			        EXISTS (SELECT 1 FROM kb_members m
-			                WHERE m.kb_id = kb.id AND m.user_id = $1)
-			     OR (kb.is_published = true
-			         AND (
-			               EXISTS (SELECT 1 FROM kb_subscriptions s
-			                       WHERE s.kb_id = kb.id AND s.user_id = $1 AND s.state = 'subscribed')
-			            OR kb.auto_subscribe
-			             )
-			        )
-			      )
-			ORDER BY created_at DESC
-			LIMIT $2`
+		predicate = " AND (" + memberKBPredicate + " OR NOT kb.is_published)"
 	}
+	sql := `
+		SELECT ` + kbSelectColsNoAlias + kbStatsCols + kbMembershipCols("$1") + kbUserFilterCols("$1", withFilters) + `
+		FROM knowledge_bases kb` + kbStatsJoins + `
+		WHERE kb.visibility = 'public'` + predicate + `
+		ORDER BY kb.created_at DESC, kb.id DESC
+		LIMIT $2`
 
 	rows, err := pgxutil.QueryRows[kbListRow](ctx, s.pool, sql, userID, listKnowledgeBasesMaxLimit)
 	if err != nil {
@@ -518,7 +427,7 @@ func (s *PGStore) listGlobalKnowledgeBases(ctx context.Context, userID string, i
 // filter here would be a second, silently diverging copy of that rule.
 //
 // The discovery panel is what needs this: its catalog rows are a thin
-// projection (id/name/description/subscribed), while opening a KB requires
+// projection (id/name/description/joined), while opening a KB requires
 // the full row, and an unsubscribed public KB is by construction absent from
 // ListGlobalKnowledgeBases. Fetching the detail on click keeps the catalog
 // list light.
@@ -566,8 +475,8 @@ func (s *PGStore) CreateKnowledgeBase(ctx context.Context, name string, descript
 	var result *KBRow
 	err = pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		const sql = `
-			INSERT INTO knowledge_bases (name, description, user_id, system_prompt, behavior)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO knowledge_bases (name, description, user_id, created_by, system_prompt, behavior)
+			VALUES ($1, $2, $3, $3, $4, $5)
 			RETURNING ` + kbSelectColsNoAlias
 
 		row, err := pgxutil.QueryOne[kbFullRow](ctx, tx, sql, name, description, userID, systemPrompt, behavior)
@@ -637,12 +546,6 @@ func (s *PGStore) UpdateKnowledgeBase(ctx context.Context, id string, data KBUpd
 	}
 	addOrNull(b, "header_text", data.HeaderText, data.NullFields, "headerText")
 	addOrNull(b, "example_prompts", data.ExamplePrompts, data.NullFields, "examplePrompts")
-	addOrNull(b, "tts_model", data.TTSModel, data.NullFields, "ttsModel")
-	addOrNull(b, "stt_model", data.SttModel, data.NullFields, "sttModel")
-	addOrNull(b, "ai_config_id", data.AIConfigID, data.NullFields, "aiConfigId")
-	addOrNull(b, "chat_model", data.ChatModel, data.NullFields, "chatModel")
-	addOrNull(b, "embedding_model", data.EmbeddingModel, data.NullFields, "embeddingModel")
-	addOrNull(b, "rerank_model", data.RerankModel, data.NullFields, "rerankModel")
 	if data.ChunkSize != nil {
 		b.Add("chunk_size = $%d", *data.ChunkSize)
 	}
@@ -731,6 +634,7 @@ type fileDBRow struct {
 	RSSFeedID          *string   `db:"rss_feed_id"`
 	ConfluenceSourceID *string   `db:"confluence_source_id"`
 	GitRepoSourceID    *string   `db:"git_repo_source_id"`
+	WebCrawlID         *string   `db:"web_crawl_id"`
 	CreatedAt          time.Time `db:"created_at"`
 	// Ingest prompt-injection screening verdict (migration 0072). The flag
 	// is NOT NULL DEFAULT false, so false covers both "screened and clean"
@@ -756,7 +660,7 @@ func (s *PGStore) ListFiles(ctx context.Context, kbID string, limit, offset int)
 	const listSQL = `
 		SELECT f.id, f.name, f.type, f.size, f.status, f.progress, f.origin,
 		       f.error_stage, f.error_message, f.current_stage, f.stage_index, f.stage_total, f.stage_detail,
-		       f.rss_feed_id, f.confluence_source_id, f.git_repo_source_id, f.created_at,
+		       f.rss_feed_id, f.confluence_source_id, f.git_repo_source_id, f.web_crawl_id::text AS web_crawl_id, f.created_at,
 		       f.injection_flag, f.injection_detail,
 		       u.id::text AS uploader_id,
 		       COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), u.username) AS uploader_display_name,
@@ -806,6 +710,7 @@ func (s *PGStore) ListFiles(ctx context.Context, kbID string, limit, offset int)
 			RSSFeedID:          r.RSSFeedID,
 			ConfluenceSourceID: r.ConfluenceSourceID,
 			GitRepoSourceID:    r.GitRepoSourceID,
+			WebSourceID:        r.WebCrawlID,
 			CreatedAt:          r.CreatedAt,
 			InjectionFlag:      r.InjectionFlag,
 			InjectionDetail:    r.InjectionDetail,

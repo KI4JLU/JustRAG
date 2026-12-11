@@ -19,11 +19,6 @@
       "count": 3
     }
   },
-  "src/pages/GlobalKbSettings.tsx": {
-    "design-system/no-raw-ui-elements": {
-      "count": 19
-    }
-  },
   "src/components/chat/InlineMessageEditor.tsx": {
     "design-system/no-raw-ui-elements": {
       "count": 2
@@ -36,7 +31,7 @@
   },
   "src/components/topics/KbCatalogPanel.tsx": {
     "design-system/no-raw-ui-elements": {
-      "count": 3
+      "count": 1
     }
   },
   "src/components/sources/WebResultsEditor.tsx": {

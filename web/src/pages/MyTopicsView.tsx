@@ -30,9 +30,9 @@ import '../components/topics/HomeView.css';
  * WHAT IT SHOWS, AND WHAT IT DELIBERATELY NO LONGER SHOWS. One flat grid: the
  * create tile, then the topics this user owns. The four collapsible sections
  * are gone, and with them three lists that were never this page's subject:
- *   - „Favoriten" (global topics you subscribe to) and „KBs entdecken" (the
+ *   - „Favoriten" (public topics you joined) and „KBs entdecken" (the
  *     catalog) — global topics are not yours, so they moved out entirely:
- *     the subscribed ones to `SharedTopicsView`, the catalog to `DiscoverView`;
+ *     the joined ones to `SharedTopicsView`, the catalog to `DiscoverView`;
  *   - „Mit mir geteilt" — a duplicate of `SharedTopicsView` since KI-783,
  *     carried here only because deleting it was not that card's call. It is
  *     this card's call, and the duplicate is gone.

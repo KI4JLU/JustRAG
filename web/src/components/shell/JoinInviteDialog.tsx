@@ -1,12 +1,10 @@
-import { useId, useState, type ReactNode } from 'react';
-import { Check, CircleAlert, Eye, Link2Off, Loader2, Mail, Pencil, ShieldCheck, Star } from 'lucide-react';
-import {
-    Badge, Button, Dialog, DialogContent, DialogEyebrow, DialogFooter, DialogTitle, IconTile,
-    Item, ItemContent, ItemDescription, ItemMedia, ItemTitle,
-} from '@ki4jlu/design-system';
+import type { ReactNode } from 'react';
+import { CircleAlert, Eye, Loader2, Pencil, ShieldCheck, Star } from 'lucide-react';
+import { Button, DialogTitle } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { InvitePreview } from '../../hooks/useJoinInvite';
 import { StartGlow, TitleCard, TitleCardFrame } from '../kbSettings/assistant/StartPageParts';
+import { JoinDialog, type JoinRow, type JoinView } from './JoinDialog';
 
 const ROLE_KEYS: Record<string, string> = {
     view: 'kbRoleView',
@@ -15,11 +13,11 @@ const ROLE_KEYS: Record<string, string> = {
     owner: 'kbRoleOwner',
 };
 
-/** What a role lets the joiner do, as the invitation explains it. */
-const ACCESS_TEXT_KEYS: Record<string, string> = {
-    view: 'joinInviteAccessView',
-    edit: 'joinInviteAccessEdit',
-    admin: 'joinInviteAccessAdmin',
+/** What a role lets the joiner do, as the invitation explains it: a title and a text per role. */
+const ACCESS_KEYS: Record<string, { title: string; text: string }> = {
+    view: { title: 'joinInviteRoleViewTitle', text: 'joinInviteRoleViewText' },
+    edit: { title: 'joinInviteRoleEditTitle', text: 'joinInviteRoleEditText' },
+    admin: { title: 'joinInviteRoleAdminTitle', text: 'joinInviteRoleAdminText' },
 };
 
 function RoleGlyph({ role }: { role: string }) {
@@ -35,140 +33,109 @@ export interface JoinInviteDialogProps {
     onClose: () => void;
     onAddFavorite: () => void;
     onOpenKb: () => void;
+    onJoinPublic: () => void;
 }
 
 /**
- * What an invite link means for the person who opened it, by `status`
- * (developer mockups „Einladung", „Bereits Mitglied", „Link zurückgezogen",
- * 23.11.2026): a status badge on the close button's line, the topic's title
- * block as its start page shows it (glow, category, documents, description,
- * role), one row saying what the link means, and two equal actions.
+ * What a knowledge-base invite link means for the person who opened it, by `status`
+ * (developer mockups „Einladung", „Bereits Mitglied", „Link zurückgezogen", 23.11.2026): the
+ * topic's title block as its start page shows it (glow, category, documents, description, role)
+ * and the topic's own wording. The dialog itself is `JoinDialog`.
  *
- * - `invite`: the access the link grants; only „Beitreten" joins, „Ablehnen"
- *   (or closing) leaves everything as it was.
- * - `member`: the link changes nothing; offers to save the topic as a
- *   favorite, so they need no link to find it again, and opens it.
- * - `revoked`: the invitation ended. Without access only the name shows;
- *   with access (a published public topic) the topic still opens.
+ * - `invite`: the access the link grants.
+ * - `member`: the link changes nothing; offers to save the topic as a favorite, so they need no
+ *   link to find it again.
+ * - `revoked`: the invitation ended. Without access only the name shows; with access (a
+ *   published public topic) the topic still opens.
  */
-export function JoinInviteDialog({ invite, busy, onAccept, onClose, onAddFavorite, onOpenKb }: JoinInviteDialogProps) {
+export function JoinInviteDialog({ invite, busy, onAccept, onClose, onAddFavorite, onOpenKb, onJoinPublic }: JoinInviteDialogProps) {
     const { t } = useTheme();
-    const descriptionId = useId();
-    // The content stays while the dialog animates out.
-    const [shown, setShown] = useState(invite);
-    if (invite && invite !== shown) setShown(invite);
-
     const roleLabel = (role: string) => t(ROLE_KEYS[role] ?? 'kbRoleView');
-    const spinner = busy && <Loader2 className="animate-spin" aria-hidden="true" />;
-    const kb = shown?.kbName ?? '';
-    // A revoked link shows a non-member nothing about the topic but its name.
-    const details = !!shown && (shown.status !== 'revoked' || shown.role !== '');
 
-    let eyebrow: ReactNode = null;
-    let row: { tone: 'tint' | 'warning' | 'caution'; glyph: ReactNode; title: string; text: string } | null = null;
-    let actions: ReactNode = null;
+    let view: JoinView | null = null;
+    if (invite) {
+        const kb = invite.kbName ?? '';
+        // A revoked link shows a non-member nothing about the topic but its name.
+        const details = invite.status !== 'revoked' || invite.role !== '';
 
-    if (shown?.status === 'invite') {
-        eyebrow = <Badge tone="primary"><Mail className="size-3.5" aria-hidden="true" />{t('joinInviteEyebrowInvite')}</Badge>;
-        const linkRole = shown.linkRole ?? 'view';
-        row = {
-            tone: 'tint',
-            glyph: <RoleGlyph role={linkRole} />,
-            title: t('joinInviteAccessTitle').replace('{role}', roleLabel(linkRole)),
-            text: t(ACCESS_TEXT_KEYS[linkRole] ?? 'joinInviteAccessView'),
+        let row: JoinRow;
+        let memberAction: ReactNode = null;
+        if (invite.status === 'invite') {
+            const linkRole = invite.linkRole ?? 'view';
+            const keys = ACCESS_KEYS[linkRole] ?? ACCESS_KEYS.view;
+            row = {
+                tone: 'tint',
+                glyph: <RoleGlyph role={linkRole} />,
+                title: t(keys.title),
+                // The section by its current name, should it be renamed.
+                text: t(keys.text).replace('{section}', t('sharedTopics')),
+                meta: t('joinInviteRoleMeta').replace('{role}', roleLabel(linkRole)),
+            };
+        } else if (invite.status === 'member') {
+            const savable = !!invite.kbId && !!invite.role;
+            row = {
+                tone: 'warning',
+                glyph: <Star />,
+                title: t('joinInviteMemberTitle').replace('{role}', roleLabel(invite.role)),
+                text: savable
+                    ? `${t('joinInviteMemberText')} ${t(invite.isFavorite ? 'joinInviteMemberIsFavorite' : 'joinInviteMemberFavoriteHint')}`
+                    : t('joinInviteMemberText'),
+            };
+            memberAction = (
+                <>
+                    {savable && !invite.isFavorite && (
+                        <Button type="button" variant="outline" onClick={onAddFavorite} disabled={busy}>
+                            {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Star aria-hidden="true" />}
+                            {t('joinInviteAddFavorite')}
+                        </Button>
+                    )}
+                    {invite.canJoin && !invite.inOverview && (
+                        <Button type="button" variant="outline" onClick={onJoinPublic} disabled={busy}>
+                            {t('joinTopic')}
+                        </Button>
+                    )}
+                </>
+            );
+        } else {
+            row = {
+                tone: 'caution',
+                glyph: <CircleAlert />,
+                title: t('joinInviteRevokedTitle'),
+                text: t('joinInviteRevokedText'),
+            };
+        }
+
+        view = {
+            status: invite.status,
+            hasAccess: !!invite.role,
+            onOpen: onOpenKb,
+            openLabel: t('joinInviteOpen'),
+            row,
+            memberAction,
+            memberLabel: invite.inOverview ? undefined : t('joinInviteEyebrowAccess'),
+            decoration: details ? <StartGlow category={invite.category} /> : null,
+            header: (
+                <>
+                    <DialogTitle className="sr-only">{t('joinInviteTitle').replace('{kb}', kb)}</DialogTitle>
+                    {details ? (
+                        <TitleCard
+                            title={kb}
+                            category={invite.category ?? null}
+                            role={invite.roleName || undefined}
+                            description={invite.description ?? ''}
+                            fileCount={invite.fileCount}
+                            asOf={invite.lastIngestedAt ?? undefined}
+                        />
+                    ) : (
+                        <TitleCardFrame>
+                            <h2 className="m-0 text-center text-2xl font-semibold leading-tight text-balance break-words text-on-surface sm:text-3xl">{kb}</h2>
+                            <p className="m-0 mt-2 text-center text-sm text-outline">{t('joinInviteRevokedNoDetails')}</p>
+                        </TitleCardFrame>
+                    )}
+                </>
+            ),
         };
-        actions = (
-            <>
-                <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
-                    {t('joinInviteDecline')}
-                </Button>
-                <Button type="button" onClick={onAccept} disabled={busy}>
-                    {spinner}
-                    {t('joinInviteAccept')}
-                </Button>
-            </>
-        );
-    } else if (shown?.status === 'member') {
-        // Saved means starred AND in the overview: a starred topic the user
-        // removed from the overview is offered again.
-        const saved = shown.isFavorite && shown.inOverview;
-        // Implicit access to a private or staged topic: no subscription can
-        // put it in the overview, so the dialog does not offer to save it.
-        const savable = shown.inOverview || !!shown.canSubscribe;
-        eyebrow = <Badge tone="success"><Check className="size-3.5" aria-hidden="true" />{t('joinInviteEyebrowMember')}</Badge>;
-        row = {
-            tone: 'warning',
-            glyph: <Star />,
-            title: t('joinInviteMemberTitle').replace('{role}', roleLabel(shown.role)),
-            text: savable
-                ? `${t('joinInviteMemberText')} ${t(saved ? 'joinInviteMemberIsFavorite' : 'joinInviteMemberFavoriteHint')}`
-                : t('joinInviteMemberText'),
-        };
-        actions = (
-            <>
-                {savable && !saved && (
-                    <Button type="button" variant="outline" onClick={onAddFavorite} disabled={busy}>
-                        {busy ? spinner : <Star aria-hidden="true" />}
-                        {t('joinInviteAddFavorite')}
-                    </Button>
-                )}
-                <Button type="button" onClick={onOpenKb} disabled={busy}>
-                    {t('joinInviteOpen')}
-                </Button>
-            </>
-        );
-    } else if (shown?.status === 'revoked') {
-        eyebrow = <Badge tone="caution"><Link2Off className="size-3.5" aria-hidden="true" />{t('joinInviteEyebrowRevoked')}</Badge>;
-        row = {
-            tone: 'caution',
-            glyph: <CircleAlert />,
-            title: t('joinInviteRevokedTitle'),
-            text: t('joinInviteRevokedText'),
-        };
-        actions = shown.role ? (
-            <>
-                <Button type="button" variant="outline" onClick={onClose}>{t('close')}</Button>
-                <Button type="button" onClick={onOpenKb}>{t('joinInviteOpen')}</Button>
-            </>
-        ) : (
-            <Button type="button" onClick={onClose}>{t('close')}</Button>
-        );
     }
 
-    return (
-        <Dialog open={invite !== null} onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-            <DialogContent closeLabel={t('close')} aria-describedby={row ? descriptionId : undefined} className="max-w-xl">
-                {shown && details && <StartGlow category={shown.category} />}
-                <DialogEyebrow>{eyebrow}</DialogEyebrow>
-                <DialogTitle className="sr-only">{t('joinInviteTitle').replace('{kb}', kb)}</DialogTitle>
-                {shown && details ? (
-                    <TitleCard
-                        title={kb}
-                        category={shown.category ?? null}
-                        role={shown.roleName || undefined}
-                        description={shown.description ?? ''}
-                        fileCount={shown.fileCount}
-                        asOf={shown.lastIngestedAt ?? undefined}
-                    />
-                ) : (
-                    <TitleCardFrame>
-                        <h2 className="m-0 text-center text-2xl font-semibold leading-tight text-balance break-words text-on-surface sm:text-3xl">{kb}</h2>
-                        <p className="m-0 mt-2 text-center text-sm text-outline">{t('joinInviteRevokedNoDetails')}</p>
-                    </TitleCardFrame>
-                )}
-                {row && (
-                    <Item variant="muted" className="mt-2">
-                        <ItemMedia>
-                            <IconTile tone={row.tone} size="lg">{row.glyph}</IconTile>
-                        </ItemMedia>
-                        <ItemContent>
-                            <ItemTitle>{row.title}</ItemTitle>
-                            <ItemDescription id={descriptionId} className="line-clamp-none">{row.text}</ItemDescription>
-                        </ItemContent>
-                    </Item>
-                )}
-                <DialogFooter layout="fill" className="mt-2">{actions}</DialogFooter>
-            </DialogContent>
-        </Dialog>
-    );
+    return <JoinDialog view={view} busy={busy} onAccept={onAccept} onClose={onClose} describeByRow />;
 }

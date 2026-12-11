@@ -1,4 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
+import * as chatAttachments from '../utils/chatAttachments';
+import { uploadStorageNoticeKey } from '../hooks/useUploadStorageNotice';
+import { Profiler, memo, type ComponentProps } from 'react';
 import { stubViewport } from '../test/viewport';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -12,6 +15,7 @@ const KB_ID = 'd0ddefd4-6ccd-49a5-a7f0-2f1eba3c8141';
 const KB_GONE = '0f0f0f0f-0000-4000-8000-000000000001';
 const C7 = 'bfe5f9d2-dba3-4d0f-af2d-f55fde1f33a8';
 const C8 = '6f9619ff-8b86-4011-b42d-00c04fc964ff';
+const C9 = 'aaaaaaaa-0000-4000-8000-000000000009';
 const C404 = '0f0f0f0f-0000-4000-8000-000000000404';
 /** The URLs, written as the app writes them (short ids). */
 const KB_URL = `/kb/${toShortId(KB_ID)}`;
@@ -43,6 +47,19 @@ vi.mock('axios', () => ({
   },
 }));
 
+const rowCommits = vi.fn();
+const sidebarCommits = vi.fn();
+vi.mock(import('../components/chat/MessageBubble'), async importOriginal => {
+  const { default: Bubble } = await importOriginal();
+  return { default: memo((props: ComponentProps<typeof Bubble>) =>
+    <Profiler id="message" onRender={rowCommits}><Bubble {...props} /></Profiler>) };
+});
+vi.mock(import('../components/history/HistoryPanel'), async importOriginal => {
+  const history = await importOriginal();
+  return { ...history, HistoryPanel: memo((props: ComponentProps<typeof history.HistoryPanel>) =>
+    <Profiler id="history" onRender={sidebarCommits}><history.HistoryPanel {...props} /></Profiler>) };
+});
+
 const mockedGet = axios.get as unknown as Mock;
 
 function memoryStorage(): Storage {
@@ -60,7 +77,7 @@ function memoryStorage(): Storage {
 const KB1 = {
   id: KB_ID, name: 'Prüfungsordnungen', description: null, userId: 'user-1',
   createdAt: '2026-01-01T00:00:00Z', isPro: false, isGlobal: false, myRole: 'owner',
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
 };
 
 const CHAT = (id: string, title: string) => ({
@@ -72,6 +89,7 @@ const CHATS = [CHAT(C7, 'Prüfungsdauer'), CHAT(C8, 'Pflichtmodule')];
 const ANSWERS: Record<string, string> = {
   [C7]: 'Die mündliche Prüfung dauert 30 Minuten.',
   [C8]: 'Pflicht sind die Module A und B.',
+  [C9]: 'Der Median liegt bei sieben.',
 };
 
 const notFound = () => Promise.reject(Object.assign(new Error('not found'), {
@@ -81,6 +99,7 @@ const notFound = () => Promise.reject(Object.assign(new Error('not found'), {
 function routeGets() {
   mockedGet.mockImplementation((url: string) => {
     const u = String(url);
+    if (u.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [], kept: [], nextCursor: null } });
     if (u.endsWith('/api/site-config')) return Promise.resolve({ data: {} });
     if (u.endsWith('/api/auth/providers')) {
       return Promise.resolve({ data: { providers: [{ id: 'p1', type: 'oidc', name: 'Uni-SSO' }], localAuthEnabled: true } });
@@ -104,9 +123,9 @@ function routeGets() {
   });
 }
 
-function signIn(role = 'user') {
+function signIn(role = 'user', id = 'user-1') {
   localStorage.setItem('token', 'test-token');
-  localStorage.setItem('user', JSON.stringify({ id: 'user-1', username: 'grace', role }));
+  localStorage.setItem('user', JSON.stringify({ id, username: 'grace', role }));
 }
 
 beforeEach(() => {
@@ -161,6 +180,236 @@ describe('App routing — signed in', () => {
     expect(path()).toBe(url);
   });
 
+  /* Oracle: API.md § leaving and GET /api/chats — keeping chats goes through
+   * POST /leave and only where the impact reports canKeepChats (a published
+   * public topic); deleting them or the topic goes through DELETE. Leaving a
+   * private topic deletes the chats. The history drops deleted chats and
+   * keeps those of a public topic the caller can reopen. */
+  it.each([
+    { isPublic: true, deleteChats: false, deleteTopic: false, gone: false },
+    { isPublic: true, deleteChats: true, deleteTopic: false, gone: true },
+    { isPublic: false, deleteChats: true, deleteTopic: false, gone: true },
+    { isPublic: false, deleteChats: false, deleteTopic: true, gone: true },
+  ])('updates history when removing a topic (%j)', async ({ isPublic, deleteChats, deleteTopic, gone }) => {
+    const kb = { ...KB1, myRole: deleteTopic ? 'owner' : 'view', isGlobal: isPublic, visibility: isPublic ? 'public' : 'private' };
+    const row = { ...CHATS[0], kbName: kb.name, kbRole: kb.myRole, kbVisibility: kb.visibility };
+    const gets = mockedGet.getMockImplementation()!;
+    const remove = vi.mocked(axios.delete).mockResolvedValue({ data: { deletedChats: deleteChats ? 1 : 0 } });
+    const leave = vi.mocked(axios.post).mockResolvedValue({ data: { deletedChats: 0 } });
+    const written = () => remove.mock.calls.length + leave.mock.calls.length;
+    mockedGet.mockImplementation((url, config) => {
+      if (url.endsWith(isPublic ? '/api/kb/global' : '/api/kb')) return Promise.resolve({ data: written() ? [] : [kb] });
+      if (url.endsWith('/membership/impact')) return Promise.resolve({ data: { chatCount: 2, canKeepChats: isPublic } });
+      if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [row], kept: [], nextCursor: null } });
+      return gets(url, config);
+    });
+    window.history.replaceState(null, '', deleteTopic ? '/' : '/shared');
+    render(<App />);
+    const label = deleteTopic ? translations.delete.de : translations.leaveTopic.de;
+    await screen.findByText(row.title, {}, SLOW);
+    await userEvent.click(await screen.findByRole('button', { name: `${translations.kbActions.de}: ${kb.name}` }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: `${label}…` }));
+    if (!deleteTopic) {
+      const dialog = within(await screen.findByRole('alertdialog', { name: translations.leaveTopicTitle.de.replace('{name}', kb.name) }));
+      expect(dialog.getByText(translations[isPublic ? 'leaveTopicPublic' : 'leaveTopicPrivate'].de)).toBeVisible();
+      if (isPublic) {
+        const checkbox = dialog.getByRole('checkbox', { name: translations.leaveTopicDeleteChats.de.replace('{n}', '2') });
+        expect(checkbox).not.toBeChecked();
+        if (deleteChats) await userEvent.click(checkbox);
+      } else {
+        expect(dialog.queryByRole('checkbox')).toBeNull();
+        expect(dialog.getByText(translations.leaveTopicDeletesChats.de.replace('{n}', '2'))).toBeVisible();
+      }
+    }
+    await userEvent.click(await screen.findByRole('button', { name: label }));
+    await waitFor(() => expect(written()).toBe(1));
+    if (deleteTopic || deleteChats) {
+      expect(remove).toHaveBeenCalledWith(expect.stringMatching(deleteTopic ? /\/api\/kb\/[^/]+$/ : /\/membership$/));
+    } else {
+      expect(leave).toHaveBeenCalledWith(expect.stringMatching(/\/leave$/), { deleteChats: false });
+    }
+    await heading('myTopics');
+    if (gone) await waitFor(() => expect(screen.queryByText(row.title)).toBeNull());
+    else expect(screen.getByText(row.title)).toBeVisible();
+  });
+
+  it('opens the public start page and enables chat after joining', async () => {
+    const unjoined = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin: 'public' };
+    const member = { ...unjoined, myRole: 'view', roleOrigin: 'member' };
+    const gets = mockedGet.getMockImplementation()!;
+    const join = vi.mocked(axios.post).mockResolvedValue({ data: { kbId: KB_ID, kbName: KB1.name, role: 'view' } });
+    vi.mocked(axios.put).mockResolvedValue({ status: 204 });
+    mockedGet.mockImplementation((url, config) => {
+      if (url.endsWith(`/api/kb/${KB_ID}`)) return Promise.resolve({ data: unjoined });
+      if (url.endsWith('/api/kb/global')) return Promise.resolve({ data: join.mock.calls.length ? [member] : [] });
+      return gets(url, config);
+    });
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    expect(await screen.findByTestId('chat-start-page')).toBeVisible();
+    expect(document.getElementById('chat-composer')).toBeNull();
+    // Opened by its address, the topic shows the join card first, as „Entdecken" does.
+    const card = await screen.findByRole('dialog');
+    expect(within(card).getByText(translations.joinInviteRoleViewTitle.de)).toBeVisible();
+    expect(within(card).getByText(translations.topicJoinDialogTitle.de)).toBeVisible();
+
+    // Before joining there is nothing to keep at hand: no favorite star.
+    expect(screen.queryByRole('button', { name: translations.addFavorite.de })).toBeNull();
+    await userEvent.click(within(card).getByRole('button', { name: translations.joinTopic.de }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await waitFor(() => expect(document.getElementById('chat-composer')).toBeVisible());
+    expect(path()).toBe(KB_URL);
+    expect(join).toHaveBeenCalledWith(expect.stringContaining(`/api/kb/${KB_ID}/join`));
+    await userEvent.click(screen.getByRole('button', { name: translations.sharedTopics.de }));
+    expect(await screen.findByRole('button', { name: `${translations.openKb.de}: ${KB1.name}` })).toBeVisible();
+  });
+
+  it('leaves for „Entdecken" when the join card of a linked topic is closed', async () => {
+    const unjoined = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin: 'public' };
+    const gets = mockedGet.getMockImplementation()!;
+    const join = vi.mocked(axios.post);
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: unjoined })
+      : gets(url, config));
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    const card = await screen.findByRole('dialog');
+    await userEvent.click(within(card).getByRole('button', { name: translations.cancel.de }));
+
+    await waitFor(() => expect(path()).toBe('/discover'));
+    expect(join).not.toHaveBeenCalled();
+  });
+
+  it('keeps a chat of a left public topic readable, with joining in place of the composer', async () => {
+    const left = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin: 'public' };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: left })
+      : gets(url, config));
+
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    expect(await screen.findByText(ANSWERS[C7], {}, SLOW)).toBeVisible();
+    expect(await screen.findByRole('button', { name: translations.joinTopic.de })).toBeVisible();
+    expect(screen.getByText(translations.topicRejoinPrompt.de)).toBeVisible();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.getElementById('chat-composer')).toBeNull();
+  });
+
+  // Oracle: kbaccess.RequiresJoin — a published public topic takes a
+  // membership from system admins and superadmins too; once joined (a view
+  // row) their rung still resolves them to admin / owner.
+  it.each([
+    ['user', 'member', 'view', 'view'],
+    ['admin', 'systemAdmin', 'view', 'admin'],
+    ['superadmin', 'superadmin', 'view', 'owner'],
+  ])('shows the public composer for a joined %s with origin %s', async (role, roleOrigin, myRole, effectiveRole) => {
+    signIn(role);
+    const gets = mockedGet.getMockImplementation()!;
+    const kb = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole, roleOrigin, effectiveRole };
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: kb })
+      : gets(url, config));
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+
+    await topicOpen();
+    await waitFor(() => expect(document.getElementById('chat-composer')).toBeVisible());
+    expect(screen.queryByRole('button', { name: translations.joinTopic.de })).toBeNull();
+  });
+
+  it.each([
+    ['admin', 'systemAdmin', 'admin'],
+    ['superadmin', 'superadmin', 'owner'],
+  ])('offers joining to a %s who has not joined the public topic', async (role, roleOrigin, effectiveRole) => {
+    signIn(role);
+    const gets = mockedGet.getMockImplementation()!;
+    const kb = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: null, roleOrigin, effectiveRole };
+    mockedGet.mockImplementation((url, config) => url.endsWith(`/api/kb/${KB_ID}`)
+      ? Promise.resolve({ data: kb })
+      : gets(url, config));
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+
+    await topicOpen();
+    // The join card comes first for them too.
+    const card = await screen.findByRole('dialog');
+    expect(within(card).getByRole('button', { name: translations.joinTopic.de })).toBeVisible();
+    expect(screen.getByText(translations.topicJoinPrompt.de)).toBeInTheDocument();
+    expect(document.getElementById('chat-composer')).toBeNull();
+  });
+
+  // The second row: a system admin opened a staged topic (no join needed) and
+  // it was published meanwhile; the refusal switches them to the join bar too.
+  it.each([
+    ['membership has ended', 'user', { isPublished: true, myRole: 'view', roleOrigin: 'member' }],
+    ['a staged topic was published meanwhile', 'admin', { isPublished: false, myRole: null, roleOrigin: 'systemAdmin', effectiveRole: 'admin' }],
+  ])('offers joining when a send reports that %s', async (_name, role, extra) => {
+    signIn(role);
+    const member = { ...KB1, isGlobal: true, visibility: 'public', ...extra };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url, config) => {
+      if (url.endsWith(`/api/kb/${KB_ID}`)) return Promise.resolve({ data: member });
+      if (url.includes(`/api/kb/${KB_ID}/files`)) {
+        return Promise.resolve({ data: [{ id: 'f1', name: 'po.pdf', status: 'completed', kbId: KB_ID }] });
+      }
+      return gets(url, config);
+    });
+    const send = vi.fn(async () => new Response(JSON.stringify({ code: 'kb_join_required' }), { status: 403 }));
+    const fallback = window.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => String(url).includes('/chat?stream=true')
+      ? send() : fallback(url, init));
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    const input = document.getElementById('chat-message-input')!;
+    await waitFor(() => expect(input.closest('[inert]')).toBeNull());
+    await userEvent.type(input, 'Was gilt für die Prüfung?{Enter}');
+
+    expect(await screen.findByText(translations.errorKbJoinRequired.de)).toBeVisible();
+    expect(screen.getByRole('button', { name: translations.joinTopic.de })).toBeVisible();
+    expect(document.getElementById('chat-composer')).toBeNull();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  // Oracle: API.md § Chat — a self-joined reader of a topic staged since it
+  // was loaded gets kb_not_published_readonly; the chat turns read-only (the
+  // notice replaces the composer, no join offer) and says why.
+  it('shows the chat read-only when a send reports the topic is not published', async () => {
+    const reader = { ...KB1, isGlobal: true, isPublished: true, visibility: 'public', myRole: 'view', roleOrigin: 'member' };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url, config) => {
+      if (url.endsWith(`/api/kb/${KB_ID}`)) return Promise.resolve({ data: reader });
+      if (url.includes(`/api/kb/${KB_ID}/files`)) {
+        return Promise.resolve({ data: [{ id: 'f1', name: 'po.pdf', status: 'completed', kbId: KB_ID }] });
+      }
+      return gets(url, config);
+    });
+    const send = vi.fn(async () => new Response(JSON.stringify({ code: 'kb_not_published_readonly' }), { status: 403 }));
+    const fallback = window.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => String(url).includes('/chat?stream=true')
+      ? send() : fallback(url, init));
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    const input = document.getElementById('chat-message-input')!;
+    await waitFor(() => expect(input.closest('[inert]')).toBeNull());
+    await userEvent.type(input, 'Was gilt für die Prüfung?{Enter}');
+
+    expect(await screen.findByText(translations.errorKbNotPublishedReadOnly.de)).toBeVisible();
+    expect(screen.getByText(translations.topicReadOnlyTitle.de)).toBeVisible();
+    expect(screen.queryByRole('button', { name: translations.joinTopic.de })).toBeNull();
+    expect(document.getElementById('chat-composer')).toBeNull();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('writes the view into the URL and walks back and forward through it', async () => {
     render(<App />);
     await heading('myTopics');
@@ -191,6 +440,8 @@ describe('App routing — signed in', () => {
     render(<App />);
 
     expect(await topicOpen()).toBeInTheDocument();
+    expect(screen.getByTestId('chat-start-page')).toBeInTheDocument();
+    expect(screen.queryByTestId('chat-transcript-loading')).toBeNull();
     const paths = mockedGet.mock.calls.map(([url]) => new URL(url, window.location.origin).pathname);
     expect(paths).toContain(`/api/kb/${KB_ID}`);
     expect(paths).toContain(`/api/kb/${KB_ID}/chats`);
@@ -225,8 +476,31 @@ describe('App routing — signed in', () => {
     await waitFor(() => expect(path()).toBe('/'));
   });
 
-  it('opens the legal pages from their URL', async () => {
-    window.history.replaceState(null, '', '/privacy');
+  it.each(['/terms', '/privacy', '/accessibility'] as const)(
+    'opens %s from its URL, even before the AI-use notice is accepted', async (url) => {
+    // ORACLE: routing/legal.ts — the legal pages are public: rendered before
+    // the signed-in app, so neither its redirects nor the notice reach them.
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((u, config) => String(u).endsWith('/api/user/policy-acceptance')
+      ? Promise.resolve({ data: { version: 'v1', required: true } })
+      : gets(u, config));
+    window.history.replaceState(null, '', url);
+    render(<App />);
+    const key = ({ '/terms': 'termsOfUseTitle', '/privacy': 'privacyPolicyTitle', '/accessibility': 'accessibilityTitle' } as const)[url];
+    expect(await heading(key)).toBeInTheDocument();
+    expect(path()).toBe(url);
+    // The notice is a NoticeDialog (role alertdialog); its lookup never ran.
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(mockedGet.mock.calls.some(([u]) => String(u).endsWith('/api/user/policy-acceptance'))).toBe(false);
+
+    // Home from there is the signed-in app, and the notice it still owes.
+    await userEvent.click(screen.getByRole('link', { name: translations.goToApp.de.replace('{name}', 'JLU RAG') }));
+    expect(await screen.findByRole('alertdialog', {}, SLOW)).toBeInTheDocument();
+    expect(path()).toBe('/');
+  });
+
+  it('opens a legal page under any spelling the router matches (/Privacy)', async () => {
+    window.history.replaceState(null, '', '/Privacy');
     render(<App />);
     expect(await heading('privacyPolicyTitle')).toBeInTheDocument();
   });
@@ -237,11 +511,263 @@ describe('App routing — chats', () => {
 
   const answer = (id: string) => screen.findByText(ANSWERS[id], {}, SLOW);
 
-  it('opens a chat from its URL', async () => {
+  function withSendableSource() {
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url: string) => String(url).includes(`/api/kb/${KB_ID}/files`)
+      ? Promise.resolve({ data: [{ id: '0f0f0f0f-0000-4000-8000-0000000f11e5', name: 'po.pdf', status: 'completed', kbId: KB_ID }] })
+      : gets(url));
+  }
+
+  it.each([
+    { nextDraft: 'Next question', switchChat: false },
+    { nextDraft: 'Original question', switchChat: false },
+    { nextDraft: 'Next chat draft', switchChat: true },
+    { nextDraft: 'Fresh first question', switchChat: false, newChat: true },
+  ])('scopes an attachment submission during blob conversion ($nextDraft)', async ({ nextDraft, switchChat, newChat }) => {
+    withSendableSource();
+    signIn('user', 'attachment-user');
+    localStorage.setItem(uploadStorageNoticeKey('attachment-user', 'chat'), '1');
+    const upload = vi.spyOn(chatAttachments, 'uploadChatAttachment').mockResolvedValueOnce({
+      id: 'attachment-1', name: 'notes.txt', mime: 'text/plain', size: 1, tokens: 1,
+    }).mockResolvedValueOnce({
+      id: 'attachment-2', name: 'later.txt', mime: 'text/plain', size: 1, tokens: 1,
+    });
+    const file = new File(['x'], 'notes.txt', { type: 'text/plain' });
+    let finishConversion!: (blob: Blob) => void;
+    const readBlob = vi.fn(() => new Promise<Blob>(resolve => { finishConversion = resolve; }));
+    const streamRequest = vi.fn();
+    const fallback = fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (String(url).startsWith('blob:')) return Promise.resolve({ blob: readBlob });
+      if (String(url).endsWith('/chat?stream=true')) {
+        streamRequest(JSON.parse(String(init?.body)));
+        return Promise.resolve(new Response('data: [DONE]\n\n'));
+      }
+      return fallback(url, init);
+    });
+
+    window.history.replaceState(null, '', newChat ? KB_URL : chatUrl(C7));
+    render(<App />);
+    if (newChat) await topicOpen();
+    else await answer(C7);
+    fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [file] } });
+    await waitFor(() => expect(upload).toHaveBeenCalled());
+    const input = document.getElementById('chat-message-input')!;
+    fireEvent.change(input, { target: { value: 'Original question' } });
+    fireEvent.click(document.getElementById('chat-composer-submit')!);
+    await waitFor(() => expect(readBlob).toHaveBeenCalledOnce());
+    if (newChat) {
+      await userEvent.click(screen.getByRole('button', { name: translations.newChat.de }));
+      expect(path()).toBe(KB_URL);
+    } else if (switchChat) {
+      await userEvent.click(screen.getByText('Pflichtmodule'));
+      await answer(C8);
+    }
+    const currentInput = document.getElementById('chat-message-input')!;
+    fireEvent.change(currentInput, { target: { value: 'Still editing' } });
+    fireEvent.change(currentInput, { target: { value: nextDraft } });
+    fireEvent.change(screen.getByLabelText('Upload files'), {
+      target: { files: [new File(['y'], 'later.txt', { type: 'text/plain' })] },
+    });
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+    // Wait for the real blob conversion to finish before checking for a send.
+    const converted = new Promise<void>(resolve => {
+      vi.stubGlobal('FileReader', class extends FileReader {
+        override readAsDataURL(blob: Blob) {
+          this.addEventListener('loadend', () => resolve(), { once: true });
+          super.readAsDataURL(blob);
+        }
+      });
+    });
+    await act(async () => { finishConversion(file); await converted; });
+    expect(document.getElementById('chat-composer-attachments')).toHaveTextContent('later.txt');
+    if (switchChat || newChat) {
+      expect(streamRequest).not.toHaveBeenCalled();
+      expect(currentInput).toHaveValue(nextDraft);
+      return;
+    }
+
+    await waitFor(() => expect(streamRequest).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Original question', attachmentIds: ['attachment-1'],
+    })));
+    expect(input).toHaveValue(nextDraft);
+  });
+
+  it.each(['edited draft', 'edit undone', 'different chat', 'unchanged draft'])('applies a late rewrite only to its original draft and chat (%s)', async scenario => {
+    let finishRewrite!: (response: Response) => void;
+    const rewrite = vi.fn(() => new Promise<Response>(resolve => { finishRewrite = resolve; }));
+    const fallback = fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+      String(url).endsWith('/api/enhance') ? rewrite() : fallback(url, init));
     window.history.replaceState(null, '', chatUrl(C7));
     render(<App />);
-    expect(await answer(C7)).toBeInTheDocument();
+    await answer(C7);
+    const input = document.getElementById('chat-message-input')!;
+    fireEvent.change(input, { target: { value: 'Question' } });
+    await userEvent.click(screen.getByRole('button', { name: translations.enhanceTooltip.de }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: translations.rewrite.de }));
+    expect(rewrite).toHaveBeenCalledOnce();
+    if (scenario === 'edited draft' || scenario === 'edit undone') {
+      fireEvent.change(input, { target: { value: 'Edited question' } });
+      if (scenario === 'edit undone') fireEvent.change(input, { target: { value: 'Question' } });
+    } else if (scenario === 'different chat') {
+      await userEvent.click(await screen.findByText('Pflichtmodule'));
+      await answer(C8);
+    }
+    const currentInput = document.getElementById('chat-message-input') as HTMLTextAreaElement;
+    const before = currentInput.value;
+    const otherControl = document.getElementById('chat-composer-attach-trigger')!;
+    otherControl.focus();
+    await act(async () => { finishRewrite(Response.json({ enhanced: 'Rewritten question' })); });
+    expect(currentInput).toHaveValue(scenario === 'unchanged draft' ? 'Rewritten question' : before);
+    expect(scenario === 'unchanged draft' ? currentInput : otherControl).toHaveFocus();
+  });
+
+  it('keeps draft keystrokes out of the transcript rows and sidebar', async () => {
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    await answer(C7);
+    await screen.findByText('Pflichtmodule');
+    const input = document.getElementById('chat-message-input')!;
+    expect(rowCommits).toHaveBeenCalled();
+    expect(sidebarCommits).toHaveBeenCalled();
+    rowCommits.mockClear();
+    sidebarCommits.mockClear();
+
+    for (const text of ['F', 'Fr', 'Fra', 'Frag', 'Frage']) {
+      fireEvent.change(input, { target: { value: text } });
+    }
+    expect(input).toHaveValue('Frage');
+    expect(document.getElementById('chat-composer-enhance-trigger')).toBeEnabled();
+    expect(rowCommits).not.toHaveBeenCalled();
+    expect(sidebarCommits).not.toHaveBeenCalled();
+  });
+
+  it.each(['history', 'deep link'] as const)('opens a saved chat from %s without mounting the topic start page', async (from) => {
+    const otherTopic = { ...KB1, id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', name: 'Statistik' };
+    const row = { ...CHAT(C9, 'Statistikfragen'), kbId: otherTopic.id, kbName: otherTopic.name, kbVisibility: 'private', kbRole: 'owner' };
+    const detailUrl = `/api/chats/${C9}`;
+    const messagesUrl = `${detailUrl}/messages`;
+    const gets = mockedGet.getMockImplementation()!;
+    let releaseTopic!: () => void;
+    let releaseMessages!: () => void;
+    const topicReady = new Promise<void>(resolve => { releaseTopic = resolve; });
+    const messagesReady = new Promise<void>(resolve => { releaseMessages = resolve; });
+    mockedGet.mockImplementation((url: string) => {
+      if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [row], kept: [], nextCursor: null } });
+      if (url.endsWith(detailUrl)) return Promise.resolve({ data: row });
+      if (url.endsWith(`/api/kb/${otherTopic.id}`)) {
+        return topicReady.then(() => ({ data: otherTopic }));
+      }
+      // The target topic's list cannot supply the row. Its file list and start
+      // configuration do load, so a stray start page could generate questions.
+      if (url.endsWith(`/api/kb/${otherTopic.id}/chats`)) return new Promise(() => {});
+      if (url.includes(`/api/kb/${otherTopic.id}/files`)) return Promise.resolve({ data: [{ id: 'f1', name: 'skript.pdf', status: 'completed' }] });
+      if (url.endsWith('/start-page')) return Promise.resolve({ data: { configured: false, startPage: { roleEntries: [], roleStarts: {} } } });
+      if (url.endsWith('/behavior')) return Promise.resolve({ data: { behavior: { activeRoleId: 'chat' } } });
+      if (url.endsWith(messagesUrl)) return messagesReady.then(() => gets(url));
+      return gets(url);
+    });
+
+    window.history.replaceState(null, '', chatUrl(from === 'history' ? C8 : C9));
+    // Sample the real DOM at every React commit, including commits between awaits.
+    const startPageMounted = vi.fn();
+    render(<Profiler id="route" onRender={() => {
+      if (screen.queryByTestId('chat-start-page')) startPageMounted();
+    }}><App /></Profiler>);
+    if (from === 'history') {
+      await answer(C8);
+      await userEvent.click(await screen.findByText(row.title));
+    }
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(expect.stringContaining(`/api/kb/${otherTopic.id}`)), SLOW);
+    expect(screen.getByTestId('chat-transcript-loading')).toBeInTheDocument();
+
+    const status = screen.getByText(translations.chatLoadingMessages.de).closest('[role="status"]');
+    expect(status).toBeInTheDocument();
+    expect(status?.closest('[aria-busy="true"]')).toBeNull();
+
+    await act(async () => releaseTopic());
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(expect.stringContaining(messagesUrl)));
+    expect(screen.getByTestId('chat-transcript-loading')).toBeInTheDocument();
+    const stage = screen.getByTestId('chat-transcript-loading').closest('[aria-busy="true"]');
+    expect(stage).not.toBeNull();
+    expect(status).toHaveTextContent(translations.chatLoadingMessages.de);
+    await act(async () => releaseMessages());
+
+    expect(await answer(C9)).toBeInTheDocument();
+    expect(path()).toBe(chatUrl(C9));
+    expect(stage).toHaveAttribute('aria-busy', 'false');
+    expect(status).toBeInTheDocument();
+    expect(status).toBeEmptyDOMElement();
+    expect(screen.queryByTestId('chat-transcript-loading')).toBeNull();
+    expect(startPageMounted).not.toHaveBeenCalled();
+    const urls = mockedGet.mock.calls.map(([url]) => String(url));
+    expect(urls.filter(url => url.endsWith(detailUrl))).toHaveLength(from === 'history' ? 0 : 1);
+    expect(urls.filter(url => url.endsWith(messagesUrl))).toHaveLength(1);
+    expect(urls.some(url => url.endsWith('/starter-questions'))).toBe(false);
+
+    if (from === 'history') {
+      await goBack();
+      expect(await answer(C8)).toBeInTheDocument();
+      await goForward();
+      expect(await answer(C9)).toBeInTheDocument();
+      expect(startPageMounted).not.toHaveBeenCalled();
+      expect(mockedGet).not.toHaveBeenCalledWith(expect.stringMatching(new RegExp(`${detailUrl}$`)));
+    }
+  });
+
+  it('retries a failed transcript from the saved chat', async () => {
+    const gets = mockedGet.getMockImplementation()!;
+    let unavailable = true;
+    mockedGet.mockImplementation((url: string) => {
+      if (unavailable && url.endsWith(`/api/chats/${C7}/messages`)) {
+        return Promise.reject({ isAxiosError: true, response: { status: 503 } });
+      }
+      return gets(url);
+    });
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    await topicOpen();
+    const retry = await screen.findByRole('button', { name: translations.chatReloadMessages.de });
+    expect(screen.getByText(translations.chatMessagesUnavailable.de)).toBeVisible();
+    expect(screen.queryByTestId('chat-start-page')).toBeNull();
     expect(path()).toBe(chatUrl(C7));
+    unavailable = false;
+    await userEvent.click(retry);
+    expect(await answer(C7)).toBeVisible();
+  });
+
+  it('shows an empty transcript for an empty saved branch', async () => {
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url: string) => url.endsWith(`/api/chats/${C7}/messages`)
+      ? Promise.resolve({ data: [] }) : gets(url));
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(expect.stringContaining(`/api/chats/${C7}/messages`)), SLOW);
+    await waitFor(() => expect(screen.queryByTestId('chat-transcript-loading')).toBeNull());
+    expect(screen.queryByTestId('chat-start-page')).toBeNull();
+    expect(screen.getByRole('textbox')).toBeInTheDocument();
+    expect(path()).toBe(chatUrl(C7));
+  });
+
+  it('remembers a same-topic history row for Back when the topic list lacks it', async () => {
+    const gets = mockedGet.getMockImplementation()!;
+    const history = CHATS.map(c => ({ ...c, kbName: KB1.name, kbVisibility: 'private', kbRole: 'owner' }));
+    mockedGet.mockImplementation((url: string) => {
+      if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: history, kept: [], nextCursor: null } });
+      if (url.endsWith(`/api/kb/${KB_ID}/chats`)) return Promise.resolve({ data: [] });
+      return gets(url);
+    });
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    await topicOpen();
+    await userEvent.click(await screen.findByText('Pflichtmodule'));
+    await answer(C8);
+    await userEvent.click(await screen.findByText('Prüfungsdauer'));
+    await answer(C7);
+    await goBack();
+    expect(await answer(C8)).toBeVisible();
+    expect(mockedGet).not.toHaveBeenCalledWith(expect.stringMatching(new RegExp(`/chats/${C8}$`)));
   });
 
   it('walks back and forward between chats and the new chat', async () => {
@@ -275,41 +801,262 @@ describe('App routing — chats', () => {
     await waitFor(() => expect(screen.queryByText(ANSWERS[C8])).not.toBeInTheDocument());
   });
 
+  it('acknowledges a retained chat explicitly reopened from history on the topics overview', async () => {
+    const row = { ...CHATS[0], kbName: KB1.name, kbVisibility: 'private', kbRole: 'owner',
+      turn: null, unread: false, manualUnread: false, seq: 0 };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url: string, config: unknown) => {
+      if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [row], kept: [], nextCursor: null } });
+      return gets(url, config);
+    });
+    const fetch = vi.mocked(globalThis.fetch);
+    fetch.mockImplementation(async url => {
+      if (String(url).endsWith('/unread')) {
+        return new Response(null, { status: 204, headers: { 'X-Chat-Manual-Unread-Revision': '1' } });
+      }
+      if (String(url).endsWith('/read')) {
+        return new Response(null, { status: 204, headers: { 'X-Chat-Manual-Unread-Revision': '2' } });
+      }
+      return new Response(null, { status: 503 });
+    });
+    const acks = () => fetch.mock.calls.filter(([url]) => String(url).endsWith(`/chats/${C7}/read`));
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    await answer(C7);
+    const title = await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' });
+    const item = title.closest('li')!;
+    await userEvent.click(within(item).getByRole('button', { name: `${translations.chatActions.de} ${row.title}` }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: translations.markChatUnread.de }));
+    expect(item.querySelector('[data-slot=sidebar-card-icon]')).toHaveAttribute('data-status', 'unread');
+    expect(within(item).getByTestId('history-item-title')).toHaveAccessibleDescription(translations.chatMarkedUnread.de);
+
+    await userEvent.click(screen.getByRole('button', { name: translations.myTopics.de }));
+    await heading('myTopics');
+    expect(acks()).toHaveLength(0);
+    await userEvent.click(await screen.findByText(row.title, { selector: '[data-testid="history-item-title"]' }));
+    await answer(C7);
+    await waitFor(() => expect(acks()).toHaveLength(1));
+    expect(acks()[0][1]?.body).toBe('{"revision":0,"manual_unread_revision":1}');
+    expect(mockedGet.mock.calls.filter(([url]) => String(url).endsWith(`/chats/${C7}/messages`))).toHaveLength(1);
+  });
+
   // Oracle: DOM node identity. A remount anywhere above the question replays
   // its entrance animation (the slide-in seen when the server confirmed it).
-  it('keeps the question mounted when the server confirms it and the chat gets its URL', async () => {
-    // A stream the test feeds frame by frame.
-    const encoder = new TextEncoder();
-    const queue: Uint8Array[] = [];
-    let ended = false;
-    let wake: (() => void) | null = null;
-    const push = (frame: unknown) => {
-      queue.push(encoder.encode(`data: ${typeof frame === 'string' ? frame : JSON.stringify(frame)}\n\n`));
-      wake?.();
-    };
-    const reader = {
-      read: () => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve) => {
-        const next = () => {
-          if (queue.length) resolve({ done: false, value: queue.shift()! });
-          else if (ended) resolve({ done: true, value: undefined });
-          else wake = () => { wake = null; next(); };
-        };
-        next();
-      }),
-      cancel: async () => {},
-      releaseLock: () => {},
-    };
-    const fallback = vi.fn(() => Promise.resolve({ text: () => Promise.resolve('') }));
-    vi.stubGlobal('fetch', vi.fn((url: string) => (String(url).includes('/chat?stream=true')
-      ? Promise.resolve({ ok: true, status: 200, headers: new Headers(), body: { getReader: () => reader } })
-      : fallback())));
+  // Control acceptance independently of the first id, saved answer and EOF.
+  function deferredTurn() {
+    let accept!: () => void;
+    let frames!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new Promise<Response>(resolve => {
+      const body = new ReadableStream<Uint8Array>({ start(controller) { frames = controller; } });
+      accept = () => resolve(new Response(body));
+    });
+    const post = vi.fn<(init?: RequestInit) => Promise<Response>>().mockReturnValue(response);
+    const fallback = window.fetch;
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => String(url).includes('/chat?stream=true')
+      ? post(init) : fallback(url, init));
 
-    // The composer sends only in a topic with a source.
     const gets = mockedGet.getMockImplementation()!;
-    mockedGet.mockImplementation((url: string) => (String(url).includes(`/api/kb/${KB_ID}/files`)
-      ? Promise.resolve({ data: [{ id: '0f0f0f0f-0000-4000-8000-0000000f11e5', name: 'po.pdf', status: 'completed', kbId: KB_ID }] })
-      : gets(url)));
+    mockedGet.mockImplementation((url: string) => String(url).includes(`/api/kb/${KB_ID}/files`)
+      ? Promise.resolve({ data: [{ id: 'f1', name: 'po.pdf', status: 'completed', kbId: KB_ID }] })
+      : gets(url));
+    return {
+      post, accept,
+      push: (frame: object) => frames.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`)),
+      end: () => frames.close(),
+    };
+  }
 
+  it.each(['same', 'other'])('lists a late first chat id after switching to a chat in the %s topic', async topic => {
+    const turn = deferredTurn();
+    if (topic === 'other') {
+      const other = { ...KB1, id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', name: 'Statistik' };
+      const row = { ...CHATS[0], kbId: other.id, kbName: other.name, kbVisibility: 'private', kbRole: 'owner' };
+      const gets = mockedGet.getMockImplementation()!;
+      mockedGet.mockImplementation((url, config) => {
+        if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [row], kept: [], nextCursor: null } });
+        if (url.endsWith(`/api/kb/${KB_ID}/chats`)) return Promise.resolve({ data: [CHATS[1]] });
+        if (url.endsWith(`/api/kb/${other.id}`)) return Promise.resolve({ data: other });
+        if (url.endsWith(`/api/kb/${other.id}/chats`)) return Promise.resolve({ data: [row] });
+        return gets(url, config);
+      });
+    }
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    const input = await screen.findByRole('textbox', { name: /./ }, SLOW);
+    await waitFor(() => expect(input.closest('[inert]')).toBeNull());
+    await userEvent.type(input, 'Late chat title{Enter}');
+    await waitFor(() => expect(turn.post).toHaveBeenCalledOnce());
+    await userEvent.click(await screen.findByText('Prüfungsdauer'));
+    await answer(C7);
+    await act(async () => {
+      turn.accept();
+      turn.push({ chatId: C9, userMessageId: 'question' });
+      turn.end();
+    });
+    const history = within(screen.getByRole('navigation', { name: translations.mainNavigation.de }));
+    expect(await history.findByText('Late chat title')).toBeVisible();
+    expect(path()).toBe(chatUrl(C7));
+  });
+
+  it.each([
+    { questionPresent: true, newerTurn: false },
+    { questionPresent: false, newerTurn: false },
+    { questionPresent: false, newerTurn: true },
+  ])('reconciles the saved turn after reopening (question present: $questionPresent, newer turn: $newerTurn)', async ({ questionPresent, newerTurn }) => {
+    const turn = deferredTurn();
+    const question = { id: 'question', parentMessageId: `${C8}-a`, role: 'user', content: 'Pending question' };
+    let saved = false;
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation(async (url: string) => {
+      const res = await gets(url);
+      if (!url.endsWith(`/chats/${C8}/messages`)) return res;
+      const rows = [...res.data];
+      if (saved || (questionPresent && turn.post.mock.calls.length)) rows.push(question);
+      if (saved) rows.push({ id: 'answer', parentMessageId: question.id, role: 'ai', content: 'Persisted answer' });
+      return { data: rows };
+    });
+    window.history.replaceState(null, '', chatUrl(C8));
+    render(<App />);
+    await answer(C8);
+    const input = document.getElementById('chat-message-input')!;
+    await userEvent.type(input, `${question.content}{Enter}`);
+    await waitFor(() => expect(turn.post).toHaveBeenCalledOnce());
+    await userEvent.click(screen.getByText('Prüfungsdauer'));
+    await answer(C7);
+    await userEvent.click(screen.getByText('Pflichtmodule'));
+    await answer(C8);
+    if (newerTurn) {
+      turn.post.mockResolvedValueOnce(new Response('data: {"userMessageId":"new-question","content":"Newer answer","aiMessageId":"new-answer"}\n\n'));
+      await userEvent.type(input, 'Newer question{Enter}');
+      await screen.findByText('Newer answer');
+    }
+    saved = true;
+    await act(async () => {
+      turn.accept();
+      turn.push({ aiMessageId: 'answer' });
+      turn.end();
+    });
+    expect(await screen.findByText(newerTurn ? 'Newer answer' : 'Persisted answer')).toBeVisible();
+    expect(screen.getByText(newerTurn ? 'Newer question' : question.content)).toBeVisible();
+    turn.post.mockResolvedValueOnce(new Response('data: [DONE]\n\n'));
+    await userEvent.type(input, 'Next question{Enter}');
+    await waitFor(() => expect(turn.post).toHaveBeenCalledTimes(newerTurn ? 3 : 2));
+    expect(JSON.parse(String(turn.post.mock.lastCall?.[0]?.body))).toMatchObject({
+      chatId: C8, parentMessageId: newerTurn ? 'new-answer' : 'answer',
+    });
+  });
+
+  it('removes only the accepted attachments after switching to another chat', async () => {
+    const turn = deferredTurn();
+    signIn('user', 'late-acceptance-user');
+    localStorage.setItem(uploadStorageNoticeKey('late-acceptance-user', 'chat'), '1');
+    const upload = vi.spyOn(chatAttachments, 'uploadChatAttachment').mockImplementation(async (_kb, file) => ({
+      id: file.filename!, name: file.filename!, mime: 'text/plain', size: 1, tokens: 1,
+    }));
+    const pick = (name: string) => fireEvent.change(screen.getByLabelText('Upload files'), {
+      target: { files: [new File(['x'], name, { type: 'text/plain' })] },
+    });
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    await answer(C7);
+    pick('sent.txt');
+    await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+    await userEvent.type(document.getElementById('chat-message-input')!, 'Pending send{Enter}');
+    await waitFor(() => expect(turn.post).toHaveBeenCalledOnce());
+    await userEvent.click(screen.getByText('Pflichtmodule'));
+    await answer(C8);
+    pick('next.txt');
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+    await act(async () => turn.accept());
+    const chips = document.getElementById('chat-composer-attachments')!;
+    try {
+      await waitFor(() => expect(chips).not.toHaveTextContent('sent.txt'));
+      expect(chips).toHaveTextContent('next.txt');
+      turn.post.mockResolvedValueOnce(new Response('data: [DONE]\n\n'));
+      await userEvent.type(document.getElementById('chat-message-input')!, 'Second send{Enter}');
+      await waitFor(() => expect(turn.post).toHaveBeenCalledTimes(2));
+      expect(JSON.parse(String(turn.post.mock.calls[1][0]?.body))).toMatchObject({ chatId: C8, attachmentIds: ['next.txt'] });
+    } finally {
+      await act(async () => turn.end());
+    }
+  });
+
+  it('focuses the desktop composer after a slow transcript unlocks it', async () => {
+    const media = window.matchMedia;
+    vi.stubGlobal('matchMedia', (q: string) => ({ ...media(q), matches: q === '(pointer: fine)' || media(q).matches }));
+    const turn = deferredTurn(); // supplies a sendable source for the real composer
+    const gets = mockedGet.getMockImplementation()!;
+    let release!: () => void;
+    mockedGet.mockImplementation((url: string) => url.endsWith(`/chats/${C8}/messages`)
+      ? new Promise(resolve => { release = () => resolve(gets(url)); }) : gets(url));
+    window.history.replaceState(null, '', chatUrl(C7));
+    render(<App />);
+    await answer(C7);
+    await userEvent.click(screen.getByText('Pflichtmodule'));
+    await screen.findByTestId('chat-transcript-loading');
+    const input = document.getElementById('chat-message-input')!;
+    expect(input.closest('[inert]')).not.toBeNull();
+    // Give the premature focus callback its frame. jsdom does not enforce inert.
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    input.blur();
+    await act(async () => release());
+    await answer(C8);
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(input.closest('[inert]')).toBeNull();
+    expect(turn.post).not.toHaveBeenCalled();
+  });
+
+  it('keeps three history pages and the mounted question when the stream creates a chat', async () => {
+    const turn = deferredTurn();
+    turn.accept();
+    // Three history pages already loaded when the first server frame creates
+    // a distinct chat. Its optimistic title also appears in the sidebar.
+    const newChatId = '0f0f0f0f-0000-4000-8000-000000000cab';
+    const rows = Array.from({ length: 60 }, (_, i) => ({
+      ...CHAT(String(i), `Existing chat ${i + 1}`), kbName: KB1.name, kbRole: 'owner', kbVisibility: 'private',
+      updatedAt: new Date(Date.UTC(2026, 8, 1, 0, 0, 60 - i)).toISOString(),
+    }));
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url: string, config) => {
+      if (url.endsWith('/api/chats')) {
+        const offset = Number(config.params.cursor ?? 0);
+        return Promise.resolve({ data: { chats: rows.slice(offset, offset + 20), ...(offset === 0 ? { kept: [] } : {}), nextCursor: offset < 40 ? String(offset + 20) : null } });
+      }
+      if (url.endsWith(`/api/kb/${KB_ID}/chats`)) return Promise.resolve({ data: [] });
+      return gets(url, config);
+    });
+
+    window.history.replaceState(null, '', KB_URL);
+    render(<App />);
+    const input = await screen.findByRole('textbox', { name: /./ }, SLOW);
+    await waitFor(() => expect(input).toBeEnabled());
+    const history = within(screen.getByRole('navigation', { name: translations.mainNavigation.de }));
+    for (const n of [20, 40]) {
+      await history.findByText(`Existing chat ${n}`);
+      fireEvent.click(history.getByRole('button', { name: translations.historyLoadMore.de }));
+    }
+    await history.findByText('Existing chat 60');
+    await userEvent.type(input, 'Wie lange dauert es?{Enter}');
+    const question = await screen.findByText('Wie lange dauert es?');
+
+    await act(async () => {
+      turn.push({ chatId: newChatId, userMessageId: '0f0f0f0f-0000-4000-8000-00000000aaaa' });
+    });
+    await waitFor(() => expect(path()).toBe(chatUrl(newChatId)));
+    // The same DOM node: nothing above it remounted, so nothing replays its entrance.
+    expect(question.isConnected).toBe(true);
+    expect(question).toHaveTextContent('Wie lange dauert es?');
+    expect(history.getByText('Wie lange dauert es?')).toHaveAttribute('aria-current', 'true');
+    expect(history.getAllByTestId('history-item-title')).toHaveLength(60);
+    expect(history.getByText('Existing chat 59')).toBeInTheDocument();
+    expect(mockedGet.mock.calls.filter(([url]) => url.endsWith('/api/chats'))).toHaveLength(3);
+
+    await act(async () => turn.end());
+  });
+
+  it('keeps the confirmed question mounted and ignores its late stream frames after switching chats', async () => {
+    const turn = deferredTurn();
+    turn.accept();
     window.history.replaceState(null, '', KB_URL);
     render(<App />);
     const input = await screen.findByRole('textbox', { name: /./ }, SLOW);
@@ -318,7 +1065,7 @@ describe('App routing — chats', () => {
     const question = await screen.findByText('Wie lange dauert es?');
 
     await act(async () => {
-      push({ chatId: C8, userMessageId: '0f0f0f0f-0000-4000-8000-00000000aaaa' });
+      turn.push({ chatId: C8, userMessageId: '0f0f0f0f-0000-4000-8000-00000000aaaa' });
       await new Promise((r) => setTimeout(r, 50));
     });
     await waitFor(() => expect(path()).toBe(chatUrl(C8)));
@@ -326,7 +1073,18 @@ describe('App routing — chats', () => {
     expect(question.isConnected).toBe(true);
     expect(screen.getByText('Wie lange dauert es?')).toBe(question);
 
-    await act(async () => { push('[DONE]'); ended = true; wake?.(); });
+    await userEvent.click(await screen.findByText('Pflichtmodule'));
+    expect(screen.getByText('Wie lange dauert es?')).toBe(question);
+    expect(mockedGet).not.toHaveBeenCalledWith(expect.stringContaining(`/api/chats/${C8}/messages`));
+
+    await userEvent.click(await screen.findByText('Prüfungsdauer'));
+    await answer(C7);
+    await act(async () => {
+      turn.push({ aiMessageId: '0f0f0f0f-0000-4000-8000-00000000bbbb' });
+      turn.end();
+    });
+    expect(path()).toBe(chatUrl(C7));
+    expect(screen.getByText(ANSWERS[C7])).toBeInTheDocument();
   });
 
   // Oracle: back leaves a chat link whose lookup failed (5xx) instead of
@@ -344,6 +1102,23 @@ describe('App routing — chats', () => {
     await waitFor(() => expect(path()).toBe('/'));
     await goBack();
     await waitFor(() => expect(path()).toBe('/shared'));
+  });
+
+  it('toasts and returns to the overview when a chat in history has since been deleted', async () => {
+    const row = { ...CHATS[0], kbName: KB1.name, kbVisibility: 'private', kbRole: 'owner' };
+    const gets = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url: string) => {
+      if (url.endsWith('/api/chats')) return Promise.resolve({ data: { chats: [row], kept: [], nextCursor: null } });
+      if (url.endsWith(`/api/chats/${C7}/messages`)) return notFound();
+      return gets(url);
+    });
+
+    render(<App />);
+    await heading('myTopics');
+    await userEvent.click(await screen.findByText(row.title));
+    expect(await screen.findByText(translations.chatLoadError.de)).toBeInTheDocument();
+    expect(await heading('myTopics')).toBeInTheDocument();
+    expect(path()).toBe('/');
   });
 
   it('sends a chat that is not the caller\'s (or gone) to the overview', async () => {
@@ -392,6 +1167,12 @@ describe('App routing — settings dialogs', () => {
 });
 
 describe('App routing — before sign-in', () => {
+  it('opens a legal page under any spelling the router matches (/Privacy), signed out', async () => {
+    window.history.replaceState(null, '', '/Privacy');
+    render(<App />);
+    expect(await heading('privacyPolicyTitle')).toBeInTheDocument();
+  });
+
   it('opens a legal page from its URL without signing in', async () => {
     window.history.replaceState(null, '', '/terms');
     render(<App />);
@@ -400,7 +1181,7 @@ describe('App routing — before sign-in', () => {
 
   it('puts the legal page in the URL when its footer link is used', async () => {
     render(<App />);
-    await userEvent.click(await screen.findByRole('button', { name: translations.accessibility.de }));
+    await userEvent.click(await screen.findByRole('link', { name: translations.accessibility.de }));
     await heading('accessibilityTitle');
     expect(path()).toBe('/accessibility');
   });

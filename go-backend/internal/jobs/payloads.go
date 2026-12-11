@@ -10,6 +10,10 @@ type FileProcessingPayload struct {
 	// UserFileID is set only by the library enqueue paths (add-from-library,
 	// upload re-route); empty for every other producer and for retries.
 	UserFileID string `json:"userFileId,omitempty"`
+	// NotifyUser is set only by the user's retry of a failed file: its
+	// re-embedding task then reports how it ended (ingest_completed /
+	// ingest_failed). Bulk re-embeds leave it unset and notify nobody.
+	NotifyUser bool `json:"notifyUser,omitempty"`
 }
 
 // TextProcessingPayload is the JSON payload for a text-processing job.
@@ -35,6 +39,19 @@ type URLProcessingPayload struct {
 // RSSPollPayload is the task payload for an RSS feed poll job.
 type RSSPollPayload struct {
 	FeedID string `json:"feedId"`
+}
+
+// ResearchExecutionPayload is the payload of a research-run task: one
+// research run (research_runs, migration 0133). The run row holds the rest
+// (goal, mode, language, steps, the report it replaces).
+type ResearchExecutionPayload struct {
+	RunID string `json:"runId"`
+}
+
+// WebSourceSyncPayload is the task payload for a web source sync job (a
+// crawl's or a single page's re-fetch, web_crawls).
+type WebSourceSyncPayload struct {
+	SourceID string `json:"sourceId"`
 }
 
 // ConfluenceSyncPayload is the task payload for a Confluence source sync job.

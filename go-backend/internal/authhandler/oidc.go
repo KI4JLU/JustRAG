@@ -20,6 +20,7 @@ import (
 	"github.com/justrag/go-backend/internal/adminproviders"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/pgxutil"
 	"github.com/justrag/go-backend/internal/users"
 )
 
@@ -170,6 +171,9 @@ type OIDCStore interface {
 	// LinkUserExternalID returns (nil, nil) when its guard refuses the row.
 	LinkUserExternalID(ctx context.Context, userID, externalID string) (*users.UserRow, error)
 	ApplyPendingInvites(ctx context.Context, userID, username string) error
+	// EndSessions raises the user's session generation (back-channel
+	// logout), which ends every session the user holds.
+	EndSessions(ctx context.Context, userID string) error
 }
 
 // ---------------------------------------------------------------------------
@@ -446,6 +450,12 @@ func (h *Handler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		oidcErrRedirect(w, r, "user_resolution_failed")
 		return
 	}
+	if user.DisabledAt != nil {
+		logctx.From(ctx).Warn("auth.login_failed",
+			"username", user.Username, "method", "oidc", "reason", "account_disabled")
+		oidcErrRedirect(w, r, "account_disabled")
+		return
+	}
 
 	// Promote any bulk invites parked for this username into real shares.
 	// Best-effort: a failure here must not block login.
@@ -454,7 +464,7 @@ func (h *Handler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 			"err", err, "user_id", user.ID, "username", user.Username)
 	}
 
-	tokenStr, err := h.signToken(user.ID, user.Username, user.Role)
+	tokenStr, err := h.signToken(user)
 	if err != nil {
 		oidcErrRedirect(w, r, "token_sign_failed")
 		return
@@ -606,8 +616,10 @@ func validateLogoutClaims(c logoutTokenClaims) error {
 // the browser-driven RP-initiated GET handler above.
 //
 // We verify the token against the OP's keyset, map its `sub` to a JustRAG user
-// via external_id, and revoke every JWT that user holds (InvalidateUserTokens —
-// the auth middleware already enforces the per-user invalidation timestamp).
+// via external_id, and end every session that user holds: the user's session
+// generation rises (the auth middleware refuses every token issued under the
+// old one) and the revocation is announced to every process
+// (InvalidateUserTokens).
 // Returns 200 + Cache-Control: no-store on success; 400 on an invalid
 // logout_token so the IdP can distinguish "rejected" from "delivered".
 func (h *Handler) OIDCBackchannelLogout(w http.ResponseWriter, r *http.Request) {
@@ -675,8 +687,6 @@ func (h *Handler) OIDCBackchannelLogout(w http.ResponseWriter, r *http.Request) 
 		// Still 200 per spec — the token was valid, we simply hold no matching
 		// session. Logged so this is not a silent no-op during debugging.
 		logctx.From(r.Context()).Warn("oidc backchannel logout: token has no sub (sid-only); nothing revoked", "sid", claims.Sid)
-	case h.blacklist == nil:
-		logctx.From(r.Context()).Error("oidc backchannel logout: blacklist not configured; cannot revoke", "sub", claims.Sub)
 	default:
 		user, err := oStore.GetUserByExternalID(r.Context(), claims.Sub)
 		if err != nil {
@@ -684,17 +694,29 @@ func (h *Handler) OIDCBackchannelLogout(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 			return
 		}
+		if user != nil && user.AuthMethod == users.AuthMethodLDAP {
+			// external_id also holds LDAP entry ids; such a row is no OIDC
+			// account and its sessions are not this IdP's to end.
+			user = nil
+		}
 		if user == nil {
 			// Token valid but its sub matches no JustRAG external_id: either the
-			// user never logged in via OIDC (local/LDAP row → external_id NULL),
+			// user never logged in via OIDC (local/LDAP row, no OIDC sub),
 			// or this sub belongs to a different deployment. 200 per spec, but
 			// logged because this is the common "logged out elsewhere yet still
 			// logged in here" cause.
 			logctx.From(r.Context()).Warn("oidc backchannel logout: no JustRAG user for sub; nothing revoked", "sub", claims.Sub, "sid", claims.Sid)
-		} else {
-			h.blacklist.InvalidateUserTokens(r.Context(), user.ID)
-			logctx.From(r.Context()).Info("oidc backchannel logout: revoked user tokens", "userId", user.ID, "sub", claims.Sub)
+			break
 		}
+		if err := oStore.EndSessions(r.Context(), user.ID); err != nil {
+			logctx.From(r.Context()).Error("oidc backchannel logout: end sessions", "err", err, "userId", user.ID)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+			return
+		}
+		if h.blacklist != nil {
+			h.blacklist.InvalidateUserTokens(r.Context(), user.ID)
+		}
+		logctx.From(r.Context()).Info("oidc backchannel logout: revoked user tokens", "userId", user.ID, "sub", claims.Sub)
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
@@ -739,19 +761,12 @@ func oidcErrRedirect(w http.ResponseWriter, r *http.Request, code string) {
 // so the frontend can read them on mount. Fragments are not sent to servers,
 // so the token doesn't leak into access logs.
 func appendAuthFragment(target, token string, user *users.UserRow) string {
-	payload := struct {
-		Token string `json:"token"`
-		User  struct {
-			ID         string `json:"id"`
-			Username   string `json:"username"`
-			Role       string `json:"role"`
-			AuthMethod string `json:"authMethod"`
-		} `json:"user"`
-	}{Token: token}
-	payload.User.ID = user.ID
-	payload.User.Username = user.Username
-	payload.User.Role = user.Role
-	payload.User.AuthMethod = user.AuthMethod
+	// No names or e-mail: the URL (Location header, history) is no place for
+	// personal data. The app loads the profile through GET /api/users/{id}.
+	full := payloadOf(user)
+	payload := loginResponse{Token: token, User: userPayload{
+		ID: full.ID, Username: full.Username, Role: full.Role, AuthMethod: full.AuthMethod,
+	}}
 
 	raw, _ := json.Marshal(payload)
 	encoded := base64.RawURLEncoding.EncodeToString(raw)
@@ -777,7 +792,8 @@ var ErrOIDCLinkRefused = errors.New("oidc_link_refused")
 //   - only ldap/oidc rows (a local password account is never taken over; the
 //     LDAP login path refuses the same thing),
 //   - never a row already linked to another sub (that would silently move
-//     the account to a different IdP identity),
+//     the account to a different IdP identity); an ldap row's directory id
+//     (LDAPExternalIDPrefix) is no sub and is replaced by the link,
 //   - never an admin or superadmin row (taking one over is a privilege
 //     escalation; an operator links those by hand).
 //
@@ -787,10 +803,15 @@ func oidcLinkRefusal(u *users.UserRow) string {
 	switch {
 	case u.AuthMethod != "ldap" && u.AuthMethod != "oidc":
 		return "auth_method " + u.AuthMethod + " is not linkable"
-	case u.ExternalID != nil:
+	case u.ExternalID != nil && !(u.AuthMethod == users.AuthMethodLDAP && IsLDAPExternalID(*u.ExternalID)):
+		// An ldap row's directory id is no subject: the link replaces it.
 		return "already linked to another subject"
 	case u.Role != auth.RoleUser && u.Role != auth.RoleAPIUser:
 		return "role " + u.Role + " is not linkable"
+	case u.DisabledAt != nil:
+		// Linking would rewrite the account's login method although the
+		// login is refused anyway; after an enable its LDAP login would fail.
+		return "account is disabled"
 	}
 	return ""
 }
@@ -802,7 +823,13 @@ func oidcLinkRefusal(u *users.UserRow) string {
 //     are stable across an employee's lifecycle; emails change. Only rows
 //     oidcLinkRefusal accepts are linked; any other match fails the login
 //     (ErrOIDCLinkRefused) rather than falling through to create.
-//  3. no match → create new OIDC-provisioned user.
+//  3. no match → create new OIDC-provisioned user. The insert refuses a
+//     username taken in any letter case (ErrUsernameTaken).
+//
+// A pass that loses to a concurrent write (the insert refused, the link's
+// guard matching no row, the subject's row appearing between the lookups)
+// re-reads the subject's row and accepts only that: a row that just appeared
+// under the name is never linked.
 //
 // Fails closed if the username matches >1 rows. users.username has a unique
 // constraint, but it is case-sensitive in Postgres, so legacy mixed-case
@@ -812,10 +839,54 @@ func oidcLinkRefusal(u *users.UserRow) string {
 // fallback to email — that would defeat the point of switching). The create
 // branch still derives a username from email-local-part / sub as last resort.
 func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*users.UserRow, error) {
-	if existing, err := store.GetUserByExternalID(ctx, claims.Sub); err != nil {
+	u, err := resolveOIDCUserOnce(ctx, store, claims)
+	taken := errors.Is(err, ErrUsernameTaken) || pgxutil.IsUniqueViolation(err)
+	if !taken && !errors.Is(err, errOIDCRaced) {
+		return u, err
+	}
+	// A concurrent login wrote first. Only this subject's own row is
+	// accepted now: a row that just appeared under the name may belong to
+	// someone else (an LDAP first login, a case variant) and is never linked.
+	won, rerr := oidcUserBySubject(ctx, store, claims)
+	if rerr != nil || won != nil {
+		return won, rerr
+	}
+	if taken {
+		return nil, fmt.Errorf("%w: username taken in some letter case: %w", ErrOIDCLinkRefused, err)
+	}
+	if !errors.Is(err, ErrOIDCLinkRefused) {
+		// The subject's row was gone again by the re-read.
+		return nil, fmt.Errorf("%w: %w", ErrOIDCLinkRefused, err)
+	}
+	return nil, err
+}
+
+// errOIDCRaced marks a resolution step that saw a concurrent write;
+// resolveOIDCUser then re-reads the subject's row.
+var errOIDCRaced = errors.New("oidc login raced")
+
+// oidcUserBySubject is branch 1: the row holding the subject, (nil, nil)
+// when none does.
+func oidcUserBySubject(ctx context.Context, store OIDCStore, claims oidcClaims) (*users.UserRow, error) {
+	existing, err := store.GetUserByExternalID(ctx, claims.Sub)
+	if err != nil {
 		return nil, fmt.Errorf("lookup by external_id: %w", err)
-	} else if existing != nil {
-		return existing, nil
+	}
+	if existing == nil {
+		return nil, nil
+	}
+	if existing.AuthMethod == users.AuthMethodLDAP {
+		// external_id also holds LDAP entry ids; a sub equal to one never
+		// logs in to that LDAP account.
+		return nil, fmt.Errorf("%w: subject matches an ldap account's directory id (user %s)", ErrOIDCLinkRefused, existing.ID)
+	}
+	return syncProfile(ctx, store, existing, claims.profile()), nil
+}
+
+// resolveOIDCUserOnce is one pass of resolveOIDCUser's three branches.
+func resolveOIDCUserOnce(ctx context.Context, store OIDCStore, claims oidcClaims) (*users.UserRow, error) {
+	if existing, err := oidcUserBySubject(ctx, store, claims); err != nil || existing != nil {
+		return existing, err
 	}
 
 	email := strings.TrimSpace(claims.Email)
@@ -827,10 +898,15 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 			return nil, fmt.Errorf("lookup by username: %w", err)
 		}
 		if len(matches) > 1 {
-			return nil, fmt.Errorf("oidc_username_conflict: %d users share username %q", len(matches), preferredUN)
+			return nil, fmt.Errorf("%w: oidc_username_conflict: %d users share username %q", ErrOIDCLinkRefused, len(matches), preferredUN)
 		}
 		if len(matches) == 1 {
 			m := matches[0]
+			if m.ExternalID != nil && *m.ExternalID == claims.Sub {
+				// A concurrent login of this subject committed after the
+				// lookup by subject.
+				return nil, errOIDCRaced
+			}
 			if reason := oidcLinkRefusal(m); reason != "" {
 				return nil, fmt.Errorf("%w: %s (user %s)", ErrOIDCLinkRefused, reason, m.ID)
 			}
@@ -839,9 +915,9 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 				return nil, err
 			}
 			if linked == nil {
-				return nil, fmt.Errorf("%w: account changed before the link (user %s)", ErrOIDCLinkRefused, m.ID)
+				return nil, fmt.Errorf("%w: account changed before the link (user %s): %w", ErrOIDCLinkRefused, m.ID, errOIDCRaced)
 			}
-			return linked, nil
+			return syncProfile(ctx, store, linked, claims.profile()), nil
 		}
 	}
 
@@ -853,15 +929,8 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 		username = "user-" + claims.Sub
 	}
 
-	first := claims.GivenName
-	last := claims.FamilyName
-	if first == "" && last == "" && claims.Name != "" {
-		if parts := strings.SplitN(claims.Name, " ", 2); len(parts) == 2 {
-			first, last = parts[0], parts[1]
-		} else {
-			first = claims.Name
-		}
-	}
+	prof := claims.profile()
+	first, last := prof.FirstName, prof.LastName
 
 	var fn, ln, em *string
 	if first != "" {
@@ -885,6 +954,20 @@ func resolveOIDCUser(ctx context.Context, store OIDCStore, claims oidcClaims) (*
 		Role:         "user",
 		ExternalID:   &sub,
 	})
+}
+
+// profile is the person as the ID token describes them: given_name and
+// family_name, else "name" split at its first space.
+func (c oidcClaims) profile() ProviderProfile {
+	first, last := strings.TrimSpace(c.GivenName), strings.TrimSpace(c.FamilyName)
+	if name := strings.TrimSpace(c.Name); first == "" && last == "" && name != "" {
+		if parts := strings.SplitN(name, " ", 2); len(parts) == 2 {
+			first, last = parts[0], strings.TrimSpace(parts[1])
+		} else {
+			first = name
+		}
+	}
+	return ProviderProfile{FirstName: first, LastName: last, Email: strings.TrimSpace(c.Email)}
 }
 
 func emailLocalPart(email string) string {

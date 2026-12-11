@@ -1,0 +1,18 @@
+data: {"deepSearch":true}
+
+data: {"deepSearchStatus":"Searching: Compare the economic impacts of AI adoption across different industries and regi..."}
+
+data: {"deepSearchStatus":"Searching: Rewritten query"}
+
+data: {"deepSearchStatus":"Preparing answer..."}
+
+data: {"chatId":"chat1","enhancedQuery":"","sources":[{"index":1,"fileName":"scripted.md","fileId":"file1","content":"Test context","score":0,"pages":null}],"userMessageId":"user-msg-id"}
+
+data: {"reasoning":"Thought"}
+
+data: {"content":"Cited answer [1]. "}
+
+data: {"aiMessageId":"ai-msg-id"}
+
+data: [DONE]
+

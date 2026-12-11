@@ -34,13 +34,14 @@ const files = [{ id: 'f1', selected: true }] as FileEntry[];
 
 /** Minimal stand-in for the tree-state slice `useMessageTree` normally owns,
  * so `result.current.messageTree` reflects what `handleSendMessage` wrote. */
-function useHarness(overrides: { webSearchEnabled?: boolean | undefined; kb?: KnowledgeBase; files?: FileEntry[] } = {}) {
+function useHarness(overrides: { webSearchEnabled?: boolean | undefined; kb?: KnowledgeBase; files?: FileEntry[]; fetchChats?: (kbId: string) => Promise<void> } = {}) {
   const [messageTree, setMessageTree] = useState<Map<string, Message>>(new Map());
   const messageTreeRef = useRef(messageTree);
   useEffect(() => { messageTreeRef.current = messageTree; }, [messageTree]);
   const activeChatIdRef = useRef<string | null>(null);
   const setActiveChatId = (id: string | null) => { activeChatIdRef.current = id; };
 
+  const fetchChatsTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const stream = useChatStream({
     currentKb: overrides.kb ?? kb,
     files: overrides.files ?? files,
@@ -50,11 +51,8 @@ function useHarness(overrides: { webSearchEnabled?: boolean | undefined; kb?: Kn
     reasoningLevel: 'low',
     language: 'de',
     setMessageTree, messageTreeRef, setActiveLeafId: () => {},
-    // `activeChatId` itself is unused inside useChatStream (only
-    // `activeChatIdRef` is read); a static value avoids reading a ref
-    // during render, which the lint rule (rightly) flags.
-    activeChatIdRef, activeChatId: null, setActiveChatId,
-    setChats: () => {}, fetchChats: async () => {}, fetchChatsTimerRef: { current: undefined },
+    activeChatIdRef, currentKbIdRef: { current: (overrides.kb ?? kb).id }, setActiveChatId,
+    addChat: () => {}, reconcileAnswer: async () => {}, fetchChats: overrides.fetchChats ?? (async () => {}), fetchChatsTimerRef,
     t: (k: string) => k,
   });
 
@@ -66,6 +64,21 @@ beforeEach(() => {
 });
 
 describe('useChatStream.handleSendMessage — request body', () => {
+  it('refreshes the origin topic after a completed stream even when the chat selection changes', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchChats = vi.fn(async () => {});
+      authFetchMock.mockResolvedValueOnce(okResponse([{ aiMessageId: 'saved' }]));
+      const { result } = renderHook(() => useHarness({ fetchChats }));
+      await act(() => result.current.stream.handleSendMessage({} as React.FormEvent, 'Question', null));
+      act(() => result.current.stream.leaveChat());
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetchChats).toHaveBeenCalledWith(kb.id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('sends no agent or team', async () => {
     authFetchMock.mockResolvedValueOnce(okResponse([{ aiMessageId: 'ai1' }]));
     const { result } = renderHook(() => useHarness());
@@ -371,6 +384,8 @@ describe('useChatStream.handleSendMessage — refusal messages', () => {
       'errorFileUnreadable chatAttachmentRemoveHint'],
     ['a file refusal without a name', { ok: false, status: 415, json: async () => ({ code: 'unsupported_file_type' }) },
       'chatAttachmentsUnusable'],
+    ['join required', { ok: false, status: 403, json: async () => ({ code: 'kb_join_required' }) }, 'errorKbJoinRequired'],
+    ['a topic not published', { ok: false, status: 403, json: async () => ({ code: 'kb_not_published_readonly' }) }, 'errorKbNotPublishedReadOnly'],
     ['403', { ok: false, status: 403, json: async () => ({ error: 'access denied' }) }, 'errorForbidden'],
     ['429', { ok: false, status: 429, json: async () => ({}) }, 'errorRateLimited'],
     ['an uncoded 400', { ok: false, status: 400, json: async () => ({ error: 'message is required' }) }, 'chatSendError'],

@@ -135,6 +135,12 @@ func (d *Deleter) DeleteKB(ctx context.Context, kbID string) error {
 // Returns an error only if the DB transaction fails.
 // ---------------------------------------------------------------------------
 func (d *Deleter) DeleteUser(ctx context.Context, userID string) error {
+	// Web snapshots in topics that outlive the account change hands first
+	// (Atlas#249), so deleting the library below does not take them along.
+	if err := d.rehomeSurvivingWebSnapshots(ctx, userID); err != nil {
+		return fmt.Errorf("cascade DeleteUser: rehome web snapshots: %w", err)
+	}
+
 	// Library files first: user_files.owner_user_id is RESTRICT, and their
 	// copies live in KBs this user may not own.
 	ufIDs, err := d.userFileIDsByOwner(ctx, userID)
@@ -214,6 +220,23 @@ func (d *Deleter) DeleteGlobalKB(ctx context.Context, kbID string) error {
 // record load or the row delete fails. Unknown ids are skipped silently.
 // ---------------------------------------------------------------------------
 func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
+	return d.DeleteFilesWith(ctx, fileIDs, nil)
+}
+
+// DeletedFile is a files row DeleteFilesWith removed.
+type DeletedFile struct {
+	ID, KbID, Name, Mime string
+	UserFileID           *string
+}
+
+// DeleteFilesWith is DeleteFiles with inTx run in the transaction that
+// deletes the rows: it sees exactly the rows this call removed (one an
+// ordinary removal took meanwhile is not among them, and an empty list is
+// passed too) and can write alongside them; its error rolls the row delete
+// back and is returned. The best-effort index and blob cleanup runs after
+// the commit and only for the rows removed, so a rolled-back delete leaves
+// the copy whole and searchable. A nil inTx is DeleteFiles.
+func (d *Deleter) DeleteFilesWith(ctx context.Context, fileIDs []string, inTx func(ctx context.Context, tx pgx.Tx, deleted []DeletedFile) error) error {
 	if len(fileIDs) == 0 {
 		return nil
 	}
@@ -221,25 +244,61 @@ func (d *Deleter) DeleteFiles(ctx context.Context, fileIDs []string) error {
 	if err != nil {
 		return fmt.Errorf("cascade DeleteFiles: load files: %w", err)
 	}
-	if len(files) == 0 {
+	if len(files) == 0 && inTx == nil {
 		return nil
 	}
-
-	d.deleteVectorChunksForFiles(ctx, files)
-	d.deleteParentChunksForFiles(ctx, files)
-	d.dropTabularTablesForFiles(ctx, files)
-	d.deleteStorageForFiles(ctx, files)
 
 	ids := make([]string, len(files))
 	for i, f := range files {
 		ids[i] = f.ID
 	}
-	if _, err := d.mainDB.Exec(ctx, `DELETE FROM files WHERE id = ANY($1::uuid[])`, ids); err != nil {
-		return fmt.Errorf("cascade DeleteFiles: delete rows: %w", err)
+	var removed []DeletedFile
+	err = pgx.BeginFunc(ctx, d.mainDB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `DELETE FROM files WHERE id = ANY($1::uuid[])
+			RETURNING id::text, kb_id::text, name, COALESCE(type, ''), user_file_id::text`, ids)
+		if err != nil {
+			return fmt.Errorf("delete rows: %w", err)
+		}
+		removed, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (DeletedFile, error) {
+			var f DeletedFile
+			err := row.Scan(&f.ID, &f.KbID, &f.Name, &f.Mime, &f.UserFileID)
+			return f, err
+		})
+		if err != nil {
+			return fmt.Errorf("delete rows: %w", err)
+		}
+		if inTx != nil {
+			return inTx(ctx, tx, removed)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("cascade DeleteFiles: %w", err)
 	}
 
-	seen := make(map[string]struct{}, 1)
+	// Index and blob go after the commit: run before it, a rolled-back row
+	// delete (inTx refused, or the delete failed) would leave a copy that
+	// still reads completed with nothing indexed. The row being gone is what
+	// retires it as a copy donor (FindCopyDonor / DonorStillValid read it).
+	// Detached so a client disconnect after the commit cannot skip it.
+	cctx := context.WithoutCancel(ctx)
+	gone := make(map[string]struct{}, len(removed))
+	for _, f := range removed {
+		gone[f.ID] = struct{}{}
+	}
+	cleanup := make([]fileRecord, 0, len(removed))
 	for _, f := range files {
+		if _, ok := gone[f.ID]; ok {
+			cleanup = append(cleanup, f)
+		}
+	}
+	d.deleteVectorChunksForFiles(cctx, cleanup)
+	d.deleteParentChunksForFiles(cctx, cleanup)
+	d.dropTabularTablesForFiles(cctx, cleanup)
+	d.deleteStorageForFiles(cctx, cleanup)
+
+	seen := make(map[string]struct{}, 1)
+	for _, f := range removed {
 		if d.kgHook != nil {
 			d.kgHook.OnFileDeleted(ctx, f.KbID, f.ID)
 		}
@@ -334,16 +393,32 @@ func (d *Deleter) DeleteUserFile(ctx context.Context, ownerID, userFileID string
 		}
 	}
 
-	// Links to chat messages first (migration 0090; the FK cascades too, but
-	// the delete does not lean on it). A message keeps its text; the file
-	// just stops being its attachment.
-	if _, err := d.mainDB.Exec(ctx,
-		`DELETE FROM message_attachments WHERE user_file_id = $1::uuid`, userFileID); err != nil {
-		return fmt.Errorf("cascade DeleteUserFile: delete message links: %w", err)
-	}
-	if _, err := d.mainDB.Exec(ctx,
-		`DELETE FROM user_files WHERE id = $1::uuid AND owner_user_id = $2::uuid`, userFileID, ownerID); err != nil {
-		return fmt.Errorf("cascade DeleteUserFile: delete row: %w", err)
+	// The rows that hang off the file and the file's row go in one
+	// transaction, so a failure never leaves the file without its run.
+	err = pgx.BeginFunc(ctx, d.mainDB, func(tx pgx.Tx) error {
+		// Links to chat messages first (migration 0090; the FK cascades too,
+		// but the delete does not lean on it). A message keeps its text; the
+		// file just stops being its attachment.
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM message_attachments WHERE user_file_id = $1::uuid`, userFileID); err != nil {
+			return fmt.Errorf("delete message links: %w", err)
+		}
+		// The research run that wrote it (migration 0133; its FK cascades,
+		// and a run that names it as the earlier version sets null, but the
+		// delete does not lean on either).
+		for _, q := range researchRunsOfUserFile {
+			if _, err := tx.Exec(ctx, q, userFileID); err != nil {
+				return fmt.Errorf("research runs: %w", err)
+			}
+		}
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM user_files WHERE id = $1::uuid AND owner_user_id = $2::uuid`, userFileID, ownerID); err != nil {
+			return fmt.Errorf("delete row: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("cascade DeleteUserFile: %w", err)
 	}
 
 	d.deleteUserFileObjects(ctx, ownerID, userFileID, storagePath)
@@ -602,10 +677,48 @@ func (d *Deleter) deleteStorageForFiles(ctx context.Context, files []fileRecord)
 // FK to chats; these delete it for the chats a transaction is about to
 // delete. The chat store and kbmembers.LeaveKB carry their own variants.
 const (
-	adkSessionsOfKBChats  = `DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id IN (SELECT id::text FROM chats WHERE kb_id = $1)`
-	agentRunsOfKBChats    = `DELETE FROM agent_runs WHERE app_name = 'agentchat' AND thread_id IN (SELECT id::text FROM chats WHERE kb_id = $1)`
-	adkSessionsOfKBsChats = `DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id IN (SELECT id::text FROM chats WHERE kb_id = ANY($1::uuid[]))`
-	agentRunsOfKBsChats   = `DELETE FROM agent_runs WHERE app_name = 'agentchat' AND thread_id IN (SELECT id::text FROM chats WHERE kb_id = ANY($1::uuid[]))`
+	// Children of the glossaries a user owns, selected through the owner row,
+	// so they must run before that row (and the glossary) is deleted.
+	// A global glossary is everyone's reference (the JLU dictionary is one), so
+	// deleting its owner's account hands it on instead of deleting it: the
+	// owner row is demoted to admin (the row goes with the user's memberships
+	// below), then the glossary's oldest other admin becomes owner, else the
+	// oldest active superadmin. Without either it stays owner-less: readable
+	// by everyone, and migrate.Seed names an owner for the JLU dictionary.
+	// The owned-glossary steps that follow then no longer see it.
+	globalGlossaryOwnerDemote  = `UPDATE glossary_members SET role = 'admin' WHERE user_id = $1 AND role = 'owner' AND glossary_id IN (SELECT id FROM glossaries WHERE visibility = 'global')`
+	globalGlossaryAdminPromote = `
+UPDATE glossary_members m SET role = 'owner'
+FROM (
+  SELECT DISTINCT ON (a.glossary_id) a.glossary_id, a.user_id
+  FROM glossary_members a
+  JOIN glossaries g ON g.id = a.glossary_id AND g.visibility = 'global'
+  WHERE a.role = 'admin' AND a.user_id <> $1
+    AND EXISTS (SELECT 1 FROM glossary_members me WHERE me.glossary_id = a.glossary_id AND me.user_id = $1)
+    AND NOT EXISTS (SELECT 1 FROM glossary_members o WHERE o.glossary_id = a.glossary_id AND o.role = 'owner')
+  ORDER BY a.glossary_id, a.created_at, a.user_id
+) s
+WHERE m.glossary_id = s.glossary_id AND m.user_id = s.user_id`
+	globalGlossarySuperadminOwner = `
+INSERT INTO glossary_members (glossary_id, user_id, role)
+SELECT g.id, u.id, 'owner'
+FROM glossaries g
+CROSS JOIN LATERAL (
+  SELECT id FROM users
+  WHERE role = 'superadmin' AND disabled_at IS NULL AND id <> $1
+  ORDER BY created_at, id LIMIT 1
+) u
+WHERE g.visibility = 'global'
+  AND EXISTS (SELECT 1 FROM glossary_members me WHERE me.glossary_id = g.id AND me.user_id = $1)
+  AND NOT EXISTS (SELECT 1 FROM glossary_members o WHERE o.glossary_id = g.id AND o.role = 'owner')
+ON CONFLICT (glossary_id, user_id) DO UPDATE SET role = 'owner'`
+	ownedGlossaryRedemptions    = `DELETE FROM glossary_invite_redemptions WHERE link_id IN (SELECT l.id FROM glossary_invite_links l JOIN glossary_members m ON m.glossary_id = l.glossary_id AND m.user_id = $1 AND m.role = 'owner')`
+	ownedGlossaryLinks          = `DELETE FROM glossary_invite_links WHERE glossary_id IN (SELECT glossary_id FROM glossary_members WHERE user_id = $1 AND role = 'owner')`
+	ownedGlossaryPendingInvites = `DELETE FROM glossary_pending_invites WHERE glossary_id IN (SELECT glossary_id FROM glossary_members WHERE user_id = $1 AND role = 'owner')`
+	adkSessionsOfKBChats        = `DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id IN (SELECT id::text FROM chats WHERE kb_id = $1)`
+	agentRunsOfKBChats          = `DELETE FROM agent_runs WHERE app_name = 'agentchat' AND thread_id IN (SELECT id::text FROM chats WHERE kb_id = $1)`
+	adkSessionsOfKBsChats       = `DELETE FROM adk_sessions WHERE app_name = 'agentchat' AND id IN (SELECT id::text FROM chats WHERE kb_id = ANY($1::uuid[]))`
+	agentRunsOfKBsChats         = `DELETE FROM agent_runs WHERE app_name = 'agentchat' AND thread_id IN (SELECT id::text FROM chats WHERE kb_id = ANY($1::uuid[]))`
 
 	// Chat attachment links (migration 0090) of the KB's chats. They would
 	// also go with the messages (ON DELETE CASCADE); listed so the delete
@@ -615,6 +728,29 @@ const (
 	attachmentsOfKBChats  = `DELETE FROM message_attachments WHERE message_id IN (SELECT m.id FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.kb_id = $1)`
 	attachmentsOfKBsChats = `DELETE FROM message_attachments WHERE message_id IN (SELECT m.id FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.kb_id = ANY($1::uuid[]))`
 )
+
+// reviewsOfDeletedUser deletes the user's expert reviews and moves every
+// proposal waiting for reviews whose last open review was one of them back
+// to "in review", as kbpublication's reopenWhenReviewsEnded does when a
+// review ends. Both parts read one snapshot, so the "none left open" check
+// leaves the user's own (just deleted) reviews out by hand. The proposals
+// are locked at the start of the transaction (userDeleteSteps).
+const reviewsOfDeletedUser = `WITH gone AS (
+	DELETE FROM kb_publication_reviews WHERE reviewer_id = $1 RETURNING proposal_id, ended_at
+)
+UPDATE kb_publication_proposals p SET status = 'in_review', updated_at = now()
+WHERE p.id IN (SELECT proposal_id FROM gone WHERE ended_at IS NULL)
+  AND p.status = 'review_requested'
+  AND NOT EXISTS (SELECT 1 FROM kb_publication_reviews r
+                  WHERE r.proposal_id = p.id AND r.ended_at IS NULL AND r.reviewer_id <> $1)`
+
+// researchRunsOfUserFile ($1 = a library file about to be deleted): the
+// run that wrote it goes, a run that named it as the earlier version
+// forgets it (migration 0133).
+var researchRunsOfUserFile = []string{
+	`DELETE FROM research_runs WHERE user_file_id = $1::uuid`,
+	`UPDATE research_runs SET replaces_user_file_id = NULL WHERE replaces_user_file_id = $1::uuid`,
+}
 
 // txStep is one parameterised statement run inside a cascade transaction.
 type txStep struct {
@@ -644,24 +780,39 @@ func (d *Deleter) deleteKBTransaction(ctx context.Context, kbID string) error {
 func kbDeleteSteps(kbID string) []txStep {
 	return []txStep{
 		{`DELETE FROM files WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM file_replacements WHERE kb_id = $1`, []any{kbID}},
 		// Agent chat (app 'agentchat'): its ADK session id and its runs'
 		// thread_id are the chat id; adk_events cascade from adk_sessions.
 		// Neither has a chats FK, so they go before the chats.
 		{adkSessionsOfKBChats, []any{kbID}},
 		{agentRunsOfKBChats, []any{kbID}},
 		{attachmentsOfKBChats, []any{kbID}},
+		{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
+		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM generated_content WHERE kb_id = $1`, []any{kbID}},
+		// A research run's report is a library file that outlives the topic,
+		// and so does the run as its metadata (migration 0133).
+		{`UPDATE research_runs SET kb_id = NULL WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_base_shares WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM global_kb_editors WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_members WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_invite_link_redemptions WHERE link_id IN (SELECT id FROM kb_invite_links WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM kb_invite_links WHERE kb_id = $1`, []any{kbID}},
+		// Legacy rows remain until a follow-up migration drops the table.
 		{`DELETE FROM kb_subscriptions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_settings_versions WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM notifications WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = $1)`, []any{kbID}}, // migration 0136
+		{`DELETE FROM kb_publication_proposals WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM kb_ratings WHERE kb_id = $1`, []any{kbID}},
+		// After the chats: a resolution still referenced by a message would
+		// be set NULL there first.
+		{`DELETE FROM kb_feedback_snapshots WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM kb_feedback_resolutions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_bases WHERE id = $1`, []any{kbID}},
 	}
 }
@@ -673,15 +824,36 @@ func (d *Deleter) deleteUserTransaction(ctx context.Context, userID string, kbID
 // userDeleteSteps lists the statements of the user-delete transaction, in
 // execution order.
 func userDeleteSteps(userID string, kbIDs []string) []txStep {
-	steps := make([]txStep, 0, 23)
+	steps := make([]txStep, 0, 40)
+	// Publication proposals the user has an open expert review on, locked
+	// first and in kbpublication's order — the topic, then the proposal
+	// (kbpublication.lockTopicThenOpen) — so deleting the review below
+	// cannot race a recommendation, a request or the sweep, and the proposal
+	// it was the last open review of moves back to "in review" with it
+	// (reviewsOfDeletedUser). Without that the proposal would wait in
+	// "review requested" for good: the sweep finds proposals only through
+	// open reviews.
+	steps = append(steps,
+		txStep{`SELECT 1 FROM knowledge_bases WHERE id IN (
+			SELECT p.kb_id FROM kb_publication_proposals p JOIN kb_publication_reviews r ON r.proposal_id = p.id
+			WHERE r.reviewer_id = $1 AND r.ended_at IS NULL)
+			ORDER BY id FOR NO KEY UPDATE`, []any{userID}},
+		txStep{`SELECT 1 FROM kb_publication_proposals WHERE id IN (
+			SELECT proposal_id FROM kb_publication_reviews WHERE reviewer_id = $1 AND ended_at IS NULL)
+			ORDER BY id FOR UPDATE`, []any{userID}},
+	)
 	if len(kbIDs) > 0 {
 		steps = append(steps,
 			txStep{`DELETE FROM files WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM file_replacements WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{adkSessionsOfKBsChats, []any{kbIDs}},
 			txStep{agentRunsOfKBsChats, []any{kbIDs}},
 			txStep{attachmentsOfKBsChats, []any{kbIDs}},
+			txStep{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
+			txStep{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
 			txStep{`DELETE FROM chats WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM generated_content WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`UPDATE research_runs SET kb_id = NULL WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM knowledge_base_shares WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM global_kb_editors WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_members WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
@@ -690,8 +862,14 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 			txStep{`DELETE FROM kb_subscriptions WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_category_links WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_settings_versions WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM notifications WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_favorites WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM kb_user_category_links WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = ANY($1::uuid[]))`, []any{kbIDs}},
+			txStep{`DELETE FROM kb_publication_proposals WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM kb_ratings WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM kb_feedback_snapshots WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
+			txStep{`DELETE FROM kb_feedback_resolutions WHERE kb_id = ANY($1::uuid[])`, []any{kbIDs}},
 			txStep{`DELETE FROM knowledge_bases WHERE user_id = $1`, []any{userID}},
 		)
 	}
@@ -712,6 +890,27 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// a KB delete leaves them; the views ignore ids they do not list.
 		txStep{`DELETE FROM kb_user_order WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM user_policy_acceptances WHERE user_id = $1`, []any{userID}},
+		// Topic publication and group feedback (migration 0136): the user's
+		// ratings and expert reviews go; proposals, decisions and
+		// resolutions they made stay without the person (the FKs are
+		// ON DELETE SET NULL, written out here as for every user FK).
+		txStep{`DELETE FROM kb_ratings WHERE user_id = $1`, []any{userID}},
+		txStep{reviewsOfDeletedUser, []any{userID}},
+		txStep{`UPDATE kb_publication_reviews SET requested_by = NULL WHERE requested_by = $1`, []any{userID}},
+		txStep{`UPDATE kb_publication_proposals SET proposed_by = NULL WHERE proposed_by = $1`, []any{userID}},
+		txStep{`UPDATE kb_publication_proposals SET assigned_admin = NULL WHERE assigned_admin = $1`, []any{userID}},
+		txStep{`UPDATE kb_publication_proposals SET decided_by = NULL WHERE decided_by = $1`, []any{userID}},
+		txStep{`UPDATE kb_feedback_snapshots SET user_id = NULL, named = false WHERE user_id = $1`, []any{userID}},
+		txStep{`UPDATE kb_feedback_resolutions SET resolved_by = NULL WHERE resolved_by = $1`, []any{userID}},
+		// The user's notifications and delivery preferences (migration 0109);
+		// entries they caused elsewhere keep their text and lose the actor.
+		txStep{`DELETE FROM notifications WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM notifications_withdrawn WHERE user_id = $1`, []any{userID}}, // migration 0110
+		txStep{`UPDATE notifications SET actor_id = NULL WHERE actor_id = $1`, []any{userID}},
+		txStep{`DELETE FROM notification_preferences WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM notification_email_verifications WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM chat_read_state WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM chat_turns WHERE user_id = $1`, []any{userID}},
 		// The user's sections of the chat history (migration 0105). Their
 		// chats go with the user elsewhere in this transaction; a chat's
 		// section_id is ON DELETE SET NULL either way.
@@ -721,6 +920,30 @@ func userDeleteSteps(userID string, kbIDs []string) []txStep {
 		// adk_app_states is app-wide and untouched.
 		txStep{`DELETE FROM adk_sessions WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM adk_user_states WHERE user_id = $1`, []any{userID}},
+		// Password setup links (migration 0111) go with the users row through
+		// ON DELETE CASCADE, deliberately without a step of their own: every
+		// writer locks the user row before its links, and a step here would
+		// lock the links first and deadlock against a password setup.
+		// created_by is ON DELETE SET NULL, so links the user issued stay.
+		// Translator glossaries (migration 0114). A global glossary the user
+		// owns is handed on (see globalGlossaryOwnerDemote). The private ones
+		// the user owns go with their invite links and pending invites; the
+		// member rows of those glossaries follow with the glossary row. Then
+		// the user's own memberships in glossaries of others and their
+		// redemptions.
+		txStep{globalGlossaryOwnerDemote, []any{userID}},
+		txStep{globalGlossaryAdminPromote, []any{userID}},
+		txStep{globalGlossarySuperadminOwner, []any{userID}},
+		txStep{ownedGlossaryRedemptions, []any{userID}},
+		txStep{ownedGlossaryLinks, []any{userID}},
+		txStep{ownedGlossaryPendingInvites, []any{userID}},
+		txStep{`DELETE FROM glossaries WHERE id IN (SELECT glossary_id FROM glossary_members WHERE user_id = $1 AND role = 'owner')`, []any{userID}},
+		txStep{`DELETE FROM glossary_invite_redemptions WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM glossary_members WHERE user_id = $1`, []any{userID}},
+		txStep{`DELETE FROM user_file_folders WHERE owner_user_id = $1`, []any{userID}},
+		// The user's research runs (migration 0133); their reports went with
+		// the library files above.
+		txStep{`DELETE FROM research_runs WHERE user_id = $1`, []any{userID}},
 		txStep{`DELETE FROM users WHERE id = $1`, []any{userID}},
 	)
 	return steps
@@ -742,17 +965,89 @@ func globalKBDeleteSteps(kbID string) []txStep {
 		{`DELETE FROM kb_subscriptions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_settings_versions WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM notifications WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_favorites WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM kb_user_category_links WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM files WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM file_replacements WHERE kb_id = $1`, []any{kbID}},
 		// Agent chat (app 'agentchat'): its ADK session id and its runs'
 		// thread_id are the chat id; adk_events cascade from adk_sessions.
 		// Neither has a chats FK, so they go before the chats.
 		{adkSessionsOfKBChats, []any{kbID}},
 		{agentRunsOfKBChats, []any{kbID}},
 		{attachmentsOfKBChats, []any{kbID}},
+		{`DELETE FROM chat_read_state WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
+		{`DELETE FROM chat_turns WHERE chat_id IN (SELECT id FROM chats WHERE kb_id = $1)`, []any{kbID}},
 		{`DELETE FROM chats WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM generated_content WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM kb_publication_reviews WHERE proposal_id IN (SELECT id FROM kb_publication_proposals WHERE kb_id = $1)`, []any{kbID}}, // migration 0136
+		{`DELETE FROM kb_publication_proposals WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM kb_ratings WHERE kb_id = $1`, []any{kbID}},
+		// After the chats: a resolution still referenced by a message would
+		// be set NULL there first.
+		{`DELETE FROM kb_feedback_snapshots WHERE kb_id = $1`, []any{kbID}},
+		{`DELETE FROM kb_feedback_resolutions WHERE kb_id = $1`, []any{kbID}},
 		{`DELETE FROM knowledge_bases WHERE id = $1 AND visibility = 'public'`, []any{kbID}},
 	}
+}
+
+// DeleteUserFileIfUnused deletes a library file only when no topic holds a
+// copy of it and no conversation uses it (a chat attachment, a library chat,
+// an Open WebUI handle), checked and deleted in one transaction: the row lock
+// blocks a concurrent add of a reference (its foreign key needs a share lock
+// on the row), so a topic or chat that takes the file meanwhile keeps it.
+// Unlike deleteUserFileIfUnreferenced it ignores the version lineage
+// (file_replacements, replaces_id): a finished replace deletes the old
+// version on purpose. Returns whether the file was deleted; a missing file
+// is not an error (false).
+func (d *Deleter) DeleteUserFileIfUnused(ctx context.Context, ownerID, userFileID string) (bool, error) {
+	if _, err := uuid.Parse(userFileID); err != nil {
+		return false, nil
+	}
+	if _, err := uuid.Parse(ownerID); err != nil {
+		return false, nil
+	}
+	var storagePath string
+	deleted := false
+	err := pgx.BeginFunc(ctx, d.mainDB, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `SELECT storage_path FROM user_files
+			WHERE id = $1::uuid AND owner_user_id = $2::uuid FOR UPDATE`, userFileID, ownerID).Scan(&storagePath)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock: %w", err)
+		}
+		// A replace finishes long after its delete intent was set (the new
+		// copy's ingest runs in between), so a chat that took the file
+		// meanwhile is only seen here.
+		var used bool
+		if err := tx.QueryRow(ctx, `SELECT
+			EXISTS (SELECT 1 FROM files WHERE user_file_id = $1::uuid)
+			OR EXISTS (SELECT 1 FROM message_attachments WHERE user_file_id = $1::uuid)
+			OR EXISTS (SELECT 1 FROM chat_file_refs WHERE user_file_id = $1::uuid)
+			OR EXISTS (SELECT 1 FROM owui_files WHERE user_file_id = $1::uuid)`, userFileID).Scan(&used); err != nil {
+			return fmt.Errorf("check references: %w", err)
+		}
+		if used {
+			return nil
+		}
+		for _, q := range researchRunsOfUserFile {
+			if _, err := tx.Exec(ctx, q, userFileID); err != nil {
+				return fmt.Errorf("research runs: %w", err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM user_files WHERE id = $1::uuid`, userFileID); err != nil {
+			return fmt.Errorf("delete row: %w", err)
+		}
+		deleted = true
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("cascade DeleteUserFileIfUnused: %w", err)
+	}
+	if deleted {
+		d.deleteUserFileObjects(ctx, ownerID, userFileID, storagePath)
+	}
+	return deleted, nil
 }

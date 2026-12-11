@@ -150,7 +150,7 @@ func (s *wiringStore) AddMessage(_ context.Context, p AddMessageParams) (*Messag
 	s.added = append(s.added, p)
 	return &MessageRow{ID: p.Role + "-msg-id", ChatID: p.ChatID, Role: p.Role, Content: p.Content}, nil
 }
-func (s *wiringStore) UpdateMessageFeedback(context.Context, string, string, string, *string, *string) error {
+func (s *wiringStore) UpdateMessageFeedback(context.Context, string, string, string, FeedbackInput) error {
 	return nil
 }
 func (s *wiringStore) UpdateMessageVerification(context.Context, string, *MessageVerification) error {
@@ -233,12 +233,11 @@ func TestTryDeepChat_ComparisonPlainPath_IgnoresKbSystemPrompt(t *testing.T) {
 
 	const sentinel = "SENTINEL-KB-SYSTEM-PROMPT-MARKER"
 	ctx := wiringCtx("u1")
-	r := httptest.NewRequest(http.MethodPost, "/api/kb/kb1/chat", nil)
 	w := httptest.NewRecorder()
 
-	handled := h.tryDeepChat(ctx, w, r, "chat1", "kb1", "de", "", "Bitte vergleichen", "", "",
-		sentinel, "", wiringBody(attID), turnAnchor{}, GraphTraversalDecision{}, nil, nil, nil, turnPolicy{gate: chatpolicy.Decision{RuleIndex: -1}}, nil)
-	if !handled {
+	handled, err := h.tryDeepChat(ctx, &chatStream{w: w}, "chat1", "kb1", "de", "", "Bitte vergleichen", "", "",
+		sentinel, "", wiringBody(attID), turnAnchor{}, GraphTraversalDecision{}, nil, nil, nil, turnPolicy{gate: chatpolicy.Decision{RuleIndex: -1}})
+	if err != nil || !handled {
 		t.Fatalf("tryDeepChat did not handle the comparison turn; body: %s", w.Body.String())
 	}
 
@@ -249,6 +248,9 @@ func TestTryDeepChat_ComparisonPlainPath_IgnoresKbSystemPrompt(t *testing.T) {
 	}
 }
 
+func (s *wiringStore) GetChatHistoryPage(context.Context, string, string, HistoryPageParams) ([]ChatListRow, error) {
+	return nil, nil
+}
 func (s *wiringStore) GetAllChats(context.Context, string, string, int) ([]ChatListRow, error) {
 	return nil, nil
 }

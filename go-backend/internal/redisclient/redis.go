@@ -31,20 +31,22 @@ func New(cfg config.RedisConfig) *Client {
 	if poolSize <= 0 {
 		poolSize = 32
 	}
+	// Apply the caller's deadline to socket I/O as well as pool waits.
 	rdb := redis.NewClient(&redis.Options{
-		Addr:            fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
-		Password:        cfg.Password,
-		DB:              cfg.DB,
-		DialTimeout:     5 * time.Second,
-		ReadTimeout:     3 * time.Second,
-		WriteTimeout:    3 * time.Second,
-		PoolTimeout:     4 * time.Second,
-		PoolSize:        poolSize,
-		MinIdleConns:    2,
-		MaxIdleConns:    poolSize,
-		MaxRetries:      3,
-		MinRetryBackoff: 200 * time.Millisecond,
-		MaxRetryBackoff: 2 * time.Second,
+		ContextTimeoutEnabled: true,
+		Addr:                  fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
+		Password:              cfg.Password,
+		DB:                    cfg.DB,
+		DialTimeout:           5 * time.Second,
+		ReadTimeout:           3 * time.Second,
+		WriteTimeout:          3 * time.Second,
+		PoolTimeout:           4 * time.Second,
+		PoolSize:              poolSize,
+		MinIdleConns:          2,
+		MaxIdleConns:          poolSize,
+		MaxRetries:            3,
+		MinRetryBackoff:       200 * time.Millisecond,
+		MaxRetryBackoff:       2 * time.Second,
 	})
 
 	return &Client{Client: rdb}

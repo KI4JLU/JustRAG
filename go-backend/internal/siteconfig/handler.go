@@ -32,6 +32,14 @@ var publicConfigKeys = map[string]bool{
 	"system_notice_link_label":  true,
 }
 
+// signedInConfigKeys are handed to a signed-in user, not to a visitor:
+// GET /api/site-config answers without a session too (the login page needs the
+// branding), and these name the institution's internal systems.
+var signedInConfigKeys = map[string]bool{
+	// The Confluence base URL tells the viewer which links are Confluence pages.
+	"confluence_base_url": true,
+}
+
 // sensitiveConfigKeys hold secrets that must never be echoed back to a client,
 // not even to an admin. GetSiteConfig returns the mask placeholder for any
 // non-empty value; UpdateSiteConfig treats an incoming mask as "unchanged" and
@@ -77,6 +85,9 @@ type Handler struct {
 	store          Store
 	appNamePrefix  string
 	appNameProduct string
+	// noticeSaved is told the stored system notice after every successful
+	// save through the notice routes (the notification feed mirrors it).
+	noticeSaved func(ctx context.Context, n SystemNoticeState)
 }
 
 // Option configures a Handler.
@@ -89,6 +100,14 @@ func WithAppName(prefix, product string) Option {
 		h.appNamePrefix = prefix
 		h.appNameProduct = product
 	}
+}
+
+// WithNoticeSaved sets a hook told the stored system notice after every
+// successful save that wrote one of its content keys (noticeContentKeys),
+// through PUT /api/admin/system-notice, PUT /api/v1/system-notice or the
+// superadmin's POST /api/site-config.
+func WithNoticeSaved(fn func(ctx context.Context, n SystemNoticeState)) Option {
+	return func(h *Handler) { h.noticeSaved = fn }
 }
 
 func NewHandler(store Store, opts ...Option) *Handler {
@@ -116,7 +135,7 @@ func (h *Handler) GetSiteConfig(w http.ResponseWriter, r *http.Request) {
 		if row.Value == nil {
 			continue
 		}
-		if !isAdmin && !publicConfigKeys[row.Key] {
+		if !isAdmin && !publicConfigKeys[row.Key] && !(user != nil && signedInConfigKeys[row.Key]) {
 			continue
 		}
 		// Never send a secret to the client — admins included. The admin UI
@@ -236,6 +255,12 @@ func (h *Handler) UpdateSiteConfig(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "Failed to update site config")
 		return
+	}
+	// The admin UI posts the whole settings map here, so a notice key being
+	// present says nothing: mirror only when a notice value really changed.
+	// Without the stored values to compare against, nothing is mirrored.
+	if existingErr == nil && changesNoticeContent(existingMap, kvs) {
+		h.afterNoticeSave(r)
 	}
 
 	result := make(map[string]string, len(rows))

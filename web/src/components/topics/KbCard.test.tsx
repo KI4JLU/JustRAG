@@ -27,7 +27,7 @@ const tFor = (lang: Language) => (k: string) => (translations as Record<string, 
 function kb(over: Partial<KnowledgeBase> = {}): KnowledgeBase {
   return {
     id: 'kb-1', name: 'FAQ Test', description: null, userId: 'user-1', createdAt: '2026-01-05T09:00:00Z',
-    isPro: false, aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+    isPro: false, 
     visibility: 'private', memberCount: 1, myRole: 'owner',
     ...over,
   };
@@ -75,8 +75,8 @@ describe('PrivateKbCard meta lines', () => {
     expect(updatedLine).toHaveTextContent(`${t('kbCardUpdated')} ${updated}`);
     expect(within(updatedLine).getByText(updated).textContent).toBe(updated);
 
-    // Own topic: no owner line.
-    expect(screen.queryByTestId('kb-meta-owner')).toBeNull();
+    // Own topic: no owner on the badge.
+    expect(screen.getByTestId('kb-visibility-badge')).not.toHaveTextContent(translations.visibilitySharedBy.de.replace(' {name}', ''));
   });
 
   it('falls back to createdAt for „Genutzt" when there is no activity yet', () => {
@@ -90,11 +90,14 @@ describe('PrivateKbCard meta lines', () => {
     expect(screen.queryByTestId('kb-meta-updated')).toBeNull();
   });
 
-  it('adds the owner line for a topic somebody else owns, with the name as the value', () => {
+  // ORACLE: translations.ts visibilitySharedBy — the owner of a topic somebody
+  // else shared is named on the badge, not on a meta line of its own.
+  it('names the owner of a topic somebody else shared on the badge', () => {
     renderCard(kb({ userId: 'user-9', myRole: 'view', ownerFirstName: 'Ada', ownerLastName: 'Lovelace', memberCount: 3 }));
-    const owner = screen.getByTestId('kb-meta-owner');
-    expect(owner).toHaveTextContent(translations.sharedBy.de.replace('{name}', 'Ada Lovelace'));
-    expect(within(owner).getByText('Ada Lovelace')).toBeInTheDocument();
+    const label = translations.visibilitySharedBy.de.replace('{name}', 'Ada Lovelace');
+    expect(screen.getByTestId('kb-visibility-badge')).toHaveTextContent(label);
+    expect(screen.getByTestId('kb-visibility-badge')).toHaveAttribute('title', label);
+    expect(screen.queryByText(/Lovelace/, { selector: '[data-slot="card-meta-value"]' })).toBeNull();
   });
 
   it('keeps the footer to the count chips and the badge — no freshness chip', () => {
@@ -157,7 +160,7 @@ describe('PrivateKbCard share item', () => {
       />,
     );
     await userEvent.click(screen.getByRole('button', { name: new RegExp(`^${translations.kbActions.en}: `) }));
-    // Delete/leave is ungated, so the menu opens in every case.
+    // Every row here holds a membership or settings, so the menu opens.
     const menu = within(await screen.findByRole('menu'));
     return menu.queryByRole('menuitem', { name: `${translations.share.en}…` });
   }
@@ -186,6 +189,42 @@ describe('PrivateKbCard share item', () => {
     await userEvent.click((await shareItem(item, 'user', onOpenShare))!);
     expect(onOpenShare).toHaveBeenCalledTimes(1);
     expect(onOpenShare).toHaveBeenCalledWith(item, expect.anything());
+  });
+});
+
+describe('PrivateKbCard leave item', () => {
+  beforeEach(() => {
+    vi.useRealTimers();
+    Element.prototype.hasPointerCapture = vi.fn(() => false);
+    Element.prototype.setPointerCapture = vi.fn();
+    Element.prototype.releasePointerCapture = vi.fn();
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  const renderMenu = (item: KnowledgeBase, systemRole = 'user') => render(
+    <PrivateKbCard
+      kb={item} currentUserId="user-1" systemRole={systemRole} removingKb={false} t={tFor('en')} language="en"
+      onSelectKB={vi.fn()} onOpenShare={vi.fn()} onToggleFavorite={vi.fn()}
+      onOpenSettings={vi.fn()} onRenameKB={vi.fn()} onDeleteKB={vi.fn()}
+    />,
+  );
+  const trigger = () => screen.queryByRole('button', { name: new RegExp(`^${translations.kbActions.en}: `) });
+
+  it('offers leave to a member', async () => {
+    renderMenu(kb({ userId: 'user-9', visibility: 'public', myRole: 'view' }));
+    await userEvent.click(trigger()!);
+    const menu = within(await screen.findByRole('menu'));
+    expect(menu.getByRole('menuitem', { name: `${translations.leaveTopic.en}…` })).toBeInTheDocument();
+  });
+
+  // A system admin sees a staged public topic without a kb_members row: the
+  // server has no membership to leave (GET …/membership/impact answers 404).
+  it('offers no leave without a membership', async () => {
+    renderMenu(kb({ userId: 'user-9', visibility: 'public', isPublished: false, myRole: undefined }), 'admin');
+    await userEvent.click(trigger()!);
+    const menu = within(await screen.findByRole('menu'));
+    expect(menu.queryByRole('menuitem', { name: `${translations.leaveTopic.en}…` })).toBeNull();
+    expect(menu.queryByRole('menuitem', { name: `${translations.delete.en}…` })).toBeNull();
   });
 });
 

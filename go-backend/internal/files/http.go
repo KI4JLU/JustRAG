@@ -42,13 +42,14 @@ type FileInfo struct {
 
 // CreateFileData holds the parameters for inserting a new file record.
 type CreateFileData struct {
-	KbID        string
-	Name        string
-	Type        string // mime type
-	Size        int
-	Origin      string // e.g. "upload"
-	StoragePath string
-	RSSFeedID   string // optional: links file to an RSS feed
+	TextContentHash string // serializes pasted text of the same author/content in a topic
+	KbID            string
+	Name            string
+	Type            string // mime type
+	Size            int
+	Origin          string // e.g. "upload"
+	StoragePath     string
+	RSSFeedID       string // optional: links file to an RSS feed
 	// PublishedAt is the document's OWN publication date, as opposed to
 	// created_at (the ingest timestamp). Only origins that carry one set
 	// it — the RSS poller, from the feed item's PublishedParsed (W3-R9);
@@ -65,6 +66,9 @@ type CreateFileData struct {
 	// shares the library's blob, so its storage_path is never deleted by a
 	// files-row cleanup.
 	UserFileID string
+	// WebCrawlID links a crawled page's copy to its crawl (files.web_crawl_id,
+	// migration 0123); empty writes NULL.
+	WebCrawlID string
 }
 
 // FileRecord is the full file row returned after creation.
@@ -95,6 +99,9 @@ type KBFileLimits struct {
 // Store is the persistence interface required by Handler.
 type Store interface {
 	GetFileByID(ctx context.Context, id string) (*FileInfo, error)
+	// ResolveReplaced resolves the id of a copy a replace removed
+	// (migration 0118); nil for an id no replace removed.
+	ResolveReplaced(ctx context.Context, id string) (*Replacement, error)
 	DeleteFileRecord(ctx context.Context, id string) error
 	GetKBByID(ctx context.Context, id string) (*kbaccess.KnowledgeBase, error)
 	GetKBRole(ctx context.Context, kbID, userID string) (string, error)
@@ -103,6 +110,7 @@ type Store interface {
 	// GetKBCopy returns the id of kbID's files row backed by library file
 	// userFileID, or "" when there is none.
 	GetKBCopy(ctx context.Context, kbID, userFileID string) (string, error)
+
 	// Retry support (see http_retry.go).
 	ResetFileForRetry(ctx context.Context, fileID string) (bool, error)
 	ListErrorFiles(ctx context.Context, kbID string) ([]*FileInfo, error)
@@ -144,21 +152,55 @@ type Handler struct {
 	kgEvents     kgFileEventer
 	tableDropper TableDropper
 	fileDeleter  FileDeleter
-	uploadLimits UploadLimits
-	library      Library
-	adopter      FileAdopter
+	// Library replace (library_replace.go).
+	libraryVersions  LibraryVersions
+	replaceStore     ReplaceStore
+	replaceFinalizer ReplaceFinalizer
+	userFileDeleter  UnusedUserFileDeleter
+	uploadLimits     UploadLimits
+	library          Library
+	crawls           CrawlRecorder
+	webSources       WebSourceStore
+	adopter          FileAdopter
 }
 
 // Library is the userfiles surface the files handler needs.
 type Library interface {
 	Ingest(ctx context.Context, ownerID string, up *uploadcheck.Upload) (*userfiles.UserFile, bool, error)
+	// IngestOrigin is Ingest for a text or web source (origin text, url or crawl).
+	IngestOrigin(ctx context.Context, ownerID string, up *uploadcheck.Upload, origin string) (*userfiles.UserFile, bool, error)
 	Get(ctx context.Context, ownerID, id string) (*userfiles.UserFile, error)
+	GetKBCopyByHash(ctx context.Context, kbID, ownerID, hash string) (string, error)
+	ListedByHash(ctx context.Context, ownerID, hash, preferredID string) (*userfiles.UserFile, error)
+	IngestSeparateText(ctx context.Context, ownerID string, up *uploadcheck.Upload) (*userfiles.UserFile, bool, error)
+	// VersionCandidates lists library files that look like earlier versions
+	// of id (Atlas#242), for the upload response.
+	VersionCandidates(ctx context.Context, ownerID, id string) ([]userfiles.VersionCandidate, error)
 }
 
 // SetLibrary routes KB uploads through the user's file library and enables
 // AddFromLibrary. When nil, Upload keeps its pre-library behaviour (blob
 // stored per KB).
 func (h *Handler) SetLibrary(lib Library) { h.library = lib }
+
+// Web source kinds (web_crawls.kind, migration 0125).
+const (
+	WebSourceCrawl = "crawl" // the pages of one crawl
+	WebSourcePage  = "page"  // one page fetch-url fetched (an added URL)
+)
+
+// CrawlRecorder records a web source a topic added (web_crawls, migrations
+// 0123, 0125): a crawl, or one fetched page.
+type CrawlRecorder interface {
+	CreateWebCrawl(ctx context.Context, kbID, startURL, userID, kind string) (string, error)
+	// DeleteUnusedWebCrawl removes a crawl no file points at (a call that
+	// added no page).
+	DeleteUnusedWebCrawl(ctx context.Context, crawlID string) error
+}
+
+// SetCrawlRecorder enables recording crawls in AddSources. Optional — when
+// nil, crawled pages are stored without a crawl.
+func (h *Handler) SetCrawlRecorder(c CrawlRecorder) { h.crawls = c }
 
 // UploadLimits resolves ingest/upload sizing knobs for the upload handler.
 // Narrow by design: internal/files must not import internal/chat (the
@@ -437,12 +479,31 @@ func (h *Handler) readableFile(w http.ResponseWriter, r *http.Request, fileID st
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "Internal Server Error")
 		return nil, false
 	}
+	// A copy a replace removed is still cited by older answers: it reads
+	// as the old version while the older library file exists, gated by the
+	// topic it was in. Without it the refusal names the copy that took its
+	// place (once the caller passed that topic's gate).
+	var replaced *Replacement
 	if file == nil {
-		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "File not found")
-		return nil, false
+		replaced, err = h.store.ResolveReplaced(ctx, fileID)
+		if err != nil {
+			httputil.WriteInternalErrorCtx(ctx, w, err)
+			return nil, false
+		}
+		if replaced == nil {
+			httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "File not found")
+			return nil, false
+		}
+		file = replaced.Old
+	}
+	var kbID string
+	if replaced != nil {
+		kbID = replaced.KbID
+	} else {
+		kbID = file.KbID
 	}
 
-	kb, err := h.store.GetKBByID(ctx, file.KbID)
+	kb, err := h.store.GetKBByID(ctx, kbID)
 	if err != nil {
 		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "Internal Server Error")
 		return nil, false
@@ -459,6 +520,12 @@ func (h *Handler) readableFile(w http.ResponseWriter, r *http.Request, fileID st
 	}
 	if !ok {
 		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Access denied")
+		return nil, false
+	}
+	if file == nil {
+		httputil.WriteJSONCtx(ctx, w, http.StatusNotFound, sourceReplacedError{
+			Error: "This version was replaced", Code: CodeSourceReplaced, ReplacedBy: replaced.CurrentID,
+		})
 		return nil, false
 	}
 

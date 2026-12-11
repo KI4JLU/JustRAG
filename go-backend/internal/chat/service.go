@@ -104,13 +104,22 @@ type ChatContextParams struct {
 	FileDates FileDateLookup
 }
 
+// IsOwnFile reports whether s cites the reader's own file — a chat
+// attachment or a library chat's file — rather than a topic source: it has a
+// UserFileID and no FileID. A KB source of a library copy carries both and is
+// a topic source (seeCitations applies).
+func (s ChatSource) IsOwnFile() bool { return s.UserFileID != "" && s.FileID == "" }
+
 // ChatSource represents a single source document surfaced in a chat response.
 type ChatSource struct {
 	Index    int    `json:"index"`
 	FileName string `json:"fileName"`
 	FileID   string `json:"fileId"`
-	// UserFileID identifies the cited user-library file in a KB-less library
-	// chat (FileID stays empty there). Omitted for KB chats.
+	// UserFileID is the cited library file: in a KB-less library chat and for
+	// a chat attachment it is the only id (FileID stays empty, IsOwnFile); on
+	// a KB source whose copy belongs to a library file it rides next to
+	// FileID, so a citation of the same file and page has one shape on every
+	// surface (Atlas#245). Omitted otherwise.
 	UserFileID string  `json:"userFileId,omitempty"`
 	Content    string  `json:"content"`
 	Score      float64 `json:"score"`
@@ -1289,7 +1298,7 @@ func PrepareChatContext(
 			ctx, aiResolver,
 			params.SearchQuery, contextText,
 			params.KbID, params.Language,
-			ChatEnumerationModel(ctx, siteConfig), // fast-tier chain; empty = KB chat model
+			ChatEnumerationModel(ctx, siteConfig), // fast-tier chain; empty = the default chat model
 			preSeeded,
 			seedMeta,
 		)

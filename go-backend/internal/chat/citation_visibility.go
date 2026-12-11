@@ -112,7 +112,7 @@ func stripCitationMarkersExcept(text string, keep map[int]bool) string {
 func keptCitationNumbers(sources []ChatSource) map[int]bool {
 	var keep map[int]bool
 	for _, s := range sources {
-		if s.UserFileID == "" || s.Index <= 0 {
+		if !s.IsOwnFile() || s.Index <= 0 {
 			continue
 		}
 		if keep == nil {
@@ -128,7 +128,7 @@ func keptCitationNumbers(sources []ChatSource) map[int]bool {
 func ownSources(sources []ChatSource) []ChatSource {
 	out := []ChatSource{}
 	for _, s := range sources {
-		if s.UserFileID != "" {
+		if s.IsOwnFile() {
 			out = append(out, s)
 		}
 	}
@@ -278,7 +278,9 @@ func (f *CitationFilter) Frames(data any) []any {
 	out := f.flushLocked()
 	switch v := data.(type) {
 	case map[string]string:
-		// error / aiMessageId: plain status frames, no attribution.
+		if text, ok := v["replaceText"]; ok {
+			v = map[string]string{"replaceText": stripCitationMarkersExcept(text, f.keep)}
+		}
 		out = append(out, v)
 	case map[string]any:
 		if src, ok := v["sources"].([]ChatSource); ok {

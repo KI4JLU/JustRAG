@@ -2,15 +2,12 @@ package processor
 
 import (
 	"context"
-	"encoding/json"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
-	"github.com/justrag/go-backend/internal/promptsafety"
 )
 
 // screenedOrigins are the files.origin values whose parsed text goes through
@@ -27,9 +24,9 @@ var screenedOrigins = map[string]bool{
 	"crawl":      true,
 }
 
-// publicOnlyOrigins are user-added origins (upload, text, url and "research",
-// third-party PDFs from the academic import, which was removed; existing files
-// keep the origin and are still screened when their KB is published):
+// publicOnlyOrigins are user-added origins (upload, text, url and "research":
+// web research reports, and third-party PDFs from the removed academic
+// import, whose files keep the origin):
 // screened only when the file
 // lands in a PUBLIC KB, where it is third-party content for every other
 // reader (user file library spec §11.2). In a private KB the uploader is
@@ -75,29 +72,6 @@ func ScreeningEnabled(ctx context.Context, reader SiteConfigReader) bool {
 	return resolveScreeningEnabled(ctx, reader)
 }
 
-// injectionDetail is the shape persisted into files.injection_detail on a
-// HIT. The Finding is embedded, so the JSON is flat: {rule, position,
-// snippet, screened_at}.
-type injectionDetail struct {
-	promptsafety.Finding
-	ScreenedAt time.Time `json:"screened_at"`
-}
-
-// screenedCleanDetail is what a pass that found NOTHING writes: the
-// timestamp and nothing else. Deliberately not an injectionDetail with a
-// zero Finding — that would persist rule:"" / position:0 / snippet:"", and
-// a reader could not tell an empty rule from a real one.
-//
-// Together with injectionDetail these give files.injection_detail three
-// readable states: NULL = never screened (ingested before the screen
-// existed, an origin that is never screened, or the kill switch was off);
-// {screened_at} = screened and clean; anything carrying "rule" = flagged.
-// Without this shape, "clean" and "never screened" would both be NULL and
-// an operator could not tell whether a badge-free file had been checked.
-type screenedCleanDetail struct {
-	ScreenedAt time.Time `json:"screened_at"`
-}
-
 // screenIfEligible runs the prompt-injection screen over a file's parsed
 // text when its origin (and, for user-added origins, its KB's visibility)
 // calls for it, and records the verdict on the files row. It is advisory in the
@@ -116,7 +90,7 @@ type screenedCleanDetail struct {
 // branch only — a spreadsheet's "text" is a generated key:value render of
 // typed cells, and the cell-level equivalent of this check already runs
 // inside the sheet profiler (internal/promptsafety via tabular/profile).
-func (p *Processor) screenIfEligible(ctx context.Context, fileID, text string) {
+func (p *Processor) screenIfEligible(ctx context.Context, fileID, text, userFileID string, degraded bool) {
 	if p.store == nil || !resolveScreeningEnabled(ctx, p.siteConfigReader) {
 		return
 	}
@@ -126,43 +100,66 @@ func (p *Processor) screenIfEligible(ctx context.Context, fileID, text string) {
 			"fileId", fileID, "error", err)
 		return
 	}
+	// A library copy reads its library file's verdict, screened once when the
+	// file was first parsed (Atlas#246); the topic copy gets the verdict only
+	// where the topic screen applies (ShouldScreen).
+	// A degraded parse may miss text a complete one finds: it screens the
+	// topic copy as before, but never becomes the library file's verdict.
+	if userFileID != "" && p.libScreen != nil && !degraded {
+		v, err := libscreen.Ensure(ctx, p.libScreen, p.siteConfigReader, userFileID, text)
+		if err != nil {
+			logctx.From(ctx).Warn("processor: library screening failed", "fileId", fileID, "error", err)
+		} else if v.Screened {
+			if ShouldScreen(origin, kbVisibility) {
+				ApplyVerdict(ctx, p.store, fileID, origin, v)
+			}
+			return
+		}
+	}
 	if !ShouldScreen(origin, kbVisibility) {
 		return
 	}
 	ScreenAndRecord(ctx, p.store, p.siteConfigReader, fileID, origin, text)
 }
 
+// ApplyVerdict records a library file's stored verdict on one of its topic
+// copies, as ScreenAndRecord would have. Failures are logged and swallowed.
+func ApplyVerdict(ctx context.Context, store ScreeningStore, fileID, origin string, v libscreen.Verdict) {
+	var err error
+	if v.Flag {
+		if err = store.SetInjectionFlag(ctx, fileID, v.Detail); err == nil {
+			observability.RecordIngestInjectionFlag(origin)
+		}
+	} else {
+		err = store.MarkInjectionScreenedClean(ctx, fileID, v.Detail)
+	}
+	if err != nil {
+		logctx.From(ctx).Warn("processor: apply library verdict failed", "fileId", fileID, "error", err)
+	}
+}
+
 // ScreenAndRecord runs the screen over text and records the verdict on the
 // files row. Callers have already applied the kill switch and ShouldScreen.
 // Every failure is logged and swallowed — screening never blocks anything.
 func ScreenAndRecord(ctx context.Context, store ScreeningStore, reader SiteConfigReader, fileID, origin, text string) {
-	now := time.Now().UTC()
-	finding, hit := promptsafety.ScreenText(text, resolveScreeningWindowRunes(ctx, reader))
+	hit, finding, detail, err := libscreen.Screen(text, resolveScreeningWindowRunes(ctx, reader), time.Now())
+	if err != nil {
+		// Cannot happen for these shapes, but a marshal failure must not
+		// leave a stale flag behind either.
+		logctx.From(ctx).Warn("processor: marshal screening detail failed",
+			"fileId", fileID, "error", err)
+		return
+	}
 	if !hit {
 		// Record the clean verdict rather than leaving the row alone: it
 		// drops a stale badge from a previous pass (the upstream page was
 		// fixed, or the pattern set changed) AND it is what makes "screened,
 		// clean" visible at all. The store makes the write conditional so an
 		// already-clean row is not rewritten on every poll.
-		clean, err := json.Marshal(screenedCleanDetail{ScreenedAt: now})
-		if err != nil {
-			logctx.From(ctx).Warn("processor: marshal clean screening detail failed",
-				"fileId", fileID, "error", err)
-			return
-		}
-		if err := store.MarkInjectionScreenedClean(ctx, fileID, clean); err != nil {
+		if err := store.MarkInjectionScreenedClean(ctx, fileID, detail); err != nil {
 			logctx.From(ctx).Warn("processor: mark injection screened clean failed",
 				"fileId", fileID, "error", err)
 		}
-		return
-	}
-
-	detail, err := json.Marshal(injectionDetail{Finding: finding, ScreenedAt: now})
-	if err != nil {
-		// Cannot happen for this shape, but a marshal failure must not
-		// leave a stale flag behind either.
-		logctx.From(ctx).Warn("processor: marshal injection detail failed",
-			"fileId", fileID, "error", err)
 		return
 	}
 	if err := store.SetInjectionFlag(ctx, fileID, detail); err != nil {
@@ -197,63 +194,14 @@ func previewRunes(s string, n int) string {
 }
 
 // resolveScreeningEnabled gates the ingest prompt-injection screen
-// (site_config: ingest_screening_enabled). Default ON — the screen is a flag,
-// not a filter, so the safe default is "tell me", and the key exists as a
-// kill switch for a deployment whose corpus is all false positives (a
-// documentation KB about prompting) or that wants the extra SELECT gone.
-// Mirrors resolveEnrichmentEnabled's parsing: only an explicit "false"/"0"
-// turns it off.
+// (site_config: ingest_screening_enabled, default on). The setting lives in
+// internal/libscreen, which chat reads too.
 func resolveScreeningEnabled(ctx context.Context, reader SiteConfigReader) bool {
-	if reader == nil {
-		return true
-	}
-	val, err := reader.GetSiteConfigValue(ctx, "ingest_screening_enabled")
-	if err != nil {
-		logctx.From(ctx).Warn("processor: failed to read site config",
-			"key", "ingest_screening_enabled", "error", err)
-		return true
-	}
-	if val == nil {
-		return true
-	}
-	switch strings.TrimSpace(*val) {
-	case "false", "0":
-		return false
-	default:
-		return true
-	}
+	return libscreen.Enabled(ctx, reader)
 }
 
-const (
-	screeningWindowDefault = 600
-	screeningWindowMin     = 100
-	screeningWindowMax     = 5000
-)
-
-// resolveScreeningWindowRunes sizes the sliding window the screen matches in
-// (site_config: ingest_screening_window_runes, default 600, clamped to
-// [100, 5000]). Clamped rather than rejected: an out-of-range value must not
-// silently disable screening, and a window below the longest pattern would
-// do exactly that. An unparseable value falls back to the default.
+// resolveScreeningWindowRunes sizes the screen's sliding window
+// (site_config: ingest_screening_window_runes); see libscreen.WindowRunes.
 func resolveScreeningWindowRunes(ctx context.Context, reader SiteConfigReader) int {
-	if reader == nil {
-		return screeningWindowDefault
-	}
-	val, err := reader.GetSiteConfigValue(ctx, "ingest_screening_window_runes")
-	if err != nil || val == nil {
-		return screeningWindowDefault
-	}
-	n, convErr := strconv.Atoi(strings.TrimSpace(*val))
-	if convErr != nil {
-		logctx.From(ctx).Warn("processor: invalid site config value; using default",
-			"key", "ingest_screening_window_runes", "default", screeningWindowDefault)
-		return screeningWindowDefault
-	}
-	if n < screeningWindowMin {
-		return screeningWindowMin
-	}
-	if n > screeningWindowMax {
-		return screeningWindowMax
-	}
-	return n
+	return libscreen.WindowRunes(ctx, reader)
 }

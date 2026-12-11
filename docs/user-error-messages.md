@@ -105,16 +105,36 @@ context window), and attachments may use at most half of it
 as an attachment. Added to the topic as a source, it is split into passages and
 searched instead, so there is no such limit.
 
+### Answer notices
+
+The answer and its history preview use the same translated notice. The answer
+keeps its saved partial text and offers **Continue** after a stop or **Retry**
+after a failure.
+
+| Outcome | Translation key | German | English |
+|---|---|---|---|
+| Stopped | `chatTurnStopped` | Die Antwort wurde gestoppt. | The answer was stopped. |
+| Interrupted | `chatTurnInterrupted` | Die Antwort wurde unterbrochen, weil die Verbindung zum Server unterbrochen wurde. | The answer was interrupted because the connection to the server was lost. |
+| Timed out | `chatTurnTimeout` | Die Antwort wurde abgebrochen, weil das Zeitlimit erreicht wurde. | The answer was cut short because it reached the time limit. |
+| Error | `chatTurnError` | Die Antwort konnte wegen eines Fehlers nicht vollständig erstellt werden. | An error prevented the answer from being completed. |
+
 ## 3. Error codes
 
 `API.md` § "Error codes" holds the API contract (which route sends which code);
-this table only maps each code to the message the web client shows.
+this table maps codes to client messages. Async KB chat checks the running-chat
+and per-user limits before writing a chat, a message or a usage event. The
+three chat turn translations below are implemented in the web app.
 
 | `code` | Status | Meaning | Message |
 |---|---|---|---|
+| `chat_turn_busy` | 409 | The chat has a running turn. `runningTurnId` identifies it. | `chatTurnBusy` — In diesem Chat läuft bereits eine Antwort. / An answer is already running in this chat. |
+| `chat_turn_limit` | 429 | All of the user's turn slots are in use. | `chatTurnLimit` — Du hast zu viele laufende Antworten. Warte, bis eine fertig ist. / You have too many answers running. Wait for one to finish. |
+| `chat_turn_config_unavailable` | 503 | The async turn setting could not be read. Retry with the same `Idempotency-Key`. | `chatTurnConfigUnavailable` — Der Chat ist vorübergehend nicht verfügbar. Versuche es erneut. / Chat is temporarily unavailable. Try again. |
 | `file_too_large` | 413 | The file exceeds an upload size limit; `limitBytes` names the limit | `errorFileTooLargeLimit`, without a limit `errorFileTooLarge` ([S1](#2-shared-messages)) |
 | `quota_exceeded` | 413 | The user's file library quota is full | `errorQuotaExceeded` ([S2](#2-shared-messages)) |
 | `kb_full` | 400 | The topic has reached its file count or total size limit | `errorKbFull` ([S3](#2-shared-messages)) |
+| `kb_join_required` | 403 | A chat route on a published public topic the caller has not joined | `errorKbJoinRequired`: Tritt dem Thema bei und sende deine Frage erneut. / Join the topic, then send your question again. |
+| `kb_not_published_readonly` | 403 | A chat route (send, edit, regenerate, branch, answer feedback, rename, …) on a public topic the caller joined themselves while it is not published; the chats stay readable | `errorKbNotPublishedReadOnly`: Dieses Thema ist gerade nicht veröffentlicht. Neue Nachrichten sind erst wieder möglich, wenn es veröffentlicht ist. / This topic isn’t published right now. You can send new messages once it’s published again. |
 | `unsupported_file_type` | 415, 400 on upload | No parser handles the format, or the extension is blocked | `errorUnsupportedType` ([S4](#2-shared-messages)) |
 | `file_unreadable` | 422 | The format is supported but the file could not be read | `errorFileUnreadable` ([S5](#2-shared-messages)) |
 | `no_text` | 422, 400 in library chat | The file contains no text | `errorNoText` ([S6](#2-shared-messages)) |
@@ -122,8 +142,57 @@ this table only maps each code to the message the web client shows.
 | `file_name_too_long` | 400 | The file name exceeds 255 bytes | `errorFileNameTooLong` ([S6b](#2-shared-messages)) |
 | `too_large_for_context` | 422, 400 in library chat | The documents do not fit the answer model's budget | upload: `errorTooLongForContext`; send: `chatAttachmentsTooLongTogether` ([S7](#2-shared-messages)) |
 | `parse_timeout` | 422 | Reading the file took longer than the server allows | `errorParseTimeout` ([S8](#2-shared-messages)) |
+| `duplicate_content` | 409 | The add-text dialog shows the existing library file and offers reuse or a separate new file | `textDuplicateTitle` |
+| `duplicate_file_unavailable` | 409 | The confirmed file is no longer available. Return to the filled draft so the user can add the text again. | `textDuplicateUnavailable` |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
+| `invalid_update_interval` | 400 | The topic interval must be 1–36 months, or null for none | `updateIntervalInvalid` |
+| `update_interval_required` | 409 | A shared or public topic cannot turn its interval off | `updateIntervalRequiredError` |
+| `rating_requires_use` | 403 | Rating a topic without an own chat in it | `rateRequiresUse` |
+| `publication_not_ready` | 422 | Proposing a topic that does not meet every checkup rule; the body carries the `checkup` | `pubNotReadyError` (the section reloads the checkup) |
+| `publication_open_proposal` | 409 | Proposing a topic that already has an open proposal | `pubOpenProposalError` |
+| `publication_not_private` | 409 | Proposing a topic that is already public | `pubNotPrivateError` |
+| `publication_review_closed` | 409 | Submitting an expert review that ended (deadline passed or proposal decided) | `revClosedError`; the review banner goes away |
+| `invalid_technical_kind` | 400 | Unknown or misplaced technical-report kind | `techInvalidKind` |
+| `invalid_tech_report_filter` | 400 | Invalid queue filter | `techInvalidFilter` |
+| `invalid_tech_report_update` | 400 | Invalid status, note or issue URL | `techInvalidUpdate` |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
+| `translator_model_failed` | 502 | The translation model could not answer, or answered with no usable result | `errorTranslatorModelFailed`: Das Sprachmodell konnte nicht antworten. Bitte versuche es erneut. / The language model could not answer. Please try again. |
+| `translator_model_timeout` | 504 | The model did not answer in time (30 seconds plus 10 ms per character sent, at most 110 s) | `errorTranslatorModelTimeout`: Das Sprachmodell hat zu lange gebraucht. Bitte versuche es gleich noch einmal. / The language model took too long. Please try again in a moment. |
+| `translator_model_unavailable` | 503 | No model provider is active, or it rejects the credentials; only an administrator can fix that | `errorTranslatorModelUnavailable`: Die Übersetzung ist gerade nicht verfügbar. Bitte wende dich an die Administration. / Translation is not available right now. Please contact the administration. |
+| `glossary_too_many_entries` | 400 | A translator glossary (create, update or CSV import) has more than 5,000 entries; the limit is `config.limits.glossaryEntriesMax` | *(frontend key to add; until then the glossary form's own fallback shows)* |
+| `glossary_term_invalid` | 400 | A glossary term is longer than 500 characters (`config.limits.glossaryTermMaxRunes`) or holds a control character or line break | *(frontend key to add; until then the glossary form's own fallback shows)* |
+| `translator_disabled` | 403 | The translation extension is switched off (`translator_enabled`) | `errorTranslatorDisabled`: Die Übersetzung ist nicht aktiviert. / Translation is not switched on. |
+| `account_disabled` | 403 at login, 409 | An admin disabled the account | `errorAccountDisabled` |
+| `local_auth_disabled` | 409 | Local login is switched off (`local_auth_enabled`) | `errorLocalAuthDisabled` |
+| `setup_link_invalid` | 404 | Unknown setup/reset link, or its account is disabled or no longer local | `errorSetupLinkInvalid` |
+| `setup_link_used` | 410 | The link was used already | `errorSetupLinkUsed` |
+| `setup_link_expired` | 410 | The link is older than 72 hours | `errorSetupLinkExpired` |
+| `password_invalid` | 400 | The new password breaks the rule (8 characters to 72 bytes) | `errorPasswordInvalid` |
+| `username_invalid` | 400 | A new local username breaks the rule | `errorUsernameInvalid` |
+| `username_taken` | 409 | The username exists already, in any letter case | `errorUsernameTaken` |
+| `username_reserved` | 409 | A seed account's name, or one with pending topic invitations | `errorUsernameReserved` |
+| `not_local_account` | 409 | The admin route changes only local accounts | `errorNotLocalAccount` |
+| `system_account` | 409 | A link, disable, role change or delete for a system account (a local seed account) | `errorSystemAccount` |
+| `notification_superseded` | 409 | Marking a notification unread: a newer unread entry of the same topic exists | `notifSupersededHint`, shown as a hint (info toast); the entry stays read |
+| `email_unavailable` | 409 | Address change requested, or a setup/reset link to be mailed, but the server sends no mail | `notifEmailUnavailableError` |
+| `email_invalid` | 400, 409 | The new account address, or the address a setup/reset link was to go to, is not one valid address | `notifEmailInvalid` |
+| `account_no_email` | 400, 409 | A setup/reset link was to be mailed to an account without an e-mail address | `errorAccountNoEmail` |
+| `password_link_stale` | 409 | The link to mail is no longer the account's open link (used, replaced or expired) | `errorPasswordLinkStale` |
+| `email_unchanged` | 400 | The new account address is the current one | `accountEmailUnchanged` |
+| `email_not_changeable` | 403 | An LDAP or SSO account asked to change its address | `accountEmailNotChangeable` |
+| `email_change_needs_confirmation` | 403 | `PATCH /api/users/{id}` changed the caller's own address (non-admin) | `accountEmailNeedsConfirmation` |
+| `ldap_id_attribute_in_use` | 400 | An LDAP provider's `uniqueIdAttribute` changed while accounts are bound under it (admin login-providers form) | `errorLdapIdAttributeInUse` |
+| `announcement_invalid` | 400 | An edited announcement breaks the system notice's rules (empty text, too long, bad tone or link) | `announcementInvalid` |
+| `announcement_not_editable` | 409 | A release entry was to be edited | `announcementNotEditable` |
+| `verification_too_soon` | 429 | A confirmation link was requested within a minute of the last one | `notifVerificationTooSoon` |
+| `email_send_failed` | 502; `email.code` in the `POST /api/admin/users` answer | The confirmation mail, or a setup/reset link mail, could not be sent | `notifEmailSendFailed` |
+| `verification_invalid` | 400 | The confirmation link is unknown, used, replaced or expired | `notifVerificationInvalid` |
+| `source_paused` | 409 | `POST /kb/{id}/web-sources/{sourceId}/sync` on a paused web source | `webSourcePaused` (the row offers „Fortsetzen" instead) |
+| `source_syncing` | 409 | `PATCH /kb/{id}/web-sources/{sourceId}` with a `status` while the source syncs | `webSourceSyncing` |
+| `research_busy` | 429 | `POST /kb/{id}/web-research` while the caller has 3 web research runs working | `researchBusy` |
+| `research_storing` | 409 | `POST /research/{runId}/abort` after the worker began storing the report | `researchCancelTooLate` |
+| `folder_name_taken` | 409 | A library folder of this name already exists at that level | `filesFolderNameTaken` (the folder-name prompt checks it as typed; this is the fallback) |
+| `kb_leave_keep_unavailable` | 409 | `POST /kb/{id}/leave` with `deleteChats: false` on a topic the caller cannot see after leaving (private, or staged and only self-joined); nothing changed. `GET /kb/{id}/membership/impact` → `canKeepChats` lets the leave dialog avoid it | `kbLeaveKeepUnavailable` (proposed; DE „Deine Chats können hier nicht behalten werden, weil du das Thema nach dem Verlassen nicht mehr siehst. Verlasse es mit dem Löschen der Chats.", EN "Your chats can't be kept here, because you won't see this topic after leaving. Leave it and delete the chats.") |
 
 On a chat send, every file code other than `too_large_for_context` shows
 `chatAttachmentsUnusable`, because the send knows no file name.
@@ -173,7 +242,7 @@ Chat, composer, upload, sources sidebar, login, profile pages.
 | A18 | `components/sidebar/SourcesSection.tsx:95` | File status `error` with a known `errorStage` | The stage's label | `fileError*` (S16) | (unchanged) | (unchanged) | done |
 | A19 | `components/sidebar/SourcesSection.tsx:96`, `:116` | File status `error`; the message per stage (S16a–S16h), the raw-text tooltip is gone | Bei der Verarbeitung ist etwas schiefgelaufen. Versuche es erneut. (unknown stage) | `fileError*` (S16) | (section 2) | (section 2) | done |
 | A20 | `components/sidebar/SourcesSection.tsx:149`; `components/sources/SourceDetailsModal.tsx:134` (key from `sources/sourceDetails.ts`) | RSS feed in status `error`; the stored `errorMessage` is never shown | Der RSS-Feed konnte nicht abgerufen werden. … | `rssFeedSyncError` | Der RSS-Feed konnte nicht abgerufen werden. Prüfe die Adresse oder versuche es später erneut. | The RSS feed could not be fetched. Check the address or try again later. | done |
-| A21 | `components/sidebar/SourcesSection.tsx:149`; `components/sources/SourceDetailsModal.tsx:134` | Confluence source in status `error`; the stored `errorMessage` is never shown | Die Confluence-Quelle konnte nicht synchronisiert werden. … | `confluenceSourceSyncError` | Die Confluence-Quelle konnte nicht synchronisiert werden. Prüfe deine Confluence-Verbindung. | The Confluence source could not be synced. Check your Confluence connection. | done |
+| A21 | `components/sidebar/SourcesSection.tsx:149`; `components/sources/SourceDetailsModal.tsx:134` (key from `syncedSourceErrorKey`) | Confluence source in status `error`; the stored `errorMessage` is never shown. Coded exceptions: `issue` `connection_missing` → `confluenceSourceConnectionMissing`, `connection_error` → `confluenceSourceConnectionError` (both also on an idle source), `errorMessage` `scope_inaccessible` → `confluenceSourceScopeInaccessible` | Die Confluence-Quelle konnte nicht synchronisiert werden. … | `confluenceSourceSyncError` | Die Confluence-Quelle konnte nicht synchronisiert werden. Prüfe deine Confluence-Verbindung. | The Confluence source could not be synced. Check your Confluence connection. | done |
 | A22 | `components/sidebar/SourcesSection.tsx:149`; `components/sources/SourceDetailsModal.tsx:134` | Git repository in status `error`; the stored `errorMessage` is never shown | Das Repository konnte nicht synchronisiert werden. … | `gitRepoSyncError` | Das Repository konnte nicht synchronisiert werden. Prüfe die Adresse und das Zugriffstoken. | The repository could not be synced. Check the address and the access token. | done |
 | A23 | `pages/Login.tsx:158` (`utils/loginErrors.ts` `loginErrorKey`) | 401 wrong user name or password; 400 malformed name or password; any other uncoded 4xx | Ungültiger Benutzername oder Passwort | `invalidCredentials` | Ungültiger Benutzername oder Passwort | Invalid username or password | done |
 | A24 | `pages/Login.tsx:158` | 403 or 429 | The case's message | S12, S13 | (section 2) | (section 2) | done |
@@ -198,40 +267,37 @@ Chat, composer, upload, sources sidebar, login, profile pages.
 | A43 | `components/apiKeys/ApiKeyManager.tsx:74` | Creating an API key refused | API-Schlüssel konnte nicht erstellt werden., or the case's message | `apiKeyCreateError` + S12–S15 | API-Schlüssel konnte nicht erstellt werden. | Failed to create API key. | done |
 | A44 | `hooks/useKnowledgeBases.ts:83`, `:128` | Loading the topic list or opening a topic fails | Fehler beim Laden der Knowledge Bases, or the case's message | `kbFetchError` + S12–S15 | Fehler beim Laden der Knowledge Bases | Error loading knowledge bases | done |
 | A45 | `hooks/useKbSettings.ts:39` | Loading the model configurations fails | Fehler beim Laden der Konfigurationen, or the case's message | `configsFetchError` + S12–S15 | Fehler beim Laden der Konfigurationen | Error loading configurations | done |
+| A46 | `components/notifications/notificationFailure.ts` (rows, popover, page) | Marking read/unread, read-all or removing a notification refused | Das hat nicht geklappt. …, or the case's message; `notification_superseded` as a hint | `notifActionFailed` + S12–S15 | Das hat nicht geklappt. Bitte versuche es erneut. | That did not work. Please try again. | done |
+| A47 | `components/settings/NotificationPreferencesSection.tsx` | Sending the e-mail confirmation link refused | the code's message, else Der Bestätigungslink konnte nicht gesendet werden. | `notifEmailVerifySendFailed` + codes above + S12–S15 | Der Bestätigungslink konnte nicht gesendet werden. | The confirmation link could not be sent. | done |
+| A48 | `components/notifications/EmailVerificationConfirm.tsx` | Confirming the address from the mail's link refused | Der Bestätigungslink ist ungültig oder abgelaufen. … | `notifVerificationInvalid` + S12–S15 | Der Bestätigungslink ist ungültig oder abgelaufen. Fordere in den Einstellungen einen neuen an. | The confirmation link is invalid or has expired. Request a new one in the settings. | done |
+| A49 | `components/settings/NotificationPreferencesSection.tsx` | Loading or saving the notification preferences fails | Die Einstellungen konnten nicht geladen werden. / Die Einstellung konnte nicht gespeichert werden. | `notifPrefsLoadFailed`, `notifPrefsSaveFailed` | (as shown) | The settings could not be loaded. / The setting could not be saved. | done |
+| A50 | `pages/Login.tsx:156`, `:115` (`utils/loginErrors.ts`) | Password, LDAP or OIDC login of a disabled account (403 / `oidc_error=account_disabled`) | Dieses Konto ist deaktiviert. … | `errorAccountDisabled` | Dieses Konto ist deaktiviert. Wende dich an die Administration. | This account is disabled. Please contact the administrators. | done |
+| A51 | `pages/SetupPassword.tsx:54`, `:73`, `:95` | Setup/reset link missing, unknown, used, expired, or local login off | The code's message in an error alert, no form | `errorSetupLink*`, `errorLocalAuthDisabled` (section 3) | (section 3) | (section 3) | done |
+| A52 | `pages/SetupPassword.tsx:94`; `components/settings/OwnPasswordForm.tsx:55–57` | New password refused (`password_invalid`, an uncoded 400); own password: wrong current password (403) | At the field | `errorPasswordInvalid`, `pwWrongCurrent`; else `pwChangeError` + S12–S15 | Das aktuelle Passwort stimmt nicht. | The current password is wrong. | done |
 
 ### B. Topic editors and topic admins
 
 Ordinary users in their role on one topic (topic role `edit`, `admin` or
 `owner`): source management, topic settings, studio. Topic admins are users, not system administrators.
 
-Exception: the rows on `GlobalKbSettings` (the public-topic editor) and on `kbSettings/` (RAG settings, workflow: B32–B45) reach system admins only — both surfaces require the system role `admin` (`kbAdvancedChain`, `/kb/<id>/admin`).
+Exception: the rows on `kbSettings/` (RAG settings, workflow: B32–B45) reach system admins only — that surface requires the system role `admin` (`kbAdvancedChain`).
 
 | ID | Where | When | Shown today | Message key | DE | EN | Status |
 |---|---|---|---|---|---|---|---|
-| B01 | `pages/GlobalKbSettings.tsx:168` | Public-topic upload refused with a code or status of section 2 | The case's message for the first failed file | S1–S4, S6a, S6b, S9, S12–S15 | (section 2) | (section 2) | done |
-| B02 | `pages/GlobalKbSettings.tsx:168` | Public-topic upload refused without a code, or a client error | „a.pdf“ konnte nicht hochgeladen werden. | `errorUploadFailed` | „{name}“ konnte nicht hochgeladen werden. | Could not upload “{name}”. | done |
-| B03 | `utils/userErrors.ts:154` (via `pages/GlobalKbSettings.tsx:168`) | More than one file of a batch failed | Appended to the first file's message | `uploadFailedMore` | {count} weitere Dateien konnten ebenfalls nicht hochgeladen werden. | {count} more files could not be uploaded either. | done |
-| B04 | `pages/GlobalKbSettings.tsx:156` | Upload stops at the public topic's file limit | Datei-Limit pro Knowledge Base erreicht. (1000) | `fileLimitReached` | Datei-Limit pro Knowledge Base erreicht. | File limit per Knowledge Base reached. | done |
-| B05 | `pages/GlobalKbSettings.tsx:106` | Loading the model configurations fails | Fehler beim Laden der Konfigurationen, or the case's message | `configsFetchError` + S12–S15 | Fehler beim Laden der Konfigurationen | Error loading configurations | done |
+| B03 | `utils/userErrors.ts:154` | More than one file of a batch failed | Appended to the first file's message | `uploadFailedMore` | {count} weitere Dateien konnten ebenfalls nicht hochgeladen werden. | {count} more files could not be uploaded either. | done |
 | B06 | `hooks/useFileManagement.ts:158` | "Erneut versuchen" on one failed file refused | Die fehlgeschlagene Datei konnte nicht neu verarbeitet werden. …, or the case's message | `retryRequestFailed` + S12–S15 | Die fehlgeschlagene Datei konnte nicht neu verarbeitet werden. Bitte versuche es später erneut. | The failed file could not be processed again. Please try again later. | done |
 | B06a | `hooks/useFileManagement.ts:169` | "Alle erneut versuchen" (all failed files) refused | Die fehlgeschlagenen Dateien konnten nicht neu verarbeitet werden. …, or the case's message | `retryAllRequestFailed` + S12–S15 | Die fehlgeschlagenen Dateien konnten nicht neu verarbeitet werden. Bitte versuche es später erneut. | The failed files could not be processed again. Please try again later. | done |
 | B07 | `hooks/useFileManagement.ts:272` | Adding a text source refused | Text hinzufügen fehlgeschlagen, or the case's message | `addTextFailed` + S12–S15 | Text hinzufügen fehlgeschlagen | Failed to add text | done |
-| B08 | `pages/GlobalKbSettings.tsx:217` (`fetchUrlErrorMessage`, `:32`) | URL fetch refused, 400 without a code: invalid or blocked address | Die Adresse ist ungültig oder nicht erlaubt. | `urlInvalid` | Die Adresse ist ungültig oder nicht erlaubt. | The address is invalid or not allowed. | done |
-| B09 | `pages/GlobalKbSettings.tsx:217` | URL fetch refused, 502: the remote page is unreachable (handled before the mapping, not S14); other uncoded refusals; other statuses S12, S13, S15 | Die Seite konnte nicht abgerufen werden. … | `urlFetchFailed` + S12, S13, S15 | Die Seite konnte nicht abgerufen werden. Prüfe die Adresse und versuche es erneut. | The page could not be fetched. Check the address and try again. | done |
-| B10 | `pages/GlobalKbSettings.tsx:273` | Crawl request refused (start or status poll), or the crawl job fails (its reason is not shown) | Hinzufügen fehlgeschlagen, or the case's message | `addSourcesFailed` + S12–S15 | Hinzufügen fehlgeschlagen | Failed to add sources | done |
-| B11 | `hooks/useRssFeeds.ts:91`, `pages/GlobalKbSettings.tsx:297` (RSS); `hooks/useGitRepoSources.ts:95` (Git); `hooks/useConfluenceSources.ts:143`, `pages/GlobalKbSettings.tsx:361` (Confluence) | Adding an RSS feed, Git repository or Confluence source refused | The kind's message, or the case's message | `rssFeedAddFailed` / `gitRepoAddFailed` / `confluenceSourceAddFailed` + S12–S15 | Der RSS-Feed konnte nicht hinzugefügt werden. / Das Git-Repository konnte nicht hinzugefügt werden. / Die Confluence-Quelle konnte nicht hinzugefügt werden. | Could not add the RSS feed. / Could not add the Git repository. / Could not add the Confluence source. | done |
+| B11 | `hooks/useRssFeeds.ts:91` (RSS); `hooks/useGitRepoSources.ts:95` (Git); `hooks/useConfluenceSources.ts:143` (Confluence) | Adding an RSS feed, Git repository or Confluence source refused | The kind's message, or the case's message | `rssFeedAddFailed` / `gitRepoAddFailed` / `confluenceSourceAddFailed` + S12–S15 | Der RSS-Feed konnte nicht hinzugefügt werden. / Das Git-Repository konnte nicht hinzugefügt werden. / Die Confluence-Quelle konnte nicht hinzugefügt werden. | Could not add the RSS feed. / Could not add the Git repository. / Could not add the Confluence source. | done |
 | B12 | `hooks/useRssFeeds.ts:106`; `hooks/useGitRepoSources.ts:110`; `hooks/useConfluenceSources.ts:158` | Changing a source's schedule or status refused | The kind's message, or the case's message | `rssFeedUpdateFailed` / `gitRepoUpdateFailed` / `confluenceSourceUpdateFailed` + S12–S15 | Der RSS-Feed konnte nicht geändert werden. / Die Git-Quelle konnte nicht geändert werden. / Die Confluence-Quelle konnte nicht geändert werden. | Could not update the RSS feed. / Could not update the Git source. / Could not update the Confluence source. | done |
 | B13 | `hooks/useRssFeeds.ts:121`; `hooks/useGitRepoSources.ts:124`; `hooks/useConfluenceSources.ts:173` | Removing a source refused | The kind's message, or the case's message | `rssFeedDeleteFailed` / `gitRepoDeleteFailed` / `confluenceSourceDeleteFailed` + S12–S15 | Der RSS-Feed konnte nicht entfernt werden. / Die Git-Quelle konnte nicht entfernt werden. / Die Confluence-Quelle konnte nicht entfernt werden. | Could not remove the RSS feed. / Could not remove the Git source. / Could not remove the Confluence source. | done |
-| B14 | `hooks/useRssFeeds.ts:136`; `hooks/useGitRepoSources.ts:138`; `hooks/useConfluenceSources.ts:189`, `pages/GlobalKbSettings.tsx:384` | Poll or sync now refused | The kind's message, or the case's message | `rssPollFailed` / `gitRepoSyncFailed` / `confluenceSyncFailed` + S12–S15 | Die Abfrage des RSS-Feeds konnte nicht gestartet werden. / Die Synchronisierung des Git-Repositorys konnte nicht gestartet werden. / Die Synchronisierung der Confluence-Quelle konnte nicht gestartet werden. | Could not start polling the RSS feed. / Could not start syncing the Git repository. / Could not start syncing the Confluence source. | done |
+| B14 | `hooks/useRssFeeds.ts:136`; `hooks/useGitRepoSources.ts:138`; `hooks/useConfluenceSources.ts:189` | Poll or sync now refused | The kind's message, or the case's message | `rssPollFailed` / `gitRepoSyncFailed` / `confluenceSyncFailed` + S12–S15 | Die Abfrage des RSS-Feeds konnte nicht gestartet werden. / Die Synchronisierung des Git-Repositorys konnte nicht gestartet werden. / Die Synchronisierung der Confluence-Quelle konnte nicht gestartet werden. | Could not start polling the RSS feed. / Could not start syncing the Git repository. / Could not start syncing the Confluence source. | done |
 | B15 | `hooks/useConfluenceSources.ts:55` | Saving the Confluence connection refused | Die Confluence-Verbindung konnte nicht gespeichert werden., or the case's message | `confluenceProfileSaveError` (A38) + S12–S15 | Die Confluence-Verbindung konnte nicht gespeichert werden. | Could not save the Confluence connection. | done |
 | B16 | `hooks/useConfluenceSources.ts:213`, `:223`; `components/sidebar/ConfluenceModal.tsx:121` | Loading Confluence pages fails | Die Confluence-Seiten konnten nicht geladen werden., or the case's message | `confluencePagesLoadError` + S12–S15 | Die Confluence-Seiten konnten nicht geladen werden. | Could not load the Confluence pages. | done |
 | B17 | `components/sidebar/ConfluenceModal.tsx:110` | Loading Confluence spaces fails; the modal shows its reconnect form, the message itself is kept for that state only | The reconnect form (`confluenceTokenInvalidTitle`) | `confluenceSpacesLoadError` + S12–S15 | Die Confluence-Bereiche konnten nicht geladen werden. | Could not load the Confluence spaces. | done |
-| B18 | `pages/GlobalKbSettings.tsx:741`, `:785` | A source's status is shown | Raw value, e.g. `error · 12 pages` | `active` / `paused` / `status.error` | Aktiv / Pausiert / Fehler | Active / Paused / Error | open |
-| B19 | `pages/GlobalKbSettings.tsx:785` | Page count of a Confluence source | `pages` (English only) | `pages` | Seiten | pages | open |
-| B20 | `pages/GlobalKbSettings.tsx:793` | Sync button of a Confluence source | `Sync` (English only) | `pollNow` | Jetzt abfragen | Poll Now | open |
 | B21 | `hooks/useWebTools.ts:228` | Web search or crawl request refused, or the crawl job fails or times out (its reason is not shown) | Aufgabe fehlgeschlagen, or the case's message | `taskFailed` + S12–S15 | Aufgabe fehlgeschlagen | Task failed | done |
 | B22 | `hooks/useWebTools.ts:282` | Adding selected web pages refused | Hinzufügen fehlgeschlagen, or the case's message | `addSourcesFailed` + S12–S15 | Hinzufügen fehlgeschlagen | Failed to add sources | done |
-| B23 | `hooks/useWebTools.ts:123`, `:135` | Deep web research refused, no body, SSE `error` event (its `message` is not shown), or network failure (S14) | Die Webrecherche konnte nicht abgeschlossen werden. … (status line and toast), or the case's message | `webResearchFailed` + S12–S15 | Die Webrecherche konnte nicht abgeschlossen werden. Bitte versuche es erneut. | The web research could not be completed. Please try again. | done |
+| B23 | `hooks/useWebResearch.ts` | Deep web research refused (`research_busy`: `researchBusy`), its run failed or ended without a report, SSE `error` event (its `message` is not shown), or network failure (S14); a refused cancel shows `webResearchCancelFailed` | Die Webrecherche konnte nicht abgeschlossen werden. … (status line and toast), or the case's message | `webResearchFailed` + S12–S15 | Die Webrecherche konnte nicht abgeschlossen werden. Bitte versuche es erneut. | The web research could not be completed. Please try again. | done |
 | B32 | `components/kbSettings/KbSettingsPanel.tsx:92` (`kbSettings/api.ts:31`) | Loading topic settings fails (a 403 hides the panel instead) | `Error: fetch settings: 500` | `siteConfigFetchError` + S13–S15 | Fehler beim Laden der Einstellungen | Error loading settings | open |
 | B33 | `components/kbSettings/KbSettingsPanel.tsx:143` (`kbSettings/api.ts:43`); `kbSettings/workflow/WorkflowCanvas.tsx:309` | Saving settings refused | `Error: save settings: 500` or raw backend text | `settingsSaveError` + S12–S15 | Fehler beim Speichern der Einstellungen | Error saving settings | open |
 | B34 | `components/kbSettings/KbSettingsPanel.tsx:143`, `:167`; `kbSettings/workflow/WorkflowCanvas.tsx:309`, `:338` | Save or reset refused, 400: two settings exclude each other (needs a backend code that names the keys) | Raw backend text naming both keys | `kbSettingsConflict` *(proposed)* | Diese Einstellungen schließen sich gegenseitig aus: {keys}. Ändere eine davon und speichere erneut. | These settings exclude each other: {keys}. Change one of them and save again. | open |
@@ -286,6 +352,9 @@ providers, dashboards, evaluation, MCP servers, configurations. A topic admin
 | C30 | `components/admin/AdminMCPSection.tsx:50–58`, `:229` | The server list is not valid JSON or misses `name`/`url` | `Invalid JSON: each entry needs a non-empty "url"` (English only) | `mcpServersInvalid` *(proposed)* | Die Serverliste muss ein JSON-Array von Objekten mit „name“ und „url“ sein. | The server list must be a JSON array of objects with “name” and “url”. | open |
 | C31 | `components/admin/AdminAgentMetricsCard.tsx:154–158`, `:205` | Loading agent metrics fails | `Error: Error: HTTP 403` | `agentMetricsLoadError` *(proposed)* + S12–S15 | Die Agent-Metriken konnten nicht geladen werden. | Could not load the agent metrics. | open |
 | C32 | `components/admin/policyPreview.ts:80–270` → `AdminAgentTab.tsx:1044`, `:1080` | Orchestrator policy or tools-by-route JSON is invalid (one row for every validator message) | `rule 0: unknown field "foo"` (English only) | `policyError*` *(proposed)*, one key per message, e.g. `policyErrorUnknownField` | Regel {n}: unbekanntes Feld „{field}“. | Rule {n}: unknown field “{field}”. | open |
+| C33 | `components/admin/AdminUsersTab.tsx:171–172`, `:246`, `:261` | Creating, editing, issuing a link, disabling or enabling an account refused; a refused username shows at its field | The code's message, else the action's | `errorUsername*`, `errorLocalAuthDisabled`, `errorNotLocalAccount`, `errorSystemAccount`; else `luCreateError`, `luSaveError`, `luLinkError`, `luDisableError`, `luEnableError` + S12–S15 | Das Konto konnte nicht angelegt werden. | The account could not be created. | done |
+| C34 | `components/admin/LocalLoginSetting.tsx:48`, `:61` | Loading or saving the local-login switch fails | Die Einstellung zur lokalen Anmeldung konnte nicht geladen werden. | `luLocalLoginLoadError`; saving `settingsSaveError` + S12–S15 | (as shown) | The local sign-in setting could not be loaded. | done |
+| C35 | `components/admin/AdminUsersTab.tsx` (link view) | Mailing a setup/reset link failed: refused, or the create answer reports `email.sent: false` | The code's message in an error alert above the link; `email_send_failed` adds „Der Link gilt trotzdem …“; no response says the outcome is unknown (`luMailUnknown`); other refusals show their message alone, and `account_no_email` / `email_invalid` / `email_unavailable` remove the send action; `password_link_stale` hides link, copy and send | `luMailFailed` around `notifEmailSendFailed`; `luMailUnknown`; alone: `notifEmailUnavailableError`, `notifEmailInvalid`, `errorAccountNoEmail`, `errorPasswordLinkStale`, S12, S15; else `luMailError` | {reason} Der Link gilt trotzdem: Kopiere ihn und gib ihn selbst weiter. | {reason} The link still works: copy it and pass it on yourself. | done |
 
 ### D. Not user-visible
 
@@ -297,9 +366,9 @@ show nothing.
 | D01 | `hooks/useChatStream.ts:216` | Send refused | Nothing; logs `chat send refused: <status>` (no server text) | none; the user sees A11–A14 | — | — | done |
 | D02 | `hooks/useChatStream.ts:222` | No stream reader; `noReaderError` is thrown | The A17 bubble | none; the user sees `aiGenericError` (A17) | — | — | done |
 | D03 | `utils/sseParser.ts:32` | Idle timeout; the English `SseIdleTimeoutError` text is logged | The A15 bubble | none; the user sees `errorAnswerTimeout` (A15) | — | — | done |
-| D05 | `hooks/useWebTools.ts:213`; `pages/GlobalKbSettings.tsx:257` | Crawl job ends in `failed`; the reason is thrown, then lost | Aufgabe fehlgeschlagen / Hinzufügen fehlgeschlagen | `crawlFailed` *(proposed)* | Die Website konnte nicht durchsucht werden. Prüfe die Adresse und versuche es erneut. | The website could not be crawled. Check the address and try again. | open |
-| D06 | `hooks/useWebTools.ts:219`; `pages/GlobalKbSettings.tsx:261` | Crawl has no result after 5 minutes | Aufgabe fehlgeschlagen / Hinzufügen fehlgeschlagen | `crawlTimedOut` *(proposed)* | Das Durchsuchen der Website hat zu lange gedauert. Versuche es mit weniger Seiten erneut. | Crawling the website took too long. Try again with fewer pages. | open |
-| D07 | `hooks/useWebTools.ts:186`; `pages/GlobalKbSettings.tsx:236` | Crawl start answers without a job id | Aufgabe fehlgeschlagen / Hinzufügen fehlgeschlagen | `errorUnexpected` (S15) | Ein unerwarteter Fehler ist aufgetreten. Bitte versuche es erneut. | An unexpected error occurred. Please try again. | open |
+| D05 | `hooks/useWebTools.ts:213` | Crawl job ends in `failed`; the reason is thrown, then lost | Aufgabe fehlgeschlagen / Hinzufügen fehlgeschlagen | `crawlFailed` *(proposed)* | Die Website konnte nicht durchsucht werden. Prüfe die Adresse und versuche es erneut. | The website could not be crawled. Check the address and try again. | open |
+| D06 | `hooks/useWebTools.ts:219` | Crawl has no result after 5 minutes | Aufgabe fehlgeschlagen / Hinzufügen fehlgeschlagen | `crawlTimedOut` *(proposed)* | Das Durchsuchen der Website hat zu lange gedauert. Versuche es mit weniger Seiten erneut. | Crawling the website took too long. Try again with fewer pages. | open |
+| D07 | `hooks/useWebTools.ts:186` | Crawl start answers without a job id | Aufgabe fehlgeschlagen / Hinzufügen fehlgeschlagen | `errorUnexpected` (S15) | Ein unerwarteter Fehler ist aufgetreten. Bitte versuche es erneut. | An unexpected error occurred. Please try again. | open |
 | D09 | `components/chat/ChatView.tsx:124` | Draft enhancement refused | Nothing (logged only) | `enhanceFailed` *(proposed)* + S12–S15 | Der Entwurf konnte nicht verbessert werden. Bitte versuche es erneut. | Could not improve the draft. Please try again. | open |
 | D12 | `components/settings/ConfluenceTokenManager.tsx:121` | The decrypt failure is detected by matching the backend's English text | Drives A41 | needs a machine-readable connection error code; message A41 | — | — | open |
 
@@ -331,17 +400,17 @@ codes. A code in parentheses is the `code` the response now carries.
 - `chat/http_send.go:1449`, `:1458`, `:1482`, `:1590`; `chat/http_send_helpers.go:853`, `:863`, `:887`, `:954` – SSE frames `failed to run AI stream`, `failed to start AI stream`, `AI stream interrupted`, `failed to save AI message`
 - `chat/library_http.go:317–330` – library-chat error, as JSON or SSE frame, with `code` where one applies; `:378` 400 (`too_large_for_context`), `:380` 400 (`no_text`); no web UI calls library chat yet
 - `processor/processor.go:898`, `:935`, `:1104`, `:1398`, `:1481`, `:1505`; `worker/handlers.go:44`; `files/http_retry.go:116` – English `files.error_message` texts; the web client no longer shows them (A19)
-- RSS, Confluence and Git sources' `error_message` and the Confluence connection's `errorMessage` – free text from the remote system; the web client no longer shows them (A20–A22, A41, A42). A code would let the client say *why* a sync failed; the decrypt failure is still detected by its English text (D12)
+- RSS, Confluence and Git sources' `error_message` (Confluence's `issue` and the `scope_inaccessible` code are coded and shown, A21) and the Confluence connection's `errorMessage` – free text from the remote system; the web client no longer shows them (A20–A22, A41, A42). A code would let the client say *why* a sync failed; the decrypt failure is still detected by its English text (D12)
 
 ## 6. Summary
 
 | Group | Messages | Done | Open |
 |---|---|---|---|
-| A. Every user | 46 | 40 | 6 |
+| A. Every user | 49 | 43 | 6 |
 | B. Topic editors and topic admins | 49 | 21 | 28 |
-| C. System administrators only | 33 | 22 | 11 |
+| C. System administrators only | 36 | 25 | 11 |
 | D. Not user-visible | 12 | 4 | 8 |
-| **Total** | **140** | **87** | **53** |
+| **Total** | **146** | **93** | **53** |
 
 C32 stands for every message of the two policy validators (about 27), counted as
 one row.

@@ -34,12 +34,6 @@ type KBUpdate struct {
 	SystemPrompt   *string         `json:"systemPrompt"`
 	HeaderText     *string         `json:"headerText"`
 	ExamplePrompts *string         `json:"examplePrompts"`
-	AIConfigID     *string         `json:"aiConfigId"`
-	ChatModel      *string         `json:"chatModel"`
-	EmbeddingModel *string         `json:"embeddingModel"`
-	RerankModel    *string         `json:"rerankModel"`
-	TTSModel       *string         `json:"ttsModel"`
-	SttModel       *string         `json:"sttModel"`
 	ChunkSize      *int            `json:"chunkSize"`
 	ChunkOverlap   *int            `json:"chunkOverlap"`
 	IsPublished    *bool           `json:"isPublished"`
@@ -68,7 +62,7 @@ func (u *KBUpdate) UnmarshalJSON(data []byte) error {
 	}
 
 	u.NullFields = make(map[string]bool)
-	nullableFields := []string{"description", "systemPrompt", "headerText", "examplePrompts", "aiConfigId", "chatModel", "embeddingModel", "rerankModel", "ttsModel", "sttModel"}
+	nullableFields := []string{"description", "systemPrompt", "headerText", "examplePrompts"}
 	for _, f := range nullableFields {
 		if v, exists := raw[f]; exists && string(v) == "null" {
 			u.NullFields[f] = true
@@ -106,8 +100,11 @@ type FileRow struct {
 	// GitRepoSourceID names the git source a git file came from, as
 	// rssFeedId / confluenceSourceId do for theirs: the source list groups a
 	// source's files under its row (and includes or excludes them together).
-	GitRepoSourceID *string   `json:"gitRepoSourceId,omitempty" db:"git_repo_source_id"`
-	CreatedAt       time.Time `json:"createdAt"           db:"created_at"`
+	GitRepoSourceID *string `json:"gitRepoSourceId,omitempty" db:"git_repo_source_id"`
+	// WebSourceID names the web source (crawl or fetched page, migrations
+	// 0123, 0125) a page's copy belongs to, as rssFeedId does for a feed.
+	WebSourceID *string   `json:"webSourceId,omitempty" db:"web_crawl_id"`
+	CreatedAt   time.Time `json:"createdAt"           db:"created_at"`
 	// InjectionFlag / InjectionDetail carry the ingest-time prompt-injection
 	// screening verdict (migration 0072, W5-R8). The flag is advisory: it
 	// never affected what was ingested, chunked or retrieved, it only tells
@@ -170,14 +167,12 @@ type UpdateStore interface {
 
 // UpdateHandler holds the dependencies for the KB update and file-listing endpoints.
 type UpdateHandler struct {
-	store            UpdateStore
-	onKBConfigChange func(kbID string) // called after AI-related KB fields change
+	store UpdateStore
 }
 
 // NewUpdateHandler creates an UpdateHandler backed by store.
-// onKBConfigChange is called after updates that affect AI config (model overrides, aiConfigId).
-func NewUpdateHandler(store UpdateStore, onKBConfigChange func(kbID string)) *UpdateHandler {
-	return &UpdateHandler{store: store, onKBConfigChange: onKBConfigChange}
+func NewUpdateHandler(store UpdateStore) *UpdateHandler {
+	return &UpdateHandler{store: store}
 }
 
 // ---------------------------------------------------------------------------
@@ -286,14 +281,6 @@ func (h *UpdateHandler) UpdateKB(w http.ResponseWriter, r *http.Request) {
 		}
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to update knowledge base")
 		return
-	}
-
-	// Invalidate AI config cache if model-related fields changed
-	if h.onKBConfigChange != nil && (body.AIConfigID != nil || body.ChatModel != nil ||
-		body.EmbeddingModel != nil || body.RerankModel != nil ||
-		body.NullFields["aiConfigId"] || body.NullFields["chatModel"] ||
-		body.NullFields["embeddingModel"] || body.NullFields["rerankModel"]) {
-		h.onKBConfigChange(id)
 	}
 
 	// The write has committed by now; a failed re-read is reported as a 500

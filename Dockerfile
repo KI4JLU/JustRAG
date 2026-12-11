@@ -31,7 +31,7 @@ COPY web/ ./web/
 RUN cd web && npm run build
 
 # ── Stage 2: Build the Go binaries ───────────────────────────────────────────
-FROM golang:1.26.11-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 WORKDIR /build
 
 # Default to a mirror that serves module zips directly. Networks here block
@@ -60,6 +60,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 RUN CGO_ENABLED=0 GOOS=linux go build \
     -trimpath -ldflags "-s -w" \
     -o /migrate ./cmd/migrate/
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath -ldflags "-s -w" \
+    -o /sandbox-manager ./cmd/sandbox-manager/
 
 # ── Stage 3: Runtime image ───────────────────────────────────────────────────
 FROM alpine:3.24
@@ -96,6 +100,7 @@ ENV TMPDIR=/app/tmp
 COPY --from=builder /server  /app/server
 COPY --from=builder /worker  /app/worker
 COPY --from=builder /migrate /app/migrate
+COPY --from=builder /sandbox-manager /app/sandbox-manager
 
 # Pre-built React SPA — served by Go at /client/dist in production
 COPY --from=frontend /app/web/dist /app/client/dist

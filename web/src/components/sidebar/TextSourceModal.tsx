@@ -1,13 +1,18 @@
-import React, { memo, useId, useState } from 'react';
+import React, { memo, useEffect, useId, useMemo, useState } from 'react';
 import { BookOpen, Download, ExternalLink, Globe, Rss, type LucideIcon } from 'lucide-react';
 import {
-    Button, DialogFooter, Input, RichTextEditor, buttonVariants, type RichTextEditorLabels,
+    Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, RichTextEditor, buttonVariants, type RichTextEditorLabels,
 } from '@ki4jlu/design-system';
 import axios from 'axios';
+import type { AddTextResult, DuplicateTextFile, TextDuplicateChoice } from '../../hooks/useFileManagement';
+import { fetchLibraryUsage, type LibraryUsageKb } from '../../hooks/useLibraryFiles';
+import { useKbCore } from '../../contexts/KbCoreContext';
 import { API_BASE_URL } from '../../api';
-import { SOURCE_KIND_LABEL_KEY, fillTemplate, originUrlOf, sourceKind, withoutOriginLine } from '../../utils/sourceDisplay';
+import { SOURCE_KIND_LABEL_KEY, fillTemplate, isConfluenceUrl, originUrlOf, sourceKind, withoutOriginLine } from '../../utils/sourceDisplay';
+import { formatDate } from '../../utils/dates';
 import { renderHtmlBlocks } from '../../utils/htmlBlocks';
 import { useTheme } from '../../contexts/ThemeContext';
+import { useOptionalSiteConfigs } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useFormValidation } from '../../hooks/useFormValidation';
 import { usePreviewBackLink, type PreviewBack } from '../preview/PreviewHeader';
@@ -61,20 +66,66 @@ const EDITOR_LABELS_EN: RichTextEditorLabels = {
 interface TextSourceModalProps {
     show: boolean;
     onClose: () => void;
-    onTextSourceAdd: () => void;
+    onTextSourceAdd: (choice?: TextDuplicateChoice) => Promise<AddTextResult>;
     textSourceTitle: string;
     setTextSourceTitle: (v: string) => void;
     textSourceContent: string;
     setTextSourceContent: (v: string) => void;
 }
 
+function DuplicateTextDialog({ file, busy, onCancel, onChoose }: {
+    file: DuplicateTextFile;
+    busy: boolean;
+    onCancel: () => void;
+    onChoose: (choice: TextDuplicateChoice) => void;
+}) {
+    const { t, language } = useTheme();
+    const { kbMgmt } = useKbCore();
+    const names = useMemo(() => new Map([...kbMgmt.kbs, ...kbMgmt.globalKbs].map(kb => [kb.id, kb.name])), [kbMgmt.kbs, kbMgmt.globalKbs]);
+    const missingNames = file.kbs.some(link => !names.has(link.kbId));
+    const [usage, setUsage] = useState<LibraryUsageKb[]>([]);
+    useEffect(() => {
+        if (!missingNames) return;
+        let active = true;
+        // A linked topic can be outside the current overview. The file's usage
+        // lists its name too. Keep the link's ID if this extra read fails.
+        void fetchLibraryUsage(file.id).then(rows => { if (active) setUsage(rows); }).catch(() => {});
+        return () => { active = false; };
+    }, [file.id, missingNames]);
+    const usageNames = new Map(usage.map(kb => [kb.id, kb.name]));
+    // A topic whose name is unknown (outside the overview, usage read failed
+    // or pending) is counted, never shown by its ID.
+    const topics: string[] = [];
+    let unnamed = 0;
+    for (const link of file.kbs) {
+        const name = names.get(link.kbId) ?? usageNames.get(link.kbId);
+        if (name) topics.push(name); else unnamed++;
+    }
+    if (unnamed > 0) topics.push(fillTemplate(t('textDuplicateMoreTopics'), { count: unnamed }));
+    return (
+        <Dialog open onOpenChange={open => { if (!open && !busy) onCancel(); }}>
+            <DialogContent size="lg" scrollable closeLabel={t('close')}>
+                <DialogHeader>
+                    <DialogTitle>{t('textDuplicateTitle')}</DialogTitle>
+                    <DialogDescription>
+                        {fillTemplate(t('textDuplicateBody'), { name: file.name, date: formatDate(file.createdAt, language) })}
+                        {topics.length > 0 && ' ' + fillTemplate(t('textDuplicateTopics'), { topics: topics.join(', ') })}
+                    </DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                    <Button variant="outline" disabled={busy} onClick={onCancel}>{t('cancel')}</Button>
+                    <Button variant="outline" disabled={busy} onClick={() => onChoose({ onDuplicate: 'create_new', duplicateOf: file.id })}>{t('textDuplicateCreate')}</Button>
+                    <Button disabled={busy} onClick={() => onChoose({ onDuplicate: 'use_existing', duplicateOf: file.id })}>{t('textDuplicateUse')}</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
 function useEditorLabels(): RichTextEditorLabels | undefined {
     const { language } = useTheme();
     return language === 'en' ? EDITOR_LABELS_EN : undefined;
 }
-
-// A link that reads like a Confluence page gets the Confluence label.
-const CONFLUENCE_URL_RE = /confluence|atlassian\.net|\/wiki\//i;
 
 const TextSourceModalComp: React.FC<TextSourceModalProps> = ({
     show, onClose, onTextSourceAdd,
@@ -89,8 +140,19 @@ const TextSourceModalComp: React.FC<TextSourceModalProps> = ({
         title: (v) => !v.trim() && t('textTitleRequired'),
         content: (v) => !v.trim() && t('textContentRequired'),
     });
-    const submit = () => {
-        if (validate({ title: textSourceTitle, content: textSourceContent })) onTextSourceAdd();
+    const [duplicate, setDuplicate] = useState<DuplicateTextFile | null>(null);
+    const [saving, setSaving] = useState(false);
+    const submit = async (choice?: TextDuplicateChoice) => {
+        if (saving || !validate({ title: textSourceTitle, content: textSourceContent })) return;
+        setSaving(true);
+        try {
+            const result = await onTextSourceAdd(choice);
+            if (result === 'added' || result === 'already_in_kb') onClose();
+            else if (result === 'duplicate_file_unavailable') setDuplicate(null);
+            else if (typeof result === 'object') setDuplicate(result);
+        } finally {
+            setSaving(false);
+        }
     };
     // One slot in the header's subtitle line; each invalid control points at
     // it. The DS turns the borderless title's and the bare editor's placeholder red.
@@ -99,13 +161,19 @@ const TextSourceModalComp: React.FC<TextSourceModalProps> = ({
     // not in the editor's toolbar (where it crowded the formatting controls).
     const [count, setCount] = useState({ words: 0, characters: 0 });
 
+    // Closing the modal forgets an open duplicate question.
+    if (!show && duplicate) setDuplicate(null);
+    if (show && duplicate) {
+        return <DuplicateTextDialog file={duplicate} busy={saving} onCancel={() => setDuplicate(null)} onChoose={submit} />;
+    }
+
     return (
         // The same frame and header as every source preview: the Markdown
         // tile, the title as an editable field, a subtitle line that carries
         // the validation message, and the actions in the footer.
         <PreviewDialog
             open={show}
-            onClose={onClose}
+            onClose={() => { if (!saving) onClose(); }}
             kind="markdown"
             title={t('insertText')}
             titleField={(
@@ -115,6 +183,7 @@ const TextSourceModalComp: React.FC<TextSourceModalProps> = ({
                     aria-label={t('textTitle')}
                     placeholder={t('textTitle')}
                     value={textSourceTitle}
+                    readOnly={saving}
                     onChange={(e) => { setTextSourceTitle(e.target.value); clearError('title'); }}
                     aria-invalid={errors.title ? true : undefined}
                     aria-describedby={errors.title ? errorId : undefined}
@@ -128,8 +197,8 @@ const TextSourceModalComp: React.FC<TextSourceModalProps> = ({
                     <span className="text-sm tabular-nums text-on-surface-variant sm:mr-auto" aria-live="polite">
                         {fillTemplate(t('editorCount'), count)}
                     </span>
-                    <Button variant="outline" onClick={onClose}>{t('cancel')}</Button>
-                    <Button onClick={submit}>{t('addTextSource')}</Button>
+                    <Button variant="outline" disabled={saving} onClick={onClose}>{t('cancel')}</Button>
+                    <Button disabled={saving} onClick={() => { void submit(); }}>{t('addTextSource')}</Button>
                 </DialogFooter>
             )}
         >
@@ -143,6 +212,7 @@ const TextSourceModalComp: React.FC<TextSourceModalProps> = ({
                 aria-label={t('textContent')}
                 placeholder={t('textContent')}
                 value={textSourceContent}
+                readOnly={saving}
                 onChange={(md: string) => { setTextSourceContent(md); clearError('content'); }}
                 aria-invalid={errors.content ? true : undefined}
                 aria-describedby={errors.content ? errorId : undefined}
@@ -172,6 +242,8 @@ interface TextSourceViewerProps {
     origin?: string;
     /** Whether the viewer offers the download (downloadSources, or the caller's own file). */
     canDownload: boolean;
+    /** Where the original downloads from when it is not a KB file (the caller's own library file). */
+    downloadPath?: string;
 }
 
 /** A stored copy of something on the web: its label, glyph, and that its heading is its title. */
@@ -182,19 +254,21 @@ const WEB_KIND: Record<WebKind, { icon: LucideIcon; subtitle: string }> = {
     confluence: { icon: BookOpen, subtitle: 'previewConfluencePageSubtitle' },
 };
 
-function webKindOf(origin: string | undefined, originUrl: string | undefined): WebKind | null {
+function webKindOf(origin: string | undefined, originUrl: string | undefined, confluenceBase: string | undefined): WebKind | null {
     if (origin === 'rss') return 'rss';
     if (origin === 'confluence') return 'confluence';
     if (origin === 'crawl' || origin === 'url') return 'web';
     // Opened without its file entry (a citation before the list loaded): the "Source:" line tells.
-    if (!origin && originUrl) return CONFLUENCE_URL_RE.test(originUrl) ? 'confluence' : 'web';
+    // The link is matched against the system's Confluence base URL, nothing else.
+    if (!origin && originUrl) return isConfluenceUrl(originUrl, confluenceBase) ? 'confluence' : 'web';
     return null;
 }
 
 /** An existing text source in the same window, read-only, with a download like the PDF preview's. */
-const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, fileName, content, format, back, extractedFrom, origin, canDownload }) => {
+const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, fileName, content, format, back, extractedFrom, origin, canDownload, downloadPath }) => {
     const { t } = useTheme();
     const toast = useToast();
+    const confluenceBase = useOptionalSiteConfigs()?.confluence_base_url;
     // The word count is in the header's meta line, not the toolbar (`count="none"`).
     const labels = useEditorLabels();
     const isMarkdown = format === 'markdown';
@@ -207,13 +281,14 @@ const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, 
     const backLink = usePreviewBackLink(back);
     // A page or feed item is stored as "# <title>" + "Source: <url>"; its
     // heading is the real title (the file name is a sanitised, hashed copy).
-    const webKind = extractedFrom ? null : webKindOf(origin, originUrl);
+    const webKind = extractedFrom ? null : webKindOf(origin, originUrl, confluenceBase);
     const heading = webKind ? /^#\s+(.+)$/m.exec(stripped.slice(0, 2000))?.[1]?.trim() : undefined;
     // The object URL is made on click and revoked right after, so no URL
     // outlives the download (and none is held in state).
     const download = async () => {
-        const blob = extractedFrom
-            ? (await axios.get(`${API_BASE_URL}/api/files/${extractedFrom}/download`, { responseType: 'blob' })).data as Blob
+        const original = downloadPath ?? (extractedFrom ? `/api/files/${extractedFrom}/download` : undefined);
+        const blob = original
+            ? (await axios.get(`${API_BASE_URL}${original}`, { responseType: 'blob' })).data as Blob
             : new Blob([content], { type: `${isMarkdown ? 'text/markdown' : 'text/plain'};charset=utf-8` });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -238,7 +313,7 @@ const TextSourceViewerComp: React.FC<TextSourceViewerProps> = ({ show, onClose, 
             actions={originUrl && (
                 <a href={originUrl} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
                     <ExternalLink size={14} aria-hidden="true" />
-                    {CONFLUENCE_URL_RE.test(originUrl) ? t('openInConfluence') : t('openOriginal')}
+                    {webKind === 'confluence' ? t('openInConfluence') : t('openOriginal')}
                 </a>
             )}
         >

@@ -9,15 +9,16 @@ import { useTheme } from '../contexts/ThemeContext';
 import { useFormValidation } from '../hooks/useFormValidation';
 import { useReducedMotion, getMotionProps } from '../hooks/useReducedMotion';
 import { AppLogo } from '../components/shell/AppLogo';
-import { LanguageFlag } from '../components/ui/LanguageFlag';
 import { appNameFrom } from '../utils/appName';
-import { Footer } from '../components/shell/Footer';
-import { LegalPage } from './LegalPage';
+import { AuthPageFooter } from '../components/shell/AuthPageFooter';
+import { useAuthPageLinks } from '../components/shell/useAuthPageLinks';
 import { FieldRow } from '../components/form/FieldRow';
 import { peekJoinToken } from '../hooks/useJoinLink';
-import { useAppNavigate, useAppRoute } from '../routing/navigation';
 import { parkPostLoginPath, takePostLoginPath } from '../routing/postLoginPath';
 import { loginErrorKey, oidcErrorKey } from '../utils/loginErrors';
+
+/** The login form's typed text while the visitor reads a legal page. */
+const typedCredentials = { username: '', password: '' };
 
 interface LoginProps {
     onLogin: (token: string, user: { id: string; username: string; role: string }) => void;
@@ -39,21 +40,22 @@ interface PublicAuthConfig {
 }
 
 const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = false }) => {
-    const { language, setLanguage, t } = useTheme();
+    const { t } = useTheme();
+    const legalLinks = useAuthPageLinks();
     const { errors: fieldErrors, validate, clearError } = useFormValidation({
         username: (v) => !v.trim() && t('fieldRequired'),
-        password: (v) => !v.trim() && t('fieldRequired'),
+        // Not trimmed: a password may be spaces (the backend allows it), only an empty one is missing.
+        password: (v) => !v && t('fieldRequired'),
     });
     const reducedMotion = useReducedMotion();
-    const [username, setUsername] = useState('');
-    const [password, setPassword] = useState('');
+    // Kept across a visit to a legal page (they render outside this
+    // component): in memory only, cleared by a successful login.
+    const [username, setUsernameState] = useState(() => typedCredentials.username);
+    const [password, setPasswordState] = useState(() => typedCredentials.password);
+    const setUsername = (v: string) => { typedCredentials.username = v; setUsernameState(v); };
+    const setPassword = (v: string) => { typedCredentials.password = v; setPasswordState(v); };
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
-    // The legal pages are URLs (/terms, /privacy, /accessibility) before
-    // login as after it, so a link to one works for a visitor too.
-    const route = useAppRoute();
-    const legalPage = route.view === 'terms' || route.view === 'privacy' || route.view === 'accessibility' ? route.view : null;
-    const navigateTo = useAppNavigate();
     // URL rewrites go through the router's history so its location stays in
     // step; a bare window.history call would leave the router on the old URL.
     const router = useRouter();
@@ -65,6 +67,7 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
     // unauthenticated preview endpoint that hands KB names to anyone holding
     // a token.
     const hasPendingJoin = peekJoinToken() !== null;
+    const hasPendingGlossaryJoin = peekJoinToken('glossary') !== null;
 
     // The /admin path is the superadmin breakglass: it always shows the local
     // username/password form and never the SSO button.
@@ -92,7 +95,6 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
     }, []);
 
     const appName = appNameFrom(siteConfigs);
-    const otherLanguage = language === 'de' ? 'en' : 'de';
     const oidcProvider = providers.find(p => p.type === 'oidc') ?? null;
     const ldapActive = providers.some(p => p.type === 'ldap');
     const showPasswordForm = isAdminRoute || (authConfigLoaded && (localAuthEnabled || ldapActive));
@@ -124,7 +126,9 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
         oidcHandled.current = true;
         try {
             const encoded = hash.slice('#oidc='.length);
-            const json = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
+            // atob yields bytes as latin-1 chars; the JSON is UTF-8.
+            const bytes = Uint8Array.from(atob(encoded.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+            const json = new TextDecoder().decode(bytes);
             const payload = JSON.parse(json) as { token: string; user: { id: string; username: string; role: string } };
             // Back to where the SSO button was pressed (parked before the
             // round trip), else the callback's own path without the fragment.
@@ -149,21 +153,20 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
             });
 
             const { token, user } = response.data;
+            typedCredentials.username = '';
+            typedCredentials.password = '';
             if (isAdminRoute) {
                 router.history.replace('/');
             }
             onLogin(token, user);
         } catch (err: unknown) {
-            console.error('Login failed:', err);
+            // Never the error itself: its request config holds the password.
+            console.error('Login failed:', axios.isAxiosError(err) ? err.response?.status : 'no response');
             setError(t(loginErrorKey(err)));
         } finally {
             setLoading(false);
         }
     };
-
-    if (legalPage) {
-        return <LegalPage page={legalPage} onBack={() => navigateTo({ view: 'my-topics' })} siteConfigs={siteConfigs} />;
-    }
 
     /* -----------------------------------------------------------------------
      * Shell: the design system's AuthLayout template (card KI-693, the first
@@ -232,26 +235,9 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
                  * Not yet filed. */
                 title={<h1 className="m-0 text-headline-md font-semibold">{t('loginWelcome')}</h1>}
                 description={t('loginSubtitle')}
-                footer={
-                    <>
-                        {/* The toggle shows where it leads: flag and name of
-                          * the other language. That name is the accessible
-                          * name too, and `lang` has a screen reader say it in
-                          * its own language — an `aria-label` would override
-                          * the text and be read in the page's language. */}
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            type="button"
-                            onClick={() => setLanguage(otherLanguage)}
-                            lang={otherLanguage}
-                        >
-                            <LanguageFlag language={otherLanguage} />
-                            {otherLanguage === 'de' ? 'Deutsch' : 'English'}
-                        </Button>
-                        <Footer onNavigate={(page) => navigateTo({ view: page })} />
-                    </>
-                }
+                footer={<AuthPageFooter />}
+                links={legalLinks}
+                linksLabel={t('legalLinks')}
             >
                 <Stack gap="md">
                     {error && (
@@ -276,9 +262,9 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
                         </Alert>
                     )}
 
-                    {hasPendingJoin && (
+                    {(hasPendingJoin || hasPendingGlossaryJoin) && (
                         <p className="text-sm text-on-surface-variant">
-                            {t('joinLinkLoginHint')}
+                            {t(hasPendingJoin ? 'joinLinkLoginHint' : 'joinGlossaryLoginHint')}
                         </p>
                     )}
 
@@ -297,7 +283,6 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
                                     spellCheck={false}
                                     value={username}
                                     onChange={(e) => { setUsername(e.target.value); clearError('username'); }}
-                                    placeholder={t('enterUsername')}
                                     error={fieldErrors.username}
                                 />
                                 <FieldRow
@@ -307,7 +292,6 @@ const Login: React.FC<LoginProps> = ({ onLogin, siteConfigs, sessionExpired = fa
                                     autoComplete="current-password"
                                     value={password}
                                     onChange={(e) => { setPassword(e.target.value); clearError('password'); }}
-                                    placeholder="••••••••"
                                     error={fieldErrors.password}
                                 />
                                 <Button type="submit" disabled={loading} className="w-full">

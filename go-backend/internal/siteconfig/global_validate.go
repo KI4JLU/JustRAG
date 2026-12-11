@@ -7,7 +7,10 @@ import (
 
 	"github.com/justrag/go-backend/internal/chatpolicy"
 	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/localauth"
 	"github.com/justrag/go-backend/internal/policyaccept"
+	"github.com/justrag/go-backend/internal/publicationcfg"
+	"github.com/justrag/go-backend/internal/translatorlang"
 )
 
 // globalValidators maps a GLOBAL-ONLY site_config key to the validator its
@@ -23,6 +26,11 @@ var globalValidators = map[string]func(string) error{
 	"chat_orchestrator_policy":   chatpolicy.ValidateOrchestratorPolicyJSON,
 	"chat_answer_tools_by_route": chatpolicy.ValidateAnswerToolsByRouteJSON,
 	"user_file_quota_bytes":      validateUserFileQuotaBytes,
+
+	"chat_async_turns_enabled":            validateBool,
+	"chat_turn_max_concurrent_per_user":   validateIntRange(1, 10),
+	"chat_turn_max_runtime_seconds":       validateIntRange(30, 1800),
+	"chat_turn_max_runtime_agent_seconds": validateIntRange(60, 3600),
 
 	"chat_library_fulltext_max_tokens": validateLibraryFulltextMaxTokens,
 
@@ -42,6 +50,23 @@ var globalValidators = map[string]func(string) error{
 	"system_notice_templates":   validateSystemNoticeTemplates,
 
 	policyaccept.VersionKey: policyaccept.ValidateVersion,
+
+	// The translation extension: its switch and the target language users
+	// start with.
+	translatorlang.KeyEnabled:       validateBool,
+	translatorlang.KeyDefaultTarget: translatorlang.ValidateCode,
+
+	// The publication thresholds (internal/publicationcfg, read by
+	// internal/kbfeedback and internal/kbpublication);
+	// the reader clamps to the same bounds.
+	publicationcfg.KeyMinRatings:       validateIntRange(publicationcfg.MinRatingsLo, publicationcfg.MinRatingsHi),
+	publicationcfg.KeyMinAverage:       validateFloatRange(publicationcfg.MinAverageLo, publicationcfg.MinAverageHi),
+	publicationcfg.KeyMaxOpenDays:      validateIntRange(publicationcfg.MaxOpenDaysLo, publicationcfg.MaxOpenDaysHi),
+	publicationcfg.KeyRatingMaxAgeDays: validateIntRange(publicationcfg.RatingMaxAgeDaysLo, publicationcfg.RatingMaxAgeDaysHi),
+	publicationcfg.KeyReviewDays:       validateIntRange(publicationcfg.ReviewDaysLo, publicationcfg.ReviewDaysHi),
+
+	// The local-login switch; the reader treats anything but "false" as on.
+	localauth.EnabledKey: validateBool,
 
 	// The names role prompts resolve {{assistant_name}} / {{institution_name}}
 	// / {{system_name}} to; the reader falls back to the default on anything

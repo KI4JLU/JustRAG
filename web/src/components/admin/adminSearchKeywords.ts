@@ -1,5 +1,6 @@
 import type { AdminSection } from '../../hooks/adminDialog';
 import { RIGHT_LABEL_KEY } from '../../utils/kbRoleRights';
+import { GLOSSARY_RIGHT_LABEL_KEY } from '../../utils/glossaryRoleRights';
 import { AGENT_SEARCH_KEYS } from './agentSections';
 
 /*
@@ -16,19 +17,23 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'apiKey', 'baseUrl', 'reasoning',
     ],
     auth: [
-        'authProviders', 'providerName', 'providerType', 'ldapUrl', 'bindDn', 'bindCredentials', 'searchBaseDn',
+        'authProviders', 'providerName', 'providerType', 'ldapUrl', 'bindDn', 'bindCredentials', 'searchBaseDn', 'ldapUniqueIdAttribute',
         'oidcIssuerUrl', 'oidcClientId', 'oidcClientSecret', 'oidcRedirectUri', 'oidcScopes', 'oidcSuccessRedirect', 'oidcPostLogoutRedirect',
+        'luLocalLogin',
     ],
     search: [
         'webSearchSection', 'googleSearchApiKey', 'googleSearchCx',
         'webSearchEnabled',
     ],
     agent: [...AGENT_SEARCH_KEYS],
+    'tech-reports': ['techReportsTitle', 'techKind', 'techModel', 'techStatus', 'techPeriod', 'techNote', 'techIssue'],
+    approvals: ['apprOpen', 'apprDecided', 'apprAccept', 'apprDecline', 'apprRequestReview', 'apprKeywords'],
     site: [
         'namesSection', 'institutionNameLabel', 'systemNameLabel', 'assistantNameLabel',
         'confluenceSettings', 'confluenceEnabled', 'confluenceBaseUrl', 'gitRepoSettings', 'gitRepoEnabled',
         'policyAcceptanceSection', 'policyAcceptanceVersion',
     ],
+    extensions: ['extensionTranslation', 'translatorEnabled', 'translatorDefaultTargetLanguage', 'translatorModel'],
     notice: [
         'systemNoticeEnabled', 'systemNoticeEdit', 'systemNoticeTone', 'systemNoticePlacement', 'systemNoticeTitle',
         'systemNoticeTemplate', 'systemNoticeText', 'systemNoticeLink', 'systemNoticeLinkUrl', 'systemNoticeLinkLabel',
@@ -38,17 +43,21 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
         'colName', 'colOwner', 'kbListColSources', 'colSuspicious', 'colInjectionFlagged', 'colFailed', 'colSize', 'colActivity',
         'colLastActivity', 'colProcessing', 'colChats', 'colCreated', 'colOldestContent', 'colStaleShare', 'colLastSync', 'colRagas',
     ],
-    'global-kbs': ['autoSubscribe', 'unpublishKb'],
+    'global-kbs': ['unpublishKb'],
     templates: ['tplTabRoles', 'categories', 'tplDefault', 'asstPrompt', 'asstName', 'asstDescription', 'tplColor', 'asstRolePromptLayer', 'tplEnabled', 'categoryColor'],
     users: [
         'adminUsersSearch', 'adminUsersFilterRole', 'userInfo', 'roleUser', 'roleApiUser', 'roleAdmin',
         'roleSuperAdmin', 'deleteUser', 'firstName', 'lastName', 'username', 'role', 'userInfoMemberSince', 'userInfoId',
+        'emailAddress', 'luAddUser', 'luSetupLink', 'luResetLink', 'luLinkField', 'luDisable', 'luEnable',
+        'luLoginMethod', 'luStatus', 'luOpenLink', 'luSendInvite',
     ],
     roles: [
-        'arSystemRolesTitle', 'arKbRolesTitle', 'arMappingTitle', 'arPerTopic',
+        'arSystemRolesTitle', 'arKbRolesTitle', 'arGlossaryRolesTitle', 'arMappingTitle', 'arPerTopic',
         'roleUser', 'roleApiUser', 'roleAdmin', 'roleSuperAdmin', 'kbRoleOwner', 'kbRoleAdmin', 'kbRoleEdit', 'kbRoleView',
         // The per-topic rights matrix (read-only here): its row labels.
         ...Object.values(RIGHT_LABEL_KEY),
+        // The extension rights and the glossary rights, likewise.
+        'arGroupExtensions', 'arRightUseTranslation', ...Object.values(GLOSSARY_RIGHT_LABEL_KEY),
     ],
     health: ['reembedAllTitle'],
     eval: [

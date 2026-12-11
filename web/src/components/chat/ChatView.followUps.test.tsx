@@ -1,3 +1,4 @@
+import { createComposerDraft } from '../../hooks/composerDraft';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -34,7 +35,7 @@ vi.mock('../../hooks/useReducedMotion', () => ({
 const currentKb: KnowledgeBase = {
   id: 'kb1', name: 'Handbuch', description: null, userId: 'someone-else',
   createdAt: '2026-01-01', isPro: false, isGlobal: false,
-  aiConfigId: null, chatModel: null, embeddingModel: null, rerankModel: null, ttsModel: null,
+  
 };
 
 vi.mock('../../contexts/KbCoreContext', () => ({
@@ -58,6 +59,7 @@ const followUpMessage: Message = {
 };
 const handleFollowUpClick = vi.fn();
 
+const draft = createComposerDraft();
 vi.mock('../../contexts/KbChatContext', () => ({
   useKbChat: () => ({
     chat: {
@@ -69,8 +71,7 @@ vi.mock('../../contexts/KbChatContext', () => ({
       editingMessageId: null,
       setEditingMessageId: vi.fn(),
       setForkPointId: vi.fn(),
-      userMessageInput: '',
-      setUserMessageInput: vi.fn(),
+      draft,
       loading: false,
       textareaRef: { current: null },
       handleFollowUpClick,
@@ -81,8 +82,6 @@ vi.mock('../../contexts/KbChatContext', () => ({
       handleFeedback: vi.fn(),
       handleSendMessage: (e: { preventDefault: () => void }) => e.preventDefault(),
       fetchChats: vi.fn(),
-      loadedResearchSession: null,
-      setLoadedResearchSession: vi.fn(),
     },
     enhance: null,
     setEnhance: vi.fn(),

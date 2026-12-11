@@ -48,7 +48,7 @@ const makeRssFeed = (over: Partial<RssFeed> = {}): RssFeed => ({
 });
 
 const makeConfluenceSource = (over: Partial<ConfluenceSource> = {}): ConfluenceSource => ({
-  id: 'conf-1', kbId: 'kb-1', connectionId: 'conn-1', spaceKey: 'ENG', rootPageId: null,
+  id: 'conf-1', kbId: 'kb-1', connectionId: 'conn-1', issue: null, spaceKey: 'ENG', rootPageId: null,
   rootPageTitle: null, includeAttachments: false, syncSchedule: 'manual', nextSyncAt: null,
   status: 'active', errorMessage: null, consecutiveFailures: 0, lastSyncedAt: null,
   pageCount: 0, syncProgress: 0, syncTotal: 0, createdAt: '2026-06-12T00:00:00Z',
@@ -206,6 +206,14 @@ describe('SourcesSection synced source rows', () => {
     expect(screen.queryByText(/authentication required/)).not.toBeInTheDocument();
   });
 
+  // A source whose connection is gone is idle, not failed: the backend flags it
+  // (`issue`) and the row says why, whatever its sync status is.
+  it('flags a Confluence source without a connection on its row', () => {
+    render(<SourcesSection {...baseProps} files={[]} confluenceSources={[makeConfluenceSource({ connectionId: null, issue: 'connection_missing' })]} />);
+    expect(screen.getByRole('listitem')).toHaveAttribute('data-error');
+    expect(screen.getByRole('button', { name: 'ENG' })).toHaveAccessibleDescription('confluenceSourceConnectionMissing');
+  });
+
   it.each([
     ['rss' as const, 'Feed', { rssFeeds: [rows.rss] }, rows.rss],
     ['confluence' as const, 'ENG', { confluenceSources: [rows.confluence] }, rows.confluence],
@@ -256,6 +264,29 @@ describe('SourcesSection schedule in the row menu', () => {
     await openSchedule('acme/repo');
     await userEvent.click(screen.getByRole('menuitem', { name: 'syncScheduleDaily' }));
     expect(onUpdateGitRepoSource).toHaveBeenCalledWith('git-1', { syncSchedule: 'daily' });
+  });
+});
+
+// Oracle: a web source (a fetched page, a crawl) is a row like a feed:
+// named by its address, its page folded into it, fetched again, scheduled
+// and paused from its ⋯ menu.
+describe('SourcesSection web source rows', () => {
+  it('lists the page under its address and syncs and schedules it', async () => {
+    const onSyncWebSourceNow = vi.fn();
+    const onUpdateWebSource = vi.fn();
+    const web = { id: 'web-1', kbId: 'kb1', kind: 'page' as const, url: 'https://example.org/a/', syncSchedule: 'manual' as const,
+      status: 'active' as const, lastSyncedAt: null, nextSyncAt: null, createdAt: '2026-12-01T00:00:00Z', pageCount: 1 };
+    render(<SourcesSection {...baseProps} files={[makeFile({ id: 'w1', name: 'A_9e33e985.md', origin: 'url', webSourceId: 'web-1' })]}
+      webSources={[web]} onSyncWebSourceNow={onSyncWebSourceNow} onUpdateWebSource={onUpdateWebSource} />);
+    expect(screen.getByText('example.org/a')).toBeInTheDocument();
+    expect(screen.queryByText('A_9e33e985.md')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'sourceActions example.org/a' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'webSourceSyncNow' }));
+    expect(onSyncWebSourceNow).toHaveBeenCalledWith('web-1');
+    await userEvent.click(screen.getByRole('button', { name: 'sourceActions example.org/a' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'syncScheduleLabel' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'syncScheduleWeekly' }));
+    expect(onUpdateWebSource).toHaveBeenCalledWith('web-1', { syncSchedule: 'weekly' });
   });
 });
 
@@ -591,5 +622,24 @@ describe('SourcesSection selection and remove modes', () => {
     const files = [makeFile({ id: 'c1', origin: 'confluence', confluenceSourceId: 'conf-1', selected: false })];
     render(<SourcesSection {...baseProps} files={files} confluenceSources={[makeConfluenceSource()]} />);
     expect(screen.getByText('ENG').closest('[data-slot=sidebar-card]')).toHaveAttribute('data-muted');
+  });
+});
+
+describe('SourcesSection highlighted row', () => {
+  // Oracle: Atlas#219 — dropping a file that already is a source adds no
+  // duplicate; the existing row is highlighted (and brought into view).
+  it('marks only the highlighted file row as current and scrolls it into view', () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const a = makeFile({ id: 'f-a', name: 'a.pdf' });
+    const b = makeFile({ id: 'f-b', name: 'b.pdf' });
+    const { container, rerender } = render(<SourcesSection {...baseProps} files={[a, b]} highlightedFileId="f-b" />);
+    const current = container.querySelectorAll('[aria-current="true"]');
+    expect(current).toHaveLength(1);
+    expect(current[0].closest('[data-file-id]')?.getAttribute('data-file-id')).toBe('f-b');
+    expect(scroll).toHaveBeenCalledTimes(1);
+
+    rerender(<SourcesSection {...baseProps} files={[a, b]} />);
+    expect(container.querySelectorAll('[aria-current="true"]')).toHaveLength(0);
   });
 });

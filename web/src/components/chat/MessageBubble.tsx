@@ -1,13 +1,15 @@
+import { turnNoticeKey } from '../../chatTurns/notice';
+import { isQueuedAnswer } from './queuedAnswer';
 import { memo, useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { FileText, ChevronDown, Check, AlertTriangle, Info } from 'lucide-react';
 import {
-    Badge, Button,
+    Alert, AlertAction, AlertDescription, Badge, Button,
     HoverPreviewGroup, MessageToolbar, Sources, SourcesContent, SourcesTrigger,
 } from '@ki4jlu/design-system';
-import type { Message, MessageAttachment, MessageVerification, MessageConflict } from '../../types';
+import type { FeedbackDetails, Message, MessageAttachment, MessageVerification, MessageConflict } from '../../types';
 import { flaggedClaimsFor } from '../../utils/verification';
-import { useReducedMotion, getMotionProps } from '../../hooks/useReducedMotion';
+import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { MessageActions } from './MessageActions';
 import { MessageContextMenu } from './MessageContextMenu';
 import { InlineMessageEditor } from './InlineMessageEditor';
@@ -26,9 +28,11 @@ import { useSourcePanel } from '../../contexts/SourcePanelContext';
 import { formatMessageTime } from '../../utils/chatDates';
 import { previewKindOf } from '../../utils/previewKind';
 import { AttachmentChipItem } from './AttachmentChipItem';
+import { InjectionBadge } from '../files/InjectionBadge';
 
 interface MessageBubbleProps {
     message: Message;
+    readOnly?: boolean;
     isStreaming?: boolean;
     /** The last message of the transcript: its action row stays visible at rest. */
     isLatest?: boolean;
@@ -36,14 +40,15 @@ interface MessageBubbleProps {
     onEdit?: (messageId: string, newContent: string) => void;
     onFork?: (messageId: string) => void;
     onRegenerate?: (messageId: string) => void;
-    onFeedback?: (messageId: string, feedback: 'positive' | 'negative' | null, comment?: string) => void;
+    onRetrySend?: (messageId: string) => void;
+    onFeedback?: (messageId: string, feedback: 'positive' | 'negative' | null, comment?: string, details?: FeedbackDetails) => void;
     isEditing?: boolean;
     onEditCancel?: () => void;
     onPreviewSource?: (fileId: string, fileName: string) => void;
     /** Opens a chat attachment (the user's own file) in the preview window. */
     onPreviewAttachment?: (attachment: MessageAttachment) => void;
     onViewGraph?: (messageId: string) => void;
-    animationDelay?: number;
+    /** The topic the Word export posts to; absent hides that export. */
     kbId?: string;
     questionText?: string;
     // Expand state for the height-changing answer sections. Owned by the chat
@@ -109,7 +114,7 @@ function suspectCitations(v: MessageVerification | null | undefined): Map<number
 // The footer's toggles (confidence, conflicts) read like the „Quellen" trigger
 // beside them: text with a chevron, no grey box on hover — the hover is a
 // slight fade, the open state the rotated chevron.
-const footerChipClass = 'group h-8 gap-1 px-1 py-0 hover:bg-transparent hover:opacity-80 active:scale-100';
+const footerChipClass = 'group h-8 gap-1 px-1 py-0 hover:bg-transparent hover:opacity-80';
 
 const chevronClass = 'size-3.5 transition-transform motion-reduce:transition-none group-aria-expanded:rotate-180';
 
@@ -217,7 +222,7 @@ function ConflictsDetails({ conflicts, t }: { conflicts: MessageConflict[]; t: (
     );
 }
 
-function MessageBubble({ message: rawMessage, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, animationDelay, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
+function MessageBubble({ message: rawMessage, readOnly = false, showCitations = true, isStreaming, isLatest = false, onPdfOpen, onEdit, onFork, onRegenerate, onRetrySend, onFeedback, isEditing, onEditCancel, onPreviewSource, onPreviewAttachment, onViewGraph, kbId, questionText, reasoningOpen = false, sourcesOpen = false, confidenceOpen = false, conflictsOpen = false, onToggleSection }: MessageBubbleProps) {
     const { t, language } = useTheme();
     // An answer without its citations for a caller who may not see them.
     // Everything below — rendering, copy and export — reads this one object.
@@ -225,7 +230,12 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
         () => (showCitations || rawMessage.role !== 'ai' ? rawMessage : withoutCitations(rawMessage)),
         [rawMessage, showCitations],
     );
+    const stopped = message.turnStatus === 'stopped';
+    const turnNotice = turnNoticeKey(message.turnStatus, message.turnReason);
+    const regenerate = message.turnStatus === 'failed' ? undefined : onRegenerate;
     const isThinking = Boolean(isStreaming && message.reasoning && !message.content);
+    // Nothing works on a queued answer yet, so it shows no step timeline.
+    const queued = isQueuedAnswer(message);
     const isMobile = useIsMobileContext();
     const reducedMotion = useReducedMotion();
     const [isHovered, setIsHovered] = useState(false);
@@ -241,6 +251,13 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
     // A popover opened from the answer actions keeps them shown while the
     // pointer is elsewhere.
     const [actionPopoverOpen, setActionPopoverOpen] = useState(false);
+    const [touchFeedbackRequested, setTouchFeedbackRequested] = useState(false);
+    const openedAction = useRef(false);
+    const handleActionPopoverOpenChange = useCallback((open: boolean) => {
+        if (!open && openedAction.current) setTouchFeedbackRequested(false);
+        openedAction.current = open;
+        setActionPopoverOpen(open);
+    }, []);
     // §8 answer-footer expandable sections — state lives in the chat view, keyed
     // by messageSectionKey, so it survives remounts (see the props).
     const confOpen = confidenceOpen;
@@ -252,6 +269,7 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
     }, [sectionKey, onToggleSection]);
     const bubbleRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
+    const negativeFeedbackRef = useRef<HTMLButtonElement>(null);
 
     // Close actions on outside click (mobile)
     useEffect(() => {
@@ -272,7 +290,7 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
     // at rest, and an expanded section (sources, confidence, conflicts) pins it
     // like a popover, so the toggle that closes it stays next to what it opened.
     const sectionExpanded = sourcesExpanded || confOpen || conflictsExpanded;
-    const footerShown = (isLatest && !isMobile) || actionPopoverOpen || sectionExpanded || showActions;
+    const footerShown = readOnly || (isLatest && !isMobile) || actionPopoverOpen || touchFeedbackRequested || sectionExpanded || showActions;
     // The actions need the saved message: they appear once the answer is
     // saved (its aiMessageId arrives right after the last token), not at the
     // end of the turn — the checks after it (citations, fact check) can take
@@ -363,8 +381,9 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
             {/* One preview card for the message's chips: it moves from chip to chip. */}
             <HoverPreviewGroup>
                 {message.attachments.map(a => (
-                    <li key={a.userFileId} className="min-w-0 max-w-full">
+                    <li key={a.userFileId} className="flex min-w-0 max-w-full flex-col items-end gap-0.5">
                         <AttachmentChipItem attachment={a} onOpen={onPreviewAttachment} />
+                        {a.injectionFlag && <InjectionBadge detail={a.injectionDetail} />}
                     </li>
                 ))}
             </HoverPreviewGroup>
@@ -377,16 +396,25 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
         </>
     );
 
+    const submitFeedback = onFeedback ? (rating: 'positive' | 'negative' | null, comment?: string, details?: FeedbackDetails) => {
+        if (details) onFeedback(message.id!, rating, comment, details);
+        else onFeedback(message.id!, rating, comment);
+    } : undefined;
+
     return (
         <MessageContextMenu
             message={message}
-            enabled={actionsReady && !message.isEnhanced}
+            enabled={!readOnly && actionsReady && !message.isEnhanced}
             onOpenChange={handleMenuOpenChange}
+            onOpenNegativeFeedback={onFeedback ? () => {
+                if (isMobile) setTouchFeedbackRequested(true);
+                requestAnimationFrame(() => negativeFeedbackRef.current?.click());
+            } : undefined}
             onEdit={message.role === 'user' && onEdit ? () => onEdit(message.id!, message.content) : undefined}
             // Fork and regenerate start a new turn: not while this one still runs.
             onFork={message.role === 'ai' && onFork && !isLatest && !isStreaming ? () => onFork(message.id!) : undefined}
-            onRegenerate={onRegenerate && !isStreaming ? () => onRegenerate(message.id!) : undefined}
-            onFeedback={onFeedback ? (fb, comment) => onFeedback(message.id!, fb, comment) : undefined}
+            onRegenerate={regenerate && !isStreaming ? () => regenerate(message.id!) : undefined}
+            onFeedback={submitFeedback}
             onViewGraph={onViewGraph && citationModel.cited.length > 0 ? () => onViewGraph(message.id!) : undefined}
             contentRef={message.role === 'ai' ? contentRef : undefined}
             kbId={kbId}
@@ -394,13 +422,13 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
         >
             <motion.div
                 ref={bubbleRef}
-                {...getMotionProps(reducedMotion)}
-                initial={{ opacity: 0, y: 10, scale: 0.99 }}
+                // Only a new turn enters. Saved rows replace the transcript skeleton at full opacity.
+                initial={!reducedMotion && isTempMessageId(message.renderKey ?? message.id ?? '') && { opacity: 0, y: 10, scale: 0.99 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ duration: 0.3, ease: "easeOut", delay: animationDelay ?? 0 }}
+                transition={{ duration: 0.3, ease: "easeOut" }}
                 className={`${isQuestion
                     ? 'message-question flex min-w-0 max-w-full flex-col items-end self-end'
-                    : `message-bubble ${message.role === 'user' ? 'message-user' : 'message-ai'}`}${isMobile ? ' select-none' : ''}`}
+                    : `message-bubble ${message.role === 'user' ? 'message-user' : 'message-ai'}`}${isMobile && !readOnly ? ' select-none' : ''}`}
                 style={message.isEnhanced ? {
                     background: 'var(--msg-enhanced-bg)',
                     color: 'var(--msg-enhanced-text)',
@@ -411,9 +439,9 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
                     borderRadius: 'var(--shape-xl) var(--shape-xl) var(--shape-sm) var(--shape-xl)',
                     padding: '0.5rem 1rem'
                 } : isQuestion ? undefined : { position: 'relative' as const }}
-                onMouseEnter={isMobile ? undefined : () => setIsHovered(true)}
-                onMouseLeave={isMobile ? undefined : () => setIsHovered(false)}
-                onClick={isMobile ? (e) => {
+                onMouseEnter={isMobile || readOnly ? undefined : () => setIsHovered(true)}
+                onMouseLeave={isMobile || readOnly ? undefined : () => setIsHovered(false)}
+                onClick={isMobile && !readOnly ? (e) => {
                     // A tap on a control (or inside a popover or menu portalled from
                     // one) is that control's, not a tap on the message.
                     const target = e.target as Element;
@@ -427,11 +455,13 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
                         return next;
                     });
                 } : undefined}
-                onFocus={isMobile ? undefined : () => setIsFocused(true)}
-                onBlur={isMobile ? undefined : () => setIsFocused(false)}
-                tabIndex={0}
+                onFocus={isMobile || readOnly ? undefined : () => setIsFocused(true)}
+                onBlur={isMobile || readOnly ? undefined : () => setIsFocused(false)}
+                tabIndex={readOnly ? undefined : 0}
             >
-                {message.role === 'ai' ? (
+                {queued ? (
+                    <p role="status" className="text-sm text-on-surface-variant">{t('chatTurnQueued')}</p>
+                ) : message.role === 'ai' ? (
                     // Inert wrapper. It used to be role="button" tabIndex={0} purely to
                     // carry the citation click/keydown delegation, which made screen
                     // readers announce the entire answer as a single button. Citation
@@ -480,7 +510,7 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
                                         {formatMessageTime(message.createdAt, language)}
                                     </time>
                                 )}
-                                {actionsReady && !isMobile && (
+                                {!readOnly && actionsReady && !isMobile && (
                                     <MessageActions
                                         message={message}
                                         canCopy
@@ -491,6 +521,28 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
                         )}
                     </>
                 ) : <>{attachmentChips}{questionBody}</>}
+
+                {message.id && onRetrySend && (
+                    <Button type="button" size="sm" variant="outline" onClick={() => onRetrySend(message.id!)}>
+                        {t('chatTurnRetry')}
+                    </Button>
+                )}
+
+                {message.role === 'ai' && turnNotice && (
+                    <Alert tone={stopped ? 'warning' : 'error'} role="status">
+                        <AlertDescription>{t(turnNotice)}</AlertDescription>
+                        {/* A stopped answer has no action: the user writes a
+                            follow-up, the stopped text is in its history. */}
+                        {message.id && !stopped && (
+                            <AlertAction>
+                                <Button type="button" size="sm" variant="outline" disabled={!onRegenerate}
+                                    onClick={() => onRegenerate?.(message.id!)}>
+                                    {t('chatTurnRetry')}
+                                </Button>
+                            </AlertAction>
+                        )}
+                    </Alert>
+                )}
 
                 {/* §8 answer footer: shown on hover, focus inside the answer or a tap,
                     keeping its space while hidden. The source list and the actions wait for
@@ -514,8 +566,9 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
                                     <span className="font-medium">{t('answerSourcesToggle')} · {citationModel.cited.length}</span>
                                     <ChevronDown className="size-4 transition-transform motion-reduce:transition-none group-data-[state=open]:rotate-180" aria-hidden="true" />
                                 </SourcesTrigger>
-                            ) : (
+                            ) : turnNotice ? null : (
                                 // An answer without a cited source (a follow-up question, say).
+                                // Not under a stopped or failed answer: its notice says why it ended.
                                 <Badge appearance="text" tone="neutral" data-testid="no-sources">
                                     <Info className="size-3.5" aria-hidden="true" />
                                     {t('noMatchingSources')}
@@ -541,21 +594,22 @@ function MessageBubble({ message: rawMessage, showCitations = true, isStreaming,
                                 sources and checks join the footer as they
                                 arrive. While the turn's checks still run, the actions
                                 that start a new turn wait for it. */}
-                            {actionsReady && !isMobile && (
+                            {!readOnly && actionsReady && (!isMobile || touchFeedbackRequested) && (
                                 <div data-testid="answer-actions" className="min-w-0">
                                     <MessageActions
                                         message={message}
                                         turnRunning={!!isStreaming}
+                                        negativeFeedbackRef={negativeFeedbackRef}
                                         // Branching from the last answer would copy the whole chat:
                                         // the action is offered on earlier answers only.
-                                        onFork={onFork && !isLatest ? () => onFork(message.id!) : undefined}
-                                        onRegenerate={onRegenerate ? () => onRegenerate(message.id!) : undefined}
-                                        onFeedback={onFeedback ? (fb, comment) => onFeedback(message.id!, fb, comment) : undefined}
-                                        onViewGraph={onViewGraph && citationModel.cited.length > 0 ? () => onViewGraph(message.id!) : undefined}
-                                        onPopoverOpenChange={setActionPopoverOpen}
+                                        onFork={!isMobile && onFork && !isLatest ? () => onFork(message.id!) : undefined}
+                                        onRegenerate={!isMobile && regenerate ? () => regenerate(message.id!) : undefined}
+                                        onFeedback={submitFeedback}
+                                        onViewGraph={!isMobile && onViewGraph && citationModel.cited.length > 0 ? () => onViewGraph(message.id!) : undefined}
+                                        onPopoverOpenChange={handleActionPopoverOpenChange}
                                         kbId={kbId}
                                         questionText={questionText}
-                                        contentRef={contentRef}
+                                        contentRef={isMobile ? undefined : contentRef}
                                     />
                                 </div>
                             )}

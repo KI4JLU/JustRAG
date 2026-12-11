@@ -34,13 +34,12 @@ export interface AppNavContextValue {
   onViewSharedTopics: () => void;
   /** „Entdecken" — the catalog of global topics not held yet. */
   onViewDiscover: () => void;
+  /** „Übersetzung" — the translation extension; the entry shows only while it is switched on. */
+  onViewTranslator: () => void;
+  /** Dateien, the user's file store. */
+  onViewFiles: () => void;
   /** „Mein Profil" — the settings window on its Profil tab. */
   onViewProfile: () => void;
-  /**
-   * Open a public topic's admin editor (the full-page GlobalKbSettings), from
-   * the admin dialog's „Öffentliche Wissensbasen" section.
-   */
-  onEditGlobalKb: (kb: { id: string; name: string }) => void;
   /** One of the legal pages, from the user menu's "Hilfe" submenu. */
   onViewLegal: (page: LegalPageType) => void;
   /*
@@ -63,17 +62,37 @@ export interface AppNavContextValue {
    */
   onOpenTopicSettings: (kb: KnowledgeBase, section: KbSettingsSection) => void;
   /**
+   * The same for a topic known only by id (a notification): settles once the
+   * topic is open and its settings are on `section`. Optional: shells without
+   * notifications omit it.
+   */
+  onOpenTopicSettingsById?: (kbId: string, section: KbSettingsSection) => Promise<void>;
+  /**
    * Open a topic's RAG configuration (the full-page KbSettingsPanel, no URL of
    * its own), from „RAG-Settings" in the row menu of the admin dialog's
    * KB-Übersicht — its one entry point, for system admins.
    */
   onOpenRagSettings: (kb: { id: string; name: string }) => void;
+  /**
+   * A topic's settings were edited outside its own view (the admin console's
+   * Globale Themen): the KB lists, the open topic and its start page re-read.
+   */
+  onTopicSettingsEdited?: (kbId: string) => void;
+  /** „Benachrichtigungen" — the page behind the sidebar's bell. Optional: shells without the bell omit it. */
+  onViewNotifications?: () => void;
+  /** Open a chat by its id alone (a notification's „Chat öffnen"); the chat knows its topic. */
+  onOpenChatById?: (chatId: string) => void;
 }
 
 const AppNavContext = createContext<AppNavContextValue | null>(null);
 
 export function AppNavProvider({ value, children }: { value: AppNavContextValue; children: ReactNode }) {
   return <AppNavContext.Provider value={value}>{children}</AppNavContext.Provider>;
+}
+
+/** useAppNav for a component that also renders outside the app shell (tests, stories): null there. */
+export function useOptionalAppNav(): AppNavContextValue | null {
+  return useContext(AppNavContext);
 }
 
 export function useAppNav(): AppNavContextValue {

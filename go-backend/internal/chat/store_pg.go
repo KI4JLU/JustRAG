@@ -11,9 +11,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/justrag/go-backend/internal/chatturn"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/pgxutil"
@@ -36,8 +38,6 @@ type siteConfigStoreCacheEntry struct {
 }
 
 // PGStore is a PostgreSQL-backed implementation of the chat Store interface.
-// It also satisfies research.ResearchStore via the additional methods
-// CreateResearchSession, SaveResearchResults, and GetSiteConfigValue.
 type PGStore struct {
 	pool *pgxpool.Pool
 
@@ -101,8 +101,13 @@ type messageDBRow struct {
 	Feedback          *string         `db:"feedback"`
 	FeedbackComment   *string         `db:"feedback_comment"`
 	FeedbackUpdatedAt *time.Time      `db:"feedback_updated_at"`
+	FeedbackReason    *string         `db:"feedback_reason"`
+	FeedbackNamed     bool            `db:"feedback_named"`
+	FeedbackShared    bool            `db:"feedback_shared"`
 	Verification      json.RawMessage `db:"verification"`
 	TraceID           *string         `db:"trace_id"`
+	TurnStatus        *string         `db:"turn_status"`
+	TurnReason        *string         `db:"turn_reason"`
 	StructuredTable   json.RawMessage `db:"structured_table"`
 	Conflicts         json.RawMessage `db:"conflicts"`
 	Trajectory        json.RawMessage `db:"trajectory"`
@@ -124,13 +129,38 @@ func toChatRow(r chatDBRow) ChatRow {
 	}
 }
 
-// chatListDBRow is a chats row plus the list-only has_branches flag.
-type chatListDBRow struct {
+// chatHistoryDBRow is a chat and its owner's turn and read state.
+type chatHistoryDBRow struct {
 	chatDBRow
+	Turn                 *chatturn.HistoryTurn `db:"turn"`
+	Unread               bool                  `db:"unread"`
+	ManualUnread         bool                  `db:"manual_unread"`
+	ManualUnreadRevision int64                 `db:"manual_unread_revision"`
+	Seq                  int64                 `db:"seq"`
+}
+
+func (r chatHistoryDBRow) chatRow() ChatRow {
+	row := toChatRow(r.chatDBRow)
+	row.HistoryState = &chatturn.HistoryState{Turn: r.Turn, Unread: r.Unread, ManualUnread: r.ManualUnread, ManualUnreadRevision: r.ManualUnreadRevision, Seq: r.Seq}
+	return row
+}
+
+// chatListDBRow adds the history's branch and pin fields.
+type chatListDBRow struct {
+	chatHistoryDBRow
 	HasBranches bool       `db:"has_branches"`
 	PinnedAt    *time.Time `db:"pinned_at"`
 	PinPosition *int       `db:"pin_position"`
 	SectionID   *string    `db:"section_id"`
+}
+
+func (r chatListDBRow) chatRow() ChatRow {
+	row := r.chatHistoryDBRow.chatRow()
+	row.HasBranches = r.HasBranches
+	row.PinnedAt = r.PinnedAt
+	row.PinPosition = r.PinPosition
+	row.SectionID = r.SectionID
+	return row
 }
 
 func toMessageRow(r messageDBRow) (MessageRow, error) {
@@ -146,7 +176,12 @@ func toMessageRow(r messageDBRow) (MessageRow, error) {
 		Feedback:          r.Feedback,
 		FeedbackComment:   r.FeedbackComment,
 		FeedbackUpdatedAt: r.FeedbackUpdatedAt,
+		FeedbackReason:    r.FeedbackReason,
+		FeedbackShared:    r.FeedbackShared,
+		FeedbackNamed:     r.FeedbackNamed,
 		TraceID:           r.TraceID,
+		TurnStatus:        r.TurnStatus,
+		TurnReason:        r.TurnReason,
 		CreatedAt:         r.CreatedAt,
 	}
 	if len(r.Sources) > 0 && !isJSONNull(r.Sources) {
@@ -211,16 +246,8 @@ func isJSONNull(raw json.RawMessage) bool {
 // messages through messages_chat_id_idx.
 func (s *PGStore) GetChats(ctx context.Context, kbID, userID string) ([]ChatRow, error) {
 	const sql = `
-		SELECT c.id, COALESCE(c.kb_id::text, '') AS kb_id, c.user_id, c.title, c.type,
-		       c.created_at, c.updated_at, c.branched_from_chat_id, c.role_id, c.preview_role, c.pinned_at, c.pin_position,
-		       c.section_id::text AS section_id,
-		       EXISTS (
-		           SELECT 1 FROM messages m
-		           WHERE m.chat_id = c.id
-		           GROUP BY m.parent_message_id
-		           HAVING count(*) > 1
-		       ) AS has_branches
-		FROM chats c
+		SELECT ` + historyChatColumns + historyChatState + `
+		FROM chats c ` + chatturn.HistoryJoins + `
 		WHERE c.kb_id = $1 AND c.user_id = $2
 		ORDER BY c.updated_at DESC`
 
@@ -230,11 +257,7 @@ func (s *PGStore) GetChats(ctx context.Context, kbID, userID string) ([]ChatRow,
 	}
 	result := make([]ChatRow, len(rows))
 	for i, r := range rows {
-		result[i] = toChatRow(r.chatDBRow)
-		result[i].HasBranches = r.HasBranches
-		result[i].PinnedAt = r.PinnedAt
-		result[i].PinPosition = r.PinPosition
-		result[i].SectionID = r.SectionID
+		result[i] = r.chatRow()
 	}
 	return result, nil
 }
@@ -245,7 +268,42 @@ type allChatsDBRow struct {
 	KBName       string `db:"kb_name"`
 	KBVisibility string `db:"kb_visibility"`
 	KBRole       string `db:"kb_role"`
+	KBPublished  bool   `db:"kb_published"`
+	JoinedPublic bool   `db:"joined_public"`
 }
+
+const visibleChatHistory = `
+	SELECT c.id, c.kb_id, c.user_id, c.title, c.type, c.created_at, c.updated_at,
+	       c.branched_from_chat_id, c.role_id, c.preview_role, c.pinned_at, c.pin_position, c.section_id,
+	       v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role,
+	       v.is_published AS kb_published, v.joined_public
+	FROM chats c
+	JOIN visible_kbs v ON v.id = c.kb_id
+	WHERE c.user_id = $1::uuid AND v.role IS NOT NULL`
+
+const chatColumns = `
+	c.id, COALESCE(c.kb_id::text, '') AS kb_id, c.user_id, c.title, c.type,
+	c.created_at, c.updated_at, c.branched_from_chat_id, c.role_id, c.preview_role`
+
+const historyChatColumns = chatColumns + `, c.pinned_at, c.pin_position, c.section_id::text AS section_id`
+
+// A turn's blank answer is no branch: an approval resume answers the same
+// question again beside the paused run's empty message.
+const historyChatState = `,
+	EXISTS (
+		SELECT 1 FROM messages m
+		WHERE m.chat_id = c.id AND NOT (m.role = 'ai' AND m.turn_status IS NOT NULL AND m.content = '')
+		GROUP BY m.parent_message_id
+		HAVING count(*) > 1
+	) AS has_branches` + historyTurnState
+
+const historyTurnState = `, ` + chatturn.HistoryTurnSQL + ` AS turn, ` + chatturn.HistoryUnreadSQL + ` AS unread,
+	` + chatturn.HistoryManualUnreadSQL + ` AS manual_unread,
+	` + chatturn.HistoryManualUnreadRevisionSQL + ` AS manual_unread_revision, ` + chatturn.HistorySeqSQL + ` AS seq`
+
+const chatHistoryResult = `
+	SELECT ` + historyChatColumns + `, c.kb_name, c.kb_visibility, c.kb_role, c.kb_published, c.joined_public ` + historyChatState + `
+	FROM recent c ` + chatturn.HistoryJoins
 
 // GetAllChats returns the user's chats across topics, ordered by updated_at
 // DESC: every chat the user keeps at hand (pinned or filed; at most
@@ -255,71 +313,63 @@ type allChatsDBRow struct {
 // used. A chat is listed only while the user can still
 // open its topic: the join against kbaccess.VisibleKBsCTE drops chats in a
 // topic whose membership was removed or that was unpublished, which the
-// chat's own routes would refuse anyway. Library chats have no topic and are
-// not listed (GET /api/library/chats). has_branches is computed for the
-// capped rows only.
+// chat's own routes would refuse anyway. Library chats have their own list.
+// Branch and turn state are computed for the capped rows only.
 func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit int) ([]ChatListRow, error) {
 	const sql = `
 		WITH ` + kbaccess.VisibleKBsCTE + `,
 		mine AS (
-			SELECT c.id, c.kb_id::text AS kb_id, c.user_id, c.title, c.type,
-			       c.created_at, c.updated_at, c.branched_from_chat_id, c.role_id, c.preview_role, c.pinned_at, c.pin_position,
-			       c.section_id::text AS section_id,
-			       v.name AS kb_name, v.visibility AS kb_visibility, v.role AS kb_role
-			FROM chats c
-			JOIN visible_kbs v ON v.id = c.kb_id
-			WHERE c.user_id = $1::uuid AND v.role IS NOT NULL
+			` + visibleChatHistory + `
 		),
 		recent AS (
-			(SELECT * FROM mine WHERE pinned_at IS NOT NULL ORDER BY updated_at DESC LIMIT $5)
+			(SELECT * FROM mine WHERE ` + keptChat + ` ORDER BY updated_at DESC LIMIT $5)
 			UNION ALL
-			(SELECT * FROM mine WHERE pinned_at IS NULL ORDER BY updated_at DESC LIMIT $4)
+			(SELECT * FROM mine WHERE ` + plainChat + ` ORDER BY updated_at DESC LIMIT $4)
 		)
-		SELECT r.*,
-		       EXISTS (
-		           SELECT 1 FROM messages m
-		           WHERE m.chat_id = r.id
-		           GROUP BY m.parent_message_id
-		           HAVING count(*) > 1
-		       ) AS has_branches
-		FROM recent r
-		ORDER BY r.updated_at DESC`
+		` + chatHistoryResult + `
+		ORDER BY c.updated_at DESC`
 
 	// $3 is the CTE's scoping topic: NULL lists every topic.
 	rows, err := pgxutil.QueryRows[allChatsDBRow](ctx, s.pool, sql, userID, sysRole, nil, limit, MaxPinnedOrder)
 	if err != nil {
 		return nil, fmt.Errorf("GetAllChats: %w", err)
 	}
+	return chatListRows(rows, sysRole), nil
+}
+
+// chatListRows builds the history rows for a caller with system role
+// sysRole. ChatReadOnly is kbaccess.StagedReadOnly over the row's raw facts;
+// the member role it takes is kb_role, which is the kb_members role whenever
+// the rule can hold (a self-join exists and the caller is no superadmin). A
+// chat started in a preview is never read-only, as on the KB payload.
+func chatListRows(rows []allChatsDBRow, sysRole string) []ChatListRow {
 	result := make([]ChatListRow, len(rows))
 	for i, r := range rows {
+		kb := &kbaccess.KnowledgeBase{IsGlobal: r.KBVisibility == "public", IsPublished: r.KBPublished}
 		result[i] = ChatListRow{
-			ChatRow:      toChatRow(r.chatDBRow),
+			ChatRow:      r.chatRow(),
 			KBName:       r.KBName,
 			KBVisibility: r.KBVisibility,
 			KBRole:       r.KBRole,
+			ChatReadOnly: r.PreviewRole == nil && kbaccess.StagedReadOnly(kb, sysRole, r.KBRole, r.JoinedPublic),
 		}
-		result[i].HasBranches = r.HasBranches
-		result[i].PinnedAt = r.PinnedAt
-		result[i].PinPosition = r.PinPosition
-		result[i].SectionID = r.SectionID
 	}
-	return result, nil
+	return result
 }
 
 // GetChatByID returns the chat with the given ID, or nil if not found.
 func (s *PGStore) GetChatByID(ctx context.Context, chatID string) (*ChatRow, error) {
-	const sql = `
-		SELECT id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role
-		FROM chats WHERE id = $1`
+	const sql = `SELECT ` + chatColumns + historyTurnState + `
+		FROM chats c ` + chatturn.HistoryJoins + ` WHERE c.id = $1`
 
-	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, chatID)
+	row, err := pgxutil.QueryOne[chatHistoryDBRow](ctx, s.pool, sql, chatID)
 	if err != nil {
 		return nil, fmt.Errorf("GetChatByID: %w", err)
 	}
 	if row == nil {
 		return nil, nil
 	}
-	r := toChatRow(*row)
+	r := row.chatRow()
 	return &r, nil
 }
 
@@ -346,12 +396,26 @@ func (s *PGStore) CreateChat(ctx context.Context, kbID, userID, title string) (*
 // NULL. The caller checked the role with KBHasRole and the preview role with
 // kbaccess.ParsePreviewRole.
 func (s *PGStore) CreateChatWithRole(ctx context.Context, kbID, userID, title, roleID, previewRole string) (*ChatRow, error) {
+	return createChatWithRole(ctx, s.pool, &kbID, userID, title, roleID, previewRole)
+}
+
+// CreateChatWithRoleTx creates a chat in the caller's admission transaction.
+// An empty KB ID creates a chat with no knowledge base.
+func (s *PGStore) CreateChatWithRoleTx(ctx context.Context, tx pgx.Tx, kbID, userID, title, roleID, previewRole string) (*ChatRow, error) {
+	var nullableKB *string
+	if kbID != "" {
+		nullableKB = &kbID
+	}
+	return createChatWithRole(ctx, tx, nullableKB, userID, title, roleID, previewRole)
+}
+
+func createChatWithRole(ctx context.Context, q pgxutil.Querier, kbID *string, userID, title, roleID, previewRole string) (*ChatRow, error) {
 	const sql = `
 		INSERT INTO chats (kb_id, user_id, title, role_id, preview_role)
 		VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''))
 		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
 
-	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, kbID, userID, title, roleID, previewRole)
+	row, err := pgxutil.QueryOne[chatDBRow](ctx, q, sql, kbID, userID, title, roleID, previewRole)
 	if err != nil {
 		return nil, fmt.Errorf("CreateChatWithRole: %w", err)
 	}
@@ -417,19 +481,18 @@ func (s *PGStore) LastMessageID(ctx context.Context, chatID string) (*string, er
 
 // GetLibraryChats returns the user's library chats, newest activity first.
 func (s *PGStore) GetLibraryChats(ctx context.Context, userID string) ([]ChatRow, error) {
-	const sql = `
-		SELECT id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role
-		FROM chats
-		WHERE type = 'library' AND kb_id IS NULL AND user_id = $1
-		ORDER BY updated_at DESC`
+	const sql = `SELECT ` + chatColumns + historyTurnState + `
+		FROM chats c ` + chatturn.HistoryJoins + `
+		WHERE c.type = 'library' AND c.kb_id IS NULL AND c.user_id = $1
+		ORDER BY c.updated_at DESC`
 
-	rows, err := pgxutil.QueryRows[chatDBRow](ctx, s.pool, sql, userID)
+	rows, err := pgxutil.QueryRows[chatHistoryDBRow](ctx, s.pool, sql, userID)
 	if err != nil {
 		return nil, fmt.Errorf("GetLibraryChats: %w", err)
 	}
 	result := make([]ChatRow, len(rows))
 	for i, r := range rows {
-		result[i] = toChatRow(r)
+		result[i] = r.chatRow()
 	}
 	return result, nil
 }
@@ -682,9 +745,11 @@ func (s *PGStore) BranchChat(ctx context.Context, chatID, messageID, userID stri
 
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO messages (id, chat_id, parent_message_id, role, content, sources, is_enhanced, enhanced_query,
-			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, created_at)
+			                      reasoning, verification, trace_id, structured_table, conflicts, trajectory, answer_diagnostics, turn_status, turn_reason, created_at)
 			SELECT map.new_id, $3, parent.new_id, m.role, m.content, m.sources, m.is_enhanced, m.enhanced_query,
-			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory, m.created_at
+			       m.reasoning, m.verification, m.trace_id, m.structured_table, m.conflicts, m.trajectory, m.answer_diagnostics,
+			       CASE WHEN m.turn_status = 'running' THEN 'failed' ELSE m.turn_status END,
+			       CASE WHEN m.turn_status = 'running' THEN 'interrupted' ELSE m.turn_reason END, m.created_at
 			FROM unnest($1::uuid[], $2::uuid[]) AS map(old_id, new_id)
 			JOIN messages m ON m.id = map.old_id
 			LEFT JOIN unnest($1::uuid[], $2::uuid[]) AS parent(old_id, new_id) ON parent.old_id = m.parent_message_id`,
@@ -742,8 +807,8 @@ func branchPath(ctx context.Context, tx pgx.Tx, chatID, messageID string) ([]str
 func (s *PGStore) GetChatMessages(ctx context.Context, chatID string) ([]MessageRow, error) {
 	const sql = `
 		SELECT id, chat_id, parent_message_id, role, content, sources,
-		       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
-		       verification, trace_id, structured_table, conflicts, trajectory, created_at
+		       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
+		       verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at
 		FROM messages
 		WHERE chat_id = $1
 		ORDER BY created_at ASC`
@@ -769,14 +834,14 @@ func (s *PGStore) GetMessageAncestors(ctx context.Context, messageID, chatID str
 	const sql = `
 		WITH RECURSIVE message_tree AS (
 			SELECT id, chat_id, parent_message_id, role, content, sources,
-			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
-			       verification, trace_id, structured_table, conflicts, trajectory, created_at
+			       is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
+			       verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at
 			FROM messages
 			WHERE id = $1 AND chat_id = $2
 			UNION ALL
 			SELECT p.id, p.chat_id, p.parent_message_id, p.role, p.content, p.sources,
-			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at,
-			       p.verification, p.trace_id, p.structured_table, p.conflicts, p.trajectory, p.created_at
+			       p.is_enhanced, p.enhanced_query, p.reasoning, p.feedback, p.feedback_comment, p.feedback_updated_at, p.feedback_reason, p.feedback_shared, p.feedback_named,
+			       p.verification, p.trace_id, p.structured_table, p.conflicts, p.trajectory, p.turn_status, p.turn_reason, p.created_at
 			FROM messages p
 			INNER JOIN message_tree mt ON mt.parent_message_id = p.id
 			-- The walk must never leave the chat: a parent_message_id that
@@ -819,86 +884,56 @@ func (s *PGStore) MessageInChat(ctx context.Context, messageID, chatID string) (
 // AddMessage inserts a new message and updates the parent chat's updated_at within
 // a single transaction. Returns the created message row.
 func (s *PGStore) AddMessage(ctx context.Context, p AddMessageParams) (*MessageRow, error) {
-	var sourcesJSON []byte
-	if p.Sources != nil {
+	var row *MessageRow
+	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
-		sourcesJSON, err = json.Marshal(p.Sources)
-		if err != nil {
-			return nil, fmt.Errorf("AddMessage marshal sources: %w", err)
-		}
-	}
-	var structuredTableJSON []byte
-	if p.StructuredTable != nil {
-		var err error
-		structuredTableJSON, err = json.Marshal(p.StructuredTable)
-		if err != nil {
-			return nil, fmt.Errorf("AddMessage marshal structured_table: %w", err)
-		}
-	}
-
-	var conflictsJSON []byte
-	if len(p.Conflicts) > 0 {
-		var err error
-		conflictsJSON, err = json.Marshal(p.Conflicts)
-		if err != nil {
-			return nil, fmt.Errorf("AddMessage marshal conflicts: %w", err)
-		}
-	}
-
-	trajectoryJSON, err := marshalTrajectory(p.Trajectory)
+		row, err = s.AddMessageTx(ctx, tx, p)
+		return err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("AddMessage: %w", err)
+		return nil, err
 	}
+	return row, nil
+}
 
+// AddMessageTx inserts a message and its attachments in the caller's transaction.
+func (s *PGStore) AddMessageTx(ctx context.Context, tx pgx.Tx, p AddMessageParams) (*MessageRow, error) {
+	payload, err := marshalMessagePayload(p)
+	if err != nil {
+		return nil, err
+	}
 	const insertSQL = `
-		INSERT INTO messages (chat_id, role, content, sources, is_enhanced, enhanced_query, reasoning, parent_message_id, structured_table, conflicts, trajectory)
-		VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7,
+		INSERT INTO messages (chat_id, role, content, sources, is_enhanced, enhanced_query, reasoning, parent_message_id, structured_table, conflicts, trajectory, answer_diagnostics)
+		VALUES ($1, $2::text, $3, $4::jsonb, $5, $6, $7,
 		        -- A parent outside this chat (or a missing one) is stored as
 		        -- NULL: a foreign parent would let a later ancestor walk start
 		        -- in another user's conversation.
 		        (SELECT pm.id FROM messages pm WHERE pm.id = $8::uuid AND pm.chat_id = $1::uuid),
-		        $9::jsonb, $10::jsonb, $11::jsonb)
+		        $9::jsonb, $10::jsonb, $11::jsonb,
+		        CASE WHEN $2::text = 'ai' THEN COALESCE($12::jsonb, '{}'::jsonb) ||
+		            jsonb_build_object('settingsVersion', (SELECT MAX(v.number)
+		                FROM chats c JOIN kb_settings_versions v ON v.kb_id = c.kb_id WHERE c.id = $1))
+		        END)
 		RETURNING id, chat_id, parent_message_id, role, content, sources,
-		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at,
-		          verification, trace_id, structured_table, conflicts, trajectory, created_at`
+		          is_enhanced, enhanced_query, reasoning, feedback, feedback_comment, feedback_updated_at, feedback_reason, feedback_shared, feedback_named,
+		          verification, trace_id, structured_table, conflicts, trajectory, turn_status, turn_reason, created_at`
 	const updateChatSQL = `UPDATE chats SET updated_at = NOW() WHERE id = $1`
 
-	var row *messageDBRow
-	err = pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var err error
-		row, err = pgxutil.QueryOne[messageDBRow](ctx, tx, insertSQL,
-			p.ChatID, p.Role, p.Content, sourcesJSON, p.IsEnhanced, p.EnhancedQuery, p.Reasoning, p.ParentMessageID, structuredTableJSON, conflictsJSON, trajectoryJSON)
-		if err != nil {
-			return fmt.Errorf("AddMessage insert: %w", err)
-		}
-		if row == nil {
-			return fmt.Errorf("AddMessage: no row returned")
-		}
-		if _, err := tx.Exec(ctx, updateChatSQL, p.ChatID); err != nil {
-			return fmt.Errorf("AddMessage update chat: %w", err)
-		}
-		if err := insertMessageAttachments(ctx, tx, row.ID, p.AttachmentIDs); err != nil {
-			return err
-		}
-		// Persist the chunk -> message links used by the online feedback loop.
-		// kb_id is resolved from the chat in the same tx. ChunkID is in-memory
-		// only (json:"-"), so this is the sole place the link can be recorded.
-		ids, positions := chunkRefsFromSources(p.Sources)
-		if len(ids) > 0 {
-			const insertLinksSQL = `
-				INSERT INTO message_chunks (message_id, chunk_id, kb_id, position)
-				SELECT $1::uuid, c.chunk_id::uuid,
-				       (SELECT kb_id FROM chats WHERE id = $2::uuid), c.ord
-				FROM unnest($3::uuid[], $4::int[]) AS c(chunk_id, ord)
-				WHERE (SELECT kb_id FROM chats WHERE id = $2::uuid) IS NOT NULL
-				ON CONFLICT (message_id, chunk_id) DO NOTHING`
-			if _, err := tx.Exec(ctx, insertLinksSQL, row.ID, p.ChatID, ids, positions); err != nil {
-				return fmt.Errorf("AddMessage insert chunk links: %w", err)
-			}
-		}
-		return nil
-	})
+	row, err := pgxutil.QueryOne[messageDBRow](ctx, tx, insertSQL,
+		p.ChatID, p.Role, p.Content, payload.sources, p.IsEnhanced, p.EnhancedQuery, p.Reasoning, p.ParentMessageID, payload.table, payload.conflicts, payload.trajectory, payload.diagnostics)
 	if err != nil {
+		return nil, fmt.Errorf("AddMessage insert: %w", err)
+	}
+	if row == nil {
+		return nil, fmt.Errorf("AddMessage: no row returned")
+	}
+	if _, err := tx.Exec(ctx, updateChatSQL, p.ChatID); err != nil {
+		return nil, fmt.Errorf("AddMessage update chat: %w", err)
+	}
+	if err := insertMessageAttachments(ctx, tx, row.ID, p.AttachmentIDs); err != nil {
+		return nil, err
+	}
+	if err := insertMessageChunkLinks(ctx, tx, row.ID, p.ChatID, p.Sources); err != nil {
 		return nil, err
 	}
 
@@ -909,28 +944,147 @@ func (s *PGStore) AddMessage(ctx context.Context, p AddMessageParams) (*MessageR
 	return &r, nil
 }
 
+type messagePayload struct {
+	sources, table, conflicts, trajectory, diagnostics []byte
+}
+
+func marshalMessagePayload(p AddMessageParams) (messagePayload, error) {
+	var sourcesJSON []byte
+	if p.Sources != nil {
+		var err error
+		sourcesJSON, err = json.Marshal(p.Sources)
+		if err != nil {
+			return messagePayload{}, fmt.Errorf("message marshal sources: %w", err)
+		}
+	}
+	var structuredTableJSON []byte
+	if p.StructuredTable != nil {
+		var err error
+		structuredTableJSON, err = json.Marshal(p.StructuredTable)
+		if err != nil {
+			return messagePayload{}, fmt.Errorf("message marshal structured_table: %w", err)
+		}
+	}
+
+	var conflictsJSON []byte
+	if len(p.Conflicts) > 0 {
+		var err error
+		conflictsJSON, err = json.Marshal(p.Conflicts)
+		if err != nil {
+			return messagePayload{}, fmt.Errorf("message marshal conflicts: %w", err)
+		}
+	}
+
+	trajectoryJSON, err := marshalTrajectory(p.Trajectory)
+	if err != nil {
+		return messagePayload{}, fmt.Errorf("message: %w", err)
+	}
+
+	var diagnosticsJSON []byte
+	if p.Diagnostics != nil {
+		diagnosticsJSON, err = json.Marshal(p.Diagnostics)
+		if err != nil {
+			return messagePayload{}, fmt.Errorf("message marshal diagnostics: %w", err)
+		}
+	}
+
+	return messagePayload{sources: sourcesJSON, table: structuredTableJSON, conflicts: conflictsJSON, trajectory: trajectoryJSON, diagnostics: diagnosticsJSON}, nil
+}
+
+func insertMessageChunkLinks(ctx context.Context, tx pgx.Tx, messageID, chatID string, sources []ChatSource) error {
+	// Persist the chunk -> message links used by the online feedback loop.
+	// kb_id is resolved from the chat in the same tx. ChunkID is in-memory
+	// only (json:"-"), so this is the sole place the link can be recorded.
+	ids, positions := chunkRefsFromSources(sources)
+	if len(ids) > 0 {
+		const insertLinksSQL = `
+			INSERT INTO message_chunks (message_id, chunk_id, kb_id, position)
+			SELECT $1::uuid, c.chunk_id::uuid,
+			       (SELECT kb_id FROM chats WHERE id = $2::uuid), c.ord
+			FROM unnest($3::uuid[], $4::int[]) AS c(chunk_id, ord)
+			WHERE (SELECT kb_id FROM chats WHERE id = $2::uuid) IS NOT NULL
+			ON CONFLICT (message_id, chunk_id) DO NOTHING`
+		if _, err := tx.Exec(ctx, insertLinksSQL, messageID, chatID, ids, positions); err != nil {
+			return fmt.Errorf("insert message chunk links: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// SettleTurnAnswer fills the placeholder and links its sources inside the
+// runner's fenced settlement transaction.
+func (s *PGStore) SettleTurnAnswer(ctx context.Context, tx pgx.Tx, id string, p AddMessageParams, traceID *string, enhancedQuery *string) error {
+	payload, err := marshalMessagePayload(p)
+	if err != nil {
+		return err
+	}
+	// answer_diagnostics as AddMessageTx writes it for an AI message.
+	if _, err := tx.Exec(ctx, `UPDATE messages m SET content = $2, sources = $3, reasoning = $4,
+		structured_table = $5, conflicts = $6, trajectory = $7, trace_id = $8,
+		answer_diagnostics = COALESCE($9::jsonb, '{}'::jsonb) ||
+		    jsonb_build_object('settingsVersion', (SELECT MAX(v.number)
+		        FROM chats c JOIN kb_settings_versions v ON v.kb_id = c.kb_id WHERE c.id = m.chat_id))
+		WHERE m.id = $1`,
+		id, p.Content, payload.sources, p.Reasoning, payload.table, payload.conflicts, payload.trajectory, traceID, payload.diagnostics); err != nil {
+		return fmt.Errorf("write settled answer: %w", err)
+	}
+	if enhancedQuery != nil {
+		if _, err := tx.Exec(ctx, `UPDATE messages SET is_enhanced = true, enhanced_query = $2 WHERE id = $1`,
+			p.ParentMessageID, enhancedQuery); err != nil {
+			return fmt.Errorf("write enhanced turn question: %w", err)
+		}
+	}
+	return insertMessageChunkLinks(ctx, tx, id, p.ChatID, p.Sources)
+}
+
+// InsertTurnPlaceholder writes the answer under its question in the admission transaction.
+func (s *PGStore) InsertTurnPlaceholder(ctx context.Context, tx pgx.Tx, chatID, questionID string) (string, error) {
+	// The question and placeholder share a transaction. Use wall time for
+	// the answer so the messages sort question first even in linear history.
+	var id string
+	if err := tx.QueryRow(ctx, `INSERT INTO messages (chat_id, role, content, parent_message_id, turn_status, created_at)
+		VALUES ($1, 'ai', '', $2, 'running', clock_timestamp()) RETURNING id::text`, chatID, questionID).Scan(&id); err != nil {
+		return "", fmt.Errorf("insert turn placeholder: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE chats SET updated_at = NOW() WHERE id = $1`, chatID); err != nil {
+		return "", fmt.Errorf("update chat at turn admission: %w", err)
+	}
+	return id, nil
+}
+
 // UpdateMessageFeedback writes a feedback event to message_feedback_events
 // AND updates the denormalized columns on messages, in one transaction.
 //
 // feedback semantics:
-//   - non-nil "positive" / "negative": writes a rating event, optionally with comment.
-//   - nil ("cleared"): writes a "cleared" event with NULL comment, sets
-//     messages.feedback to NULL, clears feedback_comment and updates
-//     feedback_updated_at.
+//   - in.Rating "positive" / "negative": writes a rating event, optionally
+//     with comment, reason (negative only) and the giver's consent to show
+//     question and answer to the topic's owners (in.Shared).
+//   - in.Rating nil ("cleared"): writes a "cleared" event with NULL comment,
+//     sets messages.feedback to NULL, clears comment, reason and consent and
+//     updates feedback_updated_at.
+//
+// Any change reopens the feedback for the topic's owners: the resolution
+// that closed the previous feedback no longer describes this one.
 //
 // userID may be empty; in that case the event row stores user_id = NULL.
-func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, userID string, feedback *string, comment *string) error {
+func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, userID string, in FeedbackInput) error {
 	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		// Denormalized columns on messages.
-		var feedbackArg, commentArg any = nil, nil
-		if feedback != nil {
-			feedbackArg = *feedback
-			if comment != nil && *comment != "" {
-				commentArg = *comment
+		var feedbackArg, commentArg, reasonArg any
+		shared := false
+		if in.Rating != nil {
+			feedbackArg = *in.Rating
+			if in.Comment != nil && *in.Comment != "" {
+				commentArg = *in.Comment
 			}
+			if in.Reason != nil && *in.Reason != "" {
+				reasonArg = *in.Reason
+			}
+			shared = in.Shared
 		}
 
-		// Single UPDATE doubles as the auth check: WHERE id=$3 AND chat_id=$4
+		// Single UPDATE doubles as the auth check: WHERE id=$5 AND chat_id=$6
 		// enforces "message belongs to chat" via RowsAffected, avoiding a
 		// separate EXISTS round-trip and the TOCTOU window between them. The
 		// FK on message_feedback_events.message_id (cascade) makes the
@@ -938,9 +1092,11 @@ func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, 
 		// sole source of truth for the (message, chat) invariant.
 		ct, err := tx.Exec(ctx,
 			`UPDATE messages
-			 SET feedback = $1, feedback_comment = $2, feedback_updated_at = now()
-			 WHERE id = $3 AND chat_id = $4`,
-			feedbackArg, commentArg, messageID, chatID,
+			 SET feedback = $1, feedback_comment = $2, feedback_reason = $3,
+			     feedback_shared = $4, feedback_named = $7, feedback_resolution_id = NULL,
+			     feedback_updated_at = now()
+			 WHERE id = $5 AND chat_id = $6 AND role = 'ai'`,
+			feedbackArg, commentArg, reasonArg, shared, messageID, chatID, in.Rating != nil && in.Named,
 		)
 		if err != nil {
 			return fmt.Errorf("UpdateMessageFeedback update: %w", err)
@@ -950,37 +1106,53 @@ func (s *PGStore) UpdateMessageFeedback(ctx context.Context, messageID, chatID, 
 		}
 
 		// Determine event rating string. NULL feedback = "cleared".
-		var eventRating string
-		var eventComment any = nil
-		if feedback == nil {
-			eventRating = "cleared"
-		} else {
-			eventRating = *feedback
-			if comment != nil && *comment != "" {
-				eventComment = *comment
-			}
+		eventRating := "cleared"
+		var sharedArg any
+		if in.Rating != nil {
+			eventRating = *in.Rating
+			sharedArg = shared
 		}
 
-		var userIDArg any = nil
+		var userIDArg any
 		if userID != "" {
 			userIDArg = userID
 		}
 
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO message_feedback_events (message_id, user_id, rating, comment)
-			 VALUES ($1::uuid, $2, $3, $4)`,
-			messageID, userIDArg, eventRating, eventComment,
+			`INSERT INTO message_feedback_events (message_id, user_id, rating, comment, reason, shared, named, technical_kind)
+			 VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, NULLIF($8, ''))`,
+			messageID, userIDArg, eventRating, commentArg, reasonArg, sharedArg, in.Rating != nil && in.Named, in.TechnicalKind,
 		); err != nil {
 			return fmt.Errorf("UpdateMessageFeedback insert event: %w", err)
 		}
 
-		return nil
+		return saveFeedbackCopy(ctx, tx, messageID, chatID, in)
 	})
+}
+
+type metadataExecer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+// SettleTurnMetadata writes post-response verification and trajectory in the
+// transaction that saves the final answer and its replay cursor.
+func (s *PGStore) SettleTurnMetadata(ctx context.Context, tx pgx.Tx, id string, verification *MessageVerification, steps []TrajectoryEvent) error {
+	if err := updateMessageVerification(ctx, tx, id, verification); err != nil {
+		return err
+	}
+	if steps != nil {
+		return updateMessageTrajectory(ctx, tx, id, steps)
+	}
+	return nil
 }
 
 // UpdateMessageVerification sets the verification JSON on the message identified by messageID.
 // If verification is nil, it returns immediately without touching the database.
 func (s *PGStore) UpdateMessageVerification(ctx context.Context, messageID string, verification *MessageVerification) error {
+	return updateMessageVerification(ctx, s.pool, messageID, verification)
+}
+
+func updateMessageVerification(ctx context.Context, db metadataExecer, messageID string, verification *MessageVerification) error {
 	if verification == nil {
 		return nil
 	}
@@ -988,7 +1160,7 @@ func (s *PGStore) UpdateMessageVerification(ctx context.Context, messageID strin
 	if err != nil {
 		return fmt.Errorf("UpdateMessageVerification marshal: %w", err)
 	}
-	ct, err := s.pool.Exec(ctx, `UPDATE messages SET verification = $1::jsonb WHERE id = $2`, payload, messageID)
+	ct, err := db.Exec(ctx, `UPDATE messages SET verification = $1::jsonb WHERE id = $2`, payload, messageID)
 	if err != nil {
 		return fmt.Errorf("UpdateMessageVerification exec: %w", err)
 	}
@@ -1018,11 +1190,15 @@ func (s *PGStore) UpdateMessageContent(ctx context.Context, messageID string, co
 // (migration 0102). Called once per turn at most, after the post-response
 // tasks, when they added steps (refine) to those AddMessage stored.
 func (s *PGStore) UpdateMessageTrajectory(ctx context.Context, messageID string, steps []TrajectoryEvent) error {
+	return updateMessageTrajectory(ctx, s.pool, messageID, steps)
+}
+
+func updateMessageTrajectory(ctx context.Context, db metadataExecer, messageID string, steps []TrajectoryEvent) error {
 	payload, err := marshalTrajectory(steps)
 	if err != nil {
 		return fmt.Errorf("UpdateMessageTrajectory: %w", err)
 	}
-	ct, err := s.pool.Exec(ctx, `UPDATE messages SET trajectory = $1::jsonb WHERE id = $2`, payload, messageID)
+	ct, err := db.Exec(ctx, `UPDATE messages SET trajectory = $1::jsonb WHERE id = $2`, payload, messageID)
 	if err != nil {
 		return fmt.Errorf("UpdateMessageTrajectory exec: %w", err)
 	}
@@ -1079,78 +1255,8 @@ func (s *PGStore) KBHasRole(ctx context.Context, kbID, roleID string) (bool, err
 	return kbbehavior.HasRole(ctx, s.pool, kbID, roleID)
 }
 
-// ---------------------------------------------------------------------------
-// research.ResearchStore helpers — included here because they operate on
-// the same chats/messages tables and share the internal scan structs.
-// ---------------------------------------------------------------------------
-
-// CreateResearchSession inserts a new chat row with the given type (e.g.
-// "research") and returns the created row.
-func (s *PGStore) CreateResearchSession(ctx context.Context, kbID, userID, goal, sessionType string) (*ChatRow, error) {
-	const sql = `
-		INSERT INTO chats (kb_id, user_id, title, type)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, COALESCE(kb_id::text, '') AS kb_id, user_id, title, type, created_at, updated_at, branched_from_chat_id, role_id, preview_role`
-
-	row, err := pgxutil.QueryOne[chatDBRow](ctx, s.pool, sql, kbID, userID, goal, sessionType)
-	if err != nil {
-		return nil, fmt.Errorf("CreateResearchSession: %w", err)
-	}
-	if row == nil {
-		return nil, fmt.Errorf("CreateResearchSession: no row returned")
-	}
-	r := toChatRow(*row)
-	return &r, nil
-}
-
-// SaveResearchResults saves the final research report and findings to the DB
-// in a single transaction:
-//   - inserts a "user" message containing the goal
-//   - inserts an "assistant" message containing the report (with findings as sources)
-//   - bumps the chat's updated_at timestamp
-func (s *PGStore) SaveResearchResults(ctx context.Context, chatID, goal, report string, findings any) error {
-	var sourcesJSON []byte
-	if findings != nil {
-		var err error
-		sourcesJSON, err = json.Marshal(findings)
-		if err != nil {
-			return fmt.Errorf("SaveResearchResults marshal findings: %w", err)
-		}
-	}
-
-	return pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		// User message (the research goal).
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO messages (chat_id, role, content) VALUES ($1, 'user', $2)`,
-			chatID, goal,
-		); err != nil {
-			return fmt.Errorf("SaveResearchResults insert user msg: %w", err)
-		}
-
-		// AI message (the report). Role must be 'ai' — not 'assistant' — to
-		// match the convention used by the chat handler (http_send.go) and
-		// expected by the frontend when loading saved research sessions.
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO messages (chat_id, role, content, sources) VALUES ($1, 'ai', $2, $3::jsonb)`,
-			chatID, report, sourcesJSON,
-		); err != nil {
-			return fmt.Errorf("SaveResearchResults insert assistant msg: %w", err)
-		}
-
-		// Bump the chat's updated_at.
-		if _, err := tx.Exec(ctx,
-			`UPDATE chats SET updated_at = NOW() WHERE id = $1`,
-			chatID,
-		); err != nil {
-			return fmt.Errorf("SaveResearchResults update chat: %w", err)
-		}
-
-		return nil
-	})
-}
-
 // GetSiteConfigValue returns the value for a single site_configs key, or nil
-// if the key does not exist. Included here to satisfy research.ResearchStore.
+// if the key does not exist.
 // Served from the in-memory whole-table snapshot — see loadSiteConfigSnapshot.
 func (s *PGStore) GetSiteConfigValue(ctx context.Context, key string) (*string, error) {
 	snap, err := s.loadSiteConfigSnapshot(ctx)

@@ -164,11 +164,13 @@ export function stripCitationMarkers(rawContent: string, keep?: ReadonlySet<numb
  * The copy/export actions read the same object, so they cannot leak what the
  * screen hides.
  *
- * The reader's own chat attachments (sources with a userFileId) are no KB
- * sources: they, their markers and their citation results stay.
+ * The reader's own chat attachments (sources with a userFileId and no
+ * fileId) are no KB sources: they, their markers and their citation results
+ * stay. A KB source of a library copy carries both ids (one citation shape,
+ * Atlas#245) and goes like any KB source.
  */
 export function withoutCitations(message: Message): Message {
-  const own = (message.sources ?? []).filter(s => s.userFileId);
+  const own = (message.sources ?? []).filter(s => s.userFileId && !s.fileId);
   const keep = new Set(own.map(s => s.index).filter((n): n is number => typeof n === 'number' && n > 0));
   const keptCitations = message.verification?.citations?.filter(c => keep.has(c.n));
   return {

@@ -36,6 +36,34 @@ func EffectiveQuota(ctx context.Context, store Store, reader QuotaReader, ownerI
 	return reader.GlobalQuotaBytes(ctx), nil
 }
 
+// CheckRoom returns a *QuotaError when ownerID's library has no room for
+// add more bytes (add 0: when it is full already), else nil. The quota of
+// work whose size is not known yet (a research run) is checked this way up
+// front, before minutes of work.
+func CheckRoom(ctx context.Context, store Store, reader QuotaReader, ownerID string, add int64) error {
+	quota, err := EffectiveQuota(ctx, store, reader, ownerID)
+	if err != nil || quota <= 0 {
+		return err
+	}
+	used, err := store.UsedBytes(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	full := used >= quota
+	if add > 0 {
+		full = used+add > quota
+	}
+	if !full {
+		return nil
+	}
+	qe := &QuotaError{UsedBytes: used, QuotaBytes: quota}
+	if qe.ChatAttachmentBytes, err = store.ChatAttachmentBytes(ctx, ownerID); err != nil {
+		logctx.From(ctx).Warn("userfiles: read chat attachment bytes for the quota error", "error", err)
+		qe.ChatAttachmentBytes = 0
+	}
+	return qe
+}
+
 // QuotaError is returned by Ingest when the upload would exceed the quota.
 // ChatAttachmentBytes is the part of UsedBytes held by chat attachments: the
 // library list does not show them, so without it a user at quota could find
@@ -55,16 +83,40 @@ type Ingester struct {
 	store Store
 	stor  storage.Storage
 	quota QuotaReader
+	// unmetered skips the quota check (Unmetered).
+	unmetered bool
 }
 
 func NewIngester(store Store, stor storage.Storage, quota QuotaReader) *Ingester {
 	return &Ingester{store: store, stor: stor, quota: quota}
 }
 
+// Unmetered returns an Ingester that stores without the quota check, for a
+// one-time migration of what users have already (old research chats become
+// library files): the data was theirs before, and a full library must not
+// make it vanish.
+func (in *Ingester) Unmetered() *Ingester {
+	c := *in
+	c.unmetered = true
+	return &c
+}
+
 // Ingest stores up as a library file of ownerID. The caller still owns (and
 // closes) up.File.
 func (in *Ingester) Ingest(ctx context.Context, ownerID string, up *uploadcheck.Upload) (*UserFile, bool, error) {
-	return in.IngestScoped(ctx, ownerID, up, ScopeLibrary)
+	return in.ingest(ctx, ownerID, up, ScopeLibrary, OriginUpload, false)
+}
+
+// IngestOrigin is Ingest for a source the server made itself: origin is
+// OriginText, OriginURL or OriginCrawl (a dedup hit: see NewUserFile.Origin).
+func (in *Ingester) IngestOrigin(ctx context.Context, ownerID string, up *uploadcheck.Upload, origin string) (*UserFile, bool, error) {
+	return in.ingest(ctx, ownerID, up, ScopeLibrary, origin, false)
+}
+
+// IngestSeparateText stores an explicitly requested text copy under a fresh id
+// and blob key. It uses the same quota check and cleanup as an ordinary upload.
+func (in *Ingester) IngestSeparateText(ctx context.Context, ownerID string, up *uploadcheck.Upload) (*UserFile, bool, error) {
+	return in.ingest(ctx, ownerID, up, ScopeLibrary, OriginText, true)
 }
 
 // IngestScoped is Ingest with an explicit scope: ScopeChat stores a chat
@@ -72,11 +124,19 @@ func (in *Ingester) Ingest(ctx context.Context, ownerID string, up *uploadcheck.
 // the existing row whatever its scope (a library upload promotes a chat row,
 // see PGStore.Insert).
 func (in *Ingester) IngestScoped(ctx context.Context, ownerID string, up *uploadcheck.Upload, scope string) (*UserFile, bool, error) {
+	return in.ingest(ctx, ownerID, up, scope, OriginUpload, false)
+}
+
+func (in *Ingester) ingest(ctx context.Context, ownerID string, up *uploadcheck.Upload, scope, origin string, separateCopy bool) (*UserFile, bool, error) {
 	size := up.Header.Size
 
-	quota, err := EffectiveQuota(ctx, in.store, in.quota, ownerID)
-	if err != nil {
-		return nil, false, err
+	var quota int64
+	if !in.unmetered {
+		q, err := EffectiveQuota(ctx, in.store, in.quota, ownerID)
+		if err != nil {
+			return nil, false, err
+		}
+		quota = q
 	}
 	if quota > 0 {
 		used, err := in.store.UsedBytes(ctx, ownerID)
@@ -104,17 +164,19 @@ func (in *Ingester) IngestScoped(ctx context.Context, ownerID string, up *upload
 	}
 
 	row, created, err := in.store.Insert(ctx, NewUserFile{
-		ID:          id,
-		OwnerUserID: ownerID,
-		Name:        filepath.Base(up.Header.Filename),
-		Mime:        up.MimeType,
-		Size:        size,
-		SHA256:      hex.EncodeToString(h.Sum(nil)),
-		StoragePath: path,
-		Scope:       scope,
+		ID:           id,
+		SeparateCopy: separateCopy,
+		OwnerUserID:  ownerID,
+		Name:         filepath.Base(up.Header.Filename),
+		Mime:         up.MimeType,
+		Size:         size,
+		SHA256:       hex.EncodeToString(h.Sum(nil)),
+		StoragePath:  path,
+		Scope:        scope,
+		Origin:       origin,
 	})
 	if err != nil {
-		if delErr := in.stor.DeleteFile(ctx, path); delErr != nil {
+		if delErr := in.stor.DeleteFile(context.WithoutCancel(ctx), path); delErr != nil {
 			logctx.From(ctx).Warn("userfiles: delete blob after failed insert", "path", path, "error", delErr)
 		}
 		return nil, false, err

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"time"
@@ -13,7 +14,13 @@ import (
 const (
 	tokenBlacklistPrefix  = "token:blacklist:"
 	userInvalidatedPrefix = "user:tokens:invalidated:"
-	serverBootKey         = "server:boot:timestamp"
+	// userGenCutoffPrefix marks a cutoff written by a server that raises
+	// session generations: it holds the same value as the cutoff. A cutoff
+	// without a matching marker comes from a server that does not
+	// (legacy), and only such a cutoff refuses a token whose generation is
+	// current. Servers of the previous version never read the marker.
+	userGenCutoffPrefix = "user:tokens:invalidated:gen:"
+	serverBootKey       = "server:boot:timestamp"
 )
 
 // ErrKeyNotFound is returned by BlacklistStore.Get (and StringCmd.Result via
@@ -50,10 +57,27 @@ type IntCmd interface {
 type Blacklist struct {
 	store        BlacklistStore
 	isProduction bool
+	// versions, when set, decides tokens that carry a session generation
+	// (see SetSessionVersions); nil leaves every token to the cutoff.
+	versions *SessionVersions
 }
 
 func NewBlacklist(store BlacklistStore, isProduction bool) *Blacklist {
 	return &Blacklist{store: store, isProduction: isProduction}
+}
+
+// SetSessionVersions makes the users' session generations the authority for
+// tokens that carry one: such a token is valid while its generation is the
+// user's current one, and the per-user cutoff only tells this process when to
+// read the generation again. Call it before serving requests.
+func (b *Blacklist) SetSessionVersions(v *SessionVersions) {
+	b.versions = v
+}
+
+// SessionVersions returns the generation cache set by SetSessionVersions, or
+// nil.
+func (b *Blacklist) SessionVersions() *SessionVersions {
+	return b.versions
 }
 
 func (b *Blacklist) Add(ctx context.Context, jti string, expiresAt time.Time) {
@@ -77,33 +101,61 @@ func (b *Blacklist) IsBlacklisted(ctx context.Context, jti string) bool {
 	return count > 0
 }
 
-// InvalidateUserTokens marks every JWT issued before "now" for userID as
-// revoked. The Redis Set is best-effort: a failure does NOT bubble up to the
-// caller because the surrounding mutation (role change / delete) has already
-// committed. We log with request context so the operator can still correlate
-// the failed invalidation back to the originating request.
+// InvalidateUserTokens is RevokeUserTokens for a caller that only logs a
+// failure: the change that ends the sessions has committed already.
 func (b *Blacklist) InvalidateUserTokens(ctx context.Context, userID string) {
-	key := userInvalidatedPrefix + userID
-	nowMs := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	if err := b.store.Set(ctx, key, nowMs, 24*time.Hour); err != nil {
+	if err := b.RevokeUserTokens(ctx, userID); err != nil {
 		logctx.From(ctx).ErrorContext(ctx, "failed to invalidate user tokens", "userId", userID, "error", err)
 	}
 }
 
+// RevokeUserTokens announces that userID's sessions ended: it drops this
+// process's cached session generation and writes the per-user cutoff that
+// makes every process read it again. Call it after the change that raised
+// users.session_version committed — the generation, not this cutoff, refuses
+// a token that carries one, so a failure here delays the refusal in other
+// processes by at most the cache TTL. A token without a generation (issued
+// before generations existed) is refused when issued before the cutoff. The
+// marker lives as long as a token can (24h).
+//
+// The marker goes first: a cutoff that lands without it reads as legacy,
+// which only refuses more (tokens issued in earlier seconds), never less.
+func (b *Blacklist) RevokeUserTokens(ctx context.Context, userID string) error {
+	if b.versions != nil {
+		b.versions.Forget(userID)
+	}
+	nowMs := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	if err := b.store.Set(ctx, userGenCutoffPrefix+userID, nowMs, 24*time.Hour); err != nil {
+		return fmt.Errorf("revoke user tokens: marker: %w", err)
+	}
+	if err := b.store.Set(ctx, userInvalidatedPrefix+userID, nowMs, 24*time.Hour); err != nil {
+		return fmt.Errorf("revoke user tokens: %w", err)
+	}
+	return nil
+}
+
 func (b *Blacklist) IsUserTokenInvalidated(ctx context.Context, userID string, tokenIAT int64) bool {
-	key := userInvalidatedPrefix + userID
-	val, err := b.store.Get(ctx, key)
-	if err != nil {
-		return false
-	}
+	return tokenIAT*1000 < b.userCutoff(ctx, userID)
+}
 
-	invalidatedAt, err := strconv.ParseInt(val, 10, 64)
+// userCutoff returns userID's revocation cutoff in Unix ms, 0 when none is
+// set or it cannot be read.
+func (b *Blacklist) userCutoff(ctx context.Context, userID string) int64 {
+	val, err := b.store.Get(ctx, userInvalidatedPrefix+userID)
 	if err != nil {
-		return false
+		return 0
 	}
+	cutoff, err := strconv.ParseInt(val, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return cutoff
+}
 
-	tokenIssuedMs := tokenIAT * 1000
-	return tokenIssuedMs < invalidatedAt
+// legacyCutoff reports whether cutoff (the raw cutoff value, "" = none) was
+// written without a generation marker of the same value.
+func legacyCutoff(cutoff, marker string) bool {
+	return cutoff != "" && marker != cutoff
 }
 
 func (b *Blacklist) RecordServerBoot(ctx context.Context) {
@@ -139,6 +191,15 @@ type CheckAllResult struct {
 	IsBlacklisted           bool
 	IsUserTokenInvalidated  bool
 	IsTokenBeforeServerBoot bool
+	// UserCutoffMs is the user's revocation cutoff (Unix ms), 0 when none is
+	// set or it could not be read.
+	UserCutoffMs int64
+	// UserCutoffLegacy is true when that cutoff was written by a server that
+	// does not raise session generations (no matching marker).
+	UserCutoffLegacy bool
+	// Unavailable is true when Redis could not answer the blacklist or boot
+	// check, so a refusal may only be the fail-closed default.
+	Unavailable bool
 }
 
 // CheckAll performs all three token validity checks in a single Redis pipeline.
@@ -149,21 +210,29 @@ func (b *Blacklist) CheckAll(ctx context.Context, jti, userID string, tokenIAT i
 
 	var existsCmd IntCmd
 	var userValCmd StringCmd
+	var markerCmd StringCmd
 	var bootValCmd StringCmd
 
 	err := b.store.Pipeline(ctx, func(pipe PipelineExecer) error {
 		existsCmd = pipe.Exists(ctx, blacklistKey)
 		userValCmd = pipe.Get(ctx, userKey)
+		markerCmd = pipe.Get(ctx, userGenCutoffPrefix+userID)
 		bootValCmd = pipe.Get(ctx, serverBootKey)
 		return nil
 	})
 
 	if err != nil {
 		// Fallback to individual checks on pipeline error.
+		cutoff := b.userCutoff(ctx, userID)
+		raw, _ := b.store.Get(ctx, userKey)
+		marker, _ := b.store.Get(ctx, userGenCutoffPrefix+userID)
 		return CheckAllResult{
 			IsBlacklisted:           b.IsBlacklisted(ctx, jti),
-			IsUserTokenInvalidated:  b.IsUserTokenInvalidated(ctx, userID, tokenIAT),
+			IsUserTokenInvalidated:  tokenIAT*1000 < cutoff,
 			IsTokenBeforeServerBoot: b.IsTokenBeforeServerBoot(ctx, tokenIAT),
+			UserCutoffMs:            cutoff,
+			UserCutoffLegacy:        cutoff != 0 && legacyCutoff(raw, marker),
+			Unavailable:             true,
 		}
 	}
 
@@ -173,6 +242,7 @@ func (b *Blacklist) CheckAll(ctx context.Context, jti, userID string, tokenIAT i
 	count, err := existsCmd.Result()
 	if err != nil {
 		result.IsBlacklisted = b.isProduction
+		result.Unavailable = true
 	} else {
 		result.IsBlacklisted = count > 0
 	}
@@ -183,6 +253,9 @@ func (b *Blacklist) CheckAll(ctx context.Context, jti, userID string, tokenIAT i
 		if invalidatedAt, parseErr := strconv.ParseInt(val, 10, 64); parseErr == nil {
 			tokenIssuedMs := tokenIAT * 1000
 			result.IsUserTokenInvalidated = tokenIssuedMs < invalidatedAt
+			result.UserCutoffMs = invalidatedAt
+			marker, _ := markerCmd.Result()
+			result.UserCutoffLegacy = legacyCutoff(val, marker)
 		}
 	}
 
@@ -196,6 +269,7 @@ func (b *Blacklist) CheckAll(ctx context.Context, jti, userID string, tokenIAT i
 			result.IsTokenBeforeServerBoot = false
 		} else {
 			result.IsTokenBeforeServerBoot = b.isProduction
+			result.Unavailable = true
 		}
 	} else {
 		if bootTime, parseErr := strconv.ParseInt(val, 10, 64); parseErr == nil {

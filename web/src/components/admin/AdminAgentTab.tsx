@@ -9,6 +9,7 @@ import AdminMCPSection from './AdminMCPSection';
 import { FooterActions } from './FooterActions';
 import { SECTION_CONFIGS, type SectionId } from './agentSections';
 import { validatePolicyJSON, validateToolsByRouteJSON, previewPolicy, type PolicyEnabledMap } from './policyPreview';
+import { withRoles } from '../../publication/format';
 
 interface AdminAgentTabProps {
     siteConfigs: Record<string, string>;
@@ -38,9 +39,8 @@ function attachmentMaxFileBytes(mb: string): string {
 
 /**
  * One collapsible group of settings: the DS `Collapsible` (a disclosure: the trigger carries
- * `aria-expanded` and `aria-controls`) in a DS `Card`. The header is a `NavItem` row, not a
- * `Button`: a Button shrinks while it is pressed (`active:scale-95`), which makes a full-width
- * header feel squishy. Nothing here animates: the body is simply there or not. The header is
+ * `aria-expanded` and `aria-controls`) in a DS `Card`. The header is a `NavItem` row (a full-width
+ * row, not a `Button`). Nothing here animates: the body is simply there or not. The header is
  * square (`rounded-none`): the card clips its hover fill to the card's own corners, so the fill
  * meets the open body in a straight line instead of leaving notches.
  */
@@ -1861,6 +1861,59 @@ export default function AdminAgentTab({ siteConfigs, setSiteConfigs, onSubmit, f
                         step={1}
                         value={siteConfigs.kb_stale_days ?? '180'}
                         onChange={e => setSiteConfigs(prev => ({ ...prev, kb_stale_days: e.target.value }))}
+                    />
+                </Section>
+
+                <Section title={t('agentSectionPublication')} {...sectionState('publication')}>
+                    <FieldRow
+                        label={t('pubCfgMinRatings')}
+                        help={withRoles(t, 'pubCfgMinRatingsHelp')}
+                        type="number"
+                        min={1}
+                        max={1000}
+                        step={1}
+                        value={siteConfigs.publication_min_ratings ?? '15'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_min_ratings: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgMinAverage')}
+                        help={t('pubCfgMinAverageHelp')}
+                        type="number"
+                        min={1}
+                        max={5}
+                        step={0.1}
+                        value={siteConfigs.publication_min_rating_avg ?? '4.0'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_min_rating_avg: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgMaxOpenDays')}
+                        help={t('pubCfgMaxOpenDaysHelp')}
+                        type="number"
+                        min={1}
+                        max={365}
+                        step={1}
+                        value={siteConfigs.publication_feedback_max_open_days ?? '14'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_feedback_max_open_days: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgRatingMaxAge')}
+                        help={t('pubCfgRatingMaxAgeHelp')}
+                        type="number"
+                        min={30}
+                        max={3650}
+                        step={1}
+                        value={siteConfigs.publication_rating_max_age_days ?? '365'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_rating_max_age_days: e.target.value }))}
+                    />
+                    <FieldRow
+                        label={t('pubCfgReviewDays')}
+                        help={t('pubCfgReviewDaysHelp')}
+                        type="number"
+                        min={1}
+                        max={90}
+                        step={1}
+                        value={siteConfigs.publication_review_days ?? '14'}
+                        onChange={e => setSiteConfigs(prev => ({ ...prev, publication_review_days: e.target.value }))}
                     />
                 </Section>
 

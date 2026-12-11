@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/admineval"
@@ -33,12 +35,19 @@ import (
 	"github.com/justrag/go-backend/internal/gitrepo"
 	"github.com/justrag/go-backend/internal/jobs"
 	"github.com/justrag/go-backend/internal/kb"
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/kbconfig"
+	"github.com/justrag/go-backend/internal/kbfeedback"
+	"github.com/justrag/go-backend/internal/kbpublication"
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/kgevents"
+	"github.com/justrag/go-backend/internal/libfacts"
+	"github.com/justrag/go-backend/internal/libscreen"
 	"github.com/justrag/go-backend/internal/longmem"
+	"github.com/justrag/go-backend/internal/mailer"
 	"github.com/justrag/go-backend/internal/migrate"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/parser/docling"
@@ -46,6 +55,7 @@ import (
 	"github.com/justrag/go-backend/internal/processor"
 	"github.com/justrag/go-backend/internal/ragassamples"
 	"github.com/justrag/go-backend/internal/redisclient"
+	"github.com/justrag/go-backend/internal/research"
 	"github.com/justrag/go-backend/internal/rss"
 	"github.com/justrag/go-backend/internal/safego"
 	"github.com/justrag/go-backend/internal/siteconfig"
@@ -146,6 +156,7 @@ func RunWorker(cfg *config.Config) error {
 
 	kbStore := kb.NewStore(db.Main)
 	filesStore := files.NewStore(db.Main)
+	libScreen := libscreen.NewStore(db.Main)
 	aiResolver := ai.NewConfigResolver(ai.NewStore(db.Main))
 	chatStore := chat.NewStore(db.Main)
 	chunkService := vector.NewChunkService(db.Vector)
@@ -155,28 +166,8 @@ func RunWorker(cfg *config.Config) error {
 	if dc := buildDoclingClient(ctx, chatStore, aiResolver); dc != nil {
 		doclingClient = dc
 		parseIdentity = "docling:" + dc.BaseURL()
-		doclingFront = append(doclingFront,
-			&docling.FallbackParser{
-				Primary:  &docling.DoclingPDFParser{Client: dc},
-				Fallback: &parser.PDFParser{},
-			},
-			&docling.FallbackParser{
-				Primary:  &docling.DoclingDocxParser{Client: dc},
-				Fallback: &parser.DocxParser{},
-			},
-			&docling.FallbackParser{
-				Primary:  &docling.DoclingPptxParser{Client: dc},
-				Fallback: &parser.PptxParser{},
-			},
-		)
-		// Only intercept standalone image uploads when captioning is on: with
-		// it off, Docling would add nothing over the cheaper Tesseract-only
-		// ImageParser, so we leave that path unchanged.
+		doclingFront = append(doclingFront, doclingFrontParsers(dc, 0)...)
 		if dc.Options.PictureDescription {
-			doclingFront = append(doclingFront, &docling.FallbackParser{
-				Primary:  &docling.DoclingImageParser{Client: dc},
-				Fallback: &parser.ImageParser{},
-			})
 			slog.Info("docling image captioning enabled for standalone image uploads")
 		}
 		// Both enrichments fail the whole document when the sidecar cannot
@@ -289,6 +280,13 @@ func RunWorker(cfg *config.Config) error {
 	// server-side instead of re-ingested. Only TypeFileProcessing gets it;
 	// re-embeds always run the full ingest. Both read the library link from
 	// the files row (Links), not the payload.
+	// Finishing a library replace deletes the old topic copy with the same
+	// per-file cleanup as an HTTP delete, KG cleanup and mindmap events
+	// included (Atlas#242).
+	swapDeleter := cascade.New(db.Main, db.Vector, stor)
+	swapDeleter.SetKGFileHook(kgevents.NewFileHook(kgevents.NewPublisher(rdb.Client), kg.NewPgStore(db.Main)))
+	swapDeleter.SetQueryCacheInvalidator(searchService)
+	swapFinalizer := files.NewSwapFinalizer(db.Main, swapDeleter)
 	fileHandler := worker.NewFileProcessingHandlerWithDeps(worker.FileProcessingDeps{
 		Proc:       proc,
 		KBStore:    kbStore,
@@ -296,22 +294,38 @@ func RunWorker(cfg *config.Config) error {
 		Links:      filesStore,
 		Storage:    stor,
 		Copy: &worker.CopyDeps{
-			Proc:   proc,
-			Store:  filesStore,
-			Index:  chunkService,
-			Reader: chatStore,
+			Proc:      proc,
+			Store:     filesStore,
+			Index:     chunkService,
+			Reader:    chatStore,
+			LibScreen: libScreen,
 		},
+		Replace: swapFinalizer,
 	})
 	fileHandler = worker.MarkErrorOnExhaustion(fileHandler, filesStore)
+	// Ingest notifications: the uploader (done / failed), the topic's admins
+	// for sync sources, and its subscribers. Outside MarkErrorOnExhaustion so
+	// the final error status is written before it is read.
+	notifyProducers := notifications.NewProducers(db.Main, notifications.NewService(
+		notifications.NewStore(db.Main), notifications.NewPublisher(rdb.Client), rssClient, cfg.SMTP.MailReady()))
+	fileHandler = worker.NotifyOnFinish(fileHandler, notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeFileProcessing, worker.Instrument(func(ctx context.Context, task *asynq.Task) error {
 		err := fileHandler(ctx, task)
 		// After processing, update confluence source progress if applicable.
 		confluence.UpdateSourceProgressAfterFile(ctx, confStore, task.Payload())
 		return err
 	}))
-	textHandler := worker.MarkErrorOnExhaustion(worker.NewTextProcessingHandler(proc, kbStore, searchService), filesStore)
+	textHandler := worker.NotifyOnFinish(worker.MarkErrorOnExhaustion(worker.NewTextProcessingHandler(proc, kbStore, searchService), filesStore), notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeTextProcessing, worker.Instrument(textHandler))
-	urlHandler := worker.MarkErrorOnExhaustion(worker.NewURLProcessingHandler(proc, stor, kbStore, searchService), filesStore)
+	// Web sources (crawls, fetched pages): re-fetch the pages, a changed one
+	// replacing its copy through the library (internal/files/web_sync.go).
+	webSyncLibrary := userfiles.NewStore(db.Main)
+	mux.HandleFunc(jobs.TypeWebSourceSync, worker.Instrument(files.NewWebSourceSyncer(
+		db.Main, filesStore,
+		userfiles.NewIngester(webSyncLibrary, stor, userFileQuota{reader: chatStore}),
+		webSyncLibrary, swapFinalizer, stor, sharedFetcher, rssClient, swapDeleter,
+	).HandleTask))
+	urlHandler := worker.NotifyOnFinish(worker.MarkErrorOnExhaustion(worker.NewURLProcessingHandler(proc, stor, kbStore, searchService), filesStore), notifyProducers.FileFinished)
 	mux.HandleFunc(jobs.TypeURLProcessing, worker.Instrument(urlHandler))
 	mux.HandleFunc(jobs.TypeRSSPoll, worker.Instrument(worker.NewRSSPollHandler(worker.RSSPollDeps{
 		RSSStore:     rss.NewStore(db.Main),
@@ -325,6 +339,8 @@ func RunWorker(cfg *config.Config) error {
 	})))
 	proc.SetSiteConfigReader(chatStore)
 	proc.SetParseCache(processor.NewParseCache(stor, parseIdentity))
+	proc.SetLibraryScreening(libScreen)
+	proc.SetLibraryFacts(libfacts.NewStore(db.Main))
 	proc.SetKBOverrideLister(kbconfig.NewStore(db.Main))
 	proc.SetMainDB(db.Main)
 	proc.SetVectorPool(db.Vector)
@@ -337,7 +353,34 @@ func RunWorker(cfg *config.Config) error {
 	proc.SetKGEventPublisher(kgevents.NewPublisher(rdb.Client))
 	proc.SetKGDeleter(kg.NewPgStore(db.Main))
 	proc.SetKGCache(processor.NewKGCache(db.Main))
-	mux.HandleFunc(jobs.TypeResearchExecution, worker.Instrument(worker.NewResearchExecutionHandler(aiResolver, searchService, rdb.Client, chatStore, sharedFetcher)))
+	// Web research: the report becomes a library file of the runner and a
+	// source of the topic the run was started from (Atlas#314).
+	researchLibrary := userfiles.NewStore(db.Main)
+	researchIngester := userfiles.NewIngester(researchLibrary, stor, userFileQuota{reader: chatStore})
+	researchSourceAccess := researchAccess{pool: db.Main, kbs: kbaccess.NewStore(db.Main)}
+	// The old research chats become library files (maintenance loop):
+	// unmetered, they were the users' already; library only, no topic copy.
+	legacyResearchBackfill := research.NewLegacyChatBackfill(db.Main,
+		files.NewResearchSourceWriter(filesStore, researchIngester.Unmetered(), researchLibrary, swapFinalizer, rssClient, swapDeleter))
+	researchHandler := worker.Instrument(worker.NewResearchExecutionHandler(worker.ResearchDeps{
+		Resolver: aiResolver,
+		Search:   searchService,
+		Redis:    rdb.Client,
+		Config:   chatStore,
+		Fetcher:  sharedFetcher,
+		Runs:     research.NewRunStore(db.Main),
+		// Unmetered: the quota is checked when the run starts
+		// (research.Handler.SetQuotaCheck); a library that filled up during
+		// the run must not throw away its finished report.
+		Writer: files.NewResearchSourceWriter(filesStore, researchIngester.Unmetered(),
+			researchLibrary, swapFinalizer, rssClient, swapDeleter),
+		Access:   researchSourceAccess,
+		Notifier: notifyProducers,
+	}))
+	mux.HandleFunc(jobs.TypeResearchExecution, researchHandler)
+	// A chat-based task an old server queued has no runId: the handler drops
+	// it without a retry.
+	mux.HandleFunc(jobs.TypeResearchExecutionLegacy, researchHandler)
 	// RAGAS sampling persists each judged sample to ragas_samples (migration
 	// 0072) in addition to the Prometheus histograms, so a score can be
 	// attributed to a KB, a message and a judge model after the fact.
@@ -357,6 +400,8 @@ func RunWorker(cfg *config.Config) error {
 		QueryCache: searchService,
 		Links:      filesStore,
 		Storage:    stor,
+		// A retried new copy (retry runs as a re-embed) finishes its swap too.
+		Replace: swapFinalizer,
 	})
 	// Re-embedding: delete old chunks first, then re-process the file.
 	// Wrapped in MarkErrorOnExhaustion like file-processing so a failed
@@ -414,11 +459,14 @@ func RunWorker(cfg *config.Config) error {
 		// (P2-R6: a re-embed always ingests).
 		return reembedFileHandler(ctx, task)
 	})
-	mux.HandleFunc(jobs.TypeReEmbedding, worker.Instrument(worker.MarkErrorOnExhaustion(reembedHandler, filesStore)))
+	// The retry button enqueues this task too: a user's retry is told how
+	// it ended, a bulk re-embed is not (see NotifyOnUserRetry).
+	mux.HandleFunc(jobs.TypeReEmbedding, worker.Instrument(worker.NotifyOnUserRetry(worker.MarkErrorOnExhaustion(reembedHandler, filesStore), notifyProducers.FileFinished)))
 	mux.HandleFunc(jobs.TypeKBScreening, worker.Instrument(worker.NewKBScreeningHandler(worker.KBScreeningDeps{
-		Files:  filesStore,
-		Text:   chunkService.GetFileLeafTextAllDims,
-		Reader: chatStore,
+		Files:     filesStore,
+		Text:      chunkService.GetFileLeafTextAllDims,
+		Reader:    chatStore,
+		LibScreen: libScreen,
 	})))
 
 	// Confluence sync: fetch pages, convert to markdown, enqueue file processing.
@@ -429,6 +477,7 @@ func RunWorker(cfg *config.Config) error {
 		Storage:      stor,
 		ChunkService: chunkService,
 		TableDropper: tableDropper,
+		QueryCache:   searchService,
 	})))
 
 	// Git-repo sync: clone/pull repository, diff against stored SHAs, enqueue changed files.
@@ -499,6 +548,16 @@ func RunWorker(cfg *config.Config) error {
 		rssClient,
 	)
 	mux.HandleFunc(jobs.TypeEvalScheduled, worker.Instrument(scheduledEval.HandleScheduled))
+
+	// Notification e-mail: one SMTP send per new entry whose recipient chose
+	// e-mail. Without SMTP the mailer is nil and the handler is a no-op.
+	var notificationMailer notifications.Mailer
+	if m := mailer.NewSMTP(cfg.SMTP); m != nil {
+		notificationMailer = m
+	}
+	notificationEmail := notifications.NewEmailHandler(notifications.NewStore(db.Main),
+		notificationMailer, cfg.SMTP.PublicURL, cfg.AppName())
+	mux.HandleFunc(jobs.TypeNotificationEmail, worker.Instrument(notificationEmail.ProcessTask))
 
 	// Corpus-based golden-set generation.
 	genJobStore := eval.NewGenJobStore(db.Main)
@@ -602,14 +661,23 @@ func RunWorker(cfg *config.Config) error {
 		bm25Refresher := vector.NewBM25StatsRefresher(db.Vector, db.Main)
 		bm25Refresher.ModeEnabled = bm25ScoringModeEnabledAnywhere(db.Main)
 		stopMaintenance = worker.StartMaintenance(ctx, worker.MaintenanceConfig{
-			MainDB:                db.Main,
-			VectorDB:              db.Vector,
-			StuckFileTimeout:      cfg.StuckFileTimeout,
-			TabularOrphanSweeper:  tabular.NewOrphanSweeper(db.Main),
-			UserFileOrphanSweeper: userFileSweeper,
-			AgentRunExpirer:       adkbridge.NewRunStore(db.Main, 24*time.Hour),
-			BM25StatsRefresher:    bm25Refresher,
-			RagasStore:            ragasStore,
+			MainDB:                 db.Main,
+			VectorDB:               db.Vector,
+			StuckFileTimeout:       cfg.StuckFileTimeout,
+			TabularOrphanSweeper:   tabular.NewOrphanSweeper(db.Main),
+			UserFileOrphanSweeper:  userFileSweeper,
+			LegacyCrawlBackfill:    files.NewLegacyCrawlBackfill(db.Main, stor),
+			LegacyResearchBackfill: legacyResearchBackfill,
+			AgentRunExpirer:        adkbridge.NewRunStore(db.Main, 24*time.Hour),
+			BM25StatsRefresher:     bm25Refresher,
+			RagasStore:             ragasStore,
+			NotificationPruner:     notifications.NewStore(db.Main),
+			UpdateDueSweep:         notifyProducers.SweepUpdateDue,
+			PublicationSweeper: kbpublication.NewHandler(
+				kbpublication.NewStore(db.Main),
+				kbpublication.NewChecker(db.Main, kbfeedback.NewStore(db.Main)),
+				chatStore, notifyProducers, nil),
+			FileFinished: notifyProducers.FileFinished,
 			// Read per pass, not once here: retention is a knob an operator
 			// may want to lower after noticing the table's size, and a
 			// worker restart should not be the price of that.
@@ -1004,4 +1072,35 @@ func readDoclingOptions(ctx context.Context, scr siteConfigReaderForDocling, res
 		}
 	}
 	return opts
+}
+
+// researchAccess tells the research job whether its runner may still add
+// sources to the run's topic: kbaccess.EffectiveRole (the one ladder) and
+// the topic's capabilities, as the route that started the run checked.
+type researchAccess struct {
+	pool *pgxpool.Pool
+	kbs  *kbaccess.PGStore
+}
+
+func (a researchAccess) CanAddSources(ctx context.Context, kbID, userID string) (bool, error) {
+	kb, err := a.kbs.GetKBByID(ctx, kbID)
+	if err != nil {
+		return false, fmt.Errorf("load topic: %w", err)
+	}
+	if kb == nil {
+		return false, nil
+	}
+	var sysRole string
+	err = a.pool.QueryRow(ctx, `SELECT role FROM users WHERE id = $1::uuid AND disabled_at IS NULL`, userID).Scan(&sysRole)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load user role: %w", err)
+	}
+	member, err := a.kbs.GetKBRole(ctx, kbID, userID)
+	if err != nil {
+		return false, fmt.Errorf("load topic role: %w", err)
+	}
+	return kbaccess.CapabilitiesFor(kb, kbaccess.EffectiveRole(kb, sysRole, member)).AddSources, nil
 }

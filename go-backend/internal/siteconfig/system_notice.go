@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/logctx"
 )
 
 // The system notice is one admin-set message that every user sees on every
@@ -56,6 +57,38 @@ var systemNoticePlacements = map[string]bool{
 // validateBool, validateSystemNoticeTone and validateSystemNoticePlacement
 // want the exact stored form: the readers (here and in the web app) compare
 // the raw value, so " true " would be accepted and then read as false.
+// ValidateNoticeContent checks a notice's content against the limits the
+// system notice keys have: text required, title and link label at most 80
+// characters, text at most 1000, a known tone, a safe link (see
+// validateSystemNoticeURL). The notification history uses it when an admin
+// edits an announcement mirrored from a notice. The error names the field.
+func ValidateNoticeContent(title, text, tone, linkURL, linkLabel string) error {
+	if strings.TrimSpace(text) == "" {
+		return fmt.Errorf("text: must not be empty")
+	}
+	checks := []struct {
+		field string
+		err   error
+	}{
+		{"title", validateMaxRunes(systemNoticeTitleMaxRunes)(title)},
+		{"text", validateMaxRunes(systemNoticeTextMaxRunes)(text)},
+		{"tone", validateSystemNoticeTone(tone)},
+		{"linkLabel", validateMaxRunes(systemNoticeLabelMaxRunes)(linkLabel)},
+	}
+	if linkURL != "" {
+		checks = append(checks, struct {
+			field string
+			err   error
+		}{"linkUrl", validateSystemNoticeURL(linkURL)})
+	}
+	for _, c := range checks {
+		if c.err != nil {
+			return fmt.Errorf("%s: %w", c.field, c.err)
+		}
+	}
+	return nil
+}
+
 func validateBool(v string) error {
 	switch v {
 	case "true", "false":
@@ -273,5 +306,61 @@ func (h *Handler) UpdateSystemNotice(w http.ResponseWriter, r *http.Request) {
 			result[row.Key] = *row.Value
 		}
 	}
+	if touchesNoticeContent(kvs) {
+		h.afterNoticeSave(r)
+	}
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, result)
+}
+
+// noticeContentKeys are the keys whose change can make a different notice
+// (or switch it on). Placement, dismissibility and saved templates change
+// nothing a reader of the feed would see.
+var noticeContentKeys = map[string]bool{
+	"system_notice_enabled":    true,
+	"system_notice_title":      true,
+	"system_notice_text":       true,
+	"system_notice_tone":       true,
+	"system_notice_link_url":   true,
+	"system_notice_link_label": true,
+}
+
+// touchesNoticeContent reports whether a saved batch wrote a content key.
+func touchesNoticeContent(kvs []KeyValue) bool {
+	for _, kv := range kvs {
+		if noticeContentKeys[kv.Key] {
+			return true
+		}
+	}
+	return false
+}
+
+// changesNoticeContent reports whether a batch changes a content key's
+// stored value (absent and empty count as the same).
+func changesNoticeContent(existing map[string]*string, kvs []KeyValue) bool {
+	val := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	for _, kv := range kvs {
+		if noticeContentKeys[kv.Key] && val(kv.Value) != val(existing[kv.Key]) {
+			return true
+		}
+	}
+	return false
+}
+
+// afterNoticeSave hands the stored notice to the noticeSaved hook. A read
+// failure is logged only: the save itself succeeded.
+func (h *Handler) afterNoticeSave(r *http.Request) {
+	if h.noticeSaved == nil {
+		return
+	}
+	state, err := h.readSystemNotice(r)
+	if err != nil {
+		logctx.From(r.Context()).Warn("siteconfig.notice_hook_read_failed", "error", err)
+		return
+	}
+	h.noticeSaved(r.Context(), state)
 }

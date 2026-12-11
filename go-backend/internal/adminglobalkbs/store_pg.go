@@ -44,16 +44,9 @@ type globalKBDBRow struct {
 	Description    *string   `db:"description"`
 	Language       string    `db:"language"`
 	IsPublished    bool      `db:"is_published"`
-	AutoSubscribe  bool      `db:"auto_subscribe"`
 	SystemPrompt   *string   `db:"system_prompt"`
 	HeaderText     *string   `db:"header_text"`
 	ExamplePrompts *string   `db:"example_prompts"`
-	AIConfigID     *string   `db:"ai_config_id"`
-	ChatModel      *string   `db:"chat_model"`
-	EmbeddingModel *string   `db:"embedding_model"`
-	RerankModel    *string   `db:"rerank_model"`
-	TTSModel       *string   `db:"tts_model"`
-	SttModel       *string   `db:"stt_model"`
 	CreatedAt      time.Time `db:"created_at"`
 
 	FileCount      int        `db:"-"`
@@ -62,9 +55,8 @@ type globalKBDBRow struct {
 
 // globalKBSelectCols is the column list every GlobalKBRow query selects.
 // Kept as a const so List / Create / Update / no-op SELECT all stay in sync.
-const globalKBSelectCols = `id, name, description, language, is_published, auto_subscribe,
+const globalKBSelectCols = `id, name, description, language, is_published,
 	system_prompt, header_text, example_prompts,
-	ai_config_id, chat_model, embedding_model, rerank_model, tts_model, stt_model,
 	created_at`
 
 func toGlobalKBRow(r globalKBDBRow) GlobalKBRow {
@@ -101,7 +93,7 @@ func (s *PGStore) ListGlobalKBs(ctx context.Context) ([]GlobalKBRow, error) {
 	}
 
 	// The card's file count and „Stand", with the catalog's definitions
-	// (kbsubs.Catalog): one aggregate over all listed KBs, not one per row.
+	// (kbcatalog.Catalog): one aggregate over all listed KBs, not one per row.
 	type fileStats struct {
 		KBID           string     `db:"kb_id"`
 		FileCount      int        `db:"file_count"`
@@ -141,8 +133,8 @@ func (s *PGStore) ListGlobalKBs(ctx context.Context) ([]GlobalKBRow, error) {
 // new private KB does.
 func (s *PGStore) CreateGlobalKB(ctx context.Context, data GlobalKBCreate) (*GlobalKBRow, error) {
 	const sql = `
-		INSERT INTO knowledge_bases (name, description, language, visibility, user_id, behavior)
-		VALUES ($1, $2, $3, 'public', NULL, $4)
+		INSERT INTO knowledge_bases (name, description, language, visibility, user_id, created_by, behavior)
+		VALUES ($1, $2, $3, 'public', NULL, NULLIF($5, '')::uuid, $4)
 		RETURNING ` + globalKBSelectCols
 
 	behavior, err := kbbehavior.InitialJSON(nil)
@@ -151,7 +143,7 @@ func (s *PGStore) CreateGlobalKB(ctx context.Context, data GlobalKBCreate) (*Glo
 	}
 	var result *GlobalKBRow
 	err = pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, err := pgxutil.QueryRows[globalKBDBRow](ctx, tx, sql, data.Name, data.Description, data.Language, behavior)
+		rows, err := pgxutil.QueryRows[globalKBDBRow](ctx, tx, sql, data.Name, data.Description, data.Language, behavior, data.CreatedBy)
 		if err != nil {
 			return err
 		}
@@ -213,9 +205,6 @@ func (s *PGStore) UpdateGlobalKB(ctx context.Context, id string, data GlobalKBUp
 	if data.IsPublished != nil {
 		setVal("is_published", *data.IsPublished)
 	}
-	if data.AutoSubscribe != nil {
-		setVal("auto_subscribe", *data.AutoSubscribe)
-	}
 	if data.SystemPrompt != nil || data.NullFields["systemPrompt"] {
 		setOrNull("system_prompt", "systemPrompt", data.SystemPrompt)
 	}
@@ -227,24 +216,6 @@ func (s *PGStore) UpdateGlobalKB(ctx context.Context, id string, data GlobalKBUp
 	}
 	if data.ExamplePrompts != nil || data.NullFields["examplePrompts"] {
 		setOrNull("example_prompts", "examplePrompts", data.ExamplePrompts)
-	}
-	if data.AIConfigID != nil || data.NullFields["aiConfigId"] {
-		setOrNull("ai_config_id", "aiConfigId", data.AIConfigID)
-	}
-	if data.ChatModel != nil || data.NullFields["chatModel"] {
-		setOrNull("chat_model", "chatModel", data.ChatModel)
-	}
-	if data.EmbeddingModel != nil || data.NullFields["embeddingModel"] {
-		setOrNull("embedding_model", "embeddingModel", data.EmbeddingModel)
-	}
-	if data.RerankModel != nil || data.NullFields["rerankModel"] {
-		setOrNull("rerank_model", "rerankModel", data.RerankModel)
-	}
-	if data.TTSModel != nil || data.NullFields["ttsModel"] {
-		setOrNull("tts_model", "ttsModel", data.TTSModel)
-	}
-	if data.SttModel != nil || data.NullFields["sttModel"] {
-		setOrNull("stt_model", "sttModel", data.SttModel)
 	}
 
 	if b.Len() == 0 {

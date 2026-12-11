@@ -2,21 +2,25 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/events"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/agui"
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/logctx"
+	"github.com/justrag/go-backend/internal/pgxutil"
 	"github.com/justrag/go-backend/internal/usage"
 )
 
 // MessageEvent is the CUSTOM event naming the persisted AI message of a
 // completed agent-chat turn: {"aiMessageId", "chatId"}.
-const MessageEvent = "justrag.message.v1"
+const MessageEvent = agui.MessageEvent
 
 // agentChatStore is the slice of *PGStore the agent-chat hooks use.
 type agentChatStore interface {
@@ -24,6 +28,8 @@ type agentChatStore interface {
 	CreateChatWithID(ctx context.Context, id, kbID, userID, title string) (*ChatRow, error)
 	DeleteChat(ctx context.Context, chatID string) error
 	LastMessageID(ctx context.Context, chatID string) (*string, error)
+	agentTurnQuestion(ctx context.Context, chatID, runID string) (*string, error)
+	addAgentQuestion(ctx context.Context, runID string, p AddMessageParams) (*MessageRow, error)
 	AddMessage(ctx context.Context, p AddMessageParams) (*MessageRow, error)
 }
 
@@ -32,9 +38,14 @@ type agentChatStore interface {
 // request's retriever (whose sources the AI message carries) and the state
 // carried from TurnStarted to TurnFinished.
 type agentChatHooks struct {
-	store     agentChatStore
-	usage     usage.Recorder // may be nil
-	retriever *AgentRetriever
+	store agentChatStore
+	usage usage.Recorder // may be nil
+	// historyChanged, when set, re-announces the chat's history state after a
+	// resume claimed its pause (may be nil).
+	historyChanged func(ctx context.Context, userID, chatID string)
+	retriever      *AgentRetriever
+	model          string
+	started        time.Time
 
 	// newThread: ResolveThread minted the id; TurnStarted creates the chat
 	// (Ruling P2-R9 — no chat exists for a request that never starts).
@@ -80,12 +91,12 @@ func (h *agentChatHooks) ResolveThread(ctx context.Context, sc adkbridge.Scope, 
 // TurnStarted creates a new thread's chat, stores the user message and
 // records the turn in the usage ledger. A resume (userText "") does none of
 // that: its question is already stored and its turn already counted.
-func (h *agentChatHooks) TurnStarted(ctx context.Context, sc adkbridge.Scope, threadID, _ string, userText string) error {
+func (h *agentChatHooks) TurnStarted(ctx context.Context, sc adkbridge.Scope, threadID, runID, userText string) error {
 	if userText == "" {
 		// A resume continues a turn already counted (Ruling P2-R14).
 		return nil
 	}
-	if err := h.storeUserMessage(ctx, sc, threadID, userText); err != nil {
+	if err := h.storeUserMessage(ctx, sc, threadID, runID, userText); err != nil {
 		return err
 	}
 	if h.usage != nil {
@@ -99,7 +110,19 @@ func (h *agentChatHooks) TurnStarted(ctx context.Context, sc adkbridge.Scope, th
 	return nil
 }
 
-func (h *agentChatHooks) storeUserMessage(ctx context.Context, sc adkbridge.Scope, threadID, userText string) error {
+// ResumeClaimed runs after a resume's claim committed: the pause is closed,
+// so open history views drop their "needs input" mark.
+func (h *agentChatHooks) ResumeClaimed(ctx context.Context, sc adkbridge.Scope, threadID string) {
+	if h.historyChanged != nil {
+		h.historyChanged(ctx, sc.UserID, threadID)
+	}
+}
+
+func agentQuestionParams(threadID, text string, parent *string) AddMessageParams {
+	return AddMessageParams{ChatID: threadID, Role: "user", Content: text, ParentMessageID: parent}
+}
+
+func (h *agentChatHooks) storeUserMessage(ctx context.Context, sc adkbridge.Scope, threadID, runID, userText string) error {
 	var parent *string
 	if h.newThread {
 		if _, err := h.store.CreateChatWithID(ctx, threadID, sc.KBID, sc.UserID, chatTitle(userText)); err != nil {
@@ -111,7 +134,7 @@ func (h *agentChatHooks) storeUserMessage(ctx context.Context, sc adkbridge.Scop
 			return err
 		}
 	}
-	msg, err := h.store.AddMessage(ctx, AddMessageParams{ChatID: threadID, Role: "user", Content: userText, ParentMessageID: parent})
+	msg, err := h.store.addAgentQuestion(ctx, runID, agentQuestionParams(threadID, userText, parent))
 	if err != nil {
 		if h.newThread {
 			// No empty chat for a turn that never ran.
@@ -145,6 +168,10 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 	if h.retriever != nil {
 		sources = h.retriever.Sources()
 	}
+	var diagnostics *answerDiagnostics
+	if !h.started.IsZero() {
+		diagnostics = &answerDiagnostics{Model: h.model, DurationMS: time.Since(h.started).Milliseconds()}
+	}
 	msg, err := h.store.AddMessage(ctx, AddMessageParams{
 		ChatID:          threadID,
 		Role:            "ai",
@@ -152,6 +179,7 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 		Sources:         sources,
 		Reasoning:       reasoning,
 		ParentMessageID: parent,
+		Diagnostics:     diagnostics,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("agentchat: store answer: %w", err)
@@ -160,13 +188,60 @@ func (h *agentChatHooks) TurnFinished(ctx context.Context, _ adkbridge.Scope, th
 		events.WithValue(map[string]any{"aiMessageId": msg.ID, "chatId": threadID}))}, nil
 }
 
-// answerParent is the user message the answer replies to: this request's,
-// or — on a resume — the chat's newest message (the paused turn stored
-// nothing after its question).
+func (s *PGStore) addAgentQuestion(ctx context.Context, runID string, p AddMessageParams) (*MessageRow, error) {
+	var msg *MessageRow
+	err := pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		msg, err = s.AddMessageTx(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		result, err := tx.Exec(ctx, `UPDATE agent_runs SET question_message_id = $3
+			WHERE id = $1 AND thread_id = $2 AND status = 'running'`, runID, p.ChatID, msg.ID)
+		if err != nil {
+			return fmt.Errorf("link inline agent question: %w", err)
+		}
+		if result.RowsAffected() == 0 {
+			return adkbridge.ErrRunNotRunning
+		}
+		return nil
+	})
+	return msg, err
+}
+
+// answerParent is this run's question. Old inline pauses may lack a link.
 func (h *agentChatHooks) answerParent(ctx context.Context, threadID string) (*string, error) {
 	if h.userMsgID != "" {
 		id := h.userMsgID
 		return &id, nil
 	}
+	if _, parent := adkbridge.SessionRun(ctx); parent != "" {
+		question, err := h.store.agentTurnQuestion(ctx, threadID, parent)
+		if question != nil || err != nil {
+			return question, err
+		}
+	}
 	return h.store.LastMessageID(ctx, threadID)
+}
+
+type agentQuestionQuery interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func (s *PGStore) agentTurnQuestion(ctx context.Context, chatID, runID string) (*string, error) {
+	return linkedAgentQuestion(ctx, s.pool, chatID, runID)
+}
+
+func linkedAgentQuestion(ctx context.Context, db agentQuestionQuery, chatID, runID string) (*string, error) {
+	var id *string
+	err := db.QueryRow(ctx, `SELECT COALESCE(t.question_message_id, r.question_message_id)::text
+		FROM agent_runs r LEFT JOIN chat_turns t ON t.id = r.chat_turn_id
+		WHERE r.id = $1 AND r.thread_id = $2`, runID, chatID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find linked agent question: %w", err)
+	}
+	return id, nil
 }
