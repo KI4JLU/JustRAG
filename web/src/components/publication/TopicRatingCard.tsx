@@ -69,7 +69,7 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
         return () => { alive = false; };
     }, [kbId, hidden]);
 
-    if (hidden || !mine || !mine.counts || mine.current || mine.chatCount < RATING_PROMPT_AFTER_CHATS) return null;
+    if (hidden || !mine || !mine.counts || mine.joinRequired || mine.current || mine.chatCount < RATING_PROMPT_AFTER_CHATS) return null;
     const renewal = mine.stars !== undefined;
 
     const close = (how: 'never' | 'later') => { dismiss(kbId, how); setHidden(true); };

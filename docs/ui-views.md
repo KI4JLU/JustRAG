@@ -226,7 +226,8 @@ Two prompts of the publication process sit in the chat (`components/publication`
 - **Rating dialog** (`TopicRatingDialog`, over any view): the `rating_requested` notification's
   „Jetzt bewerten" opens it, so the reminder works before the card would show. It rates for anyone
   with an own chat in the topic (the server refuses others, `rating_requires_use`), prefills an
-  existing rating, and otherwise says why there is nothing to rate (never used, or runs the topic).
+  existing rating, and otherwise says why there is nothing to rate (never used, not joined on a
+  published public topic, or runs the topic).
 
 The negative answer feedback popover offers reason chips, „Kopie dieses Chats mitsenden“ (on by default) and „Namen mitsenden“ (off by default). „Technisches Problem“ adds a kind selector, includes a read-only copy and sends the report to system admins. Sending confirms with a toast („Danke, Rückmeldung gesendet“, or for a report that it reached the admins).
 

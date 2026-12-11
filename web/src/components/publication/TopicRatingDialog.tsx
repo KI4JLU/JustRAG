@@ -29,8 +29,9 @@ type Load = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; mine:
 /**
  * Rates a topic in a dialog, independent of the chat's rating card: the same
  * stars and comment, prefilled with an existing rating. Only someone who used
- * the topic (an own chat in it) can rate it — the server refuses everyone
- * else — and the people who run it are told their rating would not count.
+ * the topic (an own chat in it) and, on a published public topic, joined it
+ * can rate it — the server refuses everyone else — and the people who run it
+ * are told their rating would not count.
  */
 export function TopicRatingDialog({ request, onClose }: { request: RatingRequest; onClose: () => void }) {
     const { t, language } = useTheme();
@@ -53,7 +54,7 @@ export function TopicRatingDialog({ request, onClose }: { request: RatingRequest
     }, [request.kbId]);
 
     const mine = load.state === 'ready' ? load.mine : null;
-    const canRate = !!mine && mine.counts && mine.chatCount > 0;
+    const canRate = !!mine && mine.counts && !mine.joinRequired && mine.chatCount > 0;
     const openTopic = () => { onClose(); nav?.onOpenTopic(request.kbId); };
 
     const submit = async () => {
@@ -72,6 +73,7 @@ export function TopicRatingDialog({ request, onClose }: { request: RatingRequest
     let description: string;
     if (!mine) description = load.state === 'failed' ? t('rateLoadFailed') : t('rateDialogIntro');
     else if (!mine.counts) description = t('rateDialogManager');
+    else if (mine.joinRequired) description = t('rateDialogJoin');
     else if (mine.chatCount === 0) description = t('rateDialogUnused');
     else if (mine.stars !== undefined) description = fill(t('rateDialogChange'), { date: formatDate(mine.updatedAt, language) });
     else description = t('rateDialogIntro');

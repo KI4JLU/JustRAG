@@ -51,6 +51,7 @@ export const publicationTranslations = {
     rateDialogIntro: { de: 'Eine Bewertung von 1 bis 5 Sternen, auf Wunsch mit Kommentar.', en: 'A rating from 1 to 5 stars, with a comment if you like.' },
     rateDialogChange: { de: 'Du hast das Thema am {date} bewertet. Du kannst die Bewertung hier ändern.', en: 'You rated this topic on {date}. You can change the rating here.' },
     rateDialogUnused: { de: 'Bewerten kann, wer das Thema genutzt hat. Stell ihm eine Frage, dann kannst du es bewerten.', en: 'Only people who have used the topic can rate it. Ask it a question, then you can rate it.' },
+    rateDialogJoin: { de: 'Tritt dem Thema bei, um es zu bewerten.', en: 'Join the topic to rate it.' },
     rateDialogManager: { de: 'Du verwaltest dieses Thema. Deine Bewertung würde nicht zählen.', en: 'You manage this topic. Your rating would not count.' },
     rateRequiresUse: { de: 'Bewerten kann nur, wer das Thema genutzt hat.', en: 'Only people who have used the topic can rate it.' },
 

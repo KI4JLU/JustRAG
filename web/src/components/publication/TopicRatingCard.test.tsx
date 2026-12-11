@@ -55,6 +55,7 @@ describe('TopicRatingCard', () => {
         ['the owner or a KB admin', { chatCount: 9, counts: false, current: false }],
         ['someone with a current rating', { chatCount: 9, counts: true, current: true, stars: 4 }],
         ['someone with fewer chats', { chatCount: 2, counts: true, current: false }],
+        ['someone who has not joined the public topic', { chatCount: 9, counts: true, current: false, joinRequired: true }],
     ])('does not ask %s', async (_label, mine) => {
         mocked.fetchMyRating.mockResolvedValue(mine);
         render(<TopicRatingCard kbId="kb1" kbName="Plone" />);

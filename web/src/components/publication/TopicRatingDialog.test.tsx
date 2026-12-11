@@ -61,6 +61,14 @@ describe('TopicRatingDialog', () => {
         expect(onClose).toHaveBeenCalled();
     });
 
+    it('asks someone who left a public topic to join it first', async () => {
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 5, counts: true, current: false, joinRequired: true });
+        render(<TopicRatingDialog request={request} onClose={vi.fn()} />);
+        expect(await screen.findByText('rateDialogJoin')).toBeInTheDocument();
+        expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'notifActionOpenTopic' })).toBeInTheDocument();
+    });
+
     it('tells the people who run the topic their rating would not count', async () => {
         mocked.fetchMyRating.mockResolvedValue({ chatCount: 9, counts: false, current: false });
         render(<TopicRatingDialog request={request} onClose={vi.fn()} />);
