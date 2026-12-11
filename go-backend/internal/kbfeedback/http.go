@@ -88,8 +88,13 @@ type ratingRequest struct {
 	Comment *string `json:"comment"`
 }
 
+// RatingRequiresUseCode answers a rating from someone without a chat in
+// the topic (403).
+const RatingRequiresUseCode = "rating_requires_use"
+
 // PutRating handles PUT /api/kb/{id}/rating (kbViewChain): rate the topic
-// 1..5 with an optional comment. One rating per person, replaced in place.
+// 1..5 with an optional comment. One rating per person, replaced in place;
+// only someone with an own chat in the topic may rate it.
 func (h *Handler) PutRating(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	user := auth.UserFromContext(ctx)
@@ -112,8 +117,15 @@ func (h *Handler) PutRating(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("comment too long (max %d chars)", maxRatingComment))
 		return
 	}
-	if err := h.store.PutRating(ctx, id, user.ID, body.Stars, body.Comment); err != nil {
+	// Only someone who used the topic rates it (mayRateSQL): checked in the
+	// write itself, so a refusal has that one reason.
+	stored, err := h.store.RateIfAllowed(ctx, id, user.ID, body.Stars, body.Comment)
+	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
+		return
+	}
+	if !stored {
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, RatingRequiresUseCode, "only people who used the topic can rate it")
 		return
 	}
 	hasComment := body.Comment != nil && strings.TrimSpace(*body.Comment) != ""

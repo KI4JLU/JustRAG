@@ -39,10 +39,10 @@ func TestImplicitManagersDoNotCount(t *testing.T) {
 	super := insertUserWithRole(t, pool, "fb-super", "superadmin")
 	sysadmin := insertUserWithRole(t, pool, "fb-sysadmin", "admin")
 	answer(t, pool, f.kb, super, "negative", "", "", false, false, "")
-	if err := store.PutRating(ctx, f.kb, super, 1, nil); err != nil {
+	if err := putRating(ctx, pool, f.kb, super, 1, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PutRating(ctx, f.kb, f.alice, 4, nil); err != nil {
+	if err := putRating(ctx, pool, f.kb, f.alice, 4, nil); err != nil {
 		t.Fatal(err)
 	}
 	sum, err := store.Summary(ctx, f.kb, th)
@@ -69,7 +69,7 @@ func TestImplicitManagersDoNotCount(t *testing.T) {
 	exec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'view')`, pub.kb, viewerAdmin)
 	for _, u := range []string{sysadmin, viewerAdmin} {
 		answer(t, pool, pub.kb, u, "negative", "", "", false, false, "")
-		if err := store.PutRating(ctx, pub.kb, u, 2, nil); err != nil {
+		if err := putRating(ctx, pool, pub.kb, u, 2, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -104,7 +104,7 @@ func TestExpiredRatingIsRenewable(t *testing.T) {
 	f := newFixture(t, pool)
 	answer(t, pool, f.kb, f.alice, "positive", "", "", false, false, "")
 	comment := "gut"
-	if err := store.PutRating(ctx, f.kb, f.alice, 4, &comment); err != nil {
+	if err := putRating(ctx, pool, f.kb, f.alice, 4, &comment); err != nil {
 		t.Fatal(err)
 	}
 	exec(t, pool, `UPDATE kb_ratings SET updated_at = now() - make_interval(days => $2 + 1)
@@ -124,8 +124,8 @@ func TestExpiredRatingIsRenewable(t *testing.T) {
 		t.Errorf("summary counts an expired rating: %+v", sum.Rating)
 	}
 
-	if err := store.PutRating(ctx, f.kb, f.alice, 5, &comment); err != nil {
-		t.Fatal(err)
+	if ok, err := store.RateIfAllowed(ctx, f.kb, f.alice, 5, &comment); err != nil || !ok {
+		t.Fatalf("renew rating: stored=%v err=%v", ok, err)
 	}
 	if mine, _ := store.GetRating(ctx, f.kb, f.alice, th.RatingMaxAgeDays); !mine.Current {
 		t.Errorf("renewed rating is not current: %+v", mine)
@@ -152,7 +152,7 @@ func TestCountsBatchesTopics(t *testing.T) {
 		if r.stars <= 3 {
 			c = &comment
 		}
-		if err := store.PutRating(ctx, r.kb, r.user, r.stars, c); err != nil {
+		if err := putRating(ctx, pool, r.kb, r.user, r.stars, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -362,5 +362,29 @@ func TestTechDetailIsPaged(t *testing.T) {
 	}
 	if len(seen) != total || pages != 3 {
 		t.Errorf("listed %d reports on %d pages; want %d on 3", len(seen), pages, total)
+	}
+}
+
+// Oracle: RateIfAllowed's doc — the rating is stored only for someone with
+// an own non-preview chat in the topic, in the same statement.
+func TestRateIfAllowedNeedsUse(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	f := newFixture(t, pool)
+
+	answer(t, pool, f.kb, f.bob, "positive", "", "", false, true, "") // a preview chat only
+	for _, u := range []string{f.alice, f.bob} {
+		if ok, err := store.RateIfAllowed(ctx, f.kb, u, 4, nil); err != nil || ok {
+			t.Fatalf("RateIfAllowed(no own chat) = %v, %v; want refused", ok, err)
+		}
+	}
+	answer(t, pool, f.kb, f.alice, "positive", "", "", false, false, "")
+	if ok, err := store.RateIfAllowed(ctx, f.kb, f.alice, 4, nil); err != nil || !ok {
+		t.Fatalf("RateIfAllowed(after a chat) = %v, %v; want stored", ok, err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM kb_ratings WHERE kb_id = $1::uuid`, f.kb).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("ratings = %d, %v; want only alice's", n, err)
 	}
 }

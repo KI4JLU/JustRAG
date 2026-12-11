@@ -59,7 +59,8 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 | `feedback_resolved` | topics | `kbTitle`, `note?` (what the owner wrote), `action` (`source_updated` \| `rule_added` \| `start_page_changed` \| `no_change` \| `other`); to the person who gave the feedback | no |
 | `kb_update_due` | topics | `kbTitle`, `months` (months without a source update). Owners and KB admins receive it, plus system admins for public topics | no |
 | `tech_report_received` | processing | `{}`; in-app receipt to the reporter | no |
-| `tech_report_resolved` | processing | `{}`; in-app update to each reporter in the resolved group | no |
+| `tech_report_reviewing` | processing | `{}`; to each reporter in the group when a system admin sets it „In Prüfung" | no |
+| `tech_report_resolved` | processing | `{}`; to each reporter in the group when it is resolved | no |
 | `rating_requested` | topics | `kbTitle`; to members who used the topic and have not rated it | no |
 | `publication_proposed` | topics | `kbTitle`, `proposalId`; actor = proposer; to every system admin | no |
 | `publication_review_requested` | topics | `kbTitle`, `proposalId`, `dueAt` (RFC 3339), `note?`; to the reviewer | no |
@@ -181,7 +182,8 @@ only record.
                               // the "E-Mail" option and shows a stored "email" as "in_app"
   email?: string,             // the account's address, where mail goes (only when emailAvailable;
                               // absent when the account has none). Changed in the profile.
-  preferences: { type: NotificationType, delivery: Delivery }[]   // every type, defaults filled in
+  preferences: { type: NotificationType, delivery: Delivery }[]   // every type with a setting
+                              // (not tech_report_received), defaults filled in
 }
 ```
 Default delivery is `in_app` for every type: mail goes to the account address without a
@@ -192,7 +194,8 @@ change it; they have no address input.
 ### PUT /api/notifications/preferences
 
 Body: `{ preferences: { type, delivery }[] }` — any subset of types; the others keep their
-value. 200: the same body as GET. 400 on an unknown type or delivery.
+value. 200: the same body as GET. 400 on an unknown type or delivery, a type listed twice, or
+`tech_report_received` (the receipt is always in-app and has no setting).
 
 `off` stops new entries of that type for the user (in-app and e-mail). Existing entries stay.
 
@@ -272,4 +275,4 @@ Server env: `SMTP_HOST`, `SMTP_PORT` (default 587), `SMTP_USERNAME`, `SMTP_PASSW
 falls back to the first `ALLOWED_ORIGINS` entry). No `SMTP_HOST` = e-mail off. The SMTP sender lives
 in `internal/mailer`; the admin users panel mails setup and reset links through it too.
 
-Technical report receipts and resolution updates are in-app only, with no delivery preference. A freshness reminder uses the regular per-type delivery preference.
+A technical report's receipt is in-app only, with no delivery preference; its later updates (`tech_report_reviewing`, `tech_report_resolved`) follow the reporter's per-type delivery, e-mail included. A freshness reminder uses the regular per-type delivery preference.

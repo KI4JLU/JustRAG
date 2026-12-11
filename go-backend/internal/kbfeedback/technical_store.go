@@ -26,6 +26,9 @@ type techGroup struct {
 	KBID       *string   `json:"kbId,omitempty" db:"kb_id"`
 	ReportedAt time.Time `json:"reportedAt" db:"reported_at"`
 	Count      int       `json:"count" db:"count"`
+	// ReadAt is when a system admin last marked the group read (shared by
+	// all admins); nil while unread. A new report in the group unsets it.
+	ReadAt *time.Time `json:"readAt,omitempty" db:"read_at"`
 }
 
 type techReport struct {
@@ -60,7 +63,7 @@ type techPatch struct {
 }
 
 const techGroupSelect = `
-	SELECT g.id, g.kind, g.model, g.error_code, g.status, g.note, g.issue_url,
+	SELECT g.id, g.kind, g.model, g.error_code, g.status, g.note, g.issue_url, g.read_at,
 	       latest.comment, kb.name AS kb_title, latest.kb_id, latest.reported_at, counts.count
 	FROM tech_report_groups g
 	JOIN LATERAL (
@@ -170,7 +173,10 @@ func (s *PGStore) patchTechGroup(ctx context.Context, id string, in techPatch) (
 			id, in.Status, in.Note, in.IssueURL); err != nil {
 			return err
 		}
-		if in.Status != "resolved" || status == in.Status {
+		// The reporters hear when their report is taken up and when it is
+		// resolved; going back to „Neu" tells nobody.
+		typ := map[string]notifications.Type{"reviewing": notifications.TypeTechReportReviewing, "resolved": notifications.TypeTechReportResolved}[in.Status]
+		if typ == "" || status == in.Status {
 			return nil
 		}
 		rows, err := tx.Query(ctx, `SELECT DISTINCT s.user_id::text FROM tech_reports r
@@ -183,13 +189,27 @@ func (s *PGStore) patchTechGroup(ctx context.Context, id string, in techPatch) (
 		if err != nil {
 			return err
 		}
-		created, err = notifications.CreateInTx(ctx, tx, notifications.Event{Type: notifications.TypeTechReportResolved}, recipients)
+		created, err = notifications.CreateInTx(ctx, tx, notifications.Event{Type: typ}, recipients)
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("update technical report group: %w", err)
 	}
 	return created, nil
+}
+
+// markTechRead marks a group read or unread for every system admin.
+func (s *PGStore) markTechRead(ctx context.Context, id string, read bool) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE tech_report_groups g
+		SET read_at = CASE WHEN $2 THEN now() END
+		WHERE g.id = $1 AND EXISTS (SELECT 1 FROM tech_reports r WHERE r.group_id = g.id)`, id, read)
+	if err != nil {
+		return fmt.Errorf("mark technical report group read: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PGStore) techSnapshot(ctx context.Context, groupID, messageID string) (json.RawMessage, error) {

@@ -20,9 +20,10 @@ type additionalStore interface {
 	techOpenCount(context.Context) (int, error)
 	getTechGroup(context.Context, string, *notifications.Cursor) (*techGroup, []techReport, *notifications.Cursor, error)
 	patchTechGroup(context.Context, string, techPatch) ([]notifications.Created, error)
+	markTechRead(context.Context, string, bool) error
 	techSnapshot(context.Context, string, string) (json.RawMessage, error)
 	topicSnapshot(context.Context, string, string) (json.RawMessage, error)
-	updateInterval(context.Context, string, int) (int, error)
+	updateInterval(context.Context, string, bool, *int) (topicFreshness, error)
 }
 
 // AdditionalHandler serves topic copy and freshness settings and the admin
@@ -135,6 +136,27 @@ func (h *AdditionalHandler) TechPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.publish != nil {
 		h.publish(ctx, created)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// TechRead marks a group read or unread for all system admins: {read}.
+func (h *AdditionalHandler) TechRead(w http.ResponseWriter, r *http.Request) {
+	id, ok := techPathID(w, r, "groupId")
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	var in struct {
+		Read *bool `json:"read"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Read == nil {
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusBadRequest, "invalid_tech_report_update", "read must be true or false")
+		return
+	}
+	if err := h.store.markTechRead(ctx, id, *in.Read); err != nil {
+		writeAdditional(w, r, nil, err)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

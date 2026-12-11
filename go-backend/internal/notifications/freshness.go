@@ -6,9 +6,34 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/pgxutil"
 )
+
+// DefaultUpdateIntervalMonths is the interval of a shared or public topic
+// whose owners never chose one.
+const DefaultUpdateIntervalMonths = 6
+
+// UsedBySharedSQL is true, over a knowledge_bases row aliased kb, when
+// somebody besides the owner uses the topic: an active kb_members row other
+// than the owner's that is no expert reviewer's temporary access (review_id).
+// Unlike kbaccess.SharedSQL — the access ladder's flag, which a review grant
+// does set — a review does not make the topic need an update interval.
+var UsedBySharedSQL = `EXISTS (SELECT 1 FROM kb_members um WHERE um.kb_id = kb.id AND um.role <> 'owner'
+	AND um.review_id IS NULL AND ` + kbaccess.ActiveMemberSQL("um") + `)`
+
+// UpdateIntervalRequiredSQL is true, over a knowledge_bases row aliased kb,
+// when the topic must have an update interval: it is public, or shared
+// (UsedBySharedSQL).
+var UpdateIntervalRequiredSQL = `(kb.visibility = 'public' OR ` + UsedBySharedSQL + `)`
+
+// UpdateIntervalSQL is a topic's effective update interval over a
+// knowledge_bases row aliased kb: the stored one, else the default (the 6 is
+// DefaultUpdateIntervalMonths) once the interval is required. NULL means no
+// reminder and no due date, which only a private, unshared topic may have.
+var UpdateIntervalSQL = `COALESCE(kb.update_interval_months,
+	CASE WHEN ` + UpdateIntervalRequiredSQL + ` THEN 6 END)`
 
 type dueTopic struct {
 	ID     string `db:"id"`
@@ -44,7 +69,7 @@ func (p *Producers) recordUpdateDue(ctx context.Context) ([]Created, error) {
 		due, err := pgxutil.QueryRows[dueTopic](ctx, tx, `
 			WITH due AS (
 				SELECT kb.id, last.ingested_at,
-				       GREATEST(kb.update_interval_months,
+				       GREATEST(eff.months,
 				           (extract(year FROM age(now(), last.ingested_at)) * 12 +
 				            extract(month FROM age(now(), last.ingested_at)))::int) AS months
 				FROM knowledge_bases kb
@@ -52,7 +77,8 @@ func (p *Producers) recordUpdateDue(ctx context.Context) ([]Created, error) {
 					SELECT max(COALESCE(f.progress_updated_at, f.created_at))::timestamptz AS ingested_at
 					FROM files f WHERE f.kb_id = kb.id AND f.status IN ('completed', 'partial')
 				) last ON true
-				WHERE last.ingested_at + make_interval(months => kb.update_interval_months) < now()
+				CROSS JOIN LATERAL (SELECT `+UpdateIntervalSQL+` AS months) eff
+				WHERE last.ingested_at + make_interval(months => eff.months) < now()
 				  AND (kb.update_reminded_at IS NULL OR kb.update_reminded_at < last.ingested_at)
 				ORDER BY last.ingested_at, kb.id
 				LIMIT `+fmt.Sprint(updateDueBatch)+`

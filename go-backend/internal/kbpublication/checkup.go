@@ -11,8 +11,11 @@ package kbpublication
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -41,6 +44,121 @@ const (
 // not tell anyone what the topic is about.
 var placeholderNames = map[string]bool{"neues thema": true, "new topic": true}
 
+// Why the name rule is unmet (Rule.Reason).
+const (
+	NameMissing     = "missing" // empty or still the default name
+	NameTest        = "test"    // marked as a test topic
+	NamePersonTitle = "person"  // names a person by title or form of address
+)
+
+// A name is marked as a test when it is one (Test, Tests, Testthema), when
+// it starts with the word „Test" (Test KI, Test-Thema, test topic) or ends
+// with it (Chemie Test, Rollen-Test), or when it holds one of the compounds
+// people use for a trial topic (Testthema, Testkurs, Testraum, Testumgebung,
+// Testseite). Subjects stay allowed: the plural inside or at the end of a
+// name (Statistische Tests, A/B-Tests im Marketing, Software-Tests), a
+// leading „Test-" that shares its noun (Test- und Fragebogenkonstruktion),
+// and words that merely start with „test" (Testtheorie, Testate).
+var (
+	testWhole    = regexp.MustCompile(`(?i)^tests?$`)
+	testLeading  = regexp.MustCompile(`(?i)^test(?:[\s\p{Zs}]|-\p{L})`)
+	testTrailing = regexp.MustCompile(`(?i)(?:[\s\p{Zs}]|\p{L}-)test$`)
+	testCompound = regexp.MustCompile(`(?i)(?:^|[^\p{L}])(?:testthem|testkurs|testr[aä]um|testumgebung|testseite)`)
+)
+
+func isTestName(name string) bool {
+	name = strings.TrimFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Zs, r) })
+	return testWhole.MatchString(name) || testLeading.MatchString(name) ||
+		testTrailing.MatchString(name) || testCompound.MatchString(name)
+}
+
+// personTitleStart finds an academic title or a form of address: the dotted
+// abbreviations Prof., Dr., apl. in any case, the capitalised „Prof"
+// without a dot, and the words Professor(in), Herr(n), Frau. Dr and PD
+// without a dot are not titles („DR Kongo", „PD Forschung"); PD Dr. X is
+// still caught by its Dr.
+var personTitleStart = regexp.MustCompile(`(?:^|[^\p{L}])(?:((?i:prof|dr|apl)\.)|(Prof|(?i:professorin|professor|herrn|herr|frau))(?:$|[^\p{L}.]))`)
+
+// degreeToken is an abbreviation between a title and a name: „Dr.",
+// „rer.", „nat.", „med.", „-Ing." (Dr.-Ing.), „h.c.". Capitalised ones are
+// listed, and so are the lowercase ones, so a name that ends a sentence
+// („Prof. Weber.", „prof. müller.") stays a name.
+var degreeToken = regexp.MustCompile(`^-?(?:rer|nat|med|dent|vet|phil|jur|oec|pol|soc|theol|paed|habil|techn|agr|ing|sc|h|Dr|Ing|Dipl|PD|Prof)\.(?:\p{Ll}{1,3}\.)*`)
+
+// notNames are function words that follow Frau/Herr/a title in a phrase
+// rather than a person's name („Die Frau im Mittelalter", „Frau und
+// Gesellschaft", „Herr der Ringe", „Prof. für Informatik").
+var notNames = map[string]bool{
+	"und": true, "oder": true, "als": true, "wie": true, "im": true, "in": true, "am": true,
+	"an": true, "auf": true, "aus": true, "bei": true, "für": true, "mit": true, "von": true,
+	"vom": true, "zu": true, "zum": true, "zur": true, "über": true, "unter": true, "nach": true,
+	"vor": true, "ohne": true, "gegen": true, "der": true, "die": true, "das": true, "des": true,
+	"dem": true, "den": true, "ein": true, "eine": true, "einer": true, "eines": true,
+	"and": true, "or": true, "of": true, "the": true, "for": true, "at": true, "to": true,
+}
+
+func isNameSpace(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Zs, r) }
+
+// namesPerson reports whether name holds a title or form of address followed
+// by a person's name („Vorlesung Prof. Mustermann", „Sprechstunde Frau Dr.
+// Muster", „Fragen an Herrn Schmidt", „Dr. rer. nat. Müller", „Prof.Müller").
+// After a dotted title the name may be lowercase („prof. müller"); after
+// a title word it must be capitalised, so „Die Frau im Mittelalter" and
+// „Professur für …" name no one, and a function word never counts as a
+// name. A bare name without a title cannot be told from other words; „Frau
+// Holle" is flagged like any Frau + capitalised word.
+func namesPerson(name string) bool {
+	for _, m := range personTitleStart.FindAllStringSubmatchIndex(name, -1) {
+		dotted := m[2] >= 0
+		end := m[3]
+		if !dotted {
+			end = m[5]
+		}
+		if personNameAt(name[end:], dotted) {
+			return true
+		}
+	}
+	return false
+}
+
+// personNameAt reports whether rest, the text after a title, starts with a
+// person's name, after any degree tokens.
+func personNameAt(rest string, dotted bool) bool {
+	for {
+		trimmed := strings.TrimLeftFunc(rest, isNameSpace)
+		spaced := len(trimmed) < len(rest)
+		if !spaced && !dotted {
+			return false // the title word runs into something else
+		}
+		if loc := degreeToken.FindStringIndex(trimmed); loc != nil {
+			rest, dotted = trimmed[loc[1]:], true
+			continue
+		}
+		word := trimmed
+		if i := strings.IndexFunc(word, func(r rune) bool { return !unicode.IsLetter(r) }); i >= 0 {
+			word = word[:i]
+		}
+		if word == "" || notNames[strings.ToLower(word)] {
+			return false
+		}
+		first, _ := utf8.DecodeRuneInString(word)
+		return dotted || unicode.IsUpper(first)
+	}
+}
+
+// nameProblem reports why name may not be published, or "" when it may.
+func nameProblem(name string) string {
+	switch {
+	case name == "" || placeholderNames[strings.ToLower(name)]:
+		return NameMissing
+	case isTestName(name):
+		return NameTest
+	case namesPerson(name):
+		return NamePersonTitle
+	}
+	return ""
+}
+
 // Rule is one checkup rule with what was measured.
 type Rule struct {
 	ID    string `json:"id"`
@@ -53,6 +171,8 @@ type Rule struct {
 	Detail    string   `json:"detail,omitempty"`
 	// Items lists names that explain an unmet rule (failed files).
 	Items []string `json:"items,omitempty"`
+	// Reason says why a text rule is unmet (the name rule: Name*).
+	Reason string `json:"reason,omitempty"`
 }
 
 // Signals are numbers the admins see next to the rules; they never block.
@@ -196,10 +316,8 @@ func (c *Checker) Summaries(ctx context.Context, topics []SummaryInput, th kbfee
 func evaluate(content *Content, rating kbfeedback.RatingSummary, overdue int, th kbfeedback.Thresholds, newCategory string) []Rule {
 	var rules []Rule
 	name := strings.TrimSpace(content.Name)
-	rules = append(rules, Rule{
-		ID: RuleName, Group: GroupContent, Detail: name,
-		Met: name != "" && !placeholderNames[strings.ToLower(name)],
-	})
+	problem := nameProblem(name)
+	rules = append(rules, Rule{ID: RuleName, Group: GroupContent, Detail: name, Met: problem == "", Reason: problem})
 	desc := strings.TrimSpace(content.Description)
 	if desc == "" {
 		desc = strings.TrimSpace(content.HeaderText)

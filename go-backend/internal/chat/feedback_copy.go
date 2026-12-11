@@ -26,6 +26,11 @@ type feedbackCopy struct {
 	Answers         int             `json:"answers"`
 	Sources         int             `json:"sources"`
 	SettingsVersion *int            `json:"settingsVersion,omitempty"`
+	// CitationsHidden: the rater saw the answer without sources and
+	// citation markers. A topic copy keeps them for its KB admins, who may
+	// see citations; a technical copy drops them as the rater saw it, since
+	// the system admins who read it need no role on the topic.
+	CitationsHidden bool `json:"citationsHidden,omitempty"`
 }
 
 type copiedMessage struct {
@@ -61,7 +66,7 @@ func saveFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, 
 		}
 	}
 
-	copy, err := captureFeedbackCopy(ctx, tx, messageID, chatID, in.RedactCitations)
+	copy, err := captureFeedbackCopy(ctx, tx, messageID, chatID, in.CitationsHidden, technical)
 	if err != nil {
 		return err
 	}
@@ -124,7 +129,10 @@ func feedbackTranscript(ctx context.Context, tx pgx.Tx, messageID, chatID string
 	return path, nil
 }
 
-func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, redact bool) (feedbackCopy, error) {
+// captureFeedbackCopy freezes the rated branch. A technical copy of a rater
+// without citations loses sources and [n] markers (RedactMessagesForReader),
+// as the rater saw it; a topic copy keeps them (feedbackCopy.CitationsHidden).
+func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID string, citationsHidden, technical bool) (feedbackCopy, error) {
 	rows, err := feedbackTranscript(ctx, tx, messageID, chatID)
 	if err != nil {
 		return feedbackCopy{}, err
@@ -140,10 +148,10 @@ func captureFeedbackCopy(ctx context.Context, tx pgx.Tx, messageID, chatID strin
 		}
 		messages = append(messages, message)
 	}
-	if redact {
+	if technical && citationsHidden {
 		RedactMessagesForReader(messages)
 	}
-	var out feedbackCopy
+	out := feedbackCopy{CitationsHidden: citationsHidden}
 	err = tx.QueryRow(ctx, `SELECT m.created_at,
 		COALESCE((m.answer_diagnostics->>'settingsVersion')::int,
 		 (SELECT MAX(number) FROM kb_settings_versions WHERE kb_id = c.kb_id AND created_at <= m.created_at::timestamptz))
@@ -204,7 +212,9 @@ func saveTechnicalReport(ctx context.Context, tx pgx.Tx, messageID string, in Fe
 	}
 	// A new occurrence within the same window puts a previously fixed
 	// problem back into the open queue.
-	if _, err := tx.Exec(ctx, `UPDATE tech_report_groups SET status = 'new' WHERE id = $1 AND status = 'resolved'`, groupID); err != nil {
+	// It is unread again for the admins either way.
+	if _, err := tx.Exec(ctx, `UPDATE tech_report_groups
+		SET status = CASE WHEN status = 'resolved' THEN 'new' ELSE status END, read_at = NULL WHERE id = $1`, groupID); err != nil {
 		return fmt.Errorf("reopen technical report group: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO tech_reports (message_id, group_id, duration_ms)
