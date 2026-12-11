@@ -3,10 +3,12 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { FeedbackSection } from './FeedbackSection';
 import * as api from '../../../publication/api';
 import type { FeedbackItem, FeedbackItemsPage, FeedbackSummary } from '../../../publication/api';
+import * as format from '../../../publication/format';
 
-vi.mock('../../../contexts/ThemeContext', () => ({
-    useTheme: () => ({ t: (k: string) => k, language: 'de' }),
-}));
+// One stable value, as ThemeContext memoises it: a new `t` per render would
+// defeat the rows' memoisation the long-list tests measure.
+const theme = { t: (k: string) => k, language: 'de' };
+vi.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => theme }));
 const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
 vi.mock('../../../contexts/ToastContext', () => ({ useToast: () => toast }));
 vi.mock('../../../publication/api', async (importOriginal) => ({
@@ -15,6 +17,12 @@ vi.mock('../../../publication/api', async (importOriginal) => ({
     fetchFeedbackItems: vi.fn(),
     resolveFeedback: vi.fn(),
 }));
+
+// formatDate runs once per rendered row: its calls count the rows a change re-renders.
+vi.mock('../../../publication/format', async (importOriginal) => {
+    const original = await importOriginal<typeof import('../../../publication/format')>();
+    return { ...original, formatDate: vi.fn(original.formatDate) };
+});
 
 const summary = {
     rating: { count: 0, average: 0, distribution: [0, 0, 0, 0, 0] },
@@ -117,5 +125,42 @@ describe('FeedbackSection filter changes', () => {
         expect(vi.mocked(api.fetchFeedbackItems).mock.calls.filter(([, , c]) => c === 'c1')).toHaveLength(1);
         expect(screen.getAllByRole('listitem')).toHaveLength(52);
         expect(screen.queryByRole('button', { name: 'fbLoadMore' })).toBeNull();
+    });
+});
+
+// Oracle: CLAUDE.md § Frontend — one change to a long list re-renders one row,
+// and a quick dismissal is sent once per item.
+describe('FeedbackSection long list', () => {
+    it('re-renders only the row being dismissed and sends one resolve', async () => {
+        const rows = Array.from({ length: 400 }, (_, i) => item('long', i));
+        const dismissed = deferred<void>();
+        vi.mocked(api.resolveFeedback).mockReturnValue(dismissed.promise as never);
+        vi.mocked(api.fetchFeedbackItems).mockResolvedValue(page(rows));
+        render(<FeedbackSection kbId="kb1" footerSlot={null} onOpenSection={() => {}} onClose={() => {}} />);
+        const buttons = await screen.findAllByRole('button', { name: 'fbDismiss' });
+        expect(buttons).toHaveLength(400);
+        vi.mocked(format.formatDate).mockClear();
+
+        fireEvent.click(buttons[200]!);
+        fireEvent.click(buttons[200]!);
+
+        expect(buttons[200]).toBeDisabled();
+        expect(format.formatDate).toHaveBeenCalledTimes(1);
+        expect(api.resolveFeedback).toHaveBeenCalledTimes(1);
+        expect(api.resolveFeedback).toHaveBeenCalledWith('kb1', expect.objectContaining({ itemIds: ['a:long-200'] }));
+    });
+
+    it('renders only the new rows when a page is appended', async () => {
+        const first = Array.from({ length: 300 }, (_, i) => item('first', i));
+        const more = deferred<FeedbackItemsPage>();
+        vi.mocked(api.fetchFeedbackItems).mockImplementation((_kb, _state, cursor) =>
+            (cursor ? more.promise : Promise.resolve(page(first, 'c1'))));
+        render(<FeedbackSection kbId="kb1" footerSlot={null} onOpenSection={() => {}} onClose={() => {}} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'fbLoadMore' }));
+        vi.mocked(format.formatDate).mockClear();
+        await act(async () => { more.resolve(page(Array.from({ length: 50 }, (_, i) => item('second', i)))); });
+
+        expect(screen.getAllByRole('listitem')).toHaveLength(350);
+        expect(format.formatDate).toHaveBeenCalledTimes(50);
     });
 });

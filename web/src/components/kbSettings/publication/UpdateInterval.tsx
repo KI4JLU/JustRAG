@@ -4,7 +4,7 @@ import { useTheme } from '../../../contexts/ThemeContext';
 import { saveUpdateInterval } from '../../../publication/api';
 import { updateDue, type TopicFreshnessState } from './topicFreshness';
 import { fill, formatDate } from '../../../publication/format';
-import { userErrorMessage } from '../../../utils/userErrors';
+import { errorInfo, userErrorMessage } from '../../../utils/userErrors';
 
 /** The intervals offered; a stored other one (set before, or through the API) is offered too. */
 const INTERVAL_CHOICES = [1, 3, 6];
@@ -23,6 +23,8 @@ export function UpdateInterval({ kbId, freshness }: { kbId: string; freshness: T
             set(await saveUpdateInterval(kbId, months));
         } catch (err) {
             setError(userErrorMessage(err, t, { fallbackKey: 'updateIntervalSaveFailed' }));
+            // The topic became shared meanwhile: read the interval again so „none" is gone.
+            if (errorInfo(err).code === 'update_interval_required') reload();
         } finally {
             setBusy(false);
         }

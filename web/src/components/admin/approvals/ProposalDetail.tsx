@@ -71,6 +71,11 @@ export function ProposalDetail({ id, footerSlot, onBack }: { id: string; footerS
     const p = data?.proposal;
     const c = data?.checkup;
     const open = p ? isOpenStatus(p.status) : false;
+    // The category the topic gets on accept: the proposed one, else its current one.
+    // (Accepting links an existing category case-insensitively, so a same-name one keeps its spelling.)
+    const currentCategory = c?.content.categories[0];
+    const categoryChanges = !!p?.category && p.category.toLowerCase() !== (currentCategory ?? '').toLowerCase();
+    const shownCategory = categoryChanges ? p?.category : currentCategory ?? p?.category;
 
     return (
         <div className="@container flex flex-col gap-5">
@@ -135,8 +140,10 @@ export function ProposalDetail({ id, footerSlot, onBack }: { id: string; footerS
                                 <blockquote className="m-0 rounded-lg bg-surface-container-low px-4 py-3 text-sm text-on-surface">{p.note}</blockquote>
                             </section>
                         )}
-                        {p.newCategory && open && (
-                            <Alert tone="info" icon={<Info />}>{fill(t('apprNewCategory'), { name: p.newCategory })}</Alert>
+                        {categoryChanges && open && (
+                            <Alert tone="info" icon={<Info />}>
+                                {fill(t(p.newCategory ? 'apprNewCategory' : 'apprChangedCategory'), { name: p.category ?? '' })}
+                            </Alert>
                         )}
                         {p.declineReason && (
                             <Alert tone="error" icon={<Info />}>{fill(t('apprDeclinedWith'), { reason: p.declineReason })}</Alert>
@@ -183,7 +190,7 @@ export function ProposalDetail({ id, footerSlot, onBack }: { id: string; footerS
                             <h3 id="appr-preview" className="m-0 text-base font-semibold text-on-surface">{t('apprPreview')}</h3>
                             <Card className="flex flex-col gap-2 p-4">
                                 <span className="text-base font-semibold text-on-surface">{c.content.name}</span>
-                                {c.content.categories[0] || p.newCategory ? <Badge tone="neutral" className="self-start">{c.content.categories[0] ?? p.newCategory}</Badge> : null}
+                                {shownCategory ? <Badge tone="neutral" className="self-start">{shownCategory}</Badge> : null}
                                 <p className="m-0 line-clamp-4 text-sm text-on-surface-variant">{c.content.description || c.content.headerText || t('apprNoDescription')}</p>
                                 <span className="text-label-sm text-on-surface-variant">
                                     {[
@@ -338,7 +345,9 @@ function RequestReviewDialog({ id, kbName, defaultDays, asked, onClose, onDone }
         setBusy(true);
         try {
             const r = await requestReviews(id, picked.map((p) => p.id), days, note.trim());
-            toast.success(fill(t(r.requested === 1 ? 'apprRequestedOne' : 'apprRequestedMany'), { n: r.requested }));
+            const skipped = picked.filter((u) => r.alreadyAsked?.includes(u.id)).map(displayName);
+            const asked = fill(t(r.requested === 1 ? 'apprRequestedOne' : 'apprRequestedMany'), { n: r.requested });
+            toast.success(skipped.length > 0 ? `${asked}. ${fill(t('apprAlreadyAsked'), { names: skipped.join(', ') })}` : asked);
             onDone();
         } catch {
             toast.error(t('apprActionFailed'));

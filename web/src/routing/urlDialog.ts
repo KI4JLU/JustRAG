@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
 import { createBrowserHistory, type RouterHistory } from '@tanstack/react-router';
 
 /*
@@ -19,6 +19,10 @@ import { createBrowserHistory, type RouterHistory } from '@tanstack/react-router
  *     carried the parameter — replaces the URL without it.
  *   - A bare parameter (`?admin`) or an unknown value means the first value.
  *   - The path, the other parameters and the hash are left as they are.
+ *   - A view inside the dialog may keep its own state (the item it shows, its
+ *     filters) in the history ENTRY's state (`useEntryState`), not in the URL:
+ *     leaving for another page and coming back restores it, a section switch
+ *     or closing drops it, and no extra parameter outlives the dialog.
  *
  * Every write goes through the ROUTER'S history (`bindUrlDialogHistory`,
  * called by App.tsx): a bare `window.history` call is invisible to the router,
@@ -84,6 +88,12 @@ export interface UrlDialog<V extends string> {
   /** For a user who may not open it: ignore the parameter and take it off the URL, keeping the history as it is. */
   strip: () => void;
   useDialogState: () => UrlDialogState<V>;
+  /**
+   * Like useState, for a view inside the open dialog: the value is kept in the
+   * history entry (replaced, not pushed), so back from a page the view opened
+   * restores it. Read once on mount. Values must be structured-cloneable.
+   */
+  useEntryState: <T>(key: string, initial: T) => [T, (next: T) => void];
 }
 
 export function createUrlDialog<V extends string>(param: string, values: readonly V[]): UrlDialog<V> {
@@ -116,6 +126,15 @@ export function createUrlDialog<V extends string>(param: string, values: readonl
     delete rest.key;
     delete rest.__TSR_key;
     delete rest.__TSR_index;
+    return rest;
+  }
+
+  /** The entry state keys of views inside the dialog (useEntryState). */
+  const viewPrefix = `${marker}:`;
+  /** entryState without the views' own keys: a section switch or close drops them. */
+  function entryStateWithoutViews(): Record<string, unknown> {
+    const rest = entryState();
+    for (const k of Object.keys(rest)) if (k.startsWith(viewPrefix)) delete rest[k];
     return rest;
   }
 
@@ -154,7 +173,7 @@ export function createUrlDialog<V extends string>(param: string, values: readonl
 
   function setValue(value: V) {
     if (state.open && state.value !== value) {
-      write((h) => h.replace(urlWith(value), entryState()));
+      write((h) => h.replace(urlWith(value), entryStateWithoutViews()));
     }
     set({ ...state, value });
   }
@@ -171,13 +190,34 @@ export function createUrlDialog<V extends string>(param: string, values: readonl
     if (location().state[marker]) {
       writable().back();
     } else {
-      write((h) => h.replace(urlWith(null), entryState()));
+      write((h) => h.replace(urlWith(null), entryStateWithoutViews()));
     }
   }
 
   function strip() {
     if (!state.open) return;
-    write((h) => h.replace(urlWith(null), entryState()));
+    write((h) => h.replace(urlWith(null), entryStateWithoutViews()));
+  }
+
+  function writeEntry(key: string, value: unknown) {
+    if (!state.open) return;
+    const next = entryState();
+    if (value === undefined) delete next[viewPrefix + key];
+    else next[viewPrefix + key] = value;
+    const { pathname, search, hash } = location();
+    write((h) => h.replace(pathname + search + hash, next));
+  }
+
+  function useEntryState<T>(key: string, initial: T): [T, (next: T) => void] {
+    const [value, setValue] = useState<T>(() => {
+      const stored = state.open ? location().state[viewPrefix + key] : undefined;
+      return stored === undefined ? initial : stored as T;
+    });
+    const update = useCallback((next: T) => {
+      setValue(next);
+      writeEntry(key, next);
+    }, [key]);
+    return [value, update];
   }
 
   function subscribe(listener: () => void) {
@@ -190,6 +230,7 @@ export function createUrlDialog<V extends string>(param: string, values: readonl
     setOpen,
     setValue,
     strip,
+    useEntryState,
     useDialogState: () => useSyncExternalStore(subscribe, () => state),
   };
 }

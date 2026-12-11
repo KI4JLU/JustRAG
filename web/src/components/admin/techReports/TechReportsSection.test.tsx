@@ -6,6 +6,8 @@ import type { TechGroup } from '../../../publication/techReports';
 
 const theme = vi.hoisted(() => ({ t: (k: string) => k, language: 'de' }));
 vi.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => theme }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
+vi.mock('../../../contexts/ToastContext', () => ({ useToast: () => toast }));
 vi.mock('./TechReportDetail', () => ({ TechReportDetail: () => null }));
 vi.mock('../../../publication/techReports', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../publication/techReports')>()),
@@ -28,5 +30,17 @@ describe('TechReportsSection read state', () => {
         expect(screen.getAllByText('techUnreadState')).toHaveLength(2);
         fireEvent.click(screen.getByRole('button', { name: 'Kaputt' }));
         await waitFor(() => expect(reportsApi.markTechRead).toHaveBeenCalledWith('g1', true));
+    });
+
+    // Oracle: the reviewer, PR #268 — a refused mark-read puts the row back
+    // and keeps the list, with the error as a toast.
+    it('reverts a refused read mark and keeps the list', async () => {
+        vi.mocked(reportsApi.fetchTechReports).mockResolvedValue({ groups: [group({})], models: [], more: false });
+        vi.mocked(reportsApi.markTechRead).mockRejectedValueOnce(new Error('down'));
+        render(<TechReportsSection count={1} refreshCount={() => {}} />);
+        fireEvent.click(await screen.findByRole('button', { name: 'techMarkRead' }));
+        await waitFor(() => expect(toast.error).toHaveBeenCalledWith('techSaveFailed'));
+        expect(screen.getByText('techUnreadState')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Kaputt' })).toBeInTheDocument();
     });
 });

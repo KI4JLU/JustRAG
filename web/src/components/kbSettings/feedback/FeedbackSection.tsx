@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { FileText, Info, Lock, MessageSquare, Search, Star, ThumbsDown, ThumbsUp } from 'lucide-react';
 import {
     Badge, Button, Card, Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, FilterChips, IconTile, Item, ItemActions,
@@ -15,6 +15,7 @@ import {
 import { RatingBars, Stars } from '../../publication/parts';
 import { fill, formatAverage, formatDate, withRoles } from '../../../publication/format';
 import { FeedbackDetail } from './FeedbackDetail';
+import { useTopicEntryState } from '../../../hooks/useTopicSettings';
 
 interface Props {
     kbId: string;
@@ -34,7 +35,9 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
     const { t, language } = useTheme();
     const toast = useToast();
     const [summary, setSummary] = useState<FeedbackSummary | null>(null);
-    const [state, setState] = useState<FeedbackState>('open');
+    // The filter and the open item live in the history entry: back from a chat
+    // copy opened in an item returns to the same list with that item open.
+    const [state, setState] = useTopicEntryState<FeedbackState>('feedbackFilter', 'open');
     const [items, setItems] = useState<FeedbackItem[] | null>(null);
     // The cursor of the next page (null on the last one) and whether that
     // page is being fetched: one request per cursor, the button disabled
@@ -43,7 +46,11 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
     const [loadingMore, setLoadingMore] = useState(false);
     const moreInFlight = useRef<string | null>(null);
     const [failed, setFailed] = useState(false);
-    const [openItem, setOpenItem] = useState<string | null>(null);
+    const [openItem, setOpenItem] = useTopicEntryState<string | null>('feedbackItem', null);
+    // Items whose quick dismissal is on its way: one request per item (the
+    // ref blocks a double click at once), the row's button disabled meanwhile.
+    const dismissingRef = useRef(new Set<string>());
+    const [dismissing, setDismissing] = useState<ReadonlySet<string>>(() => new Set());
     // Every load (topic, filter, retry, back from an item) starts a new
     // generation; a response — „Mehr laden" included — lands only while its
     // generation is still the current one, so a slow answer for the previous
@@ -89,6 +96,21 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
         });
     };
 
+    const quickDismiss = useCallback(async (id: string) => {
+        if (dismissingRef.current.has(id)) return;
+        dismissingRef.current.add(id);
+        setDismissing(new Set(dismissingRef.current));
+        try {
+            await resolveFeedback(kbId, { itemIds: [id], action: 'no_change', note: '', notify: false });
+            loadCurrent.current();
+        } catch {
+            toast.error(t('fbResolveFailed'));
+        } finally {
+            dismissingRef.current.delete(id);
+            setDismissing(new Set(dismissingRef.current));
+        }
+    }, [kbId, t, toast]);
+
     if (openItem) {
         return (
             <FeedbackDetail
@@ -116,15 +138,6 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
 
     const answersTotal = summary ? summary.answers.positive + summary.answers.negative : 0;
     const positiveShare = summary && answersTotal > 0 ? Math.round((summary.answers.positive / answersTotal) * 100) : null;
-
-    const quickDismiss = async (item: FeedbackItem) => {
-        try {
-            await resolveFeedback(kbId, { itemIds: [item.id], action: 'no_change', note: '', notify: false });
-            loadCurrent.current();
-        } catch {
-            toast.error(t('fbResolveFailed'));
-        }
-    };
 
     return (
         <div className="@container flex flex-col gap-6 pt-6">
@@ -233,7 +246,7 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
                     <>
                         <ItemGroup variant="card" role="list">
                             {items.map((item) => (
-                                <FeedbackRow key={item.id} item={item} onOpen={() => setOpenItem(item.id)} onDismiss={() => void quickDismiss(item)} />
+                                <FeedbackRow key={item.id} item={item} dismissing={dismissing.has(item.id)} onOpen={setOpenItem} onDismiss={quickDismiss} />
                             ))}
                         </ItemGroup>
                         {nextCursor && (
@@ -253,7 +266,13 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
     );
 }
 
-function FeedbackRow({ item, onOpen, onDismiss }: { item: FeedbackItem; onOpen: () => void; onDismiss: () => void }) {
+/** One item of the list; memoised with stable callbacks, so a change to one item re-renders that row only. */
+const FeedbackRow = memo(function FeedbackRow({ item, dismissing, onOpen, onDismiss }: {
+    item: FeedbackItem;
+    dismissing: boolean;
+    onOpen: (id: string) => void;
+    onDismiss: (id: string) => Promise<void>;
+}) {
     const { t, language } = useTheme();
     const icon = item.kind === 'rating'
         ? <IconTile tone="warning" size="sm"><Star aria-hidden="true" /></IconTile>
@@ -264,7 +283,7 @@ function FeedbackRow({ item, onOpen, onDismiss }: { item: FeedbackItem; onOpen: 
         ? `„${item.comment}“`
         : item.kind === 'rating' ? fill(t('fbRatingNoComment'), { n: item.stars ?? 0 }) : t(item.rating === 'positive' ? 'fbHelpfulNoComment' : 'fbUnhelpfulNoComment');
     return (
-        <Item role="listitem" size="sm">
+        <Item role="listitem" size="sm" className="[contain-intrinsic-size:auto_4.5rem] [content-visibility:auto]">
             <ItemMedia>{icon}</ItemMedia>
             <ItemContent>
                 <ItemTitle className="w-full">
@@ -293,9 +312,9 @@ function FeedbackRow({ item, onOpen, onDismiss }: { item: FeedbackItem; onOpen: 
                 </ItemDescription>
             </ItemContent>
             <ItemActions>
-                {item.open && <Button variant="ghost" size="sm" onClick={onDismiss}>{t('fbDismiss')}</Button>}
-                <Button variant="outline" size="sm" onClick={onOpen}>{t('fbOpen')}</Button>
+                {item.open && <Button variant="ghost" size="sm" disabled={dismissing} onClick={() => void onDismiss(item.id)}>{t('fbDismiss')}</Button>}
+                <Button variant="outline" size="sm" onClick={() => onOpen(item.id)}>{t('fbOpen')}</Button>
             </ItemActions>
         </Item>
     );
-}
+});

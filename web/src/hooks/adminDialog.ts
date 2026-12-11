@@ -28,6 +28,8 @@ export const openAdminDialog = (section?: AdminSection) => dialog.open(section);
 export const setAdminDialogOpen = dialog.setOpen;
 export const setAdminDialogSection = dialog.setValue;
 export const stripAdminDialog = dialog.strip;
+/** useState for a view inside the admin dialog, restored by back from a page it opened (`urlDialog.ts`). */
+export const useAdminEntryState = dialog.useEntryState;
 
 export function useAdminDialog(): { open: boolean; section: AdminSection } {
   const { open, value } = dialog.useDialogState();

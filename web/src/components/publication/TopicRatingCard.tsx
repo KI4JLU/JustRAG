@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Lock, X } from 'lucide-react';
 import { Button, Card, IconAction, Textarea } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
+import { useAuth } from '../../contexts/AuthContext';
+import { STORAGE_NAMESPACE } from '../../hooks/useStoredFlag';
 import { useToast } from '../../contexts/ToastContext';
 import { fetchMyRating, saveRating, type MyRating } from '../../publication/api';
 import { fill, formatDate } from '../../publication/format';
@@ -14,12 +16,13 @@ const RATING_PROMPT_AFTER_CHATS = 3;
 const LATER_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_COMMENT = 2000;
 
-const storageKey = (kbId: string) => `topic-rating-prompt:${kbId}`;
+/** Per user and topic, so a second account on the same browser is asked on its own. */
+const storageKey = (userId: string, kbId: string) => `${STORAGE_NAMESPACE}topicRating.prompt.${userId}.${kbId}`;
 
 /** The viewer's own „Später" / „Nicht mehr fragen" (per browser; a convenience, not state). */
-function dismissed(kbId: string): boolean {
+function dismissed(key: string): boolean {
     try {
-        const raw = window.localStorage.getItem(storageKey(kbId));
+        const raw = window.localStorage.getItem(key);
         if (!raw) return false;
         if (raw === 'never') return true;
         return Date.now() - Number(raw) < LATER_MS;
@@ -28,9 +31,9 @@ function dismissed(kbId: string): boolean {
     }
 }
 
-function dismiss(kbId: string, value: 'never' | 'later') {
+function dismiss(key: string, value: 'never' | 'later') {
     try {
-        window.localStorage.setItem(storageKey(kbId), value === 'never' ? 'never' : String(Date.now()));
+        window.localStorage.setItem(key, value === 'never' ? 'never' : String(Date.now()));
     } catch {
         // Storage blocked: the card comes back next time, which is harmless.
     }
@@ -49,7 +52,9 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
     const { t, language } = useTheme();
     const toast = useToast();
     const [mine, setMine] = useState<MyRating | null>(null);
-    const [hidden, setHidden] = useState(() => dismissed(kbId));
+    const { user } = useAuth();
+    const promptKey = storageKey(user.id, kbId);
+    const [hidden, setHidden] = useState(() => dismissed(promptKey));
     const [stars, setStars] = useState(0);
     const [comment, setComment] = useState('');
     const [saving, setSaving] = useState(false);
@@ -75,7 +80,7 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
     if (hidden || ratedElsewhere || !mine || !mine.counts || mine.current || mine.chatCount < RATING_PROMPT_AFTER_CHATS) return null;
     const renewal = mine.stars !== undefined;
 
-    const close = (how: 'never' | 'later') => { dismiss(kbId, how); setHidden(true); };
+    const close = (how: 'never' | 'later') => { dismiss(promptKey, how); setHidden(true); };
     const submit = async () => {
         if (!stars) return;
         setSaving(true);

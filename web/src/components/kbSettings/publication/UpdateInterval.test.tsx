@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { UpdateInterval } from './UpdateInterval';
 import { updateDue, type TopicFreshnessState } from './topicFreshness';
 import { saveUpdateInterval, type TopicFreshness } from '../../../publication/api';
+import { HttpError } from '../../../utils/userErrors';
 
 vi.mock('../../../publication/api', () => ({ saveUpdateInterval: vi.fn() }));
 
@@ -78,5 +79,16 @@ describe('UpdateInterval', () => {
         render(<UpdateInterval kbId="kb1" freshness={state({ updateIntervalMonths: 12, updateIntervalRequired: true })} />);
         expect(segments()).toHaveLength(4);
         expect(segments()[3]).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    // Oracle: the reviewer, PR #268 — a topic shared meanwhile refuses „Ohne"
+    // (409 update_interval_required): the section reads the interval again.
+    it('reads the interval again when the server requires one now', async () => {
+        const freshness = state({ updateIntervalMonths: 6 });
+        vi.mocked(saveUpdateInterval).mockRejectedValue(new HttpError({ status: 409, code: 'update_interval_required' }));
+        render(<UpdateInterval kbId="kb1" freshness={freshness} />);
+        fireEvent.click(screen.getByRole('button', { name: 'updateIntervalNone' }));
+        expect(await screen.findByText('updateIntervalRequiredError')).toBeInTheDocument();
+        expect(freshness.reload).toHaveBeenCalledOnce();
     });
 });
