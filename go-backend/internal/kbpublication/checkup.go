@@ -81,8 +81,9 @@ var personTitleStart = regexp.MustCompile(`(?:^|[^\p{L}])(?:((?i:prof|dr|apl)\.)
 
 // degreeToken is an abbreviation between a title and a name: „Dr.",
 // „rer.", „nat.", „med.", „-Ing." (Dr.-Ing.), „h.c.". Capitalised ones are
-// listed, so a name that ends a sentence („Prof. Weber.") stays a name.
-var degreeToken = regexp.MustCompile(`^-?(?:\p{Ll}{1,6}|Dr|Ing|Dipl|PD|Prof)\.(?:\p{Ll}{1,3}\.)*`)
+// listed, and so are the lowercase ones, so a name that ends a sentence
+// („Prof. Weber.", „prof. müller.") stays a name.
+var degreeToken = regexp.MustCompile(`^-?(?:rer|nat|med|dent|vet|phil|jur|oec|pol|soc|theol|paed|habil|techn|agr|ing|sc|h|Dr|Ing|Dipl|PD|Prof)\.(?:\p{Ll}{1,3}\.)*`)
 
 // notNames are function words that follow Frau/Herr/a title in a phrase
 // rather than a person's name („Die Frau im Mittelalter", „Frau und

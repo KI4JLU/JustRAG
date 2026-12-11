@@ -47,6 +47,9 @@ func TestNameProblem(t *testing.T) {
 		"Sprechstunde Prof. Weber":     NamePersonTitle,
 		"Kurs Prof Weber":              NamePersonTitle,
 		"vorlesung prof. müller":       NamePersonTitle,
+		"vorlesung prof. müller.":      NamePersonTitle,
+		"Prof. Dr. med. dent. Weber.":  NamePersonTitle,
+		"Dr. h.c. Schmidt":             NamePersonTitle,
 		"Seminar PD Dr. Weber":         NamePersonTitle,
 		"Sprechstunde Prof. Weber.":    NamePersonTitle,
 		"Märchen Frau Holle":           NamePersonTitle, // Frau + capitalised word: ambiguous, flagged
