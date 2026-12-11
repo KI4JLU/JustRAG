@@ -102,15 +102,31 @@ describe('AdminSystemNoticeTab — templates', () => {
 
         expect(configs()).toMatchObject({
             system_notice_title: 'Wartung angekündigt',
+            system_notice_title_en: 'Scheduled maintenance',
+            system_notice_text_en: expect.stringContaining('[date]'),
             system_notice_tone: 'warning',
             system_notice_placement: 'banner',
             system_notice_enabled: 'false',
         });
+        expect(screen.getByText('Scheduled maintenance')).toBeInTheDocument();
         expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it('clears the previous translation when applying a German-only saved template', async () => {
+        const { configs } = renderTab({
+            ...NOTICE, system_notice_title_en: 'Old headline', system_notice_text_en: 'Old body',
+            system_notice_templates: JSON.stringify([{ name: 'Archiv', text: 'Nur Deutsch', tone: 'info', dismissible: true }]),
+        });
+        await userEvent.click(screen.getByRole('button', { name: 'systemNoticeTemplate' }));
+        await userEvent.click(await screen.findByRole('button', { name: /Archiv/ }));
+        expect(configs()).toMatchObject({ system_notice_text: 'Nur Deutsch', system_notice_text_en: '', system_notice_title_en: '' });
+        expect(document.querySelector('[data-placement]')).toHaveTextContent('Nur Deutsch');
     });
 
     it('saves the current form as a template on Enter, without submitting the notice', async () => {
         const { onSaveTemplates, onSubmit } = renderTab({ ...NOTICE, system_notice_placement: 'toast', system_notice_templates: '[]' });
+        await userEvent.type(screen.getByLabelText('systemNoticeTitleEn'), 'High demand');
+        await userEvent.type(screen.getByLabelText('systemNoticeTextEn'), 'Please wait.');
         await userEvent.click(screen.getByRole('button', { name: 'systemNoticeTemplate' }));
         await userEvent.type(await screen.findByLabelText('systemNoticeTemplateName'), 'Last{Enter}');
 
@@ -119,6 +135,8 @@ describe('AdminSystemNoticeTab — templates', () => {
             name: 'Last',
             title: '',
             text: NOTICE.system_notice_text,
+            titleEn: 'High demand',
+            textEn: 'Please wait.',
             tone: 'warning',
             placement: 'toast',
             dismissible: true,

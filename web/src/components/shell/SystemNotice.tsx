@@ -45,7 +45,7 @@ export function SystemNoticeAlert({ notice, onDismiss, live, time }: SystemNotic
       onDismiss={onDismiss}
       dismissLabel={t('systemNoticeDismiss')}
     >
-      {notice.title && <AlertTitle time={time}>{notice.title}</AlertTitle>}
+      {(notice.title || time) && <AlertTitle time={time}>{notice.title}</AlertTitle>}
       <AlertDescription className="whitespace-pre-line">{notice.text}</AlertDescription>
       {notice.link && (
         <AlertAction>

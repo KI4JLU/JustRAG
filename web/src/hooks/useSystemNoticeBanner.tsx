@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Stack } from '@ki4jlu/design-system';
+import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
 import { useAppUpdate } from '../contexts/AppUpdateContext';
 import { AppUpdateAlert, SystemNoticeAlert } from '../components/shell/SystemNotice';
@@ -106,7 +107,8 @@ const NONE: SystemNoticeSlots = { notice: null, status: null, statusPosition: 't
  */
 export function useSystemNoticeBanner(returnFocusTo?: () => HTMLElement | null): SystemNoticeSlots {
   const { siteConfigs } = useAuth();
-  const notice = useMemo(() => readSystemNotice(siteConfigs), [siteConfigs]);
+  const { language } = useTheme();
+  const notice = useMemo(() => readSystemNotice(siteConfigs, language), [siteConfigs, language]);
   const [dismissed, setDismissed] = useState(readDismissed);
   // The version on screen, if any: only a notice that is shown is "seen".
   const shown = notice && !(notice.dismissible && dismissed === notice.version) ? notice.version : undefined;

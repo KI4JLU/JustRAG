@@ -36,7 +36,7 @@ export const ADMIN_SEARCH_KEYS: Record<AdminSection, readonly string[]> = {
     extensions: ['extensionTranslation', 'translatorEnabled', 'translatorDefaultTargetLanguage', 'translatorModel'],
     notice: [
         'systemNoticeEnabled', 'systemNoticeEdit', 'systemNoticeTone', 'systemNoticePlacement', 'systemNoticeTitle',
-        'systemNoticeTemplate', 'systemNoticeText', 'systemNoticeLink', 'systemNoticeLinkUrl', 'systemNoticeLinkLabel',
+        'systemNoticeTitleEn', 'systemNoticeTextEn', 'systemNoticeTemplate', 'systemNoticeText', 'systemNoticeLink', 'systemNoticeLinkUrl', 'systemNoticeLinkLabel',
         'systemNoticeDismissible', 'systemNoticePreview', 'systemNoticeTemplateName',
     ],
     'kb-overview': [

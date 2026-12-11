@@ -1,5 +1,5 @@
 import type { AppNotification, NotificationCategory, NotificationType } from './api';
-import { isSafeNoticeHref } from '../utils/systemNotice';
+import { isSafeNoticeHref, localizedNoticeCopy } from '../utils/systemNotice';
 
 /*
  * A notification's copy, rendered client-side from `type` + `data` (the
@@ -51,7 +51,7 @@ const SOURCE_KEYS: Record<string, string> = {
   rss: 'notifSourceRss', crawl: 'notifSourceCrawl', confluence: 'notifSourceConfluence', git: 'notifSourceGit',
 };
 
-export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', lang = 'de'): NotificationCopy {
+export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', language: Lang = 'de'): NotificationCopy {
   const d = n.data ?? {};
   const kb = str(d.kbTitle);
   const count = num(d.count) ?? 1;
@@ -201,7 +201,7 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
     case 'publication_review_requested':
       return {
         title: fill(t('notifPubReviewRequestedTitle'), { kb: kb ?? '' }),
-        body: fill(t('notifPubReviewRequestedBody'), { date: shortDate(str(d.dueAt), lang) }),
+        body: fill(t('notifPubReviewRequestedBody'), { date: shortDate(str(d.dueAt), language) }),
         action: openTopic,
       };
     case 'publication_recommendation': {
@@ -215,7 +215,7 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
     case 'publication_review_due':
       return {
         title: fill(t('notifPubReviewDueTitle'), { kb: kb ?? '' }),
-        body: fill(t('notifPubReviewDueBody'), { date: shortDate(str(d.dueAt), lang) }),
+        body: fill(t('notifPubReviewDueBody'), { date: shortDate(str(d.dueAt), language) }),
         action: openTopic,
       };
     case 'publication_accepted':
@@ -231,11 +231,13 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
         action: n.kbId ? { label: t('notifActionOpenPublication'), target: { kind: 'open-topic-settings', kbId: n.kbId, section: 'publication' } } : undefined,
       };
     case 'announcement': {
-      const text = str(d.text);
+      const { title, text } = localizedNoticeCopy({
+        title: str(d.title), text: str(d.text), titleEn: str(d.titleEn), textEn: str(d.textEn),
+      }, language);
       const href = safeLink(str(d.linkUrl));
       return {
-        title: str(d.title) ?? text ?? t('notifAnnouncementTitle'),
-        body: str(d.title) ? text : undefined,
+        title: title || text || t('notifAnnouncementTitle'),
+        body: title && text ? text : undefined,
         action: href ? { label: str(d.linkLabel) ?? href, target: { kind: 'link', href, label: str(d.linkLabel) ?? href } } : undefined,
       };
     }
