@@ -35,6 +35,10 @@ var (
 	// ErrNotAMember means the acting user has no kb_members row for this KB.
 	ErrNotAMember  = errors.New("kbmembers: not a member")
 	ErrNotJoinable = errors.New("kbmembers: only published public topics can be joined")
+	// ErrKeepChatsUnavailable means a leave asked to keep the chats, but
+	// the caller has no role on the KB once the membership is gone (a
+	// private or staged topic), so the kept chats would be unreachable.
+	ErrKeepChatsUnavailable = errors.New("kbmembers: chats cannot be kept after leaving")
 )
 
 // Member is one row of a KB's member listing, joined with display identity.
@@ -319,7 +323,9 @@ func (s *PGStore) JoinPublicKB(ctx context.Context, kbID, userID, sysRole string
 	return joined, err
 }
 
-// LeaveKB only removes chats when the member requests it. Guard the DELETE
+// LeaveKB only removes chats when the member requests it; keeping them
+// takes a role on the KB after leaving (ErrKeepChatsUnavailable, nothing
+// changed otherwise). Guard the DELETE
 // itself because a concurrent ownership transfer may have promoted the member.
 // An expert review's access that has expired is no membership
 // (kbaccess.ActiveMemberSQL): there is nothing to leave (ErrNotAMember), and
@@ -350,6 +356,18 @@ func (s *PGStore) LeaveKB(ctx context.Context, kbID, userID string, deleteChats 
 				return fmt.Errorf("LeaveKB: classify: %w", err)
 			}
 			return ErrOwnerImmutable
+		}
+		if !deleteChats {
+			// Kept chats are only listed where the KB is visible (the
+			// chat history joins kbaccess.VisibleKBsCTE): without a role
+			// after leaving they would vanish and never be cleaned up.
+			reachable, err := reachableWithoutMembership(ctx, tx, kbID, userID)
+			if err != nil {
+				return fmt.Errorf("LeaveKB: %w", err)
+			}
+			if !reachable {
+				return ErrKeepChatsUnavailable
+			}
 		}
 		if deleteChats {
 			// The agent chat's ADK sessions and runs (app 'agentchat', id /
@@ -383,15 +401,23 @@ func (s *PGStore) LeaveKB(ctx context.Context, kbID, userID string, deleteChats 
 
 // forgetFiltersIfUnreachable drops userID's favorite and category links on
 // kbID (kbfilters.ForgetKB) when, with their kb_members row already deleted in
-// tx, they no longer resolve to any role on the KB. The decision is the real
-// ladder — kbaccess.EffectiveRole with an empty member role — fed from the KB
-// and user rows read inside the same transaction, not a SQL copy of it. A
-// published public KB still grants view, so the star there survives a leave or
-// a removal; a private or staged KB does not, so it goes.
-//
-// No row for the pair (KB or user vanished concurrently) means there is
-// nothing left to see either, so the filters are dropped.
+// tx, they no longer resolve to any role on the KB (reachableWithoutMembership).
+// A published public KB still grants view, so the star there survives a leave
+// or a removal; a private or staged KB does not, so it goes.
 func forgetFiltersIfUnreachable(ctx context.Context, tx pgx.Tx, kbID, userID string) error {
+	reachable, err := reachableWithoutMembership(ctx, tx, kbID, userID)
+	if err != nil || reachable {
+		return err
+	}
+	return kbfilters.ForgetKB(ctx, tx, userID, kbID)
+}
+
+// reachableWithoutMembership reports whether userID resolves to a role on
+// kbID without a kb_members row. The decision is the real ladder —
+// kbaccess.EffectiveRole with an empty member role — fed from the KB and user
+// rows read inside tx, not a SQL copy of it. No row for the pair (KB or user
+// vanished concurrently) means there is nothing left to see: false.
+func reachableWithoutMembership(ctx context.Context, tx pgx.Tx, kbID, userID string) (bool, error) {
 	var (
 		kb      kbaccess.KnowledgeBase
 		sysRole string
@@ -403,13 +429,11 @@ func forgetFiltersIfUnreachable(ctx context.Context, tx pgx.Tx, kbID, userID str
 		Scan(&kb.ID, &kb.IsGlobal, &kb.IsPublished, &sysRole)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		// Fall through to the cleanup below.
+		return false, nil
 	case err != nil:
-		return fmt.Errorf("read KB and user for filter cleanup: %w", err)
-	case kbaccess.EffectiveRole(&kb, sysRole, "") != "":
-		return nil
+		return false, fmt.Errorf("read KB and user: %w", err)
 	}
-	return kbfilters.ForgetKB(ctx, tx, userID, kbID)
+	return kbaccess.EffectiveRole(&kb, sysRole, "") != "", nil
 }
 
 // CountOwnChats backs the leave-confirmation dialog, which names how many chats

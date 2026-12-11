@@ -406,6 +406,9 @@ func (h *Handler) leave(w http.ResponseWriter, r *http.Request, deleteChats bool
 			"the owner cannot leave — transfer ownership or delete the knowledge base")
 	case errors.Is(err, ErrNotAMember):
 		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "not a member of this knowledge base")
+	case errors.Is(err, ErrKeepChatsUnavailable):
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusConflict, LeaveKeepUnavailableCode,
+			"chats can only be kept on a topic you can still see after leaving")
 	case err != nil:
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to leave: %w", err))
 	default:
@@ -413,12 +416,22 @@ func (h *Handler) leave(w http.ResponseWriter, r *http.Request, deleteChats bool
 	}
 }
 
+// LeaveKeepUnavailableCode is the error code of POST /leave with
+// {"deleteChats": false} when the caller has no role on the KB once the
+// membership is gone (ErrKeepChatsUnavailable). Nothing was changed.
+const LeaveKeepUnavailableCode = "kb_leave_keep_unavailable"
+
 type membershipImpactResponse struct {
 	ChatCount int `json:"chatCount"`
+	// CanKeepChats: POST /leave may keep the chats — the caller still
+	// resolves to a role on the KB without the membership (a published
+	// public topic). False: only leaving with the chats deleted works.
+	CanKeepChats bool `json:"canKeepChats"`
 }
 
-// MembershipImpact counts the chats offered for deletion in the leave dialog.
-// Check membership first because implicit public viewers have nothing to leave.
+// MembershipImpact counts the chats offered for deletion in the leave dialog
+// and says whether they may be kept (canKeepChats). Check membership first
+// because implicit public viewers have nothing to leave.
 func (h *Handler) MembershipImpact(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -443,7 +456,13 @@ func (h *Handler) MembershipImpact(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteInternalErrorCtx(ctx, w, fmt.Errorf("failed to count chats: %w", err))
 		return
 	}
-	httputil.WriteJSONCtx(ctx, w, http.StatusOK, membershipImpactResponse{ChatCount: n})
+	// The answer LeaveKB gives for the same KB state: the ladder without
+	// the member row (kbmembers.reachableWithoutMembership).
+	canKeep := false
+	if access := kbaccess.AccessFromContext(ctx); access != nil && access.KB != nil {
+		canKeep = kbaccess.EffectiveRole(access.KB, user.Role, "") != ""
+	}
+	httputil.WriteJSONCtx(ctx, w, http.StatusOK, membershipImpactResponse{ChatCount: n, CanKeepChats: canKeep})
 }
 
 // normalizeUsernames trims, lowercases, drops empties, and dedupes

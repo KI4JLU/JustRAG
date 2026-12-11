@@ -896,3 +896,55 @@ func (s *leaveSpy) LeaveKB(ctx context.Context, kbID, userID string, deleteChats
 	*s.called = true
 	return s.mockStore.LeaveKB(ctx, kbID, userID, deleteChats)
 }
+
+// Oracle: API.md, POST /leave — a keep-leave the store refuses
+// (ErrKeepChatsUnavailable) is 409 with code kb_leave_keep_unavailable.
+func TestLeave_KeepUnavailableIsConflict(t *testing.T) {
+	store := &mockStore{leaveErr: kbmembers.ErrKeepChatsUnavailable}
+	rr := httptest.NewRecorder()
+	kbmembers.NewHandler(store, &mockPending{}).Leave(rr, leaveRequest(t, http.MethodPost, "/api/kb/kb-1/leave", `{"deleteChats":false}`))
+	var body struct {
+		Code string `json:"code"`
+	}
+	_ = json.NewDecoder(rr.Body).Decode(&body)
+	if rr.Code != http.StatusConflict || body.Code != kbmembers.LeaveKeepUnavailableCode {
+		t.Fatalf("got %d code %q, want 409 %s", rr.Code, body.Code, kbmembers.LeaveKeepUnavailableCode)
+	}
+}
+
+// Oracle: API.md, GET /membership/impact — canKeepChats is true exactly when
+// the caller still resolves to a role without the membership: a published
+// public topic, or any topic for a superadmin; not a private or staged one.
+func TestMembershipImpact_CanKeepChats(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		global, published bool
+		sysRole           string
+		want              bool
+	}{
+		{"published public", true, true, auth.RoleUser, true},
+		{"staged public", true, false, auth.RoleUser, false},
+		{"private", false, true, auth.RoleUser, false},
+		{"private, superadmin", false, true, auth.RoleSuperAdmin, true},
+	} {
+		store := &mockStore{role: kbaccess.RoleView}
+		req := httptest.NewRequest(http.MethodGet, "/api/kb/kb-1/membership/impact", nil)
+		req.SetPathValue("id", "kb-1")
+		ctx := kbaccess.WithAccess(req.Context(), &kbaccess.KBAccessResult{
+			KB:   &kbaccess.KnowledgeBase{ID: "kb-1", IsGlobal: tc.global, IsPublished: tc.published},
+			Role: kbaccess.RoleView,
+		})
+		ctx = auth.WithUser(ctx, &auth.Claims{ID: "user-2", Role: tc.sysRole})
+		rr := httptest.NewRecorder()
+		kbmembers.NewHandler(store, &mockPending{}).MembershipImpact(rr, req.WithContext(ctx))
+		var got struct {
+			CanKeepChats bool `json:"canKeepChats"`
+		}
+		if err := json.NewDecoder(rr.Body).Decode(&got); err != nil || rr.Code != http.StatusOK {
+			t.Fatalf("%s: %d %v", tc.name, rr.Code, err)
+		}
+		if got.CanKeepChats != tc.want {
+			t.Errorf("%s: canKeepChats = %v, want %v", tc.name, got.CanKeepChats, tc.want)
+		}
+	}
+}
