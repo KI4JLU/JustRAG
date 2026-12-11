@@ -8,7 +8,7 @@ import { fromShortId, toShortId } from './shortId';
 export type PageView =
   | 'my-topics' | 'shared-topics' | 'discover' | 'files' | 'translator'
   | 'terms' | 'privacy' | 'accessibility'
-  | 'notifications';
+  | 'notifications' | 'transcription';
 
 /** Views of one topic; the topic id is part of the URL. */
 export type KbScopedView = 'kb';
@@ -68,6 +68,7 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/translator': return { view: 'translator' };
     case '/join-glossary/$token': return { view: 'join-glossary', token: params.token };
     case '/notifications': return { view: 'notifications' };
+    case '/transcription': return { view: 'transcription' };
     case '/files': return { view: 'files' };
     case '/terms': return { view: 'terms' };
     case '/privacy': return { view: 'privacy' };
@@ -125,6 +126,7 @@ export function useAppNavigate(): AppNavigate {
       case 'discover': void navigate({ to: '/discover', replace }); return;
       case 'translator': void navigate({ to: '/translator', replace }); return;
       case 'notifications': void navigate({ to: '/notifications', replace }); return;
+      case 'transcription': void navigate({ to: '/transcription', replace }); return;
       case 'files': void navigate({ to: '/files', replace }); return;
       case 'terms': case 'privacy': case 'accessibility': void navigate({ to: LEGAL_PATHS[target.view], replace }); return;
       case 'kb': void navigate({ to: '/kb/$kbId', params: { kbId: toShortId(target.kbId) }, replace }); return;
