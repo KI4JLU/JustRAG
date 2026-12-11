@@ -91,7 +91,10 @@ func putRating(ctx context.Context, pool *pgxpool.Pool, kbID, userID string, sta
 		ON CONFLICT (kb_id, user_id) DO UPDATE
 		SET stars = EXCLUDED.stars, comment = EXCLUDED.comment,
 		    resolution_id = NULL, updated_at = now()`, kbID, userID, stars, comment)
-	return err
+	if err != nil {
+		return fmt.Errorf("putRating: %w", err)
+	}
+	return nil
 }
 
 // answer adds a chat turn by userID whose answer got feedback; it returns
@@ -261,8 +264,10 @@ func TestResolveAndReopen(t *testing.T) {
 	if sum.Open != 0 {
 		t.Errorf("open after resolve = %d", sum.Open)
 	}
-	if err := putRating(ctx, pool, f.kb, f.bob, 2, &comment); err != nil {
-		t.Fatal(err)
+	// RateIfAllowed needs an own ordinary chat of bob's.
+	exec(t, pool, `INSERT INTO chats (kb_id, user_id) VALUES ($1::uuid, $2::uuid)`, f.kb, f.bob)
+	if ok, err := store.RateIfAllowed(ctx, f.kb, f.bob, 2, &comment); err != nil || !ok {
+		t.Fatalf("change rating: stored=%v err=%v", ok, err)
 	}
 	sum, _ = store.Summary(ctx, f.kb, kbfeedback.DefaultThresholds)
 	if sum.Open != 1 {
