@@ -24,7 +24,9 @@ var publicConfigKeys = map[string]bool{
 	// The system notice is shown to every user (system_notice.go).
 	"system_notice_enabled":     true,
 	"system_notice_title":       true,
+	"system_notice_title_en":    true,
 	"system_notice_text":        true,
+	"system_notice_text_en":     true,
 	"system_notice_tone":        true,
 	"system_notice_placement":   true,
 	"system_notice_dismissible": true,
