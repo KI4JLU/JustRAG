@@ -63,10 +63,10 @@ func (h *Handler) ListAnnouncements(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSONCtx(ctx, w, http.StatusOK, resp)
 }
 
-// AnnouncementValidator checks an edited announcement's content (title,
-// text, tone, linkURL, linkLabel); the app wires the system notice's rules
+// AnnouncementValidator checks both language versions, tone and link
+// of an edited announcement using the system notice's rules
 // (siteconfig.ValidateNoticeContent). Nil accepts any non-empty text.
-type AnnouncementValidator func(title, text, tone, linkURL, linkLabel string) error
+type AnnouncementValidator func(title, text, titleEn, textEn, tone, linkURL, linkLabel string) error
 
 // SetAnnouncementValidator sets the validator EditAnnouncement uses.
 func (h *Handler) SetAnnouncementValidator(v AnnouncementValidator) { h.validateAnnouncement = v }
@@ -108,20 +108,43 @@ func (h *Handler) DeleteAnnouncement(w http.ResponseWriter, r *http.Request) {
 	h.broadcastAction(w, r, h.store.DeleteBroadcast)
 }
 
+// AnnouncementEdit carries the replacement German content and optional English changes.
+type AnnouncementEdit struct {
+	Title     string  `json:"title"`
+	Text      string  `json:"text"`
+	TitleEn   *string `json:"titleEn"`
+	TextEn    *string `json:"textEn"`
+	Tone      string  `json:"tone"`
+	LinkURL   string  `json:"linkUrl"`
+	LinkLabel string  `json:"linkLabel"`
+}
+
+func (edit AnnouncementEdit) merge(titleEn, textEn string) Announcement {
+	if edit.TitleEn != nil {
+		titleEn = strings.TrimSpace(*edit.TitleEn)
+	}
+	if edit.TextEn != nil {
+		textEn = strings.TrimSpace(*edit.TextEn)
+	}
+	a := Announcement{
+		Title: strings.TrimSpace(edit.Title), Text: strings.TrimSpace(edit.Text), Tone: edit.Tone,
+		TitleEn: titleEn, TextEn: textEn,
+		LinkURL: strings.TrimSpace(edit.LinkURL), LinkLabel: strings.TrimSpace(edit.LinkLabel),
+	}
+	if a.LinkURL == "" {
+		a.LinkLabel = ""
+	}
+	return a
+}
+
 // EditAnnouncement handles PATCH /api/admin/announcements/{id} with
-// {title?, text, tone, linkUrl?, linkLabel?}: the content changes in place in
+// {title?, text, titleEn?, textEn?, tone, linkUrl?, linkLabel?}: the content changes in place in
 // every entry — no new notification, read state kept. 400
 // announcement_invalid (the system notice's rules), 409
 // announcement_not_editable for a release entry, 404.
 func (h *Handler) EditAnnouncement(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var body struct {
-		Title     string `json:"title"`
-		Text      string `json:"text"`
-		Tone      string `json:"tone"`
-		LinkURL   string `json:"linkUrl"`
-		LinkLabel string `json:"linkLabel"`
-	}
+	var body AnnouncementEdit
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
@@ -133,16 +156,10 @@ func (h *Handler) EditAnnouncement(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(ctx, w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
-	a := Announcement{
-		Title: strings.TrimSpace(body.Title), Text: strings.TrimSpace(body.Text), Tone: body.Tone,
-		LinkURL: strings.TrimSpace(body.LinkURL), LinkLabel: strings.TrimSpace(body.LinkLabel),
-	}
-	if a.LinkURL == "" {
-		a.LinkLabel = ""
-	}
+	a := body.merge("", "")
 	var verr error
 	if h.validateAnnouncement != nil {
-		verr = h.validateAnnouncement(a.Title, a.Text, a.Tone, a.LinkURL, a.LinkLabel)
+		verr = h.validateAnnouncement(a.Title, a.Text, a.TitleEn, a.TextEn, a.Tone, a.LinkURL, a.LinkLabel)
 	} else if a.Text == "" {
 		verr = errors.New("text: must not be empty")
 	}
@@ -151,6 +168,6 @@ func (h *Handler) EditAnnouncement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.broadcastAction(w, r, func(ctx context.Context, id string) error {
-		return h.store.EditBroadcast(ctx, id, a.data(), a.key())
+		return h.store.EditBroadcast(ctx, id, body)
 	})
 }

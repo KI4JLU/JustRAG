@@ -2,6 +2,7 @@ package notifications
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,43 @@ import (
 	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/chatturn"
 )
+
+func TestAnnouncementEditMergesEnglishFieldsIndependently(t *testing.T) {
+	for _, tc := range []struct{ patch, titleEn, textEn string }{
+		{`{"text":"Korrigiert","tone":"info"}`, "Maintenance", "Please wait"},
+		{`{"text":"Korrigiert","tone":"info","titleEn":""}`, "", "Please wait"},
+		{`{"text":"Korrigiert","tone":"info","textEn":""}`, "Maintenance", ""},
+		{`{"text":"Korrigiert","tone":"info","textEn":"  Updated  "}`, "Maintenance", "Updated"},
+	} {
+		var edit AnnouncementEdit
+		if err := json.Unmarshal([]byte(tc.patch), &edit); err != nil {
+			t.Fatal(err)
+		}
+		want := Announcement{Text: "Korrigiert", Tone: "info", TitleEn: tc.titleEn, TextEn: tc.textEn}
+		if got := edit.merge("Maintenance", "Please wait"); got != want {
+			t.Errorf("merge %s: got %+v, want %+v", tc.patch, got, want)
+		}
+	}
+}
+
+func TestBilingualAnnouncement(t *testing.T) {
+	original := Announcement{Title: "Wartung", Text: "Bitte warten", Tone: "info"}
+	translated := original
+	translated.TitleEn = "Maintenance"
+	if translated.key() != original.key() {
+		t.Fatal("an English title alone must not rebroadcast the German fallback")
+	}
+	translated.TextEn = "Please wait"
+	data := translated.data()
+	if data["titleEn"] != translated.TitleEn || data["textEn"] != translated.TextEn || data["text"] != original.Text {
+		t.Fatalf("bilingual feed data: %v", data)
+	}
+	edited := translated
+	edited.TextEn = "Back at noon"
+	if translated.key() == original.key() || translated.key() == edited.key() {
+		t.Fatal("changing the translation must create a distinct broadcast")
+	}
+}
 
 // Oracle: the contract's type table — every type has exactly the category
 // listed there, and the announcements category is what the badge excludes.

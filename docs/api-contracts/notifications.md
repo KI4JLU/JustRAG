@@ -51,7 +51,7 @@ Delivery = "in_app" | "email" | "off"   // "email" = in-app AND an e-mail
 | `chat_shared` | shares | `chatTitle` | no (no producer yet: chat sharing ships later) |
 | `ingest_completed` | processing | `kbTitle`, `count`, `fileName?` (only while `count` = 1) | yes, one unread entry per topic |
 | `ingest_failed` | processing | `kbTitle`, `fileName?`, `reason?` (server error text) | no |
-| `announcement` | announcements | `title?`, `text`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
+| `announcement` | announcements | `title?`, `text`, `titleEn?`, `textEn?`, `tone` (`neutral` \| `info` \| `warning` \| `error`), `linkUrl?`, `linkLabel?` | no |
 | `release` | announcements | `version` (e.g. `v26.12.1`) | no |
 
 `fileName`, `reason` and `fileId` are left out when the uploader's current role may not see the
@@ -208,7 +208,7 @@ entries (`release`), newest first. 200:
 {
   items: {
     id: string, type: "announcement" | "release", createdAt: string,
-    data: object,              // as in the feed: announcement {title?, text, tone, linkUrl?, linkLabel?},
+    data: object,              // as in the feed: announcement {title?, text, titleEn?, textEn?, tone, linkUrl?, linkLabel?},
                                // release {version}; {} for an old broadcast whose rows were all pruned
     recipients: number | null, // users the fan-out reached (delivery "off" and disabled accounts get no entry);
                                // null for a broadcast from before migration 0110 (not known)
@@ -220,13 +220,14 @@ entries (`release`), newest first. 200:
 }
 ```
 `?limit=` (default 20; clamped to 1–100), `?before=<nextCursor>`. 400 on a non-numeric limit or a
-malformed cursor. Deleted broadcasts are not listed.
+malformed cursor. Deleted broadcasts are not listed. The feed and history display the English title and body in the English UI when `textEn` contains non-whitespace text. Otherwise they display the German title and body.
 
 Admin actions on one item (all `204`, `404` for an unknown or deleted id; every open stream then
 gets an `unread` event and the clients refetch their lists):
-- `PATCH /api/admin/announcements/{id}` with `{ title?, text, tone, linkUrl?, linkLabel? }` — corrects
+- `PATCH /api/admin/announcements/{id}` with `{ title?, text, titleEn?, textEn?, tone, linkUrl?, linkLabel? }` — corrects
   an announcement in place in every entry (and in the history): no new notification, no e-mail, read
-  state kept. Validated like the system notice (`400 announcement_invalid`); a release entry has no
+  state kept. Omitting either English field preserves its stored value. Sending `""` clears that field.
+  Validated like the system notice (`400 announcement_invalid`); a release entry has no
   text of its own (`409 announcement_not_editable`).
 - `POST …/{id}/withdraw` — its entries leave every feed; they are kept as they are
   (`notifications_withdrawn`, same 90-day retention).

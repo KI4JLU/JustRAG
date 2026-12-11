@@ -15,8 +15,11 @@ package notifications_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -570,12 +573,13 @@ func TestBroadcastAdminActions(t *testing.T) {
 	s := notifications.NewStore(pool)
 	a := makeUser(t, pool, "")
 	key := "announcement:admin-" + uuid.NewString()
+	corrected := "Korrigiert " + key
 	t.Cleanup(func() {
 		pool.Exec(ctx, `DELETE FROM notifications WHERE broadcast_id IN (SELECT id FROM notification_broadcasts WHERE key = $1)`, key)           //nolint:errcheck
 		pool.Exec(ctx, `DELETE FROM notifications_withdrawn WHERE broadcast_id IN (SELECT id FROM notification_broadcasts WHERE key = $1)`, key) //nolint:errcheck
-		pool.Exec(ctx, `DELETE FROM notification_broadcasts WHERE key = $1`, key)                                                                //nolint:errcheck
+		pool.Exec(ctx, `DELETE FROM notification_broadcasts WHERE key = $1 OR (deleted_at IS NOT NULL AND data->>'text' = $2)`, key, corrected)  //nolint:errcheck
 	})
-	res, err := s.Broadcast(ctx, key, notifications.TypeAnnouncement, map[string]any{"text": "Alt", "tone": "info"})
+	res, err := s.Broadcast(ctx, key, notifications.TypeAnnouncement, map[string]any{"text": "Alt", "tone": "info", "titleEn": "Notice", "textEn": "Original"})
 	if err != nil || res.BroadcastID == "" {
 		t.Fatalf("broadcast: %+v %v", res, err)
 	}
@@ -613,18 +617,40 @@ func TestBroadcastAdminActions(t *testing.T) {
 	if err := s.WithdrawBroadcast(ctx, id); err != nil {
 		t.Fatalf("withdraw twice: %v", err)
 	}
-	if err := s.EditBroadcast(ctx, id, map[string]any{"text": "Neu", "tone": "warning"}, "announcement:edited-"+id); err != nil {
-		t.Fatal(err)
+	h := notifications.NewHandler(s, nil, nil, notifications.EmailOptions{})
+	patch := func(body string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPatch, "/api/admin/announcements/"+id, strings.NewReader(body))
+		req.SetPathValue("id", id)
+		h.EditAnnouncement(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("edit: %d %s", rec.Code, rec.Body.String())
+		}
 	}
+	patch(fmt.Sprintf(`{"text":%q,"tone":"warning"}`, corrected))
 	if err := s.PublishBroadcast(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	back, err := s.GetByBroadcast(ctx, a, id)
-	if err != nil || back.ID != n.ID || back.ReadAt == nil || back.Data["text"] != "Neu" {
+	if err != nil || back.ID != n.ID || back.ReadAt == nil || back.Data["text"] != corrected || back.Data["titleEn"] != "Notice" || back.Data["textEn"] != "Original" {
 		t.Fatalf("published again (same id, still read, edited text): %+v %v", back, err)
 	}
-	if h := history(); h.Withdrawn || h.Data["text"] != "Neu" || h.Data["tone"] != "warning" {
+	if h := history(); h.Withdrawn || h.Data["text"] != corrected || h.Data["titleEn"] != "Notice" || h.Data["textEn"] != "Original" || h.Data["tone"] != "warning" {
 		t.Fatalf("history after publish: %+v", h)
+	}
+	// The deduplication key includes the translation retained by the legacy PATCH.
+	newProducers(pool).Announce(ctx, notifications.Announcement{Text: corrected, TitleEn: "Notice", TextEn: "Original", Tone: "warning"})
+	if got := rowCount(t, pool, a); got != 1 {
+		t.Fatalf("saving the corrected notice left %d feed entries, want 1", got)
+	}
+	patch(fmt.Sprintf(`{"text":%q,"tone":"warning","titleEn":""}`, corrected))
+	back, err = s.GetByBroadcast(ctx, a, id)
+	if err != nil || back.Data["titleEn"] != nil || back.Data["textEn"] != "Original" {
+		t.Fatalf("clear English title in feed: %+v %v", back, err)
+	}
+	if h := history(); h.Data["titleEn"] != nil || h.Data["textEn"] != "Original" {
+		t.Fatalf("clear English title in history: %+v", h)
 	}
 	// An entry past the retention does not come back on publish.
 	if err := s.WithdrawBroadcast(ctx, id); err != nil {
@@ -655,11 +681,6 @@ func TestBroadcastAdminActions(t *testing.T) {
 	if err := s.WithdrawBroadcast(ctx, "urn:uuid:"+uuid.NewString()); err != notifications.ErrNotFound {
 		t.Fatalf("unknown urn id: %v", err)
 	}
-	// The edited content's key is taken too: saving the corrected text as the
-	// system notice does not broadcast it a second time.
-	if again, err := s.Broadcast(ctx, "announcement:edited-"+id, notifications.TypeAnnouncement, map[string]any{"text": "Neu"}); err != nil || again.BroadcastID != "" {
-		t.Fatalf("edited content broadcast again: %+v %v", again, err)
-	}
 	// Its key stays taken: the same content does not broadcast again.
 	if again, err := s.Broadcast(ctx, key, notifications.TypeAnnouncement, map[string]any{"text": "Alt"}); err != nil || again.BroadcastID != "" {
 		t.Fatalf("deleted key broadcast again: %+v %v", again, err)
@@ -674,7 +695,7 @@ func TestBroadcastAdminActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EditBroadcast(ctx, rel.BroadcastID, map[string]any{"text": "x"}, ""); err != notifications.ErrBroadcastNotEditable {
+	if err := s.EditBroadcast(ctx, rel.BroadcastID, notifications.AnnouncementEdit{Text: "x"}); err != notifications.ErrBroadcastNotEditable {
 		t.Fatalf("release edited: %v", err)
 	}
 }

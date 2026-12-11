@@ -40,7 +40,9 @@ var globalValidators = map[string]func(string) error{
 
 	"system_notice_enabled":     validateBool,
 	"system_notice_title":       validateMaxRunes(systemNoticeTitleMaxRunes),
+	"system_notice_title_en":    validateMaxRunes(systemNoticeTitleMaxRunes),
 	"system_notice_text":        validateMaxRunes(systemNoticeTextMaxRunes),
+	"system_notice_text_en":     validateMaxRunes(systemNoticeTextMaxRunes),
 	"system_notice_tone":        validateSystemNoticeTone,
 	"system_notice_placement":   validateSystemNoticePlacement,
 	"system_notice_dismissible": validateBool,
@@ -127,14 +129,22 @@ func validateUserFileQuotaBytes(v string) error {
 // ValidateGlobalValues rejects a site-config batch whose value for a validated
 // global key does not parse (W6-R14). A nil or whitespace-only value clears
 // the key back to its default and is always valid — an operator must be able
-// to empty a field they filled in wrong.
+// to empty a field they filled in wrong. Blank notice copy is normalized to
+// the empty string in the batch that will be persisted.
 //
 // Unlike ValidateConflicts, this needs no view of the existing table: each
 // value is self-contained, so the check is unconditional.
 func ValidateGlobalValues(updates []KeyValue) error {
-	for _, kv := range updates {
+	for i, kv := range updates {
 		fn, ok := globalValidators[kv.Key]
-		if !ok || kv.Value == nil || strings.TrimSpace(*kv.Value) == "" {
+		if !ok || kv.Value == nil {
+			continue
+		}
+		if strings.TrimSpace(*kv.Value) == "" {
+			switch kv.Key {
+			case "system_notice_title", "system_notice_text", "system_notice_title_en", "system_notice_text_en", "system_notice_link_label":
+				updates[i].Value = new(string)
+			}
 			continue
 		}
 		if err := fn(*kv.Value); err != nil {

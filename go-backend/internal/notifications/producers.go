@@ -385,7 +385,7 @@ func (p *Producers) ChatShared(ctx context.Context, chatID, chatTitle, actorID s
 
 // Announcement is the system notice as it is mirrored into the feed.
 type Announcement struct {
-	Title, Text, Tone, LinkURL, LinkLabel string
+	Title, Text, TitleEn, TextEn, Tone, LinkURL, LinkLabel string
 }
 
 // Announce mirrors a system notice into everyone's feed, once per content:
@@ -402,7 +402,13 @@ func (p *Producers) Announce(ctx context.Context, a Announcement) {
 // key is the broadcast key of this content: a hash, so the same notice saved
 // again (or from two replicas) is broadcast once.
 func (a Announcement) key() string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{a.Title, a.Text, a.Tone, a.LinkURL, a.LinkLabel}, "\x00")))
+	parts := []string{a.Title, a.Text, a.Tone, a.LinkURL, a.LinkLabel}
+	// An English title by itself is never shown. Keep the existing broadcast
+	// key until there is an English body to publish.
+	if textEn := strings.TrimSpace(a.TextEn); textEn != "" {
+		parts = append(parts, strings.TrimSpace(a.TitleEn), textEn)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return "announcement:" + hex.EncodeToString(sum[:])
 }
 
@@ -410,7 +416,7 @@ func (a Announcement) key() string {
 // fields only when set.
 func (a Announcement) data() map[string]any {
 	data := map[string]any{"text": a.Text, "tone": a.Tone}
-	for k, v := range map[string]string{"title": a.Title, "linkUrl": a.LinkURL, "linkLabel": a.LinkLabel} {
+	for k, v := range map[string]string{"title": a.Title, "titleEn": a.TitleEn, "textEn": a.TextEn, "linkUrl": a.LinkURL, "linkLabel": a.LinkLabel} {
 		if v != "" {
 			data[k] = v
 		}

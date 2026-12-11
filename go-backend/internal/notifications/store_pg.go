@@ -1022,18 +1022,26 @@ func (s *PGStore) PublishBroadcast(ctx context.Context, id string) error {
 
 // EditBroadcast replaces an announcement's content in its record and in
 // every entry (in the feeds and set aside), without a new notification:
-// read state stays. newKey is the broadcast key of the new content (what
-// Announce would compute for it): it is reserved by a hidden record, so
-// saving the corrected text as the system notice does not broadcast it a
-// second time. ErrBroadcastNotEditable for a release entry.
-func (s *PGStore) EditBroadcast(ctx context.Context, id string, data map[string]any, newKey string) error {
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return fmt.Errorf("notifications edit: encode data: %w", err)
-	}
+// read state stays. The merged content's broadcast key is reserved so saving
+// the corrected system notice does not send it again.
+func (s *PGStore) EditBroadcast(ctx context.Context, id string, edit AnnouncementEdit) error {
 	return s.broadcastTx(ctx, id, func(tx pgx.Tx, id, typ string, _ bool) error {
 		if typ != string(TypeAnnouncement) {
 			return ErrBroadcastNotEditable
+		}
+		// broadcastTx holds the row lock. Read the translation from the latest
+		// edit before deriving the payload and its deduplication key.
+		var titleEn, textEn string
+		err := tx.QueryRow(ctx, `
+			SELECT COALESCE(data->>'titleEn', ''), COALESCE(data->>'textEn', '')
+			FROM notification_broadcasts WHERE id = $1::uuid`, id).Scan(&titleEn, &textEn)
+		if err != nil {
+			return fmt.Errorf("notifications edit: read translation: %w", err)
+		}
+		announcement := edit.merge(titleEn, textEn)
+		raw, err := json.Marshal(announcement.data())
+		if err != nil {
+			return fmt.Errorf("notifications edit: encode data: %w", err)
 		}
 		for _, q := range []string{
 			`UPDATE notification_broadcasts SET data = $2::jsonb WHERE id = $1::uuid`,
@@ -1044,13 +1052,11 @@ func (s *PGStore) EditBroadcast(ctx context.Context, id string, data map[string]
 				return fmt.Errorf("notifications edit: %w", err)
 			}
 		}
-		if newKey != "" {
-			if _, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 				INSERT INTO notification_broadcasts (key, type, data, recipients, deleted_at)
 				VALUES ($1, $2, $3::jsonb, 0, now())
-				ON CONFLICT (key) DO NOTHING`, newKey, typ, raw); err != nil {
-				return fmt.Errorf("notifications edit: reserve key: %w", err)
-			}
+				ON CONFLICT (key) DO NOTHING`, announcement.key(), typ, raw); err != nil {
+			return fmt.Errorf("notifications edit: reserve key: %w", err)
 		}
 		return nil
 	})
