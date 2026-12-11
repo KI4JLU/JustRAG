@@ -84,6 +84,7 @@ type Store interface {
 
 	GetRating(ctx context.Context, kbID, userID string, maxAgeDays int) (*MyRating, error)
 	PutRating(ctx context.Context, kbID, userID string, stars int, comment *string) error
+	RateIfAllowed(ctx context.Context, kbID, userID string, stars int, comment *string) (bool, error)
 	DeleteRating(ctx context.Context, kbID, userID string) error
 	MarkReminded(ctx context.Context, kbID string) (time.Time, error)
 	UnratedUsers(ctx context.Context, kbID string, maxAgeDays int) ([]string, error)
@@ -812,6 +813,35 @@ func (s *PGStore) PutRating(ctx context.Context, kbID, userID string, stars int,
 		return fmt.Errorf("PutRating: %w", err)
 	}
 	return nil
+}
+
+// mayRateSQL is the condition under which the user whose id is the SQL
+// expression userID may rate the topic kbID: an own chat in it (previews
+// not counted). The handler explains a refusal from MyRating.
+func mayRateSQL(kbID, userID string) string {
+	return `EXISTS (SELECT 1 FROM chats uc WHERE uc.kb_id = ` + kbID + ` AND uc.user_id = ` + userID + `
+		AND uc.preview_role IS NULL)`
+}
+
+// RateIfAllowed is PutRating in one statement with the check that userID
+// may rate (mayRateSQL), so a change between check and write cannot slip
+// a rating through. It reports whether the rating was stored.
+func (s *PGStore) RateIfAllowed(ctx context.Context, kbID, userID string, stars int, comment *string) (bool, error) {
+	var c any
+	if comment != nil && strings.TrimSpace(*comment) != "" {
+		c = strings.TrimSpace(*comment)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		INSERT INTO kb_ratings (kb_id, user_id, stars, comment)
+		SELECT $1::uuid, $2::uuid, $3, $4
+		WHERE `+mayRateSQL("$1::uuid", "$2::uuid")+`
+		ON CONFLICT (kb_id, user_id) DO UPDATE
+		SET stars = EXCLUDED.stars, comment = EXCLUDED.comment,
+		    resolution_id = NULL, updated_at = now()`, kbID, userID, stars, c)
+	if err != nil {
+		return false, fmt.Errorf("RateIfAllowed: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // DeleteRating removes userID's rating; none is not an error.

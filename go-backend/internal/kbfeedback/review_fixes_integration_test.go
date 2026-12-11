@@ -364,3 +364,27 @@ func TestTechDetailIsPaged(t *testing.T) {
 		t.Errorf("listed %d reports on %d pages; want %d on 3", len(seen), pages, total)
 	}
 }
+
+// Oracle: RateIfAllowed's doc — the rating is stored only for someone with
+// an own non-preview chat in the topic, in the same statement.
+func TestRateIfAllowedNeedsUse(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	f := newFixture(t, pool)
+
+	answer(t, pool, f.kb, f.bob, "positive", "", "", false, true, "") // a preview chat only
+	for _, u := range []string{f.alice, f.bob} {
+		if ok, err := store.RateIfAllowed(ctx, f.kb, u, 4, nil); err != nil || ok {
+			t.Fatalf("RateIfAllowed(no own chat) = %v, %v; want refused", ok, err)
+		}
+	}
+	answer(t, pool, f.kb, f.alice, "positive", "", "", false, false, "")
+	if ok, err := store.RateIfAllowed(ctx, f.kb, f.alice, 4, nil); err != nil || !ok {
+		t.Fatalf("RateIfAllowed(after a chat) = %v, %v; want stored", ok, err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM kb_ratings WHERE kb_id = $1::uuid`, f.kb).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("ratings = %d, %v; want only alice's", n, err)
+	}
+}
