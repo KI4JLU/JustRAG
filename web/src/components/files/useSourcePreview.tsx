@@ -67,17 +67,18 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
         return back;
     }, [cancel]);
 
-    // Every read of a followed sync lands here: on the open dialog, and kept
-    // for Back while an entry's preview is open.
-    const lastRead = useRef(new Map<string, { target: SourceDetailsTarget; files: FileEntry[] }>());
+    // The source last opened, as last read: Back from an entry shows it so,
+    // or not at all once it is gone. Reads of other followed syncs only go to
+    // the library row.
+    const session = useRef<{ key: string; read: { target: SourceDetailsTarget; files: FileEntry[] }; gone: boolean } | null>(null);
     const onRead = useCallback((ref: SyncRef, loaded: { target: SourceDetailsTarget; files: FileEntry[] }) => {
-        lastRead.current.set(syncKey(ref), loaded);
+        if (session.current?.key === syncKey(ref)) session.current.read = loaded;
         setOpen(prev => (prev?.kind === 'synced' && syncKey(refOf(prev)) === syncKey(ref) ? { ...prev, ...loaded } : prev));
     }, []);
     const openRef = useRef(open);
     useEffect(() => { openRef.current = open; });
     const onGone = useCallback((ref: SyncRef) => {
-        lastRead.current.delete(syncKey(ref));
+        if (session.current?.key === syncKey(ref)) session.current.gone = true;
         const o = openRef.current;
         if (o?.kind === 'synced' && syncKey(refOf(o)) === syncKey(ref)) {
             toast.error(t('previewLoadError'));
@@ -113,7 +114,9 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
             const loaded = await loadSyncedSource(kbId, kind, sourceId);
             if (run !== generation.current) return;
             if (!loaded) { toast.error(t('previewLoadError')); return; }
-            if (loaded.target.source.status === 'syncing') follow({ kbId, kind, sourceId }, loaded.target.source);
+            const ref = { kbId, kind, sourceId };
+            session.current = { key: syncKey(ref), read: loaded, gone: false };
+            if (loaded.target.source.status === 'syncing') follow(ref, loaded.target.source);
             setOpen({ kind: 'synced', name, source, target: loaded.target, files: loaded.files, kbId, canSync });
         }).catch((err) => { if (run === generation.current) toast.error(userErrorMessage(err, t, { fallbackKey: 'previewLoadError' })); });
     }, [files, follow, t, toast]);
@@ -153,8 +156,16 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
             onBack: () => {
                 generation.current += 1;
                 opener.current = back;
-                const read = shown.kind === 'synced' ? lastRead.current.get(syncKey(refOf(shown))) : undefined;
-                setOpen(shown.kind === 'synced' && read ? { ...shown, ...read } : shown);
+                if (shown.kind !== 'synced') { setOpen(shown); return; }
+                const last = session.current?.key === syncKey(refOf(shown)) ? session.current : null;
+                if (last?.gone) {
+                    // Deleted or no longer accessible while the entry was open.
+                    toast.error(t('previewLoadError'));
+                    opener.current = null;
+                    if (back?.isConnected) requestAnimationFrame(() => back.focus());
+                    return;
+                }
+                setOpen(last ? { ...shown, ...last.read } : shown);
             },
         };
     };

@@ -6,8 +6,10 @@ import type { SourceDetailsTarget } from '../sources/sourceDetails';
 import { loadSyncedSource, startSync } from './syncedSourceApi';
 
 const POLL_INTERVAL_MS = 3000;
-/** How long a started sync is awaited (as the topic's poller, useSyncedSourcePolling). */
+/** How long a started sync is awaited to start (as the topic's poller, useSyncedSourcePolling). */
 const AWAIT_SYNC_MS = 120_000;
+/** How long a sync seen running is followed: a large repository takes minutes, but not forever. */
+const RUNNING_MAX_MS = 30 * 60_000;
 
 /** One topic's copy of a synced source. */
 export interface SyncRef { kbId: string; kind: SourceDetailsTarget['kind']; sourceId: string }
@@ -23,10 +25,14 @@ function markerOf(s: Source): string {
 }
 
 interface Pending extends SyncRef {
+    /** This wait, among earlier and later ones for the same source. */
+    id: number;
+    /** The sync request is still on its way: nothing to poll yet, but no second click either. */
+    reserved: boolean;
     /** The source as it was when the sync was asked for. */
     marker: string;
     status: string;
-    /** Absolute deadline: a sync that never starts does not spin forever. */
+    /** Absolute deadline: a sync that never starts does not spin forever; one seen running gets RUNNING_MAX_MS. */
     until: number;
     /** The source was seen syncing since. */
     seen: boolean;
@@ -58,78 +64,113 @@ export function useLibrarySourceSyncs({ onRead, onGone }: {
     onGone: (ref: SyncRef) => void;
 }) {
     const [pending, setPending] = useState<Record<string, Pending>>({});
+    // The current waits, also between a change and the next render (reads check against it).
     const pendingRef = useRef(pending);
-    useEffect(() => { pendingRef.current = pending; });
+    const change = useCallback((fn: (prev: Record<string, Pending>) => Record<string, Pending>) => {
+        const next = fn(pendingRef.current);
+        if (next === pendingRef.current) return;
+        pendingRef.current = next;
+        setPending(next);
+    }, []);
     const handlers = useRef({ onRead, onGone });
     useEffect(() => { handlers.current = { onRead, onGone }; });
-    // Polls overlap: per source, an answer older than the one applied is dropped.
-    const seq = useRef(new Map<string, { sent: number; applied: number }>());
+    // Nothing is handed on, and the library not refreshed, after the view is gone.
+    const alive = useRef(true);
+    useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+    const nextId = useRef(0);
+    // Polls overlap: per wait, an answer older than the one applied is dropped.
+    const seq = useRef(new Map<number, { sent: number; applied: number }>());
 
-    const settle = useCallback((key: string) => {
-        setPending(prev => {
-            if (!(key in prev)) return prev;
+    /** Drops the wait `id` (not a newer one for the same source). */
+    const drop = useCallback((key: string, id: number) => {
+        seq.current.delete(id);
+        change(prev => {
+            if (prev[key]?.id !== id) return prev;
             const next = { ...prev };
             delete next[key];
             return next;
         });
-        notifyLibraryChanged();
-    }, []);
+    }, [change]);
 
     const read = useCallback((p: Pending) => {
         const key = syncKey(p);
-        const s = seq.current.get(key) ?? { sent: 0, applied: 0 };
+        const current = () => alive.current && pendingRef.current[key]?.id === p.id;
+        const s = seq.current.get(p.id) ?? { sent: 0, applied: 0 };
         const n = ++s.sent;
-        seq.current.set(key, s);
+        seq.current.set(p.id, s);
+        const gone = () => { drop(key, p.id); handlers.current.onGone(p); };
         loadSyncedSource(p.kbId, p.kind, p.sourceId)
             .then(loaded => {
-                if (n < s.applied || !(key in pendingRef.current)) return;
+                if (!current() || n < s.applied) return;
                 s.applied = n;
-                if (!loaded) { settle(key); handlers.current.onGone(p); return; }
+                if (!loaded) { gone(); return; }
                 handlers.current.onRead(p, loaded);
                 const src = loaded.target.source;
-                if (landed(pendingRef.current[key] ?? p, src)) { settle(key); return; }
+                if (landed(pendingRef.current[key], src)) {
+                    drop(key, p.id);
+                    notifyLibraryChanged();
+                    // The entries were read alongside the source and may predate
+                    // the sync's last one: read them once more.
+                    loadSyncedSource(p.kbId, p.kind, p.sourceId)
+                        .then(last => { if (alive.current && last) handlers.current.onRead(p, last); })
+                        .catch(() => { /* the dialog keeps the previous read */ });
+                    return;
+                }
                 if (src.status === 'syncing') {
-                    setPending(prev => (prev[key] && !prev[key].seen ? { ...prev, [key]: { ...prev[key], seen: true } } : prev));
+                    change(prev => (prev[key]?.id === p.id && !prev[key].seen
+                        ? { ...prev, [key]: { ...prev[key], seen: true, until: Date.now() + RUNNING_MAX_MS } }
+                        : prev));
                 }
             })
             .catch((err: unknown) => {
-                if (n < s.applied || !(key in pendingRef.current)) return;
-                if (isGone(err)) { s.applied = n; settle(key); handlers.current.onGone(p); }
+                if (!current() || n < s.applied) return;
+                if (isGone(err)) { s.applied = n; gone(); }
                 // Otherwise the next poll tries again.
             });
-    }, [settle]);
+    }, [change, drop]);
 
-    const active = Object.keys(pending).length > 0;
+    const active = Object.values(pending).some(p => !p.reserved);
     useEffect(() => {
         if (!active) return;
         const timer = setInterval(() => {
             const now = Date.now();
             for (const [key, p] of Object.entries(pendingRef.current)) {
-                if (now > p.until) settle(key);
-                else read(p);
+                if (p.reserved) continue;
+                if (now > p.until) { drop(key, p.id); notifyLibraryChanged(); } else read(p);
             }
         }, POLL_INTERVAL_MS);
         return () => clearInterval(timer);
-    }, [active, read, settle]);
+    }, [active, read, drop]);
 
-    /** Asks the topic to sync the source; `source` is how it looks now. Rejects as the request does. */
+    const wait = (ref: SyncRef, source: Source, reserved: boolean, seen: boolean): Pending => ({
+        ...ref, id: ++nextId.current, reserved, marker: markerOf(source), status: source.status,
+        until: Date.now() + (seen ? RUNNING_MAX_MS : AWAIT_SYNC_MS), seen,
+    });
+
+    /**
+     * Asks the topic to sync the source; `source` is how it looks now. The
+     * source counts as syncing from the click, so a second click (also after
+     * Back from an entry) sends nothing. Rejects as the request does.
+     */
     const sync = useCallback(async (ref: SyncRef, source: Source) => {
-        await startSync(ref.kbId, ref.kind, ref.sourceId);
         const key = syncKey(ref);
-        setPending(prev => ({
-            ...prev,
-            [key]: { ...ref, marker: markerOf(source), status: source.status, until: Date.now() + AWAIT_SYNC_MS, seen: false },
-        }));
-    }, []);
+        if (pendingRef.current[key]) return;
+        const reserved = wait(ref, source, true, false);
+        change(prev => ({ ...prev, [key]: reserved }));
+        try {
+            await startSync(ref.kbId, ref.kind, ref.sourceId);
+        } catch (err) {
+            drop(key, reserved.id);
+            throw err;
+        }
+        change(prev => (prev[key]?.id === reserved.id ? { ...prev, [key]: { ...reserved, reserved: false, until: Date.now() + AWAIT_SYNC_MS } } : prev));
+    }, [change, drop]);
 
     /** Follows a sync that already runs (the source was read as syncing) until it lands. */
     const follow = useCallback((ref: SyncRef, source: Source) => {
         const key = syncKey(ref);
-        setPending(prev => (key in prev ? prev : {
-            ...prev,
-            [key]: { ...ref, marker: markerOf(source), status: source.status, until: Date.now() + AWAIT_SYNC_MS, seen: true },
-        }));
-    }, []);
+        change(prev => (key in prev ? prev : { ...prev, [key]: wait(ref, source, false, true) }));
+    }, [change]);
 
     const isSyncing = useCallback((ref: SyncRef) => syncKey(ref) in pending, [pending]);
 

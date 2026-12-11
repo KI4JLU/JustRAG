@@ -214,5 +214,28 @@ describe('useSourcePreview', () => {
                 vi.useRealTimers();
             }
         });
+
+        // Oracle: the two-minute wait is for a sync to start; one seen running
+        // is followed until it ends (a large repository takes minutes).
+        it('follows a sync seen running past the start deadline', async () => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            try {
+                const state = { status: 'active', lastSyncedAt: '2026-12-01T09:00:00Z' };
+                webSource(state);
+                render(<Host />);
+                act(() => hostOpen(CRAWL, 'HRZ'));
+                fireEvent.click(await screen.findByRole('button', { name: 'syncNow' }));
+                await waitFor(() => expect(screen.getByRole('button', { name: 'syncNow' })).toBeDisabled());
+                state.status = 'syncing';
+                await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+                await act(async () => { await vi.advanceTimersByTimeAsync(150_000); });
+                expect(screen.getByRole('button', { name: 'syncNow' })).toBeDisabled();
+                Object.assign(state, { status: 'active', lastSyncedAt: '2026-12-11T10:00:00Z' });
+                await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+                await waitFor(() => expect(screen.getByRole('button', { name: 'syncNow' })).toBeEnabled());
+            } finally {
+                vi.useRealTimers();
+            }
+        });
     });
 });
