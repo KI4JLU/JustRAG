@@ -397,3 +397,47 @@ func TestRatingOnPublicTopicNeedsJoin(t *testing.T) {
 		t.Fatalf("GetRating(staged) = %+v, %v; want no join", mine, err)
 	}
 }
+
+// Oracle: RateIfAllowed's doc — the rating is stored only for someone with
+// an own non-preview chat in the topic, in the same statement.
+func TestRateIfAllowedNeedsUse(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	f := newFixture(t, pool)
+
+	answer(t, pool, f.kb, f.bob, "positive", "", "", false, true, "") // a preview chat only
+	for _, u := range []string{f.alice, f.bob} {
+		if ok, err := store.RateIfAllowed(ctx, f.kb, u, 4, nil); err != nil || ok {
+			t.Fatalf("RateIfAllowed(no own chat) = %v, %v; want refused", ok, err)
+		}
+	}
+	answer(t, pool, f.kb, f.alice, "positive", "", "", false, false, "")
+	if ok, err := store.RateIfAllowed(ctx, f.kb, f.alice, 4, nil); err != nil || !ok {
+		t.Fatalf("RateIfAllowed(after a chat) = %v, %v; want stored", ok, err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM kb_ratings WHERE kb_id = $1::uuid`, f.kb).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("ratings = %d, %v; want only alice's", n, err)
+	}
+}
+
+// Oracle: mayRateSQL — the write itself refuses someone who left a
+// published public topic, whatever their chats there.
+func TestRateIfAllowedNeedsJoin(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	pub := newFixture(t, pool)
+	exec(t, pool, `UPDATE knowledge_bases SET visibility = 'public', is_published = true WHERE id = $1::uuid`, pub.kb)
+	exec(t, pool, `UPDATE kb_members SET role = 'admin' WHERE kb_id = $1::uuid AND role = 'owner'`, pub.kb)
+	left := insertUser(t, pool, "fb-left2")
+	answer(t, pool, pub.kb, left, "positive", "", "", false, false, "")
+	if ok, err := store.RateIfAllowed(ctx, pub.kb, left, 5, nil); err != nil || ok {
+		t.Fatalf("RateIfAllowed(not joined) = %v, %v; want refused", ok, err)
+	}
+	answer(t, pool, pub.kb, pub.alice, "positive", "", "", false, false, "")
+	if ok, err := store.RateIfAllowed(ctx, pub.kb, pub.alice, 5, nil); err != nil || !ok {
+		t.Fatalf("RateIfAllowed(member) = %v, %v; want stored", ok, err)
+	}
+}

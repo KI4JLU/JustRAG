@@ -10,9 +10,12 @@ interface Toasts {
 }
 
 /** The confirmation for a sent answer feedback; none when it was taken back. */
-export function feedbackSentKey(feedback: 'positive' | 'negative' | null, details?: FeedbackDetails): string | null {
+export function feedbackSentKey(feedback: 'positive' | 'negative' | null, details?: FeedbackDetails, comment?: string): string | null {
   if (feedback === null) return null;
-  return details?.technicalKind ? 'feedbackTechSent' : 'feedbackSent';
+  if (details?.technicalKind) return 'feedbackTechSent';
+  // A thumbs-up is saved on the click; its comment follows as a second send.
+  if (feedback === 'positive' && comment) return 'feedbackCommentSent';
+  return 'feedbackSent';
 }
 
 /**
@@ -42,7 +45,7 @@ export async function submitAnswerFeedback(
     toast.error(userErrorMessage(error, t, { fallbackKey: 'feedbackError' }));
     return false;
   }
-  const key = feedbackSentKey(feedback, details);
+  const key = feedbackSentKey(feedback, details, comment);
   if (key) toast.success(t(key));
   return true;
 }

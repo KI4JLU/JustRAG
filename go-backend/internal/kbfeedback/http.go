@@ -92,6 +92,14 @@ type ratingRequest struct {
 // the topic (403).
 const RatingRequiresUseCode = "rating_requires_use"
 
+// ratingRefusal names why a rating was refused, from the caller's state.
+func ratingRefusal(mine *MyRating) (code, msg string) {
+	if mine.JoinRequired {
+		return kbaccess.JoinRequiredCode, "join the topic to rate it"
+	}
+	return RatingRequiresUseCode, "only people who used the topic can rate it"
+}
+
 // PutRating handles PUT /api/kb/{id}/rating (kbViewChain): rate the topic
 // 1..5 with an optional comment. One rating per person, replaced in place;
 // only someone with an own chat in the topic may rate it, and on a published
@@ -118,25 +126,21 @@ func (h *Handler) PutRating(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("comment too long (max %d chars)", maxRatingComment))
 		return
 	}
-	// Only someone who used the topic rates it: at least one own chat in it
-	// (preview chats are not counted).
-	mine, err := h.store.GetRating(ctx, id, user.ID, ReadThresholds(ctx, h.cfg).RatingMaxAgeDays)
+	// Only someone who used the topic rates it (mayRateSQL): checked in the
+	// write itself; a refusal is explained from the caller's state.
+	stored, err := h.store.RateIfAllowed(ctx, id, user.ID, body.Stars, body.Comment)
 	if err != nil {
 		httputil.WriteInternalErrorCtx(ctx, w, err)
 		return
 	}
-	if mine.JoinRequired {
-		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.JoinRequiredCode,
-			"join the topic to rate it")
-		return
-	}
-	if mine.ChatCount == 0 {
-		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, RatingRequiresUseCode,
-			"only people who used the topic can rate it")
-		return
-	}
-	if err := h.store.PutRating(ctx, id, user.ID, body.Stars, body.Comment); err != nil {
-		httputil.WriteInternalErrorCtx(ctx, w, err)
+	if !stored {
+		mine, err := h.store.GetRating(ctx, id, user.ID, ReadThresholds(ctx, h.cfg).RatingMaxAgeDays)
+		if err != nil {
+			httputil.WriteInternalErrorCtx(ctx, w, err)
+			return
+		}
+		code, msg := ratingRefusal(mine)
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, code, msg)
 		return
 	}
 	hasComment := body.Comment != nil && strings.TrimSpace(*body.Comment) != ""
