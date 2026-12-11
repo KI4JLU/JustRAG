@@ -1739,26 +1739,29 @@ func registerPublicAPIRoutes(rc *routeCtx, apiRL *middleware.RedisRateLimiter) {
 	// runs the pipeline with a nil site-config reader by design.
 	publicHandler.SetSiteConfig(rc.chatStore)
 
+	// The agent surfaces need no membership of a published public topic,
+	// but a self-joined reader of a staged one may only read
+	// (RequireKBAgentUse on the routes that use the KB).
 	rc.mux.Handle("GET /api/v1/kb", apiRL.Middleware(apiKeyAuth.Authenticate(http.HandlerFunc(publicHandler.ListKBs))))
 	rc.mux.Handle("GET /api/v1/kb/{id}/chats", apiRL.Middleware(apiKeyAuth.Authenticate(
 		rc.kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(publicHandler.ListChats)))))
 	rc.mux.Handle("GET /api/v1/kb/{id}/chats/{chatId}/messages", apiRL.Middleware(apiKeyAuth.Authenticate(
 		rc.kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(publicHandler.GetMessages)))))
 	rc.mux.Handle("POST /api/v1/kb/{id}/chat", apiRL.Middleware(apiKeyAuth.Authenticate(
-		rc.kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(publicHandler.SendMessage)))))
+		rc.kbMw.RequireKBAgentUse()(http.HandlerFunc(publicHandler.SendMessage)))))
 	rc.mux.Handle("POST /api/v1/kb/{id}/research", apiRL.Middleware(apiKeyAuth.Authenticate(
-		rc.kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(publicHandler.Research)))))
+		rc.kbMw.RequireKBAgentUse()(http.HandlerFunc(publicHandler.Research)))))
 
 	// KB-as-MCP-server: expose each KB as an MCP server (one tool, ask_kb).
 	// Gated by the mcp_server_enabled site_config flag (default off); per-KB
-	// access is enforced by the same apiKeyAuth + RequireKBRole(kbaccess.RoleView)
-	// chain as the public chat endpoint.
+	// access is enforced by the same apiKeyAuth + RequireKBAgentUse chain as
+	// the public chat endpoint.
 	mcpAnswerer := mcpserver.NewPipelineAnswerer(rc.aiResolver, rc.searchService, rc.chatStore, rc.chatStore,
 		mcpserver.WithFileDates(&fileDatesAdapter{store: rc.filesStore}))
 	mcpKBHandler := mcpserver.NewHandler(mcpAnswerer, rc.chatStore)
 	mcpKBHandler.SetUsageRecorder(usage.NewRecorder(rc.infra.db.Main))
 	rc.mux.Handle("POST /api/v1/kb/{id}/mcp", apiRL.Middleware(apiKeyAuth.Authenticate(
-		rc.kbMw.RequireKBRole(kbaccess.RoleView)(http.HandlerFunc(mcpKBHandler.ServeHTTP)))))
+		rc.kbMw.RequireKBAgentUse()(http.HandlerFunc(mcpKBHandler.ServeHTTP)))))
 
 	// The system notice banner, for automation (a monitoring job switching it
 	// on during an outage). The API key's owner must be an admin or a

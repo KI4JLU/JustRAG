@@ -962,7 +962,8 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 // a published public KB (403 kb_join_required, which the client answers with
 // its join offer), and not a self-join of a staged KB (403
 // kb_not_published_readonly). A chat started in a preview keeps the preview's rule
-// instead: the caller must still be allowed to preview. It answers and
+// instead: the caller must still be allowed to preview, and joined (a preview
+// is no membership, as on RequireKBUse). It answers and
 // returns false when the branch is refused. Without a KB access store it
 // fails closed.
 func (h *Handler) branchAllowed(w http.ResponseWriter, r *http.Request, chatID string, user *auth.Claims) bool {
@@ -1004,7 +1005,7 @@ func (h *Handler) branchAllowed(w http.ResponseWriter, r *http.Request, chatID s
 		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
 	case preview != "" && !kbaccess.MayPreview(kbaccess.EffectiveRole(kb, user.Role, memberRole)):
 		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
-	case preview == "" && kbaccess.RequiresJoin(kb, memberRole):
+	case kbaccess.RequiresJoin(kb, memberRole):
 		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.JoinRequiredCode, "Join this topic to use it")
 	case preview != "":
 		return true

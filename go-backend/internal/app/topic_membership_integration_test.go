@@ -136,11 +136,14 @@ func TestTopicMembershipSurfaces(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &out); w.Code != http.StatusOK || err != nil {
 			t.Fatalf("models: status %d, body %s, parse error %v", w.Code, w.Body, err)
 		}
-		for _, id := range []string{private, joined, staged, unjoined, hidden} {
+		for _, id := range []string{private, joined, staged, unjoined, hidden, selfStaged} {
 			present := slices.ContainsFunc(out.Data, func(row struct{ ID string }) bool { return row.ID == "kb-"+id })
 			// A system admin chats with a staged topic through their rung; a
-			// published one takes a membership from them too.
-			if expected := id != unjoined && (id != hidden || role == auth.RoleAdmin); present != expected {
+			// published one takes a membership from them too. A user's
+			// self-join of a staged topic is read-only: no model.
+			expected := id != unjoined && (id != hidden || role == auth.RoleAdmin) &&
+				(id != selfStaged || role == auth.RoleAdmin)
+			if present != expected {
 				t.Errorf("models for %s: %s present = %v, want %v", role, id, present, expected)
 			}
 		}
@@ -169,8 +172,8 @@ func TestTopicMembershipSurfaces(t *testing.T) {
 
 // Oracle: kbaccess.StagedReadOnly over the real stores — while a public
 // topic is staged, its self-joined reader still reads it (GET on the view
-// chain, the KB payload with chatReadOnly) but is refused the use chain with
-// kb_not_published_readonly; an explicit viewer is not; publishing again
+// chain, the KB payload with chatReadOnly) but is refused the use chain and
+// the agent routes' gate with kb_not_published_readonly; an explicit viewer is not; publishing again
 // lifts the refusal.
 func TestStagedSelfJoinReadOnly(t *testing.T) {
 	host, port, name := os.Getenv("DB_HOST"), os.Getenv("DB_PORT"), os.Getenv("DB_NAME")
@@ -206,7 +209,7 @@ func TestStagedSelfJoinReadOnly(t *testing.T) {
 
 	mw := kbaccess.NewMiddleware(kbaccess.NewStore(pool))
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	use, read := mw.RequireKBUse()(ok), mw.RequireKBRole(kbaccess.RoleView)(ok)
+	use, read, agent := mw.RequireKBUse()(ok), mw.RequireKBRole(kbaccess.RoleView)(ok), mw.RequireKBAgentUse()(ok)
 	kbs := kb.NewStore(pool)
 	check := func(stage string, userID string, wantUse int, wantReadOnly bool) {
 		t.Helper()
@@ -220,6 +223,11 @@ func TestStagedSelfJoinReadOnly(t *testing.T) {
 		if w := serve(use, http.MethodPost); w.Code != wantUse ||
 			(wantUse == http.StatusForbidden) != strings.Contains(w.Body.String(), kbaccess.NotPublishedReadOnlyCode) {
 			t.Errorf("%s: use by %s = %d %s, want %d", stage, userID, w.Code, w.Body, wantUse)
+		}
+		// The agent surfaces (/api/v1, MCP) refuse the staged reader alike.
+		if w := serve(agent, http.MethodPost); w.Code != wantUse ||
+			(wantUse == http.StatusForbidden) != strings.Contains(w.Body.String(), kbaccess.NotPublishedReadOnlyCode) {
+			t.Errorf("%s: agent use by %s = %d %s, want %d", stage, userID, w.Code, w.Body, wantUse)
 		}
 		if w := serve(read, http.MethodGet); w.Code != http.StatusOK {
 			t.Errorf("%s: read by %s = %d, want 200", stage, userID, w.Code)
