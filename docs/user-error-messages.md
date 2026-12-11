@@ -143,6 +143,16 @@ three chat turn translations below are implemented in the web app.
 | `duplicate_content` | 409 | The add-text dialog shows the existing library file and offers reuse or a separate new file | `textDuplicateTitle` |
 | `duplicate_file_unavailable` | 409 | The confirmed file is no longer available. Return to the filled draft so the user can add the text again. | `textDuplicateUnavailable` |
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
+| `invalid_update_interval` | 400 | The topic interval must be 1–36 months, or null for none | `updateIntervalInvalid` |
+| `update_interval_required` | 409 | A shared or public topic cannot turn its interval off | `updateIntervalRequiredError` |
+| `rating_requires_use` | 403 | Rating a topic without an own chat in it | `rateRequiresUse` |
+| `publication_not_ready` | 422 | Proposing a topic that does not meet every checkup rule; the body carries the `checkup` | `pubNotReadyError` (the section reloads the checkup) |
+| `publication_open_proposal` | 409 | Proposing a topic that already has an open proposal | `pubOpenProposalError` |
+| `publication_not_private` | 409 | Proposing a topic that is already public | `pubNotPrivateError` |
+| `publication_review_closed` | 409 | Submitting an expert review that ended (deadline passed or proposal decided) | `revClosedError`; the review banner goes away |
+| `invalid_technical_kind` | 400 | Unknown or misplaced technical-report kind | `techInvalidKind` |
+| `invalid_tech_report_filter` | 400 | Invalid queue filter | `techInvalidFilter` |
+| `invalid_tech_report_update` | 400 | Invalid status, note or issue URL | `techInvalidUpdate` |
 | `invalid_upload` | 400 | The request is not a well-formed file upload | `errorUploadFailed` (the upload fallback, section 1) |
 | `translator_model_failed` | 502 | The translation model could not answer, or answered with no usable result | `errorTranslatorModelFailed`: Das Sprachmodell konnte nicht antworten. Bitte versuche es erneut. / The language model could not answer. Please try again. |
 | `translator_model_timeout` | 504 | The model did not answer in time (30 seconds plus 10 ms per character sent, at most 110 s) | `errorTranslatorModelTimeout`: Das Sprachmodell hat zu lange gebraucht. Bitte versuche es gleich noch einmal. / The language model took too long. Please try again in a moment. |

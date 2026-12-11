@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Eye, Globe, Info, Megaphone, Pencil, Tag, Trash2, Undo2 } from 'lucide-react';
 import {
@@ -15,7 +15,7 @@ import type { KbCategory } from '../../types';
 import { AdminUnpublishDialog } from './AdminUnpublishDialog';
 import { AdminKbSettingsDialog } from './AdminKbSettingsDialog';
 import { KbListRow } from './KbListRow';
-import { missingCardFields } from './globalKbCard';
+import { fetchGlobalChecks, type CheckupSummary } from '../../publication/api';
 
 interface GlobalKbRow {
     id: string;
@@ -47,6 +47,11 @@ export default function AdminGlobalKbsTab() {
     const [loading, setLoading] = useState(true);
     const [categories, setCategories] = useState<KbCategory[]>([]);
     const [kbCategoryIds, setKbCategoryIds] = useState<Record<string, string[]>>({});
+    const [checks, setChecks] = useState<Record<string, CheckupSummary> | null>(null);
+    const loadChecks = useCallback(() => {
+        fetchGlobalChecks().then(setChecks, () => setChecks(null));
+    }, []);
+    useEffect(loadChecks, [loadChecks]);
     // Tracks, per row, whether the GET /api/kb/{id}/categories prefetch below
     // failed — an empty array from a failed fetch must never be
     // indistinguishable from "this KB genuinely has no categories", because
@@ -191,6 +196,8 @@ export default function AdminGlobalKbsTab() {
             toast.error(t('categoriesAssignError'));
             setKbCategoryIds(prev => ({ ...prev, [kbId]: previous }));
         }
+        // The category rule may have changed; read it once the server has the result.
+        loadChecks();
     });
 
     const handleUnpublishConfirm = async (newOwnerId: string) => {
@@ -268,14 +275,17 @@ export default function AdminGlobalKbsTab() {
         ];
     };
 
-    const missingFor = (kb: GlobalKbRow) => missingCardFields(kb, kbCategoryLoadFailed[kb.id] ? null : (kbCategoryIds[kb.id] ?? []));
-    const incomplete = loading ? 0 : globalKbs.filter(kb => missingFor(kb).length > 0).length;
+    // The checkup of the publication process, for every public topic (one rule set with the
+    // admins' queue and the owners' Veröffentlichung, computed on the server).
+    const checkFor = (kb: GlobalKbRow): CheckupSummary | undefined => checks?.[kb.id];
+    const failing = loading || !checks ? 0 : globalKbs.filter(kb => checkFor(kb) && !checkFor(kb)!.ready).length;
+    const failedLabels = (c: CheckupSummary) => c.failed.map(id => t(`pubRuleShort_${id}`)).join(', ');
 
     return (
         <>
-            {incomplete > 0 && (
+            {failing > 0 && (
                 <Notice tone="warning" icon={<Info />} className="mb-4">
-                    {t('globalKbCardIncompleteNotice').replace('{n}', String(incomplete)).replace('{total}', String(globalKbs.length))}
+                    {t('globalKbCriteriaNotice').replace('{n}', String(failing)).replace('{total}', String(globalKbs.length))}
                 </Notice>
             )}
             {loading ? (
@@ -286,7 +296,7 @@ export default function AdminGlobalKbsTab() {
                 // The home view's list rows (KbListRow); everything the old card carried is in the ⋮ menu.
                 <Grid cols={1} gap="sm">
                     {globalKbs.map(kb => {
-                        const missing = missingFor(kb);
+                        const check = checkFor(kb);
                         return (
                         <KbListRow
                             key={kb.id}
@@ -295,9 +305,13 @@ export default function AdminGlobalKbsTab() {
                             trailing={(
                                 <>
                                     {kbCategoryLoadFailed[kb.id] && <Badge tone="error">{t('categoriesLoadError')}</Badge>}
-                                    {missing.length > 0 && (
-                                        <Badge tone="warning" data-testid="global-kb-missing">
-                                            {t('globalKbCardMissing').replace('{fields}', missing.map(k => t(k)).join(', '))}
+                                    {check && (
+                                        <Badge
+                                            tone={check.ready ? 'success' : 'warning'}
+                                            data-testid="global-kb-criteria"
+                                            title={check.ready ? undefined : `${t('globalKbCriteriaFailed')} ${failedLabels(check)}`}
+                                        >
+                                            {t('globalKbCriteria').replace('{met}', String(check.met)).replace('{total}', String(check.total))}
                                         </Badge>
                                     )}
                                     {kb.isPublished === false && <Badge tone="warning" title={t('kbStagedHint')}>{t('kbStagedBadge')}</Badge>}

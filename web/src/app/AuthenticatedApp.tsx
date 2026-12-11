@@ -49,6 +49,7 @@ import { SharedTopicsView } from '../pages/SharedTopicsView';
 import { DiscoverView } from '../pages/DiscoverView';
 import { TranslatorView } from '../pages/TranslatorView';
 import { NotificationsView } from '../pages/NotificationsView';
+import { ChatCopyRoute } from '../components/publication/ChatCopyRoute';
 import { ChatTurnSession } from '../chatTurns/ChatTurnSession';
 import { useChatTurns } from '../chatTurns/context';
 import { NotificationsProvider } from '../notifications/NotificationsContext';
@@ -68,6 +69,7 @@ import { JoinGlossaryDialog } from '../components/shell/JoinGlossaryDialog';
 import { viewportHeight } from '../utils/viewport';
 import { chatWebSearchRequestField } from '../utils/chatWebSearch';
 import { kbSourceRights } from '../utils/kbAccess';
+import { RatingRequestHost } from '../components/publication/TopicRatingDialog';
 
 // Lazy Loaded Components
 
@@ -447,6 +449,7 @@ function AuthenticatedAppInner() {
       kbMgmt.handleSelectKB(kb);
       openTopicSettings(section);
     },
+    onOpenTopicSettingsById: searchNav.openTopicSettingsById,
     onOpenRagSettings: openAdvancedSettings,
   };
 
@@ -619,7 +622,9 @@ function AuthenticatedAppInner() {
 
   let active: AppChromeView | null = null;
   let main: ReactNode;
-  if (view === 'notifications') {
+  if (route.view === 'feedback-copy' || route.view === 'tech-report-copy') {
+    main = <ChatCopyRoute route={route} />;
+  } else if (view === 'notifications') {
     active = 'notifications';
     main = <NotificationsView />;
   } else if (view === 'files') {
@@ -704,6 +709,8 @@ function AuthenticatedAppInner() {
           <AppFrame active={active} topic={topic}>
             {main}
           </AppFrame>
+          {/* The rating dialog a `rating_requested` notification opens, over any view. */}
+          <RatingRequestHost />
           {/* Beside the frame, not in its history pane: below `lg` only one pane is mounted. */}
           <ChatSwitchShortcut
             composer={chat.textareaRef}

@@ -22,16 +22,26 @@ export type AppRoute =
   | { view: 'chat'; chatId: string }
   /** A glossary invite link reached inside the running app; its token is the path's. */
   | { view: 'join-glossary'; token: string }
+  | ChatCopyTarget
   /** No route matched, or a parameter is not one the page knows. */
   | { view: 'not-found' };
 
 export type AppView = AppRoute['view'];
 
+/**
+ * A frozen chat copy (read-only). Its topic is `topicId`, not `kbId`: the copy
+ * is no visit to the topic, so AuthenticatedApp must not open it.
+ */
+export type ChatCopyTarget =
+  | { view: 'feedback-copy'; topicId: string; itemId: string }
+  | { view: 'tech-report-copy'; groupId: string; reportId: string };
+
 /** Where to go: `AppRoute` minus `not-found`. */
 export type AppTarget =
   | { view: PageView }
   | { view: 'kb'; kbId: string }
-  | { view: 'chat'; chatId: string };
+  | { view: 'chat'; chatId: string }
+  | ChatCopyTarget;
 
 export interface AppNavigateOptions {
   /** Replace the current history entry instead of adding one. */
@@ -74,6 +84,12 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/accessibility': return { view: 'accessibility' };
     case '/kb/$kbId': return withId(params.kbId, (kbId) => ({ view: 'kb', kbId }));
     case '/c/$chatId': return withId(params.chatId, (chatId) => ({ view: 'chat', chatId }));
+    case '/kb/$kbId/feedback/$itemId':
+      return withId(params.kbId, (topicId) => ({ view: 'feedback-copy', topicId, itemId: params.itemId }));
+    case '/tech-reports/$groupId/$reportId': {
+      const reportId = fromShortId(params.reportId);
+      return withId(params.groupId, (groupId) => (reportId ? { view: 'tech-report-copy', groupId, reportId } : { view: 'not-found' }));
+    }
     // The root alone: no child route matched the path.
     case '__root__': return { view: 'not-found' };
     default: {
@@ -130,6 +146,12 @@ export function useAppNavigate(): AppNavigate {
       case 'kb': void navigate({ to: '/kb/$kbId', params: { kbId: toShortId(target.kbId) }, replace }); return;
       case 'chat':
         void navigate({ to: '/c/$chatId', params: { chatId: toShortId(target.chatId) }, replace, ...(opts?.keepSearch ? { search: true } : {}) });
+        return;
+      case 'feedback-copy':
+        void navigate({ to: '/kb/$kbId/feedback/$itemId', params: { kbId: toShortId(target.topicId), itemId: target.itemId }, replace });
+        return;
+      case 'tech-report-copy':
+        void navigate({ to: '/tech-reports/$groupId/$reportId', params: { groupId: toShortId(target.groupId), reportId: toShortId(target.reportId) }, replace });
         return;
       default: {
         const unreachable: never = target;

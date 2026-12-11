@@ -27,7 +27,7 @@ export const NotificationPageRow = memo(function NotificationPageRow({ notificat
   const toast = useToast();
   const { markRead, markUnread, remove } = useNotificationActions();
   const { run } = useNotificationAction();
-  const copy = notificationCopy(n, t, appNameFrom(siteConfigs).product);
+  const copy = notificationCopy(n, t, appNameFrom(siteConfigs).product, language);
   const visual = notificationVisual(n.type);
   const unread = !n.readAt;
   const fail = notificationFailure(toast, t);
@@ -105,7 +105,7 @@ export function NotificationPopoverRow({ notification: n, onDone, onOpenPage }: 
   const { t, language } = useTheme();
   const { siteConfigs } = useAuth();
   const { run, read } = useNotificationAction();
-  const copy = notificationCopy(n, t, appNameFrom(siteConfigs).product);
+  const copy = notificationCopy(n, t, appNameFrom(siteConfigs).product, language);
   const visual = notificationVisual(n.type);
   const unread = !n.readAt;
   const meta = popoverTime(n.createdAt, t, language);

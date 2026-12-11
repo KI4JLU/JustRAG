@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { API_BASE_URL } from '../api';
-import type { Message, MessageSource, MessageVerification, StructuredTable, MessageConflict, MessageAttachment, TrajectoryEvent } from '../types';
+import type { FeedbackDetails, Message, MessageSource, MessageVerification, StructuredTable, MessageConflict, MessageAttachment, TrajectoryEvent } from '../types';
 
 export interface RawChatMessage {
   id: string;
@@ -12,6 +12,8 @@ export interface RawChatMessage {
   isEnhanced?: boolean;
   reasoning?: string;
   feedback?: 'positive' | 'negative' | null;
+  feedbackReason?: FeedbackDetails['reason'];
+  feedbackShared?: boolean;
   verification?: MessageVerification | null;
   traceId?: string | null;
   structured_table?: StructuredTable | null;
@@ -36,6 +38,8 @@ export async function fetchChatMessages(chatId: string, signal?: AbortSignal): P
     isEnhanced: m.isEnhanced,
     reasoning: m.reasoning,
     feedback: m.feedback,
+    ...(m.feedbackReason ? { feedbackReason: m.feedbackReason } : {}),
+    ...(m.feedbackShared ? { feedbackShared: true } : {}),
     verification: m.verification ?? null,
     traceId: m.traceId ?? null,
     structured_table: m.structured_table ?? null,
