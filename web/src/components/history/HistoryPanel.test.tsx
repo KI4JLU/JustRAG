@@ -42,7 +42,8 @@ vi.mock('@ki4jlu/design-system', async (importOriginal) => ({
 
 vi.mock('../../contexts/MobileContext', () => ({ useIsMobileContext: () => false }));
 vi.mock('../../contexts/ToastContext', () => ({ useToast: () => ({ error: vi.fn() }) }));
-vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string) => k }) }));
+// The day labels are formatted in the UI language; pin it so the machine locale does not leak in.
+vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ t: (k: string) => k, language: 'en' }) }));
 // The history's own context (AuthenticatedApp builds the real value): the
 // user's chats across topics. c1 lives in an owned topic, s1 in a shared one.
 const sectionOf = (c: { kbRole?: string }) => (c.kbRole === 'owner' ? 'my-topics' : 'shared-topics');
