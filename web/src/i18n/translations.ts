@@ -1812,18 +1812,20 @@ export const translations = {
     // Home KB-card information scent (improvement #6)
     kbLastActive: { de: 'Zuletzt aktiv', en: 'Last active' },
     kbFilesChip: { de: '{n} Quellen', en: '{n} sources' },
-    kbMessagesChip: { de: '{n} Nachrichten', en: '{n} messages' },
     kbFailedChip: { de: '{n} fehlgeschlagen', en: '{n} failed' },
     kbProcessingChip: { de: '{n} in Bearbeitung', en: '{n} processing' },
     // The card's meta lines (KI-848): label muted, relative value bold.
     kbCardUsed: { de: 'Genutzt', en: 'Used' },
+    kbCardNeverUsed: { de: 'noch nie', en: 'never' },
     kbListColTopic: { de: 'Thema', en: 'Topic' },
     kbListColSources: { de: 'Quellen', en: 'Sources' },
-    kbListColChats: { de: 'Chats', en: 'Chats' },
     kbListColLastActive: { de: 'Zuletzt aktiv', en: 'Last active' },
     kbListColSharing: { de: 'Freigabe', en: 'Sharing' },
     kbListColAsOf: { de: 'Stand', en: 'As of' },
     kbCardUpdated: { de: 'Aktualisiert', en: 'Updated' },
+    kbCardUpdating: { de: 'Wird aktualisiert', en: 'Updating' },
+    kbCardUpdatingOne: { de: '1 Datei', en: '1 file' },
+    kbCardUpdatingMany: { de: '{n} Dateien', en: '{n} files' },
     // Dragging the topic cards into the user's own order.
     kbMoveCard: { de: 'Verschieben', en: 'Move' },
     kbGroupFavorites: { de: 'Favoriten', en: 'Favorites' },

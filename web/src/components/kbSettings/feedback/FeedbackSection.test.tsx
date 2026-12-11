@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { FeedbackSection } from './FeedbackSection';
 import * as api from '../../../publication/api';
 import type { FeedbackItem, FeedbackItemsPage, FeedbackSummary } from '../../../publication/api';
@@ -27,6 +27,7 @@ vi.mock('../../../publication/format', async (importOriginal) => {
 const summary = {
     rating: { count: 0, average: 0, distribution: [0, 0, 0, 0, 0] },
     answers: { positive: 0, negative: 0, withComment: 0 },
+    usage: { chats: 0, messages: 0 },
     open: 0, overdue: 0, causes: [], unsupported: 0,
     thresholds: { maxOpenDays: 14 },
 } as unknown as FeedbackSummary;
@@ -162,5 +163,26 @@ describe('FeedbackSection long list', () => {
 
         expect(screen.getAllByRole('listitem')).toHaveLength(350);
         expect(format.formatDate).toHaveBeenCalledTimes(50);
+    });
+});
+
+// Oracle: the summary's `usage` (the topic's chats and messages by everyone),
+// with the singular and plural label picked by the count.
+describe('FeedbackSection usage', () => {
+    it('shows the chats and messages of all users', async () => {
+        // A label with the placeholder, so the rendered number is checked too
+        // (the identity `t` would hide which count went into it).
+        const identity = theme.t;
+        theme.t = (k: string) => (k === 'fbUsageMessagesMany' ? '{n} Nachrichten' : k);
+        try {
+            vi.mocked(api.fetchFeedbackSummary).mockResolvedValue({ ...summary, usage: { chats: 1, messages: 2 } });
+            vi.mocked(api.fetchFeedbackItems).mockResolvedValue(page([]));
+            render(<FeedbackSection kbId="kb1" footerSlot={null} onOpenSection={() => {}} onClose={() => {}} />);
+            const tile = await screen.findByTestId('fb-usage');
+            await within(tile).findByText('fbUsageChatsOne');
+            expect(tile).toHaveTextContent(/^fbUsage1fbUsageChatsOne2 Nachrichten$/);
+        } finally {
+            theme.t = identity;
+        }
     });
 });

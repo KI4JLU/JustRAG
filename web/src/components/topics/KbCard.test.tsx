@@ -53,7 +53,7 @@ function renderCard(item: KnowledgeBase, lang: Language = 'de') {
 }
 
 /** The mockup card: 36 files, 53 messages, used yesterday, updated 7 days ago, „Privat". */
-const MOCKUP = kb({ fileCount: 36, turnCount: 53, lastActivityAt: ago(DAY), lastIngestedAt: ago(7 * DAY), oldestFileAt: ago(400 * DAY) });
+const MOCKUP = kb({ fileCount: 36, turnCount: 53, myLastActivityAt: ago(DAY), lastIngestedAt: ago(7 * DAY), oldestFileAt: ago(400 * DAY) });
 
 beforeEach(() => { vi.useFakeTimers({ now: NOW }); });
 afterEach(() => { vi.useRealTimers(); });
@@ -79,13 +79,31 @@ describe('PrivateKbCard meta lines', () => {
     expect(screen.getByTestId('kb-visibility-badge')).not.toHaveTextContent(translations.visibilitySharedBy.de.replace(' {name}', ''));
   });
 
-  it('falls back to createdAt for „Genutzt" when there is no activity yet', () => {
-    renderCard(kb({ createdAt: ago(3 * 3_600_000) }));
-    expect(screen.getByTestId('kb-meta-used')).toHaveTextContent('Genutzt vor 3 Stunden');
+  // ORACLE: „Genutzt" is the caller's own last use — everyone's
+  // (lastActivityAt) and the topic's creation date are never shown in its place.
+  it('shows „noch nie" for „Genutzt" when the caller never used the topic', () => {
+    renderCard(kb({ createdAt: ago(3 * 3_600_000), lastActivityAt: ago(DAY) }));
+    expect(screen.getByTestId('kb-meta-used')).toHaveTextContent('Genutzt noch nie');
+  });
+
+  it('reads the caller\'s own use, not everyone\'s', () => {
+    renderCard(kb({ lastActivityAt: ago(3_600_000), myLastActivityAt: ago(7 * DAY) }));
+    expect(screen.getByTestId('kb-meta-used')).toHaveTextContent('Genutzt vor 7 Tagen');
+  });
+
+  // ORACLE: translations.ts kbCardUpdating/kbCardUpdatingMany — files being
+  // ingested are a visible meta line (the footer hides on hover, so a chip's
+  // tooltip could not be read), in place of „Aktualisiert", and no footer chip.
+  it('shows files being ingested as „Wird aktualisiert" in place of „Aktualisiert"', () => {
+    const { container } = renderCard(kb({ fileCount: 40, processingFileCount: 3, lastIngestedAt: ago(DAY) }));
+    expect(screen.getByTestId('kb-meta-processing')).toHaveTextContent('Wird aktualisiert 3 Dateien');
+    expect(screen.queryByTestId('kb-meta-updated')).toBeNull();
+    const footer = container.querySelector('[data-slot="card-footer"]') as HTMLElement;
+    expect(footer.querySelectorAll('.home-view__chip')).toHaveLength(1);
   });
 
   it('omits the „Aktualisiert" line for a topic without files', () => {
-    renderCard(kb({ lastActivityAt: ago(DAY) }));
+    renderCard(kb({ myLastActivityAt: ago(DAY) }));
     expect(screen.getByTestId('kb-meta-used')).toBeInTheDocument();
     expect(screen.queryByTestId('kb-meta-updated')).toBeNull();
   });
@@ -104,11 +122,12 @@ describe('PrivateKbCard meta lines', () => {
     const { container } = renderCard(MOCKUP);
     const footer = container.querySelector('[data-slot="card-footer"]') as HTMLElement;
     const chips = Array.from(footer.querySelectorAll('.home-view__chip'));
-    // Two chips: files and messages (their sr-only phrases are the oracle).
+    // One chip, the files (its sr-only phrase is the oracle). No message
+    // count: `turnCount` (53 here) is every user's, so the card leaves it out.
     expect(chips.map((c) => c.querySelector('.sr-only')?.textContent)).toEqual([
       translations.kbFilesChip.de.replace('{n}', '36'),
-      translations.kbMessagesChip.de.replace('{n}', '53'),
     ]);
+    expect(footer.textContent).not.toContain('53');
     expect(within(footer).getByText(translations.visibilityPersonal.de)).toBeInTheDocument();
     // The oldest date (400 days ago) is shown nowhere any more.
     expect(container.textContent).not.toMatch(/letztes Jahr|Ältester/);

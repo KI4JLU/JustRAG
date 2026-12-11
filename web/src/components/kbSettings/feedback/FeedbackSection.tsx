@@ -141,7 +141,7 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
 
     return (
         <div className="@container flex flex-col gap-6 pt-6">
-            <div className="grid grid-cols-1 gap-3 @2xl:grid-cols-[1.2fr_1fr_1fr]" aria-busy={!summary}>
+            <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-[1.2fr_1fr_1fr_1fr]" aria-busy={!summary}>
                 <Card className="flex items-center gap-4 p-4">
                     <div className="flex flex-col gap-1">
                         <span className="text-sm text-on-surface-variant">{t('fbTopicRating')}</span>
@@ -169,6 +169,18 @@ export function FeedbackSection({ kbId, footerSlot, onOpenSection, onClose }: Pr
                     {summary && (
                         <span className="text-label-sm text-on-surface-variant">
                             {fill(t('fbAnswerCounts'), { pos: summary.answers.positive, neg: summary.answers.negative, c: summary.answers.withComment })}
+                        </span>
+                    )}
+                </Card>
+                <Card className="flex flex-col gap-1 p-4" data-testid="fb-usage">
+                    <span className="text-sm text-on-surface-variant">{t('fbUsage')}</span>
+                    <span className="text-stat-lg text-on-surface">
+                        {summary?.usage?.chats ?? '–'}
+                        {summary?.usage && <span className="ml-1 text-sm font-medium text-on-surface-variant">{t(summary.usage.chats === 1 ? 'fbUsageChatsOne' : 'fbUsageChatsMany')}</span>}
+                    </span>
+                    {summary?.usage && (
+                        <span className="text-label-sm text-on-surface-variant">
+                            {fill(t(summary.usage.messages === 1 ? 'fbUsageMessagesOne' : 'fbUsageMessagesMany'), { n: summary.usage.messages })}
                         </span>
                     )}
                 </Card>
