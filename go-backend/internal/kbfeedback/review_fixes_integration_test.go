@@ -364,3 +364,36 @@ func TestTechDetailIsPaged(t *testing.T) {
 		t.Errorf("listed %d reports on %d pages; want %d on 3", len(seen), pages, total)
 	}
 }
+
+// Oracle: kbaccess.RequiresJoin — on a published public topic only a member
+// may rate it: someone who chatted there and left is told to join, and the
+// reminder skips them; a staged topic needs no join.
+func TestRatingOnPublicTopicNeedsJoin(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	days := kbfeedback.DefaultThresholds.RatingMaxAgeDays
+
+	pub := newFixture(t, pool)
+	exec(t, pool, `UPDATE knowledge_bases SET visibility = 'public', is_published = true WHERE id = $1::uuid`, pub.kb)
+	exec(t, pool, `UPDATE kb_members SET role = 'admin' WHERE kb_id = $1::uuid AND role = 'owner'`, pub.kb)
+	left := insertUser(t, pool, "fb-left")
+	answer(t, pool, pub.kb, left, "positive", "", "", false, false, "")
+	answer(t, pool, pub.kb, pub.alice, "positive", "", "", false, false, "")
+
+	if mine, err := store.GetRating(ctx, pub.kb, left, days); err != nil || !mine.JoinRequired {
+		t.Fatalf("GetRating(not joined) = %+v, %v; want JoinRequired", mine, err)
+	}
+	if mine, err := store.GetRating(ctx, pub.kb, pub.alice, days); err != nil || mine.JoinRequired {
+		t.Fatalf("GetRating(member) = %+v, %v; want no join", mine, err)
+	}
+	users, err := store.UnratedUsers(ctx, pub.kb, days)
+	if err != nil || len(users) != 1 || users[0] != pub.alice {
+		t.Fatalf("unrated = %v, %v; want only the member alice", users, err)
+	}
+
+	exec(t, pool, `UPDATE knowledge_bases SET is_published = false WHERE id = $1::uuid`, pub.kb)
+	if mine, err := store.GetRating(ctx, pub.kb, left, days); err != nil || mine.JoinRequired {
+		t.Fatalf("GetRating(staged) = %+v, %v; want no join", mine, err)
+	}
+}

@@ -69,6 +69,7 @@ import { JoinGlossaryDialog } from '../components/shell/JoinGlossaryDialog';
 import { viewportHeight } from '../utils/viewport';
 import { chatWebSearchRequestField } from '../utils/chatWebSearch';
 import { kbSourceRights } from '../utils/kbAccess';
+import { RatingRequestHost } from '../components/publication/TopicRatingDialog';
 
 // Lazy Loaded Components
 
@@ -730,6 +731,8 @@ function AuthenticatedAppInner() {
           <AppFrame active={active} topic={topic}>
             {main}
           </AppFrame>
+          {/* The rating dialog a `rating_requested` notification opens, over any view. */}
+          <RatingRequestHost />
           {/* Beside the frame, not in its history pane: below `lg` only one pane is mounted. */}
           <ChatSwitchShortcut
             composer={chat.textareaRef}

@@ -9,6 +9,7 @@ import { openExternal } from '../../utils/openExternal';
 import { isExternalNoticeHref } from '../../utils/systemNotice';
 import { notificationFailure } from './notificationFailure';
 import { openAdminDialog } from '../../hooks/adminDialog';
+import { requestRating } from '../../publication/ratingRequest';
 
 /**
  * Runs a notification's action (open its topic, its file, its chat, its link)
@@ -31,6 +32,7 @@ export function useNotificationAction() {
     void read(n);
     switch (target.kind) {
       case 'open-topic': onOpenTopic(target.kbId); return;
+      case 'rate-topic': requestRating({ kbId: target.kbId, kbName: target.kbName }); return;
       case 'open-topic-settings':
         // Settings belong to the topic's URL: the topic first (which may
         // have to be fetched), then the section — onOpenTopicSettingsById

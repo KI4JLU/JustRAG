@@ -29,6 +29,15 @@ describe('notificationCopy', () => {
     expect(c.body).toBe('„Danke!"');
   });
 
+  // Oracle: the reminder leads to a rating form even when the chat's card
+  // would not show yet (it asks only after three chats).
+  it('rating_requested opens the rating dialog for the topic', () => {
+    const c = notificationCopy(n({ type: 'rating_requested', kbId: 'kb1', data: { kbTitle: 'Plone' } }), t);
+    expect(c.title).toBe('Wie hilfreich ist „Plone“?');
+    expect(c.action?.label).toBe('Jetzt bewerten');
+    expect(c.action?.target).toEqual({ kind: 'rate-topic', kbId: 'kb1', kbName: 'Plone' });
+  });
+
   it('publication_proposed opens the admin queue', () => {
     const c = notificationCopy(n({ type: 'publication_proposed', kbId: 'kb1', actor: { id: 'u', name: 'Anna' }, data: { kbTitle: 'Plone' } }), t);
     expect(c.title).toBe('Neuer Vorschlag: „Plone“');

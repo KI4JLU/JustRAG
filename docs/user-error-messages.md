@@ -147,6 +147,7 @@ three chat turn translations below are implemented in the web app.
 | `already_in_kb` | 409 | The topic already holds this file | `errorAlreadyInKb` ([S9](#2-shared-messages)) |
 | `invalid_update_interval` | 400 | The topic interval must be 1–36 months, or null for none | `updateIntervalInvalid` |
 | `update_interval_required` | 409 | A shared or public topic cannot turn its interval off | `updateIntervalRequiredError` |
+| `rating_requires_use` | 403 | Rating a topic without an own chat in it | `rateRequiresUse` |
 | `invalid_technical_kind` | 400 | Unknown or misplaced technical-report kind | `techInvalidKind` |
 | `invalid_tech_report_filter` | 400 | Invalid queue filter | `techInvalidFilter` |
 | `invalid_tech_report_update` | 400 | Invalid status, note or issue URL | `techInvalidUpdate` |

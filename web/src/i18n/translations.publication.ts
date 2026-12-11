@@ -47,6 +47,12 @@ export const publicationTranslations = {
     rateSubmit: { de: 'Bewertung senden', en: 'Send rating' },
     rateThanks: { de: 'Danke für deine Bewertung', en: 'Thanks for your rating' },
     rateFailed: { de: 'Die Bewertung konnte nicht gespeichert werden. Versuch es noch einmal.', en: 'The rating could not be saved. Try again.' },
+    rateLoadFailed: { de: 'Deine Bewertung konnte nicht geladen werden. Versuch es später noch einmal.', en: 'Your rating could not be loaded. Try again later.' },
+    rateDialogIntro: { de: 'Eine Bewertung von 1 bis 5 Sternen, auf Wunsch mit Kommentar.', en: 'A rating from 1 to 5 stars, with a comment if you like.' },
+    rateDialogChange: { de: 'Du hast das Thema am {date} bewertet. Du kannst die Bewertung hier ändern.', en: 'You rated this topic on {date}. You can change the rating here.' },
+    rateDialogUnused: { de: 'Bewerten kann, wer das Thema genutzt hat. Stell ihm eine Frage, dann kannst du es bewerten.', en: 'Only people who have used the topic can rate it. Ask it a question, then you can rate it.' },
+    rateDialogManager: { de: 'Du verwaltest dieses Thema. Deine Bewertung würde nicht zählen.', en: 'You manage this topic. Your rating would not count.' },
+    rateRequiresUse: { de: 'Bewerten kann nur, wer das Thema genutzt hat.', en: 'Only people who have used the topic can rate it.' },
 
     // Expert review (reviewer)
     revBannerTitle: { de: 'Fach-Review angefragt', en: 'Expert review requested' },
