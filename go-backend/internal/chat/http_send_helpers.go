@@ -14,7 +14,9 @@ import (
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/aibudget"
+	"github.com/justrag/go-backend/internal/auth"
 	"github.com/justrag/go-backend/internal/httputil"
+	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/longmem"
 	"github.com/justrag/go-backend/internal/observability"
@@ -122,17 +124,20 @@ func messageTextError(userID, message string) string {
 // `?route=auto`. ResolveKBViaRouter is fail-open at every step — on
 // disabled gate, missing lister, LLM error, or below-threshold
 // confidence, it returns the original kbID unchanged so the rest of
-// the pipeline behaves identically. The override happens before the
-// chat-level permission check so the resolved KB is the one whose
-// access is validated downstream.
-func (h *Handler) maybeRouteKB(ctx context.Context, r *http.Request, userID, kbID, message string) (context.Context, string) {
+// the pipeline behaves identically.
+//
+// The requested KB passed the route gate (kbaccess.RequireKBUse); the
+// router's pick did not. So the pick is taken only when the caller may use
+// it the same way (routedKBUsable) — otherwise the turn stays on the
+// requested KB — and this runs before the chat row and the usage record.
+func (h *Handler) maybeRouteKB(ctx context.Context, r *http.Request, user *auth.Claims, kbID, message string) (context.Context, string) {
 	if r.URL.Query().Get("route") != "auto" {
 		return ctx, kbID
 	}
 	resolvedKBID, _, rerr := ResolveKBViaRouter(
 		ctx, h.aiResolver, h.siteConfigReader,
 		h.kbRouterCandidates,
-		userID, kbID, message,
+		user.ID, kbID, message,
 		true,
 	)
 	if rerr != nil {
@@ -141,9 +146,42 @@ func (h *Handler) maybeRouteKB(ctx context.Context, r *http.Request, userID, kbI
 	if resolvedKBID == "" || resolvedKBID == kbID {
 		return ctx, kbID
 	}
+	if !h.routedKBUsable(ctx, user, resolvedKBID) {
+		logctx.From(ctx).Info("rag.kb_router.refused",
+			"requested_kb_id", kbID, "resolved_kb_id", resolvedKBID)
+		return ctx, kbID
+	}
 	logctx.From(ctx).Info("rag.kb_router.override",
 		"requested_kb_id", kbID, "resolved_kb_id", resolvedKBID)
 	return logctx.WithKB(ctx, resolvedKBID), resolvedKBID
+}
+
+// routedKBUsable applies kbaccess.MayUse — the check RequireKBUse makes —
+// to the router's pick: a membership (not only the public view) and not a
+// self-joined reader of a staged topic. Fails closed: without a KB access
+// store, for a missing KB or on a lookup error the pick is not taken.
+func (h *Handler) routedKBUsable(ctx context.Context, user *auth.Claims, kbID string) bool {
+	if h.kbAccess == nil {
+		return false
+	}
+	kb, err := h.kbAccess.GetKBByID(ctx, kbID)
+	if err != nil || kb == nil {
+		if err != nil {
+			logctx.From(ctx).Warn("kb_router: load routed kb", "error", err, "resolved_kb_id", kbID)
+		}
+		return false
+	}
+	memberRole, err := h.kbAccess.GetKBRole(ctx, kbID, user.ID)
+	if err != nil {
+		logctx.From(ctx).Warn("kb_router: routed kb role", "error", err, "resolved_kb_id", kbID)
+		return false
+	}
+	ok, err := kbaccess.MayUse(ctx, h.kbAccess, kb, user.Role, memberRole, user.ID)
+	if err != nil {
+		logctx.From(ctx).Warn("kb_router: routed kb use check", "error", err, "resolved_kb_id", kbID)
+		return false
+	}
+	return ok
 }
 
 // resolveOrCreateChat returns the chat ID to use for this turn and the

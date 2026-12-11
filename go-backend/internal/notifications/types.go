@@ -24,7 +24,7 @@ type Type string
 // The notification types. Keep in sync with the contract's type table and
 // the web app's translations.
 const (
-	TypeKBUpdated       Type = "kb_updated"       // a subscribed topic got new or changed documents
+	TypeKBUpdated       Type = "kb_updated"       // a public topic the user joined got new or changed documents
 	TypeSourceUpdated   Type = "source_updated"   // an RSS/crawl/sync source added documents to the user's topic
 	TypeKBShared        Type = "kb_shared"        // a topic was shared with the user
 	TypeKBRemoved       Type = "kb_removed"       // someone removed the user from a topic they can no longer open

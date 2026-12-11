@@ -126,26 +126,13 @@ func TestCreateKnowledgeBase_WritesOwnerKBMembersRow(t *testing.T) {
 		t.Fatalf("ListKnowledgeBases: memberCount = %d, want 1", found.MemberCount)
 	}
 
-	// (c) A different user has no kb_members row on this personal KB, so
-	// myRole must come back nil — never a stale/wrong role — even though the
-	// KB itself won't appear in that user's ListKnowledgeBases result (it's
-	// not global and they're not a member). Exercised via
-	// ListGlobalKnowledgeBases instead by temporarily marking the KB global,
-	// which is the only list path a non-member can see a KB through. Since
-	// Task 6, ListGlobalKnowledgeBases additionally requires a subscription
-	// route (kb_members / kb_subscriptions.subscribed / auto_subscribe) for
-	// non-admins, so give otherUserID an explicit subscription — that's the
-	// route unrelated to kb_members, keeping myRole nil as this test intends.
+	// The API can discover a published topic without turning its public
+	// view into a membership role.
 	otherUserID := insertUser(t, pool, "kb-create-other")
-	if _, err := pool.Exec(context.Background(),
-		`UPDATE knowledge_bases SET visibility = 'public', is_published = true WHERE id = $1::uuid`, row.ID,
-	); err != nil {
-		t.Fatalf("mark KB global: %v", err)
-	}
-	mustExec(t, pool, `INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1::uuid, $2::uuid, 'subscribed')`, row.ID, otherUserID)
-	globalList, err := store.ListGlobalKnowledgeBases(context.Background(), otherUserID, false)
+	mustExec(t, pool, `UPDATE knowledge_bases SET visibility = 'public', is_published = true WHERE id = $1::uuid`, row.ID)
+	globalList, err := store.ListDiscoverableKnowledgeBases(context.Background(), otherUserID, 1000, 0)
 	if err != nil {
-		t.Fatalf("ListGlobalKnowledgeBases: %v", err)
+		t.Fatalf("ListDiscoverableKnowledgeBases: %v", err)
 	}
 	var foundGlobal *kb.KBRow
 	for i := range globalList {
@@ -235,36 +222,6 @@ func TestListKnowledgeBases_ExcludesGlobalKBsWithMembership(t *testing.T) {
 		t.Fatalf("ListGlobalKnowledgeBases: myRole = %v, want admin", found.MyRole)
 	}
 
-	// An explicit opt-out beats membership. The Favoriten star writes exactly
-	// this row and nothing else — no membership change, no chat deletion — so
-	// if the membership arm still won, the tile would be un-removable for the
-	// people most likely to want it gone (curators, and the demoted ex-owner
-	// of a freshly published KB). The membership itself must survive: the
-	// caller keeps their admin rights and their chats.
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO kb_subscriptions (kb_id, user_id, state) VALUES ($1::uuid, $2::uuid, 'opted_out')`,
-		kbID, curator); err != nil {
-		t.Fatalf("insert opted_out subscription: %v", err)
-	}
-	afterOptOut, err := store.ListGlobalKnowledgeBases(ctx, curator, false)
-	if err != nil {
-		t.Fatalf("ListGlobalKnowledgeBases after opt-out: %v", err)
-	}
-	for i := range afterOptOut {
-		if afterOptOut[i].ID == kbID {
-			t.Fatalf("ListGlobalKnowledgeBases(%s) still returned KB %s after an opt-out — "+
-				"a member could never take it out of Favoriten", curator, kbID)
-		}
-	}
-	var members int
-	if err := pool.QueryRow(ctx,
-		`SELECT COUNT(*)::int FROM kb_members WHERE kb_id = $1::uuid AND user_id = $2::uuid`,
-		kbID, curator).Scan(&members); err != nil {
-		t.Fatalf("count members: %v", err)
-	}
-	if members != 1 {
-		t.Fatalf("kb_members rows = %d, want 1 — opting out must not drop the membership", members)
-	}
 }
 
 // insertKBForPending inserts a bare personal KB and returns its id.

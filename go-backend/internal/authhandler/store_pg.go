@@ -366,7 +366,7 @@ func applyPendingInvites(ctx context.Context, db pendingInviteExec, userID, user
 		INSERT INTO kb_members (kb_id, user_id, role)
 		SELECT kb_id, $1, role FROM moved
 		ON CONFLICT (kb_id, user_id) DO UPDATE
-		    SET role = EXCLUDED.role, review_id = NULL, expires_at = NULL
+		    SET role = EXCLUDED.role, joined_public = false, review_id = NULL, expires_at = NULL
 		    WHERE kb_members.role <> 'owner'`,
 		userID, username)
 	if kbErr != nil {

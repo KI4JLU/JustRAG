@@ -75,6 +75,13 @@ func (a *KBAccessResult) Capabilities() Capabilities {
 type KBStore interface {
 	GetKBByID(ctx context.Context, id string) (*KnowledgeBase, error)
 	GetKBRole(ctx context.Context, kbID, userID string) (string, error)
+	SelfJoinReader
+}
+
+// SelfJoinReader answers whether a caller's kb_members row is a self-join
+// of a public KB (kb_members.joined_public), for StagedReadOnly.
+type SelfJoinReader interface {
+	IsSelfJoined(ctx context.Context, kbID, userID string) (bool, error)
 }
 
 // Middleware holds the dependencies for KB access checks.
@@ -88,16 +95,22 @@ func NewMiddleware(store KBStore) *Middleware {
 }
 
 // EffectiveRole implements the five-rule ladder from the design doc. Ordering
-// matters: an explicit membership row (rule 2) beats the implicit roles a
-// public KB grants (rules 3 and 4), otherwise an editor on a public KB would
-// be demoted to view.
+// matters: on a public KB a system admin holds the higher of their member
+// role and the system-admin rung (rule 2), so the 'view' row a join writes
+// does not demote them; for everyone else an explicit membership row
+// (rule 3) beats the implicit view a published public KB grants (rule 4),
+// otherwise an editor on a public KB would be demoted to view.
 //
-//  1. system role superadmin           -> owner
-//  2. a row in kb_members               -> that role (GetKBRole returns
+//  1. system role superadmin            -> owner
+//  2. IsGlobal and system role admin     -> the higher of admin and their
+//     kb_members role (owner with an owner row, admin otherwise)
+//  3. a row in kb_members                -> that role (GetKBRole returns
 //     none for an expired row, see ActiveMemberSQL)
-//  3. IsGlobal and system role admin    -> admin
-//  4. IsGlobal and IsPublished          -> view
-//  5. otherwise                         -> "" (403)
+//  4. IsGlobal and IsPublished           -> view
+//  5. otherwise                          -> "" (403)
+//
+// Whether the caller may use a published public KB is a second question:
+// it takes a membership whatever the system role (RequiresJoin).
 //
 // This is the single source of truth for resolving a caller's KB role.
 // RequireKBRole calls it for the standard middleware chain; packages that
@@ -130,23 +143,96 @@ const (
 
 // ResolveRole is EffectiveRole plus the rung that decided it (Origin*
 // constants; "" when the caller has no role). EffectiveRole is this
-// function's first result — the ladder exists once.
+// function's first result — the ladder exists once. A system admin's own
+// row decides the origin when it is at least as high as their rung
+// (OriginMember for a KB admin or owner row, OriginSystemAdmin for a view or
+// edit row and for none).
 func ResolveRole(kb *KnowledgeBase, sysRole, memberRole string) (role, origin string) {
 	if sysRole == auth.RoleSuperAdmin {
 		return RoleOwner, OriginSuperadmin
 	}
-	if Valid(memberRole) {
+	member := Valid(memberRole)
+	if kb.IsGlobal && sysRole == auth.RoleAdmin {
+		if member && AtLeast(memberRole, RoleAdmin) {
+			return memberRole, OriginMember
+		}
+		return RoleAdmin, OriginSystemAdmin
+	}
+	if member {
 		return memberRole, OriginMember
 	}
-	if kb.IsGlobal {
-		if sysRole == auth.RoleAdmin {
-			return RoleAdmin, OriginSystemAdmin
-		}
-		if kb.IsPublished {
-			return RoleView, OriginPublic
-		}
+	if kb.IsGlobal && kb.IsPublished {
+		return RoleView, OriginPublic
 	}
 	return "", ""
+}
+
+// JoinRequiredCode is the error code of a refusal that joining the KB would
+// lift: the caller can read a published public KB but is no member of it.
+const JoinRequiredCode = "kb_join_required"
+
+// RequiresJoin reports whether using kb takes a membership the caller does
+// not hold: kb is a published public KB and memberRole (the active
+// kb_members row, "" for none) is no role. The system role plays no part —
+// system admins and superadmins join a topic like everyone else, although
+// their rung lets them read and manage it without joining. Chat surfaces
+// refuse such a caller; reading, managing and the agent surfaces do not. A
+// staged public KB cannot be joined, so it never requires a join: a system
+// admin uses it through their rung, everyone else needs a row anyway.
+func RequiresJoin(kb *KnowledgeBase, memberRole string) bool {
+	return kb.IsGlobal && kb.IsPublished && !Valid(memberRole)
+}
+
+// NotPublishedReadOnlyCode is the error code of a refusal that lasts while a
+// public KB is staged (not published): the caller still reads the KB and
+// their chats on it, and may use it again once it is published.
+const NotPublishedReadOnlyCode = "kb_not_published_readonly"
+
+// StagedReadOnly reports whether the caller may read kb but not use it for
+// now: their role is a self-joined view membership (joinedPublic, from
+// kb_members.joined_public) and the public KB is staged. Explicit members,
+// KB admins and owners and system admins use a staged KB as before. A
+// system admin is exempt before the membership is looked at: a self-joined
+// reader who later became a system admin keeps using the KB they operate
+// (ResolveRole puts their rung above the view row anyway). The chat surfaces
+// refuse such a caller with NotPublishedReadOnlyCode, where they refuse
+// RequiresJoin.
+func StagedReadOnly(kb *KnowledgeBase, sysRole, memberRole string, joinedPublic bool) bool {
+	if !joinedPublic || !kb.IsGlobal || kb.IsPublished || isSystemAdmin(sysRole) {
+		return false
+	}
+	role, origin := ResolveRole(kb, sysRole, memberRole)
+	return origin == OriginMember && role == RoleView
+}
+
+// LookupStagedReadOnly is StagedReadOnly for a caller whose joined_public is
+// not loaded yet: it asks s only when the answer can be true (a view row on
+// a staged public KB), so the common request costs no extra query.
+func LookupStagedReadOnly(ctx context.Context, s SelfJoinReader, kb *KnowledgeBase, sysRole, memberRole, userID string) (bool, error) {
+	if !StagedReadOnly(kb, sysRole, memberRole, true) {
+		return false, nil
+	}
+	joined, err := s.IsSelfJoined(ctx, kb.ID, userID)
+	if err != nil {
+		return false, fmt.Errorf("kbaccess: self-join of %s: %w", kb.ID, err)
+	}
+	return joined, nil
+}
+
+// MayUse reports whether a caller who is not previewing may use kb the way
+// RequireKBUse admits them: at least the view role, a membership of a
+// published public KB (RequiresJoin), and not a self-joined reader of a staged KB
+// (StagedReadOnly). For a KB a request reaches without passing the route
+// gate itself — the chat router's pick (internal/chat).
+func MayUse(ctx context.Context, s SelfJoinReader, kb *KnowledgeBase, sysRole, memberRole, userID string) (bool, error) {
+	if !AtLeast(EffectiveRole(kb, sysRole, memberRole), RoleView) || RequiresJoin(kb, memberRole) {
+		return false, nil
+	}
+	readOnly, err := LookupStagedReadOnly(ctx, s, kb, sysRole, memberRole, userID)
+	if err != nil {
+		return false, err
+	}
+	return !readOnly, nil
 }
 
 // Capabilities is what a caller may do with a KB's sources, resolved from
@@ -377,9 +463,30 @@ func (m *Middleware) RequireKBRole(required string) func(http.Handler) http.Hand
 // research — and therefore stay open in a preview: the previewing admin asks
 // questions as the previewed role, and those create real chats (stored with
 // the preview role, see internal/chat). Nothing on such a route may change
-// the KB, its settings, or the caller's membership, subscription or filters.
+// the KB, its settings, or the caller's membership or filters.
+//
+// Using a published public KB takes a membership (RequiresJoin), for system
+// admins and superadmins too: the implicit view every user holds on it
+// (OriginPublic) and a system admin's rung are enough to read it, manage it
+// and for the agent surfaces (/api/v1, MCP; RequireKBAgentUse), not to chat
+// with it — previewing a role does not lift this either. Such a
+// caller gets 403 with code JoinRequiredCode, so the client can offer to
+// join (Atlas#145). A
+// self-joined reader of a staged public KB (StagedReadOnly) gets 403 with
+// NotPublishedReadOnlyCode until the KB is published again.
 func (m *Middleware) RequireKBUse() func(http.Handler) http.Handler {
-	return m.resolveKB(true, func(_ string, _ *KnowledgeBase, _, role string) bool {
+	return m.resolveKBGate(true, gateJoinAndStaged, func(_ string, _ *KnowledgeBase, _, role string) bool {
+		return AtLeast(role, RoleView)
+	})
+}
+
+// RequireKBAgentUse is RequireKBRole(RoleView) for the agent surfaces that
+// use a KB (/api/v1 chat and research, MCP): they need no membership of a
+// published public KB (RequiresJoin does not apply), but a self-joined
+// reader of a staged public KB (StagedReadOnly) gets 403 with
+// NotPublishedReadOnlyCode, as on RequireKBUse. A preview may only read.
+func (m *Middleware) RequireKBAgentUse() func(http.Handler) http.Handler {
+	return m.resolveKBGate(false, gateStaged, func(_ string, _ *KnowledgeBase, _, role string) bool {
 		return AtLeast(role, RoleView)
 	})
 }
@@ -405,6 +512,27 @@ func (m *Middleware) RequireOperableKB() func(http.Handler) http.Handler {
 // system admin's operate-any-KB pass (RequireOperableKB) does not apply in a
 // preview either. Unless previewWrites is set, the preview may only read.
 func (m *Middleware) resolveKB(previewWrites bool, allow func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool) func(http.Handler) http.Handler {
+	return m.resolveKBGate(previewWrites, gateRole, allow)
+}
+
+// useGate is what resolveKBGate checks beyond the role.
+type useGate int
+
+const (
+	// gateRole: the role alone (RequireKBRole).
+	gateRole useGate = iota
+	// gateStaged: also refuse a self-joined reader of a staged KB
+	// (StagedReadOnly) with 403 NotPublishedReadOnlyCode.
+	gateStaged
+	// gateJoinAndStaged: gateStaged, and also refuse a caller who holds no
+	// membership of a published public KB (RequiresJoin) with 403
+	// JoinRequiredCode — in a preview too: previewing a role is no
+	// membership, so a system admin who reaches a published public KB
+	// through their rung joins before they chat in it, previewing or not.
+	gateJoinAndStaged
+)
+
+func (m *Middleware) resolveKBGate(previewWrites bool, gate useGate, allow func(sysRole string, kb *KnowledgeBase, memberRole, role string) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
@@ -450,6 +578,26 @@ func (m *Middleware) resolveKB(previewWrites bool, allow func(sysRole string, kb
 
 			role := EffectiveRole(kb, user.Role, memberRole)
 			sysRole := user.Role
+			if gate == gateJoinAndStaged && RequiresJoin(kb, memberRole) {
+				httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, JoinRequiredCode,
+					"Join this topic to use it")
+				return
+			}
+			// A self-joined reader holds view and cannot preview (MayPreview),
+			// so a preview never meets this refusal.
+			if gate != gateRole && preview == "" {
+				readOnly, err := LookupStagedReadOnly(ctx, m.store, kb, user.Role, memberRole, user.ID)
+				if err != nil {
+					httputil.WriteJSONCtx(ctx, w, http.StatusInternalServerError,
+						map[string]string{"error": "Internal Server Error"})
+					return
+				}
+				if readOnly {
+					httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, NotPublishedReadOnlyCode,
+						"This topic is not published at the moment; its chats are read-only")
+					return
+				}
+			}
 			if preview != "" {
 				if !MayPreview(role) {
 					httputil.WriteJSONCtx(ctx, w, http.StatusForbidden,

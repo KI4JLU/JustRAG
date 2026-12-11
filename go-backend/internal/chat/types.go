@@ -181,6 +181,10 @@ type ChatListRow struct {
 	// KBRole is the caller's effective role on the topic
 	// (kbaccess.EffectiveRole): view, edit, admin or owner.
 	KBRole string `json:"kbRole"`
+	// ChatReadOnly: the chat lies on a staged topic the caller joined
+	// themselves (kbaccess.StagedReadOnly), so it can be read and deleted,
+	// not continued or renamed. Omitted otherwise.
+	ChatReadOnly bool `json:"chatReadOnly,omitempty"`
 }
 
 // BranchResult is a new branch chat and the id of the copy of the message

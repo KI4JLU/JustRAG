@@ -10,13 +10,15 @@ import "github.com/justrag/go-backend/internal/auth"
 //
 // KEEP IN SYNC WITH EffectiveRole (middleware.go). It mirrors the ladder rule
 // for rule and in the same order — the order is load-bearing, exactly as it
-// is there (an explicit membership beats the implicit roles a public KB
-// grants, otherwise an editor on a public KB would be demoted to view):
+// is there (a system admin's rung is not demoted by a lower row, and an
+// explicit membership beats the implicit view a public KB grants, otherwise
+// an editor on a public KB would be demoted to view):
 //
 //  1. system role superadmin            -> owner
-//  2. a kb_members row with a valid role -> that role
+//  2. public and system role admin       -> owner with an owner row,
+//     admin otherwise (the higher of the rung and the row)
+//  3. a kb_members row with a valid role -> that role
 //     (only while it has not expired: ActiveMemberSQL)
-//  3. public and system role admin       -> admin
 //  4. public and published               -> view
 //  5. otherwise                          -> NULL (invisible)
 //
@@ -29,9 +31,12 @@ import "github.com/justrag/go-backend/internal/auth"
 // every (caller, KB) pair. It lives in that package because
 // internal/globalsearch is in CI's integration package list.
 //
-// Columns: id, name, description, header_text, visibility, role, and the
-// raw flags viewer_see_sources and editor_see_sources (read by SeeSourcesSQL
-// below — the CTE itself never filters on them).
+// Columns: id, name, description, header_text, visibility, role, the raw
+// flags viewer_see_sources and editor_see_sources (read by SeeSourcesSQL
+// below — the CTE itself never filters on them), and the raw facts
+// StagedReadOnly decides on: is_published and joined_public (the caller's
+// row's kb_members.joined_public, false without a row). The rule itself stays
+// in Go — a consumer calls StagedReadOnly with them.
 //
 // Parameters: $1 caller user id, $2 caller system role (from the auth claims,
 // as RequireKBRole passes it), $3 scoping kb id or NULL for all KBs. A
@@ -62,11 +67,13 @@ const VisibleKBsCTE = `
 	visible_kbs AS (
 		SELECT kb.id, kb.name, kb.description, kb.header_text, kb.visibility,
 		       kb.viewer_see_sources, kb.editor_see_sources,
+		       kb.is_published, COALESCE(m.joined_public, false) AS joined_public,
 		       CASE
 		         WHEN $2 = '` + auth.RoleSuperAdmin + `' THEN '` + RoleOwner + `'
+		         WHEN kb.visibility = 'public' AND $2 = '` + auth.RoleAdmin + `' THEN
+		           CASE WHEN m.role = '` + RoleOwner + `' THEN '` + RoleOwner + `' ELSE '` + RoleAdmin + `' END
 		         WHEN m.role IN ('` + RoleView + `', '` + RoleEdit + `', '` +
 	RoleAdmin + `', '` + RoleOwner + `') THEN m.role
-		         WHEN kb.visibility = 'public' AND $2 = '` + auth.RoleAdmin + `' THEN '` + RoleAdmin + `'
 		         WHEN kb.visibility = 'public' AND kb.is_published THEN '` + RoleView + `'
 		       END AS role
 		FROM knowledge_bases kb
@@ -114,10 +121,26 @@ const activeMember = `(m.expires_at IS NULL OR m.expires_at > now())`
 // moment and not after, even before the hourly sweep deletes it. Every query
 // that reads a member role to feed EffectiveRole adds it to its kb_members
 // join: GetKBRole (the RequireKBRole path), VisibleKBsCTE, ManagesKBSQL and
-// SharedSQL (the RequireOperableKB path) here, and the candidate queries of
-// internal/notifications.
+// SharedSQL (the RequireOperableKB path) here, the candidate queries of
+// internal/notifications, and the membership reads of internal/kb,
+// internal/kbcatalog, internal/kbmembers, internal/kbinvites and the chat
+// history's section filter. A self-joined row (joined_public) is never a
+// review grant (a CHECK of migration 0141).
 func ActiveMemberSQL(alias string) string {
 	return `(` + alias + `.expires_at IS NULL OR ` + alias + `.expires_at > now())`
+}
+
+// TemporaryMemberSQL is the condition under which a kb_members row (alias
+// alias) gives access but is no granted membership: a self-join
+// (joined_public, POST /api/kb/{id}/join), which unpublishing revokes, or an
+// expert review's temporary view access (review_id, active or expired),
+// which ends with the review. Adding someone — bulk add, PUT /members, an
+// invite link's preview and redeem — treats such a row as no membership: it
+// becomes a permanent grant with the chosen role, and the write clears both
+// markers. Owners, explicit grants and pending invites are never temporary.
+// Use it with the table name as alias in an ON CONFLICT ... WHERE.
+func TemporaryMemberSQL(alias string) string {
+	return `((` + alias + `.joined_public AND ` + alias + `.role = '` + RoleView + `') OR ` + alias + `.review_id IS NOT NULL)`
 }
 
 // ManagesKBSQL is the SQL mirror of "EffectiveRole is admin or owner": a
@@ -129,8 +152,9 @@ func ActiveMemberSQL(alias string) string {
 // KEEP IN SYNC WITH EffectiveRole (middleware.go), rule for rule:
 //
 //  1. system role superadmin             -> owner: true
-//  2. an active kb_members row with a valid role -> that role decides
-//  3. public and system role admin        -> admin: true
+//  2. public and system role admin        -> admin or owner: true, whatever
+//     their row (the rung outranks a lower one, e.g. a self-join's view)
+//  3. an active kb_members row with a valid role -> true for admin, owner
 //  4. anything else (view at most)        -> false
 //
 // Unlike VisibleKBsCTE, which takes the caller's system role from the auth
@@ -144,10 +168,9 @@ func ActiveMemberSQL(alias string) string {
 // queries pass in kbID and userID.
 func ManagesKBSQL(kbID, userID string) string {
 	return `(EXISTS (SELECT 1 FROM users mu WHERE mu.id = ` + userID + ` AND mu.role = '` + auth.RoleSuperAdmin + `')
-	OR COALESCE(
-	     (SELECT mm.role IN ('` + RoleAdmin + `', '` + RoleOwner + `') FROM kb_members mm
-	      WHERE mm.kb_id = ` + kbID + ` AND mm.user_id = ` + userID + ` AND ` + ActiveMemberSQL("mm") + `
-	        AND mm.role IN ('` + RoleView + `', '` + RoleEdit + `', '` + RoleAdmin + `', '` + RoleOwner + `')),
-	     EXISTS (SELECT 1 FROM knowledge_bases mk JOIN users mu ON mu.id = ` + userID + `
-	             WHERE mk.id = ` + kbID + ` AND mk.visibility = 'public' AND mu.role = '` + auth.RoleAdmin + `')))`
+	OR EXISTS (SELECT 1 FROM knowledge_bases mk JOIN users mu ON mu.id = ` + userID + `
+	           WHERE mk.id = ` + kbID + ` AND mk.visibility = 'public' AND mu.role = '` + auth.RoleAdmin + `')
+	OR EXISTS (SELECT 1 FROM kb_members mm
+	           WHERE mm.kb_id = ` + kbID + ` AND mm.user_id = ` + userID + ` AND ` + ActiveMemberSQL("mm") + `
+	             AND mm.role IN ('` + RoleAdmin + `', '` + RoleOwner + `')))`
 }

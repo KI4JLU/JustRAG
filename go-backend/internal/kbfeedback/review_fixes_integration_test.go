@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,8 +26,8 @@ func insertUserWithRole(t *testing.T, pool *pgxpool.Pool, prefix, sysRole string
 }
 
 // Oracle: kbaccess.EffectiveRole — a superadmin is owner of every topic and
-// a system admin admin of every public one, member row or not; a member row
-// decides over the system admin rung. The package's counting rule leaves out
+// a system admin admin of every public one, member row or not: a lower row
+// (the view row a join writes) does not demote them. The package's counting rule leaves out
 // exactly the people whose effective role is admin or owner, for ratings,
 // answer feedback, reminders and the per-user check alike.
 func TestImplicitManagersDoNotCount(t *testing.T) {
@@ -77,16 +78,16 @@ func TestImplicitManagersDoNotCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The system admin without a row is admin (does not count); the one
-	// with a view row is a viewer (counts).
-	if sum.Rating.Count != 1 || sum.Answers.Negative != 1 {
-		t.Errorf("public topic: rating %+v, answers %+v; want only the viewer's", sum.Rating, sum.Answers)
+	// Both system admins are admins of the public topic — the one who joined
+	// (a view row) too — so neither counts.
+	if sum.Rating.Count != 0 || sum.Answers.Negative != 0 {
+		t.Errorf("public topic: rating %+v, answers %+v; want none (both run the topic)", sum.Rating, sum.Answers)
 	}
 	if ok, _ := store.FeedbackCounts(ctx, pub.kb, sysadmin); ok {
 		t.Error("a system admin counts on a public topic")
 	}
-	if ok, _ := store.FeedbackCounts(ctx, pub.kb, viewerAdmin); !ok {
-		t.Error("a system admin with a view membership does not count")
+	if ok, _ := store.FeedbackCounts(ctx, pub.kb, viewerAdmin); ok {
+		t.Error("a system admin who joined (view membership) counts on a public topic")
 	}
 	if ok, _ := store.FeedbackCounts(ctx, f.kb, sysadmin); !ok {
 		t.Error("a system admin does not count on a private topic (EffectiveRole gives them nothing there)")
@@ -365,6 +366,39 @@ func TestTechDetailIsPaged(t *testing.T) {
 	}
 }
 
+// Oracle: kbaccess.RequiresJoin — on a published public topic only a member
+// may rate it: someone who chatted there and left is told to join, and the
+// reminder skips them; a staged topic needs no join.
+func TestRatingOnPublicTopicNeedsJoin(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	days := kbfeedback.DefaultThresholds.RatingMaxAgeDays
+
+	pub := newFixture(t, pool)
+	exec(t, pool, `UPDATE knowledge_bases SET visibility = 'public', is_published = true WHERE id = $1::uuid`, pub.kb)
+	exec(t, pool, `UPDATE kb_members SET role = 'admin' WHERE kb_id = $1::uuid AND role = 'owner'`, pub.kb)
+	left := insertUser(t, pool, "fb-left")
+	answer(t, pool, pub.kb, left, "positive", "", "", false, false, "")
+	answer(t, pool, pub.kb, pub.alice, "positive", "", "", false, false, "")
+
+	if mine, err := store.GetRating(ctx, pub.kb, left, days); err != nil || !mine.JoinRequired {
+		t.Fatalf("GetRating(not joined) = %+v, %v; want JoinRequired", mine, err)
+	}
+	if mine, err := store.GetRating(ctx, pub.kb, pub.alice, days); err != nil || mine.JoinRequired {
+		t.Fatalf("GetRating(member) = %+v, %v; want no join", mine, err)
+	}
+	users, err := store.UnratedUsers(ctx, pub.kb, days)
+	if err != nil || len(users) != 1 || users[0] != pub.alice {
+		t.Fatalf("unrated = %v, %v; want only the member alice", users, err)
+	}
+
+	exec(t, pool, `UPDATE knowledge_bases SET is_published = false WHERE id = $1::uuid`, pub.kb)
+	if mine, err := store.GetRating(ctx, pub.kb, left, days); err != nil || mine.JoinRequired {
+		t.Fatalf("GetRating(staged) = %+v, %v; want no join", mine, err)
+	}
+}
+
 // Oracle: RateIfAllowed's doc — the rating is stored only for someone with
 // an own non-preview chat in the topic, in the same statement.
 func TestRateIfAllowedNeedsUse(t *testing.T) {
@@ -386,5 +420,74 @@ func TestRateIfAllowedNeedsUse(t *testing.T) {
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM kb_ratings WHERE kb_id = $1::uuid`, f.kb).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("ratings = %d, %v; want only alice's", n, err)
+	}
+}
+
+// Oracle: mayRateSQL — the write itself refuses someone who left a
+// published public topic, whatever their chats there.
+func TestRateIfAllowedNeedsJoin(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	pub := newFixture(t, pool)
+	exec(t, pool, `UPDATE knowledge_bases SET visibility = 'public', is_published = true WHERE id = $1::uuid`, pub.kb)
+	exec(t, pool, `UPDATE kb_members SET role = 'admin' WHERE kb_id = $1::uuid AND role = 'owner'`, pub.kb)
+	left := insertUser(t, pool, "fb-left2")
+	answer(t, pool, pub.kb, left, "positive", "", "", false, false, "")
+	if ok, err := store.RateIfAllowed(ctx, pub.kb, left, 5, nil); err != nil || ok {
+		t.Fatalf("RateIfAllowed(not joined) = %v, %v; want refused", ok, err)
+	}
+	answer(t, pool, pub.kb, pub.alice, "positive", "", "", false, false, "")
+	if ok, err := store.RateIfAllowed(ctx, pub.kb, pub.alice, 5, nil); err != nil || !ok {
+		t.Fatalf("RateIfAllowed(member) = %v, %v; want stored", ok, err)
+	}
+}
+
+// Oracle: kbaccess.StagedReadOnly, mirrored by stagedReadOnlySQL — while a
+// public topic is staged, its self-joined reader with chats there cannot
+// rate it (RateIfAllowed refuses, GetRating says why, no reminder), an
+// explicit viewer and a self-joined system admin can; publishing again lifts
+// the refusal.
+func TestRatingRefusesStagedSelfJoin(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := kbfeedback.NewStore(pool)
+	days := kbfeedback.DefaultThresholds.RatingMaxAgeDays
+
+	pub := newFixture(t, pool)
+	exec(t, pool, `UPDATE knowledge_bases SET visibility = 'public', is_published = true WHERE id = $1::uuid`, pub.kb)
+	exec(t, pool, `UPDATE kb_members SET role = 'admin' WHERE kb_id = $1::uuid AND role = 'owner'`, pub.kb)
+	reader := insertUser(t, pool, "fb-staged-reader")
+	sysadmin := insertUserWithRole(t, pool, "fb-staged-sysadmin", "admin")
+	for _, u := range []string{reader, sysadmin} {
+		exec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role, joined_public) VALUES ($1::uuid, $2::uuid, 'view', true)`, pub.kb, u)
+		answer(t, pool, pub.kb, u, "positive", "", "", false, false, "")
+	}
+	answer(t, pool, pub.kb, pub.alice, "positive", "", "", false, false, "")
+	exec(t, pool, `UPDATE knowledge_bases SET is_published = false WHERE id = $1::uuid`, pub.kb)
+
+	if mine, err := store.GetRating(ctx, pub.kb, reader, days); err != nil || !mine.NotPublishedReadOnly {
+		t.Fatalf("GetRating(staged reader) = %+v, %v; want NotPublishedReadOnly", mine, err)
+	}
+	if ok, err := store.RateIfAllowed(ctx, pub.kb, reader, 4, nil); err != nil || ok {
+		t.Fatalf("RateIfAllowed(staged reader) = %v, %v; want refused", ok, err)
+	}
+	users, err := store.UnratedUsers(ctx, pub.kb, days)
+	if err != nil || slices.Contains(users, reader) {
+		t.Fatalf("unrated = %v, %v; want no staged reader", users, err)
+	}
+	if mine, err := store.GetRating(ctx, pub.kb, pub.alice, days); err != nil || mine.NotPublishedReadOnly {
+		t.Fatalf("GetRating(explicit member) = %+v, %v; want not read-only", mine, err)
+	}
+	if ok, err := store.RateIfAllowed(ctx, pub.kb, pub.alice, 4, nil); err != nil || !ok {
+		t.Fatalf("RateIfAllowed(explicit member) = %v, %v; want stored", ok, err)
+	}
+	if mine, err := store.GetRating(ctx, pub.kb, sysadmin, days); err != nil || mine.NotPublishedReadOnly {
+		t.Fatalf("GetRating(system admin) = %+v, %v; want not read-only", mine, err)
+	}
+
+	exec(t, pool, `UPDATE knowledge_bases SET is_published = true WHERE id = $1::uuid`, pub.kb)
+	if ok, err := store.RateIfAllowed(ctx, pub.kb, reader, 4, nil); err != nil || !ok {
+		t.Fatalf("RateIfAllowed(published again) = %v, %v; want stored", ok, err)
 	}
 }

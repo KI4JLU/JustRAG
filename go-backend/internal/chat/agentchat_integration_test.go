@@ -95,7 +95,7 @@ CREATE TABLE messages (
     role text NOT NULL, content text NOT NULL, sources jsonb,
     is_enhanced boolean NOT NULL DEFAULT false, enhanced_query text, reasoning text,
     feedback text, feedback_comment text, feedback_updated_at timestamptz,
-    feedback_reason text, feedback_shared boolean NOT NULL DEFAULT false,
+    feedback_reason varchar(32), feedback_shared boolean NOT NULL DEFAULT false,
     feedback_named boolean NOT NULL DEFAULT false, answer_diagnostics jsonb, verification jsonb, trace_id text, structured_table jsonb, conflicts jsonb,
     team_id uuid, agent_id uuid, trajectory jsonb, turn_status text, turn_reason text,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp());
@@ -254,6 +254,10 @@ func (f *agentChatFixture) GetKBByID(context.Context, string) (*kbaccess.Knowled
 
 func (f *agentChatFixture) GetKBRole(context.Context, string, string) (string, error) {
 	return f.role, nil
+}
+
+func (f *agentChatFixture) IsSelfJoined(context.Context, string, string) (bool, error) {
+	return false, nil
 }
 
 // post sends body as user and returns the status and the SSE data events.

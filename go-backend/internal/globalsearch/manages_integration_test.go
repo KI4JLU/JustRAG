@@ -2,7 +2,8 @@
 
 // Parity tests for two more SQL readings of kbaccess.EffectiveRole:
 // kbaccess.ManagesKBSQL (effective role admin or owner) and the expiry of a
-// temporary membership (kbaccess.ActiveMemberSQL) in VisibleKBsCTE. They live
+// temporary membership (kbaccess.ActiveMemberSQL) in VisibleKBsCTE; a
+// self-joined membership (joined_public) is a plain view row to both. They live
 // here for the reason TestVisibilityAgreesWithEffectiveRole does: this
 // package is in CI's integration list.
 //
@@ -23,22 +24,26 @@ import (
 	"github.com/justrag/go-backend/internal/kbaccess"
 )
 
-// membership is one kb_members shape of the matrix: none, a role, or an
-// expert review's temporary view access that has or has not expired.
+// membership is one kb_members shape of the matrix: none, a role, a
+// self-joined view membership of a public topic (joined_public; on a private
+// topic only the unpublish trigger's leftovers could hold one), or an expert
+// review's temporary view access that has or has not expired.
 type membership struct {
-	label   string
-	role    string
-	expires string // SQL interval from now, "" = permanent
+	label      string
+	role       string
+	expires    string // SQL interval from now, "" = permanent
+	selfJoined bool
 }
 
 var memberships = []membership{
-	{"none", "", ""},
-	{"view", kbaccess.RoleView, ""},
-	{"edit", kbaccess.RoleEdit, ""},
-	{"admin", kbaccess.RoleAdmin, ""},
-	{"owner", kbaccess.RoleOwner, ""},
-	{"temporary view", kbaccess.RoleView, "1 hour"},
-	{"expired view", kbaccess.RoleView, "-1 minute"},
+	{"none", "", "", false},
+	{"view", kbaccess.RoleView, "", false},
+	{"edit", kbaccess.RoleEdit, "", false},
+	{"admin", kbaccess.RoleAdmin, "", false},
+	{"owner", kbaccess.RoleOwner, "", false},
+	{"temporary view", kbaccess.RoleView, "1 hour", false},
+	{"expired view", kbaccess.RoleView, "-1 minute", false},
+	{"self-joined view", kbaccess.RoleView, "", true},
 }
 
 // insertTemporaryMember adds a review's temporary membership: a review row
@@ -93,6 +98,12 @@ func TestManagesKBSQLAgreesWithEffectiveRole(t *testing.T) {
 					case ms.role == "":
 					case ms.expires != "":
 						insertTemporaryMember(t, pool, kbID, uid, ms.role, ms.expires)
+					case ms.selfJoined:
+						if _, err := pool.Exec(ctx, `
+							INSERT INTO kb_members (kb_id, user_id, role, joined_public)
+							VALUES ($1::uuid, $2::uuid, $3, true)`, kbID, uid, ms.role); err != nil {
+							t.Fatalf("insert self-join: %v", err)
+						}
 					default:
 						insertMember(t, pool, kbID, uid, ms.role)
 					}
@@ -131,8 +142,7 @@ func TestManagesKBSQLAgreesWithEffectiveRole(t *testing.T) {
 			}
 		}
 	}
-	for _, rule := range []string{"1 superadmin", "2 member view", "2 member edit", "2 member admin", "2 member owner",
-		"3 public+sysadmin", "4 public+published", "5 invisible"} {
+	for _, rule := range ladderRules {
 		if !rules[rule] {
 			t.Errorf("matrix never exercised rule %q", rule)
 		}

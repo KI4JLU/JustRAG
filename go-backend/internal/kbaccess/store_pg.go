@@ -2,6 +2,7 @@ package kbaccess
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -104,4 +105,19 @@ func (s *PGStore) GetKBRole(ctx context.Context, kbID, userID string) (string, e
 		return "", nil
 	}
 	return rows[0].Role, nil
+}
+
+// IsSelfJoined reports whether the caller's kb_members row is a self-join of
+// a public KB (joined_public, migration 0141). False without a row or with
+// an expired one.
+func (s *PGStore) IsSelfJoined(ctx context.Context, kbID, userID string) (bool, error) {
+	var joined bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM kb_members m
+		               WHERE m.kb_id = $1 AND m.user_id = $2 AND m.joined_public AND `+activeMember+`)`,
+		kbID, userID).Scan(&joined)
+	if err != nil {
+		return false, fmt.Errorf("IsSelfJoined: %w", err)
+	}
+	return joined, nil
 }

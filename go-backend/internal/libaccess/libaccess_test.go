@@ -34,6 +34,7 @@ func (f *fakeKBs) GetKBByID(_ context.Context, id string) (*kbaccess.KnowledgeBa
 func (f *fakeKBs) GetKBRole(_ context.Context, kb, user string) (string, error) {
 	return f.members[kb][user], nil
 }
+func (f *fakeKBs) IsSelfJoined(context.Context, string, string) (bool, error) { return false, nil }
 
 type fakeCopies map[string]string
 

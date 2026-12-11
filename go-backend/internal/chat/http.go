@@ -668,6 +668,11 @@ const maxChatTitleLen = 200
 // store's UPDATE (WHERE id AND user_id), so a malformed id, a missing chat
 // and someone else's chat are all the same 404. The rename leaves updated_at
 // alone and does not reorder the history.
+//
+// A chat a self-joined reader keeps on a staged topic is read-only, its
+// title included: 403 kb_not_published_readonly (chatRenameReadOnly).
+// Deleting it stays allowed — the delete removes only the caller's own chat
+// and its attachments, nothing of the topic.
 func (h *Handler) RenameChat(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -705,6 +710,18 @@ func (h *Handler) RenameChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	readOnly, err := h.chatRenameReadOnly(r.Context(), chatID, user)
+	if err != nil {
+		logctx.From(r.Context()).Error("chat.rename: read-only check", "error", err, "chat_id", chatID, "user_id", user.ID)
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to rename chat")
+		return
+	}
+	if readOnly {
+		httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusForbidden, kbaccess.NotPublishedReadOnlyCode,
+			"This topic is not published at the moment; its chats are read-only")
+		return
+	}
+
 	if err := h.store.UpdateChatTitle(r.Context(), chatID, user.ID, title); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
@@ -716,6 +733,33 @@ func (h *Handler) RenameChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// chatRenameReadOnly reports whether the caller's chat lies on a staged
+// topic they only joined themselves (kbaccess.StagedReadOnly) — the rule
+// the KB chat routes apply. Not the caller's chat, no KB chat, a chat started
+// in a preview, a missing KB: false, the store's UPDATE then decides. Without
+// a KB access store (wired in production) there is nothing to check.
+func (h *Handler) chatRenameReadOnly(ctx context.Context, chatID string, user *auth.Claims) (bool, error) {
+	if h.kbAccess == nil {
+		return false, nil
+	}
+	c, err := h.store.GetChatByID(ctx, chatID)
+	if err != nil {
+		return false, fmt.Errorf("load chat: %w", err)
+	}
+	if c == nil || c.UserID != user.ID || c.KbID == "" || c.PreviewRole != nil {
+		return false, nil
+	}
+	kb, err := h.kbAccess.GetKBByID(ctx, c.KbID)
+	if err != nil || kb == nil {
+		return false, err
+	}
+	memberRole, err := h.kbAccess.GetKBRole(ctx, c.KbID, user.ID)
+	if err != nil {
+		return false, fmt.Errorf("kb role: %w", err)
+	}
+	return kbaccess.LookupStagedReadOnly(ctx, h.kbAccess, kb, user.Role, memberRole, user.ID)
 }
 
 type pinChatRequest struct {
@@ -863,6 +907,10 @@ type branchChatRequest struct {
 // omitted messageId for the first question, an empty branch. 404 for a chat
 // that is not the caller's, an unknown id, or a message outside the chat —
 // one answer for all, so the route does not tell which chats exist.
+//
+// A branch is a new chat in the parent's KB, so the caller must still be
+// allowed to chat there (branchAllowed): after leaving a topic its retained
+// chats can be read but not continued, branched included.
 func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -891,6 +939,10 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 		messageID = msg.String()
 	}
 
+	if !h.branchAllowed(w, r, chatID, user) {
+		return
+	}
+
 	row, err := h.store.BranchChat(r.Context(), chatID, messageID, user.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -902,6 +954,75 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusCreated, row)
+}
+
+// branchAllowed applies the use rule of the KB chat routes (kbUseChain,
+// kbaccess.RequireKBUse) to the chat's KB, which the branch route does not
+// pass through: some role on the ladder, and more than the implicit view of
+// a published public KB (403 kb_join_required, which the client answers with
+// its join offer), and not a self-join of a staged KB (403
+// kb_not_published_readonly). A chat started in a preview keeps the preview's rule
+// instead: the caller must still be allowed to preview, and joined (a preview
+// is no membership, as on RequireKBUse). It answers and
+// returns false when the branch is refused. Without a KB access store it
+// fails closed.
+func (h *Handler) branchAllowed(w http.ResponseWriter, r *http.Request, chatID string, user *auth.Claims) bool {
+	ctx := r.Context()
+	parent, err := h.store.GetChatByID(ctx, chatID)
+	if err != nil {
+		logctx.From(ctx).Error("chat.branch: load chat", "error", err, "chat_id", chatID)
+		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to branch chat")
+		return false
+	}
+	if parent == nil || parent.UserID != user.ID {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "chat not found")
+		return false
+	}
+	if parent.KbID == "" {
+		// Not a KB chat: the store refuses it with the same 404.
+		return true
+	}
+	var (
+		kb         *kbaccess.KnowledgeBase
+		memberRole string
+	)
+	if h.kbAccess != nil {
+		if kb, err = h.kbAccess.GetKBByID(ctx, parent.KbID); err == nil && kb != nil {
+			memberRole, err = h.kbAccess.GetKBRole(ctx, parent.KbID, user.ID)
+		}
+		if err != nil {
+			logctx.From(ctx).Error("chat.branch: resolve kb role", "error", err, "chat_id", chatID)
+			httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to branch chat")
+			return false
+		}
+	}
+	preview := ""
+	if parent.PreviewRole != nil {
+		preview = *parent.PreviewRole
+	}
+	switch {
+	case kb == nil || kbaccess.EffectiveRole(kb, user.Role, memberRole) == "":
+		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
+	case preview != "" && !kbaccess.MayPreview(kbaccess.EffectiveRole(kb, user.Role, memberRole)):
+		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
+	case kbaccess.RequiresJoin(kb, memberRole):
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.JoinRequiredCode, "Join this topic to use it")
+	case preview != "":
+		return true
+	default:
+		readOnly, err := kbaccess.LookupStagedReadOnly(ctx, h.kbAccess, kb, user.Role, memberRole, user.ID)
+		if err != nil {
+			logctx.From(ctx).Error("chat.branch: resolve self-join", "error", err, "chat_id", chatID)
+			httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to branch chat")
+			return false
+		}
+		if !readOnly {
+			return true
+		}
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.NotPublishedReadOnlyCode,
+			"This topic is not published at the moment; its chats are read-only")
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------

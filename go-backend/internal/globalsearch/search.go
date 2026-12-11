@@ -7,7 +7,7 @@
 // group is filtered by kbaccess.VisibleKBsCTE, the SQL rendering of
 // kbaccess.EffectiveRole's ladder, rule for rule, kept next to it in
 // internal/kbaccess. The listing queries in
-// internal/kb and internal/kbsubs each apply a *different subset* of that
+// internal/kb and internal/kbcatalog each apply a *different subset* of that
 // ladder (they answer "what is on my overview", not "what may I open"), so
 // none of them could be reused here. The integration test in
 // store_pg_integration_test.go runs both over the same fixture matrix and
@@ -83,11 +83,9 @@ type Response struct {
 type TopicHit struct {
 	ID   string `json:"id"   db:"id"`
 	Name string `json:"name" db:"name"`
-	// Description is the head of knowledge_bases.description, falling back to
-	// header_text (the same fallback GET /api/kb/catalog uses: description
-	// has no editor in the UI, header_text is what admins actually write),
-	// whitespace-collapsed and cut at descriptionSnippetLen characters. null
-	// when both are empty.
+	// Description is the head of knowledge_bases.description (the start
+	// page's description, as GET /api/kb/catalog shows it), whitespace-collapsed
+	// and cut at descriptionSnippetLen characters. null when empty.
 	Description *string `json:"description" db:"description"`
 	Visibility  string  `json:"visibility"  db:"visibility"`
 	// Role is the caller's effective KB role on this topic — exactly what

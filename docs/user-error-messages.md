@@ -190,6 +190,7 @@ three chat turn translations below are implemented in the web app.
 | `research_busy` | 429 | `POST /kb/{id}/web-research` while the caller has 3 web research runs working | `researchBusy` |
 | `research_storing` | 409 | `POST /research/{runId}/abort` after the worker began storing the report | `researchCancelTooLate` |
 | `folder_name_taken` | 409 | A library folder of this name already exists at that level | `filesFolderNameTaken` (the folder-name prompt checks it as typed; this is the fallback) |
+| `kb_leave_keep_unavailable` | 409 | `POST /kb/{id}/leave` with `deleteChats: false` on a topic the caller cannot see after leaving (private, or staged and only self-joined); nothing changed. `GET /kb/{id}/membership/impact` → `canKeepChats` lets the leave dialog avoid it | `kbLeaveKeepUnavailable` (proposed; DE „Deine Chats können hier nicht behalten werden, weil du das Thema nach dem Verlassen nicht mehr siehst. Verlasse es mit dem Löschen der Chats.", EN "Your chats can't be kept here, because you won't see this topic after leaving. Leave it and delete the chats.") |
 
 On a chat send, every file code other than `too_large_for_context` shows
 `chatAttachmentsUnusable`, because the send knows no file name.

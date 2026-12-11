@@ -19,7 +19,7 @@ import (
 )
 
 // Producers turns domain events into notifications. It reads what it needs
-// (file, topic, subscribers) itself, so the callers only pass ids. Every
+// (file, topic, members) itself, so the callers only pass ids. Every
 // method logs and never returns an error: a notification must not fail the
 // action that caused it. A nil *Producers is a no-op.
 type Producers struct {
@@ -59,10 +59,8 @@ const researchReportWindow = 24 * time.Hour
 //     owners and admins other than the uploader get source_updated,
 //     coalesced per topic; a failed sync file reports nothing (the source's
 //     own status shows it);
-//   - any completed file: the topic's explicit subscribers who can still
-//     open it get kb_updated, coalesced per topic — except users who just got
-//     one of the entries above. Auto-subscribed users are not included: on
-//     an auto-subscribe topic that is everyone, once per file.
+//   - any completed file: members of a public topic who can open it get
+//     kb_updated, coalesced per topic and excluding the recipients above.
 //
 // Status "partial" counts as completed (searchable); any status other than
 // completed, partial or error reports nothing.
@@ -151,13 +149,16 @@ func (p *Producers) FileFinished(ctx context.Context, fileID string) {
 			told[id] = true
 		}
 	}
-	subs, err := p.filterVisible(ctx, kb, subscribersSQL, kbaccess.RoleView)
-	if err != nil {
-		log.Warn("notifications.subscribers_failed", "kb_id", f.kbID, "error", err)
+	if !kb.IsGlobal {
 		return
 	}
-	recipients := subs[:0]
-	for _, id := range subs {
+	members, err := p.filterVisible(ctx, kb, topicMembersSQL, kbaccess.RoleView)
+	if err != nil {
+		log.Warn("notifications.topic_members_failed", "kb_id", f.kbID, "error", err)
+		return
+	}
+	recipients := members[:0]
+	for _, id := range members {
 		if !told[id] {
 			recipients = append(recipients, id)
 		}
@@ -227,14 +228,14 @@ type candidate struct {
 	id, sysRole, memberRole string
 }
 
-// subscribersSQL loads the explicit subscribers of topic $1 with the access
-// ladder's inputs (user id, system role, member role).
-var subscribersSQL = `
-	SELECT u.id::text, u.role, COALESCE(m.role, '')
-	FROM kb_subscriptions s
-	JOIN users u ON u.id = s.user_id
-	LEFT JOIN kb_members m ON m.kb_id = s.kb_id AND m.user_id = s.user_id AND ` + kbaccess.ActiveMemberSQL("m") + `
-	WHERE s.kb_id = $1::uuid AND s.state = 'subscribed'`
+// topicMembersSQL loads the members of topic $1 with the access ladder's
+// inputs (user id, system role, member role). An expert review's access that
+// has expired is no membership (kbaccess.ActiveMemberSQL).
+var topicMembersSQL = `
+	SELECT u.id::text, u.role, m.role
+	FROM kb_members m
+	JOIN users u ON u.id = m.user_id
+	WHERE m.kb_id = $1::uuid AND ` + kbaccess.ActiveMemberSQL("m")
 
 // topicAdminsSQL loads the members of topic $1 with role admin or owner.
 const topicAdminsSQL = `
