@@ -15,9 +15,10 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Browser } from 'playwright';
 import {
-  launchBrowser, newScanContext, readBaseline, scanPage, serveApp, writeBaseline, writeReport, type App, type Theme,
+  launchBrowser, newScanContext, scanPage, serveApp, type App, type Theme,
 } from './harness';
 import { describeRatchet, pruneBaseline, ratchet, seedBaseline, type Finding } from './report';
+import { readBaseline, writeBaseline, writeReport } from './reportFile';
 import { PAGE_TARGETS } from './scanTargets';
 
 const THEMES: Theme[] = ['light', 'dark'];
@@ -67,8 +68,8 @@ describe('page scan', () => {
   }
 
   it('has no new violations and no stale baseline entries', () => {
-    const report = writeReport(scanned, findings, axeVersion, [...unmocked]);
-    expect(report.scanned.length).toBe(THEMES.length * PAGE_TARGETS.length);
+    writeReport('page', { scanned, findings, axeVersion, unmocked: [...unmocked] });
+    expect(scanned.length).toBe(THEMES.length * PAGE_TARGETS.length);
 
     const baseline = readBaseline();
     const mode = process.env.A11Y_BASELINE;

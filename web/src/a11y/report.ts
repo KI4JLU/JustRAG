@@ -45,6 +45,59 @@ export interface A11yReport {
   /** Every target that was scanned, with or without findings. */
   scanned: string[];
   findings: Finding[];
+  /** API requests the page scan's mock did not know (page scan only). */
+  unmocked?: string[];
+}
+
+/** WCAG 2.1 A and AA — the level the accessibility statement claims (BITV 2.0 / EN 301 549). Every scan runs exactly these tags. */
+export const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
+
+/** The parts of an axe violation the report keeps. Structural, so the page scan and the story run both fit it. */
+export interface AxeViolation {
+  id: string;
+  impact?: Finding['impact'] | undefined;
+  tags: string[];
+  help: string;
+  nodes: { target: unknown }[];
+}
+
+/** axe violations of one target as findings. */
+export function findingsFromViolations(target: string, violations: readonly AxeViolation[]): Finding[] {
+  return violations.map((v) => ({
+    rule: v.id,
+    target,
+    impact: v.impact ?? null,
+    wcag: criteriaFromTags(v.tags),
+    nodes: v.nodes.length,
+    help: v.help,
+    examples: v.nodes.slice(0, 3).map((n) => (Array.isArray(n.target) ? n.target.join(' ') : String(n.target))),
+  }));
+}
+
+export interface ScanRun {
+  scanned: string[];
+  findings: Finding[];
+  axeVersion: string;
+  generatedAt: string;
+  commit: string | null;
+  unmocked?: string[];
+}
+
+/** The report with every target of `kind` replaced by this run's. The other kinds stay as the last run left them. */
+export function mergeReport(prev: A11yReport | null, kind: ScanKind, run: ScanRun): A11yReport {
+  const keep = <T>(items: readonly T[], target: (item: T) => string) =>
+    items.filter((i) => targetKind(target(i)) !== kind);
+  const unmocked = run.unmocked ?? prev?.unmocked;
+  return {
+    version: REPORT_VERSION,
+    generatedAt: run.generatedAt,
+    commit: run.commit,
+    axeVersion: run.axeVersion,
+    scanned: [...keep(prev?.scanned ?? [], (t) => t), ...run.scanned].sort(),
+    findings: [...keep(prev?.findings ?? [], (f) => f.target), ...run.findings]
+      .sort((a, b) => (a.target + a.rule).localeCompare(b.target + b.rule)),
+    ...(unmocked ? { unmocked: [...unmocked].sort() } : {}),
+  };
 }
 
 export interface Baseline {
@@ -91,6 +144,38 @@ export function ratchet(kind: ScanKind, findings: readonly Finding[], baseline: 
 
 function keyKind(key: string): ScanKind | undefined {
   return targetKind(key.slice(key.indexOf(' @ ') + 3));
+}
+
+export type BaselineMode = 'check' | 'prune' | 'seed';
+
+/** The baseline entries of one target. */
+export function baselineFor(target: string, baseline: Baseline): Baseline {
+  const suffix = ` @ ${target}`;
+  return { version: REPORT_VERSION, known: baseline.known.filter((k) => k.endsWith(suffix)) };
+}
+
+/**
+ * One target against the baseline, for a scan that reports target by target (a story).
+ * `check` leaves the baseline alone. `prune` drops this target's stale entries and
+ * `seed` replaces its entries with what was found; both leave `result` empty.
+ */
+export function settleTarget(
+  mode: BaselineMode, target: string, findings: readonly Finding[], baseline: Baseline,
+): { baseline: Baseline; result: RatchetResult } {
+  const kind = targetKind(target);
+  if (!kind) throw new Error(`a11y: unknown target kind: ${target}`);
+  const result = ratchet(kind, findings, baselineFor(target, baseline));
+  const none: RatchetResult = { added: [], stale: [] };
+  if (mode === 'prune') {
+    const drop = new Set(result.stale);
+    return { baseline: { version: REPORT_VERSION, known: baseline.known.filter((k) => !drop.has(k)) }, result: none };
+  }
+  if (mode === 'seed') {
+    const own = new Set(baselineFor(target, baseline).known);
+    const known = [...baseline.known.filter((k) => !own.has(k)), ...findings.map(findingKey)];
+    return { baseline: { version: REPORT_VERSION, known: [...new Set(known)].sort() }, result: none };
+  }
+  return { baseline, result };
 }
 
 /** The baseline without its stale entries. Never adds one. */

@@ -5,23 +5,16 @@
  * run under the one test runner the web app already has (vitest) and share its
  * reporter, filters and CI install of Chromium.
  */
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { build, preview, type PreviewServer } from 'vite';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import AxeBuilder from '@axe-core/playwright';
 import { createMock, USER, type Mock } from './fixtures';
-import {
-  REPORT_VERSION, criteriaFromTags, formatBaseline, parseBaseline, type A11yReport, type Baseline, type Finding,
-} from './report';
+import { WCAG_TAGS, findingsFromViolations, type Finding } from './report';
+import { WEB_ROOT } from './reportFile';
 import type { User } from '../types';
 
-export const WEB_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 export const DIST = path.join(WEB_ROOT, 'node_modules/.cache/a11y-dist');
-export const REPORT_PATH = path.join(WEB_ROOT, 'a11y-report.json');
-export const BASELINE_PATH = path.join(WEB_ROOT, 'src/a11y/baseline.json');
 
 /** A fresh production build, so a scan can never read a stale one. Called once, from the project's global setup. */
 export async function buildApp(): Promise<void> {
@@ -105,9 +98,6 @@ export async function newScanContext(browser: Browser, opts: ScanContextOptions)
   return { context, mock };
 }
 
-/** WCAG 2.1 A and AA — the level the accessibility statement claims (BITV 2.0 / EN 301 549). */
-export const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
-
 export interface ScanResult {
   findings: Finding[];
   axeVersion: string;
@@ -117,45 +107,6 @@ export interface ScanResult {
 export async function scanPage(page: Page, target: string): Promise<ScanResult> {
   await page.waitForLoadState('networkidle');
   const result = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
-  const findings = result.violations.map((v): Finding => ({
-    rule: v.id,
-    target,
-    impact: v.impact ?? null,
-    wcag: criteriaFromTags(v.tags),
-    nodes: v.nodes.length,
-    help: v.help,
-    examples: v.nodes.slice(0, 3).map((n) => n.target.join(' ')),
-  }));
+  const findings = findingsFromViolations(target, result.violations);
   return { findings, axeVersion: result.testEngine.version };
-}
-
-function gitCommit(): string | null {
-  try {
-    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: WEB_ROOT, encoding: 'utf8' }).trim();
-  } catch {
-    return null;
-  }
-}
-
-export function writeReport(scanned: string[], findings: Finding[], axeVersion: string, unmocked: string[]): A11yReport {
-  const report: A11yReport & { unmocked: string[] } = {
-    version: REPORT_VERSION,
-    generatedAt: new Date().toISOString(),
-    commit: gitCommit(),
-    axeVersion,
-    scanned: [...scanned].sort(),
-    findings: [...findings].sort((a, b) => (a.target + a.rule).localeCompare(b.target + b.rule)),
-    unmocked: [...unmocked].sort(),
-  };
-  mkdirSync(path.dirname(REPORT_PATH), { recursive: true });
-  writeFileSync(REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`);
-  return report;
-}
-
-export function readBaseline(): Baseline {
-  return parseBaseline(readFileSync(BASELINE_PATH, 'utf8'));
-}
-
-export function writeBaseline(baseline: Baseline): void {
-  writeFileSync(BASELINE_PATH, formatBaseline(baseline));
 }
