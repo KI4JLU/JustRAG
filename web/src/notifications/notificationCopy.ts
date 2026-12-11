@@ -12,6 +12,7 @@ type T = (key: string) => string;
 
 export type NotificationAction =
   | { kind: 'open-topic'; kbId: string }
+  | { kind: 'rate-topic'; kbId: string; kbName: string }
   | { kind: 'open-topic-settings'; kbId: string; section: 'feedback' | 'publication' }
   | { kind: 'open-admin'; section: 'approvals' }
   | { kind: 'open-chat'; chatId: string }
@@ -187,7 +188,9 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
       return {
         title: fill(t('notifRatingRequestedTitle'), { kb: kb ?? '' }),
         body: t('notifRatingRequestedBody'),
-        action: openTopic,
+        // The rating dialog itself: the chat's rating card only shows after a
+        // few chats, so opening the topic alone could leave nothing to rate.
+        action: n.kbId ? { label: t('notifActionRate'), target: { kind: 'rate-topic', kbId: n.kbId, kbName: kb ?? '' } } : undefined,
       };
     case 'publication_proposed':
       return {

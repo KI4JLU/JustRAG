@@ -1365,6 +1365,8 @@ export const translations = {
     // Data loading errors
     chatListLoadError: { de: 'Fehler beim Laden der Chat-Liste', en: 'Error loading chat list' },
     feedbackError: { de: 'Feedback konnte nicht gesendet werden', en: 'Failed to submit feedback' },
+    feedbackSent: { de: 'Danke, Rückmeldung gesendet', en: 'Thanks, feedback sent' },
+    feedbackTechSent: { de: 'Meldung gesendet. Du wirst benachrichtigt, sobald sie bearbeitet wird.', en: 'Report sent. You’ll be notified once it is being worked on.' },
     feedbackCommentPlaceholder: { de: 'Optionaler Kommentar (max. 2000 Zeichen)', en: 'Optional comment (max 2000 chars)' },
     feedbackCommentSubmit: { de: 'Senden', en: 'Send' },
     feedbackCommentToggleAria: { de: 'Kommentar hinzufügen', en: 'Add comment' },

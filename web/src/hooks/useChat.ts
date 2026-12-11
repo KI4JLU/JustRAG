@@ -1,4 +1,3 @@
-import { userErrorMessage } from '../utils/userErrors';
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import axios from 'axios';
 import type { KnowledgeBase, FileEntry, ChatEntry, ChatListEntry, ChatTurnSummary, MessageAttachment, Message, FeedbackDetails } from '../types';
@@ -14,6 +13,7 @@ import { nextChatRead } from '../utils/chatReadSequence';
 import { chatSourceSelection } from '../utils/kbAccess';
 import { addMessageToTree, updateMessageInTree, buildMessageMap, getPathToRoot, findDefaultLeaf, isTempMessageId, nearestPersistedAncestorId } from '../utils/messageTree';
 import { createComposerDraft, draftKeyFor } from './composerDraft';
+import { submitAnswerFeedback } from './answerFeedback';
 import { registerLiveDrafts, takeStashedDrafts } from '../utils/composerDraftStash';
 import { useMessageTree } from './useMessageTree';
 import { useChatStream, type RegenerateSend } from './useChatStream';
@@ -717,30 +717,16 @@ export function useChat({
     const chatId = activeChatIdRef.current;
     if (!chatId) return;
     const path = currentKb ? `/api/kb/${currentKb.id}/chats` : '/api/library/chats';
-    try {
-      await axios.post(`${API_BASE_URL}${path}/${chatId}/messages/${messageId}/feedback`,
-        {
-          feedback,
-          ...(comment !== undefined ? { comment } : {}),
-          ...(details?.reason ? { reason: details.reason } : {}),
-          ...(details?.copyChat ? { copyChat: true } : {}),
-          ...(details?.named ? { named: true } : {}),
-          ...(details?.technicalKind ? { technicalKind: details.technicalKind } : {}),
-        }
-      );
-      // Update local message tree
-      setMessageTree(prev => {
-        const updated = new Map(prev);
-        const msg = updated.get(messageId);
-        if (msg) {
-          updated.set(messageId, { ...msg, feedback, feedbackComment: comment, feedbackReason: details?.reason, feedbackShared: details?.copyChat });
-        }
-        return updated;
-      });
-    } catch (error: unknown) {
-      console.error('Failed to submit feedback', error);
-      toast.error(userErrorMessage(error, t, { fallbackKey: 'feedbackError' }));
-    }
+    const url = `${API_BASE_URL}${path}/${chatId}/messages/${messageId}/feedback`;
+    if (!await submitAnswerFeedback(url, feedback, comment, details, toast, t)) return;
+    setMessageTree(prev => {
+      const updated = new Map(prev);
+      const msg = updated.get(messageId);
+      if (msg) {
+        updated.set(messageId, { ...msg, feedback, feedbackComment: comment, feedbackReason: details?.reason, feedbackShared: details?.copyChat });
+      }
+      return updated;
+    });
   }, [currentKb, setMessageTree, t, toast]);
 
   return useMemo(() => ({
