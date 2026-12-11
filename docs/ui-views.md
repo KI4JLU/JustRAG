@@ -229,7 +229,7 @@ Two prompts of the publication process sit in the chat (`components/publication`
   existing rating, and otherwise says why there is nothing to rate (never used, not joined on a
   published public topic, or runs the topic).
 
-The negative answer feedback popover offers reason chips, „Kopie dieses Chats mitsenden“ (on by default) and „Namen mitsenden“ (off by default). „Technisches Problem“ adds a kind selector, includes a read-only copy and sends the report to system admins. Sending confirms with a toast („Danke, Rückmeldung gesendet“, or for a report that it reached the admins).
+The negative answer feedback popover offers reason chips, „Kopie dieses Chats mitsenden“ (on by default) and „Namen mitsenden“ (off by default). „Technisches Problem“ adds a kind selector, includes a read-only copy and sends the report to system admins. Sending confirms with a toast („Danke, Rückmeldung gesendet“, „Kommentar gespeichert“ for a thumbs-up's comment, „Meldung an die Administration gesendet“ for a report).
 
 ### Overlays in the chat
 

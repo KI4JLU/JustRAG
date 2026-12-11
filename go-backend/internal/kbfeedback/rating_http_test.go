@@ -23,9 +23,12 @@ func (s *ratingStore) GetRating(context.Context, string, string, int) (*MyRating
 	return &MyRating{ChatCount: s.chats, Counts: true, JoinRequired: s.joinIn}, nil
 }
 
-func (s *ratingStore) PutRating(context.Context, string, string, int, *string) error {
+func (s *ratingStore) RateIfAllowed(context.Context, string, string, int, *string) (bool, error) {
+	if s.chats == 0 || s.joinIn {
+		return false, nil
+	}
 	s.puts++
-	return nil
+	return true, nil
 }
 
 // Oracle: a rating needs an own chat in the topic; without one it is

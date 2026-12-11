@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TopicRatingCard } from './TopicRatingCard';
 import * as api from '../../publication/api';
+import { resetRatingState } from '../../publication/ratingRequest';
 
 vi.mock('../../contexts/ThemeContext', () => ({
     useTheme: () => ({ t: (k: string) => k, language: 'de' }),
@@ -23,6 +24,7 @@ beforeEach(() => {
         clear: () => store.clear(),
     });
     mocked.fetchMyRating.mockReset();
+    resetRatingState();
     mocked.saveRating.mockReset();
 });
 

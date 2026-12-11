@@ -6,6 +6,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { fetchMyRating, saveRating, type MyRating } from '../../publication/api';
 import { fill, formatDate } from '../../publication/format';
 import { RatingStars } from './RatingStars';
+import { markRated, useRatedInSession } from '../../publication/ratingRequest';
 
 /** Chats in a topic before the card asks for a rating. */
 const RATING_PROMPT_AFTER_CHATS = 3;
@@ -52,6 +53,8 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
     const [stars, setStars] = useState(0);
     const [comment, setComment] = useState('');
     const [saving, setSaving] = useState(false);
+    // Rated meanwhile in the reminder's dialog: nothing left to ask.
+    const ratedElsewhere = useRatedInSession(kbId);
 
     // Read once per topic: the server counts the user's chats in it.
     useEffect(() => {
@@ -69,7 +72,7 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
         return () => { alive = false; };
     }, [kbId, hidden]);
 
-    if (hidden || !mine || !mine.counts || mine.joinRequired || mine.current || mine.chatCount < RATING_PROMPT_AFTER_CHATS) return null;
+    if (hidden || ratedElsewhere || !mine || !mine.counts || mine.joinRequired || mine.current || mine.chatCount < RATING_PROMPT_AFTER_CHATS) return null;
     const renewal = mine.stars !== undefined;
 
     const close = (how: 'never' | 'later') => { dismiss(kbId, how); setHidden(true); };
@@ -78,6 +81,7 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
         setSaving(true);
         try {
             await saveRating(kbId, stars, comment);
+            markRated(kbId);
             toast.success(t('rateThanks'));
             setHidden(true);
         } catch {
