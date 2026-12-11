@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Lock, Star, X } from 'lucide-react';
-import { Button, Card, IconAction, Textarea, cn } from '@ki4jlu/design-system';
+import { Lock, X } from 'lucide-react';
+import { Button, Card, IconAction, Textarea } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { fetchMyRating, saveRating, type MyRating } from '../../publication/api';
 import { fill, formatDate } from '../../publication/format';
+import { RatingStars } from './RatingStars';
 
 /** Chats in a topic before the card asks for a rating. */
 const RATING_PROMPT_AFTER_CHATS = 3;
@@ -49,7 +50,6 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
     const [mine, setMine] = useState<MyRating | null>(null);
     const [hidden, setHidden] = useState(() => dismissed(kbId));
     const [stars, setStars] = useState(0);
-    const [hover, setHover] = useState(0);
     const [comment, setComment] = useState('');
     const [saving, setSaving] = useState(false);
 
@@ -85,7 +85,6 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
             setSaving(false);
         }
     };
-    const shown = hover || stars;
 
     return (
         <Card role="region" aria-labelledby="topic-rate-title" className="mt-4 flex flex-col gap-3 p-4">
@@ -98,25 +97,7 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
                 </div>
                 <IconAction label={t('rateNever')} onClick={() => close('never')}><X aria-hidden="true" /></IconAction>
             </div>
-            {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus -- the stars inside are the focusable radios */}
-            <div role="radiogroup" aria-label={t('rateStarsLabel')} className="flex items-center gap-1" onMouseLeave={() => setHover(0)}>
-                {[1, 2, 3, 4, 5].map((n) => (
-                    // eslint-disable-next-line design-system/no-raw-ui-elements -- a star of a 1–5 rating (radio); the DS has no rating control yet
-                    <button
-                        key={n}
-                        type="button"
-                        role="radio"
-                        aria-checked={stars === n}
-                        aria-label={fill(t(n === 1 ? 'rateStarOne' : 'rateStarMany'), { n })}
-                        className="rounded p-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                        onMouseEnter={() => setHover(n)}
-                        onClick={() => setStars(n)}
-                    >
-                        <Star aria-hidden="true" className={cn('size-7', n <= shown ? 'fill-warning text-warning' : 'text-outline')} />
-                    </button>
-                ))}
-                {shown > 0 && <span className="ml-2 text-sm font-semibold text-on-surface">{t(`rateWord${shown}`)}</span>}
-            </div>
+            <RatingStars value={stars} onChange={setStars} />
             <Textarea
                 aria-label={t('rateCommentLabel')}
                 placeholder={t('rateCommentPlaceholder')}

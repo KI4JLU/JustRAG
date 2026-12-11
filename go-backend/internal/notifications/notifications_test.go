@@ -74,6 +74,8 @@ func TestValidatePreferences(t *testing.T) {
 		{"unknown type", []Preference{{"x", DeliveryOff}}, false},
 		{"unknown delivery", []Preference{{TypeKBShared, "push"}}, false},
 		{"duplicate", []Preference{{TypeKBShared, DeliveryOff}, {TypeKBShared, DeliveryInApp}}, false},
+		{"no setting", []Preference{{TypeTechReportReceived, DeliveryEmail}}, false},
+		{"update has one", []Preference{{TypeTechReportResolved, DeliveryEmail}}, true},
 	}
 	for _, c := range cases {
 		if err := validatePreferences(c.prefs); (err == nil) != c.ok {
