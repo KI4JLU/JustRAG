@@ -5,7 +5,6 @@ import {
   Globe, FileText, Quote, Files,
 } from 'lucide-react';
 import type { Message } from '../../types';
-import { chatPlaceholderFor } from '../../utils/systemNames';
 import { useTheme } from '../../contexts/ThemeContext';
 import { IS_APPLE } from '../../utils/searchShortcut';
 import { useAuth } from '../../contexts/AuthContext';
@@ -108,7 +107,7 @@ const holdComposerUploads = () => {};
 const ChatViewComp = () => {
   const { language, t } = useTheme();
   const { user, siteConfigs } = useAuth();
-  const chatPlaceholder = chatPlaceholderFor(t('chatPlaceholder'), siteConfigs);
+  const chatPlaceholder = t('chatPlaceholder');
 
   const {
     currentKb, availableConfigs, handleUpdateKBSettings, kbMgmt,

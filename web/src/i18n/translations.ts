@@ -537,7 +537,7 @@ export const translations = {
     chatWidthWide: { de: 'Breit', en: 'Wide' },
     chatWidthFull: { de: 'Voll', en: 'Full' },
     kbHeaderDefault: { de: 'Frage mich alles, was du über deine Quellen wissen möchtest. Ich kann dir helfen, Zusammenfassungen zu erstellen, Informationen zu finden und Ideen zu synthetisieren.', en: 'Ask me anything about your sources. I can help you summarize, find information, and synthesize ideas.' },
-    chatPlaceholder: { de: '{assistant} fragen', en: 'Ask {assistant}' },
+    chatPlaceholder: { de: 'Frage zu diesem Thema', en: 'Ask about this topic' },
     thinking: { de: 'Denke nach...', en: 'Thinking...' },
     searchingDeeper: { de: 'Suche gründlicher...', en: 'Searching deeper...' },
     preparingAnswer: { de: 'Antwort wird vorbereitet …', en: 'Preparing answer …' },
