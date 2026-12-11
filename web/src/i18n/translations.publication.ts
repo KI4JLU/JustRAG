@@ -51,6 +51,8 @@ export const publicationTranslations = {
     rateDialogIntro: { de: 'Eine Bewertung von 1 bis 5 Sternen, auf Wunsch mit Kommentar.', en: 'A rating from 1 to 5 stars, with a comment if you like.' },
     rateDialogChange: { de: 'Du hast das Thema am {date} bewertet. Du kannst die Bewertung hier ändern.', en: 'You rated this topic on {date}. You can change the rating here.' },
     rateDialogUnused: { de: 'Bewerten kann, wer das Thema genutzt hat. Stell ihm eine Frage, dann kannst du es bewerten.', en: 'Only people who have used the topic can rate it. Ask it a question, then you can rate it.' },
+    rateDialogJoin: { de: 'Tritt dem Thema bei, um es zu bewerten.', en: 'Join the topic to rate it.' },
+    rateDialogNotPublished: { de: 'Dieses Thema ist gerade nicht veröffentlicht. Bewerten kannst du es, sobald es wieder veröffentlicht ist.', en: 'This topic isn’t published right now. You can rate it once it’s published again.' },
     rateDialogManager: { de: 'Du verwaltest dieses Thema. Deine Bewertung würde nicht zählen.', en: 'You manage this topic. Your rating would not count.' },
     rateRequiresUse: { de: 'Bewerten kann nur, wer das Thema genutzt hat.', en: 'Only people who have used the topic can rate it.' },
 
@@ -172,8 +174,8 @@ export const publicationTranslations = {
     pubNoteLabel: { de: 'Notiz an die Admins', en: 'Note to the admins' },
     pubNoteHint: { de: 'Die Admins sehen die Notiz zusammen mit dem Vorschlag.', en: 'The admins see the note with the proposal.' },
     pubOwnershipNotice: {
-        de: 'Nach der Veröffentlichung gehört das Thema allen: Niemand hat dann mehr die Rolle {owner}, du bleibst mit der Rolle {admin} zuständig. Jede Person an der JLU kann es dann in „Entdecken“ finden und abonnieren.',
-        en: 'Once published, the topic belongs to everyone: nobody holds the {owner} role any more, and you stay in charge with the {admin} role. Everyone at JLU can then find and subscribe to it in “Discover”.',
+        de: 'Nach der Veröffentlichung gehört das Thema allen: Niemand hat dann mehr die Rolle {owner}, du bleibst mit der Rolle {admin} zuständig. Jede Person an der JLU kann es dann in „Entdecken“ finden und ihm beitreten.',
+        en: 'Once published, the topic belongs to everyone: nobody holds the {owner} role any more, and you stay in charge with the {admin} role. Everyone at JLU can then find and join it in “Discover”.',
     },
     pubPropose: { de: 'Zur Veröffentlichung vorschlagen', en: 'Propose for publication' },
     pubProposeAgain: { de: 'Erneut vorschlagen', en: 'Propose again' },

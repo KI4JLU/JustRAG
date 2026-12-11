@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { AxiosError, AxiosHeaders } from 'axios';
 import { TopicRatingCard } from './TopicRatingCard';
 import * as api from '../../publication/api';
 import { resetRatingState } from '../../publication/ratingRequest';
@@ -58,11 +59,29 @@ describe('TopicRatingCard', () => {
         ['the owner or a KB admin', { chatCount: 9, counts: false, current: false }],
         ['someone with a current rating', { chatCount: 9, counts: true, current: true, stars: 4 }],
         ['someone with fewer chats', { chatCount: 2, counts: true, current: false }],
+        ['someone who has not joined the public topic', { chatCount: 9, counts: true, current: false, joinRequired: true }],
+        ['a self-joined reader while the topic is not published', { chatCount: 9, counts: true, current: false, notPublishedReadOnly: true }],
     ])('does not ask %s', async (_label, mine) => {
         mocked.fetchMyRating.mockResolvedValue(mine);
         render(<TopicRatingCard kbId="kb1" kbName="Plone" />);
         await waitFor(() => expect(mocked.fetchMyRating).toHaveBeenCalled());
         expect(screen.queryByRole('region')).toBeNull();
+    });
+
+    // Oracle: PUT /rating answers 403 kb_not_published_readonly once the
+    // self-joined topic was staged: the card says why and goes away.
+    it('goes away when the topic was staged meanwhile', async () => {
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 3, counts: true, current: false });
+        mocked.saveRating.mockRejectedValue(new AxiosError('refused', '403', undefined, undefined, {
+            status: 403, statusText: 'Forbidden', headers: {}, config: { headers: new AxiosHeaders() },
+            data: { error: 'x', code: 'kb_not_published_readonly' },
+        }));
+        const user = userEvent.setup();
+        render(<TopicRatingCard kbId="kb1" kbName="Plone" />);
+        await user.click((await screen.findAllByRole('radio'))[3]);
+        await user.click(screen.getByRole('button', { name: 'rateSubmit' }));
+        expect(toast.error).toHaveBeenCalledWith('errorKbNotPublishedReadOnly');
+        await waitFor(() => expect(screen.queryByRole('region')).toBeNull());
     });
 
     it('sends the stars and comment and goes away', async () => {

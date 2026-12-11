@@ -44,6 +44,8 @@ interface UseChatParams {
   webSearchEnabled: boolean | undefined;
   reasoningLevel: 'low' | 'medium' | 'high';
   onInsert?: (row: ChatListEntry) => void;
+  onJoinRequired?: (kb: KnowledgeBase) => void;
+  onReadOnly?: (kb: KnowledgeBase) => void;
   onOpenRunningTurn?: (chatId: string) => void;
   chatVisible?: boolean;
   /** The signed-in user: unsent composer text survives the end of a session for the same user only. */
@@ -68,7 +70,7 @@ interface ComposerSubmission {
 export function useChat({
   currentKb, files, enhance,
   reasoningEnabled, webSearchEnabled, reasoningLevel,
-  onInsert, onOpenRunningTurn, chatVisible = true, userId,
+  onInsert, onJoinRequired, onReadOnly, onOpenRunningTurn, chatVisible = true, userId,
 }: UseChatParams) {
   const { language, t } = useTheme();
 
@@ -226,7 +228,7 @@ export function useChat({
     setMessageTree, messageTreeRef, setActiveLeafId,
     activeChatIdRef, currentKbIdRef, setActiveChatId: setActiveChatIdFromStream, onFirstSend, addChat,
     fetchChats, fetchChatsTimerRef, reconcileAnswer,
-    t, turns, onBusy,
+    onJoinRequired, onReadOnly, t, turns, onBusy,
   });
   const { loading: submitting, chatAbortRef, leaveChat } = stream;
   const marker = useChatTurnMarker(activeChatId);

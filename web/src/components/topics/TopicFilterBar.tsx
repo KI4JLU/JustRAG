@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { CategoryManagerModal } from './CategoryManagerModal';
 import { categoryDotColor } from '../kbSettings/assistant/startPageModel';
 import {
-  FILTER_ALL, FILTER_FAVORITES, FILTER_PERSONAL, FILTER_SHARED,
+  FILTER_ALL, FILTER_FAVORITES, FILTER_JOINED, FILTER_PERSONAL, FILTER_PUBLIC, FILTER_SHARED,
   type TopicFilterState,
 } from '../../hooks/useTopicFilters';
 
@@ -39,20 +39,13 @@ import {
 
 export interface TopicFilterBarProps {
   filters: TopicFilterState;
-  /**
-   * „Persönlich" / „Geteilt", between „Favoriten" and the categories.
-   *
-   * „Mein Wissen" only, and that is the model rather than a layout choice: the
-   * split is „does anyone else have this topic of mine", which is a question
-   * only about topics you own. On „Geteiltes Wissen" every row is by definition
-   * shared, so the pair would be one chip matching everything and one matching
-   * nothing.
-   */
+  /** „Persönlich" and „Geteilt" on Mein Wissen. */
   showOwnership?: boolean;
-  /**
-   * The „Favoriten" chip. Off on „Entdecken" only: the catalog lists topics to
-   * subscribe to, and a favorite is a topic you already hold, starred.
-   */
+  /** „Öffentlich" and „Geteilt" on Geteiltes Wissen. */
+  showSharedVisibility?: boolean;
+  /** „Beigetreten" on Entdecken. */
+  showJoined?: boolean;
+  /** „Favoriten"; off on Entdecken, which sets no favorites. */
   showFavorites?: boolean;
   /** Names the group for a screen reader — the view says what is filtered. */
   label: string;
@@ -60,7 +53,7 @@ export interface TopicFilterBarProps {
   action?: React.ReactNode;
 }
 
-export function TopicFilterBar({ filters, label, showOwnership = false, showFavorites = true, action }: TopicFilterBarProps) {
+export function TopicFilterBar({ filters, label, showOwnership = false, showSharedVisibility = false, showJoined = false, showFavorites = true, action }: TopicFilterBarProps) {
   const { t } = useTheme();
 
   const [managing, setManaging] = useState(false);
@@ -83,19 +76,15 @@ export function TopicFilterBar({ filters, label, showOwnership = false, showFavo
             addLabel={t('manageCategories')}
             options={[
               { value: FILTER_ALL, label: t('filterAll') },
-              ...(showFavorites
-                ? [{
-                    value: FILTER_FAVORITES,
-                    label: t('filterFavorites'),
-                    icon: <Star className="h-4 w-4" aria-hidden="true" />,
-                  }]
-                : []),
-              ...(showOwnership
-                ? [
-                    { value: FILTER_PERSONAL, label: t('filterPersonal') },
-                    { value: FILTER_SHARED, label: t('filterShared') },
-                  ]
-                : []),
+              ...(showFavorites ? [{
+                value: FILTER_FAVORITES,
+                label: t('filterFavorites'),
+                icon: <Star className="size-4" aria-hidden="true" />,
+              }] : []),
+              ...(showJoined ? [{ value: FILTER_JOINED, label: t('topicJoined') }] : []),
+              ...(showOwnership ? [{ value: FILTER_PERSONAL, label: t('filterPersonal') }] : []),
+              ...(showSharedVisibility ? [{ value: FILTER_PUBLIC, label: t('filterPublic') }] : []),
+              ...(showOwnership || showSharedVisibility ? [{ value: FILTER_SHARED, label: t('filterShared') }] : []),
               /* The platform's categories, in their palette colour (the slot their
                  cards and pills use). A category hidden in the category dialog has
                  no chip. The built-in filters stay neutral. */

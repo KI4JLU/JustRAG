@@ -1,102 +1,235 @@
-import { useState, useEffect, useCallback } from 'react';
-import { Check, FileText, Loader2, Plus } from 'lucide-react';
-import { Badge, Button, Card, cardNeutralAccent, CardBand, CardContent, CardDescription, CardFooter, CardHairline, CardMeta, CardTitle } from '@ki4jlu/design-system';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, FileText, Users } from 'lucide-react';
+import {
+    Badge, Button, Card, cardNeutralAccent, CardBand, CardContent, CardDescription, CardFooter, CardHairline,
+    CardMeta, CardTitle, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle, Grid, Skeleton, Stack,
+} from '@ki4jlu/design-system';
 import axios from 'axios';
 import { API_BASE_URL } from '../../api';
 import { useTheme } from '../../contexts/ThemeContext';
-import { useToast } from '../../contexts/ToastContext';
 import { useKbSearch } from '../../contexts/KbSearchContext';
-import { FILTER_ALL } from '../../hooks/useTopicFilters';
-import type { KbCatalogEntry, KbCategory } from '../../types';
+import { useToast } from '../../contexts/ToastContext';
+import { userErrorMessage } from '../../utils/userErrors';
+import { FILTER_ALL, FILTER_JOINED } from '../../hooks/useTopicFilters';
+import type { KbCatalogEntry, KbCategory, KbRole } from '../../types';
 import { CategoryPill } from './CategoryPill';
-import { TitleCardMeta } from '../kbSettings/assistant/StartPageParts';
+import { TopicJoinDialog } from './TopicJoinDialog';
+import { adminNames } from './topicPeople';
+import { ageInDays, formatDate, formatRelativeCoarse } from '../../utils/dates';
 import { categoryDotColor } from '../kbSettings/assistant/startPageModel';
 
 interface KbCatalogPanelProps {
     /** Re-reads the catalog when it changes (a topic was edited in the admin console). */
     revision?: number;
-    /** Called after every successful subscribe/unsubscribe toggle, so the
-     * caller can refetch the topic lists — a subscription moves a topic into
-     * (or out of) „Geteiltes Wissen". */
-    onSubscriptionChange: () => void;
-    /** Opens a KB known only by its id — the catalog rows carry nothing else. */
+    onJoinTopic: (id: string) => Promise<KbRole | null>;
     onOpenKb: (id: string) => void;
-    /**
-     * The active chip from the page's `TopicFilterBar` — `FILTER_ALL` or a
-     * system category's id. The page shows no „Favoriten" chip: a favorite is
-     * a subscribed topic pinned in „Geteiltes Wissen", not a catalog state.
-     *
-     * It arrives as a prop rather than being read from a context here because
-     * this panel owns its own list: the catalog is a REQUEST, not the `kbs`
-     * array the other views filter, so applying the chip is its job and not the
-     * page's.
-     */
     topicFilter?: string;
     /** Cards or one row per topic — the page's Karten/Liste switch. */
     viewMode?: 'card' | 'list';
 }
 
-/** The list view's columns: name (elastic), size, „Stand", subscribe. Below `md` size and date drop out. */
+type KbViewMode = NonNullable<KbCatalogPanelProps['viewMode']>;
+
+/** The list view's columns: name (elastic), size, „Stand", joined. Below `md` size and date drop out. */
 const CATALOG_ROW_COLUMNS =
-    'grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 md:grid-cols-[minmax(0,1fr)_7.5rem_8.5rem_8.5rem] [&>*:nth-child(2)]:max-md:hidden [&>*:nth-child(3)]:max-md:hidden';
+    'grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 md:grid-cols-[minmax(0,1fr)_7.5rem_8.5rem_8rem] [&>*:nth-child(2)]:max-md:hidden [&>*:nth-child(3)]:max-md:hidden';
+
+/** Below this age a topic counts as fresh (green dot). */
+const FRESH_DAYS = 90;
+/** From this age on a topic counts as stale (orange dot) — the default of `kb_stale_days`. */
+const STALE_DAYS = 180;
+
+/** „vor 5 Wochen" with a dot for how current the topic is; the date itself in the tooltip. */
+function Freshness({ asOf }: { asOf?: string | null }) {
+    const { t, language } = useTheme();
+    const lang = language === 'de' ? 'de' : 'en';
+    const age = ageInDays(asOf);
+    if (Number.isNaN(age)) return null;
+    const dot = age < FRESH_DAYS ? 'bg-success' : age >= STALE_DAYS ? 'bg-warning' : 'bg-outline';
+    return (
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap" title={t('topicUpdatedAt').replace('{date}', formatDate(asOf ?? undefined, lang))}>
+            <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dot}`} />
+            {formatRelativeCoarse(asOf ?? undefined, lang)}
+        </span>
+    );
+}
 
 const SEARCH_DEBOUNCE_MS = 250;
 
 /** How many cards the grid shows before the "show more" button takes over. */
 const INITIAL_VISIBLE = 8;
+/** How many more cards one "show more" adds: rendering stays bounded per click. */
+const SHOW_MORE_STEP = 24;
+/** Entries per server page (GET /api/kb/catalog limit/offset). */
+const PAGE_SIZE = 48;
 
-/**
- * The discovery surface: the search RESULTS over every public KB the caller
- * may discover, filtered by the page's chip row (favorites, system and own
- * categories). It lives inline in the Home
- * overview's "KBs entdecken" accordion, which unmounts it while collapsed —
- * so both fetches below re-run each time the section is expanded, and a KB
- * published after the page loaded appears without a reload.
- *
- * SUBSCRIBING, NOT STARRING (developer ruling, 03.11.2026). A global topic is
- * an open group: nobody is invited, anybody may join. The card's control is
- * „Abonnieren" — the subscription puts the topic into „Geteiltes Wissen",
- * where (and only where) it can then be starred like any other topic. The
- * catalog used to carry a star for the subscription, which read as „make
- * favorite" and was not.
- *
- * SUBSCRIBED TOPICS STAY LISTED, marked „Abonniert": the catalog is the whole
- * directory, so a search finds a topic whether or not the user holds it, and
- * this is the one place to leave it again and come back. Unsubscribing only
- * writes an opt-out (no membership change, no chat deletion) — including for a
- * staged topic the caller curates, which GET /api/kb/catalog lists to its
- * members for that reason.
- *
- * IT NO LONGER OWNS THE SEARCH FIELD (card KI-787). The developer moved that
- * one field into the shell's top bar — a move, not a copy: there is no input
- * here any more, and no second `query` state. What stayed is everything the
- * REQUEST needs: the 250 ms debounce below, the category filter, and the
- * `q=`/`category=` assembly.
- *
- * SINCE KI-837 THE HEADER FIELD IS THE GLOBAL SEARCH, and it no longer
- * drives this panel keystroke by keystroke. The query arrives as
- * `KbSearchContext.catalogQuery`, which the dropdown's „show all matching
- * topics in Discover" row sets — see `KbSearchContext` for why the two are
- * separate, and for the TODO that marks it as a reversible assumption.
- */
-export default function KbCatalogPanel({ onSubscriptionChange, onOpenKb, topicFilter, viewMode = 'card', revision }: KbCatalogPanelProps) {
+type CatalogChange = Partial<Pick<KbCatalogEntry, 'joined' | 'myRole' | 'canOpen'>>;
+
+interface CatalogPage {
+    /** The filters the entries were fetched for; other filters show nothing of them. */
+    key: string;
+    entries: KbCatalogEntry[];
+    /** X-Total-Count; null when the server sent none (the page size decides then). */
+    total: number | null;
+    /** The last page came back full, so the server may have more. */
+    lastFull: boolean;
+    /**
+     * Rows the server has sent for these filters: the next page's offset.
+     * Not entries.length — a row that shows up twice (the list shifted
+     * between two pages) is kept once but still moved the server along.
+     */
+    offset: number;
+    /** A page came back empty: nothing more to fetch, whatever the total said. */
+    exhausted: boolean;
+    /** The first page failed: the panel offers a retry, not the empty shelf. */
+    failed?: boolean;
+}
+
+/** The page's filters as GET /api/kb/catalog parameters. */
+function catalogParams(query: string, category: string | null, joinedOnly: boolean, offset: number) {
+    const params = new URLSearchParams();
+    if (query.trim()) params.set('q', query.trim());
+    if (category) params.append('category', category);
+    if (joinedOnly) params.set('joined', 'true');
+    params.set('limit', String(PAGE_SIZE));
+    if (offset > 0) params.set('offset', String(offset));
+    return params;
+}
+
+function readTotal(headers: unknown): number | null {
+    const raw = (headers as Record<string, unknown> | undefined)?.['x-total-count'];
+    const n = typeof raw === 'string' ? Number.parseInt(raw, 10) : Number.NaN;
+    return Number.isFinite(n) ? n : null;
+}
+
+interface CatalogItemProps {
+    entry: KbCatalogEntry;
+    category: KbCategory | undefined;
+    viewMode: KbViewMode;
+    onOpen: (entry: KbCatalogEntry) => void;
+}
+
+/** One topic of the catalog. Memoised: opening a dialog or loading the next page re-renders no card. */
+const CatalogItem = memo(function CatalogItem({ entry, category, viewMode, onOpen }: CatalogItemProps) {
+    const { t, language } = useTheme();
+    const accentColor = category ? categoryDotColor(category) : undefined;
+    const open = () => onOpen(entry);
+    const cardClick = (event: React.MouseEvent) => {
+        if (!(event.target as Element).closest('button')) open();
+    };
+    const nameButton = (
+        <button
+            type="button"
+            className="text-button home-view__kb-name-btn"
+            aria-label={`${t('openKb')}: ${entry.name}`}
+            onClick={open}
+        >
+            {entry.name}
+        </button>
+    );
+    const joinedBadge = entry.joined && (
+        <Badge tone="success"><Check size={12} aria-hidden="true" />{t('topicJoined')}</Badge>
+    );
+    const documents = entry.fileCount !== undefined && (
+        <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <FileText size={12} aria-hidden="true" />
+            {entry.fileCount === 1 ? t('asstOneDocument') : t('asstNDocuments').replace('{n}', String(entry.fileCount))}
+        </span>
+    );
+    const members = entry.memberCount !== undefined && (
+        <span className="inline-flex items-center gap-1 whitespace-nowrap">
+            <Users size={12} aria-hidden="true" />
+            {entry.memberCount === 1 ? t('topicOneMember') : t('topicNMembers').replace('{n}', entry.memberCount.toLocaleString(language))}
+        </span>
+    );
+    if (viewMode === 'list') {
+        return (
+            <li className="min-w-0">
+                <Card
+                    interactive
+                    accent
+                    tint={!!category}
+                    accentColor={accentColor ?? cardNeutralAccent}
+                    data-testid="catalog-entry"
+                    className={`${CATALOG_ROW_COLUMNS} cursor-pointer items-center py-3 pl-4 pr-3`}
+                    role="presentation"
+                    onClick={cardClick}
+                >
+                    <div className="flex min-w-0 flex-col items-start gap-1">
+                        <span className="max-w-full truncate font-semibold text-on-surface">{nameButton}</span>
+                        <CardMeta>{category && <CategoryPill category={category} small />}</CardMeta>
+                    </div>
+                    <div className="flex justify-end text-sm text-on-surface-variant">{documents}</div>
+                    <span className="flex justify-end truncate text-sm text-on-surface-variant">
+                        <Freshness asOf={entry.lastIngestedAt} />
+                    </span>
+                    {/* A fixed column, so the header's labels stand over every row's values. */}
+                    <div className="flex justify-end">{joinedBadge}</div>
+                </Card>
+            </li>
+        );
+    }
+    return (
+        <li className="flex min-w-0">
+            <Card
+                interactive
+                accentColor={accentColor}
+                data-testid="catalog-entry"
+                className="w-full cursor-pointer"
+                role="presentation"
+                onClick={cardClick}
+            >
+                <CardBand data-testid="catalog-band">
+                    <CardTitle>{nameButton}</CardTitle>
+                </CardBand>
+                <CardHairline>{category && <CategoryPill category={category} onHairline />}</CardHairline>
+                <CardContent>
+                    {/* What the topic's start page shows: the own
+                        description (or header text), else the default line. */}
+                    <CardDescription className="line-clamp-2 leading-6 text-on-surface">{entry.description?.trim() || t('kbHeaderDefault')}</CardDescription>
+                    {/* Who runs the topic: before joining, the person
+                        deciding wants to know whose answers these are.
+                        Its admins; a topic without any names its creator. */}
+                    {(entry.admins?.length || entry.createdBy) && (
+                        <p className="m-0 mt-2 text-sm text-on-surface-variant">
+                            {t(entry.admins?.length ? 'topicAdministeredBy' : 'topicCreatedBy')}{' '}
+                            <span className="font-medium text-on-surface">
+                                {entry.admins?.length ? adminNames(entry.admins, t) : entry.createdBy}
+                            </span>
+                        </p>
+                    )}
+                </CardContent>
+                {/* No button: the card itself opens the topic, or the
+                    info dialog with „Beitreten" when not joined yet. */}
+                <CardFooter>
+                    <CardMeta className="gap-x-3 text-xs">
+                        {documents}
+                        {members}
+                        <Freshness asOf={entry.lastIngestedAt} />
+                    </CardMeta>
+                    {joinedBadge && <span className="ms-auto">{joinedBadge}</span>}
+                </CardFooter>
+            </Card>
+        </li>
+    );
+});
+
+export default function KbCatalogPanel({ onJoinTopic, onOpenKb, topicFilter, viewMode = 'card', revision }: KbCatalogPanelProps) {
     const { t } = useTheme();
     const toast = useToast();
     const { catalogQuery: query } = useKbSearch();
-    const [entries, setEntries] = useState<KbCatalogEntry[]>([]);
+    const [page, setPage] = useState<CatalogPage | null>(null);
+    // Keep successful writes when a catalog query that started earlier completes.
+    const [changes, setChanges] = useState<Record<string, CatalogChange>>({});
     const [categories, setCategories] = useState<KbCategory[]>([]);
-    const [pending, setPending] = useState<Set<string>>(new Set());
-    const [loading, setLoading] = useState(true);
-    /* The fold is stored as WHICH FILTER it was opened for, not as a boolean
-       (card KI-787). It used to be a boolean that `changeQuery` and
-       `changeCategory` each reset, which stopped working the moment the query
-       started arriving from outside this component: there is no setter here to
-       hang the reset on any more. Storing the filter the user expanded FOR
-       makes „a new result set is folded again" a derived fact rather than a
-       side effect somebody has to remember to fire — and it needs no effect,
-       so it cannot cascade a render. Same observable behaviour: changing the
-       query or the category re-closes the fold. */
-    const [expandedFor, setExpandedFor] = useState<string | null>(null);
+    const [joining, setJoining] = useState<Set<string>>(new Set());
+    const [loadingMore, setLoadingMore] = useState(false);
+    // How many cards show for which filters; changed filters start with eight again.
+    const [shown, setShown] = useState<{ key: string; count: number } | null>(null);
+    // A topic not joined yet opens as an info dialog with „Beitreten", not as the topic.
+    const [infoFor, setInfoFor] = useState<string | null>(null);
+    // Bumped by „Erneut versuchen" after the first page failed.
+    const [attempt, setAttempt] = useState(0);
 
     // GET /api/kb-categories is authentication-only (its /api/admin/ twin
     // serves the same list to the curation UI). It used to be fetched from the
@@ -110,233 +243,225 @@ export default function KbCatalogPanel({ onSubscriptionChange, onOpenKb, topicFi
 
     /* A system category's chip filters on the server (`category=`), as the
        catalog's own tab strip did before the page's chip row took the system
-       categories in (developer, 30.10.2026); every other chip filters the
-       response below. */
+       categories in (developer, 30.10.2026); „Beigetreten" filters on the
+       server too (`joined=true`), so a page is a page of joined topics. Any
+       other chip filters the loaded entries below. */
     const activeCategory = topicFilter && categories.some(c => c.id === topicFilter) ? topicFilter : null;
+    const joinedOnly = topicFilter === FILTER_JOINED;
+    const fetchKey = `${query.trim()}\n${activeCategory ?? ''}\n${joinedOnly}`;
 
     useEffect(() => {
-        // Only the latest request may fill the list: an older one answering late would restore stale rows.
-        let stale = false;
+        const controller = new AbortController();
         const handle = setTimeout(() => {
-            const params = new URLSearchParams();
-            if (query.trim()) params.set('q', query.trim());
-            if (activeCategory) params.append('category', activeCategory);
-            axios.get(`${API_BASE_URL}/api/kb/catalog?${params}`)
-                .then(res => { if (!stale) setEntries(res.data); })
-                .catch(() => { if (!stale) setEntries([]); })
-                .finally(() => { if (!stale) setLoading(false); });
+            axios.get<KbCatalogEntry[]>(`${API_BASE_URL}/api/kb/catalog?${catalogParams(query, activeCategory, joinedOnly, 0)}`, { signal: controller.signal })
+                .then(res => {
+                    if (controller.signal.aborted) return;
+                    const entries = Array.isArray(res.data) ? res.data : [];
+                    setPage({
+                        key: fetchKey, entries, total: readTotal(res.headers), lastFull: entries.length >= PAGE_SIZE,
+                        offset: entries.length, exhausted: entries.length === 0,
+                    });
+                })
+                .catch(() => {
+                    if (!controller.signal.aborted) {
+                        setPage({ key: fetchKey, entries: [], total: 0, lastFull: false, offset: 0, exhausted: true, failed: true });
+                    }
+                });
         }, SEARCH_DEBOUNCE_MS);
-        return () => { stale = true; clearTimeout(handle); };
-    }, [query, activeCategory, revision]);
+        return () => {
+            clearTimeout(handle);
+            controller.abort();
+        };
+    }, [query, activeCategory, joinedOnly, fetchKey, revision, attempt]);
 
-    // The identity of the current result set, and therefore of the fold. Two
-    // fields joined by a character neither can contain on its own — a category
-    // is a uuid and the query is free text, so the newline keeps „a\nb" from
-    // colliding with „a" + „\nb".
-    const filterKey = `${query}\n${activeCategory ?? ''}`;
-    const expanded = expandedFor === filterKey;
+    const current = page?.key === fetchKey ? page : null;
+    const loading = !current;
+    const failed = current?.failed === true;
+    const filterKey = `${topicFilter ?? FILTER_ALL}\n${query}`;
+    const visibleCount = shown?.key === filterKey ? shown.count : INITIAL_VISIBLE;
 
-    const toggle = useCallback(async (entry: KbCatalogEntry) => {
-        const next = !entry.subscribed;
-        setPending(prev => new Set(prev).add(entry.id));
-        // Optimistic flip so the switch doesn't wait on the round-trip; rolled
-        // back below on failure.
-        setEntries(prev => prev.map(e => (e.id === entry.id ? { ...e, subscribed: next } : e)));
+    // Whether the server applies the whole filter; otherwise a chip filters the loaded entries.
+    const serverFilters = joinedOnly || !topicFilter || topicFilter === FILTER_ALL || !!activeCategory;
+    // Unchanged entries keep their identity, so their memoised cards skip re-rendering.
+    const filtered = useMemo(() => {
+        const merged = (current?.entries ?? []).map(entry => (changes[entry.id] ? { ...entry, ...changes[entry.id] } : entry));
+        if (serverFilters || !topicFilter) return merged;
+        return merged.filter(entry => entry.categoryIds.includes(topicFilter));
+    }, [current, changes, serverFilters, topicFilter]);
+    const categoryById = useMemo(() => new Map(categories.map(c => [c.id, c])), [categories]);
+    const categoryOf = useCallback(
+        (entry: KbCatalogEntry) => entry.categoryIds.map(id => categoryById.get(id)).find(Boolean),
+        [categoryById],
+    );
+
+    // Entries the server has not sent yet: by its total, else by a full last
+    // page — never after an empty page, which a shrunken list can answer
+    // while the total still promises more.
+    const serverHasMore = !!current && !current.exhausted
+        && (current.total !== null ? current.offset < current.total : current.lastFull);
+    const knownTotal = current && !current.exhausted ? current.total : null;
+    const visible = filtered.slice(0, visibleCount);
+    // How many cards are left to show, or null when nobody knows: the total
+    // counts while the server has more and filters the list itself; after its
+    // last page the loaded unique cards do — an overlapping last page leaves
+    // fewer of them than the total promised. A chip filtering the loaded
+    // entries while the server has more leaves the count open.
+    const remaining = !serverHasMore
+        ? filtered.length - visible.length
+        : knownTotal !== null && serverFilters ? knownTotal - visible.length : null;
+    const hasMore = remaining === null || remaining > 0;
+    const showMoreLabel = remaining === null
+        ? t('catalogShowMoreOpen')
+        : t('catalogShowMore').replace('{n}', String(Math.min(SHOW_MORE_STEP, remaining)));
+
+    const showMore = async () => {
+        const target = visibleCount + SHOW_MORE_STEP;
+        const before = visibleCount;
+        setShown({ key: filterKey, count: target });
+        // The loaded entries a chip leaves over decide, not all loaded ones.
+        if (!current || target <= filtered.length || !serverHasMore || loadingMore) return;
+        setLoadingMore(true);
         try {
-            const url = `${API_BASE_URL}/api/kb/${entry.id}/subscription`;
-            if (next) {
-                await axios.put(url);
-            } else {
-                await axios.delete(url);
-            }
-            onSubscriptionChange();
-        } catch {
-            setEntries(prev => prev.map(e => (e.id === entry.id ? { ...e, subscribed: !next } : e)));
-            toast.error(t('subscriptionError'));
-        } finally {
-            setPending(prev => {
-                const copy = new Set(prev);
-                copy.delete(entry.id);
-                return copy;
+            const res = await axios.get<KbCatalogEntry[]>(
+                `${API_BASE_URL}/api/kb/catalog?${catalogParams(query, activeCategory, joinedOnly, current.offset)}`,
+            );
+            const more = Array.isArray(res.data) ? res.data : [];
+            setPage(prev => {
+                if (!prev || prev.key !== current.key) return prev;
+                const known = new Set(prev.entries.map(e => e.id));
+                return {
+                    ...prev,
+                    entries: [...prev.entries, ...more.filter(e => !known.has(e.id))],
+                    total: readTotal(res.headers) ?? prev.total,
+                    lastFull: more.length >= PAGE_SIZE,
+                    offset: prev.offset + more.length,
+                    exhausted: more.length === 0,
+                };
             });
+        } catch (err) {
+            // The paging state stays as it was, so the next click asks for the
+            // same page again; the cards shown go back to before the click.
+            setShown(prev => (prev?.key === filterKey && prev.count === target ? { key: filterKey, count: before } : prev));
+            toast.error(userErrorMessage(err, t));
+        } finally {
+            setLoadingMore(false);
         }
-    }, [onSubscriptionChange, toast, t]);
+    };
 
-    /* The page's chip, applied to the response — BEFORE the fold, so „show N
-     * more" never counts rows the filter has removed. A category not in the
-     * catalog's list (stale, or hidden meanwhile) matches nothing. */
-    const filtered = topicFilter === undefined || topicFilter === FILTER_ALL || activeCategory !== null
-        ? entries
-        : [];
+    const join = async (entry: KbCatalogEntry): Promise<boolean> => {
+        setJoining(prev => new Set(prev).add(entry.id));
+        try {
+            const role = await onJoinTopic(entry.id);
+            // role is the effective role (a system admin's admin above their
+            // row); the row a join writes is view unless one existed.
+            if (role) setChanges(prev => ({ ...prev, [entry.id]: { ...prev[entry.id], joined: true, myRole: entry.myRole ?? 'view', canOpen: true } }));
+            return role !== null;
+        } finally {
+            setJoining(prev => new Set([...prev].filter(id => id !== entry.id)));
+        }
+    };
 
-    // The catalog can hold every public KB in the deployment; showing all of
-    // them at once buries the four sections below it. The fold is client-side
-    // on purpose — the request is already capped at 200 rows, and paginating
-    // the fetch would make the count in the button a guess.
-    const visible = expanded ? filtered : filtered.slice(0, INITIAL_VISIBLE);
-    const hidden = expanded ? 0 : filtered.length - visible.length;
+    // Stable for the memoised cards, whatever the parent passes.
+    const onOpenKbRef = useRef(onOpenKb);
+    useEffect(() => { onOpenKbRef.current = onOpenKb; }, [onOpenKb]);
+    /* A member opens the topic; anyone else — system admins and superadmins
+       included, who join like everyone else — gets the info dialog with
+       „Beitreten" first. */
+    const openEntry = useCallback((entry: KbCatalogEntry) => {
+        if (entry.joined) onOpenKbRef.current(entry.id);
+        else setInfoFor(entry.id);
+    }, []);
+
+    const infoEntry = infoFor ? filtered.find(entry => entry.id === infoFor) ?? null : null;
+    const joinFromInfo = async () => {
+        if (!infoEntry) return;
+        if (await join(infoEntry)) {
+            setInfoFor(null);
+            onOpenKb(infoEntry.id);
+        }
+    };
 
     return (
-        <div className="home-view__catalog">
-            {loading ? (
-                <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', textAlign: 'start' }}>{t('loading')}</p>
-            ) : filtered.length === 0 ? (
-                /* A heading and a line, not one sentence: the first states
-                   what is (nothing here), the second what will change it
-                   (somebody publishing one). The old flat string reported a
-                   failed lookup, which is the wrong reading of an empty shelf
-                   whose content other people supply. */
-                <div className="flex flex-col gap-stack-sm">
-                    <p className="m-0 font-headline-sm text-headline-sm-mobile text-on-surface">
-                        {t('catalogEmptyTitle')}
-                    </p>
-                    <p className="m-0 text-on-surface-variant">{t('catalogEmptyBody')}</p>
+        <Stack aria-busy={loading || loadingMore}>
+            {viewMode === 'list' && (loading || filtered.length > 0) && (
+                <div aria-hidden="true" className={`${CATALOG_ROW_COLUMNS} border-l-4 border-transparent pl-4 pr-3 text-xs font-medium text-on-surface-variant`}>
+                    <span>{t('kbListColTopic')}</span>
+                    <span className="text-right">{t('kbListColSources')}</span>
+                    <span className="text-right">{t('kbListColAsOf')}</span>
+                    <span />
                 </div>
+            )}
+            {loading ? (
+                <Grid cols={viewMode === 'list' ? 1 : 2} gap={viewMode === 'list' ? 'sm' : 'lg'}>
+                    {Array.from({ length: 4 }, (_, i) => viewMode === 'list' ? (
+                        <Card accent key={i} className={`${CATALOG_ROW_COLUMNS} items-center py-3 pl-4 pr-3`}>
+                            <Skeleton className="h-8 w-2/3" />
+                            <Skeleton className="h-5" />
+                            <Skeleton className="h-5" />
+                            <Skeleton className="h-8" />
+                        </Card>
+                    ) : (
+                        <Card key={i}>
+                            <CardBand><Skeleton className="h-10 w-2/3" /><Skeleton className="size-10" /></CardBand>
+                            <CardHairline />
+                            <CardContent><Skeleton className="h-6" /></CardContent>
+                            <CardFooter><Skeleton className="h-8 w-1/2" /></CardFooter>
+                        </Card>
+                    ))}
+                </Grid>
+            ) : failed ? (
+                <Empty size="sm">
+                    <EmptyHeader>
+                        <EmptyTitle>{t('topicsLoadFailedTitle')}</EmptyTitle>
+                        <EmptyDescription>{t('topicsLoadFailedBody')}</EmptyDescription>
+                    </EmptyHeader>
+                    <EmptyContent>
+                        <Button type="button" variant="outline" onClick={() => { setPage(null); setAttempt(n => n + 1); }}>
+                            {t('topicsLoadRetry')}
+                        </Button>
+                    </EmptyContent>
+                </Empty>
+            ) : filtered.length === 0 && !serverHasMore ? (
+                <Empty size="sm">
+                    <EmptyHeader>
+                        <EmptyTitle>{t(topicFilter && topicFilter !== FILTER_ALL ? 'topicsFilterEmptyTitle' : 'catalogEmptyTitle')}</EmptyTitle>
+                        <EmptyDescription>{t(topicFilter && topicFilter !== FILTER_ALL ? 'topicsFilterEmptyBody' : 'catalogEmptyBody')}</EmptyDescription>
+                    </EmptyHeader>
+                </Empty>
             ) : (
                 <>
-                {viewMode === 'list' && (
-                    <div aria-hidden="true" className={`${CATALOG_ROW_COLUMNS} mb-2 border-l-4 border-transparent pl-4 pr-3 text-xs font-medium text-on-surface-variant`}>
-                        <span>{t('kbListColTopic')}</span>
-                        <span className="text-right">{t('kbListColSources')}</span>
-                        <span className="text-right">{t('kbListColAsOf')}</span>
-                        <span />
-                    </div>
-                )}
-                {/* Cards: two columns at most, the title and description want
-                    the width (developer mockup). List: one row per topic. */}
-                <ul className={viewMode === 'list' ? 'm-0 flex list-none flex-col gap-2 p-0' : 'm-0 grid list-none gap-6 p-0 lg:grid-cols-2'}>
-                    {visible.map(entry => {
-                        const category = categories.find(c => entry.categoryIds.includes(c.id));
-                        const accentColor = category ? categoryDotColor(category) : undefined;
-                        const open = {
-                            role: 'button',
-                            tabIndex: 0,
-                            'aria-label': `${t('openKb')}: ${entry.name}`,
-                            onClick: () => onOpenKb(entry.id),
-                            onKeyDown: (e: React.KeyboardEvent) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault();
-                                    onOpenKb(entry.id);
-                                }
-                            },
-                        } as const;
-                        const nameButton = (
-                            <button
-                                type="button"
-                                className="text-button home-view__kb-name-btn"
-                                onClick={(e) => { e.stopPropagation(); onOpenKb(entry.id); }}
-                            >
-                                {entry.name}
-                            </button>
-                        );
-                        /* „Abonnieren" — or, once subscribed, „Abonniert" as a
-                           pressed toggle; pressing it again unsubscribes. The
-                           card itself opens the KB, so this must not bubble. */
-                        const busy = pending.has(entry.id);
-                        const subscribeButton = (
-                            <Button
-                                size="sm"
-                                variant={entry.subscribed ? 'outline' : 'default'}
-                                className="shrink-0"
-                                onClick={(e) => { e.stopPropagation(); void toggle(entry); }}
-                                disabled={busy}
-                                aria-pressed={entry.subscribed}
-                                title={entry.subscribed ? t('unsubscribe') : undefined}
-                            >
-                                {busy
-                                    ? <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                                    : entry.subscribed
-                                        ? <Check className="size-4" aria-hidden="true" />
-                                        : <Plus className="size-4" aria-hidden="true" />}
-                                {entry.subscribed ? t('subscribedBadge') : t('subscribe')}
+                    {/* Cards: two columns at most, the title and description want
+                        the width (developer mockup). List: one row per topic. */}
+                    <Grid asChild cols={viewMode === 'list' ? 1 : 2} gap={viewMode === 'list' ? 'sm' : 'lg'}>
+                      <ul className="m-0 list-none p-0">
+                        {visible.map(entry => (
+                            <CatalogItem key={entry.id} entry={entry} category={categoryOf(entry)} viewMode={viewMode} onOpen={openEntry} />
+                        ))}
+                      </ul>
+                    </Grid>
+                    {hasMore && (
+                        <Stack align="center">
+                            <Button variant="outline" type="button" disabled={loadingMore} onClick={() => void showMore()}>
+                                {showMoreLabel}
                             </Button>
-                        );
-                        const documents = entry.fileCount !== undefined && (
-                            <Badge>
-                                <FileText size={12} aria-hidden="true" />
-                                {entry.fileCount === 1 ? t('asstOneDocument') : t('asstNDocuments').replace('{n}', String(entry.fileCount))}
-                            </Badge>
-                        );
-                        if (viewMode === 'list') {
-                            /* The row, as on „Mein Wissen": the category's colour
-                               as the left edge with a faint tint from it (grey,
-                               no tint, without one), the name with its category
-                               under it, then size, „Stand" and „Abonnieren". */
-                            return (
-                                <li key={entry.id} className="min-w-0">
-                                    <Card
-                                        interactive
-                                        accent
-                                        tint={!!category}
-                                        accentColor={accentColor ?? cardNeutralAccent}
-                                        data-testid="catalog-entry"
-                                        className={`${CATALOG_ROW_COLUMNS} cursor-pointer items-center py-3 pl-4 pr-3`}
-                                        {...open}
-                                    >
-                                        <div className="flex min-w-0 flex-col items-start gap-1">
-                                            <span className="max-w-full truncate font-semibold text-on-surface">{nameButton}</span>
-                                            {category && <CategoryPill category={category} small />}
-                                        </div>
-                                        <div className="flex justify-end">{documents}</div>
-                                        <span className="truncate text-right text-sm text-on-surface-variant">
-                                            <TitleCardMeta asOf={entry.lastIngestedAt ?? undefined} leading={false} />
-                                        </span>
-                                        {/* A fixed column, so the header's labels stand over every row's values. */}
-                                        <div className="flex justify-end">{subscribeButton}</div>
-                                    </Card>
-                                </li>
-                            );
-                        }
-                        return (
-                            <li key={entry.id} className="flex min-w-0">
-                                {/* The hairline card (developer mockup „Hairline", 30.10.2026):
-                                    name and „Abonnieren" on a faint tint of the category's colour,
-                                    the category on the rule, the description, then size and
-                                    „Stand". Grey without a category. */}
-                                <Card
-                                    interactive
-                                    accentColor={accentColor}
-                                    data-testid="catalog-entry"
-                                    className="w-full cursor-pointer"
-                                    {...open}
-                                >
-                                    <CardBand data-testid="catalog-band">
-                                        <CardTitle>{nameButton}</CardTitle>
-                                        {subscribeButton}
-                                    </CardBand>
-                                    <CardHairline>{category && <CategoryPill category={category} onHairline />}</CardHairline>
-                                    <CardContent>
-                                        {/* What the topic's start page shows: the own
-                                            description (or header text), else the default line. */}
-                                        <CardDescription className="line-clamp-3 leading-6 text-on-surface">{entry.description?.trim() || t('kbHeaderDefault')}</CardDescription>
-                                    </CardContent>
-                                    <CardFooter>
-                                        <CardMeta className="text-xs">
-                                            {documents}
-                                            <TitleCardMeta asOf={entry.lastIngestedAt ?? undefined} leading={false} />
-                                        </CardMeta>
-                                    </CardFooter>
-                                </Card>
-                            </li>
-                        );
-                    })}
-                </ul>
-                {hidden > 0 && (
-                    <div className="kb-catalog__more">
-                        <button type="button" className="secondary-button" onClick={() => setExpandedFor(filterKey)}>
-                            {t('catalogShowMore').replace('{n}', String(hidden))}
-                        </button>
-                    </div>
-                )}
-                {expanded && filtered.length > INITIAL_VISIBLE && (
-                    <div className="kb-catalog__more">
-                        <button type="button" className="secondary-button" onClick={() => setExpandedFor(null)}>
-                            {t('catalogShowLess')}
-                        </button>
-                    </div>
-                )}
+                        </Stack>
+                    )}
+                    {!hasMore && visibleCount > INITIAL_VISIBLE && filtered.length > INITIAL_VISIBLE && (
+                        <Stack align="center">
+                            <Button variant="outline" type="button" onClick={() => setShown(null)}>
+                                {t('catalogShowLess')}
+                            </Button>
+                        </Stack>
+                    )}
                 </>
             )}
-        </div>
+            <TopicJoinDialog
+                entry={infoEntry}
+                category={infoEntry ? categoryOf(infoEntry) ?? null : null}
+                busy={infoEntry ? joining.has(infoEntry.id) : false}
+                onJoin={() => void joinFromInfo()}
+                onClose={() => setInfoFor(null)}
+            />
+        </Stack>
     );
 }

@@ -97,6 +97,10 @@ export interface MyRating {
     /** False without a rating or when it is too old to count: the card asks to renew it. */
     current: boolean;
     chatCount: number;
+    /** A published public topic the caller has not joined: joining comes before rating. */
+    joinRequired?: boolean;
+    /** A public topic the caller joined themselves while it is not published: rating waits for publication. */
+    notPublishedReadOnly?: boolean;
     /** False for the people who run the topic (effective role admin or owner): their rating does not count. */
     counts: boolean;
 }

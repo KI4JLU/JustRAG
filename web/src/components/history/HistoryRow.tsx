@@ -7,7 +7,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useChatTurns } from '../../chatTurns/context';
 import type { HistoryItem } from './historyItems';
-import { KIND_ICON, OVERVIEW_ICON, OVERVIEW_LABEL } from './historyIcons';
+import { KIND_ICON, OVERVIEW_ICON, OVERVIEW_LABEL, chatRowIconKey } from './historyIcons';
 import { useHistoryTurn } from './useHistoryTurn';
 import { splitLeadingEmoji } from './leadingEmoji';
 
@@ -72,7 +72,7 @@ export const HistoryRow = memo(function HistoryRow({
     const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
     // A leading emoji in the title becomes the card's icon.
     const { emoji, text } = splitLeadingEmoji(item.title);
-    const OverviewIcon = OVERVIEW_ICON[overview];
+    const OverviewIcon = OVERVIEW_ICON[chatRowIconKey(item.source as ChatListEntry, overview)];
     // Where the chat can go: „Angepinnt" and every section of the user's,
     // the one it is in ticked. Offered once there is a section to choose.
     const moveTo = sections.length === 0 ? [] : [{
@@ -123,7 +123,11 @@ export const HistoryRow = memo(function HistoryRow({
                             .catch(() => toast.error(t('chatReadStateError')));
                     },
                 }] : []),
-                { label: t('renameChat'), icon: <Pencil size={16} aria-hidden="true" />, onSelect: () => onRename(item) },
+                // A read-only chat (staged topic, self-joined) keeps its title;
+                // deleting it stays possible.
+                ...((item.source as ChatListEntry).chatReadOnly ? [] : [
+                    { label: t('renameChat'), icon: <Pencil size={16} aria-hidden="true" />, onSelect: () => onRename(item) },
+                ]),
                 { label: t('deleteItem'), icon: <Trash2 size={16} aria-hidden="true" />, destructive: true, separatorBefore: true, onSelect: () => onStartDelete(item.id) },
             ]}
             selectable={selecting}
@@ -146,15 +150,17 @@ export const HistoryRow = memo(function HistoryRow({
 /** The shared hover surface mounts this content only for the active trigger. */
 export function HistoryPreview({ item, overview }: Pick<HistoryRowProps, 'item' | 'overview'>) {
     const { t, language } = useTheme();
+    const chat = item.source as ChatListEntry;
+    const OverviewIcon = OVERVIEW_ICON[chatRowIconKey(chat, overview)];
+    const where = chat.kbVisibility === 'public' ? t('historyPreviewPublicTopic') : t(OVERVIEW_LABEL[overview]);
     const { previewLabel } = useHistoryTurn(item);
-    const OverviewIcon = OVERVIEW_ICON[overview];
     return (
         <SidebarCardPreview
             data-testid="history-preview"
             title={item.title}
             lines={[
                 ...(previewLabel ? [{ text: <span className="whitespace-normal">{previewLabel}</span> }] : []),
-                { icon: <OverviewIcon aria-hidden="true" />, text: `${t(OVERVIEW_LABEL[overview])} · ${(item.source as ChatListEntry).kbName}` },
+                { icon: <OverviewIcon aria-hidden="true" />, text: `${where} · ${chat.kbName}` },
                 { text: `${t('historyFilterActivity')}: ${new Date(item.updatedAt).toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })}` },
             ]}
         />

@@ -44,17 +44,21 @@ export const translations = {
     // Join dialog (components/shell/JoinInviteDialog.tsx), one block per status.
     joinInviteTitle: { de: 'Einladung zu „{kb}"', en: 'Invitation to "{kb}"' },
     joinInviteEyebrowInvite: { de: 'Einladung', en: 'Invitation' },
+    joinInviteEyebrowAccess: { de: 'Bereits Zugang', en: 'Already has access' },
     joinInviteEyebrowMember: { de: 'Bereits Mitglied', en: 'Already a member' },
     joinInviteEyebrowRevoked: { de: 'Link zurückgezogen', en: 'Link withdrawn' },
-    joinInviteAccessTitle: { de: 'Dein Zugang: {role}', en: 'Your access: {role}' },
-    joinInviteAccessView: { de: 'Du stellst Fragen an das Thema und liest die Antworten. Das Thema erscheint danach in deiner Übersicht.', en: 'You ask the topic questions and read the answers. The topic then appears in your overview.' },
-    joinInviteAccessEdit: { de: 'Du stellst Fragen an das Thema und bearbeitest seine Inhalte mit. Das Thema erscheint danach in deiner Übersicht.', en: 'You ask the topic questions and help edit its content. The topic then appears in your overview.' },
-    joinInviteAccessAdmin: { de: 'Du stellst Fragen an das Thema und verwaltest es, auch seine Mitglieder. Das Thema erscheint danach in deiner Übersicht.', en: 'You ask the topic questions and manage it, its members included. The topic then appears in your overview.' },
+    joinInviteRoleViewTitle: { de: 'Wissen nutzen', en: 'Use the knowledge' },
+    joinInviteRoleViewText: { de: 'Stelle Fragen und finde Antworten in den hinterlegten Dokumenten. Nach dem Beitritt findest du das Thema unter „{section}“.', en: 'Ask questions and find answers in the documents stored for the topic. Once you join, you find the topic under “{section}”.' },
+    joinInviteRoleEditTitle: { de: 'Wissen mitgestalten', en: 'Shape the knowledge' },
+    joinInviteRoleEditText: { de: 'Nutze das Thema, füge Dokumente hinzu und halte die Wissensbasis aktuell. Nach dem Beitritt findest du das Thema unter „{section}“.', en: 'Use the topic, add documents and keep the knowledge base up to date. Once you join, you find the topic under “{section}”.' },
+    joinInviteRoleAdminTitle: { de: 'Thema betreuen', en: 'Look after the topic' },
+    joinInviteRoleAdminText: { de: 'Gestalte die Wissensbasis, lade Mitglieder ein und lege fest, wer welche Rechte hat. Nach dem Beitritt findest du das Thema unter „{section}“.', en: 'Shape the knowledge base, invite members and decide who may do what. Once you join, you find the topic under “{section}”.' },
+    joinInviteRoleMeta: { de: 'Rolle: {role}', en: 'Role: {role}' },
     joinInviteAccept: { de: 'Beitreten', en: 'Join' },
     joinInviteDecline: { de: 'Ablehnen', en: 'Decline' },
     joinInviteMemberTitle: { de: 'Du hast bereits Zugang als {role}', en: 'You already have access as {role}' },
     joinInviteMemberText: { de: 'Dieser Link ändert nichts an deinem Zugang.', en: 'This link does not change your access.' },
-    joinInviteMemberFavoriteHint: { de: 'Speichere das Thema als Favorit, dann findest du es auch ohne den Link schnell wieder.', en: 'Save the topic as a favorite to find it again quickly without the link.' },
+    joinInviteMemberFavoriteHint: { de: 'Markiere das Thema mit dem Stern als Favorit.', en: 'Star the topic to save it as a favorite.' },
     joinInviteMemberIsFavorite: { de: 'Das Thema ist in deinen Favoriten.', en: 'The topic is in your favorites.' },
     joinInviteAddFavorite: { de: 'Als Favorit speichern', en: 'Save as favorite' },
     joinInviteFavoriteSaved: { de: '„{kb}" ist jetzt in deinen Favoriten', en: '"{kb}" is now in your favorites' },
@@ -106,8 +110,8 @@ export const translations = {
 
     sharedTopics: { de: 'Geteiltes Wissen', en: 'Shared Knowledge' },
     sharedTopicsDescription: {
-      de: 'Themen, die andere mit dir oder deinen Gruppen geteilt haben, und öffentliche Themen, die du abonniert hast.',
-      en: 'Topics other people have shared with you or with your groups, and public topics you subscribed to.',
+      de: 'Themen, die andere mit dir oder deinen Gruppen geteilt haben, und öffentliche Themen, denen du beigetreten bist.',
+      en: 'Topics other people have shared with you or with your groups, and public topics you joined.',
     },
 
     /* The empty state of „Geteiltes Wissen", as a heading and a line under it.
@@ -205,8 +209,8 @@ export const translations = {
 
     discoverTopics: { de: 'Entdecken', en: 'Discover' },
     discoverTopicsDescription: {
-      de: 'Entdecke Themen, die von Mitgliedern der JLU für alle bereitgestellt wurden.',
-      en: 'Discover topics that JLU members have made available to everyone.',
+      de: 'Öffne ein Thema, um zu sehen, worum es geht, und tritt bei, um damit zu chatten.',
+      en: 'Open a topic to see what it covers, and join it to chat with it.',
     },
 
     /* The type label of an existing `research` result. The `research` key is
@@ -671,23 +675,20 @@ export const translations = {
     // Prompts & Alerts
     confirmDeleteChat: { de: 'Bist du sicher, dass du diesen Chat-Verlauf löschen möchtest?', en: 'Are you sure you want to delete this chat history?' },
     confirmDeleteKB: { de: 'Bist du sicher, dass du dieses Thema löschen möchtest?', en: 'Are you sure you want to delete this topic?' },
-    // Zwei Varianten derselben Frage: die Chat-Warnung erscheint nur, wenn es
-    // wirklich Chats zu verlieren gibt (chatCount > 0 in useKbRemoval) — sonst
-    // stuende dort "0 deiner Chats werden geloescht".
-    confirmLeaveKb: { de: 'Dieses Thema verlassen? {count} deiner Chats darin werden dabei gelöscht.', en: 'Leave this topic? {count} of your chats in it will be deleted.' },
-    confirmLeaveKbNoChats: { de: 'Dieses Thema verlassen?', en: 'Leave this topic?' },
-    // Subscriber (no kb_members row) removing a public KB tile: unlike
-    // leaving a membership, this deletes no chats — access survives via rule
-    // 4 of EffectiveRole — so the wording must not carry a chat warning.
-    confirmUnsubscribeKb: { de: 'Dieses Thema nicht mehr abonnieren?', en: 'Unsubscribe from this topic?' },
-    // Ein globales Thema abbestellen („Abbestellen…" im Kartenmenü von
-    // „Geteiltes Wissen"): keine Mitgliedschaft wird aufgeloest, keine Chats
-    // werden geloescht, das Thema bleibt unter „Entdecken" auffindbar. Genau
-    // das muss der Text sagen (siehe useKbRemoval).
-    confirmUnsubscribeTopic: {
-        de: 'Dieses Thema abbestellen? Deine Chats bleiben erhalten, und du findest es jederzeit unter „Entdecken" wieder.',
-        en: 'Unsubscribe from this topic? Your chats are kept, and you can find it again any time under "Discover".',
-    },
+    leaveTopic: { de: 'Verlassen', en: 'Leave' },
+    leaveTopicTitle: { de: '„{name}“ verlassen?', en: 'Leave “{name}”?' },
+    leaveTopicAccess: { de: 'Danach bist du kein Mitglied mehr und kannst keine neuen Fragen stellen.', en: 'You’ll lose your membership and can no longer ask new questions.' },
+    leaveTopicPublic: { de: 'Das Thema bleibt in „Entdecken“. Du kannst jederzeit wieder beitreten.', en: 'The topic stays in Discover. You can rejoin at any time.' },
+    leaveTopicStaged: { de: 'Sobald das Thema veröffentlicht ist, findest du es in „Entdecken“ und kannst wieder beitreten.', en: 'Once the topic is published, you can find it in Discover and rejoin.' },
+    leaveTopicPrivate: { de: 'Wenn du wieder beitreten möchtest, brauchst du eine neue Einladung.', en: 'You’ll need a new invitation to rejoin.' },
+    leaveTopicDeleteOneChat: { de: 'Meinen einzigen Chat in diesem Thema löschen', en: 'Delete my only chat in this topic' },
+    leaveTopicDeleteChats: { de: 'Meine {n} Chats in diesem Thema löschen', en: 'Delete my {n} chats in this topic' },
+    leaveTopicKeepChats: { de: 'Wenn du das Kästchen leer lässt, bleiben deine Chats im Verlauf lesbar.', en: 'Leave this box unchecked to keep your chats readable in your history.' },
+    leaveTopicDeletesOneChat: { de: 'Dein Chat in diesem Thema wird dabei gelöscht.', en: 'Your chat in this topic will be deleted.' },
+    leaveTopicDeletesChats: { de: 'Deine {n} Chats in diesem Thema werden dabei gelöscht.', en: 'Your {n} chats in this topic will be deleted.' },
+    leaveTopicNoChats: { de: 'Du hast in diesem Thema keine Chats, es wird also nichts gelöscht.', en: 'You have no chats in this topic, so nothing is deleted.' },
+    leaveTopicNotMember: { de: 'Du bist kein Mitglied dieses Themas mehr.', en: 'You are no longer a member of this topic.' },
+    leaveTopicError: { de: 'Das Thema konnte nicht verlassen werden. Bitte versuche es erneut.', en: 'Could not leave the topic. Please try again.' },
     confirmDeleteFile: { de: 'Bist du sicher, dass du diese Quelle löschen möchtest? Dies entfernt auch alle daraus extrahierten Informationen.', en: 'Are you sure you want to delete this source? This will also remove all extracted information.' },
     enterKBName: { de: 'Name für dein Thema eingeben:', en: 'Enter a name for your topic:' },
     bulkInvite: { de: 'Sammeleinladung', en: 'Bulk invite' },
@@ -803,7 +804,6 @@ export const translations = {
     // Global Knowledge Bases
     globalBadge: { de: 'Global', en: 'Global' },
     confirmDeleteGlobalKb: { de: 'Dieses globale Thema wirklich löschen? Alle Quellen und Chats werden gelöscht.', en: 'Delete this global topic? All sources and chats will be deleted.' },
-    removeFromMyView: { de: 'Aus meiner Ansicht entfernen', en: 'Remove from my view' },
     removeFromFavorites: { de: 'Aus Favoriten entfernen', en: 'Remove from favorites' },
     editSettings: { de: 'Einstellungen bearbeiten', en: 'Edit settings' },
     openKb: { de: 'Thema öffnen', en: 'Open topic' },
@@ -864,13 +864,33 @@ export const translations = {
     },
     // Der Katalog zeigt zunaechst nur die erste Seite; {n} ist die Zahl der
     // noch verborgenen KBs (t() kann nicht interpolieren, daher .replace).
-    catalogShowMore: { de: 'Alle {n} weiteren anzeigen', en: 'Show {n} more' },
+    catalogShowMore: { de: '{n} weitere anzeigen', en: 'Show {n} more' },
+    catalogShowMoreOpen: { de: 'Weitere anzeigen', en: 'Show more' },
     catalogShowLess: { de: 'Weniger anzeigen', en: 'Show less' },
-    // `subscribe` already exists (RSS-feed subscribe button) with the identical
-    // Abonnieren/Subscribe copy — reused here rather than duplicating the key.
-    unsubscribe: { de: 'Abbestellen', en: 'Unsubscribe' },
-    subscribedBadge: { de: 'Abonniert', en: 'Subscribed' },
-    subscriptionError: { de: 'Abo konnte nicht geändert werden.', en: 'Could not change the subscription.' },
+    joinTopic: { de: 'Beitreten', en: 'Join' },
+    topicJoined: { de: 'Beigetreten', en: 'Joined' },
+    filterPublic: { de: 'Öffentlich', en: 'Public' },
+    topicJoinPrompt: { de: 'Tritt dem Thema bei, um Fragen zu stellen.', en: 'Join this topic to ask questions.' },
+    topicRejoinPrompt: { de: 'Tritt dem Thema wieder bei, um Fragen zu stellen.', en: 'Rejoin this topic to ask questions.' },
+    topicJoinDialogEyebrow: { de: 'Öffentliches Thema', en: 'Public topic' },
+    /** The history preview's section label for a chat in a public topic. */
+    historyPreviewPublicTopic: { de: 'Öffentliches Thema', en: 'Public topic' },
+    topicJoinDialogTitle: { de: 'So funktionieren öffentliche Themen', en: 'How public topics work' },
+    topicJoinDialogText: { de: 'Deine Chats bleiben privat. Die Verantwortlichen des Themas sehen nur Feedback, das du selbst sendest. Du kannst das Thema jederzeit verlassen.', en: 'Your chats stay private. The people responsible for the topic only see feedback you send yourself. You can leave the topic at any time.' },
+    topicCreatedBy: { de: 'Erstellt von', en: 'Created by' },
+    /** The Discover card's freshness tooltip. */
+    topicUpdatedAt: { de: 'Zuletzt aktualisiert am {date}', en: 'Last updated on {date}' },
+    topicAdministeredBy: { de: 'Verwaltet von', en: 'Administered by' },
+    topicOneMember: { de: '1 Mitglied', en: '1 member' },
+    topicNMembers: { de: '{n} Mitglieder', en: '{n} members' },
+    topicMoreAdmins: { de: '+{n} weitere', en: '+{n} more' },
+    topicJoinHint: { de: 'Du wirst Mitglied mit Leserechten und kannst jederzeit wieder austreten.', en: 'You’ll become a member with read access and can leave at any time.' },
+    kbLeaveKeepUnavailable: { de: 'Deine Chats können hier nicht behalten werden. Verlasse das Thema erneut, dann werden sie gelöscht.', en: 'Your chats can’t be kept here. Leave the topic again to delete them.' },
+    errorKbJoinRequired: { de: 'Tritt dem Thema bei und sende deine Frage erneut.', en: 'Join the topic, then send your question again.' },
+    errorKbNotPublishedReadOnly: { de: 'Dieses Thema ist gerade nicht veröffentlicht. Neue Nachrichten sind erst wieder möglich, wenn es veröffentlicht ist.', en: 'This topic isn’t published right now. You can send new messages once it’s published again.' },
+    topicReadOnlyTitle: { de: 'Dieses Thema ist gerade nicht veröffentlicht.', en: 'This topic isn’t published right now.' },
+    topicReadOnlyHint: { de: 'Deine Chats bleiben lesbar. Neue Nachrichten sind erst wieder möglich, wenn es veröffentlicht ist.', en: 'Your chats stay readable. You can send new messages once it’s published again.' },
+    joinTopicError: { de: 'Du konntest dem Thema nicht beitreten. Bitte versuche es erneut.', en: 'Could not join the topic. Please try again.' },
     kbName: { de: 'Name', en: 'Name' },
     kbSettingsTitle: { de: 'Thema-Einstellungen', en: 'Topic settings' },
     // RAG settings panel (components/kbSettings/KbSettingsPanel.tsx; system admins).
@@ -982,7 +1002,6 @@ export const translations = {
     'status.completed': { de: 'Fertig', en: 'Completed' },
     'status.error': { de: 'Fehler', en: 'Error' },
     'status.unknown': { de: 'Unbekannt', en: 'Unknown' },
-    sharedBy: { de: 'von {name}', en: 'by {name}' },
     unknownUser: { de: 'Unbekannt', en: 'Unknown' },
 
     // Modal
@@ -1210,6 +1229,7 @@ export const translations = {
     // interpolation args, so the count is appended outside the translation.
     visibilityPersonal: { de: 'Privat', en: 'Private' },
     visibilityShared: { de: 'Geteilt', en: 'Shared' },
+    visibilitySharedBy: { de: 'Geteilt von {name}', en: 'Shared by {name}' },
     visibilityPublic: { de: 'Öffentlich', en: 'Public' },
     // KB member roles (kb_members.role) — distinct from the "Roles" (system
     // user role) keys below; roleAdmin there is the site-wide admin role,
@@ -2670,17 +2690,14 @@ export const translations = {
     edit: { de: 'Bearbeiten', en: 'Edit' },
     // loading already defined in API Keys section
 
-    // Public KBs admin tab (visibility, auto-subscribe, unpublish, categories)
+    // Public topics admin tab (visibility, unpublish, categories)
     unpublishKb: { de: 'Zurücknehmen', en: 'Make private' },
     unpublishTitle: { de: 'Thema zurücknehmen', en: 'Make topic private' },
     unpublishOwnerLabel: { de: 'Neuer Eigentümer', en: 'New owner' },
-    unpublishNoCandidates: { de: 'Es gibt keine Thema-Admins — Sie werden Eigentümer.', en: 'There are no topic admins — you will become the owner.' },
-    unpublishSubscriberWarning: { de: '{count} Abonnenten verlieren den Zugriff.', en: '{count} subscribers will lose access.' },
+    unpublishNoCandidates: { de: 'Es gibt keine Thema-Admins – du wirst Eigentümer.', en: 'There are no topic admins — you will become the owner.' },
+    unpublishSelfJoinedWarning: { de: 'Mitglieder, die selbst beigetreten sind, verlieren den Zugriff ({count}).', en: 'Members who joined on their own will lose access ({count}).' },
     unpublishImpactLoadError: { de: 'Fehler beim Laden der Auswirkungen', en: 'Error loading the impact' },
     unpublishError: { de: 'Fehler beim Zurücknehmen des Themas', en: 'Error making the topic private' },
-    autoSubscribeBadge: { de: 'In allen Übersichten', en: "In everyone's overview" },
-    autoSubscribe: { de: 'In allen Übersichten anzeigen', en: "Show in everyone's overview" },
-    autoSubscribeError: { de: 'Fehler beim Aktualisieren der Einstellung', en: 'Error updating the setting' },
     categories: { de: 'Kategorien', en: 'Categories' },
     noCategories: { de: 'Noch keine Kategorien erstellt.', en: 'No categories created yet.' },
     categoryNamePrompt: { de: 'Name der Kategorie', en: 'Category name' },

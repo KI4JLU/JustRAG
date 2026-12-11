@@ -35,14 +35,15 @@ class MemoryStorage implements Storage {
 
 const invitePreview: InvitePreview = {
     status: 'invite', kbId: 'kb-9', kbName: 'Kurs', description: 'Worum es geht',
-    linkRole: 'edit', role: '', isFavorite: false, inOverview: true,
+    linkRole: 'edit', role: '', isFavorite: false, inOverview: false,
 };
 
 function setup() {
     const openKbById = vi.fn().mockResolvedValue(undefined);
     const refreshKbs = vi.fn().mockResolvedValue(undefined);
-    const hook = renderHook(() => useJoinInvite({ openKbById, refreshKbs }));
-    return { ...hook, openKbById, refreshKbs };
+    const joinTopic = vi.fn().mockResolvedValue('view');
+    const hook = renderHook(() => useJoinInvite({ openKbById, refreshKbs, joinTopic }));
+    return { ...hook, openKbById, refreshKbs, joinTopic };
 }
 
 beforeEach(() => {
@@ -129,40 +130,37 @@ describe('useJoinInvite', () => {
         expect(toastMock.error).not.toHaveBeenCalled();
     });
 
-    it('addFavorite stars the KB, and subscribes one missing from the overview first', async () => {
+    it('stars a topic without adding a membership', async () => {
         window.sessionStorage.setItem(JOIN_TOKEN_KEY, 'tok');
         vi.mocked(axios.get).mockResolvedValue({
-            data: { ...invitePreview, status: 'member', role: 'view', inOverview: false, canSubscribe: true },
+            data: { ...invitePreview, status: 'member', role: 'admin', inOverview: false, canJoin: true },
         });
         vi.mocked(axios.put).mockResolvedValue({ data: null });
-        const { result, refreshKbs } = setup();
+        const { result, refreshKbs, joinTopic } = setup();
         await waitFor(() => expect(result.current.invite).not.toBeNull());
 
         await act(() => result.current.addFavorite());
 
-        const urls = vi.mocked(axios.put).mock.calls.map(c => c[0]);
-        expect(urls).toEqual([
-            expect.stringContaining('/api/kb/kb-9/subscription'),
-            expect.stringContaining('/api/kb/kb-9/favorite'),
-        ]);
-        expect(result.current.invite?.isFavorite).toBe(true);
+        expect(axios.put).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('/api/kb/kb-9/favorite'));
+        expect(joinTopic).not.toHaveBeenCalled();
+        expect(result.current.invite).toMatchObject({ isFavorite: true, inOverview: false });
         expect(refreshKbs).toHaveBeenCalled();
     });
 
-    it('re-adds a starred topic to the overview without starring it again', async () => {
+    it('joins and opens a public topic independently of the favorite state', async () => {
         window.sessionStorage.setItem(JOIN_TOKEN_KEY, 'tok');
         vi.mocked(axios.get).mockResolvedValue({
-            data: { ...invitePreview, status: 'member', role: 'view', isFavorite: true, inOverview: false, canSubscribe: true },
+            data: { ...invitePreview, status: 'member', role: 'admin', isFavorite: true, inOverview: false, canJoin: true },
         });
-        vi.mocked(axios.put).mockResolvedValue({ data: null });
-        const { result } = setup();
+        const { result, openKbById, joinTopic } = setup();
         await waitFor(() => expect(result.current.invite).not.toBeNull());
 
-        await act(() => result.current.addFavorite());
+        await act(() => result.current.joinPublic());
 
-        expect(vi.mocked(axios.put).mock.calls.map(c => c[0])).toEqual([
-            expect.stringContaining('/api/kb/kb-9/subscription'),
-        ]);
+        expect(joinTopic).toHaveBeenCalledWith('kb-9');
+        expect(openKbById).toHaveBeenCalledWith('kb-9');
+        expect(axios.put).not.toHaveBeenCalled();
+        expect(result.current.invite).toBeNull();
     });
 
     it('hides the dialog while a new AI-use notice is open', async () => {

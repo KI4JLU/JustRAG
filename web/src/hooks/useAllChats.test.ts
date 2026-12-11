@@ -27,7 +27,7 @@ beforeEach(() => {
 const onPinError = vi.fn();
 const onPinOrderError = vi.fn();
 const onSectionError = vi.fn();
-const base = { topicRevision: 0, subscribedKey: '', filters: DEFAULT_HISTORY_FILTERS, openTopicId: null, sectionOf: () => 'my-topics' as const, onPinError, onPinOrderError, onSectionError };
+const base = { topicRevision: 0, joinedKey: '', filters: DEFAULT_HISTORY_FILTERS, openTopicId: null, sectionOf: () => 'my-topics' as const, onPinError, onPinOrderError, onSectionError };
 
 /** GET /api/chats answers `chats`, GET /api/chat-sections `sections`. */
 let sectionRows: { id: string; name: string; createdAt: string }[] = [];
@@ -178,23 +178,23 @@ describe('useAllChats', () => {
     await waitFor(() => expect(ids(result.current.chats)).toEqual(['a', 'b']));
   });
 
-  it('restarts Shared topics at page one after subscribing and discards the old cursor', async () => {
-    let subscribed = false;
+  it('restarts Shared topics at page one after joining and discards the old cursor', async () => {
+    let joined = false;
     mockedGet.mockImplementation(async (url, config) => {
       if (url.endsWith('/chat-sections')) return { data: [] };
       const cursor = (config?.params as { cursor?: string }).cursor;
-      return { data: { chats: [row(cursor ? 'second' : subscribed ? 'subscribed' : 'first', 'kb1', 'shared')],
-        nextCursor: cursor ? null : subscribed ? 'new membership' : 'old membership' } };
+      return { data: { chats: [row(cursor ? 'second' : joined ? 'joined' : 'first', 'kb1', 'shared')],
+        nextCursor: cursor ? null : joined ? 'new membership' : 'old membership' } };
     });
-    const { result, rerender } = renderHook(({ subscribedKey }) => useAllChats({
+    const { result, rerender } = renderHook(({ joinedKey }) => useAllChats({
       ...base, filters: { ...base.filters, section: 'shared-topics' }, sectionOf: () => 'shared-topics',
-      subscribedKey, currentKb: null, liveChats: [],
-    }), { initialProps: { subscribedKey: '' } });
+      joinedKey, currentKb: null, liveChats: [],
+    }), { initialProps: { joinedKey: '' } });
     await waitFor(() => expect(ids(result.current.chats)).toEqual(['first']));
     await act(async () => result.current.loadMore());
-    subscribed = true;
-    rerender({ subscribedKey: 'kb1' });
-    await waitFor(() => expect(ids(result.current.chats)).toEqual(['subscribed']));
+    joined = true;
+    rerender({ joinedKey: 'kb1' });
+    await waitFor(() => expect(ids(result.current.chats)).toEqual(['joined']));
     await act(async () => result.current.loadMore());
     expect(mockedGet.mock.calls.filter(([url]) => url.endsWith('/api/chats')).map(([, config]) => (config?.params as { cursor?: string }).cursor))
       .toEqual([undefined, 'old membership', undefined, 'new membership']);

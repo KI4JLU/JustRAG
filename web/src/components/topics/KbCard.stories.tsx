@@ -174,8 +174,8 @@ export const MockupCardsInUniformGrid: Story = {
     await expect(mockup.querySelector('[data-testid="kb-meta-used"]')).toHaveTextContent(/^Genutzt gestern$/);
     await expect(mockup.querySelector('[data-testid="kb-meta-updated"]')).toHaveTextContent(/^Aktualisiert vor 7 Tagen$/);
     await expect(mockup.querySelector('.home-view__badge')).toHaveTextContent('Privat');
-    // Shared: the owner line; no files: no „Aktualisiert" line and no chips.
-    await expect(shared.querySelector('[data-testid="kb-meta-owner"]')).toHaveTextContent('von Ada Lovelace');
+    // Shared: the owner on the badge; no files: no „Aktualisiert" line and no chips.
+    await expect(shared.querySelector('[data-testid="kb-visibility-badge"]')).toHaveTextContent('Geteilt von Ada Lovelace');
     await expect(noFiles.querySelector('[data-testid="kb-meta-updated"]')).toBeNull();
     await expect(noFiles.querySelectorAll('.home-view__chip')).toHaveLength(0);
   },
@@ -267,5 +267,20 @@ export const LongTitleStaysOnOneLine: Story = {
     await expect(text.getBoundingClientRect().right).toBeLessThanOrEqual(button.getBoundingClientRect().right + 1);
     button.blur();
     await waitFor(() => expect(parseFloat(getComputedStyle(button).textIndent)).toBe(0));
+  },
+};
+
+export const JoinedPublicMembership: Story = {
+  args: {
+    item: kb({
+      id: 'public-1',
+      name: 'IT-Handbuch',
+      userId: null,
+      visibility: 'public',
+      isGlobal: true,
+      isPublished: true,
+      myRole: 'view',
+      isFavorite: true,
+    }),
   },
 };

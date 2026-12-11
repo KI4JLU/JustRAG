@@ -70,7 +70,7 @@ the sidebar stays mounted when the main area changes. Layout comes from the desi
 | Logo | The configured app name. Inside a topic it is a button to `/`. |
 | Bell | `components/notifications/NotificationBell.tsx`, between the logo and the collapse button (DS `sidebarHeaderActions`); in the collapsed rail directly under the expand button. See „Notifications" below |
 | Navigation | Search (opens the palette), „Mein Wissen" (`/`), „Geteiltes Wissen" (`/shared`), „Entdecken" (`/discover`), „Dateien" (`/files`), „Übersetzung" (`/translator`; only while the extension is on for the user: `GET /api/translator/config` answers `enabled`) |
-| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename. The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. A row shows one state in place of its chat icon: a dashed circle in the accent colour for a running answer, a question mark while an agent waits for the user (until answered, even once read), a red alert mark for a failed unread answer, a green check for a finished unread one; a read chat with nothing waiting shows its icon. The row menu marks the chat read or unread across devices. Its hover preview shows the same stopped or reason-specific failure notice as the answer. |
+| Chat history | `components/history/HistoryPanel.tsx`: filters, empty and filtered-empty states, hover previews, rename (not for a chat marked `chatReadOnly`, which can still be deleted). The expanded list and collapsed icon rail both load another 20 plain chats near the bottom. Folding the history section pauses paging in the expanded list. A row shows one state in place of its chat icon: a dashed circle in the accent colour for a running answer, a question mark while an agent waits for the user (until answered, even once read), a red alert mark for a failed unread answer, a green check for a finished unread one; a read chat with nothing waiting shows its icon. The row menu marks the chat read or unread across devices. Its hover preview shows the same stopped or reason-specific failure notice as the answer. |
 | Footer | The user menu (`components/shell/AppUserMenu.tsx`); it also hosts the `?settings=` and `?admin=` dialogs |
 
 **User menu**
@@ -120,14 +120,42 @@ The copy of every entry is rendered client-side from its `type` and `data`
 | View | Shows | Cards | Filter chips |
 |---|---|---|---|
 | `MyTopicsView` | Topics the user owns | `PrivateKbCard` (`KbCard.tsx`); card or list layout | „Alle", „Favoriten", „Privat", „Geteilt", categories, „+" |
-| `SharedTopicsView` | Private shares plus the public topics in the user's overview | `PrivateKbCard`; card or list layout | „Alle", „Favoriten", categories, „+" |
-| `DiscoverView` | The catalog (`KbCatalogPanel`): published public topics, plus staged ones the user is a member of | Catalog cards and rows | „Alle", categories, „+" |
+| `SharedTopicsView` | Private shares plus public topics the user joined | `PrivateKbCard`; card or list layout | „Alle", „Favoriten", „Öffentlich", „Geteilt", categories, „+" |
+| `DiscoverView` | The catalog (`KbCatalogPanel`): published public topics, plus staged ones the user is a member of | Catalog cards and rows | „Alle", „Favoriten", „Beigetreten", categories, „+" |
 | `FilesView` | The user's file library (`/api/library`) with folders and the topics each file is a source in | DS `TreeGrid` list (folders → files → linked topics from the Themen chip) or „Raster" of `FileTile`s with previews, one folder level at a time | „Alle", „Dokumente", „Web", „Präsentationen", „Tabellen", „Bilder", „Ohne Thema · n" |
 
 Categories are the platform's; each user chooses which chips show.
 
 - States on „Mein Wissen" and „Geteiltes Wissen": no topics, no filter matches, load failed
-  (with retry) — `TopicsEmptyState`. The catalog has loading and empty states.
+  (with retry) — `TopicsEmptyState`. The catalog uses skeletons while loading.
+- „Entdecken": a card or title opens a joined topic; any other opens the join dialog first, whose
+  „Beitreten" creates a membership with role `view` — for system admins and superadmins too, who
+  join like everyone else (they keep managing the topic through the admin settings without
+  joining); joined cards show „Beigetreten". The catalog shows 8 cards,
+  „n weitere anzeigen" adds 24 at a time (memoised cards), and the next server page (48, `limit`/
+  `offset`) is fetched when the loaded ones run out, at the number of rows the server has sent
+  (a repeated row is shown once); an empty page ends the paging, and after the server's last page
+  the count left comes from the loaded cards, not its total. A failed page shows the error toast and
+  keeps the paging state, so the next click asks for it again; „Beigetreten" asks the server for
+  `joined=true`.
+- „Geteiltes Wissen": the star marks a favorite and „Verlassen …" is in the topic menu of a topic
+  the user is a member of (`myRole`; a system admin seeing a staged topic without membership gets
+  none). The confirmation names the topic, explains how to return, and, when
+  `GET /api/kb/{id}/membership/impact` reports chats, shows an unchecked chat-deletion checkbox if
+  it reports `canKeepChats` (a published public topic), otherwise a line that the chats are
+  deleted (without chats, a line says nothing is deleted). The footer has „Abbrechen" and
+  destructive „Verlassen". Where allowed, leaving keeps chats by default (`POST /api/kb/{id}/leave`;
+  deleting them uses `DELETE …/membership`). You can reopen kept chats in history and rejoin
+  through „Entdecken"; until then the composer, edit, regenerate, „Von hier abzweigen", answer
+  feedback and the Word export give way to „Beitreten".
+- A public topic the user joined themselves that is set back to not published (staged,
+  `chatReadOnly`): its chats stay readable, but the composer gives way to a notice („Dieses Thema
+  ist gerade nicht veröffentlicht. …", `TopicReadOnlyBar`) and edit, regenerate, „Von hier
+  abzweigen", answer feedback, starter questions and the rating card are hidden; a send refused
+  with `kb_not_published_readonly` switches the open chat to this state. Explicit members and
+  topic admins are unaffected. For private and staged topics, the kept chats leave the
+  history at once (the server's history list hides them) until you regain access through a new
+  invitation. The topic's usage counts are retained in either case (not shown in the dialog).
 - „+" in the chip row opens `CategoryManagerModal`.
 - Card actions, for users with topic-settings rights: „Einstellungen" opens the topic's settings
   on `start`, „Teilen" on `members`.
@@ -156,7 +184,7 @@ Rendered for `/kb/<id>` and `/c/<id>`. While the topic resolves, the main area s
 | Right column | `components/sources/SourcesPanel.tsx` | With `seeSources`; without it the desktop shows a locked sources control |
 
 **Topic-settings rights** (`utils/kbAccess.ts`): the topic's owner and KB admins, superadmins, and
-system admins on a public topic they hold no explicit membership in. They gate the gear, the
+system admins on a public topic — also after they joined it (their `view` row does not lower them). They gate the gear, the
 card actions, the first-source pencil and `?topic=`.
 
 ### Chat states
@@ -176,12 +204,15 @@ All inside `ChatView`.
 | Saved messages unavailable | The chat URL stays open with a retry action. An empty saved chat shows the transcript and composer. |
 | Start loading | A chat with no messages, no chosen role and no id, while the start page or the file availability is not known yet: skeleton and inert composer |
 | Start page | A new chat: the topic's configured start — role entries, starter questions, an instruction card, input or upload-only; plain input when nothing is configured. Choosing a role can open an input, task or file step, or send its instruction at once; a file step sends after the upload. |
+| Public topic without membership | The start page is readable. A lock, explanation, star and „Beitreten" replace the composer and its start actions. Joining enables the composer and adds the topic to „Geteiltes Wissen" immediately. System admins and superadmins see the same bar on a published topic until they join (`kbRequiresJoin`: no membership row); a staged topic needs no join. |
 | No sources | A non-public topic whose file list is loaded, visible to the user and holds no completed file: sending is blocked. With `addSources` and an empty chat, the first-source prompt shows; its pencil opens the topic settings. |
 | Conversation | A chat with messages. While a turn runs and neither text nor reasoning has arrived, a status line shows. |
 | Editing a message | The user message's bubble becomes an inline editor |
 
 The composer blocks sending while an attachment is uploading or has failed. Its web-search
-action needs the site flag `chat_web_search_enabled`.
+action needs the site flag `chat_web_search_enabled`. A send refused with `403 kb_join_required`
+shows „Tritt dem Thema bei und sende deine Frage erneut." (EN „Join the topic, then send your question again.") via
+`errorKbJoinRequired` in the shared user-error mapper.
 
 Two prompts of the publication process sit in the chat (`components/publication`):
 
@@ -197,7 +228,8 @@ Two prompts of the publication process sit in the chat (`components/publication`
 - **Rating dialog** (`TopicRatingDialog`, over any view): the `rating_requested` notification's
   „Jetzt bewerten" opens it, so the reminder works before the card would show. It rates for anyone
   with an own chat in the topic (the server refuses others, `rating_requires_use`), prefills an
-  existing rating, and otherwise says why there is nothing to rate (never used, or runs the topic).
+  existing rating, and otherwise says why there is nothing to rate (never used, not joined on a
+  published public topic, or runs the topic).
 
 The negative answer feedback popover offers reason chips, „Kopie dieses Chats mitsenden“ (on by default) and „Namen mitsenden“ (off by default). „Technisches Problem“ adds a kind selector, includes a read-only copy and sends the report to system admins. Sending confirms with a toast („Danke, Rückmeldung gesendet“, „Kommentar gespeichert“ for a thumbs-up's comment, „Meldung an die Administration gesendet“ for a report).
 
@@ -302,7 +334,7 @@ A section the user may not see falls back to `configs`.
 | `extensions` | `admin/AdminExtensionsTab` | Superadmin | One block per extension; „Übersetzung": on/off (`translator_enabled`), default target language (`translator_default_target_lang`), the Fast Tier model in use (read-only) |
 | `notice` | `admin/AdminSystemNoticeTab` | Admin | — |
 | `kb-overview` | `components/admin/KBOverviewDashboard.tsx` | Admin | Publish (non-public topics), transfer ownership and delete by typed name (both superadmin), „RAG-Settings" (deprecated) |
-| `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with impact and owner picker; „Bearbeiten" opens the topic's „Thema-Einstellungen" over the console (`admin/AdminKbSettingsDialog`), without membership; refused with a notice while the admin holds a lower membership in the topic or previews it. Leaving it (closed, or by browser Back) re-reads the KB lists, Discover, the open topic and its start page. Each row shows the publication checkup (`GET /api/admin/global-kbs/checkup`), a notice counts the topics that no longer meet it |
+| `global-kbs` | `admin/AdminGlobalKbsTab` | Admin | Take-back dialog with an owner picker and the count of self-joined members who lose access; „Bearbeiten" opens the topic's „Thema-Einstellungen" over the console (`admin/AdminKbSettingsDialog`), without membership (a lower membership of their own does not count: the system admin rung is the higher of admin and their row); refused with a notice while the admin previews it. Leaving it (closed, or by browser Back) re-reads the KB lists, Discover, the open topic and its start page. Each row shows the publication checkup (`GET /api/admin/global-kbs/checkup`), a notice counts the topics that no longer meet it |
 | `approvals` | `admin/approvals/ApprovalsSection` | Admin | Publication proposals (`Offen`/`Entschieden`, 50 per page, „Mehr laden" follows the server's cursor), the nav row counts the open ones; a row opens `ProposalDetail` (breadcrumb „Freigaben · <Thema>"; opening a submitted one takes it into review) with „Ablehnen" (reason dialog), „Fach-Review anfordern" (people picker, deadline, note) and „Annehmen und veröffentlichen" in the footer |
 | `templates` | `admin/AdminTemplatesTab` | Admin | Tabs `roles` and `categories`; role-template editor = the KB role editor (`kbSettings/assistant/RoleEditorBody`, incl. rules) plus colour, enabled and default |
 | `users` | `admin/AdminUsersTab` | Admin | User details (sign-in method, status, open link); „Konto anlegen" (footer, while local login is on) → create form → the setup link, shown once; edit a local account; setup/reset link; disable/enable. While the server can send mail (`GET /api/admin/users/mail-status`) the create form shows „Einladung per E-Mail senden“ once an e-mail address is entered (on by default), and the link view a „Per E-Mail senden“ footer action next to „Link kopieren“ and „Fertig“ for an account with an address (mails the link on screen, nothing new is issued). The link itself sits read-only in the body. A sent mail shows as an alert naming the address the server sent it to; a delivery failure (`email_send_failed`) shows why and that the link still works; no answer at all says the outcome is unknown and the link still works; any other refusal shows its message alone, and after `account_no_email`, `email_invalid` or `email_unavailable` the send action goes away; a link that is no longer open (`password_link_stale`) leaves only the hint to create a new one and „Fertig“. A create answer that arrives after the admin left the form opens no link view: a toast says where the invitation went, or that the setup link is in the account's action menu. Editing the address of an account with an open link says that a new address makes that link invalid (the server spends it). Admins manage users and api-users, admin and superadmin accounts only a superadmin (`utils/accountManagement.ts`). The seed accounts (`admin`, `ilias-lfassistant`) are marked „Systemkonto“ and offer only details and editing name and e-mail (enable, if one was disabled before) |

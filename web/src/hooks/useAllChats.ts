@@ -19,8 +19,8 @@ interface UseAllChatsParams extends Pick<HistoryFilterContext, 'sectionOf' | 'op
   onSectionError: (action: 'create' | 'rename' | 'delete') => void;
   /** The topic `liveChats` belongs to once they are loaded. */
   currentKb: KnowledgeBase | null;
-  /** Sorted ids of subscribed public topics. Only section queries depend on them. */
-  subscribedKey: string;
+  /** Sorted ids of joined public topics. Only section queries depend on them. */
+  joinedKey: string;
 }
 
 function useActivitySince(activity: HistoryFilters['activity']) {
@@ -49,12 +49,12 @@ function useActivitySince(activity: HistoryFilters['activity']) {
 /** Merge the paged history and the current topic by id. Absence from a topic
  * snapshot is not a deletion. Only an explicit delete hides a fetched row. */
 export function useAllChats({
-  liveChats, topicRevision, onPinError, onPinOrderError, onSectionError, currentKb, subscribedKey, filters, openTopicId, sectionOf,
+  liveChats, topicRevision, onPinError, onPinOrderError, onSectionError, currentKb, joinedKey, filters, openTopicId, sectionOf,
 }: UseAllChatsParams) {
   const since = useActivitySince(filters.activity);
   const { rows: fetched, status, nextCursor, capacity, boundary, pages, refresh: load, loadMore, refill, beginWrite, updateRows: setFetched, patchRows, observeTopic } =
     useHistoryPages(filters.topic === 'open' ? openTopicId : undefined, filters.section, since, filters.sortBy,
-      filters.section === 'all' ? '' : subscribedKey);
+      filters.section === 'all' ? '' : joinedKey);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const [titles, setTitles] = useState<ReadonlyMap<string, string>>(() => new Map());
   // A topic list read before a leave/delete can still arrive afterwards.
@@ -72,7 +72,7 @@ export function useAllChats({
   });
   useEffect(() => {
     recordTopic();
-  }, [topicRows, topicRevision, pages, boundary, since, subscribedKey, openTopicId, filters.section, filters.topic, filters.sortBy]);
+  }, [topicRows, topicRevision, pages, boundary, since, joinedKey, openTopicId, filters.section, filters.topic, filters.sortBy]);
 
   const merged = useMemo(() => {
     const byId = new Map(fetched.map(c => [c.id, c]));

@@ -79,6 +79,35 @@ describe('TopicRatingDialog', () => {
         expect(onClose).toHaveBeenCalled();
     });
 
+    it('asks someone who left a public topic to join it first', async () => {
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 5, counts: true, current: false, joinRequired: true });
+        render(<TopicRatingDialog request={request} onClose={vi.fn()} />);
+        expect(await screen.findByText('rateDialogJoin')).toBeInTheDocument();
+        expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'notifActionOpenTopic' })).toBeInTheDocument();
+    });
+
+    // Oracle: GET /rating's notPublishedReadOnly — a self-joined reader of a
+    // staged topic rates once it is published again.
+    it('says rating waits while the joined topic is not published', async () => {
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 5, counts: true, current: false, notPublishedReadOnly: true });
+        render(<TopicRatingDialog request={request} onClose={vi.fn()} />);
+        expect(await screen.findByText('rateDialogNotPublished')).toBeInTheDocument();
+        expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    });
+
+    it('switches to the not-published hint when PUT refuses as read-only', async () => {
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 3, counts: true, current: false });
+        mocked.saveRating.mockRejectedValue(refusal('kb_not_published_readonly'));
+        const user = userEvent.setup();
+        render(<TopicRatingDialog request={request} onClose={vi.fn()} />);
+        await waitFor(() => expect(screen.getAllByRole('radio')).toHaveLength(5));
+        await user.click(screen.getAllByRole('radio')[3]);
+        await user.click(screen.getByRole('button', { name: 'rateSubmit' }));
+        expect(await screen.findByText('rateDialogNotPublished')).toBeInTheDocument();
+        expect(toast.error).not.toHaveBeenCalled();
+    });
+
     it('tells the people who run the topic their rating would not count', async () => {
         mocked.fetchMyRating.mockResolvedValue({ chatCount: 9, counts: false, current: false });
         render(<TopicRatingDialog request={request} onClose={vi.fn()} />);
@@ -110,6 +139,18 @@ describe('TopicRatingDialog', () => {
         await user.click(screen.getByRole('button', { name: 'rateSubmit' }));
         expect(await screen.findByText('rateDialogUnused')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'rateSubmit' })).not.toBeInTheDocument();
+        expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('switches to the join hint when the user left the topic meanwhile', async () => {
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 3, counts: true, current: false });
+        mocked.saveRating.mockRejectedValue(refusal('kb_join_required'));
+        const user = userEvent.setup();
+        render(<TopicRatingDialog request={request} onClose={vi.fn()} />);
+        await waitFor(() => expect(screen.getAllByRole('radio')).toHaveLength(5));
+        await user.click(screen.getAllByRole('radio')[3]);
+        await user.click(screen.getByRole('button', { name: 'rateSubmit' }));
+        expect(await screen.findByText('rateDialogJoin')).toBeInTheDocument();
         expect(toast.error).not.toHaveBeenCalled();
     });
 

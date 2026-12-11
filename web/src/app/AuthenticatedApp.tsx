@@ -166,8 +166,31 @@ function AuthenticatedAppInner() {
 
   const historyWrites = useRef<ChatHistoryWrites>(null);
   const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
+  // The server refused a send with kb_join_required: the caller holds no
+  // membership (any more). A member falls back to the public view; a system
+  // admin or superadmin keeps their rung's role and gets the join bar too.
+  // The refusal also says the topic is published now — a system admin may
+  // have opened it while it was staged.
+  const onJoinRequired = useCallback((refusedKb: KnowledgeBase) => {
+    // By id: a re-read of the topic (settings save, refetch) while the send
+    // was in flight replaces the object, not the topic.
+    setCurrentKb(current => current?.id === refusedKb.id
+      ? {
+          ...current, myRole: undefined, isPublished: true, chatReadOnly: false,
+          ...(current.roleOrigin === 'systemAdmin' || current.roleOrigin === 'superadmin'
+            ? {} : { roleOrigin: 'public', effectiveRole: 'view' }),
+        }
+      : current);
+  }, []);
+  // The server refused a send as read-only (kb_not_published_readonly): the
+  // topic was staged since it was loaded; show the chat read-only.
+  const onReadOnly = useCallback((refusedKb: KnowledgeBase) => {
+    setCurrentKb(current => current?.id === refusedKb.id ? { ...current, chatReadOnly: true } : current);
+  }, []);
   const openRunningTurn = useCallback((chatId: string) => navigateTo({ view: 'chat', chatId }), [navigateTo]);
   const chat = useChat({
+    onJoinRequired,
+    onReadOnly,
     userId: user?.id,
     onOpenRunningTurn: openRunningTurn,
     chatVisible: onTopic,
@@ -340,6 +363,7 @@ function AuthenticatedAppInner() {
   const joinInvite = useJoinInvite({
     openKbById: kbMgmt.handleOpenKbById,
     refreshKbs: () => kbMgmt.fetchKBs({ silent: true }),
+    joinTopic: kbMgmt.joinTopic,
   });
 
   // The glossary invite link, the same way: resolved once signed in, joined only on accept.
@@ -453,15 +477,15 @@ function AuthenticatedAppInner() {
     onOpenRagSettings: openAdvancedSettings,
   };
 
-  const subscribedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
+  const joinedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
   const sectionOf = useMemo<ChatHistoryHost['sectionOf']>(() => {
-    const ids = new Set(subscribedKey.split(','));
+    const ids = new Set(joinedKey.split(','));
     return c => topicSection({
       isPublic: c.kbVisibility === 'public',
       isOwner: c.kbRole === 'owner',
-      isSubscribed: ids.has(c.kbId),
+      isJoined: ids.has(c.kbId),
     });
-  }, [subscribedKey]);
+  }, [joinedKey]);
 
   /* The sidebar's chat history: every topic's chats in one list, on every
    * view. A chat of the open topic is selected in place; any other is opened
@@ -639,7 +663,7 @@ function AuthenticatedAppInner() {
     active = 'discover';
     main = (
       <DiscoverView
-        onSubscriptionChange={() => { kbMgmt.fetchKBs(); }}
+        onJoinTopic={kbMgmt.joinTopic}
         onOpenKbById={kbMgmt.handleOpenKbById}
         catalogRevision={topicSettingsRevision}
       />
@@ -704,7 +728,7 @@ function AuthenticatedAppInner() {
           topicRevision={chat.historySnapshot.revision}
           currentKb={currentKb}
           ref={historyWrites}
-          subscribedKey={subscribedKey}
+          joinedKey={joinedKey}
         >
           <AppFrame active={active} topic={topic}>
             {main}
@@ -733,6 +757,7 @@ function AuthenticatedAppInner() {
           onClose={joinInvite.close}
           onAddFavorite={() => void joinInvite.addFavorite()}
           onOpenKb={() => void joinInvite.openKb()}
+          onJoinPublic={() => void joinInvite.joinPublic()}
         />
         <JoinGlossaryDialog
           invite={joinGlossary.invite}

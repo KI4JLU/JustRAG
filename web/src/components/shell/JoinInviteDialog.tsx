@@ -13,11 +13,11 @@ const ROLE_KEYS: Record<string, string> = {
     owner: 'kbRoleOwner',
 };
 
-/** What a role lets the joiner do, as the invitation explains it. */
-const ACCESS_TEXT_KEYS: Record<string, string> = {
-    view: 'joinInviteAccessView',
-    edit: 'joinInviteAccessEdit',
-    admin: 'joinInviteAccessAdmin',
+/** What a role lets the joiner do, as the invitation explains it: a title and a text per role. */
+const ACCESS_KEYS: Record<string, { title: string; text: string }> = {
+    view: { title: 'joinInviteRoleViewTitle', text: 'joinInviteRoleViewText' },
+    edit: { title: 'joinInviteRoleEditTitle', text: 'joinInviteRoleEditText' },
+    admin: { title: 'joinInviteRoleAdminTitle', text: 'joinInviteRoleAdminText' },
 };
 
 function RoleGlyph({ role }: { role: string }) {
@@ -33,6 +33,7 @@ export interface JoinInviteDialogProps {
     onClose: () => void;
     onAddFavorite: () => void;
     onOpenKb: () => void;
+    onJoinPublic: () => void;
 }
 
 /**
@@ -47,7 +48,7 @@ export interface JoinInviteDialogProps {
  * - `revoked`: the invitation ended. Without access only the name shows; with access (a
  *   published public topic) the topic still opens.
  */
-export function JoinInviteDialog({ invite, busy, onAccept, onClose, onAddFavorite, onOpenKb }: JoinInviteDialogProps) {
+export function JoinInviteDialog({ invite, busy, onAccept, onClose, onAddFavorite, onOpenKb, onJoinPublic }: JoinInviteDialogProps) {
     const { t } = useTheme();
     const roleLabel = (role: string) => t(ROLE_KEYS[role] ?? 'kbRoleView');
 
@@ -61,35 +62,40 @@ export function JoinInviteDialog({ invite, busy, onAccept, onClose, onAddFavorit
         let memberAction: ReactNode = null;
         if (invite.status === 'invite') {
             const linkRole = invite.linkRole ?? 'view';
+            const keys = ACCESS_KEYS[linkRole] ?? ACCESS_KEYS.view;
             row = {
                 tone: 'tint',
                 glyph: <RoleGlyph role={linkRole} />,
-                title: t('joinInviteAccessTitle').replace('{role}', roleLabel(linkRole)),
-                text: t(ACCESS_TEXT_KEYS[linkRole] ?? 'joinInviteAccessView'),
+                title: t(keys.title),
+                // The section by its current name, should it be renamed.
+                text: t(keys.text).replace('{section}', t('sharedTopics')),
+                meta: t('joinInviteRoleMeta').replace('{role}', roleLabel(linkRole)),
             };
         } else if (invite.status === 'member') {
-            // Saved means starred AND in the overview: a starred topic the user
-            // removed from the overview is offered again.
-            const saved = invite.isFavorite && invite.inOverview;
-            // Implicit access to a private or staged topic: no subscription can
-            // put it in the overview, so the dialog does not offer to save it.
-            const savable = invite.inOverview || !!invite.canSubscribe;
+            const savable = !!invite.kbId && !!invite.role;
             row = {
                 tone: 'warning',
                 glyph: <Star />,
                 title: t('joinInviteMemberTitle').replace('{role}', roleLabel(invite.role)),
                 text: savable
-                    ? `${t('joinInviteMemberText')} ${t(saved ? 'joinInviteMemberIsFavorite' : 'joinInviteMemberFavoriteHint')}`
+                    ? `${t('joinInviteMemberText')} ${t(invite.isFavorite ? 'joinInviteMemberIsFavorite' : 'joinInviteMemberFavoriteHint')}`
                     : t('joinInviteMemberText'),
             };
-            if (savable && !saved) {
-                memberAction = (
-                    <Button type="button" variant="outline" onClick={onAddFavorite} disabled={busy}>
-                        {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Star aria-hidden="true" />}
-                        {t('joinInviteAddFavorite')}
-                    </Button>
-                );
-            }
+            memberAction = (
+                <>
+                    {savable && !invite.isFavorite && (
+                        <Button type="button" variant="outline" onClick={onAddFavorite} disabled={busy}>
+                            {busy ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Star aria-hidden="true" />}
+                            {t('joinInviteAddFavorite')}
+                        </Button>
+                    )}
+                    {invite.canJoin && !invite.inOverview && (
+                        <Button type="button" variant="outline" onClick={onJoinPublic} disabled={busy}>
+                            {t('joinTopic')}
+                        </Button>
+                    )}
+                </>
+            );
         } else {
             row = {
                 tone: 'caution',
@@ -106,6 +112,7 @@ export function JoinInviteDialog({ invite, busy, onAccept, onClose, onAddFavorit
             openLabel: t('joinInviteOpen'),
             row,
             memberAction,
+            memberLabel: invite.inOverview ? undefined : t('joinInviteEyebrowAccess'),
             decoration: details ? <StartGlow category={invite.category} /> : null,
             header: (
                 <>
