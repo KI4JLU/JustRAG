@@ -7,6 +7,7 @@ import { fetchMyRating, saveRating, type MyRating } from '../../publication/api'
 import { fill, formatDate } from '../../publication/format';
 import { RatingStars } from './RatingStars';
 import { markRated, useRatedInSession } from '../../publication/ratingRequest';
+import { errorInfo, userErrorMessage } from '../../utils/userErrors';
 
 /** Chats in a topic before the card asks for a rating. */
 const RATING_PROMPT_AFTER_CHATS = 3;
@@ -72,7 +73,7 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
         return () => { alive = false; };
     }, [kbId, hidden]);
 
-    if (hidden || ratedElsewhere || !mine || !mine.counts || mine.joinRequired || mine.current || mine.chatCount < RATING_PROMPT_AFTER_CHATS) return null;
+    if (hidden || ratedElsewhere || !mine || !mine.counts || mine.joinRequired || mine.notPublishedReadOnly || mine.current || mine.chatCount < RATING_PROMPT_AFTER_CHATS) return null;
     const renewal = mine.stars !== undefined;
 
     const close = (how: 'never' | 'later') => { dismiss(kbId, how); setHidden(true); };
@@ -84,9 +85,11 @@ export function TopicRatingCard({ kbId, kbName }: { kbId: string; kbName: string
             markRated(kbId);
             toast.success(t('rateThanks'));
             setHidden(true);
-        } catch {
-            toast.error(t('rateFailed'));
+        } catch (err) {
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'rateFailed' }));
             setSaving(false);
+            // Staged since the card loaded: rating waits for publication.
+            if (errorInfo(err).code === 'kb_not_published_readonly') setHidden(true);
         }
     };
 

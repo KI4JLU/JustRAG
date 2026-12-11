@@ -57,7 +57,7 @@ export function TopicRatingDialog({ request, onClose }: { request: RatingRequest
     }, [request.kbId]);
 
     const mine = load.state === 'ready' ? load.mine : null;
-    const canRate = !!mine && mine.counts && !mine.joinRequired && mine.chatCount > 0;
+    const canRate = !!mine && mine.counts && !mine.joinRequired && !mine.notPublishedReadOnly && mine.chatCount > 0;
     const openTopic = () => { onClose(); nav?.onOpenTopic(request.kbId); };
 
     const submit = async () => {
@@ -80,6 +80,10 @@ export function TopicRatingDialog({ request, onClose }: { request: RatingRequest
                 setLoad({ state: 'ready', mine: { ...mine, joinRequired: true } });
                 return;
             }
+            if (mine && code === 'kb_not_published_readonly') {
+                setLoad({ state: 'ready', mine: { ...mine, notPublishedReadOnly: true } });
+                return;
+            }
             toast.error(userErrorMessage(err, t, { fallbackKey: 'rateFailed' }));
         }
     };
@@ -88,6 +92,7 @@ export function TopicRatingDialog({ request, onClose }: { request: RatingRequest
     if (!mine) description = load.state === 'failed' ? t('rateLoadFailed') : t('rateDialogIntro');
     else if (!mine.counts) description = t('rateDialogManager');
     else if (mine.joinRequired) description = t('rateDialogJoin');
+    else if (mine.notPublishedReadOnly) description = t('rateDialogNotPublished');
     else if (mine.chatCount === 0) description = t('rateDialogUnused');
     else if (mine.stars !== undefined) description = fill(t('rateDialogChange'), { date: formatDate(mine.updatedAt, language) });
     else description = t('rateDialogIntro');
