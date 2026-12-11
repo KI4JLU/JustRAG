@@ -2,8 +2,17 @@
 -- +goose Up
 
 -- History backfill for 0141, in the same maintenance window (0141's header):
--- nothing else writes while it runs, so it reads the history as it stands
--- and locks no topic against a concurrent unpublish.
+-- nothing else writes while it runs, so it locks no topic against a
+-- concurrent unpublish. It reads only the chats and messages created before
+-- 0141's cutoff (kb_topic_join_backfill.counted_before): whatever came after
+-- is the triggers' to count, so a run after the new image has started (a
+-- first run cut short, then retried) counts nothing twice and re-joins no
+-- one who left a topic in between.
+--
+-- No statement_timeout handling here: cmd/migrate connects with
+-- statement_timeout=0 (internal/migrate.openSQL). A SET in this file would
+-- not help: goose runs a NO TRANSACTION file's statements through the pool,
+-- so a SET may land on another connection than the DO block.
 --
 -- One DO block that COMMITs after every batch of at most 1000 rows (NO
 -- TRANSACTION lets it), whatever the size of a single topic, and records its
@@ -20,8 +29,9 @@
 --      their row and get no membership. System admins and superadmins join
 --      like everyone else; their rung still outranks a 'view' row.
 --   2. Chats, keyed by id: the author of an ordinary chat (no preview chat)
---      on a published public topic becomes a self-joined view member; the
---      chat goes into the day counters.
+--      on a published public topic becomes a self-joined view member,
+--      unless they had opted out of the topic (an opted_out subscription
+--      row, which step 1 keeps); the chat goes into the day counters.
 --   3. Messages, keyed by id, on a cursor of their own: a batch is at most
 --      1000 messages however long the chats, so one long chat cannot hold a
 --      batch past cmd/migrate's deadline. A message of a KB chat goes into
@@ -38,10 +48,6 @@
 -- loop (see vector/0009_mrl_backfill.sql).
 
 -- +goose StatementBegin
-SET statement_timeout = 0;
--- +goose StatementEnd
-
--- +goose StatementBegin
 DO $$
 DECLARE
     -- 1000 rows per batch; tests set the setting to force several batches
@@ -56,12 +62,16 @@ DECLARE
     hi_chat uuid;
     lo_msg  uuid;
     hi_msg  uuid;
+    cutoff  timestamp;
 BEGIN
-    SELECT subs_after_kb, subs_after_user, chats_after, messages_after
-    INTO lo_kb, lo_user, lo_chat, lo_msg
+    SELECT subs_after_kb, subs_after_user, chats_after, messages_after, counted_before
+    INTO lo_kb, lo_user, lo_chat, lo_msg, cutoff
     FROM kb_topic_join_backfill WHERE done_at IS NULL;
     IF NOT FOUND THEN
         RETURN;
+    END IF;
+    IF cutoff IS NULL THEN
+        RAISE EXCEPTION 'kb_topic_join_backfill.counted_before is not set (0141 incomplete)';
     END IF;
 
     LOOP
@@ -110,6 +120,9 @@ BEGIN
         FROM chats c
         JOIN knowledge_bases kb ON kb.id = c.kb_id AND kb.visibility = 'public' AND kb.is_published
         WHERE c.id > lo_chat AND c.id <= hi_chat AND c.preview_role IS NULL
+          AND c.created_at < cutoff
+          AND NOT EXISTS (SELECT 1 FROM kb_subscriptions o
+                          WHERE o.kb_id = c.kb_id AND o.user_id = c.user_id AND o.state = 'opted_out')
         ON CONFLICT (kb_id, user_id) DO UPDATE
             SET role = 'view', joined_public = true, review_id = NULL, expires_at = NULL, created_by = NULL
             WHERE kb_members.review_id IS NOT NULL;
@@ -117,7 +130,7 @@ BEGIN
         INSERT INTO kb_usage_daily (kb_id, day, chats)
         SELECT kb_id, created_at::date, count(*)::int
         FROM chats
-        WHERE id > lo_chat AND id <= hi_chat AND kb_id IS NOT NULL
+        WHERE id > lo_chat AND id <= hi_chat AND kb_id IS NOT NULL AND created_at < cutoff
         GROUP BY kb_id, created_at::date
         ON CONFLICT (kb_id, day) DO UPDATE SET chats = kb_usage_daily.chats + EXCLUDED.chats;
 
@@ -140,7 +153,7 @@ BEGIN
         FROM messages m
         JOIN chats c ON c.id = m.chat_id
         WHERE m.id > lo_msg AND m.id <= hi_msg AND c.kb_id IS NOT NULL
-          AND m.created_at >= c.created_at
+          AND m.created_at >= c.created_at AND m.created_at < cutoff
         GROUP BY c.kb_id, m.created_at::date
         ON CONFLICT (kb_id, day) DO UPDATE
         SET user_messages = kb_usage_daily.user_messages + EXCLUDED.user_messages,

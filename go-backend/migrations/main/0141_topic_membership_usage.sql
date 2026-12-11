@@ -56,19 +56,23 @@ CREATE TABLE IF NOT EXISTS kb_usage_daily (
 -- 0142's progress: the last subscription key, chat id and message id it has
 -- committed (the zero uuid before the first batch), and done_at, the durable
 -- completion marker. ON CONFLICT keeps the progress on a re-run of this file.
+-- counted_before is the cutoff between the two counts: 0142 counts the chats
+-- and messages created before it, the triggers below everything inserted
+-- after them (set once they exist, see the end of this section).
 CREATE TABLE IF NOT EXISTS kb_topic_join_backfill (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     subs_after_kb uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
     subs_after_user uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
     chats_after uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
     messages_after uuid NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',
+    counted_before timestamp,
     done_at timestamptz
 );
 INSERT INTO kb_topic_join_backfill DEFAULT VALUES ON CONFLICT (singleton) DO NOTHING;
 
--- The counters for activity from now on; 0142 counts the history that exists
--- when it runs (nothing is written in between, see the header). Counters
--- record activity rather than retention, so deletes have no trigger.
+-- The counters for activity from now on; 0142 counts the history before
+-- counted_before. Counters record activity rather than retention, so deletes
+-- have no trigger.
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION kb_usage_count_chat() RETURNS trigger
 LANGUAGE plpgsql AS $$
@@ -107,6 +111,16 @@ EXECUTE FUNCTION kb_usage_count_chat();
 CREATE OR REPLACE TRIGGER kb_usage_count_message_trg
 AFTER INSERT ON messages FOR EACH ROW
 EXECUTE FUNCTION kb_usage_count_message();
+
+-- The cutoff, taken while the triggers exist and hold their lock on chats
+-- and messages until this transaction commits: a row inserted later is dated
+-- (now(), its transaction's start) after it and counted by its trigger only,
+-- even when the new image already writes while 0142 is still to run or is
+-- run again. A branch copy keeps an older date but is dated before its chat,
+-- which neither count takes. Local time, as chats.created_at and
+-- messages.created_at are timestamp columns filled by now().
+UPDATE kb_topic_join_backfill SET counted_before = clock_timestamp()::timestamp
+WHERE counted_before IS NULL;
 
 -- +goose Down
 -- A rollback runs in a maintenance window too. The previous image reads
