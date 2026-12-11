@@ -346,6 +346,28 @@ func TestUpdateIntervalOptionalOnlyWhilePrivate(t *testing.T) {
 		t.Fatalf("clear while private = %d %v", code, got)
 	}
 
+	// An expert reviewer's temporary access shares nothing for the interval.
+	var proposal, review string
+	if err := pool.QueryRow(ctx, `INSERT INTO kb_publication_proposals (kb_id, proposed_by, status)
+		VALUES ($1::uuid, $2::uuid, 'review_requested') RETURNING id::text`, f.kb, f.owner).Scan(&proposal); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { exec(t, pool, `DELETE FROM kb_publication_proposals WHERE id = $1`, proposal) })
+	if err := pool.QueryRow(ctx, `INSERT INTO kb_publication_reviews (proposal_id, reviewer_id, due_at, granted_access)
+		VALUES ($1::uuid, $2::uuid, now() + interval '7 days', true) RETURNING id::text`, proposal, f.bob).Scan(&review); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role, review_id, expires_at)
+		VALUES ($1::uuid, $2::uuid, 'view', $3::uuid, now() + interval '7 days')`, f.kb, f.bob, review)
+	if code, got := call(http.MethodGet, ""); code != http.StatusOK || got["updateIntervalMonths"] != nil || got["updateIntervalRequired"] != false ||
+		got["shared"] != false || got["userCount"] != float64(1) {
+		t.Fatalf("private with a reviewer = %d %v, want no interval, not required", code, got)
+	}
+	if code, got := call(http.MethodPut, `{"updateIntervalMonths":null}`); code != http.StatusOK || got["updateIntervalMonths"] != nil {
+		t.Fatalf("clear with a reviewer = %d %v, want 200", code, got)
+	}
+	exec(t, pool, `DELETE FROM kb_members WHERE kb_id = $1 AND review_id IS NOT NULL`, f.kb)
+
 	exec(t, pool, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'view')`, f.kb, f.alice)
 	// A self-joined reader is a member and counts; a subscription row left
 	// over from before 0142 does not (the table is no longer read).
@@ -365,5 +387,79 @@ func TestUpdateIntervalOptionalOnlyWhilePrivate(t *testing.T) {
 	producers.SweepUpdateDue(ctx)
 	if err := pool.QueryRow(ctx, `SELECT update_reminded_at IS NOT NULL FROM knowledge_bases WHERE id = $1`, f.kb).Scan(&reminded); err != nil || !reminded {
 		t.Fatalf("a shared topic on the default interval was not reminded (err=%v)", err)
+	}
+}
+
+// Oracle: the system admins who read a technical report need no role on the
+// topic, so its copy shows the answer as the reporter saw it: without
+// sources and [n] markers when the reporter could not see citations
+// (citationsHidden), with them otherwise.
+func TestTechnicalCopyRedactsHiddenCitations(t *testing.T) {
+	pool := testPool(t)
+	f := newFixture(t, pool)
+	ctx := context.Background()
+	cs := chat.NewStore(pool)
+	st := kbfeedback.NewStore(pool)
+	h := kbfeedback.NewAdditionalHandler(st, nil)
+	rating, reason := "negative", "technical"
+	for _, hidden := range []bool{true, false} {
+		var chatID string
+		if err := pool.QueryRow(ctx, `INSERT INTO chats (kb_id, user_id) VALUES ($1, $2) RETURNING id`, f.kb, f.alice).Scan(&chatID); err != nil {
+			t.Fatal(err)
+		}
+		a, err := cs.AddMessage(ctx, chat.AddMessageParams{
+			ChatID: chatID, Role: "ai", Content: "Das Budget ist 420.000 € [1].",
+			Sources: []chat.ChatSource{{
+				Index: 1, FileID: "10000000-0000-4000-8000-000000000001",
+				FileName: "budget.pdf", Pages: []int{3}, Content: "Frozen excerpt",
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(t, pool, `UPDATE messages SET answer_diagnostics = jsonb_build_object('model', $2::text) WHERE id = $1`, a.ID, "redact-model-"+a.ID)
+		if err := cs.UpdateMessageFeedback(ctx, a.ID, chatID, f.alice, chat.FeedbackInput{
+			Rating: &rating, Reason: &reason, CopyChat: true, TechnicalKind: "other", CitationsHidden: hidden,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var group string
+		if err := pool.QueryRow(ctx, `SELECT group_id FROM tech_reports WHERE message_id = $1`, a.ID).Scan(&group); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { exec(t, pool, `DELETE FROM tech_report_groups WHERE id = $1`, group) })
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.SetPathValue("groupId", group)
+		r.SetPathValue("reportId", a.ID)
+		w := httptest.NewRecorder()
+		h.TechSnapshot(w, r)
+		var copy struct {
+			Sources         int
+			CitationsHidden bool
+			Messages        []struct{ Content string }
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &copy) != nil || len(copy.Messages) != 1 {
+			t.Fatalf("hidden=%v: snapshot %d %s", hidden, w.Code, w.Body)
+		}
+		body := w.Body.String()
+		redacted := copy.Sources == 0 && !strings.Contains(body, "Frozen excerpt") && !strings.Contains(copy.Messages[0].Content, "[1]")
+		if copy.CitationsHidden != hidden || redacted != hidden || !strings.Contains(copy.Messages[0].Content, "420.000") {
+			t.Fatalf("hidden=%v: technical copy = %s", hidden, body)
+		}
+	}
+}
+
+// Oracle: a PUT on a topic that does not exist is 404, also when it clears
+// the interval (no update_interval_required conflict).
+func TestUpdateIntervalMissingTopic(t *testing.T) {
+	pool := testPool(t)
+	for _, body := range []string{`{"updateIntervalMonths":null}`, `{"updateIntervalMonths":3}`} {
+		r := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body))
+		r = r.WithContext(kbaccess.WithAccess(r.Context(), &kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: "00000000-0000-4000-8000-00000000dead"}}))
+		w := httptest.NewRecorder()
+		kbfeedback.NewAdditionalHandler(kbfeedback.NewStore(pool), nil).UpdateInterval(w, r)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("PUT %s on a missing topic = %d %s, want 404", body, w.Code, w.Body)
+		}
 	}
 }

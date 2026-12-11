@@ -304,9 +304,9 @@ KB-Übersicht)
 
 **Feedback copies and freshness**
 
-- The KB admin chain gates the owner feedback list and each frozen chat copy. A copy follows the rated conversation through the answer and contains the citations visible to the reporter. Copies survive chat deletion and membership changes. Topic deletion removes the copies.
+- The KB admin chain gates the owner feedback list and each frozen chat copy. A copy follows the rated conversation through the answer and keeps every source and `[n]` marker; `citationsHidden` says the reporter saw the answers without citations (no `seeCitations`). A technical report's copy is read by system admins, who need no role on the topic: when the reporter could not see citations it drops sources and markers as the reporter saw them, and also carries `citationsHidden`. Copies survive chat deletion and membership changes. Topic deletion removes the copies.
 - The reporter’s name is visible only with consent. The owner endpoints carry no reporter user IDs. Technical feedback goes to the system-admin queue and never counts toward a topic’s publication checkup.
-- Owners and KB admins set an update interval of 1–36 months, default 6. The latest completed or partial source ingestion is the freshness date. An overdue topic sends one reminder per ingestion period. System admins also receive public-topic reminders.
+- Owners and KB admins set an update interval of 1–36 months. It is optional (`null` = no reminder) only on a private topic nobody else is a member of; a shared or public topic without a chosen value counts as 6 months and cannot clear it. An expert reviewer's temporary access does not make a topic shared for this rule. The latest completed or partial source ingestion is the freshness date. An overdue topic sends one reminder per ingestion period. System admins also receive public-topic reminders.
 
 **Unpublish**
 

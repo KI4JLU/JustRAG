@@ -166,6 +166,9 @@ export interface Proposal {
     kbName: string;
     status: ProposalStatus;
     note?: string;
+    /** The category the proposer chose; accepting links it as the topic's only category. */
+    category?: string;
+    /** Same name as `category` while no category of that name exists (accepting creates it). */
     newCategory?: string;
     declineReason?: string;
     proposedBy?: Person;
@@ -265,8 +268,9 @@ export const fetchProposal = (id: string) =>
 export const claimProposal = (id: string) => axios.post(`${admin}/${id}/claim`);
 export const acceptProposal = (id: string) => axios.post(`${admin}/${id}/accept`);
 export const declineProposal = (id: string, reason: string) => axios.post(`${admin}/${id}/decline`, { reason });
+/** `alreadyAsked`: user ids who already have a review on this proposal and were not asked again. */
 export const requestReviews = (id: string, userIds: string[], dueDays: number, note: string) =>
-    axios.post<{ requested: number }>(`${admin}/${id}/reviews`, { userIds, dueDays, note }).then(r => r.data);
+    axios.post<{ requested: number; alreadyAsked: string[] }>(`${admin}/${id}/reviews`, { userIds, dueDays, note }).then(r => r.data);
 export const remindReviewer = (id: string, reviewId: string) => axios.post(`${admin}/${id}/reviews/${reviewId}/remind`);
 export const fetchGlobalChecks = () =>
     axios.get<Record<string, CheckupSummary>>(`${API_BASE_URL}/api/admin/global-kbs/checkup`).then(r => r.data);

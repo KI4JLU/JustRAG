@@ -29,11 +29,17 @@ export function TechReportDetail({ id, onClose, onSaved }: { id: string; onClose
     // console, so leaving for it asks first (a ref keeps openCopy stable).
     const dirty = useRef(false);
     const onDirtyChange = useCallback((value: boolean) => { dirty.current = value; }, []);
+    /** Whether unsaved edits may go: true without any, else the person's answer. */
+    const mayDiscard = useCallback(async () => !dirty.current
+        || await showConfirm(t('kbSettingsDiscardMessage'), t('kbSettingsDiscardTitle'), { tone: 'destructive', confirmLabel: t('kbSettingsDiscardConfirm') }), [showConfirm, t]);
     // The copy opens as a chat, in place of the console; back returns here.
     const openCopy = useCallback(async (reportId: string) => {
-        if (dirty.current && !await showConfirm(t('kbSettingsDiscardMessage'), t('kbSettingsDiscardTitle'), { tone: 'destructive', confirmLabel: t('kbSettingsDiscardConfirm') })) return;
+        if (!await mayDiscard()) return;
         navigate({ view: 'tech-report-copy', groupId: id, reportId });
-    }, [navigate, id, showConfirm, t]);
+    }, [navigate, id, mayDiscard]);
+    const close = async () => {
+        if (await mayDiscard()) onClose();
+    };
     const form = useId();
     useEffect(() => {
         const abort = new AbortController();
@@ -68,7 +74,7 @@ export function TechReportDetail({ id, onClose, onSaved }: { id: string; onClose
         }
     }, [id, onSaved, t]);
     return (
-        <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+        <Dialog open onOpenChange={open => { if (!open && !busy) void close(); }}>
             <DialogContent closeLabel={t('close')} size="xl" scrollable>
                 <DialogHeader>
                     <DialogTitle>{group ? t(`techKind_${group.kind}`) : t('techReport')}</DialogTitle>
@@ -88,7 +94,7 @@ export function TechReportDetail({ id, onClose, onSaved }: { id: string; onClose
                     )}
                 </>}
                 <DialogFooter>
-                    <Button variant="outline" onClick={onClose} disabled={busy}>{t('close')}</Button>
+                    <Button variant="outline" onClick={() => void close()} disabled={busy}>{t('close')}</Button>
                     {group && <Button form={form} type="submit" disabled={busy}>{t('save')}</Button>}
                 </DialogFooter>
             </DialogContent>

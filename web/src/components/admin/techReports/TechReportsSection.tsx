@@ -5,24 +5,29 @@ import { fetchTechReports, markTechRead, type TechFilter, type TechGroup } from 
 import { fill, formatDate } from '../../../publication/format';
 import { TECHNICAL_KINDS } from '../../../types';
 import { userErrorMessage } from '../../../utils/userErrors';
+import { useToast } from '../../../contexts/ToastContext';
+import { useAdminEntryState } from '../../../hooks/adminDialog';
 import { Choice } from '../../form/Choice';
 import { TechReportDetail } from './TechReportDetail';
 
 const pageSize = 50;
 
+interface Filters { status: TechFilter; kind: string; model: string; days: string; offset: number }
+const DEFAULT_FILTERS: Filters = { status: 'open', kind: '', model: '', days: '30', offset: 0 };
+
 export function TechReportsSection({ count, refreshCount }: { count: number; refreshCount: () => void }) {
     const { t, language } = useTheme();
-    const [status, setStatus] = useState<TechFilter>('open');
-    const [kind, setKind] = useState('');
-    const [model, setModel] = useState('');
-    const [days, setDays] = useState('30');
-    const [offset, setOffset] = useState(0);
+    const toast = useToast();
+    // Filters, page and the open group live in the history entry: back from a
+    // chat copy opened in a group returns to the same list with it open.
+    const [filters, setFilters] = useAdminEntryState<Filters>('techReports', DEFAULT_FILTERS);
+    const [selected, setSelected] = useAdminEntryState<string | null>('techReportGroup', null);
+    const { status, kind, model, days, offset } = filters;
     const [groups, setGroups] = useState<TechGroup[] | null>(null);
     const [models, setModels] = useState<string[]>([]);
     const [more, setMore] = useState(false);
     const [error, setError] = useState('');
     const [revision, setRevision] = useState(0);
-    const [selected, setSelected] = useState<string | null>(null);
 
     useEffect(() => {
         const abort = new AbortController();
@@ -37,17 +42,20 @@ export function TechReportsSection({ count, refreshCount }: { count: number; ref
     }, [status, kind, model, days, offset, revision, t]);
 
     // One read state for all system admins. The row shows it at once and
-    // takes the server's answer back on failure.
+    // goes back to what it was when the server refuses.
     const setRead = (id: string, read: boolean) => {
+        const before = groups?.find(g => g.id === id)?.readAt;
         const readAt = read ? new Date().toISOString() : undefined;
         setGroups(prev => prev?.map(g => g.id === id ? { ...g, readAt } : g) ?? prev);
         markTechRead(id, read).catch(err => {
-            setError(userErrorMessage(err, t, { fallbackKey: 'techSaveFailed' }));
+            setGroups(prev => prev?.map(g => g.id === id ? { ...g, readAt: before } : g) ?? prev);
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'techSaveFailed' }));
         });
     };
 
-    const reload = (page = 0) => {
-        setOffset(page);
+    /** Reads the list again with `patch` applied to the filters (a new filter starts on the first page). */
+    const reload = (patch: Partial<Filters> = { offset: 0 }) => {
+        setFilters({ ...filters, offset: 0, ...patch });
         setError('');
         setGroups(null);
         setRevision(value => value + 1);
@@ -58,21 +66,21 @@ export function TechReportsSection({ count, refreshCount }: { count: number; ref
             <p className="m-0 max-w-prose text-sm text-on-surface-variant">{t('techReportsIntro')}</p>
             <div className="flex flex-wrap items-center gap-3">
                 <SegmentedControl aria-label={t('techStatus')} value={status}
-                    onValueChange={(v) => { setStatus(v as TechFilter); reload(); }}
+                    onValueChange={(v) => reload({ status: v as TechFilter })}
                     options={[
                         { value: 'open', label: fill(t('techOpenCount'), { n: count }) },
                         { value: 'resolved', label: t('techStatus_resolved') },
                         { value: 'all', label: t('techAll') },
                     ]} />
-                <Choice label={t('techKind')} value={kind || 'all'} onChange={v => { setKind(v === 'all' ? '' : v); reload(); }}
+                <Choice label={t('techKind')} value={kind || 'all'} onChange={v => reload({ kind: v === 'all' ? '' : v })}
                     options={[[ 'all', t('techAllKinds') ], ...TECHNICAL_KINDS.map(k => [k, t(`techKind_${k}`)] as const)]} />
-                <Choice label={t('techModel')} value={model ? `model:${model}` : 'all'} onChange={v => { setModel(v === 'all' ? '' : v.slice(6)); reload(); }}
+                <Choice label={t('techModel')} value={model ? `model:${model}` : 'all'} onChange={v => reload({ model: v === 'all' ? '' : v.slice(6) })}
                     options={[[ 'all', t('techAllModels') ], ...models.map(m => [`model:${m}`, m] as const)]}
                 />
-                <Choice label={t('techPeriod')} value={days} onChange={v => { setDays(v); reload(); }}
+                <Choice label={t('techPeriod')} value={days} onChange={v => reload({ days: v })}
                     options={['7', '30', '90', '365'].map(n => [n, fill(t('techPeriodDays'), { n })] as const)} />
             </div>
-            {error ? <Alert tone="warning">{error}{' '}<Button variant="link" onClick={() => reload(offset)}>{t('asstRetry')}</Button></Alert>
+            {error ? <Alert tone="warning">{error}{' '}<Button variant="link" onClick={() => reload({ offset })}>{t('asstRetry')}</Button></Alert>
                 : !groups ? <ItemGroup variant="card" aria-busy="true"><ItemSkeleton lines={2} /><ItemSkeleton lines={2} /></ItemGroup>
                     : groups.length === 0 ? <p className="m-0 text-sm text-on-surface-variant">{t('techEmpty')}</p>
                         : <Table aria-label={t('techReportsTitle')}>
@@ -105,8 +113,8 @@ export function TechReportsSection({ count, refreshCount }: { count: number; ref
                             </TableBody>
                         </Table>}
             {groups && (offset > 0 || more) && <div className="flex gap-2">
-                <Button variant="outline" disabled={offset === 0} onClick={() => reload(Math.max(0, offset - pageSize))}>{t('techPrevious')}</Button>
-                <Button variant="outline" disabled={!more} onClick={() => reload(offset + pageSize)}>{t('techNext')}</Button>
+                <Button variant="outline" disabled={offset === 0} onClick={() => reload({ offset: Math.max(0, offset - pageSize) })}>{t('techPrevious')}</Button>
+                <Button variant="outline" disabled={!more} onClick={() => reload({ offset: offset + pageSize })}>{t('techNext')}</Button>
             </div>}
             {selected && <TechReportDetail id={selected} onClose={() => setSelected(null)} onSaved={() => {
                 setSelected(null);

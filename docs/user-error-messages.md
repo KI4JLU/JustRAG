@@ -146,6 +146,10 @@ three chat turn translations below are implemented in the web app.
 | `invalid_update_interval` | 400 | The topic interval must be 1–36 months, or null for none | `updateIntervalInvalid` |
 | `update_interval_required` | 409 | A shared or public topic cannot turn its interval off | `updateIntervalRequiredError` |
 | `rating_requires_use` | 403 | Rating a topic without an own chat in it | `rateRequiresUse` |
+| `publication_not_ready` | 422 | Proposing a topic that does not meet every checkup rule; the body carries the `checkup` | `pubNotReadyError` (the section reloads the checkup) |
+| `publication_open_proposal` | 409 | Proposing a topic that already has an open proposal | `pubOpenProposalError` |
+| `publication_not_private` | 409 | Proposing a topic that is already public | `pubNotPrivateError` |
+| `publication_review_closed` | 409 | Submitting an expert review that ended (deadline passed or proposal decided) | `revClosedError`; the review banner goes away |
 | `invalid_technical_kind` | 400 | Unknown or misplaced technical-report kind | `techInvalidKind` |
 | `invalid_tech_report_filter` | 400 | Invalid queue filter | `techInvalidFilter` |
 | `invalid_tech_report_update` | 400 | Invalid status, note or issue URL | `techInvalidUpdate` |

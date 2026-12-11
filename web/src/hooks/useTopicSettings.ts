@@ -21,6 +21,9 @@ const dialog = createUrlDialog<KbSettingsSection>('topic', SECTIONS);
 /** Opens the open topic's settings on `section`. Call after navigating to the topic. */
 export const openTopicSettings = (section: KbSettingsSection) => dialog.open(section);
 
+/** useState for a view inside the topic settings, restored by back from a page it opened (`urlDialog.ts`). */
+export const useTopicEntryState = dialog.useEntryState;
+
 export function useTopicSettings(onTopic: boolean) {
   const { open, value } = dialog.useDialogState();
   return {

@@ -74,3 +74,31 @@ describe('TechReportDetail opening a copy', () => {
     });
 });
 
+
+// Oracle: the reviewer, PR #268 — closing the dialog with an unsaved status,
+// note or issue link asks first, as opening a copy does.
+describe('TechReportDetail closing', () => {
+    it('closes at once while nothing changed, and asks first with an unsaved note', async () => {
+        vi.mocked(reportsApi.fetchTechGroup).mockResolvedValue({ group, reports: reports(0, 1) });
+        showConfirm.mockReset();
+        const onClose = vi.fn();
+        render(<TechReportDetail id="g1" onClose={onClose} onSaved={() => {}} />);
+        await screen.findByLabelText('techNote');
+        const closeButton = screen.getAllByRole('button', { name: 'close' }).find((b) => b.textContent === 'close')!;
+        fireEvent.click(closeButton);
+        await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(showConfirm).not.toHaveBeenCalled();
+
+        onClose.mockClear();
+        showConfirm.mockResolvedValue(false);
+        fireEvent.change(screen.getByLabelText('techNote'), { target: { value: 'Notiz' } });
+        fireEvent.click(closeButton);
+        await waitFor(() => expect(showConfirm).toHaveBeenCalledOnce());
+        expect(onClose).not.toHaveBeenCalled();
+
+        showConfirm.mockResolvedValue(true);
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+        await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(showConfirm).toHaveBeenCalledTimes(2);
+    });
+});

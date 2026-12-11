@@ -8,7 +8,6 @@ type T = (key: string) => string;
 export const fill = (text: string, values: Record<string, string | number>) =>
     text.replace(/\{(\w+)\}/g, (m, k: string) => (k in values ? String(values[k]) : m));
 
-/** A date as the session shows it (dd.mm.yyyy / dd/mm/yyyy). */
 /**
  * A text that names KB roles: {owner} and {admin} become the roles' names
  * from the translations (kbRoleOwner, kbRoleAdmin), so renaming a role
@@ -17,6 +16,7 @@ export const fill = (text: string, values: Record<string, string | number>) =>
 export const withRoles = (t: T, key: string, values: Record<string, string | number> = {}) =>
     fill(t(key), { owner: t('kbRoleOwner'), admin: t('kbRoleAdmin'), ...values });
 
+/** A date as the session shows it (dd.mm.yyyy / dd/mm/yyyy). */
 export function formatDate(iso: string | undefined, language: string): string {
     if (!iso) return '';
     const d = new Date(iso);

@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ChatCopyView } from './ChatCopyView';
 import type { FeedbackSnapshot } from '../../publication/api';
+import { HttpError } from '../../utils/userErrors';
 
 vi.mock('../../contexts/ThemeContext', () => ({
     useTheme: () => ({ t: (key: string) => key, language: 'en' as const }),
@@ -55,6 +56,16 @@ describe('ChatCopyView', () => {
         await userEvent.click(await screen.findByRole('button', { name: 'asstRetry' }));
         expect(await screen.findByText('Was regelt das HessHG zu Gebühren?')).toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', { name: 'back' }));
+        expect(onBack).toHaveBeenCalledOnce();
+    });
+
+    it.each([403, 404])('says a %i copy is gone and offers back, not a retry', async (status) => {
+        const onBack = vi.fn();
+        render(<ChatCopyView load={() => Promise.reject(new HttpError({ status }))} onBack={onBack} />);
+        expect(await screen.findByText('feedbackCopyNotFound')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'asstRetry' })).not.toBeInTheDocument();
+        const backs = screen.getAllByRole('button', { name: 'back' });
+        await userEvent.click(backs[backs.length - 1]!);
         expect(onBack).toHaveBeenCalledOnce();
     });
 });

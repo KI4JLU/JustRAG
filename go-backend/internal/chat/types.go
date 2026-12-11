@@ -376,8 +376,9 @@ type FeedbackInput struct {
 	CopyChat      bool
 	Named         bool
 	TechnicalKind string
-	// CitationsHidden: the rater could not see citations. The copy still
-	// keeps every source, for the admins who read it, and records this.
+	// CitationsHidden: the rater could not see citations. A topic copy
+	// still keeps every source, for the KB admins who read it, and records
+	// this; a technical copy (read by system admins) drops them.
 	CitationsHidden bool
 	Receipt         *[]notifications.Created
 }

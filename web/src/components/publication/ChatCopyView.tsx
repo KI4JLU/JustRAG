@@ -13,6 +13,7 @@ import { STORAGE_NAMESPACE } from '../../hooks/useStoredFlag';
 import type { FeedbackSnapshot } from '../../publication/api';
 import type { Message } from '../../types';
 import { formatDaySeparator, sameLocalDay } from '../../utils/chatDates';
+import { errorInfo } from '../../utils/userErrors';
 import MessageBubble from '../chat/MessageBubble';
 import { ChatTranscriptSkeleton } from '../chat/ChatTranscriptSkeleton';
 import { CitationsPanel } from '../sources/CitationsPanel';
@@ -39,12 +40,18 @@ export function ChatCopyView({ load, onBack }: Props) {
     const { t, language } = useTheme();
     const [chatWidth] = useChatWidth();
     const [snapshot, setSnapshot] = useState<FeedbackSnapshot | null>(null);
-    const [failed, setFailed] = useState(false);
+    // 'gone': the copy does not exist or is not the caller's to see (404/403) —
+    // retrying cannot help. 'error': network or server trouble, worth a retry.
+    const [failed, setFailed] = useState<false | 'gone' | 'error'>(false);
     const [retry, setRetry] = useState(0);
     useEffect(() => {
         const abort = new AbortController();
         setFailed(false);
-        load(abort.signal).then(setSnapshot, () => { if (!abort.signal.aborted) setFailed(true); });
+        load(abort.signal).then(setSnapshot, (err) => {
+            if (abort.signal.aborted) return;
+            const { status } = errorInfo(err);
+            setFailed(status === 403 || status === 404 ? 'gone' : 'error');
+        });
         return () => abort.abort();
     }, [load, retry]);
 
@@ -101,7 +108,14 @@ export function ChatCopyView({ load, onBack }: Props) {
     return (
         <SourcePanelContext.Provider value={sourcePanel}>
             <ChatStage width={chatWidth} header={header} composer={notice} footer={t('chatFooter')} aria-busy={!snapshot && !failed}>
-                {failed ? (
+                {failed === 'gone' ? (
+                    <ChatStageColumn>
+                        <Alert tone="info">
+                            <AlertDescription>{t('feedbackCopyNotFound')}</AlertDescription>
+                            <AlertAction><Button variant="outline" size="sm" onClick={onBack}>{t('back')}</Button></AlertAction>
+                        </Alert>
+                    </ChatStageColumn>
+                ) : failed ? (
                     <ChatStageColumn>
                         <Alert tone="warning">
                             <AlertDescription>{t('feedbackCopyFailed')}</AlertDescription>

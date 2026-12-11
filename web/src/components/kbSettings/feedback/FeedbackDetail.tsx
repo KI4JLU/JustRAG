@@ -253,7 +253,7 @@ export function ResolveDialog({ kbId, item, onClose, onDone }: { kbId: string; i
     const submit = async () => {
         setBusy(true);
         try {
-            const r = await resolveFeedback(kbId, { itemIds: ids, action, note: note.trim(), notify });
+            const r = await resolveFeedback(kbId, { itemIds: ids, action, note: notify ? note.trim() : '', notify });
             toast.success(fill(t(r.resolved === 1 ? 'fbResolvedOne' : 'fbResolvedMany'), { n: r.resolved }));
             onDone();
         } catch {
