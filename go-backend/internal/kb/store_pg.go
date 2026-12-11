@@ -198,12 +198,21 @@ func kbMembershipCols(userIDParam string) string {
 func kbUserFilterCols(userIDParam string, withFilters bool) string {
 	if !withFilters {
 		return `,
-       NULL::boolean AS is_favorite,
-       NULL::text[]  AS user_category_ids`
+       NULL::boolean     AS is_favorite,
+       NULL::text[]      AS user_category_ids,
+       NULL::timestamptz AS my_last_activity_at`
 	}
 	return `,
        EXISTS (SELECT 1 FROM kb_favorites fav
                WHERE fav.kb_id = kb.id AND fav.user_id = ` + userIDParam + `) AS is_favorite,
+       -- The caller's own last use of the topic (the card's „Genutzt"),
+       -- from the same ledger as last_activity_at; index from migration 0143.
+       -- created_at is wall time in the writing session's zone (DEFAULT
+       -- now() on a timestamp column): read back in the session zone, so a
+       -- non-UTC server does not shift it by its offset when pgx decodes it.
+       (SELECT MAX(ue.created_at) FROM usage_events ue
+         WHERE ue.user_id = ` + userIDParam + ` AND ue.kb_id = kb.id)
+         AT TIME ZONE current_setting('TimeZone') AS my_last_activity_at,
        COALESCE((SELECT array_agg(ucl.category_id::text)
                  FROM kb_user_category_links ucl
                  WHERE ucl.kb_id = kb.id AND ucl.user_id = ` + userIDParam + `),
@@ -263,8 +272,9 @@ type kbListRow struct {
 	StartColors         *kbstartpage.Colors `db:"start_colors"`
 	// NULL in both columns means the query ran without the per-user
 	// subqueries (kbUserFilterCols withFilters=false).
-	IsFavorite      *bool    `db:"is_favorite"`
-	UserCategoryIDs []string `db:"user_category_ids"`
+	IsFavorite       *bool      `db:"is_favorite"`
+	UserCategoryIDs  []string   `db:"user_category_ids"`
+	MyLastActivityAt *time.Time `db:"my_last_activity_at"`
 }
 
 func toKBRowWithStats(r kbListRow) KBRow {
@@ -276,6 +286,7 @@ func toKBRowWithStats(r kbListRow) KBRow {
 	row.LastIngestedAt = r.LastIngestedAt
 	row.TurnCount = r.TurnCount
 	row.LastActivityAt = r.LastActivityAt
+	row.MyLastActivityAt = r.MyLastActivityAt
 	row.MyRole = r.MyRole
 	row.joinedPublic = r.MyJoinedPublic
 	if len(r.MyRoleGrantedBy) > 0 {

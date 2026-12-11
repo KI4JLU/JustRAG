@@ -11,11 +11,14 @@ package kb_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -26,13 +29,27 @@ import (
 
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	return testPoolTZ(t, "")
+}
+
+// testPoolTZ is testPool with every connection's session time zone set to tz
+// ("" = the server's default).
+func testPoolTZ(t *testing.T, tz string) *pgxpool.Pool {
+	t.Helper()
 	host, port, name := os.Getenv("DB_HOST"), os.Getenv("DB_PORT"), os.Getenv("DB_NAME")
 	if host == "" || port == "" || name == "" {
 		t.Skip("kb integration tests require DB_* env (main Postgres)")
 	}
 	dsn := fmt.Sprintf("postgres://%s:%s@%s:%s/%s",
 		url.QueryEscape(os.Getenv("DB_USER")), url.QueryEscape(os.Getenv("DB_PASSWORD")), host, port, name)
-	pool, err := pgxpool.New(context.Background(), dsn)
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.ParseConfig: %v", err)
+	}
+	if tz != "" {
+		cfg.ConnConfig.RuntimeParams["timezone"] = tz
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("pgxpool.New: %v", err)
 	}
@@ -470,5 +487,162 @@ func TestPGStore_FileTabularMethods_RoundTrip(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].TableName != "sheet_aa_0_0" {
 		t.Fatalf("ListTabularCatalogByFile = %+v, want 1 entry sheet_aa_0_0", entries)
+	}
+}
+
+// TestPGStore_MyLastActivityAt: the card's „Genutzt" is the caller's own last
+// turn, not everyone's. Oracle: hand-written usage_events — the reader used
+// the topic 3 days ago, the owner 1 hour ago, a second reader never; the API
+// key read (no per-user columns) leaves it out.
+func TestPGStore_MyLastActivityAt(t *testing.T) {
+	// UTC sessions: the fixture writes UTC instants into a timestamp column;
+	// the non-UTC path is TestPGStore_MyLastActivityAtNonUTCServer.
+	pool := testPoolTZ(t, "UTC")
+	ctx := context.Background()
+	owner := insertUser(t, pool, "kbmyuse-owner")
+	reader := insertUser(t, pool, "kbmyuse-reader")
+	idle := insertUser(t, pool, "kbmyuse-idle")
+
+	var kbID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO knowledge_bases (name, user_id) VALUES ('my-usage', $1::uuid)
+		RETURNING id::text`, owner).Scan(&kbID); err != nil {
+		t.Fatalf("insert kb: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM usage_events WHERE kb_id = $1::uuid`, kbID) //nolint:errcheck
+		pool.Exec(ctx, `DELETE FROM knowledge_bases WHERE id = $1::uuid`, kbID) //nolint:errcheck
+	})
+	for user, role := range map[string]string{owner: "owner", reader: "view", idle: "view"} {
+		if _, err := pool.Exec(ctx, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, $3)`, kbID, user, role); err != nil {
+			t.Fatalf("insert member: %v", err)
+		}
+	}
+	// A second topic the reader used more recently: its turn must not leak
+	// into the first topic's value (the kb_id condition).
+	var otherKB string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO knowledge_bases (name, user_id) VALUES ('my-usage-other', $1::uuid)
+		RETURNING id::text`, owner).Scan(&otherKB); err != nil {
+		t.Fatalf("insert kb: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM usage_events WHERE kb_id = $1::uuid`, otherKB) //nolint:errcheck
+		pool.Exec(ctx, `DELETE FROM knowledge_bases WHERE id = $1::uuid`, otherKB) //nolint:errcheck
+	})
+	if _, err := pool.Exec(ctx, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'view')`, otherKB, reader); err != nil {
+		t.Fatalf("insert member: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO usage_events (kb_id, user_id, surface, created_at) VALUES ($1::uuid, $2::uuid, 'web', $3)`,
+		otherKB, reader, time.Now().UTC().Add(-10*time.Minute)); err != nil {
+		t.Fatalf("insert usage event: %v", err)
+	}
+
+	readerAt := time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Second)
+	ownerAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	for _, ev := range []struct {
+		user string
+		at   time.Time
+	}{{reader, readerAt.Add(-24 * time.Hour)}, {reader, readerAt}, {owner, ownerAt}} {
+		if _, err := pool.Exec(ctx, `INSERT INTO usage_events (kb_id, user_id, surface, created_at) VALUES ($1::uuid, $2::uuid, 'web', $3)`,
+			kbID, ev.user, ev.at); err != nil {
+			t.Fatalf("insert usage event: %v", err)
+		}
+	}
+
+	store := kb.NewStore(pool)
+	find := func(rows []kb.KBRow) *kb.KBRow {
+		t.Helper()
+		for i := range rows {
+			if rows[i].ID == kbID {
+				return &rows[i]
+			}
+		}
+		t.Fatal("KB not returned")
+		return nil
+	}
+	same := func(got *time.Time, want time.Time) bool { return got != nil && got.UTC().Equal(want) }
+
+	rows, err := store.ListKnowledgeBasesWithUserFilters(ctx, reader, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := find(rows)
+	if !same(got.MyLastActivityAt, readerAt) {
+		t.Errorf("reader myLastActivityAt = %v, want %v", got.MyLastActivityAt, readerAt)
+	}
+	if !same(got.LastActivityAt, ownerAt) {
+		t.Errorf("lastActivityAt = %v, want everyone's newest %v", got.LastActivityAt, ownerAt)
+	}
+
+	rows, err = store.ListKnowledgeBasesWithUserFilters(ctx, idle, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := find(rows); got.MyLastActivityAt != nil {
+		t.Errorf("idle reader myLastActivityAt = %v, want nil", got.MyLastActivityAt)
+	}
+
+	one, err := store.GetKnowledgeBase(ctx, kbID, reader)
+	if err != nil || one == nil {
+		t.Fatalf("GetKnowledgeBase: %v", err)
+	}
+	if !same(one.MyLastActivityAt, readerAt) {
+		t.Errorf("GetKnowledgeBase myLastActivityAt = %v, want %v", one.MyLastActivityAt, readerAt)
+	}
+
+	// The API-key surface (/api/v1/kb reads ListDiscoverableKnowledgeBases):
+	// no per-user field, not even as a JSON key.
+	rows, err = store.ListDiscoverableKnowledgeBases(ctx, reader, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = find(rows)
+	if got.MyLastActivityAt != nil {
+		t.Errorf("API key read myLastActivityAt = %v, want nil", got.MyLastActivityAt)
+	}
+	body, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "myLastActivityAt") {
+		t.Errorf("API key JSON carries myLastActivityAt: %s", body)
+	}
+}
+
+// TestPGStore_MyLastActivityAtNonUTCServer: a turn written with the column's
+// DEFAULT now() on a session in Europe/Berlin (a server not on UTC) reads back
+// as the moment it happened, not shifted by the zone's offset. Oracle: the
+// wall clock around the insert.
+func TestPGStore_MyLastActivityAtNonUTCServer(t *testing.T) {
+	pool := testPoolTZ(t, "Europe/Berlin")
+	ctx := context.Background()
+	user := insertUser(t, pool, "kbmyuse-tz")
+	var kbID string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO knowledge_bases (name, user_id) VALUES ('my-usage-tz', $1::uuid)
+		RETURNING id::text`, user).Scan(&kbID); err != nil {
+		t.Fatalf("insert kb: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Exec(ctx, `DELETE FROM usage_events WHERE kb_id = $1::uuid`, kbID) //nolint:errcheck
+		pool.Exec(ctx, `DELETE FROM knowledge_bases WHERE id = $1::uuid`, kbID) //nolint:errcheck
+	})
+	if _, err := pool.Exec(ctx, `INSERT INTO kb_members (kb_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'owner')`, kbID, user); err != nil {
+		t.Fatalf("insert member: %v", err)
+	}
+	before := time.Now()
+	if _, err := pool.Exec(ctx, `INSERT INTO usage_events (kb_id, user_id, surface) VALUES ($1::uuid, $2::uuid, 'web')`, kbID, user); err != nil {
+		t.Fatalf("insert usage event: %v", err)
+	}
+	after := time.Now()
+
+	one, err := kb.NewStore(pool).GetKnowledgeBase(ctx, kbID, user)
+	if err != nil || one == nil {
+		t.Fatalf("GetKnowledgeBase: %v", err)
+	}
+	got := one.MyLastActivityAt
+	if got == nil || got.Before(before.Add(-time.Second)) || got.After(after.Add(time.Second)) {
+		t.Errorf("myLastActivityAt = %v, want between %v and %v", got, before, after)
 	}
 }

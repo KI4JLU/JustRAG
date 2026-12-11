@@ -114,6 +114,16 @@ type AnswerSummary struct {
 	WithComment int `json:"withComment"`
 }
 
+// UsageSummary is the topic's use by everyone, from the KB usage counters
+// (kb_usage_daily, mig 0141): the chats and messages stored for it, deleted
+// ones included. Messages are questions and answers together, as in the KB
+// analytics. Turns that store no chat (MCP) are not counted. Summed as bigint:
+// all-time totals of a busy topic must not overflow int4.
+type UsageSummary struct {
+	Chats    int `json:"chats"`
+	Messages int `json:"messages"`
+}
+
 // Cause is a source that keeps showing up in negatively rated answers.
 type Cause struct {
 	FileID     string     `json:"fileId"`
@@ -129,6 +139,7 @@ type Cause struct {
 type Summary struct {
 	Rating  RatingSummary `json:"rating"`
 	Answers AnswerSummary `json:"answers"`
+	Usage   UsageSummary  `json:"usage"`
 	// Open is the number of open items; Overdue those older than
 	// Thresholds.MaxOpenDays.
 	Open    int `json:"open"`
@@ -269,6 +280,15 @@ func (s *PGStore) Summary(ctx context.Context, kbID string, th Thresholds) (*Sum
 	}
 	if causes != nil {
 		out.Causes = causes
+	}
+
+	err = s.pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(chats), 0)::bigint,
+		       COALESCE(SUM(user_messages::bigint) + SUM(ai_messages::bigint), 0)::bigint
+		FROM kb_usage_daily WHERE kb_id = $1::uuid`, kbID).
+		Scan(&out.Usage.Chats, &out.Usage.Messages)
+	if err != nil {
+		return nil, fmt.Errorf("Summary: usage: %w", err)
 	}
 
 	err = s.pool.QueryRow(ctx, `
