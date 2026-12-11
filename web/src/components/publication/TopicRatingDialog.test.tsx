@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { AxiosError, AxiosHeaders } from 'axios';
 import { TopicRatingDialog } from './TopicRatingDialog';
+import { TopicRatingCard } from './TopicRatingCard';
+import { resetRatingState } from '../../publication/ratingRequest';
 import * as api from '../../publication/api';
 
 vi.mock('../../contexts/ThemeContext', () => ({
@@ -18,7 +21,21 @@ const request = { kbId: 'kb1', kbName: 'Plone' };
 
 beforeEach(() => {
     vi.resetAllMocks();
+    resetRatingState();
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+        clear: () => store.clear(),
+    });
 });
+
+function refusal(code: string) {
+    return new AxiosError('refused', '403', undefined, undefined, {
+        status: 403, statusText: 'Forbidden', headers: {}, config: { headers: new AxiosHeaders() }, data: { error: 'x', code },
+    });
+}
 
 // Oracle: TopicRatingDialog's doc — the reminder's dialog rates the topic for
 // anyone who used it, and tells everyone else why they cannot.
@@ -80,5 +97,34 @@ describe('TopicRatingDialog', () => {
         expect(toast.error).toHaveBeenCalledWith('rateFailed');
         expect(toast.success).not.toHaveBeenCalled();
         expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('switches to the explanation when the server says the topic was not used', async () => {
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 1, counts: true, current: false });
+        mocked.saveRating.mockRejectedValue(refusal('rating_requires_use'));
+        const user = userEvent.setup();
+        render(<TopicRatingDialog request={request} onClose={vi.fn()} />);
+        await waitFor(() => expect(screen.getAllByRole('radio')).toHaveLength(5));
+        await user.click(screen.getAllByRole('radio')[3]);
+        await user.click(screen.getByRole('button', { name: 'rateSubmit' }));
+        expect(await screen.findByText('rateDialogUnused')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'rateSubmit' })).not.toBeInTheDocument();
+        expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    // Oracle: a rating saved in the dialog closes the chat's card for the
+    // same topic, so the card cannot overwrite it with its older form.
+    it('closes the chat card of the topic once the dialog saved a rating', async () => {
+        mocked.fetchMyRating.mockResolvedValue({ chatCount: 5, counts: true, current: false });
+        mocked.saveRating.mockResolvedValue({ chatCount: 5, counts: true, current: true, stars: 2 });
+        const user = userEvent.setup();
+        render(<><TopicRatingCard kbId="kb1" kbName="Plone" /><TopicRatingDialog request={request} onClose={vi.fn()} /></>);
+        // The modal dialog hides the page behind it from the accessibility tree.
+        expect(await screen.findByRole('region', { name: 'rateTitle', hidden: true })).toBeInTheDocument();
+        const dialog = await screen.findByRole('dialog');
+        await waitFor(() => expect(dialog.querySelectorAll('[role=radio]')).toHaveLength(5));
+        await user.click(dialog.querySelectorAll<HTMLElement>('[role=radio]')[1]);
+        await user.click(screen.getAllByRole('button', { name: 'rateSubmit' }).find((b) => dialog.contains(b))!);
+        await waitFor(() => expect(screen.queryByRole('region', { name: 'rateTitle', hidden: true })).not.toBeInTheDocument());
     });
 });

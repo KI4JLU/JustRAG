@@ -8,8 +8,8 @@ import { useToast } from '../../contexts/ToastContext';
 import { useOptionalAppNav } from '../../contexts/AppNavContext';
 import { fetchMyRating, saveRating, type MyRating } from '../../publication/api';
 import { fill, formatDate } from '../../publication/format';
-import { clearRatingRequest, useRatingRequest, type RatingRequest } from '../../publication/ratingRequest';
-import { userErrorMessage } from '../../utils/userErrors';
+import { clearRatingRequest, markRated, resetRatingState, useRatingRequest, type RatingRequest } from '../../publication/ratingRequest';
+import { errorInfo, userErrorMessage } from '../../utils/userErrors';
 import { RatingStars } from './RatingStars';
 
 const MAX_COMMENT = 2000;
@@ -20,6 +20,9 @@ const MAX_COMMENT = 2000;
  */
 export function RatingRequestHost() {
     const req = useRatingRequest();
+    // The host lives as long as the signed-in session: a request or a
+    // rating of this user must not carry over to the next one.
+    useEffect(() => resetRatingState, []);
     if (!req) return null;
     return <TopicRatingDialog key={req.kbId} request={req} onClose={clearRatingRequest} />;
 }
@@ -61,11 +64,17 @@ export function TopicRatingDialog({ request, onClose }: { request: RatingRequest
         setBusy(true);
         try {
             await saveRating(request.kbId, stars, comment);
+            markRated(request.kbId);
             toast.success(t('rateThanks'));
             onClose();
         } catch (err) {
-            toast.error(userErrorMessage(err, t, { fallbackKey: 'rateFailed' }));
             setBusy(false);
+            // The state changed since the dialog loaded: show why, not a retry.
+            if (mine && errorInfo(err).code === 'rating_requires_use') {
+                setLoad({ state: 'ready', mine: { ...mine, chatCount: 0 } });
+                return;
+            }
+            toast.error(userErrorMessage(err, t, { fallbackKey: 'rateFailed' }));
         }
     };
 

@@ -54,5 +54,8 @@ describe('feedbackSentKey', () => {
     expect(feedbackSentKey('negative', { reason: 'wrong' })).toBe('feedbackSent');
     expect(feedbackSentKey('negative', { reason: 'technical', technicalKind: 'other' })).toBe('feedbackTechSent');
     expect(feedbackSentKey(null)).toBeNull();
+    // The thumb was thanked already; the comment after it gets its own text.
+    expect(feedbackSentKey('positive', undefined, 'Super')).toBe('feedbackCommentSent');
+    expect(feedbackSentKey('negative', { reason: 'wrong' }, 'falsch')).toBe('feedbackSent');
   });
 });
