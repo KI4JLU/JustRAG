@@ -408,6 +408,6 @@ it.each([
   ['failed', 'error', 'chatTurnError'],
 ] as const)('shows the shared answer notice in a %s %s history preview', (status, reason, notice) => {
   const item = chatHistoryItem({ ...rows[0], turn: { id: 'turn', status, reason, revision: 1 }, unread: true });
-  render(<HistoryPreview item={item} overview="my-topics" />);
+  render(<HistoryPreview item={item} overview="my-topics" open={false} />);
   expect(screen.getByText(notice)).toBeVisible();
 });
