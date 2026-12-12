@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type SyntheticEvent } from 'react';
 import { ArrowLeftRightIcon, LanguagesIcon, WandSparklesIcon, XIcon } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import {
@@ -8,10 +8,12 @@ import {
 import { useToast } from '../../contexts/ToastContext';
 import { boardTextSize, sourceBoardHtml } from './boardHtml';
 import { LanguageMenu } from './LanguageMenu';
-import { isTranslateShortcut, textErrorMessage } from './languages';
+import { looksLikeCode, unescapeMarkdown } from './languageSample';
+import { isTranslateShortcut, resolvePreferredTarget, textErrorMessage } from './languages';
 import { OutputBoard } from './OutputBoard';
 import { splitIntoSentences } from './sentences';
 import type { TranslatorStore } from './translatorStore';
+import { usePreferredTarget } from './usePreferredTarget';
 
 interface TextBoardProps {
   id: string;
@@ -29,7 +31,8 @@ const count = (length: number): string => length.toLocaleString();
  * divider token (`outline-variant`).
  */
 export function TextBoard({ id, store }: TextBoardProps) {
-  const { t } = useTheme();
+  const { t, language } = useTheme();
+  const preference = usePreferredTarget(language);
   const toast = useToast();
   const copyLabels = { copy: t('translatorCopy'), copied: t('translatorCopied') };
   const state = store.getState();
@@ -37,12 +40,36 @@ export function TextBoard({ id, store }: TextBoardProps) {
   const buffer = store.buffer;
   const translating = mode === 'translate';
   const textRef = useRef<HTMLTextAreaElement>(null);
+  const sourceBoardRef = useRef<HTMLDivElement>(null);
   const replacedAll = useRef(false);
   const [focused, setFocused] = useState(false);
   // Formatting on: the source is a markdown field, written and read formatted. It keeps its own
   // document after it was mounted, so a change of the text that did not come from it (clear, swap,
-  // a result taken into the source) is loaded by mounting it afresh.
-  const formatted = state.formatted;
+  // a result taken into the source) is loaded by mounting it afresh. Code and markup are never
+  // read as markdown: they use the plain field whatever the switch says (`showsFormatted`).
+  const formatted = store.showsFormatted;
+  // The plain field takes over from the formatted one when code arrives in it: the focus follows.
+  const [focusPlain, setFocusPlain] = useState(false);
+  useEffect(() => {
+    const element = textRef.current;
+    if (!focusPlain || !element) return;
+    element.focus();
+    element.setSelectionRange(element.value.length, element.value.length);
+    setFocusPlain(false);
+  }, [focusPlain, formatted]);
+  // Code pasted into the formatted field goes in as it is, not parsed as markdown (which turns an
+  // HTML page into headings and lists, and the result into markdown).
+  const pasteCode = (event: ClipboardEvent<HTMLElement>): void => {
+    markReplacingAll(event);
+    const pasted = event.clipboardData.getData('text/plain');
+    if (!looksLikeCode(pasted)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const whole = replacedAll.current || !buffer.source.trim();
+    replacedAll.current = false;
+    store.setSource(whole ? pasted : `${buffer.source.trimEnd()}\n${pasted}`, whole);
+    setFocusPlain(true);
+  };
   const [emitted, setEmitted] = useState(buffer.source);
   const [editorKey, setEditorKey] = useState(0);
   const [focusNext, setFocusNext] = useState(false);
@@ -53,6 +80,12 @@ export function TextBoard({ id, store }: TextBoardProps) {
   const [hoveringSource, setHoveringSource] = useState(false);
   const [hoveredSource, setHoveredSource] = useState<number | null>(null);
   const [activeSource, setActiveSource] = useState<number | null>(null);
+  // Where on screen the opened result sentence starts: its source sentence lines up with it.
+  const [activeTop, setActiveTop] = useState<number | null>(null);
+  const openSource = useCallback((index: number | null, top?: number): void => {
+    setActiveSource(index);
+    setActiveTop(top ?? null);
+  }, []);
   // The result the source board was put away for, by pointing at or into the source.
   const [dismissed, setDismissed] = useState<object | null>(null);
 
@@ -83,6 +116,42 @@ export function TextBoard({ id, store }: TextBoardProps) {
     !hoveringSource &&
     !!target &&
     ((marked !== null && unchanged) || (processed !== null && dismissed !== processed));
+
+  // The source board lies over the field and scrolls with it: the field takes the wheel and the
+  // keys, the board shows the same lines.
+  useLayoutEffect(() => {
+    const field = textRef.current;
+    const board = sourceBoardRef.current;
+    if (!field || !board) return;
+    const follow = (): void => {
+      board.scrollTop = field.scrollTop;
+    };
+    follow();
+    field.addEventListener('scroll', follow);
+    return () => field.removeEventListener('scroll', follow);
+  }, [showSourceBoard]);
+
+  // A click on a passage of the result scrolls the source so that its passage starts on the
+  // same line; without a position (or when the field cannot scroll that far) it comes into view.
+  useEffect(() => {
+    if (activeSource === null || !showSourceBoard) return;
+    const field = textRef.current;
+    const passage = sourceBoardRef.current?.querySelector<HTMLElement>(`[data-index="${activeSource}"]`);
+    if (!field || !passage) return;
+    const top = passage.offsetTop;
+    const height = passage.offsetHeight;
+    let target: number;
+    if (activeTop !== null) {
+      target = top - (activeTop - field.getBoundingClientRect().top);
+    } else if (top >= field.scrollTop && top + height <= field.scrollTop + field.clientHeight) {
+      return;
+    } else {
+      target = top;
+    }
+    const max = field.scrollHeight - field.clientHeight;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    field.scrollTo({ top: Math.min(max, Math.max(0, target)), behavior: reduced ? 'auto' : 'smooth' });
+  }, [activeSource, activeTop, showSourceBoard]);
 
   // An emptied field starts over on any input event of an emptied field, also one a script sends without a
   // change of the value, which React does not report.
@@ -134,6 +203,14 @@ export function TextBoard({ id, store }: TextBoardProps) {
                 label={t('translatorTarget')}
                 value={buffer.targetLang}
                 onChange={(language) => store.setTargetLang(language)}
+                preference={{
+                  choice: preference.choice,
+                  preferred: preference.preferred,
+                  onChange: (choice) => {
+                    preference.setChoice(choice);
+                    store.preferTarget({ preferred: resolvePreferredTarget(choice, language), ui: language });
+                  },
+                }}
               />
             </div>
           </>
@@ -166,11 +243,16 @@ export function TextBoard({ id, store }: TextBoardProps) {
                 size={small ? 'default' : 'lg'}
                 className={splitBoardContentClassName}
                 onBeforeInputCapture={markReplacingAll}
-                onPasteCapture={markReplacingAll}
+                onPasteCapture={pasteCode}
                 onChange={(markdown) => {
-                  setEmitted(markdown);
-                  store.setSource(markdown, replacedAll.current);
+                  // Code typed into the formatted field arrives escaped as markdown: it goes on as typed.
+                  const typed = unescapeMarkdown(markdown);
+                  const code = looksLikeCode(typed);
+                  const value = code ? typed : markdown;
+                  setEmitted(value);
+                  store.setSource(value, replacedAll.current);
                   replacedAll.current = false;
+                  if (code) setFocusPlain(true);
                 }}
                 onKeyDown={(event) => onKeyDown(event)}
                 onFocus={() => {
@@ -216,6 +298,7 @@ export function TextBoard({ id, store }: TextBoardProps) {
             )}
             {showSourceBoard ? (
               <div
+                ref={sourceBoardRef}
                 aria-hidden="true"
                 // Over the field, which stays there for the keyboard and screenreaders. It takes
                 // the field's (Card's) surface to cover its text, and its insets and size.
@@ -285,7 +368,7 @@ export function TextBoard({ id, store }: TextBoardProps) {
             language={translating ? buffer.targetLang : buffer.sourceLang === 'auto' ? undefined : buffer.sourceLang}
             small={small}
             onSourceHover={setHoveredSource}
-            onSourceActive={setActiveSource}
+            onSourceActive={openSource}
           />
           <SplitBoardFooter>
             <Badge appearance="text" tone="neutral">

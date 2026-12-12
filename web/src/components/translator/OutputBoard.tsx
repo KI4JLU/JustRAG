@@ -33,7 +33,8 @@ interface OutputBoardProps {
   small: boolean;
   /** A sentence of the result is pointed at or opened: its source sentence, or `null`. */
   onSourceHover: (index: number | null) => void;
-  onSourceActive: (index: number | null) => void;
+  /** `top`: where the opened sentence starts on screen, so the source can line up with it. */
+  onSourceActive: (index: number | null, top?: number) => void;
 }
 
 /**
@@ -65,12 +66,12 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
   const target = buffer.targetSentences.join('');
   const showChanges = mode === 'rephrase' && state.showChanges && !!buffer.lastSourceText && !!target.trim();
   // The plain board shows the changes locked; formatted, the formatted result shows them itself.
-  const locked = showChanges && !state.formatted;
+  const locked = showChanges && !store.showsFormatted;
   // The surface follows the switch, also while the result is empty: the result is read-only when formatted.
-  const formatted = state.formatted;
+  const formatted = store.showsFormatted;
   const changes = useMemo(
-    () => (showChanges && state.formatted ? changePieces(diffWords(buffer.lastSourceText, target)) : undefined),
-    [showChanges, state.formatted, buffer.lastSourceText, target],
+    () => (showChanges && formatted ? changePieces(diffWords(buffer.lastSourceText, target)) : undefined),
+    [showChanges, formatted, buffer.lastSourceText, target],
   );
   const deletedLabel = t('translatorDiffDeleted');
   const insertedLabel = t('translatorDiffInserted');
@@ -201,7 +202,7 @@ export function OutputBoard({ id, store, label, language, small, onSourceHover, 
       },
       keyboard,
     });
-    onSourceActive(source !== undefined ? Number(source) : null);
+    onSourceActive(source !== undefined ? Number(source) : null, sentence.getBoundingClientRect().top);
   };
 
   const open = (event: React.MouseEvent<HTMLDivElement>): void => {
