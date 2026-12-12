@@ -38,3 +38,15 @@ describe('parseSourceMetadata', () => {
     expect([...blanked].indexOf('D')).toBe([...content].indexOf('D'));
   });
 });
+
+describe('parseSourceMetadata, stricter cases', () => {
+  it('ignores a list under a lower heading', () => {
+    expect(parseSourceMetadata('## Literatur\n\n- Quelle: [Handbuch](guide.md)\n')).toBeNull();
+  });
+
+  it('does not take inherited keys for labels', () => {
+    expect(parseSourceMetadata('- __proto__: x\n- constructor: y\n')).toBeNull();
+    const meta = parseSourceMetadata('- Kategorie: A\n- __proto__: x\n')!;
+    expect(meta.fields.map(f => f.label)).toEqual(['Kategorie', '__proto__']);
+  });
+});

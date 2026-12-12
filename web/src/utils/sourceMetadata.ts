@@ -15,7 +15,7 @@
  */
 
 /** Labels the backend writes for well-known front-matter keys → translation key. */
-export const SOURCE_META_LABEL_KEY: Record<string, string> = {
+const LABEL_KEYS: Record<string, string> = {
     Kategorie: 'sourceMetaCategory',
     Kategorien: 'sourceMetaCategories',
     Stichwörter: 'sourceMetaKeywords',
@@ -33,14 +33,21 @@ export const SOURCE_META_LABEL_KEY: Record<string, string> = {
     Ordner: 'sourceMetaFolder',
 };
 
+/** The translation key of a label the backend writes, or undefined (own keys only: a repo may use `__proto__`). */
+export function sourceMetaLabelKey(label: string): string | undefined {
+    return Object.hasOwn(LABEL_KEYS, label) ? LABEL_KEYS[label] : undefined;
+}
+
 /** Fields whose comma-separated values are keywords (shown as chips). */
 const KEYWORD_LABELS = new Set(['Stichwörter', 'Schlagwörter']);
 
 const ITEM_RE = /^- ([^:\n]{1,60}): (.+)$/;
-const HEADING_RE = /^#{1,6}\s/;
+// The backend writes the title as a level-1 heading only; a list under any
+// other heading ("## Literatur" + "- Quelle: …") is the article's content.
+const TITLE_RE = /^#\s/;
 
 export interface SourceMetadataField {
-    /** The label as written ("Kategorie"); translate via SOURCE_META_LABEL_KEY. */
+    /** The label as written ("Kategorie"); translate via sourceMetaLabelKey. */
     label: string;
     value: string;
 }
@@ -68,7 +75,7 @@ export function parseSourceMetadata(content: string): SourceMetadata | null {
     let offset = 0; // in UTF-16 units; converted to runes at the end
     const advance = () => { offset += lines[i].length + 1; i++; };
     while (i < lines.length && lines[i].trim() === '') advance();
-    if (i < lines.length && HEADING_RE.test(lines[i])) {
+    if (i < lines.length && TITLE_RE.test(lines[i])) {
         advance();
         while (i < lines.length && lines[i].trim() === '') advance();
     }
@@ -82,7 +89,7 @@ export function parseSourceMetadata(content: string): SourceMetadata | null {
     }
     // The list must end the block: a blank line, or the end of the passage.
     if (items.length === 0 || (i < lines.length && lines[i].trim() !== '')) return null;
-    if (!items.some(f => f.label in SOURCE_META_LABEL_KEY)) return null;
+    if (!items.some(f => sourceMetaLabelKey(f.label) !== undefined)) return null;
     const endUnits = Math.min(offset, content.length);
 
     const fields: SourceMetadataField[] = [];

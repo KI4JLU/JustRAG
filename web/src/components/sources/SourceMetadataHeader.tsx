@@ -2,7 +2,7 @@ import { memo } from 'react';
 import { Badge, badgeVariants, cn } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { fillTemplate } from '../../utils/sourceDisplay';
-import { SOURCE_META_LABEL_KEY, type SourceMetadata } from '../../utils/sourceMetadata';
+import { sourceMetaLabelKey, type SourceMetadata } from '../../utils/sourceMetadata';
 
 interface SourceMetadataHeaderProps {
     meta: SourceMetadata;
@@ -18,7 +18,7 @@ interface SourceMetadataHeaderProps {
 function SourceMetadataHeaderComp({ meta, onKeyword }: SourceMetadataHeaderProps) {
     const { t } = useTheme();
     const label = (written: string) => {
-        const key = SOURCE_META_LABEL_KEY[written];
+        const key = sourceMetaLabelKey(written);
         return key ? t(key) : written;
     };
     return (

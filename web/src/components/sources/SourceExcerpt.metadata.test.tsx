@@ -32,3 +32,18 @@ describe('SourceExcerpt metadata header', () => {
     expect(container.querySelector('ul')).not.toBeNull();
   });
 });
+
+describe('SourceExcerpt metadata with a verified span inside it', () => {
+  it('keeps the list as text so the mark shows', () => {
+    const content = '- Kategorie: Einstieg\n- Beschreibung: Wichtiger Satz\n\nText.';
+    const start = [...content].join('').indexOf('Wichtiger');
+    const { container } = render(<SourceExcerpt content={content} metadata span={{ start, end: start + 'Wichtiger Satz'.length }} />);
+    expect(container.querySelector('mark')?.textContent).toBe('Wichtiger Satz');
+    expect(container.querySelector('dl')).toBeNull();
+  });
+
+  it('renders an unknown __proto__ label as text', () => {
+    render(<SourceExcerpt content={'- Kategorie: A\n- __proto__: x\n\nT'} metadata />);
+    expect(screen.getByText('__proto__')).toBeInTheDocument();
+  });
+});

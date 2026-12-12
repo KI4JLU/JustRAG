@@ -191,10 +191,13 @@ const ChatViewComp = () => {
   const sourceRights = kbSourceRights(currentKb, user?.role, user?.id);
   // A keyword chip of a Git article's metadata asks about it, like a
   // follow-up question; not where this chat cannot take messages.
-  const { handleFollowUpClick } = chat;
+  // handleFollowUpClick changes with every stream update; a ref keeps the
+  // chip handler stable, so open passages (memo'd) do not re-render.
+  const followUpRef = useRef(chat.handleFollowUpClick);
+  useLayoutEffect(() => { followUpRef.current = chat.handleFollowUpClick; });
   const askAboutKeyword = useCallback(
-    (keyword: string) => handleFollowUpClick(fillTemplate(t('sourceKeywordPrompt'), { keyword })),
-    [handleFollowUpClick, t],
+    (keyword: string) => followUpRef.current(fillTemplate(t('sourceKeywordPrompt'), { keyword })),
+    [t],
   );
   const { handlePreviewSource: previewSource, handlePdfSourceOpen: pdfSourceOpen } = webTools;
   const handlePreviewSource = sourceRights.previewSources ? previewSource : undefined;
@@ -1006,7 +1009,7 @@ const ChatViewComp = () => {
                       onPreviewUserFile={webTools.handlePreviewUserFile}
                       canPreview={sourceRights.previewSources}
                       canDownload={sourceRights.downloadSources}
-                      onAskAbout={writesBlocked ? undefined : askAboutKeyword}
+                      onAskAbout={writesBlocked || chat.loading ? undefined : askAboutKeyword}
                     />
                   );
                   return (
