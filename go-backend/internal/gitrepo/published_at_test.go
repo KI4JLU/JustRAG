@@ -142,7 +142,7 @@ func TestSyncPropagatesHeadCommitDateToEveryFile(t *testing.T) {
 	}
 
 	if len(store.created) < 2 {
-		t.Fatalf("expected the fixture's README.md and main.go to be created, got %d files", len(store.created))
+		t.Fatalf("expected the fixture's docs/guide.md and main.go to be created, got %d files", len(store.created))
 	}
 	for _, in := range store.created {
 		if in.PublishedAt == nil {
@@ -210,7 +210,7 @@ func initFixtureRepoAt(t *testing.T, when string) string {
 		}
 	}
 	run("init", "-q")
-	if err := os.WriteFile(dir+"/README.md", []byte("# fixture"), 0o644); err != nil {
+	if err := os.WriteFile(dir+"/guide.md", []byte("# fixture"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	run("add", "-A")
