@@ -125,8 +125,18 @@ func syncGitRepoSource(ctx context.Context, deps SyncDeps, sourceID string) erro
 		slog.Warn("git repo file list truncated", "sourceId", sourceID, "limit", GitRepoMaxFiles)
 	}
 
-	// No-op if HEAD unchanged since last successful sync.
-	if src.LastCommitSHA != nil && *src.LastCommitSHA == res.CommitSHA {
+	existing, err := deps.Store.ListGitRepoFiles(ctx, sourceID)
+	if err != nil {
+		return failSync(ctx, deps, sourceID, fmt.Errorf("list existing: %w", err))
+	}
+	toCreate, toDelete := reconcile(existing, res.Files)
+
+	// No-op if HEAD is unchanged since the last successful sync and the
+	// desired set matches what is ingested. The diff still runs on an
+	// unchanged HEAD: a change to the default ignore list or to the Markdown
+	// transform must take effect without waiting for the next commit.
+	if src.LastCommitSHA != nil && *src.LastCommitSHA == res.CommitSHA &&
+		len(toCreate) == 0 && len(toDelete) == 0 {
 		now := time.Now()
 		active := "active"
 		// HEAD unchanged is a successful sync, not a skipped one: the remote
@@ -136,12 +146,6 @@ func syncGitRepoSource(ctx context.Context, deps SyncDeps, sourceID string) erro
 			Status: active, LastSyncedAt: &now, LastSuccessAt: &now,
 		})
 	}
-
-	existing, err := deps.Store.ListGitRepoFiles(ctx, sourceID)
-	if err != nil {
-		return failSync(ctx, deps, sourceID, fmt.Errorf("list existing: %w", err))
-	}
-	toCreate, toDelete := reconcile(existing, res.Files)
 
 	// Delete removed/changed files: chunks + storage + DB row (tolerant of individual errors).
 	for _, d := range toDelete {

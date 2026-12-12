@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -38,9 +39,14 @@ type CloneOptions struct {
 	Transport http.RoundTripper // SSRF-safe; nil => go-git default (tests/local file://)
 }
 
-// RepoFile is a file from the cloned repo that passed ShouldIngest.
+// RepoFile is a file from the cloned repo that passed the ignore rules and
+// ShouldIngest.
 type RepoFile struct {
-	Path     string
+	Path string
+	// BlobSHA is the git blob hash of Content — the file's own blob hash
+	// unless ingestion changed the content (Markdown with HTML comments
+	// stripped). Hashing what is stored means a change to that transform
+	// re-ingests the files it touches at the next sync.
 	BlobSHA  string
 	Size     int
 	MimeType string
@@ -138,7 +144,9 @@ func requireSafeTransport(scheme string, transportProvided, installed bool) erro
 }
 
 // CloneAndCollect shallow-clones the repo to a temp dir, walks the HEAD tree,
-// applies ShouldIngest, and returns the surviving files with content.
+// applies the ignore rules (defaults + the repo's .atlasignore) and
+// ShouldIngest, and returns the surviving files with content. HTML comments
+// are stripped from Markdown files.
 func CloneAndCollect(ctx context.Context, opts CloneOptions) (*CloneResult, error) {
 	if opts.Transport != nil {
 		InstallSafeGitTransport(opts.Transport)
@@ -191,6 +199,12 @@ func CloneAndCollect(ctx context.Context, opts CloneOptions) (*CloneResult, erro
 		return nil, fmt.Errorf("tree: %w", err)
 	}
 
+	ignoreContent, err := readAtlasIgnore(tree)
+	if err != nil {
+		return nil, err
+	}
+	rules := NewIgnoreRules(ignoreContent)
+
 	var collected []RepoFile
 	var truncated bool
 	walkErr := tree.Files().ForEach(func(f *object.File) error {
@@ -205,7 +219,10 @@ func CloneAndCollect(ctx context.Context, opts CloneOptions) (*CloneResult, erro
 		if path.IsAbs(f.Name) || strings.HasPrefix(f.Name, "/") || strings.Contains(f.Name, "..") {
 			return nil
 		}
-		// Path/size filter first — avoids reading huge or excluded blobs into memory.
+		// Path/size filters first — avoid reading huge or excluded blobs into memory.
+		if rules.Excluded(f.Name) {
+			return nil
+		}
 		ok, mime := ShouldIngestPath(f.Name, int(f.Size))
 		if !ok {
 			return nil
@@ -219,10 +236,17 @@ func CloneAndCollect(ctx context.Context, opts CloneOptions) (*CloneResult, erro
 		if IsBinaryContent(cb) {
 			return nil
 		}
+		blobSHA := f.Hash.String()
+		if mime == "text/markdown" {
+			if stripped := StripHTMLComments(cb); !bytes.Equal(stripped, cb) {
+				cb = stripped
+				blobSHA = plumbing.ComputeHash(plumbing.BlobObject, cb).String()
+			}
+		}
 		collected = append(collected, RepoFile{
 			Path:     f.Name,
-			BlobSHA:  f.Hash.String(),
-			Size:     int(f.Size),
+			BlobSHA:  blobSHA,
+			Size:     len(cb),
 			MimeType: mime,
 			Content:  cb,
 		})
@@ -237,6 +261,27 @@ func CloneAndCollect(ctx context.Context, opts CloneOptions) (*CloneResult, erro
 		Files:        collected,
 		Truncated:    truncated,
 	}, nil
+}
+
+// readAtlasIgnore returns the content of the repo-root .atlasignore, or nil
+// when the repo has none. A file over maxAtlasIgnoreBytes fails the sync
+// rather than being applied in part.
+func readAtlasIgnore(tree *object.Tree) ([]byte, error) {
+	f, err := tree.File(AtlasIgnoreFile)
+	if errors.Is(err, object.ErrFileNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", AtlasIgnoreFile, err)
+	}
+	if f.Size > maxAtlasIgnoreBytes {
+		return nil, fmt.Errorf("%s is larger than %d KiB", AtlasIgnoreFile, maxAtlasIgnoreBytes>>10)
+	}
+	content, err := f.Contents()
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", AtlasIgnoreFile, err)
+	}
+	return []byte(content), nil
 }
 
 // validateRepoURL enforces https always; file:// only when allowFileScheme is
