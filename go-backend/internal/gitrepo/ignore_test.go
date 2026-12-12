@@ -203,7 +203,9 @@ func TestCloneAndCollectStripsMarkdownComments(t *testing.T) {
 	}
 
 	a := byPath["studium/einschreibung.md"]
-	wantContent := "---\ntitle: Einschreibung\n---\n# Einschreibung\nText.\n"
+	// The front matter's title repeats the heading, so FormatFrontMatter
+	// drops it; the comment is gone.
+	wantContent := "# Einschreibung\nText.\n"
 	if string(a.Content) != wantContent {
 		t.Fatalf("content = %q, want %q", a.Content, wantContent)
 	}
