@@ -93,7 +93,7 @@ export function SourcePreview({ source, passage, span, totalSources, onShowAll, 
             )}
             {passage.content && (
                 <div className={cn('rounded-xl bg-surface-container-low text-sm text-on-surface', sheet ? 'p-4' : 'px-3 py-2.5')}>
-                    <SourceExcerpt content={passage.content} span={span} clamp focus={focus} layout={sheet ? 'stack' : 'grid'} />
+                    <SourceExcerpt content={passage.content} span={span} clamp focus={focus} layout={sheet ? 'stack' : 'grid'} metadata />
                 </div>
             )}
             {(onShowAll || onOpenSource) && (
@@ -150,7 +150,7 @@ function CompactPreview({ source, passage, span, onOpenSource, titleId, focus, n
             )}
             {passage.content && (
                 <div className="text-sm leading-6 text-on-surface-variant">
-                    <SourceExcerpt content={passage.content} span={span} clamp focus={focus} layout="grid" inline />
+                    <SourceExcerpt content={passage.content} span={span} clamp focus={focus} layout="grid" inline metadata />
                 </div>
             )}
         </div>

@@ -14,6 +14,7 @@ import { useKbData } from '../../contexts/KbDataContext';
 import { TopicJoinBar } from '../topics/TopicJoinBar';
 import { TopicJoinGate } from '../topics/TopicJoinGate';
 import { TopicReadOnlyBar } from '../topics/TopicReadOnlyBar';
+import { fillTemplate } from '../../utils/sourceDisplay';
 import { KbSettingsDialog } from '../topics/KbSettingsDialog';
 import { useKbLayout } from '../../contexts/KbLayoutContext';
 import { useStarterQuestions } from '../../hooks/useStarterQuestions';
@@ -188,6 +189,16 @@ const ChatViewComp = () => {
   // handlers go to the answers only with previewSources; the download stays
   // with downloadSources; citations need seeCitations.
   const sourceRights = kbSourceRights(currentKb, user?.role, user?.id);
+  // A keyword chip of a Git article's metadata asks about it, like a
+  // follow-up question; not where this chat cannot take messages.
+  // handleFollowUpClick changes with every stream update; a ref keeps the
+  // chip handler stable, so open passages (memo'd) do not re-render.
+  const followUpRef = useRef(chat.handleFollowUpClick);
+  useLayoutEffect(() => { followUpRef.current = chat.handleFollowUpClick; });
+  const askAboutKeyword = useCallback(
+    (keyword: string) => followUpRef.current(fillTemplate(t('sourceKeywordPrompt'), { keyword })),
+    [t],
+  );
   const { handlePreviewSource: previewSource, handlePdfSourceOpen: pdfSourceOpen } = webTools;
   const handlePreviewSource = sourceRights.previewSources ? previewSource : undefined;
   // Stable, so the memoised message bubbles do not re-render with every chat render.
@@ -998,6 +1009,7 @@ const ChatViewComp = () => {
                       onPreviewUserFile={webTools.handlePreviewUserFile}
                       canPreview={sourceRights.previewSources}
                       canDownload={sourceRights.downloadSources}
+                      onAskAbout={writesBlocked || chat.loading ? undefined : askAboutKeyword}
                     />
                   );
                   return (
