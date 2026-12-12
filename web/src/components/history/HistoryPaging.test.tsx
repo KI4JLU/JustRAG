@@ -12,6 +12,8 @@ import type { ChatListEntry } from '../../types';
 import { ChatHistoryStore, type ChatHistoryHost } from './ChatHistoryStore';
 import { HistoryPanel } from './HistoryPanel';
 import { HistoryPreview } from './HistoryRow';
+import { createComposerDraft, draftKeyFor } from '../../hooks/composerDraft';
+import { ComposerDraftsProvider } from '../../contexts/ComposerDraftsContext';
 import { chatHistoryItem } from './historyItems';
 import { splitLeadingEmoji } from './leadingEmoji';
 
@@ -410,4 +412,12 @@ it.each([
   const item = chatHistoryItem({ ...rows[0], turn: { id: 'turn', status, reason, revision: 1 }, unread: true });
   render(<HistoryPreview item={item} overview="my-topics" open={false} />);
   expect(screen.getByText(notice)).toBeVisible();
+});
+
+it('names both the stopped answer and the unsent draft in the preview', () => {
+  const item = chatHistoryItem({ ...rows[0], turn: { id: 'turn', status: 'stopped', reason: null, revision: 1 }, unread: false });
+  const draft = createComposerDraft(draftKeyFor(null, 'other'));
+  draft.restore(draftKeyFor(null, item.id), 'Und weiter?');
+  render(<ComposerDraftsProvider value={draft}><HistoryPreview item={item} overview="my-topics" open={false} /></ComposerDraftsProvider>);
+  expect(screen.getByText('chatTurnStopped · chatDraftUnsent')).toBeVisible();
 });

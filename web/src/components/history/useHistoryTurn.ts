@@ -30,5 +30,7 @@ export function useHistoryTurn(item: HistoryItem, open = false) {
     : shown === 'unread' ? unreadLabel
     : shown === 'draft' ? t('chatDraftUnsent') : undefined;
   const notice = turnNoticeKey(status, turn?.reason);
-  return { status: shown, unread, label, pending: marker?.pending, previewLabel: notice ? t(notice) : label };
+  // A draft after a stopped or failed answer: the preview names both.
+  const previewLabel = notice && shown === 'draft' ? `${t(notice)} · ${label}` : notice ? t(notice) : label;
+  return { status: shown, unread, label, pending: marker?.pending, previewLabel };
 }
