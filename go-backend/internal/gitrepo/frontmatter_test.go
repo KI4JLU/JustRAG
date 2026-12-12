@@ -15,12 +15,12 @@ func TestFormatFrontMatter(t *testing.T) {
 		{
 			"faq article: title repeats the heading, folder repeats the category",
 			"---\ntitle: Neues Thema erstellen\ncategory: Einstieg & Knowledge Bases\nfolder: Einstieg & Knowledge Bases\nkeywords: [Thema, erstellen, neu, anlegen, RAG]\n---\n\n## Neues Thema erstellen\n\n1. Klicke …\n",
-			"Kategorie: Einstieg & Knowledge Bases · Stichwörter: Thema, erstellen, neu, anlegen, RAG\n\n## Neues Thema erstellen\n\n1. Klicke …\n",
+			"- Kategorie: Einstieg & Knowledge Bases\n- Stichwörter: Thema, erstellen, neu, anlegen, RAG\n\n## Neues Thema erstellen\n\n1. Klicke …\n",
 		},
 		{
 			"title without a matching heading becomes one",
 			"---\ntitle: Anmelden\ntags:\n  - login\n  - sso\n---\nText.\n",
-			"# Anmelden\n\nSchlagwörter: login, sso\n\nText.\n",
+			"# Anmelden\n\n- Schlagwörter: login, sso\n\nText.\n",
 		},
 		{
 			"heading match ignores case and a closing sequence",
@@ -35,17 +35,17 @@ func TestFormatFrontMatter(t *testing.T) {
 		{
 			"folder kept when it differs",
 			"---\ncategory: A\nfolder: B\n---\nx\n",
-			"Kategorie: A · Ordner: B\n\nx\n",
+			"- Kategorie: A\n- Ordner: B\n\nx\n",
 		},
 		{
 			"unknown keys keep their name, layout keys and nested maps are left out",
 			"---\nlayout: page\npermalink: /x/\nowner: HRZ\nmeta:\n  a: 1\nreviewed: 2026-11-01\n---\nx\n",
-			"owner: HRZ · reviewed: 2026-11-01\n\nx\n",
+			"- owner: HRZ\n- reviewed: 2026-11-01\n\nx\n",
 		},
 		{
 			"block scalar collapsed",
 			"---\ndescription: |\n  Erste Zeile\n  zweite Zeile\n---\nx\n",
-			"Beschreibung: Erste Zeile zweite Zeile\n\nx\n",
+			"- Beschreibung: Erste Zeile zweite Zeile\n\nx\n",
 		},
 		{
 			"empty and null values dropped",
@@ -55,12 +55,12 @@ func TestFormatFrontMatter(t *testing.T) {
 		{
 			"crlf kept",
 			"---\r\ncategory: A\r\n---\r\nx\r\n",
-			"Kategorie: A\r\n\r\nx\r\n",
+			"- Kategorie: A\r\n\r\nx\r\n",
 		},
 		{
 			"dots close the block",
 			"---\ncategory: A\n...\nx\n",
-			"Kategorie: A\n\nx\n",
+			"- Kategorie: A\n\nx\n",
 		},
 		{
 			"indented code is not a heading",
@@ -75,7 +75,7 @@ func TestFormatFrontMatter(t *testing.T) {
 		{
 			"front matter only",
 			"---\ncategory: A\n---\n",
-			"Kategorie: A\n",
+			"- Kategorie: A\n",
 		},
 	}
 	for _, c := range cases {
@@ -127,7 +127,7 @@ func TestCloneAndCollectFormatsFrontMatter(t *testing.T) {
 	for _, f := range res.Files {
 		got[f.Path] = string(f.Content)
 	}
-	if want := "Kategorie: Einstieg · Stichwörter: a, b\n\n## Thema\nText.\n"; got["einstieg/thema.md"] != want {
+	if want := "- Kategorie: Einstieg\n- Stichwörter: a, b\n\n## Thema\nText.\n"; got["einstieg/thema.md"] != want {
 		t.Fatalf("markdown = %q, want %q", got["einstieg/thema.md"], want)
 	}
 	if want := "---\nlayout: page\n---\nx\n"; got["docs/rule.md"] != want {

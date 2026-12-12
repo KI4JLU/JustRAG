@@ -42,12 +42,14 @@ var frontMatterSkip = map[string]bool{
 
 // FormatFrontMatter rewrites a leading YAML front-matter block of a Markdown
 // file as text a reader understands, so citations and previews show
-// "Kategorie: … · Stichwörter: …" instead of raw YAML while the words stay in
-// the indexed text:
+// a short list ("- Kategorie: …", "- Stichwörter: a, b") instead of raw YAML
+// while the words stay in the indexed text. The web app recognises that list
+// at the start of a passage and shows it as a metadata header with keyword
+// chips (web/src/utils/sourceMetadata.ts) — keep both in step:
 //   - title becomes "# <title>", unless the body opens with a heading of the
 //     same text, which makes it redundant;
 //   - folder is dropped when it repeats category;
-//   - the other fields are joined into one line, lists comma-separated,
+//   - the other fields become one list item each, lists comma-separated,
 //     well-known keys with a German label (frontMatterLabels), layout keys
 //     (frontMatterSkip) and nested maps left out.
 //
@@ -95,7 +97,7 @@ func FormatFrontMatter(src []byte) []byte {
 		if !ok {
 			label = f.key
 		}
-		parts = append(parts, label+": "+f.value)
+		parts = append(parts, "- "+label+": "+f.value)
 	}
 
 	body = trimLeadingBlankLines(body)
@@ -105,7 +107,7 @@ func FormatFrontMatter(src []byte) []byte {
 		head = append(head, "# "+title)
 	}
 	if len(parts) > 0 {
-		head = append(head, strings.Join(parts, " · "))
+		head = append(head, strings.Join(parts, eol))
 	}
 	if len(head) == 0 {
 		return body
