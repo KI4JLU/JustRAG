@@ -63,6 +63,16 @@ func TestFormatFrontMatter(t *testing.T) {
 			"Kategorie: A\n\nx\n",
 		},
 		{
+			"indented code is not a heading",
+			"---\ntitle: Setup\n---\n    # Setup\n",
+			"# Setup\n\n    # Setup\n",
+		},
+		{
+			"setext heading counts",
+			"---\ntitle: Setup\n---\nSetup\n=====\nText\n",
+			"Setup\n=====\nText\n",
+		},
+		{
 			"front matter only",
 			"---\ncategory: A\n---\n",
 			"Kategorie: A\n",
@@ -86,7 +96,12 @@ func TestFormatFrontMatterLeavesOtherFilesAlone(t *testing.T) {
 		"---\njust: [unclosed\n---\nbody\n", // invalid YAML
 		"---\n- a list\n- not a map\n---\nbody\n",
 		"---\nplain scalar\n---\nbody\n",
-		"text\n---\ncategory: A\n---\n", // not at the top
+		"text\n---\ncategory: A\n---\n",                          // not at the top
+		"---\ntitle: First\ntitle: Second\n---\nbody\n",          // duplicate key
+		"---\ncategory: A\n--- # second\nlayout: x\n...\nbody\n", // a second YAML document
+		"---\nbase: &b [a, b]\nkeywords: *b\n---\nbody\n",        // alias
+		"---\ncategory: &t Atlas\nkeywords: [*t, search]\n---\nbody\n",
+		"---\n" + strings.Repeat("k: v\n", 5000) + "---\nbody\n", // over the size cap
 		"",
 	} {
 		if got := string(FormatFrontMatter([]byte(in))); got != in {
@@ -101,6 +116,8 @@ func TestCloneAndCollectFormatsFrontMatter(t *testing.T) {
 	g.commit(map[string]string{
 		"einstieg/thema.md": "---\ntitle: Thema\ncategory: Einstieg\nkeywords: [a, b]\n---\n<!-- OFFEN: x -->\n## Thema\nText.\n",
 		"notes.txt":         "---\ncategory: A\n---\n",
+		// A removed comment must not make body text look like front matter.
+		"docs/rule.md": "<!-- note -->\n---\nlayout: page\n---\nx\n",
 	})
 	res, err := CloneAndCollect(context.Background(), CloneOptions{URL: g.url()})
 	if err != nil {
@@ -112,6 +129,9 @@ func TestCloneAndCollectFormatsFrontMatter(t *testing.T) {
 	}
 	if want := "Kategorie: Einstieg · Stichwörter: a, b\n\n## Thema\nText.\n"; got["einstieg/thema.md"] != want {
 		t.Fatalf("markdown = %q, want %q", got["einstieg/thema.md"], want)
+	}
+	if want := "---\nlayout: page\n---\nx\n"; got["docs/rule.md"] != want {
+		t.Fatalf("comment-led file = %q, want %q", got["docs/rule.md"], want)
 	}
 	if !strings.HasPrefix(got["notes.txt"], "---\n") {
 		t.Fatalf("a non-Markdown file was rewritten: %q", got["notes.txt"])

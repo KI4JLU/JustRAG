@@ -2,6 +2,8 @@ package gitrepo
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -50,17 +52,19 @@ var frontMatterSkip = map[string]bool{
 //     (frontMatterSkip) and nested maps left out.
 //
 // src is returned unchanged (same slice) unless it starts with a "---" line,
-// has a closing "---" or "..." line and the block parses as a YAML map.
+// has a closing "---" or "..." line within maxFrontMatterBytes and the block
+// is a single YAML document holding a flat-enough map without duplicate keys
+// or aliases (repo content is untrusted: aliases could expand a small file
+// into gigabytes).
 func FormatFrontMatter(src []byte) []byte {
 	block, body, eol, ok := splitFrontMatter(src)
+	if !ok || len(block) > maxFrontMatterBytes {
+		return src
+	}
+	fields, ok := parseFrontMatterMap(block)
 	if !ok {
 		return src
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(block, &doc); err != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return src
-	}
-	fields := doc.Content[0].Content
 
 	var title, category string
 	type field struct{ key, value string }
@@ -96,7 +100,8 @@ func FormatFrontMatter(src []byte) []byte {
 
 	body = trimLeadingBlankLines(body)
 	var head []string
-	if title != "" && !strings.EqualFold(firstHeadingText(body), title) {
+	// The heading check looks past comments, which are stripped later.
+	if title != "" && !strings.EqualFold(firstHeadingText(trimLeadingBlankLines(StripHTMLComments(body))), title) {
 		head = append(head, "# "+title)
 	}
 	if len(parts) > 0 {
@@ -113,6 +118,51 @@ func FormatFrontMatter(src []byte) []byte {
 		out = append(out, eol...)
 	}
 	return out
+}
+
+// maxFrontMatterBytes caps the block FormatFrontMatter rewrites; real front
+// matter is a few hundred bytes.
+const maxFrontMatterBytes = 16 << 10
+
+// parseFrontMatterMap decodes block as exactly one YAML document whose root is
+// a map with unique keys and no aliases anywhere, returning its key/value
+// nodes.
+func parseFrontMatterMap(block []byte) ([]*yaml.Node, bool) {
+	dec := yaml.NewDecoder(bytes.NewReader(block))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, false
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, false // a second document, or trailing garbage
+	}
+	if hasAlias(&doc) {
+		return nil, false
+	}
+	fields := doc.Content[0].Content
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(fields); i += 2 {
+		k := fields[i].Value
+		if seen[k] {
+			return nil, false // a duplicate key is invalid YAML
+		}
+		seen[k] = true
+	}
+	return fields, true
+}
+
+// hasAlias reports whether n or anything below it is an alias.
+func hasAlias(n *yaml.Node) bool {
+	if n.Kind == yaml.AliasNode {
+		return true
+	}
+	for _, c := range n.Content {
+		if hasAlias(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // splitFrontMatter cuts a leading "---" … "---"/"..." block off src. block is
@@ -161,19 +211,26 @@ func yamlValueText(n *yaml.Node) string {
 			}
 		}
 		return strings.Join(items, ", ")
-	case yaml.AliasNode:
-		if n.Alias != nil {
-			return yamlValueText(n.Alias)
-		}
 	}
 	return ""
 }
 
-// firstHeadingText returns the text of the ATX heading on the first line of
-// body, or "".
+// firstHeadingText returns the text of the heading body opens with — an ATX
+// heading (up to three spaces of indent; four make it code) or a Setext one
+// (a line underlined with "=" or "-") — or "".
 func firstHeadingText(body []byte) string {
-	line, _ := cutLine(body)
-	t := strings.TrimSpace(string(line))
+	line, rest := cutLine(body)
+	raw := strings.TrimRight(string(line), "\r\n")
+	if strings.HasPrefix(raw, "    ") || strings.HasPrefix(raw, "\t") {
+		return "" // indented code
+	}
+	if next, _ := cutLine(rest); strings.TrimSpace(raw) != "" {
+		u := strings.TrimSpace(string(next))
+		if u != "" && (strings.Trim(u, "=") == "" || strings.Trim(u, "-") == "") && !strings.HasPrefix(strings.TrimSpace(raw), "#") {
+			return strings.TrimSpace(raw)
+		}
+	}
+	t := strings.TrimSpace(raw)
 	n := 0
 	for n < len(t) && t[n] == '#' {
 		n++

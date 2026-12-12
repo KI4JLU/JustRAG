@@ -239,7 +239,9 @@ func CloneAndCollect(ctx context.Context, opts CloneOptions) (*CloneResult, erro
 		}
 		blobSHA := f.Hash.String()
 		if mime == "text/markdown" {
-			if shaped := FormatFrontMatter(StripHTMLComments(cb)); !bytes.Equal(shaped, cb) {
+			// Front matter first: only a block at the top of the file as
+			// written counts, never one a removed comment moved there.
+			if shaped := StripHTMLComments(FormatFrontMatter(cb)); !bytes.Equal(shaped, cb) {
 				cb = shaped
 				blobSHA = plumbing.ComputeHash(plumbing.BlobObject, cb).String()
 			}
