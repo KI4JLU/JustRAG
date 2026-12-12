@@ -27,6 +27,8 @@ export interface HistoryRowProps {
     /** The user's own sections, to file the chat in. */
     sections: ChatSection[];
     active: boolean;
+    /** The chat is open, also while chats are ticked (`active` is off then): its draft is on screen. */
+    open: boolean;
     /** Chats are being ticked for deletion. */
     selecting: boolean;
     selected: boolean;
@@ -62,11 +64,11 @@ function sameRow(a: HistoryRowProps, b: HistoryRowProps): boolean {
  * leaves it alone.
  */
 export const HistoryRow = memo(function HistoryRow({
-    item, overview, kept, sectionKey, sectionId, place, count, sections, active, selecting, selected, carried = false,
+    item, overview, kept, sectionKey, sectionId, place, count, sections, active, open, selecting, selected, carried = false,
     onOpen, onPin, onMove, onRename, onStartDelete, onSelectedChange,
 }: HistoryRowProps) {
     const { t } = useTheme();
-    const turn = useHistoryTurn(item);
+    const turn = useHistoryTurn(item, open);
     const turns = useChatTurns();
     const toast = useToast();
     const Icon = item.branched ? GitBranch : KIND_ICON[item.kind];
@@ -141,19 +143,19 @@ export const HistoryRow = memo(function HistoryRow({
     if (carried) return row;
     return (
         // Not while chats are being ticked for deletion.
-        <HoverPreview content={<HistoryPreview item={item} overview={overview} />} disabled={selecting}>
+        <HoverPreview content={<HistoryPreview item={item} overview={overview} open={open} />} disabled={selecting}>
             <SortableItem value={item.id} asChild>{row}</SortableItem>
         </HoverPreview>
     );
 }, sameRow);
 
 /** The shared hover surface mounts this content only for the active trigger. */
-export function HistoryPreview({ item, overview }: Pick<HistoryRowProps, 'item' | 'overview'>) {
+export function HistoryPreview({ item, overview, open }: Pick<HistoryRowProps, 'item' | 'overview' | 'open'>) {
     const { t, language } = useTheme();
     const chat = item.source as ChatListEntry;
     const OverviewIcon = OVERVIEW_ICON[chatRowIconKey(chat, overview)];
     const where = chat.kbVisibility === 'public' ? t('historyPreviewPublicTopic') : t(OVERVIEW_LABEL[overview]);
-    const { previewLabel } = useHistoryTurn(item);
+    const { previewLabel } = useHistoryTurn(item, open);
     return (
         <SidebarCardPreview
             data-testid="history-preview"

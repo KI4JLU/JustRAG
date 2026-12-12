@@ -23,6 +23,18 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
   const visits = new Map<string, number>();
   const listeners = new Set<() => void>();
   const notifyAll = () => listeners.forEach(notify => notify());
+  // Watchers of whether a slot holds text (the history's draft marker). They
+  // hear only that flip, so typing re-renders no row.
+  const watchers = new Map<string, { shown: boolean; listeners: Set<() => void> }>();
+  const hasDraft = (slot: string) => (slot === key ? text : parked.get(slot) ?? '').trim().length > 0;
+  const touch = (...slots: string[]) => {
+    for (const slot of slots) {
+      const watch = watchers.get(slot);
+      if (!watch || watch.shown === hasDraft(slot)) continue;
+      watch.shown = !watch.shown;
+      watch.listeners.forEach(notify => notify());
+    }
+  };
   const park = (slot: string, value: string) => {
     if (value.trim().length > 0) parked.set(slot, value);
     else parked.delete(slot);
@@ -37,11 +49,13 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
       text = value;
       revision++;
       notifyAll();
+      touch(key);
     },
     /** Shows another slot's text and parks the current one. The revision
      * moves, so a request made for the old text (improve-draft) is dropped. */
     switchTo(next: string) {
       if (next === key) return;
+      const previous = key;
       park(key, text);
       key = next;
       visits.set(next, (visits.get(next) ?? 0) + 1);
@@ -49,14 +63,17 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
       parked.delete(next);
       revision++;
       notifyAll();
+      touch(previous, next);
     },
     /** The text on screen becomes `next`'s: the chat it is typed into got an
      * id (first send), or a branch took its place. Neither text nor revision
      * moves — a send in flight judges its draft by them. */
     rekey(next: string) {
       if (next === key) return;
+      const previous = key;
       parked.delete(next);
       key = next;
+      touch(previous, next);
     },
     /** Which visit of its slot the composer is in (see `moveParked`). */
     visit: () => visits.get(key) ?? 0,
@@ -70,9 +87,10 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
       parked.delete(from);
       if (to === key) {
         if (text.trim().length === 0) { text = value; revision++; notifyAll(); }
-        return;
+      } else {
+        parked.set(to, value);
       }
-      parked.set(to, value);
+      touch(from, to);
     },
     /** A refused text back in the slot it was sent from, if that is empty. */
     restore(slot: string, value: string) {
@@ -85,6 +103,7 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
       } else if (!parked.has(slot)) {
         parked.set(slot, value);
       }
+      touch(slot);
     },
     /** Forgets a slot — its chat is gone. */
     drop(slot: string) {
@@ -93,9 +112,10 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
         text = '';
         revision++;
         notifyAll();
-        return;
+      } else {
+        parked.delete(slot);
       }
-      parked.delete(slot);
+      touch(slot);
     },
     /** Holds a sent text until the server took it; returns the handle that
      * releases it. Each send has its own. */
@@ -131,10 +151,23 @@ export function createComposerDraft(initialKey: string = draftKeyFor(null, null)
         revision++;
         notifyAll();
       }
+      touch(...Object.keys(saved));
     },
     subscribe(notify: () => void) {
       listeners.add(notify);
       return () => { listeners.delete(notify); };
+    },
+    /** Whether a slot holds unsent text, the one on screen included. */
+    hasDraft,
+    /** Hears a slot gain or lose text; typing within it is not news. */
+    watchDraft(slot: string, notify: () => void) {
+      let watch = watchers.get(slot);
+      if (!watch) watchers.set(slot, watch = { shown: hasDraft(slot), listeners: new Set() });
+      watch.listeners.add(notify);
+      return () => {
+        watch.listeners.delete(notify);
+        if (!watch.listeners.size && watchers.get(slot) === watch) watchers.delete(slot);
+      };
     },
   };
 }

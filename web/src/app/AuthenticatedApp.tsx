@@ -5,6 +5,7 @@ import type { ChatEntry, KnowledgeBase } from '../types';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
 import { ModalProvider } from '../contexts/ModalContext';
+import { ComposerDraftsProvider } from '../contexts/ComposerDraftsContext';
 import { useToast } from '../contexts/ToastContext';
 import type { KbCoreContextValue } from '../contexts/KbCoreContext';
 import type { KbChatContextValue } from '../contexts/KbChatContext';
@@ -720,6 +721,7 @@ function AuthenticatedAppInner() {
     /* `AppFrame` reads both contexts on every view: `useAppNav` for its nav
        rows and user menu, `useKbSearch` for the search palette. */
     <AppNavProvider value={appNav}>
+      <ComposerDraftsProvider value={chat.draft}>
       <KbSearchProvider value={kbSearch}>
         <ChatLoadingStatus loading={onTopic && openingChat} />
         <ChatHistoryStore
@@ -767,6 +769,7 @@ function AuthenticatedAppInner() {
           onOpen={joinGlossary.open}
         />
       </KbSearchProvider>
+      </ComposerDraftsProvider>
     </AppNavProvider>
   );
 }

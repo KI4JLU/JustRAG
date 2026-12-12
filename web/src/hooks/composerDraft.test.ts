@@ -197,3 +197,48 @@ describe('createComposerDraft.entries and hydrate', () => {
     expect(draft.get()).toBe('typed');
   });
 });
+
+describe('watchDraft: whether a chat holds unsent text', () => {
+  it('tells only when a slot gains or loses text, on screen or parked', () => {
+    const draft = createComposerDraft(draftKeyFor(null, 'c1'));
+    const c1 = draftKeyFor(null, 'c1');
+    const heard = vi.fn();
+    const stop = draft.watchDraft(c1, heard);
+    expect(draft.hasDraft(c1)).toBe(false);
+
+    draft.set('H');
+    draft.set('Hallo');
+    draft.set('Hallo Welt');
+    expect(draft.hasDraft(c1)).toBe(true);
+    expect(heard).toHaveBeenCalledTimes(1);
+
+    // Parked by a chat switch: still a draft, no news.
+    draft.switchTo(draftKeyFor(null, 'c2'));
+    expect(draft.hasDraft(c1)).toBe(true);
+    expect(heard).toHaveBeenCalledTimes(1);
+
+    draft.drop(c1);
+    expect(draft.hasDraft(c1)).toBe(false);
+    expect(heard).toHaveBeenCalledTimes(2);
+
+    stop();
+    draft.restore(c1, 'wieder');
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it('hears a first send carry the text to the saved chat, and texts saved earlier', () => {
+    const draft = createComposerDraft(draftKeyFor('kb1', null));
+    const saved = draftKeyFor(null, 'c9');
+    const later = draftKeyFor(null, 'c8');
+    const heard = vi.fn();
+    const heardLater = vi.fn();
+    draft.watchDraft(saved, heard);
+    draft.watchDraft(later, heardLater);
+    draft.set('Frage');
+    draft.rekey(saved);
+    expect(heard).toHaveBeenCalledTimes(1);
+    draft.hydrate({ [later]: 'aus der letzten Sitzung' });
+    expect(draft.hasDraft(later)).toBe(true);
+    expect(heardLater).toHaveBeenCalledTimes(1);
+  });
+});

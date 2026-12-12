@@ -1358,6 +1358,7 @@ export const translations = {
     chatTurnRunning: { de: 'Antwort wird erstellt', en: 'Answer in progress' },
     chatTurnNeedsInput: { de: 'Wartet auf deine Antwort', en: 'Waiting for your answer' },
     chatTurnUnread: { de: 'Neue Antwort', en: 'New answer' },
+    chatDraftUnsent: { de: 'Entwurf nicht gesendet', en: 'Unsent draft' },
     chatMarkedUnread: { de: 'Ungelesen', en: 'Unread' },
     markChatUnread: { de: 'Als ungelesen markieren', en: 'Mark as unread' },
     markChatRead: { de: 'Als gelesen markieren', en: 'Mark as read' },
