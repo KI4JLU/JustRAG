@@ -1,3 +1,5 @@
+import type { Language } from '../i18n/translations';
+
 /*
  * The admin-set system notice (site_config `system_notice_*`, global-only and
  * public). The server validates the values at save time; this module turns
@@ -92,8 +94,17 @@ function fnv1a(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
+/** The English body selects the English version, whose headline is optional. */
+export function localizedNoticeCopy(
+  copy: { title?: string; text?: string; titleEn?: string; textEn?: string }, language: Language,
+) {
+  const textEn = copy.textEn?.trim();
+  if (language === 'en' && textEn) return { title: copy.titleEn?.trim() ?? '', text: textEn };
+  return { title: copy.title?.trim() ?? '', text: copy.text?.trim() ?? '' };
+}
+
 /** The notice to show, or null when it is off or has no text. */
-export function readSystemNotice(configs: Record<string, string | undefined>): SystemNotice | null {
+export function readSystemNotice(configs: Record<string, string | undefined>, language: Language = 'de'): SystemNotice | null {
   if (configs.system_notice_enabled !== 'true') return null;
   const text = (configs.system_notice_text ?? '').trim();
   if (!text) return null;
@@ -108,11 +119,16 @@ export function readSystemNotice(configs: Record<string, string | undefined>): S
     ? { href: normalizeNoticeHref(href), label: (configs.system_notice_link_label ?? '').trim() }
     : null;
   const title = (configs.system_notice_title ?? '').trim();
+  const titleEn = configs.system_notice_title_en?.trim() ?? '';
+  const textEn = configs.system_notice_text_en?.trim() ?? '';
+  const copy = localizedNoticeCopy({ title, text, titleEn, textEn }, language);
   const parts: unknown[] = [title, text, tone, dismissible, link?.href ?? '', link?.label ?? ''];
   // Only a placement other than the tone's own joins the stamp: storing the
   // one the tone implied anyway changes nothing a user sees, and notices from
   // before the setting keep the stamp their dismissals were saved under.
   if (placement !== systemNoticePlacement(tone)) parts.push(placement);
+  // One first-seen time and dismissal across UI languages, including legacy notices.
+  if (textEn) parts.push(titleEn, textEn);
   const version = fnv1a(JSON.stringify(parts));
-  return { title, text, tone, placement, dismissible, link, version };
+  return { ...copy, tone, placement, dismissible, link, version };
 }

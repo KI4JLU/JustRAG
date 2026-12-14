@@ -62,7 +62,7 @@ var systemNoticePlacements = map[string]bool{
 // characters, text at most 1000, a known tone, a safe link (see
 // validateSystemNoticeURL). The notification history uses it when an admin
 // edits an announcement mirrored from a notice. The error names the field.
-func ValidateNoticeContent(title, text, tone, linkURL, linkLabel string) error {
+func ValidateNoticeContent(title, text, titleEn, textEn, tone, linkURL, linkLabel string) error {
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("text: must not be empty")
 	}
@@ -72,6 +72,8 @@ func ValidateNoticeContent(title, text, tone, linkURL, linkLabel string) error {
 	}{
 		{"title", validateMaxRunes(systemNoticeTitleMaxRunes)(title)},
 		{"text", validateMaxRunes(systemNoticeTextMaxRunes)(text)},
+		{"titleEn", validateMaxRunes(systemNoticeTitleMaxRunes)(titleEn)},
+		{"textEn", validateMaxRunes(systemNoticeTextMaxRunes)(textEn)},
 		{"tone", validateSystemNoticeTone(tone)},
 		{"linkLabel", validateMaxRunes(systemNoticeLabelMaxRunes)(linkLabel)},
 	}
@@ -174,6 +176,8 @@ type systemNoticeTemplate struct {
 	Name        string `json:"name"`
 	Title       string `json:"title,omitempty"`
 	Text        string `json:"text"`
+	TitleEn     string `json:"titleEn,omitempty"`
+	TextEn      string `json:"textEn,omitempty"`
 	Tone        string `json:"tone"`
 	Placement   string `json:"placement,omitempty"`
 	Dismissible bool   `json:"dismissible"`
@@ -206,28 +210,11 @@ func validateSystemNoticeTemplates(v string) error {
 		if utf8.RuneCountInString(name) > systemNoticeTemplateNameMaxLen {
 			return fmt.Errorf("template %d: name must be at most %d characters", i+1, systemNoticeTemplateNameMaxLen)
 		}
-		if err := validateMaxRunes(systemNoticeTitleMaxRunes)(tpl.Title); err != nil {
-			return fmt.Errorf("template %d: title %w", i+1, err)
-		}
-		if strings.TrimSpace(tpl.Text) == "" {
-			return fmt.Errorf("template %d: text is required", i+1)
-		}
-		if err := validateMaxRunes(systemNoticeTextMaxRunes)(tpl.Text); err != nil {
-			return fmt.Errorf("template %d: text %w", i+1, err)
-		}
-		if err := validateSystemNoticeTone(tpl.Tone); err != nil {
-			return fmt.Errorf("template %d: tone %w", i+1, err)
+		if err := ValidateNoticeContent(tpl.Title, tpl.Text, tpl.TitleEn, tpl.TextEn, tpl.Tone, tpl.LinkURL, tpl.LinkLabel); err != nil {
+			return fmt.Errorf("template %d: %w", i+1, err)
 		}
 		if err := validateSystemNoticePlacement(tpl.Placement); err != nil {
 			return fmt.Errorf("template %d: placement %w", i+1, err)
-		}
-		if tpl.LinkURL != "" {
-			if err := validateSystemNoticeURL(tpl.LinkURL); err != nil {
-				return fmt.Errorf("template %d: link %w", i+1, err)
-			}
-		}
-		if err := validateMaxRunes(systemNoticeLabelMaxRunes)(tpl.LinkLabel); err != nil {
-			return fmt.Errorf("template %d: link label %w", i+1, err)
 		}
 	}
 	return nil
@@ -238,7 +225,9 @@ var systemNoticeKeys = map[string]bool{
 	"system_notice_templates":   true,
 	"system_notice_enabled":     true,
 	"system_notice_title":       true,
+	"system_notice_title_en":    true,
 	"system_notice_text":        true,
+	"system_notice_text_en":     true,
 	"system_notice_tone":        true,
 	"system_notice_placement":   true,
 	"system_notice_dismissible": true,
@@ -318,7 +307,9 @@ func (h *Handler) UpdateSystemNotice(w http.ResponseWriter, r *http.Request) {
 var noticeContentKeys = map[string]bool{
 	"system_notice_enabled":    true,
 	"system_notice_title":      true,
+	"system_notice_title_en":   true,
 	"system_notice_text":       true,
+	"system_notice_text_en":    true,
 	"system_notice_tone":       true,
 	"system_notice_link_url":   true,
 	"system_notice_link_label": true,

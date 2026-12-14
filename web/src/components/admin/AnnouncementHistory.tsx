@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Megaphone, Pencil, Trash2 } from 'lucide-react';
 import {
     ActionMenu, Badge, Button, Card, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
@@ -33,7 +33,7 @@ type Status = 'loading' | 'ready' | 'error';
  * It sits inside the notice editor's form: every button is `type="button"`,
  * or a click would save (and publish) the draft.
  */
-export function AnnouncementHistory() {
+export const AnnouncementHistory = memo(function AnnouncementHistory() {
     const { t, language } = useTheme();
     const siteConfigs = useOptionalSiteConfigs();
     const [items, setItems] = useState<PastAnnouncement[]>([]);
@@ -152,7 +152,7 @@ export function AnnouncementHistory() {
             {editing && <AnnouncementEditDialog item={editing} onClose={() => setEditing(null)} onSaved={reload} />}
         </Card>
     );
-}
+});
 
 interface RowActions {
     edit: (a: PastAnnouncement) => void;
@@ -174,6 +174,7 @@ function HistoryRow({ item, appName, language, t, actions }: {
         { id: item.id, type: item.type, category: 'announcements', createdAt: item.createdAt, data: item.data },
         t,
         appName,
+        language,
     );
     const tone = SYSTEM_NOTICE_TONES.find((x): x is SystemNoticeTone => x === item.data.tone);
     const meta = [

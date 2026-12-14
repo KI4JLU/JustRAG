@@ -39,7 +39,7 @@ import { fill, notificationCopy } from './notificationCopy';
 const ECHO_MS = 5_000;
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
-  const { t } = useTheme();
+  const { t, language } = useTheme();
   const turns = useChatTurns();
   const { siteConfigs, token, user } = useAuth();
   const userId = user?.id;
@@ -53,12 +53,10 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   // one is older than what is shown and must not roll it back.
   const streamVersion = useRef(0);
   const appName = appNameFrom(siteConfigs).product;
-  const tRef = useRef(t);
-  const appNameRef = useRef(appName);
+  const copyContext = useRef({ t, appName, language });
   useEffect(() => {
-    tRef.current = t;
-    appNameRef.current = appName;
-  }, [t, appName]);
+    copyContext.current = { t, appName, language };
+  }, [t, appName, language]);
 
   const emit = useCallback((e: NotificationEvent) => {
     listeners.current.forEach((l) => l(e));
@@ -108,9 +106,10 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       onNotification: (n) => {
         expectEcho();
         emit({ kind: 'added', notification: n });
-        const { title } = notificationCopy(n, tRef.current, appNameRef.current);
+        const { t, appName, language } = copyContext.current;
+        const { title } = notificationCopy(n, t, appName, language);
         // A new `n` remounts the text, so the same title twice is announced twice.
-        setAnnouncement((a) => ({ text: fill(tRef.current('notifNewAnnounce'), { title }), n: a.n + 1 }));
+        setAnnouncement((a) => ({ text: fill(t('notifNewAnnounce'), { title }), n: a.n + 1 }));
       },
     }, ctrl.signal, wake, token);
     return () => ctrl.abort();

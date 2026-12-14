@@ -8,7 +8,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { COMPACT_INPUT, COMPACT_TEXTAREA } from '../form/SettingsFieldRow';
 import { AnnouncementHistory } from './AnnouncementHistory';
 import { FooterActions } from './FooterActions';
-import { NoticePreviewFrame, PlacementThumb, TemplatePicker, ToneDot, type SystemNoticeDraft } from './SystemNoticeEditorParts';
+import { EnglishNoticeFields, NoticePreviewFrame, PlacementThumb, TemplatePicker, ToneDot, type SystemNoticeDraft } from './SystemNoticeEditorParts';
 import { PLACEMENT_HELP_KEYS, PLACEMENT_LABEL_KEYS, POSITION_KEYS, TONE_LABEL_KEYS } from './systemNoticeLabels';
 import {
     SYSTEM_NOTICE_PLACEMENTS, SYSTEM_NOTICE_TONES, isSafeNoticeHref, isSystemNoticePlacement, readSystemNotice, systemNoticePlacement,
@@ -53,7 +53,7 @@ interface AdminSystemNoticeTabProps {
  * the admin sees is what users get. Nothing reaches users before Speichern.
  */
 export default function AdminSystemNoticeTab({ siteConfigs, setSiteConfigs, onSubmit, footerSlot, onSaveTemplates }: AdminSystemNoticeTabProps) {
-    const { t } = useTheme();
+    const { t, language } = useTheme();
     const formId = useId();
     const id = useId();
     const ids = {
@@ -74,8 +74,8 @@ export default function AdminSystemNoticeTab({ siteConfigs, setSiteConfigs, onSu
 
     // Previewed whether or not it is switched on — the admin drafts it first.
     const preview = useMemo(
-        () => readSystemNotice({ ...siteConfigs, system_notice_enabled: 'true' }),
-        [siteConfigs],
+        () => readSystemNotice({ ...siteConfigs, system_notice_enabled: 'true' }, language),
+        [siteConfigs, language],
     );
     const shown = enabled && preview !== null;
 
@@ -83,6 +83,8 @@ export default function AdminSystemNoticeTab({ siteConfigs, setSiteConfigs, onSu
     const draft: SystemNoticeDraft | null = text === '' || linkError ? null : {
         title: (siteConfigs.system_notice_title || '').trim(),
         text,
+        titleEn: siteConfigs.system_notice_title_en?.trim() ?? '',
+        textEn: siteConfigs.system_notice_text_en?.trim() ?? '',
         tone,
         // The admin's choice, or none: a template saved without one keeps following its tone.
         placement: isSystemNoticePlacement(siteConfigs.system_notice_placement) ? siteConfigs.system_notice_placement : '',
@@ -94,6 +96,8 @@ export default function AdminSystemNoticeTab({ siteConfigs, setSiteConfigs, onSu
         ...prev,
         system_notice_title: tpl.title,
         system_notice_text: tpl.text,
+        system_notice_title_en: tpl.titleEn ?? '',
+        system_notice_text_en: tpl.textEn ?? '',
         system_notice_tone: tpl.tone,
         system_notice_placement: tpl.placement,
         system_notice_dismissible: tpl.dismissible ? 'true' : 'false',
@@ -179,6 +183,7 @@ export default function AdminSystemNoticeTab({ siteConfigs, setSiteConfigs, onSu
                             <Label htmlFor={ids.title}>{t('systemNoticeTitle')} <span className="font-normal text-on-surface-variant">{t('systemNoticeOptional')}</span></Label>
                             <Input
                                 id={ids.title}
+                                lang="de"
                                 className={COMPACT_INPUT}
                                 value={siteConfigs.system_notice_title || ''}
                                 onChange={e => set('system_notice_title', e.target.value)}
@@ -205,6 +210,7 @@ export default function AdminSystemNoticeTab({ siteConfigs, setSiteConfigs, onSu
                     <Label htmlFor={ids.text}>{t('systemNoticeText')}</Label>
                     <Textarea
                         id={ids.text}
+                        lang="de"
                         className={COMPACT_TEXTAREA}
                         rows={3}
                         value={siteConfigs.system_notice_text || ''}
@@ -213,6 +219,13 @@ export default function AdminSystemNoticeTab({ siteConfigs, setSiteConfigs, onSu
                         maxLength={TEXT_MAX}
                     />
                 </div>
+
+                <EnglishNoticeFields
+                    title={siteConfigs.system_notice_title_en ?? ''}
+                    text={siteConfigs.system_notice_text_en ?? ''}
+                    onTitle={value => set('system_notice_title_en', value)}
+                    onText={value => set('system_notice_text_en', value)}
+                />
 
                 <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
                     <legend className={cn(FIELD_LABEL, 'mb-2 p-0')}>

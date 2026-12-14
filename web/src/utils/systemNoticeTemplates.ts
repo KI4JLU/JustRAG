@@ -13,6 +13,8 @@ export interface SystemNoticeTemplate {
   /** The notice's bold headline; empty for none. */
   title: string;
   text: string;
+  titleEn?: string;
+  textEn?: string;
   tone: SystemNoticeTone;
   /**
    * Empty: none chosen, the notice is placed by its tone (as are templates
@@ -30,13 +32,15 @@ export const SYSTEM_NOTICE_TEMPLATES_MAX = 20;
 export const SYSTEM_NOTICE_TEMPLATE_NAME_MAX = 60;
 
 /**
- * What the section offers before an admin has saved any template. German, like
- * the notices themselves at JLU; the bracketed parts are meant to be filled in.
+ * What the section offers before an admin has saved any template. Bracketed
+ * dates and times are filled in by the admin for each language.
  */
 export const DEFAULT_SYSTEM_NOTICE_TEMPLATES: readonly SystemNoticeTemplate[] = [
   {
     name: 'Wartung angekündigt',
     title: 'Wartung angekündigt',
+    titleEn: 'Scheduled maintenance',
+    textEn: 'The service will be unavailable on [date] from [start time] to [end time]. Please save any important results beforehand.',
     text: 'Am [Datum] zwischen [Uhrzeit] und [Uhrzeit] Uhr ist der Dienst nicht erreichbar. Bitte sichere vorher wichtige Ergebnisse.',
     tone: 'warning',
     placement: 'banner',
@@ -47,6 +51,8 @@ export const DEFAULT_SYSTEM_NOTICE_TEMPLATES: readonly SystemNoticeTemplate[] = 
   {
     name: 'Dienst nicht verfügbar',
     title: 'Dienst nicht verfügbar',
+    titleEn: 'Service unavailable',
+    textEn: 'We are working to restore service.',
     text: 'Wir arbeiten an der Behebung.',
     tone: 'error',
     placement: 'banner',
@@ -57,6 +63,8 @@ export const DEFAULT_SYSTEM_NOTICE_TEMPLATES: readonly SystemNoticeTemplate[] = 
   {
     name: 'Testbetrieb',
     title: 'Testbetrieb',
+    titleEn: 'Trial operation',
+    textEn: 'Responses may contain errors. Please check important details against the sources.',
     text: 'Antworten können Fehler enthalten – prüfe wichtige Angaben bitte in den Quellen.',
     tone: 'info',
     placement: 'inline',
@@ -67,6 +75,8 @@ export const DEFAULT_SYSTEM_NOTICE_TEMPLATES: readonly SystemNoticeTemplate[] = 
   {
     name: 'Hohe Auslastung',
     title: 'Hohe Auslastung',
+    titleEn: 'High demand',
+    textEn: 'Responses may take longer than usual.',
     text: 'Antworten können länger dauern.',
     tone: 'warning',
     placement: 'inline',
@@ -77,6 +87,8 @@ export const DEFAULT_SYSTEM_NOTICE_TEMPLATES: readonly SystemNoticeTemplate[] = 
   {
     name: 'Datenschutzhinweis',
     title: 'Datenschutz',
+    titleEn: 'Privacy',
+    textEn: 'Please only enter personal or confidential data that is approved for use with this service.',
     text: 'Bitte gib keine personenbezogenen oder vertraulichen Daten ein, die nicht für diesen Dienst freigegeben sind.',
     tone: 'neutral',
     placement: 'inline',
@@ -94,6 +106,8 @@ function isTemplate(value: unknown): value is SystemNoticeTemplate {
     && typeof v.dismissible === 'boolean'
     && (v.placement === undefined || v.placement === '' || isSystemNoticePlacement(v.placement))
     && (v.title === undefined || typeof v.title === 'string')
+    && (v.titleEn === undefined || typeof v.titleEn === 'string')
+    && (v.textEn === undefined || typeof v.textEn === 'string')
     && (v.linkUrl === undefined || typeof v.linkUrl === 'string')
     && (v.linkLabel === undefined || typeof v.linkLabel === 'string');
 }
@@ -108,13 +122,23 @@ export function readSystemNoticeTemplates(raw: string | undefined): SystemNotice
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [...DEFAULT_SYSTEM_NOTICE_TEMPLATES];
-    return parsed.filter(isTemplate).map(tpl => ({
-      ...tpl,
-      title: tpl.title ?? '',
-      placement: tpl.placement ?? '',
-      linkUrl: tpl.linkUrl ?? '',
-      linkLabel: tpl.linkLabel ?? '',
-    }));
+    return parsed.filter(isTemplate).map(tpl => {
+      // Only pre-bilingual copies of an unchanged shipped template get its translation.
+      if (tpl.titleEn === undefined && tpl.textEn === undefined) {
+        const original = DEFAULT_SYSTEM_NOTICE_TEMPLATES.find(ex =>
+          ex.name === tpl.name && ex.title === tpl.title && ex.text === tpl.text &&
+          ex.tone === tpl.tone && ex.placement === tpl.placement && ex.dismissible === tpl.dismissible &&
+          ex.linkUrl === tpl.linkUrl && ex.linkLabel === tpl.linkLabel);
+        if (original) return { ...original };
+      }
+      return {
+        ...tpl,
+        title: tpl.title ?? '',
+        placement: tpl.placement ?? '',
+        linkUrl: tpl.linkUrl ?? '',
+        linkLabel: tpl.linkLabel ?? '',
+      };
+    });
   } catch {
     return [...DEFAULT_SYSTEM_NOTICE_TEMPLATES];
   }

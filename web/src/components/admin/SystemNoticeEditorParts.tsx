@@ -1,13 +1,13 @@
 import { useId, useState } from 'react';
 import { Bookmark, ChevronDown, Trash2 } from 'lucide-react';
 import {
-    Button, Input, Label, Popover, PopoverContent, PopoverTrigger, Separator, cn,
+    Button, Input, Label, Popover, PopoverContent, PopoverTrigger, Separator, Textarea, cn,
 } from '@ki4jlu/design-system';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useModalContext } from '../../contexts/ModalContext';
-import { COMPACT_INPUT } from '../form/SettingsFieldRow';
+import { COMPACT_INPUT, COMPACT_TEXTAREA } from '../form/SettingsFieldRow';
 import { SystemNoticeAlert } from '../shell/SystemNotice';
-import { systemNoticePlacement, type SystemNotice, type SystemNoticePlacement, type SystemNoticeTone } from '../../utils/systemNotice';
+import { localizedNoticeCopy, systemNoticePlacement, type SystemNotice, type SystemNoticePlacement, type SystemNoticeTone } from '../../utils/systemNotice';
 import { PLACEMENT_LABEL_KEYS, TONE_LABEL_KEYS } from './systemNoticeLabels';
 import {
     SYSTEM_NOTICE_TEMPLATES_MAX, SYSTEM_NOTICE_TEMPLATE_NAME_MAX, hasSystemNoticeTemplateNamed,
@@ -93,6 +93,28 @@ export function NoticePreviewFrame({ notice }: { notice: SystemNotice }) {
     );
 }
 
+/** Optional English copy for the live notice and the announcement history editor. */
+export function EnglishNoticeFields({ title, text, onTitle, onText }: {
+    title: string;
+    text: string;
+    onTitle: (value: string) => void;
+    onText: (value: string) => void;
+}) {
+    const { t } = useTheme();
+    const id = useId();
+    return (
+        <div className="flex flex-col gap-2">
+            <Label htmlFor={`${id}-title`}>{t('systemNoticeTitleEn')}</Label>
+            <Input id={`${id}-title`} lang="en" className={COMPACT_INPUT} maxLength={80}
+                value={title} onChange={e => onTitle(e.target.value)} />
+            <Label htmlFor={`${id}-text`}>{t('systemNoticeTextEn')}</Label>
+            <Textarea id={`${id}-text`} lang="en" className={COMPACT_TEXTAREA} rows={3} maxLength={1000}
+                value={text} onChange={e => onText(e.target.value)} aria-describedby={`${id}-help`} />
+            <p id={`${id}-help`} className="m-0 text-sm text-on-surface-variant">{t('systemNoticeEnglishHelp')}</p>
+        </div>
+    );
+}
+
 /** The form as a template, without a name yet. */
 export type SystemNoticeDraft = Omit<SystemNoticeTemplate, 'name'>;
 
@@ -118,7 +140,7 @@ interface TemplatePickerProps {
  * template stores the list at once, apart from the notice being edited.
  */
 export function TemplatePicker({ id, templates, draft, onApply, onSaveTemplates }: TemplatePickerProps) {
-    const { t } = useTheme();
+    const { t, language } = useTheme();
     const { showConfirm } = useModalContext();
     const [open, setOpen] = useState(false);
     const [name, setName] = useState('');
@@ -176,7 +198,7 @@ export function TemplatePicker({ id, templates, draft, onApply, onSaveTemplates 
                                     <span className="flex min-w-0 flex-col">
                                         <span className="truncate text-sm font-medium text-on-surface">{tpl.name}</span>
                                         <span className="truncate text-xs text-on-surface-variant">
-                                            {t(TONE_LABEL_KEYS[tpl.tone])} · {t(PLACEMENT_LABEL_KEYS[systemNoticePlacement(tpl.tone, tpl.placement)])} · {tpl.text}
+                                            {t(TONE_LABEL_KEYS[tpl.tone])} · {t(PLACEMENT_LABEL_KEYS[systemNoticePlacement(tpl.tone, tpl.placement)])} · {localizedNoticeCopy(tpl, language).text}
                                         </span>
                                     </span>
                                 </Button>

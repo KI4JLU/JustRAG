@@ -54,6 +54,10 @@ func TestValidateGlobalValues_SystemNotice(t *testing.T) {
 		{"system_notice_text", strings.Repeat("ä", 1001), true},
 		{"system_notice_title", strings.Repeat("ö", 80), false},
 		{"system_notice_title", strings.Repeat("ö", 81), true},
+		{"system_notice_text_en", strings.Repeat("ä", 1000), false},
+		{"system_notice_text_en", strings.Repeat("ä", 1001), true},
+		{"system_notice_title_en", strings.Repeat("ö", 80), false},
+		{"system_notice_title_en", strings.Repeat("ö", 81), true},
 		{"system_notice_link_label", strings.Repeat("ü", 80), false},
 		{"system_notice_link_label", strings.Repeat("ü", 81), true},
 
@@ -103,13 +107,13 @@ func TestValidateGlobalValues_SystemNotice(t *testing.T) {
 }
 
 // TestGetSiteConfig_SystemNoticeIsPublic — the notice is for every user, so a
-// regular user's GET must carry all eight keys. Without the allowlist entries
+// regular user's GET must carry all notice content and display keys. Without the allowlist entries
 // the handler drops them and the notice never renders for non-admins.
 func TestGetSiteConfig_SystemNoticeIsPublic(t *testing.T) {
 	keys := []string{
 		"system_notice_enabled", "system_notice_title", "system_notice_text", "system_notice_tone",
 		"system_notice_placement", "system_notice_dismissible", "system_notice_link_url",
-		"system_notice_link_label",
+		"system_notice_link_label", "system_notice_title_en", "system_notice_text_en",
 	}
 	rows := make([]siteconfig.SiteConfigRow, 0, len(keys))
 	for _, k := range keys {
@@ -272,6 +276,9 @@ func TestValidateGlobalValues_SystemNoticeTemplates(t *testing.T) {
 		wantErr     bool
 	}{
 		{"valid", ok, false},
+		{"bilingual", `[{"name":"n","text":"Wartung","titleEn":"Notice","textEn":"Maintenance","tone":"info"}]`, false},
+		{"long English title", `[{"name":"n","text":"t","titleEn":"` + strings.Repeat("a", 81) + `","tone":"info"}]`, true},
+		{"long English text", `[{"name":"n","text":"t","textEn":"` + strings.Repeat("a", 1001) + `","tone":"info"}]`, true},
 		{"empty list (all deleted)", `[]`, false},
 		{"not an array", `{"name":"x"}`, true},
 		{"unknown field", `[{"name":"n","text":"t","tone":"info","html":"<b>"}]`, true},
@@ -338,7 +345,7 @@ func TestValidateNoticeContent(t *testing.T) {
 		{"long label", "", "Text", "info", "/kb/1", long, false},
 	}
 	for _, c := range cases {
-		err := siteconfig.ValidateNoticeContent(c.title, c.text, c.tone, c.linkURL, c.linkLbl)
+		err := siteconfig.ValidateNoticeContent(c.title, c.text, "", "", c.tone, c.linkURL, c.linkLbl)
 		if (err == nil) != c.ok {
 			t.Errorf("%s: err = %v, want ok=%v", c.name, err, c.ok)
 		}

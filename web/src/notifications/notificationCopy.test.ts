@@ -156,6 +156,16 @@ describe('notificationCopy', () => {
     expect(unsafe.action).toBeUndefined();
   });
 
+  it('selects one language for an announcement, including older entries and untitled translations', () => {
+    const data = { title: 'Wartung', text: 'Bitte warten', titleEn: 'Maintenance', textEn: 'Please wait' };
+    const copy = (fields: Record<string, string>, lang: 'en' | 'de') =>
+      notificationCopy(n({ type: 'announcement', data: fields }), t, 'Atlas', lang);
+    expect(copy(data, 'en')).toMatchObject({ title: 'Maintenance', body: 'Please wait' });
+    expect(copy(data, 'de')).toMatchObject({ title: 'Wartung', body: 'Bitte warten' });
+    expect(copy({ ...data, textEn: ' ' }, 'en')).toMatchObject({ title: 'Wartung', body: 'Bitte warten' });
+    expect(copy({ ...data, titleEn: '' }, 'en')).toMatchObject({ title: 'Please wait', body: undefined });
+  });
+
   it('release names the app and the version', () => {
     expect(notificationCopy(n({ type: 'release', category: 'announcements', data: { version: 'v26.12.1' } }), t, 'Atlas').title)
       .toBe('Neu in Atlas: Version v26.12.1');

@@ -4,6 +4,15 @@ import { isExternalNoticeHref, isSafeNoticeHref, readSystemNotice } from './syst
 const ON = { system_notice_enabled: 'true', system_notice_text: 'Wartung am Freitag' };
 
 describe('readSystemNotice', () => {
+  it('keeps the first sighting and dismissal across languages and renews them for edited translations', () => {
+    const configs = { ...ON, system_notice_title: 'Wartung', system_notice_text_en: 'Maintenance' };
+    const german = readSystemNotice(configs, 'de')!;
+    const english = readSystemNotice(configs, 'en')!;
+    expect(german).toMatchObject({ title: 'Wartung', text: ON.system_notice_text });
+    expect(english).toMatchObject({ title: '', text: 'Maintenance', version: german.version });
+    expect(readSystemNotice({ ...configs, system_notice_text_en: 'Back online' }, 'en')!.version).not.toBe(english.version);
+  });
+
   it('is null while switched off or without text', () => {
     expect(readSystemNotice({})).toBeNull();
     expect(readSystemNotice({ ...ON, system_notice_enabled: 'false' })).toBeNull();
