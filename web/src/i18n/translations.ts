@@ -1819,7 +1819,7 @@ export const translations = {
     kbCardNeverUsed: { de: 'noch nie', en: 'never' },
     kbListColTopic: { de: 'Thema', en: 'Topic' },
     kbListColSources: { de: 'Quellen', en: 'Sources' },
-    kbListColLastActive: { de: 'Zuletzt aktiv', en: 'Last active' },
+    kbListColLastUsed: { de: 'Zuletzt genutzt', en: 'Last used' },
     kbListColSharing: { de: 'Freigabe', en: 'Sharing' },
     kbListColAsOf: { de: 'Stand', en: 'As of' },
     kbCardUpdated: { de: 'Aktualisiert', en: 'Updated' },

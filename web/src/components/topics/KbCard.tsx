@@ -233,7 +233,7 @@ export function KbListHeader({ t, showRole = false }: { t: T; showRole?: boolean
       <span>{t('kbListColTopic')}</span>
       {showRole && <span className="text-right md:text-left">{t('kbListColAccess')}</span>}
       <span className="text-right">{t('kbListColSources')}</span>
-      <span className="text-right">{t('kbListColLastActive')}</span>
+      <span className="text-right">{t('kbListColLastUsed')}</span>
       <span className="text-right">{t('kbListColSharing')}</span>
       <span className="w-14" />
     </div>

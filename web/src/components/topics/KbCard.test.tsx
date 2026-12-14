@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { KbRoleBadge, PrivateKbCard } from './KbCard';
+import { KbListHeader, KbRoleBadge, PrivateKbCard } from './KbCard';
 import { translations, type Language } from '../../i18n/translations';
 import type { KnowledgeBase } from '../../types';
 
@@ -149,6 +149,17 @@ describe('PrivateKbCard meta lines', () => {
  * every fixture but the legacy one is owned by 'user-9', so the owner column
  * decides nothing there.
  * ------------------------------------------------------------------------- */
+// ORACLE: translations.ts kbListColLastUsed — the list column holds the
+// caller's own last use („noch nie" without one), so its header says „Zuletzt
+// genutzt", not everyone's „Zuletzt aktiv".
+describe('KbListHeader', () => {
+  it('labels the last-use column as the caller\'s own use', () => {
+    const { container } = render(<KbListHeader t={tFor('de')} />);
+    const labels = Array.from(container.querySelectorAll('span')).map((s) => s.textContent);
+    expect(labels).toEqual(['Thema', 'Quellen', 'Zuletzt genutzt', 'Freigabe', '']);
+  });
+});
+
 describe('PrivateKbCard share item', () => {
   // Radix's dropdown measures and captures pointers, which jsdom lacks, and
   // its open path waits on real timers.
