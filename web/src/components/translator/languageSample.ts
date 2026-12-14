@@ -9,6 +9,9 @@
  * for every language the translator offers.
  */
 
+import { renderLatex } from './formatLatex';
+import { detectFormat } from './textFormat';
+
 /** A tag of HTML, XML or JSX: `<p>`, `</div>`, `<br/>`, `<my-element a="b">`. */
 const TAG = /<\/?[A-Za-z][\w:.-]*(?:\s[^<>]*)?\/?>/g;
 /** Blocks whose content is code or styling, never prose. */
@@ -60,12 +63,13 @@ function hasMarkup(text: string): boolean {
 function hasCode(text: string): boolean {
   const lines = text.split('\n').filter((line) => line.trim());
   if (lines.length === 0) return false;
-  const code = lines.filter((line) => CODE_LINE.test(line)).length;
+  // As `detectFormat` counts them: a keyword alone opens prose too („if you could …").
+  const code = lines.filter((line) => CODE_LINE.test(line) && /[;{}()=[\]<>:$#]/.test(line)).length;
   return lines.length === 1 ? code === 1 && /[;{}()=]/.test(lines[0]!) : code / lines.length >= 0.3;
 }
 
 /** `&auml;`, `&#228;`, `&nbsp;` and the like as the characters they stand for. */
-function decodeEntities(text: string): string {
+export function decodeEntities(text: string): string {
   if (!text.includes('&')) return text;
   if (typeof document !== 'undefined') {
     // A textarea's content is text, never parsed as markup: nothing in it runs or loads.
@@ -151,8 +155,22 @@ export function languageSample(text: string, max: number): string {
   // The formatted source field hands over markdown: typed markup arrives escaped (`&lt;div&gt;`,
   // `\<div\>`, `snake\_case`). It is read as what was typed.
   const trimmed = unescapeMarkdown(text).trim();
-  let body = trimmed.replace(MD_FENCE, ' ').replace(MD_INLINE_CODE, ' ');
+  // Backticks are inline code only in prose: in code they open a template, whose text is prose.
+  // Prose is told by the text around the spans (`getUser()` in a sentence does not make it code).
+  const format = detectFormat(trimmed.replace(MD_INLINE_CODE, ' '));
+  const prose = format.kind === 'plain' || format.kind === 'markdown';
+  let body = trimmed.replace(MD_FENCE, ' ');
+  if (prose) body = body.replace(MD_INLINE_CODE, ' ');
   if (!body.trim()) body = trimmed;
+  // LaTeX: its commands are English; the text between them is what the document is written in.
+  if (detectFormat(body).kind === 'latex') {
+    try {
+      return proseSample(renderLatex(body).runs.map((run) => run.text), max);
+    } catch {
+      // Nested too deep to read: nothing to tell the language by.
+      return '';
+    }
+  }
   const markup = hasMarkup(body);
   const code = hasCode(markup ? body.replace(CODE_BLOCKS, ' ').replace(TAG, '\n') : body);
   if (!markup && !code) return clip(body === trimmed ? trimmed : body.replace(/\s+/g, ' ').trim(), max);
@@ -161,6 +179,11 @@ export function languageSample(text: string, max: number): string {
   // lines that look like code are not prose.
   const between = markup ? markupPieces(body).filter((piece) => !code || !CODE_LINE.test(piece)) : [];
   const pieces = [...between, ...(code ? codePieces(body) : [])];
+  return proseSample(pieces, max);
+}
+
+/** The pieces with prose in them, the most prose first, at most `max` characters; `''` for none. */
+function proseSample(pieces: readonly string[], max: number): string {
   const seen = new Set<string>();
   const prose: Array<{ line: string; weight: number }> = [];
   for (const piece of pieces) {

@@ -19,20 +19,26 @@ export function escapeHtml(text: string): string {
  * menu rows' hover fill (`surface-container-high`), the selected row's `secondary-container`,
  * the success/error container pairs of Badge, and the smallest radius token (`radius-DEFAULT`).
  */
+/** The word the sentence menu was opened on stands out within its marked sentence. */
+const WORD = 'word-item rounded-DEFAULT data-active:bg-primary-container data-active:text-on-primary-container';
+
 export const BOARD_CLASSES = {
   sentence:
     'sentence-item cursor-pointer rounded-DEFAULT transition-colors hover:bg-surface-container-high data-active:bg-secondary-container data-active:text-on-secondary-container',
   loading: 'animate-pulse rounded-DEFAULT bg-surface-container-high text-transparent',
-  word: 'word-item',
+  word: WORD,
   // Markup reads as the source field shows it: same font and colour, so both line up.
   tag: 'word-item',
-  highlight: 'word-item border-b-2 border-success',
+  highlight: `${WORD} border-b-2 border-success`,
   inserted: 'rounded-DEFAULT bg-success-container px-0.5 text-on-success-container',
   deleted: 'rounded-DEFAULT bg-error-container px-0.5 text-on-error-container line-through',
   arrow: 'text-on-surface-variant',
   sourceSentence: 'rounded-DEFAULT',
   sourceActive: 'rounded-DEFAULT bg-secondary-container text-on-secondary-container',
   sourceHover: 'rounded-DEFAULT bg-surface-container-high',
+  // A sentence of the formatted source: opened or pointed at by its attributes, set in place.
+  sourceMarkable:
+    'rounded-DEFAULT transition-colors data-active:bg-secondary-container data-active:text-on-secondary-container data-marked:bg-surface-container-high',
 } as const;
 
 /**

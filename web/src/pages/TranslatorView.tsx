@@ -156,6 +156,7 @@ function TranslatorWorkspace({ config, api }: { config: TranslatorConfig; api: T
       onLive={(live) => store.setLive(live)}
       onShowChanges={(show) => store.setShowChanges(show)}
       onFormatted={(formatted) => store.setFormatted(formatted)}
+      onScrollLock={(scrollLock) => store.setScrollLock(scrollLock)}
       onGlossaries={(ids) => store.setGlossaries(ids)}
       onManageGlossaries={() => {
         closeSheet?.();

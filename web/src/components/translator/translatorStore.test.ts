@@ -270,6 +270,16 @@ describe('TranslatorStore', () => {
     expect(store.getState().translate).toMatchObject({ source: '', sourceLang: 'auto', targetSentences: [] });
   });
 
+  it('keeps the translation’s chosen target when a rewrite is cleared', () => {
+    const { store } = setup();
+    store.setTargetLang('fr');
+    store.switchMode('rephrase');
+    store.setSource('Ein Text zum Umschreiben.');
+    store.clearSource();
+    store.switchMode('translate');
+    expect(store.getState().translate.targetLang).toBe('fr');
+  });
+
   it('undoes a changed sentence and knows which ones the user added', async () => {
     const { store } = setup();
     store.setSource('Eins. Zwei drei vier.');
@@ -923,6 +933,31 @@ describe('TranslatorStore: the target follows the source', () => {
     // Plain English stays "Automatisch", and American English is English too: German it is.
     expect(vi.mocked(api.translate).mock.calls[1]![0]).toMatchObject({ source: null, target: 'de' });
     expect(store.getState().translate.targetLang).toBe('de');
+  });
+
+  it('redoes every sentence when detecting an edit moves the target', async () => {
+    const detect = vi.fn(async (): Promise<TranslatorLanguage | null> => 'en-gb');
+    const { store, api } = setup({ detect });
+    store.setSource('One sentence here. Two sentences here.');
+    await store.run();
+    expect(vi.mocked(api.translate).mock.calls[0]![0]).toMatchObject({ target: 'de' });
+    detect.mockResolvedValue('fr');
+    store.setSource('Une phrase ici. Two sentences here.');
+    await store.run();
+    // Kept sentences would still be German while the rest turns English.
+    expect(vi.mocked(api.translate).mock.calls[1]![0]).toMatchObject({ source: 'fr', target: 'en-gb' });
+    expect(vi.mocked(api.translate).mock.calls[1]![0].text).toHaveLength(2);
+    expect(store.hasChanges).toBe(false);
+  });
+
+  it('redoes every sentence when the text turns into another format', async () => {
+    const { store, api } = setup();
+    store.setSource('Eins hier. Zwei hier.');
+    await store.run();
+    store.setSource('<p>Eins hier.</p> Zwei hier.');
+    await store.run();
+    expect(vi.mocked(api.translate).mock.calls[1]![0]).toMatchObject({ format: 'html' });
+    expect(vi.mocked(api.translate).mock.calls[1]![0].text).toHaveLength(2);
   });
 
   it('switches the target as soon as typing shows the language', async () => {
