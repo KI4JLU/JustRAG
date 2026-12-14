@@ -27,7 +27,8 @@
 //
 // Issue status: GitHub keeps a status on the issue itself (the org's planning
 // statuses, shown on the cards) apart from the board's Status field. The web UI
-// sets both when a card moves; the API does not, so setStatus writes both.
+// sets both when a card moves; the API does not, so setStatus writes both,
+// and a close by this script sets the issue status to Done.
 //
 // Logs carry issue and PR numbers only, never Atlas titles: this repo's
 // Action logs are public and Atlas is private.
@@ -40,6 +41,7 @@ const PROJECT_NUMBER = Number(process.env.ATLAS_PROJECT_NUMBER || 1);
 const STATUS_IN_PROGRESS = process.env.STATUS_IN_PROGRESS || 'In progress';
 const STATUS_IN_REVIEW = process.env.STATUS_IN_REVIEW || 'In review';
 const STATUS_TODO = process.env.STATUS_TODO || 'Todo';
+const STATUS_DONE = process.env.STATUS_DONE || 'Done';
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const DRY_RUN = process.env.DRY_RUN === 'true';
 
@@ -181,10 +183,17 @@ class Atlas {
     if (!statuses) return;
     const status = statuses.find((s) => s.name.toLowerCase() === name.toLowerCase());
     if (!status) return this.core.warning(`issue status "${name}" not found in ${ORG}`);
-    if (issue.status?.id === status.id) return;
-    const change = `Atlas#${issue.number} issue status: ${issue.status?.name ?? 'none'} -> ${status.name}`;
-    if (DRY_RUN) return this.core.info(`[dry run] ${change}`);
     try {
+      // Read here, not in issue(): a token that can't read the issue status
+      // must not break the board sync.
+      const { node } = await this.github.graphql(
+        `query($issue: ID!) { node(id: $issue) { ... on Issue { status { id name } } } }`,
+        { issue: issue.id },
+      );
+      const current = node?.status;
+      if (current?.id === status.id) return;
+      const change = `Atlas#${issue.number} issue status: ${current?.name ?? 'none'} -> ${status.name}`;
+      if (DRY_RUN) return this.core.info(`[dry run] ${change}`);
       await this.github.graphql(
         `mutation($issue: ID!, $status: ID!) {
           setIssueStatus(input: { issueId: $issue, statusId: $status }) { clientMutationId }
@@ -203,7 +212,6 @@ class Atlas {
         repository(owner: $owner, name: $repo) {
           issue(number: $number) {
             id number state
-            status { id name }
             parent { number state repository { nameWithOwner } }
             subIssuesSummary { total completed }
             timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) {
@@ -332,6 +340,9 @@ class Atlas {
       await this.github.rest.issues.update({ ...ATLAS, issue_number: number, state: 'closed', state_reason: 'completed' });
       this.core.info(`closed Atlas#${number}`);
     }
+    // The board's "Item closed" workflow moves the card; the issue status
+    // does not follow it on its own.
+    await this.setIssueStatus(issue, STATUS_DONE);
     await this.closeParentIfDone(issue.parent, number, DRY_RUN);
   }
 
