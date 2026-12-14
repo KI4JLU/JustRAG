@@ -200,6 +200,7 @@ func (s *PGStore) Catalog(ctx context.Context, p Params) ([]CatalogEntry, int, e
 // staged read-only rule (kbaccess.StagedReadOnly) is left out on purpose:
 // such a reader opens the topic and reads it (see CatalogEntry.CanOpen).
 func canOpen(e CatalogEntry, sysRole string) bool {
+	// Every catalog entry is public: Shared adds no rung there (IsGlobal's).
 	kb := &kbaccess.KnowledgeBase{ID: e.ID, IsGlobal: true, IsPublished: e.IsPublished}
 	member := ""
 	if e.MyRole != nil {

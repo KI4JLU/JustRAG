@@ -133,7 +133,10 @@ const kbStatsJoins = `
            FROM files f WHERE f.kb_id = kb.id
        ) fs ON true
        LEFT JOIN LATERAL (
-           SELECT COUNT(*) AS turn_count, MAX(created_at) AS last_activity_at
+           -- created_at is wall time in the writing session's zone: read
+           -- back in the session zone, as my_last_activity_at.
+           SELECT COUNT(*) AS turn_count,
+                  MAX(created_at) AT TIME ZONE current_setting('TimeZone') AS last_activity_at
            FROM usage_events ue WHERE ue.kb_id = kb.id
        ) us ON true`
 
@@ -158,7 +161,9 @@ const kbSelectColsNoAlias = `id, name, user_id, description,
 // (rather than baked in, the way those constants are) because
 // Create/UpdateKnowledgeBase RETURNING clauses have no "the caller" bind
 // parameter and no `kb`-aliased row to correlate against; only the two list
-// queries below use this. userIDParam is the caller-supplied $N placeholder,
+// queries below use this. It also carries shared (kbaccess.SharedSQL), the
+// one ladder input that is not a knowledge_bases column: KBRow.accessKB needs
+// it for a system admin's rung on a shared KB. userIDParam is the caller-supplied $N placeholder,
 // which differs between ListKnowledgeBases and ListGlobalKnowledgeBases.
 // Correlates against `kb.id`, so the caller's FROM clause must alias
 // knowledge_bases as `kb` (both list queries already do, for kbStatsJoins).
@@ -173,7 +178,8 @@ func kbMembershipCols(userIDParam string) string {
           FROM kb_members gm
           JOIN users g ON g.id = gm.created_by
           LEFT JOIN kb_members gr ON gr.kb_id = gm.kb_id AND gr.user_id = gm.created_by
-         WHERE gm.kb_id = kb.id AND gm.user_id = ` + userIDParam + ` AND gm.created_by <> gm.user_id) AS my_role_granted_by`
+         WHERE gm.kb_id = kb.id AND gm.user_id = ` + userIDParam + ` AND gm.created_by <> gm.user_id) AS my_role_granted_by,
+       ` + kbaccess.SharedSQL + ` AS shared`
 }
 
 // kbUserFilterCols surfaces the caller's own per-user topic filters
@@ -198,12 +204,21 @@ func kbMembershipCols(userIDParam string) string {
 func kbUserFilterCols(userIDParam string, withFilters bool) string {
 	if !withFilters {
 		return `,
-       NULL::boolean AS is_favorite,
-       NULL::text[]  AS user_category_ids`
+       NULL::boolean     AS is_favorite,
+       NULL::text[]      AS user_category_ids,
+       NULL::timestamptz AS my_last_activity_at`
 	}
 	return `,
        EXISTS (SELECT 1 FROM kb_favorites fav
                WHERE fav.kb_id = kb.id AND fav.user_id = ` + userIDParam + `) AS is_favorite,
+       -- The caller's own last use of the topic (the card's „Genutzt"),
+       -- from the same ledger as last_activity_at; index from migration 0143.
+       -- created_at is wall time in the writing session's zone (DEFAULT
+       -- now() on a timestamp column): read back in the session zone, so a
+       -- non-UTC server does not shift it by its offset when pgx decodes it.
+       (SELECT MAX(ue.created_at) FROM usage_events ue
+         WHERE ue.user_id = ` + userIDParam + ` AND ue.kb_id = kb.id)
+         AT TIME ZONE current_setting('TimeZone') AS my_last_activity_at,
        COALESCE((SELECT array_agg(ucl.category_id::text)
                  FROM kb_user_category_links ucl
                  WHERE ucl.kb_id = kb.id AND ucl.user_id = ` + userIDParam + `),
@@ -258,13 +273,15 @@ type kbListRow struct {
 	MyJoinedPublic      bool                `db:"my_joined_public"`
 	MyRoleGrantedBy     []byte              `db:"my_role_granted_by"`
 	MemberCount         int                 `db:"member_count"`
+	Shared              bool                `db:"shared"`
 	Category            []byte              `db:"category"`
 	StartConfigured     bool                `db:"start_configured"`
 	StartColors         *kbstartpage.Colors `db:"start_colors"`
 	// NULL in both columns means the query ran without the per-user
 	// subqueries (kbUserFilterCols withFilters=false).
-	IsFavorite      *bool    `db:"is_favorite"`
-	UserCategoryIDs []string `db:"user_category_ids"`
+	IsFavorite       *bool      `db:"is_favorite"`
+	UserCategoryIDs  []string   `db:"user_category_ids"`
+	MyLastActivityAt *time.Time `db:"my_last_activity_at"`
 }
 
 func toKBRowWithStats(r kbListRow) KBRow {
@@ -276,8 +293,10 @@ func toKBRowWithStats(r kbListRow) KBRow {
 	row.LastIngestedAt = r.LastIngestedAt
 	row.TurnCount = r.TurnCount
 	row.LastActivityAt = r.LastActivityAt
+	row.MyLastActivityAt = r.MyLastActivityAt
 	row.MyRole = r.MyRole
 	row.joinedPublic = r.MyJoinedPublic
+	row.shared = r.Shared
 	if len(r.MyRoleGrantedBy) > 0 {
 		row.RoleGrantedBy = json.RawMessage(r.MyRoleGrantedBy)
 	}
