@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -24,6 +25,11 @@ func TestParseAmountCents(t *testing.T) {
 		{"(-5,00)", []int64{-500}},
 		{"rund 1.234 € und EUR 17", []int64{123400, 1700}},
 		{"Summe 41.267,42.", []int64{4126742}},
+		{"Monteur 3 und Ingenieur 2", nil},
+		{"5 europäische Länder, 2 Eurozone", nil},
+		{"50 Euro", []int64{5000}},
+		{"MwSt 19,00 % und 7,00%", nil},
+		{"19,00 % = 5 €", []int64{500}},
 	}
 	for _, c := range cases {
 		got := ParseAmountCents(c.in)
@@ -47,31 +53,24 @@ func TestParseAmountTextKeepsCurrency(t *testing.T) {
 }
 
 func TestUnsupportedFlagsWrongSum(t *testing.T) {
-	bad := unsupportedNumbers("Summe 38.614,90 €", []string{"total 41267.42"})
+	bad := unsupportedNumbers("Summe 38.614,90 €", []string{"total 41267.42"}, nil)
 	if len(bad) != 1 || bad[0].Text != "38.614,90 €" {
 		t.Fatalf("got %+v", bad)
 	}
 }
 
 func TestSupportedAcrossFormats(t *testing.T) {
-	if bad := unsupportedNumbers("41.267,42 €", []string{"41267.42"}); len(bad) != 0 {
+	if bad := unsupportedNumbers("41.267,42 €", []string{"41267.42"}, nil); len(bad) != 0 {
 		t.Fatalf("got %+v", bad)
 	}
-	if bad := unsupportedNumbers("12,00 € und 38.614,90 €", []string{"12\n", "38614.9"}); len(bad) != 0 {
+	if bad := unsupportedNumbers("12,00 € und 38.614,90 €", []string{"12\n", "38614.9"}, nil); len(bad) != 0 {
 		t.Fatalf("integer / one-decimal stdout: %+v", bad)
 	}
 }
 
 func TestAttachmentAmountIsEvidence(t *testing.T) {
 	att := "15.01.2026 Miete Büro  -1.234,50 EUR\n20.01.2026 Gutschrift 99,00 EUR"
-	if bad := unsupportedNumbers("Die Miete war 1.234,50 €.", []string{att}); len(bad) != 0 {
-		t.Fatalf("got %+v", bad)
-	}
-}
-
-func TestEarlierAnswerIsNotEvidence(t *testing.T) {
-	// The prior AI message is simply not part of the evidence list.
-	if bad := unsupportedNumbers("Es waren 7.777,77 €", []string{"unrelated 1.00"}); len(bad) != 1 {
+	if bad := unsupportedNumbers("Die Miete war 1.234,50 €.", nil, []string{att}); len(bad) != 0 {
 		t.Fatalf("got %+v", bad)
 	}
 }
@@ -87,11 +86,11 @@ func (f fakeOutputs) LoadChatCodeOutputs(context.Context, string) ([]string, err
 
 func TestEarlierCodeOutputIsEvidence(t *testing.T) {
 	h := &Handler{codeOutputs: fakeOutputs{out: []string{"sum=7777.77"}}}
-	if note := h.topicAgentNumberNote(context.Background(), "c1", "de", "Es waren 7.777,77 €", nil); note != "" {
+	if note := h.topicAgentNumberNote(context.Background(), "c1", "de", "Es waren 7.777,77 €", nil, nil); note != "" {
 		t.Fatalf("note %q", note)
 	}
 	h = &Handler{}
-	if note := h.topicAgentNumberNote(context.Background(), "c1", "de", "Es waren 7.777,77 €", nil); note == "" {
+	if note := h.topicAgentNumberNote(context.Background(), "c1", "de", "Es waren 7.777,77 €", nil, nil); note == "" {
 		t.Fatal("no loader: want flagged")
 	}
 }
@@ -111,8 +110,48 @@ func TestNoteCopy(t *testing.T) {
 
 func TestNoSandboxFlagsEveryAmount(t *testing.T) {
 	rules := []string{"Regel: Belege ab 15.02.2026 prüfen, 14 Buchungen."}
-	bad := unsupportedNumbers("Summe 1.000,00 € und 2.000,00 €", rules)
+	bad := unsupportedNumbers("Summe 1.000,00 € und 2.000,00 €", nil, rules)
 	if len(bad) != 2 {
+		t.Fatalf("got %+v", bad)
+	}
+}
+
+func TestParseAmountEuroText(t *testing.T) {
+	got := ParseAmountCents("zahle 50 Euro heute")
+	if len(got) != 1 || got[0].Text != "50 Euro" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestCodeOutputEveryNumberCounts(t *testing.T) {
+	for _, out := range []string{"10\n20\n30\n", "12 13 14"} {
+		for _, n := range []string{"10", "20", "30", "12", "13", "14"} {
+			if !strings.Contains(out, n) {
+				continue
+			}
+			if bad := unsupportedNumbers(n+",00 €", []string{out}, nil); len(bad) != 0 {
+				t.Errorf("%q in %q flagged: %+v", n, out, bad)
+			}
+		}
+	}
+}
+
+func TestCodeOutputFloats(t *testing.T) {
+	for _, out := range []string{"41267.420000000004", "4.1267420000000004e4", "-41267.42"} {
+		if bad := unsupportedNumbers("41.267,42 €", []string{out}, nil); len(bad) != 0 {
+			t.Errorf("%q: %+v", out, bad)
+		}
+	}
+	if bad := unsupportedNumbers("38.614,90 €", []string{"38614.9"}, nil); len(bad) != 0 {
+		t.Errorf("one decimal: %+v", bad)
+	}
+	if bad := unsupportedNumbers("41.267,43 €", []string{"41267.42"}, nil); len(bad) != 1 {
+		t.Errorf("one cent off must flag: %+v", bad)
+	}
+}
+
+func TestPlainNumbersInTextsAreNotEvidence(t *testing.T) {
+	if bad := unsupportedNumbers("2.026,00 €", nil, []string{"Stand 2026, 14 Buchungen"}); len(bad) != 1 {
 		t.Fatalf("got %+v", bad)
 	}
 }

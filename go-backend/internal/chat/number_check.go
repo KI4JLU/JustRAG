@@ -2,9 +2,12 @@ package chat
 
 import (
 	"context"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
@@ -36,9 +39,9 @@ var (
 	amountDE    = regexp.MustCompile(`^\d{1,3}(?:\.\d{3})*,\d{2}$|^\d+,\d{2}$`)
 	amountEN    = regexp.MustCompile(`^\d{1,3}(?:,\d{3})*\.\d{2}$|^\d+\.\d{2}$`)
 	amountInt   = regexp.MustCompile(`^\d{1,3}(?:[.,]\d{3})*$`)
-	// evidenceToken is a number in code output that is no two-decimal
-	// amount: a plain integer or one with a single decimal (print(38614.9)).
-	evidenceToken = regexp.MustCompile(`(?:^|[^\d.,])(\d{1,9})(?:\.(\d))?(?:$|[^\d.,]|[.,]\D|[.,]$)`)
+	// codeNumber is a number token in code output: an integer, a decimal or
+	// a float in exponent form (print(4.1267420000000004e4)).
+	codeNumber = regexp.MustCompile(`\d+(?:\.\d+)?(?:[eE][-+]?\d+)?`)
 )
 
 // ParseAmountCents finds money amounts in s: numbers with exactly two decimals
@@ -77,6 +80,9 @@ func ParseAmountCents(s string) []Amount {
 		var cents int64
 		var ok bool
 		cur := hasCurrencyNear(s, start, end)
+		if !cur && isPercent(s[end:]) {
+			continue
+		}
 		switch {
 		case amountDE.MatchString(digits):
 			cents, ok = decimalToCents(strings.ReplaceAll(digits, ".", ""), ",")
@@ -126,55 +132,86 @@ func hasCurrencyNear(s string, start, end int) bool {
 	return a != start || b != end
 }
 
-// currencySpan widens [start,end) over a €/EUR directly (one space allowed)
-// before or after it.
+// isPercent reports a "%" directly (spaces allowed) after the number.
+func isPercent(after string) bool {
+	return strings.HasPrefix(strings.TrimLeft(after, " "), "%")
+}
+
+// currencyAfter returns the byte length of a currency token at the start of
+// s (€, EUR, Euro; no letter may follow a word), 0 when there is none.
+func currencyAfter(s string) int {
+	if strings.HasPrefix(s, "€") {
+		return len("€")
+	}
+	for _, w := range []string{"euro", "eur"} {
+		if len(s) >= len(w) && strings.EqualFold(s[:len(w)], w) && !startsWithLetter(s[len(w):]) {
+			return len(w)
+		}
+	}
+	return 0
+}
+
+// currencyBefore is currencyAfter for the end of s (no letter may precede
+// a word).
+func currencyBefore(s string) int {
+	if strings.HasSuffix(s, "€") {
+		return len("€")
+	}
+	for _, w := range []string{"euro", "eur"} {
+		if len(s) >= len(w) && strings.EqualFold(s[len(s)-len(w):], w) && !endsWithLetter(s[:len(s)-len(w)]) {
+			return len(w)
+		}
+	}
+	return 0
+}
+
+func startsWithLetter(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return s != "" && unicode.IsLetter(r)
+}
+
+func endsWithLetter(s string) bool {
+	r, _ := utf8.DecodeLastRuneInString(s)
+	return s != "" && unicode.IsLetter(r)
+}
+
+// currencySpan widens [start,end) over a currency token directly (one space
+// allowed) before or after it.
 func currencySpan(s string, start, end int) (int, int) {
 	after := s[end:]
 	trimmed := strings.TrimPrefix(after, " ")
-	skip := len(after) - len(trimmed)
-	switch {
-	case strings.HasPrefix(trimmed, "€"):
-		end += skip + len("€")
-	case hasFoldPrefix(trimmed, "EUR"):
-		end += skip + 3
+	if n := currencyAfter(trimmed); n > 0 {
+		end += len(after) - len(trimmed) + n
 	}
 	before := s[:start]
 	tb := strings.TrimSuffix(before, " ")
-	skipB := len(before) - len(tb)
-	switch {
-	case strings.HasSuffix(tb, "€"):
-		start -= skipB + len("€")
-	case hasFoldSuffix(tb, "EUR"):
-		start -= skipB + 3
+	if n := currencyBefore(tb); n > 0 {
+		start -= len(before) - len(tb) + n
 	}
 	return start, end
 }
 
-func hasFoldPrefix(s, p string) bool { return len(s) >= len(p) && strings.EqualFold(s[:len(p)], p) }
-func hasFoldSuffix(s, p string) bool {
-	return len(s) >= len(p) && strings.EqualFold(s[len(s)-len(p):], p)
-}
-
-// evidenceCents is the set of absolute cent values the evidence texts
-// contain. The sign is dropped: "Ausgaben 1.200,00 €" is supported by a
-// stdout of -1200.00.
-func evidenceCents(evidence []string) map[int64]bool {
+// evidenceCents is the set of absolute cent values the evidence contains.
+// The sign is dropped: "Ausgaben 1.200,00 €" is supported by a stdout of
+// -1200.00. Code output also counts every plain number token (integer,
+// decimal, exponent float, rounded to cents), since a script prints
+// print(12) or 41267.420000000004; the other texts (attachments, rules,
+// sources) count only as amounts, so a year or a count there supports
+// nothing.
+func evidenceCents(codeOutputs, texts []string) map[int64]bool {
 	set := map[int64]bool{}
-	for _, e := range evidence {
+	for _, e := range append(append([]string(nil), codeOutputs...), texts...) {
 		for _, a := range ParseAmountCents(e) {
 			set[abs64(a.Cents)] = true
 		}
-		for _, m := range evidenceToken.FindAllStringSubmatch(e, -1) {
-			n, err := strconv.ParseInt(m[1], 10, 64)
-			if err != nil {
+	}
+	for _, e := range codeOutputs {
+		for _, tok := range codeNumber.FindAllString(e, -1) {
+			f, err := strconv.ParseFloat(tok, 64)
+			if err != nil || math.IsInf(f, 0) || f >= 1e13 {
 				continue
 			}
-			c := n * 100
-			if m[2] != "" {
-				d, _ := strconv.ParseInt(m[2], 10, 64)
-				c += d * 10
-			}
-			set[c] = true
+			set[int64(math.Round(f*100))] = true
 		}
 	}
 	return set
@@ -188,9 +225,10 @@ func abs64(n int64) int64 {
 }
 
 // unsupportedNumbers returns the answer's amounts whose cents value appears in
-// none of the evidence texts, in answer order, without duplicates.
-func unsupportedNumbers(answer string, evidence []string) []Amount {
-	have := evidenceCents(evidence)
+// neither the code outputs nor the other evidence texts, in answer order,
+// without duplicates.
+func unsupportedNumbers(answer string, codeOutputs, texts []string) []Amount {
+	have := evidenceCents(codeOutputs, texts)
 	var bad []Amount
 	seen := map[int64]bool{}
 	for _, a := range ParseAmountCents(answer) {
@@ -222,10 +260,10 @@ func numberCheckNote(lang string, bad []Amount) string {
 }
 
 // topicAgentNumberNote runs the number check of a topic-agent answer and
-// returns the note to append ("" = nothing). evidence is this turn's code
-// outputs plus the attachment and rule/source texts; earlier code outputs of
-// the chat are added here. Earlier answer text is never evidence.
-func (h *Handler) topicAgentNumberNote(ctx context.Context, chatID, lang, answer string, evidence []string) string {
+// returns the note to append ("" = nothing). codeOutputs are this turn's
+// code stdout, texts the attachment and rule/source contents; earlier code
+// outputs of the chat are added here. Earlier answer text is never evidence.
+func (h *Handler) topicAgentNumberNote(ctx context.Context, chatID, lang, answer string, codeOutputs, texts []string) string {
 	if len(ParseAmountCents(answer)) == 0 {
 		observability.RecordTopicAgentNumberCheck("no_amounts")
 		return ""
@@ -235,9 +273,9 @@ func (h *Handler) topicAgentNumberNote(ctx context.Context, chatID, lang, answer
 		if err != nil {
 			logctx.From(ctx).Warn("chat.topic_agent.earlier_outputs", "error", err)
 		}
-		evidence = append(append([]string(nil), evidence...), earlier...)
+		codeOutputs = append(append([]string(nil), codeOutputs...), earlier...)
 	}
-	bad := unsupportedNumbers(answer, evidence)
+	bad := unsupportedNumbers(answer, codeOutputs, texts)
 	if len(bad) == 0 {
 		observability.RecordTopicAgentNumberCheck("pass")
 		return ""

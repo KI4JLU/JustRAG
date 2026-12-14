@@ -1483,9 +1483,10 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		chat.WithFileExcerpts(rc.chunkService),
 		// Document-check agent: ready files of a topic, inlined as rules.
 		chat.WithTopicFileLister(topicFileLister{store: rc.kbStore}),
+		// Earlier code outputs of the chat: evidence for the number check.
+		chat.WithCodeOutputLoader(rc.chatStore),
 		// Topic agent mode: answers with the allowlisted registry tools on
 		// ADK, with the same model resolution as every other chat call.
-		chat.WithCodeOutputLoader(rc.chatStore),
 		chat.WithTopicAgent(chat.TopicAgentDeps{Registry: mcpRegistry, Models: adkbridge.NewModelFactory(rc.aiResolver)}),
 		// In-chat document comparison: Redis-backed store for parsed
 		// uploaded attachments (compared against a KB, never ingested).
