@@ -36,12 +36,33 @@ type Turn struct {
 
 	mu      sync.Mutex
 	outputs []OutputFile // oldest first
+	derived []DerivedFile
 }
 
 // NewTurn starts a turn of the user with the conversation's files, newest
 // first.
 func NewTurn(userID string, files []userfiles.UserFile) *Turn {
 	return &Turn{userID: userID, files: slices.Clone(files), slot: make(chan struct{}, 1)}
+}
+
+// DerivedFile is a file made from the turn's files, such as the text or the
+// tables of an attachment. It lives in memory only.
+type DerivedFile struct {
+	Name string
+	Data []byte
+}
+
+// AddDerived offers files to every run of the turn. They are never stored: no
+// user file row and no blob is made for them.
+func (t *Turn) AddDerived(files ...DerivedFile) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, f := range files {
+		if f.Data == nil {
+			f.Data = []byte{} // non-nil marks a derived input
+		}
+		t.derived = append(t.derived, f)
+	}
 }
 
 // Restore adds the outputs of the same turn from an earlier request, in the
@@ -84,17 +105,23 @@ func (t *Turn) lock(ctx context.Context) error {
 func (t *Turn) unlock() { <-t.slot }
 
 // input is a file offered to a run under a name that is unique in the turn.
-type input struct{ id, name string }
+// A derived input has data (non-nil) and no id.
+type input struct {
+	id, name string
+	data     []byte
+}
 
-// inputs returns the turn's files, newest first: outputs, then attachments.
+// inputs returns the turn's files, newest first: outputs, then attachments,
+// then derived files.
 // The newest file of a name keeps it, older ones get a number.
 func (t *Turn) inputs() []input {
 	var ins []input
-	seen := map[input]bool{}
+	type key struct{ id, name string }
+	seen := map[key]bool{}
 	add := func(id, name string) {
-		in := input{id, inputName(name)}
-		if !seen[in] {
-			seen[in] = true
+		in := input{id: id, name: inputName(name)}
+		if k := (key{in.id, in.name}); !seen[k] {
+			seen[k] = true
 			ins = append(ins, in)
 		}
 	}
@@ -104,6 +131,11 @@ func (t *Turn) inputs() []input {
 	for _, f := range t.files {
 		add(f.ID, f.Name)
 	}
+	t.mu.Lock()
+	for _, d := range t.derived {
+		ins = append(ins, input{name: inputName(d.Name), data: d.Data})
+	}
+	t.mu.Unlock()
 
 	// Plain names first, so a numbered name never takes a real one.
 	taken := map[string]bool{}

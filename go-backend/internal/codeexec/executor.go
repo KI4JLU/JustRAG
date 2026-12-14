@@ -1,6 +1,7 @@
 package codeexec
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -155,6 +156,22 @@ func (e *Executor) fetchInputs(ctx context.Context, userID string, ins []input, 
 			rep.tooMany = append(rep.tooMany, shown)
 			continue
 		}
+		if in.data != nil {
+			size := int64(len(in.data))
+			if size > budget {
+				rep.overBudget = append(rep.overBudget, shown)
+				continue
+			}
+			data := in.data
+			budget -= size
+			total += size
+			rep.inputs = append(rep.inputs, shown)
+			files = append(files, sandbox.File{
+				FileInfo: sandbox.FileInfo{Name: in.name, Size: size},
+				Open:     func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil },
+			})
+			continue
+		}
 		// The store checks the owner; the row the chat passed is not trusted.
 		row, err := e.files.Get(ctx, userID, in.id)
 		if err != nil {
@@ -208,6 +225,9 @@ func (e *Executor) inputFailed(ctx context.Context, id, step string, err error) 
 func (e *Executor) saveOutputs(ctx context.Context, t *Turn, inputs []input, outs []received, rep *report) {
 	older := make(map[string]string, len(inputs)) // name to id
 	for _, in := range inputs {
+		if in.data != nil {
+			continue // derived: no stored id to reuse
+		}
 		older[in.name] = in.id
 	}
 	for i, o := range outs {

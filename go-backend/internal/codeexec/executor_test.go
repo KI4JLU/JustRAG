@@ -63,6 +63,7 @@ type world struct {
 	rows   map[string]userfiles.UserFile
 	blobs  map[string]string
 	opened []string
+	gets   int
 	scopes []string
 	ingest func(up *uploadcheck.Upload, data string) (*userfiles.UserFile, error) // nil = store it
 }
@@ -82,6 +83,7 @@ func (w *world) add(id, name, data string) userfiles.UserFile {
 func (w *world) Get(_ context.Context, ownerID, id string) (*userfiles.UserFile, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.gets++
 	f, ok := w.rows[id]
 	if !ok || f.OwnerUserID != ownerID {
 		return nil, userfiles.ErrNotFound
@@ -584,4 +586,75 @@ func TestStreamsCappedAgain(t *testing.T) {
 		t.Errorf("%d characters kept", n)
 	}
 	wantText(t, text, "cut off")
+}
+
+func TestDerivedInputsReachTheRun(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	turn := NewTurn(testUser, []userfiles.UserFile{w.add("1", "doc.pdf", "pdf")})
+	turn.AddDerived(DerivedFile{"doc.txt", []byte("text")}, DerivedFile{"t1.csv", []byte("a;b")})
+	text := mustRun(t, e, turn, listInputs)
+	wantText(t, text, "doc.pdf=pdf", "doc.txt=text", "t1.csv=a;b", `"/work/in/doc.txt"`)
+	if w.gets != 1 {
+		t.Errorf("FileStore.Get called %d times, want 1", w.gets)
+	}
+}
+
+func TestDerivedInputsNeverStored(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	turn := NewTurn(testUser, nil)
+	turn.AddDerived(DerivedFile{"doc.txt", []byte("text")}, DerivedFile{"empty.csv", nil})
+	text := mustRun(t, e, turn, listInputs)
+	wantText(t, text, "doc.txt=text", "empty.csv=")
+	if w.gets != 0 || len(w.opened) != 0 || len(w.scopes) != 0 || len(turn.Outputs()) != 0 {
+		t.Errorf("gets=%d opened=%v ingested=%v outputs=%v", w.gets, w.opened, w.scopes, turn.Outputs())
+	}
+}
+
+func TestDerivedNameCollision(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	turn := NewTurn(testUser, []userfiles.UserFile{w.add("1", "a.csv", "real")})
+	turn.AddDerived(DerivedFile{"a.csv", []byte("derived")})
+	wantText(t, mustRun(t, e, turn, listInputs), "a.csv=real", "a (2).csv=derived")
+}
+
+func TestDerivedCountsAgainstBudget(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	f := w.add("1", "big.bin", "x")
+	f.Size = 40 << 20
+	w.rows["1"] = f
+	turn := NewTurn(testUser, []userfiles.UserFile{f})
+	turn.AddDerived(DerivedFile{"d.txt", make([]byte, 11<<20)}, DerivedFile{"small.txt", []byte("s")})
+	text := mustRun(t, e, turn, listInputs)
+	wantText(t, text, "big.bin=x", "small.txt=s", `50 MiB: "/work/in/d.txt"`)
+}
+
+func TestDerivedCountsAgainstFileLimit(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	turn := NewTurn(testUser, nil)
+	for i := range maxInputFiles + 1 {
+		turn.AddDerived(DerivedFile{fmt.Sprintf("d%d.txt", i), []byte("x")})
+	}
+	text := mustRun(t, e, turn, `import os; print("n", len(os.listdir("in")))`)
+	wantText(t, text, fmt.Sprintf("n %d", maxInputFiles), "a run gets at most 100")
+}
+
+func TestOutputNamedLikeDerivedIsNewFile(t *testing.T) {
+	w := newWorld()
+	e := w.executor(startRunner(t, nil).URL)
+	turn := NewTurn(testUser, nil)
+	turn.AddDerived(DerivedFile{"x.csv", []byte("derived")})
+	text := mustRun(t, e, turn, `open("out/x.csv", "w").write("derived")`)
+	if strings.Contains(text, "older file") {
+		t.Errorf("reported a rename:\n%s", text)
+	}
+	outs := turn.Outputs()
+	if len(outs) != 1 || outs[0].Name != "x.csv" || outs[0].ID != "out-1" {
+		t.Fatalf("outputs = %+v", outs)
+	}
+	wantText(t, mustRun(t, e, turn, listInputs), "x.csv=derived", "x (2).csv=derived")
 }
