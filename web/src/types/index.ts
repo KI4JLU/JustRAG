@@ -359,6 +359,8 @@ export interface KnowledgeBase {
     processingFileCount?: number;
     turnCount?: number;
     lastActivityAt?: string | null;
+    /** The caller's own last turn in the KB (any surface); absent when they never used it. What „Genutzt" shows. */
+    myLastActivityAt?: string | null;
     // Oldest file's effective date, MIN(COALESCE(published_at, created_at)),
     // omitted when the KB has no files. No card surface reads it since the
     // freshness chip was replaced by the „Aktualisiert" line; kept because the
