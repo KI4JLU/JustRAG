@@ -137,3 +137,56 @@ func TestTopicRulesNoReadyFile(t *testing.T) {
 		t.Fatal("a topic without ready files must not inline")
 	}
 }
+
+func TestTopicRulesPartialFileNeverInlines(t *testing.T) {
+	chunks := &fakeTopicChunks{byFile: map[string][]vector.FileChunkRow{
+		"f1": {{Content: "a"}}, "f2": {{Content: "b"}},
+	}}
+	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a"}, {ID: "f2", Name: "b", Partial: true}}, chunks)
+	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000); ok || cc != nil {
+		t.Fatal("a partial file must disable inlining")
+	}
+}
+
+func TestTopicRulesHugeFileSkipsTokenCounting(t *testing.T) {
+	chunks := &fakeTopicChunks{byFile: map[string][]vector.FileChunkRow{
+		"f1": {{Content: strings.Repeat("x", 1000)}},
+	}}
+	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a"}}, chunks)
+	calls := 0
+	h.attachTokens.countFn = func(context.Context, *ai.ResolvedConfig, string, string) (int, error) {
+		calls++
+		return 1, nil
+	}
+	if _, _, ok := h.topicRulesContext(context.Background(), "kb1", 100); ok {
+		t.Fatal("1000 bytes over a 100-token limit (800 byte bound) must not inline")
+	}
+	if calls != 0 {
+		t.Fatalf("token counter called %d times, want 0", calls)
+	}
+}
+
+type failingTopicChunks struct{ fakeTopicChunks }
+
+func (*failingTopicChunks) GetLeafChunksByFileID(context.Context, string, string, int) ([]vector.FileChunkRow, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func TestTopicRulesReadErrorNeverInlines(t *testing.T) {
+	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a"}}, &fakeTopicChunks{})
+	h.corpusChunks = &failingTopicChunks{}
+	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000); ok || cc != nil {
+		t.Fatal("a read error must disable inlining")
+	}
+}
+
+func TestTopicRulesBlankFileIsSkipped(t *testing.T) {
+	chunks := &fakeTopicChunks{byFile: map[string][]vector.FileChunkRow{
+		"f1": {{Content: "  \n "}}, "f2": {{Content: "Regel"}},
+	}}
+	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "leer"}, {ID: "f2", Name: "voll"}}, chunks)
+	cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000)
+	if !ok || len(cc.Sources) != 1 || cc.Sources[0].Index != 1 || cc.Sources[0].FileID != "f2" {
+		t.Fatalf("blank file must be skipped and numbering stay dense: ok=%v cc=%+v", ok, cc)
+	}
+}

@@ -856,10 +856,15 @@ func (a pendingInviteAdapter) ListPendingInvites(ctx context.Context, kbID strin
 	return out, nil
 }
 
+// topicFileStore is the part of *kb.PGStore topicFileLister reads.
+type topicFileStore interface {
+	ListFiles(ctx context.Context, kbID string, limit, offset int) ([]kb.FileRow, int, error)
+}
+
 // topicFileLister adapts *kb.PGStore to chat.TopicFileLister: the files of a
-// topic that are searchable (completed or partial), sorted by name so the
-// inlined rule sources are numbered the same way on every turn.
-type topicFileLister struct{ store *kb.PGStore }
+// topic that are searchable (completed or partial, the latter flagged), sorted
+// by name so the inlined rule sources are numbered the same way on every turn.
+type topicFileLister struct{ store topicFileStore }
 
 func (l topicFileLister) ListReadyFiles(ctx context.Context, kbID string) ([]chat.TopicFile, error) {
 	const page = 500
@@ -871,7 +876,7 @@ func (l topicFileLister) ListReadyFiles(ctx context.Context, kbID string) ([]cha
 		}
 		for _, r := range rows {
 			if r.Status == "completed" || r.Status == "partial" {
-				out = append(out, chat.TopicFile{ID: r.ID, Name: r.Name})
+				out = append(out, chat.TopicFile{ID: r.ID, Name: r.Name, Partial: r.Status == "partial"})
 			}
 		}
 		if offset+page >= total {

@@ -10,13 +10,21 @@ import (
 )
 
 // TopicFile is one ready (searchable) file of a topic.
-type TopicFile struct{ ID, Name string }
+type TopicFile struct {
+	ID, Name string
+	// Partial marks a file that finished with gaps (missing embedding
+	// batches): its text is incomplete, so it can never be inlined as rules.
+	Partial bool
+}
 
 // TopicFileLister lists a topic's ready files, in the order they are numbered
 // as sources. Production: an adapter over kb.PGStore.ListFiles (internal/app).
 type TopicFileLister interface {
 	ListReadyFiles(ctx context.Context, kbID string) ([]TopicFile, error)
 }
+
+// topicRulesMaxBytesPerToken bounds the pre-check on the inlined text size.
+const topicRulesMaxBytesPerToken = 8
 
 // WithTopicFileLister attaches the topic's file lister the document-check
 // agent uses to inline small rule sets. Optional: without it nothing is
@@ -45,6 +53,11 @@ func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int)
 	if len(files) == 0 {
 		return nil, 0, false
 	}
+	for _, f := range files {
+		if f.Partial {
+			return nil, 0, false // a rule set with gaps would mislead the agent
+		}
+	}
 	cfg, err := h.aiResolver.Resolve(ctx, kbID)
 	if err != nil || cfg == nil || cfg.EmbeddingDimensions <= 0 {
 		log.Warn("chat.topic_rules: embedding dimensions unknown", "kb_id", kbID, "error", err)
@@ -54,6 +67,10 @@ func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int)
 	// resolve leaves the cl100k estimate.
 	lim, _ := h.resolveAttachmentLimits(ctx, kbID)
 
+	// Cheap bound before any tokenizing: text longer than limit*8 bytes
+	// cannot fit (a token is rarely under 1 byte per 8).
+	maxBytes := limit * topicRulesMaxBytesPerToken
+	totalBytes := 0
 	chunks := make([]vector.SearchChunk, 0, len(files))
 	for _, f := range files {
 		rows, err := h.corpusChunks.GetLeafChunksByFileID(ctx, kbID, f.ID, cfg.EmbeddingDimensions)
@@ -66,6 +83,9 @@ func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int)
 			parts = append(parts, r.Content)
 		}
 		text := strings.Join(parts, "\n")
+		if totalBytes += len(text); totalBytes > maxBytes {
+			return nil, 0, false
+		}
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
