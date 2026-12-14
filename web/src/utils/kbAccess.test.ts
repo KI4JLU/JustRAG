@@ -44,6 +44,22 @@ describe('hasKbAdminRole', () => {
   });
 });
 
+// Oracle: GET /api/kb/{id}'s effectiveRole is kbaccess.EffectiveRole itself, so it wins over the row
+// mirror — it also covers the rung the mirror cannot see, a system admin on a shared private topic (#333).
+describe('hasKbAdminRole with the server-resolved role', () => {
+  it('admits a system admin the server resolved to admin on a shared private topic', () => {
+    expect(hasKbAdminRole({ ...privateKb, effectiveRole: 'admin' }, 'admin')).toBe(true);
+  });
+
+  it('trusts a lower server role over the system-role shortcut', () => {
+    expect(hasKbAdminRole({ ...publicKb, effectiveRole: 'view' }, 'admin')).toBe(false);
+  });
+
+  it('still refuses a preview row', () => {
+    expect(hasKbAdminRole({ ...privateKb, effectiveRole: 'owner', previewRole: 'view' }, 'superadmin')).toBe(false);
+  });
+});
+
 // Oracle: kbaccess.RequiresJoin — a published public topic without a
 // kb_members row takes a join, whatever the system role (the KB row carries no
 // system role; a system admin's row reads the same as anyone's).
