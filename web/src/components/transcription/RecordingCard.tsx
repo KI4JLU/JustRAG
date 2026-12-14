@@ -101,6 +101,8 @@ export function RecordingCard({ settings, onSettingsChange, onRecorded }: Record
             <LiveWaveform
               active
               mode="scrolling"
+              // The newest level sits at the right edge: no fade there (DS: a level meter keeps 3:1).
+              fadeEdges={false}
               deviceId={recorder.deviceId || undefined}
               height={32}
               aria-label={t('transcriptionRecordLevel')}
