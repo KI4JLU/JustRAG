@@ -11,6 +11,7 @@ import {
   type Transcript,
   type TranscriptionApi,
   type TranscriptionConfig,
+  type TranscriptPatch,
 } from './types';
 
 /*
@@ -84,6 +85,10 @@ async function deleteTranscript(id: string): Promise<void> {
   await axios.delete(`${BASE}/transcripts/${encodeURIComponent(id)}`);
 }
 
+async function updateTranscript(id: string, patch: TranscriptPatch): Promise<void> {
+  await axios.patch(`${BASE}/transcripts/${encodeURIComponent(id)}`, patch);
+}
+
 async function fetchAudio(id: string, signal?: AbortSignal): Promise<Blob> {
   // Through axios, so the session's header goes with it: an `<audio src>` would send none.
   const res = await axios.get<Blob>(`${BASE}/jobs/${encodeURIComponent(id)}/audio/file`, {
@@ -134,6 +139,7 @@ export const transcriptionApi: TranscriptionApi = {
   fetchJob,
   fetchTranscript,
   deleteTranscript,
+  updateTranscript,
   fetchAudio,
   listTemplates,
   deleteTemplate,

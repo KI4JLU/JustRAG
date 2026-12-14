@@ -75,6 +75,10 @@ export interface TranscriptEntry {
   name: string;
   /** When its last file finished. */
   updatedAt: string;
+  /** Pinned in the sidebar's „Verlauf". */
+  pinned: boolean;
+  /** Finished and not opened yet, or marked unread. */
+  unread: boolean;
 }
 
 /**
@@ -92,7 +96,13 @@ export function finishedTranscripts(jobs: readonly Job[]): TranscriptEntry[] {
   for (const [id, members] of groups) {
     if (!members.every((job) => job.status === 'completed')) continue;
     const joined = joinTranscript(id, members, () => null);
-    entries.push({ id, name: joined.name, updatedAt: joined.updatedAt });
+    entries.push({
+      id,
+      name: joined.name,
+      updatedAt: joined.updatedAt,
+      pinned: members.some((job) => job.pinned === true),
+      unread: members.some((job) => job.unread === true),
+    });
   }
   return entries.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 }

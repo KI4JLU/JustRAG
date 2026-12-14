@@ -214,7 +214,8 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
       if (job.filename.includes('kaputt')) {
         return touch(job, { status: 'failed', error: { code: 'transcription_failed', message: 'engine error' } });
       }
-      return touch(job, { status: 'completed', progress: { percent: 100 }, duration: FAKE_DURATION_SECONDS });
+      // A finished file is new to the user until its transcript is opened (the sidebar's dot).
+      return touch(job, { status: 'completed', progress: { percent: 100 }, duration: FAKE_DURATION_SECONDS, unread: true });
     },
 
     async fetchTranscript(id) {
@@ -227,6 +228,20 @@ export function createFakeApi(options: FakeApiOptions = {}): TranscriptionApi {
         jobs.delete(job.id);
         voiceColors.delete(job.id);
         answers.delete(job.id);
+      }
+    },
+
+    async updateTranscript(id, patch) {
+      const members = [...jobs.values()].filter((job) => transcriptIdOf(job) === id);
+      if (members.length === 0) throw new FakeHttpError(404, 'not_found');
+      for (const job of members) {
+        // Not `touch`: a name, a pin or the read state does not make the transcript newer.
+        jobs.set(job.id, {
+          ...job,
+          ...(patch.name !== undefined ? { groupName: patch.name } : {}),
+          ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+          ...(patch.unread !== undefined ? { unread: patch.unread } : {}),
+        });
       }
     },
 
