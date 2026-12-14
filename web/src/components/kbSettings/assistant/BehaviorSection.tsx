@@ -218,7 +218,6 @@ export function BehaviorSection({
                     setEditor={setEditor}
                     onBack={() => setEditor(null)}
                     onCopyTemplate={editor.kind === 'template' && editedRole ? () => openEditor(copyOf(editedRole)) : undefined}
-                    maxPrompt={limits.promptMax}
                     cover={editedRole ?? {}}
                     onStartPage={!!editedRole && entriesFor(editedRole.id).length > 0}
                     ragPrompt={ragPrompt}

@@ -324,7 +324,7 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if routeEligible {
-		ctx, kbID = h.maybeRouteKB(ctx, r, user.ID, kbID, body.Message)
+		ctx, kbID = h.maybeRouteKB(ctx, r, user, kbID, body.Message)
 	}
 
 	// Per-KB config: once kb_id is final, swap to a request-local handler whose

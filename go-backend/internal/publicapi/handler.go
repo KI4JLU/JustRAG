@@ -32,7 +32,7 @@ import (
 // It combines KB listing with the chat operations used by the internal chat package.
 type Store interface {
 	// KB listing
-	ListKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error)
+	ListDiscoverableKnowledgeBases(ctx context.Context, userID string, limit, offset int) ([]kb.KBRow, error)
 	// Chat operations
 	GetChats(ctx context.Context, kbID, userID string) ([]chat.ChatRow, error)
 	GetChatByID(ctx context.Context, chatID string) (*chat.ChatRow, error)
@@ -153,7 +153,7 @@ func (a chatStoreAdapter) GetChatHistoryPage(context.Context, string, string, ch
 func (a chatStoreAdapter) GetAllChats(_ context.Context, _, _ string, _ int) ([]chat.ChatListRow, error) {
 	return nil, nil
 }
-func (a chatStoreAdapter) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ *string, _ *string) error {
+func (a chatStoreAdapter) UpdateMessageFeedback(_ context.Context, _, _, _ string, _ chat.FeedbackInput) error {
 	return nil
 }
 func (a chatStoreAdapter) UpdateMessageVerification(_ context.Context, _ string, _ *chat.MessageVerification) error {
@@ -268,7 +268,7 @@ func (h *Handler) ListKBs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	kbs, err := h.store.ListKnowledgeBases(r.Context(), user.ID, limit, offset)
+	kbs, err := h.store.ListDiscoverableKnowledgeBases(r.Context(), user.ID, limit, offset)
 	if err != nil {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to fetch knowledge bases")
 		return

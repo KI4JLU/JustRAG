@@ -381,3 +381,87 @@ func TestPGStore_SetPinnedOrder(t *testing.T) {
 	}
 	want("unpinned", map[string]int{})
 }
+
+// Oracle: kbaccess.StagedReadOnly — in both history reads, a chat on a
+// staged topic the caller joined themselves is chatReadOnly for a user, not
+// for a system admin; a chat on the same staged topic held through an
+// explicit view row, one on a published self-joined topic and a chat
+// started in a preview are not.
+func TestPGStore_ChatHistoryReadOnly(t *testing.T) {
+	pool := conflictTestPool(t)
+	s := NewStore(pool)
+	ctx := context.Background()
+	m := "readonly-" + uuid.NewString()[:8]
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var caller, explicit string
+	for _, p := range []*string{&caller, &explicit} {
+		if err := pool.QueryRow(ctx, `INSERT INTO users (username, password_hash, role)
+			VALUES ($1, 'x', 'user') RETURNING id::text`, m+"-"+uuid.NewString()[:4]).Scan(p); err != nil {
+			t.Fatal(err)
+		}
+		id := *p
+		t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM users WHERE id = $1::uuid`, id) }) //nolint:errcheck
+	}
+	kb := func(published bool) string {
+		t.Helper()
+		var id string
+		if err := pool.QueryRow(ctx, `INSERT INTO knowledge_bases (name, visibility, is_published)
+			VALUES ($1, 'public', $2) RETURNING id::text`, m, published).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { pool.Exec(ctx, `DELETE FROM knowledge_bases WHERE id = $1::uuid`, id) }) //nolint:errcheck
+		return id
+	}
+	staged, published := kb(false), kb(true)
+	exec(`INSERT INTO kb_members (kb_id, user_id, role, joined_public) VALUES
+		($1::uuid, $3::uuid, 'view', true), ($2::uuid, $3::uuid, 'view', true), ($1::uuid, $4::uuid, 'view', false)`,
+		staged, published, caller, explicit)
+	chat := func(kbID, userID string, preview *string) string {
+		t.Helper()
+		var id string
+		if err := pool.QueryRow(ctx, `INSERT INTO chats (kb_id, user_id, title, preview_role)
+			VALUES ($1::uuid, $2::uuid, 'c', $3) RETURNING id::text`, kbID, userID, preview).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	view := "view"
+	readOnly := chat(staged, caller, nil)
+	inPreview := chat(staged, caller, &view)
+	onPublished := chat(published, caller, nil)
+	explicitChat := chat(staged, explicit, nil)
+
+	for _, tc := range []struct {
+		userID, sysRole string
+		want            map[string]bool
+	}{
+		{caller, "user", map[string]bool{readOnly: true, inPreview: false, onPublished: false}},
+		{caller, "admin", map[string]bool{readOnly: false, inPreview: false, onPublished: false}},
+		{explicit, "user", map[string]bool{explicitChat: false}},
+	} {
+		all, err := s.GetAllChats(ctx, tc.userID, tc.sysRole, AllChatsLimit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := s.GetChatHistoryPage(ctx, tc.userID, tc.sysRole, HistoryPageParams{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, rows := range map[string][]ChatListRow{"all": all, "page": page} {
+			got := map[string]bool{}
+			for _, r := range rows {
+				if _, ok := tc.want[r.ID]; ok {
+					got[r.ID] = r.ChatReadOnly
+				}
+			}
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("%s for %s (%s): chatReadOnly = %v, want %v", name, tc.userID, tc.sysRole, got, tc.want)
+			}
+		}
+	}
+}
