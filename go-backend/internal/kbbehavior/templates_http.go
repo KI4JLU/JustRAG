@@ -54,6 +54,8 @@ func (h *TemplatesHandler) decodeTemplate(w http.ResponseWriter, r *http.Request
 	}
 	_, hasRules := keys["rules"]
 	in.rulesOmitted = !hasRules
+	_, hasRequiresReasoning := keys["requiresReasoning"]
+	in.requiresReasoningOmitted = !hasRequiresReasoning
 	err = ValidateTemplate(in)
 	if err == nil && in.Start != nil {
 		// As stored: a start written in English has its German fallback filled.

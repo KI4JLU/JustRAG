@@ -5,6 +5,8 @@ import (
 
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/chat"
+	"github.com/justrag/go-backend/internal/kbbehavior"
+	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/vector"
 )
 
@@ -26,9 +28,11 @@ type Answerer interface {
 	Generate(ctx context.Context, kbID string, history []ai.ChatHistoryEntry, prompt, systemPrompt string, wantReasoning bool) (string, error)
 }
 
-// KBPromptReader loads a KB's system prompt (kb.PGStore satisfies it).
+// KBPromptReader loads a KB's system prompt and whether its role requires
+// reasoning (kb.PGStore satisfies it).
 type KBPromptReader interface {
 	GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error)
+	KBRoleRequiresReasoning(ctx context.Context, kbID string) (bool, error)
 }
 
 type pipelineAnswerer struct {
@@ -72,11 +76,28 @@ func (p *pipelineAnswerer) Prepare(ctx context.Context, kbID, query, systemPrefi
 	return &Prepared{SystemPrompt: cc.SystemPrompt, Sources: cc.Sources}, nil
 }
 
+// requiresReasoning reports whether kbID's active role requires reasoning;
+// "" (the global default model) and a failed read do not.
+func (p *pipelineAnswerer) requiresReasoning(ctx context.Context, kbID string) bool {
+	if kbID == "" {
+		return false
+	}
+	required, err := p.prompts.KBRoleRequiresReasoning(ctx, kbID)
+	if err != nil {
+		logctx.From(ctx).Warn("owuicompat: reading whether the role requires reasoning failed; using the requested reasoning",
+			"error", err, "kb_id", kbID)
+		return false
+	}
+	return required
+}
+
 func (p *pipelineAnswerer) Stream(ctx context.Context, kbID string, history []ai.ChatHistoryEntry, prompt, systemPrompt, effort string, temp float64) (<-chan ai.StreamEvent, error) {
+	effort = kbbehavior.ReasoningLevelFor(effort, effort == "" && p.requiresReasoning(ctx, kbID))
 	return ai.StreamCompletionWithHistory(ctx, p.resolver, history, prompt, systemPrompt, kbID, effort, temp)
 }
 
 func (p *pipelineAnswerer) Generate(ctx context.Context, kbID string, history []ai.ChatHistoryEntry, prompt, systemPrompt string, wantReasoning bool) (string, error) {
+	wantReasoning = wantReasoning || p.requiresReasoning(ctx, kbID)
 	if !wantReasoning {
 		// Reasoning off means off: a reasoning-flagged model thinks by default.
 		ctx = ai.WithoutThinking(ctx)

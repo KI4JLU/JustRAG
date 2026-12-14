@@ -18,6 +18,7 @@ import (
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kb"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/research"
 	"github.com/justrag/go-backend/internal/usage"
@@ -40,6 +41,9 @@ type Store interface {
 	CreateChat(ctx context.Context, kbID, userID, title string) (*chat.ChatRow, error)
 	AddMessage(ctx context.Context, params chat.AddMessageParams) (*chat.MessageRow, error)
 	GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error)
+	// ChatRoleRequiresReasoning reports whether the role an answer in
+	// chatID ("" = the KB's active role) uses requires reasoning.
+	ChatRoleRequiresReasoning(ctx context.Context, kbID, chatID string) (bool, error)
 	// Required by chat.CondenseFollowUp via GetChatMessages above, and GetMessageAncestors.
 	GetMessageAncestors(ctx context.Context, messageID, chatID string) ([]chat.MessageRow, error)
 }
@@ -545,6 +549,14 @@ func (h *Handler) SendMessage(w http.ResponseWriter, r *http.Request) {
 		if reasoningLevel == "" {
 			reasoningLevel = "medium"
 		}
+	}
+	// A role that requires reasoning thinks whatever the request asked
+	// (public API chats answer in the KB's active role).
+	if required, err := h.store.ChatRoleRequiresReasoning(ctx, kbID, ""); err != nil {
+		logctx.From(ctx).Warn("publicapi: reading whether the role requires reasoning failed; using the requested level",
+			"error", err, "kb_id", kbID)
+	} else {
+		reasoningLevel = kbbehavior.ReasoningLevelFor(reasoningLevel, required)
 	}
 
 	// ------------------------------------------------------------------

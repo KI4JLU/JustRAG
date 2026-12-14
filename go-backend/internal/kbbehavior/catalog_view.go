@@ -17,6 +17,9 @@ type CatalogRole struct {
 	Start *CatalogStart `json:"start,omitempty"`
 	// Rules is the rule set a KB answering in the role uses (RulesFor).
 	Rules RuleSet `json:"rules"`
+	// RequiresReasoning: every answer in the role thinks, whatever the
+	// turn's reasoning toggle says.
+	RequiresReasoning bool `json:"requiresReasoning"`
 }
 
 // Cover is a role card's gradient on a start page, #RRGGBB each.
@@ -88,7 +91,7 @@ func CatalogFor(lang string) Catalog {
 			ID: r.id, Name: r.name.in(lang), Description: r.description.in(lang),
 			Prompt: r.prompt.in(lang), Icon: r.icon, IsDefault: r.id == defaultID,
 			Enabled: !r.disabled, Cover: Cover{From: r.coverFrom, To: r.coverTo},
-			Rules: templateRulesFor(r, lang),
+			Rules: templateRulesFor(r, lang), RequiresReasoning: r.requiresReasoning,
 		}
 		if r.start != nil {
 			s := r.start.In(lang)

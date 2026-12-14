@@ -21,6 +21,7 @@ import (
 	"github.com/justrag/go-backend/internal/httputil"
 	"github.com/justrag/go-backend/internal/kb"
 	"github.com/justrag/go-backend/internal/kbaccess"
+	"github.com/justrag/go-backend/internal/kbbehavior"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/usage"
@@ -39,6 +40,10 @@ type Store interface {
 	GetKBRole(ctx context.Context, kbID, userID string) (string, error)
 	kbaccess.SelfJoinReader
 	GetKBSystemPrompt(ctx context.Context, kbID string) (*string, error)
+	// KBRoleRequiresReasoning reports whether the KB's active role requires
+	// reasoning: its streamed answers think although this surface asks for
+	// none.
+	KBRoleRequiresReasoning(ctx context.Context, kbID string) (bool, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -690,7 +695,15 @@ func (h *Handler) streamResponse(
 	defer cancelGen()
 	tracker := chat.NewRunTracker(chat.ChatAnswerDegenerateRunLimit(ctx, h.siteConfig))
 
-	events, err := ai.StreamCompletionWithHistory(genCtx, h.aiResolver, history, prompt, systemPrompt, kbID, "", ai.DefaultAnswerTemperature)
+	// This surface asks for no reasoning, except in a role that requires it.
+	effort := ""
+	if required, rerr := h.store.KBRoleRequiresReasoning(ctx, kbID); rerr != nil {
+		logctx.From(ctx).Warn("openaicompat: reading whether the role requires reasoning failed; answering without",
+			"error", rerr, "kb_id", kbID)
+	} else {
+		effort = kbbehavior.ReasoningLevelFor(effort, required)
+	}
+	events, err := ai.StreamCompletionWithHistory(genCtx, h.aiResolver, history, prompt, systemPrompt, kbID, effort, ai.DefaultAnswerTemperature)
 	if err != nil {
 		// The initial assistant-role chunk has already gone out, so we can't
 		// fall back to an HTTP error. Log for operators and emit an
