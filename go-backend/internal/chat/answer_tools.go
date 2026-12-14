@@ -303,6 +303,9 @@ func answerToolSteps(emit func(map[string]any)) trajectoryEmit {
 		evt.Query, _ = details["query"].(string)
 		evt.Args, _ = details["args"].(string)
 		evt.Findings, _ = details["findings"].(int)
+		if out, _ := details["output"].(string); out != "" {
+			evt.Output = capTopicAgentOutput(out)
+		}
 		if failed, _ := details["failed"].(bool); failed {
 			evt.Decision = "agent_tool_call_failed"
 		}

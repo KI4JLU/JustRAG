@@ -127,6 +127,9 @@ type Handler struct {
 	// feedbackHook is told about every stored answer feedback (WithFeedbackHook).
 	// Optional — the notifications to the topic's owners hang off it.
 	feedbackHook FeedbackHook
+	// topicAgent answers a topic in agent mode (WithTopicAgent). Optional —
+	// without it runTopicAgent fails with errTopicAgentNoAnswer.
+	topicAgent TopicAgentDeps
 }
 
 // FeedbackHook is called after an answer feedback was stored. It must not
