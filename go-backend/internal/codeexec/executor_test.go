@@ -658,3 +658,18 @@ func TestOutputNamedLikeDerivedIsNewFile(t *testing.T) {
 	}
 	wantText(t, mustRun(t, e, turn, listInputs), "x.csv=derived", "x (2).csv=derived")
 }
+
+func TestTurnMounts(t *testing.T) {
+	w := newWorld()
+	turn := NewTurn(testUser, []userfiles.UserFile{w.add("1", "a.csv", "real")})
+	turn.AddDerived(DerivedFile{"a.csv", []byte("x")}, DerivedFile{"b/c.txt", nil})
+	got := turn.Mounts()
+	want := []Mount{
+		{UserFileID: "1", DerivedIndex: -1, Name: "a.csv"},
+		{DerivedIndex: 0, Name: "a (2).csv"},
+		{DerivedIndex: 1, Name: SafeName("b/c.txt")},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Mounts() = %+v, want %+v", got, want)
+	}
+}

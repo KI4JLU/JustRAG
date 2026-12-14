@@ -109,6 +109,25 @@ func (t *Turn) unlock() { <-t.slot }
 type input struct {
 	id, name string
 	data     []byte
+	derived  int // position in AddDerived order; -1 for a stored file
+}
+
+// Mount is the name a file of the turn has in the sandbox's input directory.
+type Mount struct {
+	UserFileID   string // "" for a derived file
+	DerivedIndex int    // position in AddDerived call order; -1 for a stored file
+	Name         string
+}
+
+// Mounts returns the names the turn's files are mounted under, in the order
+// of inputs; it shares inputs' code, so the names always agree.
+func (t *Turn) Mounts() []Mount {
+	ins := t.inputs()
+	out := make([]Mount, len(ins))
+	for i, in := range ins {
+		out[i] = Mount{UserFileID: in.id, DerivedIndex: in.derived, Name: in.name}
+	}
+	return out
 }
 
 // inputs returns the turn's files, newest first: outputs, then attachments,
@@ -119,7 +138,7 @@ func (t *Turn) inputs() []input {
 	type key struct{ id, name string }
 	seen := map[key]bool{}
 	add := func(id, name string) {
-		in := input{id: id, name: inputName(name)}
+		in := input{id: id, name: SafeName(name), derived: -1}
 		if k := (key{in.id, in.name}); !seen[k] {
 			seen[k] = true
 			ins = append(ins, in)
@@ -132,8 +151,8 @@ func (t *Turn) inputs() []input {
 		add(f.ID, f.Name)
 	}
 	t.mu.Lock()
-	for _, d := range t.derived {
-		ins = append(ins, input{name: inputName(d.Name), data: d.Data})
+	for i, d := range t.derived {
+		ins = append(ins, input{name: SafeName(d.Name), data: d.Data, derived: i})
 	}
 	t.mu.Unlock()
 
@@ -192,8 +211,9 @@ func outputName(name string) (string, bool) {
 	return name, name != "" && len(name) <= maxNameBytes && !strings.ContainsFunc(name, unsafeRune)
 }
 
-// inputName makes the name of a user's file safe; every file gets one.
-func inputName(name string) string {
+// SafeName makes the name of a user's file safe; every file gets one. It is
+// the name a file has in the sandbox before collisions are numbered.
+func SafeName(name string) string {
 	name = strings.Map(func(r rune) rune {
 		if unsafeRune(r) {
 			return '_'
