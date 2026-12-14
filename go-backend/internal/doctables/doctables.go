@@ -95,56 +95,98 @@ func fitRow(r []string, n int) []string {
 	return out
 }
 
-// Extract returns the markdown tables of the text in document order. A table
-// whose header repeats the previous table's, with only blank lines between,
-// is the continuation of a page-split table and is merged into it.
+// Limits that keep a hostile attachment from amplifying memory: a header with
+// many columns padded across many rows would allocate width x rows cells.
+const (
+	MaxColumns = 256
+	MaxCells   = 2_000_000 // per Extract call, over all kept tables
+)
+
+// countCells is the cell count of a row line, without allocating the cells.
+func countCells(l string) int {
+	l = strings.TrimSpace(l)
+	l = strings.TrimPrefix(l, "|")
+	if strings.HasSuffix(l, "|") && !strings.HasSuffix(l, `\|`) {
+		l = strings.TrimSuffix(l, "|")
+	}
+	n := 1
+	for i := 0; i < len(l); i++ {
+		switch {
+		case l[i] == '\\' && i+1 < len(l) && l[i+1] == '|':
+			i++
+		case l[i] == '|':
+			n++
+		}
+	}
+	return n
+}
+
+// Extract returns the markdown tables of the text in document order; see
+// ExtractWithSkipped.
 func Extract(markdown string) []Table {
+	t, _ := ExtractWithSkipped(markdown)
+	return t
+}
+
+// ExtractWithSkipped returns the markdown tables of the text in document
+// order and the number of tables left out because they are wider than
+// MaxColumns or would push the text past MaxCells. A table whose header
+// repeats the previous table's (or that has the same width), with only blank
+// lines between, is the continuation of a page-split table and is merged.
+func ExtractWithSkipped(markdown string) (tables []Table, skipped int) {
 	lines := strings.Split(markdown, "\n")
 	var out []Table
 	prevEnd := -1 // index after the last line of the previous table
+	prevKept := false
+	cells := 0
 	for i := 0; i < len(lines); {
 		if !isTableLine(lines[i]) || i+1 >= len(lines) || !isSeparator(lines[i+1]) {
 			i++
 			continue
 		}
 		start := i
-		header := splitRow(lines[i])
 		j := i + 2
-		var rows [][]string
-		for ; j < len(lines) && isTableLine(lines[j]); j++ {
-			rows = append(rows, splitRow(lines[j]))
+		for j < len(lines) && isTableLine(lines[j]) {
+			j++
 		}
-		adjacent := prevEnd >= 0
+		width := countCells(lines[start])
+		nrows := j - start - 2
+		adjacent := prevEnd >= 0 && prevKept
 		for k := prevEnd; adjacent && k < start; k++ {
 			adjacent = isGap(lines[k])
 		}
+		lower := max(prevEnd, 0)
+		prevEnd = j
+		i = j
+		if width > MaxColumns || cells+width*(nrows+1) > MaxCells {
+			skipped++
+			prevKept = false
+			continue
+		}
+		header := splitRow(lines[start])
+		rows := make([][]string, 0, nrows)
+		for k := start + 2; k < j; k++ {
+			rows = append(rows, fitRow(splitRow(lines[k]), width))
+		}
+		prevKept = true
 		n := len(out)
 		switch {
 		case n > 0 && adjacent && slices.Equal(out[n-1].Header, header):
 			// the header repeats on the next page
 			out[n-1].Rows = append(out[n-1].Rows, rows...)
-		case n > 0 && adjacent && len(out[n-1].Header) == len(header):
+			cells += width * nrows
+		case n > 0 && adjacent && len(out[n-1].Header) == width:
 			// no repeated header: Docling took the continuation's first data
 			// row as its header, so it is data
 			out[n-1].Rows = append(out[n-1].Rows, header)
 			out[n-1].Rows = append(out[n-1].Rows, rows...)
+			cells += width * (nrows + 1)
 		default:
-			lower := prevEnd
-			if lower < 0 {
-				lower = 0
-			}
 			out = append(out, Table{N: n + 1, Header: header, Rows: rows, Caption: caption(lines, lower, start)})
-		}
-		prevEnd = j
-		i = j
-	}
-	for k := range out {
-		w := len(out[k].Header)
-		for r := range out[k].Rows {
-			out[k].Rows[r] = fitRow(out[k].Rows[r], w)
+			cells += width * (nrows + 1)
 		}
 	}
-	return out
+	return out, skipped
 }
 
 // CSV renders the table as RFC 4180 CSV, header first.
@@ -163,7 +205,11 @@ func FileName(doc string, n int) string { return fmt.Sprintf("%s__table_%02d.csv
 func IndexName(doc string) string { return doc + "__tables.json" }
 
 // Index renders the JSON index that maps tables to their CSV files.
-func Index(name string, tables []Table) []byte {
+func Index(name string, tables []Table) []byte { return IndexWithSkipped(name, tables, 0) }
+
+// IndexWithSkipped is Index plus the number of tables left out by the limits;
+// the "skipped" key is omitted when it is 0.
+func IndexWithSkipped(name string, tables []Table, skipped int) []byte {
 	type entry struct {
 		N       int        `json:"n"`
 		File    string     `json:"file"`
@@ -180,8 +226,9 @@ func Index(name string, tables []Table) []byte {
 		entries = append(entries, entry{t.N, FileName(name, t.N), t.Caption, t.Header, rows})
 	}
 	b, _ := json.Marshal(struct {
-		File   string  `json:"file"`
-		Tables []entry `json:"tables"`
-	}{name, entries})
+		File    string  `json:"file"`
+		Tables  []entry `json:"tables"`
+		Skipped int     `json:"skipped,omitempty"`
+	}{name, entries, skipped})
 	return b
 }

@@ -126,7 +126,11 @@ func TestCaptionNotInheritedAcrossTables(t *testing.T) {
 func TestExtractManyTablesIsFast(t *testing.T) {
 	var sb strings.Builder
 	for i := 0; i < 2000; i++ {
-		fmt.Fprintf(&sb, "Text %d\n\n| H%d |\n|---|\n| x |\n\nzwischen\n\n", i, i)
+		if i%2 == 0 {
+			sb.WriteString("| A | B |\n|---|---|\n| 1 | 2 |\n\n")
+		} else {
+			sb.WriteString("| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |\n\n")
+		}
 	}
 	start := time.Now()
 	tabs := Extract(sb.String())
@@ -135,6 +139,43 @@ func TestExtractManyTablesIsFast(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("took %v", d)
+	}
+}
+
+func TestSkipsTooWideTable(t *testing.T) {
+	hdr := strings.Repeat("| h ", 300) + "|"
+	sep := strings.Repeat("|---", 300) + "|"
+	tabs, skipped := ExtractWithSkipped(hdr + "\n" + sep + "\n" + hdr)
+	if len(tabs) != 0 || skipped != 1 {
+		t.Fatalf("%d tables, skipped %d", len(tabs), skipped)
+	}
+}
+
+func TestSkipsOverCellBudget(t *testing.T) {
+	// 200 columns x 5,000 rows = 1,000,000 cells per table: two fit, the third does not.
+	hdr := strings.Repeat("| h ", 200) + "|"
+	sep := strings.Repeat("|---", 200) + "|"
+	row := strings.Repeat("| x ", 200) + "|"
+	var sb strings.Builder
+	for k := 0; k < 3; k++ {
+		fmt.Fprintf(&sb, "T%d\n\n%s\n%s\n", k, hdr, sep)
+		for r := 0; r < 4999; r++ {
+			sb.WriteString(row + "\n")
+		}
+		sb.WriteString("\nText\n\n")
+	}
+	tabs, skipped := ExtractWithSkipped(sb.String())
+	if len(tabs) != 2 || skipped != 1 {
+		t.Fatalf("%d tables, skipped %d", len(tabs), skipped)
+	}
+}
+
+func TestIndexWithSkipped(t *testing.T) {
+	if b := IndexWithSkipped("x.pdf", nil, 1); !strings.Contains(string(b), `"skipped":1`) {
+		t.Fatalf("%s", b)
+	}
+	if b := Index("x.pdf", nil); strings.Contains(string(b), "skipped") {
+		t.Fatalf("%s", b)
 	}
 }
 
