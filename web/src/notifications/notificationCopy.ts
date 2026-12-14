@@ -1,5 +1,6 @@
 import type { AppNotification, NotificationCategory, NotificationType } from './api';
 import { isSafeNoticeHref } from '../utils/systemNotice';
+import { changelogEntry } from '../changelog/entries';
 
 /*
  * A notification's copy, rendered client-side from `type` + `data` (the
@@ -16,6 +17,8 @@ export type NotificationAction =
   | { kind: 'open-topic-settings'; kbId: string; section: 'feedback' | 'publication' }
   | { kind: 'open-admin'; section: 'approvals' }
   | { kind: 'open-chat'; chatId: string }
+  /** The changelog page, at this release's entry when it has one. */
+  | { kind: 'open-changelog'; version?: string }
   | { kind: 'link'; href: string; label: string };
 
 export interface NotificationCopy {
@@ -239,11 +242,16 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', la
         action: href ? { label: str(d.linkLabel) ?? href, target: { kind: 'link', href, label: str(d.linkLabel) ?? href } } : undefined,
       };
     }
-    case 'release':
+    case 'release': {
+      const version = str(d.version);
+      // The release's own headline when the changelog has its notes.
+      const entry = changelogEntry(version);
       return {
-        title: fill(t('notifReleaseTitle'), { app: appName, version: str(d.version) ?? '' }),
-        body: t('notifReleaseBody'),
+        title: fill(t('notifReleaseTitle'), { app: appName, version: version ?? '' }),
+        body: entry ? entry.title[lang === 'en' ? 'en' : 'de'] : t('notifReleaseBody'),
+        action: { label: t('notifActionWhatsNew'), target: { kind: 'open-changelog', version: entry?.version } },
       };
+    }
     default:
       return { title: t('notifUnknownTitle') };
   }
