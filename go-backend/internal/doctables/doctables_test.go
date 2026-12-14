@@ -3,9 +3,11 @@ package doctables
 import (
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExtractSimpleTable(t *testing.T) {
@@ -44,7 +46,7 @@ func TestExtractMergesPageSplitTable(t *testing.T) {
 }
 
 func TestExtractKeepsDifferentTablesApart(t *testing.T) {
-	md := "| A | B |\n|---|---|\n| 1 | 2 |\n\n| C | D |\n|---|---|\n| 3 | 4 |"
+	md := "| A | B |\n|---|---|\n| 1 | 2 |\n\n| C | D | E |\n|---|---|---|\n| 3 | 4 | 5 |"
 	tabs := Extract(md)
 	if len(tabs) != 2 || tabs[0].N != 1 || tabs[1].N != 2 {
 		t.Fatalf("%+v", tabs)
@@ -110,5 +112,52 @@ func TestIndexShape(t *testing.T) {
 	if err := json.Unmarshal(b, &v); err != nil || v.File != "d.pdf" || len(v.Tables) != 1 ||
 		v.Tables[0].File != "d.pdf__table_01.csv" || v.Tables[0].Caption != "Cap" || v.Tables[0].Rows[0][0] != "1" {
 		t.Fatalf("%s %v", b, err)
+	}
+}
+
+func TestCaptionNotInheritedAcrossTables(t *testing.T) {
+	md := "Titel\n| A | B |\n|---|---|\n| 1 | 2 |\n\n\n| C | D | E |\n|---|---|---|\n| 3 | 4 | 5 |"
+	tabs := Extract(md)
+	if len(tabs) != 2 || tabs[0].Caption != "Titel" || tabs[1].Caption != "" {
+		t.Fatalf("%+v", tabs)
+	}
+}
+
+func TestExtractManyTablesIsFast(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&sb, "Text %d\n\n| H%d |\n|---|\n| x |\n\nzwischen\n\n", i, i)
+	}
+	start := time.Now()
+	tabs := Extract(sb.String())
+	if len(tabs) != 2000 {
+		t.Fatalf("tables = %d", len(tabs))
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("took %v", d)
+	}
+}
+
+func TestExtractMergesHeaderlessContinuation(t *testing.T) {
+	md := "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n| 5 | 6 |\n|---|---|\n| 7 | 8 |"
+	tabs := Extract(md)
+	if len(tabs) != 1 || len(tabs[0].Rows) != 4 || !reflect.DeepEqual(tabs[0].Rows[2], []string{"5", "6"}) ||
+		!reflect.DeepEqual(tabs[0].Rows[3], []string{"7", "8"}) {
+		t.Fatalf("%+v", tabs)
+	}
+}
+
+func TestExtractDifferentWidthStaysSeparate(t *testing.T) {
+	md := "| A | B |\n|---|---|\n| 1 | 2 |\n\n| 5 | 6 | 7 |\n|---|---|---|\n| 7 | 8 | 9 |"
+	if got := Extract(md); len(got) != 2 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestRowsFitHeaderWidth(t *testing.T) {
+	tabs := Extract("| A | B |\n|---|---|\n| 1 |\n| 1 | 2 | 3 |")
+	want := [][]string{{"1", ""}, {"1", "2"}}
+	if len(tabs) != 1 || !reflect.DeepEqual(tabs[0].Rows, want) {
+		t.Fatalf("%+v", tabs)
 	}
 }

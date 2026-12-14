@@ -60,18 +60,39 @@ func splitRow(l string) []string {
 	return append(cells, strings.TrimSpace(cur.String()))
 }
 
-func caption(lines []string, start int) string {
-	for i := start - 1; i >= 0; i-- {
+// captionLines bounds the backward caption scan.
+const captionLines = 5
+
+// caption is the nearest non-blank line directly above start. The scan never
+// passes lower (the end of the previous table) and stops at a table line, so
+// a table right after another one has no caption and the total work stays
+// linear in the text.
+func caption(lines []string, lower, start int) string {
+	seen := 0
+	for i := start - 1; i >= lower && seen < captionLines; i-- {
 		t := strings.TrimSpace(lines[i])
-		if t == "" || isTableLine(t) {
+		if t == "" {
 			continue
 		}
+		if isTableLine(t) {
+			return ""
+		}
+		seen++
 		if r := []rune(t); len(r) > maxCaptionRunes {
 			t = string(r[:maxCaptionRunes])
 		}
 		return t
 	}
 	return ""
+}
+
+func fitRow(r []string, n int) []string {
+	if len(r) == n {
+		return r
+	}
+	out := make([]string, n)
+	copy(out, r)
+	return out
 }
 
 // Extract returns the markdown tables of the text in document order. A table
@@ -97,13 +118,31 @@ func Extract(markdown string) []Table {
 		for k := prevEnd; adjacent && k < start; k++ {
 			adjacent = isGap(lines[k])
 		}
-		if n := len(out); n > 0 && adjacent && slices.Equal(out[n-1].Header, header) {
+		n := len(out)
+		switch {
+		case n > 0 && adjacent && slices.Equal(out[n-1].Header, header):
+			// the header repeats on the next page
 			out[n-1].Rows = append(out[n-1].Rows, rows...)
-		} else {
-			out = append(out, Table{N: len(out) + 1, Header: header, Rows: rows, Caption: caption(lines, start)})
+		case n > 0 && adjacent && len(out[n-1].Header) == len(header):
+			// no repeated header: Docling took the continuation's first data
+			// row as its header, so it is data
+			out[n-1].Rows = append(out[n-1].Rows, header)
+			out[n-1].Rows = append(out[n-1].Rows, rows...)
+		default:
+			lower := prevEnd
+			if lower < 0 {
+				lower = 0
+			}
+			out = append(out, Table{N: n + 1, Header: header, Rows: rows, Caption: caption(lines, lower, start)})
 		}
 		prevEnd = j
 		i = j
+	}
+	for k := range out {
+		w := len(out[k].Header)
+		for r := range out[k].Rows {
+			out[k].Rows[r] = fitRow(out[k].Rows[r], w)
+		}
 	}
 	return out
 }
