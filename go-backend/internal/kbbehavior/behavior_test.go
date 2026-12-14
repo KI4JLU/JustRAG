@@ -38,7 +38,7 @@ func TestEffective_NullBehaviorWithPromptIsTheOwnRole(t *testing.T) {
 	if r.ID != LegacyRoleID || r.Name != "Eigene Rolle" || r.Prompt != "alt" {
 		t.Errorf("legacy role = %+v", r)
 	}
-	if set := RulesFor(eff, LegacyRoleID); len(eff.RoleRules) != 0 || len(set.Rules) != 0 || len(set.CustomRules) != 0 {
+	if set := RulesFor(eff, LegacyRoleID, "de"); len(eff.RoleRules) != 0 || len(set.Rules) != 0 || len(set.CustomRules) != 0 {
 		t.Errorf("no rule may be on: %+v", eff)
 	}
 	if Effective(nil, strp("alt"), "en").CustomRoles[0].Name != "Custom role" {
@@ -164,7 +164,7 @@ func TestDefault_IsValidAndUsesCatalogDefaults(t *testing.T) {
 	if d.ActiveRoleID != DefaultRoleID() {
 		t.Errorf("active = %s", d.ActiveRoleID)
 	}
-	rules := RulesFor(d, d.ActiveRoleID).Rules
+	rules := RulesFor(d, d.ActiveRoleID, "de").Rules
 	for _, id := range []string{"mirror", "pages", "clarify"} {
 		if !rules[id] {
 			t.Errorf("rule %s must default on", id)
@@ -328,17 +328,17 @@ func TestRulesFor_OwnSetDefaultsAndLegacy(t *testing.T) {
 		CustomRoles: []Role{{ID: LegacyRoleID}, {ID: "c-1", Name: "Eigene", Prompt: "P"}},
 		RoleRules:   map[string]RuleSet{"c-1": {Rules: map[string]bool{"quotes": true}}},
 	}
-	if got := RulesFor(b, "c-1").Rules; !got["quotes"] || got["pages"] {
+	if got := RulesFor(b, "c-1", "de").Rules; !got["quotes"] || got["pages"] {
 		t.Errorf("own set = %v", got)
 	}
 	b.RoleRules["summary"] = RuleSet{Rules: map[string]bool{"quotes": true}}
-	if got := RulesFor(b, "summary").Rules; !got["pages"] || got["quotes"] {
+	if got := RulesFor(b, "summary", "de").Rules; !got["pages"] || got["quotes"] {
 		t.Errorf("template = %v, want the catalog defaults, fixed", got)
 	}
-	if got := RulesFor(b, "c-2").Rules; !got["pages"] {
+	if got := RulesFor(b, "c-2", "de").Rules; !got["pages"] {
 		t.Errorf("own role without a set = %v, want the catalog defaults", got)
 	}
-	if got := RulesFor(b, LegacyRoleID); len(got.Rules) != 0 || len(got.CustomRules) != 0 {
+	if got := RulesFor(b, LegacyRoleID, "de"); len(got.Rules) != 0 || len(got.CustomRules) != 0 {
 		t.Errorf("legacy role without a set = %+v, want none", got)
 	}
 	// The set of a deleted role and a rule gone from the catalog drop out.

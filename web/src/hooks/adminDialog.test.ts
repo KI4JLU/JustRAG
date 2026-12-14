@@ -171,3 +171,38 @@ describe('rights', () => {
         expect(window.history.length).toBe(length);
     });
 });
+
+// Oracle: the reviewer, PR #268 — a view inside the dialog (the open report
+// group, the list's filters) comes back with back from a page it opened, and
+// a section switch drops it.
+describe('a view\'s own state in the history entry', () => {
+    it('is restored by back from another page and dropped by a section switch', async () => {
+        const store = await load('/');
+        const { bindUrlDialogHistory } = await import('../routing/urlDialog');
+        const { createMemoryHistory } = await import('@tanstack/react-router');
+        const { renderHook, act } = await import('@testing-library/react');
+        const routerHistory = createMemoryHistory({ initialEntries: ['/'] });
+        act(() => bindUrlDialogHistory(routerHistory));
+        act(() => store.openAdminDialog('tech-reports'));
+
+        const first = renderHook(() => store.useAdminEntryState<string | null>('group', null));
+        expect(first.result.current[0]).toBeNull();
+        act(() => first.result.current[1]('g7'));
+        expect(first.result.current[0]).toBe('g7');
+        expect(routerHistory.location.search).toBe('?admin=tech-reports');
+        first.unmount();
+
+        // The chat copy: another page, then back.
+        act(() => routerHistory.push('/tech-reports/g7/reports/r1'));
+        act(() => routerHistory.back());
+        expect(routerHistory.location.search).toBe('?admin=tech-reports');
+        const again = renderHook(() => store.useAdminEntryState<string | null>('group', null));
+        expect(again.result.current[0]).toBe('g7');
+        again.unmount();
+
+        act(() => store.setAdminDialogSection('users'));
+        act(() => store.setAdminDialogSection('tech-reports'));
+        const fresh = renderHook(() => store.useAdminEntryState<string | null>('group', null));
+        expect(fresh.result.current[0]).toBeNull();
+    });
+});

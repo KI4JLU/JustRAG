@@ -1,4 +1,5 @@
 import { assistantTranslations } from './translations.assistant';
+import { publicationTranslations } from './translations.publication';
 import { adminTranslations } from './translations.admin';
 import { agentStepsTranslations } from './translations.agentSteps';
 import { workflowTranslations } from './translations.workflow';
@@ -44,17 +45,21 @@ export const translations = {
     // Join dialog (components/shell/JoinInviteDialog.tsx), one block per status.
     joinInviteTitle: { de: 'Einladung zu „{kb}"', en: 'Invitation to "{kb}"' },
     joinInviteEyebrowInvite: { de: 'Einladung', en: 'Invitation' },
+    joinInviteEyebrowAccess: { de: 'Bereits Zugang', en: 'Already has access' },
     joinInviteEyebrowMember: { de: 'Bereits Mitglied', en: 'Already a member' },
     joinInviteEyebrowRevoked: { de: 'Link zurückgezogen', en: 'Link withdrawn' },
-    joinInviteAccessTitle: { de: 'Dein Zugang: {role}', en: 'Your access: {role}' },
-    joinInviteAccessView: { de: 'Du stellst Fragen an das Thema und liest die Antworten. Das Thema erscheint danach in deiner Übersicht.', en: 'You ask the topic questions and read the answers. The topic then appears in your overview.' },
-    joinInviteAccessEdit: { de: 'Du stellst Fragen an das Thema und bearbeitest seine Inhalte mit. Das Thema erscheint danach in deiner Übersicht.', en: 'You ask the topic questions and help edit its content. The topic then appears in your overview.' },
-    joinInviteAccessAdmin: { de: 'Du stellst Fragen an das Thema und verwaltest es, auch seine Mitglieder. Das Thema erscheint danach in deiner Übersicht.', en: 'You ask the topic questions and manage it, its members included. The topic then appears in your overview.' },
+    joinInviteRoleViewTitle: { de: 'Wissen nutzen', en: 'Use the knowledge' },
+    joinInviteRoleViewText: { de: 'Stelle Fragen und finde Antworten in den hinterlegten Dokumenten. Nach dem Beitritt findest du das Thema unter „{section}“.', en: 'Ask questions and find answers in the documents stored for the topic. Once you join, you find the topic under “{section}”.' },
+    joinInviteRoleEditTitle: { de: 'Wissen mitgestalten', en: 'Shape the knowledge' },
+    joinInviteRoleEditText: { de: 'Nutze das Thema, füge Dokumente hinzu und halte die Wissensbasis aktuell. Nach dem Beitritt findest du das Thema unter „{section}“.', en: 'Use the topic, add documents and keep the knowledge base up to date. Once you join, you find the topic under “{section}”.' },
+    joinInviteRoleAdminTitle: { de: 'Thema betreuen', en: 'Look after the topic' },
+    joinInviteRoleAdminText: { de: 'Gestalte die Wissensbasis, lade Mitglieder ein und lege fest, wer welche Rechte hat. Nach dem Beitritt findest du das Thema unter „{section}“.', en: 'Shape the knowledge base, invite members and decide who may do what. Once you join, you find the topic under “{section}”.' },
+    joinInviteRoleMeta: { de: 'Rolle: {role}', en: 'Role: {role}' },
     joinInviteAccept: { de: 'Beitreten', en: 'Join' },
     joinInviteDecline: { de: 'Ablehnen', en: 'Decline' },
     joinInviteMemberTitle: { de: 'Du hast bereits Zugang als {role}', en: 'You already have access as {role}' },
     joinInviteMemberText: { de: 'Dieser Link ändert nichts an deinem Zugang.', en: 'This link does not change your access.' },
-    joinInviteMemberFavoriteHint: { de: 'Speichere das Thema als Favorit, dann findest du es auch ohne den Link schnell wieder.', en: 'Save the topic as a favorite to find it again quickly without the link.' },
+    joinInviteMemberFavoriteHint: { de: 'Markiere das Thema mit dem Stern als Favorit.', en: 'Star the topic to save it as a favorite.' },
     joinInviteMemberIsFavorite: { de: 'Das Thema ist in deinen Favoriten.', en: 'The topic is in your favorites.' },
     joinInviteAddFavorite: { de: 'Als Favorit speichern', en: 'Save as favorite' },
     joinInviteFavoriteSaved: { de: '„{kb}" ist jetzt in deinen Favoriten', en: '"{kb}" is now in your favorites' },
@@ -106,8 +111,8 @@ export const translations = {
 
     sharedTopics: { de: 'Geteiltes Wissen', en: 'Shared Knowledge' },
     sharedTopicsDescription: {
-      de: 'Themen, die andere mit dir oder deinen Gruppen geteilt haben, und öffentliche Themen, die du abonniert hast.',
-      en: 'Topics other people have shared with you or with your groups, and public topics you subscribed to.',
+      de: 'Themen, die andere mit dir oder deinen Gruppen geteilt haben, und öffentliche Themen, denen du beigetreten bist.',
+      en: 'Topics other people have shared with you or with your groups, and public topics you joined.',
     },
 
     /* The empty state of „Geteiltes Wissen", as a heading and a line under it.
@@ -205,8 +210,8 @@ export const translations = {
 
     discoverTopics: { de: 'Entdecken', en: 'Discover' },
     discoverTopicsDescription: {
-      de: 'Entdecke Themen, die von Mitgliedern der JLU für alle bereitgestellt wurden.',
-      en: 'Discover topics that JLU members have made available to everyone.',
+      de: 'Öffne ein Thema, um zu sehen, worum es geht, und tritt bei, um damit zu chatten.',
+      en: 'Open a topic to see what it covers, and join it to chat with it.',
     },
 
     /* The type label of an existing `research` result. The `research` key is
@@ -533,7 +538,7 @@ export const translations = {
     chatWidthWide: { de: 'Breit', en: 'Wide' },
     chatWidthFull: { de: 'Voll', en: 'Full' },
     kbHeaderDefault: { de: 'Frage mich alles, was du über deine Quellen wissen möchtest. Ich kann dir helfen, Zusammenfassungen zu erstellen, Informationen zu finden und Ideen zu synthetisieren.', en: 'Ask me anything about your sources. I can help you summarize, find information, and synthesize ideas.' },
-    chatPlaceholder: { de: '{assistant} fragen', en: 'Ask {assistant}' },
+    chatPlaceholder: { de: 'Frage zu diesem Thema', en: 'Ask about this topic' },
     thinking: { de: 'Denke nach...', en: 'Thinking...' },
     searchingDeeper: { de: 'Suche gründlicher...', en: 'Searching deeper...' },
     preparingAnswer: { de: 'Antwort wird vorbereitet …', en: 'Preparing answer …' },
@@ -671,23 +676,20 @@ export const translations = {
     // Prompts & Alerts
     confirmDeleteChat: { de: 'Bist du sicher, dass du diesen Chat-Verlauf löschen möchtest?', en: 'Are you sure you want to delete this chat history?' },
     confirmDeleteKB: { de: 'Bist du sicher, dass du dieses Thema löschen möchtest?', en: 'Are you sure you want to delete this topic?' },
-    // Zwei Varianten derselben Frage: die Chat-Warnung erscheint nur, wenn es
-    // wirklich Chats zu verlieren gibt (chatCount > 0 in useKbRemoval) — sonst
-    // stuende dort "0 deiner Chats werden geloescht".
-    confirmLeaveKb: { de: 'Dieses Thema verlassen? {count} deiner Chats darin werden dabei gelöscht.', en: 'Leave this topic? {count} of your chats in it will be deleted.' },
-    confirmLeaveKbNoChats: { de: 'Dieses Thema verlassen?', en: 'Leave this topic?' },
-    // Subscriber (no kb_members row) removing a public KB tile: unlike
-    // leaving a membership, this deletes no chats — access survives via rule
-    // 4 of EffectiveRole — so the wording must not carry a chat warning.
-    confirmUnsubscribeKb: { de: 'Dieses Thema nicht mehr abonnieren?', en: 'Unsubscribe from this topic?' },
-    // Ein globales Thema abbestellen („Abbestellen…" im Kartenmenü von
-    // „Geteiltes Wissen"): keine Mitgliedschaft wird aufgeloest, keine Chats
-    // werden geloescht, das Thema bleibt unter „Entdecken" auffindbar. Genau
-    // das muss der Text sagen (siehe useKbRemoval).
-    confirmUnsubscribeTopic: {
-        de: 'Dieses Thema abbestellen? Deine Chats bleiben erhalten, und du findest es jederzeit unter „Entdecken" wieder.',
-        en: 'Unsubscribe from this topic? Your chats are kept, and you can find it again any time under "Discover".',
-    },
+    leaveTopic: { de: 'Verlassen', en: 'Leave' },
+    leaveTopicTitle: { de: '„{name}“ verlassen?', en: 'Leave “{name}”?' },
+    leaveTopicAccess: { de: 'Danach bist du kein Mitglied mehr und kannst keine neuen Fragen stellen.', en: 'You’ll lose your membership and can no longer ask new questions.' },
+    leaveTopicPublic: { de: 'Das Thema bleibt in „Entdecken“. Du kannst jederzeit wieder beitreten.', en: 'The topic stays in Discover. You can rejoin at any time.' },
+    leaveTopicStaged: { de: 'Sobald das Thema veröffentlicht ist, findest du es in „Entdecken“ und kannst wieder beitreten.', en: 'Once the topic is published, you can find it in Discover and rejoin.' },
+    leaveTopicPrivate: { de: 'Wenn du wieder beitreten möchtest, brauchst du eine neue Einladung.', en: 'You’ll need a new invitation to rejoin.' },
+    leaveTopicDeleteOneChat: { de: 'Meinen einzigen Chat in diesem Thema löschen', en: 'Delete my only chat in this topic' },
+    leaveTopicDeleteChats: { de: 'Meine {n} Chats in diesem Thema löschen', en: 'Delete my {n} chats in this topic' },
+    leaveTopicKeepChats: { de: 'Wenn du das Kästchen leer lässt, bleiben deine Chats im Verlauf lesbar.', en: 'Leave this box unchecked to keep your chats readable in your history.' },
+    leaveTopicDeletesOneChat: { de: 'Dein Chat in diesem Thema wird dabei gelöscht.', en: 'Your chat in this topic will be deleted.' },
+    leaveTopicDeletesChats: { de: 'Deine {n} Chats in diesem Thema werden dabei gelöscht.', en: 'Your {n} chats in this topic will be deleted.' },
+    leaveTopicNoChats: { de: 'Du hast in diesem Thema keine Chats, es wird also nichts gelöscht.', en: 'You have no chats in this topic, so nothing is deleted.' },
+    leaveTopicNotMember: { de: 'Du bist kein Mitglied dieses Themas mehr.', en: 'You are no longer a member of this topic.' },
+    leaveTopicError: { de: 'Das Thema konnte nicht verlassen werden. Bitte versuche es erneut.', en: 'Could not leave the topic. Please try again.' },
     confirmDeleteFile: { de: 'Bist du sicher, dass du diese Quelle löschen möchtest? Dies entfernt auch alle daraus extrahierten Informationen.', en: 'Are you sure you want to delete this source? This will also remove all extracted information.' },
     enterKBName: { de: 'Name für dein Thema eingeben:', en: 'Enter a name for your topic:' },
     bulkInvite: { de: 'Sammeleinladung', en: 'Bulk invite' },
@@ -803,7 +805,6 @@ export const translations = {
     // Global Knowledge Bases
     globalBadge: { de: 'Global', en: 'Global' },
     confirmDeleteGlobalKb: { de: 'Dieses globale Thema wirklich löschen? Alle Quellen und Chats werden gelöscht.', en: 'Delete this global topic? All sources and chats will be deleted.' },
-    removeFromMyView: { de: 'Aus meiner Ansicht entfernen', en: 'Remove from my view' },
     removeFromFavorites: { de: 'Aus Favoriten entfernen', en: 'Remove from favorites' },
     editSettings: { de: 'Einstellungen bearbeiten', en: 'Edit settings' },
     openKb: { de: 'Thema öffnen', en: 'Open topic' },
@@ -864,13 +865,33 @@ export const translations = {
     },
     // Der Katalog zeigt zunaechst nur die erste Seite; {n} ist die Zahl der
     // noch verborgenen KBs (t() kann nicht interpolieren, daher .replace).
-    catalogShowMore: { de: 'Alle {n} weiteren anzeigen', en: 'Show {n} more' },
+    catalogShowMore: { de: '{n} weitere anzeigen', en: 'Show {n} more' },
+    catalogShowMoreOpen: { de: 'Weitere anzeigen', en: 'Show more' },
     catalogShowLess: { de: 'Weniger anzeigen', en: 'Show less' },
-    // `subscribe` already exists (RSS-feed subscribe button) with the identical
-    // Abonnieren/Subscribe copy — reused here rather than duplicating the key.
-    unsubscribe: { de: 'Abbestellen', en: 'Unsubscribe' },
-    subscribedBadge: { de: 'Abonniert', en: 'Subscribed' },
-    subscriptionError: { de: 'Abo konnte nicht geändert werden.', en: 'Could not change the subscription.' },
+    joinTopic: { de: 'Beitreten', en: 'Join' },
+    topicJoined: { de: 'Beigetreten', en: 'Joined' },
+    filterPublic: { de: 'Öffentlich', en: 'Public' },
+    topicJoinPrompt: { de: 'Tritt dem Thema bei, um Fragen zu stellen.', en: 'Join this topic to ask questions.' },
+    topicRejoinPrompt: { de: 'Tritt dem Thema wieder bei, um Fragen zu stellen.', en: 'Rejoin this topic to ask questions.' },
+    topicJoinDialogEyebrow: { de: 'Öffentliches Thema', en: 'Public topic' },
+    /** The history preview's section label for a chat in a public topic. */
+    historyPreviewPublicTopic: { de: 'Öffentliches Thema', en: 'Public topic' },
+    topicJoinDialogTitle: { de: 'So funktionieren öffentliche Themen', en: 'How public topics work' },
+    topicJoinDialogText: { de: 'Deine Chats bleiben privat. Die Verantwortlichen des Themas sehen nur Feedback, das du selbst sendest. Du kannst das Thema jederzeit verlassen.', en: 'Your chats stay private. The people responsible for the topic only see feedback you send yourself. You can leave the topic at any time.' },
+    topicCreatedBy: { de: 'Erstellt von', en: 'Created by' },
+    /** The Discover card's freshness tooltip. */
+    topicUpdatedAt: { de: 'Zuletzt aktualisiert am {date}', en: 'Last updated on {date}' },
+    topicAdministeredBy: { de: 'Verwaltet von', en: 'Administered by' },
+    topicOneMember: { de: '1 Mitglied', en: '1 member' },
+    topicNMembers: { de: '{n} Mitglieder', en: '{n} members' },
+    topicMoreAdmins: { de: '+{n} weitere', en: '+{n} more' },
+    topicJoinHint: { de: 'Du wirst Mitglied mit Leserechten und kannst jederzeit wieder austreten.', en: 'You’ll become a member with read access and can leave at any time.' },
+    kbLeaveKeepUnavailable: { de: 'Deine Chats können hier nicht behalten werden. Verlasse das Thema erneut, dann werden sie gelöscht.', en: 'Your chats can’t be kept here. Leave the topic again to delete them.' },
+    errorKbJoinRequired: { de: 'Tritt dem Thema bei und sende deine Frage erneut.', en: 'Join the topic, then send your question again.' },
+    errorKbNotPublishedReadOnly: { de: 'Dieses Thema ist gerade nicht veröffentlicht. Neue Nachrichten sind erst wieder möglich, wenn es veröffentlicht ist.', en: 'This topic isn’t published right now. You can send new messages once it’s published again.' },
+    topicReadOnlyTitle: { de: 'Dieses Thema ist gerade nicht veröffentlicht.', en: 'This topic isn’t published right now.' },
+    topicReadOnlyHint: { de: 'Deine Chats bleiben lesbar. Neue Nachrichten sind erst wieder möglich, wenn es veröffentlicht ist.', en: 'Your chats stay readable. You can send new messages once it’s published again.' },
+    joinTopicError: { de: 'Du konntest dem Thema nicht beitreten. Bitte versuche es erneut.', en: 'Could not join the topic. Please try again.' },
     kbName: { de: 'Name', en: 'Name' },
     kbSettingsTitle: { de: 'Thema-Einstellungen', en: 'Topic settings' },
     // RAG settings panel (components/kbSettings/KbSettingsPanel.tsx; system admins).
@@ -982,7 +1003,6 @@ export const translations = {
     'status.completed': { de: 'Fertig', en: 'Completed' },
     'status.error': { de: 'Fehler', en: 'Error' },
     'status.unknown': { de: 'Unbekannt', en: 'Unknown' },
-    sharedBy: { de: 'von {name}', en: 'by {name}' },
     unknownUser: { de: 'Unbekannt', en: 'Unknown' },
 
     // Modal
@@ -1210,6 +1230,7 @@ export const translations = {
     // interpolation args, so the count is appended outside the translation.
     visibilityPersonal: { de: 'Privat', en: 'Private' },
     visibilityShared: { de: 'Geteilt', en: 'Shared' },
+    visibilitySharedBy: { de: 'Geteilt von {name}', en: 'Shared by {name}' },
     visibilityPublic: { de: 'Öffentlich', en: 'Public' },
     // KB member roles (kb_members.role) — distinct from the "Roles" (system
     // user role) keys below; roleAdmin there is the site-wide admin role,
@@ -1365,6 +1386,9 @@ export const translations = {
     // Data loading errors
     chatListLoadError: { de: 'Fehler beim Laden der Chat-Liste', en: 'Error loading chat list' },
     feedbackError: { de: 'Feedback konnte nicht gesendet werden', en: 'Failed to submit feedback' },
+    feedbackSent: { de: 'Danke, Rückmeldung gesendet', en: 'Thanks, feedback sent' },
+    feedbackTechSent: { de: 'Meldung an die Administration gesendet', en: 'Report sent to the administrators' },
+    feedbackCommentSent: { de: 'Kommentar gespeichert', en: 'Comment saved' },
     feedbackCommentPlaceholder: { de: 'Optionaler Kommentar (max. 2000 Zeichen)', en: 'Optional comment (max 2000 chars)' },
     feedbackCommentSubmit: { de: 'Senden', en: 'Send' },
     feedbackCommentToggleAria: { de: 'Kommentar hinzufügen', en: 'Add comment' },
@@ -1622,9 +1646,7 @@ export const translations = {
     colorFieldCustom: { de: 'Eigene Farbe…', en: 'Custom colour…' },
     colorFieldPresets: { de: 'Systemfarben', en: 'System colours' },
     tplAutoTranslate: { de: 'Die englische Fassung übersetzt das System nach dem Speichern automatisch.', en: 'The system translates the German version automatically after saving.' },
-    tplStartTitle: { de: 'Wie ein Chat in der Rolle beginnt', en: 'How a chat in the role starts' },
     tplStartSub: { de: 'Gilt in jedem Thema, das für die Rolle keinen eigenen Start einrichtet.', en: 'Applies in every topic that sets up no start of its own for the role.' },
-    tplPromptHint: { de: 'Wer der Assistent in dieser Rolle ist und wie er antwortet. Regeln und feste Anweisungen hängt jedes Thema selbst an.', en: 'Who the assistant is in this role and how it answers. Each topic adds its own rules and the fixed instructions.' },
     adminTabRoles: { de: 'Rollen & Rechte', en: 'Roles & rights' },
 
     // Admin Nav Groups
@@ -1715,12 +1737,6 @@ export const translations = {
     kbActionPublishLive: { de: 'Veröffentlichen', en: 'Publish' },
     kbStagedBadge: { de: 'Nicht live', en: 'Not live' },
     kbStagedHint: { de: 'Öffentlich, aber noch nicht freigeschaltet: sichtbar nur für Thema-Admins und Systemadmins.', en: 'Public, but not live yet: visible only to topic admins and system admins.' },
-    globalKbCardIncompleteNotice: { de: '{n} von {total} globalen Themen zeigen in „Entdecken“ eine unvollständige Karte. Die fehlenden Angaben stehen am jeweiligen Thema: Kategorie im ⋮-Menü, Beschreibung in den Thema-Einstellungen unter Startseite, Dokumente und Stand nach dem ersten erfolgreich verarbeiteten Dokument.', en: '{n} of {total} global topics show an incomplete card in Discover. The missing fields are listed at each topic: category in the ⋮ menu, description in the topic settings under Start page, documents and date after the first successfully processed document.' },
-    globalKbCardMissing: { de: 'Fehlt: {fields}', en: 'Missing: {fields}' },
-    globalKbMissingCategory: { de: 'Kategorie', en: 'Category' },
-    globalKbMissingDescription: { de: 'eigene Beschreibung (es steht der Standardtext)', en: 'own description (the default text shows)' },
-    globalKbMissingDocuments: { de: 'Dokumente', en: 'Documents' },
-    globalKbMissingAsOf: { de: 'Stand', en: 'Date' },
     colProcessing: { de: 'In Bearbeitung', en: 'Processing' },
     colChats: { de: 'Chats', en: 'Chats' },
     colCreated: { de: 'Erstellt', en: 'Created' },
@@ -1797,18 +1813,20 @@ export const translations = {
     // Home KB-card information scent (improvement #6)
     kbLastActive: { de: 'Zuletzt aktiv', en: 'Last active' },
     kbFilesChip: { de: '{n} Quellen', en: '{n} sources' },
-    kbMessagesChip: { de: '{n} Nachrichten', en: '{n} messages' },
     kbFailedChip: { de: '{n} fehlgeschlagen', en: '{n} failed' },
     kbProcessingChip: { de: '{n} in Bearbeitung', en: '{n} processing' },
     // The card's meta lines (KI-848): label muted, relative value bold.
     kbCardUsed: { de: 'Genutzt', en: 'Used' },
+    kbCardNeverUsed: { de: 'noch nie', en: 'never' },
     kbListColTopic: { de: 'Thema', en: 'Topic' },
     kbListColSources: { de: 'Quellen', en: 'Sources' },
-    kbListColChats: { de: 'Chats', en: 'Chats' },
-    kbListColLastActive: { de: 'Zuletzt aktiv', en: 'Last active' },
+    kbListColLastUsed: { de: 'Zuletzt genutzt', en: 'Last used' },
     kbListColSharing: { de: 'Freigabe', en: 'Sharing' },
     kbListColAsOf: { de: 'Stand', en: 'As of' },
     kbCardUpdated: { de: 'Aktualisiert', en: 'Updated' },
+    kbCardUpdating: { de: 'Wird aktualisiert', en: 'Updating' },
+    kbCardUpdatingOne: { de: '1 Datei', en: '1 file' },
+    kbCardUpdatingMany: { de: '{n} Dateien', en: '{n} files' },
     // Dragging the topic cards into the user's own order.
     kbMoveCard: { de: 'Verschieben', en: 'Move' },
     kbGroupFavorites: { de: 'Favoriten', en: 'Favorites' },
@@ -2675,17 +2693,14 @@ export const translations = {
     edit: { de: 'Bearbeiten', en: 'Edit' },
     // loading already defined in API Keys section
 
-    // Public KBs admin tab (visibility, auto-subscribe, unpublish, categories)
+    // Public topics admin tab (visibility, unpublish, categories)
     unpublishKb: { de: 'Zurücknehmen', en: 'Make private' },
     unpublishTitle: { de: 'Thema zurücknehmen', en: 'Make topic private' },
     unpublishOwnerLabel: { de: 'Neuer Eigentümer', en: 'New owner' },
-    unpublishNoCandidates: { de: 'Es gibt keine Thema-Admins — Sie werden Eigentümer.', en: 'There are no topic admins — you will become the owner.' },
-    unpublishSubscriberWarning: { de: '{count} Abonnenten verlieren den Zugriff.', en: '{count} subscribers will lose access.' },
+    unpublishNoCandidates: { de: 'Es gibt keine Thema-Admins – du wirst Eigentümer.', en: 'There are no topic admins — you will become the owner.' },
+    unpublishSelfJoinedWarning: { de: 'Mitglieder, die selbst beigetreten sind, verlieren den Zugriff ({count}).', en: 'Members who joined on their own will lose access ({count}).' },
     unpublishImpactLoadError: { de: 'Fehler beim Laden der Auswirkungen', en: 'Error loading the impact' },
     unpublishError: { de: 'Fehler beim Zurücknehmen des Themas', en: 'Error making the topic private' },
-    autoSubscribeBadge: { de: 'In allen Übersichten', en: "In everyone's overview" },
-    autoSubscribe: { de: 'In allen Übersichten anzeigen', en: "Show in everyone's overview" },
-    autoSubscribeError: { de: 'Fehler beim Aktualisieren der Einstellung', en: 'Error updating the setting' },
     categories: { de: 'Kategorien', en: 'Categories' },
     noCategories: { de: 'Noch keine Kategorien erstellt.', en: 'No categories created yet.' },
     categoryNamePrompt: { de: 'Name der Kategorie', en: 'Category name' },
@@ -3224,4 +3239,96 @@ export const translations = {
 
     // Transcription view: queue, settings, statuses (translations.transcription.ts)
     ...transcriptionTranslations,
+    // Group feedback and publication: rating, feedback, Veröffentlichung, Freigaben (translations.publication.ts)
+    ...publicationTranslations,
+    feedbackReason_technical: { de: 'Technisches Problem', en: 'Technical problem' },
+    feedbackTechnicalHint: {
+        de: '„Technisches Problem“ (z. B. Abbruch, Formatierung, falsche Sprache) geht an die System-Admins, nicht an die Verantwortlichen des Themas.',
+        en: '“Technical problem” (e.g. cut-off text, formatting, wrong language) goes to the system admins, not the topic’s owners.',
+    },
+    feedbackNameLabel: { de: 'Namen mitsenden', en: 'Include your name' },
+    feedbackNameHint: {
+        de: 'Freiwillig. Dann sehen die Verantwortlichen, von wem die Rückmeldung kommt, und können dich für Rückfragen kontaktieren. Sonst bleibst du anonym.',
+        en: 'Optional. The topic’s owners can see who sent the feedback and contact you with questions. Otherwise you stay anonymous.',
+    },
+    feedbackTechNameHint: {
+        de: 'Freiwillig. Die System-Admins können dich dann für Rückfragen kontaktieren. Sonst bleibst du anonym.',
+        en: 'Optional. System admins can contact you with questions. Otherwise you stay anonymous.',
+    },
+    feedbackTechCopyHint: {
+        de: 'Die System-Admins erhalten eine schreibgeschützte Kopie bis zu dieser Antwort, mit Quellen. Sie bleibt auch nach dem Löschen des Chats erhalten.',
+        en: 'System admins receive a read-only copy up to this answer, with sources. The copy remains if you delete the chat.',
+    },
+    feedbackSnapshotSummary: { de: '{q} Fragen · {a} Antworten · {s} Quellen · {date}', en: '{q} questions · {a} answers · {s} sources · {date}' },
+    feedbackSnapshotVersion: { de: 'Version {v} der Einstellungen', en: 'Settings version {v}' },
+    feedbackSnapshotNoVersion: { de: 'Keine Einstellungsversion erfasst', en: 'No settings version recorded' },
+    feedbackOpenCopy: { de: 'Chat-Kopie öffnen', en: 'Open chat copy' },
+    feedbackCopyTitle: { de: 'Chat-Kopie', en: 'Chat copy' },
+    feedbackCopyDescription: { de: 'Schreibgeschützte Kopie bis zur bewerteten Antwort', en: 'Read-only copy up to the rated answer' },
+    feedbackCopyCitationsHidden: { de: 'Die bewertende Person hat die Antworten ohne die Quellenangaben aus dem Thema gesehen.', en: 'The person who rated it saw the answers without the topic’s source citations.' },
+    feedbackCopyFailed: { de: 'Die Chat-Kopie konnte nicht geladen werden.', en: 'Could not load the chat copy.' },
+    feedbackCopyNotFound: { de: 'Diese Chat-Kopie gibt es nicht mehr, oder du kannst sie nicht sehen.', en: 'This chat copy no longer exists, or you cannot see it.' },
+    updateIntervalLabel: { de: 'Aktualisierungsintervall', en: 'Update interval' },
+    updateIntervalOne: { de: 'Jeden Monat', en: 'Every month' },
+    updateIntervalMonths: { de: 'Alle {n} Monate', en: 'Every {n} months' },
+    updateIntervalChoice: { de: '{n} Monate', en: '{n} months' },
+    updateIntervalChoiceOne: { de: '1 Monat', en: '1 month' },
+    updateIntervalNone: { de: 'Ohne', en: 'None' },
+    updateIntervalOff: { de: 'Ohne Fälligkeitsdatum', en: 'No due date' },
+    updateIntervalOptional: { de: 'Optional, solange nur du Zugriff hast', en: 'Optional while only you have access' },
+    updateIntervalRequired: { de: 'Pflicht für geteilte und öffentliche Themen', en: 'Required for shared and public topics' },
+    updateIntervalLastUpdate: { de: 'Zuletzt aktualisiert am {date}', en: 'Last updated on {date}' },
+    updateIntervalDue: { de: 'Fällig am {date}', en: 'Due on {date}' },
+    updateIntervalOverdue: { de: 'Überfällig seit {date}', en: 'Overdue since {date}' },
+    updateIntervalNoSources: { de: 'Noch keine Quelle verarbeitet', en: 'No source processed yet' },
+    updateIntervalProgress: { de: 'Zeit bis zur nächsten Aktualisierung', en: 'Time until the next update' },
+    updateIntervalLoadFailed: { de: 'Das Aktualisierungsintervall konnte nicht geladen werden.', en: 'Could not load the update interval.' },
+    updateIntervalSaveFailed: { de: 'Das Aktualisierungsintervall konnte nicht gespeichert werden.', en: 'Could not save the update interval.' },
+    updateIntervalInvalid: { de: 'Gib ein Intervall von 1 bis 36 Monaten ein.', en: 'Enter an interval of 1 to 36 months.' },
+    updateIntervalRequiredError: { de: 'Geteilte und öffentliche Themen brauchen ein Aktualisierungsintervall.', en: 'Shared and public topics need an update interval.' },
+    techReportsTitle: { de: 'Technische Meldungen', en: 'Technical reports' },
+    techReportsIntro: { de: 'Antworten, die als „Technisches Problem“ bewertet wurden. Sie betreffen das System, nicht den Inhalt eines Themas, und gehen nicht an die Owner.', en: 'Answers rated as a “Technical problem”. These reports concern the system and go to system admins.' },
+    techReport: { de: 'Meldung', en: 'Report' },
+    techTopic: { de: 'Thema', en: 'Topic' },
+    techKind: { de: 'Art', en: 'Kind' },
+    techKind_truncated: { de: 'Abbruch', en: 'Cut-off text' },
+    techKind_formatting: { de: 'Formatierung', en: 'Formatting' },
+    techKind_language: { de: 'Sprache', en: 'Language' },
+    techKind_source_link: { de: 'Quellen-Link', en: 'Source link' },
+    techKind_other: { de: 'Sonstiges', en: 'Other' },
+    techModel: { de: 'Modell', en: 'Model' },
+    techReportedAt: { de: 'Gemeldet', en: 'Reported' },
+    techRead: { de: 'Gelesen', en: 'Read' },
+    techReadState: { de: 'Gelesen', en: 'Read' },
+    techUnreadState: { de: 'Ungelesen', en: 'Unread' },
+    techMarkRead: { de: 'Als gelesen markieren', en: 'Mark as read' },
+    techMarkUnread: { de: 'Als ungelesen markieren', en: 'Mark as unread' },
+    techStatus: { de: 'Status', en: 'Status' },
+    techStatus_new: { de: 'Neu', en: 'New' },
+    techStatus_reviewing: { de: 'In Prüfung', en: 'In review' },
+    techStatus_resolved: { de: 'Erledigt', en: 'Resolved' },
+    techOpenCount: { de: 'Offen ({n})', en: 'Open ({n})' },
+    techAll: { de: 'Alle', en: 'All' },
+    techAllKinds: { de: 'Alle Arten', en: 'All kinds' },
+    techAllModels: { de: 'Alle Modelle', en: 'All models' },
+    techPeriod: { de: 'Zeitraum', en: 'Time range' },
+    techPeriodDays: { de: 'Letzte {n} Tage', en: 'Last {n} days' },
+    techReportedTimes: { de: '{n}× gemeldet', en: 'Reported {n}×' },
+    techPersonalChat: { de: 'Eigener Chat (ohne Thema)', en: 'Personal chat (no topic)' },
+    techUnknown: { de: 'Unbekannt', en: 'Unknown' },
+    techLoadFailed: { de: 'Die technischen Meldungen konnten nicht geladen werden.', en: 'Could not load the technical reports.' },
+    techSaveFailed: { de: 'Die Meldung konnte nicht gespeichert werden.', en: 'Could not save the report.' },
+    techEmpty: { de: 'Keine Meldungen für diese Auswahl.', en: 'No reports match these filters.' },
+    techPrevious: { de: 'Zurück', en: 'Previous' },
+    techNext: { de: 'Weiter', en: 'Next' },
+    techNote: { de: 'Notiz', en: 'Note' },
+    techIssue: { de: 'Issue-Link', en: 'Issue link' },
+    techOpenIssue: { de: 'Issue öffnen', en: 'Open issue' },
+    techRole: { de: 'Rolle {role}', en: 'Role {role}' },
+    techDuration: { de: '{n} s', en: '{n} s' },
+    techErrorCode: { de: 'Fehlercode {code}', en: 'Error code {code}' },
+    techInvalidKind: { de: 'Wähle eine gültige Art für das technische Problem.', en: 'Choose a valid technical problem kind.' },
+    techInvalidFilter: { de: 'Wähle einen gültigen Filter.', en: 'Choose a valid filter.' },
+    techInvalidUpdate: { de: 'Prüfe den Status, die Länge der Notiz und den Issue-Link (https oder http).', en: 'Check the status, note length and issue link (HTTPS or HTTP).' },
+
 };

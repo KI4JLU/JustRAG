@@ -227,14 +227,24 @@ func TestPreviewStatus(t *testing.T) {
 			tg.MemberRole, tg.Revoked = "view", true
 			return tg
 		}, "user", "member", "view", true},
+		{"temporary reviewer is still invited, with their current access", func() kbinvites.LinkTarget {
+			tg := privateKB("view")
+			tg.MemberRole, tg.Temporary = "view", true
+			return tg
+		}, "user", "invite", "view", true},
+		{"temporary reviewer, revoked link: sees what their access shows", func() kbinvites.LinkTarget {
+			tg := privateKB("view")
+			tg.MemberRole, tg.Temporary, tg.Revoked = "view", true, true
+			return tg
+		}, "user", "revoked", "view", true},
 		{"revoked link, outsider sees only the name", func() kbinvites.LinkTarget {
 			tg := privateKB("view")
 			tg.Revoked = true
 			return tg
 		}, "user", "revoked", "", false},
-		{"published public KB, view link: implicit access suffices", func() kbinvites.LinkTarget {
+		{"published public KB, view link: implicit access still needs a membership", func() kbinvites.LinkTarget {
 			return publicPublished("view")
-		}, "user", "member", "view", true},
+		}, "user", "invite", "view", true},
 		{"published public KB, edit link: still an invitation", func() kbinvites.LinkTarget {
 			return publicPublished("edit")
 		}, "user", "invite", "view", true},
@@ -243,11 +253,29 @@ func TestPreviewStatus(t *testing.T) {
 			tg.Revoked = true
 			return tg
 		}, "user", "revoked", "view", true},
-		{"system admin on a public KB never gets a shadowing row", func() kbinvites.LinkTarget {
+		{"self-joined reader, view link: still invited, the link makes the grant permanent", func() kbinvites.LinkTarget {
+			tg := publicPublished("view")
+			tg.MemberRole, tg.Temporary = "view", true
+			return tg
+		}, "user", "invite", "view", true},
+		{"self-joined reader, revoked edit link: can still open", func() kbinvites.LinkTarget {
+			tg := publicPublished("edit")
+			tg.MemberRole, tg.Temporary, tg.Revoked = "view", true, true
+			return tg
+		}, "user", "revoked", "view", true},
+		{"system admin on a staged public KB: their rung needs no row", func() kbinvites.LinkTarget {
 			tg := privateKB("admin")
 			tg.IsGlobal = true
 			return tg
 		}, "admin", "member", "admin", true},
+		{"system admin on a published public KB without a row is invited like everyone", func() kbinvites.LinkTarget {
+			return publicPublished("view")
+		}, "admin", "invite", "admin", true},
+		{"self-joined system admin on a published public KB: still invited, with their rung", func() kbinvites.LinkTarget {
+			tg := publicPublished("edit")
+			tg.MemberRole, tg.Temporary = "view", true
+			return tg
+		}, "admin", "invite", "admin", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -295,7 +323,7 @@ func TestPreviewRevokedOutsiderShape(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := map[string]any{"status": "revoked", "kbName": "Kurs", "role": "", "isFavorite": false, "inOverview": false, "canSubscribe": false}
+	want := map[string]any{"status": "revoked", "kbName": "Kurs", "role": "", "isFavorite": false, "inOverview": false, "canJoin": false}
 	if len(got) != len(want) {
 		t.Fatalf("body = %v, want exactly %v", got, want)
 	}

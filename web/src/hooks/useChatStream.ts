@@ -46,6 +46,9 @@ interface UseChatStreamParams {
   reconcileAnswer: (chatId: string, answerId: string) => Promise<void>;
   fetchChats: (kbId: string) => Promise<void>;
   fetchChatsTimerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
+  onJoinRequired?: (kb: KnowledgeBase) => void;
+  /** The send was refused with kb_not_published_readonly: the topic's chats are read-only now. */
+  onReadOnly?: (kb: KnowledgeBase) => void;
   turns?: ChatTurnStore | null;
   onBusy?: (chatId: string, turnId: string) => void;
   // Translation
@@ -69,7 +72,7 @@ export function useChatStream({
   setMessageTree, messageTreeRef, setActiveLeafId,
   activeChatIdRef, currentKbIdRef, setActiveChatId, onFirstSend, addChat,
   fetchChats, fetchChatsTimerRef, reconcileAnswer,
-  t, turns, onBusy,
+  onJoinRequired, onReadOnly, t, turns, onBusy,
 }: UseChatStreamParams) {
   const [loading, setLoading] = useState(false);
   // The stream that is still generating; a new send or a cancel aborts it.
@@ -265,6 +268,12 @@ export function useChatStream({
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         const info = errorInfoFromBody(response.status, errorData);
+        if (info.code === 'kb_join_required' && !leftChat() && requestIdRef.current === thisRequestId) {
+          onJoinRequired?.(currentKb);
+        }
+        if (info.code === 'kb_not_published_readonly' && !leftChat() && requestIdRef.current === thisRequestId) {
+          onReadOnly?.(currentKb);
+        }
         if (info.code === 'chat_turn_busy') {
           const id = (errorData as { runningTurnId?: unknown } | null)?.runningTurnId;
           if (typeof id === 'string') busyTurnId = id;
@@ -528,7 +537,7 @@ export function useChatStream({
       }
     }
     return accepted;
-  }, [currentKb, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, onFirstSend, setActiveLeafId, addChat, setMessageTree, turns, onBusy]);
+  }, [currentKb, files, enhance, reasoningEnabled, webSearchEnabled, reasoningLevel, language, fetchChats, reconcileAnswer, onJoinRequired, onReadOnly, t, activeChatIdRef, currentKbIdRef, fetchChatsTimerRef, messageTreeRef, setActiveChatId, onFirstSend, setActiveLeafId, addChat, setMessageTree, turns, onBusy]);
 
   const cancelStream = useCallback(() => {
     chatAbortRef.current?.abort();
