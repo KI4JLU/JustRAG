@@ -4,8 +4,11 @@ import { FileText, Folder, Play, Plus, Trash2 } from 'lucide-react';
 import {
   Button,
   Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
   CardStrip,
-  Container,
+  CardTitle,
   Eyebrow,
   FileDropzone,
   IconAction,
@@ -20,6 +23,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { useModalContext } from '../../contexts/ModalContext';
 import { useToast } from '../../contexts/ToastContext';
 import { QueueRow } from './QueueRow';
+import { RecordingCard } from './RecordingCard';
 import { SpeakerDialog } from './SpeakerDialog';
 import type { ItemPhase, QueueGroup, QueueItem, RefusedFile } from './queueStore';
 import type { TranscriptionApi, TranscriptionConfig } from './types';
@@ -150,8 +154,8 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
   /** The drop area: roomy and alone on an empty page, compact beside the list once files are chosen. */
   const dropzone = (
     <FileDropzone
-      size={hasQueue ? 'compact' : 'lg'}
-      title={t('transcriptionDropTitle')}
+      size={hasQueue ? 'compact' : 'default'}
+      title={t(hasQueue ? 'transcriptionDropTitle' : 'transcriptionFilesEmpty')}
       hint={
         <>
           <span className="block">{t('transcriptionDropHint')}</span>
@@ -185,9 +189,29 @@ export function UploadWorkspace({ config, api }: UploadWorkspaceProps) {
         }}
       />
 
+      {/* The recording card stands above the files in both states, as in the Atlas proposal's „Aufnahme" view.
+          Rendered once, outside the switch below, so a file added while it records does not remount it and
+          cut the recording off. */}
+      <RecordingCard
+        settings={state.settings}
+        onSettingsChange={(patch) => queue.setSettings(patch)}
+        onRecorded={(file) => addFiles([file])}
+      />
       {!hasQueue ? (
-        // One reading column wide, centred, as the drop area of ki-chat's transcript page.
-        <Container size="reading">{dropzone}</Container>
+        // The empty start, after the Atlas proposal's „Aufnahme“ view: record on top, the files below.
+        // No file yet, so the list's place holds the drop area.
+        <div className="flex flex-col gap-stack-lg">
+          {/* DS card head: CardHeader + CardTitle (an h2, the card names a section of the page) + CardContent. */}
+          <Card>
+            <CardHeader>
+              <CardTitle asChild>
+                <h2>{t('transcriptionFilesTitle')}</h2>
+              </CardTitle>
+              <CardDescription>{t('transcriptionFilesHint')}</CardDescription>
+            </CardHeader>
+            <CardContent>{dropzone}</CardContent>
+          </Card>
+        </div>
       ) : (
         // As on the translator page: the work on the left; the settings are a button in the toolbar row
         // (a column beside the list, a card from the button, the frame's sheet on a phone).

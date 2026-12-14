@@ -7,8 +7,8 @@ export const transcriptionTranslations = {
     transcriptionNav: { de: 'Transkription', en: 'Transcription' },
     transcriptionTitle: { de: 'Transkription', en: 'Transcription' },
     transcriptionDescription: {
-        de: 'Audiodateien in Text umwandeln.',
-        en: 'Turn audio files into text.',
+        de: 'Nimm Audio auf oder öffne eine vorhandene Audiodatei. Zu jeder Datei entsteht automatisch ein erster Transkript-Entwurf.',
+        en: 'Record audio or open an existing audio file. Each file automatically gets a first draft transcript.',
     },
     // The sidebar's menu of a transcript (as a chat's)
     transcriptionRename: { de: 'Transkription umbenennen', en: 'Rename transcription' },
@@ -23,6 +23,48 @@ export const transcriptionTranslations = {
     transcriptionDisabled: {
         de: 'Die Transkription ist für dich nicht freigeschaltet.',
         en: 'Transcription is not switched on for you.',
+    },
+
+    // Recording in the browser and the empty start (after the Atlas proposal's „Aufnahme“ view)
+    transcriptionRecordStart: { de: 'Aufnahme starten', en: 'Start recording' },
+    transcriptionRecordStop: { de: 'Aufnahme beenden', en: 'Stop recording' },
+    transcriptionRecordRunning: { de: 'Aufnahme läuft · {device}', en: 'Recording · {device}' },
+    transcriptionRecordLevel: { de: 'Eingangspegel', en: 'Input level' },
+    transcriptionRecordMicrophone: { de: 'Mikrofon', en: 'Microphone' },
+    transcriptionRecordDefaultMic: { de: 'Standardmikrofon', en: 'Default microphone' },
+    transcriptionRecordChooseMic: { de: 'Mikrofon wählen', en: 'Choose a microphone' },
+    transcriptionRecordMicN: { de: 'Mikrofon {n}', en: 'Microphone {n}' },
+    transcriptionRecordSettings: { de: 'Diktat-Einstellungen', en: 'Dictation settings' },
+    transcriptionRecordLanguage: { de: 'Sprache', en: 'Language' },
+    transcriptionRecordFileName: { de: 'Aufnahme {date}', en: 'Recording {date}' },
+    transcriptionRecordDenied: {
+        de: 'Der Zugriff auf das Mikrofon ist blockiert. Erlaube ihn in deinem Browser oder lade unten eine Audiodatei hoch.',
+        en: 'Access to the microphone is blocked. Allow it in your browser or upload an audio file below.',
+    },
+    transcriptionRecordNoDevice: {
+        de: 'Kein Mikrofon gefunden. Lade unten eine Audiodatei hoch.',
+        en: 'No microphone found. Upload an audio file below.',
+    },
+    transcriptionRecordUnsupported: {
+        de: 'Dein Browser kann nicht aufnehmen. Lade unten eine Audiodatei hoch.',
+        en: 'Your browser cannot record. Upload an audio file below.',
+    },
+    transcriptionRecordInterrupted: {
+        de: 'Die Verbindung zum Mikrofon wurde getrennt.',
+        en: 'The microphone was disconnected.',
+    },
+    transcriptionRecordInterruptedKept: {
+        de: 'Die Verbindung zum Mikrofon wurde getrennt. Die Aufnahme bis dahin wurde behalten.',
+        en: 'The microphone was disconnected. The recording up to that point was kept.',
+    },
+    transcriptionFilesTitle: { de: 'Aufnahmen und Audiodateien', en: 'Recordings and audio files' },
+    transcriptionFilesHint: {
+        de: 'Alle deine Audiodateien erscheinen hier automatisch, egal wo du sie hochgeladen hast.',
+        en: 'All your audio files show up here automatically, wherever you uploaded them.',
+    },
+    transcriptionFilesEmpty: {
+        de: 'Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder',
+        en: 'No audio files yet. Record one above or drop a file here, or',
     },
 
     // Choosing files
