@@ -476,11 +476,11 @@ func (h *Handler) executeKBChat(ctx context.Context, w http.ResponseWriter, in k
 
 	// Topic agent mode (chat_topic_agent_enabled): the agent answers every
 	// streaming turn of the topic, reformat follow-ups included — except a
-	// turn limited to chosen files or running a document comparison, which
-	// the standard path serves (R12).
+	// turn limited to a subset of the topic's files or running a document
+	// comparison, which the standard path serves (R12b).
 	topicAgent := streamMode && ChatTopicAgentEnabled(ctx, h.siteConfigReader) &&
-		len(body.SelectedFileIDs) == 0 &&
-		!willRunComparison(CompareEnabled(ctx, h.siteConfigReader), body.AttachmentID, body.ComparisonModes)
+		!willRunComparison(CompareEnabled(ctx, h.siteConfigReader), body.AttachmentID, body.ComparisonModes) &&
+		!h.selectionNarrowsTopic(ctx, kbID, body.SelectedFileIDs)
 
 	// Transform follow-up: "kannst du das als Tabelle erstellen?" asks to
 	// reformat the PREVIOUS ANSWER. Re-retrieving here is wrong twice over —

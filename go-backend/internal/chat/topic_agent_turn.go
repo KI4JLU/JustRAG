@@ -158,6 +158,35 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 	return true, err
 }
 
+// selectionNarrowsTopic reports whether a turn's file selection leaves out
+// one of the topic's ready files. The web client sends every selected file
+// on every turn, so a selection of all files is no restriction. Without a
+// usable file list only an empty selection counts as none.
+func (h *Handler) selectionNarrowsTopic(ctx context.Context, kbID string, selected []string) bool {
+	if len(selected) == 0 {
+		return false
+	}
+	if h.topicFiles == nil {
+		logctx.From(ctx).Warn("chat.topic_agent.selection: no topic file lister; selection treated as narrowing", "kb_id", kbID)
+		return true
+	}
+	files, err := h.topicFiles.ListReadyFiles(ctx, kbID)
+	if err != nil {
+		logctx.From(ctx).Warn("chat.topic_agent.selection: list files failed; selection treated as narrowing", "kb_id", kbID, "error", err)
+		return true
+	}
+	chosen := make(map[string]bool, len(selected))
+	for _, id := range selected {
+		chosen[id] = true
+	}
+	for _, f := range files {
+		if !chosen[f.ID] {
+			return true
+		}
+	}
+	return false
+}
+
 // topicAgentSystemPrompt is the agent's instruction before the agent block:
 // the topic prompt of the chat's role, the RAG rules with the date line and,
 // when the rules were inlined, their CONTEXT block — laid out as the standard

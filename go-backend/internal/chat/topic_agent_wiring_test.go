@@ -746,14 +746,31 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-// R12: a turn limited to chosen files is served by the standard path.
+func twoFileTopic() ([]TopicFile, map[string][]vector.FileChunkRow) {
+	return []TopicFile{{ID: "f1", Name: "regeln.pdf"}, {ID: "f2", Name: "anhang.pdf", Partial: true}},
+		map[string][]vector.FileChunkRow{"f1": {{Content: topicWiringRules}}, "f2": {{Content: "Anhang"}}}
+}
+
+// R12b: a selection leaving out a topic file is served by the standard path.
 func TestTopicAgentBypassedForSelectedFiles(t *testing.T) {
-	files, chunks := smallTopic()
+	files, chunks := twoFileTopic()
 	fc := &agentFakeClient{}
 	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
 	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?", SelectedFileIDs: []string{"f1"}})
 	if len(fc.requests()) != 0 || !strings.Contains(out, "Standard answer") {
-		t.Fatalf("agent ran on a selected-files turn (%d calls):\n%s", len(fc.requests()), out)
+		t.Fatalf("agent ran on a narrowed-selection turn (%d calls):\n%s", len(fc.requests()), out)
+	}
+}
+
+// R12b: the web client always sends the selected files; a selection of
+// every topic file (any order, duplicates, unknown extras) keeps agent mode.
+func TestTopicAgentKeptWhenEveryFileSelected(t *testing.T) {
+	files, chunks := twoFileTopic()
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{agentTextTurn("Agent answer.")}}
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
+	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?", SelectedFileIDs: []string{"f2", "x9", "f1", "f2"}})
+	if len(fc.requests()) == 0 || tw.searches.Load() != 0 || !strings.Contains(out, "Agent answer.") {
+		t.Fatalf("agent mode dropped for a full selection:\n%s", out)
 	}
 }
 
