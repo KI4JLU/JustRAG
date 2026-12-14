@@ -3,7 +3,7 @@ import axios from 'axios';
 import type { FileEntry } from '../../types';
 import { notifyLibraryChanged } from '../../hooks/useLibraryFiles';
 import type { SourceDetailsTarget } from '../sources/sourceDetails';
-import { loadSyncedSource, startSync } from './syncedSourceApi';
+import { loadSource, loadSyncedSource, startSync } from './syncedSourceApi';
 
 const POLL_INTERVAL_MS = 3000;
 /** How long a started sync is awaited to start (as the topic's poller, useSyncedSourcePolling). */
@@ -51,16 +51,21 @@ function landed(p: Pending, s: Source): boolean {
 
 const isGone = (err: unknown) => axios.isAxiosError(err) && (err.response?.status === 403 || err.response?.status === 404);
 
+/** A fresh read: the source, and its entries when they were read too. */
+export interface SyncRead { target: SourceDetailsTarget; files?: FileEntry[] }
+
 /**
  * The syncs started from the library, followed by the library view itself
  * (not by the dialog): they keep being polled while the dialog is closed or
  * an entry's preview is open, each until its own deadline, and the library
- * is refreshed once one lands. `onRead` hands every fresh read to the open
- * preview; `onGone` reports a source its topic no longer lists, or one the
+ * is refreshed once one lands. A poll reads only the source; its entries
+ * (the topic's whole file list) are read once the sync landed. A wait whose
+ * read is still on its way is not polled again. `onRead` hands every fresh
+ * read to the open preview; `onGone` reports a source its topic no longer lists, or one the
  * caller lost access to.
  */
 export function useLibrarySourceSyncs({ onRead, onGone }: {
-    onRead: (ref: SyncRef, loaded: { target: SourceDetailsTarget; files: FileEntry[] }) => void;
+    onRead: (ref: SyncRef, loaded: SyncRead) => void;
     onGone: (ref: SyncRef) => void;
 }) {
     const [pending, setPending] = useState<Record<string, Pending>>({});
@@ -79,7 +84,7 @@ export function useLibrarySourceSyncs({ onRead, onGone }: {
     useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
     const nextId = useRef(0);
     // Polls overlap: per wait, an answer older than the one applied is dropped.
-    const seq = useRef(new Map<number, { sent: number; applied: number }>());
+    const seq = useRef(new Map<number, { sent: number; applied: number; inFlight: number }>());
 
     /** Drops the wait `id` (not a newer one for the same source). */
     const drop = useCallback((key: string, id: number) => {
@@ -95,22 +100,25 @@ export function useLibrarySourceSyncs({ onRead, onGone }: {
     const read = useCallback((p: Pending) => {
         const key = syncKey(p);
         const current = () => alive.current && pendingRef.current[key]?.id === p.id;
-        const s = seq.current.get(p.id) ?? { sent: 0, applied: 0 };
+        const s = seq.current.get(p.id) ?? { sent: 0, applied: 0, inFlight: 0 };
+        // A slow answer (a busy server) is not stacked with more requests.
+        if (s.inFlight > 0) return;
         const n = ++s.sent;
+        s.inFlight += 1;
         seq.current.set(p.id, s);
         const gone = () => { drop(key, p.id); handlers.current.onGone(p); };
-        loadSyncedSource(p.kbId, p.kind, p.sourceId)
-            .then(loaded => {
+        loadSource(p.kbId, p.kind, p.sourceId)
+            .finally(() => { s.inFlight -= 1; })
+            .then(target => {
                 if (!current() || n < s.applied) return;
                 s.applied = n;
-                if (!loaded) { gone(); return; }
-                handlers.current.onRead(p, loaded);
-                const src = loaded.target.source;
+                if (!target) { gone(); return; }
+                handlers.current.onRead(p, { target });
+                const src = target.source;
                 if (landed(pendingRef.current[key], src)) {
                     drop(key, p.id);
                     notifyLibraryChanged();
-                    // The entries were read alongside the source and may predate
-                    // the sync's last one: read them once more.
+                    // The entries are read once, now that the sync has landed.
                     loadSyncedSource(p.kbId, p.kind, p.sourceId)
                         .then(last => { if (alive.current && last) handlers.current.onRead(p, last); })
                         .catch(() => { /* the dialog keeps the previous read */ });

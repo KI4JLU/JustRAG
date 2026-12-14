@@ -119,6 +119,25 @@ describe('useSourcePreview', () => {
             await waitFor(() => expect(mockedAxios.post).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-b\/rss\/r1\/poll$/)));
         });
 
+        // Oracle: the PR's „asked at once" — opening waits for one round trip,
+        // not one per topic: every topic's rights are asked before any answers.
+        it('asks every subscribing topic for the right at once', async () => {
+            let releaseA!: () => void;
+            const gateA = new Promise<void>(r => { releaseA = r; });
+            mockedAxios.get.mockImplementation(async (url: string) => {
+                if (url.endsWith('/api/kb/kb-a')) { await gateA; return { data: { id: 'kb-a', capabilities: { manageSources: false } } }; }
+                if (url.endsWith('/api/kb/kb-b')) return { data: { id: 'kb-b', capabilities: { manageSources: true } } };
+                if (url.endsWith('/api/kb/kb-b/rss')) return { data: [{ id: 'r1', kbId: 'kb-b', url: 'https://hrz/rss', title: 'Aktuelles', status: 'active', itemCount: 1, syncSchedule: 'manual', consecutiveFailures: 0, lastPolledAt: null }] };
+                if (url.includes('/api/kb/kb-b/files')) return { data: [] };
+                throw new Error(`unexpected GET ${url}`);
+            });
+            const shared: LibrarySource = { ...FEED, kbs: [{ kbId: 'kb-a', sourceId: 'r0', status: 'active' }, { kbId: 'kb-b', sourceId: 'r1', status: 'active' }] };
+            const { result } = renderHook(() => useSourcePreview({ files: [], openPreview: vi.fn(), openKbFile: vi.fn() }));
+            act(() => result.current.openSource(shared, 'Aktuelles'));
+            await waitFor(() => expect(mockedAxios.get).toHaveBeenCalledWith(expect.stringMatching(/\/api\/kb\/kb-b$/)));
+            await act(async () => { releaseA(); await new Promise(r => setTimeout(r, 0)); });
+        });
+
         // Oracle: useWebSources — a web source counts no failures, so its error
         // status ends the wait and Sync can be retried.
         it('ends the wait when a web source\'s sync fails', async () => {
@@ -211,6 +230,61 @@ describe('useSourcePreview', () => {
                 await waitFor(() => expect(changed).toHaveBeenCalled());
             } finally {
                 window.removeEventListener('jlu:library-changed', changed);
+                vi.useRealTimers();
+            }
+        });
+
+        // Oracle: the PR's poll — a poll reads the source list only; the
+        // entries (the topic's whole file list) once on opening and once the
+        // sync landed. A read still on its way is not sent again.
+        it('reads the entries only on opening and once the sync landed', async () => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            try {
+                const state = { status: 'active', lastSyncedAt: '2026-12-01T09:00:00Z' };
+                webSource(state);
+                const filesReads = () => mockedAxios.get.mock.calls.filter(([u]) => String(u).includes('/files')).length;
+                render(<Host />);
+                act(() => hostOpen(CRAWL, 'HRZ'));
+                fireEvent.click(await screen.findByRole('button', { name: 'syncNow' }));
+                await waitFor(() => expect(screen.getByRole('button', { name: 'syncNow' })).toBeDisabled());
+                state.status = 'syncing';
+                for (let i = 0; i < 3; i++) await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+                expect(filesReads()).toBe(1);
+                Object.assign(state, { status: 'active', lastSyncedAt: '2026-12-11T10:00:00Z' });
+                await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+                await waitFor(() => expect(screen.getByRole('button', { name: 'syncNow' })).toBeEnabled());
+                await waitFor(() => expect(filesReads()).toBe(2));
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('does not poll again while a read is on its way', async () => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            try {
+                const state = { status: 'active', lastSyncedAt: '2026-12-01T09:00:00Z' };
+                let hang = false;
+                const never = new Promise<never>(() => {});
+                mockedAxios.get.mockImplementation(async (url: string) => {
+                    if (url.endsWith('/api/kb/kb-b')) return { data: { id: 'kb-b', capabilities: { manageSources: true } } };
+                    if (url.endsWith('/api/kb/kb-b/web-sources')) {
+                        if (hang) await never;
+                        return { data: [{ id: 'w1', kbId: 'kb-b', kind: 'crawl', url: 'https://hrz', syncSchedule: 'manual', status: state.status, lastSyncedAt: state.lastSyncedAt, nextSyncAt: null, createdAt: '2026-11-01T09:00:00Z', pageCount: 1 }] };
+                    }
+                    if (url.includes('/api/kb/kb-b/files')) return { data: [] };
+                    throw new Error(`unexpected GET ${url}`);
+                });
+                mockedAxios.post.mockResolvedValue({ data: {} });
+                const sourceReads = () => mockedAxios.get.mock.calls.filter(([u]) => String(u).endsWith('/web-sources')).length;
+                render(<Host />);
+                act(() => hostOpen(CRAWL, 'HRZ'));
+                fireEvent.click(await screen.findByRole('button', { name: 'syncNow' }));
+                await waitFor(() => expect(screen.getByRole('button', { name: 'syncNow' })).toBeDisabled());
+                hang = true;
+                const before = sourceReads();
+                for (let i = 0; i < 4; i++) await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+                expect(sourceReads()).toBe(before + 1);
+            } finally {
                 vi.useRealTimers();
             }
         });

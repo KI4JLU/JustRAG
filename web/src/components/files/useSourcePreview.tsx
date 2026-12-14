@@ -7,7 +7,7 @@ import type { KbFileRef } from './useLibraryPreview';
 import type { PreviewBack } from '../preview/PreviewHeader';
 import { SourcePreviewDialogs, type SourcePreviewTarget } from './SourcePreviewDialogs';
 import { canManageSources, loadSyncedSource } from './syncedSourceApi';
-import { syncKey, useLibrarySourceSyncs, type SyncRef } from './useLibrarySourceSyncs';
+import { syncKey, useLibrarySourceSyncs, type SyncRead, type SyncRef } from './useLibrarySourceSyncs';
 import type { SourceDetailsTarget } from '../sources/sourceDetails';
 import type { FileEntry } from '../../types';
 
@@ -71,8 +71,10 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
     // or not at all once it is gone. Reads of other followed syncs only go to
     // the library row.
     const session = useRef<{ key: string; read: { target: SourceDetailsTarget; files: FileEntry[] }; gone: boolean } | null>(null);
-    const onRead = useCallback((ref: SyncRef, loaded: { target: SourceDetailsTarget; files: FileEntry[] }) => {
-        if (session.current?.key === syncKey(ref)) session.current.read = loaded;
+    // A poll's read carries only the source: the entries shown stay until a
+    // read with entries replaces them.
+    const onRead = useCallback((ref: SyncRef, loaded: SyncRead) => {
+        if (session.current?.key === syncKey(ref)) session.current.read = { ...session.current.read, ...loaded };
         setOpen(prev => (prev?.kind === 'synced' && syncKey(refOf(prev)) === syncKey(ref) ? { ...prev, ...loaded } : prev));
     }, []);
     const openRef = useRef(open);
@@ -97,16 +99,15 @@ export function useSourcePreview({ files, openPreview, openKbFile }: SourcePrevi
         }
         if (!sub?.sourceId) return;
         const kind = source.kind === 'crawl' ? 'web' as const : source.kind;
-        // Read from the first subscribing topic where the caller may sync it
-        // (asked one topic at a time, so the usual case costs one request),
-        // else from the first one, without Sync.
+        // Read from the first subscribing topic where the caller may sync it,
+        // else from the first one, without Sync. The topics are asked at
+        // once, so opening waits for one round trip however many there are.
         const subs = source.kbs.filter((k): k is typeof k & { sourceId: string } => !!k.sourceId);
         const pick = async () => {
-            for (const k of subs) {
-                if (run !== generation.current) return null;
-                if (await canManageSources(k.kbId)) return { sub: k, canSync: true };
-            }
-            return { sub: subs[0], canSync: false };
+            const rights = await Promise.all(subs.map(k => canManageSources(k.kbId)));
+            if (run !== generation.current) return null;
+            const i = rights.indexOf(true);
+            return i >= 0 ? { sub: subs[i], canSync: true } : { sub: subs[0], canSync: false };
         };
         pick().then(async (picked) => {
             if (!picked || run !== generation.current) return;

@@ -21,20 +21,29 @@ function asTarget(kind: Kind, source: unknown): SourceDetailsTarget {
 }
 
 /**
- * A synced source as its topic lists it, with its entries — read through the
- * topic's own routes. `null`: the topic no longer lists it.
+ * A synced source as its topic lists it — read through the topic's own route.
+ * `null`: the topic no longer lists it.
+ */
+export async function loadSource(kbId: string, kind: Kind, sourceId: string): Promise<SourceDetailsTarget | null> {
+    const res = await axios.get<unknown>(`${API_BASE_URL}/api/kb/${kbId}/${ROUTES[kind].list}`);
+    const found = (Array.isArray(res.data) ? res.data as { id: string }[] : []).find(s => s.id === sourceId);
+    return found ? asTarget(kind, found) : null;
+}
+
+/**
+ * A synced source with its entries. The entries are the topic's whole file
+ * list filtered, so this is read on opening and once a sync landed, never on
+ * every poll (loadSource is). `null`: the topic no longer lists the source.
  */
 export async function loadSyncedSource(kbId: string, kind: Kind, sourceId: string): Promise<{ target: SourceDetailsTarget; files: FileEntry[] } | null> {
-    const r = ROUTES[kind];
-    const [srcRes, filesRes] = await Promise.all([
-        axios.get<unknown>(`${API_BASE_URL}/api/kb/${kbId}/${r.list}`),
+    const [target, filesRes] = await Promise.all([
+        loadSource(kbId, kind, sourceId),
         axios.get<unknown>(`${API_BASE_URL}/api/kb/${kbId}/files?limit=10000`),
     ]);
-    const all = Array.isArray(srcRes.data) ? srcRes.data as { id: string }[] : [];
-    const found = all.find(s => s.id === sourceId);
-    if (!found) return null;
-    const files = (Array.isArray(filesRes.data) ? filesRes.data as FileEntry[] : []).filter(f => r.ofFile(f) === sourceId);
-    return { target: asTarget(kind, found), files };
+    if (!target) return null;
+    const ofFile = ROUTES[kind].ofFile;
+    const files = (Array.isArray(filesRes.data) ? filesRes.data as FileEntry[] : []).filter(f => ofFile(f) === sourceId);
+    return { target, files };
 }
 
 /**
