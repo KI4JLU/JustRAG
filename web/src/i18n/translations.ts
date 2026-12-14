@@ -3208,8 +3208,8 @@ export const translations = {
     },
     policyNoticeReadAgain: { de: 'Hinweis zur KI-Nutzung noch einmal lesen', en: 'Read the AI-use notice again' },
     policyNoticeConfirmChanged: {
-        de: 'Ich habe die Änderungen gelesen und akzeptiere die aktualisierten Nutzungsbedingungen.',
-        en: 'I have read the changes and accept the updated terms of use.',
+        de: 'Ich habe die Änderungen gelesen und akzeptiere die Nutzungsbedingungen.',
+        en: 'I have read the changes and accept the terms of use.',
     },
     opensInNewTab: { de: 'öffnet in neuem Tab', en: 'opens in a new tab' },
     policyNoticeUpdated: {
