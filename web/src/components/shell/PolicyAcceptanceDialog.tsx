@@ -170,20 +170,14 @@ export function PolicyAcceptanceDialog({ version, previousAcceptedAt, changeNote
     const { logout } = useAuth();
     const toast = useToast();
     const [saving, setSaving] = useState(false);
-    // "… in den {terms} und der {privacy} …" — the links sit in the sentence.
-    const withLegalLinks = (text: string) => {
-        const [beforeTerms, rest = ''] = text.split('{terms}');
-        const [between, afterPrivacy = ''] = rest.split('{privacy}');
-        return (
-            <>
-                {beforeTerms}
-                <NoticeDialogLink href={LEGAL_PATHS.terms}>{t('termsOfUseTitle')}</NoticeDialogLink>
-                {between}
-                <NoticeDialogLink href={LEGAL_PATHS.privacy}>{t('privacyPolicyTitle')}</NoticeDialogLink>
-                {afterPrivacy}
-            </>
-        );
-    };
+    // "… in den {terms} und der {privacy} …" — the links sit in the sentence,
+    // in whatever order the translation puts them.
+    const withLegalLinks = (text: string) =>
+        text.split(/(\{terms\}|\{privacy\})/).map((part, i) => {
+            if (part === '{terms}') return <NoticeDialogLink key={i} href={LEGAL_PATHS.terms}>{t('termsOfUseTitle')}</NoticeDialogLink>;
+            if (part === '{privacy}') return <NoticeDialogLink key={i} href={LEGAL_PATHS.privacy}>{t('privacyPolicyTitle')}</NoticeDialogLink>;
+            return part;
+        });
     const notice = (
         <>
             <p>{t('policyNoticeAiSystem')}</p>
@@ -234,7 +228,8 @@ export function PolicyAcceptanceDialog({ version, previousAcceptedAt, changeNote
                     <Collapsible>
                         <CollapsibleTrigger asChild>
                             <Button variant="link" size="sm" className="group h-auto gap-1 p-0">
-                                {t('policyNoticeReadAgain')}
+                                {/* The DS button does not wrap; the German label is wider than a 320 px dialog. */}
+                                <span className="whitespace-normal text-left">{t('policyNoticeReadAgain')}</span>
                                 <ChevronDown aria-hidden className="size-4 transition-transform group-data-[state=open]:rotate-180" />
                             </Button>
                         </CollapsibleTrigger>

@@ -16,9 +16,15 @@ import { PolicyAcceptanceGate } from './PolicyAcceptanceDialog';
 vi.mock('axios', () => ({
     default: { get: vi.fn(), post: vi.fn(), isAxiosError: (e: unknown) => !!(e as { isAxiosError?: boolean })?.isAxiosError },
 }));
+// Texts with placeholders keep them, so substitution is seen; the rest are bare keys.
+const TEXTS: Record<string, string> = {
+    policyNoticeChangedText: 'changed since {date}',
+    policyNoticeChangedDocs: 'privacy {privacy} before terms {terms}.',
+    policyNoticeResponsibility: 'responsibility: {terms} and {privacy}.',
+};
 vi.mock('../../contexts/ThemeContext', () => ({
     // The one text with a placeholder keeps it, so the date substitution is seen.
-    useTheme: () => ({ t: (k: string) => (k === 'policyNoticeChangedText' ? 'changed since {date}' : k), language: 'de' as const }),
+    useTheme: () => ({ t: (k: string) => TEXTS[k] ?? k, language: 'de' as const }),
 }));
 const logout = vi.fn();
 vi.mock('../../contexts/AuthContext', () => ({
@@ -50,7 +56,8 @@ describe('PolicyAcceptanceGate', () => {
     it('tells a returning user what changed and folds the notice they already read', async () => {
         (axios.get as Mock).mockResolvedValue({ data: {
             version: '2026-11-27', required: true,
-            previousVersion: '2026-07-13', previousAcceptedAt: '2026-07-14T08:00:00Z',
+            previousVersion: '2026-07-13', // local noon: the 14th in every time zone
+            previousAcceptedAt: new Date(2026, 6, 14, 12).toISOString(),
             changeNote: 'Neuer Hinweis zur Websuche.',
         } });
         renderGate();
@@ -58,6 +65,10 @@ describe('PolicyAcceptanceGate', () => {
         expect(await screen.findByText('changed since 14.07.2026')).toBeInTheDocument();
         expect(screen.getByText('Neuer Hinweis zur Websuche.')).toBeInTheDocument();
         expect(screen.getByText('policyNoticeConfirmChanged')).toBeInTheDocument();
+        // Links land where the placeholders are, in the translation's order.
+        const docs = screen.getByText(/before terms/);
+        expect(docs).not.toHaveTextContent('{');
+        expect([...docs.querySelectorAll('a')].map(a => a.getAttribute('href'))).toEqual(['/privacy', '/terms']);
         expect(screen.queryByText('policyNoticeAiSystem')).not.toBeInTheDocument();
 
         await userEvent.click(screen.getByRole('button', { name: 'policyNoticeReadAgain' }));
