@@ -31,6 +31,8 @@ import { visibilityState } from '../utils/kbVisibility';
 /** The two chips that are not categories. Ids cannot collide with a UUID. */
 export const FILTER_ALL = 'all';
 export const FILTER_FAVORITES = 'favorites';
+export const FILTER_JOINED = 'joined';
+export const FILTER_PUBLIC = 'public';
 
 /**
  * „Mein Wissen" only: the topics you own, split by whether anyone else is on
@@ -91,7 +93,7 @@ export interface TopicFilterState {
   /** Hides or shows one; hiding the active chip falls back to „Alle". */
   setCategoryHidden: (id: string, hidden: boolean) => void;
   /** Applies `active` to a list. Identity when the chip is „Alle". */
-  apply: (kbs: KnowledgeBase[]) => KnowledgeBase[];
+  apply: (kbs: KnowledgeBase[], sharedOverview?: boolean) => KnowledgeBase[];
   viewMode: TopicViewMode;
   setViewMode: (mode: TopicViewMode) => void;
 }
@@ -119,12 +121,15 @@ export function useTopicFilters(): TopicFilterState {
     if (hidden) setActive(prev => (prev === id ? FILTER_ALL : prev));
   }, [hiddenCategoryIds, setHiddenCategoryIds]);
 
-  const apply = useCallback((kbs: KnowledgeBase[]): KnowledgeBase[] => {
+  const apply = useCallback((kbs: KnowledgeBase[], sharedOverview = false): KnowledgeBase[] => {
     if (active === FILTER_ALL) return favoritesFirst(kbs);
     // The „Favoriten" chip needs no reordering — every row in it is one.
     if (active === FILTER_FAVORITES) return kbs.filter(kb => kb.isFavorite === true);
     if (active === FILTER_PERSONAL) return favoritesFirst(kbs.filter(kb => visibilityState(kb) === 'personal'));
-    if (active === FILTER_SHARED) return favoritesFirst(kbs.filter(kb => visibilityState(kb) === 'shared'));
+    if (active === FILTER_PUBLIC) return favoritesFirst(kbs.filter(kb => kb.isGlobal || kb.visibility === 'public'));
+    if (active === FILTER_SHARED) return favoritesFirst(kbs.filter(kb => sharedOverview
+      ? !kb.isGlobal && kb.visibility !== 'public'
+      : visibilityState(kb) === 'shared'));
     /* A category: the topic's one platform category. An id that matches
        nothing yields an empty list rather than falling back to everything — a
        filter that silently stopped filtering would look like the category had

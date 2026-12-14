@@ -391,13 +391,17 @@ describe('App — the „Geteilte Knowledge Bases" view on the authenticated rou
     expect(
       await screen.findByRole('heading', { level: 1, name: translations.discoverTopics.de }),
     ).toBeInTheDocument();
+    // Discover sets no favorites, so it has no „Favoriten" chip either.
+    const chips = within(screen.getByRole('group', { name: translations.filterTopics.de }));
+    expect(chips.getByRole('button', { name: translations.topicJoined.de })).toBeInTheDocument();
+    expect(chips.queryByRole('button', { name: translations.filterFavorites.de })).toBeNull();
     // ...and the palette is closed: the row handed the text over to the catalog.
     await waitFor(() => expect(screen.queryByRole('combobox', { name: translations.globalSearchPlaceholder.de })).toBeNull());
 
     // ...and the query drove the catalog: only the panel fires this, and it
     // mounts with the page the row navigated to.
     await waitFor(
-      () => { expect(mockedGet).toHaveBeenCalledWith(expect.stringContaining('/api/kb/catalog?q=Recht')); },
+      () => { expect(mockedGet).toHaveBeenCalledWith(expect.stringContaining('/api/kb/catalog?q=Recht'), expect.any(Object)); },
       { timeout: 2000 },
     );
   }, 20000);

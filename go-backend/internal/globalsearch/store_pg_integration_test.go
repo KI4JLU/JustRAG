@@ -181,15 +181,28 @@ func ladderRule(kb *kbaccess.KnowledgeBase, sysRole, memberRole string) string {
 	switch {
 	case sysRole == auth.RoleSuperAdmin:
 		return "1 superadmin"
-	case kbaccess.Valid(memberRole):
-		return "2 member " + memberRole
+	case kb.IsGlobal && sysRole == auth.RoleAdmin && kbaccess.Valid(memberRole):
+		return "2 public+sysadmin over member " + memberRole
 	case kb.IsGlobal && sysRole == auth.RoleAdmin:
-		return "3 public+sysadmin"
+		return "2 public+sysadmin"
+	case kbaccess.Valid(memberRole):
+		return "3 member " + memberRole
 	case kb.IsGlobal && kb.IsPublished:
 		return "4 public+published"
 	default:
 		return "5 invisible"
 	}
+}
+
+// ladderRules is every value ladderRule returns; both parity tests require
+// their matrix to reach each of them.
+var ladderRules = []string{
+	"1 superadmin",
+	"2 public+sysadmin",
+	"2 public+sysadmin over member view", "2 public+sysadmin over member edit",
+	"2 public+sysadmin over member admin", "2 public+sysadmin over member owner",
+	"3 member view", "3 member edit", "3 member admin", "3 member owner",
+	"4 public+published", "5 invisible",
 }
 
 // TestVisibilityAgreesWithEffectiveRole builds, for each of four callers (one
@@ -353,13 +366,10 @@ func TestVisibilityAgreesWithEffectiveRole(t *testing.T) {
 		}
 	}
 
-	// The matrix must not be vacuous: every rung of the ladder, and each
-	// membership role under rule 2, has to have been exercised.
-	for _, rule := range []string{
-		"1 superadmin",
-		"2 member view", "2 member edit", "2 member admin", "2 member owner",
-		"3 public+sysadmin", "4 public+published", "5 invisible",
-	} {
+	// The matrix must not be vacuous: every rung of the ladder, each
+	// membership role under rule 3, and a system admin's rung over each
+	// member role on a public KB (rule 2) have to have been exercised.
+	for _, rule := range ladderRules {
 		if coverage[rule] == 0 {
 			t.Errorf("fixture matrix never exercised ladder rule %q", rule)
 		}
@@ -540,7 +550,7 @@ func literal(match string) bool {
 // q is a literal substring: %, _ and \ in the query match only themselves.
 // Each case pairs a name the query must match with one an UNescaped pattern
 // would also match, so a missing pgxutil.EscapeLike fails here (the catalog
-// query in internal/kbsubs has exactly that bug).
+// catalog uses a different visibility rule).
 //
 // The decoys may legitimately come back as FUZZY hits — they
 // differ from q by one character and share the per-run marker, measured
@@ -618,8 +628,8 @@ func TestQueryIsCaseInsensitive(t *testing.T) {
 
 // Topics match on description and header_text too (the catalog's three
 // columns) — by literal substring only, never fuzzily — and the snippet is
-// description, falling back to header_text, whitespace-collapsed and cut at
-// 160 characters with an ellipsis.
+// the description alone (header_text is matched, never shown),
+// whitespace-collapsed and cut at 160 characters with an ellipsis.
 func TestTopicDescriptionMatchAndSnippet(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
@@ -654,11 +664,10 @@ func TestTopicDescriptionMatchAndSnippet(t *testing.T) {
 	}
 	wantLong := (m + "-needle " + long)[:159] + "…" // ASCII, so bytes == characters
 	want := map[string]string{
-		m + "-desc":   "Ordnungen für das Studium " + m + "-needle",
-		m + "-header": "Willkommen im " + m + "-needle",
-		m + "-long":   wantLong,
+		m + "-desc": "Ordnungen für das Studium " + m + "-needle",
+		m + "-long": wantLong,
 	}
-	if len(snippets) != len(want) {
+	if len(snippets) != len(want)+1 {
 		t.Errorf("substring hits = %v, want exactly the three KBs whose description/header contains the needle", snippets)
 	}
 	for name, w := range want {
@@ -666,6 +675,9 @@ func TestTopicDescriptionMatchAndSnippet(t *testing.T) {
 		if !ok || gotSnip == nil || *gotSnip != w {
 			t.Errorf("%s: snippet = %v, want %q", name, deref(gotSnip), w)
 		}
+	}
+	if snip, ok := snippets[m+"-header"]; !ok || snip != nil {
+		t.Errorf("-header: found %v, snippet %v, want a hit without snippet", ok, deref(snip))
 	}
 	// -none shares the marker with the query, so it may be a fuzzy hit on
 	// its NAME — but never a literal one.

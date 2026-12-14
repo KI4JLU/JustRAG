@@ -15,6 +15,8 @@ type CatalogRole struct {
 	// Start is how a chat in the role starts where the KB sets up none of
 	// its own; absent = the input field.
 	Start *CatalogStart `json:"start,omitempty"`
+	// Rules is the rule set a KB answering in the role uses (RulesFor).
+	Rules RuleSet `json:"rules"`
 }
 
 // Cover is a role card's gradient on a start page, #RRGGBB each.
@@ -86,6 +88,7 @@ func CatalogFor(lang string) Catalog {
 			ID: r.id, Name: r.name.in(lang), Description: r.description.in(lang),
 			Prompt: r.prompt.in(lang), Icon: r.icon, IsDefault: r.id == defaultID,
 			Enabled: !r.disabled, Cover: Cover{From: r.coverFrom, To: r.coverTo},
+			Rules: templateRulesFor(r, lang),
 		}
 		if r.start != nil {
 			s := r.start.In(lang)

@@ -12,6 +12,9 @@ type T = (key: string) => string;
 
 export type NotificationAction =
   | { kind: 'open-topic'; kbId: string }
+  | { kind: 'rate-topic'; kbId: string; kbName: string }
+  | { kind: 'open-topic-settings'; kbId: string; section: 'feedback' | 'publication' }
+  | { kind: 'open-admin'; section: 'approvals' }
   | { kind: 'open-chat'; chatId: string }
   | { kind: 'link'; href: string; label: string };
 
@@ -33,11 +36,22 @@ export function safeLink(url: string | undefined): string | undefined {
   return url && isSafeNoticeHref(url) ? url : undefined;
 }
 
+const RECOMMENDATION_KEYS: Record<string, string> = {
+  recommend: 'notifRecRecommend', recommend_with_changes: 'notifRecWithChanges', not_recommend: 'notifRecNotRecommend',
+};
+
+/** A date of `data` (RFC 3339) as the session's short date, or '' when missing. */
+function shortDate(iso: string | undefined, lang: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(lang === 'en' ? 'en-GB' : 'de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
 const SOURCE_KEYS: Record<string, string> = {
   rss: 'notifSourceRss', crawl: 'notifSourceCrawl', confluence: 'notifSourceConfluence', git: 'notifSourceGit',
 };
 
-export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): NotificationCopy {
+export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas', lang = 'de'): NotificationCopy {
   const d = n.data ?? {};
   const kb = str(d.kbTitle);
   const count = num(d.count) ?? 1;
@@ -146,6 +160,76 @@ export function notificationCopy(n: AppNotification, t: T, appName = 'Atlas'): N
         action: openTopic,
       };
     }
+    case 'feedback_received':
+      return {
+        title: fill(t(count === 1 ? 'notifFeedbackReceivedTitleOne' : 'notifFeedbackReceivedTitleMany'), { kb: kb ?? '', n: count }),
+        body: t('notifFeedbackReceivedBody'),
+        action: n.kbId ? { label: t('notifActionOpenFeedback'), target: { kind: 'open-topic-settings', kbId: n.kbId, section: 'feedback' } } : undefined,
+      };
+    case 'feedback_resolved':
+      return {
+        title: fill(t('notifFeedbackResolvedTitle'), { kb: kb ?? '' }),
+        body: str(d.note) ? `„${str(d.note)}"` : t('notifFeedbackResolvedBody'),
+        action: openTopic,
+      };
+    case 'kb_update_due':
+      return {
+        title: fill(t('notifKbUpdateDueTitle'), { kb: kb ?? '' }),
+        body: fill(t('notifKbUpdateDueBody'), { n: Number(d.months) }),
+        action: openTopic,
+      };
+    case 'tech_report_received':
+      return { title: t('notifTechReportReceived') };
+    case 'tech_report_reviewing':
+      return { title: t('notifTechReportReviewing') };
+    case 'tech_report_resolved':
+      return { title: t('notifTechReportResolved') };
+    case 'rating_requested':
+      return {
+        title: fill(t('notifRatingRequestedTitle'), { kb: kb ?? '' }),
+        body: t('notifRatingRequestedBody'),
+        // The rating dialog itself: the chat's rating card only shows after a
+        // few chats, so opening the topic alone could leave nothing to rate.
+        action: n.kbId ? { label: t('notifActionRate'), target: { kind: 'rate-topic', kbId: n.kbId, kbName: kb ?? '' } } : undefined,
+      };
+    case 'publication_proposed':
+      return {
+        title: fill(t('notifPubProposedTitle'), { kb: kb ?? '' }),
+        body: actor ? fill(t('notifPubProposedBody'), { actor }) : undefined,
+        action: { label: t('notifActionOpenApprovals'), target: { kind: 'open-admin', section: 'approvals' } },
+      };
+    case 'publication_review_requested':
+      return {
+        title: fill(t('notifPubReviewRequestedTitle'), { kb: kb ?? '' }),
+        body: fill(t('notifPubReviewRequestedBody'), { date: shortDate(str(d.dueAt), lang) }),
+        action: openTopic,
+      };
+    case 'publication_recommendation': {
+      const rec = RECOMMENDATION_KEYS[str(d.recommendation) ?? ''];
+      return {
+        title: fill(t('notifPubRecommendationTitle'), { kb: kb ?? '' }),
+        body: actor && rec ? fill(t('notifPubRecommendationBody'), { actor, rec: t(rec) }) : undefined,
+        action: { label: t('notifActionOpenApprovals'), target: { kind: 'open-admin', section: 'approvals' } },
+      };
+    }
+    case 'publication_review_due':
+      return {
+        title: fill(t('notifPubReviewDueTitle'), { kb: kb ?? '' }),
+        body: fill(t('notifPubReviewDueBody'), { date: shortDate(str(d.dueAt), lang) }),
+        action: openTopic,
+      };
+    case 'publication_accepted':
+      return {
+        title: fill(t('notifPubAcceptedTitle'), { kb: kb ?? '' }),
+        body: t('notifPubAcceptedBody'),
+        action: openTopic,
+      };
+    case 'publication_declined':
+      return {
+        title: fill(t('notifPubDeclinedTitle'), { kb: kb ?? '' }),
+        body: str(d.reason) ? fill(t('notifPubDeclinedBody'), { reason: str(d.reason) ?? '' }) : undefined,
+        action: n.kbId ? { label: t('notifActionOpenPublication'), target: { kind: 'open-topic-settings', kbId: n.kbId, section: 'publication' } } : undefined,
+      };
     case 'announcement': {
       const text = str(d.text);
       const href = safeLink(str(d.linkUrl));
@@ -193,6 +277,19 @@ export const TYPE_PREF_LABEL_KEYS: Record<NotificationType, string> = {
   ingest_failed: 'notifPrefIngestFailed',
   research_completed: 'notifPrefResearchCompleted',
   research_failed: 'notifPrefResearchFailed',
+  feedback_received: 'notifPrefFeedbackReceived',
+  feedback_resolved: 'notifPrefFeedbackResolved',
+  rating_requested: 'notifPrefRatingRequested',
+  kb_update_due: 'notifPrefKbUpdateDue',
+  tech_report_received: 'notifTechReportReceived',
+  tech_report_reviewing: 'notifPrefTechReportReviewing',
+  tech_report_resolved: 'notifPrefTechReportResolved',
+  publication_proposed: 'notifPrefPubProposed',
+  publication_review_requested: 'notifPrefPubReviewRequested',
+  publication_recommendation: 'notifPrefPubRecommendation',
+  publication_review_due: 'notifPrefPubReviewDue',
+  publication_accepted: 'notifPrefPubAccepted',
+  publication_declined: 'notifPrefPubDeclined',
   announcement: 'notifPrefAnnouncement',
   release: 'notifPrefRelease',
 };

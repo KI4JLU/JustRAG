@@ -1,6 +1,6 @@
 module github.com/justrag/go-backend
 
-go 1.26.11
+go 1.26.12
 
 // The go directive started at 1.26.6 because google.golang.org/adk/v2
 // requires it. That floor also carries the crypto/x509, crypto/tls,
@@ -11,7 +11,9 @@ go 1.26.11
 // advisories GO-2026-6607 … GO-2026-6617, together with golang.org/x/net
 // v0.60.0; 1.26.10 closes the crypto/x509 advisory GO-2026-6809 (reached
 // through http.Server.ListenAndServe); 1.26.11 closes the net/http advisory
-// GO-2026-6859 (MaxBytesReader header race). Bump it as new stdlib advisories land — CI runs
+// GO-2026-6859 (MaxBytesReader header race); 1.26.12 closes GO-2026-7037,
+// 7039, 7049, 7051 and 7052 (net/http, mime/multipart), the last two
+// together with golang.org/x/net v0.64.0. Bump it as new stdlib advisories land — CI runs
 // `govulncheck ./...` and will fail if it falls behind. Every entry above
 // was *called* code, not a latent import.
 
@@ -39,8 +41,8 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/rs/cors v1.11.1
 	github.com/xuri/excelize/v2 v2.11.1
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
@@ -59,6 +61,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/sergi/go-diff v1.4.5
+	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.47.0
@@ -182,7 +185,6 @@ require (
 	github.com/skeema/knownhosts v1.3.1 // indirect
 	github.com/spf13/cast v1.10.0 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
-	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/tetratelabs/wazero v1.8.1 // indirect
 	github.com/tiendc/go-deepcopy v1.7.2 // indirect
 	github.com/twpayne/go-geom v1.4.1 // indirect

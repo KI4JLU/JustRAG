@@ -25,6 +25,11 @@ func TestResolveRoleOrigin(t *testing.T) {
 		{"member row", auth.RoleUser, kbaccess.RoleEdit, false, false, kbaccess.RoleEdit, kbaccess.OriginMember},
 		{"member row on a public kb", auth.RoleUser, kbaccess.RoleEdit, true, true, kbaccess.RoleEdit, kbaccess.OriginMember},
 		{"system admin on a public kb", auth.RoleAdmin, "", true, false, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
+		{"system admin's self-join row does not demote them", auth.RoleAdmin, kbaccess.RoleView, true, true, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
+		{"system admin's edit row does not demote them", auth.RoleAdmin, kbaccess.RoleEdit, true, true, kbaccess.RoleAdmin, kbaccess.OriginSystemAdmin},
+		{"system admin's KB admin row is their own", auth.RoleAdmin, kbaccess.RoleAdmin, true, true, kbaccess.RoleAdmin, kbaccess.OriginMember},
+		{"system admin's owner row outranks the rung", auth.RoleAdmin, kbaccess.RoleOwner, true, false, kbaccess.RoleOwner, kbaccess.OriginMember},
+		{"system admin's row on a private kb decides", auth.RoleAdmin, kbaccess.RoleView, false, false, kbaccess.RoleView, kbaccess.OriginMember},
 		{"anyone on a published public kb", auth.RoleUser, "", true, true, kbaccess.RoleView, kbaccess.OriginPublic},
 		{"no role", auth.RoleUser, "", false, false, "", ""},
 	}
@@ -170,5 +175,29 @@ func TestResolvePreviewCapabilities(t *testing.T) {
 	}
 	if _, err := kbaccess.ResolvePreviewCapabilities(ctx, &mockStore{kb: kb, role: kbaccess.RoleOwner}, kbID, userID, auth.RoleUser, "owner"); !errors.Is(err, kbaccess.ErrInvalidPreviewRole) {
 		t.Errorf("invalid stored preview: err = %v, want ErrInvalidPreviewRole", err)
+	}
+}
+
+// TestRequiresJoin: using a published public KB takes a membership, whatever
+// the system role. Oracle: RequiresJoin's doc — true exactly for a published
+// public KB and no member role; a staged or private KB never requires one.
+func TestRequiresJoin(t *testing.T) {
+	cases := []struct {
+		name              string
+		member            string
+		global, published bool
+		want              bool
+	}{
+		{"published public kb, no row", "", true, true, true},
+		{"published public kb, view row", kbaccess.RoleView, true, true, false},
+		{"published public kb, invalid row", "bogus", true, true, true},
+		{"staged public kb, no row", "", true, false, false},
+		{"private kb, no row", "", false, true, false},
+	}
+	for _, c := range cases {
+		kb := &kbaccess.KnowledgeBase{ID: kbID, IsGlobal: c.global, IsPublished: c.published}
+		if got := kbaccess.RequiresJoin(kb, c.member); got != c.want {
+			t.Errorf("%s: RequiresJoin = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
