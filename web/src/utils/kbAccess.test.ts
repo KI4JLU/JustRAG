@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { KbCapabilities, KnowledgeBase } from '../types';
-import { kbSourceRights, chatSourceSelection, canRenameKb, hasKbAdminRole, kbEffectiveRole, kbHeldRole, kbSuperadminElevated, splitKbsByOwnership } from './kbAccess';
+import { kbSourceRights, chatSourceSelection, canRenameKb, hasKbAdminRole, kbEffectiveRole, kbHeldRole, kbRequiresJoin, kbSuperadminElevated, splitKbsByOwnership } from './kbAccess';
 
 type KbShape = Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility'>;
 
@@ -12,28 +12,58 @@ describe('hasKbAdminRole', () => {
     expect(hasKbAdminRole({ ...privateKb }, 'superadmin')).toBe(true);
   });
 
-  it.each(['admin', 'owner'] as const)('grants an explicit %s row (rule 2)', (role) => {
+  it.each(['admin', 'owner'] as const)('grants an explicit %s row (rule 3)', (role) => {
     expect(hasKbAdminRole({ ...privateKb, myRole: role }, 'user')).toBe(true);
   });
 
-  it.each(['edit', 'view'] as const)('refuses an explicit %s row (rule 2)', (role) => {
+  it.each(['edit', 'view'] as const)('refuses an explicit %s row on a private KB (rule 3)', (role) => {
     expect(hasKbAdminRole({ ...privateKb, myRole: role }, 'admin')).toBe(false);
   });
 
-  it('grants a system admin on a PUBLIC KB with no row (rule 3)', () => {
+  it('grants a system admin on a PUBLIC KB with no row (rule 2)', () => {
     expect(hasKbAdminRole({ ...publicKb }, 'admin')).toBe(true);
   });
 
-  it('refuses a system admin on a PRIVATE KB with no row — rule 3 needs a public KB', () => {
+  it('refuses a system admin on a PRIVATE KB with no row — rule 2 needs a public KB', () => {
     expect(hasKbAdminRole({ ...privateKb }, 'admin')).toBe(false);
   });
 
-  it('lets an explicit edit row BEAT the public-KB admin rule, as rule 2 does server-side', () => {
-    expect(hasKbAdminRole({ ...publicKb, myRole: 'edit' }, 'admin')).toBe(false);
+  // Oracle: kbaccess.ResolveRole — on a public KB a system admin holds the
+  // higher of their row and the admin rung, so the view row a join writes
+  // (or an edit row) keeps them managing the topic.
+  it.each(['view', 'edit'] as const)('keeps a system admin with a %s row on a PUBLIC KB at admin (rule 2 before 3)', (role) => {
+    expect(hasKbAdminRole({ ...publicKb, myRole: role }, 'admin')).toBe(true);
+  });
+
+  it('refuses a plain user with an edit row on a public KB', () => {
+    expect(hasKbAdminRole({ ...publicKb, myRole: 'edit' }, 'user')).toBe(false);
   });
 
   it('refuses a plain user on a published public KB (rule 4 yields view, not admin)', () => {
     expect(hasKbAdminRole({ ...publicKb }, 'user')).toBe(false);
+  });
+});
+
+// Oracle: kbaccess.RequiresJoin — a published public topic without a
+// kb_members row takes a join, whatever the system role (the KB row carries no
+// system role; a system admin's row reads the same as anyone's).
+describe('kbRequiresJoin', () => {
+  const published = { ...publicKb, isPublished: true };
+  it('requires a join on a published public topic without a row', () => {
+    expect(kbRequiresJoin({ ...published, myRole: undefined })).toBe(true);
+  });
+  it('requires a join of a system admin too, whose resolved role is admin', () => {
+    const sysAdminRow: Pick<KnowledgeBase, 'myRole' | 'isGlobal' | 'visibility' | 'isPublished' | 'effectiveRole' | 'roleOrigin'> =
+      { ...published, effectiveRole: 'admin', roleOrigin: 'systemAdmin' };
+    expect(kbRequiresJoin(sysAdminRow)).toBe(true);
+  });
+  it('requires none once joined (a view row)', () => {
+    expect(kbRequiresJoin({ ...published, myRole: 'view' })).toBe(false);
+  });
+  it('requires none on a staged or private topic, nor in a preview', () => {
+    expect(kbRequiresJoin({ ...publicKb, isPublished: false, myRole: undefined })).toBe(false);
+    expect(kbRequiresJoin({ ...privateKb, myRole: undefined })).toBe(false);
+    expect(kbRequiresJoin({ ...published, myRole: undefined, previewRole: 'view' })).toBe(false);
   });
 });
 
@@ -161,8 +191,8 @@ describe('kbSourceRights without capabilities (role-ladder fallback)', () => {
     ['superadmin with no row (rule 1 -> owner)', { ...priv }, 'superadmin', 'u9', true],
     ['superadmin with a view row (rule 1 beats rule 2)', { ...priv, myRole: 'view' }, 'superadmin', 'u9', true],
     ['implicit viewer of a published public KB (rule 4 -> view)', { ...pub }, 'user', 'u1', false],
-    ['system admin on a public KB, no row (rule 3 -> admin)', { ...pub }, 'admin', 'u1', true],
-    ['system admin with a view row on a public KB (rule 2 beats rule 3)', { ...pub, myRole: 'view' }, 'admin', 'u1', false],
+    ['system admin on a public KB, no row (rule 2 -> admin)', { ...pub }, 'admin', 'u1', true],
+    ['system admin with a view row on a public KB (rule 2 beats rule 3: a join does not demote)', { ...pub, myRole: 'view' }, 'admin', 'u1', true],
     ['system admin on a private KB with no row (no rule matches)', { ...priv }, 'admin', 'u1', false],
     ['api-user with no row (not an admin of anything)', { ...priv }, 'api-user', 'u1', false],
     ['api-user with a view row', { ...pub, myRole: 'view' }, 'api-user', 'u1', false],

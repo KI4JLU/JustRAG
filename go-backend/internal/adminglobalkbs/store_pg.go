@@ -44,7 +44,6 @@ type globalKBDBRow struct {
 	Description    *string   `db:"description"`
 	Language       string    `db:"language"`
 	IsPublished    bool      `db:"is_published"`
-	AutoSubscribe  bool      `db:"auto_subscribe"`
 	SystemPrompt   *string   `db:"system_prompt"`
 	HeaderText     *string   `db:"header_text"`
 	ExamplePrompts *string   `db:"example_prompts"`
@@ -56,7 +55,7 @@ type globalKBDBRow struct {
 
 // globalKBSelectCols is the column list every GlobalKBRow query selects.
 // Kept as a const so List / Create / Update / no-op SELECT all stay in sync.
-const globalKBSelectCols = `id, name, description, language, is_published, auto_subscribe,
+const globalKBSelectCols = `id, name, description, language, is_published,
 	system_prompt, header_text, example_prompts,
 	created_at`
 
@@ -94,7 +93,7 @@ func (s *PGStore) ListGlobalKBs(ctx context.Context) ([]GlobalKBRow, error) {
 	}
 
 	// The card's file count and „Stand", with the catalog's definitions
-	// (kbsubs.Catalog): one aggregate over all listed KBs, not one per row.
+	// (kbcatalog.Catalog): one aggregate over all listed KBs, not one per row.
 	type fileStats struct {
 		KBID           string     `db:"kb_id"`
 		FileCount      int        `db:"file_count"`
@@ -134,8 +133,8 @@ func (s *PGStore) ListGlobalKBs(ctx context.Context) ([]GlobalKBRow, error) {
 // new private KB does.
 func (s *PGStore) CreateGlobalKB(ctx context.Context, data GlobalKBCreate) (*GlobalKBRow, error) {
 	const sql = `
-		INSERT INTO knowledge_bases (name, description, language, visibility, user_id, behavior)
-		VALUES ($1, $2, $3, 'public', NULL, $4)
+		INSERT INTO knowledge_bases (name, description, language, visibility, user_id, created_by, behavior)
+		VALUES ($1, $2, $3, 'public', NULL, NULLIF($5, '')::uuid, $4)
 		RETURNING ` + globalKBSelectCols
 
 	behavior, err := kbbehavior.InitialJSON(nil)
@@ -144,7 +143,7 @@ func (s *PGStore) CreateGlobalKB(ctx context.Context, data GlobalKBCreate) (*Glo
 	}
 	var result *GlobalKBRow
 	err = pgxutil.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
-		rows, err := pgxutil.QueryRows[globalKBDBRow](ctx, tx, sql, data.Name, data.Description, data.Language, behavior)
+		rows, err := pgxutil.QueryRows[globalKBDBRow](ctx, tx, sql, data.Name, data.Description, data.Language, behavior, data.CreatedBy)
 		if err != nil {
 			return err
 		}
@@ -205,9 +204,6 @@ func (s *PGStore) UpdateGlobalKB(ctx context.Context, id string, data GlobalKBUp
 	}
 	if data.IsPublished != nil {
 		setVal("is_published", *data.IsPublished)
-	}
-	if data.AutoSubscribe != nil {
-		setVal("auto_subscribe", *data.AutoSubscribe)
 	}
 	if data.SystemPrompt != nil || data.NullFields["systemPrompt"] {
 		setOrNull("system_prompt", "systemPrompt", data.SystemPrompt)

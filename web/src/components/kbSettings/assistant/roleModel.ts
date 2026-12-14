@@ -60,11 +60,12 @@ export function defaultRules(catalog: BehaviorCatalog): RuleSet {
 
 /**
  * The rules a role answers with (the server's RulesFor): a template's are the
- * system preset (the catalog's defaults), fixed; an own role's its set, else
- * the defaults — the legacy role none.
+ * template's („Vorlagen"), fixed in a KB; an own role's its set, else the
+ * defaults — the legacy role none.
  */
 export function rulesFor(catalog: BehaviorCatalog, behavior: Behavior, roleId: string): RuleSet {
-    if (catalog.roles.some(r => r.id === roleId)) return defaultRules(catalog);
+    const template = catalog.roles.find(r => r.id === roleId);
+    if (template) return template.rules ?? defaultRules(catalog);
     const own = behavior.roleRules[roleId];
     if (own) return own;
     return roleId === LEGACY_ROLE_ID ? { rules: {}, customRules: [] } : defaultRules(catalog);

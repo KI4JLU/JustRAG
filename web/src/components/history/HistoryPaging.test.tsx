@@ -47,7 +47,7 @@ function MutationControls() {
 }
 function mount(turns: ChatTurnStore | null = null) {
   render(<ChatTurnContext.Provider value={turns}>
-    <ChatHistoryStore host={host} liveChats={[]} topicRevision={0} currentKb={null} subscribedKey=""><MutationControls /><HistoryPanel /></ChatHistoryStore>
+    <ChatHistoryStore host={host} liveChats={[]} topicRevision={0} currentKb={null} joinedKey=""><MutationControls /><HistoryPanel /></ChatHistoryStore>
   </ChatTurnContext.Provider>);
 }
 

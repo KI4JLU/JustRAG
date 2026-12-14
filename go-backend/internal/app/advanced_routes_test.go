@@ -145,3 +145,25 @@ func assertNoRouteLiteral(t *testing.T, pattern *regexp.Regexp, why string) {
 		t.Fatal("no source files scanned")
 	}
 }
+
+// TestAgentUseRoutesRefuseStagedReaders pins the gate of the agent routes
+// that use a KB (/api/v1 chat and research, MCP): RequireKBAgentUse, so a
+// self-joined reader of a staged topic cannot keep chatting through an API
+// key (kbaccess.StagedReadOnly). Oracle: the registration text in routes.go,
+// which wraps these routes in rc.kbMw.<gate>() inside apiKeyAuth.
+func TestAgentUseRoutesRefuseStagedReaders(t *testing.T) {
+	src, err := os.ReadFile("routes.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateRe := regexp.MustCompile(`rc\.mux\.Handle\("([A-Z]+ /api/v1/kb/\{id\}/[^"]+)",[^\n]*\n\s*rc\.kbMw\.(\w+)\(`)
+	gates := map[string]string{}
+	for _, m := range gateRe.FindAllStringSubmatch(string(src), -1) {
+		gates[m[1]] = m[2]
+	}
+	for _, pattern := range []string{"POST /api/v1/kb/{id}/chat", "POST /api/v1/kb/{id}/research", "POST /api/v1/kb/{id}/mcp"} {
+		if got := gates[pattern]; got != "RequireKBAgentUse" {
+			t.Errorf("%s is gated by %q, want RequireKBAgentUse", pattern, got)
+		}
+	}
+}
