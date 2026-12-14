@@ -83,7 +83,7 @@ export function TechReportsSection({ count, refreshCount }: { count: number; ref
             {error ? <Alert tone="warning">{error}{' '}<Button variant="link" onClick={() => reload({ offset })}>{t('asstRetry')}</Button></Alert>
                 : !groups ? <ItemGroup variant="card" aria-busy="true"><ItemSkeleton lines={2} /><ItemSkeleton lines={2} /></ItemGroup>
                     : groups.length === 0 ? <p className="m-0 text-sm text-on-surface-variant">{t('techEmpty')}</p>
-                        : <Table aria-label={t('techReportsTitle')}>
+                        : <Table variant="grid" aria-label={t('techReportsTitle')}>
                             <TableHeader><TableRow>
                                 {['techRead', 'techReport', 'techKind', 'techTopic', 'techModel', 'techReportedAt', 'techStatus'].map(key =>
                                     <TableHead key={key} scope="col">{t(key)}</TableHead>)}
