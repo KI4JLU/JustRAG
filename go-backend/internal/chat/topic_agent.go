@@ -59,6 +59,9 @@ type topicAgentParams struct {
 	// rules, attachments); chunks kb_search or chunk_read return are
 	// numbered after them.
 	SourceBase int
+	// OnSources, when set, gets every source the run numbered so far each
+	// time a tool result adds new ones, before the model reads that result.
+	OnSources func([]ChatSource)
 }
 
 // topicAgentResult is what the number check and the usage ledger need.
@@ -113,7 +116,7 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	if err != nil {
 		return res, fmt.Errorf("%w: %w", errTopicAgentNoAnswer, err)
 	}
-	run := &topicAgentRun{step: step, sourceBase: p.SourceBase}
+	run := &topicAgentRun{step: step, sourceBase: p.SourceBase, onSources: p.OnSources}
 	instruction := topicAgentInstruction(p)
 	a, err := llmagent.New(llmagent.Config{
 		Name:        topicAgentName,
@@ -291,6 +294,7 @@ func answerText(c *genai.Content) string {
 type topicAgentRun struct {
 	step       trajectoryEmit
 	sourceBase int
+	onSources  func([]ChatSource)
 
 	mu          sync.Mutex
 	modelCalls  int
@@ -319,10 +323,12 @@ func (r *topicAgentRun) result() topicAgentResult {
 
 // numberChunks gives every chunk a source number (the same chunk keeps its
 // number across calls) and returns the chunks as the model sees them, with
-// that number.
-func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) []map[string]any {
+// that number, and every source numbered so far when this call added one
+// (nil otherwise).
+func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) (shown []map[string]any, all []ChatSource) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	before := len(r.sources)
 	if r.sourceNum == nil {
 		r.sourceNum = map[string]int{}
 	}
@@ -342,7 +348,10 @@ func (r *topicAgentRun) numberChunks(chunks []mcp.ResultChunk) []map[string]any 
 		}
 		out = append(out, map[string]any{"source": n, "id": c.ID, "file_name": c.FileName, "content": c.Content})
 	}
-	return out
+	if len(r.sources) > before {
+		all = append([]ChatSource(nil), r.sources...)
+	}
+	return out, all
 }
 
 func (r *topicAgentRun) spent() bool {
@@ -415,8 +424,12 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 		for k, v := range result {
 			replaced[k] = v
 		}
-		replaced["chunks"] = r.numberChunks(chunks)
+		shown, all := r.numberChunks(chunks)
+		replaced["chunks"] = shown
 		replaced["cite"] = topicAgentCiteNote
+		if all != nil && r.onSources != nil {
+			r.onSources(all)
+		}
 	}
 	if r.step == nil {
 		return replaced, nil

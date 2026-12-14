@@ -941,6 +941,11 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 		agentRes, aerr = h.streamTopicAgentAnswer(ctx, genCtx, stream, p, systemPrompt, openTurn, streamEmit)
 		if aerr != nil && !guard.tripped() {
 			if errors.Is(aerr, errTopicAgentNoAnswer) {
+				if cerr := ctx.Err(); cerr != nil {
+					// The turn was cancelled (client gone, async cancel):
+					// end it, do not answer it again on the standard path.
+					return stream.fail(ctx, "AI stream interrupted", cerr)
+				}
 				return aerr // nothing written yet
 			}
 			logctx.From(ctx).Error("chat.send: run topic agent", "error", aerr, "chat_id", p.chatID, "kb_id", p.kbID)

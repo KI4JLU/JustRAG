@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,15 @@ import (
 // written and the turn is answered on the standard path.
 // ---------------------------------------------------------------------------
 
+type topicAgentTurnKey struct{}
+
+// isTopicAgentTurn reports whether ctx belongs to a topic-agent answer; the
+// post-response judges that read only the KB context skip such a turn.
+func isTopicAgentTurn(ctx context.Context) bool {
+	on, _ := ctx.Value(topicAgentTurnKey{}).(bool)
+	return on
+}
+
 // topicAgentTurn is what the turn log reads back from executeStreamingAnswer.
 type topicAgentTurn struct {
 	result topicAgentResult
@@ -51,6 +61,8 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 	log := logctx.From(ctx)
 
 	ctx, kbSystemPrompt := h.assembleSystemPrompt(ctx, chatID, kbID, userID, lang, body.Message)
+	// Local to the agent attempt: a fallback answers with the caller's ctx.
+	ctx = context.WithValue(ctx, topicAgentTurnKey{}, true)
 	if stream.async != nil {
 		if err := stream.async.sink.PromoteToAgent(ctx); err != nil {
 			observability.RecordTopicAgentTurn("error")
@@ -116,6 +128,9 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 	fallback := errors.Is(err, errTopicAgentNoAnswer)
 	switch {
 	case fallback:
+		// Known costs of a fallback: the standard path recalls long-term
+		// memory again (assembleSystemPrompt), and the question row stored
+		// above keeps no EnhancedQuery (body.Enhance is ignored in agent mode).
 		outcome = "fallback"
 		log.Warn("chat.topic_agent.fallback", "error", err, "chat_id", chatID, "kb_id", kbID)
 		anchor.resolved = userMsg
@@ -170,6 +185,8 @@ func (h *Handler) topicAgentScope(ctx context.Context, kbID, chatID, userID stri
 	access := kbaccess.AccessFromContext(ctx)
 	if access == nil || access.KB == nil || access.KB.ID != kbID {
 		access = nil
+		// Preview "" is right: the KB router never runs in a preview, and a
+		// preview could only lower the role anyway.
 		if user := auth.UserFromContext(ctx); user != nil && h.kbAccess != nil {
 			resolved, err := kbaccess.ResolveChatAccess(ctx, h.kbAccess, kbID, userID, user.Role, "")
 			if err != nil {
@@ -198,7 +215,9 @@ func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *ch
 	var mu sync.Mutex
 	opened := false
 	var held []map[string]any
-	emitStep := func(pl map[string]any) {
+	// Steps and source updates wait for the first token, so an agent that
+	// falls back has written no frame at all.
+	emitHeld := func(pl map[string]any) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !opened {
@@ -206,6 +225,17 @@ func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *ch
 			return
 		}
 		stream.emit(ctx, pl)
+	}
+	// A tool result that adds chunks sends the full source list at once,
+	// before the model writes the text citing them: the web client applies
+	// a sources frame with the next content frame, so one after the last
+	// token would never show (R13).
+	ap.OnSources = func(retrieved []ChatSource) {
+		withRetrieved := *p.chatCtx
+		withRetrieved.Sources = append(slices.Clone(p.chatCtx.Sources), retrieved...)
+		wire := p
+		wire.chatCtx = &withRetrieved
+		emitHeld(map[string]any{"sources": wire.wireSources()})
 	}
 	content := func(s string) {
 		mu.Lock()
@@ -220,7 +250,7 @@ func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *ch
 		}
 		streamEmit(ai.StreamEvent{Content: s})
 	}
-	res, err := h.runTopicAgent(genCtx, ap, content, answerToolSteps(emitStep))
+	res, err := h.runTopicAgent(genCtx, ap, content, answerToolSteps(emitHeld))
 	if p.topicAgentOut != nil {
 		p.topicAgentOut.result = res
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -18,6 +19,7 @@ import (
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
 	"github.com/justrag/go-backend/internal/auth"
+	"github.com/justrag/go-backend/internal/chatattach"
 	"github.com/justrag/go-backend/internal/codeexec"
 	"github.com/justrag/go-backend/internal/kbaccess"
 	"github.com/justrag/go-backend/internal/mcp"
@@ -46,6 +48,8 @@ type topicWiringOpts struct {
 	seeCitation bool
 	executor    *codeexec.Executor
 	store       Store
+	failSearch  bool
+	attachments chatattach.Store
 }
 
 type topicWiring struct {
@@ -53,6 +57,8 @@ type topicWiring struct {
 	searches   atomic.Int32
 	classifier atomic.Int32
 	answers    atomic.Int32
+	factcheck  atomic.Int32
+	followUps  atomic.Int32
 	// seeCitations is the reader's seeCitations (and seeSources) flag.
 	seeCitations bool
 }
@@ -72,10 +78,14 @@ func (s topicWiringConfig) GetAIModelsByProvider(context.Context, string) ([]ai.
 type topicCountingSearcher struct {
 	tw    *topicWiring
 	chunk vector.SearchChunk
+	fail  bool
 }
 
 func (s topicCountingSearcher) Search(context.Context, string, string, int, vector.SearchOptions) (*vector.SearchResult, error) {
 	s.tw.searches.Add(1)
+	if s.fail {
+		return nil, errors.New("scripted search failure")
+	}
 	return &vector.SearchResult{Chunks: []vector.SearchChunk{s.chunk}}, nil
 }
 
@@ -104,7 +114,11 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 			tw.classifier.Add(1)
 			parityReply(w, `{"isComplex":false}`)
 		case prompts.FollowUpQuestionsSystem("de"):
+			tw.followUps.Add(1)
 			parityReply(w, "[]")
+		case prompts.FactCheckSystemPrompt("de"):
+			tw.factcheck.Add(1)
+			parityReply(w, `{"verified":true,"score":1,"issues":[]}`)
 		default:
 			parityReply(w, `{"findings":[]}`)
 		}
@@ -139,7 +153,7 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 		o.store = &parityStore{}
 	}
 	agent := o.agent
-	search := topicCountingSearcher{tw: tw, chunk: vector.SearchChunk{ID: "c1", FileID: "f9", FileName: "retrieved.md", Content: "retrieved text", Grade: ai.GradeRelevant}}
+	search := topicCountingSearcher{tw: tw, chunk: vector.SearchChunk{ID: "c1", FileID: "f9", FileName: "retrieved.md", Content: "retrieved text", Grade: ai.GradeRelevant}, fail: o.failSearch}
 	opts := []HandlerOption{
 		WithSiteConfigReader(&fakeSiteConfigReader{values: settings}),
 		WithCorpusChunks(&fakeTopicChunks{byFile: o.chunks}),
@@ -150,6 +164,9 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 	}
 	if o.executor != nil {
 		opts = append(opts, WithCodeExecutor(o.executor))
+	}
+	if o.attachments != nil {
+		opts = append(opts, WithAttachmentStore(o.attachments))
 	}
 	tw.h = NewHandler(o.store, ai.NewConfigResolver(topicWiringConfig{baseURL: srv.URL + "/v1/"}), search, opts...)
 	// One token per byte keeps the inline limits readable.
@@ -452,8 +469,12 @@ func TestTopicAgentFallbackBeforeFirstToken(t *testing.T) {
 		topicToolTurn("call-1", "kb_search", `{"query":"Belege"}`),
 	}}}
 	before := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("fallback"))
-	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true,
+		reg: kbSearchRegistry("agentchunk.pdf", "Agent chunk")})
 	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
+	if strings.Contains(out, "agentchunk.pdf") {
+		t.Fatalf("the failed attempt's sources frame leaked:\n%s", out)
+	}
 
 	if len(fc.requests()) < 2 {
 		t.Fatalf("agent ran %d model calls, want the tool call and the failure", len(fc.requests()))
@@ -625,5 +646,186 @@ func TestTopicAgentStepsPrecedeAnswer(t *testing.T) {
 	}
 	if !slices.Contains(stages, "topic_agent_tool") {
 		t.Fatalf("stored stages = %v", stages)
+	}
+}
+
+// kbSearchRegistry has kb_search (one chunk of file name, text content) and
+// calculator.
+func kbSearchRegistry(name, content string) *mcp.Registry {
+	reg := mcp.NewRegistry()
+	schema := json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}}}`)
+	reg.RegisterBuiltin(mcp.Tool{Name: "kb_search", Description: "search", InputSchema: schema, Origin: "builtin",
+		Handler: mcp.ToolHandlerFunc(func(context.Context, json.RawMessage) (mcp.ToolResult, error) {
+			return mcp.ToolResult{Chunks: []mcp.ResultChunk{{ID: "k1", FileID: "f7", FileName: name, Content: content}}}, nil
+		})})
+	return reg
+}
+
+// mixedTopicTurn: inlined rules (long) plus one kb_search chunk, then the
+// answer citing it.
+func mixedTopicTurn(t *testing.T) (*topicWiring, string, string) {
+	t.Helper()
+	long := strings.Repeat("Regel ", 400)
+	files := []TopicFile{{ID: "f1", Name: "regeln.pdf"}}
+	chunks := map[string][]vector.FileChunkRow{"f1": {{Content: long}}}
+	chunkText := strings.Repeat("Handbuch ", 100) // 900 runes, over the inline cap
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{
+		topicToolTurn("call-1", "kb_search", `{"query":"Belege"}`),
+		agentTextTurn("Monatlich [2]."),
+	}}
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true,
+		reg: kbSearchRegistry("handbuch.pdf", chunkText)})
+	return tw, tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"}), chunkText
+}
+
+// R13: the full source list (rules + retrieved chunk) reaches the client
+// before the answer text that cites it, since the web client applies a
+// sources frame with the next content frame.
+func TestTopicAgentSourcesFrameBeforeCitingText(t *testing.T) {
+	_, out, _ := mixedTopicTurn(t)
+	sawFull := false
+	for _, f := range topicSSEFrames(t, out) {
+		if s, ok := f["sources"].([]any); ok && slices.Equal(sourceNames(s), []string{"regeln.pdf", "handbuch.pdf"}) {
+			sawFull = true
+		}
+		if _, ok := f["content"]; ok {
+			if !sawFull {
+				t.Fatalf("content before the full sources frame:\n%s", out)
+			}
+			return
+		}
+	}
+	t.Fatalf("no content frame:\n%s", out)
+}
+
+// Mixed sources: rules are 1 (capped), the retrieved chunk is 2 with its
+// content as the standard path keeps a KB chunk (uncapped).
+func TestTopicAgentMixedSources(t *testing.T) {
+	tw, _, chunkText := mixedTopicTurn(t)
+	stored := storedAnswer(t, tw.h.store).Sources
+	if len(stored) != 2 {
+		t.Fatalf("stored sources = %+v", stored)
+	}
+	if stored[0].Index != 1 || stored[0].FileName != "regeln.pdf" || utf8.RuneCountInString(stored[0].Content) > librarySourceSnippetRunes+1 {
+		t.Fatalf("rules source = %+v", stored[0])
+	}
+	if stored[1].Index != 2 || stored[1].FileName != "handbuch.pdf" || stored[1].Content != chunkText {
+		t.Fatalf("retrieved source = %+v", stored[1])
+	}
+}
+
+// R14: the judges that read only the KB context (factcheck here) skip an
+// agent turn; follow-up questions still run. The flag-off turn shows the
+// counter works.
+func TestTopicAgentSkipsKBJudges(t *testing.T) {
+	files, chunks := smallTopic()
+	on := map[string]*string{"factcheck_in_chat": strPtr("true")}
+	off := newTopicWiring(t, topicWiringOpts{files: files, chunks: chunks, seeCitation: true, settings: on})
+	off.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
+	waitFor(t, func() bool { return off.factcheck.Load() > 0 }, "factcheck on a standard turn")
+
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{agentTextTurn("Monatlich [1].")}}
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true, settings: on})
+	tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
+	if tw.factcheck.Load() != 0 {
+		t.Fatal("factcheck judged an agent turn")
+	}
+	if tw.followUps.Load() == 0 {
+		t.Fatal("follow-up questions skipped on an agent turn")
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool, what string) {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// R12: a turn limited to chosen files is served by the standard path.
+func TestTopicAgentBypassedForSelectedFiles(t *testing.T) {
+	files, chunks := smallTopic()
+	fc := &agentFakeClient{}
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
+	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?", SelectedFileIDs: []string{"f1"}})
+	if len(fc.requests()) != 0 || !strings.Contains(out, "Standard answer") {
+		t.Fatalf("agent ran on a selected-files turn (%d calls):\n%s", len(fc.requests()), out)
+	}
+}
+
+// R12: a document comparison run is served by the comparison orchestrator.
+func TestTopicAgentBypassedForComparison(t *testing.T) {
+	files, chunks := smallTopic()
+	store := chatattach.NewInMemoryStore(time.Hour)
+	id, err := store.Put(context.Background(), chatattach.Attachment{UserID: "user1", KbID: "kb1", Sections: []string{"Section A"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := &agentFakeClient{}
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true,
+		attachments: store, settings: map[string]*string{"chat_compare_enabled": strPtr("true")}})
+	out := tw.send(t, sendMessageRequest{Message: "Bitte vergleichen", AttachmentID: id, ComparisonModes: []string{"contradiction"}})
+	if len(fc.requests()) != 0 {
+		t.Fatalf("agent ran on a comparison turn:\n%s", out)
+	}
+	if !strings.Contains(out, "comparisonFindings") {
+		t.Fatalf("comparison did not run:\n%s", out)
+	}
+}
+
+// cancellingAgentClient cancels the turn on its first call and fails.
+type cancellingAgentClient struct {
+	*agentFakeClient
+	cancel context.CancelFunc
+}
+
+func (c cancellingAgentClient) StreamChatCompletion(ctx context.Context, req ai.ChatRequest) (<-chan ai.StreamChunk, error) {
+	c.mu.Lock()
+	c.reqs = append(c.reqs, req)
+	c.mu.Unlock()
+	c.cancel()
+	return nil, context.Canceled
+}
+
+// A turn cancelled before the agent's first token ends; it is not answered
+// again on the standard path.
+func TestTopicAgentCancelledBeforeFirstTokenDoesNotFallBack(t *testing.T) {
+	files, chunks := smallTopic()
+	ctx, cancel := context.WithCancel(kbaccess.WithAccess(
+		auth.WithUser(context.Background(), &auth.Claims{ID: "user1", Role: "user"}),
+		&kbaccess.KBAccessResult{KB: &kbaccess.KnowledgeBase{ID: "kb1", Sources: kbaccess.SourcePermissions{ViewerSeeCitations: true}}, Role: kbaccess.RoleView}))
+	defer cancel()
+	fc := cancellingAgentClient{&agentFakeClient{}, cancel}
+	before := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("fallback"))
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
+	w := httptest.NewRecorder()
+	_ = tw.h.executeKBChat(tw.h.withTurnRecorders(ctx), w, kbChatInput{
+		body: sendMessageRequest{Message: "Was gilt?", Language: "de"}, chatID: "chat1", kbID: "kb1", userID: "user1",
+	}, &chatStream{w: w})
+	out := w.Body.String()
+	if tw.answers.Load() != 0 || tw.searches.Load() != 0 {
+		t.Fatalf("standard path ran after a cancel: answers=%d searches=%d", tw.answers.Load(), tw.searches.Load())
+	}
+	if !strings.Contains(out, `"error":"AI stream interrupted"`) || !strings.HasSuffix(out, "data: [DONE]\n\n") {
+		t.Fatalf("turn not ended:\n%s", out)
+	}
+	if got := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("fallback")) - before; got != 0 {
+		t.Fatalf("cancel counted as fallback")
+	}
+}
+
+// A standard-path error after a fallback goes into the already started SSE
+// stream (error frame + [DONE]), not into an HTTP 500 body.
+func TestTopicAgentFallbackPipelineErrorStaysInStream(t *testing.T) {
+	files, chunks := smallTopic()
+	fc := &agentFakeClient{err: errors.New("scripted agent model failure")}
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true, failSearch: true})
+	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
+	if !strings.Contains(out, `"error":"failed to prepare context"`) || !strings.HasSuffix(out, "data: [DONE]\n\n") {
+		t.Fatalf("pipeline error not in the stream:\n%s", out)
 	}
 }
