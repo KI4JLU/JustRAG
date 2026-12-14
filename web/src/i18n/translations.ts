@@ -3198,12 +3198,19 @@ export const translations = {
         en: 'I have read this notice and accept the terms of use.',
     },
     policyNoticeAccept: { de: 'Akzeptieren', en: 'Accept' },
-    policyNoticeChangedTitle: { de: 'Neue Fassung', en: 'New version' },
     policyNoticeChangedText: {
-        de: 'Die Nutzungsbedingungen oder die Datenschutzerklärung haben sich geändert, seit du am {date} zugestimmt hast. Deshalb bitten wir dich, den Hinweis noch einmal zu lesen und erneut zuzustimmen.',
-        en: 'The terms of use or the privacy policy have changed since you accepted them on {date}. That is why we ask you to read the notice again and accept it once more.',
+        de: 'Aktualisiert seit deiner Zustimmung am {date}.',
+        en: 'Updated since you accepted on {date}.',
     },
-    policyNoticeChangeNoteLabel: { de: 'Was sich geändert hat:', en: 'What changed:' },
+    policyNoticeChangedDocs: {
+        de: 'Die vollständigen Texte findest du in den {terms} und der {privacy}.',
+        en: 'The full texts are in the {terms} and the {privacy}.',
+    },
+    policyNoticeReadAgain: { de: 'Hinweis zur KI-Nutzung noch einmal lesen', en: 'Read the AI-use notice again' },
+    policyNoticeConfirmChanged: {
+        de: 'Ich habe die Änderungen gelesen und akzeptiere die aktualisierten Nutzungsbedingungen.',
+        en: 'I have read the changes and accept the updated terms of use.',
+    },
     opensInNewTab: { de: 'öffnet in neuem Tab', en: 'opens in a new tab' },
     policyNoticeUpdated: {
         de: 'Der Hinweis wurde gerade aktualisiert. Bitte lies ihn noch einmal.',

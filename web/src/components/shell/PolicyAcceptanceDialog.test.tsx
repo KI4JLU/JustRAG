@@ -47,7 +47,7 @@ describe('PolicyAcceptanceGate', () => {
         expect(screen.queryByText('policyNoticeTitle')).not.toBeInTheDocument();
     });
 
-    it('tells a returning user why they are asked again, with the change note', async () => {
+    it('tells a returning user what changed and folds the notice they already read', async () => {
         (axios.get as Mock).mockResolvedValue({ data: {
             version: '2026-11-27', required: true,
             previousVersion: '2026-07-13', previousAcceptedAt: '2026-07-14T08:00:00Z',
@@ -55,9 +55,13 @@ describe('PolicyAcceptanceGate', () => {
         } });
         renderGate();
 
-        expect(await screen.findByText('policyNoticeChangedTitle')).toBeInTheDocument();
-        expect(screen.getByText('changed since 14.07.2026')).toBeInTheDocument();
+        expect(await screen.findByText('changed since 14.07.2026')).toBeInTheDocument();
         expect(screen.getByText('Neuer Hinweis zur Websuche.')).toBeInTheDocument();
+        expect(screen.getByText('policyNoticeConfirmChanged')).toBeInTheDocument();
+        expect(screen.queryByText('policyNoticeAiSystem')).not.toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole('button', { name: 'policyNoticeReadAgain' }));
+        expect(screen.getByText('policyNoticeAiSystem')).toBeInTheDocument();
     });
 
     it('shows a first-time user no change notice, even with a note set', async () => {
@@ -65,7 +69,9 @@ describe('PolicyAcceptanceGate', () => {
         renderGate();
 
         await screen.findByText('policyNoticeTitle');
-        expect(screen.queryByText('policyNoticeChangedTitle')).not.toBeInTheDocument();
+        expect(screen.getByText('policyNoticeAiSystem')).toBeInTheDocument();
+        expect(screen.getByText('policyNoticeConfirm')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'policyNoticeReadAgain' })).not.toBeInTheDocument();
         expect(screen.queryByText('Neu.')).not.toBeInTheDocument();
     });
 

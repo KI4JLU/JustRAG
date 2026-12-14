@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import axios from 'axios';
-import { Alert, AlertDescription, AlertTitle, NoticeDialog, NoticeDialogLink } from '@ki4jlu/design-system';
+import { ChevronDown } from 'lucide-react';
+import { Button, Collapsible, CollapsibleContent, CollapsibleTrigger, NoticeDialog, NoticeDialogLink } from '@ki4jlu/design-system';
 import { API_BASE_URL } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -169,9 +170,27 @@ export function PolicyAcceptanceDialog({ version, previousAcceptedAt, changeNote
     const { logout } = useAuth();
     const toast = useToast();
     const [saving, setSaving] = useState(false);
-    // "… sind in den {terms} und der {privacy} beschrieben." — the links sit in the sentence.
-    const [beforeTerms, rest = ''] = t('policyNoticeResponsibility').split('{terms}');
-    const [between, afterPrivacy = ''] = rest.split('{privacy}');
+    // "… in den {terms} und der {privacy} …" — the links sit in the sentence.
+    const withLegalLinks = (text: string) => {
+        const [beforeTerms, rest = ''] = text.split('{terms}');
+        const [between, afterPrivacy = ''] = rest.split('{privacy}');
+        return (
+            <>
+                {beforeTerms}
+                <NoticeDialogLink href={LEGAL_PATHS.terms}>{t('termsOfUseTitle')}</NoticeDialogLink>
+                {between}
+                <NoticeDialogLink href={LEGAL_PATHS.privacy}>{t('privacyPolicyTitle')}</NoticeDialogLink>
+                {afterPrivacy}
+            </>
+        );
+    };
+    const notice = (
+        <>
+            <p>{t('policyNoticeAiSystem')}</p>
+            <p>{t('policyNoticeCheckOutput')}</p>
+            <p>{withLegalLinks(t('policyNoticeResponsibility'))}</p>
+        </>
+    );
 
     const accept = async () => {
         setSaving(true);
@@ -196,35 +215,33 @@ export function PolicyAcceptanceDialog({ version, previousAcceptedAt, changeNote
             open
             title={t('policyNoticeTitle')}
             newTabLabel={t('opensInNewTab')}
-            confirmLabel={t('policyNoticeConfirm')}
+            confirmLabel={t(previousAcceptedAt ? 'policyNoticeConfirmChanged' : 'policyNoticeConfirm')}
             acceptLabel={t('policyNoticeAccept')}
             declineLabel={t('logout')}
             onAccept={accept}
             onDecline={logout}
             pending={saving}
         >
-            {previousAcceptedAt && (
-                <Alert tone="info">
-                    <AlertTitle>{t('policyNoticeChangedTitle')}</AlertTitle>
-                    <AlertDescription>
-                        <p>{t('policyNoticeChangedText').replace('{date}', formatDate(previousAcceptedAt, language))}</p>
-                        {changeNote && (
-                            <p className="whitespace-pre-line">
-                                <strong>{t('policyNoticeChangeNoteLabel')}</strong> {changeNote}
-                            </p>
-                        )}
-                    </AlertDescription>
-                </Alert>
-            )}
-            <p>{t('policyNoticeAiSystem')}</p>
-            <p>{t('policyNoticeCheckOutput')}</p>
-            <p>
-                {beforeTerms}
-                <NoticeDialogLink href={LEGAL_PATHS.terms}>{t('termsOfUseTitle')}</NoticeDialogLink>
-                {between}
-                <NoticeDialogLink href={LEGAL_PATHS.privacy}>{t('privacyPolicyTitle')}</NoticeDialogLink>
-                {afterPrivacy}
-            </p>
+            {previousAcceptedAt ? (
+                // A returning user read the notice before: they get what
+                // changed, and the notice itself only on request.
+                <>
+                    <p className="text-on-surface-variant">
+                        {t('policyNoticeChangedText').replace('{date}', formatDate(previousAcceptedAt, language))}
+                    </p>
+                    {changeNote && <p className="whitespace-pre-line">{changeNote}</p>}
+                    <p>{withLegalLinks(t('policyNoticeChangedDocs'))}</p>
+                    <Collapsible>
+                        <CollapsibleTrigger asChild>
+                            <Button variant="link" size="sm" className="group h-auto gap-1 p-0">
+                                {t('policyNoticeReadAgain')}
+                                <ChevronDown aria-hidden className="size-4 transition-transform group-data-[state=open]:rotate-180" />
+                            </Button>
+                        </CollapsibleTrigger>
+                        <CollapsibleContent className="mt-3 flex flex-col gap-3 [&>p]:m-0">{notice}</CollapsibleContent>
+                    </Collapsible>
+                </>
+            ) : notice}
         </NoticeDialog>
     );
 }
