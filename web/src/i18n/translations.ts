@@ -3196,6 +3196,12 @@ export const translations = {
         en: 'I have read this notice and accept the terms of use.',
     },
     policyNoticeAccept: { de: 'Akzeptieren', en: 'Accept' },
+    policyNoticeChangedTitle: { de: 'Neue Fassung', en: 'New version' },
+    policyNoticeChangedText: {
+        de: 'Die Nutzungsbedingungen oder die Datenschutzerklärung haben sich geändert, seit du am {date} zugestimmt hast. Deshalb bitten wir dich, den Hinweis noch einmal zu lesen und erneut zuzustimmen.',
+        en: 'The terms of use or the privacy policy have changed since you accepted them on {date}. That is why we ask you to read the notice again and accept it once more.',
+    },
+    policyNoticeChangeNoteLabel: { de: 'Was sich geändert hat:', en: 'What changed:' },
     opensInNewTab: { de: 'öffnet in neuem Tab', en: 'opens in a new tab' },
     policyNoticeUpdated: {
         de: 'Der Hinweis wurde gerade aktualisiert. Bitte lies ihn noch einmal.',
@@ -3212,6 +3218,11 @@ export const translations = {
     policyAcceptanceVersionHelp: {
         de: 'Alle Nutzenden müssen den Hinweis zur KI-Nutzung einmal je Version akzeptieren, bevor sie die App verwenden. Eine neue Version (z. B. das „Stand"-Datum der Nutzungsbedingungen) fragt alle erneut. Leer = kein Hinweis. Buchstaben, Ziffern, „.", „_" und „-", höchstens 64 Zeichen. Gilt nur für die Web-App, nicht für API-Schlüssel.',
         en: 'Every user has to accept the AI-use notice once per version before using the app. A new version (e.g. the terms\' "as of" date) asks everyone again. Empty = no notice. Letters, digits, ".", "_" and "-", at most 64 characters. Applies to the web app only, not to API keys.',
+    },
+    policyAcceptanceChangeNote: { de: 'Was sich geändert hat', en: 'What changed' },
+    policyAcceptanceChangeNoteHelp: {
+        de: 'Wer eine frühere Version akzeptiert hat, sieht im Hinweis, dass sich die Dokumente geändert haben, und diesen Text dazu – etwa „Neuer Hinweis zur Rechtsgrundlage bei der Websuche." Ändere ihn mit jeder neuen Version. Leer = nur der allgemeine Hinweis auf die Änderung. Höchstens 1000 Zeichen.',
+        en: 'Users who accepted an earlier version are told in the notice that the documents changed, followed by this text — e.g. "New note on the legal basis for web search." Change it with every new version. Empty = only the general note that something changed. At most 1000 characters.',
     },
 
     // Assistant settings: Startseite + Verhalten (translations.assistant.ts)

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import axios from 'axios';
-import { NoticeDialog, NoticeDialogLink } from '@ki4jlu/design-system';
+import { Alert, AlertDescription, AlertTitle, NoticeDialog, NoticeDialogLink } from '@ki4jlu/design-system';
 import { API_BASE_URL } from '../../api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -8,6 +8,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { errorInfo, userErrorMessage } from '../../utils/userErrors';
 import { PolicyClearedContext } from './policyCleared';
 import { LEGAL_PATHS } from '../../routing/legal';
+import { formatDate } from '../../utils/dates';
 
 const POLICY_URL = `${API_BASE_URL}/api/user/policy-acceptance`;
 
@@ -17,6 +18,11 @@ interface PolicyState {
     version: string;
     required: boolean;
     acceptedAt?: string;
+    /** While `required`: the user's newest acceptance of an earlier version, if any. */
+    previousVersion?: string;
+    previousAcceptedAt?: string;
+    /** While `required`: the admin's note on what changed, if set. */
+    changeNote?: string;
 }
 
 /** Re-check at most this often when the tab comes back, so a long-open tab picks up a new version. */
@@ -105,7 +111,14 @@ export function PolicyAcceptanceGate({ children }: { children: ReactNode }) {
             </div>
             {unknown && failed && <PolicyLoadFailedDialog onRetry={load} />}
             {state?.required && (
-                <PolicyAcceptanceDialog key={state.version} version={state.version} onAccept={accept} onStale={() => void load()} />
+                <PolicyAcceptanceDialog
+                    key={state.version}
+                    version={state.version}
+                    previousAcceptedAt={state.previousAcceptedAt}
+                    changeNote={state.changeNote}
+                    onAccept={accept}
+                    onStale={() => void load()}
+                />
             )}
         </PolicyClearedContext.Provider>
     );
@@ -138,14 +151,21 @@ function PolicyLoadFailedDialog({ onRetry }: { onRetry: () => Promise<void> }) {
 
 interface PolicyAcceptanceDialogProps {
     version: string;
+    /**
+     * When the user accepted an earlier version. Set, the notice opens with
+     * why they are asked again: the documents changed since then.
+     */
+    previousAcceptedAt?: string;
+    /** The admin's note on what changed; shown to returning users only. */
+    changeNote?: string;
     /** Stores the acceptance of `version`; rejects with the request's error. */
     onAccept: (version: string) => Promise<void>;
     /** The version changed while the notice was open: load the current one. */
     onStale: () => void;
 }
 
-export function PolicyAcceptanceDialog({ version, onAccept, onStale }: PolicyAcceptanceDialogProps) {
-    const { t } = useTheme();
+export function PolicyAcceptanceDialog({ version, previousAcceptedAt, changeNote, onAccept, onStale }: PolicyAcceptanceDialogProps) {
+    const { t, language } = useTheme();
     const { logout } = useAuth();
     const toast = useToast();
     const [saving, setSaving] = useState(false);
@@ -183,6 +203,19 @@ export function PolicyAcceptanceDialog({ version, onAccept, onStale }: PolicyAcc
             onDecline={logout}
             pending={saving}
         >
+            {previousAcceptedAt && (
+                <Alert tone="info">
+                    <AlertTitle>{t('policyNoticeChangedTitle')}</AlertTitle>
+                    <AlertDescription>
+                        <p>{t('policyNoticeChangedText').replace('{date}', formatDate(previousAcceptedAt, language))}</p>
+                        {changeNote && (
+                            <p className="whitespace-pre-line">
+                                <strong>{t('policyNoticeChangeNoteLabel')}</strong> {changeNote}
+                            </p>
+                        )}
+                    </AlertDescription>
+                </Alert>
+            )}
             <p>{t('policyNoticeAiSystem')}</p>
             <p>{t('policyNoticeCheckOutput')}</p>
             <p>
