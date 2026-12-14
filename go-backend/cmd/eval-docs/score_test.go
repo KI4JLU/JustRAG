@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/justrag/go-backend/internal/chat"
+)
 
 func amount(cents int64) []Expected { return []Expected{{Label: "x", AmountCents: &cents}} }
 
@@ -44,15 +48,15 @@ func TestScoreKeepsSign(t *testing.T) {
 }
 
 func TestScoreIgnoresDatesAndAccountNumbers(t *testing.T) {
-	got := parseAmounts("Konto 22351884 am 31.03.2025: 13 Buchungen, 5 000")
+	got := chat.ParseAmountCents("Konto 22351884 am 31.03.2025: 13 Buchungen, 5 000")
 	if len(got) != 0 {
 		t.Fatalf("got %v", got)
 	}
 }
 
 func TestScoreAmountAdjacentToCurrency(t *testing.T) {
-	got := parseAmounts("rund 1.234 € und EUR 17")
-	if len(got) != 2 || got[0] != 123400 || got[1] != 1700 {
+	got := chat.ParseAmountCents("rund 1.234 € und EUR 17")
+	if len(got) != 2 || got[0].Cents != 123400 || got[1].Cents != 1700 {
 		t.Fatalf("got %v", got)
 	}
 }

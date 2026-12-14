@@ -3036,3 +3036,21 @@ func ObserveCodeExecSeconds(seconds float64) { codeExecSeconds.Observe(seconds) 
 
 // CodeExecRunsTotalForTest exposes the run counter to other test packages.
 func CodeExecRunsTotalForTest() *prometheus.CounterVec { return codeExecRunsTotal }
+
+// --- Topic agent number check -----------------------------------------------
+
+var topicAgentNumberCheckTotal = promauto.NewCounterVec(
+	prometheus.CounterOpts{
+		Name: "rag_topic_agent_number_check_total",
+		Help: "Topic agent answers by number-check outcome: pass (every amount came from code " +
+			"output or a source), flagged (the note was appended), no_amounts.",
+		ConstLabels: commonLabels,
+	},
+	[]string{"outcome"},
+)
+
+// RecordTopicAgentNumberCheck counts one number check; outcome is pass,
+// flagged or no_amounts.
+func RecordTopicAgentNumberCheck(outcome string) {
+	topicAgentNumberCheckTotal.WithLabelValues(outcome).Inc()
+}

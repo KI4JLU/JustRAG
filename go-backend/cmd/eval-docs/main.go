@@ -242,22 +242,25 @@ func (c *client) upload(path string) (string, error) {
 }
 
 type bucket struct {
-	n, allHit, unflaggedWrong int
-	durations                 []int64
+	n, allHit, unflaggedWrong, errors int
+	durations                         []int64
 }
 
 func (b *bucket) add(r Result) {
 	b.n++
 	b.durations = append(b.durations, r.DurationMs)
-	if r.Error == "" && r.Hits == r.Total {
+	switch {
+	case r.Error != "":
+		b.errors++
+	case r.Hits == r.Total:
 		b.allHit++
-	} else if !r.Flagged {
+	case !r.Flagged:
 		b.unflaggedWrong++
 	}
 }
 
 func (b *bucket) String() string {
-	return fmt.Sprintf("cases=%d all-expected-hit=%d unflagged-wrong=%d median=%dms", b.n, b.allHit, b.unflaggedWrong, median(b.durations))
+	return fmt.Sprintf("cases=%d all-expected-hit=%d unflagged-wrong=%d errors=%d median=%dms", b.n, b.allHit, b.unflaggedWrong, b.errors, median(b.durations))
 }
 
 func median(d []int64) int64 {
@@ -276,10 +279,14 @@ func printSummary(rs []Result) {
 	by := map[string]*bucket{}
 	all := &bucket{}
 	for _, r := range rs {
-		if by[r.Layout] == nil {
-			by[r.Layout] = &bucket{}
+		l := r.Layout
+		if l == "" {
+			l = "unknown"
 		}
-		by[r.Layout].add(r)
+		if by[l] == nil {
+			by[l] = &bucket{}
+		}
+		by[l].add(r)
 		all.add(r)
 	}
 	layouts := make([]string, 0, len(by))

@@ -130,6 +130,8 @@ type Handler struct {
 	// topicAgent answers a topic in agent mode (WithTopicAgent). Optional —
 	// without it runTopicAgent fails with errTopicAgentNoAnswer.
 	topicAgent TopicAgentDeps
+	// codeOutputs feeds the number check (WithCodeOutputLoader). Optional.
+	codeOutputs CodeOutputLoader
 }
 
 // FeedbackHook is called after an answer feedback was stored. It must not

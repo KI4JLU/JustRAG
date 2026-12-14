@@ -1485,6 +1485,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		chat.WithTopicFileLister(topicFileLister{store: rc.kbStore}),
 		// Topic agent mode: answers with the allowlisted registry tools on
 		// ADK, with the same model resolution as every other chat call.
+		chat.WithCodeOutputLoader(rc.chatStore),
 		chat.WithTopicAgent(chat.TopicAgentDeps{Registry: mcpRegistry, Models: adkbridge.NewModelFactory(rc.aiResolver)}),
 		// In-chat document comparison: Redis-backed store for parsed
 		// uploaded attachments (compared against a KB, never ingested).
