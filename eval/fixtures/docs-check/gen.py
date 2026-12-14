@@ -91,7 +91,8 @@ def build():
         period = "%s–%s" % (dstr(PERIOD_START), dstr(end))
         inp = [r for r in rows if PERIOD_START <= r["date"] <= end]
         # q1: sum per account
-        acct = accounts[rng.randrange(len(accounts))]
+        after_accts = sorted({r["acct"] for r in rows if 1 <= (r["date"] - end).days <= 14})
+        acct = after_accts[rng.randrange(len(after_accts))]  # period-end trap on this account
         total = sum(r["cents"] for r in inp if r["acct"] == acct)
         cases.append({"id": fid + "_q1", "file": file,
                       "question": "Wie hoch ist die Summe aller Buchungen auf Konto %s im Zeitraum vom %s bis zum %s (jeweils einschließlich)?"
@@ -152,7 +153,7 @@ def render_text(path, idx, st):
             c.drawString(36, y, "Konten: " + ", ".join(st["accounts"]))
             y -= lh * 2
         c.setFont("Courier", 8)
-        c.drawString(36, y, "%-13s %-13s %-8s %-34s %12s" % tuple(HEADER))
+        c.drawString(36, y, "%-13s %-13s %-8s %-40s %12s" % tuple(HEADER))
         return y - lh * 1.5
 
     y = head(top, True)
@@ -161,8 +162,8 @@ def render_text(path, idx, st):
             c.showPage()
             y = head(top, False)
         c.setFont("Courier", 8)
-        c.drawString(36, y, "%-13s %-13s %-8s %-34s %12s" % (
-            dstr(r["date"]), r["no"], r["acct"], r["desc"][:34], eur(r["cents"])))
+        c.drawString(36, y, "%-13s %-13s %-8s %-40s %12s" % (
+            dstr(r["date"]), r["no"], r["acct"], r["desc"], eur(r["cents"])))
         y -= lh
     c.save()
 
@@ -364,6 +365,8 @@ def verify():
         inp = [r for r in st["rows"] if r["date"] >= PERIOD_START and r["date"] <= end]
         if q == "1":
             acct = c["expected"][0]["label"].split(" ")[0]
+            if not any(r["acct"] == acct and 1 <= (r["date"] - end).days <= 14 for r in st["rows"]):
+                print(c["id"], "asked account has no booking after period end"); bad += 1
             want = [{"label": c["expected"][0]["label"],
                      "amount_cents": sum(r["cents"] for r in inp if r["acct"] == acct)}]
         elif q == "2":
