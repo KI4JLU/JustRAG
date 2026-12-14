@@ -1,5 +1,14 @@
-import { Alert, AlertDescription, Container, PageHeader } from '@ki4jlu/design-system';
-import { TriangleAlert } from 'lucide-react';
+import {
+  Alert,
+  AlertDescription,
+  Container,
+  PageHeader,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@ki4jlu/design-system';
+import { ExternalLink, Eye, Mic, PenLine, TriangleAlert } from 'lucide-react';
 import { useTheme } from '../contexts/ThemeContext';
 import { AppChrome } from '../components/shell/AppChrome';
 import { defaultTranscriptionApi } from '../components/transcription/defaultApi';
@@ -43,7 +52,32 @@ export function TranscriptionView({ api = defaultTranscriptionApi }: Transcripti
               <AlertDescription>{t('transcriptionDisabled')}</AlertDescription>
             </Alert>
           ) : (
-            <UploadWorkspace config={config} api={api} />
+            // The four views of a transcription (Atlas proposal). DS Tabs: each tab names its own region
+            // of content; `segmented` is the track with the raised active tab. Only „Aufnahme" exists
+            // on this page: the others need an open transcript and stay disabled until there is one.
+            <Tabs value="aufnahme">
+              <TabsList variant="segmented" aria-label={t('transcriptionViews')} className="self-start">
+                <TabsTrigger value="aufnahme">
+                  <Mic aria-hidden="true" className="size-4" />
+                  {t('transcriptionViewRecord')}
+                </TabsTrigger>
+                <TabsTrigger value="bearbeiten" disabled>
+                  <PenLine aria-hidden="true" className="size-4" />
+                  {t('transcriptionViewEdit')}
+                </TabsTrigger>
+                <TabsTrigger value="vorschau" disabled>
+                  <Eye aria-hidden="true" className="size-4" />
+                  {t('transcriptionViewPreview')}
+                </TabsTrigger>
+                <TabsTrigger value="export" disabled>
+                  <ExternalLink aria-hidden="true" className="size-4" />
+                  {t('transcriptionViewExport')}
+                </TabsTrigger>
+              </TabsList>
+              <TabsContent value="aufnahme">
+                <UploadWorkspace config={config} api={api} />
+              </TabsContent>
+            </Tabs>
           )}
         </Container>
       </section>

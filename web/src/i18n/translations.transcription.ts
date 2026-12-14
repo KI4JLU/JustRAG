@@ -10,6 +10,12 @@ export const transcriptionTranslations = {
         de: 'Nimm Audio auf oder öffne eine vorhandene Audiodatei. Zu jeder Datei entsteht automatisch ein erster Transkript-Entwurf.',
         en: 'Record audio or open an existing audio file. Each file automatically gets a first draft transcript.',
     },
+    // The views of a transcription (tabs under the page header)
+    transcriptionViews: { de: 'Ansicht', en: 'View' },
+    transcriptionViewRecord: { de: 'Aufnahme', en: 'Recording' },
+    transcriptionViewEdit: { de: 'Bearbeiten', en: 'Edit' },
+    transcriptionViewPreview: { de: 'Vorschau', en: 'Preview' },
+    transcriptionViewExport: { de: 'Export', en: 'Export' },
     // The sidebar's menu of a transcript (as a chat's)
     transcriptionRename: { de: 'Transkription umbenennen', en: 'Rename transcription' },
     transcriptionRenamePrompt: { de: 'Neuer Name für die Transkription:', en: 'New name for the transcription:' },

@@ -104,6 +104,25 @@ describe('TranscriptionView: availability', () => {
   });
 });
 
+describe('TranscriptionView: the views', () => {
+  // ORACLE: the Atlas proposal's four views; only „Aufnahme" exists without an open transcript.
+  it('shows the four views as tabs, „Aufnahme" chosen and the others disabled', async () => {
+    renderView();
+    const list = await screen.findByRole('tablist', { name: 'transcriptionViews' });
+    const tabs = within(list).getAllByRole('tab');
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'transcriptionViewRecord',
+      'transcriptionViewEdit',
+      'transcriptionViewPreview',
+      'transcriptionViewExport',
+    ]);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+    for (const tab of tabs.slice(1)) expect(tab).toBeDisabled();
+    // The recording and the files are the chosen tab's panel.
+    expect(screen.getByRole('tabpanel', { name: 'transcriptionViewRecord' })).toHaveTextContent('transcriptionFilesTitle');
+  });
+});
+
 describe('TranscriptionView: the microphone menu', () => {
   // ORACLE: the Atlas proposal's picker: the input level, the microphones as a choice, a line,
   // „Diktat-Einstellungen" and „Sprache" with its value, opening the languages.
