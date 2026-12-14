@@ -1417,6 +1417,7 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 	chatOpts := []chat.HandlerOption{
 		chat.WithAsyncTurns(turnRunner, turnReader, rc.chatStore),
 		chat.WithRedis(rc.infra.rdb.Client),
+		chat.WithCodeExecutor(codeExecutor),
 		chat.WithSiteConfigReader(rc.chatStore),
 		chat.WithKBConfigStore(rc.kbConfigStore),
 		chat.WithKBAccess(rc.kbAccessStore),

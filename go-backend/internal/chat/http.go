@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/justrag/go-backend/internal/codeexec"
 	"io"
 	"net/http"
 	"strings"
@@ -104,6 +105,7 @@ type Handler struct {
 	libraryChats LibraryChatStore
 	libraryFiles LibraryFileGetter
 	libraryText  LibraryTextProvider
+	codeExec     *codeexec.Executor
 	// Chat attachments (attachments_http.go, WithChatAttachments): the
 	// message links, the scoped ingest, the file deleter and the upload
 	// limits. They also need libraryFiles + libraryText (WithLibraryChat).
