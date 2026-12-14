@@ -215,6 +215,20 @@ export function PolicyAcceptanceDialog({ version, previousAcceptedAt, changeNote
             onAccept={accept}
             onDecline={logout}
             pending={saving}
+            // Outside the dialog's description: a screen reader reaches the
+            // toggle as a control instead of hearing it with the text.
+            details={previousAcceptedAt ? (
+                <Collapsible>
+                    <CollapsibleTrigger asChild>
+                        <Button variant="link" size="sm" className="group h-auto gap-1 p-0">
+                            {/* The DS button does not wrap; the German label is wider than a 320 px dialog. */}
+                            <span className="whitespace-normal text-left">{t('policyNoticeReadAgain')}</span>
+                            <ChevronDown aria-hidden className="size-4 transition-transform group-data-[state=open]:rotate-180" />
+                        </Button>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent className="mt-3 flex flex-col gap-3 [&>p]:m-0">{notice}</CollapsibleContent>
+                </Collapsible>
+            ) : undefined}
         >
             {previousAcceptedAt ? (
                 // A returning user read the notice before: they get what
@@ -225,16 +239,6 @@ export function PolicyAcceptanceDialog({ version, previousAcceptedAt, changeNote
                     </p>
                     {changeNote && <p className="whitespace-pre-line">{changeNote}</p>}
                     <p>{withLegalLinks(t('policyNoticeChangedDocs'))}</p>
-                    <Collapsible>
-                        <CollapsibleTrigger asChild>
-                            <Button variant="link" size="sm" className="group h-auto gap-1 p-0">
-                                {/* The DS button does not wrap; the German label is wider than a 320 px dialog. */}
-                                <span className="whitespace-normal text-left">{t('policyNoticeReadAgain')}</span>
-                                <ChevronDown aria-hidden className="size-4 transition-transform group-data-[state=open]:rotate-180" />
-                            </Button>
-                        </CollapsibleTrigger>
-                        <CollapsibleContent className="mt-3 flex flex-col gap-3 [&>p]:m-0">{notice}</CollapsibleContent>
-                    </Collapsible>
                 </>
             ) : notice}
         </NoticeDialog>

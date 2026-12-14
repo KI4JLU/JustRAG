@@ -70,6 +70,8 @@ describe('PolicyAcceptanceGate', () => {
         expect(docs).not.toHaveTextContent('{');
         expect([...docs.querySelectorAll('a')].map(a => a.getAttribute('href'))).toEqual(['/privacy', '/terms']);
         expect(screen.queryByText('policyNoticeAiSystem')).not.toBeInTheDocument();
+        // The toggle is a control after the text, not part of what the dialog announces.
+        expect(screen.getByRole('alertdialog')).not.toHaveAccessibleDescription(/policyNoticeReadAgain/);
 
         await userEvent.click(screen.getByRole('button', { name: 'policyNoticeReadAgain' }));
         expect(screen.getByText('policyNoticeAiSystem')).toBeInTheDocument();
