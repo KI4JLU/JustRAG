@@ -128,7 +128,7 @@ type Handler struct {
 	// Optional — the notifications to the topic's owners hang off it.
 	feedbackHook FeedbackHook
 	// topicAgent answers a topic in agent mode (WithTopicAgent). Optional —
-	// without it runTopicAgent fails with errTopicAgentNoAnswer.
+	// without it runTopicAgent fails with errTopicAgentNotStarted (the turn falls back).
 	topicAgent TopicAgentDeps
 	// codeOutputs feeds the number check (WithCodeOutputLoader). Optional.
 	codeOutputs CodeOutputLoader

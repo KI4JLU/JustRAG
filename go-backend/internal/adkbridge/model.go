@@ -31,6 +31,14 @@ type Model struct {
 	// (gemma-4 needs chat_template_kwargs.enable_thinking; see
 	// ai.ThinkingChatTemplateKwargs). A request's ThinkingConfig overrides it.
 	reasoningEffort string
+	// answer, when set, routes the model's thinking through the answer
+	// contract of the ai package: kwargs from AnswerThinkingKwargs (a
+	// reasoning-flagged model gets enable_thinking=false while effort is
+	// empty) and streams through ai.StreamAnswer (an endpoint that rejects
+	// the kwargs is asked again without them and remembered; with effort set
+	// thinking is bounded by the answer thinking budget). Unary calls go
+	// through ai.CompleteAnswer (same retry, no budget).
+	answer *ai.ResolvedConfig
 }
 
 // Option configures a Model.
@@ -38,6 +46,11 @@ type Option func(*Model)
 
 // WithReasoning turns thinking on for every call at the given effort.
 func WithReasoning(effort string) Option { return func(m *Model) { m.reasoningEffort = effort } }
+
+// WithAnswerThinking applies the answer-generation thinking contract of cfg's
+// endpoint (see Model.answer). The streaming calls then go to cfg's endpoint
+// through ai.StreamAnswer instead of the model's client.
+func WithAnswerThinking(cfg *ai.ResolvedConfig) Option { return func(m *Model) { m.answer = cfg } }
 
 // NewModel returns an ADK model backed by client, calling modelName.
 func NewModel(client ChatClient, modelName string, opts ...Option) *Model {
@@ -67,7 +80,12 @@ func (m *Model) GenerateContent(ctx context.Context, req *model.LLMRequest, stre
 			return
 		}
 		if !stream {
-			resp, err := m.client.ChatCompletion(ctx, &chatReq)
+			var resp *ai.ChatResponse
+			if m.answer != nil {
+				resp, err = ai.CompleteAnswer(ctx, m.answer, &chatReq)
+			} else {
+				resp, err = m.client.ChatCompletion(ctx, &chatReq)
+			}
 			if err != nil {
 				yield(nil, err)
 				return
@@ -84,7 +102,13 @@ func (m *Model) stream(ctx context.Context, chatReq ai.ChatRequest, yield func(*
 	// Stopping early (yield false) must release the producer goroutine.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	ch, err := m.client.StreamChatCompletion(ctx, chatReq)
+	var ch <-chan ai.StreamChunk
+	var err error
+	if m.answer != nil {
+		ch, err = ai.StreamAnswer(ctx, m.answer, chatReq)
+	} else {
+		ch, err = m.client.StreamChatCompletion(ctx, chatReq)
+	}
 	if err != nil {
 		yield(nil, err)
 		return
@@ -320,7 +344,11 @@ func (m *Model) buildRequest(req *model.LLMRequest) (ai.ChatRequest, error) {
 	}
 	out.Messages = msgs
 	out.ReasoningEffort = effort
-	out.ChatTemplateKwargs = ai.ThinkingChatTemplateKwargs(effort)
+	if m.answer != nil {
+		out.ChatTemplateKwargs = m.answer.AnswerThinkingKwargs(out.Model, effort)
+	} else {
+		out.ChatTemplateKwargs = ai.ThinkingChatTemplateKwargs(effort)
+	}
 	return out, nil
 }
 

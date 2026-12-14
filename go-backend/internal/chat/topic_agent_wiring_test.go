@@ -50,6 +50,9 @@ type topicWiringOpts struct {
 	store       Store
 	failSearch  bool
 	attachments chatattach.Store
+	// modelErr makes the agent's model resolution fail: the agent cannot
+	// be built.
+	modelErr error
 }
 
 type topicWiring struct {
@@ -160,6 +163,9 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 		WithCorpusChunks(&fakeTopicChunks{byFile: o.chunks, tables: []int{1024, 2560}}),
 		WithTopicFileLister(fakeTopicFiles{files: o.files}),
 		WithTopicAgent(TopicAgentDeps{Registry: o.reg, modelFor: func(context.Context, string, string) (*adkbridge.Model, error) {
+			if o.modelErr != nil {
+				return nil, o.modelErr
+			}
 			return adkbridge.NewModel(agent, "gemma"), nil
 		}}),
 	}
@@ -460,30 +466,24 @@ func (f failingAgentClient) StreamChatCompletion(ctx context.Context, req ai.Cha
 	return f.agentFakeClient.StreamChatCompletion(ctx, req)
 }
 
-// Review Focus 5 / obligation 5: the agent fails before its first token —
-// after a tool call — so the standard path answers; one answer is stored,
-// the agent's steps are neither streamed nor stored, the metric counts a
-// fallback.
-func TestTopicAgentFallbackBeforeFirstToken(t *testing.T) {
+// An agent that cannot be built (here: its model does not resolve) has
+// emitted nothing, so the turn is answered on the standard path, with the
+// question stored once.
+func TestTopicAgentFallbackWhenAgentCannotBeBuilt(t *testing.T) {
 	files, chunks := smallTopic()
-	fc := failingAgentClient{&agentFakeClient{turns: [][]ai.StreamChunk{
-		topicToolTurn("call-1", "kb_search", `{"query":"Belege"}`),
-	}}}
+	fc := &agentFakeClient{}
 	before := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("fallback"))
 	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true,
-		reg: kbSearchRegistry("agentchunk.pdf", "Agent chunk")})
+		modelErr: errors.New("no model")})
 	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
-	if strings.Contains(out, "agentchunk.pdf") {
-		t.Fatalf("the failed attempt's sources frame leaked:\n%s", out)
-	}
 
-	if len(fc.requests()) < 2 {
-		t.Fatalf("agent ran %d model calls, want the tool call and the failure", len(fc.requests()))
+	if len(fc.requests()) != 0 {
+		t.Fatalf("agent model called %d times", len(fc.requests()))
 	}
 	if !strings.Contains(out, "Standard answer") || tw.answers.Load() != 1 {
 		t.Fatalf("standard path did not answer:\n%s", out)
 	}
-	if strings.Contains(out, "topic_agent_tool") || strings.Contains(out, `"error"`) {
+	if strings.Contains(out, `"stage":"topic_agent`) || strings.Contains(out, `"error"`) {
 		t.Fatalf("fallback leaked agent steps or an error:\n%s", out)
 	}
 	if n := strings.Count(out, "data: [DONE]"); n != 1 {
@@ -495,18 +495,59 @@ func TestTopicAgentFallbackBeforeFirstToken(t *testing.T) {
 			t.Fatalf("stored agent step after fallback: %+v", s)
 		}
 	}
+	if users := storedQuestions(tw); users != 1 {
+		t.Fatalf("stored %d questions, want 1", users)
+	}
+	if got := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("fallback")) - before; got != 1 {
+		t.Fatalf("fallback metric delta = %v, want 1", got)
+	}
+}
+
+// R15: once the agent started (start step emitted), a model failure ends the
+// turn like a failed stream: error frame and [DONE], no standard answer, the
+// question stored once.
+func TestTopicAgentModelErrorAfterStartEndsTurn(t *testing.T) {
+	files, chunks := smallTopic()
+	fc := failingAgentClient{&agentFakeClient{turns: [][]ai.StreamChunk{
+		topicToolTurn("call-1", "kb_search", `{"query":"Belege"}`),
+	}}}
+	beforeFallback := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("fallback"))
+	beforeError := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("error"))
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true,
+		reg: kbSearchRegistry("agentchunk.pdf", "Agent chunk")})
+	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
+
+	start := strings.Index(out, `"stage":"topic_agent","decision":"start"`)
+	step := strings.Index(out, `"stage":"topic_agent_tool"`)
+	fail := strings.Index(out, `"error":"failed to run AI stream"`)
+	if start < 0 || step < 0 || fail < 0 || !(start < step && step < fail) {
+		t.Fatalf("want start step, tool step, error frame in order (%d, %d, %d):\n%s", start, step, fail, out)
+	}
+	if !strings.HasSuffix(out, "data: [DONE]\n\n") || strings.Count(out, "data: [DONE]") != 1 {
+		t.Fatalf("turn not ended once:\n%s", out)
+	}
+	if strings.Contains(out, "Standard answer") || tw.answers.Load() != 0 || tw.searches.Load() != 0 {
+		t.Fatalf("fell back after the agent started:\n%s", out)
+	}
+	if users := storedQuestions(tw); users != 1 {
+		t.Fatalf("stored %d questions, want 1", users)
+	}
+	if got := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("fallback")) - beforeFallback; got != 0 {
+		t.Fatalf("fallback metric delta = %v, want 0", got)
+	}
+	if got := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("error")) - beforeError; got != 1 {
+		t.Fatalf("error metric delta = %v, want 1", got)
+	}
+}
+
+func storedQuestions(tw *topicWiring) int {
 	users := 0
 	for _, p := range tw.h.store.(*parityStore).added {
 		if p.Role == "user" {
 			users++
 		}
 	}
-	if users != 1 {
-		t.Fatalf("stored %d questions, want 1", users)
-	}
-	if got := testutil.ToFloat64(observability.TopicAgentTurnsTotalForTest().WithLabelValues("fallback")) - before; got != 1 {
-		t.Fatalf("fallback metric delta = %v, want 1", got)
-	}
+	return users
 }
 
 // An amount no code printed gets the note, streamed last and stored.
@@ -635,17 +676,18 @@ func TestTopicAgentStepsPrecedeAnswer(t *testing.T) {
 	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true})
 	out := tw.send(t, sendMessageRequest{Message: "Was ist 1+1?"})
 
+	start := strings.Index(out, `"stage":"topic_agent","decision":"start","reason":"Agent prüft die Dokumente"`)
 	step := strings.Index(out, `"stage":"topic_agent_tool"`)
 	answer := strings.Index(out, `"content":"Zwei."`)
 	sources := strings.Index(out, `"sources"`)
-	if step < 0 || answer < 0 || !(sources < step && step < answer) {
-		t.Fatalf("order sources=%d step=%d answer=%d:\n%s", sources, step, answer, out)
+	if start < 0 || step < 0 || answer < 0 || !(sources < start && start < step && step < answer) {
+		t.Fatalf("order sources=%d start=%d step=%d answer=%d:\n%s", sources, start, step, answer, out)
 	}
 	var stages []string
 	for _, s := range storedAnswer(t, tw.h.store).Trajectory {
 		stages = append(stages, s.Stage)
 	}
-	if !slices.Contains(stages, "topic_agent_tool") {
+	if !slices.Contains(stages, "topic_agent") || !slices.Contains(stages, "topic_agent_tool") {
 		t.Fatalf("stored stages = %v", stages)
 	}
 }
@@ -840,8 +882,8 @@ func TestTopicAgentCancelledBeforeFirstTokenDoesNotFallBack(t *testing.T) {
 // stream (error frame + [DONE]), not into an HTTP 500 body.
 func TestTopicAgentFallbackPipelineErrorStaysInStream(t *testing.T) {
 	files, chunks := smallTopic()
-	fc := &agentFakeClient{err: errors.New("scripted agent model failure")}
-	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: fc, seeCitation: true, failSearch: true})
+	tw := newTopicWiring(t, topicWiringOpts{agentOn: true, files: files, chunks: chunks, agent: &agentFakeClient{}, seeCitation: true,
+		failSearch: true, modelErr: errors.New("no model")})
 	out := tw.send(t, sendMessageRequest{Message: "Was gilt für Belege und Quittungen?"})
 	if !strings.Contains(out, `"error":"failed to prepare context"`) || !strings.HasSuffix(out, "data: [DONE]\n\n") {
 		t.Fatalf("pipeline error not in the stream:\n%s", out)

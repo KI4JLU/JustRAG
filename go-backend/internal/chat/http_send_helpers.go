@@ -834,13 +834,14 @@ func (h *Handler) writeStreamingResponse(ctx context.Context, w http.ResponseWri
 // executeStreamingAnswer shares answer generation, the guard, persistence
 // and post-response work across the standard and orchestrator paths.
 //
-// A topic-agent turn (p.topicAgent) that fails before its first token
-// returns an error wrapping errTopicAgentNoAnswer having written nothing
-// (no frame, no [DONE]), so the caller can answer on the standard path.
+// A topic-agent turn (p.topicAgent) whose agent cannot be built returns an
+// error wrapping errTopicAgentNotStarted having written nothing (no frame,
+// no [DONE]), so the caller can answer on the standard path. Once the agent
+// started, every failure ends the turn like a failed stream.
 func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream, p chatResponseParams) (err error) {
 	stream.start(ctx)
 	defer func() {
-		if errors.Is(err, errTopicAgentNoAnswer) {
+		if errors.Is(err, errTopicAgentNotStarted) {
 			return // the caller answers the turn on the standard path
 		}
 		stream.done(ctx)
@@ -940,12 +941,12 @@ func (h *Handler) executeStreamingAnswer(ctx context.Context, stream *chatStream
 		var aerr error
 		agentRes, aerr = h.streamTopicAgentAnswer(ctx, genCtx, stream, p, systemPrompt, openTurn, streamEmit)
 		if aerr != nil && !guard.tripped() {
-			if errors.Is(aerr, errTopicAgentNoAnswer) {
-				if cerr := ctx.Err(); cerr != nil {
-					// The turn was cancelled (client gone, async cancel):
-					// end it, do not answer it again on the standard path.
-					return stream.fail(ctx, "AI stream interrupted", cerr)
-				}
+			if cerr := ctx.Err(); cerr != nil {
+				// The turn was cancelled (client gone, async cancel): end
+				// it, do not answer it again on the standard path.
+				return stream.fail(ctx, "AI stream interrupted", cerr)
+			}
+			if errors.Is(aerr, errTopicAgentNotStarted) {
 				return aerr // nothing written yet
 			}
 			logctx.From(ctx).Error("chat.send: run topic agent", "error", aerr, "chat_id", p.chatID, "kb_id", p.kbID)

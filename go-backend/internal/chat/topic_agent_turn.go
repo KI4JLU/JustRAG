@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
@@ -30,8 +29,9 @@ import (
 // rules are inlined when they fit (topicRulesContext), else the agent searches
 // with kb_search. executeStreamingAnswer runs the agent in place of the answer
 // model, so the opening frames, persistence and post-response tasks are the
-// standard path's. An agent that fails before its first token leaves nothing
-// written and the turn is answered on the standard path.
+// standard path's. An agent that cannot be built leaves nothing written and
+// the turn is answered on the standard path; once it started (start step
+// emitted) a failure ends the turn with an error frame.
 // ---------------------------------------------------------------------------
 
 type topicAgentTurnKey struct{}
@@ -52,9 +52,9 @@ type topicAgentTurn struct {
 }
 
 // answerWithTopicAgent answers the turn with the topic agent. handled is
-// false only when the agent failed before its first token: nothing was
-// written and the caller answers on the standard path, reusing the question
-// row through anchor.resolved.
+// false only when the agent could not be built: nothing was written and the
+// caller answers on the standard path, reusing the question row through
+// anchor.resolved.
 func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWriter, stream *chatStream, in kbChatInput, anchor *turnAnchor, lang, dateLine string, history []ai.ChatHistoryEntry) (handled bool, err error) {
 	started := time.Now()
 	body, chatID, kbID, userID := in.body, in.chatID, in.kbID, in.userID
@@ -125,7 +125,7 @@ func (h *Handler) answerWithTopicAgent(ctx context.Context, w http.ResponseWrite
 	})
 
 	outcome := "answered"
-	fallback := errors.Is(err, errTopicAgentNoAnswer)
+	fallback := errors.Is(err, errTopicAgentNotStarted)
 	switch {
 	case fallback:
 		// Known costs of a fallback: the standard path recalls long-term
@@ -234,26 +234,19 @@ func (h *Handler) topicAgentScope(ctx context.Context, kbID, chatID, userID stri
 }
 
 // streamTopicAgentAnswer runs the agent on the shaped answer inputs. The turn
-// opens (openTurn) at the first content token; the agent's tool steps wait
-// for it too, so a failure before it leaves neither frames nor stored steps.
+// opens (openTurn) as soon as the agent is built, with a start step, and
+// every tool step and sources frame streams as it happens (R15): a model
+// that thinks for minutes must not leave the user looking at nothing. Only a
+// failure to build the agent (errTopicAgentNotStarted) has emitted nothing.
 func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *chatStream, p chatResponseParams, systemPrompt string, openTurn func(), streamEmit func(ai.StreamEvent)) (topicAgentResult, error) {
 	ap := *p.topicAgent
 	ap.Instruction, ap.History, ap.Question = shapeAnswer(ctx, p.chatCtx, systemPrompt, p.history, p.userMessage)
 	ap.SourceBase = len(p.chatCtx.Sources)
 
-	var mu sync.Mutex
-	opened := false
-	var held []map[string]any
-	// Steps and source updates wait for the first token, so an agent that
-	// falls back has written no frame at all.
-	emitHeld := func(pl map[string]any) {
-		mu.Lock()
-		defer mu.Unlock()
-		if !opened {
-			held = append(held, pl)
-			return
-		}
-		stream.emit(ctx, pl)
+	emit := func(pl map[string]any) { stream.emit(ctx, pl) }
+	ap.OnStart = func() {
+		openTurn()
+		emitTrajectory(emit, TrajectoryEvent{Stage: "topic_agent", Decision: "start", Reason: topicAgentStartReason(p.lang)}, nil)
 	}
 	// A tool result that adds chunks sends the full source list at once,
 	// before the model writes the text citing them: the web client applies
@@ -264,26 +257,22 @@ func (h *Handler) streamTopicAgentAnswer(ctx, genCtx context.Context, stream *ch
 		withRetrieved.Sources = append(slices.Clone(p.chatCtx.Sources), retrieved...)
 		wire := p
 		wire.chatCtx = &withRetrieved
-		emitHeld(map[string]any{"sources": wire.wireSources()})
+		emit(map[string]any{"sources": wire.wireSources()})
 	}
-	content := func(s string) {
-		mu.Lock()
-		defer mu.Unlock()
-		if !opened {
-			opened = true
-			openTurn()
-			for _, pl := range held {
-				stream.emit(ctx, pl)
-			}
-			held = nil
-		}
-		streamEmit(ai.StreamEvent{Content: s})
-	}
-	res, err := h.runTopicAgent(genCtx, ap, content, answerToolSteps(emitHeld))
+	content := func(s string) { streamEmit(ai.StreamEvent{Content: s}) }
+	res, err := h.runTopicAgent(genCtx, ap, content, answerToolSteps(emit))
 	if p.topicAgentOut != nil {
 		p.topicAgentOut.result = res
 	}
 	return res, err
+}
+
+// topicAgentStartReason is the start step's text in the turn's language.
+func topicAgentStartReason(lang string) string {
+	if strings.HasPrefix(strings.ToLower(lang), "en") {
+		return "Agent is checking the documents"
+	}
+	return "Agent prüft die Dokumente"
 }
 
 // finishTopicAgentAnswer runs the number check and lists the files the code

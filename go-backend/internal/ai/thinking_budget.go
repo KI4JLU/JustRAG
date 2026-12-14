@@ -109,6 +109,28 @@ func startAnswerStream(ctx context.Context, client *Client, config *ResolvedConf
 	return ch, nil
 }
 
+// CompleteAnswer is the unary counterpart of StreamAnswer for a request
+// whose chat_template_kwargs came from AnswerThinkingKwargs: an endpoint that
+// rejects them (400/422) is asked once more without them and remembered. No
+// budget applies: a unary call cannot be cut mid-thinking.
+func CompleteAnswer(ctx context.Context, config *ResolvedConfig, req *ChatRequest) (*ChatResponse, error) {
+	client := CachedClient(config.BaseURL, config.APIKey)
+	resp, err := client.ChatCompletion(ctx, req)
+	if err == nil || req.ChatTemplateKwargs == nil || !rejectedRequestParams(err) {
+		return resp, err
+	}
+	_, status := FailureClass(err)
+	logctx.From(ctx).Info("ai.thinking.kwargs_rejected_retrying_without", "model", req.Model, "upstream_status", status)
+	retry := *req
+	retry.ChatTemplateKwargs = nil
+	resp, err = client.ChatCompletion(ctx, &retry)
+	if err != nil {
+		return nil, err
+	}
+	thinkingKwargsRejected.add(config.BaseURL, req.Model)
+	return resp, nil
+}
+
 // runBudgetedStream forwards first to out until the thinking ends or exceeds
 // budget; in the latter case it cancels first and forwards the continuation.
 func runBudgetedStream(ctx context.Context, cancelFirst context.CancelFunc, client *Client, config *ResolvedConfig, req ChatRequest, first <-chan StreamChunk, budget int, out chan StreamChunk) {

@@ -62,6 +62,10 @@ type topicAgentParams struct {
 	// OnSources, when set, gets every source the run numbered so far each
 	// time a tool result adds new ones, before the model reads that result.
 	OnSources func([]ChatSource)
+	// OnStart, when set, is called once the agent is built, right before
+	// its run starts: past it the caller has committed the turn to the
+	// agent (it may emit frames), so no failure falls back any more.
+	OnStart func()
 }
 
 // topicAgentResult is what the number check and the usage ledger need.
@@ -96,25 +100,31 @@ const (
 // code turn.
 var topicAgentTools = []string{"kb_search", "chunk_read", "document_outline", "calculator", "code_exec"}
 
-// errTopicAgentNoAnswer: the agent failed before its first content token,
-// so the caller may still answer another way.
+// errTopicAgentNoAnswer: the agent failed before its first content token.
 var errTopicAgentNoAnswer = errors.New("chat: topic agent produced no answer")
+
+// errTopicAgentNotStarted: the agent could not be built (model, tools,
+// session, runner), so OnStart was not called and nothing was emitted; the
+// caller may still answer another way. It always comes with
+// errTopicAgentNoAnswer.
+var errTopicAgentNotStarted = errors.New("chat: topic agent not started")
 
 var errTopicAgentStepLimit = errors.New("chat: topic agent step limit reached")
 
 // runTopicAgent answers one turn with the topic agent on ADK. Answer text
 // streams through content; each tool call becomes one trajectory step
 // (stage "topic_agent_tool"). It returns errTopicAgentNoAnswer when it
-// fails before the first content token.
+// fails before the first content token, and also errTopicAgentNotStarted
+// when it fails before the run starts (OnStart not called).
 func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content func(string), step trajectoryEmit) (topicAgentResult, error) {
 	var res topicAgentResult
 	m, err := h.topicAgentModel(ctx, p.KbID, p.Reasoning)
 	if err != nil {
-		return res, fmt.Errorf("%w: %w", errTopicAgentNoAnswer, err)
+		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
 	tools, err := h.topicAgentToolset(ctx, p.KbID, p.CodeTurn != nil)
 	if err != nil {
-		return res, fmt.Errorf("%w: %w", errTopicAgentNoAnswer, err)
+		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
 	run := &topicAgentRun{step: step, sourceBase: p.SourceBase, onSources: p.OnSources}
 	instruction := topicAgentInstruction(p)
@@ -132,21 +142,24 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		AfterToolCallbacks:   []llmagent.AfterToolCallback{run.afterTool},
 	})
 	if err != nil {
-		return res, fmt.Errorf("%w: %w", errTopicAgentNoAnswer, err)
+		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
 	sessions := session.InMemoryService()
 	sessionID, err := seedTopicAgentSession(ctx, sessions, p.UserID, p.History)
 	if err != nil {
-		return res, fmt.Errorf("%w: %w", errTopicAgentNoAnswer, err)
+		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
 	r, err := runner.New(runner.Config{AppName: topicAgentApp, Agent: a, SessionService: sessions})
 	if err != nil {
-		return res, fmt.Errorf("%w: %w", errTopicAgentNoAnswer, err)
+		return res, fmt.Errorf("%w: %w: %w", errTopicAgentNotStarted, errTopicAgentNoAnswer, err)
 	}
 
 	runCtx := adkbridge.WithScope(ctx, p.Scope)
 	if p.CodeTurn != nil {
 		runCtx = codeexec.WithTurn(runCtx, p.CodeTurn)
+	}
+	if p.OnStart != nil {
+		p.OnStart()
 	}
 	wrote := false
 	streamed := false // the current model response already streamed partials
