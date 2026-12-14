@@ -58,9 +58,9 @@ func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int)
 			return nil, 0, false // a rule set with gaps would mislead the agent
 		}
 	}
-	cfg, err := h.aiResolver.Resolve(ctx, kbID)
-	if err != nil || cfg == nil || cfg.EmbeddingDimensions <= 0 {
-		log.Warn("chat.topic_rules: embedding dimensions unknown", "kb_id", kbID, "error", err)
+	dims, reason := h.topicChunkDims(ctx, kbID, files)
+	if dims <= 0 {
+		log.Warn("chat.topic_rules: chunk table unknown", "kb_id", kbID, "reason", reason)
 		return nil, 0, false
 	}
 	// Limits only feed the token counter (model and endpoint); a failed
@@ -73,7 +73,7 @@ func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int)
 	totalBytes := 0
 	chunks := make([]vector.SearchChunk, 0, len(files))
 	for _, f := range files {
-		rows, err := h.corpusChunks.GetLeafChunksByFileID(ctx, kbID, f.ID, cfg.EmbeddingDimensions)
+		rows, err := h.corpusChunks.GetLeafChunksByFileID(ctx, kbID, f.ID, dims)
 		if err != nil {
 			log.Warn("chat.topic_rules: read chunks failed", "kb_id", kbID, "file_id", f.ID, "error", err)
 			return nil, 0, false
@@ -102,4 +102,44 @@ func (h *Handler) topicRulesContext(ctx context.Context, kbID string, limit int)
 	}
 	sources, rendered := buildChatSourcesAndContext(chunks)
 	return &ChatContext{Sources: sources, Context: rendered, FinalChunks: chunks}, tokens, true
+}
+
+// chunkTableDimLister lists the dimensions of the existing chunk tables
+// (*vector.ChunkService). Optional on the corpus reader: without it only an
+// admin-set embedding size can name the table.
+type chunkTableDimLister interface {
+	ListChunkTableDimensions(ctx context.Context) ([]int, error)
+}
+
+// topicChunkDims returns the dimensions of the chunk table that holds the
+// topic's files. An admin-set embedding size (ai_models.dimensions) names it
+// directly. The usual setting is 0 ("auto", the model's native size), which
+// the search path learns from the query vector's length; here no query is
+// embedded, so the known tables are probed for a leaf row of the files, as
+// the KG stage does. reason says why nothing was found.
+func (h *Handler) topicChunkDims(ctx context.Context, kbID string, files []TopicFile) (int, string) {
+	cfg, err := h.aiResolver.Resolve(ctx, kbID)
+	if err != nil {
+		return 0, "resolve ai config: " + err.Error()
+	}
+	if cfg != nil && cfg.EmbeddingDimensions > 0 {
+		return cfg.EmbeddingDimensions, ""
+	}
+	lister, ok := h.corpusChunks.(chunkTableDimLister)
+	if !ok {
+		return 0, "embedding size is auto and the chunk reader cannot list tables"
+	}
+	dims, err := lister.ListChunkTableDimensions(ctx)
+	if err != nil {
+		return 0, "list chunk tables: " + err.Error()
+	}
+	for _, d := range dims {
+		for _, f := range files {
+			rows, err := h.corpusChunks.GetLeafChunksByFileID(ctx, kbID, f.ID, d)
+			if err == nil && len(rows) > 0 {
+				return d, ""
+			}
+		}
+	}
+	return 0, "no chunk table holds the topic's files (tables " + strconv.Itoa(len(dims)) + ")"
 }

@@ -2,6 +2,8 @@ package chat
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,6 +22,14 @@ func (f fakeTopicFiles) ListReadyFiles(context.Context, string) ([]TopicFile, er
 type fakeTopicChunks struct {
 	byFile  map[string][]vector.FileChunkRow
 	gotDims int
+	// tables, when set, are the existing chunk tables: a read from any other
+	// dimension fails like a missing relation, and rows live only in the last
+	// one.
+	tables []int
+}
+
+func (f *fakeTopicChunks) ListChunkTableDimensions(context.Context) ([]int, error) {
+	return f.tables, nil
 }
 
 func (f *fakeTopicChunks) GetChunksByFileID(context.Context, string, string, int) ([]vector.FileChunkRow, error) {
@@ -28,6 +38,14 @@ func (f *fakeTopicChunks) GetChunksByFileID(context.Context, string, string, int
 
 func (f *fakeTopicChunks) GetLeafChunksByFileID(_ context.Context, _, fileID string, dims int) ([]vector.FileChunkRow, error) {
 	f.gotDims = dims
+	if f.tables != nil {
+		if !slices.Contains(f.tables, dims) {
+			return nil, fmt.Errorf("relation document_chunks_%d does not exist", dims)
+		}
+		if dims != f.tables[len(f.tables)-1] {
+			return nil, nil
+		}
+	}
 	return f.byFile[fileID], nil
 }
 
@@ -188,5 +206,30 @@ func TestTopicRulesBlankFileIsSkipped(t *testing.T) {
 	cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000)
 	if !ok || len(cc.Sources) != 1 || cc.Sources[0].Index != 1 || cc.Sources[0].FileID != "f2" {
 		t.Fatalf("blank file must be skipped and numbering stay dense: ok=%v cc=%+v", ok, cc)
+	}
+}
+
+// Production shape: the embedder's size is "auto" (ai_models.dimensions 0), so
+// the resolver reports 0 dimensions. The rules must still be read, from the
+// chunk table that holds the topic's files.
+func TestTopicRulesContextFindsTableWithAutoEmbeddingSize(t *testing.T) {
+	chunks := &fakeTopicChunks{tables: []int{1024, 2560}, byFile: map[string][]vector.FileChunkRow{
+		"f1": {{Content: "Regel A"}},
+	}}
+	h := NewHandler(newMockStore(), ai.NewConfigResolver(topicWiringConfig{baseURL: "http://127.0.0.1:0/v1/"}), nil,
+		WithCorpusChunks(chunks), WithTopicFileLister(fakeTopicFiles{files: []TopicFile{{ID: "f1", Name: "a.pdf"}}}))
+	h.attachTokens.countFn = func(_ context.Context, _ *ai.ResolvedConfig, _, text string) (int, error) {
+		return len(text), nil
+	}
+	cfg, err := h.aiResolver.Resolve(context.Background(), "kb1")
+	if err != nil || cfg.EmbeddingDimensions != 0 {
+		t.Fatalf("resolver must report auto dims (0), got %v, %v", cfg, err)
+	}
+	cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000)
+	if !ok || cc == nil || len(cc.Sources) != 1 {
+		t.Fatalf("expected the rules inlined from the 2560 table, ok=%v cc=%+v", ok, cc)
+	}
+	if chunks.gotDims != 2560 {
+		t.Fatalf("read from dims %d, want 2560", chunks.gotDims)
 	}
 }

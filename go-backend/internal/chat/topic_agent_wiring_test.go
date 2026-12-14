@@ -64,7 +64,8 @@ type topicWiring struct {
 }
 
 // topicWiringConfig serves the standard-path model and an embedder (the
-// topic rules read leaf chunks at the embedder's dimension).
+// embedder has no admin-set size, as in production: the topic rules find
+// the chunk table by probing).
 type topicWiringConfig struct{ baseURL string }
 
 func (s topicWiringConfig) GetActiveAIProvider(context.Context) (*ai.AIProviderInfo, error) {
@@ -72,7 +73,7 @@ func (s topicWiringConfig) GetActiveAIProvider(context.Context) (*ai.AIProviderI
 }
 
 func (s topicWiringConfig) GetAIModelsByProvider(context.Context, string) ([]ai.AIModelInfo, error) {
-	return []ai.AIModelInfo{{Name: "fake-model"}, {Name: "embedder", IsEmbedding: true, Dimensions: 1024}}, nil
+	return []ai.AIModelInfo{{Name: "fake-model"}, {Name: "embedder", IsEmbedding: true}}, nil
 }
 
 type topicCountingSearcher struct {
@@ -156,7 +157,7 @@ func newTopicWiring(t *testing.T, o topicWiringOpts) *topicWiring {
 	search := topicCountingSearcher{tw: tw, chunk: vector.SearchChunk{ID: "c1", FileID: "f9", FileName: "retrieved.md", Content: "retrieved text", Grade: ai.GradeRelevant}, fail: o.failSearch}
 	opts := []HandlerOption{
 		WithSiteConfigReader(&fakeSiteConfigReader{values: settings}),
-		WithCorpusChunks(&fakeTopicChunks{byFile: o.chunks}),
+		WithCorpusChunks(&fakeTopicChunks{byFile: o.chunks, tables: []int{1024, 2560}}),
 		WithTopicFileLister(fakeTopicFiles{files: o.files}),
 		WithTopicAgent(TopicAgentDeps{Registry: o.reg, modelFor: func(context.Context, string, string) (*adkbridge.Model, error) {
 			return adkbridge.NewModel(agent, "gemma"), nil
