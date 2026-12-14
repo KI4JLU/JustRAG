@@ -612,8 +612,9 @@ func TestPGStore_MyLastActivityAt(t *testing.T) {
 
 // TestPGStore_MyLastActivityAtNonUTCServer: a turn written with the column's
 // DEFAULT now() on a session in Europe/Berlin (a server not on UTC) reads back
-// as the moment it happened, not shifted by the zone's offset. Oracle: the
-// wall clock around the insert.
+// as the moment it happened, not shifted by the zone's offset — in
+// myLastActivityAt and in lastActivityAt. Oracle: the wall clock around the
+// insert.
 func TestPGStore_MyLastActivityAtNonUTCServer(t *testing.T) {
 	pool := testPoolTZ(t, "Europe/Berlin")
 	ctx := context.Background()
@@ -644,5 +645,9 @@ func TestPGStore_MyLastActivityAtNonUTCServer(t *testing.T) {
 	got := one.MyLastActivityAt
 	if got == nil || got.Before(before.Add(-time.Second)) || got.After(after.Add(time.Second)) {
 		t.Errorf("myLastActivityAt = %v, want between %v and %v", got, before, after)
+	}
+	// Everyone's last turn reads the same column the same way.
+	if all := one.LastActivityAt; all == nil || got == nil || !all.Equal(*got) {
+		t.Errorf("lastActivityAt = %v, want %v as myLastActivityAt", all, got)
 	}
 }

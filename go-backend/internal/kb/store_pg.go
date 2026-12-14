@@ -133,7 +133,10 @@ const kbStatsJoins = `
            FROM files f WHERE f.kb_id = kb.id
        ) fs ON true
        LEFT JOIN LATERAL (
-           SELECT COUNT(*) AS turn_count, MAX(created_at) AS last_activity_at
+           -- created_at is wall time in the writing session's zone: read
+           -- back in the session zone, as my_last_activity_at.
+           SELECT COUNT(*) AS turn_count,
+                  MAX(created_at) AT TIME ZONE current_setting('TimeZone') AS last_activity_at
            FROM usage_events ue WHERE ue.kb_id = kb.id
        ) us ON true`
 

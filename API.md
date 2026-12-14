@@ -717,7 +717,8 @@ The KB rows of `GET /kb`, `GET /kb/global`, `GET /kb/{id}`, `PATCH /kb/{id}`,
 - `userCategoryIds` (string array, `[]` when none) — ids of the caller's own
   categories assigned to this KB.
 
-The KB rows of `GET /kb`, `GET /kb/global` and `GET /kb/{id}` also carry
+The KB rows of `GET /kb`, `GET /kb/global`, `GET /kb/{id}` and `PATCH /kb/{id}`
+also carry
 `myLastActivityAt` — the caller's own last turn in the KB on any surface
 (omitted when they never used it), what the card's „Genutzt" line shows.
 `lastActivityAt` stays everyone's last turn.
