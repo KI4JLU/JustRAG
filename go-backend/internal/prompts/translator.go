@@ -16,6 +16,12 @@ type Adjustments struct {
 	Formality string // "", "default", "formal", "informal"
 	Style     string // "", "business", "academic", "casual", "simple"
 	Tone      string // "", "confident", "diplomatic", "enthusiastic", "friendly"
+	// Format is what the text is written in, as the client detected it: "",
+	// "plain", "markdown", "html", "xml", "latex" or "code".
+	Format string
+	// CodeLanguage names the programming language when Format is "code"
+	// ("python", "javascript", …), "" when unknown.
+	CodeLanguage string
 }
 
 // GlossaryTerm is a term pair a translation keeps to.
@@ -76,6 +82,58 @@ const translatorMarkupRule = "When the text is HTML, XML or other markup, or pro
 	"text between tags, the values of alt, title, placeholder and aria-label attributes, comments and user-facing string literals. " +
 	"Keep everything else exactly as it is: tags, attribute names and other attribute values, entity references such as &amp;, " +
 	"code, identifiers, URLs, line breaks and indentation. Never convert it to Markdown or to another format."
+
+// translatorFormats says, per format the client detected, which parts of the
+// text are read by people and which are syntax that must not change.
+var translatorFormats = map[string]string{
+	"markdown": "The text is Markdown. Keep its syntax exactly (headings, list markers, emphasis, links and their URLs, " +
+		"code spans and fenced code blocks, tables) and change only the text.",
+	"html": "The text is HTML. Change only the text between tags and the values of alt, title, placeholder and aria-label attributes; " +
+		"keep every tag, attribute, entity reference and the content of script and style elements exactly.",
+	"xml": "The text is XML. Change only the text content of elements meant for people; keep every tag, attribute, " +
+		"namespace, entity reference and processing instruction exactly.",
+	"latex": "The text is LaTeX. Change only the running text, including section titles, captions and footnotes. " +
+		"Keep every command, environment name, option, label, reference and citation key, math ($...$, \\[...\\], " +
+		"equation environments) and comment exactly, and escape the special characters & % $ # _ { } in text you write.",
+}
+
+// translatorCodeLanguages are the programming languages a code text may name.
+var translatorCodeLanguages = map[string]string{
+	"python": "Python", "javascript": "JavaScript", "typescript": "TypeScript", "go": "Go", "java": "Java",
+	"csharp": "C#", "c": "C", "cpp": "C++", "php": "PHP", "ruby": "Ruby", "rust": "Rust", "shell": "shell",
+	"sql": "SQL", "css": "CSS", "json": "JSON", "yaml": "YAML",
+}
+
+// IsTranslatorFormat reports whether f is a format a request may name.
+func IsTranslatorFormat(f string) bool {
+	_, ok := translatorFormats[f]
+	return ok || f == "plain" || f == "code"
+}
+
+// IsTranslatorCodeLanguage reports whether l is a programming language a
+// request may name.
+func IsTranslatorCodeLanguage(l string) bool {
+	_, ok := translatorCodeLanguages[l]
+	return ok
+}
+
+// formatRule names the text's format and what in it may change; "" for
+// prose or when the client did not say.
+func formatRule(a Adjustments) string {
+	if a.Format == "code" {
+		what := "source code"
+		if name, ok := translatorCodeLanguages[a.CodeLanguage]; ok {
+			what = name + " source code"
+		}
+		return " The text is " + what + ". Change only comments, docstrings and string literals meant to be read by people. " +
+			"Keep keywords, identifiers, string literals that are keys, identifiers, paths or values, and placeholders such as " +
+			"%s, %d, {name} or {0} exactly, and keep each string valid in its quotes."
+	}
+	if rule, ok := translatorFormats[a.Format]; ok {
+		return " " + rule
+	}
+	return ""
+}
 
 // translatorSegmentRules describes the user message of translate and rephrase:
 // one JSON object, the sentences and, when a glossary applies, the glossary as a
@@ -187,8 +245,8 @@ func TranslatorTranslateSystem(source, target string, a Adjustments, withGlossar
 	if withGlossary {
 		glossary = translatorGlossaryRules
 	}
-	return fmt.Sprintf(`You are a professional translation engine. Translate the text %s to %s.%s %s %s%s %s %s Return {"text": ["..."], "detected_source_language": "<2-letter ISO 639-1 code>"}.`,
-		from, translatorlang.Name(target), adjustmentRules(a), translatorMarkupRule,
+	return fmt.Sprintf(`You are a professional translation engine. Translate the text %s to %s.%s %s%s %s%s %s %s Return {"text": ["..."], "detected_source_language": "<2-letter ISO 639-1 code>"}.`,
+		from, translatorlang.Name(target), adjustmentRules(a), translatorMarkupRule, formatRule(a),
 		translatorSegmentRules, glossary, translatorLanguageRule, translatorDataRules)
 }
 
@@ -204,8 +262,8 @@ func TranslatorRephraseSystem(language string, a Adjustments, withGlossary bool)
 	if withGlossary {
 		glossary = rephraseGlossaryRules
 	}
-	return fmt.Sprintf(`You are an assistant for text improvement and stylistic adaptation. Correct spelling, grammar and punctuation and improve clarity and flow while keeping the meaning. %s%s %s %s%s %s %s Return {"text": ["..."], "detected_language": "<2-letter ISO 639-1 code>"}.`,
-		lang, adjustmentRules(a), translatorMarkupRule, translatorSegmentRules, glossary, translatorLanguageRule, translatorDataRules)
+	return fmt.Sprintf(`You are an assistant for text improvement and stylistic adaptation. Correct spelling, grammar and punctuation and improve clarity and flow while keeping the meaning. %s%s %s%s %s%s %s %s Return {"text": ["..."], "detected_language": "<2-letter ISO 639-1 code>"}.`,
+		lang, adjustmentRules(a), translatorMarkupRule, formatRule(a), translatorSegmentRules, glossary, translatorLanguageRule, translatorDataRules)
 }
 
 // TranslatorDetectSystem is the system prompt of language detection.
