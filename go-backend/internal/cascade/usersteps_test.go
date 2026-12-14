@@ -60,3 +60,27 @@ func TestChatDeletingStepsRemoveADKSessionsFirst(t *testing.T) {
 		}
 	}
 }
+
+// Oracle: userDeleteSteps' doc — the topics, then the proposals the user
+// has open reviews on are locked before anything else (kbpublication's lock
+// order), and the review delete is the step that reopens a proposal.
+func TestUserDeleteSteps_LockProposalsBeforeReviews(t *testing.T) {
+	for _, kbs := range [][]string{nil, {"kb1"}} {
+		steps := userDeleteSteps("u1", kbs)
+		if len(steps) < 3 ||
+			!strings.Contains(steps[0].sql, "FROM knowledge_bases") || !strings.Contains(steps[0].sql, "FOR NO KEY UPDATE") ||
+			!strings.Contains(steps[1].sql, "FROM kb_publication_proposals") || !strings.Contains(steps[1].sql, "FOR UPDATE") {
+			t.Fatalf("kbs=%v: the first two steps do not lock topic then proposal: %q / %q", kbs, steps[0].sql, steps[1].sql)
+		}
+		found := false
+		for _, s := range steps {
+			if s.sql == `DELETE FROM kb_publication_reviews WHERE reviewer_id = $1` {
+				t.Fatalf("kbs=%v: a bare review delete leaves the proposal waiting", kbs)
+			}
+			found = found || s.sql == reviewsOfDeletedUser
+		}
+		if !found {
+			t.Fatalf("kbs=%v: reviewsOfDeletedUser missing", kbs)
+		}
+	}
+}

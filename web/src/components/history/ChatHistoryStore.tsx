@@ -26,7 +26,7 @@ interface ChatHistoryStoreProps {
   liveChats: ChatEntry[];
   topicRevision: number;
   currentKb: KnowledgeBase | null;
-  subscribedKey: string;
+  joinedKey: string;
   children: ReactNode;
 }
 
@@ -42,7 +42,7 @@ interface ChatHistoryStoreProps {
  * shell's latest functions when called), so a row that takes them stays
  * memoised across every render of the shell.
  */
-export function ChatHistoryStore({ ref, host, liveChats, topicRevision, currentKb, subscribedKey, children }: ChatHistoryStoreProps) {
+export function ChatHistoryStore({ ref, host, liveChats, topicRevision, currentKb, joinedKey, children }: ChatHistoryStoreProps) {
   const { t } = useTheme();
   const toast = useToast();
   const { showConfirm } = useModalContext();
@@ -57,7 +57,7 @@ export function ChatHistoryStore({ ref, host, liveChats, topicRevision, currentK
   const { filters, set: setFilter, reset: resetFilters } = useHistoryFilters();
   const store = useAllChats({
     filters, openTopicId: host.openTopicId, sectionOf: host.sectionOf,
-    liveChats, topicRevision, onPinError, onPinOrderError, onSectionError, currentKb, subscribedKey,
+    liveChats, topicRevision, onPinError, onPinOrderError, onSectionError, currentKb, joinedKey,
   });
 
   useImperativeHandle(ref, () => ({ insertChat: store.insertChat, removeTopicChats: store.removeTopicChats }), [store.insertChat, store.removeTopicChats]);

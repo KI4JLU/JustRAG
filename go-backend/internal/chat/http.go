@@ -23,6 +23,7 @@ import (
 	"github.com/justrag/go-backend/internal/kg"
 	"github.com/justrag/go-backend/internal/logctx"
 	"github.com/justrag/go-backend/internal/longmem"
+	"github.com/justrag/go-backend/internal/notifications"
 	"github.com/justrag/go-backend/internal/observability"
 	"github.com/justrag/go-backend/internal/parser"
 	"github.com/justrag/go-backend/internal/sessionmem"
@@ -118,6 +119,31 @@ type Handler struct {
 	// messages and on KB-router turns, citation_visibility.go). Optional —
 	// when nil, citations are hidden on exactly those reads (fail closed).
 	kbAccess kbaccess.KBStore
+	// feedbackHook is told about every stored answer feedback (WithFeedbackHook).
+	// Optional — the notifications to the topic's owners hang off it.
+	feedbackHook FeedbackHook
+}
+
+// FeedbackHook is called after an answer feedback was stored. It must not
+// block for long and never fails the request.
+type FeedbackHook func(ctx context.Context, ev FeedbackEvent)
+
+// FeedbackEvent is one stored answer feedback.
+type FeedbackEvent struct {
+	KBID, ChatID, MessageID, UserID string
+	// Rating is "positive", "negative" or "" for a cleared feedback.
+	Rating string
+	// Preview is set for a chat started while previewing a role: its
+	// feedback never counts.
+	Preview   bool
+	Technical bool
+	Receipt   []notifications.Created
+}
+
+// WithFeedbackHook installs the hook SubmitFeedback calls after a stored
+// feedback.
+func WithFeedbackHook(fn FeedbackHook) HandlerOption {
+	return func(h *Handler) { h.feedbackHook = fn }
 }
 
 // TabularQueryLogger is the persistence surface the chat handler uses to
@@ -642,6 +668,11 @@ const maxChatTitleLen = 200
 // store's UPDATE (WHERE id AND user_id), so a malformed id, a missing chat
 // and someone else's chat are all the same 404. The rename leaves updated_at
 // alone and does not reorder the history.
+//
+// A chat a self-joined reader keeps on a staged topic is read-only, its
+// title included: 403 kb_not_published_readonly (chatRenameReadOnly).
+// Deleting it stays allowed — the delete removes only the caller's own chat
+// and its attachments, nothing of the topic.
 func (h *Handler) RenameChat(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -679,6 +710,18 @@ func (h *Handler) RenameChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	readOnly, err := h.chatRenameReadOnly(r.Context(), chatID, user)
+	if err != nil {
+		logctx.From(r.Context()).Error("chat.rename: read-only check", "error", err, "chat_id", chatID, "user_id", user.ID)
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusInternalServerError, "failed to rename chat")
+		return
+	}
+	if readOnly {
+		httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusForbidden, kbaccess.NotPublishedReadOnlyCode,
+			"This topic is not published at the moment; its chats are read-only")
+		return
+	}
+
 	if err := h.store.UpdateChatTitle(r.Context(), chatID, user.ID, title); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
@@ -690,6 +733,33 @@ func (h *Handler) RenameChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// chatRenameReadOnly reports whether the caller's chat lies on a staged
+// topic they only joined themselves (kbaccess.StagedReadOnly) — the rule
+// the KB chat routes apply. Not the caller's chat, no KB chat, a chat started
+// in a preview, a missing KB: false, the store's UPDATE then decides. Without
+// a KB access store (wired in production) there is nothing to check.
+func (h *Handler) chatRenameReadOnly(ctx context.Context, chatID string, user *auth.Claims) (bool, error) {
+	if h.kbAccess == nil {
+		return false, nil
+	}
+	c, err := h.store.GetChatByID(ctx, chatID)
+	if err != nil {
+		return false, fmt.Errorf("load chat: %w", err)
+	}
+	if c == nil || c.UserID != user.ID || c.KbID == "" || c.PreviewRole != nil {
+		return false, nil
+	}
+	kb, err := h.kbAccess.GetKBByID(ctx, c.KbID)
+	if err != nil || kb == nil {
+		return false, err
+	}
+	memberRole, err := h.kbAccess.GetKBRole(ctx, c.KbID, user.ID)
+	if err != nil {
+		return false, fmt.Errorf("kb role: %w", err)
+	}
+	return kbaccess.LookupStagedReadOnly(ctx, h.kbAccess, kb, user.Role, memberRole, user.ID)
 }
 
 type pinChatRequest struct {
@@ -837,6 +907,10 @@ type branchChatRequest struct {
 // omitted messageId for the first question, an empty branch. 404 for a chat
 // that is not the caller's, an unknown id, or a message outside the chat —
 // one answer for all, so the route does not tell which chats exist.
+//
+// A branch is a new chat in the parent's KB, so the caller must still be
+// allowed to chat there (branchAllowed): after leaving a topic its retained
+// chats can be read but not continued, branched included.
 func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 	user := auth.UserFromContext(r.Context())
 	if user == nil {
@@ -865,6 +939,10 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 		messageID = msg.String()
 	}
 
+	if !h.branchAllowed(w, r, chatID, user) {
+		return
+	}
+
 	row, err := h.store.BranchChat(r.Context(), chatID, messageID, user.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -878,6 +956,75 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusCreated, row)
 }
 
+// branchAllowed applies the use rule of the KB chat routes (kbUseChain,
+// kbaccess.RequireKBUse) to the chat's KB, which the branch route does not
+// pass through: some role on the ladder, and more than the implicit view of
+// a published public KB (403 kb_join_required, which the client answers with
+// its join offer), and not a self-join of a staged KB (403
+// kb_not_published_readonly). A chat started in a preview keeps the preview's rule
+// instead: the caller must still be allowed to preview, and joined (a preview
+// is no membership, as on RequireKBUse). It answers and
+// returns false when the branch is refused. Without a KB access store it
+// fails closed.
+func (h *Handler) branchAllowed(w http.ResponseWriter, r *http.Request, chatID string, user *auth.Claims) bool {
+	ctx := r.Context()
+	parent, err := h.store.GetChatByID(ctx, chatID)
+	if err != nil {
+		logctx.From(ctx).Error("chat.branch: load chat", "error", err, "chat_id", chatID)
+		httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to branch chat")
+		return false
+	}
+	if parent == nil || parent.UserID != user.ID {
+		httputil.WriteErrorCtx(ctx, w, http.StatusNotFound, "chat not found")
+		return false
+	}
+	if parent.KbID == "" {
+		// Not a KB chat: the store refuses it with the same 404.
+		return true
+	}
+	var (
+		kb         *kbaccess.KnowledgeBase
+		memberRole string
+	)
+	if h.kbAccess != nil {
+		if kb, err = h.kbAccess.GetKBByID(ctx, parent.KbID); err == nil && kb != nil {
+			memberRole, err = h.kbAccess.GetKBRole(ctx, parent.KbID, user.ID)
+		}
+		if err != nil {
+			logctx.From(ctx).Error("chat.branch: resolve kb role", "error", err, "chat_id", chatID)
+			httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to branch chat")
+			return false
+		}
+	}
+	preview := ""
+	if parent.PreviewRole != nil {
+		preview = *parent.PreviewRole
+	}
+	switch {
+	case kb == nil || kbaccess.EffectiveRole(kb, user.Role, memberRole) == "":
+		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
+	case preview != "" && !kbaccess.MayPreview(kbaccess.EffectiveRole(kb, user.Role, memberRole)):
+		httputil.WriteErrorCtx(ctx, w, http.StatusForbidden, "Insufficient permissions")
+	case kbaccess.RequiresJoin(kb, memberRole):
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.JoinRequiredCode, "Join this topic to use it")
+	case preview != "":
+		return true
+	default:
+		readOnly, err := kbaccess.LookupStagedReadOnly(ctx, h.kbAccess, kb, user.Role, memberRole, user.ID)
+		if err != nil {
+			logctx.From(ctx).Error("chat.branch: resolve self-join", "error", err, "chat_id", chatID)
+			httputil.WriteErrorCtx(ctx, w, http.StatusInternalServerError, "failed to branch chat")
+			return false
+		}
+		if !readOnly {
+			return true
+		}
+		httputil.WriteCodedErrorCtx(ctx, w, http.StatusForbidden, kbaccess.NotPublishedReadOnlyCode,
+			"This topic is not published at the moment; its chats are read-only")
+	}
+	return false
+}
+
 // ---------------------------------------------------------------------------
 // POST /api/kb/{id}/chats/{chatId}/messages/{messageId}/feedback
 // ---------------------------------------------------------------------------
@@ -886,6 +1033,14 @@ func (h *Handler) BranchChat(w http.ResponseWriter, r *http.Request) {
 type feedbackRequest struct {
 	Feedback *string `json:"feedback"`
 	Comment  *string `json:"comment,omitempty"`
+	// Reason is one of FeedbackReasons; only a negative feedback carries one.
+	Reason *string `json:"reason,omitempty"`
+	// Shared is the giver's consent to show question and answer to the
+	// topic's owners and KB admins.
+	Shared        bool   `json:"shared,omitempty"`
+	CopyChat      bool   `json:"copyChat,omitempty"`
+	Named         bool   `json:"named,omitempty"`
+	TechnicalKind string `json:"technicalKind,omitempty"`
 }
 
 const maxFeedbackCommentLen = 2000
@@ -900,8 +1055,13 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	chatID := r.PathValue("chatId")
-	messageID := r.PathValue("messageId")
+	chatUUID, chatErr := uuid.Parse(r.PathValue("chatId"))
+	messageUUID, messageErr := uuid.Parse(r.PathValue("messageId"))
+	if chatErr != nil || messageErr != nil {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid chat or message id")
+		return
+	}
+	chatID, messageID := chatUUID.String(), messageUUID.String()
 
 	chat, err := h.store.GetChatByID(r.Context(), chatID)
 	if err != nil {
@@ -913,7 +1073,7 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
 		return
 	}
-	if chat.UserID != user.ID {
+	if chat.UserID != user.ID || !feedbackChatScope(r, chat) {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "chat not found")
 		return
 	}
@@ -924,8 +1084,13 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validation: comment length cap.
-	if body.Comment != nil && len(*body.Comment) > maxFeedbackCommentLen {
+	if body.Feedback != nil && *body.Feedback != "positive" && *body.Feedback != "negative" {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest,
+			`feedback must be "positive", "negative" or null`)
+		return
+	}
+	// Validation: comment length cap, counted in characters.
+	if body.Comment != nil && utf8.RuneCountInString(*body.Comment) > maxFeedbackCommentLen {
 		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest,
 			fmt.Sprintf("comment too long (max %d chars)", maxFeedbackCommentLen))
 		return
@@ -936,8 +1101,48 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 			"cannot clear feedback with a comment")
 		return
 	}
+	if body.Reason != nil && *body.Reason != "" {
+		if body.Feedback == nil || *body.Feedback != "negative" {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest,
+				"only a negative feedback carries a reason")
+			return
+		}
+		if !FeedbackReasons[*body.Reason] {
+			httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "unknown feedback reason")
+			return
+		}
+	}
 
-	if err := h.store.UpdateMessageFeedback(r.Context(), messageID, chatID, user.ID, body.Feedback, body.Comment); err != nil {
+	technical := body.Reason != nil && *body.Reason == "technical"
+	if technical && body.TechnicalKind == "" {
+		body.TechnicalKind = "other"
+	}
+	if body.TechnicalKind != "" && (!technical || !validTechnicalKind(body.TechnicalKind)) {
+		httputil.WriteCodedErrorCtx(r.Context(), w, http.StatusBadRequest, "invalid_technical_kind", "invalid technical report kind")
+		return
+	}
+	negative := body.Feedback != nil && *body.Feedback == "negative"
+	if chat.KbID == "" && body.Feedback != nil && !technical {
+		httputil.WriteErrorCtx(r.Context(), w, http.StatusBadRequest, "only technical feedback is available without a topic")
+		return
+	}
+	preview := ""
+	if chat.PreviewRole != nil {
+		preview = *chat.PreviewRole
+	}
+	if access := kbaccess.AccessFromContext(r.Context()); access != nil && preview == "" {
+		preview = access.PreviewRole
+	}
+	var receipt []notifications.Created
+	in := FeedbackInput{
+		Rating: body.Feedback, Comment: body.Comment, Reason: body.Reason, Shared: body.Shared && !technical,
+		CopyChat: technical || negative && body.CopyChat, Named: negative && body.Named,
+		TechnicalKind: body.TechnicalKind, Receipt: &receipt,
+	}
+	if in.CopyChat && chat.KbID != "" {
+		in.CitationsHidden = !h.citationsVisibleAs(r.Context(), chat.KbID, user, preview)
+	}
+	if err := h.store.UpdateMessageFeedback(r.Context(), messageID, chatID, user.ID, in); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			httputil.WriteErrorCtx(r.Context(), w, http.StatusNotFound, "message not found")
 		} else {
@@ -953,12 +1158,22 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 		rating = *body.Feedback
 	}
 	observability.RecordChatFeedback(rating)
+	if h.feedbackHook != nil {
+		ev := FeedbackEvent{
+			KBID: chat.KbID, ChatID: chatID, MessageID: messageID, UserID: user.ID,
+			Preview: preview != "", Technical: technical, Receipt: receipt,
+		}
+		if body.Feedback != nil {
+			ev.Rating = *body.Feedback
+		}
+		h.feedbackHook(r.Context(), ev)
+	}
 
 	// Structured log carries the high-cardinality fields.
 	hasComment := body.Comment != nil && *body.Comment != ""
 	commentLen := 0
 	if hasComment {
-		commentLen = len(*body.Comment)
+		commentLen = utf8.RuneCountInString(*body.Comment)
 	}
 	logctx.From(r.Context()).Info("chat.feedback.submitted",
 		"message_id", messageID,
@@ -971,4 +1186,26 @@ func (h *Handler) SubmitFeedback(w http.ResponseWriter, r *http.Request) {
 	)
 
 	httputil.WriteJSONCtx(r.Context(), w, http.StatusOK, map[string]bool{"success": true})
+}
+
+func feedbackChatScope(r *http.Request, chat *ChatRow) bool {
+	access := kbaccess.AccessFromContext(r.Context())
+	if access != nil {
+		return access.KB != nil && access.KB.ID == chat.KbID
+	}
+	id := r.PathValue("id")
+	if id != "" {
+		parsed, err := uuid.Parse(id)
+		return err == nil && parsed.String() == chat.KbID
+	}
+	return chat.KbID == ""
+}
+
+func validTechnicalKind(kind string) bool {
+	switch kind {
+	case "truncated", "formatting", "language", "source_link", "other":
+		return true
+	default:
+		return false
+	}
 }

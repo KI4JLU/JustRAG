@@ -2,8 +2,10 @@ import { describe, it, expect, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useSearchNavigation } from './useSearchNavigation';
 import type { KbCapabilities, KnowledgeBase } from '../types';
+import { openTopicSettings } from './useTopicSettings';
 
 vi.mock('axios');
+vi.mock('./useTopicSettings', () => ({ openTopicSettings: vi.fn() }));
 
 const kb = (capabilities?: KbCapabilities) => ({ id: 'kb-1', name: 'K', capabilities }) as KnowledgeBase;
 const caps = (previewSources: boolean, downloadSources = previewSources): KbCapabilities => ({
@@ -48,6 +50,34 @@ describe('useSearchNavigation.openSource', () => {
   it('does nothing more when the topic could not be opened', async () => {
     const { previewSource } = await run(null);
     expect(previewSource).not.toHaveBeenCalled();
+  });
+});
+
+// ORACLE: useTopicSettings' contract — `?topic=` belongs to the topic's URL,
+// so the settings may open only after the topic navigation happened. A topic
+// that has to be fetched first (a notification for a topic not in the lists)
+// must not get its settings before the fetch resolved, and none at all when
+// it could not be opened.
+describe('useSearchNavigation.openTopicSettingsById', () => {
+  it('opens the settings only after the topic opened', async () => {
+    vi.mocked(openTopicSettings).mockClear();
+    let resolve!: (kb: KnowledgeBase | null) => void;
+    const openKbById = vi.fn(() => new Promise<KnowledgeBase | null>((r) => { resolve = r; }));
+    const { result } = renderHook(() => useSearchNavigation({ openKbById, previewSource: vi.fn(), openChatRoute: vi.fn(), currentLocation: () => '/' }));
+    let done!: Promise<void>;
+    act(() => { done = result.current.openTopicSettingsById('kb-1', 'feedback'); });
+    expect(openKbById).toHaveBeenCalledWith('kb-1');
+    expect(openTopicSettings).not.toHaveBeenCalled();
+    await act(async () => { resolve(kb()); await done; });
+    expect(openTopicSettings).toHaveBeenCalledWith('feedback');
+  });
+
+  it('opens no settings when the topic could not be opened', async () => {
+    vi.mocked(openTopicSettings).mockClear();
+    const openKbById = vi.fn().mockResolvedValue(null);
+    const { result } = renderHook(() => useSearchNavigation({ openKbById, previewSource: vi.fn(), openChatRoute: vi.fn(), currentLocation: () => '/' }));
+    await act(async () => { await result.current.openTopicSettingsById('kb-1', 'feedback'); });
+    expect(openTopicSettings).not.toHaveBeenCalled();
   });
 });
 

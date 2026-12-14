@@ -51,6 +51,7 @@ import { TranslatorView } from '../pages/TranslatorView';
 import { NotificationsView } from '../pages/NotificationsView';
 import { TranscriptionView } from '../pages/TranscriptionView';
 import { TranscriptionResultView } from '../pages/TranscriptionResultView';
+import { ChatCopyRoute } from '../components/publication/ChatCopyRoute';
 import { ChatTurnSession } from '../chatTurns/ChatTurnSession';
 import { useChatTurns } from '../chatTurns/context';
 import { NotificationsProvider } from '../notifications/NotificationsContext';
@@ -70,6 +71,7 @@ import { JoinGlossaryDialog } from '../components/shell/JoinGlossaryDialog';
 import { viewportHeight } from '../utils/viewport';
 import { chatWebSearchRequestField } from '../utils/chatWebSearch';
 import { kbSourceRights } from '../utils/kbAccess';
+import { RatingRequestHost } from '../components/publication/TopicRatingDialog';
 
 // Lazy Loaded Components
 
@@ -166,8 +168,31 @@ function AuthenticatedAppInner() {
 
   const historyWrites = useRef<ChatHistoryWrites>(null);
   const insertChat = useCallback<ChatHistoryWrites['insertChat']>(row => historyWrites.current?.insertChat(row), []);
+  // The server refused a send with kb_join_required: the caller holds no
+  // membership (any more). A member falls back to the public view; a system
+  // admin or superadmin keeps their rung's role and gets the join bar too.
+  // The refusal also says the topic is published now — a system admin may
+  // have opened it while it was staged.
+  const onJoinRequired = useCallback((refusedKb: KnowledgeBase) => {
+    // By id: a re-read of the topic (settings save, refetch) while the send
+    // was in flight replaces the object, not the topic.
+    setCurrentKb(current => current?.id === refusedKb.id
+      ? {
+          ...current, myRole: undefined, isPublished: true, chatReadOnly: false,
+          ...(current.roleOrigin === 'systemAdmin' || current.roleOrigin === 'superadmin'
+            ? {} : { roleOrigin: 'public', effectiveRole: 'view' }),
+        }
+      : current);
+  }, []);
+  // The server refused a send as read-only (kb_not_published_readonly): the
+  // topic was staged since it was loaded; show the chat read-only.
+  const onReadOnly = useCallback((refusedKb: KnowledgeBase) => {
+    setCurrentKb(current => current?.id === refusedKb.id ? { ...current, chatReadOnly: true } : current);
+  }, []);
   const openRunningTurn = useCallback((chatId: string) => navigateTo({ view: 'chat', chatId }), [navigateTo]);
   const chat = useChat({
+    onJoinRequired,
+    onReadOnly,
     userId: user?.id,
     onOpenRunningTurn: openRunningTurn,
     chatVisible: onTopic,
@@ -340,6 +365,7 @@ function AuthenticatedAppInner() {
   const joinInvite = useJoinInvite({
     openKbById: kbMgmt.handleOpenKbById,
     refreshKbs: () => kbMgmt.fetchKBs({ silent: true }),
+    joinTopic: kbMgmt.joinTopic,
   });
 
   // The glossary invite link, the same way: resolved once signed in, joined only on accept.
@@ -451,18 +477,19 @@ function AuthenticatedAppInner() {
       kbMgmt.handleSelectKB(kb);
       openTopicSettings(section);
     },
+    onOpenTopicSettingsById: searchNav.openTopicSettingsById,
     onOpenRagSettings: openAdvancedSettings,
   };
 
-  const subscribedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
+  const joinedKey = useMemo(() => kbMgmt.globalKbs.map(kb => kb.id).sort().join(','), [kbMgmt.globalKbs]);
   const sectionOf = useMemo<ChatHistoryHost['sectionOf']>(() => {
-    const ids = new Set(subscribedKey.split(','));
+    const ids = new Set(joinedKey.split(','));
     return c => topicSection({
       isPublic: c.kbVisibility === 'public',
       isOwner: c.kbRole === 'owner',
-      isSubscribed: ids.has(c.kbId),
+      isJoined: ids.has(c.kbId),
     });
-  }, [subscribedKey]);
+  }, [joinedKey]);
 
   /* The sidebar's chat history: every topic's chats in one list, on every
    * view. A chat of the open topic is selected in place; any other is opened
@@ -623,7 +650,9 @@ function AuthenticatedAppInner() {
 
   let active: AppChromeView | null = null;
   let main: ReactNode;
-  if (view === 'notifications') {
+  if (route.view === 'feedback-copy' || route.view === 'tech-report-copy') {
+    main = <ChatCopyRoute route={route} />;
+  } else if (view === 'notifications') {
     active = 'notifications';
     main = <NotificationsView />;
   } else if (view === 'transcription') {
@@ -644,7 +673,7 @@ function AuthenticatedAppInner() {
     active = 'discover';
     main = (
       <DiscoverView
-        onSubscriptionChange={() => { kbMgmt.fetchKBs(); }}
+        onJoinTopic={kbMgmt.joinTopic}
         onOpenKbById={kbMgmt.handleOpenKbById}
         catalogRevision={topicSettingsRevision}
       />
@@ -709,11 +738,13 @@ function AuthenticatedAppInner() {
           topicRevision={chat.historySnapshot.revision}
           currentKb={currentKb}
           ref={historyWrites}
-          subscribedKey={subscribedKey}
+          joinedKey={joinedKey}
         >
           <AppFrame active={active} topic={topic}>
             {main}
           </AppFrame>
+          {/* The rating dialog a `rating_requested` notification opens, over any view. */}
+          <RatingRequestHost />
           {/* Beside the frame, not in its history pane: below `lg` only one pane is mounted. */}
           <ChatSwitchShortcut
             composer={chat.textareaRef}
@@ -736,6 +767,7 @@ function AuthenticatedAppInner() {
           onClose={joinInvite.close}
           onAddFavorite={() => void joinInvite.addFavorite()}
           onOpenKb={() => void joinInvite.openKb()}
+          onJoinPublic={() => void joinInvite.joinPublic()}
         />
         <JoinGlossaryDialog
           invite={joinGlossary.invite}

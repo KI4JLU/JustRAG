@@ -32,21 +32,20 @@ func TestListAllChatsPages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	topic := func(visibility string, published, auto bool) string {
+	topic := func(visibility string, published bool) string {
 		t.Helper()
 		id := uuid.NewString()
-		exec("INSERT INTO knowledge_bases (id,name,visibility,is_published,auto_subscribe) VALUES ($1,'history',$2,$3,$4)", id, visibility, published, auto)
+		exec("INSERT INTO knowledge_bases (id,name,visibility,is_published) VALUES ($1,'history',$2,$3)", id, visibility, published)
 		t.Cleanup(func() { exec("DELETE FROM knowledge_bases WHERE id = $1", id) })
 		return id
 	}
-	shared := topic("private", false, false)
-	public := topic("public", true, false)
-	auto := topic("public", true, true)
-	optOut := topic("public", true, true)
-	staged := topic("public", false, false)
-	exec("INSERT INTO kb_members (kb_id,user_id,role) VALUES ($1,$2,'edit'), ($3,$2,'admin'), ($4,$2,'edit')", shared, caller, staged, optOut)
-	exec("INSERT INTO kb_subscriptions (kb_id,user_id,state) VALUES ($1,$2,'opted_out'), ($3,$2,'subscribed')", optOut, caller, public)
-	discover := topic("public", true, false)
+	shared := topic("private", false)
+	public := topic("public", true)
+	joined := topic("public", true)
+	unjoined := topic("public", true)
+	staged := topic("public", false)
+	exec("INSERT INTO kb_members (kb_id,user_id,role) VALUES ($1,$2,'edit'), ($3,$2,'admin'), ($4,$2,'edit'), ($5,$2,'view')", shared, caller, staged, joined, public)
+	discover := topic("public", true)
 
 	epoch := time.Date(2026, 6, 1, 0, 0, 0, 123456000, time.UTC)
 	exec("UPDATE chats SET updated_at=$2::timestamp, pinned_at=$2::timestamp WHERE id=$1", kept, epoch.Add(-time.Hour))
@@ -70,7 +69,7 @@ func TestListAllChatsPages(t *testing.T) {
 	// IDs increase with the title. Four-way ties cross page boundaries in
 	// both sorts, and the two timestamps put opposite groups first.
 	prefix := uuid.NewString()[:24]
-	for i, kbID := range []string{own, shared, public, discover, auto, optOut, staged, own} {
+	for i, kbID := range []string{own, shared, public, discover, joined, unjoined, staged, own} {
 		exec(`INSERT INTO chats (id,kb_id,user_id,title,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6)`,
 			fmt.Sprintf("%s%012d", prefix, i+1), kbID, caller, strconv.Itoa(i+1),
 			epoch.Add(time.Duration(i/4)*time.Hour), epoch.Add(time.Duration(1-i/4)*time.Hour))
@@ -89,8 +88,8 @@ func TestListAllChatsPages(t *testing.T) {
 		{"created", "sort=created", []string{"8", "7", "6", "5", "4", "3", "2", "1"}},
 		{"kb", "kbId=urn:uuid:" + own, []string{"1", "8"}},
 		{"owned", "section=my-topics", []string{"1", "8"}},
-		{"shared and subscribed", "section=shared-topics", []string{"3", "2", "7", "5"}},
-		{"discover and opted out", "section=discover", []string{"4", "6"}},
+		{"shared and joined", "section=shared-topics", []string{"3", "2", "7", "5"}},
+		{"discover and unjoined", "section=discover", []string{"4", "6"}},
 		{"since inclusive", "since=2026-06-01T03:00:00.123456%2B02:00&sort=created", []string{"4", "3", "2", "1"}},
 		{"since submicrosecond", "since=2026-06-01T00:00:00.12345600001Z", []string{"4", "3", "2", "1"}},
 		{"combined", "section=my-topics&kbId=" + own + "&since=2026-06-01T01:00:00Z", []string{"1"}},
