@@ -76,6 +76,9 @@ type Handler struct {
 	corpusChunks CorpusChunkReader
 	// fileExcerpts feeds the starter questions (WithFileExcerpts). Optional.
 	fileExcerpts FileExcerptReader
+	// topicFiles lists a topic's ready files for the document-check agent
+	// (WithTopicFileLister). Optional.
+	topicFiles TopicFileLister
 	// starterCache holds generated starter questions (always set by
 	// NewHandler; see starterCache).
 	starterCache *starterCache

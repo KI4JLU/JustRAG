@@ -1,0 +1,139 @@
+package chat
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/justrag/go-backend/internal/ai"
+	"github.com/justrag/go-backend/internal/vector"
+)
+
+type fakeTopicFiles struct{ files []TopicFile }
+
+func (f fakeTopicFiles) ListReadyFiles(context.Context, string) ([]TopicFile, error) {
+	return f.files, nil
+}
+
+// fakeTopicChunks serves leaf chunks per file and records the dimension it
+// was asked for. GetChunksByFileID must not be used: it carries RAPTOR rows.
+type fakeTopicChunks struct {
+	byFile  map[string][]vector.FileChunkRow
+	gotDims int
+}
+
+func (f *fakeTopicChunks) GetChunksByFileID(context.Context, string, string, int) ([]vector.FileChunkRow, error) {
+	panic("topic rules must read leaf chunks only")
+}
+
+func (f *fakeTopicChunks) GetLeafChunksByFileID(_ context.Context, _, fileID string, dims int) ([]vector.FileChunkRow, error) {
+	f.gotDims = dims
+	return f.byFile[fileID], nil
+}
+
+func newTopicRulesHandler(files []TopicFile, chunks *fakeTopicChunks) *Handler {
+	h := NewHandler(newMockStore(), ai.NewConfigResolver(&starterConfigStore{baseURL: "http://127.0.0.1:0"}), nil,
+		WithCorpusChunks(chunks), WithTopicFileLister(fakeTopicFiles{files: files}))
+	// One token per byte keeps the limits in the tests readable.
+	h.attachTokens.countFn = func(_ context.Context, _ *ai.ResolvedConfig, _, text string) (int, error) {
+		return len(text), nil
+	}
+	return h
+}
+
+func TestChatTopicAgentEnabledDefaultsOff(t *testing.T) {
+	ctx := context.Background()
+	if ChatTopicAgentEnabled(ctx, &fakeSiteConfigReader{}) {
+		t.Fatal("default must be off")
+	}
+	if ChatTopicAgentEnabled(ctx, nil) {
+		t.Fatal("nil reader must be off")
+	}
+	on := "true"
+	if !ChatTopicAgentEnabled(ctx, &fakeSiteConfigReader{values: map[string]*string{"chat_topic_agent_enabled": &on}}) {
+		t.Fatal("true must enable")
+	}
+}
+
+func TestInlineKBTokensDefaultAndClamp(t *testing.T) {
+	ctx := context.Background()
+	get := func(v *string) int {
+		return ChatTopicAgentInlineKBTokens(ctx, &fakeSiteConfigReader{values: map[string]*string{"chat_topic_agent_inline_kb_tokens": v}})
+	}
+	if got := get(nil); got != 24000 {
+		t.Fatalf("unset: got %d, want 24000", got)
+	}
+	for in, want := range map[string]int{"300000": 200000, "-5": 0, "0": 0, " 5000 ": 5000, "abc": 24000} {
+		if got := get(&in); got != want {
+			t.Errorf("%q: got %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestTopicRulesInlinesSmallTopic(t *testing.T) {
+	chunks := &fakeTopicChunks{byFile: map[string][]vector.FileChunkRow{
+		"f1": {{Content: "Regel A", ContextualPrefix: "prefix darf nicht erscheinen"}, {Content: "Regel B"}},
+		"f2": {{Content: "Regel C"}},
+	}}
+	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a.pdf"}, {ID: "f2", Name: "b.pdf"}}, chunks)
+
+	cc, tokens, ok := h.topicRulesContext(context.Background(), "kb1", 1000)
+	if !ok || cc == nil {
+		t.Fatal("expected the topic to be inlined")
+	}
+	if len(cc.Sources) != 2 {
+		t.Fatalf("sources = %d, want 2", len(cc.Sources))
+	}
+	s1, s2 := cc.Sources[0], cc.Sources[1]
+	if s1.Index != 1 || s2.Index != 2 || s1.FileID != "f1" || s2.FileID != "f2" || s1.FileName != "a.pdf" {
+		t.Fatalf("sources not numbered in file order: %+v %+v", s1, s2)
+	}
+	if s1.Content != "Regel A\nRegel B" || s2.Content != "Regel C" {
+		t.Fatalf("source text = %q / %q", s1.Content, s2.Content)
+	}
+	for _, want := range []string{"[1] [Source: a.pdf]", "Regel A\nRegel B", "[2] [Source: b.pdf]", "Regel C"} {
+		if !strings.Contains(cc.Context, want) {
+			t.Errorf("context lacks %q:\n%s", want, cc.Context)
+		}
+	}
+	if strings.Contains(cc.Context, "prefix darf nicht erscheinen") || strings.Contains(s1.Content, "prefix") {
+		t.Error("contextual prefixes must not be inlined")
+	}
+	if tokens != len("Regel A\nRegel B")+len("Regel C") {
+		t.Errorf("tokens = %d", tokens)
+	}
+	if chunks.gotDims != 1024 {
+		t.Errorf("dims = %d, want the embedder's 1024", chunks.gotDims)
+	}
+}
+
+func TestTopicRulesSkipsLargeTopic(t *testing.T) {
+	chunks := &fakeTopicChunks{byFile: map[string][]vector.FileChunkRow{
+		"f1": {{Content: strings.Repeat("x", 60)}},
+		"f2": {{Content: strings.Repeat("y", 60)}},
+	}}
+	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a"}, {ID: "f2", Name: "b"}}, chunks)
+	cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 100)
+	if ok || cc != nil {
+		t.Fatalf("120 tokens over a limit of 100 must not inline, got ok=%v cc=%v", ok, cc)
+	}
+	// Exactly at the limit still fits.
+	if _, _, ok := h.topicRulesContext(context.Background(), "kb1", 120); !ok {
+		t.Fatal("a total equal to the limit must inline")
+	}
+}
+
+func TestTopicRulesZeroLimitNeverInlines(t *testing.T) {
+	chunks := &fakeTopicChunks{byFile: map[string][]vector.FileChunkRow{"f1": {{Content: "x"}}}}
+	h := newTopicRulesHandler([]TopicFile{{ID: "f1", Name: "a"}}, chunks)
+	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 0); ok || cc != nil {
+		t.Fatal("limit 0 must never inline")
+	}
+}
+
+func TestTopicRulesNoReadyFile(t *testing.T) {
+	h := newTopicRulesHandler(nil, &fakeTopicChunks{})
+	if cc, _, ok := h.topicRulesContext(context.Background(), "kb1", 1000); ok || cc != nil {
+		t.Fatal("a topic without ready files must not inline")
+	}
+}

@@ -1986,6 +1986,11 @@ export const translations = {
         de: 'Größte Datei, die im Chat angehängt werden kann (1–500 MB, Standard 50). Ob ihr Text passt, entscheidet danach der Anteil am Kontextfenster; die Größe begrenzt nur, wie lange Hochladen und Lesen dauern.',
         en: 'Largest file that can be attached in the chat (1–500 MB, default 50). Whether its text fits is then decided by the context-window share; the size only bounds how long upload and reading take.',
     },
+    chatTopicAgentInlineKbTokens: { de: 'Agentenmodus: Regeln des Themas direkt einbinden (Token)', en: 'Agent mode: inline the topic rules (tokens)' },
+    chatTopicAgentInlineKbTokensHelp: {
+        de: 'Bis zu dieser Größe (0–200000 Token, Standard 24000) bekommt der Agent die Dokumente eines Themas vollständig als Regelwerk in den Prompt; darüber sucht er bei Bedarf selbst. 0 bindet nie ein. Wirkt nur in Themen mit aktiviertem Agentenmodus für Dokumentprüfungen.',
+        en: 'Up to this size (0–200000 tokens, default 24000) the agent gets a topic\'s documents whole in its prompt as the rules; above it, it searches on demand. 0 never inlines. Only applies to topics with the document-check agent mode switched on.',
+    },
     chatAnswerHistoryEnabled: { de: 'Chat-Verlauf an Antwort-LLM', en: 'Conversation history to answer LLM' },
     chatAnswerHistoryEnabledHelp: {
         de: 'Übergibt die letzten Gesprächsrunden an das Antwort-Modell, damit Folgefragen wie „kannst du das als Tabelle erstellen?" sich auf die vorherige Antwort beziehen können. Standard: an (Korrektheits-Fix, kein Opt-in-Feature).',

@@ -772,6 +772,33 @@ func ChatAgentChatEnabled(ctx context.Context, r SiteConfigReader) bool {
 	return readBool(ctx, r, "chat_agent_chat_enabled", false)
 }
 
+// ChatTopicAgentEnabled switches the document-check agent for one KB
+// ("chat_topic_agent_enabled", per-KB, default off). Off leaves the chat
+// path byte-identical.
+func ChatTopicAgentEnabled(ctx context.Context, r SiteConfigReader) bool {
+	return readBool(ctx, r, "chat_topic_agent_enabled", false)
+}
+
+// ChatTopicAgentInlineKBTokens is the token limit up to which a topic's
+// ready files are inlined whole as the agent's rules ("chat_topic_agent_
+// inline_kb_tokens", global-only). Default 24000, clamped to [0, 200000];
+// 0 never inlines.
+func ChatTopicAgentInlineKBTokens(ctx context.Context, r SiteConfigReader) int {
+	const def = 24_000
+	if r == nil {
+		return def
+	}
+	v, err := r.GetSiteConfigValue(ctx, "chat_topic_agent_inline_kb_tokens")
+	if err != nil || v == nil {
+		return def
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(*v))
+	if err != nil {
+		return def
+	}
+	return min(max(n, 0), 200_000)
+}
+
 // ChatDriftMaxFollowups caps how many follow-up sub-questions DRIFT
 // generates and searches per turn. Default 4, clamp [1,8].
 func ChatDriftMaxFollowups(ctx context.Context, reader SiteConfigReader) int {

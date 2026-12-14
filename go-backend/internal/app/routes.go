@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -855,6 +856,37 @@ func (a pendingInviteAdapter) ListPendingInvites(ctx context.Context, kbID strin
 	return out, nil
 }
 
+// topicFileLister adapts *kb.PGStore to chat.TopicFileLister: the files of a
+// topic that are searchable (completed or partial), sorted by name so the
+// inlined rule sources are numbered the same way on every turn.
+type topicFileLister struct{ store *kb.PGStore }
+
+func (l topicFileLister) ListReadyFiles(ctx context.Context, kbID string) ([]chat.TopicFile, error) {
+	const page = 500
+	var out []chat.TopicFile
+	for offset := 0; ; offset += page {
+		rows, total, err := l.store.ListFiles(ctx, kbID, page, offset)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if r.Status == "completed" || r.Status == "partial" {
+				out = append(out, chat.TopicFile{ID: r.ID, Name: r.Name})
+			}
+		}
+		if offset+page >= total {
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
 // tabularUploadLimits adapts chat.TabularMaxFileBytes to files.UploadLimits.
 // internal/files must not import internal/chat (its much larger dependency
 // graph, and the two packages' Store/Handler names would collide badly), so
@@ -1444,6 +1476,8 @@ func registerChatRoutes(ctx context.Context, rc *routeCtx, chatRL, starterRL, ge
 		// full per-file text for comparison queries.
 		chat.WithCorpusChunks(rc.chunkService),
 		chat.WithFileExcerpts(rc.chunkService),
+		// Document-check agent: ready files of a topic, inlined as rules.
+		chat.WithTopicFileLister(topicFileLister{store: rc.kbStore}),
 		// In-chat document comparison: Redis-backed store for parsed
 		// uploaded attachments (compared against a KB, never ingested).
 		// Reuses the shared Redis client. TTL is read once at startup from
