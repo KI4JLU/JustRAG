@@ -345,6 +345,7 @@ func (s *PGStore) GetAllChats(ctx context.Context, userID, sysRole string, limit
 func chatListRows(rows []allChatsDBRow, sysRole string) []ChatListRow {
 	result := make([]ChatListRow, len(rows))
 	for i, r := range rows {
+		// Shared is not loaded: StagedReadOnly holds only on a public KB.
 		kb := &kbaccess.KnowledgeBase{IsGlobal: r.KBVisibility == "public", IsPublished: r.KBPublished}
 		result[i] = ChatListRow{
 			ChatRow:      r.chatRow(),

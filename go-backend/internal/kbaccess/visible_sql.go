@@ -15,8 +15,9 @@ import "github.com/justrag/go-backend/internal/auth"
 // an editor on a public KB would be demoted to view):
 //
 //  1. system role superadmin            -> owner
-//  2. public and system role admin       -> owner with an owner row,
-//     admin otherwise (the higher of the rung and the row)
+//  2. public or shared, and system role  -> owner with an owner row,
+//     admin                                 admin otherwise (the higher of
+//     the rung and the row)
 //  3. a kb_members row with a valid role -> that role
 //     (only while it has not expired: ActiveMemberSQL)
 //  4. public and published               -> view
@@ -44,7 +45,10 @@ import "github.com/justrag/go-backend/internal/auth"
 //
 // Details that keep the mirror exact:
 //   - "public" is visibility = 'public', the same expression
-//     PGStore.GetKBByID aliases to IsGlobal.
+//     PGStore.GetKBByID aliases to IsGlobal; "shared" is SharedSQL, the same
+//     expression GetKBByID selects for Shared (its kb_members alias sm does
+//     not clash with the m joined here). It is tested only for a system
+//     admin, so the subquery costs the other callers nothing.
 //   - Rule 2 tests the role against the four KB roles rather than IS NOT
 //     NULL, because EffectiveRole tests Valid(memberRole). The kb_members
 //     CHECK constraint makes the two equivalent today; the IN list keeps them
@@ -60,9 +64,11 @@ import "github.com/justrag/go-backend/internal/auth"
 // (no row) from "KB exists but is invisible" (a row with a NULL role).
 //
 // Superadmins and system admins see a lot through this predicate (every KB,
-// and every public KB, respectively). That is correct — it is what
+// and every public or shared KB, respectively). That is correct — it is what
 // EffectiveRole grants them on every route — and must not be "fixed" here in
-// isolation.
+// isolation. The caller's own lists (home, shared-with-me, sidebar) are not
+// built on it: they select by membership (internal/kb memberKBPredicate).
+// The global search is, so it finds those topics for them.
 const VisibleKBsCTE = `
 	visible_kbs AS (
 		SELECT kb.id, kb.name, kb.description, kb.header_text, kb.visibility,
@@ -70,7 +76,7 @@ const VisibleKBsCTE = `
 		       kb.is_published, COALESCE(m.joined_public, false) AS joined_public,
 		       CASE
 		         WHEN $2 = '` + auth.RoleSuperAdmin + `' THEN '` + RoleOwner + `'
-		         WHEN kb.visibility = 'public' AND $2 = '` + auth.RoleAdmin + `' THEN
+		         WHEN $2 = '` + auth.RoleAdmin + `' AND (kb.visibility = 'public' OR ` + SharedSQL + `) THEN
 		           CASE WHEN m.role = '` + RoleOwner + `' THEN '` + RoleOwner + `' ELSE '` + RoleAdmin + `' END
 		         WHEN m.role IN ('` + RoleView + `', '` + RoleEdit + `', '` +
 	RoleAdmin + `', '` + RoleOwner + `') THEN m.role
@@ -152,8 +158,9 @@ func TemporaryMemberSQL(alias string) string {
 // KEEP IN SYNC WITH EffectiveRole (middleware.go), rule for rule:
 //
 //  1. system role superadmin             -> owner: true
-//  2. public and system role admin        -> admin or owner: true, whatever
-//     their row (the rung outranks a lower one, e.g. a self-join's view)
+//  2. public or shared (SharedSQL), and  -> admin or owner: true, whatever
+//     system role admin                     their row (the rung outranks a
+//     lower one, e.g. a self-join's view)
 //  3. an active kb_members row with a valid role -> true for admin, owner
 //  4. anything else (view at most)        -> false
 //
@@ -164,13 +171,24 @@ func TemporaryMemberSQL(alias string) string {
 // internal/globalsearch/store_pg_integration_test.go (the package is in CI's
 // integration list), with the real EffectiveRole as the oracle.
 //
-// Its own aliases (mu, mm, mk) do not clash with the m, c and r the feedback
-// queries pass in kbID and userID.
+// Its own aliases (mu, mm, mk, ms) do not clash with the m, c and r the
+// feedback queries pass in kbID and userID; rule 2's shared test is
+// sharedOver("mk", "ms"), SharedSQL over those aliases.
 func ManagesKBSQL(kbID, userID string) string {
 	return `(EXISTS (SELECT 1 FROM users mu WHERE mu.id = ` + userID + ` AND mu.role = '` + auth.RoleSuperAdmin + `')
 	OR EXISTS (SELECT 1 FROM knowledge_bases mk JOIN users mu ON mu.id = ` + userID + `
-	           WHERE mk.id = ` + kbID + ` AND mk.visibility = 'public' AND mu.role = '` + auth.RoleAdmin + `')
+	           WHERE mk.id = ` + kbID + ` AND mu.role = '` + auth.RoleAdmin + `'
+	             AND (mk.visibility = 'public' OR ` + sharedOver("mk", "ms") + `))
 	OR EXISTS (SELECT 1 FROM kb_members mm
 	           WHERE mm.kb_id = ` + kbID + ` AND mm.user_id = ` + userID + ` AND ` + ActiveMemberSQL("mm") + `
 	             AND mm.role IN ('` + RoleAdmin + `', '` + RoleOwner + `')))`
+}
+
+// sharedOver is SharedSQL over a knowledge_bases row aliased kbAlias, with
+// memberAlias for its own kb_members alias, for a query in which kb or sm
+// already mean something else. TestSharedOverMatchesSharedSQL pins
+// sharedOver("kb", "sm") to SharedSQL.
+func sharedOver(kbAlias, memberAlias string) string {
+	return `EXISTS (SELECT 1 FROM kb_members ` + memberAlias + ` WHERE ` + memberAlias + `.kb_id = ` + kbAlias + `.id AND ` + memberAlias + `.role <> 'owner'
+	AND (` + memberAlias + `.expires_at IS NULL OR ` + memberAlias + `.expires_at > now()))`
 }

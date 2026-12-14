@@ -126,6 +126,10 @@ type KBRow struct {
 	// joinedPublic is kb_members.joined_public of MyRole's row, read by
 	// resolveRole for ChatReadOnly.
 	joinedPublic bool
+	// shared is kbaccess.SharedSQL over the row (kbMembershipCols), read by
+	// accessKB: it gives a system admin their rung on a shared KB. False on
+	// a row read without kbMembershipCols, which fails closed.
+	shared bool
 	// PreviewRole is the role GET /api/kb/{id} was previewed as
 	// (kbaccess.PreviewRoleHeader); EffectiveRole and Capabilities are then
 	// that role's. Absent outside a preview.
@@ -158,13 +162,14 @@ type KBRow struct {
 
 // accessKB is the kbaccess view of the row: the fields EffectiveRole and
 // CapabilitiesFor read, taken from the same columns kbaccess.PGStore.GetKBByID
-// selects (IsGlobal is visibility = 'public' in both).
+// selects (IsGlobal is visibility = 'public' in both, Shared is SharedSQL).
 func (r *KBRow) accessKB() *kbaccess.KnowledgeBase {
 	return &kbaccess.KnowledgeBase{
 		ID:          r.ID,
 		UserID:      r.UserID,
 		IsGlobal:    r.IsGlobal,
 		IsPublished: r.IsPublished,
+		Shared:      r.shared,
 		Sources: kbaccess.SourcePermissions{
 			ViewerSeeSources:      r.ViewerSeeSources,
 			ViewerPreviewSources:  r.ViewerPreviewSources,

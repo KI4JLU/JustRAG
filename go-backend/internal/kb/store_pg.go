@@ -158,7 +158,9 @@ const kbSelectColsNoAlias = `id, name, user_id, description,
 // (rather than baked in, the way those constants are) because
 // Create/UpdateKnowledgeBase RETURNING clauses have no "the caller" bind
 // parameter and no `kb`-aliased row to correlate against; only the two list
-// queries below use this. userIDParam is the caller-supplied $N placeholder,
+// queries below use this. It also carries shared (kbaccess.SharedSQL), the
+// one ladder input that is not a knowledge_bases column: KBRow.accessKB needs
+// it for a system admin's rung on a shared KB. userIDParam is the caller-supplied $N placeholder,
 // which differs between ListKnowledgeBases and ListGlobalKnowledgeBases.
 // Correlates against `kb.id`, so the caller's FROM clause must alias
 // knowledge_bases as `kb` (both list queries already do, for kbStatsJoins).
@@ -173,7 +175,8 @@ func kbMembershipCols(userIDParam string) string {
           FROM kb_members gm
           JOIN users g ON g.id = gm.created_by
           LEFT JOIN kb_members gr ON gr.kb_id = gm.kb_id AND gr.user_id = gm.created_by
-         WHERE gm.kb_id = kb.id AND gm.user_id = ` + userIDParam + ` AND gm.created_by <> gm.user_id) AS my_role_granted_by`
+         WHERE gm.kb_id = kb.id AND gm.user_id = ` + userIDParam + ` AND gm.created_by <> gm.user_id) AS my_role_granted_by,
+       ` + kbaccess.SharedSQL + ` AS shared`
 }
 
 // kbUserFilterCols surfaces the caller's own per-user topic filters
@@ -258,6 +261,7 @@ type kbListRow struct {
 	MyJoinedPublic      bool                `db:"my_joined_public"`
 	MyRoleGrantedBy     []byte              `db:"my_role_granted_by"`
 	MemberCount         int                 `db:"member_count"`
+	Shared              bool                `db:"shared"`
 	Category            []byte              `db:"category"`
 	StartConfigured     bool                `db:"start_configured"`
 	StartColors         *kbstartpage.Colors `db:"start_colors"`
@@ -278,6 +282,7 @@ func toKBRowWithStats(r kbListRow) KBRow {
 	row.LastActivityAt = r.LastActivityAt
 	row.MyRole = r.MyRole
 	row.joinedPublic = r.MyJoinedPublic
+	row.shared = r.Shared
 	if len(r.MyRoleGrantedBy) > 0 {
 		row.RoleGrantedBy = json.RawMessage(r.MyRoleGrantedBy)
 	}
