@@ -15,18 +15,22 @@
 #   --since vX.Y.Z --until <ref>
 #                  another range than "last release .. origin/development",
 #                  to write notes for a past release
+#   --date YYYY-MM-DD
+#                  the release date; default: the date of the tag $version
+#                  if it exists already, else today (Berlin)
 #
 # Needs: git with tags fetched, gh (logged in), claude (Claude Code CLI).
 set -euo pipefail
 
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
-version="" prompt_only=false force=false since="" until=""
+version="" prompt_only=false force=false since="" until="" date=""
 while [[ $# -gt 0 ]]; do
   arg=$1; shift
   case "$arg" in
     --since) since=${1:?--since needs a tag}; shift ;;
     --until) until=${1:?--until needs a ref}; shift ;;
+    --date) date=${1:?--date needs YYYY-MM-DD}; shift ;;
     --prompt-only) prompt_only=true ;;
     --force) force=true ;;
     -h|--help) usage ;;
@@ -45,6 +49,12 @@ if [[ -e "$out" && "$force" != true && "$prompt_only" != true ]]; then
 fi
 
 git fetch --quiet --tags origin development
+# A past release keeps its own date; the tag's creation day in Berlin.
+if [[ -z "$date" ]] && git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+  date=$(TZ=Europe/Berlin git for-each-ref --format='%(creatordate:format-local:%Y-%m-%d)' "refs/tags/$version")
+fi
+date=${date:-$(TZ=Europe/Berlin date +%F)}
+[[ "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "--date is not YYYY-MM-DD: $date" >&2; exit 2; }
 head_ref=${until:-origin/development}
 # The last promoted release (no RCs), the same tags git-cliff counts.
 last_tag=${since:-$(git tag -l 'v*' --sort=-v:refname --merged "$head_ref" --no-contains "$head_ref" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)}
@@ -77,7 +87,7 @@ IFS= read -r -d '' prompt <<EOF || true
 You write the user-facing release notes of JLU RAG, a chat assistant over
 document collections ("Themen" / topics) used at a university.
 
-Write the notes file for release $version, released $(TZ=Europe/Berlin date +%F).
+Write the notes file for release $version, released $date.
 Output ONLY the file content, nothing before or after it, in exactly this
 format:
 

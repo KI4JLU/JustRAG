@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, type MouseEvent } from 'react';
 import {
   Container, FilterChips, PageHeader, PageToolbar, Pagination, PaginationContent, PaginationEllipsis, PaginationItem, PaginationLink,
 } from '@ki4jlu/design-system';
@@ -30,6 +30,13 @@ interface Month {
 
 const ALL = 'all';
 
+/** `?page=` as a whole number, or NaN: the router hands back any JSON value. */
+function pageNumber(value: unknown): number {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && /^\d+$/.test(value)) return Number(value);
+  return Number.NaN;
+}
+
 /** The releases grouped by month, in the order given (newest first). */
 function byMonth(entries: readonly ChangelogEntry[], language: Language): Month[] {
   const months: Month[] = [];
@@ -52,7 +59,7 @@ function byMonth(entries: readonly ChangelogEntry[], language: Language): Month[
 /**
  * „Neuigkeiten": what each release brought, newest first, grouped by month —
  * a public page like the legal pages (AppRoot renders it signed in or out).
- * The month chips filter the list, ten releases a page (`?page=2`);
+ * The month chips filter the list (`?month=2026-11`), ten releases a page (`?page=2`);
  * `#v26-12-1` scrolls to that release, on its page when the link names none —
  * where the release notification leads.
  */
@@ -63,10 +70,13 @@ export function ChangelogPage({ siteConfigs, entries = CHANGELOG_ENTRIES }: Chan
   const router = useRouter();
   const homeHref = router.buildLocation({ to: '/' }).href;
   const hash = useRouterState({ select: (s) => s.location.hash });
-  const pageParam = useRouterState({ select: (s) => Number((s.location.search as { page?: unknown }).page) });
-  const [filter, setFilter] = useState(ALL);
+  const pageParam = useRouterState({ select: (s) => pageNumber((s.location.search as { page?: unknown }).page) });
+  const monthParam = useRouterState({ select: (s) => (s.location.search as { month?: unknown }).month });
 
   const months = useMemo(() => byMonth(entries, language), [entries, language]);
+  // The month lives in the URL (`?month=2026-11`) so a page of it survives a
+  // reload, a shared link and back; an unknown month shows all.
+  const filter = typeof monthParam === 'string' && months.some((m) => m.key === monthParam) ? monthParam : ALL;
   const filtered = useMemo(
     () => (filter === ALL ? entries : entries.filter((e) => e.date.startsWith(filter))),
     [entries, filter],
@@ -83,17 +93,21 @@ export function ChangelogPage({ siteConfigs, entries = CHANGELOG_ENTRIES }: Chan
     [filtered, page, language],
   );
 
-  const pageHref = (n: number) => router.buildLocation({ to: PUBLIC_PATHS.changelog, search: { page: n } } as never).href;
+  const searchFor = (month: string, n: number) => ({
+    ...(month === ALL ? {} : { month }),
+    ...(n > 1 ? { page: n } : {}),
+  });
+  const pageHref = (n: number) =>
+    router.buildLocation({ to: PUBLIC_PATHS.changelog, search: searchFor(filter, n) } as never).href;
   const goToPage = (n: number) => (e: MouseEvent<HTMLAnchorElement>) => {
     if (!isPlainClick(e)) return;
     e.preventDefault();
-    void router.navigate({ to: PUBLIC_PATHS.changelog, search: { page: n } } as never);
+    void router.navigate({ to: PUBLIC_PATHS.changelog, search: searchFor(filter, n) } as never);
     window.scrollTo?.({ top: 0 });
   };
   // Another month starts on its first page.
   const changeFilter = (value: string) => {
-    setFilter(value);
-    if (page > 1 || hash) void router.navigate({ to: PUBLIC_PATHS.changelog, replace: true } as never);
+    void router.navigate({ to: PUBLIC_PATHS.changelog, search: searchFor(value, 1) } as never);
   };
   const options = useMemo(() => [
     { value: ALL, label: t('changelogAll'), count: entries.length },

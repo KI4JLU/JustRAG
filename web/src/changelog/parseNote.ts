@@ -27,6 +27,11 @@ export function parseNote(version: string, source: string): ChangelogEntry {
 
   const date = meta.get('date') ?? '';
   if (!DATE_RE.test(date)) throw new Error(`date is not YYYY-MM-DD: "${date}"`);
+  // The shape alone lets 2026-02-31 through, which Date rolls over to March.
+  const day = new Date(`${date}T00:00:00Z`);
+  if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) {
+    throw new Error(`date is not a calendar day: "${date}"`);
+  }
 
   const body: Partial<Record<Language, string>> = {};
   const markers = [...fm[2].matchAll(LANG_MARKER_RE)];

@@ -129,6 +129,35 @@ describe('ChangelogPage', () => {
       expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(article);
       expect(screen.getByRole('link', { name: 'Page 2' })).toHaveAttribute('aria-current', 'page');
     });
+    // 12 November releases under the 23 December ones.
+    const NOVEMBER = Array.from({ length: 12 }, (_, i) => {
+      const n = 12 - i;
+      return entry(`v26.11.${n}`, `2026-11-${String(n).padStart(2, '0')}`, `November ${n}`);
+    });
+
+    it('keeps the month in the URL, so a page of one month survives a reload', async () => {
+      renderPage([...MANY, ...NOVEMBER], '/changelog?month=2026-11&page=2');
+      expect(await screen.findByRole('article', { name: 'November 2' })).toBeInTheDocument();
+      expect(screen.getAllByRole('article')).toHaveLength(2);
+      const nav = screen.getByRole('navigation', { name: translations.changelogPages.en });
+      expect(within(nav).getByRole('link', { name: 'Page 1' })).toHaveAttribute('href', '/changelog?month=2026-11');
+    });
+
+    it('starts a month on its first page and puts it in the URL', async () => {
+      renderPage([...MANY, ...NOVEMBER], '/changelog?page=2');
+      const chips = await screen.findByRole('group', { name: translations.changelogFilterLabel.en });
+      await userEvent.click(within(chips).getByRole('button', { name: /November 2026/ }));
+      expect(await screen.findByRole('article', { name: 'November 12' })).toBeInTheDocument();
+      expect(screen.getAllByRole('article')).toHaveLength(10);
+      const nav = screen.getByRole('navigation', { name: translations.changelogPages.en });
+      expect(within(nav).getByRole('link', { name: 'Page 2' })).toHaveAttribute('href', '/changelog?month=2026-11&page=2');
+    });
+
+    it('opens the first page for a page that is no number', async () => {
+      renderPage(MANY, '/changelog?page=%7B%22toString%22%3Anull%7D');
+      expect(await screen.findByRole('article', { name: 'Release 23' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Page 1' })).toHaveAttribute('aria-current', 'page');
+    });
   });
 
   it('lists every page up to seven, else the ends and the pages around the current one', () => {

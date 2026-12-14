@@ -51,6 +51,7 @@ describe('parseNote', () => {
     ['a file name that is not a version', 'notes', VALID, /release version/],
     ['no front matter', 'v26.12.1', VALID.replace(/^---[\s\S]*?---\n/, ''), /front matter/],
     ['a bad date', 'v26.12.1', VALID.replace('2026-12-11', '11.12.2026'), /date/],
+    ['a day the calendar lacks', 'v26.12.1', VALID.replace('2026-12-11', '2026-02-31'), /calendar day/],
     ['a missing title', 'v26.12.1', VALID.replace('title.en: Title\n', ''), /title\.en/],
     ['a missing language', 'v26.12.1', VALID.replace(/<!-- en -->[\s\S]*$/, ''), /<!-- en -->/],
     ['a language twice', 'v26.12.1', `${VALID}\n<!-- de -->\nNoch mal.\n`, /twice/],
