@@ -137,3 +137,41 @@ func TestTranslatorPromptsKeepMarkup(t *testing.T) {
 		}
 	}
 }
+
+// Each format names what may change in it; prose and an unnamed format add
+// nothing, so a plain text's prompt stays as it was.
+func TestTranslatorPromptsNameTheFormat(t *testing.T) {
+	tests := []struct {
+		a    Adjustments
+		want string
+	}{
+		{Adjustments{Format: "markdown"}, "The text is Markdown."},
+		{Adjustments{Format: "html"}, "The text is HTML."},
+		{Adjustments{Format: "xml"}, "The text is XML."},
+		{Adjustments{Format: "latex"}, "The text is LaTeX."},
+		{Adjustments{Format: "code", CodeLanguage: "go"}, "The text is Go source code."},
+		{Adjustments{Format: "code"}, "The text is source code."},
+	}
+	for _, tc := range tests {
+		for name, got := range map[string]string{
+			"translate": TranslatorTranslateSystem("de", "en-gb", tc.a, false),
+			"rephrase":  TranslatorRephraseSystem("de", tc.a, false),
+		} {
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("%s %+v: prompt lacks %q", name, tc.a, tc.want)
+			}
+		}
+	}
+	plain := TranslatorTranslateSystem("de", "en-gb", Adjustments{Format: "plain"}, false)
+	if plain != TranslatorTranslateSystem("de", "en-gb", Adjustments{}, false) || strings.Contains(plain, "The text is ") {
+		t.Errorf("a plain text's prompt changed: %s", plain)
+	}
+	for _, f := range []string{"plain", "markdown", "html", "xml", "latex", "code"} {
+		if !IsTranslatorFormat(f) {
+			t.Errorf("IsTranslatorFormat(%q) = false", f)
+		}
+	}
+	if IsTranslatorFormat("docx") || IsTranslatorCodeLanguage("cobol") || !IsTranslatorCodeLanguage("python") {
+		t.Error("format or code language sets are wrong")
+	}
+}
