@@ -41,7 +41,7 @@ func WithTopicAgent(d TopicAgentDeps) HandlerOption {
 
 // topicAgentParams is one answer of the topic agent.
 type topicAgentParams struct {
-	KbID, ChatID, UserID, Lang, Reasoning string
+	KbID, ChatID, UserID, Reasoning string
 	// Instruction is the compiled topic prompt with the date line and the
 	// inlined rules; runTopicAgent appends prompts.TopicAgentBlock and
 	// Manifest.
@@ -137,6 +137,16 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 	}
 	wrote := false
 	streamed := false // the current model response already streamed partials
+	respText := false // the current model response wrote text
+	separate := false // a blank line is owed before the next text
+	write := func(text string) {
+		if separate {
+			content("\n\n")
+			separate = false
+		}
+		wrote, respText = true, true
+		content(text)
+	}
 	var runErr error
 	for ev, err := range r.Run(runCtx, p.UserID, sessionID, genai.NewContentFromText(p.Question, genai.RoleUser),
 		agent.RunConfig{StreamingMode: agent.StreamingModeSSE}) {
@@ -151,18 +161,22 @@ func (h *Handler) runTopicAgent(ctx context.Context, p topicAgentParams, content
 		if ev.Partial {
 			if text != "" {
 				streamed = true
-				wrote = true
-				content(text)
+				write(text)
 			}
 			continue
 		}
 		// The final response repeats what its partials streamed; only a
 		// response without partials is shown from it.
 		if !streamed && text != "" {
-			wrote = true
-			content(text)
+			write(text)
 		}
-		streamed = false
+		// Text written next to tool calls (a preamble) is set off from the
+		// next response's text by a blank line, emitted only before more
+		// text, so never at the start or the end of the answer.
+		if respText && hasFunctionCall(ev.Content) {
+			separate = true
+		}
+		streamed, respText = false, false
 	}
 	res.CodeOutputs, res.Steps, res.ToolCalls = run.result()
 	if runErr == nil && !wrote {
@@ -235,6 +249,7 @@ func seedTopicAgentSession(ctx context.Context, sessions session.Service, userID
 		if strings.TrimSpace(e.Content) == "" {
 			continue
 		}
+		// Anything but a user message ("ai", "assistant") is a model turn.
 		author, role := topicAgentName, genai.Role(genai.RoleModel)
 		if e.Role == "user" {
 			author, role = "user", genai.RoleUser
@@ -358,8 +373,23 @@ func (r *topicAgentRun) afterTool(ctx agent.Context, t tool.Tool, args, result m
 	return nil, nil
 }
 
-// capTopicAgentOutput caps s to topicAgentOutputCap bytes on a rune
-// boundary.
+func hasFunctionCall(c *genai.Content) bool {
+	if c == nil {
+		return false
+	}
+	for _, p := range c.Parts {
+		if p != nil && p.FunctionCall != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// capTopicAgentOutput caps s to topicAgentOutputCap bytes, the "…" marking
+// a cut included, on a rune boundary.
 func capTopicAgentOutput(s string) string {
-	return truncatePreview(s, topicAgentOutputCap)
+	if len(s) <= topicAgentOutputCap {
+		return s
+	}
+	return truncatePreview(s, topicAgentOutputCap-len("…"))
 }

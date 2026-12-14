@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/justrag/go-backend/internal/adkbridge"
 	"github.com/justrag/go-backend/internal/ai"
@@ -51,7 +52,7 @@ func topicAgentHandler(fc adkbridge.ChatClient, reg *mcp.Registry) *Handler {
 
 func topicAgentTestParams(withCode bool) topicAgentParams {
 	p := topicAgentParams{
-		KbID: "kb1", ChatID: "c1", UserID: "u1", Lang: "de",
+		KbID: "kb1", ChatID: "c1", UserID: "u1",
 		Instruction: "TOPIC PROMPT",
 		Question:    "Wie hoch ist die Summe?",
 		Scope:       adkbridge.Scope{UserID: "u1", KBID: "kb1", ChatID: "c1", Role: "view"},
@@ -316,18 +317,82 @@ func TestTopicAgentInstructionHasBlockAndManifest(t *testing.T) {
 	}
 }
 
-// The trajectory output is capped at 16 KiB and never splits a rune.
+// The trajectory output is capped at 16 KiB including the "…", and never
+// splits a rune.
 func TestTopicAgentCapOutput(t *testing.T) {
-	s := strings.Repeat("ä", topicAgentOutputCap) // 2 bytes per rune
-	got := capTopicAgentOutput(s)
-	if len(got) > topicAgentOutputCap+len("…") {
-		t.Fatalf("len = %d", len(got))
+	for _, s := range []string{
+		strings.Repeat("ä", topicAgentOutputCap),     // 2 bytes per rune
+		strings.Repeat("x", topicAgentOutputCap+1),   // one byte over
+		strings.Repeat("€", topicAgentOutputCap/3+1), // 3 bytes per rune
+	} {
+		got := capTopicAgentOutput(s)
+		if len(got) > topicAgentOutputCap {
+			t.Fatalf("len = %d > %d", len(got), topicAgentOutputCap)
+		}
+		if !strings.HasSuffix(got, "…") || !utf8.ValidString(got) {
+			t.Fatalf("bad cut: …%q", got[len(got)-8:])
+		}
 	}
-	if !strings.HasPrefix(got, "ää") || !strings.HasSuffix(got, "…") || strings.ContainsRune(got, '\uFFFD') {
-		t.Fatalf("bad cut: …%q", got[len(got)-8:])
+	exact := strings.Repeat("x", topicAgentOutputCap)
+	if capTopicAgentOutput(exact) != exact {
+		t.Fatal("output of exactly the cap was cut")
 	}
 	if capTopicAgentOutput("short") != "short" {
 		t.Fatal("short output changed")
+	}
+}
+
+// preambleToolTurn streams a text partial and then calls a tool in the
+// same response.
+func preambleToolTurn(id, text string) []ai.StreamChunk {
+	return []ai.StreamChunk{
+		{Content: text},
+		{ToolCallDeltas: []ai.ToolCallDelta{{Index: 0, ID: id, Name: "kb_search", Arguments: `{"query":"x"}`}}},
+		{FinishReason: "tool_calls", Done: true},
+	}
+}
+
+// Content was written, then the run failed: the error is not
+// errTopicAgentNoAnswer (the caller must not answer a second time), and each
+// preamble appears once, set off by a blank line.
+func TestTopicAgentFailureAfterText(t *testing.T) {
+	turns := make([][]ai.StreamChunk, 0, 20)
+	for i := range 20 {
+		turns = append(turns, preambleToolTurn("call-"+string(rune('a'+i)), "Ich rechne…"))
+	}
+	fc := &agentFakeClient{turns: turns}
+	var rec topicRecorder
+	_, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(),
+		topicAgentTestParams(true), rec.onContent, rec.onStep)
+	if err == nil || errors.Is(err, errTopicAgentNoAnswer) {
+		t.Fatalf("err = %v, want a failure that is not errTopicAgentNoAnswer", err)
+	}
+	if !errors.Is(err, errTopicAgentStepLimit) {
+		t.Fatalf("err = %v, want the step limit", err)
+	}
+	calls := len(fc.requests())
+	got := strings.Join(rec.content, "")
+	want := strings.TrimSuffix(strings.Repeat("Ich rechne…\n\n", calls), "\n\n")
+	if got != want {
+		t.Fatalf("content = %q, want %q (%d responses)", got, want, calls)
+	}
+}
+
+// A preamble next to a tool call is separated from the answer by exactly one
+// blank line; nothing is added at the start or the end.
+func TestTopicAgentSeparatesPreambleFromAnswer(t *testing.T) {
+	fc := &agentFakeClient{turns: [][]ai.StreamChunk{
+		preambleToolTurn("call-1", "Ich suche."),
+		topicToolTurn("call-2", "kb_search", `{"query":"y"}`), // no text: no extra separator
+		agentTextTurn("Antwort."),
+	}}
+	var rec topicRecorder
+	if _, err := topicAgentHandler(fc, topicAgentRegistry(t)).runTopicAgent(context.Background(),
+		topicAgentTestParams(true), rec.onContent, rec.onStep); err != nil {
+		t.Fatalf("runTopicAgent: %v", err)
+	}
+	if !slices.Equal(rec.content, []string{"Ich suche.", "\n\n", "Antwort."}) {
+		t.Fatalf("content = %q", rec.content)
 	}
 }
 
