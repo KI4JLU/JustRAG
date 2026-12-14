@@ -10,8 +10,8 @@
  *     ## The article …
  *
  * Only a passage that starts with it (the file's first chunk) carries it. The
- * source panel shows it as a header with the keywords as chips instead of as a
- * bullet list.
+ * source panel shows it as a header with the category and keywords as chips
+ * instead of as a bullet list.
  */
 
 /** Labels the backend writes for well-known front-matter keys → translation key. */
@@ -41,6 +41,22 @@ export function sourceMetaLabelKey(label: string): string | undefined {
 /** Fields whose comma-separated values are keywords (shown as chips). */
 const KEYWORD_LABELS = new Set(['Stichwörter', 'Schlagwörter']);
 
+/**
+ * Fields shown as chips of their own: the category (one value, kept whole —
+ * „Dateien, Ordner & Uploads" is one category) and categories (a list).
+ */
+const CHIP_LABELS: Record<string, 'one' | 'list'> = { Kategorie: 'one', Kategorien: 'list' };
+
+/** A field's values as written, deduplicated: comma-separated for a list. */
+function splitValues(value: string, list: boolean): string[] {
+    const out: string[] = [];
+    for (const v of list ? value.split(',') : [value]) {
+        const t = v.trim();
+        if (t && !out.includes(t)) out.push(t);
+    }
+    return out;
+}
+
 const ITEM_RE = /^- ([^:\n]{1,60}): (.+)$/;
 // The backend writes the title as a level-1 heading only; a list under any
 // other heading ("## Literatur" + "- Quelle: …") is the article's content.
@@ -50,6 +66,8 @@ export interface SourceMetadataField {
     /** The label as written ("Kategorie"); translate via sourceMetaLabelKey. */
     label: string;
     value: string;
+    /** The values as chips (a category), or undefined for plain text. */
+    chips?: string[];
 }
 
 export interface SourceMetadata {
@@ -98,10 +116,11 @@ export function parseSourceMetadata(content: string): SourceMetadata | null {
     for (const f of items) {
         if (KEYWORD_LABELS.has(f.label)) {
             keywordLabel ??= f.label;
-            for (const k of f.value.split(',')) {
-                const kw = k.trim();
-                if (kw && !keywords.includes(kw)) keywords.push(kw);
+            for (const kw of splitValues(f.value, true)) {
+                if (!keywords.includes(kw)) keywords.push(kw);
             }
+        } else if (Object.hasOwn(CHIP_LABELS, f.label)) {
+            fields.push({ ...f, chips: splitValues(f.value, CHIP_LABELS[f.label] === 'list') });
         } else {
             fields.push(f);
         }

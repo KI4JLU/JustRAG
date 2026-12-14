@@ -9,7 +9,7 @@ vi.mock('../../contexts/ThemeContext', () => ({
 const ARTICLE = '- Kategorie: Einstieg\n- Stichwörter: Startseite, RAG\n\n## Thema\n\nText.';
 
 // Oracle: Atlas#353 follow-up — the metadata shows as a header (labels
-// translated, keywords as chips that ask about the keyword), not as a list.
+// translated, category and keywords as chips that ask about them), not as a list.
 describe('SourceExcerpt metadata header', () => {
   it('shows fields and keyword chips instead of the list', () => {
     const onKeyword = vi.fn();
@@ -19,6 +19,8 @@ describe('SourceExcerpt metadata header', () => {
     expect(container.querySelector('ul')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'ask RAG' }));
     expect(onKeyword).toHaveBeenCalledWith('RAG');
+    fireEvent.click(screen.getByRole('button', { name: 'ask Einstieg' }));
+    expect(onKeyword).toHaveBeenLastCalledWith('Einstieg');
   });
 
   it('renders plain chips without a handler', () => {

@@ -8,7 +8,7 @@ const ARTICLE = '- Kategorie: Einstieg & Knowledge Bases\n- Stichwörter: Starts
 describe('parseSourceMetadata', () => {
   it('reads the fields and splits the keywords', () => {
     const meta = parseSourceMetadata(ARTICLE)!;
-    expect(meta.fields).toEqual([{ label: 'Kategorie', value: 'Einstieg & Knowledge Bases' }]);
+    expect(meta.fields).toEqual([{ label: 'Kategorie', value: 'Einstieg & Knowledge Bases', chips: ['Einstieg & Knowledge Bases'] }]);
     expect(meta.keywords).toEqual(['Startseite', 'Einstiegsfragen', 'RAG']);
     expect(meta.keywordLabel).toBe('Stichwörter');
   });
@@ -48,5 +48,15 @@ describe('parseSourceMetadata, stricter cases', () => {
     expect(parseSourceMetadata('- __proto__: x\n- constructor: y\n')).toBeNull();
     const meta = parseSourceMetadata('- Kategorie: A\n- __proto__: x\n')!;
     expect(meta.fields.map(f => f.label)).toEqual(['Kategorie', '__proto__']);
+  });
+});
+
+describe('parseSourceMetadata categories', () => {
+  it('keeps one category whole and splits a list of categories', () => {
+    const one = parseSourceMetadata('- Kategorie: Dateien, Ordner & Uploads\n')!;
+    expect(one.fields[0].chips).toEqual(['Dateien, Ordner & Uploads']);
+    const list = parseSourceMetadata('- Kategorien: A, B, A\n- Beschreibung: x, y\n')!;
+    expect(list.fields[0].chips).toEqual(['A', 'B']);
+    expect(list.fields[1].chips).toBeUndefined();
   });
 });
