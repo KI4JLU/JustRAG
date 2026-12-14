@@ -177,6 +177,9 @@ describe('TranscriptionResultView', () => {
     await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
     await waitFor(() => expect(container.querySelector('audio')).not.toBeNull());
     const audio = container.querySelector('audio')!;
+    // The recording reports its length, as a browser does: DS 0.123.0 plays a block only once it has.
+    Object.defineProperty(audio, 'duration', { configurable: true, value: COMPLETED.duration });
+    fireEvent.loadedMetadata(audio);
     // The play button of the second block.
     await userEvent.click(within(blocks()[1]!).getByRole('button', { name: 'transcriptionPlayBlock' }));
     expect(play).toHaveBeenCalledTimes(1);
