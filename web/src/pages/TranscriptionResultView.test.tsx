@@ -19,7 +19,10 @@ vi.mock('../contexts/ToastContext', () => ({ useToast: () => toastMock }));
 const showConfirm = vi.fn(async () => true);
 vi.mock('../contexts/ModalContext', () => ({ useModalContext: () => ({ showConfirm }) }));
 const onViewTranscription = vi.fn();
-vi.mock('../contexts/AppNavContext', () => ({ useAppNav: () => ({ onViewTranscription }) }));
+// A view tab navigates (its URL); here the page is drawn again with that view, as the router would.
+let showTab: (tab: 'preview' | 'edit' | 'export') => void = () => undefined;
+const onOpenTranscriptionResult = vi.fn((_id: string, tab: 'preview' | 'edit' | 'export' = 'preview') => showTab(tab));
+vi.mock('../contexts/AppNavContext', () => ({ useAppNav: () => ({ onViewTranscription, onOpenTranscriptionResult }) }));
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => false }));
 const copyToClipboard = vi.fn<(text: string) => Promise<boolean>>(async () => true);
 vi.mock('../utils/clipboard', () => ({ copyToClipboard: (text: string) => copyToClipboard(text) }));
@@ -66,13 +69,31 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderResult(options: FakeApiOptions = {}, transcriptId = 'job-1', apiOverride?: Partial<TranscriptionApi>) {
+function renderResult(
+  options: FakeApiOptions = {},
+  transcriptId = 'job-1',
+  apiOverride?: Partial<TranscriptionApi>,
+  tab: 'preview' | 'export' = 'preview',
+) {
   const api = { ...createFakeApi({ jobs: [COMPLETED], ...options }), ...apiOverride };
-  const view = render(<TranscriptionResultView transcriptId={transcriptId} api={api} />);
+  const view = render(<TranscriptionResultView transcriptId={transcriptId} api={api} tab={tab} />);
+  showTab = (next) => view.rerender(<TranscriptionResultView transcriptId={transcriptId} api={api} tab={next === 'export' ? 'export' : 'preview'} />);
   return { ...view, api };
 }
 
 const blocks = () => within(screen.getByRole('list', { name: 'transcriptionTranscriptLabel' })).getAllByRole('listitem');
+
+describe('TranscriptionResultView: the views', () => {
+  // ORACLE: the Atlas proposal's four views on a transcript's page; „Bearbeiten" stays off until the editor exists.
+  it('shows the open view chosen, leads „Aufnahme" back to the recording page and keeps „Bearbeiten" off', async () => {
+    renderResult({}, 'job-1', undefined, 'export');
+    const list = await screen.findByRole('tablist', { name: 'transcriptionViews' });
+    expect(within(list).getByRole('tab', { name: 'transcriptionViewExport' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(list).getByRole('tab', { name: 'transcriptionViewEdit' })).toBeDisabled();
+    await userEvent.click(within(list).getByRole('tab', { name: 'transcriptionViewRecord' }));
+    expect(onViewTranscription).toHaveBeenCalled();
+  });
+});
 
 describe('TranscriptionResultView', () => {
   it('shows the text as speaker blocks, in the order of speaking', async () => {
@@ -278,7 +299,7 @@ describe('TranscriptionResultView: the Export tab', () => {
   async function openExport() {
     const view = renderResult();
     await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
-    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabExport' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'transcriptionViewExport' }));
     return view;
   }
 
@@ -290,7 +311,7 @@ describe('TranscriptionResultView: the Export tab', () => {
     expect(screen.queryByRole('list', { name: 'transcriptionTranscriptLabel' })).toBeNull();
     expect(screen.getByRole('button', { name: 'transcriptionExportDownload' })).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabPreview' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'transcriptionViewPreview' }));
     expect(screen.getByRole('list', { name: 'transcriptionTranscriptLabel' })).toBeInTheDocument();
     // The same audio element: playing was not cut off.
     expect(container.querySelector('audio')).toBe(audio);
@@ -429,7 +450,7 @@ describe('TranscriptionResultView: the summary', () => {
     // A summary takes a moment on the fake server; here a few milliseconds.
     const view = renderResult({ summaryMs: 5, ...options });
     await screen.findByRole('list', { name: 'transcriptionTranscriptLabel' });
-    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabExport' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'transcriptionViewExport' }));
     return view;
   }
 
@@ -498,8 +519,8 @@ describe('TranscriptionResultView: the summary', () => {
     await openSummary();
     await create();
     await screen.findByText('Evaluation', { selector: 'strong' });
-    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabPreview' }));
-    await userEvent.click(screen.getByRole('button', { name: 'transcriptionTabExport' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'transcriptionViewPreview' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'transcriptionViewExport' }));
     expect(screen.getByText('Evaluation', { selector: 'strong' })).toBeInTheDocument();
   });
 

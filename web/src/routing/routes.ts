@@ -42,6 +42,9 @@ function buildRouteTree(rootComponent: RouteComponent) {
   const transcription = createRoute({ getParentRoute: () => rootRoute, path: '/transcription' });
   // One finished transcript (a group of files): its joined text and audio.
   const transcriptionResult = createRoute({ getParentRoute: () => rootRoute, path: '/transcription/$transcriptId' });
+  // Its other views (Atlas proposal): the editor, and the export with the summary. The plain path is the preview.
+  const transcriptionEdit = createRoute({ getParentRoute: () => rootRoute, path: '/transcription/$transcriptId/edit' });
+  const transcriptionExport = createRoute({ getParentRoute: () => rootRoute, path: '/transcription/$transcriptId/export' });
   const files = createRoute({ getParentRoute: () => rootRoute, path: '/files' });
   const terms = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.terms });
   const privacy = createRoute({ getParentRoute: () => rootRoute, path: LEGAL_PATHS.privacy });
@@ -56,7 +59,8 @@ function buildRouteTree(rootComponent: RouteComponent) {
 
   return rootRoute.addChildren([
     myTopics, sharedTopics, discover, files, translator, joinGlossary, terms, privacy, accessibility,
-    kb, chat, notifications, transcription, transcriptionResult, feedbackCopy, techReportCopy,
+    kb, chat, notifications, transcription, transcriptionResult, transcriptionEdit, transcriptionExport,
+    feedbackCopy, techReportCopy,
   ]);
 }
 

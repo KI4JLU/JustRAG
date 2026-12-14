@@ -10,6 +10,9 @@ export type PageView =
   | 'terms' | 'privacy' | 'accessibility'
   | 'notifications' | 'transcription';
 
+/** The views of one transcript, each its own URL: the preview is the plain path, the others a segment after it. */
+export type TranscriptionTab = 'preview' | 'edit' | 'export';
+
 /** Views of one topic; the topic id is part of the URL. */
 export type KbScopedView = 'kb';
 
@@ -20,8 +23,8 @@ export type AppRoute =
   | { view: 'kb'; kbId: string }
   /** An existing chat; its topic is the chat's own (resolved by AuthenticatedApp). */
   | { view: 'chat'; chatId: string }
-  /** One completed transcription; the job id is the URL's own. */
-  | { view: 'transcription-result'; transcriptId: string }
+  /** One completed transcription in one of its views; the transcript id is the URL's own. */
+  | { view: 'transcription-result'; transcriptId: string; tab: TranscriptionTab }
   /** A glossary invite link reached inside the running app; its token is the path's. */
   | { view: 'join-glossary'; token: string }
   | ChatCopyTarget
@@ -43,7 +46,8 @@ export type AppTarget =
   | { view: PageView }
   | { view: 'kb'; kbId: string }
   | { view: 'chat'; chatId: string }
-  | { view: 'transcription-result'; transcriptId: string }
+  /** The preview when `tab` is left out. */
+  | { view: 'transcription-result'; transcriptId: string; tab?: TranscriptionTab }
   | ChatCopyTarget;
 
 export interface AppNavigateOptions {
@@ -82,7 +86,16 @@ export function routeFromMatch(match: LastMatch | null): AppRoute {
     case '/join-glossary/$token': return { view: 'join-glossary', token: params.token };
     case '/notifications': return { view: 'notifications' };
     case '/transcription': return { view: 'transcription' };
-    case '/transcription/$transcriptId': return params.transcriptId ? { view: 'transcription-result', transcriptId: params.transcriptId } : { view: 'not-found' };
+    case '/transcription/$transcriptId':
+    case '/transcription/$transcriptId/edit':
+    case '/transcription/$transcriptId/export':
+      return params.transcriptId
+        ? {
+          view: 'transcription-result',
+          transcriptId: params.transcriptId,
+          tab: routeId.endsWith('/edit') ? 'edit' : routeId.endsWith('/export') ? 'export' : 'preview',
+        }
+        : { view: 'not-found' };
     case '/files': return { view: 'files' };
     case '/terms': return { view: 'terms' };
     case '/privacy': return { view: 'privacy' };
@@ -147,7 +160,13 @@ export function useAppNavigate(): AppNavigate {
       case 'translator': void navigate({ to: '/translator', replace }); return;
       case 'notifications': void navigate({ to: '/notifications', replace }); return;
       case 'transcription': void navigate({ to: '/transcription', replace }); return;
-      case 'transcription-result': void navigate({ to: '/transcription/$transcriptId', params: { transcriptId: target.transcriptId }, replace }); return;
+      case 'transcription-result': {
+        const params = { transcriptId: target.transcriptId };
+        if (target.tab === 'edit') void navigate({ to: '/transcription/$transcriptId/edit', params, replace });
+        else if (target.tab === 'export') void navigate({ to: '/transcription/$transcriptId/export', params, replace });
+        else void navigate({ to: '/transcription/$transcriptId', params, replace });
+        return;
+      }
       case 'files': void navigate({ to: '/files', replace }); return;
       case 'terms': case 'privacy': case 'accessibility': void navigate({ to: LEGAL_PATHS[target.view], replace }); return;
       case 'kb': void navigate({ to: '/kb/$kbId', params: { kbId: toShortId(target.kbId) }, replace }); return;

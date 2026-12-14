@@ -8,8 +8,7 @@ import {
   Card,
   CardStrip,
   Eyebrow,
-  PageToolbar,
-  SegmentedControl,
+  TabsContent,
   WaveformPlaylist,
   type WaveformPlayerHandle,
   type WaveformPlaylistFile,
@@ -29,6 +28,8 @@ export interface ResultViewProps {
   api: TranscriptionApi;
   /** The transcript (a group of files) to show. */
   transcriptId: string;
+  /** Its view on screen (from the URL); the panels sit in the page's `TranscriptionTabs`. */
+  tab: 'preview' | 'export';
 }
 
 /**
@@ -37,13 +38,18 @@ export interface ResultViewProps {
  * and the text as speaker blocks, its times from the start of the first file. The player and the blocks follow each other: a block
  * plays from its dot or time, and the block being played is marked and scrolled into view.
  */
-export function ResultView({ api, transcriptId }: ResultViewProps) {
+export function ResultView({ api, transcriptId, tab }: ResultViewProps) {
   const { t } = useTheme();
   const [attempt, setAttempt] = useState(0);
   const state = useTranscriptionResult(api, transcriptId, attempt);
 
+  // Until the transcript is there, the view on screen shows the loading or the reason in its own panel.
   if (state.status === 'loading') {
-    return <ResultSkeleton />;
+    return (
+      <TabsContent value={tab}>
+        <ResultSkeleton />
+      </TabsContent>
+    );
   }
   if (state.status === 'notReady' || state.status === 'notFound' || state.status === 'error') {
     const key =
@@ -53,7 +59,7 @@ export function ResultView({ api, transcriptId }: ResultViewProps) {
           ? 'transcriptionResultNotFound'
           : 'transcriptionResultFailed';
     return (
-      <div className="flex flex-col gap-stack-lg">
+      <TabsContent value={tab} className="flex flex-col gap-stack-lg">
         <Alert tone="warning" icon={<TriangleAlert />}>
           <AlertDescription>{t(key)}</AlertDescription>
           {state.status === 'error' && (
@@ -64,12 +70,13 @@ export function ResultView({ api, transcriptId }: ResultViewProps) {
             </AlertAction>
           )}
         </Alert>
-      </div>
+      </TabsContent>
     );
   }
 
   return (
     <ReadyResult
+      tab={tab}
       api={api}
       transcriptId={transcriptId}
       name={state.transcript.name}
@@ -85,6 +92,8 @@ export function ResultView({ api, transcriptId }: ResultViewProps) {
 
 interface ReadyResultProps {
   api: TranscriptionApi;
+  /** The view on screen: the preview panel stays mounted and is hidden while the export shows. */
+  tab: 'preview' | 'export';
   transcriptId: string;
   /** The transcript's name („Transkript 1"): the outline's heading, the player's and the export's name. */
   name: string;
@@ -99,13 +108,12 @@ interface ReadyResultProps {
   audioFailed: boolean;
 }
 
-function ReadyResult({ api, transcriptId, name, language, files, segments, speakerColors, audio, audioFailed }: ReadyResultProps) {
+function ReadyResult({ api, tab, transcriptId, name, language, files, segments, speakerColors, audio, audioFailed }: ReadyResultProps) {
   const { t } = useTheme();
   const reducedMotion = useReducedMotion();
   const player = useRef<WaveformPlayerHandle>(null);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [tab, setTab] = useState<'preview' | 'export'>('preview');
   const blocks = useMemo(() => buildBlocks(segments), [segments]);
   // Kept here, not in the Export tab, so a summary stays when the tab changes.
   const summary = useSummary(api, transcriptId);
@@ -154,26 +162,12 @@ function ReadyResult({ api, transcriptId, name, language, files, segments, speak
 
 
   return (
-    <div className="flex flex-col gap-stack-lg">
+    <>
       {/* The frame's bar shows „Transkription / <transcript>" (as a topic's); the outline keeps its name. */}
       <h2 className="sr-only">{name}</h2>
-      {/* The page's controls go in the DS toolbar row, not beside the title. */}
-      <PageToolbar
-        actions={
-          <SegmentedControl
-            variant="solid"
-            aria-label={t('transcriptionTabs')}
-            options={[
-              { value: 'preview', label: t('transcriptionTabPreview') },
-              { value: 'export', label: t('transcriptionTabExport') },
-            ]}
-            value={tab}
-            onValueChange={(next) => setTab(next === 'export' ? 'export' : 'preview')}
-          />
-        }
-      />
-      {/* The preview stays mounted while the other tab shows, so the audio is not cut off. */}
-      <div hidden={tab !== 'preview'}>
+      {/* The preview stays mounted while the export shows, so the audio is not cut off: DS Tabs unmount an
+          inactive panel, so this one is force-mounted and `hidden` (out of sight and of the roles) meanwhile. */}
+      <TabsContent value="preview" forceMount hidden={tab !== 'preview'}>
         {/* One card, as in HAWKI: its title, the player as a band under it, the text scrolling within. */}
         <Card className="overflow-hidden">
           <CardStrip>
@@ -218,8 +212,8 @@ function ReadyResult({ api, transcriptId, name, language, files, segments, speak
             )}
           </div>
         </Card>
-      </div>
-      {tab === 'export' && (
+      </TabsContent>
+      <TabsContent value="export">
         <ExportPanel
           filename={name}
           language={language}
@@ -229,7 +223,7 @@ function ReadyResult({ api, transcriptId, name, language, files, segments, speak
           speakerName={speakerName}
           summary={summary}
         />
-      )}
-    </div>
+      </TabsContent>
+    </>
   );
 }

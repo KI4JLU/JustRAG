@@ -14,7 +14,9 @@ describe('routeFromMatch', () => {
     expect(routeFromMatch({ routeId: '/shared', params: {} })).toEqual({ view: 'shared-topics' });
     expect(routeFromMatch({ routeId: '/discover', params: {} })).toEqual({ view: 'discover' });
     expect(routeFromMatch({ routeId: '/transcription', params: {} })).toEqual({ view: 'transcription' });
-    expect(routeFromMatch({ routeId: '/transcription/$transcriptId', params: { transcriptId: 'group-1' } })).toEqual({ view: 'transcription-result', transcriptId: 'group-1' });
+    expect(routeFromMatch({ routeId: '/transcription/$transcriptId', params: { transcriptId: 'group-1' } })).toEqual({ view: 'transcription-result', transcriptId: 'group-1', tab: 'preview' });
+    expect(routeFromMatch({ routeId: '/transcription/$transcriptId/edit', params: { transcriptId: 'group-1' } })).toEqual({ view: 'transcription-result', transcriptId: 'group-1', tab: 'edit' });
+    expect(routeFromMatch({ routeId: '/transcription/$transcriptId/export', params: { transcriptId: 'group-1' } })).toEqual({ view: 'transcription-result', transcriptId: 'group-1', tab: 'export' });
     expect(routeFromMatch({ routeId: '/privacy', params: {} })).toEqual({ view: 'privacy' });
     expect(routeFromMatch({ routeId: '/translator', params: {} })).toEqual({ view: 'translator' });
   });

@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react';
+import type { TranscriptionTab } from '../routing/navigation';
 import type { SearchChatTarget, SearchSourceTarget } from '../hooks/useSearchNavigation';
 import type { KbSettingsSection, KnowledgeBase } from '../types';
 import type { LegalPageType } from '../pages/LegalPage';
@@ -82,8 +83,8 @@ export interface AppNavContextValue {
   onViewNotifications?: () => void;
   /** „Transkription" — audio files to text; the entry shows only while the extension is switched on. */
   onViewTranscription?: () => void;
-  /** One completed transcription, by its job. */
-  onOpenTranscriptionResult?: (transcriptId: string) => void;
+  /** One completed transcription, in one of its views (the preview when left out). */
+  onOpenTranscriptionResult?: (transcriptId: string, tab?: TranscriptionTab) => void;
   /** Open a chat by its id alone (a notification's „Chat öffnen"); the chat knows its topic. */
   onOpenChatById?: (chatId: string) => void;
 }

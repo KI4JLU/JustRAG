@@ -13,9 +13,14 @@ const named = (name: string): RegExp => new RegExp(`^${name.replace(/[.*+?^${}()
 
 vi.mock('../api', () => ({ API_BASE_URL: '' }));
 // The sidebar's list of finished transcriptions is read again when a job finishes or goes: the page says so.
+// The view tabs open the newest transcript of „Verlauf": a test sets what the list holds.
+const history: { transcripts: { id: string; name: string; updatedAt: string; pinned: boolean; unread: boolean }[] } = { transcripts: [] };
+const markTranscriptRead = vi.fn();
 vi.mock('../components/transcription/transcriptionHistory', () => ({
   refreshTranscriptionHistory: vi.fn(async () => {}),
   useTranscriptionHistorySource: vi.fn(),
+  useTranscriptionHistory: () => ({ state: { status: 'ready', transcripts: history.transcripts }, retry: () => {} }),
+  markTranscriptRead: (id: string) => markTranscriptRead(id),
 }));
 // The shell is the subject of its own tests; here the page is.
 vi.mock('../components/shell/AppChrome', () => ({
@@ -105,8 +110,12 @@ describe('TranscriptionView: availability', () => {
 });
 
 describe('TranscriptionView: the views', () => {
-  // ORACLE: the Atlas proposal's four views; only „Aufnahme" exists without an open transcript.
-  it('shows the four views as tabs, „Aufnahme" chosen and the others disabled', async () => {
+  afterEach(() => {
+    history.transcripts = [];
+  });
+
+  // ORACLE: the Atlas proposal's four views; without any transcript only „Aufnahme" can be chosen.
+  it('shows the four views as tabs, „Aufnahme" chosen and the others disabled while „Verlauf" is empty', async () => {
     renderView();
     const list = await screen.findByRole('tablist', { name: 'transcriptionViews' });
     const tabs = within(list).getAllByRole('tab');
@@ -120,6 +129,24 @@ describe('TranscriptionView: the views', () => {
     for (const tab of tabs.slice(1)) expect(tab).toBeDisabled();
     // The recording and the files are the chosen tab's panel.
     expect(screen.getByRole('tabpanel', { name: 'transcriptionViewRecord' })).toHaveTextContent('transcriptionFilesTitle');
+  });
+
+  // ORACLE: the Atlas proposal: „Vorschau" without an open file opens the newest transcript of „Verlauf"
+  // and marks it read; the decision (14.12.) keeps „Bearbeiten" off until the editor exists.
+  it('opens the newest transcript of „Verlauf" from „Vorschau" and „Export", and marks it read', async () => {
+    history.transcripts = [
+      { id: 'newest', name: 'Neu', updatedAt: '2026-12-14T10:00:00Z', pinned: false, unread: true },
+      { id: 'older', name: 'Alt', updatedAt: '2026-12-01T10:00:00Z', pinned: false, unread: false },
+    ];
+    renderView();
+    const preview = await screen.findByRole('tab', { name: 'transcriptionViewPreview' });
+    expect(preview).toBeEnabled();
+    expect(screen.getByRole('tab', { name: 'transcriptionViewEdit' })).toBeDisabled();
+    await user().click(preview);
+    expect(onOpenTranscriptionResult).toHaveBeenLastCalledWith('newest', 'preview');
+    expect(markTranscriptRead).toHaveBeenCalledWith('newest');
+    await user().click(screen.getByRole('tab', { name: 'transcriptionViewExport' }));
+    expect(onOpenTranscriptionResult).toHaveBeenLastCalledWith('newest', 'export');
   });
 });
 

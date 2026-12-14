@@ -128,7 +128,7 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {
   play: async ({ canvas }) => {
     await expect(await canvas.findByRole('heading', { level: 1, name: 'Transkription' })).toBeInTheDocument();
-    await expect(canvas.getByText('Audiodateien hierher ziehen, oder')).toBeInTheDocument();
+    await expect(canvas.getByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder')).toBeInTheDocument();
     // ORACLE: the config's limit, 500 MB, in the hint.
     await expect(canvas.getByText(/Maximal 500\s?MB pro Datei/)).toBeInTheDocument();
     await expect(canvas.queryByRole('button', { name: 'Transkription starten' })).toBeNull();
@@ -138,7 +138,7 @@ export const Default: Story = {
 /** Files chosen: each is a ready row with its size, the settings of the next start appear. */
 export const FilesChosen: Story = {
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText('Audiodateien hierher ziehen, oder');
+    await canvas.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
     const input = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
     await userEvent.upload(input, [audio('Interview.mp3', 3 * MB), audio('Vorlesung.wav', 120 * MB)]);
     await expect(await canvas.findByText(/^Interview\.mp3/)).toBeInTheDocument();
@@ -164,7 +164,7 @@ export const RefusedFiles: Story = {
     ),
   ],
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText('Audiodateien hierher ziehen, oder');
+    await canvas.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
     const input = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
     await userEvent.upload(input, [audio('Interview.mp3'), new File(['x'], 'Notizen.txt', { type: 'text/plain' })], {
       applyAccept: false,
@@ -179,7 +179,7 @@ export const RefusedFiles: Story = {
 /** The start: the files go up with a bar each, then wait for the server. */
 export const Uploading: Story = {
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText('Audiodateien hierher ziehen, oder');
+    await canvas.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
     const input = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
     await userEvent.upload(input, [audio('Interview.mp3')]);
     await userEvent.click(await canvas.findByRole('button', { name: 'Transkription starten' }));
@@ -193,7 +193,7 @@ export const Uploading: Story = {
 export const Failed: Story = {
   args: { stepMs: 20 },
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText('Audiodateien hierher ziehen, oder');
+    await canvas.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
     const input = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
     await userEvent.upload(input, [audio('zu-gross.mp3')]);
     await userEvent.click(await canvas.findByRole('button', { name: 'Transkription starten' }));
@@ -227,7 +227,7 @@ export const Disabled: Story = {
 /** More than one transcript: files go to the last one (or to the one whose „+“ opened the chooser), a transcript can be taken out. */
 export const Transcripts: Story = {
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText('Audiodateien hierher ziehen, oder');
+    await canvas.findByText('Noch keine Audiodateien. Nimm oben etwas auf oder zieh eine Datei hierher, oder');
     const input = canvasElement.querySelector('input[type="file"]') as HTMLInputElement;
     await userEvent.upload(input, [audio('Interview.mp3')]);
     await userEvent.click(await canvas.findByRole('button', { name: 'Neues Transkript hinzufügen' }));

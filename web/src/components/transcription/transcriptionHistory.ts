@@ -89,6 +89,17 @@ export function resetTranscriptionHistory(): void {
   publish(IDLE);
 }
 
+/**
+ * Marks a transcript read (opened from somewhere else than its row, e.g. the view tabs), then reads the
+ * list again. Quiet on failure: the dot just stays.
+ */
+export function markTranscriptRead(id: string): void {
+  void source.updateTranscript(id, { unread: false }).then(
+    () => refreshTranscriptionHistory(),
+    () => undefined,
+  );
+}
+
 /** What the sidebar's list talks to: the api of the last page that refreshed it. */
 export function transcriptionHistoryApi(): TranscriptionApi {
   return source;
